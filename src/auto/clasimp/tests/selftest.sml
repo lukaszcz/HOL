@@ -2620,6 +2620,9 @@ val transport_q_def =
 val transport_r_def =
   new_definition
     ("transport_r_def", ``transport_r (n:num) <=> n = 0``)
+val transport_s_def =
+  new_definition
+    ("transport_s_def", ``transport_s (n:num) <=> n = 0``)
 val transport_bridge =
   Tactical.prove
     (``!n. transport_p n <=> transport_q n``,
@@ -2749,6 +2752,32 @@ val _ =
               (clasimpLib.clasimp_ss ())) goal andalso
          valid_closes
            (clasimpLib.CS_CLARSIMP_TAC cs ss) goal
+       end)
+
+(* A safe destruction rule consumes its major premise, so it is safe only
+   while it consumes all of it.  Here the major premise is a conjunction,
+   as in the destruction an [iff] derives from [l1 ++ l2 = m1 ++ m2 /\
+   LENGTH l1 = LENGTH m1 <=> l1 = m1 /\ l2 = m2].  Transported through the
+   bridge and split, it would consume [transport_q n] alone and leave
+   [transport_r n] as a subgoal that has lost it: a provable goal turned
+   into a false one. *)
+val _ =
+  check
+    ("a safe destruction's transported view keeps its major premise whole",
+     fn () =>
+       let
+         val dest =
+           Tactical.prove
+             (``!n. transport_p n /\ transport_r n ==> transport_s n``,
+              Rewrite.REWRITE_TAC
+                [transport_p_def, transport_r_def, transport_s_def])
+         val goal = ([``transport_q (n:num)``], ``transport_s n``)
+         val cs = add_sdests [("conjoined_major", dest)] clasetLib.empty_cs
+         val ss =
+           simpLib.++
+             (clasimpLib.clasimp_ss (), simpLib.rewrites [transport_bridge])
+       in
+         tactic_fails (clasimpLib.CS_CLARSIMP_TAC cs ss) goal
        end)
 
 val _ =

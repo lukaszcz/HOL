@@ -1513,6 +1513,10 @@ fun transport_rules {safe_only}
 
 fun transport_rule_theorem (decl : transport_rule) = #orig decl
 
+fun transport_rule_keeps_major
+      ({spec = {kind, safe, ...}, ...} : transport_rule) =
+  safe andalso (kind = Elim orelse kind = Dest)
+
 (* Admission canonicalizes the original against the signature at the
    time the returned function is called. *)
 fun prepare_transported_rule ({spec, info, ...} : transport_rule) theorem =

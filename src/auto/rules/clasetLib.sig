@@ -169,6 +169,12 @@ sig
   val transport_rules :
     {safe_only : bool} -> claset -> claset -> transport_rule list
   val transport_rule_theorem : transport_rule -> thm
+  (* Whether a view of the rule must keep its major premise whole: a safe
+     elimination or destruction consumes that premise, and is safe only
+     while it consumes all of it.  Split, a conjoined major premise would
+     be consumed one conjunct at a time, and a subgoal proving the others
+     would have lost the consumed one. *)
+  val transport_rule_keeps_major : transport_rule -> bool
   val prepare_transported_rule :
     transport_rule -> thm -> (string -> claset -> claset) option
 

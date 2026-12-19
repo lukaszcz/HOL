@@ -3345,17 +3345,29 @@ fun extend_bound_invocation
 val curry_premises =
   Conv.REDEPTH_CONV (Conv.REWR_CONV (Conv.GSYM boolTheory.AND_IMP_INTRO))
 
-(* The simpset's normal form of a rule, with conjoined premises curried. *)
-fun finish_rule_normal_form (policy : Traverse.child_first_policy) conversion =
+(* Every premise curried but the first, whose own conjunction stays: the
+   view of a rule that consumes its major premise whole
+   (clasetLib.transport_rule_keeps_major). *)
+fun curry_minor_premises term =
+  if boolSyntax.is_forall term then
+    Conv.BINDER_CONV curry_minor_premises term
+  else if boolSyntax.is_imp_only term then
+    Conv.THENC
+      (Conv.LAND_CONV curry_premises, Conv.RAND_CONV curry_premises) term
+  else curry_premises term
+
+(* The simpset's normal form of a rule, with conjoined premises curried
+   by [curry]. *)
+fun finish_rule_normal_form (policy : Traverse.child_first_policy) curry
+      conversion =
   Conv.THENC
     (conversion,
      fn term =>
        (#charge policy ();
-        Conv.QCONV curry_premises term))
+        Conv.QCONV curry term))
 
-fun bound_rule_normal_form_conv policy ss =
-  let val prepared = simpLib.prepare_child_first policy ss
-  in finish_rule_normal_form policy (#normalize prepared []) end
+fun bound_rule_normal_form policy ss =
+  #normalize (simpLib.prepare_child_first policy ss) []
 
 fun transport_name cs from =
   clasetLib.fresh_rule_name_indexed
@@ -3413,7 +3425,7 @@ fun transport_claset_rules budget policy ss rules cs =
                 HOLset.member (directions, (result, premise))) premises
             end
         | _ => true
-    val ambient = Susp.delay (fn () => bound_rule_normal_form_conv policy ss)
+    val ambient = Susp.delay (fn () => bound_rule_normal_form policy ss)
     (* The rewrites a rule leaves out of the simpset it is transported
        in; none for the ambient simpset. *)
     fun excluded_by theorem =
@@ -3437,7 +3449,7 @@ fun transport_claset_rules budget policy ss rules cs =
       end
     fun conversion [] = Susp.force ambient
       | conversion excluded =
-          bound_rule_normal_form_conv policy
+          bound_rule_normal_form policy
             (simpLib.filter_rewrites_preserving_controls
               (fn (_, rewrite) =>
                 not (List.exists (Lib.curry Portable.pointer_eq rewrite)
@@ -3457,11 +3469,20 @@ fun transport_claset_rules budget policy ss rules cs =
             val (group, others) = List.partition (same_exclusion first) rest
             val conv = conversion (#3 (#2 first))
             fun convert (index, (source, theorem, _)) =
-              (index,
-               (source, theorem,
-                SOME (Conv.CONV_RULE conv theorem)
-                handle HOL_ERR _ => NONE
-                     | Conv.UNCHANGED => NONE))
+              let
+                val curry =
+                  if clasetLib.transport_rule_keeps_major source then
+                    curry_minor_premises
+                  else curry_premises
+              in
+                (index,
+                 (source, theorem,
+                  SOME
+                    (Conv.CONV_RULE
+                       (finish_rule_normal_form policy curry conv) theorem)
+                  handle HOL_ERR _ => NONE
+                       | Conv.UNCHANGED => NONE))
+              end
             val converted = map convert (first :: group)
           in
             derive others (converted @ derived)
@@ -3827,7 +3848,7 @@ fun transport_bound_facts viewed
     fun transport (view : clasetFacts.view) =
       let
         val _ = remaining := 20000
-        val conversion = finish_rule_normal_form local_policy
+        val conversion = finish_rule_normal_form local_policy curry_premises
           (#normalize prepared [])
         val derived = clasetFacts.transport_view conversion view
         val theorem = #theorem derived
