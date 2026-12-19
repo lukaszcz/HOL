@@ -156,19 +156,6 @@ Proof
        relationTheory.irreflexive_def]
 QED
 
-Theorem source_sorted_wrt_dropWhile:
-  !relation predicate xs.
-    source_sorted_wrt relation xs ==>
-    source_sorted_wrt relation (dropWhile predicate xs)
-Proof
-  Induct_on `xs`
-  >- simp[source_sorted_wrt_def, listTheory.dropWhile_def]
-  >> rpt gen_tac
-  >> Cases_on `predicate h`
-  >- simp[source_sorted_wrt_def, listTheory.dropWhile_def]
-  >> simp[source_sorted_wrt_def, listTheory.dropWhile_def]
-QED
-
 Theorem source_sorted_wrt_length01:
   !relation xs.
     LENGTH xs <= 1 ==> source_sorted_wrt relation xs
@@ -312,15 +299,6 @@ Proof
   >> simp[rich_listTheory.FILTER_MAP, combinTheory.o_DEF]
 QED
 
-Theorem source_genlist_el_take:
-  !xs count.
-    count <= LENGTH xs ==>
-    GENLIST (\index. EL index xs) count = TAKE count xs
-Proof
-  rw[listTheory.LIST_EQ_REWRITE, listTheory.EL_GENLIST,
-     listTheory.EL_TAKE]
-QED
-
 Theorem source_strord_transitive:
   !le : 'a -> 'a -> bool.
     relation$WeakLinearOrder le ==>
@@ -334,12 +312,6 @@ Proof
   >> `relation$StrongOrder (relation$STRORD le)` by
        metis_tac[relationTheory.STRORD_Strong]
   >> fs[relationTheory.StrongOrder]
-QED
-
-Theorem source_strord_subset:
-  !le (x : 'a) y. relation$STRORD le x y ==> le x y
-Proof
-  simp[relationTheory.STRORD]
 QED
 
 Theorem source_strict_sorted_iff:
@@ -394,22 +366,6 @@ Theorem source_sorted_all_distinct_unique:
 Proof
   metis_tac[source_sorted_bridge, source_weak_linear_transitive,
             source_weak_linear_antisymmetric,
-            sortingTheory.SORTED_ALL_DISTINCT_LIST_TO_SET_EQ]
-QED
-
-Theorem source_sorted_all_distinct_unique_exists:
-  !xs ys.
-    (?le : 'a -> 'a -> bool.
-       relation$transitive le /\
-       relation$antisymmetric le /\
-       source_sorted le xs /\
-       ALL_DISTINCT xs /\
-       source_sorted le ys /\
-       ALL_DISTINCT ys) ==>
-    LIST_TO_SET xs = LIST_TO_SET ys ==>
-    xs = ys
-Proof
-  metis_tac[source_sorted_bridge,
             sortingTheory.SORTED_ALL_DISTINCT_LIST_TO_SET_EQ]
 QED
 
@@ -479,14 +435,6 @@ Proof
           combinTheory.I_THM]
 QED
 
-Theorem source_set_insort:
-  !le value xs.
-    LIST_TO_SET (source_insort le value xs) =
-    value INSERT LIST_TO_SET xs
-Proof
-  simp[source_insort_def, source_set_insort_key]
-QED
-
 Theorem source_sorted_insort_identity:
   !le : 'a -> 'a -> bool.
     relation$WeakLinearOrder le ==>
@@ -547,17 +495,6 @@ Proof
   >> Induct_on `xs`
   >- simp[source_sort_key_def, source_sorted_bridge]
   >> simp[source_sort_key_def, source_sorted_insort_key]
-QED
-
-Theorem source_sorted_sort_key_identity:
-  !le : 'a -> 'a -> bool.
-    relation$WeakLinearOrder le ==>
-    !xs. source_sorted le (source_sort_key le I xs)
-Proof
-  rpt strip_tac
-  >> `source_sorted le (MAP I (source_sort_key le I xs))` by
-       metis_tac[source_sorted_sort_key]
-  >> fs[]
 QED
 
 Theorem source_sorted_sort:
@@ -652,17 +589,6 @@ Proof
   >> simp[]
 QED
 
-Theorem source_sort_replicate:
-  !le : 'a -> 'a -> bool.
-    relation$WeakLinearOrder le ==>
-    !count value.
-      source_sort le (REPLICATE count value) =
-      REPLICATE count value
-Proof
-  metis_tac[source_sorted_sort_id,
-            source_sorted_replicate]
-QED
-
 Theorem source_insort_insert_key_triv:
   !le function value xs.
     function value IN IMAGE function (LIST_TO_SET xs) ==>
@@ -672,15 +598,6 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_insort_insert_triv:
-  !le value xs.
-    value IN LIST_TO_SET xs ==>
-    source_insort_insert le value xs = xs
-Proof
-  simp[source_insort_insert_def,
-       source_insort_insert_key_def]
-QED
-
 Theorem source_insort_insert_insort_key:
   !le function value xs.
     function value NOTIN IMAGE function (LIST_TO_SET xs) ==>
@@ -688,32 +605,6 @@ Theorem source_insort_insert_insort_key:
     source_insort_key le function value xs
 Proof
   simp[source_insort_insert_key_def]
-  >> metis_tac[]
-QED
-
-Theorem source_insort_insert_insort:
-  !le value xs.
-    value NOTIN LIST_TO_SET xs ==>
-    source_insort_insert le value xs =
-    source_insort le value xs
-Proof
-  simp[source_insort_insert_def,
-       source_insort_insert_key_def,
-       source_insort_def]
-  >> metis_tac[]
-QED
-
-Theorem source_set_insort_insert:
-  !le value xs.
-    LIST_TO_SET (source_insort_insert le value xs) =
-    value INSERT LIST_TO_SET xs
-Proof
-  rpt gen_tac
-  >> Cases_on `value IN LIST_TO_SET xs`
-  >> simp[source_insort_insert_def,
-          source_insort_insert_key_def,
-          source_set_insort_key,
-          pred_setTheory.EXTENSION]
   >> metis_tac[]
 QED
 
@@ -728,19 +619,6 @@ Theorem source_sorted_insort_insert_key:
 Proof
   simp[source_insort_insert_key_def]
   >> metis_tac[source_sorted_insort_key]
-QED
-
-Theorem source_sorted_insort_insert:
-  !le : 'a -> 'a -> bool.
-    relation$WeakLinearOrder le ==>
-    !value xs.
-      source_sorted le xs ==>
-      source_sorted le (source_insort_insert le value xs)
-Proof
-  simp[source_insort_insert_def,
-       source_insort_insert_key_def,
-       source_insort_def]
-  >> metis_tac[source_sorted_insort_identity]
 QED
 
 Definition source_stable_sort_key_def:
@@ -793,14 +671,6 @@ Proof
   >> simp[source_sort_key_def, source_filter_insort_key]
 QED
 
-Theorem source_stable_sort_key_sort_key:
-  !le : 'b -> 'b -> bool.
-    relation$WeakLinearOrder le ==>
-    source_stable_sort_key le source_sort_key
-Proof
-  simp[source_stable_sort_key_def, source_sort_key_stable]
-QED
-
 Definition source_transpose_def:
   source_transpose rows =
     GENLIST
@@ -810,178 +680,6 @@ Definition source_transpose_def:
       (rich_list$MAX_LIST (MAP LENGTH rows))
 End
 
-Theorem source_sorted_reverse_filter_lengths:
-  !items : 'a list. !bound predicate.
-    (!left right item.
-       left < right ==>
-       predicate right item ==>
-       predicate left item) ==>
-    sorting$SORTED ($<=)
-      (REVERSE
-        (GENLIST
-          (\index. LENGTH (FILTER (predicate index) items)) bound))
-Proof
-  simp[sortingTheory.SORTED_EL_LESS,
-       relationTheory.transitive_def]
-  >> rpt strip_tac
-  >> simp[listTheory.EL_REVERSE, listTheory.EL_GENLIST]
-  >> irule listTheory.LENGTH_FILTER_LEQ_MONO
-  >> simp[]
-  >> rpt strip_tac
-  >> qsuff_tac
-       `PRE (bound - n) < PRE (bound - m)`
-  >- metis_tac[]
-  >> decide_tac
-QED
-
-Theorem source_length_threshold_antitone:
-  !left right (items : 'a list).
-    left < right ==>
-    right < LENGTH items ==>
-    left < LENGTH items
-Proof
-  rpt strip_tac
-  >> decide_tac
-QED
-
-Theorem source_sorted_reverse_length_thresholds:
-  !v_rows0 : 'a list list. !v_bound0.
-    sorting$SORTED ($<=)
-      (REVERSE
-        (GENLIST
-          (\v_index0.
-             LENGTH
-               (FILTER
-                 (\v_row0. v_index0 < LENGTH v_row0) v_rows0))
-          v_bound0))
-Proof
-  rpt gen_tac
-  >> match_mp_tac
-       (BETA_RULE
-         (Q.ISPEC
-           `\v_index0 v_row0. v_index0 < LENGTH v_row0`
-           (Q.SPECL [`v_rows0`, `v_bound0`]
-              source_sorted_reverse_filter_lengths)))
-  >> rpt strip_tac
-  >> decide_tac
-QED
-
-Theorem source_sorted_transpose:
-  !rows : 'a list list.
-    source_sorted ($<=)
-      (REVERSE (MAP LENGTH (source_transpose rows)))
-Proof
-  gen_tac
-  >> simp[source_sorted_bridge, sortingTheory.SORTED_EL_LESS,
-          relationTheory.transitive_def]
-  >> rpt strip_tac
-  >> simp[source_transpose_def, listTheory.MAP_GENLIST,
-          listTheory.EL_REVERSE]
-  >> fs[source_transpose_def]
-  >> simp[listTheory.EL_REVERSE]
-  >> irule listTheory.LENGTH_FILTER_LEQ_MONO
-  >> simp[]
-  >> decide_tac
-QED
-
-Theorem source_sorted_reverse_lengths_mono:
-  !rows : 'a list list.
-    source_sorted ($<=) (REVERSE (MAP LENGTH rows)) ==>
-    !left right.
-      left < right ==>
-      right < LENGTH rows ==>
-      LENGTH (EL right rows) <= LENGTH (EL left rows)
-Proof
-  rpt strip_tac
-  >> fs[source_sorted_bridge,
-        sortingTheory.SORTED_EL_LESS,
-        relationTheory.transitive_def]
-  >> first_x_assum
-       (qspecl_then
-          [`PRE (LENGTH rows - right)`,
-           `PRE (LENGTH rows - left)`]
-          mp_tac)
-  >> simp[listTheory.EL_REVERSE]
-  >> `PRE (LENGTH rows - PRE (LENGTH rows - right)) = right` by
-       decide_tac
-  >> `PRE (LENGTH rows - PRE (LENGTH rows - left)) = left` by
-       decide_tac
-  >> simp[listTheory.EL_MAP]
-  >> qsuff_tac
-       `PRE (LENGTH rows - right) < PRE (LENGTH rows - left)`
-  >- simp[]
-  >> decide_tac
-QED
-
-Theorem source_el_filter_prefix:
-  !predicate (xs : 'a list) index.
-    (!left right.
-       left < right ==>
-       right < LENGTH xs ==>
-       predicate (EL right xs) ==>
-       predicate (EL left xs)) ==>
-    index < LENGTH (FILTER predicate xs) ==>
-    EL index (FILTER predicate xs) = EL index xs
-Proof
-  gen_tac
-  >> Induct_on `xs`
-  >- simp[]
-  >> gen_tac
-  >> rpt strip_tac
-  >> Cases_on `predicate h`
-  >- (Cases_on `index`
-      >- simp[]
-      >> simp[]
-      >> first_x_assum irule
-      >> rpt strip_tac
-      >> first_x_assum
-           (qspecl_then [`SUC left`, `SUC right`] mp_tac)
-      >> simp[]
-      >> strip_tac
-      >> fs[])
-  >> `FILTER predicate xs = []` by
-       (simp[listTheory.FILTER_EQ_NIL,
-             listTheory.EVERY_MEM]
-        >> rpt strip_tac
-        >> `?offset. offset < LENGTH xs /\ EL offset xs = x` by
-             metis_tac[listTheory.MEM_EL]
-        >> first_x_assum
-             (qspecl_then [`0`, `SUC offset`] mp_tac)
-        >> simp[])
-  >> fs[]
-QED
-
-Theorem source_transpose_lookup_length_mono:
-  !rows : 'a list list.
-    (!left right.
-       left < right ==>
-       right < LENGTH rows ==>
-       LENGTH (EL right rows) <= LENGTH (EL left rows)) ==>
-    !column row.
-      column < LENGTH (source_transpose rows) ==>
-      row < LENGTH
-        (FILTER (\items. column < LENGTH items) rows) ==>
-      EL row (EL column (source_transpose rows)) =
-      EL column (EL row rows)
-Proof
-  rpt strip_tac
-  >> simp[source_transpose_def]
-  >> fs[source_transpose_def]
-  >> simp[listTheory.EL_GENLIST, listTheory.EL_MAP]
-  >> qsuff_tac
-       `EL row
-          (FILTER (\items. column < LENGTH items) rows) =
-        EL row rows`
-  >- simp[]
-  >> irule source_el_filter_prefix
-  >> conj_tac
-  >- (rpt strip_tac
-      >> qpat_x_assum `!left right. _`
-           (qspecl_then [`left`, `right`] mp_tac)
-      >> fs[])
-  >> simp[]
-QED
-
 Theorem source_nth_transpose:
   !rows : 'a list list.
     !index.
@@ -990,37 +688,6 @@ Theorem source_nth_transpose:
       MAP (\row. EL index row) (FILTER (\row. index < LENGTH row) rows)
 Proof
   rw[source_transpose_def]
-QED
-
-Theorem source_nth_nth_transpose_sorted:
-  !rows : 'a list list.
-    source_sorted ($<=) (REVERSE (MAP LENGTH rows)) ==>
-    !column row.
-      column < LENGTH (source_transpose rows) ==>
-      row < LENGTH
-        (FILTER (\items. column < LENGTH items) rows) ==>
-      EL row (EL column (source_transpose rows)) =
-      EL column (EL row rows)
-Proof
-  rpt strip_tac
-  >> simp[source_transpose_def]
-  >> fs[source_transpose_def]
-  >> simp[listTheory.EL_GENLIST, listTheory.EL_MAP]
-  >> qsuff_tac
-       `EL row
-          (FILTER (\items. column < LENGTH items) rows) =
-        EL row rows`
-  >- simp[]
-  >> irule source_el_filter_prefix
-  >> conj_tac
-  >- (rpt strip_tac
-      >> drule source_sorted_reverse_lengths_mono
-      >> strip_tac
-      >> fs[]
-      >> first_x_assum
-           (qspecl_then [`left`, `right`] mp_tac)
-      >> decide_tac)
-  >> simp[]
 QED
 
 Theorem source_length_insort_key:
@@ -1219,7 +886,6 @@ Proof
             sortingTheory.SORTED_ALL_DISTINCT_LIST_TO_SET_EQ]
 QED
 
-
 Definition source_minimum_def:
   source_minimum le domain =
     HD (source_sorted_list_of_set le domain)
@@ -1272,69 +938,6 @@ Proof
                source_set_sorted_list_of_set]
 QED
 
-Theorem source_sorted_list_of_set_nonempty:
-  !le : 'a -> 'a -> bool.
-    relation$WeakLinearOrder le ==>
-    !items.
-      FINITE items ==>
-      items <> EMPTY ==>
-      source_sorted_list_of_set le items =
-      source_minimum le items ::
-        source_sorted_list_of_set le
-          (items DELETE source_minimum le items)
-Proof
-  rpt strip_tac
-  >> drule source_weak_linear_transitive
-  >> strip_tac
-  >> qabbrev_tac `xs = source_sorted_list_of_set le items`
-  >> Cases_on `xs`
-  >- metis_tac[source_set_sorted_list_of_set, listTheory.LIST_TO_SET]
-  >> `source_minimum le items = h` by
-       simp[source_minimum_def]
-  >> simp[]
-  >> qsuff_tac
-       `source_sorted_list_of_set le (items DELETE h) = t`
-  >- simp[]
-  >> irule source_sorted_list_of_set_unique
-  >> fs[source_sorted_bridge]
-  >> `ALL_DISTINCT (h::t)` by
-       metis_tac[source_all_distinct_sorted_list_of_set]
-  >> `LIST_TO_SET (h::t) = items` by
-       metis_tac[source_set_sorted_list_of_set]
-  >> `source_sorted le (h::t)` by
-       metis_tac[source_sorted_sorted_list_of_set]
-  >> fs[source_sorted_def, source_sorted_wrt_def]
-  >> rw[]
-  >- (rw[pred_setTheory.EXTENSION] >> metis_tac[])
-  >> metis_tac[source_sorted_wrt_bridge]
-QED
-
-Theorem source_sorted_list_of_set_head_tail:
-  !le : 'a -> 'a -> bool.
-    relation$WeakLinearOrder le ==>
-    !items.
-      FINITE items ==>
-      items <> EMPTY ==>
-      source_sorted_list_of_set le items <> [] /\
-      HD (source_sorted_list_of_set le items) =
-        source_minimum le items /\
-      TL (source_sorted_list_of_set le items) =
-        source_sorted_list_of_set le
-          (items DELETE source_minimum le items)
-Proof
-  gen_tac
-  >> disch_tac
-  >> gen_tac
-  >> rpt disch_tac
-  >> `source_sorted_list_of_set le items =
-      source_minimum le items ::
-        source_sorted_list_of_set le
-          (items DELETE source_minimum le items)` by
-       metis_tac[source_sorted_list_of_set_nonempty]
-  >> asm_rewrite_tac[]
-  >> simp[]
-QED
-
 (* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
    src/HOL/List.thy:3581-3700.  Isabelle's internal numeral type
    denotes positive numerals; SUC is its total HOL4 representation.
@@ -1342,13 +945,6 @@ QED
 Definition source_numeral_def:
   source_numeral n = SUC n
 End
-
-Theorem source_numeral_bridge:
-  !m. 0 < m <=> ?n. m = source_numeral n
-Proof
-  Cases
-  >> simp[source_numeral_def]
-QED
 
 Definition source_upto_def:
   source_upto (i : int) j =
@@ -1469,34 +1065,6 @@ Proof
   >> intLib.ARITH_TAC
 QED
 
-Theorem source_int_genlist_cons:
-  !i : int. !n.
-    GENLIST (\k. i + &k) (SUC n) =
-    i :: GENLIST (\k. i + 1 + &k) n
-Proof
-  rw[listTheory.GENLIST_CONS, combinTheory.o_DEF]
-  >> rw[listTheory.GENLIST_FUN_EQ]
-  >> intLib.ARITH_TAC
-QED
-
-Theorem source_int_lt_add1:
-  !x y : int. x < y + 1 <=> x <= y
-Proof
-  intLib.ARITH_TAC
-QED
-
-Theorem source_int_le_antisym_imp:
-  !x y : int. x <= y ==> y <= x ==> x = y
-Proof
-  intLib.ARITH_TAC
-QED
-
-Theorem source_int_le_cases:
-  !x y : int. x <= y ==> x = y \/ x + 1 <= y
-Proof
-  intLib.ARITH_TAC
-QED
-
 Theorem source_upto_closed:
   !i j.
     source_upto i j =
@@ -1546,18 +1114,6 @@ Proof
       source_upto (i + 1) (j - 1) ++ source_upto j k` by
        metis_tac[]
   >> metis_tac[listTheory.APPEND]
-QED
-
-(* An explicit name for the predecessor lets the classical rule matcher
-   choose a split point before integer normalization discharges the side
-   equation. *)
-Theorem source_upto_split_boundary:
-  !i left pivot k : int.
-    i <= pivot ==> pivot <= k ==> left = pivot - 1 ==>
-    source_upto i k =
-    source_upto i left ++ source_upto pivot k
-Proof
-  metis_tac[source_upto_split1]
 QED
 
 (* src/HOL/List.thy:1036 @ f7e02b7e.  [append_eq_appendI] is the
@@ -1633,16 +1189,6 @@ Proof
   >> metis_tac[pred_setTheory.FINITE_IMAGE_INJ']
 QED
 
-Theorem source_inj_on_bridge:
-  !function set.
-    source_inj_on function set <=>
-    !left right.
-      left IN set ==> right IN set ==>
-      function left = function right ==> left = right
-Proof
-  simp[source_inj_on_def]
-QED
-
 (* src/HOL/List.thy:3826 @ f7e02b7e [distinct_map]:
    [distinct (map f xs) = (distinct xs & inj_on f (set xs))]. *)
 Theorem source_distinct_map:
@@ -1715,84 +1261,6 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_mapped_sorted_distinct_unique:
-  !le : 'b -> 'b -> bool.
-    relation$transitive le ==>
-    relation$antisymmetric le ==>
-    !function xs ys.
-      source_inj_on function
-        (LIST_TO_SET xs UNION LIST_TO_SET ys) ==>
-      source_sorted le (MAP function xs) ==>
-      ALL_DISTINCT (MAP function xs) ==>
-      source_sorted le (MAP function ys) ==>
-      ALL_DISTINCT (MAP function ys) ==>
-      LIST_TO_SET xs = LIST_TO_SET ys ==>
-      xs = ys
-Proof
-  rpt strip_tac
-  >> qsuff_tac `MAP function xs = MAP function ys`
-  >- (strip_tac
-      >> irule listTheory.INJ_MAP_EQ
-      >> qexists_tac `function`
-      >> simp[]
-      >> fs[pred_setTheory.INJ_DEF, source_inj_on_def])
-  >> irule source_sorted_all_distinct_unique_exists
-  >> simp[listTheory.LIST_TO_SET_MAP]
-  >> qexists_tac `le`
-  >> simp[]
-QED
-
-Theorem source_mapped_sorted_distinct_unique_exists:
-  !xs ys.
-    (?le : 'b -> 'b -> bool. ?function.
-       relation$transitive le /\
-       relation$antisymmetric le /\
-       source_inj_on function
-         (LIST_TO_SET xs UNION LIST_TO_SET ys) /\
-       source_sorted le (MAP function xs) /\
-       ALL_DISTINCT (MAP function xs) /\
-       source_sorted le (MAP function ys) /\
-       ALL_DISTINCT (MAP function ys)) ==>
-    LIST_TO_SET xs = LIST_TO_SET ys ==>
-    xs = ys
-Proof
-  metis_tac[source_mapped_sorted_distinct_unique]
-QED
-
-Theorem source_distinct_map_index_injective:
-  !function xs left right.
-    ALL_DISTINCT (MAP function xs) ==>
-    left < LENGTH xs ==>
-    right < LENGTH xs ==>
-    EL left xs = EL right xs ==>
-    left = right
-Proof
-  metis_tac[listTheory.ALL_DISTINCT_MAP,
-            listTheory.EL_ALL_DISTINCT_EL_EQ]
-QED
-
-Theorem source_distinct_map_index_injective_exists:
-  !xs left right.
-    (?function. ALL_DISTINCT (MAP function xs)) ==>
-    left < LENGTH xs ==>
-    right < LENGTH xs ==>
-    EL left xs = EL right xs ==>
-    left = right
-Proof
-  metis_tac[source_distinct_map_index_injective]
-QED
-
-Theorem source_inj_on_subset_exists:
-  !function domain.
-    (?source.
-       source_inj_on function source /\
-       domain SUBSET source) ==>
-    source_inj_on function domain
-Proof
-  simp[source_inj_on_def, pred_setTheory.SUBSET_DEF]
-  >> metis_tac[]
-QED
-
 Theorem source_sorted_key_list_of_set_eq:
   !le : 'b -> 'b -> bool.
     relation$WeakLinearOrder le ==>
@@ -1815,32 +1283,6 @@ Proof
                 source_all_distinct_map_sorted_key_list_of_set,
                 source_sorted_sorted_key_list_of_set,
                 source_set_sorted_key_list_of_set]
-QED
-
-Theorem source_sorted_key_list_of_set_unique:
-  !le : 'b -> 'b -> bool.
-    relation$WeakLinearOrder le ==>
-    !source function domain target.
-      source_inj_on function source ==>
-      domain SUBSET source ==>
-      FINITE domain ==>
-      (source_strict_sorted le (MAP function target) /\
-       LIST_TO_SET target = domain /\
-       LENGTH target = CARD domain <=>
-       source_sorted_key_list_of_set le function domain = target)
-Proof
-  rpt strip_tac
-  >> eq_tac
-  >- (strip_tac
-      >> metis_tac[source_strict_sorted_iff,
-                    source_sorted_key_list_of_set_eq])
-  >> strip_tac
-  >> fs[]
-  >> metis_tac[source_strict_sorted_iff,
-                source_all_distinct_map_sorted_key_list_of_set,
-                source_sorted_sorted_key_list_of_set,
-                source_set_sorted_key_list_of_set,
-                source_length_sorted_key_list_of_set]
 QED
 
 (* src/HOL/List.thy:6636 @ f7e02b7e [idem_if_sorted_distinct], in
@@ -2126,135 +1568,6 @@ Proof
           source_all_distinct_sorted_list_of_set]
 QED
 
-Theorem source_sorted_key_list_of_set_canonical:
-  !le : 'b -> 'b -> bool.
-    relation$WeakLinearOrder le ==>
-    !source function domain.
-      source_inj_on function source ==>
-      domain SUBSET source ==>
-      FINITE domain ==>
-      source_strict_sorted le
-        (MAP function
-          (source_sorted_key_list_of_set le function domain)) /\
-      LIST_TO_SET
-        (source_sorted_key_list_of_set le function domain) = domain /\
-      LENGTH
-        (source_sorted_key_list_of_set le function domain) = CARD domain
-Proof
-  rpt strip_tac
-  >> simp[source_strict_sorted_iff]
-  >> metis_tac[source_all_distinct_map_sorted_key_list_of_set,
-                source_sorted_sorted_key_list_of_set,
-                source_set_sorted_key_list_of_set,
-                source_length_sorted_key_list_of_set]
-QED
-
-Theorem source_sorted_key_list_of_set_eq_on:
-  !le : 'b -> 'b -> bool.
-    relation$WeakLinearOrder le ==>
-    !function domain target.
-      source_inj_on function domain ==>
-      FINITE domain ==>
-      source_sorted le (MAP function target) ==>
-      ALL_DISTINCT (MAP function target) ==>
-      LIST_TO_SET target = domain ==>
-      source_sorted_key_list_of_set le function domain = target
-Proof
-  metis_tac[source_sorted_key_list_of_set_eq,
-            pred_setTheory.SUBSET_REFL]
-QED
-
-Theorem source_sorted_key_list_of_set_canonical_on:
-  !le : 'b -> 'b -> bool.
-    relation$WeakLinearOrder le ==>
-    !function domain.
-      source_inj_on function domain ==>
-      FINITE domain ==>
-      source_strict_sorted le
-        (MAP function
-          (source_sorted_key_list_of_set le function domain)) /\
-      LIST_TO_SET
-        (source_sorted_key_list_of_set le function domain) = domain /\
-      LENGTH
-        (source_sorted_key_list_of_set le function domain) = CARD domain
-Proof
-  metis_tac[source_sorted_key_list_of_set_canonical,
-            pred_setTheory.SUBSET_REFL]
-QED
-
-Theorem source_sorted_key_list_of_set_unique_forward_on:
-  !le : 'b -> 'b -> bool.
-    relation$WeakLinearOrder le ==>
-    !function domain target.
-      source_inj_on function domain ==>
-      FINITE domain ==>
-      source_strict_sorted le (MAP function target) ==>
-      LIST_TO_SET target = domain ==>
-      LENGTH target = CARD domain ==>
-      source_sorted_key_list_of_set le function domain = target
-Proof
-  metis_tac[source_strict_sorted_iff,
-            source_sorted_key_list_of_set_eq_on]
-QED
-
-Theorem source_sorted_key_list_of_set_unique_backward_on:
-  !le : 'b -> 'b -> bool.
-    relation$WeakLinearOrder le ==>
-    !function domain target.
-      source_inj_on function domain ==>
-      FINITE domain ==>
-      source_sorted_key_list_of_set le function domain = target ==>
-      source_strict_sorted le (MAP function target) /\
-      LIST_TO_SET target = domain /\
-      LENGTH target = CARD domain
-Proof
-  metis_tac[source_sorted_key_list_of_set_canonical_on]
-QED
-
-Theorem source_sorted_key_list_of_set_unique_on:
-  !le : 'b -> 'b -> bool.
-    relation$WeakLinearOrder le ==>
-    !function domain target.
-      source_inj_on function domain ==>
-      FINITE domain ==>
-      (source_strict_sorted le (MAP function target) /\
-       LIST_TO_SET target = domain /\
-       LENGTH target = CARD domain <=>
-       source_sorted_key_list_of_set le function domain = target)
-Proof
-  metis_tac[source_sorted_key_list_of_set_unique_forward_on,
-            source_sorted_key_list_of_set_unique_backward_on]
-QED
-
-Theorem source_successively_bridge:
-  !relation xs.
-    source_successively relation xs <=>
-    !left right. adjacent xs left right ==> relation left right
-Proof
-  simp[source_successively_def]
-QED
-
-Theorem source_successively_nil:
-  !relation. source_successively relation []
-Proof
-  simp[source_successively_def]
-QED
-
-Theorem source_successively_singleton:
-  !relation x. source_successively relation [x]
-Proof
-  simp[source_successively_def]
-QED
-
-Theorem source_successively_cons_cons:
-  !relation x y xs.
-    source_successively relation (x::y::xs) <=>
-    relation x y /\ source_successively relation (y::xs)
-Proof
-  simp[source_successively_def, listTheory.adjacent_iff]
-  >> metis_tac[]
-QED
-
 Theorem source_successively_conv_nth:
   !relation xs.
     source_successively relation xs <=>
@@ -2499,18 +1812,6 @@ Proof
   >> simp[]
 QED
 
-Theorem source_fold_eta:
-  !operation xs initial.
-    source_fold
-      (\value current. operation value current) xs initial =
-    source_fold operation xs initial
-Proof
-  rpt gen_tac
-  >> `(\value current. operation value current) = operation` by
-       simp[FUN_EQ_THM]
-  >> simp[]
-QED
-
 Theorem source_fold_append:
   !operation xs ys initial.
     source_fold operation (xs ++ ys) initial =
@@ -2738,55 +2039,6 @@ Proof
   >> asm_simp_tac bool_ss [source_upt_genlist, source_indexed_from_bridge]
 QED
 
-Theorem source_indexed_from_append_bridge:
-  !start xs ys.
-    source_indexed_from start (xs ++ ys) =
-    source_indexed_from start xs ++
-    source_indexed_from (start + LENGTH xs) ys
-Proof
-  Induct_on `xs`
-  >- simp[source_indexed_from_def]
-  >> rpt gen_tac
-  >> simp_tac bool_ss
-       [listTheory.APPEND, source_indexed_from_def, listTheory.LENGTH]
-  >> asm_rewrite_tac[]
-  >> ntac 2 AP_TERM_TAC
-  >> AP_THM_TAC
-  >> AP_TERM_TAC
-  >> decide_tac
-QED
-
-Theorem source_num_genlist_append:
-  !start left right.
-    GENLIST (\offset. start + offset) (left + right) =
-    GENLIST (\offset. start + offset) left ++
-    GENLIST (\offset. start + left + offset) right
-Proof
-  rpt gen_tac
-  >> SUBST1_TAC
-       (SPECL [``left : num``, ``right : num``]
-          arithmeticTheory.ADD_COMM)
-  >> rw[listTheory.GENLIST_APPEND, listTheory.GENLIST_FUN_EQ]
-QED
-
-Theorem source_num_genlist_distinct:
-  !start count.
-    ALL_DISTINCT (GENLIST (\offset. start + offset) count)
-Proof
-  simp[listTheory.ALL_DISTINCT_GENLIST]
-  >> decide_tac
-QED
-
-Theorem source_num_genlist_zip_distinct:
-  !start xs.
-    ALL_DISTINCT
-      (ZIP (GENLIST (\offset. start + offset) (LENGTH xs), xs))
-Proof
-  rpt gen_tac
-  >> irule listTheory.ALL_DISTINCT_ZIP
-  >> simp[source_num_genlist_distinct]
-QED
-
 (* src/HOL/List.thy:176 [zip_Cons], the second equation of [primrec
    zip] and simp until :2743 [declare zip_Cons [simp del]].  HOL4's
    ZIP is the same truncating zip, and its simpset has the first
@@ -2869,14 +2121,6 @@ Proof
   >- simp[listTheory.ZIP_def]
   >> Cases_on `ys`
   >> simp[listTheory.ZIP_def]
-QED
-
-Theorem source_zip_rev:
-  !xs ys.
-    LENGTH xs = LENGTH ys ==>
-    ZIP (REVERSE xs, REVERSE ys) = REVERSE (ZIP (xs, ys))
-Proof
-  metis_tac[rich_listTheory.REVERSE_ZIP]
 QED
 
 Theorem source_el_zip_min:
@@ -3055,76 +2299,6 @@ Proof
   simp[pred_setTheory.SUBSET_DEF]
 QED
 
-(* Removing an element keeps a list sorted.  Under the all-pairs
-   reading this needs no order assumption, where the adjacent reading
-   would need transitivity to re-relate the two neighbours of the gap. *)
-Theorem source_sorted_wrt_remove1:
-  !relation value xs : 'a list.
-    source_sorted_wrt relation xs ==>
-    source_sorted_wrt relation (source_remove1 value xs)
-Proof
-  ntac 2 gen_tac
-  >> Induct
-  >> rw[source_sorted_wrt_def, source_remove1_def]
-  >> fs[source_sorted_wrt_def]
-  >> metis_tac[source_remove1_mem]
-QED
-
-Theorem source_sorted_indexed_from:
-  !start xs.
-    source_sorted ($<=)
-      (MAP FST (source_indexed_from start xs))
-Proof
-  rpt gen_tac
-  >> rw[source_indexed_from_bridge]
-  >> simp[source_sorted_bridge, listTheory.MAP_ZIP]
-  >> irule sortingTheory.SORTED_weaken
-  >> qexists_tac `$<`
-  >> simp[]
-  >> `(\offset. offset + start) = $+ start` by
-       simp[FUN_EQ_THM, arithmeticTheory.ADD_COMM]
-  >> simp[sortingTheory.SORTED_GENLIST_PLUS]
-QED
-
-Theorem source_sorted_upt_weaken:
-  !relation.
-    (!left right : num. left < right ==> relation left right) ==>
-    !start length.
-      sorting$SORTED relation
-        (GENLIST (\offset. start + offset) length)
-Proof
-  rpt strip_tac
-  >> `sorting$SORTED ($<)
-        (GENLIST (\offset. start + offset) length)` by
-       (`(\offset. start + offset) = $+ start` by
-          simp[FUN_EQ_THM]
-        >> simp[sortingTheory.SORTED_GENLIST_PLUS])
-  >> irule sortingTheory.SORTED_weaken
-  >> qexists_tac `$<`
-  >> simp[]
-QED
-
-
-Theorem source_sorted_upt_section:
-  !start length.
-    sorting$SORTED ($<=) (GENLIST ($+ start) length)
-Proof
-  rpt gen_tac
-  >> irule sortingTheory.SORTED_weaken
-  >> qexists_tac `$<`
-  >> simp[sortingTheory.SORTED_GENLIST_PLUS]
-QED
-
-Theorem source_sorted_upt_operator:
-  !start length.
-    sorting$SORTED ($<=)
-      (GENLIST (\offset. start + offset) length)
-Proof
-  rpt gen_tac
-  >> irule source_sorted_upt_weaken
-  >> simp[]
-QED
-
 (* List.thy:5992 @ f7e02b7e [sorted_wrt_upto], declared simp, and the
    membership fact [set_upto] it rests on. *)
 Theorem source_set_upto:
@@ -3230,74 +2404,6 @@ Proof
   simp[FUN_EQ_THM, source_rotate_def, arithmeticTheory.FUNPOW_ADD]
 QED
 
-Theorem source_rotate1_length:
-  !xs. LENGTH (source_rotate1 xs) = LENGTH xs
-Proof
-  Cases
-  >> simp[source_rotate1_def]
-QED
-
-Theorem source_rotate1_drop_take_bridge:
-  !xs.
-    source_rotate1 xs = DROP 1 xs ++ TAKE 1 xs
-Proof
-  Cases
-  >> simp[source_rotate1_def]
-QED
-
-Theorem source_tail_snoc_el:
-  !head tail index.
-    index < LENGTH (head::tail) ==>
-    EL index (tail ++ [head]) =
-    EL (SUC index MOD LENGTH (head::tail)) (head::tail)
-Proof
-  rpt strip_tac
-  >> Cases_on `index < LENGTH tail`
-  >- simp[listTheory.EL_APPEND_EQN]
-  >> fs[]
-  >> `index = LENGTH tail` by decide_tac
-  >> simp[listTheory.EL_APPEND_EQN]
-QED
-
-Theorem source_drop1_take1_el:
-  !xs index.
-    index < LENGTH xs ==>
-    EL index (DROP 1 xs ++ TAKE 1 xs) =
-    EL (SUC index MOD LENGTH xs) xs
-Proof
-  Cases_on `xs`
-  >> simp[source_tail_snoc_el]
-QED
-
-Theorem source_rotate_length:
-  !count xs. LENGTH (source_rotate count xs) = LENGTH xs
-Proof
-  Induct
-  >- simp[source_rotate_def]
-  >> gen_tac
-  >> rw[source_rotate_def, arithmeticTheory.FUNPOW_SUC,
-        source_rotate1_length]
-  >> rw[GSYM source_rotate_def]
-QED
-
-Theorem source_rotate1_map:
-  !function xs.
-    source_rotate1 (MAP function xs) =
-    MAP function (source_rotate1 xs)
-Proof
-  Cases_on `xs`
-  >> simp[source_rotate1_def]
-QED
-
-Theorem source_funpow_rotate1_map:
-  !count function xs.
-    FUNPOW source_rotate1 count (MAP function xs) =
-    MAP function (FUNPOW source_rotate1 count xs)
-Proof
-  Induct
-  >> simp[arithmeticTheory.FUNPOW_SUC, source_rotate1_map]
-QED
-
 Theorem source_funpow_rotate1_swap:
   !count xs.
     source_rotate1 (FUNPOW source_rotate1 count xs) =
@@ -3358,12 +2464,6 @@ Proof
   metis_tac[source_funpow_mod_periodic]
 QED
 
-Theorem source_funpow_rotate1_period:
-  !xs. FUNPOW source_rotate1 (LENGTH xs) xs = xs
-Proof
-  simp[GSYM source_rotate_def, source_rotate_period]
-QED
-
 Theorem source_rotate_conv_mod:
   !count xs.
     source_rotate count xs =
@@ -3378,14 +2478,6 @@ Proof
   >- simp[]
   >> qspec_then `h::t` mp_tac source_rotate_period
   >> simp[source_rotate_def]
-QED
-
-Theorem source_rotate_map_bridge:
-  !count function xs.
-    source_rotate count (MAP function xs) =
-    MAP function (source_rotate count xs)
-Proof
-  simp[source_rotate_def, source_funpow_rotate1_map]
 QED
 
 (* Rotating the empty list is the identity however often it is done,
@@ -3552,18 +2644,6 @@ Proof
           combinTheory.o_DEF, listTheory.EL]
 QED
 
-Theorem source_nths_set_subset:
-  !xs indices value.
-    MEM value (source_nths xs indices) ==> MEM value xs
-Proof
-  Induct_on `xs`
-  >- simp[source_nths_recursion]
-  >> rpt gen_tac
-  >> rw[source_nths_recursion]
-  >> first_x_assum drule
-  >> simp[]
-QED
-
 Theorem source_set_nths:
   !xs indices.
     LIST_TO_SET (source_nths xs indices) =
@@ -3655,44 +2735,6 @@ Proof
   simp[]
 QED
 
-Theorem source_map_el_filter_count_mem:
-  !xs predicate value.
-    MEM value
-      (MAP (\index. EL index xs)
-        (FILTER predicate
-          (rich_list$COUNT_LIST (LENGTH xs)))) ==>
-    MEM value xs
-Proof
-  simp[listTheory.MEM_MAP, listTheory.MEM_FILTER,
-       rich_listTheory.MEM_COUNT_LIST]
-  >> metis_tac[listTheory.EL_MEM]
-QED
-
-Theorem source_nths_length_bridge:
-  !xs indices.
-    LENGTH (source_nths xs indices) =
-    CARD {index | index < LENGTH xs /\ index IN indices}
-Proof
-  rpt gen_tac
-  >> rw[source_nths_filter_bridge]
-  >> qabbrev_tac
-       `selected =
-          FILTER (\index. index IN indices)
-            (rich_list$COUNT_LIST (LENGTH xs))`
-  >> `ALL_DISTINCT selected`
-       by simp[Abbr `selected`, listTheory.FILTER_ALL_DISTINCT,
-               rich_listTheory.all_distinct_count_list]
-  >> drule listTheory.ALL_DISTINCT_CARD_LIST_TO_SET
-  >> strip_tac
-  >> fs[Abbr `selected`, listTheory.LIST_TO_SET_FILTER,
-        rich_listTheory.COUNT_LIST_COUNT]
-  >> `indices INTER count (LENGTH xs) =
-      {index | index < LENGTH xs /\ index IN indices}`
-       by (rw[pred_setTheory.EXTENSION, pred_setTheory.IN_COUNT]
-           >> metis_tac[])
-  >> fs[]
-QED
-
 (* The index-list case, from which the general statement below follows. *)
 Theorem source_length_filter_count_index:
   !predicate size.
@@ -3754,53 +2796,6 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_shift_image:
-  !count indices.
-    {index |
-       SUC index IN
-       IMAGE (\value. SUC count + value) indices} =
-    IMAGE (\value. count + value) indices
-Proof
-  rw[pred_setTheory.EXTENSION]
-  >> eq_tac
-  >> rw[]
-  >- (qexists_tac `value`
-      >> fs[]
-      >> decide_tac)
-  >> qexists_tac `value`
-  >> fs[]
-  >> decide_tac
-QED
-
-Theorem source_nths_drop:
-  !count xs indices.
-    source_nths (DROP count xs) indices =
-    source_nths xs (IMAGE (\index. count + index) indices)
-Proof
-  Induct
-  >- simp[source_nths_recursion, pred_setTheory.EXTENSION]
-  >> Cases_on `xs`
-  >> simp[source_nths_recursion, source_shift_image]
-QED
-
-Theorem source_selected_drop_shift:
-  !count xs selected.
-    MAP (\index. EL index (DROP count xs))
-      (FILTER (\index. index IN selected)
-        (rich_list$COUNT_LIST (LENGTH (DROP count xs)))) =
-    MAP (\index. EL index xs)
-      (FILTER
-        (\index.
-           index IN
-             IMAGE (\offset. count + offset)
-               selected)
-        (rich_list$COUNT_LIST (LENGTH xs)))
-Proof
-  rpt gen_tac
-  >> PURE_REWRITE_TAC [GSYM source_nths_filter_bridge]
-  >> simp[source_nths_drop]
-QED
-
 (* Isabelle/HOL src/HOL/List.thy:8287-8321. *)
 Definition source_atMost_def:
   source_atMost le bound = {value | le value bound}
@@ -3837,35 +2832,6 @@ Definition source_atLeastLessThan_def:
   source_atLeastLessThan le lt lower upper =
     {value | le lower value /\ lt value upper}
 End
-
-Theorem source_interval_membership:
-  (!le bound value.
-     value IN source_atMost le bound <=> le value bound) /\
-  (!lt bound value.
-     value IN source_lessThan lt bound <=> lt value bound) /\
-  (!le bound value.
-     value IN source_atLeast le bound <=> le bound value) /\
-  (!lt bound value.
-     value IN source_greaterThan lt bound <=> lt bound value)
-Proof
-  simp[source_atMost_def, source_lessThan_def,
-       source_atLeast_def, source_greaterThan_def]
-QED
-
-Theorem source_bounded_interval_membership:
-  (!le lower upper value.
-     value IN source_atLeastAtMost le lower upper <=>
-     le lower value /\ le value upper) /\
-  (!le lt lower upper value.
-     value IN source_greaterThanAtMost le lt lower upper <=>
-     lt lower value /\ le value upper) /\
-  (!le lt lower upper value.
-     value IN source_atLeastLessThan le lt lower upper <=>
-     le lower value /\ lt value upper)
-Proof
-  simp[source_atLeastAtMost_def, source_greaterThanAtMost_def,
-       source_atLeastLessThan_def]
-QED
 
 (* src/HOL/Set_Interval.thy:198 @ f7e02b7e [atLeastLessThan_iff]. *)
 Theorem source_atLeastLessThan_iff:
@@ -4305,14 +3271,6 @@ Proof
   rw[source_lessThan_def, source_atMost_def, pred_setTheory.EXTENSION]
 QED
 
-Theorem source_at_most_count:
-  !bound.
-    source_atMost ($<=) bound = pred_set$count (SUC bound)
-Proof
-  simp[source_atMost_def, pred_setTheory.count_def,
-       pred_setTheory.EXTENSION]
-QED
-
 Theorem source_sorted_list_of_count:
   !bound.
     source_sorted_list_of_set ($<=) (pred_set$count bound) =
@@ -4340,153 +3298,12 @@ Proof
        listTheory.SNOC_APPEND]
 QED
 
-Theorem source_sorted_list_of_set_at_most_suc:
-  !bound.
-    source_sorted_list_of_set ($<=)
-      (source_atMost ($<=) (SUC bound)) =
-    source_sorted_list_of_set ($<=)
-      (source_atMost ($<=) bound) ++ [SUC bound]
-Proof
-  simp[source_at_most_count,
-       source_sorted_list_of_count,
-       rich_listTheory.COUNT_LIST_SNOC,
-       listTheory.SNOC_APPEND]
-QED
-
-Theorem source_sorted_list_of_set_greater_than_at_most:
-  !lower upper.
-    lower < upper ==>
-    source_sorted_list_of_set ($<=)
-      (source_greaterThanAtMost ($<=) ($<) lower upper) =
-    GENLIST ($+ (SUC lower)) (upper - lower)
-Proof
-  rpt strip_tac
-  >> irule source_sorted_list_of_set_unique
-  >> simp[source_num_weak_linear_order,
-          source_sorted_bridge,
-          sortingTheory.SORTED_GENLIST_PLUS,
-          listTheory.ALL_DISTINCT_GENLIST,
-          listTheory.LIST_TO_SET_GENLIST,
-          source_greaterThanAtMost_def,
-          pred_setTheory.EXTENSION,
-          pred_setTheory.FINITE_COUNT,
-          pred_setTheory.SUBSET_DEF]
-  >> conj_tac
-  >- (irule pred_setTheory.SUBSET_FINITE
-      >> qexists_tac `pred_set$count (SUC upper)`
-      >> simp[pred_setTheory.SUBSET_DEF,
-              pred_setTheory.count_def])
-  >> conj_tac
-  >- (gen_tac
-      >> eq_tac
-      >- (strip_tac >> decide_tac)
-      >> strip_tac
-      >> qexists_tac `x - SUC lower`
-      >> decide_tac)
-  >> irule sortingTheory.SORTED_weaken
-  >> qexists_tac `$<`
-  >> simp[sortingTheory.SORTED_GENLIST_PLUS]
-QED
-
-Theorem source_el_genlist_suc_add:
-  !index lower length.
-    index < length ==>
-    EL index (GENLIST ($+ (SUC lower)) length) =
-    SUC (lower + index)
-Proof
-  simp[listTheory.EL_GENLIST]
-QED
-
-Theorem source_index_bound_positive:
-  !v_index0 v_bound0 : num.
-    v_index0 < v_bound0 ==> 0 < v_bound0
-Proof
-  rpt strip_tac
-  >> decide_tac
-QED
-
-Theorem source_sorted_list_of_set_greater_than_at_most_positive:
-  !v_lower0 v_upper0.
-    0 < v_upper0 - v_lower0 ==>
-    source_sorted_list_of_set ($<=)
-      (source_greaterThanAtMost ($<=) ($<) v_lower0 v_upper0) =
-    GENLIST ($+ (SUC v_lower0)) (v_upper0 - v_lower0)
-Proof
-  rpt strip_tac
-  >> irule source_sorted_list_of_set_greater_than_at_most
-  >> match_mp_tac
-       (iffRL
-         (Q.SPECL [`v_upper0`, `v_lower0`]
-            arithmeticTheory.SUB_LESS_0))
-  >> simp[]
-QED
-
-Theorem source_nth_sorted_list_of_set_greater_than_at_most:
-  !index lower upper.
-    index < upper - lower ==>
-    EL index
-      (source_sorted_list_of_set ($<=)
-        (source_greaterThanAtMost ($<=) ($<) lower upper)) =
-    SUC (lower + index)
-Proof
-  rpt strip_tac
-  >> `lower < upper` by decide_tac
-  >> simp[source_sorted_list_of_set_greater_than_at_most,
-          listTheory.EL_GENLIST]
-QED
-
 (* Isabelle/HOL src/HOL/List.thy:8527-8548. *)
 Definition source_map_filter_def:
   source_map_filter function xs =
     MAP (THE o function)
       (FILTER (\value. function value <> NONE) xs)
 End
-
-Theorem source_map_filter_bridge:
-  (!function. source_map_filter function [] = []) /\
-  (!function head tail.
-     source_map_filter function (head::tail) =
-     case function head of
-       NONE => source_map_filter function tail
-     | SOME value => value::source_map_filter function tail)
-Proof
-  conj_tac
-  >- simp[source_map_filter_def, combinTheory.o_DEF]
-  >> rpt gen_tac
-  >> Cases_on `function head`
-  >> simp[source_map_filter_def, combinTheory.o_DEF]
-QED
-
-Theorem source_mem_map_filter:
-  !function xs value.
-    MEM value (source_map_filter function xs) <=>
-    ?item. MEM item xs /\ function item = SOME value
-Proof
-  gen_tac
-  >> Induct
-  >- simp[source_map_filter_bridge]
-  >> gen_tac
-  >> Cases_on `function h`
-  >> simp[source_map_filter_bridge, RIGHT_AND_OVER_OR,
-          EXISTS_OR_THM, EQ_SYM_EQ]
-QED
-
-Theorem source_map_filter_some_filter:
-  !function predicate xs.
-    MAP
-      (\value.
-         THE
-           (if predicate value then SOME (function value) else NONE))
-      (FILTER predicate xs) =
-    MAP function (FILTER predicate xs)
-Proof
-  rpt gen_tac
-  >> Induct_on `xs`
-  >- simp[combinTheory.o_DEF]
-  >> gen_tac
-  >> Cases_on `predicate h`
-  >> fs[combinTheory.o_DEF]
-QED
 
 (* Isabelle/HOL src/HOL/List.thy:8199-8206, 8673-8694. *)
 Definition source_can_select_def:
@@ -4562,18 +3379,6 @@ Theorem source_these_image_Some_eq:
   !domain. source_these (IMAGE SOME domain) = domain
 Proof
   simp[pred_setTheory.EXTENSION, source_in_these_eq]
-QED
-
-Theorem source_these_list_to_set:
-  !xs.
-    source_these (LIST_TO_SET xs) =
-    LIST_TO_SET (source_map_filter I xs)
-Proof
-  Induct
-  >- simp[source_these_empty, source_map_filter_def]
-  >> Cases_on `h`
-  >> fs[source_these_insert_None, source_these_insert_Some,
-        source_map_filter_def, combinTheory.o_DEF]
 QED
 
 (* src/HOL/Relation.thy:1090 @ f7e02b7e: [Id_on A] is the union over
@@ -4966,18 +3771,6 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_shortlex_length_llex:
-  !relation xs ys.
-    list$SHORTLEX relation xs ys <=>
-    LENGTH xs < LENGTH ys \/
-    (LENGTH xs = LENGTH ys /\ list$LLEX relation xs ys)
-Proof
-  metis_tac[source_shortlex_equal_length,
-            listTheory.LENGTH_LT_SHORTLEX,
-            listTheory.SHORTLEX_LENGTH_LE,
-            arithmeticTheory.LESS_OR_EQ]
-QED
-
 (* Isabelle/HOL src/HOL/List.thy:7283, 7286, 7289 and 7351.  Everything
    Isabelle's ambient context carries about [lex]: two [iff] rules, a
    [simp] rule taking a pair of conses apart, and the irreflexive
@@ -5045,17 +3838,6 @@ Proof
        pairTheory.LEX_DEF_THM]
 QED
 
-Theorem source_lenlex_shortlex:
-  !relation xs ys.
-    source_lenlex relation xs ys <=> list$SHORTLEX relation xs ys
-Proof
-  simp[source_lenlex_conv, source_lex_llex]
-  >> metis_tac[source_shortlex_equal_length,
-                listTheory.LENGTH_LT_SHORTLEX,
-                listTheory.SHORTLEX_LENGTH_LE,
-                arithmeticTheory.LESS_OR_EQ]
-QED
-
 (* Isabelle/HOL src/HOL/List.thy:7242 [lex_transI], which carries no
    attribute there: it is what [lenlex_transI] below is proved from. *)
 Theorem source_lex_transI:
@@ -5115,22 +3897,6 @@ Definition source_asym_def:
     !left right. relation left right ==> ~relation right left
 End
 
-Theorem source_shortlex_asym:
-  !relation.
-    source_asym relation ==>
-    source_asym (list$SHORTLEX relation)
-Proof
-  simp[source_asym_def]
-  >> gen_tac
-  >> strip_tac
-  >> Induct_on `left`
-  >> Cases_on `right`
-  >> simp[listTheory.SHORTLEX_def]
-  >> rpt strip_tac
-  >> TRY decide_tac
-  >> metis_tac[]
-QED
-
 (* Isabelle/HOL src/HOL/Relation.thy:1677 [asym_inv_image],
    src/HOL/Wellfounded.thy:987 [asym_less_than] and
    src/HOL/List.thy:7567 [asym_lex] -- the three facts the source
@@ -5172,18 +3938,6 @@ Theorem source_asym_lex_prod:
 Proof
   simp[source_asym_def, pairTheory.FORALL_PROD, pairTheory.LEX_DEF_THM]
   >> metis_tac[]
-QED
-
-Theorem source_asym_lenlex:
-  !relation.
-    source_asym relation ==>
-    source_asym (source_lenlex relation)
-Proof
-  rpt strip_tac
-  >> simp[source_lenlex_def]
-  >> irule source_asym_inv_image
-  >> irule source_asym_lex_prod
-  >> simp[source_asym_less_than, source_asym_lex]
 QED
 
 (* Isabelle/HOL src/HOL/List.thy:7385.  Unconditional: reflexivity of
@@ -5243,16 +3997,6 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_measures_WF:
-  !functions. relation$WF (source_measures functions)
-Proof
-  simp[source_measures_def]
-  >> rpt strip_tac
-  >> irule relationTheory.WF_inv_image
-  >> irule source_wf_lex
-  >> simp[prim_recTheory.WF_LESS]
-QED
-
 (* Isabelle/HOL src/HOL/List.thy:7954-8275. *)
 Definition source_rel_image_def:
   source_rel_image relation domain =
@@ -5280,27 +4024,6 @@ Definition source_superset_def:
   source_superset xs ys <=>
     LIST_TO_SET ys SUBSET LIST_TO_SET xs
 End
-
-Theorem source_listrel1_subset_LIST_REL:
-  !left_relation right_relation xs ys.
-    (!left right.
-       left_relation left right ==> right_relation left right) ==>
-    relation$reflexive right_relation ==>
-    source_listrel1 left_relation xs ys ==>
-    LIST_REL right_relation xs ys
-Proof
-  rpt strip_tac
-  >> fs[source_listrel1_def]
-  >> irule listTheory.LIST_REL_APPEND_suff
-  >> conj_tac
-  >- (irule listTheory.LIST_REL_APPEND_suff
-      >> conj_tac
-      >- (irule listTheory.LIST_REL_refl
-          >> fs[relationTheory.reflexive_def])
-      >> simp[])
-  >> irule listTheory.LIST_REL_refl
-  >> fs[relationTheory.reflexive_def]
-QED
 
 (* Isabelle/HOL src/HOL/Relation.thy, [refl_on_def].  It carries no
    range condition; [equiv] states [r SUBSET A * A] as a conjunct of
@@ -5420,16 +4143,6 @@ Theorem source_lists_UNIV:
   source_lists UNIV = UNIV
 Proof
   simp[source_lists_def, pred_setTheory.EXTENSION]
-QED
-
-Theorem source_mono_lists:
-  !left right.
-    left SUBSET right ==>
-    source_lists left SUBSET source_lists right
-Proof
-  simp[source_lists_def, pred_setTheory.SUBSET_DEF,
-       listTheory.EVERY_MEM]
-  >> metis_tac[]
 QED
 
 (* Isabelle/HOL src/HOL/List.thy:7831, "Accessible part and
@@ -5604,74 +4317,6 @@ Proof
   >> metis_tac[listTheory.LIST_REL_trans_same]
 QED
 
-Theorem source_every_zip_nth:
-  !relation xs ys.
-    LENGTH xs = LENGTH ys ==>
-    (EVERY (UNCURRY relation) (ZIP (xs,ys)) <=>
-     !index.
-       index < LENGTH xs ==>
-       relation (EL index xs) (EL index ys))
-Proof
-  rpt gen_tac
-  >> strip_tac
-  >> rw[listTheory.EVERY_EL]
-  >> eq_tac
-  >- (rpt strip_tac
-      >> first_x_assum (qspec_then `index` mp_tac)
-      >> impl_tac
-      >- metis_tac[listTheory.LENGTH_ZIP]
-      >> simp[listTheory.EL_ZIP])
-  >> rpt strip_tac
-  >> first_x_assum (qspec_then `n` mp_tac)
-  >> impl_tac
-  >- metis_tac[listTheory.LENGTH_ZIP]
-  >> simp[listTheory.EL_ZIP]
-QED
-
-Theorem source_every_zip_nth_conj:
-  !relation xs ys.
-    (LENGTH xs = LENGTH ys /\
-     EVERY (UNCURRY relation) (ZIP (xs,ys)) <=>
-     LENGTH xs = LENGTH ys /\
-     !index.
-       index < LENGTH xs ==>
-       relation (EL index xs) (EL index ys))
-Proof
-  metis_tac[source_every_zip_nth]
-QED
-
-Theorem source_equiv_LIST_REL:
-  !carrier relation.
-    source_equiv carrier relation ==>
-    source_equiv (source_lists carrier) (LIST_REL relation)
-Proof
-  rpt gen_tac
-  >> strip_tac
-  >> fs[source_equiv_def, source_refl_on_def]
-  >> rw[source_equiv_def, source_refl_on_def]
-  >- (qspecl_then [`carrier`, `relation`, `left`, `right`]
-        mp_tac source_listrel_subset
-      >> simp[source_lists_def]
-      >> metis_tac[])
-  >- (qspecl_then [`carrier`, `relation`, `left`, `right`]
-        mp_tac source_listrel_subset
-      >> simp[source_lists_def]
-      >> metis_tac[])
-  >- (irule
-        (Q.SPECL [`carrier`, `relation`, `value`]
-           source_LIST_REL_refl_on)
-      >> qexists_tac `carrier`
-      >> fs[source_lists_def])
-  >- (fs[relationTheory.symmetric_def]
-      >> rw[relationTheory.symmetric_def]
-      >> eq_tac
-      >> metis_tac[listTheory.LIST_REL_sym])
-  >> fs[relationTheory.transitive_def]
-  >> rw[relationTheory.transitive_def]
-  >> irule listTheory.LIST_REL_trans_same
-  >> metis_tac[]
-QED
-
 (* src/HOL/BNF_Def.thy:27 @ f7e02b7e: [rel_fun_def], the relator
    itself, as the source defines it; HOL4's is transfer's [===>]. *)
 Theorem source_rel_fun_def:
@@ -5693,20 +4338,6 @@ Theorem source_rel_set_def:
        (!y. y IN right ==> ?x. x IN left /\ relation x y))
 Proof
   simp[FUN_EQ_THM, listTheory.SET_REL_THM]
-QED
-
-(* Isabelle/HOL src/HOL/List.thy:8999-9003. *)
-Theorem source_set_Cons_transfer:
-  !relation.
-    (list$SET_REL relation ===>
-      list$SET_REL (LIST_REL relation) ===>
-      list$SET_REL (LIST_REL relation))
-      source_set_Cons source_set_Cons
-Proof
-  simp[transferTheory.FUN_REL_def, listTheory.SET_REL_THM,
-       source_set_Cons_def]
-  >> rpt strip_tac
-  >> metis_tac[listTheory.LIST_REL_CONS1]
 QED
 
 (* Isabelle/HOL src/HOL/List.thy:8709-8711. *)
@@ -5738,36 +4369,6 @@ Proof
   >> simp[]
 QED
 
-Theorem source_wf_list_set:
-  !pairs.
-    relation$WF
-      (set_relation$reln_to_rel (LIST_TO_SET pairs)) <=>
-    set_relation$acyclic (LIST_TO_SET pairs)
-Proof
-  gen_tac
-  >> eq_tac
-  >- metis_tac[set_relationTheory.WF_acyclic]
-  >> strip_tac
-  >> irule set_relationTheory.acyclic_WF
-  >> conj_tac
-  >- simp[]
-  >> qexists_tac
-       `IMAGE FST (LIST_TO_SET pairs) UNION
-        IMAGE SND (LIST_TO_SET pairs)`
-  >> simp[set_relationTheory.domain_def,
-          set_relationTheory.range_def,
-          pred_setTheory.SUBSET_DEF]
-  >> conj_tac
-  >- (rpt strip_tac
-      >> disj1_tac
-      >> qexists_tac `(x,y)`
-      >> simp[])
-  >> rpt strip_tac
-  >> disj2_tac
-  >> qexists_tac `(x',x)`
-  >> simp[]
-QED
-
 (* Isabelle/HOL src/HOL/List.thy:7052-7055. *)
 Definition source_trans_list_step_def:
   source_trans_list_step pairs =
@@ -5778,45 +4379,6 @@ Definition source_trans_list_step_def:
              (FILTER (\right. SND left = FST right) pairs))
         pairs)
 End
-
-Theorem source_trans_list_step_member:
-  !pairs left right.
-    MEM (left,right) (source_trans_list_step pairs) ==>
-    ?middle. MEM (left,middle) pairs /\ MEM (middle,right) pairs
-Proof
-  simp[source_trans_list_step_def, listTheory.MEM_FLAT,
-       listTheory.MEM_MAP, listTheory.MEM_FILTER, PULL_EXISTS]
-  >> rpt strip_tac
-  >> qexists_tac `SND left'`
-  >> Cases_on `left'`
-  >> Cases_on `right'`
-  >> fs[]
-QED
-
-Theorem source_tc_two_step:
-  !pairs left middle right.
-    MEM (left,middle) pairs ==>
-    MEM (middle,right) pairs ==>
-    (left,right) IN
-      set_relation$transitive_closure (LIST_TO_SET pairs)
-Proof
-  metis_tac[set_relationTheory.tc_rules]
-QED
-
-Theorem source_trans_list_step_subset_tc:
-  !pairs.
-    LIST_TO_SET (source_trans_list_step pairs) SUBSET
-    set_relation$transitive_closure (LIST_TO_SET pairs)
-Proof
-  simp[source_trans_list_step_def, pred_setTheory.SUBSET_DEF,
-       listTheory.MEM_FLAT, listTheory.MEM_MAP,
-       listTheory.MEM_FILTER, PULL_EXISTS]
-  >> rpt strip_tac
-  >> Cases_on `left`
-  >> Cases_on `right`
-  >> fs[]
-  >> metis_tac[set_relationTheory.tc_rules]
-QED
 
 (* Isabelle/HOL src/HOL/List.thy:313-318.  The source introduces
    [shuffles] by a [function] and proves its termination in the same
@@ -5925,93 +4487,11 @@ Proof
   >> metis_tac[pred_setTheory.EXTENSION]
 QED
 
-Theorem source_subseqs_powset_member:
-  !xs subset.
-    subset IN IMAGE LIST_TO_SET (LIST_TO_SET (source_subseqs xs)) <=>
-    subset SUBSET LIST_TO_SET xs
-Proof
-  metis_tac[source_subseqs_powset, pred_setTheory.IN_POW]
-QED
-
 Theorem source_length_subseqs:
   !xs. LENGTH (source_subseqs xs) = 2 EXP LENGTH xs
 Proof
   Induct
   >> simp[source_subseqs_def, arithmeticTheory.EXP]
-QED
-
-Theorem source_all_distinct_card:
-  !xs.
-    ALL_DISTINCT xs <=> CARD (LIST_TO_SET xs) = LENGTH xs
-Proof
-  metis_tac[listTheory.ALL_DISTINCT_CARD_LIST_TO_SET,
-            listTheory.CARD_LIST_TO_SET_ALL_DISTINCT]
-QED
-
-Theorem source_all_distinct_subseq_sets:
-  !xs.
-    ALL_DISTINCT xs ==>
-    ALL_DISTINCT (MAP LIST_TO_SET (source_subseqs xs))
-Proof
-  Induct
-  >- simp[source_subseqs_def]
-  >> simp[source_subseqs_def]
-  >> rpt strip_tac
-  >> simp[listTheory.ALL_DISTINCT_APPEND]
-  >> conj_tac
-  >- (`MAP LIST_TO_SET
-         (MAP (CONS h) (source_subseqs xs)) =
-       MAP (pred_set$INSERT h)
-         (MAP LIST_TO_SET (source_subseqs xs))` by
-        simp[listTheory.MAP_MAP_o, combinTheory.o_DEF]
-      >> pop_assum SUBST1_TAC
-      >> irule listTheory.ALL_DISTINCT_MAP_INJ
-      >> conj_tac
-      >- (rpt strip_tac
-          >> fs[listTheory.MEM_MAP]
-          >> `h NOTIN x /\ h NOTIN y` by
-               metis_tac[source_subseqs_member_subset,
-                          pred_setTheory.SUBSET_DEF]
-          >> fs[pred_setTheory.EXTENSION]
-          >> metis_tac[])
-      >> metis_tac[])
-  >> simp[listTheory.MEM_MAP]
-  >> rpt strip_tac
-  >> `h NOTIN LIST_TO_SET y` by
-       metis_tac[source_subseqs_member_subset,
-                  pred_setTheory.SUBSET_DEF]
-  >> fs[pred_setTheory.EXTENSION]
-  >> metis_tac[]
-QED
-
-Theorem source_upto_split2:
-  !i j k. i <= j ==> j <= k ==>
-    source_upto i k =
-    source_upto i j ++ source_upto (j + 1) k
-Proof
-  rpt strip_tac
-  >> Cases_on `j = k`
-  >- (`source_upto (j + 1) k = []` by
-        (irule source_upto_empty >> intLib.ARITH_TAC)
-      >> fs[])
-  >> `i <= j + 1` by intLib.ARITH_TAC
-  >> `j + 1 <= k` by intLib.ARITH_TAC
-  >> `j + 1 - 1 = j` by intLib.ARITH_TAC
-  >> metis_tac[source_upto_split1]
-QED
-
-Theorem source_upto_split3:
-  !i j k. i <= j ==> j <= k ==>
-    source_upto i k =
-    source_upto i (j - 1) ++ j :: source_upto (j + 1) k
-Proof
-  rpt strip_tac
-  >> `source_upto i k =
-      source_upto i (j - 1) ++ source_upto j k` by
-       metis_tac[source_upto_split1]
-  >> `source_upto j k = j :: source_upto (j + 1) k` by
-       metis_tac[source_upto_rec1]
-  >> metis_tac[]
 QED
 
 Definition source_upto_aux_def:
@@ -6029,32 +4509,6 @@ End
 Definition source_unit_lt_def:
   source_unit_lt (_ : unit) (_ : unit) = F
 End
-
-Theorem source_unit_le_bridge:
-  !u v : unit. source_unit_le u v <=> T
-Proof
-  simp[source_unit_le_def]
-QED
-
-Theorem source_unit_lt_bridge:
-  !u v : unit. source_unit_lt u v <=> F
-Proof
-  simp[source_unit_lt_def]
-QED
-
-Theorem source_unit_le_unique:
-  !relation : unit -> unit -> bool.
-    (!u. relation u u) ==> relation = source_unit_le
-Proof
-  simp[FUN_EQ_THM, oneTheory.FORALL_ONE, source_unit_le_def]
-QED
-
-Theorem source_unit_lt_unique:
-  !relation : unit -> unit -> bool.
-    (!u. ~relation u u) ==> relation = source_unit_lt
-Proof
-  simp[FUN_EQ_THM, oneTheory.FORALL_ONE, source_unit_lt_def]
-QED
 
 (* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
    src/HOL/Set.thy:456-473 and 967-975.  Isabelle's [=simp=>]
@@ -6138,29 +4592,6 @@ Definition source_set_bind_def:
   source_set_bind (set : 'a set) (function : 'a -> 'b set) =
     \x. ?part. part IN IMAGE function set /\ x IN part
 End
-
-Theorem source_ball_bridge:
-  !set predicate.
-    source_ball set predicate <=>
-    !x. x IN set ==> predicate x
-Proof
-  simp[source_ball_def]
-QED
-
-Theorem source_bex_bridge:
-  !set predicate.
-    source_bex set predicate <=>
-    ?x. x IN set /\ predicate x
-Proof
-  rw[source_bex_def]
-  >> metis_tac[]
-QED
-
-Theorem source_image_bridge:
-  !function set. source_image function set = IMAGE function set
-Proof
-  simp[source_image_alias_def]
-QED
 
 Theorem source_ball_cong_simp:
   !left right predicate predicate'.
@@ -6259,14 +4690,6 @@ End
 Theorem source_horner8_bound:
   !b0 b1 b2 b3 b4 b5 b6 b7.
     source_horner8 b0 b1 b2 b3 b4 b5 b6 b7 < 256
-Proof
-  rpt Cases
-  >> simp[source_horner8_def, source_bool_num_def]
-QED
-
-Theorem source_horner7_bound:
-  !b0 b1 b2 b3 b4 b5 b6.
-    source_horner8 b0 b1 b2 b3 b4 b5 b6 F < 128
 Proof
   rpt Cases
   >> simp[source_horner8_def, source_bool_num_def]
@@ -6481,14 +4904,6 @@ Definition source_ascii_of_def:
   source_ascii_of character = CHR (ORD character MOD 128)
 End
 
-Theorem source_of_char_Char:
-  !b0 b1 b2 b3 b4 b5 b6 b7.
-    source_of_char (source_Char b0 b1 b2 b3 b4 b5 b6 b7) =
-    source_horner8 b0 b1 b2 b3 b4 b5 b6 b7
-Proof
-  simp[source_of_char_def, source_Char_def, source_horner8_bound]
-QED
-
 Theorem source_char_roundtrip:
   !character. source_char_of (source_of_char character) = character
 Proof
@@ -6503,33 +4918,6 @@ Proof
        stringTheory.ORD_CHR_RWT, arithmeticTheory.MOD_LESS]
 QED
 
-Theorem source_char_of_take_bit_eq:
-  !width number.
-    8 <= width ==>
-    source_char_of (source_take_bit width number) =
-    source_char_of number
-Proof
-  rw[source_char_of_mod, source_take_bit_def]
-  >> fs[arithmeticTheory.LESS_EQ_EXISTS]
-  >> simp[arithmeticTheory.EXP_ADD, arithmeticTheory.MOD_MULT_MOD]
-QED
-
-Theorem source_take_bit_mod_256:
-  !width number.
-    8 <= width ==>
-    source_take_bit width number MOD 256 = number MOD 256
-Proof
-  rw[source_take_bit_def]
-  >> fs[arithmeticTheory.LESS_EQ_EXISTS]
-  >> simp[arithmeticTheory.EXP_ADD, arithmeticTheory.MOD_MULT_MOD]
-QED
-
-Theorem source_char_of_comp_of_char:
-  source_char_of o source_of_char = I
-Proof
-  simp[FUN_EQ_THM, source_char_roundtrip]
-QED
-
 Theorem source_of_char_eqI:
   !left right.
     source_of_char left = source_of_char right ==> left = right
@@ -6537,39 +4925,9 @@ Proof
   simp[source_of_char_def, stringTheory.ORD_11]
 QED
 
-Theorem source_char_eq_by_ord:
-  !left right : char. ORD left = ORD right ==> left = right
-Proof
-  simp[stringTheory.ORD_11]
-QED
-
-Theorem source_of_char_eq_iff:
-  !left right.
-    source_of_char left = source_of_char right <=> left = right
-Proof
-  simp[source_of_char_def, stringTheory.ORD_11]
-QED
-
-Theorem source_char_of_eq_iff:
-  !number character.
-    source_char_of number = character <=>
-    source_take_bit 8 number = source_of_char character
-Proof
-  simp[source_char_of_mod, source_take_bit_def, source_of_char_def,
-       GSYM stringTheory.ORD_11, stringTheory.ORD_CHR_RWT,
-       arithmeticTheory.MOD_LESS]
-QED
-
 Definition source_of_nat_def:
   source_of_nat number = number
 End
-
-Theorem source_char_of_nat:
-  !number.
-    source_char_of (source_of_nat number) = source_char_of number
-Proof
-  simp[source_of_nat_def]
-QED
 
 Theorem source_ascii_of_bound:
   !character. ORD (source_ascii_of character) < 128
@@ -6791,36 +5149,11 @@ Definition source_Literal_prime_def:
   source_Literal_prime = source_Literal
 End
 
-Theorem source_Literal_code_computation_unfold:
-  source_Literal = source_Literal_prime
-Proof
-  simp[source_Literal_prime_def]
-QED
-
 Definition source_literal_append_def:
   source_literal_append left right =
     source_literal_abs
       (source_literal_explode left ++ source_literal_explode right)
 End
-
-Theorem source_literal_append_valid:
-  !left right.
-    source_literal_valid
-      (source_literal_explode left ++ source_literal_explode right)
-Proof
-  rw[source_literal_valid_def]
-  >> metis_tac[source_literal_explode_valid,
-               source_literal_valid_def]
-QED
-
-Theorem source_literal_explode_append:
-  !left right.
-    source_literal_explode (source_literal_append left right) =
-    source_literal_explode left ++ source_literal_explode right
-Proof
-  simp[source_literal_append_def, source_literal_explode_abs,
-       source_literal_append_valid]
-QED
 
 (* src/HOL/Parity.thy:720 [div_mult2_numeral_eq] is stated for every
    euclidean semiring with numerals; its num instance is arithmetic's
@@ -6938,200 +5271,11 @@ Definition source_integer_of_char_def:
   source_integer_of_char character = &(source_of_char character)
 End
 
-Theorem source_integer_low_bit:
-  !number : int.
-    &source_bool_num (number % 2 = 1) = number % 2
-Proof
-  gen_tac
-  >> `0 <= number % 2 /\ number % 2 < (2 : int)`
-       by (mp_tac (Q.SPECL [`number`, `2`]
-             integerTheory.INT_MOD_BOUNDS)
-           >> simp[])
-  >> `number % 2 = 0 \/ number % 2 = 1`
-       by intLib.COOPER_TAC
-  >> fs[source_bool_num_def]
-QED
-
-Theorem source_integer_division_two:
-  !number : int.
-    number = (number / 2) * 2 + number % 2 /\
-    0 <= number % 2 /\ number % 2 < 2
-Proof
-  gen_tac
-  >> mp_tac (Q.SPEC `2` integerTheory.INT_DIVISION)
-  >> simp[]
-QED
-
-Theorem source_integer_remainder_two_bounds:
-  !number : int. 0 <= number % 2 /\ number % 2 < 2
-Proof
-  simp[source_integer_division_two]
-QED
-
 Definition source_int_horner8_def:
   source_int_horner8 r0 r1 r2 r3 r4 r5 r6 r7 =
     r0 + 2 * (r1 + 2 * (r2 + 2 * (r3 + 2 *
       (r4 + 2 * (r5 + 2 * (r6 + 2 * r7))))))
 End
-
-Theorem source_horner8_int:
-  !b0 b1 b2 b3 b4 b5 b6 b7.
-    &source_horner8 b0 b1 b2 b3 b4 b5 b6 b7 =
-    source_int_horner8
-      (&source_bool_num b0) (&source_bool_num b1)
-      (&source_bool_num b2) (&source_bool_num b3)
-      (&source_bool_num b4) (&source_bool_num b5)
-      (&source_bool_num b6) (&source_bool_num b7)
-Proof
-  rpt Cases
-  >> simp[source_horner8_def, source_int_horner8_def,
-          source_bool_num_def]
-QED
-
-Theorem source_int_horner8_bounds:
-  !r0 r1 r2 r3 r4 r5 r6 r7 : int.
-    0 <= r0 /\ r0 < 2 ==>
-    0 <= r1 /\ r1 < 2 ==>
-    0 <= r2 /\ r2 < 2 ==>
-    0 <= r3 /\ r3 < 2 ==>
-    0 <= r4 /\ r4 < 2 ==>
-    0 <= r5 /\ r5 < 2 ==>
-    0 <= r6 /\ r6 < 2 ==>
-    0 <= r7 /\ r7 < 2 ==>
-    0 <= source_int_horner8 r0 r1 r2 r3 r4 r5 r6 r7 /\
-    source_int_horner8 r0 r1 r2 r3 r4 r5 r6 r7 < 256
-Proof
-  rpt strip_tac
-  >> simp[source_int_horner8_def]
-  >> intLib.COOPER_TAC
-QED
-
-Theorem source_integer_eight_step:
-  !number q1 q2 q3 q4 q5 q6 q7 q8 r0 r1 r2 r3 r4 r5 r6 r7 : int.
-    number = q1 * 2 + r0 ==>
-    q1 = q2 * 2 + r1 ==>
-    q2 = q3 * 2 + r2 ==>
-    q3 = q4 * 2 + r3 ==>
-    q4 = q5 * 2 + r4 ==>
-    q5 = q6 * 2 + r5 ==>
-    q6 = q7 * 2 + r6 ==>
-    q7 = q8 * 2 + r7 ==>
-    number = q8 * 256 +
-      source_int_horner8 r0 r1 r2 r3 r4 r5 r6 r7
-Proof
-  rpt strip_tac
-  >> fs[]
-  >> simp[source_int_horner8_def]
-  >> intLib.INT_RING_TAC
-QED
-
-Theorem source_integer_eight_bit_expansion:
-  !number : int.
-    number =
-    (number / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2) * 256 +
-    source_int_horner8
-      (number % 2) ((number / 2) % 2)
-      ((number / 2 / 2) % 2) ((number / 2 / 2 / 2) % 2)
-      ((number / 2 / 2 / 2 / 2) % 2)
-      ((number / 2 / 2 / 2 / 2 / 2) % 2)
-      ((number / 2 / 2 / 2 / 2 / 2 / 2) % 2)
-      ((number / 2 / 2 / 2 / 2 / 2 / 2 / 2) % 2)
-Proof
-  gen_tac
-  >> irule
-       (Q.SPECL
-          [`number`,
-           `number / 2`, `number / 2 / 2`,
-           `number / 2 / 2 / 2`,
-           `number / 2 / 2 / 2 / 2`,
-           `number / 2 / 2 / 2 / 2 / 2`,
-           `number / 2 / 2 / 2 / 2 / 2 / 2`,
-           `number / 2 / 2 / 2 / 2 / 2 / 2 / 2`,
-           `number / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2`,
-           `number % 2`, `(number / 2) % 2`,
-           `(number / 2 / 2) % 2`,
-           `(number / 2 / 2 / 2) % 2`,
-           `(number / 2 / 2 / 2 / 2) % 2`,
-           `(number / 2 / 2 / 2 / 2 / 2) % 2`,
-           `(number / 2 / 2 / 2 / 2 / 2 / 2) % 2`,
-           `(number / 2 / 2 / 2 / 2 / 2 / 2 / 2) % 2`]
-          source_integer_eight_step)
-  >> simp[source_integer_division_two]
-QED
-
-Theorem source_integer_mod_256_horner:
-  !number : int.
-    number % 256 =
-    source_int_horner8
-      (number % 2) ((number / 2) % 2)
-      ((number / 2 / 2) % 2) ((number / 2 / 2 / 2) % 2)
-      ((number / 2 / 2 / 2 / 2) % 2)
-      ((number / 2 / 2 / 2 / 2 / 2) % 2)
-      ((number / 2 / 2 / 2 / 2 / 2 / 2) % 2)
-      ((number / 2 / 2 / 2 / 2 / 2 / 2 / 2) % 2)
-Proof
-  gen_tac
-  >> irule integerTheory.INT_MOD_UNIQUE
-  >> qexists_tac
-       `number / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2`
-  >> simp[]
-  >> conj_tac
-  >- simp[source_integer_eight_bit_expansion]
-  >> irule source_int_horner8_bounds
-  >> simp[source_integer_remainder_two_bounds]
-QED
-
-Theorem source_num_mod_256_horner:
-  !number : int.
-    Num (number % 256) =
-    source_horner8
-      (number % 2 = 1) ((number / 2) % 2 = 1)
-      ((number / 2 / 2) % 2 = 1)
-      ((number / 2 / 2 / 2) % 2 = 1)
-      ((number / 2 / 2 / 2 / 2) % 2 = 1)
-      ((number / 2 / 2 / 2 / 2 / 2) % 2 = 1)
-      ((number / 2 / 2 / 2 / 2 / 2 / 2) % 2 = 1)
-      ((number / 2 / 2 / 2 / 2 / 2 / 2 / 2) % 2 = 1)
-Proof
-  gen_tac
-  >> SIMP_TAC bool_ss [GSYM integerTheory.INT_INJ]
-  >> `0 <= number % 256`
-       by (mp_tac (Q.SPECL [`number`, `256`]
-             integerTheory.INT_MOD_BOUNDS)
-           >> simp[])
-  >> `&Num (number % 256) = number % 256`
-       by metis_tac[integerTheory.INT_OF_NUM]
-  >> pop_assum (fn theorem => ONCE_REWRITE_TAC [theorem])
-  >> simp[source_horner8_int, source_integer_low_bit,
-          source_integer_mod_256_horner]
-QED
-
-Theorem source_char_of_integer_mod:
-  !number. source_char_of_integer number = CHR (Num (number % 256))
-Proof
-  simp[source_char_of_integer_def, source_char_of_int_def,
-       source_Char_def, source_int_bit_def, source_num_mod_256_horner,
-       source_div_mult2_numeral_eq_int]
-QED
-
-Theorem source_integer_of_char_code:
-  !b0 b1 b2 b3 b4 b5 b6 b7.
-    source_integer_of_char
-      (source_Char b0 b1 b2 b3 b4 b5 b6 b7) =
-    &source_horner8 b0 b1 b2 b3 b4 b5 b6 b7
-Proof
-  simp[source_integer_of_char_def, source_of_char_def, source_Char_def,
-       source_horner8_bound, stringTheory.ORD_CHR_RWT]
-QED
-
-Theorem source_char_of_integer_of_char:
-  !character.
-    source_char_of_integer (&source_of_char character) = character
-Proof
-  simp[source_char_of_integer_mod, source_of_char_def,
-       integerTheory.INT_MOD, arithmeticTheory.LESS_MOD,
-       stringTheory.ORD_BOUND, stringTheory.CHR_ORD]
-QED
 
 Definition source_literal_asciis_def:
   source_literal_asciis literal =
@@ -7143,78 +5287,6 @@ Definition source_literal_of_asciis_def:
     source_literal_abs
       (MAP (source_ascii_of o source_char_of_integer) numbers)
 End
-
-Theorem source_literal_of_asciis_valid:
-  !numbers.
-    source_literal_valid
-      (MAP (source_ascii_of o source_char_of_integer) numbers)
-Proof
-  simp[source_literal_valid_def, listTheory.EVERY_MAP,
-       source_ascii_of_bound]
-QED
-
-Theorem source_literal_explode_bound:
-  !literal character.
-    MEM character (source_literal_explode literal) ==>
-    ORD character < 128
-Proof
-  rpt strip_tac
-  >> mp_tac (SPEC ``literal : source_literal``
-       source_literal_explode_valid)
-  >> simp[source_literal_valid_def, listTheory.EVERY_MEM]
-  >> metis_tac[]
-QED
-
-Theorem source_literal_character_code_roundtrip:
-  !character.
-    ORD character < 128 ==>
-    source_ascii_of
-      (source_char_of_integer (source_integer_of_char character)) =
-    character
-Proof
-  simp[source_integer_of_char_def,
-       source_char_of_integer_of_char, source_ascii_of_idem]
-QED
-
-Theorem source_literal_roundtrip_map_valid:
-  !literal.
-    source_literal_valid
-      (MAP
-        (source_ascii_of o source_char_of_integer o
-         source_integer_of_char)
-        (source_literal_explode literal))
-Proof
-  simp[source_literal_valid_def, listTheory.EVERY_MAP,
-       source_ascii_of_bound]
-QED
-
-Theorem source_literal_roundtrip_map:
-  !characters.
-    source_literal_valid characters ==>
-    MAP
-      (source_ascii_of o source_char_of_integer o
-       source_integer_of_char)
-      characters = characters
-Proof
-  Induct
-  >> simp[source_literal_valid_def,
-          source_literal_character_code_roundtrip]
-QED
-
-Theorem source_literal_of_asciis_asciis:
-  !literal.
-    source_literal_of_asciis (source_literal_asciis literal) = literal
-Proof
-  gen_tac
-  >> rw[GSYM source_literal_explode_11,
-        source_literal_of_asciis_def, source_literal_asciis_def]
-  >> rw[source_literal_explode_abs,
-        source_literal_of_asciis_valid,
-        source_literal_roundtrip_map_valid]
-  >> simp[listTheory.MAP_MAP_o]
-  >> irule source_literal_roundtrip_map
-  >> simp[source_literal_explode_valid]
-QED
 
 (* Isabelle/HOL src/HOL/String.thy:914-921.  Code.abort has this
    ordinary logical meaning; the target-language exception hook is not
@@ -7243,33 +5315,6 @@ Definition source_last_def:
     if tail = [] then head else source_last tail
 End
 
-Theorem source_hd_nonempty:
-  !items : 'a list.
-    items <> [] ==> source_hd items = HD items
-Proof
-  Cases >> simp[source_hd_def]
-QED
-
-Theorem source_last_nonempty:
-  !items : 'a list.
-    items <> [] ==> source_last items = LAST items
-Proof
-  Induct >> simp[source_last_def, listTheory.LAST_DEF]
-QED
-
-Theorem source_hd_nil_eq_last_nil:
-  source_hd ([] : 'a list) = source_last []
-Proof
-  simp[source_hd_def, source_last_def]
-QED
-
-Theorem source_set_empty_abort:
-  !function.
-    function (LIST_TO_SET []) = source_abort_empty_set function
-Proof
-  simp[source_abort_empty_set_def]
-QED
-
 (* Isabelle/HOL src/HOL/List.thy:994-1011. *)
 Theorem source_hd_append:
   !xs ys : 'a list.
@@ -7287,18 +5332,6 @@ Proof
   >> simp[listTheory.LAST_APPEND_CONS]
 QED
 
-Theorem source_front_append:
-  !xs ys : 'a list.
-    FRONT (xs ++ ys) = if ys = [] then FRONT xs else xs ++ FRONT ys
-Proof
-  Cases_on `ys` THENL
-    [simp[],
-     REWRITE_TAC [listTheory.NOT_CONS_NIL, boolTheory.COND_CLAUSES]
-     >> MATCH_ACCEPT_TAC
-          (Q.SPECL [`xs : 'a list`, `t : 'a list`, `h : 'a`]
-             rich_listTheory.FRONT_APPEND)]
-QED
-
 Theorem source_mem_front:
   !value (items : 'a list).
     MEM value (FRONT items) ==> MEM value items
@@ -7313,62 +5346,6 @@ Theorem source_front_by_take:
 Proof
   Cases_on `items`
   >> simp[rich_listTheory.FRONT_BY_TAKE]
-QED
-
-Theorem source_lt_length_take:
-  !index limit (items : 'a list).
-    index < LENGTH (TAKE limit items) <=>
-    index < limit /\ index < LENGTH items
-Proof
-  rpt gen_tac
-  >> Cases_on `limit <= LENGTH items`
-  >> fs[listTheory.LENGTH_TAKE_EQ]
-  >> Omega.OMEGA_TAC
-QED
-
-Theorem source_lt_length_drop:
-  !index limit (items : 'a list).
-    index < LENGTH (DROP limit items) <=>
-    index + limit < LENGTH items
-Proof
-  rw[listTheory.LENGTH_DROP]
-  >> Omega.OMEGA_TAC
-QED
-
-Theorem source_less_not_ge:
-  !left right : num.
-    left < right ==> ~(right <= left)
-Proof
-  Omega.OMEGA_TAC
-QED
-
-Theorem source_not_add_less_left:
-  !left right : num.
-    ~(left + right < left)
-Proof
-  Omega.OMEGA_TAC
-QED
-
-Theorem source_dropWhile_nonempty:
-  !predicate (items : 'a list).
-    EXISTS ($~ o predicate) items ==>
-    dropWhile predicate items <> []
-Proof
-  REWRITE_TAC
-    [listTheory.dropWhile_eq_nil, listTheory.EVERY_NOT_EXISTS,
-     combinTheory.o_DEF]
-QED
-
-Theorem source_last_suffix:
-  !whole suffix : 'a list.
-    IS_SUFFIX whole suffix ==>
-    suffix <> [] ==>
-    LAST suffix = LAST whole
-Proof
-  rw[rich_listTheory.IS_SUFFIX_APPEND]
-  >> ONCE_REWRITE_TAC[boolTheory.EQ_SYM_EQ]
-  >> irule rich_listTheory.LAST_APPEND_NOT_NIL
-  >> FIRST_ASSUM ACCEPT_TAC
 QED
 
 Theorem source_zip_map_fst_snd:
@@ -7390,14 +5367,6 @@ Proof
           rich_listTheory.LIST_ELEM_COUNT_MEM]
 QED
 
-Theorem source_length_nub_card:
-  !items : 'a list.
-    LENGTH (nub items) = CARD (LIST_TO_SET items)
-Proof
-  ONCE_REWRITE_TAC[boolTheory.EQ_SYM_EQ]
-  >> MATCH_ACCEPT_TAC listTheory.CARD_LIST_TO_SET_EQN
-QED
-
 (* src/HOL/List.thy @ f7e02b7e states [takeWhile] as the primrec that
    keeps a head its predicate holds of and stops at the first it does
    not, which is HOL4's [takeWhile_def] clause for clause.  Naming
@@ -7408,26 +5377,6 @@ QED
 Definition source_takeWhile_def[simp]:
   source_takeWhile = takeWhile
 End
-
-Theorem source_takeWhile_all:
-  !predicate (items : 'a list).
-    EVERY predicate items ==>
-    takeWhile predicate items = items
-Proof
-  gen_tac
-  >> Induct
-  >> simp[listTheory.takeWhile_def]
-QED
-
-Theorem source_takeWhile_none:
-  !predicate (items : 'a list).
-    EVERY ($~ o predicate) items ==>
-    takeWhile predicate items = []
-Proof
-  gen_tac
-  >> Cases
-  >> simp[listTheory.takeWhile_def, combinTheory.o_DEF]
-QED
 
 (* src/HOL/List.thy: set_takeWhileD.  HOL4 states the two conclusions
    apart, and neither half has the shape of the destruction rule the
@@ -7542,39 +5491,6 @@ Proof
   metis_tac[listTheory.dropWhile_APPEND_EVERY]
 QED
 
-Theorem source_list_rel_all_mem_aux:
-  (!left right.
-     relation left right ==>
-     (left_predicate left <=> right_predicate right)) ==>
-  !left_items right_items.
-    LIST_REL relation left_items right_items ==>
-    ((!item. MEM item left_items ==> left_predicate item) <=>
-     !item. MEM item right_items ==> right_predicate item)
-Proof
-  strip_tac
-  >> Induct_on `LIST_REL`
-  >> simp[]
-  >> metis_tac[]
-QED
-
-Theorem source_list_rel_all_mem:
-  !relation left_items right_items.
-    LIST_REL relation left_items right_items ==>
-    !left_predicate right_predicate.
-    (!left right.
-       relation left right ==>
-       (left_predicate left <=> right_predicate right)) ==>
-    ((!item. MEM item left_items ==> left_predicate item) <=>
-     !item. MEM item right_items ==> right_predicate item)
-Proof
-  rpt gen_tac
-  >> strip_tac
-  >> rpt gen_tac
-  >> strip_tac
-  >> irule source_list_rel_all_mem_aux
-  >> metis_tac[]
-QED
-
 (* Isabelle/HOL src/HOL/Fun.thy:840 [fun_upd], a plain definition, and
    the whole of a maplet: src/HOL/Map.thy:74 makes [m(a |-> b)] syntax
    for it.  It is a constant there -- a method reaches its body only by
@@ -7644,48 +5560,6 @@ Proof
   >> simp[]
 QED
 
-Theorem source_option_overlay_assoc:
-  !first second third.
-    option_CASE (option_CASE first second SOME) third SOME =
-    option_CASE first (option_CASE second third SOME) SOME
-Proof
-  Cases
-  >> simp[]
-QED
-
-Theorem source_option_overlay_not_none:
-  !left right.
-    (option_CASE right left SOME <> NONE <=>
-     right <> NONE \/ left <> NONE)
-Proof
-  Cases_on `right`
-  >> Cases_on `left`
-  >> simp[]
-QED
-
-Theorem source_map_upds_cons_pointwise:
-  !function head_key tail_keys head_value tail_values key.
-    option_CASE
-      (source_alookup
-        (REVERSE
-          (ZIP
-            (head_key::tail_keys, head_value::tail_values))) key)
-      (function key) SOME =
-    option_CASE
-      (source_alookup
-        (REVERSE (ZIP (tail_keys, tail_values))) key)
-      (if key = head_key then SOME head_value else function key) SOME
-Proof
-  rpt gen_tac
-  >> simp[listTheory.ZIP_def, listTheory.REVERSE_DEF,
-          source_alookup_append, source_alookup_def]
-  >> Cases_on
-       `source_alookup
-          (REVERSE (ZIP (tail_keys, tail_values))) key`
-  >> Cases_on `key = head_key`
-  >> simp[]
-QED
-
 Theorem source_alookup_some_mem:
   !pairs key value.
     source_alookup pairs key = SOME value ==>
@@ -7713,60 +5587,6 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_mem_fst:
-  !pairs key value.
-    MEM (key,value) pairs ==>
-    MEM key (MAP FST pairs)
-Proof
-  rpt gen_tac
-  >> Induct_on `pairs`
-  >- simp[]
-  >> gen_tac
-  >> Cases_on `h`
-  >> simp[]
-  >> metis_tac[]
-QED
-
-Theorem source_distinct_keys_unique:
-  !pairs key left right.
-    ALL_DISTINCT (MAP FST pairs) /\
-    MEM (key,left) pairs /\ MEM (key,right) pairs ==>
-    left = right
-Proof
-  rpt gen_tac
-  >> Induct_on `pairs`
-  >- simp[]
-  >> Cases_on `h`
-  >> rw[]
-  >> imp_res_tac source_mem_fst
-  >> fs[]
-QED
-
-Theorem source_mem_map_fst_zip:
-  !key keys values.
-    MEM key (MAP FST (ZIP (keys,values))) ==>
-    MEM key keys
-Proof
-  gen_tac
-  >> Induct_on `keys`
-  >- simp[listTheory.ZIP_def]
-  >> Cases_on `values`
-  >- simp[listTheory.ZIP_def]
-  >> simp[listTheory.ZIP_def]
-  >> metis_tac[]
-QED
-
-Theorem source_mem_fst_zip:
-  !pair keys values.
-    MEM pair (ZIP (keys,values)) ==>
-    MEM (FST pair) keys
-Proof
-  rpt strip_tac
-  >> `MEM (FST pair) (MAP FST (ZIP (keys,values)))`
-       by metis_tac[listTheory.MEM_MAP]
-  >> metis_tac[source_mem_map_fst_zip]
-QED
-
 Theorem source_map_fst_zip_take:
   !keys values.
     MAP FST (ZIP (keys,values)) =
@@ -7786,33 +5606,6 @@ Proof
   >> `MEM (FST pair) (MAP FST (ZIP (keys,values)))`
        by metis_tac[listTheory.MEM_MAP]
   >> fs[source_map_fst_zip_take]
-QED
-
-Theorem source_alookup_reverse_zip_none:
-  !key keys values.
-    ~MEM key (TAKE (LENGTH values) keys) ==>
-    ALOOKUP (REVERSE (ZIP (keys,values))) key = NONE
-Proof
-  rpt gen_tac
-  >> strip_tac
-  >> Cases_on `ALOOKUP (REVERSE (ZIP (keys,values))) key`
-  >- simp[]
-  >> pop_assum
-       (fn th => assume_tac
-          (MATCH_MP
-             (Q.SPECL
-                [`REVERSE (ZIP (keys,values))`, `key`, `x`]
-                source_alookup_some_mem)
-             th))
-  >> fs[listTheory.MEM_REVERSE]
-  >> pop_assum
-       (fn th => assume_tac
-          (MATCH_MP
-             (Q.SPECL
-                [`(key,x)`, `keys`, `values`]
-                source_mem_fst_zip_take)
-             th))
-  >> fs[]
 QED
 
 Theorem source_alookup_reverse_zip_some:
@@ -7884,268 +5677,6 @@ Proof
       >> qexists_tac `(key,x)` >> simp[])
   >> Cases_on `x'` >> fs[]
   >> metis_tac[alistTheory.ALOOKUP_ALL_DISTINCT_MEM]
-QED
-
-Theorem source_not_mem_take:
-  !key keys count.
-    ~MEM key keys ==>
-    ~MEM key (TAKE count keys)
-Proof
-  metis_tac[rich_listTheory.MEM_TAKE]
-QED
-
-Theorem source_alookup_reverse_zip_none_full:
-  !key keys values.
-    ~MEM key keys ==>
-    ALOOKUP (REVERSE (ZIP (keys,values))) key = NONE
-Proof
-  metis_tac[source_not_mem_take,
-            source_alookup_reverse_zip_none]
-QED
-
-Theorem source_alookup_reverse_zip_some_mem:
-  !key value keys values.
-    ALOOKUP (REVERSE (ZIP (keys,values))) key = SOME value ==>
-    MEM key keys
-Proof
-  rpt strip_tac
-  >> CCONTR_TAC
-  >> fs[source_alookup_reverse_zip_none_full]
-QED
-
-Theorem source_option_update_twist:
-  !lookup function key value.
-    lookup key = NONE ==>
-    (\query.
-       option_CASE (lookup query)
-         (if query = key then SOME value else function query)
-         SOME) =
-    (\query.
-       if query = key then SOME value
-       else option_CASE (lookup query) (function query) SOME)
-Proof
-  rpt strip_tac
-  >> simp[boolTheory.FUN_EQ_THM]
-  >> gen_tac
-  >> Cases_on `query = key`
-  >> fs[]
-QED
-
-Theorem source_alookup_update_twist:
-  !entries function key value.
-    ALOOKUP entries key = NONE ==>
-    (\query.
-       option_CASE (ALOOKUP entries query)
-         (if query = key then SOME value else function query)
-         SOME) =
-    (\query.
-       if query = key then SOME value
-       else option_CASE (ALOOKUP entries query) (function query) SOME)
-Proof
-  metis_tac[source_option_update_twist]
-QED
-
-Theorem source_map_upd_upds_conv_not_mem:
-  !function key value keys values.
-    ~MEM key (TAKE (LENGTH values) keys) ==>
-    (\query.
-       option_CASE
-         (ALOOKUP (REVERSE (ZIP (keys,values))) query)
-         (if query = key then SOME value else function query)
-         SOME) =
-    (\query.
-       if query = key then SOME value
-       else
-         option_CASE
-           (ALOOKUP (REVERSE (ZIP (keys,values))) query)
-           (function query)
-           SOME)
-Proof
-  rpt strip_tac
-  >> irule source_alookup_update_twist
-  >> metis_tac[source_alookup_reverse_zip_none]
-QED
-
-Theorem source_map_upd_upds_twist_full:
-  !function key value keys values.
-    ~MEM key keys ==>
-    (\query.
-       option_CASE
-         (ALOOKUP (REVERSE (ZIP (keys,values))) query)
-         (if query = key then SOME value else function query)
-         SOME) =
-    (\query.
-       if query = key then SOME value
-       else
-         option_CASE
-           (ALOOKUP (REVERSE (ZIP (keys,values))) query)
-           (function query)
-           SOME)
-Proof
-  metis_tac[source_not_mem_take, source_map_upd_upds_conv_not_mem]
-QED
-
-Theorem source_map_upd_upds_twist_full_iff:
-  !function key value keys values.
-    ((~MEM key keys ==>
-      (\query.
-         option_CASE
-           (ALOOKUP (REVERSE (ZIP (keys,values))) query)
-           (if query = key then SOME value else function query)
-           SOME) =
-      (\query.
-         if query = key then SOME value
-         else
-           option_CASE
-             (ALOOKUP (REVERSE (ZIP (keys,values))) query)
-             (function query)
-             SOME)) <=> T)
-Proof
-  simp[source_map_upd_upds_twist_full]
-QED
-
-Theorem source_finite_graph_alookup:
-  !entries.
-    FINITE
-      (\pair.
-         alist$ALOOKUP entries (FST pair) = SOME (SND pair))
-Proof
-  gen_tac
-  >> irule pred_setTheory.SUBSET_FINITE
-  >> qexists_tac `LIST_TO_SET entries`
-  >> simp[pred_setTheory.SUBSET_DEF]
-  >> metis_tac[alistTheory.ALOOKUP_MEM, pairTheory.PAIR]
-QED
-
-(* A reusable finite-graph constructor: the lookup implementation is
-   arbitrary, and finiteness follows from any finite association-list
-   support. *)
-Theorem source_finite_functional_graph:
-  !lookup entries.
-    (!key value.
-       lookup key = SOME value ==>
-       MEM (key,value) entries) ==>
-    FINITE
-      (\pair.
-         lookup (FST pair) = SOME (SND pair))
-Proof
-  rpt strip_tac
-  >> irule pred_setTheory.SUBSET_FINITE
-  >> qexists_tac `LIST_TO_SET entries`
-  >> simp[pred_setTheory.SUBSET_DEF]
-  >> metis_tac[pairTheory.PAIR]
-QED
-
-(* Keep the finite support visible in the graph constructor.  This lets
-   proof search infer the association-list witness by ordinary first-order
-   matching instead of guessing a hidden support for a partially applied
-   lookup function. *)
-Theorem source_finite_bounded_lookup_graph:
-  !lookup_builder entries.
-    (!key value.
-       lookup_builder entries key = SOME value ==>
-       MEM (key,value) entries) ==>
-    FINITE
-      (\pair.
-         lookup_builder entries (FST pair) = SOME (SND pair))
-Proof
-  rpt strip_tac
-  >> irule pred_setTheory.SUBSET_FINITE
-  >> qexists_tac `LIST_TO_SET entries`
-  >> simp[pred_setTheory.SUBSET_DEF]
-  >> metis_tac[pairTheory.PAIR]
-QED
-
-(* General dependent-pair witness used by image/Sigma normalization. *)
-Theorem source_pair_fibre_witness:
-  !domain fibre value.
-    domain value /\ fibre value <> {} ==>
-    ?pair.
-      FST pair = value /\
-      domain (FST pair) /\
-      SND pair IN fibre (FST pair)
-Proof
-  rpt strip_tac
-  >> qexists_tac `(value, CHOICE (fibre value))`
-  >> simp[]
-  >> metis_tac[pred_setTheory.CHOICE_DEF]
-QED
-
-Theorem source_ran_update_old_witness:
-  !function key old_value new_value value candidate.
-    function key = SOME old_value ==>
-    function candidate = SOME value ==>
-    value <> old_value ==>
-    ?witness.
-      (witness = key ==> new_value = value) /\
-      (witness <> key ==> function witness = SOME value)
-Proof
-  rpt strip_tac
-  >> qexists_tac `candidate`
-  >> Cases_on `candidate = key`
-  >> fs[]
-QED
-
-Theorem source_ran_update_new_witness:
-  !function key new_value value.
-    value = new_value ==>
-    ?witness.
-      (witness = key ==> new_value = value) /\
-      (witness <> key ==> function witness = SOME value)
-Proof
-  rpt strip_tac
-  >> qexists_tac `key`
-  >> simp[]
-QED
-
-Theorem source_ran_update_injective_pointwise:
-  !function key old_value new_value.
-    function key = SOME old_value ==>
-    (!left right.
-       (?value. function left = SOME value) /\
-       (?value. function right = SOME value) ==>
-       function left = function right ==>
-       left = right) ==>
-    (!candidate. function candidate <> SOME new_value) ==>
-    !value.
-      ((?candidate.
-          (candidate = key ==> new_value = value) /\
-          (candidate <> key ==> function candidate = SOME value)) <=>
-       ((?candidate. function candidate = SOME value) /\
-        value <> old_value) \/
-       value = new_value)
-Proof
-  rpt gen_tac
-  >> strip_tac
-  >> strip_tac
-  >> strip_tac
-  >> gen_tac
-  >> eq_tac
-  >> metis_tac[source_ran_update_old_witness,
-                source_ran_update_new_witness]
-QED
-
-Theorem source_ran_update_injective_pointwise_iff:
-  !function key old_value new_value.
-    ((function key = SOME old_value ==>
-      (!left right.
-         (?value. function left = SOME value) /\
-         (?value. function right = SOME value) ==>
-         function left = function right ==>
-         left = right) ==>
-      (!candidate. function candidate <> SOME new_value) ==>
-      !value.
-        ((?candidate.
-            (candidate = key ==> new_value = value) /\
-            (candidate <> key ==> function candidate = SOME value)) <=>
-         ((?candidate. function candidate = SOME value) /\
-          value <> old_value) \/
-         value = new_value)) <=> T)
-Proof
-  rpt gen_tac
-  >> rewrite_tac[boolTheory.EQ_CLAUSES]
-  >> qspecl_then [`function`, `key`, `old_value`, `new_value`]
-       MATCH_ACCEPT_TAC source_ran_update_injective_pointwise
 QED
 
 (* Isabelle/HOL src/HOL/Map.thy:26 [map_add] and :49 [map_le], both
@@ -8368,28 +5899,6 @@ Proof
   >> fs[]
 QED
 
-Theorem source_range_update_none:
-  !mapping key value query.
-    mapping key = NONE ==>
-    ((?witness.
-        (if witness = key then SOME value else mapping witness) =
-        SOME query) <=>
-     query = value \/
-     ?witness. mapping witness = SOME query)
-Proof
-  rpt strip_tac >>
-  eq_tac
-  >- (strip_tac >>
-      Cases_on `witness = key` >>
-      fs[] >>
-      metis_tac[]) >>
-  strip_tac
-  >- (qexists_tac `key` >> simp[]) >>
-  qexists_tac `witness` >>
-  Cases_on `witness = key` >>
-  fs[]
-QED
-
 (* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
    src/HOL/Map.thy:304.  [dom] is inlined. *)
 Theorem source_dom_map_option:
@@ -8438,74 +5947,6 @@ Proof
           alistTheory.ALOOKUP_NONE]
 QED
 
-(* Isabelle/HOL src/HOL/List.thy:8687. *)
-Theorem source_mem_product:
-  !pair (xs : 'a list) (ys : 'b list).
-    MEM pair
-      (FLAT (MAP (\x. MAP (\y. (x,y)) ys) xs)) <=>
-    MEM (FST pair) xs /\ MEM (SND pair) ys
-Proof
-  rpt gen_tac
-  >> Cases_on `pair`
-  >> Induct_on `xs`
-  >> simp[listTheory.MEM_MAP]
-  >> metis_tac[]
-QED
-
-(* Isabelle/HOL src/HOL/List.thy:8705. *)
-Theorem source_mem_relcomp_row:
-  !pair (xy : 'a # 'c) (yzs : ('c # 'b) list).
-    MEM pair
-      (FLAT
-         (MAP
-            (\yz.
-               if SND xy = FST yz then
-                 [(FST xy,SND yz)]
-               else [])
-            yzs)) <=>
-    FST pair = FST xy /\
-    MEM (SND xy,SND pair) yzs
-Proof
-  rpt gen_tac
-  >> Cases_on `pair`
-  >> Cases_on `xy`
-  >> Induct_on `yzs`
-  >- simp[]
-  >> Cases_on `h`
-  >> Cases_on `r' = q''`
-  >> fs[boolTheory.LEFT_AND_OVER_OR]
-QED
-
-(* Isabelle/HOL src/HOL/List.thy:8705. *)
-Theorem source_mem_relcomp:
-  !pair (xys : ('a # 'c) list) (yzs : ('c # 'b) list).
-    MEM pair
-      (FLAT
-         (MAP
-            (\xy.
-               FLAT
-                 (MAP
-                    (\yz.
-                       if SND xy = FST yz then
-                         [(FST xy,SND yz)]
-                       else [])
-                    yzs))
-            xys)) <=>
-    ?middle.
-      MEM (FST pair,middle) xys /\
-      MEM (middle,SND pair) yzs
-Proof
-  rpt gen_tac
-  >> Cases_on `pair`
-  >> Induct_on `xys`
-  >- simp[]
-  >> simp[source_mem_relcomp_row]
-  >> gen_tac
-  >> Cases_on `h`
-  >> simp[boolTheory.LEFT_AND_OVER_OR]
-  >> metis_tac[]
-QED
-
 Theorem source_tl_append:
   !xs ys : 'a list.
     TL (xs ++ ys) =
@@ -8513,65 +5954,6 @@ Theorem source_tl_append:
 Proof
   Cases
   >> simp[]
-QED
-
-Theorem source_num_offset_interval:
-  !lower upper value : num.
-    lower <= value /\ value < upper <=>
-    ?offset. value = lower + offset /\ offset < upper - lower
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- (strip_tac
-      >> qexists_tac `value - lower : num`
-      >> (CONJ_TAC THENL
-            [ONCE_REWRITE_TAC [arithmeticTheory.ADD_COMM]
-             >> simp[arithmeticTheory.SUB_ADD],
-             Omega.OMEGA_TAC]))
-  >> strip_tac
-  >> rw[]
-  >> (CONJ_TAC THENL
-        [MATCH_ACCEPT_TAC
-           (Q.SPECL [`lower : num`, `offset : num`]
-              arithmeticTheory.LESS_EQ_ADD),
-         ONCE_REWRITE_TAC [arithmeticTheory.ADD_COMM]
-         >> irule
-              (iffLR
-                (Q.SPECL
-                   [`offset : num`, `upper : num`, `lower : num`]
-                   arithmeticTheory.SUB_LEFT_LESS))
-         >> FIRST_ASSUM ACCEPT_TAC])
-QED
-
-Theorem source_num_offset_open_interval:
-  !lower upper value : num.
-    lower < value /\ value < upper <=>
-    ?offset. value = SUC lower + offset /\
-             offset < upper - SUC lower
-Proof
-  metis_tac
-    [source_num_offset_interval, arithmeticTheory.LESS_EQ]
-QED
-
-Theorem source_num_offset_open_closed:
-  !lower upper value : num.
-    lower < value /\ value <= upper <=>
-    ?offset. value = SUC lower + offset /\
-             offset < upper - lower
-Proof
-  metis_tac
-    [source_num_offset_interval, arithmeticTheory.LESS_EQ,
-     arithmeticTheory.LT_SUC_LE, arithmeticTheory.SUB_MONO_EQ]
-QED
-
-Theorem source_num_offset_closed:
-  !lower upper value : num.
-    lower <= value /\ value <= upper <=>
-    ?offset. value = lower + offset /\
-             offset < SUC upper - lower
-Proof
-  metis_tac
-    [source_num_offset_interval, arithmeticTheory.LT_SUC_LE]
 QED
 
 (* Isabelle/HOL src/HOL/Transitive_Closure.thy:1452-1497 and
@@ -8756,35 +6138,6 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem source_trancl_set_ntrancl:
-  !pairs.
-    relation$TC (set_relation$reln_to_rel (LIST_TO_SET pairs)) =
-    source_ntrancl (CARD (LIST_TO_SET pairs) - 1)
-      (set_relation$reln_to_rel (LIST_TO_SET pairs))
-Proof
-  simp[source_finite_tc_ntrancl]
-QED
-
-Theorem source_abort_cong:
-  !message message' function.
-    message = message' ==>
-    source_abort message function = source_abort message' function
-Proof
-  simp[source_abort_def]
-QED
-
-(* src/HOL/Option.thy uses option.split as a local simplifier split rule. *)
-Theorem source_option_split:
-  !predicate value none_case some_case.
-    predicate (option_CASE value none_case some_case) <=>
-    ((value = NONE ==> predicate none_case) /\
-     !item. value = SOME item ==> predicate (some_case item))
-Proof
-  rpt gen_tac
-  >> Cases_on `value`
-  >> simp[]
-QED
-
 (* src/HOL/Option.thy: map_option_case. *)
 Theorem source_map_option_case:
   !function value.
@@ -8875,19 +6228,6 @@ Proof
           arithmeticTheory.LESS_MOD]
 QED
 
-(* src/HOL/List.thy uses list.split as a local simplifier split rule. *)
-Theorem source_list_split:
-  !predicate value nil_case cons_case.
-    predicate (list_CASE value nil_case cons_case) <=>
-    ((value = [] ==> predicate nil_case) /\
-     !head tail. value = head::tail ==>
-       predicate (cons_case head tail))
-Proof
-  rpt gen_tac
-  >> Cases_on `value`
-  >> simp[]
-QED
-
 (* src/HOL/List.thy: neq_Nil_conv. *)
 Theorem source_neq_nil_conv:
   !items : 'a list.
@@ -8921,17 +6261,6 @@ Proof
   >> simp[]
 QED
 
-(* Boolean datatype exhaustion in destructor form. *)
-Theorem source_exists_bool_cases:
-  !predicate.
-    (?value : bool. predicate value) ==>
-    predicate T \/ predicate F
-Proof
-  rpt strip_tac
-  >> Cases_on `value`
-  >> simp[]
-QED
-
 (* src/HOL/Option.thy: UNIV_option_conv. *)
 Theorem source_UNIV_option_conv:
   (UNIV : 'a option set) =
@@ -8955,23 +6284,6 @@ Theorem source_rev_conj_cong:
     (right <=> right') ==>
     (right' ==> (left <=> left')) ==>
     (left /\ right <=> left' /\ right')
-Proof
-  metis_tac[]
-QED
-
-(* src/HOL/Set.thy: Uniq_def. *)
-Theorem source_unique_member_transfer:
-  !family left right shared query.
-    (!element first second.
-       (family first /\ first element) /\
-       family second /\ second element ==>
-       !candidate. first candidate = second candidate) ==>
-    family left ==>
-    family right ==>
-    left shared ==>
-    right shared ==>
-    left query ==>
-    right query
 Proof
   metis_tac[]
 QED
@@ -9068,90 +6380,6 @@ QED
 Definition source_product_def:
   source_product left right = source_Sigma left (\unused. right)
 End
-
-(* src/HOL/Product_Type.thy: pair-predicate monotonicity. *)
-Theorem source_uncurry_subset_mono:
-  !pairs predicate consequence.
-    (!left.
-       left IN IMAGE FST pairs ==>
-       !right.
-         right IN IMAGE SND pairs ==>
-         predicate left right ==>
-         consequence left right) ==>
-    pairs SUBSET UNCURRY predicate ==>
-    pairs SUBSET UNCURRY consequence
-Proof
-  simp[pred_setTheory.SUBSET_DEF, pred_setTheory.IN_IMAGE,
-       pairTheory.FORALL_PROD] >>
-  metis_tac[pairTheory.FST, pairTheory.SND]
-QED
-
-Theorem source_pair_map_inj:
-  !left_map right_map left_domain right_domain left_range right_range.
-    INJ left_map left_domain left_range ==>
-    INJ right_map right_domain right_range ==>
-    INJ
-      (\pair. (left_map (FST pair), right_map (SND pair)))
-      (\pair.
-         FST pair IN left_domain /\ SND pair IN right_domain)
-      (\pair.
-         FST pair IN left_range /\ SND pair IN right_range)
-Proof
-  simp[pred_setTheory.INJ_DEF, pairTheory.FORALL_PROD,
-       pairTheory.PAIR_EQ] >>
-  metis_tac[]
-QED
-
-Theorem source_pair_map_surj:
-  !left_map right_map left_domain right_domain left_range right_range.
-    SURJ left_map left_domain left_range ==>
-    SURJ right_map right_domain right_range ==>
-    SURJ
-      (\pair. (left_map (FST pair), right_map (SND pair)))
-      (\pair.
-         FST pair IN left_domain /\ SND pair IN right_domain)
-      (\pair.
-         FST pair IN left_range /\ SND pair IN right_range)
-Proof
-  simp[pred_setTheory.SURJ_DEF, pairTheory.FORALL_PROD,
-       pairTheory.EXISTS_PROD] >>
-  metis_tac[]
-QED
-
-Theorem source_bij_intro:
-  !function domain range.
-    INJ function domain range ==>
-    SURJ function domain range ==>
-    BIJ function domain range
-Proof
-  metis_tac[pred_setTheory.BIJ_DEF]
-QED
-
-Theorem source_bij_components:
-  !function domain range.
-    BIJ function domain range ==>
-    INJ function domain range /\ SURJ function domain range
-Proof
-  metis_tac[pred_setTheory.BIJ_DEF]
-QED
-
-(* src/HOL/Set.thy: membership in a union of an indexed image. *)
-Theorem source_mem_bigunion_image:
-  !element family indices.
-    (element IN BIGUNION (IMAGE family indices) <=>
-     ?index. index IN indices /\ element IN family index)
-Proof
-  simp[pred_setTheory.IN_BIGUNION, pred_setTheory.IN_IMAGE] >>
-  metis_tac[]
-QED
-
-Theorem source_exists_swapped_conj:
-  !first second tail.
-    ((?item. first item /\ second item) /\ tail <=>
-     ?item. second item /\ first item /\ tail)
-Proof
-  metis_tac[]
-QED
 
 (* src/HOL/Set.thy: subset_imageE. *)
 Theorem source_subset_imageE:
@@ -9265,62 +6493,6 @@ Theorem source_le_funE:
     conclusion
 Proof
   metis_tac[]
-QED
-
-(* Explicit, reusable preimage construction for subsets of an image. *)
-Theorem source_subset_image_witness:
-  !function source target.
-    source SUBSET IMAGE function target ==>
-    ?preimage.
-      preimage SUBSET target /\
-      source = IMAGE function preimage
-Proof
-  metis_tac[pred_setTheory.SUBSET_IMAGE]
-QED
-
-Theorem source_subset_image_witness_iff:
-  !function source target.
-    ((?preimage.
-        preimage SUBSET target /\
-        source = IMAGE function preimage) <=>
-     source SUBSET IMAGE function target)
-Proof
-  metis_tac[pred_setTheory.SUBSET_IMAGE]
-QED
-
-(* The pointwise normal form of the same construction.  Keeping this as a
-   predicate theorem lets extensional simplification use it after set and
-   IMAGE notation have already been eliminated. *)
-Theorem source_subset_image_pointwise_witness_iff:
-  !function source target.
-    ((?preimage.
-        ((!element.
-            source element ==>
-            ?preimage_element.
-              element = function preimage_element /\
-              preimage preimage_element) /\
-         (!preimage_element.
-            preimage preimage_element ==>
-            source (function preimage_element))) /\
-        (!preimage_element.
-           preimage preimage_element ==>
-           target preimage_element)) <=>
-     (!element.
-        source element ==>
-        ?preimage_element.
-          element = function preimage_element /\
-          target preimage_element))
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- metis_tac[]
-  >> strip_tac
-  >> qexists_tac
-       `\preimage_element.
-          target preimage_element /\
-          source (function preimage_element)`
-  >> simp[]
-  >> metis_tac[]
 QED
 
 (* src/HOL/List.thy: rev_swap. *)
@@ -9559,21 +6731,6 @@ Proof
           listTheory.APPEND_11_LENGTH]
 QED
 
-Theorem source_concat_eq_concat_iff_curried:
-  !xs ys.
-    (!left right.
-       (left, right) IN LIST_TO_SET (ZIP (xs, ys)) ==>
-       LENGTH left = LENGTH right) ==>
-    LENGTH xs = LENGTH ys ==>
-    (FLAT xs = FLAT ys <=> xs = ys)
-Proof
-  Induct
-  >> Cases_on `ys`
-  >> simp[boolTheory.DISJ_IMP_THM,
-          boolTheory.FORALL_AND_THM,
-          listTheory.APPEND_11_LENGTH]
-QED
-
 (* src/HOL/List.thy: concat_eq_appendD. *)
 Theorem source_concat_eq_appendD:
   !xss ys zs.
@@ -9624,19 +6781,6 @@ Proof
         listTheory.EVERY_MEM]
 QED
 
-Theorem source_filter_eq_ConsI:
-  !predicate items head tail prefix suffix.
-    items = prefix ++ head::suffix ==>
-    (!item. MEM item prefix ==> ~predicate item) ==>
-    predicate head ==>
-    tail = FILTER predicate suffix ==>
-    FILTER predicate items = head::tail
-Proof
-  rpt strip_tac >>
-  fs[listTheory.FILTER_APPEND_DISTRIB, listTheory.FILTER_EQ_NIL,
-     listTheory.EVERY_MEM]
-QED
-
 (* src/HOL/Set.thy: Diff_eq [symmetric]. *)
 Theorem source_Diff_eq_symmetric:
   !left right.
@@ -9655,455 +6799,6 @@ Theorem source_minus_set_fold:
 Proof
   Induct_on `items`
   >> simp[source_fold_def, pred_setTheory.DIFF_INSERT]
-QED
-
-Theorem source_mem_fold_delete:
-  !items source value.
-    FOLDR (\item result. result DELETE item) source items value <=>
-    value IN source /\ ~MEM value items
-Proof
-  Induct
-  >> simp[pred_setTheory.SPECIFICATION,
-          pred_setTheory.IN_DELETE]
-  >> metis_tac[]
-QED
-
-(* src/HOL/List.thy: le_Suc_eq and length_Suc_conv at the one-element
-   boundary. *)
-Theorem source_length_le_one:
-  !items : 'a list.
-    LENGTH items <= 1 <=>
-    items = [] \/ ?item. items = [item]
-Proof
-  Cases_on `items`
-  >> simp[]
-  >> Cases_on `t`
-  >> simp[]
-QED
-
-(* src/HOL/ex/Set_Theory.thy: singleton witnesses used by force. *)
-Theorem source_predicate_set_witness:
-  !predicate witness.
-    predicate witness ==>
-    ?aset.
-      (!item. item IN aset ==> predicate item) /\
-      witness IN aset
-Proof
-  rpt strip_tac
-  >> qexists_tac `{witness}`
-  >> simp[]
-QED
-
-Theorem source_nonempty_predicate_set:
-  !predicate.
-    ((?aset.
-        (!item. item IN aset ==> predicate item) /\
-        ?witness. witness IN aset) <=>
-     ?witness. predicate witness)
-Proof
-  gen_tac
-  >> eq_tac
-  >- metis_tac[]
-  >> strip_tac
-  >> qexists_tac `{witness}`
-  >> simp[]
-QED
-
-Theorem source_set_separates_image:
-  !element forbidden.
-    ((?aset.
-        element IN aset /\
-        !index. forbidden index NOTIN aset) <=>
-     !index. element <> forbidden index)
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- metis_tac[]
-  >> strip_tac
-  >> qexists_tac `{element}`
-  >> simp[]
-QED
-
-Theorem source_nonnegative_neq_negative:
-  !nonnegative negative : int.
-    0 <= nonnegative ==>
-    negative < 0 ==>
-    nonnegative <> negative
-Proof
-  intLib.ARITH_TAC
-QED
-
-Theorem source_set_separates_two:
-  !left element right.
-    ((?aset.
-        left NOTIN aset /\
-        element IN aset /\
-        right NOTIN aset) <=>
-     left <> element /\ right <> element)
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- metis_tac[]
-  >> strip_tac
-  >> qexists_tac `{element}`
-  >> simp[]
-QED
-
-Theorem source_exists_not_member:
-  !element. (?aset. element NOTIN aset) <=> T
-Proof
-  gen_tac
-  >> eq_tac
-  >- simp[]
-  >> strip_tac
-  >> qexists_tac `{}`
-  >> simp[]
-QED
-
-Theorem source_exists_singleton_superset:
-  !sets.
-    ((?element. sets SUBSET {element}) <=>
-     !left right.
-       left IN sets /\ right IN sets ==>
-       left = right)
-Proof
-  gen_tac
-  >> eq_tac
-  >- (simp[pred_setTheory.SUBSET_DEF] >> metis_tac[])
-  >> strip_tac
-  >> Cases_on `sets = {}`
-  >- (qexists_tac `ARB` >> simp[])
-  >> `?element. element IN sets` by
-       metis_tac[pred_setTheory.MEMBER_NOT_EMPTY]
-  >> qexists_tac `element`
-  >> simp[pred_setTheory.SUBSET_DEF]
-  >> metis_tac[]
-QED
-
-Theorem source_set_equality_elim:
-  !left right.
-    left = right ==>
-    left SUBSET right /\ right SUBSET left
-Proof
-  simp[]
-QED
-
-Theorem source_unique_subset:
-  !universe unique.
-    (!candidate. candidate SUBSET universe ==> candidate = unique) <=>
-    universe = {} /\ unique = {}
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- (strip_tac
-      >> qpat_x_assum `!candidate. _`
-           (fn theorem =>
-              mp_tac (Q.SPEC `universe` theorem) >>
-              mp_tac (Q.SPEC `{}` theorem))
-      >> simp[])
-  >> simp[]
-QED
-
-Theorem source_unique_subset_iff:
-  !universe unique.
-    (!candidate. candidate SUBSET universe <=> candidate = unique) <=>
-    universe = {} /\ unique = {}
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- metis_tac[source_unique_subset]
-  >> simp[]
-QED
-
-Theorem source_unique_predicate_subset_iff:
-  !universe unique.
-    (!candidate.
-       (!element. candidate element ==> universe element) <=>
-       candidate = unique) <=>
-    universe = {} /\ unique = {}
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- (strip_tac
-      >> qpat_x_assum `!candidate. _`
-           (fn theorem =>
-              mp_tac (Q.SPEC `universe` theorem) >>
-              mp_tac (Q.SPEC `{}` theorem))
-      >> simp[])
-  >> simp[boolTheory.FUN_EQ_THM]
-  >> metis_tac[]
-QED
-
-Theorem source_powerset_extensional:
-  !universe collection.
-    POW universe = collection <=>
-    !candidate. candidate SUBSET universe <=> candidate IN collection
-Proof
-  simp[pred_setTheory.EXTENSION, pred_setTheory.IN_POW]
-QED
-
-Theorem source_forall_iffD1:
-  !predicate other item.
-    (!candidate. predicate candidate <=> other candidate) ==>
-    predicate item ==>
-    other item
-Proof
-  metis_tac[]
-QED
-
-Theorem source_forall_iffD2:
-  !predicate other item.
-    (!candidate. predicate candidate <=> other candidate) ==>
-    other item ==>
-    predicate item
-Proof
-  metis_tac[]
-QED
-
-(* Difference retains its left operand exactly when the operands are
-   disjoint.  This is a reusable normalization boundary between set
-   constructors and the disjointness rules. *)
-Theorem source_diff_eq_self_iff_disjoint:
-  !left right.
-    left DIFF right = left <=>
-    DISJOINT left right
-Proof
-  simp[pred_setTheory.EXTENSION, pred_setTheory.DISJOINT_DEF]
-  >> metis_tac[]
-QED
-
-Theorem source_complement_witness_iff:
-  !value predicate.
-    ((?witness.
-        value = COMPL witness /\ predicate witness) <=>
-     predicate (COMPL value))
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- (rpt strip_tac >> fs[])
-  >> strip_tac
-  >> qexists_tac `COMPL value`
-  >> simp[]
-QED
-
-(* Complement reverses subset inclusion. *)
-Theorem source_complement_subset_swap:
-  !left right.
-    left SUBSET COMPL right <=>
-    right SUBSET COMPL left
-Proof
-  simp[pred_setTheory.SUBSET_DEF]
-  >> metis_tac[]
-QED
-
-Theorem source_pow_insert_image_witness:
-  !element set subset.
-    subset IN POW (element INSERT set) ==>
-    element IN subset ==>
-    ?base.
-      base IN POW set /\
-      subset = element INSERT base
-Proof
-  rpt strip_tac
-  >> qexists_tac `subset DELETE element`
-  >> fs[pred_setTheory.IN_POW,
-        pred_setTheory.SUBSET_DEF,
-        pred_setTheory.EXTENSION]
-  >> metis_tac[]
-QED
-
-Theorem source_pow_insert_image_case:
-  !element source subset.
-    element IN subset ==>
-    subset DELETE element IN POW source ==>
-    ?base.
-      base IN POW source /\
-      subset = element INSERT base
-Proof
-  rpt strip_tac
-  >> qexists_tac `subset DELETE element`
-  >> simp[pred_setTheory.INSERT_DELETE]
-QED
-
-Theorem source_pow_insert_image_case_iff:
-  !element source subset.
-    (element IN subset /\
-     subset DELETE element IN POW source) <=>
-    ?base.
-      base IN POW source /\
-      subset = element INSERT base
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- metis_tac[source_pow_insert_image_case]
-  >> strip_tac
-  >> fs[pred_setTheory.IN_POW,
-        pred_setTheory.SUBSET_DEF]
-  >> rpt strip_tac
-  >> fs[]
-QED
-
-Theorem source_in_pow_insert:
-  !element set subset.
-    subset IN POW (element INSERT set) <=>
-    subset IN POW set \/
-    (element IN subset /\
-     subset DELETE element IN POW set)
-Proof
-  simp[pred_setTheory.IN_POW, pred_setTheory.SUBSET_DEF]
-  >> metis_tac[]
-QED
-
-Theorem source_doubleton_eq_iff:
-  !first second third fourth.
-    (first INSERT (second INSERT {}) =
-       third INSERT (fourth INSERT {})) <=>
-    (first = third /\ second = fourth) \/
-    (first = fourth /\ second = third)
-Proof
-  simp[pred_setTheory.EXTENSION]
-  >> metis_tac[]
-QED
-
-Theorem source_subset_image_iff:
-  !target function source.
-    target SUBSET IMAGE function source <=>
-    ?preimage.
-      preimage SUBSET source /\
-      target = IMAGE function preimage
-Proof
-  simp[pred_setTheory.SUBSET_IMAGE]
-QED
-
-Theorem source_image_pow_surj:
-  !function source target.
-    IMAGE function source = target ==>
-    IMAGE (IMAGE function) (POW source) = POW target
-Proof
-  rpt gen_tac
-  >> strip_tac
-  >> qpat_x_assum `IMAGE function source = target`
-       (fn theorem => assume_tac (GSYM theorem))
-  >> pop_assum SUBST_ALL_TAC
-  >> simp[pred_setTheory.EXTENSION,
-          pred_setTheory.IN_POW,
-          source_subset_image_iff,
-          boolTheory.CONJ_COMM]
-QED
-
-Theorem source_image_pow_surj_iff:
-  !function source target.
-    ((IMAGE function source = target ==>
-      IMAGE (IMAGE function) (POW source) = POW target) <=>
-     T)
-Proof
-  simp[source_image_pow_surj]
-QED
-
-Theorem source_pow_singleton_iff:
-  !source target.
-    (POW source = target INSERT {}) <=>
-    source = {} /\ target = {}
-Proof
-  rpt gen_tac
-  >> eq_tac
-  >- (strip_tac
-      >> `{} IN POW source` by
-           simp[pred_setTheory.IN_POW]
-      >> `source IN POW source` by
-           simp[pred_setTheory.IN_POW]
-      >> qpat_x_assum `POW source = target INSERT {}`
-           (fn equality =>
-             qpat_x_assum `{} IN POW source`
-               (fn empty_member =>
-                 qpat_x_assum `source IN POW source`
-                   (fn source_member =>
-                     map_every assume_tac
-                       [REWRITE_RULE [equality] empty_member,
-                        REWRITE_RULE [equality] source_member])))
-      >> fs[])
-  >> strip_tac
-  >> fs[pred_setTheory.EXTENSION,
-        pred_setTheory.IN_POW,
-        pred_setTheory.SUBSET_DEF]
-QED
-
-Theorem source_pow_compl:
-  !source.
-    POW (COMPL source) =
-    \subset.
-      ?superset.
-        subset = COMPL superset /\
-        source IN POW superset
-Proof
-  simp[pred_setTheory.EXTENSION,
-       pred_setTheory.IN_POW,
-       pred_setTheory.SUBSET_DEF]
-  >> rpt gen_tac
-  >> eq_tac
-  >- (strip_tac
-      >> qexists_tac `COMPL x`
-      >> simp[]
-      >> rpt strip_tac
-      >> qpat_x_assum `!item. _`
-           (qspec_then `x'` mp_tac)
-      >> simp[])
-  >> strip_tac
-  >> fs[]
-  >> rpt strip_tac
-  >> qpat_x_assum `!item. item IN source ==> _`
-       (qspec_then `x'` mp_tac)
-  >> simp[]
-QED
-
-Theorem source_pow_compl_iff:
-  !source.
-    ((POW (COMPL source) =
-      \subset.
-        ?superset.
-          subset = COMPL superset /\
-          source IN POW superset) <=>
-     T)
-Proof
-  simp[source_pow_compl]
-QED
-
-Theorem source_pairwise_image:
-  !relation function source.
-    ((!left.
-        left IN IMAGE function source ==>
-        !right.
-          right IN IMAGE function source ==>
-          left <> right ==>
-          relation left right) <=>
-     (!left.
-        left IN source ==>
-        !right.
-          right IN source ==>
-          left <> right ==>
-          function left <> function right ==>
-          relation (function left) (function right)))
-Proof
-  simp[]
-  >> metis_tac[]
-QED
-
-Theorem source_is_singleton_bridge:
-  !source.
-    ((?element. source = {element}) <=>
-     pred_set$SING source)
-Proof
-  simp[pred_setTheory.SING_DEF]
-QED
-
-Theorem source_is_singleton_unique:
-  !source.
-    pred_set$SING source <=>
-    ?!element. element IN source
-Proof
-  simp[pred_setTheory.SING_DEF,
-       boolTheory.EXISTS_UNIQUE_THM]
-  >> metis_tac[pred_setTheory.UNIQUE_MEMBER_SING]
 QED
 
 (* src/HOL/Set.thy:1251 and :1256 @ f7e02b7e: [insert_disjoint] and
@@ -10136,16 +6831,6 @@ Theorem source_the_elem_eq:
   !x. source_the_elem {x} = x
 Proof
   simp[source_the_elem_def]
-QED
-
-Theorem source_subset_sandwich:
-  !lower middle upper.
-    lower SUBSET middle ==>
-    middle SUBSET upper ==>
-    lower = upper ==>
-    lower = middle
-Proof
-  metis_tac[pred_setTheory.SUBSET_ANTISYM]
 QED
 
 (* Isabelle/HOL f7e02b7e1f311d9c41ee075d22ff788b3e0de6db,
