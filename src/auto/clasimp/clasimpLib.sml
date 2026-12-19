@@ -3369,7 +3369,9 @@ fun support_preserved original derived =
    an equivalence of which the rule is one direction.  The rules an [iff]
    declaration contributes all exclude its rewrites, so the simpset
    without them, which filtering rebuilds from the whole history, is
-   built once for the rewrites it leaves out, not once per rule. *)
+   built once for the rewrites it leaves out, not once per rule.  The
+   rules are converted group by group, so that one such simpset is alive
+   at a time, and admitted in their order. *)
 fun transport_claset_rules budget policy ss rules cs =
   let
     fun rule_body theorem =
@@ -3412,16 +3414,9 @@ fun transport_claset_rules budget policy ss rules cs =
             end
         | _ => true
     val ambient = Susp.delay (fn () => bound_rule_normal_form_conv policy ss)
-    val without =
-      memoUtil.bounded_memo (length rules)
-        (Lib.list_eq (Lib.curry Portable.pointer_eq))
-        (fn excluded =>
-           bound_rule_normal_form_conv policy
-             (simpLib.filter_rewrites_preserving_controls
-               (fn (_, rewrite) =>
-                 not (List.exists (Lib.curry Portable.pointer_eq rewrite)
-                        excluded)) ss))
-    fun conversion theorem =
+    (* The rewrites a rule leaves out of the simpset it is transported
+       in; none for the ambient simpset. *)
+    fun excluded_by theorem =
       let
         val statement = concl theorem
         val (premises, result) = rule_body theorem
@@ -3437,38 +3432,67 @@ fun transport_claset_rules budget policy ss rules cs =
           (not (null premises) andalso own_direction sides)
       in
         if may_exclude statement result premises then
-          case map #1 (List.filter excludes (Susp.force rewrites)) of
-              [] => Susp.force ambient
-            | excluded => without excluded
-        else Susp.force ambient
+          map #1 (List.filter excludes (Susp.force rewrites))
+        else []
       end
-    fun add (source, state as (added, from)) =
-      let
-        val _ = searchBudget.charge budget searchBudget.Candidate
-        val theorem = clasetLib.transport_rule_theorem source
-        val derived = Conv.CONV_RULE (conversion theorem) theorem
-      in
-        if aconv (concl derived) (concl theorem) orelse
-           aconv (concl derived) boolSyntax.T then state
-        else
-          case clasetLib.prepare_transported_rule source derived of
-              NONE => state
-            | SOME admit =>
-                if not (support_preserved theorem derived) then state
-                else
-                  let
-                    val current = Option.getOpt (added, cs)
-                    val (name, index) = transport_name current from
-                  in
-                    searchBudget.charge budget searchBudget.Application;
-                    (* A fresh name permits duplicate conclusions. *)
-                    (SOME (admit name current), index)
-                  end
-      end
-      handle HOL_ERR _ => state
-           | Conv.UNCHANGED => state
+    fun conversion [] = Susp.force ambient
+      | conversion excluded =
+          bound_rule_normal_form_conv policy
+            (simpLib.filter_rewrites_preserving_controls
+              (fn (_, rewrite) =>
+                not (List.exists (Lib.curry Portable.pointer_eq rewrite)
+                       excluded)) ss)
+    fun candidate (index, source) =
+      (searchBudget.charge budget searchBudget.Candidate;
+       let val theorem = clasetLib.transport_rule_theorem source
+       in SOME (index, (source, theorem, excluded_by theorem)) end
+       handle HOL_ERR _ => NONE)
+    fun same_exclusion (_, (_, _, excluded)) (_, (_, _, excluded')) =
+      Lib.list_eq (Lib.curry Portable.pointer_eq) excluded excluded'
+    (* Each group of rules that leave out the same rewrites is converted
+       in one simpset, which is let go before the next group's. *)
+    fun derive [] derived = derived
+      | derive (first :: rest) derived =
+          let
+            val (group, others) = List.partition (same_exclusion first) rest
+            val conv = conversion (#3 (#2 first))
+            fun convert (index, (source, theorem, _)) =
+              (index,
+               (source, theorem,
+                SOME (Conv.CONV_RULE conv theorem)
+                handle HOL_ERR _ => NONE
+                     | Conv.UNCHANGED => NONE))
+            val converted = map convert (first :: group)
+          in
+            derive others (converted @ derived)
+          end
+    fun add ((_, (_, _, NONE)), state) = state
+      | add ((_, (source, theorem, SOME derived)), state as (added, from)) =
+          (if aconv (concl derived) (concl theorem) orelse
+              aconv (concl derived) boolSyntax.T then state
+           else
+             case clasetLib.prepare_transported_rule source derived of
+                 NONE => state
+               | SOME admit =>
+                   if not (support_preserved theorem derived) then state
+                   else
+                     let
+                       val current = Option.getOpt (added, cs)
+                       val (name, index) = transport_name current from
+                     in
+                       searchBudget.charge budget searchBudget.Application;
+                       (* A fresh name permits duplicate conclusions. *)
+                       (SOME (admit name current), index)
+                     end)
+          handle HOL_ERR _ => state
+    val candidates =
+      List.mapPartial candidate
+        (ListPair.zip (List.tabulate (length rules, fn i => i), rules))
+    val derived =
+      Listsort.sort (fn ((i, _), (j, _)) => Int.compare (i, j))
+        (derive candidates [])
   in
-    #1 (List.foldl add (NONE, 0) rules)
+    #1 (List.foldl add (NONE, 0) derived)
   end
 
 (* Transport the claset only if the fact views leave a residue. *)
