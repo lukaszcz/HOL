@@ -32,7 +32,7 @@ datatype introduction =
 
    Two [function] rows are withheld anyway.  [upto] is [SimpDeleted]:
    the source takes its equation back out with
-   [declare upto.simps[simp del]] at List.thy:3577, so it is ambient
+   [declare upto.simps[simp del]] at List.thy:3627, so it is ambient
    nowhere.  [transpose] is [Characterisation]: the source's equations
    are ambient from the [termination transpose] at List.thy:5699, but
    the translation states the constant by its index reading --

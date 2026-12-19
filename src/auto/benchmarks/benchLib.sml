@@ -612,7 +612,8 @@ fun prepare_stripped term =
     val size = delay (fn () =>
       (Term.term_size term, delay (fn () => Term.free_in predecessor term)))
   in
-    (rigid_head term, size, prepare_symmetry statement_symmetry_normal_form term)
+    (rigid_head term, size,
+     prepare_symmetry statement_symmetry_normal_form term)
   end
 
 fun prepare_normal term =

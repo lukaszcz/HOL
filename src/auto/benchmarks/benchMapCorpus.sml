@@ -489,7 +489,9 @@ v_m0 v_k0 = SOME v_v0``,
           b_restrict_func b_restrict_key
         else NONE) v_m0 v_A0) ⇒
 v_k0 ∈ v_A0``,
- source_method = "using assms unfolding graph_def by (auto simp: restrict_map_def split: if_splits)",
+ source_method =
+   "using assms unfolding graph_def by " ^
+   "(auto simp: restrict_map_def split: if_splits)",
  provenance = {file = "src/HOL/Map.thy", line = 801, commit = "f7e02b7e"},
  representative = false},
 {id = "map_L801_graph_restrictD_2",
@@ -501,7 +503,9 @@ v_k0 ∈ v_A0``,
           b_restrict_func b_restrict_key
         else NONE) v_m0 v_A0) ⇒
 v_m0 v_k0 = SOME v_v0``,
- source_method = "using assms unfolding graph_def by (auto simp: restrict_map_def split: if_splits)",
+ source_method =
+   "using assms unfolding graph_def by " ^
+   "(auto simp: restrict_map_def split: if_splits)",
  provenance = {file = "src/HOL/Map.thy", line = 801, commit = "f7e02b7e"},
  representative = false},
 {id = "map_L807_graph_map_comp",

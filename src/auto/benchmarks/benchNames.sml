@@ -1082,10 +1082,12 @@ val table : (string * (unit -> resolution)) list =
    translated "source_these_eq"),
   ("UNIV_char_of_nat",
    translated "source_UNIV_char_of_nat"),
-  (* Groups.thy's [ac_simps] collects each commutative operation's
-     [assoc], [commute] and [left_commute]; the entry carries their
-     [nat] instances, [assoc] in the source's orientation, which is the
-     converse of HOL4's ADD_ASSOC and MULT_ASSOC. *)
+  (* Groups.thy's [ac_simps] collects the [assoc] law of every
+     semigroup (Groups.thy:54 @ f7e02b7e) and the [commute] and
+     [left_commute] laws of every commutative one; the entry carries
+     their instances at [nat]'s [+] and [*], [assoc] in the source's
+     orientation, which is the converse of HOL4's ADD_ASSOC and
+     MULT_ASSOC. *)
   ("ac_simps",
    bundle [symmetric (library "arithmetic" "ADD_ASSOC"),
            library "arithmetic" "ADD_COMM",
