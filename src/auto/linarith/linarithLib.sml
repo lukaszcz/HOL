@@ -55,9 +55,15 @@ fun strip_literal_abbrev tm =
 
 fun relation_carrier tm =
   let
-    val (_, body0) = boolSyntax.strip_forall (strip_abbrev tm)
-    val (_, consequent) = boolSyntax.strip_imp_only (strip_abbrev body0)
-    val body1 = strip_abbrev consequent
+    fun strip dest t =
+      let val body = strip_abbrev t
+      in
+        case Lib.total dest body of
+            SOME (_, rest) => strip dest rest
+          | NONE => body
+      end
+    val body1 = strip boolSyntax.dest_imp_only
+                  (strip boolSyntax.dest_forall tm)
     val body =
       case Lib.total boolSyntax.dest_neg body1 of
           SOME inner => strip_abbrev inner
@@ -1032,12 +1038,15 @@ fun unabbrev_assumptions work (goal as (assumptions, _)) ctxt =
   if List.exists
        (Lib.can (find_term (Term.same_const markerSyntax.abbrev_tm)))
        assumptions
-  then (normalization work; Tactic.RULE_ASSUM_TAC unabbrev_rule goal ctxt)
+  then
+    (normalization work;
+     Tactical.THEN (Tactic.RULE_ASSUM_TAC unabbrev_rule,
+                    Tactical.TRY opposite_tac) goal ctxt)
   else Tactical.ALL_TAC goal ctxt
 
 fun full_search work search conclusion =
   Tactical.EVERY
-    [Tactic.CCONTR_TAC, unabbrev_assumptions work, Tactical.TRY opposite_tac,
+    [Tactic.CCONTR_TAC, Tactical.TRY opposite_tac, unabbrev_assumptions work,
      filter_relevant, search (unregistered_hint conclusion)]
 
 fun cfg_linarith_tac_with make_work function config arguments =

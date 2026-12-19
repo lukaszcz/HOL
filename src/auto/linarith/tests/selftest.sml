@@ -2338,7 +2338,12 @@ val _ =
        valid_closes (linarithLib.LINARITH_TAC [])
          ([``marker$Abbrev F``], ``(a:num)<0``) andalso
        valid_closes (linarithLib.LINARITH_TAC [])
-         ([``marker$Abbrev (p:bool)``, ``~(p:bool)``], ``(a:num)<0``))
+         ([``marker$Abbrev (p:bool)``, ``~(p:bool)``], ``(a:num)<0``) andalso
+       let val hidden = ``marker$hide (tag:bool) (marker$Abbrev (p:bool))``
+       in
+         valid_closes (linarithLib.LINARITH_TAC [])
+           ([hidden, boolSyntax.mk_neg hidden], ``(a:num)<0``)
+       end)
 
 val _ =
   check
@@ -2966,6 +2971,17 @@ val _ =
                 (Context.snapshot())),
           fn () => ignore (linarithLib.LINARITH_PROVE unregistered_goal),
           fn () => ignore (linarithLib.LINARITH_CONV unregistered_goal)])
+
+val _ =
+  check
+    ("markers between implications preserve the carrier hint",
+     fn () =>
+       has_unregistered_message
+         (fn () =>
+            ignore
+              (linarithLib.LINARITH_TAC []
+                ([], ``p ==> marker$Abbrev (q ==> (f:num->num) = g)``)
+                (Context.snapshot ()))))
 
 (* Reducer, solver, and cache integration. *)
 
