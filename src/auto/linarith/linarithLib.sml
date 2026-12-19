@@ -35,13 +35,32 @@ fun prove (term, tactic) =
 
 val same_type = linarithData.same_type
 
+fun is_abbrev_application tm =
+  Term.is_comb tm andalso
+  Term.same_const (Term.rator tm) markerSyntax.abbrev_tm
+
+fun strip_abbrev tm =
+  if is_abbrev_application tm then strip_abbrev (Term.rand tm) else tm
+
+fun strip_literal_abbrev tm =
+  let val body = strip_abbrev tm
+  in
+    case Lib.total boolSyntax.dest_neg body of
+        SOME inner =>
+          if is_abbrev_application inner then
+            boolSyntax.mk_neg (strip_abbrev inner)
+          else body
+      | NONE => body
+  end
+
 fun relation_carrier tm =
   let
-    val (_, body0) = boolSyntax.strip_forall tm
-    val (_, body1) = boolSyntax.strip_imp_only body0
+    val (_, body0) = boolSyntax.strip_forall (strip_abbrev tm)
+    val (_, consequent) = boolSyntax.strip_imp_only (strip_abbrev body0)
+    val body1 = strip_abbrev consequent
     val body =
       case Lib.total boolSyntax.dest_neg body1 of
-          SOME inner => inner
+          SOME inner => strip_abbrev inner
         | NONE => body1
   in
     case Lib.total boolSyntax.dest_eq body of
@@ -236,28 +255,31 @@ datatype shape =
   | EXISTS of term * term
   | ATOM
 
-fun shape_of tm =
-  case Lib.total boolSyntax.dest_neg tm of
-      SOME body => NEG body
-    | NONE =>
-  case Lib.total boolSyntax.dest_conj tm of
-      SOME sides => CONJ sides
-    | NONE =>
-  case Lib.total boolSyntax.dest_disj tm of
-      SOME sides => DISJ sides
-    | NONE =>
-  case Lib.total boolSyntax.dest_imp_only tm of
-      SOME sides => IMP sides
-    | NONE =>
-  case Lib.total boolSyntax.dest_forall tm of
-      SOME parts => FORALL parts
-    | NONE =>
-  case Lib.total boolSyntax.dest_exists tm of
-      SOME parts => EXISTS parts
-    | NONE =>
-  case Lib.total boolSyntax.dest_eq tm of
-      SOME sides => EQUIV sides
-    | NONE => ATOM
+fun shape_of formula =
+  let val tm = strip_abbrev formula
+  in
+    case Lib.total boolSyntax.dest_neg tm of
+        SOME body => NEG body
+      | NONE =>
+    case Lib.total boolSyntax.dest_conj tm of
+        SOME sides => CONJ sides
+      | NONE =>
+    case Lib.total boolSyntax.dest_disj tm of
+        SOME sides => DISJ sides
+      | NONE =>
+    case Lib.total boolSyntax.dest_imp_only tm of
+        SOME sides => IMP sides
+      | NONE =>
+    case Lib.total boolSyntax.dest_forall tm of
+        SOME parts => FORALL parts
+      | NONE =>
+    case Lib.total boolSyntax.dest_exists tm of
+        SOME parts => EXISTS parts
+      | NONE =>
+    case Lib.total boolSyntax.dest_eq tm of
+        SOME sides => EQUIV sides
+      | NONE => ATOM
+  end
 
 fun shell_relevant tm =
   linarithDecomp.is_relevant tm orelse
@@ -1004,6 +1026,20 @@ fun split_on_demand_with work function config split_tac =
 type linarith_config = linarithData.linarith_config
 val default_config = linarithData.default_config
 
+val unabbrev_rule = Rewrite.PURE_REWRITE_RULE [markerTheory.Abbrev_def]
+
+fun unabbrev_assumptions work (goal as (assumptions, _)) ctxt =
+  if List.exists
+       (Lib.can (find_term (Term.same_const markerSyntax.abbrev_tm)))
+       assumptions
+  then (normalization work; Tactic.RULE_ASSUM_TAC unabbrev_rule goal ctxt)
+  else Tactical.ALL_TAC goal ctxt
+
+fun full_search work search conclusion =
+  Tactical.EVERY
+    [Tactic.CCONTR_TAC, unabbrev_assumptions work, Tactical.TRY opposite_tac,
+     filter_relevant, search (unregistered_hint conclusion)]
+
 fun cfg_linarith_tac_with make_work function config arguments =
   let
     val (argument_facts, argument_splits) =
@@ -1022,13 +1058,7 @@ fun cfg_linarith_tac_with make_work function config arguments =
               split_on_demand_with work function config (split_tac ctxt)
           in
             fn inner as (_, conclusion) =>
-              Tactical.THEN
-                (Tactic.CCONTR_TAC,
-                 Tactical.THEN
-                   (Tactical.TRY opposite_tac,
-                    Tactical.THEN
-                      (filter_relevant,
-                       search (unregistered_hint conclusion)))) inner
+              full_search work search conclusion inner
           end) goal ctxt
       end
   end
@@ -1065,12 +1095,7 @@ fun forward_search_with work ctxt conclusion =
       split_on_demand_with work forward_search_name
         linarithData.default_config (cached_split_tac ctxt)
   in
-    Tactical.THEN
-      (Tactic.CCONTR_TAC,
-       Tactical.THEN
-         (Tactical.TRY opposite_tac,
-          Tactical.THEN
-            (filter_relevant, search (unregistered_hint conclusion))))
+    full_search work search conclusion
   end
 
 (* A search that found nothing raises under its own name; anything else
@@ -1279,27 +1304,30 @@ fun linarith_vars tm =
       List.foldl
         (fn ((atom, _), result) => add_atom bound atom result)
         collected items
-    fun recurse bound collected tm =
-      case linarithDecomp.decomp tm of
-          SOME (linarithSolve.Decomp {lhs, rhs, ...}) =>
-            add_side bound (rhs, add_side bound (lhs, collected))
-        | NONE =>
-            (case shape_of tm of
-                 NEG body => recurse bound collected body
-               | CONJ (left, right) =>
-                   recurse bound (recurse bound collected left) right
-               | DISJ (left, right) =>
-                   recurse bound (recurse bound collected left) right
-               | IMP (left, right) =>
-                   recurse bound (recurse bound collected left) right
-               | FORALL (variable, body) =>
-                   recurse (Termtab.insert_set variable bound) collected
-                     body
-               | EXISTS (variable, body) =>
-                   recurse (Termtab.insert_set variable bound) collected
-                     body
-               | EQUIV _ => collected
-               | ATOM => collected)
+    fun recurse bound collected formula =
+      let val tm = strip_abbrev formula
+      in
+        case linarithDecomp.decomp tm of
+            SOME (linarithSolve.Decomp {lhs, rhs, ...}) =>
+              add_side bound (rhs, add_side bound (lhs, collected))
+          | NONE =>
+              (case shape_of tm of
+                   NEG body => recurse bound collected body
+                 | CONJ (left, right) =>
+                     recurse bound (recurse bound collected left) right
+                 | DISJ (left, right) =>
+                     recurse bound (recurse bound collected left) right
+                 | IMP (left, right) =>
+                     recurse bound (recurse bound collected left) right
+                 | FORALL (variable, body) =>
+                     recurse (Termtab.insert_set variable bound) collected
+                       body
+                 | EXISTS (variable, body) =>
+                     recurse (Termtab.insert_set variable bound) collected
+                       body
+                 | EQUIV _ => collected
+                 | ATOM => collected)
+      end
   in
     List.rev (#2 (recurse Termtab.empty (Termtab.empty, []) tm))
   end
@@ -1376,7 +1404,8 @@ fun ground_fact theorem =
   end
 
 fun admissible theorem =
-  ground_fact theorem andalso linarithDecomp.is_relevant (Thm.concl theorem)
+  ground_fact theorem andalso
+  linarithDecomp.is_relevant (strip_literal_abbrev (Thm.concl theorem))
 
 (* A fact list split into literals, and each literal assumed.  The
    facts are the only input, so the pair is derived once per fact list
