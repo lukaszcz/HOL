@@ -107,6 +107,29 @@ fun order_fact_views_with _ _ _ [] = []
             in fn pattern => Portable.HOLSusp.force index pattern end
         | SOME _ =>
             let val sites = collect_sites () in fn _ => sites end
+    (* A pattern whose variables and type variables are all fixed
+       matches with the empty substitution, and its instance is the
+       schematic view itself: the source with its loose variables
+       renamed apart, which relates no term the source does not relate.
+       Only a pattern with a loose variable or type variable can give a
+       view the source lacks, so the unbudgeted reader matches only
+       those. *)
+    fun binds entry =
+      let
+        val fixed =
+          HOLset.fromList Term.compare (clasetFacts.fixed_terms entry)
+        val fixed_types = clasetFacts.fixed_types entry
+      in
+        fn pattern =>
+          List.exists (fn variable => not (HOLset.member (fixed, variable)))
+            (free_vars pattern) orelse
+          List.exists (fn ty => not (Lib.mem ty fixed_types))
+            (type_vars_in_term pattern)
+      end
+    val matched_patterns =
+      case budget of
+          NONE => (fn entry => List.filter (binds entry))
+        | SOME _ => (fn _ => I)
     fun schematic_views entry =
       let
         val schematic = #theorem (clasetFacts.schematic_view entry)
@@ -114,9 +137,10 @@ fun order_fact_views_with _ _ _ [] = []
           orderData.contexts_unmetered [schematic]
         val heads = relation_sites [Thm.concl schematic]
         val patterns =
-          case contexts of
-              [] => heads
-            | _ => distinct_sites (heads @ map #relation contexts)
+          matched_patterns entry
+            (case contexts of
+                 [] => heads
+               | _ => distinct_sites (heads @ map #relation contexts))
         val instances =
           List.concat
             (map
@@ -131,12 +155,22 @@ fun order_fact_views_with _ _ _ [] = []
       in
         clasetFacts.source entry :: instances
       end
+    (* Without an order name the patterns are the relation heads alone,
+       and the schematic view renames them, so the source's heads say
+       whether any of them binds before the view is built. *)
+    fun can_bind entry =
+      let val source = clasetFacts.source entry
+      in
+        orderData.has_order_axiom [source] orelse
+        List.exists (binds entry) (relation_sites [Thm.concl source])
+      end
     fun views entry =
       (* Matching preserves support and the fixed conclusion variables.
          Variables bound in the original theorem cannot be instantiated
          by a substitution for free variables at a selected site. *)
       if not (Option.isSome budget) andalso
-         not (clasetFacts.has_schematic_variables entry)
+         not (clasetFacts.has_schematic_variables entry andalso
+              can_bind entry)
       then [clasetFacts.source entry]
       else schematic_views entry
   in
@@ -279,9 +313,34 @@ fun make_order_reducer budget =
                      contexts
                 then concrete ()
                 else []
+        (* A view at a site can bring in a context the theorems do not
+           already supply only by instantiating a relation, and the
+           views keep fixed the variables and type variables of a
+           theorem's support.  A context whose relation those fix --
+           one read off an assumption -- matches a site only as
+           itself, and the atom is not its literal. *)
+        fun instantiable (context : orderData.context) =
+          let
+            val {reflexive, transitive, antisymmetric, total} =
+              #axioms context
+            val support =
+              List.concat
+                (map Thm.hyp
+                  (List.mapPartial I
+                    [reflexive, transitive, antisymmetric, total]))
+            val fixed = Term.FVL support Term.empty_tmset
+            val relation = #relation context
+          in
+            List.exists
+              (fn variable => not (HOLset.member (fixed, variable)))
+              (free_vars relation) orelse
+            not (null (Lib.set_diff (type_vars_in_term relation)
+                         (Lib.U (map type_vars_in_term support))))
+          end
         fun matching_site site =
           List.exists
             (fn context =>
+              instantiable context andalso
               Lib.can (Term.match_term (#relation context)) site)
             contexts
         fun at_atom atom_sites =

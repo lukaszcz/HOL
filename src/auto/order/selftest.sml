@@ -1197,3 +1197,60 @@ val _ =
                   | NONE => false)
            | _ => false
        end)
+
+(* A citation is matched at the atom's relation sites only where the
+   match can instantiate it.  One whose relations are all concrete gives
+   no view its source does not, and reading it costs the query
+   nothing. *)
+val _ =
+  check
+    ("ORDER_ss reads a citation with concrete relations at no cost",
+     fn () =>
+       let
+         val {addcontext, apply, initial, ...} =
+           Traverse.dest_reducer ORDER_REDUCER
+         val order = ``relation$WeakLinearOrder (le:'a->'a->bool)``
+         val citation = Drule.SPEC_ALL arithmeticTheory.LESS_EQ_ADD
+         val atom = ``(x:num) <= y + x``
+         fun cost theorems =
+           let
+             val context =
+               addcontext (initial, Thm.ASSUME order :: theorems)
+             fun ask () =
+               ignore
+                 (apply
+                    {solver = K Thm.REFL, conv = K Thm.REFL,
+                     context = context, stack = [],
+                     relation = (boolSyntax.equality, Thm.REFL)} atom)
+               handle Feedback.HOL_ERR _ => ()
+           in
+             #2 (count_primitives ask ())
+           end
+       in
+         cost [citation] = cost []
+       end)
+
+(* An order read off an assumption is fixed by it: an atom about another
+   relation cannot be one of its literals, whatever the types allow. *)
+val _ =
+  check
+    ("ORDER_ss does no work at an atom an assumed order is not about",
+     fn () =>
+       let
+         val {addcontext, apply, initial, ...} =
+           Traverse.dest_reducer ORDER_REDUCER
+         val order = ``relation$WeakLinearOrder (le:'a->'a->bool)``
+         val context = addcontext (initial, [Thm.ASSUME order])
+         fun ask () =
+           (ignore
+              (apply
+                 {solver = K Thm.REFL, conv = K Thm.REFL,
+                  context = context, stack = [],
+                  relation = (boolSyntax.equality, Thm.REFL)}
+                 ``(x:num) <= y``);
+            false)
+           handle Feedback.HOL_ERR _ => true
+         val (refused, cost) = count_primitives ask ()
+       in
+         refused andalso cost = 0
+       end)
