@@ -649,7 +649,83 @@ val waivers : waiver list =
       "the introduction rule the seed's [iff] declaration of " ^
       "[IN_INSERT] derives, the HOL4 statement of [insert_iff] " ^
       "[simp] (Set.thy:769); the source proof [by simp] closes " ^
-      "the goal through that fact in one step"}]
+      "the goal through that fact in one step"},
+   {id = "presburger_L28",
+    claim =
+      recognised "arithmeticAutoSeed$ZERO_LESS_EQ_AUTO.__clasimp_iff_intro"
+        "SIMP_TAC bool_ss" Seeded,
+    date = "2026-12-19",
+    reason =
+      "the introduction rule of the seed's [iff] copy of " ^
+      "[ZERO_LESS_EQ], which is [zero_le] [simp] at nat; " ^
+      "PresburgerEx.thy:28 @ f7e02b7e is closed in Isabelle2025-2 " ^
+      "by [simp only: zero_le simp_thms]"},
+   {id = "presburger_L28",
+    claim =
+      recognised "arithmeticAutoSeed$ZERO_LESS_EQ_AUTO" "SIMP_TAC bool_ss"
+        Seeded,
+    date = "2026-12-19",
+    reason =
+      "the seed's [iff] copy of [ZERO_LESS_EQ], which is " ^
+      "[zero_le] [simp] at nat; PresburgerEx.thy:28 @ f7e02b7e " ^
+      "is closed in Isabelle2025-2 by [simp only: zero_le simp_thms]"},
+   {id = "presburger_L28",
+    claim = recognised "number$ZERO_LE_ALL" "SIMP_TAC bool_ss" Seeded,
+    date = "2026-12-19",
+    reason =
+      "[0 <= n] at nat, which is [zero_le] [simp]; " ^
+      "PresburgerEx.thy:28 @ f7e02b7e is closed in Isabelle2025-2 " ^
+      "by [simp only: zero_le simp_thms]"},
+   {id = "presburger_L28",
+    claim = recognised "arithmetic$LE_0" "SIMP_TAC bool_ss" Seeded,
+    date = "2026-12-19",
+    reason =
+      "[0 <= n] at nat, which is [zero_le] [simp]; " ^
+      "PresburgerEx.thy:28 @ f7e02b7e is closed in Isabelle2025-2 " ^
+      "by [simp only: zero_le simp_thms]"},
+   {id = "presburger_L28",
+    claim = recognised "arithmetic$ZERO_LESS_EQ" "SIMP_TAC bool_ss" Seeded,
+    date = "2026-12-19",
+    reason =
+      "[0 <= n] at nat, which is [zero_le] [simp]; " ^
+      "PresburgerEx.thy:28 @ f7e02b7e is closed in Isabelle2025-2 " ^
+      "by [simp only: zero_le simp_thms]"},
+   {id = "presburger_L54",
+    claim = recognised "bool$IMP_F" "MATCH_MP_TAC then SAFE_TAC" Seeded,
+    date = "2026-12-19",
+    reason =
+      "[IMP_F] is [notI], declared [intro!] in Isabelle's claset; " ^
+      "PresburgerEx.thy:54 @ f7e02b7e is closed in Isabelle2025-2 " ^
+      "by [rule notI] then [safe], the same steps"},
+   {id = "set_L105_set_eq_iff",
+    claim = recognised "pred_set$EXTENSION[intro]" "METIS_TAC" Cited,
+    date = "2026-12-19",
+    reason =
+      "Set.thy:105 @ f7e02b7e is [by (auto intro: set_eqI)], and " ^
+      "the cited rule is translated as Isabelle states it; " ^
+      "Isabelle2025-2 also closes the goal by [metis set_eqI]"},
+   {id = "list_L3908_nth_eq_iff_index_eq",
+    claim =
+      recognised "parityTranslation$source_distinct_conv_nth" "METIS_TAC"
+        Cited,
+    date = "2026-12-19",
+    reason =
+      "List.thy:3908 @ f7e02b7e is [by (auto simp: " ^
+      "distinct_conv_nth)], and the cited fact (List.thy:3898) is " ^
+      "translated as Isabelle states it; Isabelle2025-2 also closes " ^
+      "the goal by [metis distinct_conv_nth]"},
+   {id = "map_L193_Some_eq_map_of_iff",
+    claim =
+      recognised
+        "finite_mapAutoSeed$ALOOKUP_EQ_SOME_DISTINCT_AUTO[symmetric]"
+        "METIS_TAC" Cited,
+    date = "2026-12-19",
+    reason =
+      "Map.thy:193 @ f7e02b7e is [by (auto simp del: " ^
+      "map_of_eq_Some_iff simp: map_of_eq_Some_iff [symmetric])], " ^
+      "and the seed is the HOL4 statement of [map_of_eq_Some_iff] " ^
+      "(Map.thy:185); Isabelle2025-2 also closes the goal by " ^
+      "[metis map_of_eq_Some_iff]"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of
