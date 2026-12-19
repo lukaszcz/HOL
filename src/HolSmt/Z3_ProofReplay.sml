@@ -10528,9 +10528,7 @@ local
 
   local
     structure G = SmtReplayGraph
-    structure E = SmtReplayDefinitionEnvironment
     structure R = SmtReplayResolve
-    structure Packed = SmtReplayPackedSCC
   in
   fun remove_definitions (defs, var_set, thm): Thm.thm =
   let
@@ -10633,7 +10631,7 @@ local
           (Redblackmap.peek (identity_table, original)))
         (ListPair.zip (originals, sources))
       val laws = identity_laws
-      val environment = E.prepare graph
+      val environment = SmtReplayDefinitionEnvironment.prepare graph
         {scope = scope, allocated = allocated, sources = sources,
          needed = needed, roots = roots}
       val admission = {metric = G.RawNodes,
@@ -10644,16 +10642,20 @@ local
         case G.unfolded_nodes graph G.RawNodes projection_budget node of
           SOME size => size > projection_budget | NONE => false) sources
       val resolve =
-        if large_original
-        then E.resolve_needed_checked_variables_retaining_binders
-        else E.resolve_needed_checked_variables
+        let open SmtReplayDefinitionEnvironment
+        in
+          if large_original
+          then resolve_needed_checked_variables_retaining_binders
+          else resolve_needed_checked_variables
+        end
       val checked = resolve environment
         {preserved = [], laws = laws, admission = admission}
       val laws = laws @ #reflexive_sources checked
       fun cycle_error selection =
         let
           val (count, names, self) = case selection of
-              E.Unresolved {definitions, variables, direct_self} =>
+              SmtReplayDefinitionEnvironment.Unresolved
+                {definitions, variables, direct_self} =>
                 (definitions, variables, direct_self)
             | _ => let
                 val names = HOLset.addList (Term.empty_tmset,
@@ -10677,24 +10679,29 @@ local
           val request = {scope = scope, allocated = allocated,
             sources = sources, needed = needed, roots = roots,
             preserved = [], laws = laws, admission = admission}
-          val (outcome, refusal) = Packed.resolve_replay graph request
+          val (outcome, refusal) =
+            SmtReplayPackedSCC.resolve_replay graph request
         in case outcome of
-            Packed.Resolved {resolution, images, ...} =>
+            SmtReplayPackedSCC.Resolved {resolution, images, ...} =>
               (resolution, images, refusal)
-          | Packed.RequiresWitness selection => cycle_error selection
-          | Packed.UnificationRefused _ => unification_error ()
-          | Packed.ResolutionRefused _ => resolution_error ()
+          | SmtReplayPackedSCC.RequiresWitness selection =>
+              cycle_error selection
+          | SmtReplayPackedSCC.UnificationRefused _ => unification_error ()
+          | SmtReplayPackedSCC.ResolutionRefused _ => resolution_error ()
         end
       val (resolution, images, refusal) = case #outcome checked of
-          E.Resolved resolution => (resolution, [], NONE)
-        | E.RequiresWitness (selection as E.Unresolved _) =>
+          SmtReplayDefinitionEnvironment.Resolved resolution =>
+            (resolution, [], NONE)
+        | SmtReplayDefinitionEnvironment.RequiresWitness
+            (selection as SmtReplayDefinitionEnvironment.Unresolved _) =>
             cycle_error selection
-        | E.RequiresWitness _ => packed ()
+        | SmtReplayDefinitionEnvironment.RequiresWitness _ => packed ()
         (* The old unifier-first leaf route could also request a checked
            packed family with fresh per-bit definitions. No exception is
            swallowed to obtain that fallback. *)
-        | E.UnificationRefused _ => packed ()
-        | E.ResolutionRefused _ => resolution_error ()
+        | SmtReplayDefinitionEnvironment.UnificationRefused _ => packed ()
+        | SmtReplayDefinitionEnvironment.ResolutionRefused _ =>
+            resolution_error ()
       fun finalize () =
       let
         (* An unchanged imported residue already has an authentic original
@@ -10705,14 +10712,16 @@ local
             Redblackmap.mkDict Int.compare
           else let
             val original_vector = Vector.fromList originals
-          in List.foldl (fn (row : E.definition, table) =>
+          in List.foldl
+            (fn (row : SmtReplayDefinitionEnvironment.definition, table) =>
               if R.node resolution (#residue row) <> #residue row then table
               else let
                 val (left, right) = boolSyntax.dest_eq
                   (Vector.sub (original_vector, #occurrence row))
                 val term = if #name_on_left row then right else left
               in Redblackmap.insert (table, G.node_id (#residue row), term) end)
-              (Redblackmap.mkDict Int.compare) (E.definitions environment)
+              (Redblackmap.mkDict Int.compare)
+              (SmtReplayDefinitionEnvironment.definitions environment)
           end)
         fun native node =
           if not large_original then G.representative graph node
