@@ -3975,23 +3975,33 @@ val _ = block (fn () =>
     val _ = check ("omitted conclusion", atom, atomic
       "(step @p2 :rule split :args (v0))")
     val compound = ``~(a \/ b) ==> ~(a \/ b)``
-    val _ = Profile.reset_all ()
-    val _ = check ("compound occurrence", compound,
-      "(assume @a0 (not (=> (not (or v0 v1)) (not (or v0 v1)))))" ^
-      "(step @u1 (not (or v0 v1)) :rule not_implies_elim1 :premises (@a0))" ^
-      "(step @u2 (not (not (or v0 v1))) :rule not_implies_elim2 " ^
-        ":premises (@a0))" ^
-      "(step @s :rule split :args ((or v0 v1)))" ^
-      "(step @r :rule resolution :premises (@s @u1) :args (true (or v0 v1)))" ^
-      "(step @c false :rule contra :premises (@r @u2))")
-    val profile = Profile.results ()
-    val _ = case List.find
-      (fn (name, _) => name = "CPC(rung:resolution/occurrences)") profile of
-        SOME (_, {n = 1, ...}) => ()
-      | _ => die "split did not feed occurrence resolution"
-    val _ = if List.exists (String.isPrefix "CPC(occurrence-decline:" o #1)
-        profile then die "compound split occurrence resolution declined"
-      else ()
+    fun check_compound (label, declared) =
+      let
+        val _ = Profile.reset_all ()
+        val _ = check (label, compound,
+          "(assume @a0 (not (=> (not (or v0 v1)) (not (or v0 v1)))))" ^
+          "(step @u1 (not (or v0 v1)) :rule not_implies_elim1 " ^
+            ":premises (@a0))" ^
+          "(step @u2 (not (not (or v0 v1))) :rule not_implies_elim2 " ^
+            ":premises (@a0))" ^
+          "(step @s " ^ declared ^ ":rule split :args ((or v0 v1)))" ^
+          "(step @r :rule resolution :premises (@s @u1) " ^
+            ":args (true (or v0 v1)))" ^
+          "(step @c false :rule contra :premises (@r @u2))")
+        val profile = Profile.results ()
+        val _ = case List.find
+          (fn (name, _) => name = "CPC(rung:resolution/occurrences)")
+          profile of
+            SOME (_, {n = 1, ...}) => ()
+          | _ => die "split did not feed occurrence resolution"
+      in
+        if List.exists (String.isPrefix "CPC(occurrence-decline:" o #1)
+          profile then die "compound split occurrence resolution declined"
+        else ()
+      end
+    val _ = check_compound ("compound occurrence", "")
+    val _ = check_compound ("annotated compound occurrence",
+      "(! (or (or v0 v1) (not (or v0 v1))) :named s) ")
     fun reject (label, goal, steps, expected) =
       let
         val _ = testutils.tprint ("CPC split rejects: " ^ label)
@@ -4008,6 +4018,14 @@ val _ = block (fn () =>
        atomic "(step @p2 :rule split :args ())", shape_error),
       ("two arguments", atom,
        atomic "(step @p2 :rule split :args (v0 v0))", shape_error),
+      ("list as extra argument", atom,
+       atomic "(step @p2 :rule split :args (v0 (@list)))", shape_error),
+      ("list as single argument", atom,
+       atomic "(step @p2 :rule split :args ((@list v0)))", shape_error),
+      ("repeated conclusion", atom,
+       atomic ("(step @first (or v0 (not v0)) :rule split :args (v0))" ^
+               "(step @p2 (or v0 (not v0)) :rule split :args ())"),
+       shape_error),
       ("premise", atom,
        atomic "(step @p2 :rule split :args (v0) :premises (@p1))",
        shape_error),
