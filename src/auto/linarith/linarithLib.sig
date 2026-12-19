@@ -42,11 +42,13 @@ sig
   val LINARITH_REDUCER : Traverse.reducer
   val LINARITH_ss : simpLib.ssfrag
   val LINARITH_ss_with : thm list -> simpLib.ssfrag
-  (* The solver searches the conjuncts of the simplifier's context
-     theorems -- assumptions and the theorems the simplifier was given
-     -- that carry no universal quantifier to instantiate (a positive !,
-     a negative ?): an instance |- 0 < FACT n is used, a rule
-     |- !n. 0 < FACT n is not. *)
+  (* The solver searches the facts among the conjuncts of the
+     simplifier's context theorems -- assumptions and the theorems the
+     simplifier was given.  A rule is not searched: a theorem with a
+     universal quantifier to instantiate (a positive !, a negative ?),
+     or one with free variables and no hypotheses unless it is an
+     arithmetic literal.  So an instance |- 0 < FACT n is used, and
+     neither |- !n. 0 < FACT n nor |- ~P xs [] is. *)
   val linarith_solver : Traverse.ssolver
   val linarith_solver_with_facts : thm list -> Traverse.ssolver
   (* These closures charge the owning invocation for arithmetic search and

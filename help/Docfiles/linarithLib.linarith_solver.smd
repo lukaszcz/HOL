@@ -18,9 +18,11 @@ context is arithmetically contradictory; a context with no arithmetic in
 it is not tried.
 
 The context theorems are the assumptions in force and the theorems the
-simplifier was given. Of these the search uses the conjuncts with no
-universal quantifier to instantiate: an instance such as
-`|- 0 < FACT n` is used, a rule `|- !n. 0 < FACT n` is not.
+simplifier was given. Of these the search uses the conjuncts that are
+facts rather than rules: no universal quantifier to instantiate, and,
+for a theorem with free variables and no hypotheses, an arithmetic
+literal. An instance such as `|- 0 < FACT n` is used; a rule
+`|- !n. 0 < FACT n` or `|- ~P xs []` is not.
 
 The clasimp and Aesop simpsets carry solvers of this name, built by
 [`linarith_solver_with_facts`](#linarithLib.linarith_solver_with_facts)

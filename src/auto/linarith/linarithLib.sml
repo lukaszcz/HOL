@@ -1369,12 +1369,26 @@ fun contains_forall sense tm =
           [left, right]
     | ATOM => false
 
-(* A theorem the search can use as it stands: no universal quantifier
-   it would have to instantiate (a positive !, a negative ?).  Free
-   variables are no quantifier: an instance at the goal's terms,
-   |- 0 < FACT n, is a fact about n. *)
-fun searchable_fact theorem =
-  not (contains_forall true (Thm.concl theorem))
+(* A context theorem the search can use as a fact.  One with a
+   universal quantifier to instantiate (a positive !, a negative ?) is
+   a rule.  So, in general, is a statement over free variables with no
+   hypothesis: Isabelle states a rule over schematic variables and a
+   fact about the goal over its fixed ones, where HOL4 states both over
+   free variables.  Such a statement is a fact as it stands when the
+   procedure reads it directly, as an arithmetic literal: a row over
+   atoms, true whatever its free variables are, like the instance
+   |- 0 < FACT n given to discharge 1 <= FACT n.  The library's lemmas
+   stated over free variables in other shapes -- an equivalence, a
+   negated predicate -- are left to the rewriter. *)
+fun context_fact theorem =
+  let
+    val conclusion = Thm.concl theorem
+  in
+    not (contains_forall true conclusion) andalso
+    (not (null (Thm.hyp theorem)) orelse
+     null (Term.free_vars conclusion) orelse
+     linarithDecomp.is_relevant conclusion)
+  end
 
 (* The reducer's context: in addition, nothing stated over free
    variables without hypotheses. *)
@@ -1384,7 +1398,7 @@ fun admissible theorem =
   in
     (not (null (Thm.hyp theorem)) orelse
      null (Term.free_vars conclusion)) andalso
-    searchable_fact theorem andalso
+    context_fact theorem andalso
     linarithDecomp.is_relevant conclusion
   end
 
@@ -1616,15 +1630,16 @@ fun LINARITH_ss_with facts =
    all.
 
    The context is the simplifier's context theorems split into
-   conjuncts, keeping those with no universal quantifier to
-   instantiate (searchable_fact).  Traverse gives the solver the
-   theorems the invocation was given as well as the assumptions in
-   force.  A quantified rule is no fact the search can use, and
+   conjuncts, keeping the facts among them (context_fact).  Traverse
+   gives the solver the theorems the invocation was given as well as
+   the assumptions in force.  A rule is no fact the search can use:
    searching every one made each side condition's search grow with
-   rewrites that never fire.  A given theorem without one -- an
-   instance such as |- 0 < FACT n -- is kept, hypotheses or not, so the
-   solver reads more than Isabelle's, which reads the premises alone
-   (fast_lin_arith.ML:727, Simplifier.prems_of).
+   rewrites that never fire, and a rule that is no arithmetic would
+   make the context look refutable and send every other condition
+   through a contradiction search.  A given instance such as
+   |- 0 < FACT n is kept, so the solver reads more than Isabelle's,
+   which reads the premises alone (fast_lin_arith.ML:727,
+   Simplifier.prems_of).
 
    Every row the procedure builds comes from a premise it can
    decompose, and the nonnegativity rows come from the atoms of those
@@ -1656,7 +1671,7 @@ val solver_facts_for_key =
     (fn (_, theorems) =>
       let
         val facts =
-          List.filter searchable_fact
+          List.filter context_fact
             (List.concat (map CONJUNCTS theorems))
       in
         (facts, List.exists (shell_relevant o Thm.concl) facts)

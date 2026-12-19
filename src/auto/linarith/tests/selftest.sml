@@ -3295,6 +3295,30 @@ val _ =
          declined andalso #candidates (searchBudget.usage budget) = 0
        end)
 
+(* A lemma stated over free variables without hypotheses is a rule too,
+   unless the procedure reads it as an arithmetic literal: ADD_EQ_0's
+   equivalence over m and n is about every m and n, not the goal's.
+   It does not make a non-arithmetic side condition refutable. *)
+val _ =
+  check
+    ("lin_arith solver does not search a lemma over free variables",
+     fn () =>
+       let
+         val budget = searchBudget.unbounded ()
+         val {solve, ...} =
+           linarithLib.linarith_solver_budgeted (Context.snapshot ()) budget
+         val declined =
+           (ignore
+              (solve
+                {stack = [],
+                 context_thms = [Drule.SPEC_ALL arithmeticTheory.ADD_EQ_0],
+                 recurse = Conv.NO_CONV} public_p);
+            false)
+           handle Feedback.HOL_ERR _ => true
+       in
+         declined andalso #candidates (searchBudget.usage budget) = 0
+       end)
+
 (* An instance at the goal's terms is a fact, hypotheses or not:
    |- 0 < FACT n discharges SUB_ADD's side condition 1 <= FACT n. *)
 val _ =
