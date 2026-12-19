@@ -1028,6 +1028,27 @@ val _ =
          not (carries "src/HOL/Map.thy:100")
        end)
 
+(* [lemma (in linorder)] states its lemma in linorder's context, not in
+   the locale around it: List.thy:6737 and :6761 @ f7e02b7e read none
+   of folding_insort_key's declarations, and the next statement, :6764,
+   is back in the locale. *)
+val _ =
+  check
+    ("a lemma stated in another locale reads that locale's context",
+     fn () =>
+       let
+         fun carries goal =
+           List.exists
+             (fn argument =>
+               benchLib.argument_name argument =
+               "parityTranslation$source_set_sorted_key_list_of_set_in_locale")
+             (benchAmbient.arguments_at goal)
+       in
+         not (carries "src/HOL/List.thy:6737") andalso
+         not (carries "src/HOL/List.thy:6761") andalso
+         carries "src/HOL/List.thy:6764"
+       end)
+
 (* List.thy:6618-6777 is the folding_insort_key locale: what it declares
    simp holds in its own context and ends with it, and the
    [sorted_list_of_set] interpretation at :6788 declares the same facts

@@ -713,14 +713,9 @@ val declaration_sites =
    ("parityTranslation$source_strict_sorted_list_of_set",
     "src/HOL/List.thy:6788")]
 
-(* Where the source takes a declaration back: from a [declare X [simp
-   del]] on, a goal reads the context without it, as it never had it
-   above the declaration. *)
-val withdrawal_sites =
-  [("parityTranslation$source_zip_Cons", "src/HOL/List.thy:2743"),
-   ("source_partition_def", "src/HOL/List.thy:1843")] @
-  (* The end of the folding_insort_key locale's context. *)
-  map (fn name => ("parityTranslation$" ^ name, "src/HOL/List.thy:6777"))
+(* What the folding_insort_key locale declares, in its own context. *)
+val folding_insort_key_rows =
+  map (fn name => "parityTranslation$" ^ name)
     ["source_fold_insort_key_empty",
      "source_fold_insort_key_infinite",
      "source_fold_insort_key_insert",
@@ -731,6 +726,23 @@ val withdrawal_sites =
      "source_distinct_sorted_key_list_of_set",
      "source_length_sorted_key_list_of_set_in_locale",
      "source_strict_sorted_key_list_of_set"]
+
+(* Where the source takes a declaration back: from a [declare X [simp
+   del]] on, a goal reads the context without it, as it never had it
+   above the declaration. *)
+val withdrawal_sites =
+  [("parityTranslation$source_zip_Cons", "src/HOL/List.thy:2743"),
+   ("source_partition_def", "src/HOL/List.thy:1843")] @
+  (* The end of the folding_insort_key locale's context. *)
+  map (fn name => (name, "src/HOL/List.thy:6777")) folding_insort_key_rows
+
+(* Statements inside a locale that [lemma (in linorder)] makes in
+   linorder's context instead, where the locale's declarations do not
+   apply: List.thy:6737-6763 @ f7e02b7e, [strict_sorted_equal] and
+   [strict_sorted_equal_Uniq].  Each range is a file, its first and
+   its last line, and the declarations it leaves out. *)
+val foreign_targets =
+  [(("src/HOL/List.thy", 6737, 6763), folding_insort_key_rows)]
 
 fun declaration_site name =
   case List.find (fn (entry, _) => entry = name) declaration_sites of
@@ -772,12 +784,25 @@ fun arguments_at goal =
     val site = benchIsabelleAmbient.parse_location goal
     fun in_scope declared =
       benchIsabelleAmbient.in_scope_at {declared = declared, goal = site}
+    val (goal_file, goal_line) = site
+    val elsewhere =
+      List.concat
+        (List.mapPartial
+           (fn ((file, first, last), names) =>
+              if file = goal_file andalso first <= goal_line andalso
+                 goal_line <= last
+              then SOME names
+              else NONE)
+           foreign_targets)
     fun withdrawn argument =
-      case List.find (fn (name, _) => name = benchLib.argument_name argument)
-                     withdrawal_sites of
-          SOME (_, where_) =>
-            in_scope (benchIsabelleAmbient.parse_location where_)
-        | NONE => false
+      let val name = benchLib.argument_name argument
+      in
+        List.exists (equal name) elsewhere orelse
+        (case List.find (fn (entry, _) => entry = name) withdrawal_sites of
+             SOME (_, where_) =>
+               in_scope (benchIsabelleAmbient.parse_location where_)
+           | NONE => false)
+      end
     fun before_goal (argument, NONE) = SOME argument
       | before_goal (argument, SOME declared) =
           if in_scope declared then SOME argument else NONE
