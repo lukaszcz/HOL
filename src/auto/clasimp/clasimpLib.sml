@@ -834,6 +834,27 @@ val view_derivation_simpset =
 fun stripped_view_base ss : view_base =
   Susp.delay (fn () => view_derivation_simpset ss)
 
+(* The private allowance of a view (RESOURCE_BUDGETS.md): each source
+   may spend [view_allowance_steps] normalization steps, each also charged
+   to [caller_charge], whose exceptions propagate.  [charge] spends a step
+   and raises an exception [exhausted] recognises once the source's steps
+   are spent; [renew] restarts the allowance for the next source, and
+   [used] counts the steps the current one spent. *)
+val view_allowance_steps = 20000
+
+fun view_allowance caller_charge =
+  let
+    exception Exhausted
+    val remaining = ref view_allowance_steps
+  in
+    {charge = fn () =>
+       if !remaining = 0 then raise Exhausted
+       else (remaining := !remaining - 1; caller_charge ()),
+     renew = fn () => remaining := view_allowance_steps,
+     used = fn () => view_allowance_steps - !remaining,
+     exhausted = fn Exhausted => true | _ => false}
+  end
+
 (* A view restates a source with its left-hand side's arguments in the
    normal form of [base].  Every source of the inventory is a candidate,
    whatever the goal.  Each source has an allowance of 20000
@@ -842,11 +863,9 @@ fun stripped_view_base ss : view_base =
    inspected, for dependency invalidation. *)
 fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
   let
-    exception DerivationLimit
     datatype candidate_result =
         Rejected of lhs_view_rejection
       | Candidate of term * term * thm
-    val remaining = ref 20000
     val callback_failure = ref (NONE : exn option)
     val footprint = ref (HOLset.empty Term.compare)
     fun remember tm = footprint := HOLset.add (!footprint, tm)
@@ -855,13 +874,11 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
        if is_comb tm then (inventory (rator tm); inventory (rand tm))
        else if is_abs tm then inventory (#2 (dest_abs tm))
        else ())
-    fun charge () =
-      if !remaining = 0 then raise DerivationLimit
-      else
-        (remaining := !remaining - 1;
-         caller_charge ()
-           handle e => (callback_failure := SOME e; raise e))
-    val policy = position_policy charge positions
+    val allowance =
+      view_allowance (fn () =>
+        caller_charge ()
+          handle e => (callback_failure := SOME e; raise e))
+    val policy = position_policy (#charge allowance) positions
     val prepared =
       simpLib.prepare_child_first_observed remember policy base
     fun candidate theorem =
@@ -921,22 +938,25 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
     fun one origin : lhs_view_entry =
       let
         val source as (_, theorem) = simpLib.source_rewrite origin
-        val _ = remaining := 20000
+        val _ = #renew allowance ()
         val _ = callback_failure := NONE
         val _ = footprint := HOLset.empty Term.compare
         val (view, rejection) =
           derive theorem
-          handle DerivationLimit => (NONE, SOME DerivationLimited)
-               | HOL_ERR _ =>
+          handle HOL_ERR _ =>
                    (case !callback_failure of
                         SOME e => raise e
                       | NONE => (NONE, SOME UnsupportedLHS))
+               | e =>
+                   if #exhausted allowance e then
+                     (NONE, SOME DerivationLimited)
+                   else raise e
       in
         {origin=origin, source=source, view=view, rejection=rejection,
          footprint=HOLset.listItems (!footprint),
          abstraction_positions=HOLset.listItems
            (rule_abstraction_positions theorem no_positions),
-         normalization=20000 - !remaining}
+         normalization= #used allowance ()}
       end
   in one end
 
@@ -3383,9 +3403,14 @@ fun support_preserved original derived =
    without them, which filtering rebuilds from the whole history, is
    built once for the rewrites it leaves out, not once per rule.  The
    rules are converted group by group, so that one such simpset is alive
-   at a time, and admitted in their order. *)
-fun transport_claset_rules budget policy ss rules cs =
+   at a time, and admitted in their order.  A rule whose conversion
+   spends its view allowance keeps no view. *)
+fun transport_claset_rules budget invocation_policy ss rules cs =
   let
+    val allowance = view_allowance (#charge invocation_policy)
+    val policy =
+      {charge = #charge allowance,
+       keep_abstraction = #keep_abstraction invocation_policy}
     fun rule_body theorem =
       boolSyntax.strip_imp_only (concl (Drule.SPEC_ALL theorem))
     fun equation theorem = boolSyntax.dest_eq (#2 (rule_body theorem))
@@ -3475,13 +3500,17 @@ fun transport_claset_rules budget policy ss rules cs =
                     curry_minor_premises
                   else curry_premises
               in
+                #renew allowance ();
                 (index,
                  (source, theorem,
                   SOME
                     (Conv.CONV_RULE
                        (finish_rule_normal_form policy curry conv) theorem)
                   handle HOL_ERR _ => NONE
-                       | Conv.UNCHANGED => NONE))
+                       | Conv.UNCHANGED => NONE
+                       | e =>
+                           if #exhausted allowance e then NONE
+                           else raise e))
               end
             val converted = map convert (first :: group)
           in
@@ -3792,12 +3821,9 @@ fun transport_bound_facts viewed
       (fn entry => not (null (#2 entry)) andalso is_fact entry) rules))
     val basis = simpLib.suspend_rewrite_sources sources
       (bound_simplification_simpset viewed state)
-    exception FactViewLimit
-    val remaining = ref 20000
-    fun charge () = if !remaining = 0 then raise FactViewLimit
-      else (remaining := !remaining - 1; #charge policy ())
+    val allowance = view_allowance (#charge policy)
     val local_policy =
-      {charge=charge,keep_abstraction= #keep_abstraction policy}
+      {charge= #charge allowance,keep_abstraction= #keep_abstraction policy}
     val prepared = simpLib.prepare_child_first local_policy basis
     fun candidate theorem =
       let
@@ -3831,7 +3857,7 @@ fun transport_bound_facts viewed
     fun alias source =
       let
         val theorem = #2 (simpLib.source_rewrite source)
-        val _ = remaining := 20000
+        val _ = #renew allowance ()
       in
         case candidate theorem of
             NONE => NONE
@@ -3843,11 +3869,11 @@ fun transport_bound_facts viewed
                     then SOME (source,Drule.GEN_ALL derived) else NONE
                 | NONE => NONE end
       end
-      handle FactViewLimit => NONE | HOL_ERR _ => NONE
-           | Conv.UNCHANGED => NONE
+      handle HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+           | e => if #exhausted allowance e then NONE else raise e
     fun transport (view : clasetFacts.view) =
       let
-        val _ = remaining := 20000
+        val _ = #renew allowance ()
         val conversion = finish_rule_normal_form local_policy curry_premises
           (#normalize prepared [])
         val derived = clasetFacts.transport_view conversion view
@@ -3858,8 +3884,8 @@ fun transport_bound_facts viewed
            not (support_preserved (#theorem view) theorem) then NONE
         else SOME derived
       end
-      handle FactViewLimit => NONE | HOL_ERR _ => NONE
-           | Conv.UNCHANGED => NONE
+      handle HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+           | e => if #exhausted allowance e then NONE else raise e
   in
     (add_bound_fact_aliases (List.mapPartial alias sources) state,
      List.mapPartial transport views)

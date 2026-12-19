@@ -2623,6 +2623,12 @@ val transport_r_def =
 val transport_s_def =
   new_definition
     ("transport_s_def", ``transport_s (n:num) <=> n = 0``)
+val transport_t_def =
+  new_definition
+    ("transport_t_def", ``transport_t (n:num) <=> n = 0``)
+val transport_u_def =
+  new_definition
+    ("transport_u_def", ``transport_u (n:num) <=> n = 0``)
 val transport_bridge =
   Tactical.prove
     (``!n. transport_p n <=> transport_q n``,
@@ -2778,6 +2784,39 @@ val _ =
              (clasimpLib.clasimp_ss (), simpLib.rewrites [transport_bridge])
        in
          tactic_fails (clasimpLib.CS_CLARSIMP_TAC cs ss) goal
+       end)
+
+(* Supplied rewrites that cycle between transport_t and transport_u make
+   the transport of a rule mentioning them loop.  That rule keeps no view
+   and the call goes on, closing the goal with the other rule's view,
+   instead of spending the invocation's budget on the loop. *)
+val _ =
+  check
+    ("a rule whose transport loops keeps no view and the call goes on",
+     fn () =>
+       let
+         val cycle =
+           Tactical.prove
+             (``!n. transport_t n <=> transport_u n``,
+              Rewrite.REWRITE_TAC [transport_t_def, transport_u_def])
+         val looping =
+           Tactical.prove
+             (``!n. transport_t n ==> transport_r n``,
+              Rewrite.REWRITE_TAC [transport_t_def, transport_r_def])
+         val goal = ([``transport_q (n:num)``], ``transport_r n``)
+         val cs =
+           add_sdests
+             [("persistent_transport", transport_fact),
+              ("looping_transport", looping)]
+             clasetLib.empty_cs
+         val ss =
+           simpLib.++
+             (clasimpLib.clasimp_ss (),
+              simpLib.rewrites [transport_bridge, cycle, Conv.GSYM cycle])
+       in
+         valid_closes
+           (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss) goal
+         handle searchBudget.LimitReached _ => false
        end)
 
 val _ =
