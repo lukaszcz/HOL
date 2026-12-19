@@ -1636,6 +1636,87 @@ val _ =
          shadowed_solved andalso renamed_solved andalso shadowed = renamed
        end)
 
+(* ---- The ambient context is prepared once per scope -------------- *)
+
+(* Isabelle installs a [simp] declaration once, where its theory makes
+   it, and a method reads it from the simpset.  An ambient row is the
+   same rule as the one a method supplies, so it proves what that one
+   proves; and it is not prepared again at each invocation, so rows a
+   goal does not use cost it nothing. *)
+local
+  val power_goal =
+    ``(bench_p : num -> bool) (bench_x ** (bench_m + bench_n)) ==>
+      bench_p (bench_x ** bench_m * bench_x ** bench_n)``
+  val needed = {name = "unit_ambient_exp_add",
+                theorem = arithmeticTheory.EXP_ADD}
+  val unrelated =
+    map (fn (name, theorem) => {name = name, theorem = theorem})
+      [("unit_ambient_length_map", listTheory.LENGTH_MAP),
+       ("unit_ambient_map_map", listTheory.MAP_MAP_o),
+       ("unit_ambient_reverse_append", listTheory.REVERSE_APPEND),
+       ("unit_ambient_filter_append", listTheory.FILTER_APPEND_DISTRIB),
+       ("unit_ambient_flat_append", listTheory.FLAT_APPEND),
+       ("unit_ambient_every_append", listTheory.EVERY_APPEND)]
+  fun with_ambient rows thunk =
+    let
+      val _ = benchLib.set_ambient_citations (map benchLib.RewriteAdd rows)
+      val result =
+        thunk ()
+        handle exn =>
+          (benchLib.set_ambient_citations benchAmbient.arguments; raise exn)
+    in
+      benchLib.set_ambient_citations benchAmbient.arguments;
+      result
+    end
+  fun run tactic rows =
+    let
+      val recipe = benchLib.Invoke (tactic, map benchLib.RewriteAdd rows)
+      val entry = recipe_goal "unit-ambient-scope" recipe power_goal
+      fun once () =
+        let
+          val _ = Count.counting_thms true
+          val _ = Count.reset_thm_count ()
+          val outcome = benchLib.run_goal (Time.fromSeconds 5) recipe entry
+          val count = #total (Count.thm_count ())
+          val _ = Count.counting_thms false
+        in
+          (benchLib.outcome_solved outcome, count)
+        end
+      val _ = once ()
+    in
+      once ()
+    end
+in
+val _ =
+  check
+    ("an ambient row proves what the same rule supplied by a method does",
+     fn () =>
+       List.all
+         (fn tactic =>
+            #1 (with_ambient [needed]
+                  (fn () => run tactic [needed])) andalso
+            #1 (with_ambient [] (fn () => run tactic [needed])) andalso
+            not (#1 (with_ambient [] (fn () => run tactic []))))
+         [benchLib.Simp, benchLib.Auto, benchLib.Force])
+
+val _ =
+  check
+    ("ambient rows a goal does not use cost its invocation nothing",
+     fn () =>
+       List.all
+         (fn tactic =>
+            let
+              val (alone_solved, alone) =
+                with_ambient [needed] (fn () => run tactic [needed])
+              val (beside_solved, beside) =
+                with_ambient (needed :: unrelated)
+                  (fn () => run tactic (needed :: unrelated))
+            in
+              alone_solved andalso beside_solved andalso alone = beside
+            end)
+         [benchLib.Simp, benchLib.Auto, benchLib.Force])
+end
+
 (* ---- Corpus integrity detectors ---------------------------------- *)
 
 fun guard_entry id method arguments goal : benchLib.corpus_goal =

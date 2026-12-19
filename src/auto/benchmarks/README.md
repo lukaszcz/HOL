@@ -71,7 +71,19 @@ cannot be handed a fact its source proof did not name.
   `simp del:` or `simp flip:` takes the rule out of that context too.
   Rewrites reach only the methods for which `benchLib.consults_simpset`
   holds, classical rules only those for which
-  `benchLib.consults_claset` holds.
+  `benchLib.consults_claset` holds.  The context is installed as
+  Isabelle installs a declaration: once, not at every call (coordinator
+  ruling of 2026-12-19).  `benchLib.scope_split` takes an invocation's
+  ambient rows apart.  A `simp` row, and the equivalence of an `iff`
+  row for a method that reads a simpset, go into the simpset the
+  invocation starts from, prepared once per scope
+  (`benchLib.scope_simpset`) before the clock starts; an `iff` row's
+  derived rules and the crossings of the classical rows join the
+  `intro`/`elim`/`dest` rows in the claset the invocation starts from,
+  each derived once.  A `simp` row is therefore not a classical search
+  fact, as Isabelle's attribute does not make it one.  The method's own
+  arguments and the class facts declared at the goal's sort are still
+  handed to each invocation.
 - A citation or ambient result that states the goal itself is withheld
   on that goal (`benchLib.permitted_for`); `benchDerive.self_supplied`
   names those citations for the report.

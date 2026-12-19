@@ -214,7 +214,6 @@ val translation_frag =
        [pairTheory.UNCURRY_DEF, pairTheory.PAIR, pairTheory.FORALL_PROD,
        pairTheory.EXISTS_PROD, pairTheory.PAIR_FST_SND_EQ])
 val translation_frag = simpLib.register_frag translation_frag
-val translation_base = simpLib.SF translation_frag
 
 (* Each primitive set operation with the membership rewrite Isabelle
    states it by.  Isabelle carries the rewrites -- [Un_iff], [Int_iff]
@@ -832,7 +831,7 @@ fun withheld_primitives goal =
   end
 
 fun simp_controls goal exclusions =
-  translation_base :: withheld_primitives goal @ controls exclusions
+  withheld_primitives goal @ controls exclusions
 
 fun named_theorem (RewriteAdd theorem) = SOME theorem
   | named_theorem (RewriteAddBottomUp theorem) = SOME theorem
@@ -851,6 +850,13 @@ fun named_theorem (RewriteAdd theorem) = SOME theorem
 val ambient_citations :
     (term * comparison_statement) Symtab.table ref = ref Symtab.empty
 
+(* What is derived from the registered rows below; see [ambient_derived]. *)
+val ambient_derivations : (thm * method_arg list) list Symtab.table ref =
+  ref Symtab.empty
+
+val derived_claset_rules : thm list Symtab.table ref = ref Symtab.empty
+val iff_derived_rules : thm list Symtab.table ref = ref Symtab.empty
+
 fun set_ambient_citations arguments =
   let
     fun insert ({name, theorem} : named_thm, table) =
@@ -859,8 +865,18 @@ fun set_ambient_citations arguments =
       end
   in
     ambient_citations :=
-      List.foldl insert Symtab.empty (List.mapPartial named_theorem arguments)
+      List.foldl insert Symtab.empty (List.mapPartial named_theorem arguments);
+    ambient_derivations := Symtab.empty;
+    derived_claset_rules := Symtab.empty;
+    iff_derived_rules := Symtab.empty
   end
+
+(* Whether an argument is the ambient context's own row: the very theorem
+   [set_ambient_citations] registered under its name. *)
+fun is_ambient ({name, theorem} : named_thm) =
+  case Symtab.lookup (!ambient_citations) name of
+      SOME (statement, _) => Portable.pointer_eq (Thm.concl theorem, statement)
+    | NONE => false
 
 fun argument_is_goal goal ({name, theorem} : named_thm) =
   case Symtab.lookup (!ambient_citations) name of
@@ -1077,12 +1093,46 @@ fun clean_simpset ctxt goal =
         | [] => not (theorem_is_goal goal theorem)
   in
     simpLib.filter_rewrites keep simpset
+  end
+
+fun finished_simpset facts simpset =
+    simpset
     |> simpLib.set_cond_depth clasimpLib.cond_depth
     |> simpLib.set_safe_solvers [benchmark_safe_solver]
     |> simpLib.add_unsafe_solver
-         (linarithLib.linarith_solver_with_facts
-            (linarithData.arith_facts_of ctxt))
+         (linarithLib.linarith_solver_with_facts facts)
     |> simpLib.set_subgoaler clasimpLib.witness_subgoaler
+
+(* The simpset an invocation starts from: the goal's, with the
+   translation's view of the product type and the ambient rows of the
+   invocation's scope installed and the benchmark's settings, over the
+   context's [arith] facts.  It is made once for each
+   scope and reused by every goal in it, so the engines' own caches,
+   which are keyed by the simpset, prepare the rows once too.  The
+   filter above returns the context's simpset itself wherever it removes
+   nothing, which is what lets goals share it. *)
+val scope_simpset =
+  let
+    val same = Portable.pointer_eq
+  in
+    memoUtil.bounded_memo 16
+      (fn (simpset, facts, rewrites) => fn (simpset', facts', rewrites') =>
+         same (simpset, simpset') andalso
+         Lib.list_eq (Lib.curry same) facts facts' andalso
+         Lib.list_eq (Lib.curry same) rewrites rewrites')
+      (fn (simpset, facts, rewrites) =>
+         let
+           val translated = simpLib.++ (simpset, translation_frag)
+         in
+           finished_simpset facts
+             (case rewrites of
+                  [] => translated
+                | _ =>
+                    simpLib.++
+                      (translated,
+                       simpLib.name_ss "BENCHMARK_AMBIENT"
+                         (simpLib.rewrites rewrites)))
+         end)
   end
 
 fun preserve_target tactic (original as (_, target)) ctxt =
@@ -1161,6 +1211,57 @@ fun iff_claset_half ({name, theorem} : named_thm) =
       end)
     (clasetLib.iff_rules name theorem)
 
+(* The claset rules the ambient context derives -- an [iff] row's half,
+   and a row's crossing below -- are derived once per theorem and kept,
+   so that every invocation in their scope meets the same rules and
+   adds them to the claset it starts from as it does the declared ones
+   ([ambient_rule]), rather than deriving them again. *)
+fun ambient_derived name theorem derive =
+  case List.find (fn (source, _) => Portable.pointer_eq (source, theorem))
+         (Symtab.lookup_list (!ambient_derivations) name) of
+      SOME (_, derived) => derived
+    | NONE =>
+        let
+          val derived = derive ()
+        in
+          ambient_derivations :=
+            Symtab.cons_list (name, (theorem, derived)) (!ambient_derivations);
+          derived
+        end
+
+fun registered table ({name, theorem} : named_thm) =
+  List.exists (fn known => Portable.pointer_eq (known, theorem))
+    (Symtab.lookup_list (!table) name)
+
+fun register table arguments =
+  (List.app
+     (fn argument =>
+        case named_theorem argument of
+            SOME (named as {name, theorem}) =>
+              if registered table named then ()
+              else table := Symtab.cons_list (name, theorem) (!table)
+          | NONE => ())
+     arguments;
+   arguments)
+
+val register_derived_rules = register derived_claset_rules
+
+val is_derived_rule = registered derived_claset_rules
+
+(* An [iff] row's rules are the declaration's, not rules a method
+   supplied: [blast] reads them from its claset and does not try them
+   on the goal directly. *)
+fun is_iff_derived_argument argument =
+  case named_theorem argument of
+      SOME named => registered iff_derived_rules named
+    | NONE => false
+
+fun ambient_iff_rules (named as {name, theorem} : named_thm) =
+  ambient_derived name theorem
+    (fn () =>
+       register iff_derived_rules
+         (register_derived_rules (iff_claset_half named)))
+
 fun class_args (RewriteAdd {theorem, ...}) = [clasetLib.Simp theorem]
   (* Installed in the simpset the invocation runs with, by
      [with_normalised_subjects] below, and so named in no marker: the
@@ -1200,14 +1301,11 @@ fun all_class_args args = List.concat (map class_args args)
    [set_ambient_citations] registered under its name. *)
 fun ambient_rule argument =
   let
-    fun rule kind strength ({name, theorem} : named_thm) =
-      case Symtab.lookup (!ambient_citations) name of
-          SOME (statement, _) =>
-            if Portable.pointer_eq (Thm.concl theorem, statement) then
-              SOME ({kind = kind, safe = strength = SafeRule, prio = NONE},
-                    (name, theorem))
-            else NONE
-        | NONE => NONE
+    fun rule kind strength (named as {name, theorem} : named_thm) =
+      if is_ambient named orelse is_derived_rule named then
+        SOME ({kind = kind, safe = strength = SafeRule, prio = NONE},
+              (name, theorem))
+      else NONE
   in
     case argument of
         IntroAdd (strength, named) => rule clasetRules.Intro strength named
@@ -1478,12 +1576,19 @@ fun crossing_conversion theorem =
 
 val crossing = ref (Conv.ALL_CONV : conv)
 
+(* A crossing is a function of the theorem and the correspondences
+   alone, and an ambient row is crossed for every goal in its scope, so
+   each theorem is crossed once per set of correspondences. *)
+val crossings_made : (thm * named_thm option) list Symtab.table ref =
+  ref Symtab.empty
+
 fun set_correspondences theorems =
   let
     val readings =
       List.concat
         (map (Drule.CONJUNCTS o Drule.SPEC_ALL) theorems)
   in
+    crossings_made := Symtab.empty;
     crossing :=
       Conv.TOP_DEPTH_CONV (Conv.FIRST_CONV (map crossing_conversion readings));
     correspondence_heads :=
@@ -1492,7 +1597,7 @@ fun set_correspondences theorems =
          List.mapPartial correspondence_head theorems)
   end
 
-fun crossed ({name, theorem} : named_thm) =
+fun crossing_of ({name, theorem} : named_thm) =
   if not (mentions_constant_names (!correspondence_heads) (Thm.concl theorem))
   then
     NONE
@@ -1520,6 +1625,19 @@ fun crossed ({name, theorem} : named_thm) =
     end
   handle HOL_ERR _ => NONE
 
+fun crossed (entry as {name, theorem} : named_thm) =
+  case List.find (fn (source, _) => Portable.pointer_eq (source, theorem))
+         (Symtab.lookup_list (!crossings_made) name) of
+      SOME (_, crossing) => crossing
+    | NONE =>
+        let
+          val crossing = crossing_of entry
+        in
+          crossings_made :=
+            Symtab.cons_list (name, (theorem, crossing)) (!crossings_made);
+          crossing
+        end
+
 fun crossed_arg arg =
   case arg of
       RewriteAdd entry => Option.map RewriteAdd (crossed entry)
@@ -1545,6 +1663,65 @@ fun crossing_arguments entry args =
 
 fun across_correspondence entry args = args @ crossing_arguments entry args
 
+(* Isabelle installs a [simp] declaration in its simpset once, where the
+   theory declares it; a method reads it there, and neither re-prepares
+   it at every call nor holds it as a classical fact.  The ambient rows
+   of an invocation -- the registered theorems [set_ambient_citations]
+   names, and their crossings -- are taken apart accordingly: a rewrite,
+   and an [iff] row's equivalence where the method reads a simpset, go
+   to the simpset the invocation starts from, prepared once per scope
+   ([scope_simpset]); an [iff] row's rules, and a crossed classical row,
+   go to the claset the invocation starts from ([ambient_rule]).  A
+   rewrite HOL4's simplifier cannot fire is left out: in the simpset it
+   would do nothing.  A row's own classical declaration stays where it
+   is, as do the method's own arguments and the class facts declared at
+   the goal's sort.  The first result is the rewrites, in argument order; the
+   second the arguments the invocation is still handed. *)
+fun scope_split entry identifier args =
+  let
+    val reads_simpset = consults_simpset identifier
+    fun ambient_origin argument =
+      case argument of
+          RewriteAdd named => is_ambient named
+        | IffAdd named => is_ambient named
+        | IntroAdd (_, named) => is_ambient named
+        | ElimAdd (_, named) => is_ambient named
+        | DestAdd (_, named) => is_ambient named
+        | _ => false
+    fun scoped argument =
+      case argument of
+          RewriteAdd {name, theorem} =>
+            (ambient_derived name theorem
+               (fn () =>
+                  if clasimpLib.simp_argument_can_fire theorem then
+                    [RewriteAdd {name = name, theorem = theorem}]
+                  else []) |>
+             List.mapPartial
+               (fn RewriteAdd {theorem, ...} => SOME theorem | _ => NONE),
+             [])
+        | IffAdd (named as {theorem, ...}) =>
+            (if reads_simpset then [theorem] else [], ambient_iff_rules named)
+        | _ => ([], register_derived_rules [argument])
+    fun own (argument, (rewrites, kept)) =
+      if ambient_origin argument then
+        let val (more, rules) = scoped argument
+        in (rewrites @ more, kept @ rules)
+        end
+      else (rewrites, kept @ [argument])
+    fun crossing (argument, (rewrites, kept)) =
+      case crossed_arg argument of
+          NONE => (rewrites, kept)
+        | SOME crossed =>
+            if not (permitted_arg entry crossed) then (rewrites, kept)
+            else if ambient_origin argument then
+              let val (more, rules) = scoped crossed
+              in (rewrites @ more, kept @ rules)
+              end
+            else (rewrites, kept @ [crossed])
+  in
+    List.foldl crossing (List.foldl own ([], []) args) args
+  end
+
 (* The layer's own [asm_full_simp] is the analogue of the method being
    measured -- asm_full_simp_tac, premises simplified mutually -- where
    HOL4's [FULL_SIMP_TAC] offers a premise only the premises before it.
@@ -1562,9 +1739,10 @@ fun across_correspondence entry args = args @ crossing_arguments entry args
    The first is the method's own rewrite: where it named one that states
    a reading of the equation, that is the one meant, and [fun_eq_iff]
    names the applied reading outright.  Only a rewrite of equations
-   between functions states one, which is what keeps the ambient
-   rewrites -- supplied to every goal, and between them matching almost
-   any statement -- out of the decision.  [these_empty_eq] states when
+   between functions states one, and only the invocation's supplied
+   rewrites are asked: the ambient rows are in its simpset
+   ([scope_split]), and between them they would match almost any
+   statement.  [these_empty_eq] states when
    [these B] is empty, so the equation [these B = {}] inside the goal
    is its to read, wherever it stands.
 
@@ -1847,7 +2025,7 @@ fun arith_tac args =
           (method_arg_name argument ^ " has no counterpart in arith")
     | NONE => Tactical.ORELSE (linarith_tac args, presburger_tac args)
 
-fun tactic_for simpset goal Simp args exclusions =
+fun tactic_for simpset goal Simp args _ exclusions =
       let
         val facts = List.mapPartial fact_arg args
         val simps = List.mapPartial simp_arg args
@@ -1859,7 +2037,7 @@ fun tactic_for simpset goal Simp args exclusions =
         Tactical.THEN
           (insert_facts facts, simplify)
       end
-  | tactic_for simpset goal Auto args exclusions =
+  | tactic_for simpset goal Auto args scoped exclusions =
       let
         val controls_for_simp = simp_controls goal exclusions
         val automatic =
@@ -1872,7 +2050,7 @@ fun tactic_for simpset goal Simp args exclusions =
         with_facts args
           (Tactical.ORELSE
             (predicate_abstraction_tac,
-             if null args then
+             if null args andalso not scoped then
                Tactical.THEN (set_equality, automatic)
              else
                Tactical.THEN
@@ -1882,7 +2060,7 @@ fun tactic_for simpset goal Simp args exclusions =
                        (simps @ controls_for_simp)),
                   Tactical.ORELSE (predicate_abstraction_tac, automatic))))
       end
-  | tactic_for simpset goal Blast args exclusions =
+  | tactic_for simpset goal Blast args _ exclusions =
       let
         (* Isabelle's [blast] has no [iff:] modifier, so an [iff]
            argument here is ambient and reaches the search as the
@@ -1911,7 +2089,9 @@ fun tactic_for simpset goal Simp args exclusions =
         val set_equality_step =
           Tactic.CONV_TAC
             (Conv.CHANGED_CONV (Conv.ONCE_DEPTH_CONV set_eq_conv))
-        val supplied_rules = List.mapPartial supplied_rule args
+        val supplied_rules =
+          List.mapPartial supplied_rule
+            (List.filter (not o is_iff_derived_argument) args)
         val accept_supplied =
           Tactical.FIRST
             (map Tactic.MATCH_ACCEPT_TAC supplied_rules)
@@ -2016,7 +2196,7 @@ fun tactic_for simpset goal Simp args exclusions =
                                blast_translation_args goal @
                                controls exclusions))))))))
       end
-  | tactic_for simpset goal Force args exclusions =
+  | tactic_for simpset goal Force args _ exclusions =
       let
         val simps = List.mapPartial simp_arg args
         val controls_for_simp = simp_controls goal exclusions
@@ -2032,25 +2212,25 @@ fun tactic_for simpset goal Simp args exclusions =
              processed_clasimp simpset clasimpLib.CS_FORCE_TAC
                args controls_for_simp))
       end
-  | tactic_for simpset goal Fastforce args exclusions =
+  | tactic_for simpset goal Fastforce args _ exclusions =
       with_facts args
         (Tactical.THEN
           (set_equality_pass simpset (List.mapPartial simp_arg args),
            processed_clasimp simpset clasimpLib.CS_FASTFORCE_TAC
              args (simp_controls goal exclusions)))
-  | tactic_for _ _ Safe args exclusions =
+  | tactic_for _ _ Safe args _ exclusions =
       with_facts args
         (classicalLib.SAFE_TAC
           (all_classical_args args @ classical_controls exclusions))
-  | tactic_for _ _ Clarify args exclusions =
+  | tactic_for _ _ Clarify args _ exclusions =
       with_facts args
         (classicalLib.CLARIFY_TAC
           (all_classical_args args @ classical_controls exclusions))
-  | tactic_for simpset goal Clarsimp args exclusions =
+  | tactic_for simpset goal Clarsimp args _ exclusions =
       with_facts args
         (processed_clasimp simpset clasimpLib.CS_CLARSIMP_TAC
           args (simp_controls goal exclusions))
-  | tactic_for simpset goal Aesop args exclusions =
+  | tactic_for simpset goal Aesop args _ exclusions =
       with_facts args
         (processed_clasimp simpset
           (aesopLib.CS_AESOP_TAC aesopLib.default_config)
@@ -2058,38 +2238,67 @@ fun tactic_for simpset goal Simp args exclusions =
   (* Isabelle's metis reads its facts in the normal form its simp leaves
      goals in; the ambient simpset here imposes normal forms the library
      does not state its lemmas in, so the facts enter in both. *)
-  | tactic_for _ _ Metis args _ =
+  | tactic_for _ _ Metis args _ _ =
       benchMetis.AMBIENT_METIS_TAC (List.mapPartial fact_arg args)
-  | tactic_for _ _ Linarith args _ = linarith_tac args
-  | tactic_for _ _ Arith args _ = arith_tac args
-  | tactic_for _ _ Presburger args _ = presburger_tac args
+  | tactic_for _ _ Linarith args _ _ = linarith_tac args
+  | tactic_for _ _ Arith args _ _ = arith_tac args
+  | tactic_for _ _ Presburger args _ _ = presburger_tac args
 
-(* The simpset is prepared once for the goal and handed to every
-   tactic the recipe composes.  A recipe cannot change what it would
-   contain: it is derived from the goal and the ambient declarations,
-   and compiling a recipe reads both without touching either. *)
-fun compile_recipe simpset entry recipe =
+(* Each invocation's simpset is prepared before the goal runs and handed
+   to the tactic its invocation compiles to: the goal's context with the
+   ambient rows of the invocation's scope installed ([scope_split]).  A
+   recipe cannot change what it would contain: it is derived from the
+   goal and the ambient declarations, and compiling a recipe reads both
+   without touching either. *)
+type prepared_invocation =
+  {arguments : method_arg list, rewrites : thm list,
+   handed : method_arg list, simpset : simpLib.simpset}
+
+fun prepared_invocations simpset_for entry recipe =
+  let
+    fun collect (Invoke (tactic_id, args)) tail =
+          let
+            val (rewrites, handed) =
+              scope_split entry tactic_id (recipe_args entry args)
+          in
+            {arguments = args, rewrites = rewrites, handed = handed,
+             simpset = simpset_for rewrites} :: tail
+          end
+      | collect (Then (left, right)) tail = collect left (collect right tail)
+      | collect (AllGoals (left, right)) tail =
+          collect left (collect right tail)
+      | collect (Repeat inner) tail = collect inner tail
+  in
+    collect recipe []
+  end
+
+fun compile_recipe (prepared : prepared_invocation list) entry recipe =
   case recipe of
       Invoke (tactic_id, args) =>
         let
-          val crossings = crossing_arguments entry args
-          val arguments = recipe_args entry args @ crossings
+          val {rewrites, handed, simpset, ...} =
+            valOf
+              (List.find
+                 (fn ({arguments, ...} : prepared_invocation) =>
+                    Portable.pointer_eq (arguments, args))
+                 prepared)
         in
-          tactic_for (with_normalised_subjects simpset arguments)
-            (#goal entry) tactic_id arguments (#excl entry)
+          tactic_for (with_normalised_subjects simpset handed)
+            (#goal entry) tactic_id handed (not (null rewrites))
+            (#excl entry)
         end
     | Then (left, right) =>
         Tactical.THEN1
-          (compile_recipe simpset entry left,
-           compile_recipe simpset entry right)
+          (compile_recipe prepared entry left,
+           compile_recipe prepared entry right)
     | AllGoals (left, right) =>
         Tactical.THEN
-          (compile_recipe simpset entry left,
-           compile_recipe simpset entry right)
+          (compile_recipe prepared entry left,
+           compile_recipe prepared entry right)
     (* Isabelle's [+] applies its method once and then repeats it, so a
        recipe that never applies fails rather than passing the goal on. *)
     | Repeat inner =>
-        let val step = compile_recipe simpset entry inner
+        let val step = compile_recipe prepared entry inner
         in Tactical.THEN (step, Tactical.REPEAT step)
         end
 
@@ -2315,7 +2524,23 @@ fun run_goal_with_timing {now, prepare} budget recipe
       (entry : corpus_goal) =
   let
     val ctxt = Context.snapshot ()
-    val simpset = prepare (fn () => clean_simpset ctxt (#goal entry))
+    val invocations = ref []
+    fun build () =
+      let
+        val base = clean_simpset ctxt (#goal entry)
+        val facts = linarithData.arith_facts_of ctxt
+        fun simpset_for rewrites = scope_simpset (base, facts, rewrites)
+      in
+        invocations := prepared_invocations simpset_for entry recipe;
+        simpset_for []
+      end
+    val simpset = prepare build
+    (* A recipe that reads no simpset does not build one ([run_goal]);
+       its invocations are taken apart here, still before the clock. *)
+    val prepared =
+      case !invocations of
+          [] => prepared_invocations (fn _ => simpset) entry recipe
+        | made => made
     val started = now ()
     val residual = ref "tactic returned residual goals or failed"
     fun goal_text (assumptions, conclusion) =
@@ -2327,7 +2552,7 @@ fun run_goal_with_timing {now, prepare} budget recipe
       case Tactical.VALID
              (Tactical.THEN
                 (fix_parameters,
-                 preserve_target (compile_recipe simpset entry recipe)))
+                 preserve_target (compile_recipe prepared entry recipe)))
              ([], #goal entry) ctxt of
           ([], _) => true
         | (goals, _) =>
