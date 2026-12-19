@@ -37,8 +37,9 @@ sig
      failures in Isabelle's fromSubgoal are vacuous here: free term
      variables become nullary Skolems and free type variables stay rigid. *)
   val fromGoalTerm : hol_term -> pterm
-  (* The goal's free variables are translated once per search: a rule
-     carrying hypotheses meets them as the same terms. *)
+  (* The goal's free variables are translated once per search, to
+     Skolems no rule copy renames: a rule whose hypotheses fix one meets
+     it as the same term, in any premise or conclusion. *)
   val initialBranch : cache -> goal -> pterm list
   val initialBranchMeasured :
     (unit -> unit) -> cache -> goal -> pterm list

@@ -680,35 +680,88 @@ val _ =
 (* A rule derived from one of the goal's assumptions carries it as a
    hypothesis, and the variables it shares with the goal are the goal's:
    [DISJOINT s t] gives the destruction rule below about this [s] and
-   [t].  Nothing else in the empty claset reaches DISJOINT, so the goal
-   closes only if the rule meets the goal's [s] and [t]. *)
+   [t].  Nothing else in the empty claset reaches the goal, so it closes
+   only if the rule meets the goal's variables, in whichever premise or
+   conclusion of the rule they occur.  The bound also catches a search
+   that runs away on a renamed copy of them. *)
+fun closes_by_hypothesis_rule rule goal =
+  (case
+     Timeout.apply (Time.fromSeconds 10)
+       (clasetLib.with_claset clasetLib.empty_cs
+          (fn () => Tactical.VALID (tableauLib.BLAST_TAC [rule]) goal)) ()
+   of
+       ([], _) => true
+     | _ => false)
+  handle HOL_ERR _ => false
+       | Timeout.TIMEOUT _ => false
+
+val hyp_rule_s = mk_var ("hyp_rule_s", ``:'a set``)
+val hyp_rule_t = mk_var ("hyp_rule_t", ``:'a set``)
+val hyp_rule_u = mk_var ("hyp_rule_u", ``:'a set``)
+val hyp_rule_a = mk_var ("hyp_rule_a", alpha)
+val hyp_rule_q = mk_var ("hyp_rule_q", bool)
+
 val _ =
   test
     ("blast applies a rule whose hypotheses fix the goal's variables",
      fn () =>
        let
-         val s = mk_var ("hyp_rule_s", ``:'a set``)
-         val t = mk_var ("hyp_rule_t", ``:'a set``)
-         val a = mk_var ("hyp_rule_a", alpha)
-         val q = mk_var ("hyp_rule_q", bool)
-         val disjoint = ``DISJOINT ^s ^t``
+         val disjoint = ``DISJOINT ^hyp_rule_s ^hyp_rule_t``
          val rule =
            Drule.UNDISCH
-             (prove (``^disjoint ==> !x. x IN ^s ==> ~(x IN ^t)``,
+             (prove (``^disjoint ==>
+                       !x. x IN ^hyp_rule_s ==> ~(x IN ^hyp_rule_t)``,
                      REWRITE_TAC [IN_DISJOINT] THEN PROVE_TAC []))
-         val goal =
-           ([disjoint, ``^a IN ^s``, ``^a IN ^t``], q)
        in
-         case
-           clasetLib.with_claset clasetLib.empty_cs
-             (fn () =>
-               Tactical.VALID (tableauLib.BLAST_TAC [clasetLib.SDest rule])
-                 goal) ()
-         of
-             ([], _) => true
-           | _ => false
-       end
-       handle HOL_ERR _ => false)
+         closes_by_hypothesis_rule (clasetLib.SDest rule)
+           ([disjoint, ``^hyp_rule_a IN ^hyp_rule_s``,
+             ``^hyp_rule_a IN ^hyp_rule_t``], hyp_rule_q)
+       end)
+
+(* Below, the hypothesis [u = u] fixes the goal's [u], which occurs in
+   the rule only away from its major premise, and [s] is a parameter. *)
+val hyp_rule_fixed = ``^hyp_rule_u = ^hyp_rule_u``
+val hyp_rule_goal =
+  ([hyp_rule_fixed, ``^hyp_rule_a IN ^hyp_rule_s``,
+    ``~(^hyp_rule_a IN ^hyp_rule_s UNION ^hyp_rule_u)``], hyp_rule_q)
+
+val hyp_rule_elim =
+  Drule.UNDISCH
+    (prove (``^hyp_rule_fixed ==>
+              !s x q. x IN s ==> ~(x IN s UNION ^hyp_rule_u) ==> q``,
+            REWRITE_TAC [IN_UNION] THEN PROVE_TAC []))
+
+val _ =
+  test
+    ("blast applies a safe elimination whose minor premise has a fixed \
+     \goal variable",
+     fn () =>
+       closes_by_hypothesis_rule (clasetLib.SElim hyp_rule_elim)
+         hyp_rule_goal)
+
+val _ =
+  test
+    ("blast applies an unsafe elimination whose minor premise has a fixed \
+     \goal variable",
+     fn () =>
+       closes_by_hypothesis_rule (clasetLib.Elim hyp_rule_elim)
+         hyp_rule_goal)
+
+(* The destruction's conclusion feeds itself: [s] matches [s UNION u].
+   With [u] renamed apart in each copy, every conclusion was new and the
+   search did not end. *)
+val _ =
+  test
+    ("blast applies an unsafe destruction whose conclusion has a fixed \
+     \goal variable",
+     fn () =>
+       closes_by_hypothesis_rule
+         (clasetLib.Dest
+            (Drule.UNDISCH
+               (prove (``^hyp_rule_fixed ==>
+                         !s x. x IN s ==> x IN s UNION ^hyp_rule_u``,
+                       REWRITE_TAC [IN_UNION] THEN PROVE_TAC []))))
+         hyp_rule_goal)
 
 val _ =
   test

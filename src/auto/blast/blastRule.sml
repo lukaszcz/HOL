@@ -137,12 +137,14 @@ fun containsZeroMeasured checkpoint =
 
 (* [goal_terms] is how the search's goal translated its free
    variables, which a rule carrying hypotheses shares: see
-   [canonical_dataMeasured]. *)
+   [canonical_dataMeasured].  [goal_skolems] names the Skolems they
+   became, which no copy of a rule renames: see [copyRulesWith]. *)
 datatype cache = Cache of
   {contents :
      {entries : (cache_key, entry list) Redblackmap.dict,
       newest : entry option} ref,
    goal_terms : (hol_term, pterm) Redblackmap.dict ref,
+   goal_skolems : string Redblackset.set ref,
    conversions : int ref,
    hits : int ref,
    level : traceUtil.level}
@@ -152,6 +154,7 @@ fun newCache level =
     {contents = ref
        {entries = Redblackmap.mkDict cache_key_compare, newest = NONE},
      goal_terms = ref (Redblackmap.mkDict Term.compare),
+     goal_skolems = ref (Redblackset.empty String.compare),
      conversions = ref 0, hits = ref 0,
      level = level}
 
@@ -356,8 +359,8 @@ fun fromGoalTerm tm =
     {rigid_types = true, goal_frees = true, rule_vars = [],
      term_map = ref (Redblackmap.mkDict Term.compare), fixed = no_fixed} tm
 
-fun initialBranchMeasured checkpoint (Cache {goal_terms, ...})
-      (assumptions, conclusion) =
+fun initialBranchMeasured checkpoint
+      (Cache {goal_terms, goal_skolems, ...}) (assumptions, conclusion) =
   let
     val from =
       translatorMeasured checkpoint
@@ -365,10 +368,17 @@ fun initialBranchMeasured checkpoint (Cache {goal_terms, ...})
          term_map = goal_terms, fixed = no_fixed}
     val _ = checkpoint ()
     val conclusion' = from (crossed conclusion)
+    val formulas =
+      mkGoal conclusion' ::
+        mapMeasured checkpoint (fn formula => from (crossed formula))
+          assumptions
   in
-    mkGoal conclusion' ::
-      mapMeasured checkpoint (fn formula => from (crossed formula))
-        assumptions
+    goal_skolems :=
+      Redblackmap.foldl
+        (fn (_, Skolem (name, []), names) => Redblackset.add (names, name)
+          | (_, _, names) => names)
+        (!goal_skolems) (!goal_terms);
+    formulas
   end
 
 fun initialBranch cache goal = initialBranchMeasured (fn () => ()) cache goal
@@ -520,10 +530,13 @@ fun copy_canonical checkpoint
 (* Only hypothesis-free theorems are memoised.  A rule carrying
    hypotheses, such as one derived from a supplied fact with support, is
    converted afresh, in the search's goal: its hypotheses are the goal's
-   assumptions, so a free variable it shares with the goal is the
-   goal's, as it is in Isabelle, where a rule and a goal mentioning
-   one Free mention one term.  A rule derived from an assumption about
-   a goal relation [r] is about [r], not about a constant named r. *)
+   assumptions, so a free variable they fix is the goal's Skolem for
+   it, as in Isabelle, where a rule and a goal mentioning one Free
+   mention one term.  A rule derived from an assumption about a goal
+   relation [r] is about [r], not about a constant named r.  The rule's
+   other free variables are its parameters, bound before it reaches
+   here (clasetRules.generalise_parameters), and no copy of the rule
+   renames a goal Skolem ([copyRulesWith]). *)
 fun canonical_dataMeasured checkpoint (Cache {goal_terms, ...}) is_elim
       theorem =
   if not (List.null (Thm.hyp theorem)) then
@@ -1017,14 +1030,17 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
 (* Rule variables are assigned destructively and off-trail by unify.  A
    search cache keeps pristine templates, and every acquisition gets fresh
    rule variables and fresh rule-local Skolems.  Variables and Skolems from
-   the branch formula remain shared with the branch. *)
+   the branch formula remain shared with the branch, and so do the goal's
+   Skolems, wherever in the rule they occur: a rule whose hypotheses fix
+   a goal variable is about that variable in every copy. *)
 datatype 'a skolem_names =
     NameList of (string * 'a) list
   | NameTable of (string, 'a) Redblackmap.dict
 
 fun copyRulesWith _ false _ _ _ _ _ [] = []
   | copyRulesWith checkpoint measured
-      cache vars formula fresh_skolems plan rules =
+      (cache as Cache {goal_skolems, ...}) vars formula fresh_skolems plan
+      rules =
   let
     val variable_copies = ref ([] : (var * var) list)
     val skolem_copies = ref (NameList [])
@@ -1136,6 +1152,7 @@ fun copyRulesWith _ false _ _ _ _ _ [] = []
     and copy_skolem name =
       (checkpoint ();
        if not fresh_skolems orelse
+          Redblackset.member (!goal_skolems, name) orelse
           external_member name (Portable.HOLSusp.force external_skolems)
        then name
        else
