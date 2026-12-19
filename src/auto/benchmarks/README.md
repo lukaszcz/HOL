@@ -51,7 +51,10 @@ cannot be handed a fact its source proof did not name.
   and a class fact is declared at each premise of its class the goal
   states, under Isabelle's attribute (`benchLib.at_class_premises`):
   `[WeakLinearOrder le] |- !x. le x x` as `iff`, a rewrite to true and
-  a safe introduction headed by the goal's own `le`.  Every such fact
+  a safe introduction headed by the goal's own `le`.  As in Isabelle,
+  no simp simplifies the sort, and a simp that reads no premise
+  (presburger's, auto's and force's first pass) still discharges a
+  class constraint by it (`benchLib.sort_rewrites`).  Every such fact
   of the classes the premises render is carried; `benchAmbient.sml`
   lists those left out and why.  The kind was approved by the owner on
   2026-12-18 ("Ambient class facts"); declaring the facts at the sort
