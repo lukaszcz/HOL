@@ -2658,9 +2658,10 @@ val _ =
        end)
 
 (* Set_Interval.thy's [atLeastLessThan_iff] is ambient [simp], and a
-   method that flips it no longer has it: the goal below is that
-   rewrite's instance, closed by [auto] and left by [simp flip:], whose
-   reversed rule the table does not render. *)
+   method that flips it no longer has it: the goal below reads one
+   conjunct out of a membership, which [auto] does with the rule and
+   [simp flip:] cannot, its reversed rule folding only the whole
+   conjunction back. *)
 val _ =
   check
     ("simp flip: takes the flipped rule out of the ambient simpset",
@@ -2670,8 +2671,8 @@ val _ =
            ``!lower upper (value : num).
                value IN
                  parityTranslation$source_atLeastLessThan ($<=) ($<)
-                   lower upper <=>
-               lower <= value /\ value < upper``
+                   lower upper ==>
+               lower <= value``
          fun derived method = benchDerive.recipe_of
                "src/HOL/List.thy:9999" goal method
        in
@@ -3069,8 +3070,7 @@ val _ =
     ("only the documented citations resolve as engine-native",
      fn () =>
        Portable.sort (fn a => fn b => String.<= (a, b)) native_citations =
-       ["arg_cong2[where f=nths, OF refl]", "classical",
-        "if_split_asm", "if_splits", "pairwiseI"])
+       ["classical", "if_split_asm", "if_splits", "pairwiseI"])
 
 (* The ambient context carries a few results Isabelle declares simp
    about a translated constant, which its simp step has and a context

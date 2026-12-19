@@ -912,17 +912,25 @@ val table : (string * (unit -> resolution)) list =
   ("classical", native),
   ("if_split_asm", native),
   ("if_splits", native),
-  ("arg_cong2[where f=nths, OF refl]", native),
 
   (* ---- Isabelle facts with no HOL4 counterpart ---- *)
   ("Pow_top", translated "source_Pow_top"),
-  ("atLeastLessThan_iff[symmetric]", unrepresented),
+  (* The goal citing it is at nat, where Isabelle's unification takes
+     the class's [<=] and [<] to nat's. *)
+  ("atLeastLessThan_iff[symmetric]",
+   symmetric
+     (instantiated
+       [("le", ``$<= : num -> num -> bool``),
+        ("lt", ``$< : num -> num -> bool``)]
+       (translated "source_atLeastLessThan_iff"))),
   ("dom_map_option[of \"\\<lambda>_. g\" m]",
    goal_instance []
      [("function", ``\_ : 'a. (v_g0 : 'b -> 'c)``),
       ("mapping", ``v_m0 : 'a -> 'b option``)]
      (translated "source_dom_map_option")),
-  ("drop_eq_nths", unrepresented),
+  ("drop_eq_nths", translated "source_drop_eq_nths"),
+  ("arg_cong2[where f=nths, OF refl]",
+   translated "source_arg_cong2_nths_refl"),
   ("inj_on_apfst[of f UNIV]",
    goal_instance []
      [("function", ``v_f0 : 'a -> 'c``), ("domain", ``UNIV : 'a set``)]
@@ -935,7 +943,7 @@ val table : (string * (unit -> resolution)) list =
   ("list.pred_transfer", unrepresented),
   ("nth_sorted_list_of_set_greaterThanLessThan[of n \"Suc j\" i]",
    translated "source_nth_sorted_list_of_set_greaterThanLessThan_Suc"),
-  ("nths_nths", unrepresented),
+  ("nths_nths", translated "source_nths_nths"),
   ("partition_filter1[symmetric]",
    symmetric (translated "source_partition_filter1")),
   ("partition_filter2[symmetric]",

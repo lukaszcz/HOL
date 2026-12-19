@@ -156,19 +156,6 @@ val the_codomain_the_source_predicate_has_not =
     ["list_L3919_bij_betw_nth"]
 
 
-(* src/HOL/List.thy:5409 @ f7e02b7e. *)
-val the_cited_facts_have_no_counterpart : benchLib.shortfall list =
-  [{id = "list_L5409_nths_drop", cause = benchLib.EngineLimitation,
-    date = "2026-12-17",
-    note =
-      "the cited facts have no counterpart: the method's simp facts " ^
-      "[drop_eq_nths] and [nths_nths] are unrepresented in the name " ^
-      "table, its [intro: arg_cong2 [where f=nths, OF refl]] is " ^
-      "engine-native, and its [simp flip: atLeastLessThan_iff] deletes " ^
-      "the ambient [atLeastLessThan_iff] row while the reversed rule " ^
-      "is unrepresented too, so the recipe is the ambient context less " ^
-      "that row"}]
-
 (* src/HOL/List.thy:8999 @ f7e02b7e. *)
 val a_search_per_forall_exists_hypothesis =
   classified_on "2026-12-17" "a search per forall-exists hypothesis"
@@ -320,7 +307,6 @@ val execution : benchLib.shortfall list =
   a_variable_only_a_condition_binds @
   the_nat_instance_of_less_le @
   the_codomain_the_source_predicate_has_not @
-  the_cited_facts_have_no_counterpart @
   a_search_per_forall_exists_hypothesis @
   list_set_of_a_mapped_list @
   numeral_against_Suc @

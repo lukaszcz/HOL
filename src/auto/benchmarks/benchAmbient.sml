@@ -157,6 +157,11 @@ val sorted_wrt_correspondence =
    carry the linorder premise and are class facts, declared at the
    goal's sort; the others are stated without it.
 
+   Set_Interval.thy:1467 declares [card_atLeastLessThan] simp at nat.
+   The interval's own simp rule at :198 unfolds it to its membership
+   condition, so the fact reaches only a proof that takes that rule
+   out, as List.thy:5409 does.
+
    Option.thy declares [these_empty] (:288), [these_insert_None]
    (:291), [these_insert_Some] (:294) and [these_image_Some_eq] (:311)
    simp, about [these], whose definition it withholds, and Set.thy:1844
@@ -181,12 +186,12 @@ val sorted_wrt_correspondence =
    which the source takes back out of its simpset at :2743; HOL4's own
    simpset has the other one.
 
-   The last row is not a declaration but an equation: List.thy:315
-   states [shuffles xs [] = {xs}] at a list variable, and HOL4 takes
-   the definition's rows apart to make them disjoint, so the equation
-   its ambient definition keeps is the cons case.  A goal spelling the
-   variable case is one the source's simpset rewrites and the
-   translation's would not, and the row puts it back. *)
+   The [shuffles_nil_right] row is not a declaration but an equation:
+   List.thy:315 states [shuffles xs [] = {xs}] at a list variable, and
+   HOL4 takes the definition's rows apart to make them disjoint, so the
+   equation its ambient definition keeps is the cons case.  A goal
+   spelling the variable case is one the source's simpset rewrites and
+   the translation's would not, and the row puts it back. *)
 val declared_results =
   let
     fun named name =
@@ -288,7 +293,8 @@ val declared_results =
        "source_sorted_sorted_list_of_set",
        "source_all_distinct_sorted_list_of_set",
        "source_length_sorted_list_of_set",
-       "source_strict_sorted_list_of_set"]
+       "source_strict_sorted_list_of_set",
+       "source_card_atLeastLessThan"]
   end
 
 (* The declared results above that hold only of an order, stated on
@@ -538,7 +544,9 @@ val _ = benchLib.set_ambient_citations arguments
    definition's line [benchIsabelleAmbient] records already, and an
    argument the tables do not cover raises there. *)
 val declaration_sites =
-  [("parityTranslation$source_sorted_wrt_bridge",
+  [("parityTranslation$source_card_atLeastLessThan",
+    "src/HOL/Set_Interval.thy:1467"),
+   ("parityTranslation$source_sorted_wrt_bridge",
     "src/HOL/List.thy:409"),
    ("parityTranslation$source_abelian_monoid_is_monoid",
     "src/HOL/Groups.thy:293"),

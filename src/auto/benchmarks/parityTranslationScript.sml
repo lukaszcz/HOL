@@ -3576,6 +3576,85 @@ Proof
   >> metis_tac[]
 QED
 
+Theorem source_card_less_suc[local]:
+  !indices bound.
+    CARD {index | index IN indices /\ index < SUC bound} =
+    (if 0 IN indices then 1 else 0) +
+    CARD {index | SUC index IN indices /\ index < bound}
+Proof
+  rpt gen_tac
+  >> `{index | index IN indices /\ index < SUC bound} =
+      (if 0 IN indices then {0} else {}) UNION
+      IMAGE SUC {index | SUC index IN indices /\ index < bound}`
+       by (rw[pred_setTheory.EXTENSION]
+           >> Cases_on `x`
+           >> simp[]
+           >> metis_tac[])
+  >> pop_assum SUBST1_TAC
+  >> `FINITE {index | SUC index IN indices /\ index < bound}`
+       by (irule pred_setTheory.SUBSET_FINITE_I
+           >> qexists_tac `count bound`
+           >> simp[pred_setTheory.SUBSET_DEF])
+  >> `CARD (IMAGE SUC {index | SUC index IN indices /\ index < bound}) =
+      CARD {index | SUC index IN indices /\ index < bound}`
+       by (irule pred_setTheory.CARD_IMAGE_INJ >> simp[])
+  >> rw[]
+  >> simp[pred_setTheory.CARD_UNION_EQN, pred_setTheory.IMAGE_FINITE]
+  >> `{0} INTER
+      IMAGE SUC {index | SUC index IN indices /\ index < bound} = {}`
+       by rw[pred_setTheory.EXTENSION]
+  >> simp[]
+QED
+
+(* src/HOL/List.thy:5403 @ f7e02b7e [nths_nths].  The set of earlier
+   indices is bounded, so its [card] is HOL4's [CARD] without a
+   finiteness premise.  The comprehensions are set-builder terms, as in
+   [source_nths_recursion]: written as bare predicates, HOL4's simpset
+   eta-reduces [\index. n <= index] to [$<= n], where membership no
+   longer reads the condition. *)
+Theorem source_nths_nths:
+  !xs indices selection.
+    source_nths (source_nths xs indices) selection =
+    source_nths xs
+      {index | index IN indices /\
+               ?position. position IN selection /\
+                 CARD {earlier | earlier IN indices /\ earlier < index} =
+                 position}
+Proof
+  Induct
+  >- simp[source_nths_recursion]
+  >> rpt gen_tac
+  >> `{earlier : num | F} = {}` by simp[pred_setTheory.EXTENSION]
+  >> Cases_on `0 IN indices`
+  >> simp[source_nths_recursion, source_card_less_suc]
+  >> AP_TERM_TAC
+  >> simp[pred_setTheory.EXTENSION, arithmeticTheory.ADD1]
+QED
+
+(* src/HOL/List.thy:5406 @ f7e02b7e [drop_eq_nths]. *)
+Theorem source_drop_eq_nths:
+  !n xs. DROP n xs = source_nths xs {index | n <= index}
+Proof
+  Induct_on `xs`
+  >- simp[source_nths_recursion]
+  >> rpt gen_tac
+  >> Cases_on `n`
+  >| [first_x_assum (qspec_then `0` assume_tac),
+      first_x_assum (qspec_then `n'` assume_tac)]
+  >> simp[source_nths_recursion]
+  >> `{index : num | 0 <= index} = UNIV` by simp[pred_setTheory.EXTENSION]
+  >> fs[]
+QED
+
+(* src/HOL/HOL.thy:311 @ f7e02b7e [arg_cong2], at [f = nths] with its
+   first premise discharged by [refl]. *)
+Theorem source_arg_cong2_nths_refl:
+  !xs left right.
+    left = right ==> source_nths (xs : 'a list) left = source_nths xs right
+Proof
+  simp[]
+QED
+
 Theorem source_map_el_filter_count_mem:
   !xs predicate value.
     MEM value
@@ -3786,6 +3865,36 @@ Theorem source_bounded_interval_membership:
 Proof
   simp[source_atLeastAtMost_def, source_greaterThanAtMost_def,
        source_atLeastLessThan_def]
+QED
+
+(* src/HOL/Set_Interval.thy:198 @ f7e02b7e [atLeastLessThan_iff]. *)
+Theorem source_atLeastLessThan_iff:
+  !le lt lower upper value.
+    value IN source_atLeastLessThan le lt lower upper <=>
+    le lower value /\ lt value upper
+Proof
+  simp[source_atLeastLessThan_def]
+QED
+
+(* src/HOL/Set_Interval.thy:1467 @ f7e02b7e [card_atLeastLessThan], at
+   nat. *)
+Theorem source_card_atLeastLessThan:
+  !lower upper.
+    CARD (source_atLeastLessThan ($<=) ($<) lower upper) = upper - lower
+Proof
+  rpt gen_tac
+  >> `source_atLeastLessThan ($<=) ($<) lower upper =
+      IMAGE (\offset. lower + offset) (count (upper - lower))`
+       by (rw[source_atLeastLessThan_def, pred_setTheory.EXTENSION,
+              EQ_IMP_THM]
+           >> simp[]
+           >> qexists_tac `x - lower`
+           >> simp[])
+  >> pop_assum SUBST1_TAC
+  >> irule EQ_TRANS
+  >> qexists_tac `CARD (count (upper - lower))`
+  >> conj_tac >- (irule pred_setTheory.CARD_IMAGE_INJ >> simp[])
+  >> simp[]
 QED
 
 Theorem source_num_weak_linear_order:
