@@ -772,7 +772,26 @@ val waivers : waiver list =
       "and the cited [map_inj_on] (List.thy:1183 @ f7e02b7e) is " ^
       "translated as Isabelle states it; the source proof is this " ^
       "one step (checked in Isabelle2025-2 by [metis map_inj_on], " ^
-      ".agent-files/evidence/parity-2026-12-16/W5a/isa/W5aIsa.thy)"}]
+      ".agent-files/evidence/parity-2026-12-16/W5a/isa/W5aIsa.thy)"},
+   {id = "list_L2015_nth_list_update_eq",
+    claim = recognised "list$EL_LUPDATE" "SIMP_TAC bool_ss" Cited,
+    date = "2026-12-20",
+    reason =
+      "List.thy:2015 @ f7e02b7e is [by (simp add: nth_list_update)], " ^
+      "and the cited [nth_list_update] (List.thy:2011 @ f7e02b7e) " ^
+      "is HOL4's EL_LUPDATE; the source proof is this one rewrite " ^
+      "(checked in Isabelle2025-2 by [simp add: nth_list_update del: " ^
+      "nth_list_update_eq], .agent-files/evidence/parity-2026-12-16/" ^
+      "W5a/isa2/W5aIsa6.thy)"},
+   {id = "product_type_L976_pair_in_swap_image",
+    claim = NoSearchWork,
+    date = "2026-12-20",
+    reason =
+      "Product_Type.thy:976 @ f7e02b7e is [by (auto intro!: " ^
+      "image_eqI)]; Isabelle's [simp] alone closes it (checked in " ^
+      "Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/W5a/" ^
+      "isa2/W5aIsa7.thy), so [auto] closes it in its simplification " ^
+      "stage, as HOL4's does"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of
