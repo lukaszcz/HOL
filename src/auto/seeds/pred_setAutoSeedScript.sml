@@ -135,6 +135,58 @@ Proof
   SIMP_TAC bool_ss [pred_setTheory.IN_BIGUNION_IMAGE] THEN METIS_TAC []
 QED
 
+(* src/HOL/Complete_Lattices.thy:793,802,805,871,874,877 @ f7e02b7e.
+   The intersections' rules, declared beside the unions' above and for
+   the same reason: [InterI] and [INT_I] safe introductions, [InterD],
+   [InterE], [INT_D] and [INT_E] unsafe eliminations.  The [simp]
+   equivalences [Inter_iff] and [INT_iff] are pred_set's own. *)
+Theorem BIGINTER_I_AUTO[sintro]:
+  !item sos. (!s. s IN sos ==> item IN s) ==> item IN BIGINTER sos
+Proof
+  SIMP_TAC bool_ss [pred_setTheory.IN_BIGINTER]
+QED
+
+Theorem BIGINTER_D_AUTO[elim]:
+  !item sos s. item IN BIGINTER sos ==> s IN sos ==> item IN s
+Proof
+  SIMP_TAC bool_ss [pred_setTheory.IN_BIGINTER] THEN METIS_TAC []
+QED
+
+Theorem BIGINTER_E_AUTO[elim]:
+  !item sos s conclusion.
+    item IN BIGINTER sos ==>
+    (s NOTIN sos ==> conclusion) ==>
+    (item IN s ==> conclusion) ==>
+    conclusion
+Proof
+  SIMP_TAC bool_ss [pred_setTheory.IN_BIGINTER] THEN METIS_TAC []
+QED
+
+Theorem BIGINTER_IMAGE_I_AUTO[sintro]:
+  !item f sos.
+    (!index. index IN sos ==> item IN f index) ==>
+    item IN BIGINTER (IMAGE f sos)
+Proof
+  SIMP_TAC bool_ss [pred_setTheory.IN_BIGINTER_IMAGE]
+QED
+
+Theorem BIGINTER_IMAGE_D_AUTO[elim]:
+  !item f sos index.
+    item IN BIGINTER (IMAGE f sos) ==> index IN sos ==> item IN f index
+Proof
+  SIMP_TAC bool_ss [pred_setTheory.IN_BIGINTER_IMAGE] THEN METIS_TAC []
+QED
+
+Theorem BIGINTER_IMAGE_E_AUTO[elim]:
+  !item f sos index conclusion.
+    item IN BIGINTER (IMAGE f sos) ==>
+    (item IN f index ==> conclusion) ==>
+    (index NOTIN sos ==> conclusion) ==>
+    conclusion
+Proof
+  SIMP_TAC bool_ss [pred_setTheory.IN_BIGINTER_IMAGE] THEN METIS_TAC []
+QED
+
 (* src/HOL/Set.thy:1740,1746,1752 @ f7e02b7e.  [vimage_eq] is simp, as
    pred_set's IN_PREIMAGE is; the claset has [vimageI] [intro], an
    unsafe introduction through the image the search has to name, and

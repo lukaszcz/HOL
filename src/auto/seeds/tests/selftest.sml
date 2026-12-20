@@ -868,6 +868,20 @@ val _ =
          ([], ``(x : 'a) IN A /\ P x ==>
                 x IN ((\b. b IN A /\ P b) INTER (\b. b IN A))``))
 
+(* src/HOL/Complete_Lattices.thy:793,802,871,874 @ f7e02b7e.  Neither
+   goal is a corpus entry.  The tableau has no simpset, so without the
+   intersections' rules a membership in one is an atom it can only carry
+   along. *)
+val _ =
+  check
+    ("an intersection membership is taken apart by the search",
+     fn () =>
+       List.all
+         (closes_within 20 (tableauLib.BLAST_TAC []))
+         [([], ``(item : 'a) IN BIGINTER sos ==> s IN sos ==> item IN s``),
+          ([], ``(!index. index IN sos ==> (item : 'a) IN f index) ==>
+                 item IN BIGINTER (IMAGE f sos)``)])
+
 (* src/HOL/Set.thy:598-601 @ f7e02b7e.  Neither goal is a corpus entry.
    Isabelle states UNIV_I as [simp] and declares the classical half on a
    line of its own as an unsafe [intro] -- "unsafe makes it less likely
