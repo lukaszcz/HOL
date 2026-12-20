@@ -117,17 +117,19 @@ val a_variable_only_a_condition_binds =
     ["list_L6669_sorted_key_list_of_set_eq_Nil_iff"]
 
 (* src/HOL/List.thy:6847 @ f7e02b7e.  Checked 2026-12-19 by taking the
-   method's facts out one at a time: only without LT_LE does the run
-   end in a residual. *)
+   method's facts out one at a time: only without LT_LE did the run end
+   in a residual.  Rechecked 2026-12-20: the normalisation budget went
+   on claset rule transport, whose views of rules about [0 < n] loop
+   under LT_LE; a looping rule now keeps no view, and the run ends in a
+   residual with LT_LE as well. *)
 val the_nat_instance_of_less_le =
-  classified_on "2026-12-19" "the nat instance of less_le"
+  classified_on "2026-12-20" "the nat instance of less_le"
     ("the method's [simp: less_le] carries the nat instance LT_LE with "
-     ^ "the order's, and with it the simp step's condition matching "
-     ^ "spends the normalisation budget (LimitReached Normalization, "
-     ^ "engine gap E2, 2026-12-19); without it the residual is "
-     ^ "[le (Min A) x] at a member [x], Lattices_Big.thy:574 [Min_le], "
-     ^ "declared simp with the rest of Min's facts, which the ambient "
-     ^ "set does not carry for the translation's minimum")
+     ^ "the order's; the residual is [le (Min A) x] at a member [x], "
+     ^ "Lattices_Big.thy:574 [Min_le], declared simp with the rest of "
+     ^ "Min's facts, which the ambient set does not carry for the "
+     ^ "translation's minimum, beside the sortedness of the rest of "
+     ^ "the list and [SUC (CARD A - 1) = CARD A]")
     ["list_L6847_sorted_list_of_set_nonempty"]
 
 (* src/HOL/Fun.thy:140-141,196-201 @ f7e02b7e.  The layer's ambient INJ
