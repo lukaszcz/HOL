@@ -16,18 +16,18 @@ val goals =
                                              "successively_conv_nth by blast")
      ``!relation xs i.
          parityTranslation$source_successively relation xs ==>
-         i + 1 < LENGTH xs ==>
-         relation (EL i xs) (EL (i + 1) xs)``,
+         SUC i < LENGTH xs ==>
+         relation (EL i xs) (EL (SUC i) xs)``,
    entry "list_L4322_distinct_adj_conv_nth" 4322
      "by (simp add: distinct_adj_def successively_conv_nth)"
      ``!xs.
          parityTranslation$source_distinct_adj xs <=>
-         !i. i + 1 < LENGTH xs ==> EL i xs <> EL (i + 1) xs``,
+         !i. SUC i < LENGTH xs ==> EL i xs <> EL (SUC i) xs``,
    entry "list_L4326_distinct_adj_nth" 4326 ("unfolding " ^
                                              "distinct_adj_conv_nth by blast")
      ``!xs i.
          parityTranslation$source_distinct_adj xs ==>
-         i + 1 < LENGTH xs ==> EL i xs <> EL (i + 1) xs``,
+         SUC i < LENGTH xs ==> EL i xs <> EL (SUC i) xs``,
    entry "list_L4406_distinct_adj_Nil" 4406
      "by (auto simp: distinct_adj_def)"
      ``parityTranslation$source_distinct_adj ([] : 'a list)``,

@@ -1562,10 +1562,11 @@ QED
 Theorem source_successively_conv_nth:
   !relation xs.
     source_successively relation xs <=>
-    !i. i + 1 < LENGTH xs ==>
-      relation (EL i xs) (EL (i + 1) xs)
+    !i. SUC i < LENGTH xs ==>
+      relation (EL i xs) (EL (SUC i) xs)
 Proof
-  simp[source_successively_def, listTheory.adjacent_EL]
+  simp[source_successively_def, listTheory.adjacent_EL,
+       arithmeticTheory.ADD1]
   >> metis_tac[]
 QED
 
@@ -1635,7 +1636,7 @@ QED
 Theorem source_distinct_adj_conv_nth:
   !xs.
     source_distinct_adj xs <=>
-    !i. i + 1 < LENGTH xs ==> EL i xs <> EL (i + 1) xs
+    !i. SUC i < LENGTH xs ==> EL i xs <> EL (SUC i) xs
 Proof
   simp[source_distinct_adj_def, source_successively_conv_nth]
 QED

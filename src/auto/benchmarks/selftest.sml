@@ -4666,7 +4666,7 @@ val _ =
    an updated pin. *)
 val goal_term_pins =
   [("Classical", "DF9E4108"), ("Sets", "27113C9D"),
-   ("List/map", "4C1C9466"), ("Linarith", "29B3F16A")]
+   ("List/map", "C8131322"), ("Linarith", "29B3F16A")]
 
 val _ =
   check
