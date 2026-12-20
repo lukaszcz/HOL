@@ -366,6 +366,25 @@ val _ = bossLib.Hol_datatype `smt_light = SmtRed | SmtAmber | SmtGreen`
 
 val _ = new_constant ("smtlib_ho_rank2", ``:int -> bool -> int``)
 
+val _ = new_constant ("residual_nat_uf", ``:num -> num``)
+val _ = new_constant ("residual_guard_uf", ``:bool -> num``)
+
+fun residual_num_test configured name tactic =
+  Lib.with_flag (SolverSpec.timeout_milliseconds, 2500)
+    (mk_test_fun configured (expect_thm true) name
+       (REPEAT (GEN_TAC ORELSE DISCH_TAC) THEN tactic))
+
+val residual_num_cvc =
+  residual_num_test (CVC.is_configured ()) "cvc5 residual num"
+    HolSmtLib.CVC_TAC
+
+val residual_num_z3 =
+  residual_num_test (Z3.is_configured ()) "Z3 residual num"
+    HolSmtLib.Z3_TAC
+
+val residual_num_tests = [residual_num_z3, residual_num_cvc]
+
+
 in
 
 (*****************************************************************************)
@@ -373,6 +392,89 @@ in
 (*****************************************************************************)
 
   val tests = [
+    (* Arithmetic in an opaque constant's argument retains its meaning. *)
+    (``!n m. m <= n ==> residual_nat_uf (n - m + m) = residual_nat_uf n``,
+      residual_num_tests),
+    (``!n:num. n = 2 ==> residual_nat_uf (n * n) = residual_nat_uf 4``,
+      residual_num_tests),
+    (``!n m p q:num. !c:num option.
+       c = SOME (n + m) ==> c = SOME (p + q) ==>
+       residual_nat_uf (n + m) = residual_nat_uf (p + q)``, residual_num_tests),
+    (``!n m k:num. !b:bool. m <= n ==>
+       residual_nat_uf ((if b then n - m + m else m) + k) =
+       residual_nat_uf ((if b then n else m) + k)``, residual_num_tests),
+    (``!n m:num. m <= residual_nat_uf n ==>
+       residual_nat_uf (residual_nat_uf n - m + m) =
+       residual_nat_uf (residual_nat_uf n)``, residual_num_tests),
+    (``!n:num. residual_nat_uf n < 2 ==>
+       residual_nat_uf (residual_nat_uf n DIV 2) = residual_nat_uf 0``,
+      residual_num_tests),
+    (``!n m:num. !i:int. i < 0 ==>
+       residual_nat_uf ((if &(residual_nat_uf m) < i then m else 0) + n) =
+       residual_nat_uf n``, residual_num_tests),
+    (``!n m:num. !i:int. i < 0 ==>
+       residual_nat_uf (if &(residual_nat_uf m) < i then m + n else n) =
+       residual_nat_uf n``, residual_num_tests),
+    (``!n m:num. !i:int. i < 0 ==>
+       residual_nat_uf
+         (if residual_guard_uf (&(residual_nat_uf m) < i) = residual_guard_uf F
+          then n else n + m) = residual_nat_uf n``, residual_num_tests),
+    (``!n m:num. !i:int. i < 0 ==>
+       residual_nat_uf
+         ((if (?x:int. x <= 0 /\ &(residual_nat_uf m) < i + x)
+           then m else 0) + n) = residual_nat_uf n``, [residual_num_cvc]),
+    (``!s:string. !n m:num. STRLEN s = 0 ==> n + m = 0 ==>
+       residual_nat_uf (STRLEN s) = residual_nat_uf (n + m)``,
+      residual_num_tests),
+    (``!s t:string. !n m:num. STRLEN (STRCAT s t) = n + m ==>
+       residual_nat_uf (STRLEN (STRCAT s t)) = residual_nat_uf (n + m)``,
+      residual_num_tests),
+    (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
+       residual_nat_uf (if &(BAG_UNION b c x) < i then m + n else n) =
+       residual_nat_uf n``, [residual_num_cvc]),
+    (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
+       residual_nat_uf ((if &(BAG_UNION b c x) < i then m else 0) + n) =
+       residual_nat_uf n``, [residual_num_cvc]),
+    (``!n m:num. residual_nat_uf n = n + m ==>
+       residual_nat_uf (residual_nat_uf n) = residual_nat_uf (n + m)``,
+      residual_num_tests),
+    (``!n:num. !i:int. Num i = n + 1 ==>
+       residual_nat_uf (n + 1) = residual_nat_uf (Num i)``, residual_num_tests),
+    (``!i:int. !m:num. m <= Num i ==>
+       residual_nat_uf (Num i - m + m) = residual_nat_uf (Num i)``,
+      residual_num_tests),
+    (``!s:string. !n m:num. STRLEN s = n ==>
+       residual_nat_uf (STRLEN s + m) = residual_nat_uf (n + m)``,
+      residual_num_tests),
+    (``!n. residual_nat_uf ((n + n) DIV 2) = residual_nat_uf n``,
+      residual_num_tests),
+    (``!n. residual_nat_uf ((n + n) MOD 2) = residual_nat_uf 0``,
+      residual_num_tests),
+    (``!n m. n < m ==> residual_nat_uf (n - m) = residual_nat_uf 0``,
+      residual_num_tests),
+    (``!n m. m = 0 ==> residual_nat_uf (n DIV m) = residual_nat_uf 0``,
+      residual_num_tests),
+    (``!n m. m = 0 ==> residual_nat_uf (n MOD m) = residual_nat_uf n``,
+      residual_num_tests),
+    (``!n m. m <= n ==>
+       residual_nat_uf (residual_nat_uf (n - m + m) + 1) =
+       residual_nat_uf (residual_nat_uf n + 1)``, residual_num_tests),
+    (``!n m. (!x. residual_nat_uf (n + x) = residual_nat_uf n) ==>
+       residual_nat_uf (m + n) = residual_nat_uf n``, residual_num_tests),
+    (``!n m. m <= n ==>
+       (!b:bool. P b (residual_nat_uf (n - m + m))) ==>
+       P q (residual_nat_uf n)``, residual_num_tests),
+    (``!n m. (!x. residual_nat_uf (x + x) = residual_nat_uf n) ==>
+       residual_nat_uf (2 * m) = residual_nat_uf n``, [residual_num_z3]),
+    (``!n m:num. !b:bool. m <= n ==>
+       residual_nat_uf (if b then n - m + m else m) =
+       residual_nat_uf (if b then n else m)``, residual_num_tests),
+    (``!n m x y:num. x < y ==>
+       residual_nat_uf (if x < y then 0 else 1) = residual_nat_uf (n + m) ==>
+       residual_nat_uf 0 = residual_nat_uf (n + m)``, residual_num_tests),
+    (``!n m. residual_nat_uf (n + m) = 0 ==> "abc" <> "ab"``,
+      [residual_num_cvc]),
+
 
     (``(~P (s:'a) \/ ((x:'b) = y)) ==> P s ==> (y = x)``,
       [thm_CVCp]),
