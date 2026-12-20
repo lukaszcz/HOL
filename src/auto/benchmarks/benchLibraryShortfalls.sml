@@ -97,19 +97,17 @@ val over_budget_with_no_residual =
 
 (* src/HOL/List.thy:6669 @ f7e02b7e.  The method's one fact,
    [fold_insort_key.remove], is translated and the locale's simp facts
-   are ambient.  Checked 2026-12-19: with the SET_EQ_EMPTY_AUTO pair
-   withheld the [A = {}] direction closes, and the other is left. *)
-val a_variable_only_a_condition_binds =
-  classified_on "2026-12-19" "a variable only a condition binds"
-    ("the cited [fold_insort_key.remove] names its element only in "
-     ^ "the condition [x : A], and the residual [x : A, "
-     ^ "sorted_key_list_of_set f A = [] |- F] is where Isabelle "
-     ^ "instantiates it from the hypothesis and rewrites the list to an "
-     ^ "insertion, which is never empty; the witness subgoaler does not "
-     ^ "(engine gap E2, 2026-12-19).  The other direction is left "
-     ^ "because the SET_EQ_EMPTY_AUTO seed turns [A = {}] into "
-     ^ "[!x. x NOTIN A] where Isabelle substitutes it and closes with "
-     ^ "[fold_insort_key.empty]")
+   are ambient.  Checked 2026-12-20: the [A ~= {}] direction closes, the
+   cited rule rewriting the list to an insertion with its element named
+   from the membership hypothesis, as Isabelle's solver names it. *)
+val emptiness_as_a_membership =
+  classified_on "2026-12-20" "emptiness as a membership"
+    ("the [A = {}] direction is left as [!item. item NOTIN domain' "
+     ^ "|- sorted_key_list_of_set ... domain' = []]: the "
+     ^ "SET_EQ_EMPTY_AUTO seed turns [A = {}] into its membership "
+     ^ "form, where Isabelle's all_not_in_conv [simp] (Set.thy:1637) "
+     ^ "goes the other way and the substituted [{}] closes by "
+     ^ "[fold_insort_key.empty] (seed design gap, 2026-12-20)")
     ["list_L6669_sorted_key_list_of_set_eq_Nil_iff"]
 
 (* src/HOL/List.thy:6847 @ f7e02b7e.  Checked 2026-12-19 by taking the
@@ -196,20 +194,6 @@ val distinctness_through_a_mapped_set =
     ["list_L5441_distinct_set_subseqs"]
 
 
-(* src/HOL/Map.thy:880 @ f7e02b7e.  [map_le_def] is Isabelle's
-   [!a : dom m. m a = m' a] since 2026-12-17, and this goal closed
-   before only on the earlier [SOME]-valued reading. *)
-val a_value_only_a_condition_binds =
-  classified_on "2026-12-17" "a value only a condition binds"
-    ("with the cited [map_le_def] and [dom_def] unfolded, the "
-     ^ "residual holds [m1 key = SOME x] and the two unfolded "
-     ^ "hypotheses [!key. (?y. m key = SOME y) ==> m key = m' key], "
-     ^ "and needs [m2 key = m3 key].  Each hypothesis is a rewrite "
-     ^ "whose condition binds a value its sides do not mention, so "
-     ^ "the simplifier weakens it to [<=> T] instead of instantiating "
-     ^ "the condition from the context (engine gap E2, 2026-12-17)")
-    ["map_L880_map_le_trans"]
-
 (* src/HOL/Map.thy:810 @ f7e02b7e.  [map_add_comm] goes in as a fact,
    so it stands as a universal assumption with a domain-disjointness
    condition, and the simplifier the search runs before each unsafe
@@ -285,7 +269,7 @@ val execution : benchLib.shortfall list =
   transpose_column_lengths @
   list_set_of_a_map @
   over_budget_with_no_residual @
-  a_variable_only_a_condition_binds @
+  emptiness_as_a_membership @
   the_minimums_simp_facts @
   the_codomain_the_source_predicate_has_not @
   a_search_per_forall_exists_hypothesis @
@@ -293,7 +277,6 @@ val execution : benchLib.shortfall list =
   numeral_against_Suc @
   restatements @
   distinctness_through_a_mapped_set @
-  a_value_only_a_condition_binds @
   map_sum_commuted_under_a_fact @
   sigma_and_times_rule_forms
 
