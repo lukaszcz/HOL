@@ -5466,7 +5466,7 @@ val pelletier_corpus : (int * Term.term) list =
 (* The bytecode interpreter is slower on the Pelletier corpus. *)
 val pelletier_budget_seconds =
   if Systeml.ML_SYSNAME = "mosml" then 240 else 30
-val pelletier_budget = Time.fromSeconds pelletier_budget_seconds
+val pelletier_budget = Time.fromSeconds (Int.toLarge pelletier_budget_seconds)
 val pelletier_solved = ref 0
 
 (* Problems the tableau search does not yet solve within the budget.

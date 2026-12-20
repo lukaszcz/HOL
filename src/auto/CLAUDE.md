@@ -107,8 +107,9 @@ Subtree layout:
 - **Portability**: all tactic libraries, examples and theory tests must
   be Moscow-ML-compatible SML. The parity benchmark harness and seed
   inversion audit require Poly/ML preemptive timeouts. Portable tactic
-  selftests use `testsupport/` for unchanged time budgets, checked on
-  return in Moscow ML.
+  selftests use `testsupport/` for time budgets, checked on return in
+  Moscow ML. The Pelletier corpus has a 240-second budget on Moscow ML
+  and 30 seconds on Poly/ML; other budgets are unchanged.
 - **No goal metavariables in HOL4**: safe steps run as genuine tactics
   on the goal state; unsafe search (rules needing undetermined
   witnesses) runs on an engine-internal proof-state representation
