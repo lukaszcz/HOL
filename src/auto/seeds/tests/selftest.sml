@@ -807,6 +807,17 @@ val _ =
          counts 4 = (31, 39) andalso counts 1 = (3, 4)
        end)
 
+(* A set former reached in the middle of a search is read the way the
+   goal's own atoms are: [P x] among the hypotheses is the membership
+   [x IN P], and so is the [P b] of the former once [x] is put for [b]. *)
+val _ =
+  check
+    ("a set former the search reaches reads as the goal is spelt",
+     fn () =>
+       closes_within 20 (tableauLib.BLAST_TAC [])
+         ([], ``(x : 'a) IN A /\ P x ==>
+                x IN ((\b. b IN A /\ P b) INTER (\b. b IN A))``))
+
 (* src/HOL/Set.thy:598-601 @ f7e02b7e.  Neither goal is a corpus entry.
    Isabelle states UNIV_I as [simp] and declares the classical half on a
    line of its own as an unsafe [intro] -- "unsafe makes it less likely

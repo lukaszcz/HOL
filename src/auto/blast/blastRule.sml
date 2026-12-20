@@ -333,6 +333,48 @@ fun translatorMeasured checkpoint
       from 0 (Redblackmap.mkDict Term.compare) hol_term
   end
 
+(* A set former's body is a formula once a membership in the set is
+   reduced, and the classical engine crosses it then.  Blast reduces such
+   a membership on pterms it has already built, so it crosses the body on
+   the way in, and [x IN (\y. y IN A /\ P y)] reduces to [x IN A /\ x IN P]
+   as the goal's own [P x] is spelt.  A quantifier's body is crossed with
+   the formula it is in, and an eta redex is read as the set at its head,
+   so neither is a set former here; nor is a body with no predicate
+   variable applied in it, which the crossing would leave as it is. *)
+fun set_former is_hole tm =
+  let
+    val (variable, body) = Term.dest_abs tm
+    fun crosses tm =
+      Term.is_comb tm andalso
+      let val head = #1 (boolSyntax.strip_comb tm)
+      in
+        Term.is_var head andalso not (is_hole head) andalso
+        Term.type_of tm = Type.bool
+      end
+  in
+    Term.type_of body = Type.bool andalso
+    not (Term.is_comb body andalso
+         Term.aconv (Term.rand body) variable andalso
+         not (Term.free_in variable (Term.rator body))) andalso
+    can (HolKernel.find_term crosses) body
+  end
+
+fun quantified tm =
+  boolSyntax.is_forall tm orelse boolSyntax.is_exists tm orelse
+  boolSyntax.is_exists1 tm
+
+fun set_formers_conv is_hole tm =
+  if Term.is_abs tm then
+    if set_former is_hole tm then
+      Conv.ABS_CONV
+        (Conv.THENC (clasetNorm.membership_conv_with is_hole,
+                     set_formers_conv is_hole)) tm
+    else Conv.ABS_CONV (set_formers_conv is_hole) tm
+  else if quantified tm then
+    Conv.RAND_CONV (Conv.ABS_CONV (set_formers_conv is_hole)) tm
+  else if Term.is_comb tm then Conv.COMB_CONV (set_formers_conv is_hole) tm
+  else raise Conv.UNCHANGED
+
 (* [IN] is a boolTheory constant, [IN = \x f. f x], so [x IN P] and [P x] are
    one proposition.  A tableau cannot re-derive the crossing the way the
    classical engine does -- it compares pterms it has already built -- so the
@@ -349,11 +391,16 @@ fun translatorMeasured checkpoint
    normal form for a goal, which is what lets a branch blast closes be
    replayed by the classical engine. *)
 fun crossed_with is_hole tm =
-  boolSyntax.rhs
-    (Thm.concl
-      (Conv.THENC (clasetNorm.goal_reduce_conv,
-                   clasetNorm.membership_conv_with is_hole)
-        tm))
+  let
+    val crossed =
+      boolSyntax.rhs
+        (Thm.concl
+          (Conv.THENC (clasetNorm.goal_reduce_conv,
+                       clasetNorm.membership_conv_with is_hole) tm))
+  in
+    boolSyntax.rhs (Thm.concl (set_formers_conv is_hole crossed))
+    handle Conv.UNCHANGED => crossed
+  end
 
 (* A goal carries no holes; a rule's schematic variables are its own. *)
 fun crossed tm = crossed_with (fn _ => false) tm
