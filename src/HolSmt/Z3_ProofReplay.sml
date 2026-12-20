@@ -1896,7 +1896,13 @@ local
     (* E1(a): exact instantiation decides the rdiv cancel clause. *)
     profile "arith(2)(rdiv-cancel)" (exact_inst SMT_RDIV_CANCEL_CLAUSE) t
     handle Feedback.HOL_ERR _ =>
-    arith_prove_linear_or_normalized t
+    (* E1(a): proved normalization followed by linear arithmetic. *)
+    profile (if Library.contains_const SmtReplayCanon.smt_rdiv_tm t
+             then "arith(3)(rdiv-normalize)"
+             else "arith(3)(srw-normalize)") arith_prove_after_simp t
+    handle Feedback.HOL_ERR _ =>
+    (* E1(a): the nested procedure decides linear int/real arithmetic. *)
+    profile "arith(4)(linear)" arith_prove_linear t
     handle Feedback.HOL_ERR _ =>
     (* E1(b): div/mod replay is general with a loud two-divisor boundary. *)
     profile "arith(5)(ediv-emod)" arith_prove_ediv_emod t
@@ -1914,32 +1920,6 @@ local
         (* E1(b): the general NLA procedure fails loudly at its boundary. *)
         profile "arith(8)(nla)" Library.nla_prove t
       else raise ERR "arith_prove" (Hol_pp.term_to_string t)
-
-  and arith_prove_linear_or_normalized t =
-    let
-      val seen = SmtReplayCanon.new_pointer_table ()
-      fun plain term =
-        SmtPointerTable.memo seen term (fn () =>
-          if SmtReplayCanon.polynomial term orelse
-             SmtReplayCanon.proposition term then
-            List.all plain (#2 (boolSyntax.strip_comb term))
-          else Term.is_var term orelse
-            intSyntax.is_int_literal term orelse
-            realSyntax.is_real_literal term orelse
-            Term.aconv term boolSyntax.T orelse Term.aconv term boolSyntax.F)
-      (* E1(a): linear integer and real arithmetic. *)
-      fun linear () = profile "arith(4)(linear)" arith_prove_linear t
-      (* E1(a): proved normalization followed by linear arithmetic. *)
-      fun normalized () =
-        profile (if Library.contains_const SmtReplayCanon.smt_rdiv_tm t
-                 then "arith(3)(rdiv-normalize)"
-                 else "arith(3)(srw-normalize)") arith_prove_after_simp t
-    in
-      (* A plain polynomial goal needs no preliminary general rewriting.
-         Mixed goals may simplify cheaply before expensive arithmetic. *)
-      if plain t then SmtResource.or_else linear normalized
-      else SmtResource.or_else normalized linear
-    end
 
   and arith_prove_after_simp t =
     (* Preserve the generic simplifier fallback for small non-real goals;
