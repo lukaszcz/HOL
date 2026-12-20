@@ -1010,7 +1010,7 @@ fun traceState level depth branches =
        String.concatWith "\n" (map branchString (branches ())))
 
 datatype instrumentation =
-    Stats
+    Stats of searchBudget.budget
   | On of
       {debug : bool, stop : unit -> bool,
        budget : searchBudget.budget option}
@@ -1131,13 +1131,15 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     val (instrumentEntry, noteInference, noteRuleInference,
          instrumentationResult, searchWorkers) =
       case instrumentation of
-          Stats =>
+          Stats budget =>
             let
               val inferences = ref 0
               val maximum_resource_cost = ref 0
-              fun inference () = inferences := !inferences + 1
+              fun inference () =
+                (searchBudget.charge budget searchBudget.Application;
+                 inferences := !inferences + 1)
               fun ruleInference lim =
-                (inferences := !inferences + 1;
+                (inference ();
                  maximum_resource_cost :=
                    Int.max (!maximum_resource_cost, depth - lim))
               fun result () =
@@ -1358,7 +1360,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
          mergeUnsafe,initialFormulasOf,initialBranchOf,
          cleanupRun} = searchWorkers
 
-    val measured = case instrumentation of Stats => false | On _ => true
+    val measured = case instrumentation of Stats _ => false | On _ => true
 
     fun lengthAt mark values =
       if measured then
@@ -1368,7 +1370,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     (* Measured search polls at each pending branch while counting them. *)
     val branchCountAt =
       case instrumentation of
-          Stats => (fn _ => fn count => fn _ => count)
+          Stats _ => (fn _ => fn count => fn _ => count)
         | On _ => (fn mark => fn _ => fn branches => lengthAt mark branches)
 
     (* Siblings inherit the same branch lists.  Unmeasured search computes
@@ -1376,7 +1378,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
        premise, polling every time. *)
     fun shareForPremises prems compute =
       case (instrumentation, prems) of
-          (Stats, _ :: _ :: _) =>
+          (Stats _, _ :: _ :: _) =>
             let val shared = Portable.HOLSusp.delay compute
             in fn () => Portable.HOLSusp.force shared end
         | _ => compute
@@ -2105,11 +2107,11 @@ fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
     start ()
   end
 
-fun searchGoalForReplay ctxt claset depth goal cont =
+fun searchGoalForReplay ctxt budget claset depth goal cont =
   let
     val report =
       runGoal (traceUtil.level_of blastRule.tracer ctxt)
-        {keep_history = false, resumable = false} Restore Stats
+        {keep_history = false, resumable = false} Restore (Stats budget)
         claset depth goal cont
   in
     case report of

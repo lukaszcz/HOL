@@ -19,7 +19,8 @@ own rules.
 
 ### Failure
 
-Fails unless a tableau proof found within bound `n` replays.
+Fails unless a tableau proof found within bound `n` and the inference
+budget of [`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC) replays.
 
 ### Example
 

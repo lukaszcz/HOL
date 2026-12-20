@@ -53,7 +53,11 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   receives the budget for candidate retrieval.
 - BLAST (`tableauLib.CS_BLAST_DEPTH_RESUMABLE`).  C: scan and
   unification checkpoints.  A: committed tableau transitions.  N: term
-  normalisation, equality substitution.
+  normalisation, equality substitution.  The public tactics
+  (`BLAST_TAC`, `BLAST_DEPTH_TAC`, `CS_BLAST_DEPTH_TAC`) allocate one
+  budget per invocation, 100000 applications (tableau inferences) shared
+  by every bound they try, and charge only those; exhausting it fails
+  the tactic.
 - Order (`orderLib.ORDER_ss_budgeted`, `orderSolve.prove_using_budgeted`
   with contexts from `orderData.contexts`).  C: theorem and conjunct
   classification, relation grouping, axiom lookup, graph scans,
