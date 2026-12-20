@@ -1487,8 +1487,26 @@ local
       SOME positions => Redblackmap.peek (positions, index)
     | NONE => NONE
 
-  fun has_contextual_collection_argument function =
-    Redblackmap.inDomain (!(current_collection_function_arguments ()), function)
+  structure CollectionApplications = SmtLib_CollectionApplicationAnalysis
+
+  val empty_contextual_signatures =
+    CollectionApplications.empty_contextual_signatures Term.compare
+  val current_contextual_signatures =
+    ThreadCell.new (fn () => empty_contextual_signatures)
+
+  fun contextual_signature_argument function index =
+    case CollectionApplications.contextual_argument
+      (!(current_contextual_signatures ())) function index of
+      SOME arg => SOME arg
+    | NONE => contextual_collection_argument function index
+
+  fun contextual_signature_result function index =
+    CollectionApplications.contextual_result
+      (!(current_contextual_signatures ())) function index
+
+  fun contextual_signature_limits function =
+    CollectionApplications.contextual_limits
+      (!(current_contextual_signatures ())) function
 
   val native_set_heads = [
     pred_setSyntax.in_tm, pred_setSyntax.insert_tm, pred_setSyntax.delete_tm,
@@ -4936,7 +4954,8 @@ local
     bag_count_body : 'term -> 'term,
     sequence_element_type : 'term -> Type.hol_type,
     contextual_collection_argument : 'term -> int -> 'term option,
-    has_contextual_collection_argument : 'term -> bool,
+    contextual_collection_result : 'term -> int -> 'term option,
+    contextual_collection_limits : 'term -> (int * int) option,
     is_empty_set : 'term -> bool,
     is_univ_set : 'term -> bool,
     dest_set_card : 'term -> 'term,
@@ -5011,8 +5030,9 @@ local
       in boolSyntax.rhs (Thm.concl
         (Conv.QCONV conv (intSyntax.mk_injected body))) end),
     sequence_element_type = (sequence_element_type),
-    contextual_collection_argument = (contextual_collection_argument),
-    has_contextual_collection_argument = (has_contextual_collection_argument),
+    contextual_collection_argument = contextual_signature_argument,
+    contextual_collection_result = contextual_signature_result,
+    contextual_collection_limits = contextual_signature_limits,
     is_empty_set = (pred_setSyntax.is_empty),
     is_univ_set = (pred_setSyntax.is_univ),
     dest_set_card = (pred_setSyntax.dest_card),
@@ -5180,8 +5200,10 @@ local
       expected (fn () => (#sequence_element_type operations) x)
     fun carrier_contextual_collection_argument x y =
       expected (fn () => (#contextual_collection_argument operations) x y)
-    fun carrier_has_contextual_collection_argument x =
-      expected (fn () => (#has_contextual_collection_argument operations) x)
+    fun carrier_contextual_collection_result x y =
+      expected (fn () => (#contextual_collection_result operations) x y)
+    fun carrier_contextual_collection_limits x =
+      expected (fn () => (#contextual_collection_limits operations) x)
     fun carrier_is_empty_set x =
       expected (fn () => (#is_empty_set operations) x)
     fun carrier_is_univ_set x =
@@ -5255,6 +5277,26 @@ local
          reserve_helper} = store
     val bound_find = fn input => expected (fn () => bound_find input)
     val bound_peek = fn input => expected (fn () => bound_peek input)
+    fun contextual_limits head =
+      if regime = HigherOrder Standard27 andalso
+         not (Option.isSome (bound_peek (bounds, head))) then
+        carrier_contextual_collection_limits head
+      else NONE
+    fun contextual_zero_prefix term =
+      regime = HigherOrder Standard27 andalso
+      let val (head, args) = carrier_strip_comb term in
+        case contextual_limits head of
+          SOME (last_argument, last_result) =>
+            let val rank = length args
+            in rank = 0 orelse rank <= last_argument orelse
+               rank < last_result
+            end
+        | NONE => false
+      end
+    fun effective_set term =
+      carrier_is_marked_set_term term andalso not (contextual_zero_prefix term)
+    fun effective_bag term =
+      carrier_is_marked_bag_term term andalso not (contextual_zero_prefix term)
     val bound_insert = fn input => expected (fn () => bound_insert input)
     val bound_items = fn input => expected (fn () => bound_items input)
     val bound_count = fn input => expected (fn () => bound_count input)
@@ -6518,7 +6560,7 @@ local
       val _ =
         case optional carrier_dest_comb tm of
           SOME (function, _) =>
-            if carrier_is_marked_bag_term function then reject_raw_bag_count ()
+            if effective_bag function then reject_raw_bag_count ()
             else ()
         | NONE => ()
       fun cast_bag_count () =
@@ -6529,7 +6571,7 @@ local
                carrier_same_const rator int_of_num_tm) then
               (case optional carrier_dest_comb count of
                  SOME (bag, element) =>
-                   if carrier_is_marked_bag_term bag then
+                   if effective_bag bag then
                      SOME (emit_bag_count (bag, element)
                        handle DispatchFailure e =>
                          raise (#commit_error operations) e)
@@ -6608,13 +6650,13 @@ local
         (* Defer these applications to the ranked declaration path so their
            collection arguments determine the corresponding domain sorts. *)
         val _ =
-          if carrier_is_var rator andalso
+          if regime = FirstOrder andalso carrier_is_var rator andalso
              ((List.length rands > 1 andalso
                ((!(current_set_backend ()) = CVC5NativeSet andalso
                  List.exists carrier_is_marked_set_term rands) orelse
                 (!(current_bag_backend ()) = CVC5NativeBag andalso
                  List.exists carrier_is_marked_bag_term rands))) orelse
-              (regime = FirstOrder andalso cvc_array_bags andalso
+              (cvc_array_bags andalso
                not (Option.isSome (bound_peek (bounds, rator))) andalso
                (carrier_is_marked_bag_term tm orelse
                 List.exists carrier_is_marked_bag_term rands)))
@@ -6628,11 +6670,11 @@ local
           !(current_bag_backend ()) = CVC5NativeBag andalso
           carrier_is_marked_bag_term argument
         val native_collection_argument =
-          carrier_is_var function andalso
+          regime = FirstOrder andalso carrier_is_var function andalso
           (native_set_argument orelse native_bag_argument)
         val _ =
           if !(current_bag_backend ()) = CVC5NativeBag andalso
-             carrier_is_marked_bag_term function andalso
+             effective_bag function andalso
              carrier_is_raw_number tm then
             raise (#commit_error operations)
               ((#syntax_error operations) "translate_term"
@@ -6654,8 +6696,8 @@ local
             HigherOrder Standard27 =>
               (* A marked collection head is applied by membership below. *)
               if symbol_head andalso
-                 not (carrier_is_marked_set_term function orelse
-                      carrier_is_marked_bag_term function) then
+                 not (effective_set function orelse
+                      effective_bag function) then
                 raise ERR "translate_term" "symbol-headed application"
               else
                 ()
@@ -6713,23 +6755,23 @@ local
           if native_collection_argument then
             expression_application functionname [argumentname]
           else if !(current_set_backend ()) = CVC5ArraySet andalso
-                  carrier_is_marked_set_term function then
+                  effective_set function then
             sexpr "select" [functionname, argumentname]
           else if !(current_bag_backend ()) = CVC5ArrayBag andalso
-                  carrier_is_marked_bag_term function then
+                  effective_bag function then
             sexpr "select" [functionname, argumentname]
           else
             case !(current_set_backend ()) of
               CVC5NativeSet =>
-                if carrier_is_marked_set_term function then
+                if effective_set function then
                   sexpr "set.member" [argumentname, functionname]
                 else if !(current_bag_backend ()) = CVC5NativeBag andalso
-                        carrier_is_marked_bag_term function then
+                        effective_bag function then
                   sexpr "bag.count" [argumentname, functionname]
                 else explicit_apply functionname argumentname
             | _ =>
                 if !(current_bag_backend ()) = CVC5NativeBag andalso
-                   carrier_is_marked_bag_term function then
+                   effective_bag function then
                   sexpr "bag.count" [argumentname, functionname]
                 else explicit_apply functionname argumentname))
       end
@@ -6751,6 +6793,8 @@ local
               else if carrier_is_const rator then
                 carrier_declared_const_arity rator
               else 0
+        val signature_limits =
+          if declaration_arity = 0 then contextual_limits rator else NONE
       in
         if declaration_arity > rands_count andalso
            (regime = HigherOrder Z3LambdaArray orelse
@@ -6794,22 +6838,33 @@ local
                 (* A native collection argument determines the corresponding
                    declaration position.  Translating its HOL function type
                    alone would otherwise erase the selected Set/Bag sort. *)
+                fun marked_sort tydict arg =
+                  if effective_set arg then SOME (selected_set_sort tydict arg)
+                  else if effective_bag arg then
+                    SOME (selected_bag_sort tydict arg)
+                  else NONE
                 fun translate_domain (tydict, (index, ty)) =
                   let
                     val argument =
-                      if index < rands_count then
+                      if index < rands_count andalso
+                         not (Option.isSome signature_limits) then
                         SOME (Vector.sub (arguments, index))
-                      else carrier_contextual_collection_argument rator index
+                      else
+                        case carrier_contextual_collection_argument rator
+                               index of
+                          SOME argument => SOME argument
+                        | NONE =>
+                            if index < rands_count then
+                              SOME (Vector.sub (arguments, index))
+                            else NONE
+                    val sort = case argument of
+                        SOME arg => marked_sort tydict arg
+                      | NONE => NONE
                   in
-                    case argument of
-                      SOME arg =>
-                        if carrier_is_marked_set_term arg then
-                          selected_set_sort tydict arg
-                        else if carrier_is_marked_bag_term arg then
-                          selected_bag_sort tydict arg
-                        else
-                          metadata_translate_type regime (tydict, ty)
-                    | NONE => metadata_translate_type regime (tydict, ty)
+                    case sort of
+                      SOME result => result
+                    | NONE =>
+                        metadata_translate_type regime (tydict, ty)
                   end
                 val (tydict, domdecltys) =
                   Lib.foldl_map translate_domain (tydict,
@@ -6817,48 +6872,44 @@ local
                       domtys))
                 val (domdeclss, domtys) = Lib.split domdecltys
                 val domdecls = List.concat domdeclss
-                fun translate_variable_function_type (tydict, index, ty) =
-                  if Type.compare (ty, carrier_type_of tm) = EQUAL andalso
-                     carrier_is_marked_set_term tm then
-                    selected_set_sort tydict tm
-                  else if Type.compare (ty, carrier_type_of tm) = EQUAL andalso
-                          carrier_is_marked_bag_term tm then
-                    selected_bag_sort tydict tm
-                  else
-                    case Lib.total Type.dom_rng ty of
-                      SOME (domain, range) =>
-                        let
-                          val (tydict, (ddecls, dsort)) =
-                            translate_domain (tydict, (index, domain))
-                          val (tydict, (rdecls, rsort)) =
-                            translate_variable_function_type
-                              (tydict, index + 1, range)
-                        in
-                          (tydict, (ddecls @ rdecls,
-                            "(-> " ^ dsort ^ " " ^ rsort ^ ")"))
-                        end
-                    | NONE => metadata_translate_type regime (tydict, ty)
+                fun translate_function_type last_argument (tydict, index, ty) =
+                  let
+                    val result =
+                      if index > 0 andalso index > last_argument then
+                        case carrier_contextual_collection_result rator
+                               index of
+                          SOME result => marked_sort tydict result
+                        | NONE =>
+                            if index = rands_count then marked_sort tydict tm
+                            else NONE
+                      else NONE
+                  in
+                    case result of
+                      SOME result => result
+                    | NONE =>
+                        case Lib.total Type.dom_rng ty of
+                          SOME (domain, range) =>
+                            let
+                              val (tydict, (ddecls, dsort)) =
+                                translate_domain (tydict, (index, domain))
+                              val (tydict, (rdecls, rsort)) =
+                                translate_function_type last_argument
+                                  (tydict, index + 1, range)
+                            in
+                              (tydict, (ddecls @ rdecls,
+                                "(-> " ^ dsort ^ " " ^ rsort ^ ")"))
+                            end
+                        | NONE => metadata_translate_type regime (tydict, ty)
+                  end
                 val (tydict, (rngdecls, rngty)) =
-                  if declaration_arity = 0 andalso
-                     (case regime of
-                        HigherOrder Standard27 =>
-                          carrier_is_var rator andalso
-                          (carrier_is_marked_set_term tm orelse
-                           carrier_is_marked_bag_term tm orelse
-                           carrier_has_contextual_collection_argument rator
-                             orelse
-                           List.exists (fn argument =>
-                             carrier_is_marked_set_term argument orelse
-                             carrier_is_marked_bag_term argument) rands)
-                      | _ => false) then
-                    translate_variable_function_type
-                      (tydict, 0, carrier_type_of rator)
-                  else if carrier_is_marked_set_term tm then
-                    selected_set_sort tydict tm
-                  else if carrier_is_marked_bag_term tm then
-                    selected_bag_sort tydict tm
-                  else
-                    metadata_translate_type regime (tydict, rngty)
+                  case signature_limits of
+                    SOME (last_argument, _) =>
+                      translate_function_type last_argument
+                        (tydict, 0, carrier_type_of rator)
+                  | NONE =>
+                      case marked_sort tydict tm of
+                        SOME result => result
+                      | NONE => metadata_translate_type regime (tydict, rngty)
                 (* invent new name for 'rator' *)
                 val name = tm_prefix ^
                   Int.toString (term_count tmdict)
@@ -6895,21 +6946,10 @@ local
             val (declss, names) = Lib.split declnames
           in
             (acc, (decls @ List.concat declss,
-              case regime of
-                HigherOrder Standard27 =>
-                  if carrier_is_var rator andalso
-                     (carrier_is_marked_set_term tm orelse
-                      carrier_is_marked_bag_term tm orelse
-                      List.exists (fn argument =>
-                        carrier_is_marked_set_term argument orelse
-                        carrier_is_marked_bag_term argument) rands) andalso
-                     not (Option.isSome
-                       (bound_peek (bounds, rator))) then
-                    List.foldl (fn (argument, function) =>
-                      explicit_apply function argument)
-                      (output_text name) names
-                  else sexpr name names
-              | _ => sexpr name names))
+              if Option.isSome signature_limits then
+                List.foldl (fn (argument, function) =>
+                  explicit_apply function argument) (output_text name) names
+              else sexpr name names))
           end
       end
     end
@@ -7358,12 +7398,13 @@ local
       else uncached_term_backend_selection
     val {finite_set_term,finite_bag_term,...} = term_backend_selection
     val refused_assumption = assumption_membership refused
+    val dropping = dropping_untranslatable ()
     (* dropping, an assumption the solver preflight refused ([refused]),
        with a bound function over a cvc5 collection, or with a card the
        selected cvc5 array encoding lacks is left out of the translation *)
     fun left_out backends tm =
       refused_assumption tm orelse
-      (dropping_untranslatable () andalso cvc5 andalso
+      (dropping andalso cvc5 andalso
        (bound_collection_application false [tm] marked_sets orelse
         bound_collection_application true [tm] marked_bags orelse
         Option.isSome ((#card_refusal term_backend_selection) target backends
@@ -7375,8 +7416,8 @@ local
         (fn term => Redblackset.member (marked, term)) (subterms ())
     (* dropping, cvc5's refusal of a bound function over a collection is
        about the conclusion only; an assumption with one is left out *)
-    val bound_roots = if dropping_untranslatable () then [t] else roots
-    fun selection mixed_subterms =
+    val bound_roots = if dropping then [t] else roots
+    val selection =
         {goal=goal,sets=set_terms,bags=bag_terms,
          computed_set=not (List.null computed_set_applications),
          computed_bag=not (List.null computed_bag_applications),
@@ -7384,38 +7425,14 @@ local
            bound_collection_application false bound_roots marked_sets,
          bound_bag=fn () =>
            bound_collection_application true bound_roots marked_bags,
-         mixed_set=fn () =>
-           has_mixed_collection_argument mixed_subterms marked_sets,
-         mixed_bag=fn () =>
-           has_mixed_collection_argument mixed_subterms marked_bags}
-    (* dropping, every encoding choice is made from the whole goal, and the
-       ambiguous-argument check, which only refuses, then looks at what is
-       sent *)
+         mixed_set=Lib.K false,mixed_bag=Lib.K false}
     val backends as {set_backend=backend,bag_backend} =
-      if dropping_untranslatable () then
-        let
-          val backends = choose_term_backends target (selection (fn () => []))
-          val _ =
-            case (#card_refusal term_backend_selection) target backends [t] of
-              SOME message => raise ERR "goal_to_SmtLib_aux_inner" message
-            | NONE => ()
-          val sent_subterms = Susp.delay (fn () =>
-            let val (excluded, sent) =
-              List.partition (left_out backends) original_ts
-            in if null excluded then subterms
-               else query_subterms (t :: sent)
-            end)
-          fun mixed marked =
-            has_mixed_collection_argument
-              (fn () => Susp.force sent_subterms) marked
-        in
-          check_mixed_collection_arguments target backends
-            {mixed_set=fn () => mixed marked_sets,
-             mixed_bag=fn () => mixed marked_bags};
-          backends
-        end
-      else (#select term_backend_selection) target
-        (selection (fn () => subterms))
+      choose_term_backends target selection
+    val _ =
+      case (#card_refusal term_backend_selection) target backends
+             bound_roots of
+        SOME message => raise ERR "goal_to_SmtLib_aux_inner" message
+      | NONE => ()
     val left_out = left_out backends
     val _ = current_set_backend () := backend
     val _ = current_set_terms () := marked_sets
@@ -7423,9 +7440,6 @@ local
       raw_num_terms)
     val _ = current_bag_backend () := bag_backend
     val _ = current_bag_terms () := marked_bags
-    val _ = current_collection_function_arguments () :=
-      index_collection_function_arguments (set_parameters @ bag_parameters @
-        computed_set_applications @ computed_bag_applications)
     val _ = current_bag_helpers () := []
     (* Finiteness is a semantic fact of cvc5's native finite collection
        models, including beneath Boolean connectives. *)
@@ -7491,8 +7505,64 @@ local
            replace_finite t)
         end
       else (List.map (fn tm => (tm, tm)) original_ts, t)
-    val ts = List.map Lib.snd pairs
+    val preflight = List.map (fn pair as (original, _) =>
+      (dropping andalso left_out original, pair)) pairs
+    fun sent_assumptions pairs =
+      List.mapPartial (fn (excluded, (_, tm)) =>
+        if excluded then NONE else SOME tm) pairs
+    val ts =
+      if dialect = Standard27 andalso dropping then sent_assumptions preflight
+      else List.map Lib.snd pairs
     val (regime, regime_reason) = select_regime request (ts, t)
+    val higher_standard = regime = HigherOrder Standard27
+    fun contextual_head head =
+      Term.is_var head orelse
+      (Term.is_const head andalso declared_const_arity head = 0 andalso
+       collection_symbol head)
+    fun collection tm =
+      if is_marked_set_term tm then SOME CollectionApplications.Set
+      else if is_marked_bag_term tm then SOME CollectionApplications.Bag
+      else NONE
+    val {signatures, rejects, other_applications} =
+      if higher_standard andalso
+         (not (null set_terms andalso null bag_terms) orelse
+          bag_backend = CVC5NativeBag) then
+        CollectionApplications.contextual_signatures_with
+          collection_operations Term.compare
+          {is_head=contextual_head, collection=collection} (t :: ts)
+      else
+        {signatures=empty_contextual_signatures, rejects=Lib.K false,
+         other_applications=query_subterms}
+    val _ = current_contextual_signatures () := signatures
+    val parameters = set_parameters @ bag_parameters @
+      computed_set_applications @ computed_bag_applications
+    val _ = current_collection_function_arguments () :=
+      index_collection_function_arguments
+        (if higher_standard then
+           List.filter (not o contextual_head o #1) parameters
+         else parameters)
+    fun contextual_refusal () =
+      raise ERR "goal_to_SmtLib_aux_inner"
+        "unsupported higher-order contextual collection application"
+    val _ = if rejects t then contextual_refusal () else ()
+    val checked = List.map (fn (excluded, pair as (_, tm)) =>
+      if excluded then (true, pair)
+      else
+        if rejects tm then
+          if dropping then (true, pair) else contextual_refusal ()
+        else (false, pair)) preflight
+    val mixed_subterms = Susp.delay (fn () =>
+      if higher_standard then
+        other_applications (t :: sent_assumptions checked)
+      else
+        if List.exists Lib.fst checked then
+          query_subterms (t :: sent_assumptions checked)
+        else subterms)
+    fun mixed marked =
+      has_mixed_collection_argument (fn () => Susp.force mixed_subterms) marked
+    val _ = check_mixed_collection_arguments target backends
+      {mixed_set=fn () => mixed marked_sets,
+       mixed_bag=fn () => mixed marked_bags}
     val tydict = Redblackmap.mkDict Type.compare
     val tmdict = Redblackmap.mkDict
       (Lib.pair_compare (Term.compare, Int.compare))
@@ -7531,14 +7601,14 @@ local
                  (restore_cells restorers; (acc, kept, original :: dropped))
       end
     val (acc, ts, smtlibs, dropped) =
-      if dropping_untranslatable () then
+      if dropping then
         let
           val (acc, kept, dropped) =
-            List.foldl (fn (pair as (original, _),
+            List.foldl (fn ((excluded, pair as (original, _)),
                             state as (acc, kept, dropped)) =>
-                if left_out original then (acc, kept, original :: dropped)
+                if excluded then (acc, kept, original :: dropped)
                 else translate_assumption (state, pair))
-              ((tydict, tmdict), [], []) pairs
+              ((tydict, tmdict), [], []) checked
           val (ts, smtlibs) = ListPair.unzip (List.rev kept)
         in (acc, ts, smtlibs, List.rev dropped) end
       else
@@ -7617,6 +7687,7 @@ local
       save_cell (current_bag_terms ()),
       save_cell (current_bag_helpers ()),
       save_cell (current_collection_function_arguments ()),
+      save_cell (current_contextual_signatures ()),
       save_cell (current_translation_failures ()),
       save_cell (current_eta_expansions ()),
       save_cell (current_type_names ())

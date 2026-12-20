@@ -2746,6 +2746,7 @@ val _ = new_constant ("eq_int_f", ``:int -> num``)
 val _ = new_constant ("eq_int_g", ``:int -> num``)
 val _ = new_constant ("eq_int_h", ``:int -> num``)
 val _ = new_constant ("eq_int_set", ``:int -> bool``)
+val _ = new_constant ("collection_function", Type.alpha)
 val _ = new_constant ("test_raw_count", ``:num -> bool``)
 val bag_string_index = SmtLib_String_Literal.mk_string_term "x"
 val _ = new_constant ("eq_string_bag",
@@ -2799,7 +2800,19 @@ fun check_cvc_bag_array_goals () =
            (\k. if p then Num (f k) else eq_int_f (k + 1)) =
            (\k. if ~p then eq_int_f (k + 1) else Num (f k))``,
        ``!(h:int -> int -> num) i j x. i < j /\ j <= i + 1 ==>
-           BAG_IN x (h (i + 1)) ==> BAG_IN x (h j)``]
+           BAG_IN x (h (i + 1)) ==> BAG_IN x (h j)``,
+       ``!(P:(int -> int) -> bool) x. P (\k. k + 1) ==>
+           BAG_IN x eq_int_f ==> eq_int_f = eq_int_g ==>
+           (collection_function:(int -> num) -> bool) eq_int_f ==>
+           (collection_function:(int -> num) -> bool) eq_int_g``,
+       ``!(P:(int -> int) -> bool) x i j. P (\k. k + 1) ==>
+           i < j /\ j <= i + 1 ==>
+           BAG_IN x ((collection_function:int -> int -> num) (i + 1)) ==>
+           BAG_IN x ((collection_function:int -> int -> num) j)``,
+       ``!(P:(int -> int) -> bool) x i j. P (\k. k + 1) ==>
+           BAG_IN x eq_int_f ==> i < j /\ j <= i + 1 ==>
+           (collection_function:(int -> num) -> int -> bool) eq_int_f (i+1) ==>
+           (collection_function:(int -> num) -> int -> bool) eq_int_f j``]
   end
 
 (* The oracle tactic reports the goal's negation satisfiable. *)
@@ -4467,6 +4480,123 @@ val _ = block (fn () =>
       [kept] => if Term.aconv kept guard then testutils.OK ()
                 else die "wrong premise kept"
     | _ => die "wrong number of premises kept"
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val higher_order = ``(P:(int -> int) -> bool) (\k. k + 1)``
+    val goal = ``(i:int) <= j``
+    val bag = ``BAG_IN (x:int) eq_int_f``
+    val set = ``(x:int) IN eq_int_set``
+    val unary = ``(collection_function:(int -> num) -> bool) eq_int_f``
+    val curried =
+      ``(collection_function:(int -> num) -> int -> bool) eq_int_f (x:int)``
+    val set_call = ``(collection_function:(int -> bool) -> bool) eq_int_set``
+    val bare = ``(collection_function:(int -> num) -> bool) = f``
+    val bag_domain = [higher_order, bag]
+    val raw = CVC.goal_to_SmtLib_translation
+    val drop = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) raw
+    val contextual = "unsupported higher-order contextual collection"
+    fun reject (label, reason, trans, input) =
+      (testutils.tprint label;
+       ignore (trans input);
+       die "unexpected translation")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring reason (Feedback.message_of e) then
+          testutils.OK ()
+        else die (Feedback.message_of e)
+    fun check (label, trans, kept, omitted, regime, fragment) =
+      let
+        val _ = testutils.tprint label
+        val input = (omitted @ kept, goal)
+        val (translation, query) = trans input
+        val script = String.concat query
+        val _ = parse_script SmtLib_Parser.default_typecheck_options script
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+      in
+        if #regime translation = regime andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b) (sent, kept) andalso
+           Term.aconv conclusion goal andalso
+           String.isSubstring fragment script
+        then testutils.OK () else die script
+      end
+    val ho = SmtLib.HigherOrder SmtLib.Standard27
+    fun check_escape (label, premise, kept) =
+      (reject (label ^ " in a strict premise", contextual, raw,
+         (premise :: kept, goal));
+       reject (label ^ " in the conclusion", contextual, drop, (kept,premise));
+       check (label ^ " dropped", drop, kept, [premise], ho, ""))
+    val _ = List.app check_escape
+      [("Bare collection consumer equality", bare, unary :: bag_domain),
+       ("Bare set consumer equality",
+        ``(collection_function:(int -> bool) -> bool) = f``,
+        [set_call, set, higher_order]),
+       ("Conditional collection consumer",
+        ``(if p then (collection_function:(int -> num) -> bool) else f) = g``,
+        unary :: bag_domain),
+       ("LET collection consumer",
+        ``let f = (collection_function:(int -> num) -> bool) in f = g``,
+        unary :: bag_domain),
+       ("Collection consumer used as argument",
+        ``(Q:((int -> num) -> bool) -> bool)
+             (collection_function:(int -> num) -> bool)``,
+        unary :: bag_domain),
+       ("Partial collection consumer",
+        ``(Q:(int -> bool) -> bool)
+          ((collection_function:(int -> num) -> int -> bool) eq_int_f)``,
+        curried :: bag_domain),
+       ("Marked partial collection consumer",
+        ``(collection_function:(int -> num) -> (int -> num) -> bool)
+            eq_int_f = f``,
+        ``(collection_function:(int -> num) -> (int -> num) -> bool)
+            eq_int_f eq_int_f`` :: bag_domain),
+       ("Computed collection consumer",
+        ``(if p then (collection_function:(int -> num) -> bool) else f)
+            eq_int_f``,
+        unary :: bag_domain)]
+    val shadow = ``!(f:(int -> num) -> bool). f = g ==> f = g``
+    val shadowed = shadow :: ``(f:(int -> num) -> bool) eq_int_f`` ::
+      bag_domain
+    val numeric_application =
+      ``(collection_function:(int -> num) -> num) eq_int_f = n``
+    val numeric_cast =
+      ``0i < &((collection_function:(int -> num) -> num) eq_int_f)``
+    val numeric_bag =
+      ``BAG_IN eq_int_f (collection_function:(int -> num) -> num)``
+    val finite_bag = ``FINITE_BAG (b:int -> num)``
+    val member = ``BAG_IN (x:int) b``
+    val native = [higher_order, finite_bag, member]
+    val literal =
+      ``(f:(int -> num) -> int -> bool)
+        (\k:int. if k = 1 then 2:num else 0) 0``
+    val _ = check_escape ("Native bag literal signature",
+      ``(f:(int -> num) -> int -> bool) ordinary 0``, literal :: native)
+    val _ = check ("CVC set function domain", raw,
+      [higher_order, set, set_call], [], ho, "(-> (Array Int Bool) Bool)")
+    val _ = check ("CVC keeps free collection use beside bound equality",
+      raw, shadowed, [], ho, "(-> (Array Int Int) Bool)")
+    val _ = check ("CVC permissive bound equality keeps free collection use",
+      drop, shadowed, [], ho, "(-> (Array Int Int) Bool)")
+    val _ = check ("CVC drops the bag observation and keeps numeric calls",
+      drop, numeric_application :: numeric_cast :: bag_domain, [numeric_bag],
+      ho, "")
+    val _ = check ("CVC chooses the regime after dropping its only HO premise",
+      drop, [``BAG_IN (x:int) ((collection_function:int -> int -> num) 0)``],
+      [``!h:int -> int -> num. BAG_IN x ((\k. h k) i)``],
+      SmtLib.FirstOrder, "")
+    val _ = check ("CVC selects from a set result of a native bag function",
+      raw, native @
+        [``(x:int) IN ((f:(int -> num) -> int -> bool) b)``,
+         ``(f:(int -> num) -> int -> bool) b (y:int)``], [],
+      ho, "(-> (Bag Int) (Array Int Bool))")
+    val _ = check ("CVC membership of a native set", raw,
+      [higher_order, ``FINITE (s:int -> bool)``, ``(x:int) IN s``,
+       ``(s:int -> bool) y``], [], ho, "(Set Int)")
+  in
+    reject ("CVC native bag raw count", "bag.count requires an Int coercion",
+      raw, (native @ [``(b:int -> num) y = n``], goal))
   end)
 
 val _ = block (fn () =>

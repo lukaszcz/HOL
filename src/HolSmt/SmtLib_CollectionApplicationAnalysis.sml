@@ -147,4 +147,134 @@ struct
   fun has_bound_application_with operations is_marked roots =
     scan_bound_application operations
       (fn _ => fn _ => fn compute => compute ()) is_marked roots
+
+  datatype collection_kind = Set | Bag
+  type 'term signature_witnesses =
+    {arguments : (int, 'term * collection_kind) Redblackmap.dict,
+     results : (int, 'term) Redblackmap.dict,
+     last_argument : int, last_result : int}
+  type 'term contextual_signatures =
+    ('term, 'term signature_witnesses) Redblackmap.dict
+
+  fun empty_contextual_signatures compare = Redblackmap.mkDict compare
+  fun empty_witnesses () =
+    {arguments = Redblackmap.mkDict Int.compare,
+     results = Redblackmap.mkDict Int.compare,
+     last_argument = ~1, last_result = 0}
+
+  fun contextual_argument (signatures : 'term contextual_signatures)
+      head index =
+    case Redblackmap.peek (signatures, head) of
+      SOME {arguments, ...} =>
+        Option.map #1 (Redblackmap.peek (arguments, index))
+    | NONE => NONE
+
+  fun contextual_result (signatures : 'term contextual_signatures)
+      head index =
+    case Redblackmap.peek (signatures, head) of
+      SOME {results, ...} => Redblackmap.peek (results, index)
+    | NONE => NONE
+
+  fun contextual_limits (signatures : 'term contextual_signatures) head =
+    Option.map (fn {last_argument, last_result, ...} =>
+      (last_argument, last_result)) (Redblackmap.peek (signatures, head))
+
+  fun contextual_signatures_with (operations : 'term operations) compare
+      {is_head, collection} roots =
+    let
+      fun scan check term =
+        let
+          fun visit bound term =
+            if (#is_abstraction operations) term then
+              let val (var, body) = (#dest_abs operations) term
+              in visit (var :: bound) body end
+            else
+              let
+                val (head, args) = (#strip_comb operations) term
+                val contextual =
+                  is_head head andalso not (member operations head bound)
+              in
+                check contextual (term, head, args) orelse
+                ((#is_abstraction operations) head andalso visit bound head)
+                orelse List.exists (visit bound) args
+              end
+        in visit [] term end
+
+      val signatures = ref (empty_contextual_signatures compare)
+      fun collect contextual (term, head, args) =
+        if contextual andalso not (null args) then
+          let
+            val old = Option.getOpt
+              (Redblackmap.peek (!signatures, head), empty_witnesses ())
+            fun record 0 _ witnesses = witnesses
+              | record rank prefix
+                  {arguments, results, last_argument, last_result} =
+                  let
+                    val (function, arg) = (#dest_comb operations) prefix
+                    val index = rank - 1
+                    val (arguments, last_argument) = case collection arg of
+                        SOME kind =>
+                          (Redblackmap.insert (arguments,index,(arg,kind)),
+                           Int.max (index,last_argument))
+                      | NONE => (arguments,last_argument)
+                    val (results, last_result) = case collection prefix of
+                        SOME _ => (Redblackmap.insert (results,rank,prefix),
+                                   Int.max (rank,last_result))
+                      | NONE => (results,last_result)
+                  in record index function
+                    {arguments=arguments, results=results,
+                     last_argument=last_argument, last_result=last_result}
+                  end
+            val witnesses = record (length args) term old
+          in
+            if #last_argument witnesses >= 0 orelse #last_result witnesses > 0
+            then signatures := Redblackmap.insert
+              (!signatures, head, witnesses)
+            else ();
+            false
+          end
+        else false
+      val _ = List.app (fn root => ignore (scan collect root)) roots
+      val signatures = !signatures
+
+      fun mismatched arguments index (arg :: args) =
+          (case Redblackmap.peek (arguments, index) of
+             SOME (_, kind) => collection arg <> SOME kind
+           | NONE => false) orelse mismatched arguments (index + 1) args
+        | mismatched _ _ [] = false
+      fun computed rank term =
+        if rank = 0 then false
+        else
+          let val (function, arg) = (#dest_comb operations) term
+          in
+            (Option.isSome (collection arg) andalso
+             not (ordinary_symbol_application operations function)) orelse
+            computed (rank - 1) function
+          end
+      fun rejects contextual (term, head, args) =
+        if contextual then
+          case Redblackmap.peek (signatures, head) of
+            SOME {arguments,last_argument,last_result,...} =>
+              let val rank = length args in
+                (Lib.can Type.dom_rng ((#type_of operations) term) andalso
+                 (rank = 0 orelse rank <= last_argument orelse
+                  rank < last_result orelse not (Option.isSome
+                    (collection term)))) orelse mismatched arguments 0 args
+              end
+          | NONE => false
+        else computed (length args) term
+      fun other_applications roots =
+        let
+          val applications = ref []
+          fun remember contextual (term, _, args) =
+            (if not contextual andalso not (null args) then
+               applications := term :: !applications
+             else ();
+             false)
+          val _ = List.app (fn root => ignore (scan remember root)) roots
+        in !applications end
+    in
+      {signatures=signatures, rejects=scan rejects,
+       other_applications=other_applications}
+    end
 end

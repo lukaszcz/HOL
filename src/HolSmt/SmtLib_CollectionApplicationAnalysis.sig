@@ -22,4 +22,21 @@ sig
     ('term -> 'key) -> ('term -> bool) -> 'term list -> bool
   val has_bound_application_with : 'term operations ->
     {check_marked_results : bool} -> ('term -> bool) -> 'term list -> bool
+
+  datatype collection_kind = Set | Bag
+  type 'term contextual_signatures
+  val empty_contextual_signatures :
+    ('term * 'term -> order) -> 'term contextual_signatures
+  val contextual_argument :
+    'term contextual_signatures -> 'term -> int -> 'term option
+  val contextual_result :
+    'term contextual_signatures -> 'term -> int -> 'term option
+  val contextual_limits :
+    'term contextual_signatures -> 'term -> (int * int) option
+  val contextual_signatures_with :
+    'term operations -> ('term * 'term -> order) ->
+    {is_head : 'term -> bool, collection : 'term -> collection_kind option} ->
+    'term list ->
+    {signatures : 'term contextual_signatures, rejects : 'term -> bool,
+     other_applications : 'term list -> 'term list}
 end
