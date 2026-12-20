@@ -1080,7 +1080,8 @@ end
 
 (* [pinned_rule]'s condition is [?s. pin_same s /\ x IN s /\ y IN s]: s
    shares a conjunct with a side of [x = y], so matching that conjunct
-   against the context names it, and the rule stays a rewrite. *)
+   against the context names it, and the rule stays a rewrite.  The same
+   holds of a variable bound inside a conjunct. *)
 local
   val pin_same_def =
     new_definition ("pin_same_def",
@@ -1089,11 +1090,25 @@ local
     Tactical.prove
       (``!s (x:'a) y. pin_same s /\ x IN s /\ y IN s ==> x = y``,
        metisLib.METIS_TAC [pin_same_def])
+  val pin_tag_def =
+    new_definition ("pin_tag_def", ``pin_tag (s:'a set) (t:'a set) = T``)
+  (* [?t. pin_tag s t] binds [t] inside a conjunct, where no side of
+     [x = y] occurs, as [inj_onD]'s [t] is bound at the front. *)
+  val nested_rule =
+    Tactical.prove
+      (``!s (x:'a) y.
+           pin_same s /\ x IN s /\ y IN s /\ (?t. pin_tag s t) ==> x = y``,
+       metisLib.METIS_TAC [pin_same_def])
 in
 val _ =
   check
     ("a rule whose condition variables the match pins can fire",
      fn () => clasimpLib.simp_argument_can_fire pinned_rule)
+
+val _ =
+  check
+    ("a variable bound inside a condition conjunct must be pinned too",
+     fn () => not (clasimpLib.simp_argument_can_fire nested_rule))
 end
 
 (* Isabelle's [let_simp] unfolds a paired let, whose body is no

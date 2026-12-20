@@ -4109,9 +4109,15 @@ val undetermined_dest_spec : clasetLib.rulespec =
 
 (* Whether each variable of an existential condition occurs in a conjunct
    of its body with a side of the equation [pattern], and [pattern]
-   matches no equation of the condition.  A rule that matches its own
-   condition fires again while that condition is discharged, at every
-   equation the discharge meets. *)
+   matches no equation of the condition.  The rule maker pulls an
+   existential bound inside a conjunct out to the front, so the leading
+   variables are all the condition binds.  A rule whose condition holds
+   an equation it matches rewrites that equation while the condition is
+   discharged; the witness subgoaler cuts that regrowth, so such a
+   condition is discharged only by an assumption stating it, an instance
+   of the rule's own redex.  That is the rule's use as a destruction
+   rule, and as a rewrite it would wait at every equation of the goal for
+   that assumption. *)
 fun condition_pinned condition pattern =
   let
     val (left, right) = boolSyntax.dest_eq pattern
