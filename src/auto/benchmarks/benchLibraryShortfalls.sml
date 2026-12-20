@@ -120,16 +120,16 @@ val a_variable_only_a_condition_binds =
    method's facts out one at a time: only without LT_LE did the run end
    in a residual.  Rechecked 2026-12-20: the normalisation budget went
    on claset rule transport, whose views of rules about [0 < n] loop
-   under LT_LE; a looping rule now keeps no view, and the run ends in a
-   residual with LT_LE as well. *)
-val the_nat_instance_of_less_le =
-  classified_on "2026-12-20" "the nat instance of less_le"
-    ("the method's [simp: less_le] carries the nat instance LT_LE with "
-     ^ "the order's; the residual is [le (Min A) x] at a member [x], "
-     ^ "Lattices_Big.thy:574 [Min_le], declared simp with the rest of "
-     ^ "Min's facts, which the ambient set does not carry for the "
-     ^ "translation's minimum, beside the sortedness of the rest of "
-     ^ "the list and [SUC (CARD A - 1) = CARD A]")
+   under LT_LE; a looping rule now keeps no view, and the run ends in
+   the same residual with LT_LE as without it. *)
+val the_minimums_simp_facts =
+  classified_on "2026-12-20" "the minimum's simp facts"
+    ("the residual is [le (Min A) item] at a member [item] other than "
+     ^ "the minimum: Lattices_Big.thy:574 [Min_le], declared simp with "
+     ^ "the rest of Min's facts, which the ambient set does not carry "
+     ^ "for the translation's minimum.  Beside it remain the sortedness "
+     ^ "of the list of the rest, [A DELETE Min A], and the arithmetic "
+     ^ "[SUC (CARD A - 1) = CARD A] at a nonempty finite [A]")
     ["list_L6847_sorted_list_of_set_nonempty"]
 
 (* src/HOL/Fun.thy:140-141,196-201 @ f7e02b7e.  The layer's ambient INJ
@@ -302,7 +302,7 @@ val execution : benchLib.shortfall list =
   over_budget_with_no_residual @
   a_class_parameter_only_a_condition_binds @
   a_variable_only_a_condition_binds @
-  the_nat_instance_of_less_le @
+  the_minimums_simp_facts @
   the_codomain_the_source_predicate_has_not @
   a_search_per_forall_exists_hypothesis @
   list_set_of_a_mapped_list @
