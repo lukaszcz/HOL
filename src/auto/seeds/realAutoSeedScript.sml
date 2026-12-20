@@ -383,7 +383,7 @@ Proof
   simp [ratTheory.RAT_LDIV_EQ, ratTheory.RAT_MUL_COMM]
 QED
 
-Theorem FIELD_RAT_NEG_DIV:
+Theorem FIELD_RAT_NEG_DIV[field_simps]:
   !a b : rat. -(a / b) = -a / b
 Proof
   simp [ratTheory.RAT_DIV_MULMINV,

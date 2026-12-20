@@ -22,10 +22,15 @@ Theorem REPLICATE_NIL_AUTO[iff] = rich_listTheory.REPLICATE_NIL
 (* src/HOL/List.thy:3042 @ f7e02b7e.  [list_all2_rev] is iff. *)
 Theorem LIST_REL_REVERSE_EQ_AUTO[iff] = rich_listTheory.LIST_REL_REVERSE_EQ
 
-(* src/HOL/List.thy:968 @ f7e02b7e.  [append_eq_append_conv] is simp:
-   two appends are equal part by part once one pair of parts has equal
-   lengths. *)
-Theorem APPEND_EQ_APPEND_EQ_AUTO[simp]:
+(* src/HOL/List.thy:968,975 @ f7e02b7e.  [append_eq_append_conv] is
+   simp: two appends are equal part by part once one pair of parts has
+   equal lengths.  HOL4's APPEND_EQ_APPEND_EQ is
+   [append_eq_append_conv2], which Isabelle leaves undeclared: it reads
+   any equation between appends as the cases of where the parts meet,
+   and is declared [iff] for the claset rules those cases give. *)
+Theorem APPEND_EQ_APPEND_EQ_AUTO[iff] = rich_listTheory.APPEND_EQ_APPEND_EQ
+
+Theorem APPEND_EQ_APPEND_CONV_AUTO[simp]:
   !l1 l2 m1 m2.
     LENGTH l1 = LENGTH m1 \/ LENGTH l2 = LENGTH m2 ==>
     (l1 ++ l2 = m1 ++ m2 <=> l1 = m1 /\ l2 = m2)

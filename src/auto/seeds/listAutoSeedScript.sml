@@ -356,9 +356,12 @@ Theorem EL_MEM_AUTO[simp] = listTheory.EL_MEM
    nth_list_update_eq and _neq, nth_take, nth_drop.  HOL4 states each
    and declares none, which leaves a goal that characterises an
    operation by index with nothing to push the index through the
-   constructor it was built with.  The zip case is seeded above with
+   constructor it was built with.  EL_LUPDATE, nth_list_update, states
+   the two update rules in one conditional equation and also reaches an
+   index at or past the end; the zip case is seeded above with
    map_snd_zip. *)
 Theorem EL_MAP_AUTO[simp] = listTheory.EL_MAP
+Theorem EL_LUPDATE_AUTO[simp] = listTheory.EL_LUPDATE
 
 Theorem EL_LUPDATE_EQ_AUTO[simp]:
   !item index items.
@@ -374,6 +377,7 @@ Theorem EL_LUPDATE_NEQ_AUTO[simp]:
 Proof
   simp [listTheory.EL_LUPDATE]
 QED
+
 Theorem EL_TAKE_AUTO[simp] = listTheory.EL_TAKE
 Theorem EL_DROP_AUTO[simp] = listTheory.EL_DROP
 
