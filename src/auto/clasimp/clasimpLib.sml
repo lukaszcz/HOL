@@ -667,6 +667,44 @@ fun weaken_cond_congruence ss =
 
 val cond_depth = 40
 
+(* Isabelle's [let_simp] simproc (src/HOL/HOL.thy) unfolds a [let] whose
+   bound value is a variable or a constant, whose body is no abstraction
+   -- a paired [let] is one, its body a [case_prod] -- or whose bound
+   variable occurs at most once in the body.  HOL4's simpsets keep every
+   [let] standing, so a paired [let] over an explicit pair never reaches
+   the pair.  The simproc's last case, which simplifies the body to see
+   whether the variable drops out, is not reproduced. *)
+local
+  fun free_occurrences variable term =
+    case Term.dest_term term of
+        COMB (rator, rand) =>
+          free_occurrences variable rator + free_occurrences variable rand
+      | LAMB (bound, body) =>
+          if Term.aconv bound variable then 0
+          else free_occurrences variable body
+      | _ => if Term.aconv term variable then 1 else 0
+  fun trivial_let term =
+    let
+      val (function, value) = boolSyntax.dest_let term
+    in
+      is_var value orelse is_const value orelse
+      (case Lib.total Term.dest_abs function of
+           NONE => true
+         | SOME (variable, body) => free_occurrences variable body <= 1)
+    end
+in
+  val let_simp_ss =
+    simpLib.SSFRAG
+      {name = SOME "LET_SIMP", ac = [], congs = [], dprocs = [],
+       filter = NONE, rewrs = [],
+       convs =
+         [{name = "let_simp", trace = 2,
+           key = SOME ([], ``LET (function : 'a -> 'b) value``),
+           conv = K (K (fn term =>
+             if trivial_let term then Conv.REWR_CONV boolTheory.LET_THM term
+             else raise Conv.UNCHANGED))}]}
+end
+
 (* The clasimp simpset in two layers.  [clasimp_core] is everything that
    does not depend on the [arith] facts of a context, and is derived once
    for an srw_ss.  [clasimp_with_facts] adds the linear-arithmetic layer,
@@ -691,6 +729,7 @@ fun clasimp_core ss =
      sometimes.  The classical search does close some such goals on its
      own -- it is the rewriting that stops at the mismatch. *)
   |> (fn ss' => simpLib.++ (ss', boolSimps.ETA_ss))
+  |> (fn ss' => simpLib.++ (ss', let_simp_ss))
   (* The same mismatch one spelling further on.  Isabelle normalises the
      natural number 1 to [Suc 0] -- One_nat_def is a simp rule there --
      so a fact stated on SUC fires against a goal that bounds by a

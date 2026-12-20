@@ -1062,6 +1062,24 @@ val _ =
      fn () => clasimpLib.simp_argument_can_fire pinned_rule)
 end
 
+(* Isabelle's [let_simp] unfolds a paired let, whose body is no
+   abstraction, and keeps a let binding a compound value its body uses
+   twice. *)
+val _ =
+  check
+    ("a paired let over an explicit pair is unfolded",
+     fn () =>
+       valid_closes (clasimpLib.CLARSIMP_TAC [])
+         ([], ``(let (q, b) = (x : num, y : bool) in f q b : num) =
+                f x y``))
+
+val _ =
+  check
+    ("a let binding a compound value used twice stays",
+     fn () =>
+       tactic_fails (clasimpLib.CLARSIMP_TAC [])
+         ([], ``let v = (x : num) + y in (f v v : bool)``))
+
 val _ =
   check
     ("eta-short applications alone do not trigger witness matching",
