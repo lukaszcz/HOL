@@ -1306,10 +1306,10 @@ fun class_args (RewriteAdd {theorem, ...}) = [clasetLib.Simp theorem]
 fun all_class_args args = List.concat (map class_args args)
 
 (* Where an argument an invocation is handed comes from: the method
-   itself (or the class facts declared at the goal's sort), the ambient
-   context's own classical rows and their crossings, or the claset half
-   of an ambient [iff] row.  [scope_split] says which. *)
-datatype origin = Supplied | Declared | IffDerived
+   itself (or the class facts declared at the goal's sort), or the
+   ambient context -- its own classical rows and their crossings, and
+   the claset half of an ambient [iff] row.  [scope_split] says which. *)
+datatype origin = Supplied | Declared
 
 (* The ambient classical rules -- the [intro]/[elim]/[dest]
    declarations the ambient context carries -- are the same
@@ -1465,11 +1465,6 @@ fun with_normalised_subjects simpset args =
       [] => simpset
     | rewrites =>
         simpLib.++ (simpset, clasimpLib.normalised_subject_fragment rewrites)
-
-fun supplied_rule (IntroAdd (_, {theorem, ...})) = SOME theorem
-  | supplied_rule (ElimAdd (_, {theorem, ...})) = SOME theorem
-  | supplied_rule (DestAdd (_, {theorem, ...})) = SOME theorem
-  | supplied_rule _ = NONE
 
 (* The engines' own insertion: a [using] fact reaches the goal through
    [clasetLib.INSERT_FACTS_TAC], instances and order included, so the
@@ -1728,7 +1723,7 @@ fun scope_split entry identifier args =
              [])
         | IffAdd (named as {theorem, ...}) =>
             (if reads_simpset then [theorem] else [],
-             map (fn rule => (IffDerived, rule)) (ambient_iff_rules named))
+             map (fn rule => (Declared, rule)) (ambient_iff_rules named))
         | _ => ([], [(Declared, argument)])
     fun own (argument, (rewrites, kept)) =
       case row argument of
@@ -2101,7 +2096,7 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
                        (simps @ controls_for_simp)),
                   Tactical.ORELSE (predicate_abstraction_tac, automatic))))
       end
-  | tactic_for _ goal Blast handed args _ exclusions =
+  | tactic_for _ goal Blast _ args _ exclusions =
       (fn state as (assumptions, _) =>
       let
         (* Neither the pass nor the normaliser of the facts reads an
@@ -2134,23 +2129,6 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
         val set_equality_step =
           Tactic.CONV_TAC
             (Conv.CHANGED_CONV (Conv.ONCE_DEPTH_CONV set_eq_conv))
-        (* An [iff] row's rules are the declaration's, not rules a
-           method supplied: [blast] reads them from its claset and does
-           not try them on the goal directly. *)
-        val supplied_rules =
-          List.mapPartial
-            (fn (IffDerived, _) => NONE
-              | (_, argument) => supplied_rule argument)
-            handed
-        val accept_supplied =
-          Tactical.FIRST
-            (map Tactic.MATCH_ACCEPT_TAC supplied_rules)
-        val direct_supplied =
-          Tactical.THEN
-            (Tactical.TRY Tactic.BETA_TAC,
-             Tactical.ORELSE
-               (accept_supplied,
-                Tactical.THEN (Tactic.EQ_TAC, accept_supplied)))
         val controls_for_simp = simp_controls goal exclusions
         (* The pass is a form pass and not a simplification: the
            rewrites the method unfolds with, and set formers read as the
@@ -2242,22 +2220,14 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
            Tactical.ALL_TAC goal)
       in
         with_facts fact_args
-          (Tactical.ORELSE
-            (direct_supplied,
+          (Tactical.THEN
+            (preprocess,
              Tactical.THEN
-               (preprocess,
-                Tactical.THEN
-                  (trace_residual,
-                   Tactical.THEN
-                     (Tactical.TRY Tactic.EQ_TAC,
-                      Tactical.THEN
-                        (Tactical.TRY Tactic.BETA_TAC,
-                         Tactical.ORELSE
-                           (accept_supplied,
-                            tableauLib.BLAST_TAC
-                              (all_blast_args args @
-                               blast_translation_args goal @
-                               classical_controls exclusions))))))))
+               (trace_residual,
+                tableauLib.BLAST_TAC
+                  (all_blast_args args @
+                   blast_translation_args goal @
+                   classical_controls exclusions))))
           state
       end)
   | tactic_for simpset goal Force handed args _ exclusions =
