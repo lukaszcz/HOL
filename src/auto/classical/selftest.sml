@@ -9065,3 +9065,42 @@ val _ =
          List.null residues
        end
        handle HOL_ERR _ => false)
+
+(* A safe introduction rule is invertible only as stated.  Lifted to its
+   atom, [!x. x <= x ==> !y. EVEN y ==> safe_nested_dd x y] would apply to
+   every [safe_nested_dd a 1] and leave [EVEN 1], which is false.
+   Isabelle's hhf never lifts an object-level binder, so its safe rules
+   keep theirs.  Not a corpus entry; the review of 2026-12-20 found it. *)
+val safe_nested_dd_def =
+  new_definition
+    ("safe_nested_dd_def",
+     ``safe_nested_dd (x:num) (y:num) <=> x <= x + y``)
+val safe_nested_rule =
+  Tactical.prove
+    (``!x:num. x <= x ==> !y. EVEN y ==> safe_nested_dd x y``,
+     Rewrite.REWRITE_TAC
+       [safe_nested_dd_def, arithmeticTheory.LESS_EQ_ADD])
+val safe_nested_goal =
+  ([``!n:num. safe_nested_dd n 1``], ``safe_nested_dd (a:num) 1``)
+
+val _ =
+  test
+    ("a safe introduction rule keeps the binder it states",
+     fn () =>
+       let
+         val rules = [clasetLib.SIntro safe_nested_rule]
+         fun closes tactic =
+           case total (Tactical.VALID tactic) safe_nested_goal of
+               SOME ([], _) => true
+             | _ => false
+         val no_false_residue =
+           case total (Tactical.VALID (classicalLib.SAFE_TAC rules))
+                  safe_nested_goal of
+               NONE => true
+             | SOME (residues, _) =>
+                 not (List.exists
+                        (fn (_, w) => Term.aconv w ``EVEN 1``) residues)
+       in
+         closes (classicalLib.FAST_TAC rules) andalso
+         closes (classicalLib.BEST_TAC rules) andalso no_false_residue
+       end)

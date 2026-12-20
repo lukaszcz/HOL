@@ -29,12 +29,13 @@ applying it is safe for proof search:
 | none | `Del "name"` | remove a rule for one invocation |
 
 Introduction rules match their conclusion against a goal and turn their
-premises into subgoals. A binder followed by a further premise binds a
-parameter of the rule, as in Isabelle, so
+premises into subgoals. In an unsafe introduction rule, a binder followed
+by a further premise binds a parameter of the rule, as in Isabelle, so
 `!A. FINITE A ==> !B. B SUBSET A ==> CARD B <= CARD A` has two premises
 and the conclusion `CARD B <= CARD A`. A binder over the conclusion alone
 stays, and so does one whose lifting would leave a conclusion headed by a
-variable of the rule. Elimination rules use a major premise matched
+variable of the rule. A safe introduction rule keeps every binder it
+states, since it is invertible only in that form. Elimination rules use a major premise matched
 against an assumption. Destruction rules are converted internally to
 elimination form. Forward rules derive and add a new assumption from an
 existing one.

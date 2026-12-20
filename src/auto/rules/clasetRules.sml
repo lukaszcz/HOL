@@ -227,8 +227,21 @@ fun canonical_rule_with checkpoint exemption hhf th0 =
       end
   end
 
+val no_checkpoint = listUtil.no_checkpoint
+
+(* A rule's stored form is taken once, when it is declared, and every later
+   reading of a stored rule keeps it as it is.  Only an unsafe introduction
+   rule is read in hhf: a safe one is invertible in the form it is stated
+   in, as [x <= x ==> !y. EVEN y ==> dd x y] is on [!y. EVEN y ==> dd x y],
+   and lifted it would apply to every [dd x y] and ask for [EVEN y].
+   Isabelle's hhf is meta-level and never lifts an object-level binder, so
+   its safe rules keep theirs too. *)
 fun canonical_rule_of_with checkpoint kind =
-  canonical_rule_with checkpoint (exemption_of kind) (kind = Intro)
+  canonical_rule_with checkpoint (exemption_of kind) false
+
+fun declared_rule_of ({kind, safe, ...} : rulespec) =
+  canonical_rule_with no_checkpoint (exemption_of kind)
+    (kind = Intro andalso not safe)
 
 fun form_of checkpoint th' =
   let
@@ -245,14 +258,16 @@ fun form_of checkpoint th' =
 fun canonical_form_of_measured checkpoint kind th =
   form_of checkpoint (canonical_rule_of_with checkpoint kind th)
 
-val no_checkpoint = listUtil.no_checkpoint
-
 fun fresh_forall_vars th vars =
   fresh_forall_vars_with no_checkpoint th vars
 
 val atomise_conclusion = atomise_conclusion_with no_checkpoint
 
-val canonical_rule = canonical_rule_of_with no_checkpoint Intro
+(* The form a rule's identity is keyed on: the hhf reading of an
+   introduction rule, which is the same whether a declaration stored the
+   rule lifted or as stated. *)
+val canonical_rule =
+  canonical_rule_with no_checkpoint (exemption_of Intro) true
 
 fun canonical_rule_of kind = canonical_rule_of_with no_checkpoint kind
 
@@ -292,7 +307,7 @@ fun rule_spine_with canonicalize th =
     {thm = th', vars = vars', core = core, prems = prems, concl = cncl}
   end
 
-val rule_spine = rule_spine_with canonical_rule
+val rule_spine = rule_spine_with (canonical_rule_of Intro)
 val elim_rule_spine = rule_spine_with (canonical_rule_of Elim)
 
 fun apply_assumed th prems = Drule.LIST_MP (map ASSUME prems) th
@@ -614,7 +629,7 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) th' =
   end
 
 fun ext_info spec th =
-  ext_info_of_canonical spec (canonical_rule_of (#kind spec) th)
+  ext_info_of_canonical spec (declared_rule_of spec th)
 
 datatype safe_class = Safe0 | SafeP
 
@@ -776,12 +791,12 @@ fun assemble_decl name spec weight info orig : decl =
    info = info, orig = orig}
 
 fun make_decl {name, spec, weight, info, orig} =
-  assemble_decl name spec weight info (canonical_rule_of (#kind spec) orig)
+  assemble_decl name spec weight info (declared_rule_of spec orig)
 
 fun make_rule_decl spec (name, th) =
   let
     val kind = #kind spec
-    val orig = canonical_rule_of kind th
+    val orig = declared_rule_of spec th
     val info = ext_info_of_canonical spec orig
     val weight = subgoals_of (is_elim kind, #1 (#rl info))
   in

@@ -885,8 +885,7 @@ fun same_tyinfo_rule
     named_th = (name, th)} : tyinfo_rule) =
   provider = provider' andalso tyname = tyname' andalso
   #name decl = name andalso same_spec (#spec decl, spec) andalso
-  aconv (concl (#orig decl))
-    (concl (canonical_rule_of (#kind spec) th))
+  aconv (concl (#orig decl)) (concl (declared_rule_of spec th))
 
 fun remove_owned ({decl, ...} : owned_tyinfo_rule) cs =
   if decl_is_live cs decl then remove_rule (#name decl) cs else cs

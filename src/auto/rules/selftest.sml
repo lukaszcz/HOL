@@ -653,8 +653,9 @@ val _ =
 
 (* A rule stated as HOL4 states a library theorem, with a binder after a
    premise: [!p. p ==> !q. (p ==> q) ==> q /\ p].  Its conclusion is an atom
-   headed by a constant, so as an introduction rule it is read in hhf, its
-   index the atom it proves. *)
+   headed by a constant, so an unsafe introduction rule is declared in hhf,
+   its index the atom it proves.  A safe one keeps the binder: it is
+   invertible only as stated. *)
 fun thm_nested_binder () =
   let
     val p = ``p : bool``
@@ -667,15 +668,29 @@ fun thm_nested_binder () =
 
 val _ =
   test
-    ("canonical_rule takes an introduction rule's nested binders",
+    ("an unsafe introduction rule is declared with its nested binders",
      fn () =>
        let
-         val rule = canonical_rule (thm_nested_binder ())
-         val {prems, concl = conclusion, ...} =
-           canonical_form (thm_nested_binder ())
+         val unsafe = {kind = clasetRules.Intro, safe = false, prio = NONE}
+         val rule = declared_rule_of unsafe (thm_nested_binder ())
+         val {prems, concl = conclusion, ...} = canonical_form rule
        in
          Term.aconv (concl rule) ``!p q. p ==> (p ==> q) ==> q /\ p`` andalso
+         Term.aconv (concl (canonical_rule (thm_nested_binder ())))
+           (concl rule) andalso
          length prems = 2 andalso Term.aconv conclusion ``q /\ p``
+       end)
+
+val _ =
+  test
+    ("a safe introduction rule is declared as stated",
+     fn () =>
+       let
+         val safe = {kind = clasetRules.Intro, safe = true, prio = NONE}
+       in
+         Term.aconv
+           (concl (declared_rule_of safe (thm_nested_binder ())))
+           ``!p. p ==> !q. (p ==> q) ==> q /\ p``
        end)
 
 val _ =

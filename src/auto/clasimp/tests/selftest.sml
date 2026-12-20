@@ -7057,3 +7057,41 @@ local
 in
   val _ = Portable.finally (fn () => Context.restore saved) run ()
 end;
+
+(* The rule an [Iff] derives from [(!y. EVEN y ==> dd x y) <=> x <= x] is
+   a safe introduction rule invertible only as stated.  Lifted to its atom
+   it applied to the true [dd a 1] and left [EVEN 1], which the simplifier
+   took to [F].  Not a corpus entry; the review of 2026-12-20 found it. *)
+fun nested_iff_keeps_binder () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = Theory.new_theory "nestedIffFixture"
+        val dd_def =
+          boolLib.new_definition
+            ("nested_iff_dd_def",
+             ``nested_iff_dd (x:num) (y:num) <=> x <= x + y``)
+        val iff =
+          Tactical.prove
+            (Parse.Term
+               [QUOTE "!x:num. (!y. EVEN y ==> nested_iff_dd x y) <=> \
+                      \x <= x"],
+             Rewrite.REWRITE_TAC
+               [dd_def, arithmeticTheory.LESS_EQ_ADD,
+                arithmeticTheory.LESS_EQ_REFL])
+        val tactic = clasimpLib.AUTO_TAC [clasetLib.Iff iff]
+        val goal = ([], Parse.Term [QUOTE "nested_iff_dd (a:num) 1"])
+      in
+        tactic_fails tactic goal orelse
+        not (List.exists (fn (_, w) => Term.aconv w boolSyntax.F)
+               (residual tactic goal))
+      end
+  in
+    Portable.finally (fn () => Context.restore saved) run ()
+  end
+
+val _ =
+  check
+    ("AUTO_TAC keeps the binder of an Iff's derived introduction rule",
+     nested_iff_keeps_binder)

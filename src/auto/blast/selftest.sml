@@ -6330,3 +6330,27 @@ val _ =
        blast_solves
          (tableauLib.BLAST_TAC [clasetLib.Intro pred_setTheory.CARD_SUBSET])
          ([], ``!A B : 'a set. FINITE B ==> A SUBSET B ==> CARD A <= CARD B``))
+
+(* A safe introduction rule is invertible only as stated: lifted, the rule
+   below would apply to every [blast_nested_dd a 1] and leave [EVEN 1].
+   Not a corpus entry; the review of 2026-12-20 found it. *)
+val blast_nested_dd_def =
+  new_definition
+    ("blast_nested_dd_def",
+     ``blast_nested_dd (x:num) (y:num) <=> x <= x + y``)
+
+val _ =
+  test
+    ("blast keeps the binder a safe introduction rule states",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x:num. x <= x ==> !y. EVEN y ==> blast_nested_dd x y``,
+              Rewrite.REWRITE_TAC
+                [blast_nested_dd_def, arithmeticTheory.LESS_EQ_ADD])
+       in
+         blast_solves (tableauLib.BLAST_TAC [clasetLib.SIntro rule])
+           ([``!n:num. blast_nested_dd n 1``],
+            ``blast_nested_dd (a:num) 1``)
+       end)

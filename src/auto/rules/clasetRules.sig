@@ -39,16 +39,22 @@ sig
   (* Take the binders of a rule's conclusion as binders of the rule, so
      that its index is the atom it proves, as in Isabelle's hhf normal
      form: [!s. FINITE s ==> !t. t SUBSET s ==> CARD t <= CARD s] becomes
-     [!s t. FINITE s ==> t SUBSET s ==> CARD t <= CARD s].  The canonical
-     form of an introduction rule is taken this way unless the atom is
+     [!s t. FINITE s ==> t SUBSET s ==> CARD t <= CARD s].  An unsafe
+     introduction rule is declared in this form unless the atom is
      headed by a variable of the rule, an index that would match every
      goal (an induction rule's [P x]); this function takes it
      unconditionally, for a caller that knows the theorem stands for such
      an Isabelle rule. *)
   val atomise_conclusion : thm -> thm
 
+  (* The form a rule's identity is keyed on, the hhf reading above. *)
   val canonical_rule : thm -> thm
+  (* A stored rule read again, as it was stored. *)
   val canonical_rule_of : rulekind -> thm -> thm
+  (* The form a declaration stores: hhf for an unsafe introduction rule,
+     the stated form for every other, since a safe rule is invertible only
+     as stated. *)
+  val declared_rule_of : rulespec -> thm -> thm
   val canonical_form_of : rulekind -> thm -> canonical
   val canonical_form_of_measured :
     (unit -> unit) -> rulekind -> thm -> canonical
