@@ -357,7 +357,32 @@ fun literal_of_term (context : context) tm =
               (Option.mapPartial dest_pair (negated_body tm)))
   end
 
+(* Only an atom headed by the relation, its strict part or an equation
+   at its domain is a literal, and a strict context's reduction turns no
+   other head into one of those than the primitive it rewrites, the
+   argument of the reflexive closure that is the context's relation. *)
+fun may_be_literal (context : context) tm =
+  let
+    val relation = #relation context
+    val atom = Option.getOpt (negated_body tm, tm)
+  in
+    case dest_pair atom of
+        NONE => false
+      | SOME (head, x, _) =>
+          (same_const equality head andalso
+           at_domain (#1 (Type.dom_rng (type_of relation))) x) orelse
+          aconv head relation orelse
+          (case combination head of
+               SOME (strord, argument) =>
+                 same_const strord strord_tm andalso aconv argument relation
+             | NONE => false) orelse
+          (case combination relation of
+               SOME (_, primitive) => aconv head primitive
+             | NONE => false)
+  end
+
 fun is_literal context tm =
+  may_be_literal context tm andalso
   let
     val tm =
       rhs (concl (#reduction (context : context) tm))

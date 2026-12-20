@@ -740,6 +740,8 @@ val _ =
          val admits = orderData.is_literal direct goal
          val (_, saved_cost) = count_primitives (orderData.reduce direct) goal
          val rejects = not (orderData.is_literal direct unrelated)
+         val other = ``(lt : 'a -> 'a -> bool) c a``
+         val _ = orderData.is_literal direct other
          val (miss, miss_cost) = count_primitives (orderData.reduce direct) goal
          val (plain, plain_cost) =
            count_primitives (orderData.reduce uncached) goal
@@ -758,6 +760,36 @@ val _ =
          plain_cost > 0 andalso
          Term.aconv (Thm.concl converted)
            (boolSyntax.mk_eq (goal, boolSyntax.T))
+       end)
+
+(* Without a fact about its relation a literal is proved only when it
+   relates a term to itself, and the procedure, offered every atom,
+   refuses the rest before it reads the theorems into a graph: at
+   6b3a2123d7 the refusal cost two primitive inferences. *)
+val _ =
+  check
+    ("a literal of a relation with no facts costs no search",
+     fn () =>
+       let
+         val facts =
+           map Thm.ASSUME
+             [``relation$WeakOrder (le : 'a -> 'a -> bool)``,
+              ``(p : 'a -> bool) a``]
+         val {addcontext, apply, initial, ...} =
+           Traverse.dest_reducer ORDER_REDUCER
+         val context = addcontext (initial, facts)
+         fun convert tm = apply
+           {solver = K Thm.REFL, conv = K Thm.REFL, context = context,
+            stack = [], relation = (boolSyntax.equality, Thm.REFL)} tm
+         val (refused, refused_cost) =
+           count_primitives
+             (fn tm => (ignore (convert tm); false) handle HOL_ERR _ => true)
+             ``(le : 'a -> 'a -> bool) a c``
+       in
+         refused andalso refused_cost = 0 andalso
+         Term.aconv (Thm.concl (convert ``(le : 'a -> 'a -> bool) a a``))
+           (boolSyntax.mk_eq (``(le : 'a -> 'a -> bool) a a``,
+                              boolSyntax.T))
        end)
 
 val _ =

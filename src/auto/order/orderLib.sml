@@ -244,9 +244,54 @@ fun make_order_reducer budget =
             NONE => memoUtil.keyed_memo (curry Portable.pointer_eq) prepare
           | SOME _ => prepare
       end
+    (* A view at a site can bring in a context the theorems do not
+       already supply only by instantiating a relation, and the views
+       keep fixed the variables and type variables of a theorem's
+       support.  A context whose relation those fix -- one read off an
+       assumption -- matches a site only as itself, and the atom is not
+       its literal. *)
+    fun instantiable (context : orderData.context) =
+      let
+        val {reflexive, transitive, antisymmetric, total} =
+          #axioms context
+        val support =
+          List.concat
+            (map Thm.hyp
+              (List.mapPartial I
+                [reflexive, transitive, antisymmetric, total]))
+        val fixed = Term.FVL support Term.empty_tmset
+        val relation = #relation context
+      in
+        List.exists
+          (fn variable => not (HOLset.member (fixed, variable)))
+          (free_vars relation) orelse
+        not (null (Lib.set_diff (type_vars_in_term relation)
+                     (Lib.U (map type_vars_in_term support))))
+      end
+    (* A literal is decided from the facts the theorems state about its
+       relation, and without one only a literal relating a term to
+       itself is.  The traversal offers the procedure every atom, and
+       reading the theorems into a graph costs more than looking for a
+       theorem that can state such a fact. *)
+    fun with_facts theorems contexts =
+      List.filter
+        (fn context =>
+          List.exists
+            (fn theorem => orderData.may_be_literal context (concl theorem))
+            theorems)
+        contexts
+    fun relates_itself tm =
+      case Lib.total dest_comb (Option.getOpt (Lib.total dest_neg tm, tm)) of
+          SOME (operator, right) =>
+            (case Lib.total rand operator of
+                 SOME left => aconv left right
+               | NONE => false)
+        | NONE => false
     exception CTXT of
       {theorems : thm list,
        contexts : orderData.context list,
+       instantiable : orderData.context list Portable.HOLSusp.susp,
+       factual : orderData.context list Portable.HOLSusp.susp,
        prove : term -> thm,
        concrete_sites : term list Portable.HOLSusp.susp,
        sites : (term * atom_view) list ref,
@@ -268,6 +313,12 @@ fun make_order_reducer budget =
            passes, and rewriting each of those with the order
            definitions to find nothing is the cost this avoids. *)
         CTXT {theorems = theorems, contexts = contexts,
+              instantiable =
+                Portable.HOLSusp.delay (fn () =>
+                  List.filter instantiable contexts),
+              factual =
+                Portable.HOLSusp.delay (fn () =>
+                  with_facts theorems contexts),
               prove = prover contexts theorems,
               concrete_sites =
                 Portable.HOLSusp.delay (fn () =>
@@ -276,8 +327,8 @@ fun make_order_reducer budget =
       end
     fun apply args tm =
       let
-        val {theorems, contexts, prove, concrete_sites, sites,
-             prove_specialized} =
+        val {theorems, contexts, instantiable, factual, prove,
+             concrete_sites, sites, prove_specialized} =
           get_context (#context args)
         fun concrete () = Portable.HOLSusp.force concrete_sites
         fun not_literal () =
@@ -308,36 +359,11 @@ fun make_order_reducer budget =
                      contexts
                 then concrete ()
                 else []
-        (* A view at a site can bring in a context the theorems do not
-           already supply only by instantiating a relation, and the
-           views keep fixed the variables and type variables of a
-           theorem's support.  A context whose relation those fix --
-           one read off an assumption -- matches a site only as
-           itself, and the atom is not its literal. *)
-        fun instantiable (context : orderData.context) =
-          let
-            val {reflexive, transitive, antisymmetric, total} =
-              #axioms context
-            val support =
-              List.concat
-                (map Thm.hyp
-                  (List.mapPartial I
-                    [reflexive, transitive, antisymmetric, total]))
-            val fixed = Term.FVL support Term.empty_tmset
-            val relation = #relation context
-          in
-            List.exists
-              (fn variable => not (HOLset.member (fixed, variable)))
-              (free_vars relation) orelse
-            not (null (Lib.set_diff (type_vars_in_term relation)
-                         (Lib.U (map type_vars_in_term support))))
-          end
         fun matching_site site =
           List.exists
             (fn context =>
-              instantiable context andalso
               Lib.can (Term.match_term (#relation context)) site)
-            contexts
+            (Portable.HOLSusp.force instantiable)
         fun at_atom atom_sites =
           case List.find (fn (key, _) => aconv key tm) (!sites) of
               SOME (_, result) => result
@@ -357,7 +383,13 @@ fun make_order_reducer budget =
       in
         if null contexts then not_literal ()
         else if List.exists (fn c => orderData.is_literal c tm) contexts then
-          EQT_INTRO (prove tm)
+          if relates_itself tm orelse
+             List.exists (fn c => orderData.is_literal c tm)
+               (Portable.HOLSusp.force factual)
+          then EQT_INTRO (prove tm)
+          else not_literal ()
+        else if null (Portable.HOLSusp.force instantiable) then
+          not_literal ()
         else
           let val atom_sites = relation_sites [tm]
           in
@@ -379,7 +411,10 @@ fun make_order_reducer budget =
        addcontext = addcontext,
        apply = apply,
        initial =
-         CTXT {theorems = [], contexts = [], prove = prover [] [],
+         CTXT {theorems = [], contexts = [],
+               instantiable = Portable.HOLSusp.delay (fn () => []),
+               factual = Portable.HOLSusp.delay (fn () => []),
+               prove = prover [] [],
                concrete_sites = Portable.HOLSusp.delay (fn () => []),
                sites = ref [], prove_specialized = specialized_prover ()}}
   end

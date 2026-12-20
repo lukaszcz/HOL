@@ -65,6 +65,13 @@ sig
   val literal_of_term : context -> term -> literal option
   val is_literal : context -> term -> bool
 
+  (* Whether the term's head lets it be a literal of the context: the
+     relation, its strict part, the primitive a strict context rewrites,
+     or an equation at the domain.  Read before the context's reduction,
+     so it costs no rewrite; [is_literal] applies it first, as a reader
+     of the theorems that can give a context its facts may. *)
+  val may_be_literal : context -> term -> bool
+
   (* A reader shares derived rules across the theorems it reads. *)
   val facts_of : meter -> context -> thm -> fact list
 end
