@@ -1,12 +1,13 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Checked replay support for the Z3 Int-array bag encoding. *)
+(* Checked replay support for Int-array bag encodings. *)
 
 signature SmtBagProve =
 sig
 
   val has_bag_encoding : Term.term -> bool
   val has_native_bag_encoding : Term.term -> bool
+  val count_echo_conv : Conv.conv
 
   (* bag_prove_with_admission on a term that has_bag_encoding holds of *)
   val encoded_bag_prove_with_admission : (Term.term -> unit) ->

@@ -6862,6 +6862,17 @@ in
   val parse_type_with_key = parse_type_with_key
   val parse_type_list = parse_type_list
 
+  fun parse_located_sort tydict source sort =
+    let
+      val SourceSpan {start, stop} = loc_of sort
+      val next = make_located_tokenizer (String.substring
+        (source, #offset start, #offset stop - #offset start))
+      fun token () =
+        case next () of
+          SOME tok => token_text tok
+        | NONE => raise ERR "parse_located_sort" "incomplete sort"
+    in parse_type token tydict end
+
   (* Apply a dictionary symbol when a client parser has already separated
      its indices and term arguments according to its own concrete syntax. *)
   val apply_term = t_with_term_args

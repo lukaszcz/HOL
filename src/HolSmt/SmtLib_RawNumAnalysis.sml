@@ -63,9 +63,7 @@ struct
                 if expects_number operations expected andalso
                    ((#is_num_head operations) rator orelse
                     (#is_bag_card_head operations) rator orelse
-                    (has_bags andalso
-                     not ((#is_combination operations) rator) andalso
-                     is_bag rator)) then
+                    (has_bags andalso is_bag rator)) then
                   insert term acc
                 else acc
               end

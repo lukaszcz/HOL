@@ -157,7 +157,7 @@ struct
         | NONE => terms
       val (head,args) = (#strip_comb operations) term
       val terms = case (#classify operations) (term,head) of
-          Equality {seed = false} => (case args of
+          Equality _ => (case args of
               [left,right] => connect [left,right] terms
             | _ => terms)
         | Update => (case args of

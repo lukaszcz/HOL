@@ -2740,6 +2740,35 @@ fun prove_with prove (name, configured, tac) (goal as (asms, concl)) =
 
 val proves = prove_with Tactical.TAC_PROOF
 
+val _ = new_constant ("eq_num_f", ``:num -> num``)
+val _ = new_constant ("eq_num_g", ``:num -> num``)
+val _ = new_constant ("eq_int_f", ``:int -> num``)
+val _ = new_constant ("eq_int_g", ``:int -> num``)
+val _ = new_constant ("eq_int_h", ``:int -> num``)
+val _ = new_constant ("test_raw_count", ``:num -> bool``)
+
+fun check_cvc_bag_array_goals () =
+  let
+    fun prove (goal, tac) = Tactical.TAC_PROOF (goal,
+      REPEAT (GEN_TAC ORELSE DISCH_TAC) THEN tac)
+  in
+    List.app (prove_with prove cvc o (fn goal => ([], goal)))
+      [``eq_num_f = eq_num_g ==> !i j:int. i < j ==> i + 1 <= j``,
+       ``eq_int_f = eq_int_g ==> !x.
+           (if eq_int_f x = eq_int_g x then eq_int_f else eq_int_h) x =
+           eq_int_g x``,
+       ``!x:int. eq_int_f = eq_int_g /\ BAG_IN x eq_int_f ==>
+           BAG_IN x eq_int_g``,
+       ``!x:int. BAG_IN x eq_int_f ==> (0:int) < &(eq_int_f x)``,
+       ``!P:(int -> num) -> bool. !x:int.
+           eq_int_f = eq_int_g /\ BAG_IN x eq_int_f /\ P eq_int_f ==>
+           P eq_int_g``,
+       ``!x:int. BAG_IN x (BAG_UNION eq_int_f eq_int_g) ==>
+           BAG_IN x (BAG_UNION eq_int_g eq_int_f)``,
+       ``!(f:int -> int) (x:int). BAG_IN x (\k:int. Num (f k)) ==>
+           (0:int) < ABS (f x)``]
+  end
+
 (* The oracle tactic reports the goal's negation satisfiable. *)
 fun satisfiable (name, configured, tac) goal =
   if not configured then () else
@@ -4089,6 +4118,75 @@ val _ = block (fn () =>
          ":args ((or v0 v1)))" ^ contra, conclusion_error)]
   in
     proves cvc ([], ``a <= 5 ==> a * b <= 5 * (b:num)``)
+  end)
+
+val _ = block check_cvc_bag_array_goals
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    fun check label assertion expected =
+      let
+        val _ = testutils.tprint label
+        val script = "(set-logic HO_ALL)(declare-const b (Bag Int))" ^
+          "(declare-const p Bool)(declare-fun test ((Bag Int)) Bool)" ^
+          "(assert " ^ assertion ^ ")(check-sat)"
+        val asms = #assertions
+          (parse_script SmtLib_Parser.default_typecheck_options script)
+        val (_, query) = CVC.goal_to_SmtLib_translation (asms, boolSyntax.F)
+        val text = String.concat query
+      in
+        if String.isSubstring expected text then testutils.OK () else die text
+      end
+  in
+    check "Bag literal in an equality through let and ite"
+      "(= b (let ((a (bag 1 2))) (ite p a (bag 2 1))))"
+      "(store ((as const (Array Int Int)) 0)";
+    check "Bag literal passed directly to an opaque function"
+      "(test (bag 1 2))" "(lambda"
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    fun reject label reason action =
+      (testutils.tprint label;
+       action ();
+       die "unexpected acceptance")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring reason (Feedback.message_of e) then
+          testutils.OK ()
+        else die (Feedback.message_of e)
+    val x = ``x:int``
+    val asm = ``BAG_IN (x:int) eq_int_f``
+    val goal = ``BAG_IN (y:int) eq_int_f``
+    val (translation, _) = CVC.goal_to_SmtLib_translation ([asm], goal)
+    fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
+    val bag = symbol ``eq_int_f:int -> num``
+    val decl = "(declare-const " ^ bag ^ " (Array Int Int))"
+    fun parse steps =
+      Portable.bracket (fn () => TextIO.openString ("(" ^ steps ^ ")"))
+        TextIO.closeIn (CPC_ProofParser.parse_stream_with_version
+          (SmtLib.parser_dicts_for_solver_translation "cvc5" translation) "1.3.4")
+    val member = "(< 0 (select " ^ bag ^ " " ^ symbol x ^ "))"
+    val assumed = "(assume @p1 " ^ member ^ ")"
+    val alleged = "(assume @p2 (not " ^ member ^ "))"
+    val contra = "(step @p3 false :rule contra :premises (@p1 @p2))"
+    val _ = reject "CPC bag array: wrong count sort"
+      "incompatible redeclaration" (fn () => ignore
+        (parse ("(declare-const " ^ bag ^ " (Array Int Bool))")))
+    val _ = reject "CPC bag array: wrong index sort"
+      "operand sort does not match" (fn () => ignore (parse
+        (decl ^ "(assume @p1 (< 0 (select " ^ bag ^ " false)))")))
+    val _ = reject "CPC bag array: unjustified membership echo"
+      "extra hypothesis" (fn () => ignore
+        (CPC_ProofReplay.check_proof_for_translation translation
+          ([asm], goal, parse (decl ^ assumed ^ alleged ^ contra))))
+  in
+    reject "cvc5 bag array: opaque natural count"
+      "bag count requires an Int coercion" (fn () => ignore
+        (CVC.goal_to_SmtLib_translation
+          ([asm], ``test_raw_count (eq_int_f (x:int))``)))
   end)
 
 val () =

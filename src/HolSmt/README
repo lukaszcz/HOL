@@ -347,7 +347,8 @@ SMT-LIB support matrix:
   Bags (Bag)                   yes    yes        native HOL bags    Z3 Array Int +
                                                                        `(_ map ...)` checked;
                                                                        cvc5 finite `bag.*`
-                                                                       guard; checked
+                                                                       guard and Int-array
+                                                                       fallback; checked
 
 Coverage within these rows is mechanism-based rather than a list of
 recorded proof shapes.  Core CPC terms cross one proved canonical-form
