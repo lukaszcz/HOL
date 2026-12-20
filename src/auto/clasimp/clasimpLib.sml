@@ -4468,15 +4468,36 @@ exception bottom_up_context
    so the rule would be silently inert on every other goal. *)
 fun ho_rewrite_reducer name rewrites =
   let
-    (* Prepare the matchers once, at the first reduction attempt. *)
-    val conversion = Susp.delay (fn () =>
-      Conv.FIRST_CONV (map (Conv.HO_REWR_CONV o Drule.SPEC_ALL) rewrites))
+    (* Prepare the matchers once, at the first reduction attempt.  The
+       traversal offers the reducer every node, so a net picks the rules
+       whose left-hand side can match, tried in declaration order. *)
+    val net = Susp.delay (fn () =>
+      List.foldl
+        (fn ((index, rewrite), net) =>
+          let val rewrite = Drule.SPEC_ALL rewrite
+          in
+            Ho_Net.enter
+              (Term.free_varsl (Thm.hyp rewrite),
+               boolSyntax.lhs (Thm.concl rewrite),
+               (index, Conv.HO_REWR_CONV rewrite)) net
+          end)
+        Ho_Net.empty
+        (Lib.enumerate 0 rewrites))
   in
     Traverse.REDUCER
       {name = SOME name,
        initial = bottom_up_context,
        addcontext = fn (context, _) => context,
-       apply = fn _ => fn term => Susp.force conversion term}
+       apply = fn _ => fn term =>
+         case Ho_Net.lookup term (Susp.force net) of
+             [] => raise ERR "ho_rewrite_reducer" "no rule matches"
+           | [(_, conversion)] => conversion term
+           | candidates =>
+               Conv.FIRST_CONV
+                 (map #2 (Listsort.sort
+                            (fn (a, b) =>
+                              Int.compare (#1 a, #1 b)) candidates))
+                 term}
   end
 
 fun ho_rewrite_fragment name rewrites =
