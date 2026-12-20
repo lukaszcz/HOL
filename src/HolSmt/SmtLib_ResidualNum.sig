@@ -3,7 +3,8 @@
 signature SmtLib_ResidualNum =
 sig
   (* Prepare a conversion if an opaque application has a residual
-     arithmetic argument. The conversion can be reused across the goal. *)
-  val for_goal : (Term.term * Term.term list -> bool) -> Term.term list ->
-                 Conv.conv option
+     arithmetic argument. The first argument preserves bound arithmetic
+     when cvc5 relies on its opaque encoding for quantifier instantiation. *)
+  val for_goal : bool -> (Term.term * Term.term list -> bool) ->
+                 Term.term list -> Conv.conv option
 end

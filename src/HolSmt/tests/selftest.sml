@@ -377,9 +377,11 @@ val residual_num_cvc =
   residual_num_test (CVC.is_configured ()) "cvc5 residual num"
     HolSmtLib.CVC_TAC
 
-val residual_num_tests =
-  [residual_num_test (Z3.is_configured ()) "Z3 residual num"
-     HolSmtLib.Z3_TAC, residual_num_cvc]
+val residual_num_z3 =
+  residual_num_test (Z3.is_configured ()) "Z3 residual num"
+    HolSmtLib.Z3_TAC
+
+val residual_num_tests = [residual_num_z3, residual_num_cvc]
 
 
 in
@@ -409,6 +411,11 @@ in
        residual_nat_uf (residual_nat_uf n + 1)``, residual_num_tests),
     (``!n m. (!x. residual_nat_uf (n + x) = residual_nat_uf n) ==>
        residual_nat_uf (m + n) = residual_nat_uf n``, residual_num_tests),
+    (``!n m. m <= n ==>
+       (!b:bool. P b (residual_nat_uf (n - m + m))) ==>
+       P q (residual_nat_uf n)``, residual_num_tests),
+    (``!n m. (!x. residual_nat_uf (x + x) = residual_nat_uf n) ==>
+       residual_nat_uf (2 * m) = residual_nat_uf n``, [residual_num_z3]),
     (``!n m x y:num. x < y ==>
        residual_nat_uf (if x < y then 0 else 1) = residual_nat_uf (n + m) ==>
        residual_nat_uf 0 = residual_nat_uf (n + m)``, residual_num_tests),

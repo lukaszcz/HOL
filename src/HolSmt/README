@@ -752,6 +752,8 @@ subtraction, multiplication, division and modulus in these positions as
 subtraction and the HOL zero-divisor cases. If the conversion applies,
 literal natural arguments use the same representation, including values
 selected by a natural conditional in these positions.
+The cvc5 path retains the original encoding when such arithmetic depends
+on a bound variable and can affect quantifier instantiation.
 
 The Z3 lowering is part of the trusted translation surface.  SMT-LIB 2.7
 section 3.9 interprets map sorts as total maps, so a map `A -> B` and an

@@ -9547,10 +9547,11 @@ end
            List.exists (same_const head) indexed_or_coercion_heads) andalso
       collection_symbol head
   in
-    fun RESIDUAL_NUM_TAC (g as (asms, concl)) =
+    fun RESIDUAL_NUM_TAC preserve_bound_arith (g as (asms, concl)) =
       if goal_entangles_num_and_word g then Tactical.ALL_TAC g
       else
-        case SmtLib_ResidualNum.for_goal opaque_application (concl :: asms) of
+        case SmtLib_ResidualNum.for_goal preserve_bound_arith
+                 opaque_application (concl :: asms) of
           NONE => Tactical.ALL_TAC g
         | SOME conv => Tactical.THEN
             (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv),
@@ -9560,7 +9561,7 @@ end
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
-  fun SIMP_TAC_WITH_NATIVE_BAGS preserve_native_bags simp_let =
+  fun SIMP_TAC_WITH {preserve_native_bags, preserve_bound_arith} simp_let =
   let
     open Tactical simpLib
     fun num_to_int g =
@@ -9644,11 +9645,16 @@ end
     CLEANUP_ASSUMPTIONS_TAC THEN
     HOL_STRING_TO_SMT_TAC THEN
     DATATYPE_TO_SMT_TAC THEN
-    RESIDUAL_NUM_TAC
+    RESIDUAL_NUM_TAC preserve_bound_arith
   end
 
-  fun SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS false simp_let
-  fun CVC_SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS true simp_let
+  fun SIMP_TAC simp_let =
+    SIMP_TAC_WITH {preserve_native_bags = false, preserve_bound_arith = false}
+      simp_let
+
+  fun CVC_SIMP_TAC simp_let =
+    SIMP_TAC_WITH {preserve_native_bags = true, preserve_bound_arith = true}
+      simp_let
 
   (* The oracle tactics trust the solver's verdict, so they can also
      translate the Int/bit-vector conversions natively, which checked replay

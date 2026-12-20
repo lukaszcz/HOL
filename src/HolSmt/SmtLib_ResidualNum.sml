@@ -32,7 +32,7 @@ struct
     SmtPointerTable.new
       {hint = SmtReplayImport.pointer_code 4, initial = 31, plateau = 4093}
 
-  fun for_goal opaque roots =
+  fun for_goal preserve_bound_arith opaque roots =
     let
       fun arguments pick tm =
         if Term.is_comb tm then
@@ -51,8 +51,38 @@ struct
       fun needs_conversion tm = image_arg tm orelse num_cond tm
       val active = List.exists (Library.exists_shared_subterm
         (Option.isSome o arguments supported)) roots
+
+      (* cvc5 can lose an instantiation trigger when arithmetic takes the
+         place of an opaque operator applied to a bound variable. *)
+      fun has_bound_arithmetic bound terms =
+        let
+          val seen = new_memo ()
+          val dependency_memo = new_memo ()
+
+          fun depends arg =
+            SmtPointerTable.memo dependency_memo arg (fn () =>
+              if supported arg then
+                let val free = Term.FVL [arg] Term.empty_tmset
+                in List.exists (fn v => HOLset.member (free, v)) bound end
+              else if num_cond arg then
+                let val (_, yes, no) = boolSyntax.dest_cond arg
+                in depends yes orelse depends no end
+              else false)
+
+          fun visit tm =
+            SmtPointerTable.mark seen tm andalso
+            (if Term.is_abs tm then
+               let val (v, body) = Term.dest_abs tm
+               in has_bound_arithmetic (v :: bound) [body] end
+             else Term.is_comb tm andalso
+               ((not (null bound) andalso
+                 Option.isSome (arguments depends tm)) orelse
+                visit (Term.rator tm) orelse visit (Term.rand tm)))
+        in List.exists visit terms end
     in
-      if not active then NONE
+      if not active orelse
+         (preserve_bound_arith andalso has_bound_arithmetic [] roots) then
+        NONE
       else
         let
           val image_memo = new_memo ()
