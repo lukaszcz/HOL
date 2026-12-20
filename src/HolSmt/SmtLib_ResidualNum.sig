@@ -7,6 +7,7 @@ sig
   val for_goal :
     {preserve_bound_arith : bool,
      opaque : Term.term * Term.term list -> bool,
-     bag_count : Term.term -> bool} ->
+     bag_count : Term.term -> bool,
+     string_to_smt : Conv.conv} ->
     Term.term list * Term.term -> Thm.thm list
 end

@@ -367,6 +367,7 @@ val _ = bossLib.Hol_datatype `smt_light = SmtRed | SmtAmber | SmtGreen`
 val _ = new_constant ("smtlib_ho_rank2", ``:int -> bool -> int``)
 
 val _ = new_constant ("residual_nat_uf", ``:num -> num``)
+val _ = new_constant ("residual_guard_uf", ``:bool -> num``)
 
 fun residual_num_test configured name tactic =
   Lib.with_flag (SolverSpec.timeout_milliseconds, 2500)
@@ -416,10 +417,17 @@ in
        residual_nat_uf n``, residual_num_tests),
     (``!n m:num. !i:int. i < 0 ==>
        residual_nat_uf
+         (if residual_guard_uf (&(residual_nat_uf m) < i) = residual_guard_uf F
+          then n else n + m) = residual_nat_uf n``, residual_num_tests),
+    (``!n m:num. !i:int. i < 0 ==>
+       residual_nat_uf
          ((if (?x:int. x <= 0 /\ &(residual_nat_uf m) < i + x)
            then m else 0) + n) = residual_nat_uf n``, [residual_num_cvc]),
     (``!s:string. !n m:num. STRLEN s = 0 ==> n + m = 0 ==>
        residual_nat_uf (STRLEN s) = residual_nat_uf (n + m)``,
+      residual_num_tests),
+    (``!s t:string. !n m:num. STRLEN (STRCAT s t) = n + m ==>
+       residual_nat_uf (STRLEN (STRCAT s t)) = residual_nat_uf (n + m)``,
       residual_num_tests),
     (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
        residual_nat_uf (if &(BAG_UNION b c x) < i then m + n else n) =

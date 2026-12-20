@@ -9584,7 +9584,8 @@ end
             (Tactic.ASSUME_TAC o Conv.CONV_RULE HOL_STRING_TO_SMT_CONV)
             (SmtLib_ResidualNum.for_goal
                {preserve_bound_arith = preserve_bound_arith,
-                opaque = opaque_application, bag_count = bag_count} g) g
+                opaque = opaque_application, bag_count = bag_count,
+                string_to_smt = HOL_STRING_TO_SMT_CONV} g) g
         end
   end
 

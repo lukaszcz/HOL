@@ -66,7 +66,6 @@ struct
 
   fun round_trip tm = Thm.SYM (Thm.SPEC tm integerTheory.NUM_OF_INT)
 
-  val string_length_cast = REWR_CONV smtstringTheory.str_inj_STRLEN
   val string_length_head =
     Term.rator (boolSyntax.lhs (Thm.concl smtstringTheory.str_inj_STRLEN))
 
@@ -74,7 +73,8 @@ struct
 
   exception BoundArithmetic
 
-  fun for_goal {preserve_bound_arith, opaque, bag_count} (asms, concl) =
+  fun for_goal {preserve_bound_arith, opaque, bag_count, string_to_smt}
+      (asms, concl) =
     let
       val roots = concl :: asms
       fun supported tm = Option.isSome (image_rule tm)
@@ -100,28 +100,32 @@ struct
 
       (* An opaque argument can share an integer view with a premise,
          even if the argument itself is not an arithmetic expression. *)
-      val cast_operands =
+      val (cast_operands, length_views) =
         let
           val operands = ref Term.empty_tmset
-          fun add_cast cast =
-            operands := HOLset.add (!operands, intSyntax.dest_injected cast)
+          val lengths = ref Term.empty_tmset
           fun visit tm =
-            if intSyntax.is_injected tm then add_cast tm
+            if intSyntax.is_injected tm then
+              operands := HOLset.add (!operands, intSyntax.dest_injected tm)
             else if Term.is_comb tm andalso
                     Library.same_const string_length_head (Term.rator tm) then
-              (case Lib.total string_length_cast tm of
-                 SOME th => add_cast (boolSyntax.rhs (Thm.concl th))
-               | NONE => ())
+              lengths := HOLset.add (!lengths, tm)
             else ()
         in
           if active then List.app (SmtResource.app_dag visit) roots
           else ();
-          !operands
+          (!operands, !lengths)
         end
+
+      fun has_length_view tm =
+        not (HOLset.isEmpty length_views) andalso stringSyntax.is_strlen tm
+        andalso
+          HOLset.member (length_views, boolSyntax.rhs (Thm.concl
+            (string_to_smt (intSyntax.mk_injected tm))))
 
       fun candidate tm =
         supported tm orelse numSyntax.is_numeral tm orelse
-        intSyntax.is_Num tm orelse
+        intSyntax.is_Num tm orelse has_length_view tm orelse
         (HOLset.member (cast_operands, tm) andalso not (bag_count tm))
 
       val has_candidate = in_value_branch (new_memo ()) candidate
@@ -252,7 +256,9 @@ struct
                   fun visit tm found =
                     if not (SmtPointerTable.mark seen tm) then found
                     else if intSyntax.is_injected tm then
-                      let val operand = intSyntax.dest_injected tm
+                      let
+                        val operand = intSyntax.dest_injected tm
+                        val found = visit operand found
                       in
                         if numSyntax.is_numeral operand orelse
                            not (null (enclosing_vars local_bound operand)) then
