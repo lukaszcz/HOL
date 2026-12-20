@@ -2761,6 +2761,9 @@ fun check_cvc_bag_array_goals () =
        ``eq_int_f = eq_int_g ==> !x.
            (if eq_int_f x = eq_int_g x then eq_int_f else eq_int_h) x =
            eq_int_g x``,
+       ``eq_int_f = eq_int_g ==> !p x.
+           (if p then eq_int_f else eq_int_h) x = eq_int_g x \/
+           (if p then eq_int_f else eq_int_h) x = eq_int_h x``,
        ``!x:int. eq_int_f = eq_int_g /\ BAG_IN x eq_int_f ==>
            BAG_IN x eq_int_g``,
        ``!x:int. BAG_IN x eq_int_f ==> (0:int) < &(eq_int_f x)``,
@@ -2788,7 +2791,15 @@ fun check_cvc_bag_array_goals () =
            s = eq_int_set UNION
              (\k:int. BAG_IN ^bag_string_index eq_string_bag)``,
        ``!(f:int -> int) (x:int). BAG_IN x (\k:int. Num (f k)) ==>
-           (0:int) < ABS (f x)``]
+           (0:int) < ABS (f x)``,
+       ``!x:int. BAG_IN x (\k. eq_int_f (k + 1)) ==>
+           0i < &(eq_int_f (x + 1))``,
+       ``!p (f:int -> int) (x:int).
+           BAG_IN x (\k. if p then Num (f k) else eq_int_f (k + 1)) ==>
+           (\k. if p then Num (f k) else eq_int_f (k + 1)) =
+           (\k. if ~p then eq_int_f (k + 1) else Num (f k))``,
+       ``!(h:int -> int -> num) i j x. i < j /\ j <= i + 1 ==>
+           BAG_IN x (h (i + 1)) ==> BAG_IN x (h j)``]
   end
 
 (* The oracle tactic reports the goal's negation satisfiable. *)
@@ -4237,6 +4248,85 @@ val _ = block (fn () =>
       "bag count requires an Int coercion" (fn () => ignore
         (CVC.goal_to_SmtLib_translation
           ([asm], ``test_raw_count (eq_int_f (x:int))``)))
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val quantified = ``!h:int -> int -> num. BAG_IN x (h i)``
+    val higher_order = ``(P:(int -> int) -> bool) (\k. k + 1)``
+    val computed = ``!h:int -> int -> num.
+      BAG_IN x ((if p then h else h') i)``
+    val redex = ``!h:int -> int -> num. BAG_IN x ((\k. h k) i)``
+    val let_bound = ``let h = h' : int -> int -> num in BAG_IN x (h i)``
+    fun reject (label, asms) =
+      (testutils.tprint label;
+       ignore (CVC.goal_to_SmtLib_translation (asms, boolSyntax.F));
+       die "unexpected bound application")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring "higher-order cvc5 functions over Sets or Bags"
+             (Feedback.message_of e) then testutils.OK ()
+        else die (Feedback.message_of e)
+    val _ = List.app reject
+      [("First-order bound function with bag result", [quantified]),
+       ("Higher-order bound function with bag result",
+        [higher_order, quantified]),
+       ("LET-bound function with bag result", [higher_order, let_bound]),
+       ("Computed bound function with bag result", [higher_order, computed]),
+       ("Lambda application with bound bag-valued result", [redex])]
+    val dropping = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) CVC.goal_to_SmtLib_translation
+    val guard = ``(i:int) < j``
+    val goal = ([computed, guard], ``(i:int) <= j``)
+    val (translation, _) = dropping goal
+  in
+    testutils.tprint "cvc5 drops unsupported bound bag-valued premise";
+    case #1 (SmtLib.sent_goal translation goal) of
+      [kept] => if Term.aconv kept guard then testutils.OK ()
+                else die "wrong premise kept"
+    | _ => die "wrong number of premises kept"
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val goal = ``(f:int -> bool) (x:int)``
+    val asms = [``(P:(int -> int) -> bool) (\k. k + 1)``, goal]
+    val (translation, _) = CVC.goal_to_SmtLib_translation (asms, goal)
+    fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
+    val f = symbol ``f:int -> bool``
+    val x = symbol ``x:int``
+    fun parse steps =
+      Portable.bracket (fn () => TextIO.openString ("(" ^ steps ^ ")"))
+        TextIO.closeIn (CPC_ProofParser.parse_stream_with_version
+          (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
+          "1.3.4")
+    val member = "(@purify " ^ f ^ " " ^ x ^ ")"
+    val steps = "(assume @a " ^ member ^ ")(assume @b (not " ^ member ^ "))" ^
+      "(step @c false :rule contra :premises (@a @b))"
+    val _ = testutils.tprint "CPC checks applied inline purification"
+    val contradiction = CPC_ProofReplay.check_proof_for_translation
+      translation (asms, goal, parse steps)
+    val theorem = Thm.CCONTR goal contradiction
+    val _ = if Term.aconv (Thm.concl theorem) goal andalso
+               List.all (Term.aconv goal) (Thm.hyp theorem) then
+        (check_oracle_tags "CPC checks applied inline purification" theorem;
+         testutils.OK ())
+      else die "unexpected purification theorem"
+    fun reject (label, rhs, expected) =
+      (testutils.tprint label;
+       ignore (parse ("(define @t () " ^ rhs ^ ")"));
+       die "unexpected proof alias")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring expected (Feedback.message_of e) then
+          testutils.OK () else die (Feedback.message_of e)
+  in
+    List.app reject
+      [("CPC rejects empty purification", "(@purify)", "explicit argument"),
+       ("CPC rejects ill-typed purification", "(@purify " ^ f ^ " false)",
+        "attempt to match different tyops"),
+       ("CPC rejects over-applied purification",
+        "(@purify " ^ f ^ " " ^ x ^ " " ^ x ^ ")", "not a function type")]
   end)
 
 val () =

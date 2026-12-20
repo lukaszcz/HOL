@@ -98,8 +98,23 @@ struct
     end
 
   fun scan_bound_application (operations : 'term operations)
-      memoize is_marked roots =
+      memoize {check_marked_results} is_marked roots =
     let
+      fun strict_result_type result ty =
+        case Lib.total Type.dom_rng ty of
+          SOME (_, range) => Type.compare (range, result) = EQUAL orelse
+            strict_result_type result range
+        | NONE => false
+      fun computed_bound_result bound term =
+        case Lib.total (#dest_comb operations) term of
+          SOME (function, _) =>
+            not (ordinary_symbol_application operations function) andalso
+            List.exists (fn variable =>
+              member operations variable bound andalso
+              strict_result_type ((#type_of operations) term)
+                ((#type_of operations) variable))
+              ((#free_variables operations) function)
+        | NONE => false
       fun visit bound term =
         memoize bound term (fn () =>
           if (#is_abstraction operations) term then
@@ -119,6 +134,12 @@ struct
             in
               (applies_bound andalso has_collection_argument) orelse
               computed_applies_bound () orelse
+              (check_marked_results andalso is_marked term andalso
+               ((applies_bound andalso not (List.null arguments)) orelse
+                computed_bound_result bound term)) orelse
+              (check_marked_results andalso
+               (#is_abstraction operations) function andalso
+               visit bound function) orelse
               List.exists (visit bound) arguments
             end)
     in List.exists (visit []) roots end

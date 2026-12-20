@@ -147,6 +147,8 @@ struct
         (([], boolSyntax.mk_eq (numSyntax.mk_leq (one, n),
             numSyntax.mk_less (numSyntax.zero_tm, n))),
          Rewrite.REWRITE_TAC [arithmeticTheory.LESS_EQ, arithmeticTheory.ONE])
+      val zero_eq_num = Drule.GEN_ALL (Conv.CONV_RULE
+        (Conv.BINOP_CONV Conv.SYM_CONV) (Drule.SPEC_ALL integerTheory.NUM_EQ0))
     in
       [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_INSERT,
        bagTheory.BAG_UNION, bagTheory.BAG_DIFF, bagTheory.BAG_MERGE,
@@ -159,8 +161,8 @@ struct
        integerTheory.INT_OF_NUM_EQ, integerTheory.INT_OF_NUM_LE,
        integerTheory.INT_OF_NUM_LT, integerTheory.INT_OF_NUM_ADD,
        integerTheory.INT_SUB_LT,
-       integerTheory.NUM_OF_INT, integerTheory.NUM_EQ0, integerTheory.Num_EQ_ABS,
-       int_arithTheory.INT_NUM_SUB, int_arithTheory.INT_NUM_COND] @
+       integerTheory.NUM_OF_INT, integerTheory.NUM_EQ0, zero_eq_num] @
+      SmtLib_NumericStock.bag_count_rewrites @
       List.map (Rewrite.PURE_REWRITE_RULE [pred_setTheory.SPECIFICATION])
         [pred_setTheory.NOT_IN_EMPTY, pred_setTheory.IN_UNIV,
          pred_setTheory.IN_UNION, pred_setTheory.IN_INTER,

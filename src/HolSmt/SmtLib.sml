@@ -4933,6 +4933,7 @@ local
     is_raw_number : 'term -> bool,
     set_element_type : 'term -> Type.hol_type,
     bag_element_type : 'term -> Type.hol_type,
+    bag_count_body : 'term -> 'term,
     sequence_element_type : 'term -> Type.hol_type,
     contextual_collection_argument : 'term -> int -> 'term option,
     has_contextual_collection_argument : 'term -> bool,
@@ -5004,6 +5005,11 @@ local
     is_raw_number = is_marked_raw_number,
     set_element_type = (set_element_type),
     bag_element_type = (bag_element_type),
+    bag_count_body = (fn body =>
+      let val conv = simpLib.SIMP_CONV pureSimps.pure_ss
+        SmtLib_NumericStock.bag_count_rewrites
+      in boolSyntax.rhs (Thm.concl
+        (Conv.QCONV conv (intSyntax.mk_injected body))) end),
     sequence_element_type = (sequence_element_type),
     contextual_collection_argument = (contextual_collection_argument),
     has_contextual_collection_argument = (has_contextual_collection_argument),
@@ -5168,6 +5174,8 @@ local
       expected (fn () => (#set_element_type operations) x)
     fun carrier_bag_element_type x =
       expected (fn () => (#bag_element_type operations) x)
+    fun carrier_bag_count_body x =
+      expected (fn () => (#bag_count_body operations) x)
     fun carrier_sequence_element_type x =
       expected (fn () => (#sequence_element_type operations) x)
     fun carrier_contextual_collection_argument x y =
@@ -6147,6 +6155,7 @@ local
         fun defined prefix range element_type =
           let
             val (body_bounds, smtvar) = create_bound_name (bounds, v)
+            val body = if is_set then body else carrier_bag_count_body body
             val (acc, (body_decls, body_name)) =
               translate_body (acc, (body_bounds, body))
             fun definition binder = output_concat
@@ -6606,7 +6615,9 @@ local
                 (!(current_bag_backend ()) = CVC5NativeBag andalso
                  List.exists carrier_is_marked_bag_term rands))) orelse
               (regime = FirstOrder andalso cvc_array_bags andalso
-               List.exists carrier_is_marked_bag_term rands))
+               not (Option.isSome (bound_peek (bounds, rator))) andalso
+               (carrier_is_marked_bag_term tm orelse
+                List.exists carrier_is_marked_bag_term rands)))
           then raise ERR "translate_term" "ranked collection application"
           else ()
         val _ = metadata_dom_rng (carrier_type_of function)
@@ -7336,10 +7347,10 @@ local
     val computed_set_applications = computed_applications marked_sets
     val computed_bag_applications = computed_applications marked_bags
     (* Keep lexical binder context separate from the supplied inventory. *)
-    fun bound_collection_application roots marked =
+    fun bound_collection_application check_marked_results roots marked =
       not (Redblackset.isEmpty marked) andalso
       SmtLib_CollectionApplicationAnalysis.has_bound_application_with
-        collection_operations
+        collection_operations {check_marked_results=check_marked_results}
         (fn term => Redblackset.member (marked, term)) roots
     val cvc5 = case target of SOME {solver="cvc5",...} => true | _ => false
     val (choose_term_backends, term_backend_selection) =
@@ -7353,8 +7364,8 @@ local
     fun left_out backends tm =
       refused_assumption tm orelse
       (dropping_untranslatable () andalso cvc5 andalso
-       (bound_collection_application [tm] marked_sets orelse
-        bound_collection_application [tm] marked_bags orelse
+       (bound_collection_application false [tm] marked_sets orelse
+        bound_collection_application true [tm] marked_bags orelse
         Option.isSome ((#card_refusal term_backend_selection) target backends
           [tm])))
     fun has_mixed_collection_argument subterms marked =
@@ -7370,9 +7381,9 @@ local
          computed_set=not (List.null computed_set_applications),
          computed_bag=not (List.null computed_bag_applications),
          bound_set=fn () =>
-           bound_collection_application bound_roots marked_sets,
+           bound_collection_application false bound_roots marked_sets,
          bound_bag=fn () =>
-           bound_collection_application bound_roots marked_bags,
+           bound_collection_application true bound_roots marked_bags,
          mixed_set=fn () =>
            has_mixed_collection_argument mixed_subterms marked_sets,
          mixed_bag=fn () =>
