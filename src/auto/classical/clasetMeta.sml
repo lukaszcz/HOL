@@ -617,15 +617,20 @@ fun bind (m, tm) store =
                      (#occurring store) variables}
               (* A residue without eigenvariables cannot break any
                  binding's allow-set, so only a binding that introduces an
-                 eigenvariable rechecks them all.  [valid_variable] has
-                 already excluded the new binding's redex from this
-                 normalized residue. *)
+                 eigenvariable rechecks them, and only those it reaches:
+                 a binding whose residue depends on the metavariable has
+                 it, or a metavariable bound to a term with it, in its own
+                 residue, so in [occurring].  [valid_variable] has already
+                 excluded the new binding's redex from this normalized
+                 residue. *)
               val introduces_eigen =
                 List.exists (is_eigen store) variables
               val permitted =
                 not introduces_eigen orelse
-                List.all (binding_respects_allow candidate)
-                  (Redblackmap.listItems (#tm_bindings candidate))
+                (if Redblackset.member (#occurring store, name) then
+                   List.all (binding_respects_allow candidate)
+                     (Redblackmap.listItems (#tm_bindings candidate))
+                 else binding_respects_allow candidate (name, residue))
             in
               if permitted then SOME candidate else NONE
             end
