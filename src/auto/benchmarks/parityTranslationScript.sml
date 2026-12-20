@@ -2823,6 +2823,25 @@ Proof
   >> simp[]
 QED
 
+(* src/HOL/Set_Interval.thy:1461 @ f7e02b7e [card_lessThan], declared
+   simp, at [nat]. *)
+Theorem source_card_lessThan:
+  !upper. CARD (source_lessThan ($<) upper) = upper
+Proof
+  rw[source_lessThan_def, GSYM pred_setTheory.count_def]
+QED
+
+(* src/HOL/Set_Interval.thy:1464 @ f7e02b7e [card_atMost], declared
+   simp, at [nat]. *)
+Theorem source_card_atMost:
+  !upper. CARD (source_atMost ($<=) upper) = SUC upper
+Proof
+  gen_tac
+  >> `source_atMost ($<=) upper = count (SUC upper)`
+       by rw[source_atMost_def, pred_setTheory.EXTENSION]
+  >> simp[]
+QED
+
 Theorem source_num_weak_linear_order:
   relation$WeakLinearOrder ($<= : num -> num -> bool)
 Proof
@@ -2832,6 +2851,18 @@ Proof
        relationTheory.transitive_def,
        relationTheory.antisymmetric_def,
        relationTheory.trichotomous]
+QED
+
+Theorem source_int_weak_linear_order:
+  relation$WeakLinearOrder ($<= : int -> int -> bool)
+Proof
+  simp[relationTheory.WeakLinearOrder,
+       relationTheory.WeakOrder,
+       relationTheory.reflexive_def,
+       relationTheory.transitive_def,
+       relationTheory.antisymmetric_def,
+       relationTheory.trichotomous]
+  >> intLib.ARITH_TAC
 QED
 (* src/HOL/List.thy:6167 @ f7e02b7e [filter_equals_takeWhile_sorted_rev],
    stated in linorder.  The class's [<] is [lt], tied to its [<=] by
@@ -3174,6 +3205,58 @@ Theorem source_set_upto_interval:
   !i j. LIST_TO_SET (source_upto i j) = source_atLeastAtMost ($<=) i j
 Proof
   rw[pred_setTheory.EXTENSION, source_atLeastAtMost_def, source_set_upto]
+QED
+
+(* List.thy:3840 @ f7e02b7e [distinct_upto], declared simp. *)
+Theorem source_distinct_upto:
+  !i j. ALL_DISTINCT (source_upto i j)
+Proof
+  rw[source_upto_closed, listTheory.ALL_DISTINCT_GENLIST]
+  >> intLib.ARITH_TAC
+QED
+
+(* List.thy:6211 @ f7e02b7e [sorted_upto], declared simp. *)
+Theorem source_sorted_upto:
+  !m n. source_sorted_wrt ($<=) (source_upto m n)
+Proof
+  rpt gen_tac
+  >> `relation$transitive ($<= : int -> int -> bool) /\
+      relation$transitive ($< : int -> int -> bool)`
+       by (simp[relationTheory.transitive_def] >> intLib.ARITH_TAC)
+  >> `sorting$SORTED ($<) (source_upto m n)`
+       by metis_tac[source_sorted_wrt_upto, source_sorted_wrt_bridge]
+  >> simp[source_sorted_wrt_bridge]
+  >> irule sortingTheory.SORTED_weaken
+  >> qexists_tac `$<`
+  >> simp[]
+  >> intLib.ARITH_TAC
+QED
+
+(* List.thy:6415 @ f7e02b7e [sort_upto], [sort [i..j] = [i..j]],
+   declared simp: [sort] abbreviates [sort_key (%x. x)]. *)
+Theorem source_sort_upto:
+  !i j. source_sort_key ($<=) I (source_upto i j) = source_upto i j
+Proof
+  rpt gen_tac
+  >> irule source_sort_key_id_if_sorted
+  >> simp[source_int_weak_linear_order, source_sorted_def,
+          source_sorted_upto]
+QED
+
+(* List.thy:6843 @ f7e02b7e [sorted_lift_of_set_eq_upto], declared
+   simp. *)
+Theorem source_sorted_lift_of_set_eq_upto:
+  !k l.
+    source_sorted_list_of_set ($<=) (source_atLeastAtMost ($<=) k l) =
+    source_upto k l
+Proof
+  rpt gen_tac
+  >> `source_atLeastAtMost ($<=) k l = LIST_TO_SET (source_upto k l)`
+       by simp[source_set_upto_interval]
+  >> pop_assum SUBST1_TAC
+  >> irule source_sorted_list_of_set_unique
+  >> simp[source_int_weak_linear_order, source_sorted_def,
+          source_sorted_upto, source_distinct_upto]
 QED
 
 (* Set_Interval.thy:56 [greaterThanAtMost_def], Isabelle's defining
@@ -4529,6 +4612,14 @@ Definition source_fun_Compl_def:
   source_fun_Compl (predicate : 'a -> bool) = \x. ~predicate x
 End
 
+(* src/HOL/Lattices.thy:688 @ f7e02b7e [uminus_apply], declared simp:
+   [(- A) x = - (A x)], whose complement at [bool] is [Not]. *)
+Theorem source_uminus_apply:
+  !predicate x. source_fun_Compl predicate x = ~predicate x
+Proof
+  rw[source_fun_Compl_def]
+QED
+
 (* src/HOL/Set.thy:136 @ f7e02b7e: [uminus_set_def], [- A] being
    [Collect (- (\x. member x A))]; [Collect] is the identity on the
    translation's sets. *)
@@ -4544,6 +4635,13 @@ Definition source_set_bind_def:
   source_set_bind (set : 'a set) (function : 'a -> 'b set) =
     \x. ?part. part IN IMAGE function set /\ x IN part
 End
+
+(* src/HOL/Set.thy:1874 @ f7e02b7e [empty_bind], declared simp. *)
+Theorem source_empty_bind:
+  !function. source_set_bind {} function = {}
+Proof
+  rw[source_set_bind_def, pred_setTheory.EXTENSION, pred_setTheory.IN_ABS]
+QED
 
 Theorem source_ball_cong_simp:
   !left right predicate predicate'.

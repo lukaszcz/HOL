@@ -233,6 +233,10 @@ val declared_results =
        "source_length_upto",
        "source_nth_upto",
        "source_sorted_wrt_upto",
+       "source_distinct_upto",
+       "source_sorted_upto",
+       "source_sort_upto",
+       "source_sorted_lift_of_set_eq_upto",
        "source_rotate0",
        "source_rotate_Suc",
        "source_map_of_Nil",
@@ -296,7 +300,11 @@ val declared_results =
        "source_all_distinct_sorted_list_of_set",
        "source_length_sorted_list_of_set",
        "source_strict_sorted_list_of_set",
-       "source_card_atLeastLessThan"]
+       "source_card_lessThan",
+       "source_card_atMost",
+       "source_card_atLeastLessThan",
+       "source_empty_bind",
+       "source_uminus_apply"]
   end
 
 (* The declared results above that hold only of an order, stated on
@@ -546,8 +554,14 @@ val _ = benchLib.set_ambient_citations arguments
    definition's line [benchIsabelleAmbient] records already, and an
    argument the tables do not cover raises there. *)
 val declaration_sites =
-  [("parityTranslation$source_card_atLeastLessThan",
+  [("parityTranslation$source_card_lessThan",
+    "src/HOL/Set_Interval.thy:1461"),
+   ("parityTranslation$source_card_atMost",
+    "src/HOL/Set_Interval.thy:1464"),
+   ("parityTranslation$source_card_atLeastLessThan",
     "src/HOL/Set_Interval.thy:1467"),
+   ("parityTranslation$source_empty_bind", "src/HOL/Set.thy:1874"),
+   ("parityTranslation$source_uminus_apply", "src/HOL/Lattices.thy:688"),
    ("parityTranslation$source_sorted_wrt_bridge",
     "src/HOL/List.thy:409"),
    ("parityTranslation$source_abelian_monoid_is_monoid",
@@ -588,6 +602,11 @@ val declaration_sites =
    ("parityTranslation$source_upto_rec_numeral", "src/HOL/List.thy:3629"),
    ("parityTranslation$source_upto_empty", "src/HOL/List.thy:3635"),
    ("parityTranslation$source_length_upto", "src/HOL/List.thy:3658"),
+   ("parityTranslation$source_distinct_upto", "src/HOL/List.thy:3840"),
+   ("parityTranslation$source_sorted_upto", "src/HOL/List.thy:6211"),
+   ("parityTranslation$source_sort_upto", "src/HOL/List.thy:6415"),
+   ("parityTranslation$source_sorted_lift_of_set_eq_upto",
+    "src/HOL/List.thy:6843"),
    ("parityTranslation$source_nth_upto", "src/HOL/List.thy:3668"),
    ("parityTranslation$source_upto_single", "src/HOL/List.thy:3638"),
    ("parityTranslation$source_upto_nil", "src/HOL/List.thy:3641"),
