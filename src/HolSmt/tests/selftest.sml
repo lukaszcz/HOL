@@ -4059,22 +4059,38 @@ val _ = block (fn () =>
     val _ = aci ``(p /\ T) = p`` "(= (and v0 true) v0)"
     val _ = aci ``(x:word8) && x = x`` "(= (bvand v0 v0) v0)"
     val x = ``x:int``
-    val n = 16
-    val sum = List.foldl (fn (_, t) => intSyntax.mk_plus (t, x))
-      x (List.tabulate (n - 1, Lib.I))
-    val product = intSyntax.mk_mult
-      (intSyntax.term_of_int (Arbint.fromInt n), x)
     val next = intSyntax.mk_plus (x, intSyntax.one_tm)
-    val sum_text = List.foldl (fn (_, t) => "(+ " ^ t ^ " v0)")
-      "v0" (List.tabulate (n - 1, Lib.I))
+    fun polynomial n =
+      let
+        val sum = List.foldl (fn (_, t) => intSyntax.mk_plus (t, x))
+          x (List.tabulate (n - 1, Lib.I))
+        val product = intSyntax.mk_mult
+          (intSyntax.term_of_int (Arbint.fromInt n), x)
+        val sum_text = List.foldl (fn (_, t) => "(+ " ^ t ^ " v0)")
+          "v0" (List.tabulate (n - 1, Lib.I))
+      in (sum, product, sum_text, "(* " ^ Int.toString n ^ " v0)") end
+    val (sum, product, sum_text, product_text) = polynomial 16
     val _ = check [boolSyntax.mk_eq (x, sum),
                    boolSyntax.mk_eq (product, next)]
       (boolSyntax.mk_eq (x, next))
       ("(assume @p1 (= v0 " ^ sum_text ^ "))" ^
-       "(assume @p2 (= (* " ^ Int.toString n ^ " v0) (+ v0 1)))" ^
+       "(assume @p2 (= " ^ product_text ^ " (+ v0 1)))" ^
        "(assume @p3 (not (= v0 (+ v0 1))))" ^
        "(step @p4 :rule trans :premises (@p1 @p2))" ^
        "(step @p5 false :rule contra :premises (@p4 @p3))")
+    (* Exceed the direct provenance limit and require the shared TRANS path
+       to preserve the non-reflexive endpoint for the next certificate. *)
+    val (sum, product, sum_text, product_text) = polynomial 100
+    fun neutral premises =
+      check [boolSyntax.mk_eq (sum, sum), boolSyntax.mk_eq (product, next)]
+        (boolSyntax.mk_eq (next, product))
+        ("(assume @p1 (= " ^ sum_text ^ " " ^ sum_text ^ "))" ^
+         "(assume @p2 (= " ^ product_text ^ " (+ v0 1)))" ^
+         "(assume @p3 (not (= (+ v0 1) " ^ product_text ^ ")))" ^
+         "(step @p4 :rule trans :premises (" ^ premises ^ "))" ^
+         "(step @p5 (= (+ v0 1) " ^ product_text ^ ") :rule symm :premises (@p4))" ^
+         "(step @p6 false :rule contra :premises (@p5 @p3))")
+    val _ = List.app neutral ["@p1 @p2", "@p2 @p1"]
     val _ = (aci ``(x:int) + 1 = x`` "(= (+ v0 1) v0)";
              die "accepted false arithmetic equality")
       handle Feedback.HOL_ERR _ => ()

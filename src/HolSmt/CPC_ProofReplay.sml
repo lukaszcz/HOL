@@ -9423,7 +9423,11 @@ local
             in result (Thm.TRANS accumulated next)
               (fn ((_, right), (next_left, _)) => (right, next_left)) end
         in
-          if Portable.pointer_eq (accumulated_right, next_left) then
+          if same accumulated_left accumulated_right then
+            (retain_support next accumulated, endpoints next_step)
+          else if same next_left next_right then
+            (retain_support accumulated next, accumulated_provenance)
+          else if Portable.pointer_eq (accumulated_right, next_left) then
             result (Thm.TRANS accumulated next)
               (fn ((left, _), (_, right)) => (left, right))
           else if same accumulated_right next_left then
