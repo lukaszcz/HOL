@@ -139,10 +139,12 @@ fun containsZeroMeasured checkpoint =
    variables, which a rule carrying hypotheses shares: see
    [canonical_dataMeasured].  [goal_skolems] names the Skolems they
    became, which no copy of a rule renames: see [copyRulesWith].
-   [templates] counts the entries and the rule templates they hold. *)
+   The contents are two generations, [entries] and [older]: see
+   [cache_capacity]. *)
 datatype cache = Cache of
   {contents :
      {entries : (cache_key, entry list) Redblackmap.dict,
+      older : (cache_key, entry list) Redblackmap.dict,
       newest : entry option,
       templates : int} ref,
    goal_terms : (hol_term, pterm) Redblackmap.dict ref,
@@ -154,7 +156,8 @@ datatype cache = Cache of
 fun newCache level =
   Cache
     {contents = ref
-       {entries = Redblackmap.mkDict cache_key_compare, newest = NONE,
+       {entries = Redblackmap.mkDict cache_key_compare,
+        older = Redblackmap.mkDict cache_key_compare, newest = NONE,
         templates = 0},
      goal_terms = ref (Redblackmap.mkDict Term.compare),
      goal_skolems = ref (Redblackset.empty String.compare),
@@ -748,6 +751,34 @@ fun find_newest_cached matches entries keys =
 
 datatype lookup_result = Cached of templates | Uncached of cache_key
 
+(* The cache keeps two generations of at most [cache_capacity] entries
+   and rule templates each.  When the newer fills, it becomes the older
+   and the older is let go; a hit in the older moves its entry to the
+   newer.  A search so keeps the formulas it keeps returning to, but not
+   every formula it ever acquired rules for: kept, those grow the heap
+   with the search until collection dominates it and starves the thread
+   that would interrupt it. *)
+val cache_capacity = 4096
+
+fun insert_entry contents key formula safe vars rules =
+  let
+    val {entries, older, newest, templates} = !contents
+    val stamp = case newest of NONE => 0 | SOME entry => #stamp entry + 1
+    val entry =
+      {formula = formula, safe = safe, vars = vars, rules = rules,
+       stamp = stamp}
+    val size = 1 + length (#rules rules)
+    val (entries, older, templates) =
+      if templates + size > cache_capacity then
+        (Redblackmap.mkDict cache_key_compare, entries, 0)
+      else (entries, older, templates)
+  in
+    contents :=
+      {entries =
+         Redblackmap.insert (entries, key, entry :: bucket entries key),
+       older = older, newest = SOME entry, templates = templates + size}
+  end
+
 fun cachedWith measured checkpoint (Cache {contents, hits, ...})
       safe vars formula =
   let
@@ -765,7 +796,7 @@ fun cachedWith measured checkpoint (Cache {contents, hits, ...})
       #safe entry = safe andalso
       same (#vars entry, vars) andalso
       equal (#formula entry, formula)
-    val {entries, newest, ...} = !contents
+    val {entries, older, newest, ...} = !contents
     fun hit entry =
       (hits := !hits + 1; Cached (#rules (entry : entry)))
 
@@ -775,14 +806,19 @@ fun cachedWith measured checkpoint (Cache {contents, hits, ...})
       let
         val (primary, fallback) = lookup_keys safe vars formula
         val keys = primary :: fallback
-        val found =
+        fun search generation =
           if measured then
-            find_cached (findMeasured checkpoint matches) entries keys
-          else find_newest_cached matches entries keys
+            find_cached (findMeasured checkpoint matches) generation keys
+          else find_newest_cached matches generation keys
       in
-        case found of
-            NONE => Uncached primary
-          | SOME entry => hit entry
+        case search entries of
+            SOME entry => hit entry
+          | NONE =>
+              case search older of
+                  NONE => Uncached primary
+                | SOME (entry as {formula, rules, ...}) =>
+                    (insert_entry contents primary formula safe vars rules;
+                     hit entry)
       end
   in
     (* An identical newest formula wins regardless of its insertion key. *)
@@ -794,32 +830,8 @@ fun cachedWith measured checkpoint (Cache {contents, hits, ...})
       | _ => lookup ()
   end
 
-(* A search keeps at most [cache_capacity] entries and rule templates.
-   One that acquires more starts the cache afresh rather than keep every
-   formula it ever acquired rules for: kept, they grow the heap with the
-   search until collection dominates it and starves the thread that
-   would interrupt it.  Their hits come from recent acquisitions, so
-   bounded, a large search also runs faster. *)
-val cache_capacity = 4096
-
 fun remember (Cache {contents, ...}) key safe vars formula rules =
-  let
-    val {entries, newest, templates} = !contents
-    val stamp = case newest of NONE => 0 | SOME entry => #stamp entry + 1
-    val entry =
-      {formula = formula, safe = safe, vars = vars, rules = rules,
-       stamp = stamp}
-    val size = 1 + length (#rules rules)
-    val (entries, templates) =
-      if templates + size > cache_capacity then
-        (Redblackmap.mkDict cache_key_compare, 0)
-      else (entries, templates)
-  in
-    contents :=
-      {entries =
-         Redblackmap.insert (entries, key, entry :: bucket entries key),
-       newest = SOME entry, templates = templates + size}
-  end
+  insert_entry contents key formula safe vars rules
 
 (* A rigid type variable of the goal may be one [Type.gen_tyvar] made,
    such as the type of a fact's schematic view; decoding its name
