@@ -6,6 +6,10 @@ Libs
 
 val sintro_spec =
   {kind = clasetRules.Intro, safe = true, prio = NONE}
+val dest_spec =
+  {kind = clasetRules.Dest, safe = false, prio = NONE}
+val forward_spec =
+  {kind = clasetRules.Forward, safe = false, prio = SOME 10}
 
 (* src/HOL/List.thy:8215,5001,5031 @ f7e02b7e.  [list_all_rev],
    [in_set_replicate] and [replicate_empty] are simp.  HOL4 states the
@@ -104,3 +108,17 @@ Theorem TAKE_APPEND_AUTO[simp] = rich_listTheory.TAKE_APPEND
 val _ =
   List.app (clasetLib.export_rule sintro_spec)
     ["rich_list.IS_PREFIX_REFL", "rich_list.IS_SUFFIX_REFL"]
+
+(* src/HOL/List.thy:2436,2439 @ f7e02b7e reads [in_set_takeD] and
+   [in_set_dropD] through no declaration; declared here as unsafe
+   destructions, with the prefix and suffix order facts as forward
+   rules, beyond Isabelle's declarations. *)
+val _ =
+  List.app (clasetLib.export_rule dest_spec)
+    ["rich_list.EVERY_TAKE", "rich_list.EVERY_DROP",
+     "rich_list.MEM_TAKE", "rich_list.MEM_DROP_IMP"]
+
+val _ =
+  List.app (clasetLib.export_rule forward_spec)
+    ["rich_list.IS_PREFIX_ANTISYM", "rich_list.IS_PREFIX_TRANS",
+     "rich_list.IS_SUFFIX_TRANS"]

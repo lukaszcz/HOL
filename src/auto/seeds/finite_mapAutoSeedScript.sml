@@ -96,5 +96,15 @@ QED
 (* src/HOL/Map.thy:565 @ f7e02b7e.  [dom_eq_empty_conv] is simp. *)
 Theorem FDOM_EQ_EMPTY_AUTO[simp] = finite_mapTheory.FDOM_EQ_EMPTY
 
+(* Beyond Isabelle's declarations: the empty-domain equation read the
+   other way round, and the submap order's facts as rules. *)
+Theorem FDOM_EQ_EMPTY_SYM_AUTO[iff] = finite_mapTheory.FDOM_EQ_EMPTY_SYM
+Theorem FEMPTY_SUBMAP_AUTO[iff] = finite_mapTheory.FEMPTY_SUBMAP
+Theorem SUBMAP_ANTISYM_AUTO[iff] = finite_mapTheory.SUBMAP_ANTISYM
+
+val _ =
+  clasetLib.export_rule
+    {kind = clasetRules.Forward, safe = false, prio = SOME 10}
+    "finite_map.SUBMAP_TRANS"
 
 

@@ -43,6 +43,7 @@ Theorem MAP_EQ_NIL_LEFT_AUTO[iff] =
 Theorem MAP_EQ_NIL_RIGHT_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL listTheory.MAP_EQ_NIL))
 
+Theorem MAP_EQ_CONS_AUTO[iff] = listTheory.MAP_EQ_CONS
 Theorem REVERSE_EQ_NIL_AUTO[iff] = listTheory.REVERSE_EQ_NIL
 Theorem REVERSE_11_AUTO[iff] = listTheory.REVERSE_11
 
@@ -61,6 +62,8 @@ Theorem LIST_REL_NIL_LEFT_AUTO[iff] =
 Theorem LIST_REL_NIL_RIGHT_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL listTheory.LIST_REL_NIL))
 
+Theorem LIST_REL_CONS1_AUTO[iff] = listTheory.LIST_REL_CONS1
+Theorem LIST_REL_CONS2_AUTO[iff] = listTheory.LIST_REL_CONS2
 (* src/HOL/List.thy:8207 @ f7e02b7e.  [list_all_append] is simp. *)
 Theorem EVERY_APPEND_AUTO[simp] = listTheory.EVERY_APPEND
 
@@ -431,6 +434,22 @@ Theorem dropWhile_eq_nil_AUTO[simp]:
   !P xs. dropWhile P xs = [] <=> !x. MEM x xs ==> P x
 Proof
   simp [listTheory.dropWhile_eq_nil, listTheory.EVERY_MEM]
+QED
+
+(* src/HOL/List.thy:2559 @ f7e02b7e.  [set_takeWhileD] reads a member of
+   a takeWhile as a member of the list that satisfies the predicate, and
+   Isabelle declares it to no simpset and no claset.  HOL4 states its
+   first half as [MEM_takeWhile_IMP] and carries the second only inside
+   [EVERY_takeWhile], where nothing takes it apart: a walk stopped by
+   its own predicate leaves an element of the prefix against the
+   predicate it was taken by.  Declared here as a dest rule, beyond
+   Isabelle's declarations.  Its companion needs no declaration --
+   [MEM_takeWhile_IMP] gives membership in the list, which the goals
+   reach by other routes. *)
+Theorem MEM_takeWhile_HOLDS_AUTO[dest]:
+  !P l x. MEM x (takeWhile P (l : 'a list)) ==> P x
+Proof
+  metis_tac [listTheory.EVERY_takeWhile, listTheory.EVERY_MEM]
 QED
 
 (* src/HOL/List.thy:7279 @ f7e02b7e.  Isabelle gives lexicographic

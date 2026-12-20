@@ -419,6 +419,8 @@ val _ =
               MEM (FST (EL index (ZIP (GENLIST ($+ start) (LENGTH xs),
                                        xs))))
                   (GENLIST ($+ start) (LENGTH xs))``,
+          ``!start count.
+              SORTED $<= (GENLIST ($+ start) count ++ [start + count])``,
           ``!start xs item.
               MEM item xs ==>
               MEM item
@@ -1057,7 +1059,8 @@ val _ =
          [([], ``!P xs. (!e. MEM e (xs:'a list) ==> ~P e) ==> xs <> [] ==>
                    ~P (HD xs)``),
           ([], ``!P xs. (!e. MEM e (xs:'a list) ==> ~P e) ==>
-                   xs = [] \/ ~P (HD xs)``)])
+                   xs = [] \/ ~P (HD xs)``),
+          ([], ``!P xs. EVERY P (xs:'a list) /\ xs <> [] ==> P (HD xs)``)])
 
 (* src/HOL/List.thy @ f7e02b7e, [hd_replicate].  The goal is not a corpus
    entry and is not the rule: the walk stops at the first element its
@@ -1072,6 +1075,25 @@ val _ =
        closes_within 20 (clasimpLib.AUTO_TAC [listTheory.takeWhile_eq_nil])
          ([], ``!P n x. n <> 0 /\ ~P x ==>
                   takeWhile P (REPLICATE n (x:'a)) = []``))
+
+(* src/HOL/List.thy:2559 @ f7e02b7e, [set_takeWhileD]'s second half.
+   Neither goal is the rule: the first carries the predicate across a
+   monotone implication, the second meets it with a FILTER against the
+   negation, and both stop at [MEM y (takeWhile P xs)] with the
+   predicate out of reach.  The rule's companion, membership in the
+   list, is not needed by either. *)
+val _ =
+  check
+    ("what a walk kept satisfies the predicate it walked by",
+     fn () =>
+       List.all
+         (closes_within 20 (clasimpLib.AUTO_TAC []))
+         [([], ``!P Q xs y.
+                   (!z. P z ==> Q z) /\ MEM y (takeWhile P (xs:'a list)) ==>
+                   Q y``),
+          ([], ``!P xs y.
+                   MEM y (takeWhile P (xs:'a list)) /\
+                   MEM y (FILTER ($~ o P) xs) ==> F``)])
 
 (* src/HOL/List.thy:1665,1684,1687 @ f7e02b7e, [filter_append] with
    [filter_False] and [filter_True].  Neither goal is a corpus entry and
@@ -1088,6 +1110,8 @@ val _ =
          [([], ``!P xs ys. (!e. MEM e (xs:'a list) ==> ~P e) ==>
                    FILTER P (xs ++ ys) = FILTER P ys``),
           ([], ``!P xs ys. (!e. MEM e (ys:'a list) ==> P e) ==>
+                   FILTER P (xs ++ ys) = FILTER P xs ++ ys``),
+          ([], ``!P xs ys. EVERY P (ys:'a list) ==>
                    FILTER P (xs ++ ys) = FILTER P xs ++ ys``)])
 
 (* src/HOL/List.thy:2296 @ f7e02b7e, [take_take], with the [min]
@@ -1165,7 +1189,11 @@ val _ =
      fn () =>
        closes_within 20 (clasimpLib.AUTO_TAC [])
          ([], ``!(xss : num list list).
-                  ~MEM 0 (FLAT xss) ==> !ys. MEM ys xss ==> ~MEM 0 ys``))
+                  ~MEM 0 (FLAT xss) ==>
+                  !ys. MEM ys xss ==> ~MEM 0 ys``) andalso
+       closes_within 20 (clasimpLib.AUTO_TAC [])
+         ([], ``!(xss : num list list).
+                  ~MEM 0 (FLAT xss) ==> EVERY (\ys. ~MEM 0 ys) xss``))
 
 (* src/HOL/List.thy:1548 @ f7e02b7e, [set_concat] where what it reads is
    a set rather than a membership.  The goal is not a corpus entry and
