@@ -1896,8 +1896,10 @@ local
     (* E1(a): exact instantiation decides the rdiv cancel clause. *)
     profile "arith(2)(rdiv-cancel)" (exact_inst SMT_RDIV_CANCEL_CLAUSE) t
     handle Feedback.HOL_ERR _ =>
-    (* E1(a): proved normalization followed by linear arithmetic. *)
-    profile (if Library.contains_const SmtReplayCanon.smt_rdiv_tm t
+    (* E1(a): proved normalization followed by linear arithmetic.
+       A failed diagnostic classification must not skip this rung. *)
+    profile (if (Library.contains_const SmtReplayCanon.smt_rdiv_tm t
+                 handle Feedback.HOL_ERR _ => false)
              then "arith(3)(rdiv-normalize)"
              else "arith(3)(srw-normalize)") arith_prove_after_simp t
     handle Feedback.HOL_ERR _ =>
