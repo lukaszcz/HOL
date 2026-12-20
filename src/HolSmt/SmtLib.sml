@@ -9550,12 +9550,10 @@ end
     fun RESIDUAL_NUM_TAC preserve_bound_arith (g as (asms, concl)) =
       if goal_entangles_num_and_word g then Tactical.ALL_TAC g
       else
-        case SmtLib_ResidualNum.for_goal preserve_bound_arith
-                 opaque_application (concl :: asms) of
-          NONE => Tactical.ALL_TAC g
-        | SOME conv => Tactical.THEN
-            (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv),
-             Tactic.CONV_TAC conv) g
+        Tactical.MAP_EVERY
+          (Tactic.ASSUME_TAC o Conv.CONV_RULE HOL_STRING_TO_SMT_CONV)
+          (SmtLib_ResidualNum.for_goal preserve_bound_arith
+             opaque_application (concl :: asms)) g
   end
 
   (* Eliminates some HOL terms that are not supported by the SMT-LIB

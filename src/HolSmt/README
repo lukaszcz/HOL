@@ -745,15 +745,16 @@ eta-expand partially applied ranked constants whose omission would lose a
 built-in's semantics.
 
 On the natural-to-integer preprocessing path, saturated opaque constant
-applications can still take natural-valued arguments. Preprocessing uses
-the existing integer-image theorems to express residual natural addition,
-subtraction, multiplication, division and modulus in these positions as
-`Num` of the corresponding integer expression. This includes arithmetic
-in the value branches of natural conditional arguments. The conversion
-preserves saturated subtraction and the HOL zero-divisor cases. When it
-applies, natural literals in those positions use the same representation.
-The cvc5 path retains the original encoding when such arithmetic depends
-on a bound variable and can affect quantifier instantiation.
+applications can still take natural-valued arguments. For residual
+addition, subtraction, multiplication, division and modulus in those
+positions, preprocessing supplies a proved equality to `Num` of the
+corresponding integer expression. The original arguments remain available
+for congruence with other occurrences. The same transfer covers squares
+and cubes exposed by simplification, arithmetic in natural conditional
+arguments, and literals at those positions in an active goal. It preserves
+saturated subtraction and the HOL zero-divisor cases. The cvc5 path retains
+the original encoding when such arithmetic depends on a bound variable
+and can affect quantifier instantiation.
 
 The Z3 lowering is part of the trusted translation surface.  SMT-LIB 2.7
 section 3.9 interprets map sorts as total maps, so a map `A -> B` and an

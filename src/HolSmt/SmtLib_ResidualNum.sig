@@ -2,10 +2,8 @@
 
 signature SmtLib_ResidualNum =
 sig
-  (* Prepare a conversion if an opaque application has a residual
-     arithmetic argument, including in conditional value branches. The first
-     argument preserves bound arithmetic when cvc5 relies on its opaque
-     encoding for quantifier instantiation. *)
+  (* Prove integer-image equalities for arithmetic in opaque arguments.
+     The first argument preserves cvc5's bound-dependent encoding. *)
   val for_goal : bool -> (Term.term * Term.term list -> bool) ->
-                 Term.term list -> Conv.conv option
+                 Term.term list -> Thm.thm list
 end

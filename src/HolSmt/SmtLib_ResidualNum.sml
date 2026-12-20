@@ -14,8 +14,21 @@ struct
         in (head, REWR_CONV th) end
     in List.map index SmtLib_NumericStock.residual_image_rewrites end
 
+  val square = numSyntax.mk_numeral (Arbnum.fromInt 2)
+  val cube = numSyntax.mk_numeral (Arbnum.fromInt 3)
+  val power_image = REWR_CONV (GSYM integerTheory.INT_EXP)
+  val square_image = Conv.THENC (power_image, REWR_CONV HolSmtTheory.INT_EXP_2)
+  val cube_image = Conv.THENC (power_image, REWR_CONV HolSmtTheory.INT_EXP_3)
+  val conditional_image = REWR_CONV int_arithTheory.INT_NUM_COND
+
   fun image_rule tm =
-    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) then
+    if numSyntax.is_exp tm then
+      let val (_, exponent) = numSyntax.dest_exp tm in
+        if Term.aconv exponent square then SOME square_image
+        else if Term.aconv exponent cube then SOME cube_image
+        else NONE
+      end
+    else if Term.is_comb tm andalso Term.is_comb (Term.rator tm) then
       let val head = Term.rator (Term.rator tm)
       in
         Option.map #2 (List.find (fn (op_tm, _) =>
@@ -32,23 +45,33 @@ struct
     SmtPointerTable.new
       {hint = SmtReplayImport.pointer_code 4, initial = 31, plateau = 4093}
 
+  fun num_cond tm =
+    boolSyntax.is_cond tm andalso
+    Type.compare (Term.type_of tm, numSyntax.num) = EQUAL
+
+  (* Give the integer image one outer branch when a source operand is
+     conditional. This leaves arithmetic inside each branch. *)
+  fun lift_conditional_operand tm =
+    let
+      val (operator, right) = Term.dest_comb tm
+      val left = Term.rand operator
+    in
+      if num_cond right andalso not (num_cond left) then
+        SOME (REWR_CONV boolTheory.COND_RAND)
+      else if num_cond left andalso not (num_cond right) then
+        SOME (Conv.THENC (RATOR_CONV (REWR_CONV boolTheory.COND_RAND),
+                          REWR_CONV boolTheory.COND_RATOR))
+      else NONE
+    end
+
+  fun round_trip tm = Thm.SYM (Thm.SPEC tm integerTheory.NUM_OF_INT)
+
+  exception BoundArithmetic
+
   fun for_goal preserve_bound_arith opaque roots =
     let
-      fun arguments pick tm =
-        if Term.is_comb tm then
-          let val application as (_, args) = boolSyntax.strip_comb tm
-          in
-            if List.exists pick args andalso opaque application then
-              SOME application
-            else NONE
-          end
-        else NONE
       fun supported tm = Option.isSome (image_rule tm)
-      fun image_arg tm = supported tm orelse numSyntax.is_numeral tm
-      fun num_cond tm =
-        boolSyntax.is_cond tm andalso
-        Type.compare (Term.type_of tm, numSyntax.num) = EQUAL
-      fun needs_conversion tm = image_arg tm orelse num_cond tm
+      fun candidate tm = supported tm orelse numSyntax.is_numeral tm
 
       fun in_value_branch memo test tm =
         SmtPointerTable.memo memo tm (fn () =>
@@ -58,81 +81,124 @@ struct
                in_value_branch memo test no end
           else test tm)
 
-      val has_arithmetic = in_value_branch (new_memo ()) supported
-      val active = List.exists (Library.exists_shared_subterm
-        (Option.isSome o arguments has_arithmetic)) roots
+      fun arguments pick tm =
+        if Term.is_comb tm then
+          let val application as (_, args) = boolSyntax.strip_comb tm
+          in if List.exists pick args andalso opaque application then args else []
+          end
+        else []
 
-      (* cvc5 can lose an instantiation trigger when arithmetic takes the
-         place of an opaque operator applied to a bound variable. *)
-      fun has_bound_arithmetic bound terms =
+      val has_arithmetic = in_value_branch (new_memo ()) supported
+      val has_candidate = in_value_branch (new_memo ()) candidate
+      val active = List.exists (SmtResource.exists_dag
+        (not o null o arguments has_arithmetic)) roots
+
+      fun enclosing_vars bound tm =
+        if null bound then [] else
+          let val free = Term.FVL [tm] Term.empty_tmset
+          in List.filter (fn v => HOLset.member (free, v)) bound end
+
+      (* Keep cvc5's original instantiation triggers when the arithmetic
+         depends on a surviving binder. *)
+      fun scoped_arguments bound terms acc =
         let
           val seen = new_memo ()
-          fun bound_arithmetic arg =
-            supported arg andalso
-            let val free = Term.FVL [arg] Term.empty_tmset
-            in List.exists (fn v => HOLset.member (free, v)) bound end
-          val depends = in_value_branch (new_memo ()) bound_arithmetic
-
-          fun visit tm =
-            SmtPointerTable.mark seen tm andalso
-            (if Term.is_abs tm then
-               let val (v, body) = Term.dest_abs tm
-               in has_bound_arithmetic (v :: bound) [body] end
-             else Term.is_comb tm andalso
-               ((not (null bound) andalso
-                 Option.isSome (arguments depends tm)) orelse
-                visit (Term.rator tm) orelse visit (Term.rand tm)))
-        in List.exists visit terms end
+          val selected = new_memo ()
+          fun add (arg, found) =
+            if not (SmtPointerTable.mark selected arg) then found
+            else if num_cond arg then
+              let val (_, yes, no) = boolSyntax.dest_cond arg
+              in add (no, add (yes, found)) end
+            else if candidate arg then
+              let val enclosing = enclosing_vars bound arg in
+                if preserve_bound_arith andalso not (null enclosing) andalso
+                   supported arg then raise BoundArithmetic
+                else (enclosing, arg) :: found
+              end
+            else found
+          fun visit (tm, found) =
+            if not (SmtPointerTable.mark seen tm) then found
+            else if Term.is_abs tm then
+              let val (v, body) = Term.dest_abs tm
+              in scoped_arguments (v :: bound) [body] found end
+            else if Term.is_comb tm then
+              let
+                val found = List.foldl add found (arguments has_candidate tm)
+                val found = visit (Term.rator tm, found)
+              in visit (Term.rand tm, found) end
+            else found
+        in List.foldl visit acc terms end
     in
-      if not active orelse
-         (preserve_bound_arith andalso has_bound_arithmetic [] roots) then
-        NONE
+      if not active then []
       else
         let
+          val args = scoped_arguments [] roots []
           val image_memo = new_memo ()
-          val cond_memo = new_memo ()
-          val conversion_memo = new_memo ()
           val num_image =
             Conv.THENC (REWR_CONV integerTheory.Num_EQ_ABS,
-                        REWR_CONV integerTheory.INT_ABS)
+                   REWR_CONV integerTheory.INT_ABS)
 
           fun image tm = SmtPointerTable.memo image_memo tm (fn () =>
             let val cast = intSyntax.mk_injected tm in
-              case image_rule tm of
-                SOME rule => Conv.THENC (rule, lower_casts) cast
+              if num_cond tm then
+                Conv.THENC (conditional_image, BINOP_CONV lower_casts) cast
+              else case image_rule tm of
+                SOME rule =>
+                  let val lift = lift_conditional_operand tm
+                      val first = case lift of
+                         SOME conv => RAND_CONV conv
+                       | NONE => rule
+                  in Conv.THENC (first, lower_casts) cast end
               | NONE =>
                   if intSyntax.is_Num tm then num_image cast
                   else Thm.REFL cast
             end)
-          (* Visit just the image equation's right side. At a cast, process
-             the operand by its original syntax and stop this traversal. *)
           and lower_casts tm =
             if intSyntax.is_injected tm then image (intSyntax.dest_injected tm)
             else descend lower_casts tm
 
-          fun normalize_arg tm =
-            if image_arg tm then
-              Thm.TRANS (Thm.SYM (Thm.SPEC tm integerTheory.NUM_OF_INT))
-                (Thm.AP_TERM intSyntax.Num_tm (image tm))
-            else if num_cond tm then
-              SmtPointerTable.memo cond_memo tm
-                (fn () => BINOP_CONV normalize_arg tm)
-            else Thm.REFL tm
+          fun add_fact bound th (seen, facts) =
+            let
+              val conclusion = Thm.concl th
+              val closed = Thm.GENL (enclosing_vars bound conclusion) th
+              val key = Thm.concl closed
+            in
+              if HOLset.member (seen, key) then (seen, facts)
+              else (HOLset.add (seen, key), closed :: facts)
+            end
 
-          fun normalize_args tm =
-            case arguments needs_conversion tm of
-              NONE => raise UNCHANGED
-            | SOME (head, args) =>
-                List.foldl
-                  (fn (arg, eq) => Thm.MK_COMB (eq, normalize_arg arg))
-                  (Thm.REFL head) args
+          (* A remaining cast is an integer view of a natural term also
+             present in the original goal. Connect the two views. *)
+          fun add_leaf_facts bound rhs facts =
+            let
+              val seen = new_memo ()
+              fun visit tm found =
+                if not (SmtPointerTable.mark seen tm) then found
+                else if intSyntax.is_injected tm then
+                  let val operand = intSyntax.dest_injected tm
+                  in
+                    if numSyntax.is_numeral operand then found
+                    else add_fact bound (round_trip operand) found
+                  end
+                else if boolSyntax.is_cond tm then
+                  let val (_, yes, no) = boolSyntax.dest_cond tm
+                  in visit no (visit yes found) end
+                else if Term.is_comb tm then
+                  visit (Term.rand tm) (visit (Term.rator tm) found)
+                else found
+            in visit rhs facts end
 
-          fun convert tm =
-            case SmtPointerTable.memo conversion_memo tm (fn () =>
-                SOME (Conv.THENC (descend convert, normalize_args) tm)
-                handle UNCHANGED => NONE) of
-              SOME th => th
-            | NONE => raise UNCHANGED
-        in SOME convert end
+          fun add_argument ((bound, arg), found) =
+            let
+              val eq = image arg
+              val view = Thm.TRANS (round_trip arg)
+                (Thm.AP_TERM intSyntax.Num_tm eq)
+              val found = add_fact bound view found
+            in add_leaf_facts bound (boolSyntax.rhs (Thm.concl eq)) found end
+
+          val (_, facts) =
+            List.foldl add_argument (Term.empty_tmset, []) (List.rev args)
+        in List.rev facts end
     end
+    handle BoundArithmetic => []
 end

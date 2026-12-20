@@ -394,7 +394,19 @@ in
     (* Arithmetic in an opaque constant's argument retains its meaning. *)
     (``!n m. m <= n ==> residual_nat_uf (n - m + m) = residual_nat_uf n``,
       residual_num_tests),
-    (``!n m. residual_nat_uf (n * m) = residual_nat_uf (m * n)``,
+    (``!n:num. n = 2 ==> residual_nat_uf (n * n) = residual_nat_uf 4``,
+      residual_num_tests),
+    (``!n m p q:num. !c:num option.
+       c = SOME (n + m) ==> c = SOME (p + q) ==>
+       residual_nat_uf (n + m) = residual_nat_uf (p + q)``, residual_num_tests),
+    (``!n m k:num. !b:bool. m <= n ==>
+       residual_nat_uf ((if b then n - m + m else m) + k) =
+       residual_nat_uf ((if b then n else m) + k)``, residual_num_tests),
+    (``!n m:num. m <= residual_nat_uf n ==>
+       residual_nat_uf (residual_nat_uf n - m + m) =
+       residual_nat_uf (residual_nat_uf n)``, residual_num_tests),
+    (``!s:string. !n m:num. STRLEN s = n ==>
+       residual_nat_uf (STRLEN s + m) = residual_nat_uf (n + m)``,
       residual_num_tests),
     (``!n. residual_nat_uf ((n + n) DIV 2) = residual_nat_uf n``,
       residual_num_tests),
