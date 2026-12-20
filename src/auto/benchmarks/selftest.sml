@@ -424,6 +424,47 @@ val _ =
              (#goal solved_goal))
          [benchLib.Simp, benchLib.Auto])
 
+(* The measured theorem leaves the simpset before the clock, once: a
+   goal run again meets the simpset its first run prepared, which no
+   invocation then rebuilds to exclude it. *)
+val _ =
+  check
+    ("an excluded rewrite is out of the simpset prepared for its goal",
+     fn () =>
+       let
+         val recipe = benchLib.Invoke (benchLib.Simp, [])
+         val entry : benchLib.corpus_goal =
+           {id = "unit-prepared-exclusion", goal = #goal solved_goal,
+            source_method = "exclusion selftest", recipe = recipe,
+            excl = [{name = "list$REVERSE_REVERSE",
+                     theorem = listTheory.REVERSE_REVERSE}],
+            provenance = provenance, representative = true}
+         val prepared = ref []
+         fun prepare build =
+           let val simpset = build ()
+           in prepared := simpset :: !prepared; simpset end
+         fun run () =
+           benchLib.outcome_solved
+             (#outcome
+                (benchLib.run_goal_with_timing
+                   {now = Time.now, prepare = prepare}
+                   (Time.fromSeconds 5) recipe entry))
+         val l = mk_var ("l", listSyntax.mk_list_type alpha)
+         val reversed = listSyntax.mk_reverse (listSyntax.mk_reverse l)
+         fun unchanged simpset =
+           aconv
+             (boolSyntax.rhs
+                (concl (simpLib.SIMP_CONV simpset [] reversed)))
+             reversed
+           handle Conv.UNCHANGED => true
+       in
+         run () andalso run () andalso
+         (case !prepared of
+              [second, first] =>
+                Portable.pointer_eq (first, second) andalso unchanged first
+            | _ => false)
+       end)
+
 val conjunction_commute = boolTheory.CONJ_COMM
 val disjunction_commute = boolTheory.DISJ_COMM
 val r = mk_var ("bench_unit_r", bool)

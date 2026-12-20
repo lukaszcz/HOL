@@ -244,11 +244,11 @@ fun rewrite_exclusion name =
          [thy, rule] => thy ^ "." ^ rule
        | _ => name)
 
-fun controls exclusions =
+fun classical_controls exclusions =
   List.concat
     (map
       (fn ({name, ...} : exclusion) =>
-        map clasetLib.Del (claset_names name) @ [rewrite_exclusion name])
+        map clasetLib.Del (claset_names name))
       exclusions)
 
 local
@@ -834,8 +834,11 @@ fun withheld_primitives goal =
       primitive_citations
   end
 
+(* The exclusions' rewrites are already out of the simpset the
+   invocations run with ([clean_simpset]); their rules are removed from
+   the claset here. *)
 fun simp_controls goal exclusions =
-  withheld_primitives goal @ controls exclusions
+  withheld_primitives goal @ classical_controls exclusions
 
 fun named_theorem (RewriteAdd theorem) = SOME theorem
   | named_theorem (RewriteAddBottomUp theorem) = SOME theorem
@@ -1092,25 +1095,46 @@ val benchmark_safe_solver =
    comes back -- [APPEND_ASSOC], which
    [clasimpLib] drops because it and the equation normalisation that
    respells a trailing cons are each other's reverse, and the pair
-   loops. *)
-fun clean_simpset ctxt goal =
-  let
-    val simpset = clasimpLib.clasimp_ss_of ctxt
-    val statements = ref (ambient_simpset_statements simpset)
-    val compare = compare_with_goal goal
-    (* The cache and the filter walk the same fragment history. Confirm
-       each theorem's identity before reusing its prepared statement. *)
-    fun keep (_, theorem) =
-      case !statements of
-          (expected, statement) :: rest =>
-            if Portable.pointer_eq (theorem, expected) then
-              (statements := rest; not (compare statement))
-            else
-              (statements := []; not (theorem_is_goal goal theorem))
-        | [] => not (theorem_is_goal goal theorem)
-  in
-    simpLib.filter_rewrites keep simpset
-  end
+   loops.
+
+   The goal's exclusions leave the simpset here too, so the invocations
+   pass none: the measured theorem is out of the simpset before the
+   clock, as the filtered statements are.  An exclusion an invocation
+   passed would remove it again on every run.
+
+   A filter that removes something makes a simpset of the goal's own,
+   and the engines' caches, keyed by the simpset, prepare it afresh for
+   each new value.  The filtered simpset is kept for its goal, so a goal
+   run again meets the simpset its first run prepared, as a goal whose
+   simpset is the context's own does. *)
+val filtered_simpset =
+  memoUtil.bounded_memo 16
+    (fn (simpset, goal, names) => fn (simpset', goal', names') =>
+       Portable.pointer_eq (simpset, simpset') andalso aconv goal goal'
+       andalso names = names')
+    (fn (simpset, goal, names) =>
+       let
+         val statements = ref (ambient_simpset_statements simpset)
+         val compare = compare_with_goal goal
+         (* The cache and the filter walk the same fragment history.
+            Confirm each theorem's identity before reusing its prepared
+            statement. *)
+         fun keep (_, theorem) =
+           case !statements of
+               (expected, statement) :: rest =>
+                 if Portable.pointer_eq (theorem, expected) then
+                   (statements := rest; not (compare statement))
+                 else
+                   (statements := []; not (theorem_is_goal goal theorem))
+             | [] => not (theorem_is_goal goal theorem)
+       in
+         #1 (simpLib.prepare_rewrite_arguments
+               (simpLib.filter_rewrites keep simpset)
+               (map rewrite_exclusion names))
+       end)
+
+fun clean_simpset ctxt ({goal, excl, ...} : corpus_goal) =
+  filtered_simpset (clasimpLib.clasimp_ss_of ctxt, goal, map #name excl)
 
 fun finished_simpset facts simpset =
     simpset
@@ -1354,13 +1378,6 @@ fun classical_arg (RewriteDelete name) =
   | classical_arg _ = []
 
 fun all_classical_args args = List.concat (map classical_arg args)
-
-fun classical_controls exclusions =
-  List.concat
-    (map
-      (fn ({name, ...} : exclusion) =>
-        map clasetLib.Del (claset_names name))
-      exclusions)
 
 fun blast_arg (IntroAdd (SafeRule, {theorem, ...})) =
       [clasetLib.SIntro theorem]
@@ -2217,7 +2234,7 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
                             tableauLib.BLAST_TAC
                               (all_blast_args args @
                                blast_translation_args goal @
-                               controls exclusions))))))))
+                               classical_controls exclusions))))))))
           state
       end)
   | tactic_for simpset goal Force handed args _ exclusions =
@@ -2561,7 +2578,7 @@ fun run_goal_with_timing {now, prepare} budget recipe
     val preparing = now ()
     fun build () =
       let
-        val base = clean_simpset ctxt (#goal entry)
+        val base = clean_simpset ctxt entry
         val facts = linarithData.arith_facts_of ctxt
         fun simpset_for rewrites = scope_simpset (base, facts, rewrites)
       in
