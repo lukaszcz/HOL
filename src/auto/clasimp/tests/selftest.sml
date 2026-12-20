@@ -1044,6 +1044,40 @@ val _ =
          ([``P:bool``], ``(xs:'a list) = ys``)))
        handle searchBudget.LimitReached _ => false)
 
+(* A condition that is a larger instance of a pending one is not
+   simplified further, but the context still discharges it: here
+   [?j. regrow_p j (SUC a)] under the pending [?k. regrow_p k a] is the
+   assumption itself.  A condition about [regrow_g b] where one about [b]
+   is pending is another condition, [b] being the goal's. *)
+local
+  val regrow_p_def =
+    new_definition ("regrow_p_def", ``regrow_p (k:num) (n:num) = T``)
+  val regrow_q_def = new_definition ("regrow_q_def", ``regrow_q (n:num) = T``)
+  val regrow_g_def = new_definition ("regrow_g_def", ``regrow_g (n:num) = n``)
+  fun rule statement =
+    Tactical.prove (statement,
+      Rewrite.REWRITE_TAC [regrow_p_def, regrow_q_def])
+  val r1 = rule ``!k n. regrow_p k n ==> regrow_q n``
+  val r2 = rule ``!j k n. regrow_p j (SUC n) ==> regrow_p k n``
+  val s2 = rule ``!j k n. regrow_p j (regrow_g n) ==> regrow_p k n``
+in
+val _ =
+  check
+    ("a regrown condition is still discharged from the context",
+     fn () =>
+       valid_closes
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [r1, r2])
+         ([``regrow_p 0 (SUC a)``], ``regrow_q a``))
+
+val _ =
+  check
+    ("a condition about another term of the goal is not a regrowth",
+     fn () =>
+       valid_closes
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [r1, s2])
+         ([``regrow_p 0 (regrow_g b)``], ``regrow_q b``))
+end
+
 (* [pinned_rule]'s condition is [?s. pin_same s /\ x IN s /\ y IN s]: s
    shares a conjunct with a side of [x = y], so matching that conjunct
    against the context names it, and the rule stays a rewrite. *)

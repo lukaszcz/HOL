@@ -212,22 +212,33 @@ fun witness_subgoaler_with_charge charge : Traverse.subgoaler =
        condition each time: map_inj_on's
        [?f. MAP f xs = MAP f ys /\ ...] on its own [MAP f xs = MAP f ys],
        through MAP_MAP_o.  A condition that is a strictly larger instance
-       of an existential condition pending on the stack is refused, which
-       cuts that recursion; the pending condition is still discharged
-       from the context at its own level. *)
-    fun regrows stack term =
+       of an existential condition pending on the stack is not simplified
+       further, which cuts that recursion; it is still discharged from
+       the context directly.  The variables of the goal's assumptions are
+       fixed in the instance test: a condition about [g b] where one
+       about [b] is pending is another condition, not a larger one. *)
+    fun regrows context_thms stack term =
       boolSyntax.is_exists term andalso
-      List.exists
-        (fn pending =>
-           boolSyntax.is_exists pending andalso
-           Term.term_size pending < Term.term_size term andalso
-           Lib.can (Term.match_term pending) term)
-        stack
+      let
+        val fixed = Term.FVL (List.concat (map Thm.hyp context_thms))
+                      Term.empty_tmset
+      in
+        List.exists
+          (fn pending =>
+             boolSyntax.is_exists pending andalso
+             Term.term_size pending < Term.term_size term andalso
+             Lib.can (Term.match_terml [] fixed pending) term)
+          stack
+      end
   in
     fn ({recurse, context_thms, stack} : Traverse.simp_prover_ctxt) =>
       fn term =>
-        if regrows stack term then
-          raise ERR "witness_subgoaler" "condition regrows a pending one"
+        if regrows context_thms stack term then
+          case witness_proof context_thms term of
+              SOME theorem => Drule.EQT_INTRO theorem
+            | NONE =>
+                raise ERR "witness_subgoaler"
+                  "condition regrows a pending one"
         else
         let
           val reduction = recurse term
