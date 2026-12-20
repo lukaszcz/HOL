@@ -835,9 +835,15 @@ fun remember (Cache {contents, ...}) key safe vars formula rules =
 
 (* A rigid type variable of the goal may be one [Type.gen_tyvar] made,
    such as the type of a fact's schematic view; decoding its name
-   restores it, which is no user's non-standard syntax to warn about. *)
-val decode_vartype =
+   restores it, which is no user's non-standard syntax to warn about.
+   Turning the complaint off costs more than the decoding, so only such
+   names do. *)
+val quiet_vartype =
   HOLFlags.with_bflags [(Type.vartype_fmt_complaint, false)] Type.mk_vartype
+
+fun decode_vartype name =
+  if Lexis.allowed_user_type_var name then Type.mk_vartype name
+  else quiet_vartype name
 
 fun query_skeleton_measured checkpoint measured normalize need_distinct_query
       formula =
