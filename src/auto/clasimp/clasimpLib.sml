@@ -502,6 +502,55 @@ in
     handle Conv.UNCHANGED => Thm.REFL term
 end
 
+(* Isabelle's [imp_disjL], a seed, turns [!x. x = a \/ P x ==> Q x]
+   into [!x. (x = a ==> Q x) /\ (P x ==> Q x)], and the one-point rule
+   that would read off [Q a] then meets a conjunction it does not enter:
+   neither system's simpset distributes a quantifier over a conjunction
+   (all_conj_distrib, HOL.thy:1127, is not simp there).  Distributing
+   every such quantifier costs more than it saves -- with FORALL_AND_THM
+   ambient, 40 corpus goals take more inferences and no outcome changes
+   (2026-12-20) -- so a universal is split only where a conjunct is an
+   implication from an equation that fixes its variable, which the
+   split hands to the unwinding conversions. *)
+fun fixes_variable variable premise =
+  List.exists
+    (fn equation =>
+       case Lib.total boolSyntax.dest_eq equation of
+           SOME (left, right) =>
+             (aconv left variable andalso not (free_in variable right))
+             orelse
+             (aconv right variable andalso not (free_in variable left))
+         | NONE => false)
+    (boolSyntax.strip_conj premise)
+
+fun one_point_conjunct variable conjunct =
+  case Lib.total boolSyntax.dest_imp_only conjunct of
+      SOME (premise, _) => fixes_variable variable premise
+    | NONE => false
+
+fun forall_one_point_conv term =
+  let
+    val (variable, body) = boolSyntax.dest_forall term
+    val conjuncts = boolSyntax.strip_conj body
+  in
+    if length conjuncts > 1 andalso
+       List.exists (one_point_conjunct variable) conjuncts
+    then Conv.FORALL_AND_CONV term
+    else raise ERR "forall_one_point_conv" "no one-point conjunct"
+  end
+
+val forall_one_point_ss =
+  simpLib.name_ss "AUTO forall one-point"
+    (simpLib.conv_ss
+       {name = "FORALL_ONE_POINT_CONV",
+        trace = 2,
+        key =
+          SOME ([],
+                Term.mk_comb
+                  (boolSyntax.universal,
+                   mk_var ("predicate", Type.alpha --> Type.bool))),
+        conv = K (K forall_one_point_conv)})
+
 (* The two cheap conditions a permutation satisfies, tested before
    anything is ordered: the equation is an equivalence -- the net keys
    on [=], which is polymorphic, so most of what reaches here is an
@@ -623,6 +672,8 @@ fun clasimp_core ss =
   |> (fn ss' =>
         simpLib.++ (ss',
           simpLib.rewrites [Conv.GSYM boolTheory.IMP_DISJ_THM]))
+  (* For the reason given at [forall_one_point_conv]. *)
+  |> (fn ss' => simpLib.++ (ss', forall_one_point_ss))
   (* The permutation decision, for the reason given at
      [permuted_equivalence_conv]. *)
   |> (fn ss' => simpLib.++ (ss', permuted_equivalence_ss))

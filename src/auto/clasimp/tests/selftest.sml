@@ -702,6 +702,25 @@ val _ =
          same_goals other arithmetic andalso other_used = arithmetic_used
        end)
 
+(* A universal over a conjunction is split where a conjunct is an
+   implication from an equation fixing the variable, and the one-point
+   rule reads that conjunct off; the other conjunct stays quantified. *)
+val _ =
+  check
+    ("a quantified one-point conjunct is read off",
+     fn () =>
+       case residual (clasimpLib.CLARSIMP_TAC [])
+              ([], ``(!x:'a. (x = one_point_a ==> one_point_p x) /\
+                             one_point_q x) ==> one_point_r``) of
+           [(assumptions, conclusion)] =>
+             aconv conclusion ``one_point_r : bool`` andalso
+             length assumptions = 2 andalso
+             List.all
+               (fn expected => List.exists (aconv expected) assumptions)
+               [``one_point_p (one_point_a:'a) : bool``,
+                ``!x:'a. one_point_q x``]
+         | _ => false)
+
 (* The simplifier proves a rewrite's side condition by simplifying it,
    and a search simplifies its goal afresh at each step.  A condition
    already answered under the same assumptions is not simplified again,
