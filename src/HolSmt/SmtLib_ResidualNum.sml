@@ -298,4 +298,8 @@ struct
         in List.rev facts end
     end
     handle BoundArithmetic => []
+         | failure as Feedback.HOL_ERR error =>
+             if SmtResource.is_limit error andalso
+                Feedback.top_function_of error = "term_children" then []
+             else raise failure
 end
