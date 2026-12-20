@@ -317,8 +317,11 @@ fun rule_tac_with function_name make_children
     (* The search may have matched this rule across the membership crossing,
        in which case only the form the rule was stated in matches here: the
        crossed one, or, where the search's unifier unfolded a membership in
-       a compound set such as [UNCURRY f], the applied one.  The goal as it
-       stands is tried first, so an ordinary replay is untouched;
+       a compound set such as [UNCURRY f], the one that meets the rule's
+       conclusion -- the membership unfolded where the rule holds an
+       application, and only there, since a rule the search instantiated
+       already holds the goal's own spelling everywhere else.  The goal as
+       it stands is tried first, so an ordinary replay is untouched;
        [restore_target] carries the result back to [w] either way. *)
     val (normalized_target, term_substitution, type_substitution) =
       let
@@ -338,7 +341,7 @@ fun rule_tac_with function_name make_children
         spelt
           [fn () => reduced_target,
            converted clasetNorm.membership_conv,
-           converted clasetNorm.applied_conv]
+           converted (clasetNorm.meeting_conv initial_conclusion)]
       end
     fun allowed_parameter {redex, residue} =
       is_var redex andalso is_var residue andalso

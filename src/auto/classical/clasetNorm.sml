@@ -162,6 +162,27 @@ fun applied_step tm =
 
 val applied_conv = Conv.QCONV (Conv.REDEPTH_CONV applied_step)
 
+(* The spelling in which a pattern meets a term the way the unifiers meet
+   them: a membership facing an application that is not one is unfolded,
+   on whichever side it stands, and nothing else is touched -- what the
+   pattern holds at a position is what the term is spelt to there. *)
+fun meeting_conv pattern tm =
+  let
+    fun membership t = is_comb t andalso membership_operator (rator t)
+    fun application t = is_comb t andalso not (membership t)
+  in
+    if membership tm andalso application pattern then
+      Conv.THENC (unfold_membership, meeting_conv pattern) tm
+    else if membership pattern andalso application tm then
+      Conv.THENC (Conv.REWR_CONV applied_thm, meeting_conv pattern) tm
+    else if is_comb tm andalso is_comb pattern then
+      Conv.COMB2_CONV
+        (meeting_conv (rator pattern), meeting_conv (rand pattern)) tm
+    else if is_abs tm andalso is_abs pattern then
+      Conv.ABS_CONV (meeting_conv (#2 (dest_abs pattern))) tm
+    else Conv.ALL_CONV tm
+  end
+
 (* [x IN (\y. b)] is a beta redex written through the definition of [IN],
    so reducing it is reduction and not the crossing: it makes a strictly
    simpler term, and a membership in anything else is left alone.  Leaving

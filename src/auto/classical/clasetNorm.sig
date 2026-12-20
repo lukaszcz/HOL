@@ -23,6 +23,9 @@ sig
   val membership_conv_with : (term -> bool) -> conv
   val membership_conv : conv
   val applied_conv : conv
+  (* [meeting_conv pattern] spells a term as the unifiers meet [pattern]
+     in it: a membership facing an application unfolded, on either side. *)
+  val meeting_conv : term -> conv
 
   (* Membership at every position: the mirror of [applied_conv], for a
      lookup that must ask for both spellings of an application whose head
