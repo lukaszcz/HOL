@@ -23110,15 +23110,14 @@ local
              profile_event "CPC(cache:omitted_conclusion)";
              NONE)
       val cached =
-        if handler = HScope then
-          (case conclusion of
-             NONE => omitted_conclusion ()
-           | SOME _ =>
-               (profile_event "CPC(cache:scope_bypass)"; NONE))
-        else case conclusion of
-          SOME target => (SOME (cached_thm state target)
-            handle Feedback.HOL_ERR _ => NONE)
-        | NONE => omitted_conclusion ()
+        case conclusion of
+          NONE => omitted_conclusion ()
+        | SOME target =>
+            (case handler of
+               HScope => (profile_event "CPC(cache:scope_bypass)"; NONE)
+             | HSplit => (profile_event "CPC(cache:split_bypass)"; NONE)
+             | _ => (SOME (cached_thm state target)
+                 handle Feedback.HOL_ERR _ => NONE))
       val (state, result) =
         if handler = HScope then
           let
@@ -23559,6 +23558,17 @@ local
                            "reordering lacks one recorded target" theorem end
                end
            | HExistsElim => opaque ( replay_rare_rewrite "exists-elim" args)
+           | HSplit =>
+               (case (prems, args) of
+                  ([], [p]) =>
+                    if Term.type_of p = Type.bool then
+                      clause_result "CPC split has explicit occurrences"
+                        (SmtClause.from_literals [p, boolSyntax.mk_neg p]
+                          (Thm.SPEC p boolTheory.EXCLUDED_MIDDLE))
+                    else raise ERR "replay_split"
+                      "split expects no premises and one Boolean argument"
+                | _ => raise ERR "replay_split"
+                    "split expects no premises and one Boolean argument")
            | HCnf =>
                let val (theorem, literals) =
                  replay_cnf_with_literals (#name rule) args
@@ -23845,7 +23855,9 @@ local
         | SOME target => if conclusion_matches target then () else
             raise ERR "replay_step" ("CPC rule " ^ #name rule ^
               " produced a conclusion different from its certificate")) ()
-      val result = case located_conclusion of
+      val result =
+        if handler = HSplit then result
+        else case located_conclusion of
           SOME located =>
             let
               val clause = case clause_from_located theorem located of
