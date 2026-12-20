@@ -1261,6 +1261,17 @@ fun splittable_variable (asl, w) =
     List.find splittable (free_varsl (w :: asl))
   end
 
+(* A universal is taken apart however it is spelt: a rule instance
+   writes [!x. P x] as [$! P] once its predicate is eta-contracted, and
+   Isabelle's allI resolves against [All P] alike, naming the parameter
+   [x] when the predicate names none. *)
+fun forall_bound tm =
+  case total dest_forall tm of
+      SOME (bound, _) => SOME bound
+    | NONE =>
+        Option.map (fn (bound, _) => mk_var ("x", type_of bound))
+          (clasetReplay.eta_forall_predicate tm)
+
 fun builtin_results_in ctxt (node, pos) =
   let
     val rendered as (_, w) = clasetGoal.render node pos
@@ -1316,16 +1327,16 @@ fun builtin_results_in ctxt (node, pos) =
                 (clasetReplay.SPLIT_PAIRED_VAR_TAC names)
             end
         | NONE =>
-            if is_forall w then
+            case forall_bound w of
+              SOME bound =>
               let
-                val (bound, _) = dest_forall w
                 val (fresh, store) = clasetGoal.fresh_eigen node bound
                 val name = fst (dest_var fresh)
               in
                 make store Gen (clasetReplay.gen_action name)
                   (clasetReplay.GEN_NAMED_TAC name)
               end
-            else seq.empty
+            | NONE => seq.empty
   end
 
 fun swapped_builtin_results_in ctxt (node, pos) =
@@ -1537,11 +1548,6 @@ fun move_back_results_in ctxt position =
     (clasetReplay.MOVE_ASSUMPTION_TO_BACK_TAC position)
 
 fun rendered_conclusion node pos = #2 (clasetGoal.render node pos)
-
-fun forall_bound tm =
-  case total dest_forall tm of
-      SOME (bound, _) => SOME bound
-    | NONE => Option.map #1 (clasetReplay.eta_forall_predicate tm)
 
 fun disch_results_in ctxt (input as (node, pos)) =
   if is_imp_only (rendered_conclusion node pos) then

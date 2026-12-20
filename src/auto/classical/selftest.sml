@@ -3186,6 +3186,28 @@ val _ =
          List.null residues
        end)
 
+(* [iffI] instantiated at [(!x. A x) <=> !x. B x] states its premises
+   with the predicates contracted, [$! A ==> $! B]; the safe step takes
+   that universal apart as it does [!x. B x]. *)
+val _ =
+  test
+    ("seed SAFE_TAC takes apart a universal spelt [$! P]",
+     fn () =>
+       let
+         val predicate_type = Type.alpha --> Type.bool
+         val A = mk_var ("A", predicate_type)
+         val B = mk_var ("B", predicate_type)
+         val x = mk_var ("x", Type.alpha)
+         fun every P = boolSyntax.mk_forall (x, mk_comb (P, x))
+         val goal = ([], boolSyntax.mk_eq (every A, every B))
+         val (residues, _) =
+           Tactical.VALID (classicalLib.SAFE_TAC []) goal
+       in
+         length residues = 2 andalso
+         List.all (fn (_, conclusion) => is_var (rator conclusion))
+           residues
+       end)
+
 val _ =
   test
     ("seed SAFE_TAC applies safe disjunction introduction exactly",
