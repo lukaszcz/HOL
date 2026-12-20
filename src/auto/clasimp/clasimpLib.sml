@@ -707,6 +707,76 @@ fun weaken_cond_congruence ss =
 
 val cond_depth = 40
 
+(* The one-point rule through a nested existential prefix:
+     [?x. ... /\ (?ys. ... /\ x = t /\ ...) /\ ...]   (x not free in t)
+   is [?ys. ?x. (... /\ x = t /\ ...) /\ ...], whose inner quantifier
+   the simplifier's unwinding then removes.  The membership expansions
+   build the shape -- [MEM l (MAP g ps)] under [?l] becomes
+   [?p. l = g p /\ MEM p ps], and [x IN IMAGE f s] likewise -- and
+   without this the defining equation stays out of the unwinding's reach.
+   It fires only where the inner prefix defines the outer variable,
+   which the unwinding then removes, so it cannot cycle with the
+   miniscoping rules that push an existential back in. *)
+local
+  fun defines variable equation =
+    boolSyntax.is_eq equation andalso
+    let val (left, right) = boolSyntax.dest_eq equation
+    in
+      (Term.aconv left variable andalso not (Term.free_in variable right))
+      orelse
+      (Term.aconv right variable andalso not (Term.free_in variable left))
+    end
+  fun nested_definition variable conjunct =
+    let val (inner, body) = boolSyntax.strip_exists conjunct
+    in
+      not (null inner) andalso
+      List.exists (defines variable) (boolSyntax.strip_conj body)
+    end
+  fun nested_one_point_conv term =
+    let
+      val (variable, body) = boolSyntax.dest_exists term
+      val conjuncts = boolSyntax.strip_conj body
+      val defining =
+        case List.find (nested_definition variable) conjuncts of
+            SOME conjunct => conjunct
+          | NONE => raise ERR "nested_one_point_conv" "no nested definition"
+      val rest = List.filter (not o Term.aconv defining) conjuncts
+      val reordered =
+        if null rest then defining
+        else boolSyntax.mk_conj (defining, boolSyntax.list_mk_conj rest)
+      fun reorder body =
+        if Term.aconv body reordered then Conv.ALL_CONV body
+        else
+          Drule.EQT_ELIM
+            (Conv.AC_CONV (boolTheory.CONJ_ASSOC, boolTheory.CONJ_COMM)
+               (boolSyntax.mk_eq (body, reordered)))
+      fun pull term =
+        if boolSyntax.is_conj term andalso
+           boolSyntax.is_exists (fst (boolSyntax.dest_conj term))
+        then
+          Conv.THENC (Conv.LEFT_AND_EXISTS_CONV, Conv.QUANT_CONV pull) term
+        else if boolSyntax.is_exists term then Conv.QUANT_CONV pull term
+        else Conv.ALL_CONV term
+      fun sink term =
+        if boolSyntax.is_exists (snd (boolSyntax.dest_exists term)) then
+          Conv.THENC (Conv.SWAP_EXISTS_CONV, Conv.QUANT_CONV sink) term
+        else Conv.ALL_CONV term
+    in
+      Conv.THENC
+        (Conv.QUANT_CONV reorder,
+         Conv.THENC (Conv.QUANT_CONV pull, sink)) term
+    end
+in
+  val nested_one_point_ss =
+    simpLib.SSFRAG
+      {name = SOME "NESTED_ONE_POINT", ac = [], congs = [], dprocs = [],
+       filter = NONE, rewrs = [],
+       convs =
+         [{name = "nested_one_point", trace = 2,
+           key = SOME ([], ``?x : 'a. P x``),
+           conv = K (K nested_one_point_conv)}]}
+end
+
 (* Isabelle orients a rewrite made of an assumption before using it
    ([orient_rrule] and [default_reorient], src/Pure/raw_simplifier.ML);
    a rule of the simpset is used as stated.  An assumption rule is turned
@@ -981,6 +1051,7 @@ fun clasimp_core ss =
      own -- it is the rewriting that stops at the mismatch. *)
   |> (fn ss' => simpLib.++ (ss', boolSimps.ETA_ss))
   |> (fn ss' => simpLib.++ (ss', let_simp_ss))
+  |> (fn ss' => simpLib.++ (ss', nested_one_point_ss))
   (* The same mismatch one spelling further on.  Isabelle normalises the
      natural number 1 to [Suc 0] -- One_nat_def is a simp rule there --
      so a fact stated on SUC fires against a goal that bounds by a

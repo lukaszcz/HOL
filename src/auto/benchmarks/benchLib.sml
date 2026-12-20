@@ -1907,9 +1907,21 @@ fun set_equality_pass simpset rewrites =
       if null rewrites then simpset
       else simpLib.++ (simpset, simpLib.rewrites rewrites)
     val reads_as_membership = clasimpLib.reads_as_membership stated
+    (* An emptiness claim is the simpset's to read: SET_EQ_EMPTY_AUTO
+       reads it once the set is normal, as Isabelle's innermost-first
+       simp offers Collect_empty_eq only a normal set.  Read here first,
+       [these B = {}] is a membership in [these B] that [these_def] then
+       unfolds, where Isabelle unfolds [these B] and image_is_empty
+       reads the image's emptiness as [!x:B. x = None]. *)
+    fun emptiness term =
+      boolSyntax.is_eq term andalso
+      (pred_setSyntax.is_empty (boolSyntax.lhs term) orelse
+       pred_setSyntax.is_empty (boolSyntax.rhs term))
     fun take_to_membership term =
       if clasimpLib.reads_as_supplied rewrites term then
         raise ERR "set_equality_pass" "a supplied rewrite reads the equation"
+      else if emptiness term then
+        raise ERR "set_equality_pass" "the simpset reads an emptiness claim"
       else if reads_as_membership term then hurdUtils.SET_EQ_CONV term
       else raise ERR "set_equality_pass" "the equation is read applied"
     val anywhere = Conv.ONCE_DEPTH_CONV take_to_membership

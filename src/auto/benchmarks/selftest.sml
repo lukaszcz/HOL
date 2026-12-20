@@ -4171,6 +4171,28 @@ val _ =
                     MEM bench_unit_v bench_unit_zs)
                  bench_unit_ys``)
 
+(* The set-equality pass leaves an emptiness claim to the simpset, which
+   reads it once the set is normal: Isabelle's simp rewrites [these B]
+   by [these_def] first, and image_is_empty reads the emptiness of the
+   image it unfolds to as [!x:B. x = None].  Read as a membership
+   first, the image's membership becomes [SOME x NOTIN B], which only a
+   case split on the option meets with the other side.  The goal is
+   not a corpus entry. *)
+val _ =
+  check
+    ("the set-equality pass leaves an emptiness claim to the simpset",
+     fn () =>
+       recipe_solves
+         (benchLib.Invoke
+            (benchLib.Auto,
+             [benchLib.RewriteAdd
+                {name = "these_def",
+                 theorem = parityTranslationTheory.source_these_def}]))
+         ``parityTranslation$source_these (bench_unit_b : 'a option set) =
+             {} <=>
+           !bench_unit_x. bench_unit_x IN bench_unit_b ==>
+                          bench_unit_x = NONE``)
+
 (* The pair rule is support for the translation's spelling of a set of
    pairs, and a goal with no pair in it neither needs it nor can afford
    it: it goes in as an assumption, and a universal assumption is

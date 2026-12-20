@@ -737,6 +737,31 @@ val _ =
        closes_within 20 (clasimpLib.CLARSIMP_TAC [])
          ([], ``FINITE (seed_characters : char set)``))
 
+(* src/HOL/Set.thy:1192-1195 and Option.thy:296 @ f7e02b7e.  The
+   emptiness of a set the invocation unfolds is read after the
+   unfolding: Isabelle simplifies [these B = {}] by [these_def] first
+   and image_is_empty then, leaving [!x. x IN B --> x = None].  Read
+   first, the emptiness of the unfolded image is a membership in an
+   image of a filtered set, which the one-point rules take to
+   [SOME x NOTIN B], a form only a case split on the option uses.  The
+   constant is not a corpus entry. *)
+val seed_somes_def =
+  new_definition
+    ("seed_somes_def",
+     ``seed_somes (B : 'a option set) =
+       IMAGE THE {x | x IN B /\ x <> NONE}``)
+
+val _ =
+  check
+    ("the emptiness of an unfolded set is read after the unfolding",
+     fn () =>
+       aconv
+         (boolSyntax.rhs
+            (concl
+               (SIMP_CONV (clasimpLib.clasimp_ss ()) [seed_somes_def]
+                  ``seed_somes (B : 'a option set) = {}``)))
+         ``!x. x IN (B : 'a option set) ==> x = NONE``)
+
 (* src/HOL/Set.thy:551 @ f7e02b7e.  Neither goal is a corpus entry.
    Without SET_EQUALITY_CASES_AUTO the claset handles a set equality by
    introduction only, so a search that has to read an equality out of

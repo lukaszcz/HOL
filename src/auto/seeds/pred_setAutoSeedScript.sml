@@ -235,6 +235,13 @@ QED
    unfolding stays an equation between formers, and the search can only
    attack it by splitting the equation on an undetermined item.
 
+   Their left side reads an arbitrary set, so under HOL4's
+   outermost-first traversal they would fire above every rule about the
+   set's own head -- [these B = {}] read before [these_def] unfolds
+   [these B] and before image_is_empty reads the image -- where
+   Isabelle's innermost-first order offers Collect_empty_eq only a set
+   already normal.  [simp_bottom_up] is that order.
+
    The claset reads an emptiness hypothesis the same way, but proves an
    emptiness goal through SUBSET_ANTISYM, Isabelle's equalityI.  A safe
    introduction stated on [collection = {}] would add no goal that
@@ -242,13 +249,13 @@ QED
    whose right side is still unknown, binding that side to the empty
    set: with it, set_theory_L44 took 0.34 s instead of 0.05 s
    (2026-12-20). *)
-Theorem SET_EQ_EMPTY_AUTO[simp]:
+Theorem SET_EQ_EMPTY_AUTO[simp_bottom_up]:
   !collection. (collection = {}) <=> !item. item NOTIN collection
 Proof
   REWRITE_TAC [pred_setTheory.EXTENSION, pred_setTheory.NOT_IN_EMPTY]
 QED
 
-Theorem EMPTY_EQ_SET_AUTO[simp]:
+Theorem EMPTY_EQ_SET_AUTO[simp_bottom_up]:
   !collection. ({} = collection) <=> !item. item NOTIN collection
 Proof
   ONCE_REWRITE_TAC [boolTheory.EQ_SYM_EQ] THEN

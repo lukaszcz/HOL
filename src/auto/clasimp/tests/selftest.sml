@@ -1730,6 +1730,22 @@ val _ =
                   ``?w:'a. MEM w (v::vs) /\ bounded_c w``)))
          ``?w:'a. ((w = v) \/ MEM w vs) /\ bounded_c (w:'a)``)
 
+(* A variable an existential one level in defines is substituted: the
+   membership expansions -- [MEM x (MAP g ps)], [x IN IMAGE f s] -- state
+   the defining equation under a quantifier of their own, where the
+   unwinding of the outer quantifier does not reach it. *)
+val _ =
+  check
+    ("a variable defined under a nested existential is substituted",
+     fn () =>
+       aconv
+         (boolSyntax.rhs
+            (Thm.concl
+               (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()) []
+                  ``?x:'b. (?y:'a. nested_q y /\ x = nested_f y) /\
+                           nested_p x``)))
+         ``?y:'a. nested_q y /\ nested_p (nested_f y : 'b)``)
+
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
 
