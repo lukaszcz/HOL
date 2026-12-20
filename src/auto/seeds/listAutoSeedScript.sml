@@ -245,20 +245,26 @@ Proof
   metis_tac [listTheory.MEM_MAP]
 QED
 
-(* src/HOL/List.thy:3475-3481 @ f7e02b7e.  The translated half-open
-   interval [start..<finish] is GENLIST (\offset. start + offset)
+(* src/HOL/List.thy:196 @ f7e02b7e.  [upt_Suc], simp as an equation of
+   [upt]'s definition.  The translated half-open interval
+   [start..<finish] is GENLIST (\offset. start + offset)
    (finish - start), written here in the eta-contracted spelling the
    src/auto simpsets normalise to. *)
 Theorem GENLIST_RANGE_SUC_AUTO[simp]:
   !start finish.
-    start <= finish ==>
     GENLIST ($+ start) (SUC finish - start) =
-    SNOC finish (GENLIST ($+ start) (finish - start))
+    if start <= finish then
+      GENLIST ($+ start) (finish - start) ++ [finish]
+    else []
 Proof
   rpt strip_tac
-  >> `SUC finish - start = SUC (finish - start)` by decide_tac
-  >> `start + (finish - start) = finish` by decide_tac
-  >> simp[listTheory.GENLIST]
+  >> Cases_on `start <= finish`
+  >> simp[]
+  >- (`SUC finish - start = SUC (finish - start)` by decide_tac
+      >> `start + (finish - start) = finish` by decide_tac
+      >> simp[listTheory.GENLIST, listTheory.SNOC_APPEND])
+  >> `SUC finish - start = 0` by decide_tac
+  >> simp[]
 QED
 
 (* src/HOL/List.thy:1381 @ f7e02b7e.  [set_upt] rewrites the set of a
@@ -335,11 +341,24 @@ Theorem EL_MEM_AUTO[simp] = listTheory.EL_MEM
    nth_list_update_eq and _neq, nth_take, nth_drop.  HOL4 states each
    and declares none, which leaves a goal that characterises an
    operation by index with nothing to push the index through the
-   constructor it was built with.  EL_LUPDATE is the two Isabelle
-   update rules in one conditional equation; the zip case is seeded
-   above with map_snd_zip. *)
+   constructor it was built with.  The zip case is seeded above with
+   map_snd_zip. *)
 Theorem EL_MAP_AUTO[simp] = listTheory.EL_MAP
-Theorem EL_LUPDATE_AUTO[simp] = listTheory.EL_LUPDATE
+
+Theorem EL_LUPDATE_EQ_AUTO[simp]:
+  !item index items.
+    index < LENGTH items ==> EL index (LUPDATE item index items) = item
+Proof
+  simp [listTheory.EL_LUPDATE]
+QED
+
+Theorem EL_LUPDATE_NEQ_AUTO[simp]:
+  !item index position items.
+    index <> position ==>
+    EL position (LUPDATE item index items) = EL position items
+Proof
+  simp [listTheory.EL_LUPDATE]
+QED
 Theorem EL_TAKE_AUTO[simp] = listTheory.EL_TAKE
 Theorem EL_DROP_AUTO[simp] = listTheory.EL_DROP
 

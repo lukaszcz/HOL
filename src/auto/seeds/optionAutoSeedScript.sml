@@ -30,4 +30,13 @@ Theorem OPTION_MAP_EQ_NONE_AUTO[iff] =
 Theorem NONE_EQ_OPTION_MAP_AUTO[iff] =
   CONJUNCT2 optionTheory.OPTION_MAP_EQ_NONE_both_ways
 
-Theorem OPTION_MAP_EQ_SOME_AUTO[iff] = optionTheory.OPTION_MAP_EQ_SOME
+(* src/HOL/Option.thy:111 @ f7e02b7e.  [map_option_eq_Some] is iff, and
+   states the mapped value on the left of its equation. *)
+Theorem OPTION_MAP_EQ_SOME_AUTO[iff]:
+  !f x y. OPTION_MAP f x = SOME y <=> ?z. x = SOME z /\ f z = y
+Proof
+  rpt gen_tac
+  >> Cases_on `x`
+  >> simp[]
+  >> metis_tac[]
+QED

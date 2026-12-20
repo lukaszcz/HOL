@@ -685,6 +685,34 @@ val _ =
                  FINITE {item : 'a | seed_finite_p item /\
                                      seed_finite_q item}``)])
 
+(* src/HOL/List.thy:968 @ f7e02b7e.  Not a corpus entry.
+   [append_eq_append_conv] is simp: two appends are equal part by part
+   once one pair of parts has equal lengths, whichever pair it is. *)
+val _ =
+  check
+    ("appends with one pair of equal lengths are equal part by part",
+     fn () =>
+       List.all
+         (closes_within 20 (clasimpLib.CLARSIMP_TAC []))
+         [([], ``!xs ys us vs : 'a list.
+                   LENGTH xs = LENGTH ys ==>
+                   (xs ++ us = ys ++ vs <=> xs = ys /\ us = vs)``),
+          ([], ``!xs ys us vs : 'a list.
+                   LENGTH us = LENGTH vs /\ xs ++ us = ys ++ vs ==>
+                   xs = ys``)])
+
+(* src/HOL/List.thy:196 @ f7e02b7e.  Not a corpus entry.  [upt_Suc] is
+   simp and unconditional: an interval whose end lies before its start
+   is empty. *)
+val _ =
+  check
+    ("an interval that ends before it starts is empty",
+     fn () =>
+       closes_within 20 (clasimpLib.CLARSIMP_TAC [])
+         ([], ``!start finish.
+                  ~(start <= finish) ==>
+                  GENLIST ($+ start) (SUC finish - start) = []``))
+
 (* src/HOL/Library/Multiset.thy:3066 @ f7e02b7e.  Not a corpus entry.
    [mset_sort] is simp: the sort of a list is a permutation of it. *)
 val _ =

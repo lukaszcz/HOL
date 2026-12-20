@@ -17,7 +17,25 @@ Theorem REPLICATE_NIL_AUTO[simp] = rich_listTheory.REPLICATE_NIL
 
 (* src/HOL/List.thy:3042 @ f7e02b7e.  [list_all2_rev] is iff. *)
 Theorem LIST_REL_REVERSE_EQ_AUTO[iff] = rich_listTheory.LIST_REL_REVERSE_EQ
-Theorem APPEND_EQ_APPEND_EQ_AUTO[iff] = rich_listTheory.APPEND_EQ_APPEND_EQ
+
+(* src/HOL/List.thy:968 @ f7e02b7e.  [append_eq_append_conv] is simp:
+   two appends are equal part by part once one pair of parts has equal
+   lengths. *)
+Theorem APPEND_EQ_APPEND_EQ_AUTO[simp]:
+  !l1 l2 m1 m2.
+    LENGTH l1 = LENGTH m1 \/ LENGTH l2 = LENGTH m2 ==>
+    (l1 ++ l2 = m1 ++ m2 <=> l1 = m1 /\ l2 = m2)
+Proof
+  rpt gen_tac
+  >> strip_tac
+  >> eq_tac
+  >> simp[]
+  >> strip_tac
+  >> `LENGTH l1 + LENGTH l2 = LENGTH m1 + LENGTH m2`
+       by metis_tac[listTheory.LENGTH_APPEND]
+  >> `LENGTH l1 = LENGTH m1 /\ LENGTH l2 = LENGTH m2` by decide_tac
+  >> metis_tac[listTheory.APPEND_LENGTH_EQ]
+QED
 
 (* src/HOL/List.thy:1677,3834 @ f7e02b7e.  [length_filter_le] and
    [distinct_filter] are simp. *)
