@@ -2304,12 +2304,21 @@ struct
                    SmtReplayImport.free_variables_dag b)
                 val use_assumptions = not (HOLset.isEmpty
                   (HOLset.intersection (variables, clean_variables)))
-                fun prove_order order =
-                  if use_assumptions then
+                fun prove_order with_assumptions order =
+                  if with_assumptions then
                     Drule.LIST_MP clean_facts
-                      (prove (boolSyntax.list_mk_imp (clean, order)))
-                  else prove order
-              in Lib.get_first (Lib.total prove_order) [ab, ba] end
+                      (arith_profile "branch-order" prove
+                        (boolSyntax.list_mk_imp (clean, order)))
+                  else arith_profile "branch-order" prove order
+                fun try_order with_assumptions =
+                  Lib.get_first (Lib.total (prove_order with_assumptions))
+                    [ab, ba]
+              in
+                case try_order use_assumptions of
+                  NONE => if HOLset.isEmpty variables andalso not (null clean)
+                          then try_order true else NONE
+                | result => result
+              end
         in
           if Term.aconv a b then SOME (Thm.SPEC a refl)
           else if ty = numSyntax.num andalso Term.aconv a numSyntax.zero_tm

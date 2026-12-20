@@ -4160,6 +4160,27 @@ val _ = block (fn () =>
                     (if ~p then 1 else 0) = 1``
       (fn name => "(= (+ (ite " ^ name p ^ " 1 0) (ite (not " ^
                   name p ^ ") 1 0)) 1)")
+    fun closed_bounds goal =
+      let
+        val _ = Profile.reset_all ()
+        val theorem = HOLFlags.trace ("HolSmtLib.arith_profile_details",1)
+          Library.arith_prove_with_cases goal
+        val _ = check_oracle_tags "closed branch bounds" theorem
+        val _ = if Term.aconv goal (Thm.concl theorem) andalso
+                   null (Thm.hyp theorem)
+                then () else die "wrong closed branch bounds sequent"
+      in
+        case List.find (fn (name,_) =>
+          name = "arith-cases(conditional-bounds)_OK") (Profile.results ()) of
+          SOME (_, {n = 1, ...}) => ()
+        | _ => die "did not prove closed branch bounds from premises"
+      end
+    val _ = closed_bounds
+      ``0 < (ARB:int) ==> 0 <= (if p then (ARB:int) else 0) +
+        (if q then (ARB:int) else 0)``
+    val _ = closed_bounds
+      ``0 < (ARB:real) ==> 0 <= (if p then (ARB:real) else 0) +
+        (if q then (ARB:real) else 0)``
   in testutils.OK () end)
 
 (* A split preserves the compound pivot as one clause literal. *)
