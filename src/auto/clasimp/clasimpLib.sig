@@ -16,11 +16,13 @@ sig
   (* The subgoaler of the clasimp simpset: the traversal's own recursion,
      then, on a side condition [QUANTIFY_CONDITIONS] left existentially
      closed, a match of the condition against the context assumptions
-     that reads the witnesses off it.  Exported because a simpset rebuilt
-     from [ssfrags_of] keeps only what the fragments carry, and the
-     subgoaler is not one of those -- a caller that rebuilds this simpset
-     restates it, as it already restates the solvers and the condition
-     depth. *)
+     and their conjuncts that reads the witnesses off them.  A condition
+     that is a strictly larger instance of an existential one pending on
+     the stack is only matched, not simplified.  Exported because a
+     simpset rebuilt from [ssfrags_of] keeps only what the fragments
+     carry, and the subgoaler is not one of those -- a caller that
+     rebuilds this simpset restates it, as it already restates the
+     solvers and the condition depth. *)
   val witness_subgoaler : Traverse.subgoaler
   (* The same witness search with candidate charges for each context
      theorem match, and normalization/application charges for replay. *)
@@ -342,7 +344,10 @@ sig
      between variables prepares to a rewrite matching every equation in
      the goal whose condition the match determines nothing of, which the
      simplifier then tries to discharge at each of them; an invocation
-     declares such an argument to its claset instead of its simpset.  A
+     declares such an argument to its claset instead of its simpset.  An
+     argument each of whose condition variables is named through a
+     conjunct shared with a side of the equation stays a rewrite: the
+     match names that side, and the context then names the variable.  A
      caller that hands its arguments to a simpset directly asks here
      first. *)
   val simp_argument_can_fire : thm -> bool

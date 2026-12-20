@@ -29,10 +29,19 @@ with the context's claset and its clasimpset. The clasimpset is
 - the order procedure `orderLib.ORDER_ss`, `numSimps.ARITH_AC_ss`, and
   the linear-arithmetic procedure `linarithLib.LINARITH_ss` with the
   context's `[arith]` facts, which is also an unsafe solver, are added;
+- a conversion unfolding `let` as Isabelle's `let_simp` does in its
+  first two cases;
+- an assumption used as a rewrite is oriented as Isabelle's simplifier
+  orients it: reversed where it would loop or could not fire as stated,
+  made a rewrite to `T` where neither direction can be used, and kept
+  where it is permutative;
+- a supplied rule whose right side has a variable only its conditions
+  bind rewrites with that variable named by matching the conditions
+  against the context assumptions;
 - the safe solvers close a goal by an assumption, reflexivity, `T` or
   an assumption `F`, and the subgoaler discharges a side condition
   whose variables the rewrite leaves undetermined by reading witnesses
-  off the context assumptions.
+  off the context assumptions and their conjuncts.
 
 The clasimpset follows changes to `srw_ss ()`.
 

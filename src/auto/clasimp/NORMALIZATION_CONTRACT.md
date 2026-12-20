@@ -36,9 +36,26 @@ described in `../RESOURCE_BUDGETS.md`.
 - **Conditional witness subgoaler** (`witness_subgoaler`,
   `witness_subgoaler_budgeted`).  After the traversal's own recursion, a
   side condition left existentially closed is matched, condition by
-  condition, against the context theorems, with the other variables and
-  types fixed.  The proof is built from those theorems; no witness is
-  guessed.
+  condition, against the context theorems and their conjuncts, with the
+  other variables and types fixed.  The proof is built from those
+  theorems; no witness is guessed.  Isabelle's solvers see whole
+  premises only, so the conjunct split is stronger than Isabelle: it
+  stands in for Isabelle's separate meta-premises.  A condition that is
+  a strictly larger instance of an existential condition pending on the
+  stack (the goal's assumption variables fixed) is not simplified
+  further, which cuts a rule firing inside its own growing condition;
+  it is still matched against the context.
+- **Witnessed rewrites** (`witnessed_rules`).  A supplied rule whose
+  right-hand side has a variable only its conditions bind is served by
+  a reducer, in place of HOL4's rewrite to `T`, as Isabelle keeps it: at
+  an instance of the left-hand side the variable is named by matching
+  the conditions against the context theorems, and the instantiated
+  conditions are discharged from the context or by the solver.
+- **Assumption orientation** (`assumption_orientation_ss`).  Rules made
+  from assumptions are oriented as Isabelle's `orient_rrule` orients
+  them: one that is not a usable rewrite as stated is reversed, or
+  made a rewrite to `T` when neither direction is; a permutative one is
+  kept.
 - **Permutation instances** (`permutation_instances`).  Before unsafe
   simplification, a permutative rule among the goal's assumptions
   (where supplied facts are inserted) is instantiated at each matching
@@ -71,8 +88,15 @@ described in `../RESOURCE_BUDGETS.md`.
   Unchanged, joinable, renaming-unstable, limited and unsupported
   derivations yield no view (`lhs_view_rejection`).  Only surviving
   ambient rules reduce a view; supplied rules contribute abstraction
-  positions but are never reducers.  Tables are cached and updated
-  incrementally from dependency footprints.
+  positions but are never reducers.  Views are derived in the
+  simpset's own fragment order, so a decision procedure sees the
+  rewrites added after it as context, as it does at goal time.  Tables
+  are cached and updated incrementally from dependency footprints: a
+  changed, added, removed or reordered rewrite makes stale the entries
+  whose footprint its left-hand side reaches.  Where the simpset has a
+  context-reading procedure fragment (any but the bottom-up layer),
+  every visited term was offered to it, so any change of rewrites
+  rederives the whole table.
 - **Converse suspension** (`make_supplied_converse_cache`).  An
   unconditional ambient conjunct that reverses a supplied rewrite in
   one parallel step is suspended for that invocation only; its
