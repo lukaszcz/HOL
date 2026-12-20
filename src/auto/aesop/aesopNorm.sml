@@ -56,7 +56,7 @@ fun ordered_rules rules =
       map #3 (Listsort.sort compare positioned)
     end
 
-fun new_binding created parent child =
+fun new_binding (created : clasetReplay.created) parent child =
   let
     fun existing_term meta =
       not (List.exists (clasetMeta.same_meta meta) (#terms created))

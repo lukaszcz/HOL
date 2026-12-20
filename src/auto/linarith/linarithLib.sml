@@ -572,7 +572,7 @@ fun connected_split_entries assumptions =
 
    Isabelle does not have this: Tools/lin_arith.ML splits the operators
    its is_split_thm lists, and a conditional is not among them. *)
-fun leq_operator instance =
+fun leq_operator (instance : linarithData.linarith_instance) =
   let
     fun operator_of theorem =
       Lib.total
@@ -585,7 +585,8 @@ fun leq_operator instance =
     Lib.get_first operator_of (#add_mono (#kit instance))
   end
 
-fun literal_bounds_with work instance operator tm (left, right) =
+fun literal_bounds_with work (instance : linarithData.linarith_instance)
+    operator tm (left, right) =
   let
     fun leq (l, r) = Term.list_mk_comb (operator, [l, r])
     val dest = #dest instance

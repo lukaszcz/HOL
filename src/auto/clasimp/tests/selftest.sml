@@ -1,12 +1,7 @@
 open HolKernel testutils
 
-structure SelfTestTactical = Tactical
-structure Tactical =
-struct
-  open SelfTestTactical
-  fun VALID tactic goal =
-    SelfTestTactical.VALID tactic goal (Context.snapshot())
-end
+fun test_valid tactic goal =
+  Tactical.VALID tactic goal (Context.snapshot())
 open listTheory optionTheory pred_setTheory
 
 (* check, residual, valid_closes and tactic_fails come from
@@ -99,7 +94,7 @@ fun converse_index_fixture () =
                 val head = fst (dest_comb
                   (lhs (concl (SPEC x (hd identity)))))
                 val goal = ([support],mk_comb (head,support))
-                val (remaining,validate) = SelfTestTactical.VALID
+                val (remaining,validate) = Tactical.VALID
                   (clasimpLib.asm_full_simp_bound false state []) goal
                   (Context.snapshot ())
                 val theorem = validate (map (fn residual =>
@@ -245,7 +240,7 @@ fun bound_input_controls_fixture () =
     val ss = pureSimps.pure_ss
     fun checked tactic (original as (assumptions,target)) =
       let
-        val (goals,validate) = SelfTestTactical.VALID tactic original
+        val (goals,validate) = Tactical.VALID tactic original
           (Context.snapshot ())
         val theorem = validate (map (fn residual =>
           Tactical.prove_goal
@@ -376,7 +371,7 @@ fun public_binding_fixture () =
         fun checked tactic (original as (assumptions,target)) =
           let
             val _ = checked_valid := false
-            val (remaining,validate) = Tactical.VALID tactic original
+            val (remaining,validate) = test_valid tactic original
             val proofs = map
               (fn residual => Tactical.prove_goal
                 (residual,Rewrite.REWRITE_TAC [g,h,p])) remaining
@@ -575,7 +570,7 @@ val _ =
               normalization = SOME 0}
        in
          ((ignore
-             (Tactical.VALID
+             (test_valid
                 (clasimpLib.CLARSIMP_TAC_BUDGETED budget [])
                 ([], ``T ∧ T``));
            false)
@@ -592,7 +587,7 @@ val _ =
        let
          val budget = searchBudget.unbounded ()
          val _ =
-           Tactical.VALID
+           test_valid
              (clasimpLib.CLARSIMP_TAC_BUDGETED budget [])
              ([], ``T ∧ T``)
        in
@@ -621,7 +616,7 @@ val _ =
               normalization = NONE}
          val cutoff =
            ((ignore
-               (Tactical.VALID
+               (test_valid
                  (clasimpLib.CLARSIMP_TAC_BUDGETED zero [])
                  nested_arith_budget_goal);
              false)
@@ -653,7 +648,7 @@ val _ =
            let
              val budget = searchBudget.unbounded ()
              val residues =
-               #1 (Tactical.VALID
+               #1 (test_valid
                      (clasimpLib.CLARSIMP_TAC_BUDGETED budget [rule]) goal)
            in
              (residues, searchBudget.usage budget)
@@ -675,7 +670,7 @@ val _ =
               normalization = NONE}
        in
          ((ignore
-             (Tactical.VALID
+             (test_valid
                 (clasimpLib.CLARSIMP_TAC_BUDGETED budget
                    [boolTheory.TRUTH])
                 ([], ``T``));
@@ -697,7 +692,7 @@ val _ =
               normalization = SOME 100}
        in
          ((ignore
-             (Tactical.VALID
+             (test_valid
                 (clasimpLib.CLARSIMP_TAC_BUDGETED budget
                    [budget_cycle_lr, budget_cycle_rl])
                 ([], ``budget_cycle_left``));
@@ -1101,7 +1096,7 @@ val recursion_step = Drule.SPEC_ALL recursion
 
 val recursion_unfolded =
   Lib.total
-    (Timeout.apply (Time.fromSeconds 30)
+    (autoTestTimeout.apply (Time.fromSeconds 30)
        (Conv.QCONV
           (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()) [recursion])))
     (boolSyntax.lhs (concl recursion_step))
@@ -2540,7 +2535,7 @@ val _ =
   check
     ("AUTO_TAC restores an eta-normalized target",
      fn () =>
-       case Tactical.VALID (clasimpLib.AUTO_TAC [])
+       case test_valid (clasimpLib.AUTO_TAC [])
               ([], ``(\value : bool. predicate value) = predicate``) of
            ([], validation) => (ignore (validation []); true)
          | _ => false)
@@ -2824,7 +2819,7 @@ val _ =
               simpLib.rewrites [source])
        in
          Lib.total
-           (Timeout.apply (Time.fromSeconds 5)
+           (autoTestTimeout.apply (Time.fromSeconds 5)
               (tactic_fails
                  (clasimpLib.CS_AUTO_TAC {blast = 2, depth = 1}
                     cs ss)))
@@ -3148,7 +3143,7 @@ fun auto_trace_messages ambient level goal =
       HOLFlags.set_flagC (traceUtil.flag clasimpLib.tracer, level)
         (Context.snapshot ())
     fun run () =
-      SOME (#1 (SelfTestTactical.VALID (clasimpLib.AUTO_TAC []) goal ctxt))
+      SOME (#1 (Tactical.VALID (clasimpLib.AUTO_TAC []) goal ctxt))
       handle HOL_ERR _ => NONE
     val residues =
       HOLFlags.with_flags [(traceUtil.flag clasimpLib.tracer, ambient)]
@@ -3455,7 +3450,7 @@ val _ =
     ("FORCE closes a partial-map goal its tableau leg does not return on",
      fn () =>
        Lib.total
-         (Timeout.apply (Time.fromSeconds 30)
+         (autoTestTimeout.apply (Time.fromSeconds 30)
             (valid_closes (clasimpLib.FORCE_TAC [])))
          force_partial_map_goal = SOME true)
 
@@ -3604,7 +3599,7 @@ val _ =
               normalization = NONE}
        in
          ((ignore
-             (Tactical.VALID
+             (test_valid
                 (clasimpLib.FORCE_TAC_BUDGETED budget [])
                 force_partial_map_goal);
            false)
@@ -3630,7 +3625,7 @@ val _ =
          fun run () =
            (clasimpLib.force_schedule := invalid;
             (ignore
-               (Tactical.VALID
+               (test_valid
                   (clasimpLib.FORCE_TAC [])
                   ([], ``T``));
              false)
@@ -3707,8 +3702,8 @@ val _ =
            (ignore (clasimpLib.AUTO_TAC [] cascade_cycle_goal); true)
            handle HOL_ERR _ => true
        in
-         Timeout.apply (Time.fromSeconds 30) run ()
-         handle Timeout.TIMEOUT _ => false
+         autoTestTimeout.apply (Time.fromSeconds 30) run ()
+         handle autoTestTimeout.TIMEOUT _ => false
        end)
 
 (* The order procedure is in the stack.  This goal is closed by
@@ -3743,7 +3738,7 @@ val _ =
               normalization = NONE}
          val cutoff =
            ((ignore
-               (Tactical.VALID
+               (test_valid
                  (clasimpLib.CLARSIMP_TAC_BUDGETED zero [])
                  order_chaining_goal);
              false)
@@ -3965,11 +3960,11 @@ val _ =
 (* A tactic that reports no proof has come back, which is what the bound
    below is about; only the timeout distinguishes the two outcomes. *)
 fun terminates_within seconds tactic goal =
-  (Timeout.apply (Time.fromSeconds seconds)
-     (fn () => (ignore (Tactical.VALID tactic goal) handle HOL_ERR _ => ()))
+  (autoTestTimeout.apply (Time.fromSeconds seconds)
+     (fn () => (ignore (test_valid tactic goal) handle HOL_ERR _ => ()))
      ();
    true)
-  handle Timeout.TIMEOUT _ => false
+  handle autoTestTimeout.TIMEOUT _ => false
 
 (* A case analysis on a walk leaves an equation that reproduces its own
    left-hand side among the assumptions.  Read as the invocation's own
@@ -4240,7 +4235,7 @@ fun force_atomic_fixture body =
             {best = small, tableau = small, depth = small,
              blast_depth = 0, classical_depth = 0}
         fun apply budget =
-          Tactical.VALID
+          test_valid
             (clasimpLib.FORCE_TAC_BUDGETED budget
                [clasetLib.Intro intro, q_def, simpLib.SF counting])
             ([], r)
@@ -4324,7 +4319,7 @@ fun eta_rule_fixture body =
             eta_q (eta_p eta_x)``
         fun checked tactic target =
           let
-            val (remaining, validate) = Tactical.VALID tactic ([], target)
+            val (remaining, validate) = test_valid tactic ([], target)
             val proofs =
               map
                 (fn residual =>
@@ -4488,7 +4483,7 @@ fun eta_identity_fixture () =
           ``identity_c (\v. identity_p v) = identity_c identity_p``
         fun checked tactic =
           let
-            val (remaining, validate) = Tactical.VALID tactic ([], target)
+            val (remaining, validate) = test_valid tactic ([], target)
             val proofs = map
               (fn residual => Tactical.prove_goal
                 (residual,
@@ -6224,7 +6219,7 @@ fun invocation_state_fixture () =
         val ambient_target = ``iv_d (iv_h x) = iv_k x``
         fun checked tactic goal =
           let
-            val (goals,validation) = Tactical.VALID tactic goal
+            val (goals,validation) = test_valid tactic goal
             val proofs = map (fn residual => Tactical.prove_goal
               (residual,Rewrite.REWRITE_TAC definitions)) goals
             val theorem = validation proofs
@@ -7037,7 +7032,7 @@ fun lhs_guard_fixture () =
         val installed = named "lhs_guard_source" source reducing
         fun checked tactic =
           let
-            val (remaining, validate) = Tactical.VALID tactic ([], target)
+            val (remaining, validate) = test_valid tactic ([], target)
             val proofs = map
               (fn residual => Tactical.prove_goal
                 (residual,
@@ -7095,7 +7090,7 @@ local
       val two = ``dq_flag x /\ dq_flag y /\ ^guard``
       fun closes args target =
         let
-          val (goals,validate) = SelfTestTactical.VALID
+          val (goals,validate) = Tactical.VALID
             (clasimpLib.asm_full_simp ss args) ([],target) (Context.snapshot ())
           val proofs = map (fn goal => Tactical.prove_goal
             (goal,Rewrite.REWRITE_TAC [g,h,c,k,flag] THEN Tactic.BETA_TAC THEN

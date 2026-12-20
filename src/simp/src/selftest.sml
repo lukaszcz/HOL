@@ -741,6 +741,35 @@ in
           (SIMP_CONV_CHILD_FIRST (child_first (fn () => raise budget))
                                  (ss [g_rule]) [])
           “^f (^g ^x)”;
+  let
+    (* A fixed-size bytecode stack must not truncate long rewrite chains. *)
+    val limit = 320001
+    val remaining = ref limit
+    val ab = ASSUME (mk_eq (a,b))
+    val ba = SYM ab
+    fun alternate tm =
+      if !remaining = 0 then NO_CONV tm
+      else if tm ~~ a then (remaining := !remaining - 1; ab)
+      else if tm ~~ b then (remaining := !remaining - 1; ba)
+      else NO_CONV tm
+    val policy = child_first (fn () => ())
+    val alternating_ss =
+        empty_ss ++ std_conv_ss {name = "alternate", conv = alternate,
+                                 pats = [a,b]}
+    fun completes (label, conv, initial, expected) =
+      (remaining := limit;
+       tprint label;
+       require
+         (check_result
+            (fn th => !remaining = 0 andalso rhs (concl th) ~~ expected))
+         conv initial)
+  in
+    completes ("Child-first long rewrite chain",
+               SIMP_CONV_CHILD_FIRST policy alternating_ss [], a, b);
+    completes ("Argument normalization long rewrite chain",
+               NORMALIZE_ARGUMENTS policy alternate, mk_comb (f,a),
+               mk_comb (f,b))
+  end;
   (* The check fails once, at the solver call for the side condition *)
   let
     val late = mk_HOL_ERR "selftest" "check" "late abort"

@@ -678,7 +678,7 @@ fun lookup_keys safe vars formula =
 
 fun newest (NONE, right) = right
   | newest (left, NONE) = left
-  | newest (left as SOME first, right as SOME second) =
+  | newest (left as SOME (first : entry), right as SOME (second : entry)) =
       if #stamp first > #stamp second then left else right
 
 fun find_cached find entries keys =

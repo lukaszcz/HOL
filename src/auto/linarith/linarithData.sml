@@ -207,12 +207,12 @@ fun instance_implications instance = #implications (derived_instance instance)
 
 fun compound_ops instance = #compound_ops (derived_instance instance)
 
-fun same_injection left right =
+fun same_injection (left : linarith_injection) (right : linarith_injection) =
   (same_type (#from_ty left) (#from_ty right) andalso
    same_type (#to_ty left) (#to_ty right)) orelse
   Term.aconv (#inj left) (#inj right)
 
-fun injection_at_top injection tm =
+fun injection_at_top (injection : linarith_injection) tm =
   case Lib.total Term.dest_comb tm of
       SOME (operator, _) => Term.aconv operator (#inj injection)
     | NONE => false

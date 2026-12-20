@@ -99,7 +99,7 @@ fun normalize_injections theorem =
    gets to report that the relation reduces to T or F. *)
 datatype depth = Sides | Whole
 
-fun depth_conv depth instance =
+fun depth_conv depth (instance : linarithData.linarith_instance) =
   case depth of
       Sides => BINOP_CONV (#norm_conv instance)
     | Whole => #norm_conv instance
@@ -203,7 +203,7 @@ fun required_operator function what destructor rules =
         raise ERR function
           ("no " ^ what ^ " operator occurs in the instance kit")
 
-fun equality_as_le instance theorem =
+fun equality_as_le (instance : linarithData.linarith_instance) theorem =
   if not (boolSyntax.is_eq (relation_body (Thm.concl theorem))) then
     theorem
   else
@@ -224,7 +224,8 @@ fun equality_as_le instance theorem =
       EQ_MP congruence reflexive
     end
 
-fun add_equalities instance theorem1 theorem2 =
+fun add_equalities (instance : linarithData.linarith_instance)
+    theorem1 theorem2 =
   let
     val operator =
       required_operator "add_equalities" "plus"
@@ -326,7 +327,7 @@ fun mult_by_add level n theorem =
    a chain of inferences, and beta-reducing apply_to_product's
    abstraction copies every shared path back out, so the term that
    reaches norm_conv has n summands whichever shape it was built in. *)
-fun additive_scale instance n variable =
+fun additive_scale (instance : linarithData.linarith_instance) n variable =
   let
     val dest = #dest instance
     val zero = #mk_lit dest Arbrat.zero
@@ -349,7 +350,8 @@ fun additive_scale instance n variable =
    reaches cancellation as an atom distinct from the 3 * x it has to
    meet, and the certificate replays to a true relation instead of to
    falsity. *)
-fun apply_to_product instance n literal theorem =
+fun apply_to_product (instance : linarithData.linarith_instance)
+    n literal theorem =
   let
     val dest = #dest instance
     val variable = genvar (#ty instance)
@@ -374,13 +376,14 @@ fun specialize_literal literal theorem =
     loop theorem
   end
 
-fun prove_positive instance tm =
+fun prove_positive (instance : linarithData.linarith_instance) tm =
   EQT_ELIM (#norm_conv instance tm)
 
 (* One rule's implications, both passes over them made before the next
    rule is tried: a rule that matches only with a positive premise
    still wins over a later rule that matches directly. *)
-fun apply_mult_rule instance literal theorem implications =
+fun apply_mult_rule (instance : linarithData.linarith_instance)
+    literal theorem implications =
   let
     fun direct implication =
       specialize_literal literal (MATCH_MP implication theorem)
@@ -424,7 +427,7 @@ fun apply_mult_rule instance literal theorem implications =
              | NONE => raise ERR "apply_mult_rule" "rule does not match")
   end
 
-fun mult_positive level instance n theorem =
+fun mult_positive level (instance : linarithData.linarith_instance) n theorem =
   let
     val literal = #mk_lit (#dest instance) (Arbrat.fromAInt n)
   in

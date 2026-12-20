@@ -13,7 +13,7 @@ fun first_result sequence =
         raise mk_HOL_ERR "blastReconstruct" "first_result"
           "the recorded step does not apply"
 
-fun apply step node = seq.map #2 (step (node, 1))
+fun apply step node = seq.map (fn (_, next) => next) (step (node, 1))
 
 fun move_children ctxt count node =
   let
@@ -35,7 +35,7 @@ fun move_children ctxt count node =
 fun apply_pseudo step node =
   seq.append (apply step node) (seq.result node)
 
-fun apply_rule ctxt cs duplicate major rule node =
+fun apply_rule ctxt cs duplicate major (rule : blastRule.tableau_rule) node =
   case #origin rule of
       blastRule.ImpIntro =>
         apply_pseudo (clasetStep.blast_disch_step_in ctxt) node
