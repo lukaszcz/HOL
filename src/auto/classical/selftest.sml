@@ -408,22 +408,6 @@ val _ =
            (clasetMeta.bind_ty (tymeta, foreign_ty) store1))
        end)
 
-fun type_subst_eq [] [] = true
-  | type_subst_eq
-      ({redex = left_r, residue = left_s} :: left)
-      ({redex = right_r, residue = right_s} :: right) =
-      left_r = right_r andalso left_s = right_s andalso
-      type_subst_eq left right
-  | type_subst_eq _ _ = false
-
-fun term_subst_eq [] [] = true
-  | term_subst_eq
-      ({redex = left_r, residue = left_s} :: left)
-      ({redex = right_r, residue = right_s} :: right) =
-      Term.aconv left_r right_r andalso Term.aconv left_s right_s andalso
-      term_subst_eq left right
-  | term_subst_eq _ _ = false
-
 val _ =
   test
     ("ground is deterministic and grounds types before terms",
@@ -432,23 +416,19 @@ val _ =
          val (tymeta, store0) = clasetMeta.new_tymeta clasetMeta.empty
          val (m, store1) =
            clasetMeta.new_meta {allow = [], ty = tymeta} store0
-         val grounded1 = clasetMeta.ground store1
-         val grounded2 = clasetMeta.ground store1
-         val (tys1, tms1) = clasetMeta.collapse grounded1
-         val (tys2, tms2) = clasetMeta.collapse grounded2
+         val theorem = ASSUME (boolSyntax.mk_eq (m, m))
+         fun grounded () =
+           concl (clasetMeta.instantiate_thm (clasetMeta.ground store1)
+                    theorem)
+         val arb = boolSyntax.mk_arb bool_ty
        in
-         type_subst_eq tys1 tys2 andalso term_subst_eq tms1 tms2
-         andalso length tys1 = 1 andalso length tms1 = 1
-         andalso #residue (hd tys1) = bool_ty
-         andalso Term.aconv (#redex (hd tms1))
-           (Term.inst tys1 m)
-         andalso Term.aconv (#residue (hd tms1))
-           (boolSyntax.mk_arb bool_ty)
+         Term.aconv (grounded ()) (grounded ()) andalso
+         Term.aconv (grounded ()) (boolSyntax.mk_eq (arb, arb))
        end)
 
 val _ =
   test
-    ("collapse substitutions instantiate kernel theorems",
+    ("instantiate_thm follows chained bindings into a kernel theorem",
      fn () =>
        let
          val (tymeta1, store0) = clasetMeta.new_tymeta clasetMeta.empty
@@ -465,19 +445,15 @@ val _ =
          val store6 = the_store (clasetMeta.bind (m1, m2) store5)
          val store7 =
            the_store (clasetMeta.bind (m2, boolSyntax.T) store6)
-         val (type_subst, term_subst) = clasetMeta.collapse store7
-         val instantiated =
-           Drule.INST_TY_TERM (term_subst, type_subst) theorem
+         val instantiated = clasetMeta.instantiate_thm store7 theorem
        in
-         length type_subst = 2 andalso length term_subst = 2
-         andalso
          Term.aconv (concl instantiated)
            (boolSyntax.mk_eq (boolSyntax.T, boolSyntax.T))
        end)
 
 val _ =
   test
-    ("collapse normalizes a redex exposed by a late lambda binding",
+    ("instantiate_thm normalizes a redex exposed by a late lambda binding",
      fn () =>
        let
          val x = Term.mk_var ("late_lambda_x", bool_ty)
@@ -493,24 +469,9 @@ val _ =
            the_store (clasetMeta.bind (outer, raw_outer) store1)
          val store3 =
            the_store (clasetMeta.bind (dependency, identity) store2)
-         val (type_substitution, term_substitution) =
-           clasetMeta.collapse store3
          val kernel_result =
-           Drule.INST_TY_TERM
-             (term_substitution, type_substitution) (ASSUME outer)
-         fun residue redex =
-           Option.map #residue
-             (List.find
-               (fn substitution =>
-                 Term.aconv (#redex substitution) redex)
-               term_substitution)
+           clasetMeta.instantiate_thm store3 (ASSUME outer)
        in
-         null type_substitution andalso
-         length term_substitution = 2 andalso
-         Option.map (fn tm => Term.aconv tm identity)
-           (residue dependency) = SOME true andalso
-         Option.map (fn tm => Term.aconv tm boolSyntax.T)
-           (residue outer) = SOME true andalso
          Term.aconv (concl kernel_result) boolSyntax.T andalso
          Term.aconv (clasetMeta.norm store3 outer) boolSyntax.T andalso
          Term.aconv
@@ -532,14 +493,7 @@ val _ =
                (Term.mk_abs (ignored, boolSyntax.T), argument)
            end
          fun collapsed store target =
-           let
-             val (type_substitution, term_substitution) =
-               clasetMeta.collapse store
-           in
-             concl
-               (Drule.INST_TY_TERM
-                 (term_substitution, type_substitution) (ASSUME target))
-           end
+           concl (clasetMeta.instantiate_thm store (ASSUME target))
          fun persistent_residue store target =
            case #terms (clasetMeta.bindings store) of
                [(redex, residue)] =>
@@ -634,37 +588,16 @@ val _ =
              (clasetMeta.bind (middle, leaf) outer_first)
          val outer_first =
            the_store (clasetMeta.bind (leaf, parameter) outer_first)
-         val (_, dependency_first_subst) =
-           clasetMeta.collapse dependency_first
-         val (_, outer_first_subst) = clasetMeta.collapse outer_first
          val dependency_first_theorem =
-           Drule.INST_TY_TERM
-             (dependency_first_subst, []) (ASSUME outer)
+           clasetMeta.instantiate_thm dependency_first (ASSUME outer)
          val outer_first_theorem =
-           Drule.INST_TY_TERM
-             (outer_first_subst, []) (ASSUME outer)
+           clasetMeta.instantiate_thm outer_first (ASSUME outer)
          val direct =
            clasetMeta.norm outer_first unresolved
          val captured =
            boolSyntax.mk_forall
               (bound,
                Term.list_mk_comb (relation, [bound, bound]))
-         fun exact_substitution substitution =
-           let
-             fun residue redex =
-               Option.map #residue
-                 (List.find
-                   (fn entry => Term.aconv (#redex entry) redex)
-                   substitution)
-           in
-             length substitution = 3 andalso
-             Option.map (fn tm => Term.aconv tm parameter)
-               (residue leaf) = SOME true andalso
-             Option.map (fn tm => Term.aconv tm parameter)
-               (residue middle) = SOME true andalso
-             Option.map (fn tm => Term.aconv tm normalized_expected)
-               (residue outer) = SOME true
-           end
        in
          Term.aconv (clasetMeta.norm store2 outer) outer andalso
          Term.aconv
@@ -672,8 +605,11 @@ val _ =
            normalized_expected andalso
          Term.aconv
            (clasetMeta.norm outer_first outer) normalized_expected andalso
-         exact_substitution dependency_first_subst andalso
-         exact_substitution outer_first_subst andalso
+         List.all
+           (fn store =>
+             Term.aconv (clasetMeta.norm store leaf) parameter andalso
+             Term.aconv (clasetMeta.norm store middle) parameter)
+           [dependency_first, outer_first] andalso
          Term.aconv
            (concl dependency_first_theorem) normalized_expected andalso
          Term.aconv
@@ -710,9 +646,8 @@ val _ =
          val store4 =
            the_store
              (clasetMeta.bind (unrelated, boolSyntax.T) store3)
-         val (_, substitution) = clasetMeta.collapse store4
          val instantiated =
-           Drule.INST_TY_TERM (substitution, []) (ASSUME outer)
+           clasetMeta.instantiate_thm store4 (ASSUME outer)
        in
          Term.aconv
            (clasetMeta.norm store4 outer) (beta_eta_term unresolved)
@@ -725,7 +660,7 @@ val _ =
 
 val _ =
   test
-    ("shared and duplicated dependencies expand to exact substitutions",
+    ("shared and duplicated dependencies instantiate exactly",
      fn () =>
        let
          val (leaf, store0) =
@@ -749,25 +684,11 @@ val _ =
          val store6 = the_store (clasetMeta.bind (right, leaf) store5)
          val store7 =
            the_store (clasetMeta.bind (leaf, boolSyntax.T) store6)
-         val (type_substitution, term_substitution) =
-           clasetMeta.collapse store7
-         val theorem =
-           Drule.INST_TY_TERM
-             (term_substitution, type_substitution) (ASSUME outer)
-         fun residue redex =
-           Option.map #residue
-             (List.find
-               (fn entry => Term.aconv (#redex entry) redex)
-               term_substitution)
-         fun is_truth redex =
-           Option.map (fn tm => Term.aconv tm boolSyntax.T)
-             (residue redex) = SOME true
+         val theorem = clasetMeta.instantiate_thm store7 (ASSUME outer)
+         fun is_truth meta =
+           Term.aconv (clasetMeta.norm store7 meta) boolSyntax.T
        in
-         null type_substitution andalso
-         length term_substitution = 4 andalso
          is_truth leaf andalso is_truth left andalso is_truth right andalso
-         Option.map (fn tm => Term.aconv tm expected)
-           (residue outer) = SOME true andalso
          Term.aconv (clasetMeta.norm store7 outer) expected andalso
          Term.aconv (concl theorem) expected
        end)
@@ -780,7 +701,8 @@ val _ =
          fun invariant store first second =
            let
              val bindings = clasetMeta.bindings store
-             val (_, substitution) = clasetMeta.collapse store
+             val instantiated =
+               concl (clasetMeta.instantiate_thm store (ASSUME first))
            in
              null (#types bindings) andalso
              (case #terms bindings of
@@ -788,11 +710,7 @@ val _ =
                     Term.aconv redex first andalso
                     Term.aconv residue second
                 | _ => false) andalso
-             (case substitution of
-                  [{redex, residue}] =>
-                    Term.aconv redex first andalso
-                    Term.aconv residue second
-                | _ => false) andalso
+             Term.aconv instantiated second andalso
              Term.aconv (clasetMeta.norm store first) second andalso
              Term.aconv (clasetMeta.norm store second) second
            end
@@ -1585,11 +1503,15 @@ val _ =
          of
            (SOME left, SOME right) =>
              let
-               val (left_tys, left_tms) = clasetMeta.collapse left
-               val (right_tys, right_tms) = clasetMeta.collapse right
+               val {terms = left_tms, types = left_tys} =
+                 clasetMeta.bindings left
+               val {terms = right_tms, types = right_tys} =
+                 clasetMeta.bindings right
+               fun same_term ((m1, r1), (m2, r2)) =
+                 Term.aconv m1 m2 andalso Term.aconv r1 r2
              in
-               type_subst_eq left_tys right_tys andalso
-               term_subst_eq left_tms right_tms
+               left_tys = right_tys andalso
+               ListPair.allEq same_term (left_tms, right_tms)
              end
          | _ => false
        end)
@@ -4013,14 +3935,7 @@ fun exact_rule_api_variants cs selected input =
 
 
 fun exact_source_term store tm =
-  let
-    val (type_substitution, term_substitution) =
-      clasetMeta.collapse store
-  in
-    concl
-      (Drule.INST_TY_TERM
-        (term_substitution, type_substitution) (ASSUME tm))
-  end
+  concl (clasetMeta.instantiate_thm store (ASSUME tm))
 
 fun normalize_exact_term tm =
   #2

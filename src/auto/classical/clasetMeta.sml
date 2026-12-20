@@ -276,12 +276,6 @@ fun owned_tymeta store ty =
     NONE => false
   | SOME name => Redblackmap.inDomain (#tymetas store, name)
 
-fun type_substitution store =
-  map
-    (fn (_, (redex, residue)) =>
-      {redex = redex, residue = norm_ty store residue})
-    (Redblackmap.listItems (#ty_bindings store))
-
 (* A replay store retains fresh variables from earlier proof steps.  Most
    terms mention only the few type variables created by their own step, so
    rebuilding a substitution for the complete historical store on every
@@ -758,32 +752,35 @@ fun exists_new_binding {term, ty} old new =
         not (Redblackmap.inDomain (#ty_bindings old, name)) andalso ty tymeta)
   end
 
-fun collapse store =
+(* A theorem's instantiation needs only the bindings of the metavariables
+   and type metavariables that occur in it, each expanded through the
+   bindings its residue depends on.  Instantiating with every binding of
+   the store gives the same theorem, at the cost of the whole store: a
+   branch's store keeps every binding its steps have made, and each rule
+   application instantiates its rule. *)
+fun instantiate_thm store theorem =
   let
-    val ty_subst = type_substitution store
+    val terms = concl theorem :: hyp theorem
+    fun type_binding ty =
+      case tymeta_name ty of
+          NONE => NONE
+        | SOME name =>
+            Option.map
+              (fn (redex, residue) =>
+                {redex = redex, residue = norm_ty store residue})
+              (Redblackmap.peek (#ty_bindings store, name))
+    val type_subst =
+      List.mapPartial type_binding
+        (Lib.mk_set (List.concat (map type_vars_in_term terms)))
     val {expand, ...} =
-      ordinary_expander "collapse"
+      ordinary_expander "instantiate_thm"
         (beta_eta_normalize ordinary_normalization) store
-
-    fun term_binding (name, _) =
-      case Redblackmap.peek (#metas store, name) of
-        SOME redex =>
-          (case expand [] redex of
-               SOME (expanded_redex, expanded_residue) =>
-                 SOME
-                   {redex = expanded_redex,
-                    residue = expanded_residue}
-             | NONE =>
-                 raise mk_HOL_ERR "clasetMeta" "collapse"
-                   "a listed term binding cannot be expanded")
-      | NONE =>
-          raise mk_HOL_ERR "clasetMeta" "collapse"
-            "a term binding has no registered metavariable"
-
-    val tm_subst = List.mapPartial term_binding
-      (Redblackmap.listItems (#tm_bindings store))
+    fun term_binding variable =
+      Option.map (fn (redex, residue) => {redex = redex, residue = residue})
+        (expand [] variable)
+    val term_subst = List.mapPartial term_binding (free_varsl terms)
   in
-    (ty_subst, tm_subst)
+    Drule.INST_TY_TERM (term_subst, type_subst) theorem
   end
 
 end

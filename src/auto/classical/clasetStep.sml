@@ -51,12 +51,9 @@ fun assumption_thm asm target =
           "the assumption does not close the target"
   end
 
-fun supplied_major_thm store (type_substitution, term_substitution)
-      major target =
+fun supplied_major_thm store major target =
   let
-    val instantiated =
-      Drule.INST_TY_TERM
-        (term_substitution, type_substitution) (ASSUME major)
+    val instantiated = clasetMeta.instantiate_thm store (ASSUME major)
     val (_, theorem) = normalize_assumption_thm instantiated
   in
     case total (align_conclusion target) theorem of
@@ -551,10 +548,7 @@ fun settle_rule mode (core : thm) metas asl note_skip residual_terms store =
       case mode of
           clasetUnify.Match => ground_created store metas
         | clasetUnify.Unify => store
-    val substitutions as (type_substitution, term_substitution) =
-      clasetMeta.collapse final_store
-    val instantiated =
-      Drule.INST_TY_TERM (term_substitution, type_substitution) core
+    val instantiated = clasetMeta.instantiate_thm final_store core
     val normalized_rule0 = normalize_rule_thm instantiated
 
     fun matching_assumption _ [] = NONE
@@ -569,8 +563,7 @@ fun settle_rule mode (core : thm) metas asl note_skip residual_terms store =
               (assumption_thm assumption hypothesis) current
   in
     (final_store,
-     List.foldl align_hypothesis normalized_rule0 (hyp normalized_rule0),
-     substitutions)
+     List.foldl align_hypothesis normalized_rule0 (hyp normalized_rule0))
   end
 
 fun cgoal_render store ({asl, w, ...} : clasetGoal.cgoal) =
@@ -608,12 +601,7 @@ fun full_prefix_rebuild (({params, ...} : clasetGoal.cgoal), premise) =
   end
 
 fun replay_theorem normalized_rule store =
-  let
-    val (type_substitution, term_substitution) = clasetMeta.collapse store
-  in
-    Drule.INST_TY_TERM
-      (term_substitution, type_substitution) normalized_rule
-  end
+  clasetMeta.instantiate_thm store normalized_rule
 
 fun theorem_equal left right =
   Portable.pointer_eq (left, right) orelse
@@ -715,7 +703,7 @@ fun try_rule note_skip policy mode origin node pos
         end
       else (NONE, [], #premises fresh, store1)
     val residual_terms = remaining @ hyp (#core fresh)
-    val (final_store, normalized_rule, substitutions) =
+    val (final_store, normalized_rule) =
       settle_rule mode (#core fresh) (#metas fresh) asl note_skip
         residual_terms store2
     val (all_premises, _) =
@@ -754,8 +742,7 @@ fun try_rule note_skip policy mode origin node pos
     val supplied_thms =
       case (is_elim, assumption) of
           (true, SOME (_, major)) =>
-            [supplied_major_thm final_store substitutions major
-               (hd all_premises)]
+            [supplied_major_thm final_store major (hd all_premises)]
         | _ => []
     val target = normalize_term child_store w
     val validation =
@@ -840,7 +827,7 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
 
     fun build (positions, matched_store) =
       let
-        val (final_store, normalized_rule, substitutions) =
+        val (final_store, normalized_rule) =
           settle_rule mode (#core fresh) (#metas fresh) asl no_note
             residual_terms matched_store
         val (normalized_premises, _) =
@@ -848,8 +835,7 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
         val supplied =
           ListPair.map
             (fn (premise, position) =>
-              supplied_major_thm final_store substitutions
-                (nth1 asl position) premise)
+              supplied_major_thm final_store (nth1 asl position) premise)
             (List.take (normalized_premises, immediate), positions)
         val forward = Drule.LIST_MP supplied normalized_rule
         val added = concl forward

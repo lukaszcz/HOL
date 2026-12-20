@@ -948,7 +948,6 @@ fun grounded_fixed_action (goals, validation) store =
     fun ground_goal (child_asl, child_w) =
       (map (clasetMeta.norm store) child_asl,
        clasetMeta.norm store child_w)
-    val (type_subst, term_subst) = clasetMeta.collapse store
 
     fun package_term (child_asl, child_w) =
       List.foldr boolSyntax.mk_imp child_w child_asl
@@ -964,7 +963,7 @@ fun grounded_fixed_action (goals, validation) store =
 
     val validation_schema = validation (map assume_package goals)
     val grounded_schema =
-      Drule.INST_TY_TERM (term_subst, type_subst) validation_schema
+      clasetMeta.instantiate_thm store validation_schema
     val grounded_goals = map ground_goal goals
 
     fun ground_validation theorems =

@@ -2,7 +2,7 @@ signature clasetMeta =
 sig
   type term = Term.term
   type hol_type = Type.hol_type
-  type ('a, 'b) subst = ('a, 'b) Lib.subst
+  type thm = Thm.thm
 
   type meta = term
   type tymeta = hol_type
@@ -58,6 +58,6 @@ sig
   (* Test for a newly bound metavariable satisfying either predicate. *)
   val exists_new_binding : {term : meta -> bool, ty : tymeta -> bool} ->
                            store -> store -> bool
-  val collapse : store ->
-                 (hol_type, hol_type) subst * (term, term) subst
+  (* Instantiate a theorem through the store's bindings. *)
+  val instantiate_thm : store -> thm -> thm
 end
