@@ -63,7 +63,8 @@ type proof =
    depth : int,
    branches_created : int,
    branches_closed : int,
-   choices_pruned : int}
+   choices_pruned : int,
+   goal_frees : (string, Term.term) Redblackmap.dict}
 
 type phase_statistics =
   {emergency_cleanup_assignments : int,
@@ -1399,7 +1400,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
        depth = depth,
        branches_created = !created,
        branches_closed = !closed,
-       choices_pruned = !pruned}
+       choices_pruned = !pruned,
+       goal_frees = blastRule.goalFrees rule_cache}
 
     (* A yielded child keeps its backtracking handler when resumed.  The
        closure saved by the deepest prv call restarts only that call; each

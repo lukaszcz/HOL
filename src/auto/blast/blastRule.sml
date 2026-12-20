@@ -7,6 +7,7 @@ infix 9 $
 infix |->
 
 type hol_term = Term.term
+type hol_type = Type.hol_type
 type thm = Thm.thm
 type goal = Abbrev.goal
 type pterm = blastTerm.term
@@ -17,11 +18,24 @@ datatype origin =
   | ImpIntro
   | AllIntro
 
+type cells = {terms : pterm list, types : (hol_type * pterm) list}
+type instance =
+  {outer : hol_term list,
+   cells : cells Portable.HOLSusp.susp,
+   conclusion : hol_term option}
+
+datatype provenance =
+    Converted of {instance : instance option, eigens : pterm list list}
+  | Copied of
+      {pattern : pterm, premises : pterm list list, source : provenance}
+  | Rotated of {index : int, source : provenance}
+
 type tableau_rule =
   {origin : origin,
    pattern : pterm,
    premises : pterm list list,
-   hidden_assumptions : int option list}
+   hidden_assumptions : int option list,
+   provenance : provenance}
 
 type monitor =
   {candidate : unit -> unit,
@@ -206,10 +220,8 @@ fun member_term_measured checkpoint tm =
   existsMeasured checkpoint (Term.aconv tm)
 
 fun translatorMeasured checkpoint
-      {rigid_types, goal_frees, rule_vars, term_map, fixed} =
+      {rigid_types, goal_frees, rule_vars, term_map, type_map, fixed} =
   let
-    val type_map : (hol_type, pterm) Redblackmap.dict ref =
-      ref (Redblackmap.mkDict Type.compare)
 
     fun encode_type ty =
       let
@@ -395,6 +407,14 @@ fun set_formers_conv is_hole tm =
    step able to see past it.  [goal_reduce_conv] is the engines' shared
    normal form for a goal, which is what lets a branch blast closes be
    replayed by the classical engine. *)
+fun crossed_conv_with is_hole =
+  Conv.THENC
+    (Conv.THENC (clasetNorm.goal_reduce_conv,
+                 clasetNorm.membership_conv_with is_hole),
+     Conv.QCONV (set_formers_conv is_hole))
+
+(* The search takes in the crossed terms alone; [crossed_conv_with]
+   proves the same crossing for reconstruction. *)
 fun crossed_with is_hole tm =
   let
     val crossed =
@@ -408,6 +428,7 @@ fun crossed_with is_hole tm =
   end
 
 (* A goal carries no holes; a rule's schematic variables are its own. *)
+val crossed_conv = crossed_conv_with (fn _ => false)
 fun crossed tm = crossed_with (fn _ => false) tm
 
 fun no_fixed _ = NONE
@@ -415,15 +436,18 @@ fun no_fixed _ = NONE
 fun fromGoalTerm tm =
   translatorMeasured (fn () => ())
     {rigid_types = true, goal_frees = true, rule_vars = [],
-     term_map = ref (Redblackmap.mkDict Term.compare), fixed = no_fixed} tm
+     term_map = ref (Redblackmap.mkDict Term.compare),
+     type_map = ref (Redblackmap.mkDict Type.compare), fixed = no_fixed} tm
 
 fun initialBranchMeasured checkpoint
-      (Cache {goal_terms, goal_skolems, ...}) (assumptions, conclusion) =
+      (Cache {goal_terms, goal_skolems, ...})
+      (assumptions, conclusion) =
   let
     val from =
       translatorMeasured checkpoint
         {rigid_types = true, goal_frees = true, rule_vars = [],
-         term_map = goal_terms, fixed = no_fixed}
+         term_map = goal_terms,
+         type_map = ref (Redblackmap.mkDict Type.compare), fixed = no_fixed}
     val _ = checkpoint ()
     val conclusion' = from (crossed conclusion)
     (* Isabelle's blast queues a subgoal's premises in order, the oldest
@@ -459,6 +483,8 @@ fun apply_predicate_measured checkpoint predicate argument =
        Abs (_, body) => subst_bound_measured checkpoint (argument, body)
      | _ => predicate $ argument)
 
+(* The premise's body and the Skolems standing for its binders, the
+   outermost first. *)
 fun skoPremMeasured checkpoint cache vars term =
   (checkpoint ();
    case dest_forall_body term of
@@ -467,10 +493,12 @@ fun skoPremMeasured checkpoint cache vars term =
            val skolem = Skolem (freshName cache "S", vars)
            val _ = checkpoint ()
            val body = apply_predicate_measured checkpoint predicate skolem
+           val (inner, skolems) =
+             skoPremMeasured checkpoint cache vars body
          in
-           skoPremMeasured checkpoint cache vars body
+           (inner, skolem :: skolems)
          end
-     | NONE => term)
+     | NONE => (term, []))
 
 fun convertPremMeasured checkpoint term =
   let
@@ -513,17 +541,30 @@ fun compute_canonical_data checkpoint fixed is_elim theorem =
        first-order problem no instantiation can solve. *)
     fun hole variable = boolSyntax.tmem variable outer
     val cross = crossed_with hole
+    val term_map = ref (Redblackmap.mkDict Term.compare)
+    val type_map = ref (Redblackmap.mkDict Type.compare)
     val from =
       translatorMeasured checkpoint
         {rigid_types = false, goal_frees = false, rule_vars = outer,
-         term_map = ref (Redblackmap.mkDict Term.compare), fixed = fixed}
+         term_map = term_map, type_map = type_map, fixed = fixed}
     val premises =
       mapMeasured checkpoint (from o cross) (#prems form)
     val _ = checkpoint ()
     val conclusion = from (cross (#concl form))
+    (* A variable the statement binds and never uses has no cell yet; it
+       gets one no step can reach, which reconstruction grounds. *)
+    fun cell variable =
+      case Redblackmap.peek (!term_map, variable) of
+          SOME value => value
+        | NONE => Var (ref NONE)
   in
     {outer = outer, hol_conclusion = #concl form,
-     premises = premises, conclusion = conclusion}
+     premises = premises, conclusion = conclusion,
+     cells =
+       Portable.HOLSusp.delay
+         (fn () =>
+            {terms = map cell outer,
+             types = Redblackmap.listItems (!type_map)})}
   end
 
 (* The HOL side of a rule's conversion -- the canonical form, the
@@ -540,7 +581,8 @@ type canonical_data =
   {outer : hol_term list,
    hol_conclusion : hol_term,
    premises : pterm list,
-   conclusion : pterm}
+   conclusion : pterm,
+   cells : cells Portable.HOLSusp.susp}
 
 val canonical_memo :
   (bool * hol_term, canonical_data) Redblackmap.dict ref =
@@ -548,7 +590,8 @@ val canonical_memo :
          (Portable.pair_compare (bool_compare, Term.compare)))
 
 fun copy_canonical checkpoint
-      ({outer, hol_conclusion, premises, conclusion} : canonical_data) =
+      ({outer, hol_conclusion, premises, conclusion, cells}
+         : canonical_data) =
   let
     val copies = ref ([] : (var * var) list)
 
@@ -583,10 +626,20 @@ fun copy_canonical checkpoint
          | Bound index => Bound index
          | Abs (name, body) => Abs (name, copy_term body)
          | left $ right => copy_term left $ copy_term right)
+    val premises' = mapMeasured checkpoint copy_term premises
+    val conclusion' = copy_term conclusion
+    (* A cell no premise holds is copied afresh, and every other one is
+       met again in [copies], however late the pairing is asked for. *)
+    fun copy_cells () =
+      let val {terms, types} = Portable.HOLSusp.force cells
+      in
+        {terms = map copy_term terms,
+         types = map (fn (ty, value) => (ty, copy_term value)) types}
+      end
   in
     {outer = outer, hol_conclusion = hol_conclusion,
-     premises = mapMeasured checkpoint copy_term premises,
-     conclusion = copy_term conclusion}
+     premises = premises', conclusion = conclusion',
+     cells = Portable.HOLSusp.delay copy_cells}
   end
 
 (* Only hypothesis-free theorems are memoised.  A rule carrying
@@ -629,16 +682,22 @@ fun countConversion (Cache {conversions, ...}) =
 fun convertIntroMeasured checkpoint cache vars theorem =
   let
     val _ = countConversion cache
-    val {premises, conclusion, ...} =
+    val {premises, conclusion, outer, cells, ...} =
       canonical_dataMeasured checkpoint cache false theorem
-    fun convert premise =
-      convertPremMeasured checkpoint
-        (skoPremMeasured checkpoint cache vars premise)
+    val skolemised =
+      mapMeasured checkpoint (skoPremMeasured checkpoint cache vars) premises
   in
     {origin = Stored {is_elim = false, theorem = theorem},
      pattern = mkGoal conclusion,
-     premises = mapMeasured checkpoint convert premises,
-     hidden_assumptions = mapMeasured checkpoint (fn _ => NONE) premises}
+     premises =
+       mapMeasured checkpoint (convertPremMeasured checkpoint o #1)
+         skolemised,
+     hidden_assumptions = mapMeasured checkpoint (fn _ => NONE) premises,
+     provenance =
+       Converted
+         {instance =
+            SOME {outer = outer, cells = cells, conclusion = NONE},
+          eigens = map #2 skolemised}}
   end
 
 fun convertIntro cache vars theorem =
@@ -717,16 +776,27 @@ fun convertElimMeasured checkpoint cache vars theorem =
         | [] => raise ElimBadConcl
     val _ = false_var := SOME False
     fun convert premise =
-      delete_concl_measured checkpoint
-        (convertPremMeasured checkpoint
-           (skoPremMeasured checkpoint cache vars premise))
+      let
+        val (body, skolems) = skoPremMeasured checkpoint cache vars premise
+        val (formulas, hidden) =
+          delete_concl_measured checkpoint
+            (convertPremMeasured checkpoint body)
+      in
+        (formulas, hidden, skolems)
+      end
   in
     let val converted = mapMeasured checkpoint convert minors
     in SOME
       {origin = Stored {is_elim = true, theorem = theorem},
        pattern = major,
        premises = mapMeasured checkpoint #1 converted,
-       hidden_assumptions = mapMeasured checkpoint #2 converted}
+       hidden_assumptions = mapMeasured checkpoint #2 converted,
+       provenance =
+         Converted
+           {instance =
+              SOME {outer = outer, cells = #cells data,
+                    conclusion = SOME hol_conclusion},
+            eigens = map #3 converted}}
     end
   end
   handle ElimBadPrem => (weak_warning cache theorem; NONE)
@@ -1109,7 +1179,8 @@ fun pseudoRulesMeasured checkpoint cache vars formula =
           SOME (premise, conclusion) =>
             [{origin = ImpIntro, pattern = formula,
               premises = [[mkGoal conclusion, premise]],
-              hidden_assumptions = [NONE]}]
+              hidden_assumptions = [NONE],
+              provenance = Converted {instance = NONE, eigens = [[]]}}]
         | NONE =>
             (checkpoint ();
              case dest_forall_body body of
@@ -1122,7 +1193,9 @@ fun pseudoRulesMeasured checkpoint cache vars formula =
                    in
                      [{origin = AllIntro, pattern = formula,
                        premises = [[mkGoal applied]],
-                       hidden_assumptions = [NONE]}]
+                       hidden_assumptions = [NONE],
+                       provenance =
+                         Converted {instance = NONE, eigens = [[skolem]]}}]
                    end
                | NONE => [])
     end
@@ -1407,13 +1480,18 @@ fun copyRulesWith _ false _ _ _ _ _ [] = []
        Template storage and freshening preserve that separation.  A
        measured copy keeps one lookup history across all rules. *)
     fun copy_rule
-          ({origin, pattern, premises, hidden_assumptions} : tableau_rule) =
+          ({origin, pattern, premises, hidden_assumptions, provenance}
+             : tableau_rule) =
       (checkpoint ();
        if measured then () else variable_copies := [];
        {origin = origin,
         pattern = copy_term pattern,
         premises = copy_premises premises,
-        hidden_assumptions = hidden_assumptions})
+        hidden_assumptions = hidden_assumptions,
+        provenance =
+          Copied
+            {pattern = pattern, premises = premises,
+             source = provenance}})
 
     fun copy_at _ [] rest = rest
       | copy_at _ _ [] = raise Fail "blastRule.copy_at"
@@ -1582,7 +1660,7 @@ fun rotate index items =
   List.drop (items, index) @ List.take (items, index)
 
 fun rotatePremises index
-      (rule as {origin, pattern, premises, hidden_assumptions}
+      (rule as {origin, pattern, premises, hidden_assumptions, provenance}
          : tableau_rule) =
   if index = 0 then SOME rule
   else
@@ -1605,8 +1683,197 @@ fun rotatePremises index
                       clasetRules.PERMUTE_PREMISES_RULE kind order theorem},
                pattern = pattern,
                premises = rotate index premises,
-               hidden_assumptions = rotate index hidden_assumptions}
+               hidden_assumptions = rotate index hidden_assumptions,
+               provenance =
+                 Rotated {index = index, source = provenance}}
           end
       | _ => NONE
+
+(* Reconstruction states each step in the kernel, so it needs the HOL
+   values of a rule's variables, and those sit in the cells of the copy
+   the search applied.  Copying keeps a term's shape and puts a new cell
+   wherever the source had one, so walking a copy beside its source pairs
+   each source cell with its copy, and each Skolem name with its rename.
+   The pairing is made only for the rules of a found proof, so the search
+   pays for a copy's provenance with one record and nothing else. *)
+fun pair_copies (source, copy) (cells, names) =
+  case (source, copy) of
+      (Var from, Var to) =>
+        if from = to then (cells, names) else ((from, to) :: cells, names)
+    | (Skolem (from, sources), Skolem (to, copies)) =>
+        (pair_cell_lists (sources, copies) cells,
+         if from = to then names else (from, to) :: names)
+    | (Const (_, sources), Const (_, copies)) =>
+        pair_copy_lists (sources, copies) (cells, names)
+    | (Abs (_, source_body), Abs (_, copy_body)) =>
+        pair_copies (source_body, copy_body) (cells, names)
+    | (source_rator $ source_rand, copy_rator $ copy_rand) =>
+        pair_copies (source_rand, copy_rand)
+          (pair_copies (source_rator, copy_rator) (cells, names))
+    | _ => (cells, names)
+
+and pair_copy_lists (source :: sources, copy :: copies) accumulated =
+      pair_copy_lists (sources, copies)
+        (pair_copies (source, copy) accumulated)
+  | pair_copy_lists _ accumulated = accumulated
+
+and pair_cell_lists (from :: sources, to :: copies) cells =
+      pair_cell_lists (sources, copies)
+        (if from = to then cells else (from, to) :: cells)
+  | pair_cell_lists _ cells = cells
+
+fun copied_cell cells (term as Var from) =
+      (case List.find (fn (source, _) => source = from) cells of
+           SOME (_, to) => Var to
+         | NONE => term)
+  | copied_cell _ term = term
+
+fun copied_skolem names (term as Skolem (from, arguments)) =
+      (case List.find (fn (source, _) => source = from) names of
+           SOME (_, to) => Skolem (to, arguments)
+         | NONE => term)
+  | copied_skolem _ term = term
+
+fun resolve pattern premises provenance =
+  case provenance of
+      Converted resolved => resolved
+    | Copied {pattern = source_pattern, premises = source_premises, source} =>
+        let
+          val {instance, eigens} =
+            resolve source_pattern source_premises source
+          val (cells, names) =
+            pair_copy_lists
+              (source_pattern :: List.concat source_premises,
+               pattern :: List.concat premises) ([], [])
+          fun copy_cells source_cells () =
+            let val {terms, types} = Portable.HOLSusp.force source_cells
+            in
+              {terms = map (copied_cell cells) terms,
+               types =
+                 map (fn (ty, cell) => (ty, copied_cell cells cell)) types}
+            end
+          fun copy_instance
+                ({outer, cells = source_cells, conclusion} : instance) =
+            {outer = outer,
+             cells = Portable.HOLSusp.delay (copy_cells source_cells),
+             conclusion = conclusion}
+        in
+          {instance = Option.map copy_instance instance,
+           eigens = map (map (copied_skolem names)) eigens}
+        end
+    | Rotated {index, source} =>
+        let
+          val {instance, eigens} =
+            resolve pattern
+              (rotate (List.length premises - index) premises) source
+        in
+          {instance = instance, eigens = rotate index eigens}
+        end
+
+fun resolveProvenance ({pattern, premises, provenance, ...} : tableau_rule) =
+  resolve pattern premises provenance
+
+fun holType term =
+  case term of
+      Var cell =>
+        (case !cell of
+             SOME value => holType value
+           | NONE => Type.bool)
+    | Fvar name => decode_vartype name
+    | _ =>
+        (case strip_comb term of
+             (Const ({Thy, Name}, _), arguments) =>
+               Type.mk_thy_type
+                 {Thy = Thy, Tyop = Name, Args = map holType arguments}
+           | _ =>
+               raise mk_HOL_ERR "blastRule" "holType"
+                 "the prototerm encodes no type")
+
+(* Only a constant carries its type; every other type follows from the
+   expected one, read off the function an argument is applied to.  Each
+   subterm is normalized as it is reached ([norm] stops at a binder), so
+   no assigned cell and no redex is left: an application's head is then
+   a constant, a Skolem, a free or bound variable, or an unassigned cell.
+   A binder is made a fresh variable and renamed after abstraction, so it
+   captures nothing. *)
+fun holTerm {skolem, fvar} expected term =
+  let
+    fun constant ({Thy, Name}, arguments) =
+      let
+        val (generic, variables) = generic_info {Thy = Thy, Name = Name}
+        val instantiation =
+          ListPair.map (fn (variable, argument) =>
+                          variable |-> holType argument)
+            (variables, arguments)
+      in
+        Term.mk_thy_const
+          {Thy = Thy, Name = Name,
+           Ty = Type.type_subst instantiation generic}
+      end
+
+    fun build environment expected term =
+      case norm term of
+          Abs (name, body) =>
+            let
+              val (domain, range) =
+                Type.dom_rng (valOf expected)
+                handle Option =>
+                  raise mk_HOL_ERR "blastRule" "holTerm"
+                    "an abstraction at no known type"
+              val bound = genvar domain
+            in
+              Term.rename_bvar name
+                (mk_abs
+                   (bound, build (bound :: environment) (SOME range) body))
+            end
+        | normal =>
+            case strip_comb normal of
+                (Var _, arguments) =>
+                  let
+                    val arguments' = map (build environment NONE) arguments
+                    val result =
+                      case expected of
+                          SOME ty => ty
+                        | NONE =>
+                            raise mk_HOL_ERR "blastRule" "holTerm"
+                              "an unassigned cell at no known type"
+                  in
+                    list_mk_comb
+                      (mk_arb
+                         (List.foldr (fn (argument, range) =>
+                                        Type.--> (type_of argument, range))
+                            result arguments'),
+                       arguments')
+                  end
+              | (head, arguments) =>
+                  List.foldl
+                    (fn (argument, function) =>
+                       mk_comb
+                         (function,
+                          build environment
+                            (SOME (#1 (Type.dom_rng (type_of function))))
+                            argument))
+                    (atom environment head) arguments
+
+    and atom environment head =
+      case head of
+          Const constant_term => constant constant_term
+        | Skolem (name, _) => skolem name
+        | Fvar name => fvar name
+        | Bound index => List.nth (environment, index)
+        | False => boolSyntax.F
+        | _ =>
+            raise mk_HOL_ERR "blastRule" "holTerm"
+              "the prototerm has no HOL head"
+  in
+    build [] (SOME expected) term
+  end
+
+fun goalFrees (Cache {goal_terms, ...}) =
+  Redblackmap.foldl
+    (fn (free, Skolem (name, []), names) =>
+          Redblackmap.insert (names, name, free)
+      | (_, _, names) => names)
+    (Redblackmap.mkDict String.compare) (!goal_terms)
 
 end

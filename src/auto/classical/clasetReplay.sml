@@ -27,9 +27,7 @@ datatype step_kind =
   | Gen
   | SplitPaired
   | HypSubst
-  | CContr
   | SwappedBuiltin of int
-  | MoveAssumptionToBack of int
   | Wrapper
 
 type created =
@@ -942,11 +940,8 @@ val disch_action = fn _ => Tactic.DISCH_TAC
 fun gen_action name _ = GEN_NAMED_TAC name
 val split_paired_action = fn _ => SPLIT_PAIRED_TAC
 fun split_paired_var_action names _ = SPLIT_PAIRED_VAR_TAC names
-val goal_negation_action = fn _ => GOAL_NEGATION_TAC
 fun swapped_builtin_action pos store =
   NORMALIZED_SWAPPED_BUILTIN_TAC store pos
-fun move_assumption_to_back_action pos _ =
-  MOVE_ASSUMPTION_TO_BACK_TAC pos
 
 (* Opaque wrapper results mention the marked frees visible when the wrapper
    ran.  Replay may have grounded only some of them, so apply every binding
@@ -1080,11 +1075,8 @@ fun kind_name (Assumption pos) = "assumption " ^ Int.toString pos
   | kind_name Gen = "GEN"
   | kind_name SplitPaired = "split-paired"
   | kind_name HypSubst = "hyp-subst"
-  | kind_name CContr = "CCONTR"
   | kind_name (SwappedBuiltin pos) =
       "swapped-builtin " ^ Int.toString pos
-  | kind_name (MoveAssumptionToBack pos) =
-      "move-back " ^ Int.toString pos
   | kind_name Wrapper = "wrapper"
 
 fun lines_of_record indent (StepRecord {kind, target, children, ...}) =

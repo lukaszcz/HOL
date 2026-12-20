@@ -1,135 +1,287 @@
 structure blastReconstruct :> blastReconstruct =
 struct
 
-open Abbrev HolKernel
+open Abbrev HolKernel boolSyntax
 
-type claset = clasetLib.claset
 type proof = blastSearch.proof
 
-fun first_result sequence =
-  case seq.cases sequence of
-      SOME (result, _) => result
+fun failure function message =
+  raise mk_HOL_ERR "blastReconstruct" function message
+
+(* A stored rule as the replay states it: its canonical form spelt as the
+   search spelt it (blastRule's conversion crosses the premises and the
+   conclusion with the rule's own variables as holes), its outer
+   variables, and the binder and antecedent counts of the premises a step
+   turns into subgoals.  A hypothesis is spelt as the goal's assumptions
+   are, which is where the step discharges it. *)
+type statement =
+  {theorem : thm,
+   outer : term list,
+   prefixes : clasetReplay.exact_prefix_descriptor list}
+
+fun spine_conv conversion tm =
+  if is_imp_only tm then
+    Conv.THENC
+      (Conv.LAND_CONV conversion, Conv.RAND_CONV (spine_conv conversion)) tm
+  else conversion tm
+
+fun spell_hypothesis (hypothesis, theorem) =
+  let
+    val equality = blastRule.crossed_conv hypothesis
+    val spelt = rhs (concl equality)
+  in
+    if aconv spelt hypothesis then theorem
+    else Drule.PROVE_HYP (EQ_MP (SYM equality) (ASSUME spelt)) theorem
+  end
+
+fun compute_statement is_elim theorem =
+  let
+    val kind = if is_elim then clasetRules.Elim else clasetRules.Intro
+    val canonical = clasetRules.canonical_rule_of kind theorem
+    val (outer, _) = strip_forall (concl canonical)
+    fun hole variable = tmem variable outer
+    val spelt =
+      Conv.CONV_RULE
+        (spine_conv (Conv.QCONV (blastRule.crossed_conv_with hole)))
+        (Drule.SPECL outer canonical)
+    val spelt = List.foldl spell_hypothesis spelt (hyp spelt)
+    val (premises, _) = strip_imp_only (concl spelt)
+    val minors = if is_elim then tl premises else premises
+  in
+    {theorem = GENL outer spelt, outer = outer,
+     prefixes = map clasetReplay.exact_prefix_descriptor minors}
+  end
+
+(* The statement is a function of the rule's statement, met again by
+   every search that applies the rule, so a hypothesis-free one is kept. *)
+fun bool_compare (false, true) = LESS
+  | bool_compare (true, false) = GREATER
+  | bool_compare _ = EQUAL
+
+val statement_memo : (bool * term, statement) Redblackmap.dict ref =
+  ref (Redblackmap.mkDict (Portable.pair_compare (bool_compare, Term.compare)))
+
+fun statement_of is_elim theorem =
+  if not (null (hyp theorem)) then compute_statement is_elim theorem
+  else
+    let val key = (is_elim, concl theorem)
+    in
+      case Redblackmap.peek (!statement_memo, key) of
+          SOME statement => statement
+        | NONE =>
+            let val statement = compute_statement is_elim theorem
+            in
+              statement_memo :=
+                Redblackmap.insert (!statement_memo, key, statement);
+              statement
+            end
+    end
+
+fun name_of variable = #1 (dest_var variable)
+
+(* The rule instantiated where the search applied it.  An elimination's
+   conclusion stands for the branch's goal in the tableau, which is the
+   conclusion of the goal the step replays on.  The canonical forms of a
+   rule, of its rotations and of its duplicate bind the same variables in
+   the same order, and so do statements equal up to bound names, which
+   share a memo entry; so the statement's variables meet the search's
+   cells by position. *)
+fun instantiate translation conclusion_target theorem
+      ({theorem = stated, outer, prefixes} : statement)
+      ({outer = cell_outer, cells, conclusion} : blastRule.instance) =
+  let
+    val {terms, types} = Portable.HOLSusp.force cells
+    val type_substitution =
+      List.map (fn (ty, cell) => ty |-> blastRule.holType cell) types
+    val typed = INST_TYPE type_substitution stated
+    fun free name =
+      case List.find (fn variable => name_of variable = name)
+             (thm_frees theorem) of
+          SOME variable => variable
+        | NONE => failure "instantiate" "a rule variable has no HOL term"
+    val translate =
+      blastRule.holTerm {skolem = translation, fvar = free}
+    fun is_conclusion variable =
+      case conclusion of
+          SOME target => aconv variable target
+        | NONE => false
+    fun value (variable, (cell_variable, cell)) =
+      if is_conclusion cell_variable then conclusion_target
+      else translate (type_of (Term.inst type_substitution variable)) cell
+    val pairs = ListPair.zipEq (outer, ListPair.zipEq (cell_outer, terms))
+  in
+    (Drule.SPECL (map value pairs) typed, prefixes)
+  end
+
+fun forall_type tm =
+  case total dest_forall tm of
+      SOME (bound, _) => SOME (type_of bound)
     | NONE =>
-        raise mk_HOL_ERR "blastReconstruct" "first_result"
-          "the recorded step does not apply"
+        Option.map (type_of o #1) (clasetReplay.eta_forall_predicate tm)
 
-fun apply step node = seq.map #2 (step (node, 1))
+(* A Skolem's variable: no user writes a name that starts with [%]. *)
+fun eigen_name skolem = "%" ^ skolem
 
-fun move_children ctxt count node =
+fun skolem_name (blastTerm.Skolem (name, _)) = name
+  | skolem_name _ = failure "skolem_name" "a binder is not a Skolem"
+
+fun single_child [child] = child
+  | single_child _ =
+      failure "single_child" "a move-back step changed the goal count"
+
+fun perform ctxt goal
+      ({script, goal_frees, ...} : proof) =
   let
-    fun move position current =
-      if position > count then current
-      else
-        move (position + 1)
-          (#2
-            (first_result
-              (clasetStep.blast_move_back_step_in ctxt 1
-                (current, position))))
+    val (assumptions, conclusion) = goal
+    (* The goal as the search took it in: see blastRule.crossed_conv. *)
+    val conclusion_spelling = blastRule.crossed_conv conclusion
+    val spellings = map blastRule.crossed_conv assumptions
+    val eigens = ref (Redblackmap.mkDict String.compare)
+    fun translation name =
+      case Redblackmap.peek (goal_frees, name) of
+          SOME free => free
+        | NONE =>
+            (case Redblackmap.peek (!eigens, name) of
+                 SOME variable => variable
+               | NONE =>
+                   failure "translation" "a Skolem has no HOL variable yet")
+    fun register (skolem, ty) =
+      eigens :=
+        Redblackmap.insert
+          (!eigens, skolem, mk_var (eigen_name skolem, ty))
+
+    val remaining = ref script
+    fun next () =
+      case !remaining of
+          step :: rest => (remaining := rest; step)
+        | [] => failure "perform" "the script ends with goals open"
+
+    fun prove current = run (next ()) current
+
+    and close current (children, validation) =
+      clasetNorm.align_goal current (validation (map prove children))
+
+    and run step current =
+      case step of
+          blastSearch.HypSubst {equality, changed, side} =>
+            close current
+              (clasetReplay.BLAST_HYP_SUBST_TAC_AT
+                 {position = equality, changed = changed, side = side}
+                 current ctxt)
+        | blastSearch.CloseAssume {assumption} =>
+            close current
+              (clasetReplay.strict_assumption_action assumption
+                 clasetMeta.empty current ctxt)
+        | blastSearch.CloseContradiction {negative, positive} =>
+            close current
+              (clasetReplay.contradiction_action (negative, positive)
+                 clasetMeta.empty current ctxt)
+        | blastSearch.DeferGoal =>
+            close current (clasetReplay.GOAL_NEGATION_TAC current ctxt)
+        | blastSearch.SafeRule {rule, major, ...} =>
+            apply_rule false major rule current
+        | blastSearch.UnsafeRule {rule, duplicate, major, ...} =>
+            apply_rule duplicate major rule current
+
+    (* A stored rule's premises may already account for a tableau
+       introduction, so where the goal is not the connective the
+       introduction takes apart the step leaves it as it is. *)
+    and apply_rule duplicate major (rule : blastRule.tableau_rule)
+          (current as (_, w)) =
+      case #origin rule of
+          blastRule.ImpIntro =>
+            if is_imp_only w then close current (Tactic.DISCH_TAC current ctxt)
+            else prove current
+        | blastRule.AllIntro =>
+            (case forall_type w of
+                 NONE => prove current
+               | SOME ty =>
+                   let
+                     val skolem =
+                       case #eigens (blastRule.resolveProvenance rule) of
+                           [[binder]] => skolem_name binder
+                         | _ =>
+                             failure "apply_rule"
+                               "an introduction of a universal binds no \
+                               \Skolem"
+                   in
+                     register (skolem, ty);
+                     close current
+                       (clasetReplay.GEN_NAMED_TAC (eigen_name skolem)
+                          current ctxt)
+                   end)
+        | blastRule.Stored {is_elim, theorem} =>
+            let
+              val {instance, eigens = binders} =
+                blastRule.resolveProvenance rule
+              val instance =
+                case instance of
+                    SOME instance => instance
+                  | NONE =>
+                      failure "apply_rule" "a stored rule has no instance"
+              val duplicated = duplicate andalso is_elim
+              val stated_theorem =
+                if duplicated then clasetRules.REV_DUP_ELIM_RULE theorem
+                else theorem
+              val (instantiated, prefixes) =
+                instantiate translation w theorem
+                  (statement_of is_elim stated_theorem) instance
+              val (premises, _) = strip_imp_only (concl instantiated)
+              val minors = if is_elim then tl premises else premises
+              fun names (premise, (descriptor, skolems)) =
+                let
+                  val bounds =
+                    clasetReplay.exact_prefix_bounds descriptor premise
+                  val skolem_names = map skolem_name skolems
+                in
+                  ListPair.appEq
+                    (fn (skolem, bound) => register (skolem, type_of bound))
+                    (skolem_names, bounds);
+                  map eigen_name skolem_names
+                end
+              val eigenvariables =
+                ListPair.mapEq names
+                  (minors, ListPair.zipEq (prefixes, binders))
+              val (children, validation) =
+                clasetReplay.blast_rule_action
+                  (fn _ =>
+                     {theorem = instantiated, elim = is_elim,
+                      consumed = major, parameters = [],
+                      eigenvariables = eigenvariables,
+                      prefixes = prefixes})
+                  clasetMeta.empty current ctxt
+            in
+              if duplicated then
+                let
+                  (* The duplicate's minor premises restate the major
+                     premise first; the tableau queues it last. *)
+                  fun moved child =
+                    let
+                      val (goals, move) =
+                        clasetReplay.MOVE_ASSUMPTION_TO_BACK_TAC 1 child ctxt
+                    in
+                      move [prove (single_child goals)]
+                    end
+                in
+                  clasetNorm.align_goal current
+                    (validation (map moved children))
+                end
+              else close current (children, validation)
+            end
+
+    fun spelt equality = rhs (concl equality)
+    val spelt_theorem = prove (map spelt spellings, spelt conclusion_spelling)
+    val theorem =
+      ListPair.foldl
+        (fn (assumption, equality, current) =>
+           Drule.PROVE_HYP (EQ_MP equality (ASSUME assumption)) current)
+        (EQ_MP (SYM conclusion_spelling) spelt_theorem)
+        (assumptions, spellings)
   in
-    move 1 node
+    ([], fn [] => theorem
+          | _ => failure "perform" "a closed goal received theorems")
   end
 
-(* A stored rule's replayed premises may already account for a tableau
-   introduction (ImpIntro, AllIntro), so the unchanged node is offered
-   after the engine step. *)
-fun apply_pseudo step node =
-  seq.append (apply step node) (seq.result node)
-
-fun apply_rule ctxt cs duplicate major rule node =
-  case #origin rule of
-      blastRule.ImpIntro =>
-        apply_pseudo (clasetStep.blast_disch_step_in ctxt) node
-    | blastRule.AllIntro =>
-        apply_pseudo (clasetStep.blast_gen_step_in ctxt) node
-    | blastRule.Stored {is_elim, theorem} =>
-        let
-          val replay_theorem =
-            if duplicate andalso is_elim then
-              clasetRules.REV_DUP_ELIM_RULE theorem
-            else theorem
-          val transitions =
-            apply
-              (clasetStep.blast_rule_step_at cs
-                {theorem = replay_theorem, elim = is_elim,
-                 major = major}) node
-
-        in
-          if duplicate andalso is_elim then
-            seq.mapPartial
-              (total (fn next =>
-                move_children ctxt (clasetGoal.child_count node next) next))
-              transitions
-          else transitions
-        end
-
-fun execute ctxt cs step node =
-  case step of
-      blastSearch.HypSubst {equality, changed, side} =>
-        apply
-          (clasetStep.blast_hyp_subst_step_at_in ctxt
-            {equality = equality, changed = changed, side = side}) node
-    | blastSearch.CloseAssume {assumption} =>
-        apply (clasetStep.blast_assumption_step_at assumption) node
-    | blastSearch.CloseContradiction positions =>
-        apply (clasetStep.blast_contradiction_step_at positions) node
-    | blastSearch.SafeRule {rule, major, ...} =>
-        apply_rule ctxt cs false major rule node
-    | blastSearch.DeferGoal =>
-        apply (clasetStep.blast_ccontr_step_in ctxt) node
-    | blastSearch.UnsafeRule {rule, duplicate, major, ...} =>
-        apply_rule ctxt cs duplicate major rule node
-
-(* Every ambiguous script step selects its exact typed assumption occurrence.
-   Pull the resulting typed engine sequence lazily, but never fall back to a
-   different assumption or rule position.  Only a completely grounded,
-   kernel-valid replay is accepted; failure rejects this tableau through the
-   search continuation's PROOF_FAILED hook. *)
-fun perform_with ctxt cs goal ({script, ...} : proof) =
-  let
-    fun finish final =
-      let
-        val _ =
-          if null (clasetGoal.goals final) then ()
-          else
-            raise mk_HOL_ERR "blastReconstruct" "finish"
-              "the recorded script leaves open engine goals"
-        val grounded =
-          clasetReplay.ground (clasetGoal.store final)
-            (clasetGoal.replay final)
-        val result as (residuals, _) =
-          clasetReplay.REPLAY_TAC grounded goal ctxt
-        val _ =
-          if null residuals then ()
-          else
-            raise mk_HOL_ERR "blastReconstruct" "finish"
-              "kernel replay leaves open goals"
-      in
-        result
-      end
-
-    fun replay [] node = total finish node
-      | replay (step :: rest) node =
-          let
-            fun alternatives sequence =
-              case seq.cases sequence of
-                  NONE => NONE
-                | SOME (next, nodes) =>
-                    (case replay rest next of
-                         NONE => alternatives nodes
-                       | result => result)
-          in
-            alternatives (execute ctxt cs step node)
-          end
-          handle HOL_ERR _ => NONE
-  in
-    case replay script (clasetGoal.from_goal goal) of
-        SOME result => result
-      | NONE =>
-          raise mk_HOL_ERR "blastReconstruct" "perform_with"
-            "the recorded tableau has no kernel-valid replay"
-  end
-
-fun reconstructWith ctxt cs goal proof =
-  total (perform_with ctxt cs goal) proof
+fun reconstructWith ctxt goal proof = total (perform ctxt goal) proof
 
 end

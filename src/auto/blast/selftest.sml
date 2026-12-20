@@ -43,6 +43,9 @@ val level_one =
 
 fun test_name Name = {Thy = "blast_selftest", Name = Name}
 
+val no_provenance =
+  blastRule.Converted {instance = NONE, eigens = []}
+
 fun blast_solves tactic goal =
   case total (Tactical.VALID tactic) goal of
       SOME ([], validation) => (ignore (validation []); true)
@@ -57,13 +60,13 @@ fun search_goal ctxt cs depth goal cont =
 fun try_goal ctxt cs depth goal =
   search_goal ctxt cs depth goal (fn proof => proof)
 fun reconstruct ctxt goal proof =
-  blastReconstruct.reconstructWith ctxt clasetLib.empty_cs goal proof
+  blastReconstruct.reconstructWith ctxt goal proof
 (* Failed reconstruction raises blastSearch.PROOF_FAILED, so the tableau
    resumes at its choice stack. *)
 fun reconstructed_search ctxt cs depth goal =
   search_goal ctxt cs depth goal
     (fn proof =>
-       case blastReconstruct.reconstructWith ctxt cs goal proof of
+       case blastReconstruct.reconstructWith ctxt goal proof of
            SOME result => (proof, result)
          | NONE => raise blastSearch.PROOF_FAILED)
 
@@ -1793,7 +1796,7 @@ val _ =
                  #branches_created replay_stats andalso
                #applications unbounded_usage =
                  #applications resumed_usage andalso
-               (case blastReconstruct.reconstructWith ctxt cs goal replay of
+               (case blastReconstruct.reconstructWith ctxt goal replay of
                     SOME ([], validate) =>
                       Term.aconv (concl (validate [])) target
                   | _ => false)
@@ -2582,7 +2585,8 @@ val _ =
          fun rule pattern premises : blastRule.tableau_rule =
            {origin = blastRule.ImpIntro,
             pattern = pattern, premises = premises,
-            hidden_assumptions = map (fn _ => NONE) premises}
+            hidden_assumptions = map (fn _ => NONE) premises,
+            provenance = no_provenance}
          val shared_left = ref NONE
          val shared_right = ref NONE
          val broken_right = ref NONE
@@ -2616,11 +2620,11 @@ val _ =
          val hidden_left : blastRule.tableau_rule list =
            [{origin = blastRule.ImpIntro,
              pattern = Const (test_name "hidden", []), premises = [[]],
-             hidden_assumptions = [NONE]}]
+             hidden_assumptions = [NONE], provenance = no_provenance}]
          val hidden_right : blastRule.tableau_rule list =
            [{origin = blastRule.ImpIntro,
              pattern = Const (test_name "hidden", []), premises = [[]],
-             hidden_assumptions = [SOME 0]}]
+             hidden_assumptions = [SOME 0], provenance = no_provenance}]
        in
          same_rule_lists_alpha (dependencies, renamed_dependencies) andalso
          not (same_rule_lists_alpha (sharing_left, sharing_right)) andalso
@@ -3609,166 +3613,6 @@ val _ =
 
 val _ =
   test
-    ("exact reverse duplicate elim preserves selected occurrence and order",
-     fn () =>
-       let
-         val major_atom = mk_var ("static_duplicate_major", bool)
-         val target = mk_var ("static_duplicate_target", bool)
-         val major_x = mk_disj (major_atom, major_atom)
-         val major_y = major_x
-         val theorem =
-           Drule.SPECL [target, major_atom, major_atom]
-             boolTheory.OR_ELIM_THM
-         val reversed = clasetRules.REV_DUP_ELIM_RULE theorem
-         val reversed_premises =
-           #prems (clasetRules.canonical_form_of clasetRules.Elim reversed)
-         val goal = ([major_x, major_y, target], target)
-         val node = clasetGoal.from_goal goal
-         fun drain sequence =
-           case seq.cases sequence of
-               NONE => []
-             | SOME (value, rest) => value :: drain rest
-         val direct =
-           drain
-             (clasetStep.blast_rule_step_at clasetLib.empty_cs
-               {theorem = reversed, elim = true, major = SOME 2}
-               (node, 1))
-         val invalid_direct =
-           seq.null
-             (clasetStep.blast_rule_step_at clasetLib.empty_cs
-               {theorem = reversed, elim = true, major = SOME 4}
-               (node, 1))
-
-         fun move_children count initial =
-           let
-             fun move position current =
-               if position > count then current
-               else
-                 case seq.cases
-                   (clasetStep.blast_move_back_step_in (Context.snapshot ()) 1
-                     (current, position))
-                 of
-                     SOME ((_, next), _) => move (position + 1) next
-                   | NONE => raise Fail "duplicate move-back"
-           in
-             move 1 initial
-           end
-
-         val cache = blastRule.newCache traceUtil.silent
-         val converted =
-           case blastRule.convertElim cache [] theorem of
-               SOME rule => rule
-             | NONE =>
-                 valOf
-                   (blastRule.convertElim cache []
-                     boolTheory.OR_ELIM_THM)
-         val tableau_rule : blastRule.tableau_rule =
-           {origin = blastRule.Stored {is_elim = true, theorem = theorem},
-            pattern = #pattern converted,
-            premises = #premises converted,
-            hidden_assumptions = #hidden_assumptions converted}
-         fun proof_at position : blastSearch.proof =
-           {script =
-              [blastSearch.UnsafeRule
-                 {rule = tableau_rule, updated = false,
-                  duplicate = true, major = SOME position},
-               blastSearch.CloseAssume {assumption = 3},
-               blastSearch.CloseAssume {assumption = 3}],
-            trace = [], depth = 1, branches_created = 2,
-            branches_closed = 2, choices_pruned = 0}
-         val proof = proof_at 2
-         val invalid_proof = proof_at 4
-         val result =
-           blastReconstruct.reconstructWith (Context.snapshot ())
-             clasetLib.empty_cs goal proof
-         val invalid_result =
-           blastReconstruct.reconstructWith (Context.snapshot ())
-             clasetLib.empty_cs goal invalid_proof
-
-         fun prefix_order premise =
-           let val (antecedents, residual) = strip_imp premise
-           in
-             length antecedents = 2 andalso
-             ListPair.allEq (fn (left, right) => Term.aconv left right)
-               (antecedents, [major_atom, major_x]) andalso
-             Term.aconv residual target
-           end
-
-         fun render_all current =
-           List.tabulate
-             (length (clasetGoal.goals current),
-              fn index => clasetGoal.render current (index + 1))
-
-         fun same_goal ((left_asl, left_w), (right_asl, right_w)) =
-           length left_asl = length right_asl andalso
-           ListPair.allEq (fn (left, right) => Term.aconv left right)
-             (left_asl, right_asl) andalso
-           Term.aconv left_w right_w
-
-         fun same_goal_list (left, right) =
-           length left = length right andalso
-           ListPair.allEq same_goal (left, right)
-
-         fun direct_shape (record, next) =
-           let
-             val before_goals = render_all next
-             val moved_goals = render_all (move_children 2 next)
-             val expected_before =
-               [([major_x, major_atom, major_x, target], target),
-                ([major_x, major_atom, major_x, target], target)]
-             val expected_moved =
-               [([major_atom, major_x, target, major_x], target),
-                ([major_atom, major_x, target, major_x], target)]
-           in
-             clasetGoal.replay_length next = 1 andalso
-             same_goal_list (before_goals, expected_before) andalso
-             same_goal_list (moved_goals, expected_moved) andalso
-             let
-               val (validated, _) =
-                 Tactical.VALID
-                   (fn _ => fn _ =>
-                     (before_goals, clasetStep.validation_of record))
-                   goal
-               val grounded =
-                 clasetReplay.ground (clasetGoal.store next)
-                   (clasetGoal.replay next)
-               val (replayed, _) =
-                 Tactical.VALID (clasetReplay.REPLAY_TAC grounded) goal
-             in
-               same_goal_list (validated, before_goals) andalso
-               same_goal_list (replayed, before_goals)
-             end
-           end
-       in
-         (if Term.aconv major_x major_y then ()
-          else raise Fail "duplicate equal majors") ;
-         (if
-         (case reversed_premises of
-              [major, first_minor, second_minor] =>
-                Term.aconv major major_x andalso
-                Term.aconv first_minor second_minor andalso
-                prefix_order first_minor andalso
-                prefix_order second_minor
-            | _ => false) then () else raise Fail "duplicate premises") ;
-         (if (case direct of [result] => direct_shape result | _ => false)
-          then ()
-          else raise Fail
-            ("duplicate direct " ^ Int.toString (length direct))) ;
-         (if invalid_direct
-          then () else raise Fail "duplicate occurrence selection") ;
-         (if selector_view proof =
-           ["unsafe:2:true", "assume:3", "assume:3"]
-          then () else raise Fail "duplicate selector") ;
-         (if not (Option.isSome invalid_result)
-          then () else raise Fail "duplicate selector recovery") ;
-         (case result of
-              SOME ([], validation) =>
-                Term.aconv (concl (validation [])) target
-            | _ => false)
-       end)
-
-val _ =
-  test
     ("literal polarity records exact negative and positive representatives",
      fn () =>
        let
@@ -4102,7 +3946,8 @@ val _ =
             trace = #trace proof, depth = #depth proof,
             branches_created = #branches_created proof,
             branches_closed = #branches_closed proof,
-            choices_pruned = #choices_pruned proof}
+            choices_pruned = #choices_pruned proof,
+            goal_frees = #goal_frees proof}
        in
          case try_goal
                 (Context.snapshot ()) clasetLib.empty_cs 0 goal of
@@ -4184,7 +4029,7 @@ val _ =
          length (#script proof) = 3 andalso
          reconstruction_succeeds
            (blastReconstruct.reconstructWith (Context.snapshot ())
-              clasetLib.empty_cs goal proof) andalso
+              goal proof) andalso
          reconstruction_succeeds
            (reconstruct (Context.snapshot ()) goal proof)
        end)
@@ -4219,7 +4064,7 @@ val _ =
              | NONE => raise Fail "quantified reconstruction tableau"
        in
          case blastReconstruct.reconstructWith (Context.snapshot ())
-                cs goal proof of
+                goal proof of
              SOME ([], validation) =>
                let val theorem = validation []
                in
@@ -4291,34 +4136,6 @@ val _ =
 
 val _ =
   test
-    ("blast generation avoids hidden historical parameters",
-     fn () =>
-       let
-         val z = mk_var ("hidden_z", bool)
-         val pred = mk_var ("hidden_pred", bool --> bool)
-         val quantified = mk_forall (z, mk_comb (pred, z))
-         val node =
-           clasetGoal.create
-             {goals = [{params = [z], asl = [], w = quantified}],
-              store = clasetMeta.empty, level = 0}
-       in
-         case seq.cases (clasetStep.blast_gen_step_in (Context.snapshot ())
-                           (node, 1)) of
-             SOME ((record, next), _) =>
-               (case (clasetStep.kind_of record,
-                      clasetGoal.goals next) of
-                    (clasetStep.Gen,
-                     [{params = [old, fresh], asl = [], w}]) =>
-                      Term.aconv old z andalso
-                      not (Term.aconv fresh z) andalso
-                      Term.aconv w (mk_comb (pred, fresh)) andalso
-                      clasetMeta.is_eigen (clasetGoal.store next) fresh
-                  | _ => false)
-           | NONE => false
-       end)
-
-val _ =
-  test
     ("stored and pseudo safe rules reconstruct with prefix stripping",
      fn () =>
        let
@@ -4357,7 +4174,7 @@ val _ =
                    | _ => false) proof andalso
                reconstruction_succeeds
                  (blastReconstruct.reconstructWith (Context.snapshot ())
-                    cs goal proof)
+                    goal proof)
        end)
 
 val _ =
@@ -4379,7 +4196,7 @@ val _ =
            | SOME proof =>
                reconstruction_succeeds
                  (blastReconstruct.reconstructWith (Context.snapshot ())
-                    cs goal proof)
+                    goal proof)
        end)
 
 
@@ -4646,7 +4463,7 @@ val _ =
            | SOME proof =>
                not (Option.isSome
                  (blastReconstruct.reconstructWith (Context.snapshot ())
-                    cs goal proof)) andalso
+                    goal proof)) andalso
                not (Option.isSome
                  (reconstructed_search (Context.snapshot ()) cs 1 goal))
        end)
@@ -4749,7 +4566,7 @@ val _ =
             | SOME proof =>
                 Option.isSome
                   (blastReconstruct.reconstructWith (Context.snapshot ())
-                     cs goal proof)) andalso
+                     goal proof)) andalso
          blast_solves (tableauLib.CS_BLAST_DEPTH_TAC cs 1) goal
        end)
 
@@ -4907,7 +4724,7 @@ val _ =
              NONE => false
            | SOME proof =>
                (case blastReconstruct.reconstructWith
-                       ctxt cs goal proof of
+                       ctxt goal proof of
                     SOME ([], validation) =>
                       Term.aconv (Thm.concl (validation [])) target
                   | _ => false)

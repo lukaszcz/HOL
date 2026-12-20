@@ -669,15 +669,6 @@ fun replay_origin shared cs duplicated theorem =
     else origin
   end
 
-datatype prefix_policy = FullPrefixes | ExactBlastPrefixes
-
-fun minor_prefixes policy is_elim premises =
-  case policy of
-      FullPrefixes => NONE
-    | ExactBlastPrefixes =>
-        let val minors = if is_elim then tl premises else premises
-        in SOME (map clasetReplay.exact_prefix_descriptor minors) end
-
 (* A Match step that would leave premise variables unfixed is refused, and
    the refusal is noted at the trace level given.  The safe cascades, which
    run in a context, read classical.trace only when a refusal is noted, off
@@ -693,12 +684,11 @@ fun skip_note ctxt () =
 
 fun no_note () = ()
 
-fun try_rule note_skip policy mode origin node pos
+fun try_rule note_skip mode origin node pos
     (tag, (is_elim, theorem)) prepared assumption =
   let
     val (asl, w) = clasetGoal.render node pos
     val fresh = freshen_prepared node pos (Portable.HOLSusp.force prepared)
-    val prefixes = minor_prefixes policy is_elim (#premises fresh)
     val config = {mode = mode, rule_metas = #metas fresh}
     val store1 =
       case clasetUnify.unify (#store fresh) config
@@ -735,26 +725,9 @@ fun try_rule note_skip policy mode origin node pos
                  "an elimination rule has no major premise")
       else all_premises
     val working = clasetGoal.set_store final_store node
-    val (children, child_store, rebuilds) =
-      case prefixes of
-          NONE =>
-            let
-              val (children, child_store) =
-                clasetGoal.children working
-                  {pos = pos, premises = normalized_premises,
-                   consumed = consumed}
-            in
-              (children, child_store, NONE)
-            end
-        | SOME descriptors =>
-            let
-              val (children, child_store, data) =
-                clasetGoal.exact_blast_children working
-                  {pos = pos, premises = normalized_premises,
-                   prefixes = descriptors, consumed = consumed}
-            in
-              (children, child_store, SOME data)
-            end
+    val (children, child_store) =
+      clasetGoal.children working
+        {pos = pos, premises = normalized_premises, consumed = consumed}
     val child_goals = map (cgoal_render child_store) children
     val supplied_thms =
       case (is_elim, assumption) of
@@ -762,16 +735,10 @@ fun try_rule note_skip policy mode origin node pos
             [supplied_major_thm final_store major (hd all_premises)]
         | _ => []
     val target = normalize_term child_store w
-    val validation =
-      case rebuilds of
-          NONE =>
-            (fn child_thms =>
-              rule_validation normalized_rule supplied_thms
-                (ListPair.map full_prefix_rebuild
-                  (children, normalized_premises))
-                target child_thms)
-        | SOME data =>
-            rule_validation normalized_rule supplied_thms data target
+    fun validation child_thms =
+      rule_validation normalized_rule supplied_thms
+        (ListPair.map full_prefix_rebuild (children, normalized_premises))
+        target child_thms
     val old_params = #params (clasetGoal.goal_at node pos)
     fun child_eigens ({params, ...} : clasetGoal.cgoal) =
       (* Both child constructors append fresh parameters to the input. *)
@@ -785,16 +752,7 @@ fun try_rule note_skip policy mode origin node pos
       {theorem = replay_theorem normalized_rule store, elim = is_elim,
        consumed = consumed, parameters = old_params,
        eigenvariables = new_eigens}
-    fun blast_replay_instance descriptors store =
-      {theorem = replay_theorem normalized_rule store, elim = is_elim,
-       consumed = consumed, parameters = old_params,
-       eigenvariables = new_eigens, prefixes = descriptors}
-    val action =
-      case prefixes of
-          NONE => clasetReplay.rule_action replay_instance
-        | SOME descriptors =>
-            clasetReplay.blast_rule_action
-              (blast_replay_instance descriptors)
+    val action = clasetReplay.rule_action replay_instance
   in
     Direct
       {kind =
@@ -1138,7 +1096,7 @@ fun rule_applications note_skip mode cs duplicated weight_filter get_tagged
               (case asl of _ :: _ :: _ => true | _ => false)
             val origin = replay_origin many_majors cs duplicated theorem
             val attempt = total
-              (try_rule note_skip FullPrefixes mode origin
+              (try_rule note_skip mode origin
                  node pos entry prepared)
           in
             if is_elim then
@@ -1172,42 +1130,30 @@ fun rule_results_with derive note_skip mode cs duplicated part weight_filter
 fun rule_results note_skip =
   rule_results_with listUtil.no_checkpoint note_skip
 
-datatype exact_major_selector = AllMajors | ExactMajor of int option
+(* The attempts stay lazy: an introduction does not inspect the goal
+   until its delayed attempt is pulled, and an elimination walks the
+   assumption list incrementally. *)
+fun rule_attempts attempt elim node pos =
+  if elim then
+    let
+      fun eliminations _ [] = seq.empty
+        | eliminations assumption_pos (major :: rest) =
+            seq.append
+              (attempt (SOME (assumption_pos, major)))
+              (seq.delay
+                (fn () => eliminations (assumption_pos + 1) rest))
+    in
+      eliminations 1 (#asl (clasetGoal.goal_at node pos))
+    end
+  else attempt NONE
 
-(* [AllMajors] stays lazy: introductions do not inspect the goal until
-   their delayed attempt is pulled, and eliminations walk the assumption
-   list incrementally.  Only [ExactMajor] looks its assumption up
-   eagerly. *)
-fun exact_rule_attempts attempt selector elim node pos =
-  case (selector, elim) of
-      (AllMajors, false) => attempt NONE
-    | (AllMajors, true) =>
-        let
-          fun eliminations _ [] = seq.empty
-            | eliminations assumption_pos (major :: rest) =
-                seq.append
-                  (attempt (SOME (assumption_pos, major)))
-                  (seq.delay
-                    (fn () =>
-                      eliminations (assumption_pos + 1) rest))
-        in
-          eliminations 1 (#asl (clasetGoal.goal_at node pos))
-        end
-    | (ExactMajor NONE, false) => attempt NONE
-    | (ExactMajor (SOME major), true) =>
-        (case nth1_opt (#asl (clasetGoal.goal_at node pos)) major of
-             NONE => seq.empty
-           | SOME assumption => attempt (SOME (major, assumption)))
-    | _ => seq.empty
-
-fun supplied_rule_results_with charge note_skip selector policy mode cs
+fun supplied_rule_results_with charge note_skip mode cs
     {theorem, elim} (node, pos) =
   let
     val tag : clasetLib.tag = {weight = 0, index = 0}
     val entry = (tag, (elim, theorem))
     val prepared = prepare_rule elim theorem
-    val origin = replay_origin (elim andalso selector = AllMajors)
-      cs false theorem
+    val origin = replay_origin elim cs false theorem
 
     fun attempt assumption =
       seq.delay
@@ -1215,20 +1161,15 @@ fun supplied_rule_results_with charge note_skip selector policy mode cs
           (charge ();
            case total
             (fn () =>
-              try_rule note_skip policy mode origin node pos entry prepared
+              try_rule note_skip mode origin node pos entry prepared
                 assumption) ()
           of
               SOME direct => seq.result direct
             | NONE => seq.empty))
 
   in
-    exact_rule_attempts attempt selector elim node pos
+    rule_attempts attempt elim node pos
   end
-
-fun exact_rule_results_with selector cs specification =
-  supplied_rule_results_with (fn () => ()) no_note
-    selector ExactBlastPrefixes
-    clasetUnify.Unify cs specification
 
 fun all_weights _ = true
 fun weight_is expected ({weight, ...} : clasetLib.tag) = weight = expected
@@ -1428,31 +1369,6 @@ fun hyp_subst_results_in ctxt (input as (node, pos)) =
     internal_hyp_subst_results_in ctxt input
   else materialized_hyp_subst_results_in ctxt input
 
-fun plain_tactic_results_in ctxt kind action tactic (node, pos) =
-  seq.delay
-    (fn () =>
-      let
-        val rendered = clasetGoal.render node pos
-        val {params, ...} = clasetGoal.goal_at node pos
-      in
-        case Option.map aligned_result
-               (total (fn () => tactic rendered ctxt) ()) of
-            NONE => seq.empty
-          | SOME (result as (goals, _)) =>
-              let
-                fun child (asl, w) =
-                  {params = params, asl = asl, w = w}
-              in
-                seq.result
-                  (Direct
-                    {kind = kind, created = no_created, result = result,
-                     children = SOME (map child goals),
-                     action = action,
-                     closed = map (fn _ => NONE) goals,
-                     store = clasetGoal.store node})
-              end
-      end)
-
 (* Blast decides which assumptions a substitution affects on the branch
    syntax, before beta/eta normalization.  Instantiate engine bindings
    structurally, but preserve those redexes so this transition agrees with
@@ -1463,7 +1379,6 @@ fun instantiate_without_reduction store tm =
 type blast_hyp_subst_context =
   {store : clasetMeta.store,
    params : term list,
-   assumption_count : int,
    goal : term list * term}
 
 fun prepare_blast_hyp_subst node pos : blast_hyp_subst_context =
@@ -1473,26 +1388,15 @@ fun prepare_blast_hyp_subst node pos : blast_hyp_subst_context =
     val instantiate = instantiate_without_reduction store
     val goal = (map instantiate asl, instantiate w)
   in
-    {store = store, params = params, assumption_count = length asl,
-     goal = goal}
+    {store = store, params = params, goal = goal}
   end
 
 fun blast_hyp_subst_in ctxt
-      ({store, params, assumption_count, goal} :
-        blast_hyp_subst_context) {position, recorded} =
-  if position <= 0 orelse position > assumption_count then NONE
-  else
+      ({store, params, goal, ...} : blast_hyp_subst_context) position =
     case total
       (fn () =>
-        case recorded of
-            NONE =>
-              clasetReplay.COMPUTE_BLAST_HYP_SUBST_TAC_AT_IN
-                ctxt position goal
-          | SOME (fields as {changed, side}) =>
-              (fields,
-               clasetReplay.BLAST_HYP_SUBST_TAC_AT
-                 {position = position, changed = changed, side = side}
-                 goal ctxt)) () of
+        clasetReplay.COMPUTE_BLAST_HYP_SUBST_TAC_AT_IN ctxt position goal)
+      () of
         NONE => NONE
       | SOME ({changed, side}, unaligned) =>
           let
@@ -1521,34 +1425,13 @@ fun blast_hyp_subst_results_in ctxt (node, pos) =
         fun scan _ [] found = List.rev found
           | scan position (assumption :: rest) found =
               if is_eq assumption then
-                case blast_hyp_subst_in ctxt prepared
-                       {position = position, recorded = NONE} of
+                case blast_hyp_subst_in ctxt prepared position of
                     NONE => scan (position + 1) rest found
                   | SOME direct => scan (position + 1) rest (direct :: found)
               else scan (position + 1) rest found
       in
         scan 1 assumptions []
       end)
-
-fun blast_hyp_subst_results_at_in ctxt
-      {equality, changed, side} (node, pos) =
-  list_seq
-    (fn () =>
-      case blast_hyp_subst_in ctxt (prepare_blast_hyp_subst node pos)
-        {position = equality,
-         recorded = SOME {changed = changed, side = side}} of
-          NONE => []
-        | SOME direct => [direct])
-
-fun ccontr_results_in ctxt =
-  plain_tactic_results_in ctxt CContr
-    clasetReplay.goal_negation_action
-    clasetReplay.GOAL_NEGATION_TAC
-
-fun move_back_results_in ctxt position =
-  plain_tactic_results_in ctxt (MoveAssumptionToBack position)
-    (clasetReplay.move_assumption_to_back_action position)
-    (clasetReplay.MOVE_ASSUMPTION_TO_BACK_TAC position)
 
 fun rendered_conclusion node pos = #2 (clasetGoal.render node pos)
 
@@ -1710,7 +1593,7 @@ fun prepare_unifying_assumption node pos : unifying_assumption_context =
     {asl = asl, w = w, store = clasetGoal.store node}
   end
 
-fun unifying_assumption_candidate_with action_of
+fun unifying_assumption_candidate
       ({w, store = initial_store, ...} : unifying_assumption_context)
       (asm_pos, asm) =
   case clasetUnify.unify initial_store unify_config (w, asm) of
@@ -1730,22 +1613,9 @@ fun unifying_assumption_candidate_with action_of
                   {kind = Assumption asm_pos, created = no_created,
                    result = ([], validation),
                    children = SOME [],
-                   action = action_of asm_pos,
+                   action = clasetReplay.assumption_action asm_pos,
                    closed = [], store = store})
             end
-
-fun unifying_assumption_candidate prepared positioned =
-  unifying_assumption_candidate_with clasetReplay.assumption_action
-    prepared positioned
-
-fun unifying_assumption_in
-      action_of (prepared as {asl, ...} : unifying_assumption_context)
-      asm_pos =
-  Option.mapPartial
-    (fn assumption =>
-       unifying_assumption_candidate_with action_of prepared
-         (asm_pos, assumption))
-    (nth1_opt asl asm_pos)
 
 fun unifying_assumption_results (node, pos) =
   seq.delay
@@ -1757,15 +1627,6 @@ fun unifying_assumption_results (node, pos) =
           (unifying_assumption_candidate prepared)
           (#asl prepared)
       end)
-
-fun unifying_assumption_results_at asm_pos (node, pos) =
-  list_seq
-    (fn () =>
-      case unifying_assumption_in
-        clasetReplay.strict_assumption_action
-        (prepare_unifying_assumption node pos) asm_pos of
-          NONE => []
-        | SOME direct => [direct])
 
 type unifying_contradiction_context =
   {asl : term list,
@@ -1782,12 +1643,9 @@ fun prepare_unifying_contradiction node pos :
     {asl = asl, w = w, params = params, store = clasetGoal.store node}
   end
 
-(* Both entry points below reach the same closure once unification has
-   settled the negative and positive assumptions, so the node they emit
-   is built here: a change to the CONTR reconstruction or to the replay
-   action must not be able to reach only one of them.  [caller] is the
-   reporting function name, the sole difference between the two. *)
-fun contradiction_direct caller {w, major, positive, candidate, created}
+(* The node a contradiction emits once unification has settled the
+   negative and positive assumptions. *)
+fun contradiction_direct {w, major, positive, candidate, created}
       (negative_pos, positive_pos) store =
   let
     fun validation [] =
@@ -1802,7 +1660,7 @@ fun contradiction_direct caller {w, major, positive, candidate, created}
             Drule.CONTR (normalize_term store w) false_thm
           end
       | validation _ =
-          raise mk_HOL_ERR "clasetStep" caller
+          raise mk_HOL_ERR "clasetStep" "unifying_contradiction_results"
             "contradiction validation has children"
   in
     Direct
@@ -1815,8 +1673,7 @@ fun contradiction_direct caller {w, major, positive, candidate, created}
   end
 
 (* Allocate the shared formula/result metavariables and settle the negative
-   assumption once.  The positioned and enumerating entry points differ only
-   in how they choose a positive assumption after this setup. *)
+   assumption once, before a positive assumption is chosen. *)
 fun prepare_contradiction_major
       {w, params, store = initial_store} major =
   let
@@ -1836,50 +1693,6 @@ fun prepare_contradiction_major
             (clasetUnify.unify result_store config
               (mk_neg positive, major))
   end
-
-fun unifying_contradiction_in
-      ({asl, w, params, store = initial_store} :
-        unifying_contradiction_context)
-      {negative = negative_pos, positive = positive_pos} =
-  if negative_pos <= 0 orelse positive_pos <= 0 orelse
-     negative_pos = positive_pos then NONE
-  else
-    let
-      fun close (major, candidate) =
-        case prepare_contradiction_major
-          {w = w, params = params, store = initial_store} major of
-            NONE => NONE
-          | SOME {positive, created, store = major_store} =>
-              let
-                val selected_store =
-                  if closing_equal major_store positive candidate then
-                    SOME major_store
-                  else
-                    clasetUnify.unify major_store unify_config
-                      (positive, candidate)
-              in
-                Option.map
-                  (contradiction_direct "unifying_contradiction_at"
-                     {w = w, major = major, positive = positive,
-                      candidate = candidate, created = created}
-                     (negative_pos, positive_pos))
-                  selected_store
-              end
-    in
-      case nth1_opt asl negative_pos of
-          NONE => NONE
-        | SOME major =>
-            Option.mapPartial (fn candidate => close (major, candidate))
-              (nth1_opt asl positive_pos)
-    end
-
-fun unifying_contradiction_results_at positions (node, pos) =
-  list_seq
-    (fn () =>
-      case unifying_contradiction_in
-        (prepare_unifying_contradiction node pos) positions of
-          NONE => []
-        | SOME direct => [direct])
 
 fun unifying_contradiction_results (node, pos) =
   seq.delay
@@ -1921,7 +1734,6 @@ fun unifying_contradiction_results (node, pos) =
 
                     fun make (positive_pos, candidate, store) =
                       contradiction_direct
-                        "unifying_contradiction_results"
                         {w = w, major = major, positive = positive,
                          candidate = candidate, created = created}
                         (major_pos, positive_pos) store
@@ -2115,7 +1927,7 @@ val blast_contradiction_step =
 fun rule_step level {theorem, elim, mode} (meter : searchBudget.charger) =
   direct_step
     (supplied_rule_results_with (#candidate meter) (level_note level)
-      AllMajors FullPrefixes mode
+      mode
       clasetLib.empty_cs {theorem = theorem, elim = elim})
 fun forward_rule_step {theorem, immediate, mode} =
   let
@@ -2137,24 +1949,10 @@ fun forward_rule_step {theorem, immediate, mode} =
         (forward_rule_results (#candidate meter) mode
           {source = theorem, prepared = prepared} count)
   end
-fun blast_assumption_step_at position =
-  direct_step (unifying_assumption_results_at position)
-fun blast_contradiction_step_at positions =
-  direct_step (unifying_contradiction_results_at positions)
-fun blast_rule_step_at cs {theorem, elim, major} =
-  direct_step
-    (exact_rule_results_with (ExactMajor major) cs
-      {theorem = theorem, elim = elim})
-
 fun blast_disch_step_in ctxt = direct_step (disch_results_in ctxt)
 fun blast_gen_step_in ctxt = direct_step (gen_results_in ctxt)
-fun blast_ccontr_step_in ctxt = direct_step (ccontr_results_in ctxt)
 fun blast_hyp_subst_step_in ctxt =
   direct_step (blast_hyp_subst_results_in ctxt)
-fun blast_hyp_subst_step_at_in ctxt fields =
-  direct_step (blast_hyp_subst_results_at_in ctxt fields)
-fun blast_move_back_step_in ctxt position =
-  direct_step (move_back_results_in ctxt position)
 
 fun wrapper_direct rendered goals validation store =
   let val result = aligned_result (goals, validation)

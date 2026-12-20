@@ -73,31 +73,13 @@ sig
     {theorem : thm, immediate : int option,
      mode : clasetUnify.mode} -> searchBudget.charger -> step
 
-  (* Exact, wrapper-free engine transitions used by blast reconstruction.
-     Rule application uses the supplied canonical source rather than doing
-     another claset lookup. *)
+  (* Exact, wrapper-free engine transitions in blast's spelling, for
+     aesop's rules. *)
   val blast_assumption_step : step
   val blast_contradiction_step : step
-  (* The [_at] forms take the assumption occurrences to use instead of
-     enumerating them.  [major] is NONE for an introduction and a positive,
-     in-range position for an elimination; a shape, range, polarity or
-     matching error gives no result rather than an exception. *)
-  val blast_assumption_step_at : int -> step
-  val blast_contradiction_step_at :
-    {negative : int, positive : int} -> step
-  val blast_rule_step_at :
-    clasetLib.claset ->
-    {theorem : thm, elim : bool, major : int option} -> step
-
   val blast_disch_step_in : Context.t -> step
   val blast_gen_step_in : Context.t -> step
-  val blast_ccontr_step_in : Context.t -> step
   val blast_hyp_subst_step_in : Context.t -> step
-  val blast_hyp_subst_step_at_in :
-    Context.t ->
-    {equality : int, changed : bool list,
-     side : hyp_subst_side} -> step
-  val blast_move_back_step_in : Context.t -> int -> step
 
   (* [depth_step_in_with derive ctxt cs part m] selects the duplicating or
      non-duplicating unsafe net through [part], and runs [derive] as

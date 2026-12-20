@@ -1,6 +1,7 @@
 signature blastRule =
 sig
   type hol_term = Term.term
+  type hol_type = Type.hol_type
   type thm = Thm.thm
   type goal = Abbrev.goal
   type pterm = blastTerm.term
@@ -11,6 +12,27 @@ sig
     | ImpIntro
     | AllIntro
 
+  (* What reconstruction needs to state a stored rule's step in the
+     kernel: the rule's canonical outer variables, the cells standing for
+     them and for its type variables, and, for an elimination, the
+     variable its conclusion is.  The cells of a copy are paired with the
+     source's only when a proof asks for them. *)
+  type cells = {terms : pterm list, types : (hol_type * pterm) list}
+  type instance =
+    {outer : hol_term list,
+     cells : cells Portable.HOLSusp.susp,
+     conclusion : hol_term option}
+
+  (* Where a rule's cells come from.  A converted rule holds them, with
+     the Skolems standing for each premise's binders; a copy holds the
+     rule it copied, whose cells sit where the copy's do; a rotation holds
+     the rule it rotated. *)
+  datatype provenance =
+      Converted of {instance : instance option, eigens : pterm list list}
+    | Copied of
+        {pattern : pterm, premises : pterm list list, source : provenance}
+    | Rotated of {index : int, source : provenance}
+
   type tableau_rule =
     {origin : origin,
      pattern : pterm,
@@ -18,7 +40,8 @@ sig
      (* Parallel to premises.  SOME n records the typed elimination
         antecedent ~F which tableau conversion hides after n visible
         antecedents; exact replay still retains that assumption. *)
-     hidden_assumptions : int option list}
+     hidden_assumptions : int option list,
+     provenance : provenance}
 
   (* blast.trace.  A search is given its level, which the tactics read
      from their context with traceUtil.level_of. *)
@@ -37,6 +60,11 @@ sig
      failures in Isabelle's fromSubgoal are vacuous here: free term
      variables become nullary Skolems and free type variables stay rigid. *)
   val fromGoalTerm : hol_term -> pterm
+  (* The spelling a search gives a formula: the membership crossing at
+     formula positions and inside set formers, after the goal reduction.
+     A rule is spelt with its own variables as holes; a goal has none. *)
+  val crossed_conv_with : (hol_term -> bool) -> Abbrev.conv
+  val crossed_conv : Abbrev.conv
   (* The goal's free variables are translated once per search, to
      Skolems no rule copy renames: a rule whose hypotheses fix one meets
      it as the same term, in any premise or conclusion.  The goal comes
@@ -85,4 +113,19 @@ sig
      premises, which keeps a recorded application replayable subgoal by
      subgoal.  NONE when [k > 0] and the rule has no stored theorem. *)
   val rotatePremises : int -> tableau_rule -> tableau_rule option
+
+  (* A rule's instance and premise Skolems in its own cells. *)
+  val resolveProvenance :
+    tableau_rule -> {instance : instance option, eigens : pterm list list}
+  (* The HOL type a type prototerm encodes; an unassigned cell is bool. *)
+  val holType : pterm -> hol_type
+  (* The HOL term of a prototerm at the expected type, its Skolems and
+     free variables read through the functions given and an unassigned
+     cell read as ARB.  Raises HOL_ERR where no HOL term fits. *)
+  val holTerm :
+    {skolem : string -> hol_term, fvar : string -> hol_term} ->
+    hol_type -> pterm -> hol_term
+  (* The goal's free variables by the names of the Skolems standing for
+     them. *)
+  val goalFrees : cache -> (string, hol_term) Redblackmap.dict
 end

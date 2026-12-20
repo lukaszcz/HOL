@@ -8,8 +8,6 @@ sig
 
   type cgoal = {params : term list, asl : term list, w : term}
   type replay_script = clasetReplay.script
-  type exact_prefix_descriptor = clasetReplay.exact_prefix_descriptor
-  type exact_prefix_rebuild = clasetReplay.exact_prefix_rebuild
   type binding_mark = {terms : meta list, types : tymeta list}
   type binding_marks = binding_mark list
   type spellings = {conclusion : term list, assumptions : term list list}
@@ -69,11 +67,6 @@ sig
   val children : node ->
       {pos : int, premises : term list, consumed : int option} ->
       cgoal list * store
-  val exact_blast_children : node ->
-      {pos : int, premises : term list,
-       prefixes : exact_prefix_descriptor list,
-       consumed : int option} ->
-      cgoal list * store * exact_prefix_rebuild list
 
   (* Isabelle's size_of_term: atoms and abstractions count one;
      applications themselves count nothing. *)

@@ -29,9 +29,7 @@ sig
          component, ahead of the universal's own introduction. *)
     | SplitPaired
     | HypSubst
-    | CContr
     | SwappedBuiltin of int
-    | MoveAssumptionToBack of int
     | Wrapper
 
   type created =
@@ -143,8 +141,6 @@ sig
   val split_paired_action : replay_action
   val split_paired_var_action :
     {variable : string, left : string, right : string} -> replay_action
-  val goal_negation_action : replay_action
   val swapped_builtin_action : int -> replay_action
-  val move_assumption_to_back_action : int -> replay_action
   val fixed_action_on : goal -> goal list * validation -> replay_action
 end

@@ -9,8 +9,6 @@ type tymeta = clasetMeta.tymeta
 
 type cgoal = {params : term list, asl : term list, w : term}
 type replay_script = clasetReplay.script
-type exact_prefix_descriptor = clasetReplay.exact_prefix_descriptor
-type exact_prefix_rebuild = clasetReplay.exact_prefix_rebuild
 type binding_mark = {terms : meta list, types : tymeta list}
 type binding_marks = binding_mark list
 type spellings = {conclusion : term list, assumptions : term list list}
@@ -429,58 +427,6 @@ fun children node {pos, premises, consumed} =
   children_from (avoids node)
     {parent = goal_at node pos, premises = premises,
      consumed = consumed, store = store node}
-
-fun exact_blast_children node {pos, premises, prefixes, consumed} =
-  let
-    val parent = goal_at node pos
-    val parent' =
-      case consumed of
-          NONE => parent
-        | SOME assumption => delete_assumption assumption parent
-    val normalized = map (norm_term (store node)) premises
-
-    fun freshen_bound (bound, (previous, fresh, current_store)) =
-      let
-        val avoids = premise_avoids normalized (avoids node) previous
-        val (variable, next_store) =
-          register_fresh bound avoids current_store
-      in
-        (SOME (HOLset.add (avoids, variable)), variable :: fresh, next_store)
-      end
-
-    fun make_child
-          ((premise, descriptor),
-           (rev_children, rev_rebuilds, avoids, current_store)) =
-      let
-        val bounds =
-          clasetReplay.exact_prefix_bounds descriptor premise
-        val (avoids', reversed, next_store) =
-          List.foldl freshen_bound (avoids, [], current_store) bounds
-        val fresh = List.rev reversed
-        val {assumptions, residual, rebuild} =
-          clasetReplay.split_exact_prefix
-            {descriptor = descriptor, premise = premise, fresh = fresh}
-        val base =
-          {params = if null fresh then #params parent'
-                    else #params parent' @ fresh,
-           asl = #asl parent', w = residual}
-        val child = cons_assumptions assumptions base
-      in
-        (child :: rev_children, rebuild :: rev_rebuilds,
-         avoids', next_store)
-      end
-
-    val _ =
-      if length normalized = length prefixes then ()
-      else
-        raise mk_HOL_ERR "clasetGoal" "exact_blast_children"
-          "premise and prefix-descriptor arities differ"
-    val (rev_children, rev_rebuilds, _, final_store) =
-      List.foldl make_child ([], [], NONE, store node)
-        (ListPair.zip (normalized, prefixes))
-  in
-    (List.rev rev_children, final_store, List.rev rev_rebuilds)
-  end
 
 fun encode_list values =
   List.foldr

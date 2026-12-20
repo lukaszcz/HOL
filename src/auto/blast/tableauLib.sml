@@ -122,7 +122,7 @@ fun run_depths base_cs initial_depth next_depth goal ctxt =
               reconstruction_time = ref Time.zeroTime}
       else NONE
 
-    val reconstruct = blastReconstruct.reconstructWith ctxt cs goal
+    val reconstruct = blastReconstruct.reconstructWith ctxt goal
     val reconstruct =
       case summary of
           NONE => reconstruct
@@ -188,7 +188,7 @@ fun CS_BLAST_DEPTH_RESUMABLE budget base_cs depth goal ctxt =
   let
     val cs = add_blast_selims base_cs
     fun accept proof =
-      case blastReconstruct.reconstructWith ctxt cs goal proof of
+      case blastReconstruct.reconstructWith ctxt goal proof of
           SOME tactic_result => tactic_result
         | NONE => raise blastSearch.PROOF_FAILED
   in

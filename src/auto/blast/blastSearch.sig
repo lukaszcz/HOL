@@ -15,7 +15,10 @@ sig
      vars : var list,
      lim : int}
 
-  (* The steps a search records; blastReconstruct replays them in order.
+  (* A proof's [goal_frees] are the goal's free variables by the names of
+     the Skolems standing for them.
+
+     The steps a search records; blastReconstruct replays them in order.
      Assumption positions count from 1 in the replay goal's assumptions;
      [major] is an elimination's major premise, NONE for introductions. *)
   datatype script_step =
@@ -39,7 +42,8 @@ sig
      depth : int,
      branches_created : int,
      branches_closed : int,
-     choices_pruned : int}
+     choices_pruned : int,
+     goal_frees : (string, Term.term) Redblackmap.dict}
 
   type phase_statistics =
     {emergency_cleanup_assignments : int,
