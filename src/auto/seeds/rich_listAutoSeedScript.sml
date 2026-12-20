@@ -11,15 +11,22 @@ val dest_spec =
 val forward_spec =
   {kind = clasetRules.Forward, safe = false, prio = SOME 10}
 
-(* src/HOL/List.thy analogues, among them [length_filter_le] and
-   [distinct_filter]. *)
-Theorem EVERY_REVERSE_AUTO[iff] = rich_listTheory.EVERY_REVERSE
-Theorem MEM_REPLICATE_AUTO[iff] = rich_listTheory.MEM_REPLICATE
-Theorem REPLICATE_NIL_AUTO[iff] = rich_listTheory.REPLICATE_NIL
+(* src/HOL/List.thy:8215,5001,5031 @ f7e02b7e.  [list_all_rev],
+   [in_set_replicate] and [replicate_empty] are simp.  HOL4 states the
+   count's side of the replicate membership as [0 < n], the form
+   NOT_ZERO_AUTO gives Isabelle's [n ~= 0]. *)
+Theorem EVERY_REVERSE_AUTO[simp] = rich_listTheory.EVERY_REVERSE
+Theorem MEM_REPLICATE_AUTO[simp] = rich_listTheory.MEM_REPLICATE
+Theorem REPLICATE_NIL_AUTO[simp] = rich_listTheory.REPLICATE_NIL
+
+(* src/HOL/List.thy:3042 @ f7e02b7e.  [list_all2_rev] is iff. *)
 Theorem LIST_REL_REVERSE_EQ_AUTO[iff] = rich_listTheory.LIST_REL_REVERSE_EQ
 Theorem APPEND_EQ_APPEND_EQ_AUTO[iff] = rich_listTheory.APPEND_EQ_APPEND_EQ
-Theorem LENGTH_FILTER_LEQ_AUTO[iff] = rich_listTheory.LENGTH_FILTER_LEQ
-Theorem FILTER_ALL_DISTINCT_AUTO[iff] = listTheory.FILTER_ALL_DISTINCT
+
+(* src/HOL/List.thy:1677,3834 @ f7e02b7e.  [length_filter_le] and
+   [distinct_filter] are simp. *)
+Theorem LENGTH_FILTER_LEQ_AUTO[simp] = rich_listTheory.LENGTH_FILTER_LEQ
+Theorem FILTER_ALL_DISTINCT_AUTO[simp] = listTheory.FILTER_ALL_DISTINCT
 
 (* src/HOL/List.thy:2256 @ f7e02b7e.  [drop_drop] is simp there and
    declared to no simpset here; HOL4 states the unconditional equation

@@ -4,9 +4,6 @@ Ancestors
 Libs
   clasetLib clasimpLib
 
-val sintro_spec =
-  {kind = clasetRules.Intro, safe = true, prio = NONE}
-
 (* src/HOL/Map.thy:354-396,565-575,854-931 @ f7e02b7e.
    Isabelle map addition is right-biased, whereas FUNION is left-biased. *)
 Theorem FMAP_AUTO_FUNION_SOME[iff]:
@@ -65,7 +62,8 @@ Proof
   >> MATCH_ACCEPT_TAC alistTheory.ALOOKUP_ALL_DISTINCT_MEM
 QED
 
-Theorem ALOOKUP_EQ_SOME_DISTINCT_AUTO[iff]:
+(* src/HOL/Map.thy:185 @ f7e02b7e.  [map_of_eq_Some_iff] is simp. *)
+Theorem ALOOKUP_EQ_SOME_DISTINCT_AUTO[simp]:
   !association key value.
     ALL_DISTINCT (MAP FST association) ==>
     (ALOOKUP association key = SOME value <=>
@@ -98,14 +96,12 @@ Proof
   >> metis_tac[]
 QED
 
-Theorem FDOM_EQ_EMPTY_AUTO[iff] = finite_mapTheory.FDOM_EQ_EMPTY
+(* src/HOL/Map.thy:565 @ f7e02b7e.  [dom_eq_empty_conv] is simp. *)
+Theorem FDOM_EQ_EMPTY_AUTO[simp] = finite_mapTheory.FDOM_EQ_EMPTY
 Theorem FDOM_EQ_EMPTY_SYM_AUTO[iff] = finite_mapTheory.FDOM_EQ_EMPTY_SYM
 Theorem FEMPTY_SUBMAP_AUTO[iff] = finite_mapTheory.FEMPTY_SUBMAP
 Theorem SUBMAP_ANTISYM_AUTO[iff] = finite_mapTheory.SUBMAP_ANTISYM
 
-val _ =
-  List.app (clasetLib.export_rule sintro_spec)
-    ["finite_map.SUBMAP_FEMPTY", "finite_map.SUBMAP_REFL"]
 
 val _ =
   clasetLib.export_rule

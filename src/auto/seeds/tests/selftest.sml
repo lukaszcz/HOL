@@ -687,6 +687,16 @@ val _ =
                  FINITE {item : 'a | seed_finite_p item /\
                                      seed_finite_q item}``)])
 
+(* src/HOL/String.thy:231 and src/HOL/Finite_Set.thy:730 @ f7e02b7e.
+   Not a corpus entry.  Every set of characters is finite, not only
+   the universe. *)
+val _ =
+  check
+    ("every set of characters is finite",
+     fn () =>
+       closes_within 20 (clasimpLib.CLARSIMP_TAC [])
+         ([], ``FINITE (seed_characters : char set)``))
+
 (* src/HOL/Set.thy:551 @ f7e02b7e.  Neither goal is a corpus entry.
    Without SET_EQUALITY_CASES_AUTO the claset handles a set equality by
    introduction only, so a search that has to read an equality out of

@@ -47,7 +47,10 @@ Theorem IN_INSERT_AUTO[iff] = pred_setTheory.IN_INSERT
 Theorem IN_SING_AUTO[iff] = pred_setTheory.IN_SING
 Theorem EQUAL_SING_AUTO[iff] = pred_setTheory.EQUAL_SING
 Theorem INSERT_EQ_SING_AUTO[iff] = pred_setTheory.INSERT_EQ_SING
-Theorem FORALL_IN_IMAGE_AUTO[iff] = pred_setTheory.FORALL_IN_IMAGE
+
+(* src/HOL/Set.thy:1655 @ f7e02b7e.  [ball_simps]'s image clause is
+   simp. *)
+Theorem FORALL_IN_IMAGE_AUTO[simp] = pred_setTheory.FORALL_IN_IMAGE
 
 Theorem IMAGE_EQ_EMPTY_1_AUTO[iff] =
   GEN_ALL (CONJUNCT1 (SPEC_ALL pred_setTheory.IMAGE_EQ_EMPTY))

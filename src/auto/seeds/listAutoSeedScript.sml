@@ -64,10 +64,11 @@ Theorem LIST_REL_NIL_RIGHT_AUTO[iff] =
 
 Theorem LIST_REL_CONS1_AUTO[iff] = listTheory.LIST_REL_CONS1
 Theorem LIST_REL_CONS2_AUTO[iff] = listTheory.LIST_REL_CONS2
-Theorem EVERY_APPEND_AUTO[iff] = listTheory.EVERY_APPEND
+(* src/HOL/List.thy:8207 @ f7e02b7e.  [list_all_append] is simp. *)
+Theorem EVERY_APPEND_AUTO[simp] = listTheory.EVERY_APPEND
 Theorem EVERY_MEM_AUTO[iff] = listTheory.EVERY_MEM
 
-(* src/HOL/List.thy:1351 @ f7e02b7e.  [set_filter] reads a membership in
+(* src/HOL/List.thy:1378 @ f7e02b7e.  [set_filter], simp, reads a membership in
    a filtered list as the membership in the list and then the predicate;
    HOL4's MEM_FILTER states the predicate first.  A goal translated from
    the source states its own comprehensions the source's way round, so
@@ -75,7 +76,7 @@ Theorem EVERY_MEM_AUTO[iff] = listTheory.EVERY_MEM
    opposite orders -- which neither system's simplifier closes, both
    declaring associativity of the conjunction and not commutativity.
    The seed states the source's orientation. *)
-Theorem MEM_FILTER_AUTO[iff]:
+Theorem MEM_FILTER_AUTO[simp]:
   !P L x. MEM x (FILTER P L) <=> MEM x L /\ P x
 Proof
   metis_tac [listTheory.MEM_FILTER]
@@ -392,8 +393,10 @@ Theorem takeWhile_APPEND_dropWhile_AUTO[simp] =
 Theorem dropWhile_APPEND_EVERY_AUTO[simp] = listTheory.dropWhile_APPEND_EVERY
 Theorem dropWhile_APPEND_EXISTS_AUTO[simp] = listTheory.dropWhile_APPEND_EXISTS
 
-Theorem takeWhile_id_AUTO[iff] = listTheory.takeWhile_id
-Theorem dropWhile_eq_nil_AUTO[iff] = listTheory.dropWhile_eq_nil
+(* src/HOL/List.thy:2599,2603 @ f7e02b7e.  [takeWhile_eq_all_conv] and
+   [dropWhile_eq_Nil_conv] are simp. *)
+Theorem takeWhile_id_AUTO[simp] = listTheory.takeWhile_id
+Theorem dropWhile_eq_nil_AUTO[simp] = listTheory.dropWhile_eq_nil
 
 (* src/HOL/List.thy:2559 @ f7e02b7e.  [set_takeWhileD] reads a member of
    a takeWhile as a member of the list that satisfies the predicate, and
