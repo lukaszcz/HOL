@@ -776,35 +776,41 @@ val _ =
          [([], ``(left : 'a set) UNION right = {} ==> left = {}``),
           ([], ``(left : 'a set) INTER right = left ==> left SUBSET right``)])
 
-(* The subgoal of src/HOL/Set.thy:785 [subset_insert_iff] @ f7e02b7e
-   that auto hands its tableau.  Isabelle's Blast.depth_tac 4 reports
-   "Closed: 39 tried: 31" on it, and blast_tac, deepening from 0, closes
-   it at depth 1 with "Closed: 4 tried: 3": its first instance of
-   [subsetCE] is the wrong member.  The memberships on the branch are
+(* A subgoal of src/HOL/Set.thy:785 [subset_insert_iff] @ f7e02b7e,
+   with the premises in the order [x ~: B; x : A; A - {y} <= B; y : A],
+   which a HOL goal lists the newest first.  Isabelle's Blast.depth_tac
+   4 reports "Closed: 39 tried: 31" on it, and blast_tac, deepening from
+   0, closes it at depth 1 with "Closed: 4 tried: 3": its first instance
+   of [subsetCE] is the wrong member.  The memberships on the branch are
    literals, since no rule's major premise meets a membership in a set
    the goal fixes; were they deferred for such a rule, the right member
-   would be the only literal and the search would differ. *)
+   would be the only literal and the search would differ.  Auto hands
+   its tableau the premises in the opposite order, and there Isabelle's
+   blast reports "Closed: 3 tried: 3"; a search that took the newest
+   assumption first would explore the large tree there instead. *)
 val _ =
   check
     ("a membership search explores the branches Isabelle explores",
      fn () =>
        let
-         val goal =
-           ([``~((x:'a) IN B)``, ``(x:'a) IN A``,
-             ``(A DIFF {y}) SUBSET (B:'a set)``, ``(y:'a) IN A``],
-            ``(x:'a) = y``)
-         fun counts depth =
+         val premises =
+           [``~((x:'a) IN B)``, ``(x:'a) IN A``,
+            ``(A DIFF {y}) SUBSET (B:'a set)``, ``(y:'a) IN A``]
+         fun counts depth assumptions =
            let
              val statistics =
                #statistics
                  (blastSearch.searchGoalForReplay (Context.snapshot ())
                     (searchBudget.unbounded ()) (clasetLib.the_claset ())
-                    depth goal (fn proof => proof))
+                    depth (assumptions, ``(x:'a) = y``)
+                    (fn proof => proof))
            in
              (#branches_created statistics, #branches_closed statistics)
            end
        in
-         counts 4 = (31, 39) andalso counts 1 = (3, 4)
+         counts 4 (rev premises) = (31, 39) andalso
+         counts 1 (rev premises) = (3, 4) andalso
+         counts 4 premises = (3, 3)
        end)
 
 (* A set former reached in the middle of a search is read the way the

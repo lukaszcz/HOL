@@ -39,7 +39,8 @@ sig
   val fromGoalTerm : hol_term -> pterm
   (* The goal's free variables are translated once per search, to
      Skolems no rule copy renames: a rule whose hypotheses fix one meets
-     it as the same term, in any premise or conclusion. *)
+     it as the same term, in any premise or conclusion.  The goal comes
+     first, then the assumptions the oldest first. *)
   val initialBranch : cache -> goal -> pterm list
   val initialBranchMeasured :
     (unit -> unit) -> cache -> goal -> pterm list

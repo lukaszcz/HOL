@@ -312,8 +312,11 @@ fun initSearchBranchWith checkpoint addVars fresh (formulas, lim) :
     val (tracked, assumptions) = make formulas
     val vars = addVars (formulas, [])
   in
+    (* The queue takes a goal's assumptions the oldest first, as
+       [blastRule.initialBranch] lists them; the model, which recorded
+       positions refer to, keeps the goal's own order. *)
     {pairs = [(map (fn formula => (formula, true)) tracked, [])],
-     lits = [], vars = vars, lim = lim, assumptions = assumptions}
+     lits = [], vars = vars, lim = lim, assumptions = List.rev assumptions}
   end
 
 fun initSearchBranch fresh arguments =

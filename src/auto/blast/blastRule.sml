@@ -421,10 +421,14 @@ fun initialBranchMeasured checkpoint
          term_map = goal_terms, fixed = no_fixed}
     val _ = checkpoint ()
     val conclusion' = from (crossed conclusion)
+    (* Isabelle's blast queues a subgoal's premises in order, the oldest
+       first (blast.ML:1259, 1274); a HOL goal lists its assumptions the
+       newest first. *)
     val formulas =
       mkGoal conclusion' ::
-        mapMeasured checkpoint (fn formula => from (crossed formula))
-          assumptions
+        List.rev
+          (mapMeasured checkpoint (fn formula => from (crossed formula))
+             assumptions)
   in
     goal_skolems :=
       Redblackmap.foldl

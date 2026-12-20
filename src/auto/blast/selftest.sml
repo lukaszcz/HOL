@@ -2903,7 +2903,7 @@ val _ =
          val equality =
            #statistics
              (measured clasetLib.empty_cs 0
-                ([mk_eq (x, y), mk_comb (pred, x)],
+                ([mk_comb (pred, x), mk_eq (x, y)],
                  mk_comb (pred, y)))
          val unsafe =
            #statistics
@@ -3416,7 +3416,8 @@ val _ =
              (Context.snapshot ()) clasetLib.empty_cs 0 goal accept
        in
          Option.isSome result andalso
-         rev (!views) = [["assume:1"], ["assume:2"]]
+         (* The oldest assumption, the last in the goal, is tried first. *)
+         rev (!views) = [["assume:2"], ["assume:1"]]
        end)
 
 val _ =
@@ -3576,8 +3577,8 @@ val _ =
            (clasetLib.the_claset ()) 0 goal of
              SOME (proof, ([], validation)) =>
                selector_view proof =
-                 ["safe:1", "safe:2", "contr:1:2", "assume:1", "safe:2",
-                  "safe:3", "contr:1:3", "assume:1", "assume:1"] andalso
+                 ["safe:3", "safe:3", "safe:3", "contr:2:1", "contr:3:1",
+                  "assume:1", "assume:1"] andalso
                #branches_created proof > 1 andalso
                (ignore (validation []); true)
            | _ => false
@@ -3843,9 +3844,9 @@ val _ =
        in
          not (Option.isSome
            (try_goal
-             (Context.snapshot ()) cs 1 ([allp, allq], qb))) andalso
+             (Context.snapshot ()) cs 1 ([allq, allp], qb))) andalso
          (case try_goal
-                 (Context.snapshot ()) cs 2 ([allp, allq], qb) of
+                 (Context.snapshot ()) cs 2 ([allq, allp], qb) of
               SOME proof =>
                 #depth proof = 2 andalso
                 length (List.filter isUnsafe (#script proof)) = 2
@@ -4110,7 +4111,7 @@ val _ =
                  val corrupted = corrupt proof
                  val exact_script =
                    case #script proof of
-                       [blastSearch.CloseAssume {assumption = 2}] => true
+                       [blastSearch.CloseAssume {assumption = 3}] => true
                      | _ => false
                  val original = reconstruct
                                   (Context.snapshot ())
@@ -4150,8 +4151,8 @@ val _ =
                  not (Option.isSome reentered) andalso
                  !reentry_attempts = 4 andalso
                  rev (!reentry_views) =
-                   [["assume:2"], ["assume:3"],
-                    ["assume:2"], ["assume:3"]]
+                   [["assume:3"], ["assume:2"],
+                    ["assume:3"], ["assume:2"]]
                end
            | NONE => false
        end)
@@ -4485,7 +4486,7 @@ val _ =
          val affected =
            mk_conj (mk_comb (p, x), mk_comb (q, y))
          val goal =
-           ([mk_eq (x, y), unchanged, affected], mk_comb (p, y))
+           ([affected, unchanged, mk_eq (x, y)], mk_comb (p, y))
          val cs =
            clasetLib.add_selims
              [("andE", CONJ_ELIM_THM)] clasetLib.empty_cs
@@ -4494,12 +4495,12 @@ val _ =
              SOME (proof, ([], validation)) =>
                has_step
                  (fn blastSearch.HypSubst
-                       {equality = 1, changed = [false, true], ...} => true
+                       {equality = 3, changed = [true, false], ...} => true
                    | _ => false)
                  proof andalso
                (case #script proof of
                     blastSearch.HypSubst
-                      {equality = 1, changed = [false, true], ...} :: _ =>
+                      {equality = 3, changed = [true, false], ...} :: _ =>
                       true
                   | _ => false) andalso
                (ignore (validation []); true)
