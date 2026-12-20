@@ -308,7 +308,7 @@ fun relation tm =
                       end))
 
 (* The relation a term states, with its negation, if it is one the
-   procedure reads.  This looks at the term's head alone. *)
+   procedure reads. *)
 fun stated_relation tm =
   let
     val (negated, body) =
@@ -340,15 +340,32 @@ fun decompose_relation (negated, rel, lhs, rhs, instance) =
        negated = negated'}
   end
 
+(* Whether a term could state a relation, by its head alone: a possibly
+   negated constant or variable applied to two arguments (an instance's
+   destructors may read either).  Which relation it states, if any,
+   takes its type and the instance's destructors. *)
+fun relation_shaped tm =
+  let
+    val body =
+      case Lib.total boolSyntax.dest_neg tm of
+          SOME inner => inner
+        | NONE => tm
+  in
+    Term.is_comb body andalso Term.is_comb (Term.rator body) andalso
+    let val head = Term.rator (Term.rator body)
+    in Term.is_const head orelse Term.is_var head end
+  end
+
 (* Decomposing a term is a pure function of it and of the instance and
    injection registries, and one decision asks for the same terms
    several times over: the result cache in linarithLib screens the goal
    with is_relevant and reads the atoms of the goal and of every context
    theorem, and the procedure behind it screens the goal again.  So the
-   decompositions are remembered, keyed on the registry generation
-   through linarithData.memo.  Most terms offered are no relation at
-   all, and their head says so for less than a lookup among large terms
-   costs, so only a relation is looked up.
+   answers are remembered, keyed on the registry generation through
+   linarithData.memo, a term that states no relation the procedure reads
+   included.  Most terms offered have no relation's shape at all, which
+   their head says for less than a lookup among large terms costs, so
+   only a relation's shape is looked up.
 
    The table is bounded because this sits under the simplifier and is
    offered every boolean subterm of every simplification; it is meant
@@ -361,28 +378,27 @@ val memo_capacity = 2000
 val decomp_table =
   linarithData.memo
     (fn () =>
-      ref (Termtab.empty : linarithSolve.decomp Termtab.table))
+      ref (Termtab.empty : linarithSolve.decomp option Termtab.table))
 
 fun decomp tm =
-  case stated_relation tm of
-      NONE => NONE
-    | SOME stated =>
-        let
-          val table = decomp_table ()
-        in
-          case Termtab.lookup (!table) tm of
-              SOME answer => SOME answer
-            | NONE =>
-                let
-                  val answer = decompose_relation stated
-                  val kept =
-                    if Termtab.size (!table) < memo_capacity then !table
-                    else Termtab.empty
-                in
-                  table := Termtab.update (tm, answer) kept;
-                  SOME answer
-                end
-        end
+  if not (relation_shaped tm) then NONE
+  else
+    let
+      val table = decomp_table ()
+    in
+      case Termtab.lookup (!table) tm of
+          SOME answer => answer
+        | NONE =>
+            let
+              val answer = Option.map decompose_relation (stated_relation tm)
+              val kept =
+                if Termtab.size (!table) < memo_capacity then !table
+                else Termtab.empty
+            in
+              table := Termtab.update (tm, answer) kept;
+              answer
+            end
+    end
 
 fun is_nonnegative tm =
   case linarithData.instance_for (Term.type_of tm) of
