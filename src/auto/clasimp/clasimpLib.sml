@@ -957,19 +957,87 @@ fun remove_present_frags names ss =
    bottom-up layer added; the core keeps whatever linear-arithmetic
    procedures srw_ss itself carries.  Any other simpset's base is its own
    strip, memoised for the most recent simpset.  The base is delayed, so
-   that a cache hit forces no strip.  The strip returns its argument
-   where it has none. *)
-type view_base = simpLib.simpset Susp.susp
+   that a cache hit forces no strip.
 
-fun strip_view_procedures ss =
-  remove_present_frags [linarithLib.linarith_fragment_name] ss
-  |> simpLib.remove_solver linarithLib.linarith_solver_name
+   simpLib gives a decision procedure, relational ones included, the
+   rewrites of every fragment added after it as context.  A base installs
+   its procedure fragments (named fragments that carry such procedures,
+   and congruence rules at most, but no rewrite or conversion) after
+   everything else, so they see no rewrite of the simpset: views depend
+   on its rewrites only through the terms the derivation visits, which
+   an entry's footprint records, so a change of rewrites makes stale
+   only the entries whose footprint it reaches.  A base is kept as its
+   [core], the stripped simpset without the procedure fragments, and
+   the [derivation] simpset, the core with them added back in their
+   order. *)
+type view_base = {core : simpLib.simpset, derivation : simpLib.simpset}
 
-val view_derivation_simpset =
+fun is_procedure_fragment fragment =
+  let val {dprocs, rewrs, convs, ac, filter, relsimps, has_extensions, ...} =
+        simpLib.dest_ssfrag fragment
+  in
+    not (null dprocs andalso null relsimps) andalso null rewrs andalso
+    null convs andalso null ac andalso not (Option.isSome filter) andalso
+    not has_extensions
+  end
+
+fun procedure_names ss =
+  List.mapPartial
+    (fn fragment =>
+       if is_procedure_fragment fragment then simpLib.frag_name fragment
+       else NONE)
+    (simpLib.ssfrags_of ss)
+
+(* The fragments the core leaves out, most recent first.  A name is left
+   out with every fragment it names, so each of those comes back. *)
+fun base_procedures names derivation =
+  List.filter
+    (fn fragment =>
+       case simpLib.frag_name fragment of
+           SOME name => Lib.mem name names
+         | NONE => false)
+    (simpLib.ssfrags_of derivation)
+
+fun strip_view_procedures ss : view_base =
+  let
+    val names = List.filter
+      (fn name => name <> linarithLib.linarith_fragment_name)
+      (procedure_names ss)
+    val core =
+      remove_present_frags (linarithLib.linarith_fragment_name :: names) ss
+      |> simpLib.remove_solver linarithLib.linarith_solver_name
+  in
+    {core = core,
+     derivation = List.foldr (fn (fragment, ss) => simpLib.++ (ss, fragment))
+       core (base_procedures names ss)}
+  end
+
+val view_derivation_base =
   memoUtil.keyed_memo (Lib.curry Portable.pointer_eq) strip_view_procedures
 
-fun stripped_view_base ss : view_base =
-  Susp.delay (fn () => view_derivation_simpset ss)
+fun view_derivation_simpset ss = #derivation (view_derivation_base ss)
+
+fun stripped_view_base ss : view_base Susp.susp =
+  Susp.delay (fn () => view_derivation_base ss)
+
+(* The base with a layer added on top of its derivation simpset; the
+   layer must be procedure fragments alone, which the core leaves out. *)
+fun layered_view_base add ({core, derivation} : view_base) : view_base =
+  {core = core, derivation = add derivation}
+
+(* Whether views derived from two bases may differ beyond what changed
+   among their rewrites and keyed conversions ([keys]). *)
+fun view_base_changes (old : view_base, new : view_base) =
+  let
+    val changes = simpLib.rewrite_context_changes (#core old, #core new)
+    fun procedures ({derivation, ...} : view_base) =
+      List.filter is_procedure_fragment (simpLib.ssfrags_of derivation)
+  in
+    {keys = #keys changes,
+     rebuild = #rebuild changes orelse
+       not (ListPair.allEq Portable.pointer_eq
+              (procedures old, procedures new))}
+  end
 
 (* The private allowance of a view (RESOURCE_BUDGETS.md): each source
    may spend [view_allowance_steps] normalization steps, each also charged
@@ -1135,11 +1203,13 @@ fun supplied_view_associations entries = List.mapPartial
 
 type source_set = simpLib.rewrite_source HOLset.set
 type source_index = (simpLib.rewrite_source,lhs_view_entry) Binarymap.dict
-type dependency_index = (KernelSig.kernelid,source_set) Binarymap.dict
+(* The footprint terms of the entries, by head constant. *)
+type dependency_index =
+  (KernelSig.kernelid,(term * simpLib.rewrite_source) list) Binarymap.dict
 type converse_rewriter = simpLib.rewrite_source * conv Susp.susp option
 type rewrite_pattern_index = (converse_rewriter * hol_type) Net.net
 datatype lhs_view_table = LHSViewTable of
-  {simpset : simpLib.simpset, base : view_base,
+  {simpset : simpLib.simpset, base : view_base Susp.susp,
    sources : simpLib.rewrite_source list, entries : lhs_view_entry list,
    index : source_index Susp.susp,
    heads : dependency_index Susp.susp,
@@ -1225,28 +1295,81 @@ fun table_dependency_index entries =
     fun entry (entry : lhs_view_entry,heads) =
       let
         val origin = #origin entry
-        fun add tm found =
+        fun add (tm,found) =
           case Lib.total Term.dest_thy_constid (fst (strip_comb tm)) of
               NONE => found
             | SOME {Name,...} =>
-                let
-                  val previous = Option.getOpt
-                    (Binarymap.peek (found,Name),no_sources)
-                in Binarymap.insert (found,Name,HOLset.add (previous,origin))
-                end
+                Binarymap.insert (found,Name,(tm,origin) ::
+                  Option.getOpt (Binarymap.peek (found,Name),[]))
       in
-        List.foldl (fn (tm,index) => add tm index) heads (#footprint entry)
+        List.foldl add heads (#footprint entry)
       end
   in
     List.foldl entry
       (Binarymap.mkDict KernelSig.id_compare) entries
   end
 
+(* Pairs each source of [added] with a source of [removed] that has the
+   same name and theorem, where there is one; returns the unpaired ones
+   of each and the pairs (added source, removed source).  A fragment
+   added again gives its rewrites new handles, and a rewrite that only
+   moved changes nothing a view depends on. *)
+fun pair_moved_sources added removed =
+  let
+    fun content_key source =
+      let val (name,theorem) = simpLib.source_rewrite source
+      in (name,concl theorem) end
+    fun same_hypotheses (a,b) =
+      HOLset.equal (hypset (#2 (simpLib.source_rewrite a)),
+                    hypset (#2 (simpLib.source_rewrite b)))
+    val key_compare = Lib.pair_compare
+      (Portable.option_compare (fn (a : KernelSig.kernelname,b) =>
+         Lib.pair_compare (String.compare,String.compare)
+           ((#Thy a,#Name a),(#Thy b,#Name b))),
+       Term.compare)
+    val waiting = ref (List.foldl
+      (fn (source,index) =>
+        let val key = content_key source
+        in
+          Binarymap.insert (index,key,source ::
+            Option.getOpt (Binarymap.peek (index,key),[]))
+        end)
+      (Binarymap.mkDict key_compare) (rev removed))
+    fun take source =
+      let val key = content_key source
+      in
+        case Binarymap.peek (!waiting,key) of
+            NONE => NONE
+          | SOME candidates =>
+              case Lib.total (Lib.pluck
+                     (fn old => same_hypotheses (source,old)))
+                     candidates of
+                  NONE => NONE
+                | SOME (old,rest) =>
+                    (waiting := Binarymap.insert (!waiting,key,rest);
+                     SOME old)
+      end
+    val (unpaired,moved) = List.foldr
+      (fn (source,(unpaired,moved)) =>
+        case take source of
+            NONE => (source::unpaired,moved)
+          | SOME old => (unpaired,(source,old)::moved))
+      ([],[]) added
+    val paired = List.foldl
+      (fn ((_,old),set) => HOLset.add (set,old)) no_sources moved
+  in
+    (unpaired,
+     List.filter (fn source => not (HOLset.member (paired,source))) removed,
+     moved)
+  end
+
 (* A table for [ss] that reuses [previous]'s entries for the sources whose
-   footprint no changed rewrite key reaches.  A context-sensitive simpset
-   (decision procedures, solvers, a subgoaler) is rederived whole on any
-   change, since their answers may depend on any context theorem; so is
-   one whose abstraction positions changed. *)
+   footprint no changed rewrite key reaches: a key reaches a footprint
+   term the simplifier's net would try it on.  A new source paired with
+   one the predecessor lost ([pair_moved_sources]) keeps that source's
+   entry and is no change.  A table is rederived whole when its base
+   changed otherwise ([view_base_changes]) or its abstraction positions
+   changed. *)
 fun update_lhs_view_table_with_positions caller_charge previous base ss
       positions =
   let
@@ -1266,28 +1389,40 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
         | SOME entry =>
             if simpLib.same_rewrite_source (source,#origin entry)
             then SOME entry else NONE
+    (* NONE when a key has no constant head: it reaches every term. *)
     fun affected heads keys =
       let
-        fun add ((_,pattern),found) =
-          case Lib.total Term.dest_thy_constid (fst (strip_comb pattern)) of
-              NONE => NONE
-            | SOME {Name,...} =>
-                Option.map
-                  (fn selected => HOLset.union
-                    (selected,Option.getOpt (Binarymap.peek (heads,Name),
-                                             no_sources))) found
-        fun fold [] found = found
-          | fold _ NONE = NONE
-          | fold (pattern::rest) found = fold rest (add (pattern,found))
-      in fold keys (SOME no_sources) end
-    val (old_index,dirty,rebuild) =
+        val net = List.foldl
+          (fn ((fixed,pattern),net) => Ho_Net.enter (fixed,pattern,()) net)
+          Ho_Net.empty keys
+        fun reached ((tm,origin),found) =
+          if HOLset.member (found,origin) orelse
+             null (Ho_Net.lookup tm net)
+          then found
+          else HOLset.add (found,origin)
+        fun add ((_,pattern),SOME (names,found)) =
+              (case Lib.total Term.dest_thy_constid
+                      (fst (strip_comb pattern)) of
+                   NONE => NONE
+                 | SOME {Name,...} =>
+                     if Lib.mem Name names then SOME (names,found)
+                     else
+                       SOME (Name::names,
+                             List.foldl reached found
+                               (Option.getOpt
+                                  (Binarymap.peek (heads,Name),[]))))
+          | add (_,NONE) = NONE
+      in
+        Option.map #2 (List.foldl add (SOME ([],no_sources)) keys)
+      end
+    val (old_index,dirty,moved,rebuild) =
       case previous of
-          NONE => (Binarymap.mkDict source_compare,NONE,true)
+          NONE => (Binarymap.mkDict source_compare,NONE,[],true)
         | SOME (LHSViewTable old) =>
             let
               val index = Susp.force (#index old)
-              val context = simpLib.rewrite_context_changes
-                (Susp.force (#base old),Susp.force base)
+              val context =
+                view_base_changes (Susp.force (#base old),Susp.force base)
               (* Append-mostly inventories share their unchanged suffix. *)
               fun additions remaining added =
                 if Portable.pointer_eq (remaining,#sources old) then
@@ -1295,8 +1430,9 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
                 else case remaining of
                          [] => NONE
                        | source::rest => additions rest (source::added)
-              val (added,removed) =
-                case additions sources [] of
+              val (added,removed,moved) =
+                (fn (added,removed) => pair_moved_sources added removed)
+                (case additions sources [] of
                     SOME added =>
                       (* A shared suffix still has the last entry at
                          each old origin, including repeated origins. *)
@@ -1322,29 +1458,35 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
                                   not (simpLib.same_rewrite_source
                                     (source,current)))
                           (#sources old)
-                      in (added,removed) end
+                      in (added,removed) end)
               val keys = map key (added @ removed) @ #keys context
               val full = #rebuild context orelse
-                not (HOLset.equal (#positions old,positions)) orelse
-                (#context_sensitive context andalso
-                 not (null added andalso null removed andalso null keys))
+                not (HOLset.equal (#positions old,positions))
               val selected =
                 if full then NONE
                 else if null keys then SOME no_sources
                 else affected (Susp.force (#heads old)) keys
             in
-              (index,selected,full orelse not (Option.isSome selected))
+              (index,selected,moved,full orelse not (Option.isSome selected))
             end
+    val moved_from = List.foldl
+      (fn ((source,old),map) => Binarymap.insert (map,source,old))
+      (Binarymap.mkDict source_compare) moved
     fun reusable source =
       case dirty of
           NONE => NONE
         | SOME found =>
-            if HOLset.member (found,source) then NONE
-            else retained old_index source
+            let
+              val origin = Option.getOpt
+                (Binarymap.peek (moved_from,source),source)
+            in
+              if HOLset.member (found,origin) then NONE
+              else retained old_index origin
+            end
     val derived = ref 0
     val derive = Susp.delay (fn () =>
-      prepare_lhs_view_derivation_with_positions charge (Susp.force base)
-        positions)
+      prepare_lhs_view_derivation_with_positions charge
+        (#derivation (Susp.force base)) positions)
     fun obtain source =
       case reusable source of
           NONE =>
@@ -1399,15 +1541,12 @@ fun make_lhs_view_cache_of_base caller_charge =
            conversions or decision procedures differ. Break that tie by
            actual context changes before choosing a predecessor. *)
         fun context_rank table =
-          let val changes = simpLib.rewrite_context_changes
-                (base_of table,Susp.force base)
+          let val changes =
+                view_base_changes (base_of table,Susp.force base)
           in
-            (if #rebuild changes then 1 else 0,
-             (if #context_sensitive changes then 1 else 0,
-              length (#keys changes)))
+            (if #rebuild changes then 1 else 0,length (#keys changes))
           end
-        val rank_compare = Lib.pair_compare
-          (Int.compare,Lib.pair_compare (Int.compare,Int.compare))
+        val rank_compare = Lib.pair_compare (Int.compare,Int.compare)
         (* Only ties need context inspection, and one table can win many. *)
         val ranked = map
           (fn table => (table, Susp.delay (fn () => context_rank table)))
@@ -1822,8 +1961,13 @@ fun make_supplied_view_cache_core () =
                 val base =
                   if Portable.pointer_eq (ss,#simpset table) then #base table
                   else Susp.delay (fn () =>
-                    simpLib.suspend_rewrite_sources
-                      (HOLset.listItems suspended) (Susp.force (#base table)))
+                    let
+                      val {core,derivation} = Susp.force (#base table)
+                      val suspend = simpLib.suspend_rewrite_sources
+                        (HOLset.listItems suspended)
+                    in
+                      {core = suspend core,derivation = suspend derivation}
+                    end)
                 val next = update_lhs_view_table_with_positions
                   (fn () => ()) (SOME ambient) base ss
                   (HOLset.union (positions,supplied))
@@ -1906,7 +2050,7 @@ fun make_supplied_view_cache_core () =
                 "ambient table has another abstraction policy"
         val derive = Susp.delay (fn () =>
           prepare_lhs_view_derivation_with_positions charge
-            (Susp.force (#base working)) positions)
+            (#derivation (Susp.force (#base working))) positions)
         val derived = ref 0
         val memoized = ref 0
         fun one (theorem,sources) =
@@ -2170,7 +2314,7 @@ val clasimp_value_of_srw =
        let
          val core = Susp.delay (fn () => add (#1 (Susp.force derived)))
          val base = Susp.delay (fn () =>
-           add (Susp.force (#2 (Susp.force derived))))
+           layered_view_base add (Susp.force (#2 (Susp.force derived))))
        in
          memoUtil.bounded_memo 4 (Lib.list_eq (Lib.curry Portable.pointer_eq))
            (derive_clasimp_value core base)
@@ -2181,7 +2325,9 @@ val {get = _, get_of = clasimp_derived_of} =
     (fn ss => fn _ => clasimp_value_of_srw ss)
     (fn _ => {full = simpLib.empty_ss, positions = no_positions,
               working = owned_working_simpset
-                          (Susp.delay (fn () => simpLib.empty_ss))
+                          (Susp.delay (fn () =>
+                             {core = simpLib.empty_ss,
+                              derivation = simpLib.empty_ss}))
                           simpLib.empty_ss})
 
 val selected_default = ref (NONE : working_simpset option)

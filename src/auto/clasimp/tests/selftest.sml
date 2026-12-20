@@ -5150,6 +5150,31 @@ fun lhs_cache_fixture () =
           (named "cache_unrelated" unrelated opaque_ss)
         val opaque_rebuilt = not (has_view opaque_initial) andalso
           has_view opaque_added andalso #rebuild (stats opaque_added)
+        (* A named procedure fragment is installed after the rewrites in
+           the view base, so it does not see them: the unrelated rewrite
+           neither gives a view nor makes the table stale. *)
+        val context_ss = named "cache_source" original
+          (simpLib.++ (simpLib.empty_ss,simpLib.name_ss "cache_context"
+                                          (simpLib.dproc_ss decision)))
+        val context_initial = checked context_ss
+        val context_added = checked
+          (named "cache_unrelated" unrelated context_ss)
+        val context_reused = not (has_view context_initial) andalso
+          not (has_view context_added) andalso
+          not (#rebuild (stats context_added)) andalso
+          #derived (stats context_added) = 1
+        (* A fragment added again gives its rewrites new handles; the
+           entries of the same rewrites are kept. *)
+        val readded_get = clasimpLib.make_lhs_view_cache (fn () => ())
+        val _ = readded_get reducing
+        val readded_ss = named "cache_reduce" reducer bare
+        val readded = readded_get readded_ss
+        val readded_reused = has_view readded andalso
+          #derived (stats readded) = 0 andalso
+          #reused (stats readded) = 2 andalso
+          ListPair.allEq same_entry
+            (clasimpLib.lhs_view_table_entries readded,
+             clasimpLib.derive_lhs_view_entries (fn () => ()) readded_ss)
         fun source_named ss prefix = valOf (List.find
           (fn source => Option.getOpt
             (Option.map (String.isPrefix prefix o #Name)
@@ -5175,7 +5200,8 @@ fun lhs_cache_fixture () =
            rejected_removal,filter_removed,failed_condition,condition_removal,
            keyed_update,keyed_removal,keyless_rebuild,strategy_rebuild,
            memo_hit,
-           opaque_rebuilt,evicted,wildcard_rebuild,empty_reused,ac_rebuilt,
+           opaque_rebuilt,context_reused,readded_reused,evicted,
+           wildcard_rebuild,empty_reused,ac_rebuilt,
            congruence_rebuilt,abstraction_rebuilt,recovery,recovery_hit,
            suspended_reducer,suspended_rejection,suspended_context]
         val _ = print ("CACHE_RESULTS " ^
