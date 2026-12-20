@@ -744,6 +744,14 @@ lowers maps and application to nested Array/select.  Both dialects
 eta-expand partially applied ranked constants whose omission would lose a
 built-in's semantics.
 
+On the natural-to-integer preprocessing path, saturated opaque constant
+applications can still take natural-valued arguments. Preprocessing uses
+the existing integer-image theorems to express residual natural addition,
+subtraction, multiplication, division and modulus in these positions as
+`Num` of the corresponding integer expression. It preserves saturated
+subtraction and the HOL zero-divisor cases. If the conversion applies,
+literal natural arguments in the same positions use the same representation.
+
 The Z3 lowering is part of the trusted translation surface.  SMT-LIB 2.7
 section 3.9 interprets map sorts as total maps, so a map `A -> B` and an
 extensional Z3 `Array A B` have the same application and equality behavior:

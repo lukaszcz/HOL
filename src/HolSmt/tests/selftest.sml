@@ -366,6 +366,18 @@ val _ = bossLib.Hol_datatype `smt_light = SmtRed | SmtAmber | SmtGreen`
 
 val _ = new_constant ("smtlib_ho_rank2", ``:int -> bool -> int``)
 
+val _ = new_constant ("residual_nat_uf", ``:num -> num``)
+
+fun residual_num_test configured name tactic =
+  Lib.with_flag (SolverSpec.timeout_milliseconds, 2500)
+    (mk_test_fun configured (expect_thm true) name
+       (REPEAT (GEN_TAC ORELSE DISCH_TAC) THEN tactic))
+
+val residual_num_tests =
+  [residual_num_test (Z3.is_configured ()) "Z3 residual num" HolSmtLib.Z3_TAC,
+   residual_num_test (CVC.is_configured ()) "cvc5 residual num" HolSmtLib.CVC_TAC]
+
+
 in
 
 (*****************************************************************************)
@@ -373,6 +385,27 @@ in
 (*****************************************************************************)
 
   val tests = [
+    (* Arithmetic in an opaque constant's argument retains its meaning. *)
+    (``!n m. m <= n ==> residual_nat_uf (n - m + m) = residual_nat_uf n``,
+      residual_num_tests),
+    (``!n m. residual_nat_uf (n * m) = residual_nat_uf (m * n)``,
+      residual_num_tests),
+    (``!n. residual_nat_uf ((n + n) DIV 2) = residual_nat_uf n``,
+      residual_num_tests),
+    (``!n. residual_nat_uf ((n + n) MOD 2) = residual_nat_uf 0``,
+      residual_num_tests),
+    (``!n m. n < m ==> residual_nat_uf (n - m) = residual_nat_uf 0``,
+      residual_num_tests),
+    (``!n m. m = 0 ==> residual_nat_uf (n DIV m) = residual_nat_uf 0``,
+      residual_num_tests),
+    (``!n m. m = 0 ==> residual_nat_uf (n MOD m) = residual_nat_uf n``,
+      residual_num_tests),
+    (``!n m. m <= n ==>
+       residual_nat_uf (residual_nat_uf (n - m + m) + 1) =
+       residual_nat_uf (residual_nat_uf n + 1)``, residual_num_tests),
+    (``!n. (!m. m <= n ==> residual_nat_uf (n - m + m) = residual_nat_uf n) /\ T``,
+      residual_num_tests),
+
 
     (``(~P (s:'a) \/ ((x:'b) = y)) ==> P s ==> (y = x)``,
       [thm_CVCp]),

@@ -1,0 +1,92 @@
+(* Copyright (c) 2026 The HOL4 contributors. *)
+
+structure SmtLib_ResidualNum :> SmtLib_ResidualNum =
+struct
+  open Conv
+
+  val image_rules =
+    let
+      fun index th =
+        let
+          val lhs = boolSyntax.lhs (#2 (boolSyntax.strip_forall (Thm.concl th)))
+          val (head, _) = boolSyntax.strip_comb (intSyntax.dest_injected lhs)
+        in (head, REWR_CONV th) end
+    in List.map index SmtLib_NumericStock.residual_image_rewrites end
+
+  fun image_rule tm =
+    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) then
+      let val head = Term.rator (Term.rator tm)
+      in
+        Option.map #2 (List.find (fn (op_tm, _) =>
+          Library.same_const op_tm head) image_rules)
+      end
+    else NONE
+
+  fun descend conv tm =
+    if Term.is_comb tm then COMB_CONV conv tm
+    else if Term.is_abs tm then ABS_CONV conv tm
+    else raise UNCHANGED
+
+  fun new_memo () =
+    SmtPointerTable.new
+      {hint = SmtReplayImport.pointer_code 4, initial = 31, plateau = 4093}
+
+  fun for_goal opaque roots =
+    let
+      fun arguments pick tm =
+        if Term.is_comb tm then
+          let val application as (_, args) = boolSyntax.strip_comb tm
+          in
+            if List.exists pick args andalso opaque application then SOME application
+            else NONE
+          end
+        else NONE
+      fun supported tm = Option.isSome (image_rule tm)
+      fun needs_conversion tm = supported tm orelse numSyntax.is_numeral tm
+      val active = List.exists (Library.exists_shared_subterm
+        (Option.isSome o arguments supported)) roots
+    in
+      if not active then NONE
+      else
+        let
+          val image_memo = new_memo ()
+          val conversion_memo = new_memo ()
+          val num_image =
+            Conv.THENC (REWR_CONV integerTheory.Num_EQ_ABS, REWR_CONV integerTheory.INT_ABS)
+
+          fun image tm = SmtPointerTable.memo image_memo tm (fn () =>
+            let val cast = intSyntax.mk_injected tm in
+              case image_rule tm of
+                SOME rule => Conv.THENC (rule, lower_casts) cast
+              | NONE =>
+                  if intSyntax.is_Num tm then num_image cast
+                  else Thm.REFL cast
+            end)
+          (* Visit just the image equation's right side. At a cast, process
+             the operand by its original syntax and stop this traversal. *)
+          and lower_casts tm =
+            if intSyntax.is_injected tm then image (intSyntax.dest_injected tm)
+            else descend lower_casts tm
+
+          fun normalize_arg tm =
+            if needs_conversion tm then
+              Thm.TRANS (Thm.SYM (Thm.SPEC tm integerTheory.NUM_OF_INT))
+                (Thm.AP_TERM intSyntax.Num_tm (image tm))
+            else Thm.REFL tm
+
+          fun normalize_args tm =
+            case arguments needs_conversion tm of
+              NONE => raise UNCHANGED
+            | SOME (head, args) =>
+                List.foldl (fn (arg, eq) => Thm.MK_COMB (eq, normalize_arg arg))
+                  (Thm.REFL head) args
+
+          fun convert tm =
+            case SmtPointerTable.memo conversion_memo tm (fn () =>
+                SOME (Conv.THENC (descend convert, normalize_args) tm)
+                handle UNCHANGED => NONE) of
+              SOME th => th
+            | NONE => raise UNCHANGED
+        in SOME convert end
+    end
+end

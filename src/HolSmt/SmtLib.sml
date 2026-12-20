@@ -9532,6 +9532,28 @@ end
     cvc5_native_bags goal bag_terms
   end
 
+  local
+    val indexed_or_coercion_heads =
+      [Term.prim_mk_const {Thy="realax", Name="real_of_num"},
+       numSyntax.numeral_tm, numSyntax.bit1_tm, numSyntax.bit2_tm,
+       listSyntax.take_tm, listSyntax.drop_tm, listSyntax.el_tm,
+       pred_setSyntax.in_tm]
+
+    fun opaque_application (head, args) =
+      Term.is_const head andalso length args = declared_const_arity head andalso
+      not (is_num_transfer_const head orelse TypeBase.is_constructor head orelse
+           List.exists (same_const head) indexed_or_coercion_heads) andalso
+      collection_symbol head
+  in
+    fun RESIDUAL_NUM_TAC (g as (asms, concl)) =
+      if goal_entangles_num_and_word g then Tactical.ALL_TAC g
+      else
+        case SmtLib_ResidualNum.for_goal opaque_application (concl :: asms) of
+          NONE => Tactical.ALL_TAC g
+        | SOME conv => Tactical.THEN
+            (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv) g
+  end
+
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
@@ -9618,7 +9640,8 @@ end
     num_to_int THEN
     CLEANUP_ASSUMPTIONS_TAC THEN
     HOL_STRING_TO_SMT_TAC THEN
-    DATATYPE_TO_SMT_TAC
+    DATATYPE_TO_SMT_TAC THEN
+    RESIDUAL_NUM_TAC
   end
 
   fun SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS false simp_let
