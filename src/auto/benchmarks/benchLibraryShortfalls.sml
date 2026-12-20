@@ -96,12 +96,6 @@ val the_minimums_simp_facts =
      ^ "[SUC (CARD A - 1) = CARD A] at a nonempty finite [A]")
     ["list_L6847_sorted_list_of_set_nonempty"]
 
-val sigma_and_times_rule_forms =
-  classified "Sigma and Times rule forms"
-    ("the goal equates a set written as a paired abstraction with a "
-     ^ "Sigma, and nothing relates the two spellings")
-    ["product_type_L1088_Collect_case_prod_Sigma"]
-
 (* Goals whose Isabelle proof is a fact it cites, or reads from its
    simpset, that states the goal -- directly or once a cited definition
    is unfolded -- and that Isabelle2025-2 fails the same way once the
@@ -154,7 +148,6 @@ val execution : benchLib.shortfall list =
   transpose_column_lengths @
   emptiness_as_a_membership @
   the_minimums_simp_facts @
-  restatements @
-  sigma_and_times_rule_forms
+  restatements
 
 end
