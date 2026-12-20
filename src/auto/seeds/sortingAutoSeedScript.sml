@@ -14,7 +14,7 @@ val forward_spec =
 (* src/HOL/List.thy:402 @ f7e02b7e.  [sorted_wrt.simps(2)] is simp.
    Isabelle's sorted_wrt is all-pairs and HOL4's SORTED adjacent, so the
    all-pairs reading of a cons holds only for a transitive relation. *)
-Theorem SORTED_EQ_AUTO[simp] = sortingTheory.SORTED_EQ
+Theorem SORTED_EQ_AUTO[iff] = sortingTheory.SORTED_EQ
 
 (* Beyond Isabelle's declarations: [sorted_append] (List.thy:6034) is
    not declared there. *)
@@ -25,10 +25,10 @@ Theorem SORTED_APPEND_AUTO[iff] = sortingTheory.SORTED_APPEND
    [mset_zero_iff_right] are simp, [mset_single_iff] and
    [mset_single_iff_right] iff, and the cons and append cancellations
    are what its simpset derives from [mset.simps] and [mset_append]. *)
-Theorem PERM_NIL_1_AUTO[simp] =
+Theorem PERM_NIL_1_AUTO[iff] =
   GEN_ALL (CONJUNCT1 (SPEC_ALL sortingTheory.PERM_NIL))
 
-Theorem PERM_NIL_2_AUTO[simp] =
+Theorem PERM_NIL_2_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL sortingTheory.PERM_NIL))
 
 Theorem PERM_SING_1_AUTO[iff] =
@@ -37,15 +37,17 @@ Theorem PERM_SING_1_AUTO[iff] =
 Theorem PERM_SING_2_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL sortingTheory.PERM_SING))
 
-Theorem PERM_CONS_IFF_AUTO[simp] = sortingTheory.PERM_CONS_IFF
+Theorem PERM_CONS_IFF_AUTO[iff] = sortingTheory.PERM_CONS_IFF
 
-Theorem PERM_APPEND_IFF_1_AUTO[simp] =
+Theorem PERM_APPEND_IFF_1_AUTO[iff] =
   GEN_ALL (CONJUNCT1 (SPEC_ALL sortingTheory.PERM_APPEND_IFF))
 
-Theorem PERM_APPEND_IFF_2_AUTO[simp] =
+Theorem PERM_APPEND_IFF_2_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL sortingTheory.PERM_APPEND_IFF))
 
-val _ = clasetLib.export_rule sintro_spec "sorting.PERM_REFL"
+val _ =
+  List.app (clasetLib.export_rule sintro_spec)
+    ["sorting.SORTED_NIL", "sorting.SORTED_SING", "sorting.PERM_REFL"]
 
 (* src/HOL/List.thy:402 @ f7e02b7e again.  [sorted_wrt.simps(2)] takes a
    cons apart for any relation, and its second conjunct is that the tail

@@ -9,8 +9,8 @@ Libs
    argument modulo 256, so [char_of_quasi_inj] compares the arguments
    modulo 256; HOL4's CHR is specified only below 256, and CHR_11 states
    the injectivity there. *)
-Theorem ORD_11_AUTO[simp] = stringTheory.ORD_11
-Theorem CHR_11_AUTO[simp] = stringTheory.CHR_11
+Theorem ORD_11_AUTO[iff] = stringTheory.ORD_11
+Theorem CHR_11_AUTO[iff] = stringTheory.CHR_11
 
 (* src/HOL/List.thy:874,958 @ f7e02b7e and HOL4's own string maps.
    Isabelle's string is a char list, with no maps between the two, so
@@ -46,4 +46,10 @@ Proof
   Q.EXISTS_TAC `UNIV` THEN
   REWRITE_TAC [stringTheory.FINITE_UNIV_char, pred_setTheory.SUBSET_UNIV]
 QED
+
+val _ =
+  List.app
+    (clasetLib.export_rule
+      {kind = clasetRules.Intro, safe = true, prio = NONE})
+    ["string.FINITE_UNIV_char", "string.WF_char_lt"]
 

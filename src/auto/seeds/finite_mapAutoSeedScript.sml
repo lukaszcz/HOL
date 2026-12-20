@@ -82,7 +82,7 @@ Proof
 QED
 
 (* src/HOL/Map.thy:185 @ f7e02b7e.  [map_of_eq_Some_iff] is simp. *)
-Theorem ALOOKUP_EQ_SOME_DISTINCT_AUTO[simp]:
+Theorem ALOOKUP_EQ_SOME_DISTINCT_AUTO[iff]:
   !association key value.
     ALL_DISTINCT (MAP FST association) ==>
     (ALOOKUP association key = SOME value <=>
@@ -94,7 +94,13 @@ Proof
 QED
 
 (* src/HOL/Map.thy:565 @ f7e02b7e.  [dom_eq_empty_conv] is simp. *)
-Theorem FDOM_EQ_EMPTY_AUTO[simp] = finite_mapTheory.FDOM_EQ_EMPTY
+Theorem FDOM_EQ_EMPTY_AUTO[iff] = finite_mapTheory.FDOM_EQ_EMPTY
+
+val _ =
+  List.app
+    (clasetLib.export_rule
+      {kind = clasetRules.Intro, safe = true, prio = NONE})
+    ["finite_map.SUBMAP_FEMPTY", "finite_map.SUBMAP_REFL"]
 
 (* Beyond Isabelle's declarations: the empty-domain equation read the
    other way round, and the submap order's facts as rules. *)

@@ -65,7 +65,7 @@ Theorem LIST_REL_NIL_RIGHT_AUTO[iff] =
 Theorem LIST_REL_CONS1_AUTO[iff] = listTheory.LIST_REL_CONS1
 Theorem LIST_REL_CONS2_AUTO[iff] = listTheory.LIST_REL_CONS2
 (* src/HOL/List.thy:8207 @ f7e02b7e.  [list_all_append] is simp. *)
-Theorem EVERY_APPEND_AUTO[simp] = listTheory.EVERY_APPEND
+Theorem EVERY_APPEND_AUTO[iff] = listTheory.EVERY_APPEND
 
 (* HOL4's library states as EVERY what Isabelle states as a bounded
    quantifier over the list's set, and its [list_all_iff] (List.thy:8167
@@ -83,7 +83,7 @@ Theorem EVERY_MEM_AUTO[iff] = listTheory.EVERY_MEM
    opposite orders -- which neither system's simplifier closes, both
    declaring associativity of the conjunction and not commutativity.
    The seed states the source's orientation. *)
-Theorem MEM_FILTER_AUTO[simp]:
+Theorem MEM_FILTER_AUTO[iff]:
   !P L x. MEM x (FILTER P L) <=> MEM x L /\ P x
 Proof
   metis_tac [listTheory.MEM_FILTER]
@@ -424,13 +424,13 @@ Theorem dropWhile_APPEND_EXISTS_AUTO[simp] = listTheory.dropWhile_APPEND_EXISTS
    [dropWhile_eq_Nil_conv] are simp, and state the walk's end as a
    bounded quantifier over the list's elements, where HOL4's takeWhile_id
    and dropWhile_eq_nil state it as EVERY. *)
-Theorem takeWhile_id_AUTO[simp]:
+Theorem takeWhile_id_AUTO[iff]:
   !P xs. takeWhile P xs = xs <=> !x. MEM x xs ==> P x
 Proof
   simp [listTheory.takeWhile_id, listTheory.EVERY_MEM]
 QED
 
-Theorem dropWhile_eq_nil_AUTO[simp]:
+Theorem dropWhile_eq_nil_AUTO[iff]:
   !P xs. dropWhile P xs = [] <=> !x. MEM x xs ==> P x
 Proof
   simp [listTheory.dropWhile_eq_nil, listTheory.EVERY_MEM]

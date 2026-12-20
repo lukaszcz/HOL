@@ -6,13 +6,13 @@ Libs
 
 (* src/HOL/Real.thy:1231,1259 @ f7e02b7e.  [real_add_minus_iff] and
    [sum_squares_eq_zero_iff] are simp. *)
-Theorem REAL_AUTO_ADD_NEG_EQ_ZERO[simp]:
+Theorem REAL_AUTO_ADD_NEG_EQ_ZERO[iff]:
   (x : real) + -a = 0 <=> x = a
 Proof
   REAL_ARITH_TAC
 QED
 
-Theorem REAL_SUMSQ_AUTO[simp] = realTheory.REAL_SUMSQ
+Theorem REAL_SUMSQ_AUTO[iff] = realTheory.REAL_SUMSQ
 
 (* src/HOL/Fields.thy:32-62 @ f7e02b7e.  The arithmetic decision
    procedure's own facts; Isabelle's [arith] needs no declaration. *)
