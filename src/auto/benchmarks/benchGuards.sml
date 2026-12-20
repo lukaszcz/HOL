@@ -761,7 +761,18 @@ val waivers : waiver list =
       "proof is this one step (checked in Isabelle2025-2 by [metis " ^
       "map_of_eq_Some_iff], " ^
       ".agent-files/evidence/parity-2026-12-16/" ^
-      "W2b/isa/presb/W2bPresb.thy)"}]
+      "W2b/isa/presb/W2bPresb.thy)"},
+   {id = "list_L1193_inj_on_map_eq_map",
+    claim =
+      recognised "parityTranslation$source_map_inj_on" "METIS_TAC"
+        Cited,
+    date = "2026-12-20",
+    reason =
+      "List.thy:1193 @ f7e02b7e is [by (blast dest: map_inj_on)], " ^
+      "and the cited [map_inj_on] (List.thy:1183 @ f7e02b7e) is " ^
+      "translated as Isabelle states it; the source proof is this " ^
+      "one step (checked in Isabelle2025-2 by [metis map_inj_on], " ^
+      ".agent-files/evidence/parity-2026-12-16/W5a/isa/W5aIsa.thy)"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of

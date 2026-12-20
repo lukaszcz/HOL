@@ -152,6 +152,12 @@ swallows the interrupt; it then runs until it returns on its own and is
 reported as over budget.  A run that goes quiet after naming a goal is
 that goal still running.
 
+A goal's time depends on where it runs within its scope.  The first
+goal a scope's simpset rewrites builds the tables the simplifier finds
+its rewrites through, about 0.25 seconds of CPU time, and the goals
+after it reuse them, so a goal run alone or first in its scope takes
+longer than the same goal run after another.
+
 Environment variables for partial and debugging runs:
 
 - `HOLBENCHFAMILY` (`classical`, `sets`, `listmap` or `linarith`)
