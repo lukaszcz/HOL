@@ -304,11 +304,11 @@ fun walk_with store instantiate tm =
       in
         case meta_name current' of
           SOME name =>
-            if owns_named_meta store name current' then
-              (case Redblackmap.peek (#tm_bindings store, name) of
-                 SOME residue => recurse residue
-               | NONE => current')
-            else current'
+            (case Redblackmap.peek (#tm_bindings store, name) of
+               SOME residue =>
+                 if owns_named_meta store name current' then recurse residue
+                 else current'
+             | NONE => current')
         | NONE => current'
       end
   in
@@ -438,16 +438,19 @@ fun dependency_expander function_name
     {expand = expand, substitution = substitution}
   end
 
+(* Most metavariables a term holds are unbound, and the binding table
+   answers that alone: the registration, which compares normalized
+   types, is asked only of a bound one. *)
 fun ordinary_binding store variable =
   case meta_name variable of
       NONE => NONE
     | SOME name =>
-        (case registered_meta store name variable of
+        (case Redblackmap.peek (#tm_bindings store, name) of
              NONE => NONE
-           | SOME redex =>
-               case Redblackmap.peek (#tm_bindings store, name) of
+           | SOME residue =>
+               case registered_meta store name variable of
                    NONE => NONE
-                 | SOME residue => SOME (name, redex, residue))
+                 | SOME redex => SOME (name, redex, residue))
 
 fun ordinary_expansion normalize store =
   {instantiate = inst_types store,
