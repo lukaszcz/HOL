@@ -109,23 +109,6 @@ val a_search_per_forall_exists_hypothesis =
      ^ "it does not need is not established")
     ["list_L8999_set_Cons_transfer"]
 
-(* src/HOL/Map.thy:810 @ f7e02b7e.  [map_add_comm] goes in as a fact,
-   so it stands as a universal assumption with a domain-disjointness
-   condition, and the simplifier the search runs before each unsafe
-   step instantiates it at the redex that condition pins and commutes
-   there.  That is the step the source proof needs: the membership
-   branch it serves -- a value held by one map read out of the sum --
-   closes once the commuted sum is in reach of the ambient
-   [map_add_find_right].  What is left is the set equality the goal is
-   stated as, on which the recipe runs out even a budget ten times the
-   measurement's. *)
-val map_sum_commuted_under_a_fact =
-  classified "map sum commuted under a fact"
-    ("the commuting fact reaches its redex and the membership branch "
-     ^ "it serves closes; the set equality the goal is stated as runs "
-     ^ "out even a budget ten times the measurement's")
-    ["map_L810_graph_map_add"]
-
 val sigma_and_times_rule_forms =
   classified "Sigma and Times rule forms"
     ("the goal equates a set written as a paired abstraction with a "
@@ -186,7 +169,6 @@ val execution : benchLib.shortfall list =
   the_minimums_simp_facts @
   a_search_per_forall_exists_hypothesis @
   restatements @
-  map_sum_commuted_under_a_fact @
   sigma_and_times_rule_forms
 
 end
