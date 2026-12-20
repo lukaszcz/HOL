@@ -29,7 +29,26 @@ fun meta_name tm =
 fun tymeta_name ty =
   if is_tymeta ty then SOME (dest_vartype ty) else NONE
 
-fun string_compare (left : string, right) = String.compare (left, right)
+(* The tables are keyed by variable names, nearly all of them generated:
+   a prefix every one shares and a counter.  Comparing lengths and then
+   characters from the end decides on the counter, where a lexicographic
+   comparison reads the whole prefix first.  The tables need only some
+   total order. *)
+fun string_compare (left : string, right) =
+  case Int.compare (size left, size right) of
+      EQUAL =>
+        let
+          fun from index =
+            if index < 0 then EQUAL
+            else
+              case Char.compare
+                     (String.sub (left, index), String.sub (right, index)) of
+                  EQUAL => from (index - 1)
+                | order => order
+        in
+          from (size left - 1)
+        end
+    | order => order
 
 (* Metavariables come first and are ordered by name, so the two spellings a
    type binding gives one metavariable compare equal; everything else keeps
@@ -38,7 +57,7 @@ fun string_compare (left : string, right) = String.compare (left, right)
 fun meta_compare (left, right) =
   case (meta_name left, meta_name right) of
       (SOME left_name, SOME right_name) =>
-        String.compare (left_name, right_name)
+        string_compare (left_name, right_name)
     | (SOME _, NONE) => LESS
     | (NONE, SOME _) => GREATER
     | (NONE, NONE) => Term.compare (left, right)
