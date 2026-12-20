@@ -813,6 +813,27 @@ val _ =
          counts 4 premises = (3, 3)
        end)
 
+(* The forward half of src/HOL/List.thy:8999 [set_Cons_transfer] @
+   f7e02b7e, with the hypotheses [rel_set] unfolds to spelt out; not a
+   corpus entry.  Isabelle's fast proves it without backtracking, in 19
+   steps.  The membership [?x ~: A] that instantiating the first
+   hypothesis leaves is closed against [h IN A], the oldest member of [A]
+   among the premises, as Isabelle's contr_tac tries them; the newest is
+   the witness an earlier instance introduced, and closing it there
+   leaves [R x y] about the wrong [x], which the search then pursues
+   through the list rules without end. *)
+val _ =
+  check
+    ("a search closes a membership against the oldest member that fits",
+     fn () =>
+       closes_within 20 (classicalLib.FAST_TAC [])
+         ([], ``(!x. x IN A ==> ?y. y IN B /\ R x y) /\
+                (!y. y IN B ==> ?x. x IN A /\ R x y) /\
+                (!xs. xs IN XS ==> ?ys. ys IN YS /\ LIST_REL R xs ys) ==>
+                !z. (?h t. h IN A /\ t IN XS /\ z = h::t) ==>
+                    ?w. (?h t. h IN B /\ t IN YS /\ w = h::t) /\
+                        LIST_REL R z w``))
+
 (* A set former reached in the middle of a search is read the way the
    goal's own atoms are: [P x] among the hypotheses is the membership
    [x IN P], and so is the [P b] of the former once [x] is put for [b]. *)

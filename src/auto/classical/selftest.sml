@@ -3481,7 +3481,7 @@ val _ =
 
 val _ =
   test
-    ("inst0 APPEND keeps assumption then contradiction alternatives",
+    ("inst0 APPEND keeps assumptions oldest first, then contradictions",
      fn () =>
        let
          val proposition = Term.mk_var ("append_proposition", Type.bool)
@@ -3501,8 +3501,8 @@ val _ =
          val kinds = map (clasetStep.kind_of o #1) results
        in
          case kinds of
-             [clasetStep.Assumption 1,
-              clasetStep.Assumption 2,
+             [clasetStep.Assumption 2,
+              clasetStep.Assumption 1,
               clasetStep.Contradiction (2, 1)] => true
            | _ => false
        end)
@@ -5576,12 +5576,12 @@ val _ =
              NONE => false
            | SOME ((record, next), _) =>
                (case clasetStep.kind_of record of
-                    clasetStep.Assumption 2 => true
+                    clasetStep.Assumption 1 => true
                   | _ => false) andalso
                Term.aconv
                  (clasetMeta.norm (clasetGoal.store next) meta)
-                 boolSyntax.F andalso
-               same_goals (rendered_goals next) [([], boolSyntax.F)]
+                 boolSyntax.T andalso
+               same_goals (rendered_goals next) [([], boolSyntax.T)]
        end)
 
 val _ =
@@ -7633,7 +7633,7 @@ val _ =
 
 val _ =
   test
-    ("enumerated closure and substitution steps keep occurrence order",
+    ("enumerated closures take premises oldest first, substitutions in order",
      fn () =>
        let
          val p = Term.mk_var ("prepared_legacy_p", Type.bool)
@@ -7650,7 +7650,7 @@ val _ =
                  drain_exact
                    (clasetStep.blast_assumption_step_at position
                      (assumption_node, 1)))
-               [1, 2, 3])
+               [3, 2, 1])
          val contradiction_goal = ([boolSyntax.mk_neg p, p, p], q)
          val contradictions =
            drain_exact
@@ -7693,12 +7693,12 @@ val _ =
              case clasetStep.kind_of record of
                  clasetStep.Assumption position => position
                | _ => 0)
-           assumptions = [1, 3] andalso
+           assumptions = [3, 1] andalso
          same_nodes (assumptions, selected_assumptions) andalso
          (case contradictions of
               [(record, _)] =>
                 (case clasetStep.kind_of record of
-                     clasetStep.Contradiction (1, 2) => true
+                     clasetStep.Contradiction (1, 3) => true
                    | _ => false)
             | _ => false) andalso
          same_nodes (substitutions, selected_substitutions)
@@ -7706,7 +7706,7 @@ val _ =
 
 val _ =
   test
-    ("unifying assumption resumes in occurrence order",
+    ("unifying assumption resumes oldest first",
      fn () =>
        let
          val p = Term.mk_var ("assumption_order_p", Type.bool)
@@ -7729,15 +7729,15 @@ val _ =
        in
          case seq.cases results of
              SOME (first, rest) =>
-               check (1, p) first andalso
+               check (3, p) first andalso
                ListPair.allEq (fn (expected, result) => check expected result)
-                 ([(2, q), (3, p)], drain_exact rest)
+                 ([(2, q), (1, p)], drain_exact rest)
            | NONE => false
        end)
 
 val _ =
   test
-    ("unifying contradiction prefers the first exact assumption",
+    ("unifying contradiction prefers the oldest exact assumption",
      fn () =>
        let
          val p = Term.mk_var ("contradiction_match_p", Type.bool)
@@ -7761,13 +7761,13 @@ val _ =
                results
            end
        in
-         positive_positions [meta, negative, p, p] = [3] andalso
-         positive_positions [meta, negative, meta] = [1, 3]
+         positive_positions [meta, negative, p, p] = [4] andalso
+         positive_positions [meta, negative, meta] = [3, 1]
        end)
 
 val _ =
   test
-    ("unifying contradiction resumes in negative occurrence order",
+    ("unifying contradiction resumes with the older negative",
      fn () =>
        let
          val p = Term.mk_var ("contradiction_order_p", Type.bool)
@@ -7785,9 +7785,9 @@ val _ =
        in
          case seq.cases results of
              SOME (first, rest) =>
-               check (2, 3) first andalso
+               check (4, 1) first andalso
                (case drain_exact rest of
-                    [second] => check (4, 1) second
+                    [second] => check (2, 5) second
                   | _ => false)
            | NONE => false
        end)

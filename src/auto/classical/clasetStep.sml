@@ -99,6 +99,23 @@ fun map_numbered_results try values =
     seq.delay (fn () => next 1 values)
   end
 
+(* An assumption list holds its newest assumption first, and Isabelle's
+   assume_tac and contr_tac try the premises of a subgoal oldest first
+   (Thm.biresolution's [tryasms]): where several assumptions close a
+   subgoal by instantiating an unknown, the instance taken is the one the
+   oldest of them gives, so the positions are offered from the last. *)
+fun map_numbered_results_oldest_first try values =
+  let
+    fun next [] = seq.empty
+      | next ((pos, value) :: rest) =
+          case try (pos, value) of
+              NONE => next rest
+            | SOME result =>
+                seq.cons result (seq.delay (fn () => next rest))
+  in
+    seq.delay (fn () => next (List.rev (Lib.enumerate 1 values)))
+  end
+
 datatype direct =
   Direct of
     {kind : step_kind,
@@ -1736,7 +1753,8 @@ fun unifying_assumption_results (node, pos) =
       let
         val prepared = prepare_unifying_assumption node pos
       in
-        map_numbered_results (unifying_assumption_candidate prepared)
+        map_numbered_results_oldest_first
+          (unifying_assumption_candidate prepared)
           (#asl prepared)
       end)
 
@@ -1880,19 +1898,17 @@ fun unifying_contradiction_results (node, pos) =
                       normalize_term major_store positive
                     (* An exact match takes precedence over all unifying
                        matches, including those at earlier positions. *)
-                    fun find_exact _ [] = NONE
-                      | find_exact candidate_pos (candidate :: rest) =
-                          if candidate_pos <> major_pos andalso
-                             aconv normalized_positive
-                               (normalize_term major_store candidate)
-                          then SOME (candidate_pos, candidate)
-                          else find_exact (candidate_pos + 1) rest
+                    fun exact (candidate_pos, candidate) =
+                      candidate_pos <> major_pos andalso
+                      aconv normalized_positive
+                        (normalize_term major_store candidate)
                     val stores =
-                      case find_exact 1 asl of
+                      case List.find exact
+                             (List.rev (Lib.enumerate 1 asl)) of
                           SOME (positive_pos, candidate) =>
                             seq.result (positive_pos, candidate, major_store)
                         | NONE =>
-                            map_numbered_results
+                            map_numbered_results_oldest_first
                               (fn (positive_pos, candidate) =>
                                 if positive_pos = major_pos then NONE
                                 else
@@ -1913,7 +1929,8 @@ fun unifying_contradiction_results (node, pos) =
                     SOME (seq.map make stores)
                   end
       in
-        seq.flatten (map_numbered_results major_alternatives asl)
+        seq.flatten
+          (map_numbered_results_oldest_first major_alternatives asl)
       end)
 
 (* Only safe0 carries the lazy constructor pairs, so only its lookup
