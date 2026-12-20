@@ -9553,7 +9553,7 @@ end
         Tactical.MAP_EVERY
           (Tactic.ASSUME_TAC o Conv.CONV_RULE HOL_STRING_TO_SMT_CONV)
           (SmtLib_ResidualNum.for_goal preserve_bound_arith
-             opaque_application (concl :: asms)) g
+             opaque_application (asms, concl)) g
   end
 
   (* Eliminates some HOL terms that are not supported by the SMT-LIB

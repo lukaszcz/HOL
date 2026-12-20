@@ -68,8 +68,9 @@ struct
 
   exception BoundArithmetic
 
-  fun for_goal preserve_bound_arith opaque roots =
+  fun for_goal preserve_bound_arith opaque (asms, concl) =
     let
+      val roots = concl :: asms
       fun supported tm = Option.isSome (image_rule tm)
 
       fun in_value_branch memo test tm =
@@ -112,6 +113,18 @@ struct
 
       val has_candidate = in_value_branch (new_memo ()) candidate
 
+      val assumptions =
+        if active then HOLset.addList (Term.empty_tmset, asms)
+        else Term.empty_tmset
+
+      (* The transfer can introduce Num i together with 0 <= i.
+         Its absolute-value image adds nothing in that case. *)
+      fun redundant_num_image arg =
+        intSyntax.is_Num arg andalso
+        not (HOLset.member (cast_operands, arg)) andalso
+        HOLset.member (assumptions,
+          intSyntax.mk_leq (intSyntax.zero_tm, intSyntax.dest_Num arg))
+
       fun enclosing_vars bound tm =
         if null bound then [] else
           let val free = Term.FVL [tm] Term.empty_tmset
@@ -132,6 +145,8 @@ struct
               let val enclosing = enclosing_vars bound arg in
                 if preserve_bound_arith andalso not (null enclosing) then
                   if supported arg then raise BoundArithmetic else found
+                else if null enclosing andalso redundant_num_image arg then
+                  found
                 else (enclosing, arg) :: found
               end
             else found
