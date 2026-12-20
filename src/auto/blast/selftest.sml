@@ -6254,3 +6254,15 @@ val _ =
          solved andalso #tableau_branches work > 0 andalso
          #inferences work > 0
        end)
+
+(* [CARD_SUBSET] is [!s. FINITE s ==> !t. t SUBSET s ==> CARD t <= CARD s],
+   Isabelle's [card_mono] with its second parameter bound after the first
+   premise.  An introduction rule is read in hhf, so the search reaches the
+   atom it proves. *)
+val _ =
+  test
+    ("a supplied introduction rule is used through its nested binder",
+     fn () =>
+       blast_solves
+         (tableauLib.BLAST_TAC [clasetLib.Intro pred_setTheory.CARD_SUBSET])
+         ([], ``!A B : 'a set. FINITE B ==> A SUBSET B ==> CARD A <= CARD B``))

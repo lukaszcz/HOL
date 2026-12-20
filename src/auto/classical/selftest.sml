@@ -9109,3 +9109,22 @@ val _ =
                ListPair.allEq (uncurry Term.aconv) (names, expected)
            | _ => false
        end)
+
+(* [CARD_SUBSET] states Isabelle's [card_mono] with its second parameter
+   bound after the first premise; read in hhf, the rule proves the atom. *)
+val _ =
+  test
+    ("a supplied introduction rule is used through its nested binder",
+     fn () =>
+       let
+         val goal =
+           ([], ``!A B : 'a set. FINITE B ==> A SUBSET B ==>
+                                 CARD A <= CARD B``)
+         val (residues, _) =
+           Tactical.VALID
+             (classicalLib.FAST_TAC
+                [clasetLib.Intro pred_setTheory.CARD_SUBSET]) goal
+       in
+         List.null residues
+       end
+       handle HOL_ERR _ => false)

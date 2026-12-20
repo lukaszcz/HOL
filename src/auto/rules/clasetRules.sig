@@ -36,6 +36,17 @@ sig
   val premise_exempt : spine_exemption -> term -> bool
   val next_exemption : spine_exemption -> spine_exemption
 
+  (* Take the binders of a rule's conclusion as binders of the rule, so
+     that its index is the atom it proves, as in Isabelle's hhf normal
+     form: [!s. FINITE s ==> !t. t SUBSET s ==> CARD t <= CARD s] becomes
+     [!s t. FINITE s ==> t SUBSET s ==> CARD t <= CARD s].  The canonical
+     form of an introduction rule is taken this way unless the atom is
+     headed by a variable of the rule, an index that would match every
+     goal (an induction rule's [P x]); this function takes it
+     unconditionally, for a caller that knows the theorem stands for such
+     an Isabelle rule. *)
+  val atomise_conclusion : thm -> thm
+
   val canonical_rule : thm -> thm
   val canonical_rule_of : rulekind -> thm -> thm
   val canonical_form_of : rulekind -> thm -> canonical

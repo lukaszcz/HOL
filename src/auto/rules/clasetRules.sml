@@ -85,22 +85,18 @@ fun is_canonical checkpoint exemption th =
    quantifier then shadows that free variable in the conclusion).  Such a
    theorem is valid, but specializing and later generalizing with the
    stripped binder itself would make GEN reject the free hypothesis. *)
+fun variants checkpoint _ [] = []
+  | variants checkpoint avoid (v :: vs) =
+      let
+        val _ = checkpoint ()
+        val v' = variant avoid v
+      in
+        v' :: variants checkpoint (v' :: avoid) vs
+      end
+
 fun fresh_forall_vars_with checkpoint _ [] = (checkpoint (); [])
   | fresh_forall_vars_with checkpoint th vars =
-  let
-    val _ = checkpoint ()
-    val avoids = free_varsl (hyp th)
-    fun freshen _ [] = []
-      | freshen avoid (v :: vs) =
-          let
-            val _ = checkpoint ()
-            val v' = variant avoid v
-          in
-            v' :: freshen (v' :: avoid) vs
-          end
-  in
-    freshen avoids vars
-  end
+      (checkpoint (); variants checkpoint (free_varsl (hyp th)) vars)
 
 (* Isabelle stores a rule's parameters as schematic variables; HOL4 states
    them free, and a free variable is universally quantifiable whenever no
@@ -125,11 +121,95 @@ fun generalise_parameters checkpoint th =
     if List.null rigid then th else GENL rigid th
   end
 
-fun canonical_rule_with checkpoint exemption th0 =
+(* Isabelle stores a rule in hhf normal form: its parameters are bound
+   outermost and its premises lead to the formula it proves, which is the
+   rule's index.  HOL4 states a theorem with [!] and [==>] at any depth --
+   [CARD_SUBSET] is [!s. FINITE s ==> !t. t SUBSET s ==> CARD t <= CARD s]
+   -- and read as an introduction rule its index is then a universal
+   formula, which the atomic goal the rule exists to close never meets.
+   A binder that a further premise follows is a parameter of the rule, and
+   binding it outermost is the same rule: no earlier premise mentions it.
+   A binder with nothing but the conclusion in its scope is the
+   conclusion's own, as it is in Isabelle's rule for an equivalence with a
+   quantified side ([OPTION_ALL_NOT_SOME]), and stays: a safe rule must be
+   invertible, and [x = NONE ==> x <> SOME y] is not. *)
+
+(* Keep explicit negations opaque, as [undisch] does. *)
+fun undisch_spine checkpoint th =
+  (checkpoint ();
+   case total dest_imp_only (concl th) of
+       NONE => ([], th)
+     | SOME (prem, _) =>
+         let val (rest, core) = undisch_spine checkpoint (undisch th)
+         in (prem :: rest, core) end)
+
+fun binds_premise tm = is_imp_only (snd (strip_forall tm))
+
+(* [th] carries no outer binder; the result is the same rule with its
+   conclusion binders specialized -- every one, or with [every] false only
+   those a further premise follows -- and the variables it took. *)
+fun atomise_body checkpoint every th taken =
+  let
+    val (prems, core) = undisch_spine checkpoint th
+    val tm = concl core
+  in
+    if not (is_forall tm) orelse not (every orelse binds_premise tm) then
+      (th, List.rev taken)
+    else
+      let
+        val (bound, _) = strip_forall tm
+        val fresh =
+          variants checkpoint (free_varsl (concl th :: hyp th) @ taken) bound
+        val atom = Drule.SPECL fresh core
+        val restored =
+          List.foldr (fn (prem, th') => DISCH prem th') atom prems
+      in
+        atomise_body checkpoint every restored (List.rev fresh @ taken)
+      end
+  end
+
+fun atomise_conclusion_with checkpoint th =
+  let
+    val _ = checkpoint ()
+    val (vars, _) = strip_forall (concl th)
+    val vars' = fresh_forall_vars_with checkpoint th vars
+    val (atomised, subjects) =
+      atomise_body checkpoint true (Drule.SPECL vars' th) []
+    val _ = checkpoint ()
+  in
+    GENL (vars' @ subjects) atomised
+  end
+
+(* An introduction rule is read in hhf unless the conclusion the lifting
+   uncovers is headed by one of the rule's own variables.  As an index such
+   a conclusion matches every goal: it is that of an induction or
+   exhaustion rule, which Isabelle keeps out of its claset and passes per
+   call.  Those keep the binder, and a caller that knows a theorem stands
+   for such an Isabelle rule asks for [atomise_conclusion] by name. *)
+fun lifts_conclusion checkpoint th =
+  let
+    fun walk nested bound tm =
+      (checkpoint ();
+       case total dest_imp_only tm of
+           SOME (_, rest) => walk nested bound rest
+         | NONE =>
+             if is_forall tm andalso binds_premise tm then
+               let val (vars, body) = strip_forall tm
+               in walk true (vars @ bound) body end
+             else
+               nested andalso
+               not (tmem (fst (strip_comb tm)) bound))
+    val (vars, body) = strip_forall (concl th)
+  in
+    walk false vars body
+  end
+
+fun canonical_rule_with checkpoint exemption hhf th0 =
   let
     val th = generalise_parameters checkpoint th0
+    val lifted = hhf andalso lifts_conclusion checkpoint th
   in
-    if is_canonical checkpoint exemption th then th
+    if not lifted andalso is_canonical checkpoint exemption th then th
     else
       let
         val _ = checkpoint ()
@@ -137,15 +217,18 @@ fun canonical_rule_with checkpoint exemption th0 =
         val vars' = fresh_forall_vars_with checkpoint th vars
         val _ = checkpoint ()
         val body = Drule.SPECL vars' th
-        val body' = curry_spine checkpoint exemption body
+        val (body', subjects) =
+          if lifted then atomise_body checkpoint false body []
+          else (body, [])
+        val body'' = curry_spine checkpoint exemption body'
         val _ = checkpoint ()
       in
-        GENL vars' body'
+        GENL (vars' @ subjects) body''
       end
   end
 
 fun canonical_rule_of_with checkpoint kind =
-  canonical_rule_with checkpoint (exemption_of kind)
+  canonical_rule_with checkpoint (exemption_of kind) (kind = Intro)
 
 fun form_of checkpoint th' =
   let
@@ -166,6 +249,8 @@ val no_checkpoint = listUtil.no_checkpoint
 
 fun fresh_forall_vars th vars =
   fresh_forall_vars_with no_checkpoint th vars
+
+val atomise_conclusion = atomise_conclusion_with no_checkpoint
 
 val canonical_rule = canonical_rule_of_with no_checkpoint Intro
 

@@ -651,6 +651,56 @@ val _ =
          (concl (Drule.SPEC_ALL (canonical_rule (thm_universal_conclusion ()))))
          ``(!z : bool. P z) ==> !z. P z``)
 
+(* A rule stated as HOL4 states a library theorem, with a binder after a
+   premise: [!p. p ==> !q. (p ==> q) ==> q /\ p].  Its conclusion is an atom
+   headed by a constant, so as an introduction rule it is read in hhf, its
+   index the atom it proves. *)
+fun thm_nested_binder () =
+  let
+    val p = ``p : bool``
+    val q = ``q : bool``
+    val pq = ``p ==> q``
+    val both = CONJ (MP (ASSUME pq) (ASSUME p)) (ASSUME p)
+  in
+    DISCH p (GEN q (DISCH pq both))
+  end
+
+val _ =
+  test
+    ("canonical_rule takes an introduction rule's nested binders",
+     fn () =>
+       let
+         val rule = canonical_rule (thm_nested_binder ())
+         val {prems, concl = conclusion, ...} =
+           canonical_form (thm_nested_binder ())
+       in
+         Term.aconv (concl rule) ``!p q. p ==> (p ==> q) ==> q /\ p`` andalso
+         length prems = 2 andalso Term.aconv conclusion ``q /\ p``
+       end)
+
+val _ =
+  test
+    ("a destruction rule keeps the binder its conclusion states",
+     fn () =>
+       Term.aconv
+         (concl (canonical_rule_of clasetRules.Dest (thm_nested_binder ())))
+         ``!p. p ==> !q. (p ==> q) ==> q /\ p``)
+
+(* A binder with only the conclusion in its scope is the conclusion's own,
+   as in the rule a declaration derives from [(!q. p \/ q) <=> p]. *)
+val _ =
+  test
+    ("an introduction rule keeps a binder only its conclusion is under",
+     fn () =>
+       let
+         val p = ``p : bool``
+         val q = ``q : bool``
+         val rule =
+           DISCH p (GEN q (DISJ1 (ASSUME p) q))
+       in
+         Term.aconv (concl (canonical_rule rule)) ``!p. p ==> !q. p \/ q``
+       end)
+
 fun shadowed_outer_rule () =
   let
     val x = ``x : bool``
