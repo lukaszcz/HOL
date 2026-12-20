@@ -6628,10 +6628,11 @@ local
             if effective_bag function then reject_raw_bag_count ()
             else ()
         | NONE => ()
+      (* The count already has the Int representation used by the cast. *)
       fun cast_bag_count () =
         case rands of
           [count] =>
-            if cvc_array_bags andalso
+            if !(current_bag_backend ()) <> Z3ArrayBag andalso
               (carrier_same_const rator intSyntax.int_injection orelse
                carrier_same_const rator int_of_num_tm) then
               (case optional carrier_dest_comb count of
