@@ -1989,16 +1989,9 @@ local
                    (key, (#mk_bound_var cfg) (name, typ))) sorted_vars,
                false, get_token)
             end
-    (* variables don't take arguments *)
-    fun parsefn var token indices args =
-      if List.null indices andalso List.null args then
-        var
-      else
-        SmtLib_Theories.decline ("<" ^ Hol_pp.term_to_string var ^ ">")
-          "wrong number of arguments"
     val tmdict = if cpc_binders then tmdict else
-      List.foldl Library.extend_dict tmdict
-        (List.map (Lib.apsnd parsefn) vars)
+      (#mk_let_bindings cfg) ((tydict, tmdict),
+        List.map (fn (name, var) => (name, var, var)) vars)
     val body = parse_term_with_cfg cfg get_token (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
     val term = mk_binder (List.map Lib.snd vars, body)
@@ -2286,6 +2279,41 @@ local
     parse_lambda = false,
     parse_cpc_const = false
   }
+
+  (* These lambdas come from the outgoing translator. Use fresh HOL
+     binders and allow the emitter's direct applications of bound functions. *)
+  fun parse_generated_lambda dicts binders body =
+    let
+      fun extend ((_, dict), bindings) =
+        let
+          fun add ((key, var, _), dict) = Library.extend_dict
+            ((key, Lib.K (SmtLib_Theories.zero_args
+              (fn args => Term.list_mk_comb (var, args)))), dict)
+        in List.foldl add dict bindings end
+      val cfg : parser_cfg = {
+        mk_let_bindings = extend,
+        mk_let = smtlib_mk_let,
+        mk_bound_var = Term.genvar o Lib.snd,
+        lookup_binder_list = fn _ => NONE,
+        record_binder_block = fn _ => (),
+        symbol_key = proof_symbol_text,
+        type_symbol_key = Lib.I,
+        parse_choice = false,
+        parse_lambda = true,
+        parse_cpc_const = false
+      }
+      val text = "(lambda (" ^ String.concatWith " " binders ^ ") " ^ body ^ ")"
+      val next = make_located_tokenizer text
+      fun get () =
+        case next () of
+          SOME tok => if token_kind tok = StringToken then
+              proof_string_token_prefix ^ token_text tok
+            else token_text tok
+        | NONE => raise ERR "parse_generated_lambda" "incomplete definition"
+      val term = parse_term_with_cfg cfg get dicts
+      val _ = not (Option.isSome (next ())) orelse
+        raise ERR "parse_generated_lambda" "trailing tokens in definition"
+    in term end
 
   val parse_term = parse_term_with_cfg smtlib_cfg
 
@@ -6883,6 +6911,7 @@ in
 
   val parse_term_with_cfg = parse_term_with_cfg
   val parse_term = parse_term
+  val parse_generated_lambda = parse_generated_lambda
   val parse_term_list = parse_term_list
   val make_proof_stream_tokenizer = make_proof_stream_tokenizer
   val make_cpc_proof_stream_tokenizer = make_cpc_proof_stream_tokenizer

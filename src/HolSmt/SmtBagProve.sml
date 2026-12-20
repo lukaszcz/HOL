@@ -151,13 +151,21 @@ struct
       [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_INSERT,
        bagTheory.BAG_UNION, bagTheory.BAG_DIFF, bagTheory.BAG_MERGE,
        bagTheory.BAG_INTER, bagTheory.EMPTY_BAG, bagTheory.SUB_BAG_LEQ,
-       combinTheory.APPLY_UPDATE_THM, boolTheory.FUN_EQ_THM,
-       arithmeticTheory.GREATER_EQ, positive,
+       combinTheory.APPLY_UPDATE_THM, boolTheory.FUN_EQ_THM, boolTheory.LET_THM,
+       boolTheory.COND_RAND, boolTheory.COND_RATOR, boolTheory.EQ_SYM_EQ,
+       pred_setTheory.SPECIFICATION, pred_setTheory.SUBSET_applied,
+       arithmeticTheory.GREATER_EQ, arithmeticTheory.NOT_LESS_EQUAL, positive,
        Thm.SYM (Drule.SPEC_ALL arithmeticTheory.NOT_ZERO_LT_ZERO),
        integerTheory.INT_OF_NUM_EQ, integerTheory.INT_OF_NUM_LE,
        integerTheory.INT_OF_NUM_LT, integerTheory.INT_OF_NUM_ADD,
+       integerTheory.INT_SUB_LT,
        integerTheory.NUM_OF_INT, integerTheory.NUM_EQ0, integerTheory.Num_EQ_ABS,
-       int_arithTheory.INT_NUM_SUB, int_arithTheory.INT_NUM_COND]
+       int_arithTheory.INT_NUM_SUB, int_arithTheory.INT_NUM_COND] @
+      List.map (Rewrite.PURE_REWRITE_RULE [pred_setTheory.SPECIFICATION])
+        [pred_setTheory.NOT_IN_EMPTY, pred_setTheory.IN_UNIV,
+         pred_setTheory.IN_UNION, pred_setTheory.IN_INTER,
+         pred_setTheory.IN_DIFF, pred_setTheory.IN_COMPL,
+         pred_setTheory.IN_INSERT, pred_setTheory.IN_DELETE]
     end)
 
   fun count_echo_conv tm =

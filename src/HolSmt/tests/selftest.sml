@@ -2745,6 +2745,7 @@ val _ = new_constant ("eq_num_g", ``:num -> num``)
 val _ = new_constant ("eq_int_f", ``:int -> num``)
 val _ = new_constant ("eq_int_g", ``:int -> num``)
 val _ = new_constant ("eq_int_h", ``:int -> num``)
+val _ = new_constant ("eq_int_set", ``:int -> bool``)
 val _ = new_constant ("test_raw_count", ``:num -> bool``)
 
 fun check_cvc_bag_array_goals () =
@@ -2765,6 +2766,19 @@ fun check_cvc_bag_array_goals () =
            P eq_int_g``,
        ``!x:int. BAG_IN x (BAG_UNION eq_int_f eq_int_g) ==>
            BAG_IN x (BAG_UNION eq_int_g eq_int_f)``,
+       ``!x:int. (let b = eq_int_f in BAG_IN x (BAG_UNION b eq_int_g)) ==>
+           BAG_IN x (BAG_UNION eq_int_g eq_int_f)``,
+       ``BAG_UNION eq_int_f EMPTY_BAG = eq_int_f``,
+       ``!x:int. (let b = eq_int_f in BAG_IN x (BAG_MERGE b eq_int_g)) ==>
+           BAG_IN x (BAG_MERGE eq_int_g eq_int_f)``,
+       ``!x:int. (let b = eq_int_f in BAG_IN x (BAG_INTER b eq_int_g)) ==>
+           BAG_IN x eq_int_f``,
+       ``!(f:int -> int) (s:int -> bool).
+           (let h = f; b = eq_int_f in
+              ((\k:int. BAG_IN (h k) (BAG_UNION b eq_int_g)) UNION
+               eq_int_set) = s) ==>
+           s = eq_int_set UNION
+             (\k:int. BAG_IN (f k) (BAG_UNION eq_int_g eq_int_f))``,
        ``!(f:int -> int) (x:int). BAG_IN x (\k:int. Num (f k)) ==>
            (0:int) < ABS (f x)``]
   end
@@ -4123,9 +4137,26 @@ val _ = block (fn () =>
 val _ = block check_cvc_bag_array_goals
 
 val _ = block (fn () =>
+  let
+    fun check label term =
+      (testutils.tprint label;
+       Library.check_oracle_tags "selftest" label
+         (Drule.EQT_ELIM (SmtBagProve.count_echo_conv term));
+       testutils.OK ())
+  in
+    check "Array bag difference count echo"
+      ``(let b = f:int -> num in BAG_IN (x:int) (BAG_DIFF b g)) <=>
+        0i < (if int_of_num (f x) < int_of_num (g x) then 0i
+              else int_of_num (f x) - int_of_num (g x))``;
+    check "Array bag insertion count echo"
+      ``(let b = f:int -> num in BAG_IN (x:int) (BAG_INSERT y b)) <=>
+        0i < ((y =+ (int_of_num (f y) + 1i)) (\k:int. int_of_num (f k))) x``
+  end)
+
+val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
   let
-    fun check label assertion expected =
+    fun check label assertion expected forbidden =
       let
         val _ = testutils.tprint label
         val script = "(set-logic HO_ALL)(declare-const b (Bag Int))" ^
@@ -4136,14 +4167,19 @@ val _ = block (fn () =>
         val (_, query) = CVC.goal_to_SmtLib_translation (asms, boolSyntax.F)
         val text = String.concat query
       in
-        if String.isSubstring expected text then testutils.OK () else die text
+        if String.isSubstring expected text andalso
+           not (String.isSubstring forbidden text)
+        then testutils.OK () else die text
       end
   in
-    check "Bag literal in an equality through let and ite"
-      "(= b (let ((a (bag 1 2))) (ite p a (bag 2 1))))"
-      "(store ((as const (Array Int Int)) 0)";
+    check "Bag literal supplied by an enclosing let"
+      "(let ((a (bag 1 2))) (let ((alias a)) (= b (ite p alias b))))"
+      "(store ((as const (Array Int Int)) 0)" "(lambda";
+    check "Bag literal in a shadowed binding"
+      "(let ((a (bag 1 2))) (let ((a b)) (= b a)))"
+      "(lambda" "(Array Int Int)";
     check "Bag literal passed directly to an opaque function"
-      "(test (bag 1 2))" "(lambda"
+      "(test (bag 1 2))" "(lambda" "(Array Int Int)"
   end)
 
 val _ = block (fn () =>
