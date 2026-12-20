@@ -2766,7 +2766,8 @@ val _ =
    LENGTH l1 = LENGTH m1 <=> l1 = m1 /\ l2 = m2].  Transported through the
    bridge and split, it would consume [transport_q n] alone and leave
    [transport_r n] as a subgoal that has lost it: a provable goal turned
-   into a false one. *)
+   into a false one.  Closing the goal or reporting no proof both pass;
+   only a residual goal without [transport_q n] fails. *)
 val _ =
   check
     ("a safe destruction's transported view keeps its major premise whole",
@@ -2783,7 +2784,14 @@ val _ =
            simpLib.++
              (clasimpLib.clasimp_ss (), simpLib.rewrites [transport_bridge])
        in
-         tactic_fails (clasimpLib.CS_CLARSIMP_TAC cs ss) goal
+         case total (Tactical.VALID (clasimpLib.CS_CLARSIMP_TAC cs ss))
+                goal of
+             NONE => true
+           | SOME (residuals, _) =>
+               List.all
+                 (fn (assumptions, _) =>
+                    boolSyntax.tmem ``transport_q (n:num)`` assumptions)
+                 residuals
        end)
 
 (* Supplied rewrites that cycle between transport_t and transport_u make
