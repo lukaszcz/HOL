@@ -1557,7 +1557,7 @@ local
   val set_marker_operations :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
-     dest_abs = Term.dest_abs,
+     abstraction_children = fn tm => [Term.body tm],
      dest_comb = Term.dest_comb,
      condition = Lib.total boolSyntax.dest_cond,
      bindings = fn tm => #1 (dest_carrier_let tm),
@@ -1756,7 +1756,15 @@ local
   fun bag_marker_operations dialect literal_result :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
-     dest_abs = Term.dest_abs,
+     (* The synthetic element test is part of the literal encoding. *)
+     abstraction_children = fn tm =>
+       let val body = Term.body tm in
+         if dialect = Standard27 then
+           case Lib.total dest_parsed_bag_literal tm of
+             SOME (element, count) => [element, count]
+           | NONE => [body]
+         else [body]
+       end,
      dest_comb = Term.dest_comb,
      condition = Lib.total boolSyntax.dest_cond,
      bindings = fn tm => #1 (dest_carrier_let tm),

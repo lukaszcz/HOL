@@ -2282,8 +2282,17 @@ local
 
   (* These lambdas come from the outgoing translator. Use fresh HOL
      binders and allow the emitter's direct applications of bound functions. *)
-  fun parse_generated_lambda dicts binders body =
+  fun parse_generated_lambda (tydict, tmdict) binders body =
     let
+      fun string_literal token =
+        case proof_string_token token of
+          SOME value => SmtLib_Theories.K_zero_zero
+            (SmtLib_String_Literal.mk_string_term value
+             handle SmtLib_String_Literal.InvalidStringLiteral detail =>
+               raise ERR "parse_generated_lambda" detail) token
+        | NONE => SmtLib_Theories.decline "parse_generated_lambda"
+            "expected a string literal"
+      val tmdict = Library.extend_dict (("_", string_literal), tmdict)
       fun extend ((_, dict), bindings) =
         let
           fun add ((key, var, _), dict) = Library.extend_dict
@@ -2310,7 +2319,7 @@ local
               proof_string_token_prefix ^ token_text tok
             else token_text tok
         | NONE => raise ERR "parse_generated_lambda" "incomplete definition"
-      val term = parse_term_with_cfg cfg get dicts
+      val term = parse_term_with_cfg cfg get (tydict, tmdict)
       val _ = not (Option.isSome (next ())) orelse
         raise ERR "parse_generated_lambda" "trailing tokens in definition"
     in term end

@@ -2747,6 +2747,9 @@ val _ = new_constant ("eq_int_g", ``:int -> num``)
 val _ = new_constant ("eq_int_h", ``:int -> num``)
 val _ = new_constant ("eq_int_set", ``:int -> bool``)
 val _ = new_constant ("test_raw_count", ``:num -> bool``)
+val bag_string_index = SmtLib_String_Literal.mk_string_term "x"
+val _ = new_constant ("eq_string_bag",
+  Type.--> (Term.type_of bag_string_index, numSyntax.num))
 
 fun check_cvc_bag_array_goals () =
   let
@@ -2779,6 +2782,11 @@ fun check_cvc_bag_array_goals () =
                eq_int_set) = s) ==>
            s = eq_int_set UNION
              (\k:int. BAG_IN (f k) (BAG_UNION eq_int_g eq_int_f))``,
+       ``!(s:int -> bool).
+           (let b = eq_string_bag in
+              ((\k:int. BAG_IN ^bag_string_index b) UNION eq_int_set) = s) ==>
+           s = eq_int_set UNION
+             (\k:int. BAG_IN ^bag_string_index eq_string_bag)``,
        ``!(f:int -> int) (x:int). BAG_IN x (\k:int. Num (f k)) ==>
            (0:int) < ABS (f x)``]
   end
@@ -4175,11 +4183,17 @@ val _ = block (fn () =>
     check "Bag literal supplied by an enclosing let"
       "(let ((a (bag 1 2))) (let ((alias a)) (= b (ite p alias b))))"
       "(store ((as const (Array Int Int)) 0)" "(lambda";
+    check "Bag literal supplied by a let inside an equality operand"
+      "(= b (let ((a (bag 1 2))) (let ((alias a)) (ite p alias b))))"
+      "(store ((as const (Array Int Int)) 0)" "(lambda";
     check "Bag literal in a shadowed binding"
       "(let ((a (bag 1 2))) (let ((a b)) (= b a)))"
       "(lambda" "(Array Int Int)";
     check "Bag literal passed directly to an opaque function"
-      "(test (bag 1 2))" "(lambda" "(Array Int Int)"
+      "(test (bag 1 2))" "(lambda" "(Array Int Int)";
+    check "Bag literal used as the element of another bag"
+      "(let ((a (bag 1 2))) (= (bag a 3) (bag a 4)))"
+      "(store ((as const (Array (-> Int " "(Array Int Int)"
   end)
 
 val _ = block (fn () =>

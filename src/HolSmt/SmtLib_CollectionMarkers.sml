@@ -7,7 +7,7 @@ struct
 
   type 'term operations =
     {strip_comb : 'term -> 'term * 'term list,
-     dest_abs : 'term -> 'term * 'term,
+     abstraction_children : 'term -> 'term list,
      dest_comb : 'term -> 'term * 'term,
      condition : 'term -> ('term * 'term * 'term) option,
      bindings : 'term -> ('term * 'term) list,
@@ -87,8 +87,8 @@ struct
         memo_walk term terms (fn () => let
           val (rator, rands) = (#strip_comb operations) term
           val terms =
-            (let val (_, body) = (#dest_abs operations) term
-             in walk body terms end
+            (List.foldl (fn (child, acc) => walk child acc) terms
+               ((#abstraction_children operations) term)
              handle primary => if is_syntax_error primary then
                List.foldl (fn (arg, acc) => walk arg acc) terms rands
              else raise primary)
