@@ -1044,6 +1044,34 @@ val _ =
          ([``P:bool``], ``(xs:'a list) = ys``)))
        handle searchBudget.LimitReached _ => false)
 
+(* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes
+   [?z. z = regrow_f c /\ z = regrow_f d], whose [z = regrow_f c] is an
+   instance of [x = y] again, with the condition
+   [?z'. regrow_r z z' /\ regrow_r (regrow_f c) z'], and so on: each
+   regrowth binds a fresh variable where the one before held a term, so
+   none need be larger than the one before it. *)
+local
+  val regrow_f_def =
+    new_definition ("regrow_f_def", ``regrow_f (n:num) = n``)
+  val graph =
+    new_definition ("regrow_r_def",
+      ``regrow_r (x:num) (z:num) <=> (z = regrow_f x)``)
+  val injective =
+    Tactical.prove
+      (``!x y. (?z. regrow_r x z /\ regrow_r y z) ==> (x:num = y)``,
+       metisLib.METIS_TAC [graph, regrow_f_def])
+in
+val _ =
+  check
+    ("a condition regrowing through fresh variables stops",
+     fn () =>
+       not (null (residual
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+            [injective, graph])
+         ([], ``(c:num) = d``)))
+       handle searchBudget.LimitReached _ => false)
+end
+
 (* A condition that is a larger instance of a pending one is not
    simplified further, but the context still discharges it: here
    [?j. regrow_p j (SUC a)] under the pending [?k. regrow_p k a] is the
@@ -1060,6 +1088,8 @@ local
   val r1 = rule ``!k n. regrow_p k n ==> regrow_q n``
   val r2 = rule ``!j k n. regrow_p j (SUC n) ==> regrow_p k n``
   val s2 = rule ``!j k n. regrow_p j (regrow_g n) ==> regrow_p k n``
+  val s0 = rule ``!j n. regrow_p j (regrow_g n)``
+  val p0 = rule ``!j n. regrow_p j (SUC n)``
 in
 val _ =
   check
@@ -1076,6 +1106,18 @@ val _ =
        valid_closes
          (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [r1, s2])
          ([``regrow_p 0 (regrow_g b)``], ``regrow_q b``))
+
+(* One larger instance is simplified: a rule discharges it. *)
+val _ =
+  check
+    ("a regrown condition a rule discharges is proved",
+     fn () =>
+       valid_closes
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [s0, r1, s2])
+         ([], ``regrow_q b``) andalso
+       valid_closes
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [p0, r1, r2])
+         ([], ``regrow_q a``))
 end
 
 (* [pinned_rule]'s condition is [?s. pin_same s /\ x IN s /\ y IN s]: s
@@ -1208,6 +1250,56 @@ val _ =
             [witnessed_rule])
          ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``],
           ``(P : num -> bool) (witnessed_f B)``))
+
+(* With two members of [B] in context the rule cannot tell which the
+   goal wants; the equation itself names the member, in either order of
+   the assumptions and as premises. *)
+val _ =
+  check
+    ("a witness the goal names is used when the context has several",
+     fn () =>
+       List.all
+         (fn goal =>
+            valid_closes (clasimpLib.CLARSIMP_TAC [witnessed_rule]) goal
+            andalso
+            valid_closes
+              (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+                 [witnessed_rule]) goal)
+         [([``a IN (B : num set)``, ``b IN (B : num set)``],
+           ``witnessed_f B = witnessed_g b``),
+          ([], ``b IN (B : num set) ==> a IN B ==>
+                 witnessed_f B = witnessed_g b``)])
+end
+
+(* Naming three variables from ten members, under a further condition
+   nothing discharges, is a search over the members, not a proof
+   attempt for each of the thousand namings. *)
+local
+  val witnessed_h_def =
+    new_definition ("witnessed_h_def", ``witnessed_h (A : num set) = 0n``)
+  val witnessed_k_def =
+    new_definition ("witnessed_k_def",
+      ``witnessed_k (x : num) (y : num) (z : num) = 0n``)
+  val witnessed_r_def =
+    new_definition ("witnessed_r_def",
+      ``witnessed_r (x : num) (y : num) (z : num) = (x = y + z)``)
+  val witnessed_rule =
+    Tactical.prove
+      (``!A x y z. x IN A /\ y IN A /\ z IN A /\ witnessed_r x y z ==>
+                   witnessed_h A = witnessed_k x y z``,
+       Rewrite.REWRITE_TAC [witnessed_h_def, witnessed_k_def])
+  val members =
+    List.tabulate (10, fn i =>
+      pred_setSyntax.mk_in
+        (mk_var ("m" ^ Int.toString i, ``:num``), ``B : num set``))
+in
+val _ =
+  check
+    ("naming several witnesses leaves a residual within budget",
+     fn () =>
+       not (null (residual (clasimpLib.CLARSIMP_TAC [witnessed_rule])
+                    (members, ``(P : num -> bool) (witnessed_h B)``)))
+       handle searchBudget.LimitReached _ => false)
 end
 
 val _ =

@@ -218,22 +218,33 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
        [?f. MAP f xs = MAP f ys /\ ...] on its own [MAP f xs = MAP f ys],
        through MAP_MAP_o.  A condition that is a strictly larger instance
        of an existential condition pending on the stack is not simplified
-       further, which cuts that recursion; it is still discharged from
-       the context directly.  The variables of the goal's assumptions are
-       fixed in the instance test: a condition about [g b] where one
-       about [b] is pending is another condition, not a larger one. *)
+       further once the stack holds such a regrowth already, which cuts
+       that recursion; it is still discharged from the context directly.
+       The first regrowth is simplified: a rule may well discharge it
+       ([!j n. r j (g n)] does [?j. r j (g b)] under [?k. r k b]).  The
+       later ones need not grow in turn -- each may bind a fresh variable
+       where the one before held a term -- so any one of them counts.
+       The variables of the goal's assumptions are fixed in the instance
+       test: a condition about [g b] where one about [b] is pending is
+       another condition, not a larger one. *)
     fun regrows context_thms stack term =
       boolSyntax.is_exists term andalso
       let
         val fixed = Term.FVL (List.concat (map Thm.hyp context_thms))
                       Term.empty_tmset
+        fun larger smaller bigger =
+          boolSyntax.is_exists smaller andalso
+          Term.term_size smaller < Term.term_size bigger andalso
+          Lib.can (Term.match_terml [] fixed smaller) bigger
+        fun regrown [] = false
+          | regrown (pending :: older) =
+              List.exists (fn oldest => larger oldest pending) older orelse
+              regrown older
+        (* Cond_rewr puts the condition itself on the stack it hands on *)
+        val pending = List.filter (fn p => not (Term.aconv p term)) stack
       in
-        List.exists
-          (fn pending =>
-             boolSyntax.is_exists pending andalso
-             Term.term_size pending < Term.term_size term andalso
-             Lib.can (Term.match_terml [] fixed pending) term)
-          stack
+        List.exists (fn earlier => larger earlier term) pending andalso
+        regrown pending
       end
   in
     fn (prover_ctxt as {recurse, context_thms, stack}
@@ -716,6 +727,13 @@ val cond_depth = 40
    orientation is a filter on that maker.  A rule with hypotheses comes
    from an assumption; the simpset's own rules are closed.  Schematic
    variables are the free variables the hypotheses do not fix. *)
+
+(* Whether one of the terms occurs free in the term.  Directly recursive
+   so that it stays out of line: Term.free_in inlines its traversal at
+   every call. *)
+fun free_in_any [] _ = false
+  | free_in_any (t :: ts) term = Term.free_in t term orelse free_in_any ts term
+
 local
   fun reorient fixed (conditions, left, right) =
     let
@@ -726,7 +744,7 @@ local
       List.exists (fn v => not (HOLset.member (bound, v)))
         (schematic (Term.free_vars right)) orelse
       (is_var head andalso not (HOLset.member (fixed, head))) orelse
-      List.exists (Term.free_in left) (right :: conditions) orelse
+      List.exists (free_in_any [left]) (right :: conditions) orelse
       (null conditions andalso
        Lib.can (Term.match_terml [] fixed left) right) orelse
       (is_const left andalso not (is_const right))
@@ -763,10 +781,10 @@ local
      variable on the left -- the rule is left to it. *)
   fun rewritten_to_truth fixed (left, right) =
     List.exists
-      (fn v => not (Term.free_in v left) andalso
+      (fn v => not (free_in_any [v] left) andalso
                not (HOLset.member (fixed, v)))
       (Term.free_vars right) orelse
-    Term.free_in left right orelse
+    free_in_any [left] right orelse
     (is_var left andalso type_of left = Type.bool)
   fun conclusion_conv count conv =
     if count = 0 then conv
@@ -2217,7 +2235,7 @@ fun witnessed_rules theorem : witnessed_rule list =
         in
           if null in_right orelse is_var left orelse
              List.exists
-               (fn v => not (List.exists (Term.free_in v) conditions))
+               (fn v => not (List.exists (free_in_any [v]) conditions))
                in_right
           then []
           else
@@ -2239,67 +2257,158 @@ fun context_conjuncts theorems =
          theorem :: Drule.CONJUNCTS theorem
        else [theorem]) theorems)
 
-fun witnessed_rewrite (rule : witnessed_rule) solver stack context term =
+(* A condition named in full is discharged as Isabelle's solver does
+   it: by a context theorem it is, or one it instantiates, or conjunct
+   by conjunct. *)
+fun discharge_from context condition =
+  if Term.aconv condition boolSyntax.T then SOME boolTheory.TRUTH
+  else
+    case List.find (fn fact => Term.aconv (Thm.concl fact) condition)
+           context of
+        SOME fact => SOME fact
+      | NONE =>
+          case Lib.total boolSyntax.dest_conj condition of
+              SOME (left, right) =>
+                (case (discharge_from context left,
+                       discharge_from context right) of
+                     (SOME left, SOME right) => SOME (Thm.CONJ left right)
+                   | _ => NONE)
+            | NONE =>
+                Lib.get_first
+                  (fn fact =>
+                     if boolSyntax.is_forall (Thm.concl fact) then
+                       Lib.total (Drule.PART_MATCH Lib.I fact) condition
+                     else NONE)
+                  context
+
+(* The conditions' conjuncts name the open variables one by one from the
+   context, each named conjunct being discharged at once, so that a
+   wrong name is dropped as soon as it shows.  A conjunct the context
+   does not discharge, or no context theorem has the shape of, is
+   simplified once, its variables still open, and the search goes on
+   with what that leaves.  The left-hand side rule fires only when one
+   result survives: with several witnesses it cannot tell which the
+   goal wants, and the eq_True variant, which matches the whole
+   equation, chooses there. *)
+fun witnessed_rewrite (rule : witnessed_rule) simplify stack context term =
   let
     val (instantiation, types) = Term.match_term (#left rule) term
     val instantiate = Term.subst instantiation o Term.inst types
-    fun pending variables term =
-      List.exists (fn v => Term.free_in v term) variables
-    (* Name the open variables conjunct by conjunct, each from a context
-       theorem, then discharge the instantiated conditions. *)
-    fun search theorem conditions variables [] =
-          if List.exists (pending variables) (Thm.concl theorem :: conditions)
-          then raise ERR "witnessed_rewrite" "witness not determined"
-          else
-            List.foldl
-              (fn (condition, theorem) =>
-                 Drule.PROVE_HYP
-                   (case List.find
-                           (fn fact => Term.aconv (Thm.concl fact) condition)
-                           context of
-                        SOME fact => fact
-                      | NONE => solver stack condition)
-                   theorem)
-              theorem conditions
-      | search theorem conditions variables (conjunct :: rest) =
-          if not (pending variables conjunct) then
-            search theorem conditions variables rest
+    val variables = map instantiate (#witnessed rule)
+    val conditions = map instantiate (#conditions rule)
+    fun fixed variables conjunct =
+      HOLset.difference (Term.FVL [conjunct] Term.empty_tmset,
+                         HOLset.fromList Term.compare variables)
+    fun specialise (subst, tysubst) = Thm.INST subst o Thm.INST_TYPE tysubst
+    (* A general context theorem may instantiate to any conjunct. *)
+    val general =
+      List.exists (boolSyntax.is_forall o Thm.concl) context
+    fun possible conjunct =
+      if not (free_in_any variables conjunct) then
+        Option.isSome (discharge_from context conjunct)
+      else
+        general orelse
+        List.exists
+          (Lib.can (Term.match_terml [] (fixed variables conjunct) conjunct) o
+           Thm.concl)
+          context
+    exception Impossible
+    fun reduce conjunct =
+      if possible conjunct then Thm.REFL conjunct
+      else
+        let
+          val reduction =
+            simplify stack conjunct
+            handle HOL_ERR _ => raise Impossible
+                 | Conv.UNCHANGED => raise Impossible
+          val reduced = boolSyntax.rhs (Thm.concl reduction)
+        in
+          if List.all possible (boolSyntax.strip_conj reduced) then reduction
+          else raise Impossible
+        end
+    val wanted = if #fact rule then 1 else 2
+    val found = ref ([] : thm list)
+    exception Enough
+    fun record theorem =
+      if List.exists
+           (fn other => Term.aconv (Thm.concl other) (Thm.concl theorem))
+           (!found)
+      then ()
+      else (found := theorem :: !found;
+            if length (!found) >= wanted then raise Enough else ())
+    fun prove facts condition =
+      case discharge_from facts condition of
+          SOME proof => proof
+        | NONE => raise ERR "witnessed_rewrite" "undischarged"
+    fun finish theorem conditions reductions variables =
+      if free_in_any variables (Thm.concl theorem) then ()
+      else
+        let
+          val proofs =
+            map (fn reduction =>
+                   Thm.EQ_MP (Thm.SYM reduction)
+                     (prove context (boolSyntax.rhs (Thm.concl reduction))))
+              reductions
+        in
+          record
+            (List.foldl
+               (fn (condition, theorem) =>
+                  Drule.PROVE_HYP (prove (proofs @ context) condition)
+                    theorem)
+               theorem conditions)
+        end
+        handle HOL_ERR _ => ()
+    fun search theorem conditions reductions variables [] =
+          finish theorem conditions reductions variables
+      | search theorem conditions reductions variables (conjunct :: rest) =
+          if not (free_in_any variables conjunct) then
+            if Option.isSome (discharge_from context conjunct) then
+              search theorem conditions reductions variables rest
+            else ()
           else
             let
-              val fixed =
-                HOLset.difference (Term.FVL [conjunct] Term.empty_tmset,
-                                   HOLset.fromList Term.compare variables)
-              fun extend [] = raise ERR "witnessed_rewrite" "no witness"
-                | extend (assumption :: others) =
-                    (case Lib.total (Term.match_terml [] fixed conjunct)
-                            (Thm.concl assumption) of
-                         NONE => extend others
-                       | SOME (subst, tysubst) =>
-                           let
-                             val step = Term.subst subst o Term.inst tysubst
-                           in
-                             search
-                               (Thm.INST subst
-                                  (Thm.INST_TYPE tysubst theorem))
-                               (map step conditions)
-                               (List.filter
-                                  (fn v => not (List.exists
-                                     (fn {redex, ...} => Term.aconv redex v)
-                                     subst))
-                                  variables)
-                               (map step rest)
-                           end
-                           handle HOL_ERR _ => extend others)
+              val pattern = Term.match_terml [] (fixed variables conjunct)
+                              conjunct
+              fun name assumption =
+                case Lib.total pattern (Thm.concl assumption) of
+                    NONE => ()
+                  | SOME (subst, tysubst) =>
+                      let
+                        val step = Term.subst subst o Term.inst tysubst
+                        val instance = specialise (subst, tysubst)
+                      in
+                        search (instance theorem) (map step conditions)
+                          (map instance reductions)
+                          (List.filter
+                             (fn v => not (List.exists
+                                (fn {redex, ...} => Term.aconv redex v)
+                                subst))
+                             variables)
+                          (map step rest)
+                      end
+                      handle HOL_ERR _ => ()
             in
-              extend context
+              List.app name context
             end
-    val conditions = map instantiate (#conditions rule)
+    val _ =
+      let
+        val reductions =
+          map reduce (List.concat (map boolSyntax.strip_conj conditions))
+      in
+        search
+          (specialise (instantiation, types) (#theorem rule))
+          conditions reductions variables
+          (List.concat
+             (map (boolSyntax.strip_conj o boolSyntax.rhs o Thm.concl)
+                reductions))
+      end
+      handle Enough => ()
+           | Impossible => ()
   in
-    search
-      (Thm.INST instantiation (Thm.INST_TYPE types (#theorem rule)))
-      conditions
-      (map instantiate (#witnessed rule))
-      (List.concat (map boolSyntax.strip_conj conditions))
+    case !found of
+        [theorem] => theorem
+      | [] => raise ERR "witnessed_rewrite" "no witness"
+      | _ => raise ERR "witnessed_rewrite" "several witnesses"
   end
 
 val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
@@ -2317,9 +2426,9 @@ fun witnessed_reducer (rules : witnessed_rule list) =
       {name = SOME "witnessed rewrites",
        initial = witnessed_context [],
        addcontext = fn (witnessed_context theorems, added) =>
-                         witnessed_context (added @ theorems)
+                         witnessed_context (theorems @ added)
                      | (context, _) => context,
-       apply = fn {solver, context, stack, ...} => fn term =>
+       apply = fn {conv, context, stack, ...} => fn term =>
          case Ho_Net.lookup term net of
              [] => raise no_witnessed_rule
            | candidates =>
@@ -2332,7 +2441,7 @@ fun witnessed_reducer (rules : witnessed_rule list) =
                  | attempt ((rule : witnessed_rule) :: rest) =
                      let
                        val theorem =
-                         witnessed_rewrite rule solver stack theorems term
+                         witnessed_rewrite rule conv stack theorems term
                      in
                        if #fact rule then Drule.EQT_INTRO theorem
                        else theorem
@@ -4347,8 +4456,8 @@ fun condition_pinned condition pattern =
     fun pinned variable =
       List.exists
         (fn conjunct =>
-           Term.free_in variable conjunct andalso
-           (Term.free_in left conjunct orelse Term.free_in right conjunct))
+           free_in_any [variable] conjunct andalso
+           free_in_any [left, right] conjunct)
         conjuncts
   in
     List.all pinned variables andalso
