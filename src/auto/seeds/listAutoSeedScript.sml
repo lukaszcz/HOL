@@ -89,6 +89,18 @@ Proof
   metis_tac [listTheory.MEM_FILTER]
 QED
 
+(* src/HOL/Set.thy:1640 and src/HOL/List.thy:1362 @ f7e02b7e.
+   [all_not_in_conv] and [set_empty] are simp there, and together read
+   a list no item is a member of as the empty list, which is then
+   substituted.  The seeds read a set's emptiness the other way, as
+   memberships (SET_EQ_EMPTY_AUTO), so the set law is not declared; the
+   list's reading is, stated on MEM, which is where a list's set ends. *)
+Theorem NO_MEMBER_NIL_AUTO[simp]:
+  !l. (!x. ~MEM x l) <=> l = []
+Proof
+  Cases >> simp [] >> metis_tac []
+QED
+
 Theorem LIST_REL_REVERSE_AUTO[iff]:
   !R left right.
     LIST_REL R (REVERSE left) (REVERSE right) <=> LIST_REL R left right

@@ -104,16 +104,19 @@ val a_class_parameter_only_a_condition_binds =
 
 (* src/HOL/List.thy:6669 @ f7e02b7e.  The method's one fact,
    [fold_insort_key.remove], is translated and the locale's simp facts
-   are ambient.  Since 2026-12-20 the seeds leave [A = {}] an equation,
-   as Isabelle does, and the direction that substitutes it closes. *)
+   are ambient.  Checked 2026-12-19: with the SET_EQ_EMPTY_AUTO pair
+   withheld the [A = {}] direction closes, and the other is left. *)
 val a_variable_only_a_condition_binds =
-  classified_on "2026-12-20" "a variable only a condition binds"
+  classified_on "2026-12-19" "a variable only a condition binds"
     ("the cited [fold_insort_key.remove] names its element only in "
      ^ "the condition [x : A], and the residual [x : A, "
      ^ "sorted_key_list_of_set f A = [] |- F] is where Isabelle "
      ^ "instantiates it from the hypothesis and rewrites the list to an "
      ^ "insertion, which is never empty; the witness subgoaler does not "
-     ^ "(engine gap E2, 2026-12-19)")
+     ^ "(engine gap E2, 2026-12-19).  The other direction is left "
+     ^ "because the SET_EQ_EMPTY_AUTO seed turns [A = {}] into "
+     ^ "[!x. x NOTIN A] where Isabelle substitutes it and closes with "
+     ^ "[fold_insort_key.empty]")
     ["list_L6669_sorted_key_list_of_set_eq_Nil_iff"]
 
 (* src/HOL/List.thy:6847 @ f7e02b7e.  Checked 2026-12-19 by taking the

@@ -585,7 +585,7 @@ val _ =
 
 (* src/HOL/Set.thy:1192-1195 @ f7e02b7e.  Neither goal is a corpus
    entry.  An emptiness claim reached by unfolding arrives as an equation
-   between set formers, and GSPEC_EQ_EMPTY_AUTO is what turns it into
+   between set formers, and SET_EQ_EMPTY_AUTO is what turns it into
    membership form; withheld, neither goal closes. *)
 val _ =
   check
@@ -599,34 +599,11 @@ val _ =
                  (!item. seed_empty_r item ==> seed_empty_p item) ==>
                  {item | seed_empty_r item /\ seed_empty_q item} = {}``)])
 
-(* src/HOL/Set.thy:1192-1195,1640 @ f7e02b7e.  Neither goal is a corpus
-   entry.  Isabelle's emptiness rules are stated on set formers, so an
-   assumption that a set variable is empty stays an equation and is
-   substituted, and [all_not_in_conv] reads a set no item is a member of
-   as that equation. *)
 fun clarsimp_leaves_only goal expected =
   case Tactical.VALID (clasimpLib.CLARSIMP_TAC []) goal
          (Context.snapshot ()) of
       ([([], conclusion)], _) => aconv conclusion expected
     | _ => false
-
-val _ =
-  check
-    ("an emptiness assumption on a set variable is substituted",
-     fn () =>
-       clarsimp_leaves_only
-         ([], ``(seed_empty_s : 'a set) = {} ==>
-                seed_empty_use seed_empty_s``)
-         ``seed_empty_use ({} : 'a set) : bool``)
-
-val _ =
-  check
-    ("a set no item is a member of is the empty set",
-     fn () =>
-       clarsimp_leaves_only
-         ([], ``(!item. item NOTIN (seed_empty_s : 'a set)) ==>
-                seed_empty_use seed_empty_s``)
-         ``seed_empty_use ({} : 'a set) : bool``)
 
 (* src/HOL/Set.thy:1640 and src/HOL/List.thy:1362 @ f7e02b7e.  Not a
    corpus entry.  A list membership is a membership in the list's set,
