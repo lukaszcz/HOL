@@ -3189,6 +3189,27 @@ fun is_assumption_control theorem =
     | SOME (markerLib.DIgnAsm _) => true
     | _ => false
 
+(* The directives among an invocation's arguments -- [Split] above all --
+   build its simpset, a new one for each call, and the engines' caches
+   are keyed by the simpset: a call that repeats the last few with the
+   same simpset and the same statements gets the simpset they got, and
+   with it their LHS views, instead of preparing a new one in full. *)
+val prepare_rewrite_arguments =
+  let
+    fun same_statement (left, right) =
+      Portable.pointer_eq (left, right) orelse
+      Term.aconv (Thm.concl left) (Thm.concl right) andalso
+      ListPair.allEq (fn (a, b) => Term.aconv a b)
+        (Thm.hyp left, Thm.hyp right)
+    fun same (ss, theorems) (ss', theorems') =
+      Portable.pointer_eq (ss, ss') andalso
+      ListPair.allEq same_statement (theorems, theorems')
+  in
+    Lib.curry
+      (memoUtil.bounded_memo 4 same
+         (Lib.uncurry simpLib.prepare_rewrite_arguments))
+  end
+
 fun prepare_invocation_rules ss arguments =
   let
     val controls = List.filter
@@ -3199,7 +3220,7 @@ fun prepare_invocation_rules ss arguments =
        rewrites to T (see [witnessed_rules]). *)
     val served =
       map (fn theorem => (theorem, witnessed_rules theorem)) stripped
-    val (ambient,originals) = simpLib.prepare_rewrite_arguments
+    val (ambient,originals) = prepare_rewrite_arguments
       ss (List.mapPartial (fn (theorem, []) => SOME theorem | _ => NONE)
             served)
     val SuppliedRuleBinding data = prepare_supplied_rules ambient originals
