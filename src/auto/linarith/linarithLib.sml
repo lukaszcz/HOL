@@ -1308,22 +1308,81 @@ val (unguarded_cached_linarith, linarith_cache) =
   Cache.RCACHE {capacity = 2000, per_key_cap = 50}
     (linarith_vars, K true, cache_visible_procedure)
 
-(* Questions asked with no context theorem: the envelope's facts are
-   the whole of what the procedure reads, so the answer depends on the
-   envelope and the question alone.  The simplifier asks them in large
-   numbers -- every relation a rewrite's side condition or a subterm
-   puts before the reducer, each time it is met -- and asking the
-   result cache costs more than the cheap ones take to decide: it
-   re-reads every envelope fact for each question.  They are kept here
-   instead, by envelope and question, and cleared with the result
-   cache. *)
+(* The answers given under the last few contexts, each answer by its
+   question.  The simplifier asks a decision procedure about every
+   relation a rewrite's side condition or a subterm puts before it, and
+   asks again each time it meets the relation, under the same
+   assumptions -- again in each simplification of a search, which
+   assumes them afresh.  The result cache answers a repeat only after
+   re-reading the context: it splits the context into components by atom
+   for every question, and a failure, which is what most of these
+   questions meet, takes that split each time.
+
+   A context is found by its theorems' statements, since what can be
+   proved from it depends on nothing else.  An answer is a theorem or
+   [NONE] for a declined question; any other outcome is not an answer and
+   is not kept.  A theorem is reused only where its hypotheses are the
+   context's, which a context assumed afresh need not repeat. *)
+type answers = (thm list * thm option Termtab.table ref) list ref
+
+fun same_statements (recorded, context) =
+  Lib.list_eq
+    (fn left => fn right =>
+      Portable.pointer_eq (left, right) orelse
+      Term.aconv (concl left) (concl right))
+    recorded context
+
+fun answers_under (answers : answers) context =
+  case List.find (fn (recorded, _) => same_statements (recorded, context))
+         (!answers) of
+      SOME (_, table) => table
+    | NONE =>
+        let
+          val table = ref Termtab.empty
+          val kept = List.take (!answers, Int.min (length (!answers), 7))
+        in
+          answers := (context, table) :: kept;
+          table
+        end
+
+fun within_hypotheses context theorem =
+  HOLset.isEmpty (Thm.hypset theorem) orelse
+  HOLset.isSubset
+    (Thm.hypset theorem,
+     List.foldl (fn (premise, set) => HOLset.union (Thm.hypset premise, set))
+       Term.empty_tmset context)
+
+(* A recorded answer was proved for an alpha-equivalent question, and is
+   restated for this one. *)
+fun remembered answers context tm prove =
+  let
+    val table = answers_under answers context
+    fun answer_afresh () =
+      let
+        val answer = SOME (prove ()) handle Declined _ => NONE
+      in
+        table := Termtab.update (tm, answer) (!table);
+        case answer of
+            SOME theorem => theorem
+          | NONE => decline ""
+      end
+  in
+    case Termtab.lookup (!table) tm of
+        SOME (SOME theorem) =>
+          if within_hypotheses context theorem then
+            EQ_MP (ALPHA (concl theorem) tm) theorem
+          else answer_afresh ()
+      | SOME NONE => decline ""
+      | NONE => answer_afresh ()
+  end
+
+(* The process-wide answers, for the envelope they were given under. *)
 type envelope = thm list * (thm list -> thm list)
 
-val context_free_results =
-  ref (NONE : (envelope * thm option Termtab.table * int) option)
+val global_answers = ref (NONE : (envelope * answers) option)
 
 fun clear_linarith_caches () =
-  (context_free_results := NONE; Cache.clear_cache linarith_cache)
+  (global_answers := NONE; Cache.clear_cache linarith_cache)
 
 (* The result cache is derived from the instance and injection
    registries and the ambient [arith_split] table exactly as the split
@@ -1429,10 +1488,18 @@ fun admissible theorem =
    split tactic above make against the registry, and the one that
    matters most here, because the reducer below is offered every boolean
    subterm of a simplification and would otherwise pay a kernel
-   inference per fact for each. *)
+   inference per fact for each.
+
+   A literal with no atom is left out.  The result cache hands a context
+   theorem with no atom to the procedure only on its own, as a candidate
+   contradiction, and a theorem is never one; carried, it cost every
+   question a pass of the cache's contradiction records over it.  Most
+   [arith] facts are closed order axioms of this kind. *)
 fun envelope_of_facts facts =
   let
-    val literals = List.concat (map CONJUNCTS facts)
+    val literals =
+      List.filter (not o null o linarith_vars o Thm.concl)
+        (List.concat (map CONJUNCTS facts))
     val assumed = map (Thm.ASSUME o Thm.concl) literals
     (* RCACHE remembers recent hypothesis summaries by context identity.
        Reuse the combined list across questions under the same context. *)
@@ -1487,53 +1554,25 @@ fun fixed_envelope facts =
 fun with_envelope (source_facts, extend) prove =
   Lib.rev_itlist PROVE_HYP source_facts (prove extend)
 
-(* A question with no context theorem is answered from
-   context_free_results when it has been asked under the same envelope,
-   and recorded there when it is first asked.  A recorded answer was
-   proved for an alpha-equivalent question, and is restated for this
-   one. *)
-val context_free_capacity = 4096
-
-fun context_free_question envelope tm =
-  let
-    val _ = discard_stale_results (Context.snapshot ())
-    val (table, size) =
-      case !context_free_results of
-          SOME (recorded, table, size) =>
-            if Portable.pointer_eq (recorded, envelope) then (table, size)
-            else (Termtab.empty, 0)
-        | NONE => (Termtab.empty, 0)
-    fun record answer =
-      context_free_results :=
-        SOME (envelope,
-              if size < context_free_capacity then
-                Termtab.update (tm, answer) table
-              else Termtab.make [(tm, answer)],
-              if size < context_free_capacity then size + 1 else 1)
-  in
-    case Termtab.lookup table tm of
-        SOME (SOME theorem) => Thm.TRANS (Thm.REFL tm) theorem
-      | SOME NONE => decline ""
-      | NONE =>
-          let
-            val answer =
-              SOME (with_envelope envelope
-                      (fn extend => cached_prove (extend []) tm))
-              handle Declined _ => NONE
-          in
-            record answer;
-            case answer of
-                SOME theorem => theorem
-              | NONE => decline ""
-          end
-  end
-
 (* The conversion and solver screen queries before calling this. *)
 fun cached_with_source source context tm =
-  if null context then context_free_question (source ()) tm
-  else
-    with_envelope (source ())
-      (fn extend => cached_prove (extend context) tm)
+  let
+    val _ = discard_stale_results (Context.snapshot ())
+    val envelope = source ()
+    val answers =
+      case !global_answers of
+          SOME (recorded, answers) =>
+            if Portable.pointer_eq (recorded, envelope) then answers
+            else ref []
+        | NONE => ref []
+    val _ = global_answers := SOME (envelope, answers)
+  in
+    EQT_INTRO
+      (remembered answers context tm (fn () =>
+         EQT_ELIM
+           (with_envelope envelope
+              (fn extend => cached_prove (extend context) tm))))
+  end
 
 (* The ladder of decide, climbed with a cache question per rung: a
    conversion must answer T or F, so a term the first rung leaves
@@ -1604,6 +1643,8 @@ fun memo_budgeted_with_arith ctxt budget =
     val (cached, table) =
       Cache.RCACHE {capacity = 2000, per_key_cap = 50}
         (linarith_vars, fn _ => true, conversion)
+    (* A remembered answer does no work, so it charges none. *)
+    val answers = ref [] : answers
     fun ask context tm =
       if not (cache_check tm) then decline ""
       else
@@ -1612,6 +1653,7 @@ fun memo_budgeted_with_arith ctxt budget =
           val _ =
             if current_generation = !generation then ()
             else (Cache.clear_cache table;
+                  answers := [];
                   generation := current_generation)
           fun prove extend =
             let
@@ -1638,7 +1680,8 @@ fun memo_budgeted_with_arith ctxt budget =
                 | NONE => EQT_ELIM equation
             end
         in
-          with_envelope (arith_envelope facts) prove
+          remembered answers context tm (fn () =>
+            with_envelope (arith_envelope facts) prove)
         end
   in
     ask

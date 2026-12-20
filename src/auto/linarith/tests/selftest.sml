@@ -3485,6 +3485,57 @@ val _ =
            | _ => false
        end)
 
+(* An [arith] fact with no atom of its own -- a closed law such as
+   [!m. m <= m] -- reaches no question, so it costs a first question
+   nothing either. *)
+val _ =
+  check
+    ("a closed [arith] law costs a first question nothing",
+     fn () =>
+       let
+         val question =
+           num_leq public_x (numSyntax.mk_plus (public_x, public_y))
+         fun first named_thms =
+           with_arith_exports named_thms
+             (fn () =>
+               (linarithLib.clear_linarith_caches ();
+                counted (fn () =>
+                  ignore (linarithLib.CACHED_LINARITH [] question))))
+       in
+         case (first [], first envelope_facts) of
+             (SOME bare, SOME loaded) => loaded = bare
+           | _ => false
+       end)
+
+(* A search's simplifier assumes the goal's hypotheses afresh at each
+   step, so one question arrives again under new theorems stating the
+   same hypotheses.  It is answered as before, and the answer, a refusal
+   here, costs the budget nothing more. *)
+val _ =
+  check
+    ("a question under hypotheses assumed afresh is answered once",
+     fn () =>
+       let
+         val budget = searchBudget.unbounded ()
+         val {solve, ...} =
+           linarithLib.linarith_solver_budgeted (Context.snapshot ()) budget
+         val question = num_leq public_z public_x
+         fun ask () =
+           (ignore
+              (solve
+                {stack = [],
+                 context_thms =
+                   [Thm.ASSUME public_x_le_y, Thm.ASSUME public_y_le_z],
+                 recurse = Conv.NO_CONV} question);
+            false)
+           handle Feedback.HOL_ERR _ => true
+         val refused = ask ()
+         val charged = #candidates (searchBudget.usage budget)
+       in
+         refused andalso 0 < charged andalso ask () andalso
+         #candidates (searchBudget.usage budget) = charged
+       end)
+
 (* Data the tactic layer derives from the registry and from the
    [arith_split] table is built once per state of them rather than once
    per call, so the failure to watch for is a stale rule that silently
