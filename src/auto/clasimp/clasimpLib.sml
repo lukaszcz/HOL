@@ -5949,8 +5949,19 @@ fun force_driver name budget
     must_close name script
   end
 
-val CS_FORCE_TAC = CS_of_with force_budget false
-  (force_driver "CS_FORCE_TAC")
+(* FORCE allocates the work budget it runs under, where Isabelle's force
+   runs without one: spending it is the search failing to find a proof,
+   so it fails as any tactic does, and a caller's TRY or ORELSE goes on.
+   The _BUDGETED entry points charge the caller's budget, and its
+   exhaustion is the caller's to see. *)
+fun failing_when_spent name tactic goal ctxt =
+  tactic goal ctxt
+  handle searchBudget.LimitReached _ =>
+    raise ERR name "work budget spent without a proof"
+
+fun CS_FORCE_TAC cs ss =
+  failing_when_spent "CS_FORCE_TAC"
+    (CS_of_with force_budget false (force_driver "CS_FORCE_TAC") cs ss)
 
 (* [engine] succeeds only by closing the goal. *)
 fun search_driver name engine
@@ -6067,8 +6078,10 @@ fun AUTO_DEPTH_TAC bounds =
 fun AUTO_TAC theorems =
   AUTO_DEPTH_TAC {blast=4,depth=2} theorems
 
-val FORCE_TAC = public_bound_using_with force_budget clasetLib.SearchFacts
-  (fn budget => deferred_bound_driver (force_bound budget))
+fun FORCE_TAC theorems =
+  failing_when_spent "FORCE_TAC"
+    (public_bound_using_with force_budget clasetLib.SearchFacts
+      (fn budget => deferred_bound_driver (force_bound budget)) theorems)
 
 fun FORCE_TAC_BUDGETED budget =
   public_bound_using_budgeted budget clasetLib.SearchFacts

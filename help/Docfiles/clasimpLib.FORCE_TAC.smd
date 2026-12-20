@@ -30,11 +30,9 @@ assumptions or, if implications, used as unsafe destruction rules. See
 
 ### Failure
 
-Fails unless every remaining goal is solved. Also fails if a marked rule is
-ill-formed or `thms` contains a marker the clasimp tactics do not accept.
-Raises [`searchBudget.LimitReached`](#searchBudget.LimitReached), which is
-not `HOL_ERR` and so escapes `TRY` and `ORELSE`, when the call's work
-budget is exhausted.
+Fails unless every remaining goal is solved, including when the call's
+work budget is spent first. Also fails if a marked rule is ill-formed or
+`thms` contains a marker the clasimp tactics do not accept.
 
 ### Example
 

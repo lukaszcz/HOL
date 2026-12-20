@@ -17,9 +17,8 @@ no theorem list.
 
 ### Failure
 
-Fails unless the goal is solved. Raises `searchBudget.LimitReached` when
-the call's work budget is exhausted, as
-[`clasimpLib.FORCE_TAC`](#clasimpLib.FORCE_TAC) does.
+Fails unless the goal is solved, including when the call's work budget
+is spent first, as [`clasimpLib.FORCE_TAC`](#clasimpLib.FORCE_TAC) does.
 
 ### Example
 
