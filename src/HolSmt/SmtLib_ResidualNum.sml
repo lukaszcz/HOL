@@ -49,25 +49,29 @@ struct
         boolSyntax.is_cond tm andalso
         Type.compare (Term.type_of tm, numSyntax.num) = EQUAL
       fun needs_conversion tm = image_arg tm orelse num_cond tm
+
+      fun in_value_branch memo test tm =
+        SmtPointerTable.memo memo tm (fn () =>
+          if num_cond tm then
+            let val (_, yes, no) = boolSyntax.dest_cond tm
+            in in_value_branch memo test yes orelse
+               in_value_branch memo test no end
+          else test tm)
+
+      val has_arithmetic = in_value_branch (new_memo ()) supported
       val active = List.exists (Library.exists_shared_subterm
-        (Option.isSome o arguments supported)) roots
+        (Option.isSome o arguments has_arithmetic)) roots
 
       (* cvc5 can lose an instantiation trigger when arithmetic takes the
          place of an opaque operator applied to a bound variable. *)
       fun has_bound_arithmetic bound terms =
         let
           val seen = new_memo ()
-          val dependency_memo = new_memo ()
-
-          fun depends arg =
-            SmtPointerTable.memo dependency_memo arg (fn () =>
-              if supported arg then
-                let val free = Term.FVL [arg] Term.empty_tmset
-                in List.exists (fn v => HOLset.member (free, v)) bound end
-              else if num_cond arg then
-                let val (_, yes, no) = boolSyntax.dest_cond arg
-                in depends yes orelse depends no end
-              else false)
+          fun bound_arithmetic arg =
+            supported arg andalso
+            let val free = Term.FVL [arg] Term.empty_tmset
+            in List.exists (fn v => HOLset.member (free, v)) bound end
+          val depends = in_value_branch (new_memo ()) bound_arithmetic
 
           fun visit tm =
             SmtPointerTable.mark seen tm andalso

@@ -416,6 +416,9 @@ in
        P q (residual_nat_uf n)``, residual_num_tests),
     (``!n m. (!x. residual_nat_uf (x + x) = residual_nat_uf n) ==>
        residual_nat_uf (2 * m) = residual_nat_uf n``, [residual_num_z3]),
+    (``!n m:num. !b:bool. m <= n ==>
+       residual_nat_uf (if b then n - m + m else m) =
+       residual_nat_uf (if b then n else m)``, residual_num_tests),
     (``!n m x y:num. x < y ==>
        residual_nat_uf (if x < y then 0 else 1) = residual_nat_uf (n + m) ==>
        residual_nat_uf 0 = residual_nat_uf (n + m)``, residual_num_tests),

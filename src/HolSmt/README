@@ -748,10 +748,10 @@ On the natural-to-integer preprocessing path, saturated opaque constant
 applications can still take natural-valued arguments. Preprocessing uses
 the existing integer-image theorems to express residual natural addition,
 subtraction, multiplication, division and modulus in these positions as
-`Num` of the corresponding integer expression. It preserves saturated
-subtraction and the HOL zero-divisor cases. If the conversion applies,
-literal natural arguments use the same representation, including values
-selected by a natural conditional in these positions.
+`Num` of the corresponding integer expression. This includes arithmetic
+in the value branches of natural conditional arguments. The conversion
+preserves saturated subtraction and the HOL zero-divisor cases. When it
+applies, natural literals in those positions use the same representation.
 The cvc5 path retains the original encoding when such arithmetic depends
 on a bound variable and can affect quantifier instantiation.
 
