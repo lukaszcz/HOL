@@ -1715,10 +1715,10 @@ val _ =
             bounded_goal)
          [bounded_goal])
 
-(* The rule hands the rebuilt conjunction back to the traversal, so the
-   conjunction a bounded existential binds is still a term the rewrites
-   reach -- the bound included.  A congruence that kept the node would
-   leave the membership as it found it, this goal unchanged. *)
+(* The congruence leaves the membership of a bounded existential
+   standing, and once no rule stated of the quantifier has taken it, it
+   is rewritten all the same.  Left as the congruence found it, this
+   goal would be unchanged. *)
 val _ =
   check
     ("the bound of a bounded existential is still rewritten",
@@ -1729,6 +1729,30 @@ val _ =
                (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()) []
                   ``?w:'a. MEM w (v::vs) /\ bounded_c w``)))
          ``?w:'a. ((w = v) \/ MEM w vs) /\ bounded_c (w:'a)``)
+
+(* A rule stated of a bounded existential meets it before its membership
+   is rewritten, as Isabelle's [bex_simps] meet [Bex]: with the
+   membership rewritten first, [bounded_bex] would no longer match and
+   the equivalence would stand. *)
+val _ =
+  check
+    ("a rule stated of a bounded existential precedes its membership's",
+     fn () =>
+       let
+         val bounded_bex =
+           ASSUME ``!P s. (?x:'a. x IN bounded_set s /\ P x) <=>
+                          bounded_ex (s:'b) P``
+         val membership =
+           ASSUME ``!x:'a s:'b. x IN bounded_set s <=> bounded_mem x s``
+         val (goals, _) =
+           clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+             [bounded_bex, membership]
+             ([], ``(?x:'a. x IN bounded_set (s:'b) /\ bounded_p x) <=>
+                    bounded_ex s bounded_p``)
+             (Context.snapshot ())
+       in
+         null goals
+       end)
 
 (* A variable an existential one level in defines is substituted: the
    membership expansions -- [MEM x (MAP g ps)], [x IN IMAGE f s] -- state

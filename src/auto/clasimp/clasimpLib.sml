@@ -409,15 +409,31 @@ end
    bounded quantifier is simplified with its bound in context.  HOL4
    spells a bounded quantifier unfolded -- [EXISTS_MEM] states
    [EXISTS P l] as [?e. MEM e l /\ P e], [IN_IMAGE] leaves the
-   membership on the other side of the conjunction -- so the rule has to
-   be stated of the conjunction the quantifier binds, once per
-   membership and once per side.  Neither side subsumes the other: with
-   the membership on the left the body is what its bound simplifies, and
-   with the membership on the right the body is the context the
-   membership simplifies in, which is where an assumption constraining
-   the elements that answer an equation gets to fire.
+   membership on the other side of the conjunction -- so the rules have
+   to be stated of the conjunction the quantifier binds, once per
+   membership and once per side.
 
-   What it must not be stated of is every conjunction, which is
+   With the membership on the left the existential is Isabelle's
+   [?x:A. P x], and the rule is [bex_cong_simp] itself: the container is
+   simplified, the body with the membership in context, and the
+   membership is left as it stands.  Isabelle's [Bex] has no membership
+   to rewrite, so the rules stated of the bounded quantifier --
+   [bex_simps]' image clause, EXISTS_IN_IMAGE_AUTO and
+   EXISTS_MEM_MAP_AUTO here -- meet it before anything else does.  HOL4
+   has rewrites of the membership itself (IN_IMAGE, IN_INSERT, MEM
+   over a cons), and simplified first, as a child-first traversal
+   would, the membership becomes an existential or a disjunction those
+   rules no longer match.  The membership is rewritten afterwards, by
+   the reducer below, once the rules at the quantifier have had their
+   turn.
+
+   With the membership on the right the body is the context the
+   membership simplifies in, which is where an assumption constraining
+   the elements that answer an equation gets to fire.  Isabelle has no
+   such quantifier: the side is HOL4's own spelling, and the membership
+   is what is simplified there.
+
+   What neither rule may be stated of is every conjunction, which is
    Isabelle's [conj_cong]: Isabelle declines to make that a default
    congruence, and stated of every conjunction it gives each conjunctive
    side condition of a rewrite a context, which drives ring rewriting
@@ -431,18 +447,21 @@ end
    re-enables the rewrite that raised the condition and the search
    recurses to the conditional depth.
 
-   The last premise is what keeps the rule from taking the conjunction
-   away from everything else.  A congruence decides the descent at the
-   node it matches, so without it the conjunction under the quantifier
-   would never again be a term the rewrites and the caller's own
-   congruences see -- a [Cong] argument stated of a conjunction stops
-   working under an existential, and the bound itself stops being
-   rewritten.  Handing the rebuilt conjunction back to the traversal
-   restores both, at one further pass over a body that is already in
-   normal form.
+   The last premise of the membership-on-the-right rule is what keeps it
+   from taking the conjunction away from everything else.  A congruence
+   decides the descent at the node it matches, so without it the
+   conjunction under the quantifier would never again be a term the
+   rewrites and the caller's own congruences see.  Handing the rebuilt
+   conjunction back to the traversal restores that, at one further pass
+   over a body that is already in normal form.
 
    The bounded universal needs nothing: it unfolds to an implication,
-   which [IMP_CONG] below already opens. *)
+   which [IMP_CONG] below already opens.  [ball_cong_simp] stated of the
+   universal the way [bex_cong_simp] is stated of the existential would
+   cost every bounded universal the higher-order congruence's matching
+   and rebuilding, where [IMP_CONG] matches first-order; a universal
+   rule stated of the quantifier meets the rewritten membership through
+   its view. *)
 local
   infix THEN
   val op THEN = Tactical.THEN
@@ -458,39 +477,37 @@ local
           (Term.prim_mk_const {Thy = "bool", Name = "IN"}, element),
         Term.mk_var ("elements", boolean))]
 
-  (* One schema, instantiated with the bound on either side of the
-     conjunction: the left conjunct is simplified on its own, the right
-     one with the simplified left in context, and the conjunction they
-     rebuild is handed back to the traversal. *)
-  fun bounded_cong bound bound_first =
+  fun apply f = Term.mk_comb (f, element)
+  fun quantify statement = boolSyntax.mk_forall (element, statement)
+  val body = Term.mk_var ("body", boolean)
+  val simplified_body = Term.mk_var ("simplified_body", boolean)
+
+  (* The membership on the right: the body is simplified on its own, the
+     membership with the simplified body in context, and the conjunction
+     they rebuild is handed back to the traversal. *)
+  fun bound_after_cong bound =
     let
       val simplified_bound = Term.mk_var ("simplified_bound", boolean)
-      val body = Term.mk_var ("body", boolean)
-      val simplified_body = Term.mk_var ("simplified_body", boolean)
       val rebuilt = Term.mk_var ("rebuilt", boolean)
-      fun apply f = Term.mk_comb (f, element)
-      val (left, simplified_left, right, simplified_right) =
-        if bound_first then
-          (bound, apply simplified_bound, apply body, apply simplified_body)
-        else
-          (apply body, apply simplified_body, bound, apply simplified_bound)
-      fun quantify statement = boolSyntax.mk_forall (element, statement)
-      val left_alone = quantify (boolSyntax.mk_eq (left, simplified_left))
-      val right_in_context =
+      val body_alone =
+        quantify (boolSyntax.mk_eq (apply body, apply simplified_body))
+      val bound_in_context =
         quantify
           (boolSyntax.mk_imp
-             (simplified_left, boolSyntax.mk_eq (right, simplified_right)))
+             (apply simplified_body,
+              boolSyntax.mk_eq (bound, apply simplified_bound)))
       val handed_back =
         quantify
           (boolSyntax.mk_eq
-             (boolSyntax.mk_conj (simplified_left, simplified_right),
+             (boolSyntax.mk_conj
+                (apply simplified_body, apply simplified_bound),
               apply rebuilt))
       val statement =
         boolSyntax.list_mk_imp
-          ([left_alone, right_in_context, handed_back],
+          ([body_alone, bound_in_context, handed_back],
            boolSyntax.mk_eq
              (boolSyntax.mk_exists
-                (element, boolSyntax.mk_conj (left, right)),
+                (element, boolSyntax.mk_conj (apply body, bound)),
               boolSyntax.mk_exists (element, apply rebuilt)))
     in
       prove
@@ -502,16 +519,91 @@ local
          Tactic.AP_TERM_TAC THEN
          Tactic.ABS_TAC THEN
          Rewrite.ASM_REWRITE_TAC [] THEN
-         Tactic.ASM_CASES_TAC simplified_left THEN
+         Tactic.ASM_CASES_TAC (apply simplified_body) THEN
+         Tactic.RES_TAC THEN
+         Rewrite.ASM_REWRITE_TAC [])
+    end
+
+  (* The membership on the left: [bex_cong_simp]. *)
+  fun bound_first_cong bound =
+    let
+      val elements = hd (Term.free_vars (Term.rand bound))
+      val simplified_elements =
+        Term.mk_var ("simplified_elements", Term.type_of elements)
+      val simplified_bound =
+        Term.subst [elements |-> simplified_elements] bound
+      fun node b f =
+        boolSyntax.mk_exists (element, boolSyntax.mk_conj (b, apply f))
+      val statement =
+        boolSyntax.list_mk_imp
+          ([boolSyntax.mk_eq (elements, simplified_elements),
+            quantify
+              (boolSyntax.mk_imp
+                 (simplified_bound,
+                  boolSyntax.mk_eq (apply body, apply simplified_body)))],
+           boolSyntax.mk_eq
+             (node bound body, node simplified_bound simplified_body))
+    in
+      prove
+        (statement,
+         Thm_cont.DISCH_THEN Tactic.SUBST_ALL_TAC THEN
+         Tactic.DISCH_TAC THEN
+         Tactic.AP_TERM_TAC THEN
+         Tactic.ABS_TAC THEN
+         Tactic.ASM_CASES_TAC simplified_bound THEN
          Tactic.RES_TAC THEN
          Rewrite.ASM_REWRITE_TAC [])
     end
 in
 val bounded_exists_congs =
   List.concat
-    (map (fn bound => [bounded_cong bound true, bounded_cong bound false])
+    (map (fn bound => [bound_first_cong bound, bound_after_cong bound])
        (membership_bounds element))
 end
+
+(* The membership of a bounded existential that no rule stated of the
+   quantifier took.  [bex_cong_simp] above leaves it standing; once the
+   traversal's rules at the quantifier have been tried, it is rewritten
+   here, and the existential the rewrite leaves is the traversal's again.
+   A body the congruence settled to a truth value is taken with its
+   membership, so that the conjunction it leaves is simplified too. *)
+exception bounded_membership_context
+
+(* Every node the traversal's rules leave is offered to the reducer, so
+   the test fails without raising on any other. *)
+fun bounded_membership term =
+  boolSyntax.is_exists term andalso
+  let
+    val (variable, node) = boolSyntax.dest_exists term
+  in
+    boolSyntax.is_conj node andalso
+    case boolSyntax.strip_comb (#1 (boolSyntax.dest_conj node)) of
+        (membership, [member, container]) =>
+          Term.same_const membership boolSyntax.IN_tm andalso
+          Term.aconv member variable andalso
+          not (Term.free_in variable container)
+      | _ => false
+  end
+
+val bounded_membership_reducer =
+  Traverse.REDUCER
+    {name = SOME "bounded membership",
+     initial = bounded_membership_context,
+     addcontext = fn (context, _) => context,
+     apply = fn {conv, stack, ...} => fn term =>
+       if not (bounded_membership term) then
+         raise ERR "bounded_membership_reducer" "not a bounded existential"
+       else
+         let
+           val body = Term.rand (#2 (boolSyntax.dest_exists term))
+           val settled =
+             Term.aconv body boolSyntax.T orelse Term.aconv body boolSyntax.F
+         in
+           Conv.BINDER_CONV
+             ((if settled then I else Conv.LAND_CONV) (conv stack)) term
+           handle Conv.UNCHANGED =>
+             raise ERR "bounded_membership_reducer" "unchanged"
+         end}
 
 val weak_cong_ss = simpLib.named_merge_ss "CONGWEAK"
   [simpLib.SSFRAG
@@ -522,7 +614,8 @@ val weak_cong_ss = simpLib.named_merge_ss "CONGWEAK"
          cond_weak_cong,
          boolTheory.RES_FORALL_CONG,
          boolTheory.RES_EXISTS_CONG],
-      convs = [], rewrs = [], filter = NONE, ac = [], dprocs = []},
+      convs = [], rewrs = [], filter = NONE, ac = [],
+      dprocs = [bounded_membership_reducer]},
    (* Later premises use the functions computed by earlier premises.
       The ordinary congruence opener cannot thread these instantiations. *)
    simpLib.threaded_cong_ss bounded_exists_congs]
