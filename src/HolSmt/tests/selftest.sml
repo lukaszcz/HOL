@@ -3988,23 +3988,205 @@ val _ = block (fn () =>
       then testutils.OK () else die (Feedback.message_of e)
   end)
 
+val _ = block (fn () =>
+  let
+    open Z3_Proof
+    val _ = testutils.tprint "Z3 arithmetic lemma dispatch"
+    fun replay goal =
+      let
+        val proof = empty_proof "4.15.3"
+        val root = UNIT_RESOLUTION
+          ([TH_LEMMA_ARITH (mk_th_lemma_metadata ("arith", NONE, []), [], goal),
+            ASSERTED (boolSyntax.mk_neg goal)], boolSyntax.F)
+        val steps = Redblackmap.insert (proof_steps proof, 0, root)
+        val contradiction = Z3_ProofReplay.check_proof
+          ([], goal, update_proof_steps proof steps)
+      in Thm.CCONTR goal contradiction end
+    fun check goal =
+      let val theorem = replay goal
+          val _ = check_oracle_tags "arithmetic lemma dispatch" theorem
+      in
+        if Term.aconv goal (Thm.concl theorem) andalso null (Thm.hyp theorem)
+        then () else die "wrong arithmetic lemma sequent"
+      end
+    val _ = List.app check
+      [``(x:int) < y ==> x + 1 <= y``,
+       ``(if p then (x:int) else x) + 1 = x + 1``,
+       ``HolSmt$smt_rdiv (x:real) 2 * 2 = x``]
+    val _ = (ignore (replay ``(x:int) < x``);
+             die "accepted false arithmetic lemma")
+      handle Feedback.HOL_ERR _ => ()
+  in testutils.OK () end)
+
+fun replay_cpc_fixture (assumptions, goal) make_steps =
+  CPC_ProofParser.with_cpc_checked_post_scope (fn () =>
+    let
+      val (translation, _) =
+        CVC.goal_to_SmtLib_translation (assumptions, goal)
+      val dicts = SmtLib.parser_dicts_for_solver_translation
+        "cvc5" translation
+      val steps = make_steps translation
+      val proof = Portable.bracket
+        (fn () => TextIO.openString ("(" ^ steps ^ ")"))
+        TextIO.closeIn
+        (CPC_ProofParser.with_cpc_fp_private_source_terms
+          (goal :: assumptions)
+          (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"))
+      val contradiction = CPC_ProofReplay.check_proof_with_definitions
+        (SmtLib.translation_definitions translation)
+        (assumptions, goal, proof)
+    in Thm.CCONTR goal contradiction end) ()
+
+val _ = block (fn () =>
+  let
+    val _ = testutils.tprint "CPC arithmetic endpoint equalities"
+    fun check assumptions goal steps =
+      let
+        val theorem = replay_cpc_fixture (assumptions, goal) (Lib.K steps)
+        val _ = check_oracle_tags "CPC arithmetic endpoints" theorem
+      in
+        if Term.aconv goal (Thm.concl theorem) andalso
+           HOLset.equal (Thm.hypset theorem,
+             HOLset.addList (Term.empty_tmset, assumptions))
+        then () else die "wrong arithmetic endpoint sequent"
+      end
+    fun aci goal expression =
+      check [] goal
+        ("(assume @p1 (not " ^ expression ^ "))" ^
+         "(step @p2 :rule aci_norm :args (" ^ expression ^ "))" ^
+         "(step @p3 false :rule contra :premises (@p2 @p1))")
+    val _ = aci ``(x:int) + 0 = x`` "(= (+ v0 0) v0)"
+    val _ = aci ``(p /\ T) = p`` "(= (and v0 true) v0)"
+    val _ = aci ``(x:word8) && x = x`` "(= (bvand v0 v0) v0)"
+    val x = ``x:int``
+    val next = intSyntax.mk_plus (x, intSyntax.one_tm)
+    fun polynomial n =
+      let
+        val sum = List.foldl (fn (_, t) => intSyntax.mk_plus (t, x))
+          x (List.tabulate (n - 1, Lib.I))
+        val product = intSyntax.mk_mult
+          (intSyntax.term_of_int (Arbint.fromInt n), x)
+        val sum_text = List.foldl (fn (_, t) => "(+ " ^ t ^ " v0)")
+          "v0" (List.tabulate (n - 1, Lib.I))
+      in (sum, product, sum_text, "(* " ^ Int.toString n ^ " v0)") end
+    val (sum, product, sum_text, product_text) = polynomial 16
+    val _ = check [boolSyntax.mk_eq (x, sum),
+                   boolSyntax.mk_eq (product, next)]
+      (boolSyntax.mk_eq (x, next))
+      ("(assume @p1 (= v0 " ^ sum_text ^ "))" ^
+       "(assume @p2 (= " ^ product_text ^ " (+ v0 1)))" ^
+       "(assume @p3 (not (= v0 (+ v0 1))))" ^
+       "(step @p4 :rule trans :premises (@p1 @p2))" ^
+       "(step @p5 false :rule contra :premises (@p4 @p3))")
+    (* Exceed the direct provenance limit so shared TRANS is tried first.
+       Preserve the non-reflexive endpoint for the next certificate. *)
+    val (sum, product, sum_text, product_text) = polynomial 100
+    fun neutral premises =
+      check [boolSyntax.mk_eq (sum, sum), boolSyntax.mk_eq (product, next)]
+        (boolSyntax.mk_eq (next, product))
+        ("(assume @p1 (= " ^ sum_text ^ " " ^ sum_text ^ "))" ^
+         "(assume @p2 (= " ^ product_text ^ " (+ v0 1)))" ^
+         "(assume @p3 (not (= (+ v0 1) " ^ product_text ^ ")))" ^
+         "(step @p4 :rule trans :premises (" ^ premises ^ "))" ^
+         "(step @p5 (= (+ v0 1) " ^ product_text ^ ") :rule symm :premises (@p4))" ^
+         "(step @p6 false :rule contra :premises (@p5 @p3))")
+    val _ = List.app neutral ["@p1 @p2", "@p2 @p1"]
+    (* Both middle pairings are provable, but the original shared route
+       chooses S = (if x < 0 then S else S), preserving the P endpoint. *)
+    val conditional = boolSyntax.mk_cond
+      (intSyntax.mk_less (x, intSyntax.zero_tm), sum, sum)
+    val conditional_text =
+      "(ite (< v0 0) " ^ sum_text ^ " " ^ sum_text ^ ")"
+    val _ = check [boolSyntax.mk_eq (x, sum),
+                   boolSyntax.mk_eq (product, conditional)]
+      (boolSyntax.mk_eq (product, x))
+      ("(assume @p1 (= v0 " ^ sum_text ^ "))" ^
+       "(assume @p2 (= " ^ product_text ^ " " ^ conditional_text ^ "))" ^
+       "(assume @p3 (not (= " ^ product_text ^ " v0)))" ^
+       "(step @p4 :rule trans :premises (@p1 @p2))" ^
+       "(step @p5 (= " ^ product_text ^ " v0) :rule symm :premises (@p4))" ^
+       "(step @p6 false :rule contra :premises (@p5 @p3))")
+    val _ = (aci ``(x:int) + 1 = x`` "(= (+ v0 1) v0)";
+             die "accepted false arithmetic equality")
+      handle Feedback.HOL_ERR _ => ()
+  in testutils.OK () end)
+
+val _ = block (fn () =>
+  let
+    val _ = testutils.tprint "CPC conditional arithmetic branch bounds"
+    fun arith goal expression =
+      let
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            val text = expression (fn v => Redblackmap.find (names, (v,0)))
+          in
+            "(assume @p1 (not " ^ text ^ "))" ^
+            "(step @p2 " ^ text ^ " :rule arith)" ^
+            "(step @p3 false :rule contra :premises (@p2 @p1))"
+          end
+        val theorem = replay_cpc_fixture ([], goal) steps
+        val _ = check_oracle_tags "branch bounds" theorem
+      in
+        if Term.aconv goal (Thm.concl theorem) andalso null (Thm.hyp theorem)
+        then () else die "wrong conditional arithmetic sequent"
+      end
+    fun sum ty zero add leq less =
+      let
+        val pairs = List.tabulate (6, fn i =>
+          (Term.mk_var ("x" ^ Int.toString i, ty),
+           Term.mk_var ("p" ^ Int.toString i, Type.bool)))
+        val ants = List.map (fn (x,_) => leq (zero,x)) pairs
+        val terms = List.map (fn (x,p) =>
+          boolSyntax.mk_cond (p,x,zero)) pairs
+        val goal = boolSyntax.list_mk_imp (ants,
+          boolSyntax.mk_neg (less (List.foldl add zero terms,zero)))
+        fun expression name =
+          let
+            val zero = if ty = realSyntax.real_ty then "0.0" else "0"
+            val total = List.foldl (fn ((x,p),t) =>
+              "(+ (ite " ^ name p ^ " " ^ name x ^ " " ^ zero ^ ") " ^ t ^ ")")
+              zero pairs
+          in List.foldr (fn ((x,_),t) =>
+               "(=> (<= " ^ zero ^ " " ^ name x ^ ") " ^ t ^ ")")
+               ("(not (< " ^ total ^ " " ^ zero ^ "))") pairs end
+      in arith goal expression end
+    val _ = sum intSyntax.int_ty intSyntax.zero_tm intSyntax.mk_plus
+      intSyntax.mk_leq intSyntax.mk_less
+    val _ = sum realSyntax.real_ty realSyntax.zero_tm realSyntax.mk_plus
+      realSyntax.mk_leq realSyntax.mk_less
+    val p = ``p:bool``
+    val _ = arith ``(if p then (1:int) else 0) +
+                    (if ~p then 1 else 0) = 1``
+      (fn name => "(= (+ (ite " ^ name p ^ " 1 0) (ite (not " ^
+                  name p ^ ") 1 0)) 1)")
+    fun closed_bounds goal =
+      let
+        val _ = Profile.reset_all ()
+        val theorem = HOLFlags.trace ("HolSmtLib.arith_profile_details",1)
+          Library.arith_prove_with_cases goal
+        val _ = check_oracle_tags "closed branch bounds" theorem
+        val _ = if Term.aconv goal (Thm.concl theorem) andalso
+                   null (Thm.hyp theorem)
+                then () else die "wrong closed branch bounds sequent"
+      in
+        case List.find (fn (name,_) =>
+          name = "arith-cases(conditional-bounds)_OK") (Profile.results ()) of
+          SOME (_, {n = 1, ...}) => ()
+        | _ => die "did not prove closed branch bounds from premises"
+      end
+    val _ = closed_bounds
+      ``0 < (ARB:int) ==> 0 <= (if p then (ARB:int) else 0) +
+        (if q then (ARB:int) else 0)``
+    val _ = closed_bounds
+      ``0 < (ARB:real) ==> 0 <= (if p then (ARB:real) else 0) +
+        (if q then (ARB:real) else 0)``
+  in testutils.OK () end)
+
 (* A split preserves the compound pivot as one clause literal. *)
 val _ = block (fn () =>
   let
-    fun replay goal steps =
-      CPC_ProofParser.with_cpc_checked_post_scope (fn () =>
-        let
-          val (translation, _) = CVC.goal_to_SmtLib_translation ([], goal)
-          val dicts = SmtLib.parser_dicts_for_solver_translation
-            "cvc5" translation
-          val proof = Portable.bracket
-            (fn () => TextIO.openString ("(" ^ steps ^ ")"))
-            TextIO.closeIn
-            (CPC_ProofParser.with_cpc_fp_private_source_terms [goal]
-              (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"))
-          val contradiction = CPC_ProofReplay.check_proof_with_definitions
-            (SmtLib.translation_definitions translation) ([], goal, proof)
-        in Thm.CCONTR goal contradiction end) ()
+    fun replay goal steps = replay_cpc_fixture ([], goal) (Lib.K steps)
     val atom = ``p \/ ~p``
     val assumed = "(assume @p1 (not (or v0 (not v0))))"
     val contra = "(step @p3 false :rule contra :premises (@p2 @p1))"
