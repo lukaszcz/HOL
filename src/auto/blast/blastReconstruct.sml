@@ -86,32 +86,42 @@ fun name_of variable = #1 (dest_var variable)
    the same order, and so do statements equal up to bound names, which
    share a memo entry; so the statement's variables meet the search's
    cells by position. *)
-fun instantiate translation conclusion_target theorem
+fun instantiate unassigned translation conclusion_target theorem
       ({theorem = stated, outer, prefixes} : statement)
       ({outer = cell_outer, cells, conclusion} : blastRule.instance) =
   let
     val {terms, types} = Portable.HOLSusp.force cells
-    (* A rule stated at the goal's own type variable is instantiated at
-       it, and the kernel rebuilds a theorem even for that. *)
-    val type_substitution =
-      List.filter (fn {redex, residue} => redex <> residue)
-        (List.map (fn (ty, cell) => ty |-> blastRule.holType cell) types)
-    val typed = INST_TYPE type_substitution stated
     fun free name =
       case List.find (fn variable => name_of variable = name)
              (thm_frees theorem) of
           SOME variable => variable
         | NONE => failure "instantiate" "a rule variable has no HOL term"
-    val translate =
-      blastRule.holTerm {skolem = translation, fvar = free}
+    val atoms = {skolem = translation, fvar = free}
     fun is_conclusion variable =
       case conclusion of
           SOME target => aconv variable target
         | NONE => false
+    val pairs = ListPair.zipEq (outer, ListPair.zipEq (cell_outer, terms))
+    val values =
+      List.mapPartial
+        (fn (variable, (cell_variable, cell)) =>
+           if is_conclusion cell_variable then NONE
+           else SOME (type_of variable, cell))
+        pairs
+    val () =
+      blastRule.inferUnassigned unassigned atoms
+        {types = types, values = values}
+    (* A rule stated at the goal's own type variable is instantiated at
+       it, and the kernel rebuilds a theorem even for that. *)
+    val type_substitution =
+      List.filter (fn {redex, residue} => redex <> residue)
+        (List.map (fn (ty, cell) => ty |-> blastRule.holType unassigned cell)
+           types)
+    val typed = INST_TYPE type_substitution stated
+    val translate = blastRule.holTerm unassigned atoms
     fun value (variable, (cell_variable, cell)) =
       if is_conclusion cell_variable then conclusion_target
       else translate (type_of (Term.inst type_substitution variable)) cell
-    val pairs = ListPair.zipEq (outer, ListPair.zipEq (cell_outer, terms))
   in
     (Drule.SPECL (map value pairs) typed, prefixes)
   end
@@ -140,6 +150,7 @@ fun perform ctxt goal
     val conclusion_spelling = blastRule.crossed_conv conclusion
     val spellings = map blastRule.crossed_conv assumptions
     val eigens = ref (Redblackmap.mkDict String.compare)
+    val unassigned = blastRule.newUnassigned ()
     fun translation name =
       case Redblackmap.peek (goal_frees, name) of
           SOME free => free
@@ -227,7 +238,7 @@ fun perform ctxt goal
                 if duplicated then clasetRules.REV_DUP_ELIM_RULE theorem
                 else theorem
               val (instantiated, prefixes) =
-                instantiate translation w theorem
+                instantiate unassigned translation w theorem
                   (statement_of is_elim stated_theorem) instance
               val (premises, _) = strip_imp_only (concl instantiated)
               val minors = if is_elim then tl premises else premises

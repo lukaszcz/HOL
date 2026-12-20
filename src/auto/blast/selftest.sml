@@ -6171,3 +6171,20 @@ val _ =
            ([``!n:num. blast_nested_dd n 1``],
             ``blast_nested_dd (a:num) 1``)
        end)
+
+(* A witness the search never has to fix is any value, but one value: a
+   relation applied to two unfixed points, a predicate of an unfixed
+   argument, and a function whose argument type only its unfixed
+   arguments tell are each read as one term of one type throughout the
+   proof. *)
+val _ =
+  test
+    ("blast proves goals whose witnesses the search leaves unfixed",
+     fn () =>
+       List.all
+         (fn goal => blast_solves (tableauLib.BLAST_TAC []) ([], goal))
+         [``?(R:'a->'a->bool) (a:'a) (b:'a). R a b ==> R a b``,
+          ``?(f:num->bool) (y:num). f y \/ ~f y``,
+          ``?(f:'a->'b->bool) x y. f x y \/ ~f x y``,
+          ``?(F:(num->bool)->num->bool) g y. F g y \/ ~F g y``,
+          ``?(f:num->bool->bool) x b. f x b \/ ~f x b``])

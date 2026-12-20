@@ -117,12 +117,25 @@ sig
   (* A rule's instance and premise Skolems in its own cells. *)
   val resolveProvenance :
     tableau_rule -> {instance : instance option, eigens : pterm list list}
-  (* The HOL type a type prototerm encodes; an unassigned cell is bool. *)
-  val holType : pterm -> hol_type
+  (* The cells a proof leaves unassigned, each read as one value for a
+     whole replay: ARB at the type its occurrences agree on, bool where
+     nothing constrains it.  [inferUnassigned] meets an instance's values
+     at their stated types, whose type variables [types] pairs with the
+     cells instantiating them; raises HOL_ERR where no types agree. *)
+  type unassigned
+  val newUnassigned : unit -> unassigned
+  val inferUnassigned :
+    unassigned ->
+    {skolem : string -> hol_term, fvar : string -> hol_term} ->
+    {types : (hol_type * pterm) list, values : (hol_type * pterm) list} ->
+    unit
+  (* The HOL type a type prototerm encodes. *)
+  val holType : unassigned -> pterm -> hol_type
   (* The HOL term of a prototerm at the expected type, its Skolems and
-     free variables read through the functions given and an unassigned
-     cell read as ARB.  Raises HOL_ERR where no HOL term fits. *)
+     free variables read through the functions given.  Raises HOL_ERR
+     where no HOL term fits. *)
   val holTerm :
+    unassigned ->
     {skolem : string -> hol_term, fvar : string -> hol_term} ->
     hol_type -> pterm -> hol_term
   (* The goal's free variables by the names of the Skolems standing for

@@ -1773,37 +1773,169 @@ fun resolve pattern premises provenance =
 fun resolveProvenance ({pattern, premises, provenance, ...} : tableau_rule) =
   resolve pattern premises provenance
 
-fun holType term =
-  case term of
-      Var cell =>
-        (case !cell of
-             SOME value => holType value
-           | NONE => Type.bool)
+(* A proof may leave a cell unassigned: a witness the search never had
+   to fix, or the type of a constant it met only through such a witness.
+   Any value does then, but one value per cell for the whole replay, at
+   a type every step that meets the cell agrees on.  A replay keeps the
+   cells' types here, inferred by HOL's type unification from where each
+   cell occurs; a type nothing constrains is bool. *)
+type unassigned =
+  {env : Pretype.Env.t ref, cells : (var * Pretype.pretype) list ref}
+
+fun newUnassigned () : unassigned =
+  {env = ref Pretype.Env.empty, cells = ref []}
+
+fun resolved ({env, ...} : unassigned) pretype =
+  let
+    fun hol (Pretype.Vartype name) = Type.mk_vartype name
+      | hol (Pretype.Tyop {Thy, Tyop, Args}) =
+          Type.mk_thy_type {Thy = Thy, Tyop = Tyop, Args = map hol Args}
+      | hol (Pretype.UVar _) = Type.bool
+  in
+    hol (Pretype.apply_subst (!env) pretype)
+  end
+
+fun in_env ({env, ...} : unassigned) action =
+  case action (!env) of
+      errormonad.Some (env', result) => (env := env'; result)
+    | errormonad.Error _ =>
+        raise mk_HOL_ERR "blastRule" "inferUnassigned"
+          "the unassigned cells have no consistent types"
+
+fun cell_pretype (unassigned as {cells, ...} : unassigned) cell =
+  case List.find (fn (known, _) => known = cell) (!cells) of
+      SOME (_, pretype) => pretype
+    | NONE =>
+        let val pretype = in_env unassigned Pretype.new_uvar
+        in cells := (cell, pretype) :: !cells; pretype end
+
+fun cell_type unassigned cell =
+  resolved unassigned (cell_pretype unassigned cell)
+
+fun has_unassigned term =
+  case norm term of
+      Var _ => true
+    | Const (_, arguments) => List.exists has_unassigned arguments
+    | Abs (_, body) => has_unassigned body
+    | left $ right => has_unassigned left orelse has_unassigned right
+    | _ => false
+
+(* The HOL type a type prototerm encodes. *)
+fun holType unassigned term =
+  case norm term of
+      Var cell => cell_type unassigned cell
     | Fvar name => decode_vartype name
-    | _ =>
-        (case strip_comb term of
+    | normal =>
+        (case strip_comb normal of
              (Const ({Thy, Name}, _), arguments) =>
                Type.mk_thy_type
-                 {Thy = Thy, Tyop = Name, Args = map holType arguments}
+                 {Thy = Thy, Tyop = Name,
+                  Args = map (holType unassigned) arguments}
            | _ =>
                raise mk_HOL_ERR "blastRule" "holType"
                  "the prototerm encodes no type")
+
+fun constant_pretype argument_pretype {Thy, Name} arguments =
+  let
+    val (generic, variables) = generic_info {Thy = Thy, Name = Name}
+    val instantiation = ListPair.zip (variables, arguments)
+    fun convert ty =
+      if Type.is_vartype ty then
+        case List.find (fn (variable, _) => variable = ty) instantiation of
+            SOME (_, argument) => argument_pretype argument
+          | NONE => Pretype.fromType ty
+      else
+        let val {Thy, Tyop, Args} = Type.dest_thy_type ty
+        in Pretype.Tyop {Thy = Thy, Tyop = Tyop, Args = map convert Args}
+        end
+  in
+    convert generic
+  end
+
+(* Each value of the instance is met at its expected type, a stated type
+   whose type variables are the cells [types] pairs them with.  Where an
+   unassigned cell occurs, every cell's type is unified with what its
+   occurrences demand, and the replay keeps the result. *)
+fun inferUnassigned unassigned {skolem, fvar}
+      {types : (hol_type * pterm) list, values : (hol_type * pterm) list} =
+  if not (List.exists (has_unassigned o #2) types orelse
+          List.exists (has_unassigned o #2) values)
+  then ()
+  else
+    let
+      fun type_pretype term =
+        case norm term of
+            Var cell => cell_pretype unassigned cell
+          | Fvar name => Pretype.fromType (decode_vartype name)
+          | normal =>
+              (case strip_comb normal of
+                   (Const ({Thy, Name}, _), arguments) =>
+                     Pretype.Tyop
+                       {Thy = Thy, Tyop = Name,
+                        Args = map type_pretype arguments}
+                 | _ =>
+                     raise mk_HOL_ERR "blastRule" "inferUnassigned"
+                       "the prototerm encodes no type")
+      val stated = map (fn (ty, cell) => (ty, type_pretype cell)) types
+      fun expected ty =
+        if Type.is_vartype ty then
+          case List.find (fn (variable, _) => variable = ty) stated of
+              SOME (_, pretype) => pretype
+            | NONE => Pretype.fromType ty
+        else
+          let val {Thy, Tyop, Args} = Type.dest_thy_type ty
+          in Pretype.Tyop {Thy = Thy, Tyop = Tyop, Args = map expected Args}
+          end
+      fun unify (left, right) = in_env unassigned (Pretype.unify left right)
+      fun infer bounds term =
+        case norm term of
+            Var cell => cell_pretype unassigned cell
+          | Const (name, arguments) =>
+              constant_pretype type_pretype name arguments
+          | Skolem (name, _) => Pretype.fromType (type_of (skolem name))
+          | Fvar name => Pretype.fromType (type_of (fvar name))
+          | Bound index => List.nth (bounds, index)
+          | False => Pretype.fromType Type.bool
+          | Abs (_, body) =>
+              let
+                val domain = in_env unassigned Pretype.new_uvar
+                val range = infer (domain :: bounds) body
+              in
+                Pretype.mk_fun_ty (domain, range)
+              end
+          | function $ argument =>
+              let
+                val function_type = infer bounds function
+                val argument_type = infer bounds argument
+                val range = in_env unassigned Pretype.new_uvar
+              in
+                unify
+                  (function_type,
+                   Pretype.mk_fun_ty (argument_type, range));
+                range
+              end
+          | Goal =>
+              raise mk_HOL_ERR "blastRule" "inferUnassigned"
+                "a value holds the goal marker"
+    in
+      List.app (fn (ty, value) => unify (expected ty, infer [] value)) values
+    end
 
 (* Only a constant carries its type; every other type follows from the
    expected one, read off the function an argument is applied to.  Each
    subterm is normalized as it is reached ([norm] stops at a binder), so
    no assigned cell and no redex is left: an application's head is then
-   a constant, a Skolem, a free or bound variable, or an unassigned cell.
-   A binder is made a fresh variable and renamed after abstraction, so it
-   captures nothing. *)
-fun holTerm {skolem, fvar} expected term =
+   a constant, a Skolem, a free or bound variable, or an unassigned cell,
+   whose type [inferUnassigned] has found.  A binder is made a fresh
+   variable and renamed after abstraction, so it captures nothing. *)
+fun holTerm unassigned {skolem, fvar} expected term =
   let
     fun constant ({Thy, Name}, arguments) =
       let
         val (generic, variables) = generic_info {Thy = Thy, Name = Name}
         val instantiation =
           ListPair.map (fn (variable, argument) =>
-                          variable |-> holType argument)
+                          variable |-> holType unassigned argument)
             (variables, arguments)
       in
         Term.mk_thy_const
@@ -1815,45 +1947,23 @@ fun holTerm {skolem, fvar} expected term =
       case norm term of
           Abs (name, body) =>
             let
-              val (domain, range) =
-                Type.dom_rng (valOf expected)
-                handle Option =>
-                  raise mk_HOL_ERR "blastRule" "holTerm"
-                    "an abstraction at no known type"
+              val (domain, range) = Type.dom_rng expected
               val bound = genvar domain
             in
               Term.rename_bvar name
-                (mk_abs
-                   (bound, build (bound :: environment) (SOME range) body))
+                (mk_abs (bound, build (bound :: environment) range body))
             end
         | normal =>
-            case strip_comb normal of
-                (Var _, arguments) =>
-                  let
-                    val arguments' = map (build environment NONE) arguments
-                    val result =
-                      case expected of
-                          SOME ty => ty
-                        | NONE =>
-                            raise mk_HOL_ERR "blastRule" "holTerm"
-                              "an unassigned cell at no known type"
-                  in
-                    list_mk_comb
-                      (mk_arb
-                         (List.foldr (fn (argument, range) =>
-                                        Type.--> (type_of argument, range))
-                            result arguments'),
-                       arguments')
-                  end
-              | (head, arguments) =>
-                  List.foldl
-                    (fn (argument, function) =>
-                       mk_comb
-                         (function,
-                          build environment
-                            (SOME (#1 (Type.dom_rng (type_of function))))
-                            argument))
-                    (atom environment head) arguments
+            let val (head, arguments) = strip_comb normal
+            in
+              List.foldl
+                (fn (argument, function) =>
+                   mk_comb
+                     (function,
+                      build environment
+                        (#1 (Type.dom_rng (type_of function))) argument))
+                (atom environment head) arguments
+            end
 
     and atom environment head =
       case head of
@@ -1862,11 +1972,12 @@ fun holTerm {skolem, fvar} expected term =
         | Fvar name => fvar name
         | Bound index => List.nth (environment, index)
         | False => boolSyntax.F
+        | Var cell => mk_arb (cell_type unassigned cell)
         | _ =>
             raise mk_HOL_ERR "blastRule" "holTerm"
               "the prototerm has no HOL head"
   in
-    build [] (SOME expected) term
+    build [] expected term
   end
 
 fun goalFrees (Cache {goal_terms, ...}) =
