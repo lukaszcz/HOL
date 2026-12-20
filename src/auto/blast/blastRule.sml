@@ -399,14 +399,14 @@ fun set_formers_conv is_hole tm =
    pterm crosses on the way in, goal and rule alike, and the two then meet.
    Membership is the stable spelling under instantiation: a set inside
    [x IN A] stays inside it however [A] is instantiated, where [A x] with [A]
-   a set former is an atom no rule can see.  Reconstruction replays on the
-   classical engine, which crosses wherever it compares two forms. *)
+   a set former is an atom no rule can see.  Reconstruction spells the
+   goal and every stated rule through this conversion, so the kernel
+   replay meets each term in the form the search held. *)
 (* The goal is reduced on the way in, as it is when it enters the
    classical engine: blast holds pterms it has already crossed, so a
    redex the goal carried would otherwise stay in the branch with no
    step able to see past it.  [goal_reduce_conv] is the engines' shared
-   normal form for a goal, which is what lets a branch blast closes be
-   replayed by the classical engine. *)
+   normal form for a goal. *)
 fun crossed_conv_with is_hole =
   Conv.THENC
     (Conv.THENC (clasetNorm.goal_reduce_conv,

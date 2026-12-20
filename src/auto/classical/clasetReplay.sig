@@ -87,11 +87,6 @@ sig
      parameters : term list, eigenvariables : string list list} -> tactic
   val exact_prefix_descriptor : term -> exact_prefix_descriptor
   val exact_prefix_bounds : exact_prefix_descriptor -> term -> term list
-  val split_exact_prefix :
-    {descriptor : exact_prefix_descriptor, premise : term,
-     fresh : term list} ->
-    {assumptions : term list, residual : term,
-     rebuild : exact_prefix_rebuild}
   val rebuild_exact_prefix : exact_prefix_rebuild -> thm -> thm
   val COMPUTE_CLASET_HYP_SUBST_TAC_IN :
     Context.t -> goal ->

@@ -73,10 +73,6 @@ fun supplied_major_thm store major target =
 val nth1 = clasetNorm.nth1 ("clasetStep", "nth1")
 val delete_nth = clasetNorm.delete_nth ("clasetStep", "delete_nth")
 
-fun nth1_opt values pos =
-  if pos <= 0 then NONE
-  else (SOME (List.nth (values, pos - 1)) handle Subscript => NONE)
-
 fun numbered values =
   let
     fun recurse _ [] = []
