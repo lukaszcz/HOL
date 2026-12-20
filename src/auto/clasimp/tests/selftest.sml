@@ -5308,19 +5308,17 @@ fun lhs_cache_fixture () =
           (named "cache_unrelated" unrelated opaque_ss)
         val opaque_rebuilt = not (has_view opaque_initial) andalso
           has_view opaque_added andalso #rebuild (stats opaque_added)
-        (* A named procedure fragment is installed after the rewrites in
-           the view base, so it does not see them: the unrelated rewrite
-           neither gives a view nor makes the table stale. *)
+        (* A named procedure fragment sees the rewrites added after it,
+           as it does at goal time: the unrelated rewrite enables it, so
+           the source gets a view and the table is stale. *)
         val context_ss = named "cache_source" original
           (simpLib.++ (simpLib.empty_ss,simpLib.name_ss "cache_context"
                                           (simpLib.dproc_ss decision)))
         val context_initial = checked context_ss
         val context_added = checked
           (named "cache_unrelated" unrelated context_ss)
-        val context_reused = not (has_view context_initial) andalso
-          not (has_view context_added) andalso
-          not (#rebuild (stats context_added)) andalso
-          #derived (stats context_added) = 1
+        val context_rebuilt = not (has_view context_initial) andalso
+          has_view context_added andalso #rebuild (stats context_added)
         (* A fragment added again gives its rewrites new handles; the
            entries of the same rewrites are kept. *)
         val readded_get = clasimpLib.make_lhs_view_cache (fn () => ())
@@ -5358,7 +5356,7 @@ fun lhs_cache_fixture () =
            rejected_removal,filter_removed,failed_condition,condition_removal,
            keyed_update,keyed_removal,keyless_rebuild,strategy_rebuild,
            memo_hit,
-           opaque_rebuilt,context_reused,readded_reused,evicted,
+           opaque_rebuilt,context_rebuilt,readded_reused,evicted,
            wildcard_rebuild,empty_reused,ac_rebuilt,
            congruence_rebuilt,abstraction_rebuilt,recovery,recovery_hit,
            suspended_reducer,suspended_rejection,suspended_context]
@@ -5569,6 +5567,64 @@ fun view_order_fixture () =
 val _ = (tprint "swapped overlapping rewrites rederive the view they reach";
          if view_order_fixture () then OK ()
          else die "a view kept the order of rewrites that changed places")
+
+(* A context-reading procedure, named in its own fragment, sees the
+   rewrites added after it when the views are derived, as it does when
+   the goal is simplified.  Here it rewrites [fb x] to [fc x] once
+   [ctx_trigger] is among them, so [fa (fb x) = fe x] gets the view
+   [fa (fc x) = fe x], which closes the goal after the procedure's
+   step. *)
+fun procedure_context_fixture () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = new_theory "procedureContext"
+        val definitions = map new_definition
+          [("ctx_fa_def", ``ctx_fa (x:num) = 0``),
+           ("ctx_fb_def", ``ctx_fb (x:num) = x``),
+           ("ctx_fc_def", ``ctx_fc (x:num) = x``),
+           ("ctx_fe_def", ``ctx_fe (x:num) = 0``),
+           ("ctx_trigger_def", ``ctx_trigger (x:num) = 0``)]
+        fun proof tm =
+          Tactical.prove (tm,Rewrite.REWRITE_TAC definitions)
+        val source = proof ``!x. ctx_fa (ctx_fb x) = ctx_fe x``
+        val procedure_rule = proof ``!x. ctx_fb x = ctx_fc x``
+        val trigger_rule = proof ``!x. ctx_trigger x = ctx_fe x``
+        val trigger = ``ctx_trigger``
+        exception ProcedureContext of thm list
+        fun has_trigger theorem =
+          Lib.can (find_term (same_const trigger)) (concl theorem)
+        val decision = Traverse.CONTEXT_REDUCER
+          {name=SOME "procedure context",initial=ProcedureContext [],
+           addcontext=fn (ProcedureContext old,added) =>
+             ProcedureContext (added @ old)
+                       | _ => raise Fail "procedure context",
+           apply=fn {context,...} =>
+             case context of
+                 ProcedureContext rules =>
+                   (fn tm => if List.exists has_trigger rules then
+                       Conv.REWR_CONV (Drule.SPEC_ALL procedure_rule) tm
+                     else raise Conv.UNCHANGED)
+               | _ => raise Fail "procedure context"}
+        fun named name theorem ss = simpLib.++ (ss,
+          simpLib.name_ss name (simpLib.rewrites_with_names
+            [({Thy=Theory.current_theory (),Name=name},theorem)]))
+        val ss =
+          simpLib.++ (clasimpLib.clasimp_ss (),
+            simpLib.name_ss "procedure_context" (simpLib.dproc_ss decision))
+          |> named "ctx_trigger_rule" trigger_rule
+          |> named "ctx_source" source
+      in
+        valid_closes
+          (clasimpLib.CS_CLARSIMP_TAC (clasetLib.the_claset ()) ss)
+          ([],``ctx_fa (ctx_fb a) = ctx_fe a``)
+      end
+  in Portable.finally (fn () => Context.restore saved) run () end
+
+val _ = (tprint "a named procedure's context reaches the views";
+         if procedure_context_fixture () then OK ()
+         else die "the views were derived without the procedure's context")
 
 (* Supplied views share one binding and charge equally on cold/warm memos. *)
 fun supplied_view_fixture () =
