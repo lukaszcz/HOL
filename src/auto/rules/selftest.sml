@@ -2081,6 +2081,36 @@ val _ =
          same_candidates ordinary measured
        end)
 
+(* A goal's free variable is rigid in a lookup, and a bound variable of
+   the same name beside it is the binder's own: [x] in [P x (\x. x)] meets
+   only a rule variable, while the abstraction is matched as one. *)
+val _ =
+  test
+    ("candidate lookup keeps a named variable rigid beside its namesake",
+     fn () =>
+       let
+         val atom = ``(P : bool -> (bool -> bool) -> bool) y (\x : bool. x)``
+         val rigid = ASSUME ``(P : bool -> (bool -> bool) -> bool) T
+                                (\x : bool. x)``
+         val flexible = GEN ``y : bool`` (DISCH atom (ASSUME atom))
+         val cs =
+           add_intros [("rigid", rigid), ("flexible", flexible)] empty_cs
+         val query =
+           ``(P : bool -> (bool -> bool) -> bool) x (\x : bool. x)``
+         val ordinary = unify_intro_candidates (unsafe_part cs) query
+         val measured =
+           unify_intro_candidates_measured (fn () => ())
+             (unsafe_part cs) query
+         fun agrees found =
+           not (has_thm rigid found) andalso
+           List.exists
+             (fn (_, (_, th)) =>
+                Term.aconv (concl th) (concl (canonical_rule flexible)))
+             found
+       in
+         agrees ordinary andalso agrees measured
+       end)
+
 (* A tableau asks for a rigid term where its goal has a free variable or
    a Skolem: only a rule whose pattern has a variable there can unify with
    it. *)
