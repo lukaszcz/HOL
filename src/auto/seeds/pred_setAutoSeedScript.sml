@@ -233,18 +233,38 @@ QED
    former and Isabelle's two rules are one schema stated on an arbitrary
    set, in both orientations.  Without it an emptiness claim reached by
    unfolding stays an equation between formers, and the search can only
-   attack it by splitting the equation on an undetermined item. *)
-Theorem SET_EQ_EMPTY_AUTO[iff]:
+   attack it by splitting the equation on an undetermined item.
+
+   The claset reads an emptiness hypothesis the same way, but proves an
+   emptiness goal through SUBSET_ANTISYM, Isabelle's equalityI.  A safe
+   introduction stated on [collection = {}] would add no goal that
+   route does not reach, and the tableau tries it on every equation
+   whose right side is still unknown, binding that side to the empty
+   set: with it, set_theory_L44 took 0.34 s instead of 0.05 s
+   (2026-12-20). *)
+Theorem SET_EQ_EMPTY_AUTO[simp]:
   !collection. (collection = {}) <=> !item. item NOTIN collection
 Proof
   REWRITE_TAC [pred_setTheory.EXTENSION, pred_setTheory.NOT_IN_EMPTY]
 QED
 
-Theorem EMPTY_EQ_SET_AUTO[iff]:
+Theorem EMPTY_EQ_SET_AUTO[simp]:
   !collection. ({} = collection) <=> !item. item NOTIN collection
 Proof
   ONCE_REWRITE_TAC [boolTheory.EQ_SYM_EQ] THEN
   REWRITE_TAC [pred_setTheory.EXTENSION, pred_setTheory.NOT_IN_EMPTY]
+QED
+
+Theorem SET_EQ_EMPTY_D_AUTO[sdest]:
+  !collection. collection = {} ==> !item. item NOTIN collection
+Proof
+  REWRITE_TAC [SET_EQ_EMPTY_AUTO]
+QED
+
+Theorem EMPTY_EQ_SET_D_AUTO[sdest]:
+  !collection. {} = collection ==> !item. item NOTIN collection
+Proof
+  REWRITE_TAC [EMPTY_EQ_SET_AUTO]
 QED
 
 (* src/HOL/Set.thy:886,896,907 @ f7e02b7e.  Isabelle's claset reads an
