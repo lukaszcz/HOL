@@ -6032,6 +6032,22 @@ val _ =
        blast_solves (tableauLib.BLAST_DEPTH_TAC 4 blast_set_common_rules)
          ([], “(A:'a set) SUBSET C ==> (\x. x IN A) SUBSET (\x. x IN C)”))
 
+(* A set is a predicate, so a variable applied to two arguments is a set
+   of its last one, as a rule about [Sigma] reads it: [Q x y] is
+   [y IN Q x].  Blast holds the first applied, and the two spellings have
+   to meet, when a branch closes and when a rule is matched.  None of the
+   goals is a corpus entry; src/HOL/Product_Type.thy:1088
+   [Collect_case_prod_Sigma] needs the crossing. *)
+val _ =
+  test
+    ("blast crosses a membership in a partial application",
+     fn () =>
+       List.all (blast_solves (tableauLib.BLAST_DEPTH_TAC 4 []))
+         [([], “(y:'b) IN Q (x:'a) ==> Q x y”),
+          ([], “Q (x:'a) (y:'b) ==> y IN Q x”),
+          ([], “(!a b. b IN Q a ==> R a b) /\ Q (x:'a) (y:'b) ==> R x y”),
+          ([], “(!a b. Q a b ==> R a b) /\ (y:'b) IN Q (x:'a) ==> R x y”)])
+
 (* A projection applied to an explicit pair is a redex.  The engines
    reduce a goal's redexes on the way in, so blast closes such a goal
    without the simpset's [pairTheory.FST].  Neither goal below is a

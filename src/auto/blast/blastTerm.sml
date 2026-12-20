@@ -581,6 +581,35 @@ struct
 
   exception UNIFY
 
+  (* A set is a predicate, so [item IN set] and [set item] are one
+     proposition.  Blast holds membership as the spelling of an application
+     of a variable to one argument, but [Q x y] stays applied, and a rule
+     about [Sigma] states [y IN Q x]; the classical engine's unifier meets
+     the two by unfolding a membership that faces an application, and so
+     does this one.  It does so only where the heads are distinct and rigid,
+     where comparing the terms as they stand has to fail, so every unifier
+     found before is found the same way. *)
+  fun crossing (left, right) =
+    let
+      fun rigid_application (term as _ $ _) =
+            (case head_of term of
+                 Var _ => false
+               | head => not (membership head))
+        | rigid_application _ = false
+      fun unfolded ((head $ item) $ set, other) =
+            if membership head andalso rigid_application other
+            then SOME (set $ item)
+            else NONE
+        | unfolded _ = NONE
+    in
+      case unfolded (left, right) of
+          SOME left' => SOME (left', right)
+        | NONE =>
+            (case unfolded (right, left) of
+                 SOME right' => SOME (left, right')
+               | NONE => NONE)
+    end
+
   fun noHook () = ()
 
   (* [poll] runs before each trail item is inspected, [note] after its
@@ -646,8 +675,10 @@ struct
            | (Const (a, ats), Const (b, bts)) =>
                a = b andalso unifysAux (ats, bts)
            | (Abs (_, t'), Abs (_, u')) => unifyAux (t', u')
-           | (f $ t', g $ u') =>
-               unifyAux (f, g) andalso unifyAux (t', u')
+           | (nt as f $ t', nu as g $ u') =>
+               (case crossing (nt, nu) of
+                    SOME crossed => unifyAux crossed
+                  | NONE => unifyAux (f, g) andalso unifyAux (t', u'))
            | (nt, nu) => aconv (nt, nu))
 
       and unifysAux ([], []) = true
@@ -694,8 +725,10 @@ struct
             | (Const (a, ats), Const (b, bts)) =>
                 if a = b then unifysAux (ats, bts) else raise UNIFY
             | (Abs (_, t'), Abs (_, u')) => unifyAux true (t', u')
-            | (f $ t', g $ u') =>
-                (unifyAux true (f, g); unifyAux true (t', u'))
+            | (nt as f $ t', nu as g $ u') =>
+                (case crossing (nt, nu) of
+                     SOME crossed => unifyAux true crossed
+                   | NONE => (unifyAux true (f, g); unifyAux true (t', u')))
             | (nt, nu) =>
                 if aconvMeasured checkpoint (nt, nu) then ()
                 else raise UNIFY
