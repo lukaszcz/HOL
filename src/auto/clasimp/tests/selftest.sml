@@ -778,6 +778,64 @@ val _ =
           ``remembered_q (remembered_f remembered_a (remembered_b:'a))
             : bool``))
 
+(* A condition that is an equation is one question whichever way round
+   it comes.  The second conjunct meets the rule with its arguments the
+   other way round, so asks its condition the other way round; a search
+   answers it from the first conjunct's, and asks about the condition no
+   more often than for the first conjunct alone.  mirrored_c mirrored_a
+   = mirrored_c mirrored_b stays open. *)
+val mirrored_c_def =
+  new_definition ("mirrored_c_def", ``mirrored_c (x:'a) = x``)
+val mirrored_f_def =
+  new_definition
+    ("mirrored_f_def",
+     ``mirrored_f (x:'a) (y:'a) = if mirrored_c x = mirrored_c y then x
+                                  else y``)
+
+val _ =
+  check
+    ("an equation asked both ways round is answered once",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x y. mirrored_c x = mirrored_c y ==>
+                      (mirrored_f x y = (x:'a))``,
+              Tactical.EVERY
+                [Tactic.GEN_TAC, Tactic.GEN_TAC, Tactic.DISCH_TAC,
+                 Rewrite.ASM_REWRITE_TAC [mirrored_f_def]])
+         val asked = ref 0
+         fun count _ _ _ = (asked := !asked + 1; raise Conv.UNCHANGED)
+         val counting =
+           simpLib.SSFRAG
+             {name = SOME "condition_count",
+              convs = [{name = "condition_count", trace = 2,
+                        key = SOME ([], ``mirrored_c (x:'a) = mirrored_c y``),
+                        conv = count}],
+              rewrs = [], congs = [], filter = NONE, ac = [], dprocs = []}
+         val ss =
+           simpLib.++
+             (simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites [rule]),
+              counting)
+         fun asked_about conclusion =
+           (asked := 0;
+            (ignore
+               (Tactical.VALID
+                  (clasimpLib.CS_FORCE_TAC (clasetLib.the_claset ()) ss)
+                  ([``mirrored_p (mirrored_a:'a) : bool``], conclusion))
+             handle HOL_ERR _ => ());
+            !asked)
+         val one_way =
+           asked_about
+             ``mirrored_q (mirrored_f mirrored_a (mirrored_b:'a)) : bool``
+         val both_ways =
+           asked_about
+             ``mirrored_q (mirrored_f mirrored_a (mirrored_b:'a)) /\
+               mirrored_q (mirrored_f mirrored_b mirrored_a)``
+       in
+         one_way > 0 andalso both_ways = one_way
+       end)
+
 (* Simplifying a condition asks about the conditions of the rewrites
    inside it, each a level deeper.  Those answers do not displace the
    outer condition's: nested_c 0 nested_a is answered through a chain of

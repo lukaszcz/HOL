@@ -234,33 +234,63 @@ fun witness_subgoaler_budgeted budget =
    the conditions of the rewrites inside it, each under a deeper stack,
    and were each stack a context of its own they would push the outer
    condition's answer out before it is asked for again.  An equation is
-   reused only where its hypotheses are the context's. *)
+   reused only where its hypotheses are the context's.
+
+   A condition that is an equation is one question whichever way round
+   it is stated, and it comes both ways round: a rule met again with
+   its arguments exchanged states its condition the other way round.
+   Its answer is kept under one orientation and read either way, and the
+   side conditions above it, the condition itself among them, are
+   compared the same way. *)
 fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
     : Traverse.subgoaler =
   let
     val tables = memoUtil.answer_tables 8 memoUtil.same_statements
+    fun question term =
+      case Lib.total boolSyntax.dest_eq term of
+          SOME (left, right) =>
+            if Term.compare (right, left) = LESS then
+              boolSyntax.mk_eq (right, left)
+            else term
+        | NONE => term
+    fun same_question asked asked' =
+      Term.aconv (question asked) (question asked')
+    (* The recorded equation answers [term] or its mirror image. *)
+    fun restated term answer =
+      let val asked = boolSyntax.lhs (Thm.concl answer)
+      in
+        if Term.aconv term asked then
+          Thm.TRANS (Thm.ALPHA term asked) answer
+        else
+          let val (left, right) = boolSyntax.dest_eq term
+          in
+            Thm.TRANS (Drule.ISPECL [left, right] boolTheory.EQ_SYM_EQ)
+              (Thm.TRANS
+                 (Thm.ALPHA (boolSyntax.mk_eq (right, left)) asked)
+                 answer)
+          end
+      end
   in
     fn (prover as {stack, context_thms, ...} : Traverse.simp_prover_ctxt) =>
       fn term =>
         let
           val table = tables context_thms
-          val recorded = Option.getOpt (Termtab.lookup (!table) term, [])
+          val key = question term
+          val recorded = Option.getOpt (Termtab.lookup (!table) key, [])
           fun answer_afresh others =
             let val answer = subgoaler prover term
             in
-              table := Termtab.update (term, (stack, answer) :: others)
+              table := Termtab.update (key, (stack, answer) :: others)
                          (!table);
               answer
             end
         in
           case List.partition
-                 (fn (stack', _) => Lib.list_eq Term.aconv stack stack')
+                 (fn (stack', _) => Lib.list_eq same_question stack stack')
                  recorded of
               ([(_, answer)], others) =>
                 if memoUtil.within_hypotheses context_thms answer then
-                  Thm.TRANS
-                    (Thm.ALPHA term (boolSyntax.lhs (Thm.concl answer)))
-                    answer
+                  restated term answer
                 else answer_afresh others
             | (_, others) => answer_afresh others
         end
