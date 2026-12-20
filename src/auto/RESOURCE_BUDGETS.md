@@ -69,9 +69,9 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   justification replay.
 - Clasimp child-first traversal (the `charge` of a
   `Traverse.child_first_policy`).  N: each traversal step.
-- Clasimp witness subgoaler (`clasimpLib.witness_subgoaler_budgeted`).
-  C: each context-theorem match.  A: each proof construction.  N: each
-  condition and its replay.
+- Clasimp witness subgoaler (the budgeted form of
+  `clasimpLib.witness_subgoaler`).  C: each context-theorem match.
+  A: each proof construction.  N: each condition and its replay.
 
 ## Resumption
 

@@ -6889,7 +6889,8 @@ local
       fun closes args target =
         let
           val (goals,validate) = SelfTestTactical.VALID
-            (clasimpLib.asm_full_simp ss args) ([],target) (Context.snapshot ())
+            (clasimpLib.asm_full_simp ss args) ([],target)
+            (Context.snapshot ())
           val proofs = map (fn goal => Tactical.prove_goal
             (goal,Rewrite.REWRITE_TAC [g,h,c,k,flag] THEN Tactic.BETA_TAC THEN
                   Rewrite.REWRITE_TAC [])) goals

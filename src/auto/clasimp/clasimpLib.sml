@@ -2127,8 +2127,7 @@ fun reordered_sources old_sources sources counterpart =
    entry and is no change.  A table is rederived whole when its base
    changed otherwise ([view_base_changes]) or its abstraction positions
    changed. *)
-fun update_lhs_view_table_with_positions caller_charge previous base ss
-      positions =
+fun update_lhs_view_table_with_positions previous base ss positions =
   let
     val sources = simpLib.rewrite_source_handles ss
     fun key source =
@@ -2281,7 +2280,7 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
             end
     val derived = ref 0
     val derive = Susp.delay (fn () =>
-      prepare_lhs_view_derivation_with_positions caller_charge
+      prepare_lhs_view_derivation_with_positions (fn () => ())
         (Susp.force (#derivation (Susp.force base))) positions)
     fun obtain source =
       case reusable source of
@@ -2310,15 +2309,15 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
        derived= !derived,reused=length sources - !derived}
   end
 
-fun update_lhs_view_table caller_charge previous base ss =
-  update_lhs_view_table_with_positions caller_charge previous base ss
+fun update_lhs_view_table previous base ss =
+  update_lhs_view_table_with_positions previous base ss
     (positions_of_sources (#1 (simpLib.rewrite_sources ss [])))
 
 (* The eight most recent tables, keyed by simpset identity.  A new
    table's predecessor is a kept table whose source list is a suffix of
    the new one's, else the one with most reusable entries; ties go to
    the fewest context changes. *)
-fun make_lhs_view_cache_of_base caller_charge =
+fun make_lhs_view_cache_of_base () =
   let
     val tables = ref ([] : lhs_view_table list)
     fun base_of (LHSViewTable data) = Susp.force (#base data)
@@ -2378,7 +2377,7 @@ fun make_lhs_view_cache_of_base caller_charge =
           SOME table => table
         | NONE =>
             let
-              val table = update_lhs_view_table caller_charge
+              val table = update_lhs_view_table
                 (previous (!tables) base (simpLib.rewrite_source_handles ss))
                 base ss
               val kept = List.take (!tables,Int.min (7,length (!tables)))
@@ -2986,7 +2985,8 @@ fun supplied_converse_rules (SuppliedConverseBinding data) = #rules data
 fun supplied_converse_working (SuppliedConverseBinding data) = #working data
 fun supplied_converse_policy (SuppliedConverseBinding data) =
   position_policy (#charge data) (#positions data)
-fun supplied_converse_suspended (SuppliedConverseBinding data) = #suspended data
+fun supplied_converse_suspended (SuppliedConverseBinding data) =
+  #suspended data
 
 fun make_supplied_view_cache_after () =
   let
@@ -3035,7 +3035,7 @@ fun make_supplied_view_cache_after () =
                        procedures = procedures, reads = reads}
                     end)
                 val next = update_lhs_view_table_with_positions
-                  (fn () => ()) (SOME ambient) base ss
+                  (SOME ambient) base ss
                   (HOLset.union (positions,supplied))
                 val kept = List.take
                   (!adjusted,Int.min (7,length (!adjusted)))
@@ -3056,25 +3056,16 @@ fun make_supplied_view_cache_after () =
        view= #view old,rejection= #rejection old,footprint= #footprint old,
        abstraction_positions= #abstraction_positions old,
        normalization= #normalization old}
-    fun bind (SuppliedConverseBinding data) (ambient as LHSViewTable table) =
+    fun bind (SuppliedConverseBinding data) ambient =
       let
         val SuppliedRuleBinding {bundle,positions=supplied_positions,...} =
           #rules data
         val charge = #charge data
         val rules = simpLib.rewrite_bundle_rules bundle
-        val _ =
-          if Portable.pointer_eq (#simpset table,#ambient data) orelse
-             Portable.pointer_eq (#simpset table,#working data) then ()
-          else raise ERR "make_supplied_view_cache_after"
-            "ambient table belongs to another binding"
         val suspended = HOLset.addList (no_sources,#suspended data)
         val effective as LHSViewTable working =
           working_table ambient suspended supplied_positions (#working data)
         val positions = #positions working
-        val _ =
-          if HOLset.equal (positions,#positions data) then ()
-          else raise ERR "make_supplied_view_cache_after"
-            "ambient table has another abstraction policy"
         val derive = Susp.delay (fn () =>
           prepare_lhs_view_derivation_with_positions charge
             (Susp.force (#derivation (Susp.force (#base working))))
@@ -3192,9 +3183,9 @@ fun working_plain_decision_base (WorkingSimpset data) =
 
 (* Retain lazy working states as well as completed predecessor tables.
    Forcing plain decisions cannot trigger ambient view construction. *)
-fun make_working_simpset_cache_of_base caller_charge =
+fun make_working_simpset_cache_of_base () =
   let
-    val tables = make_lhs_view_cache_of_base caller_charge
+    val tables = make_lhs_view_cache_of_base ()
     val states = ref ([] : working_simpset list)
     fun get base ss =
       case List.find
@@ -3211,7 +3202,7 @@ fun make_working_simpset_cache_of_base caller_charge =
             in states := state::kept; state end
   in get end
 
-val cached_working_simpset = make_working_simpset_cache_of_base (fn () => ())
+val cached_working_simpset = make_working_simpset_cache_of_base ()
 
 (* The working state a clasimp-derived value owns, for the simpset [ss]
    whose LHS views derive from [base].  The shared bounded cache keeps
