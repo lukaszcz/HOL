@@ -687,6 +687,17 @@ val _ =
                  FINITE {item : 'a | seed_finite_p item /\
                                      seed_finite_q item}``)])
 
+(* src/HOL/Set.thy:1088 @ f7e02b7e.  Not a corpus entry.  [psubsetE]
+   [elim!] reads a proper subset as a subset whose converse fails, so a
+   safe step refutes the converse. *)
+val _ =
+  check
+    ("a proper subset refutes its converse in a safe step",
+     fn () =>
+       closes_within 20 (classicalLib.CLARIFY_TAC [])
+         ([], ``(seed_small : 'a set) PSUBSET seed_large ==>
+                seed_large SUBSET seed_small ==> F``))
+
 (* src/HOL/String.thy:231 and src/HOL/Finite_Set.thy:730 @ f7e02b7e.
    Not a corpus entry.  Every set of characters is finite, not only
    the universe. *)

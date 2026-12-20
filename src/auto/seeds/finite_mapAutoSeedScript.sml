@@ -23,8 +23,17 @@ Proof
   simp [finite_mapTheory.FLOOKUP_FUNION]
 QED
 
-Theorem FMAP_AUTO_FLOOKUP_DOM[iff]:
-  k IN FDOM f <=> FLOOKUP f k <> NONE
+(* src/HOL/Map.thy:575 @ f7e02b7e.  [domIff] is [iff, simp del]: the
+   claset reads a domain membership as a defined lookup, safely in both
+   directions, and the simpset leaves it a membership. *)
+Theorem FMAP_AUTO_FLOOKUP_DOM_I[sintro]:
+  !f k. FLOOKUP f k <> NONE ==> k IN FDOM f
+Proof
+  simp [finite_mapTheory.FLOOKUP_DEF]
+QED
+
+Theorem FMAP_AUTO_FLOOKUP_DOM_D[sdest]:
+  !f k. k IN FDOM f ==> FLOOKUP f k <> NONE
 Proof
   simp [finite_mapTheory.FLOOKUP_DEF]
 QED

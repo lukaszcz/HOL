@@ -58,7 +58,26 @@ Theorem IMAGE_EQ_EMPTY_1_AUTO[iff] =
 Theorem IMAGE_EQ_EMPTY_2_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL pred_setTheory.IMAGE_EQ_EMPTY))
 
-Theorem PSUBSET_DEF_AUTO[iff] = pred_setTheory.PSUBSET_DEF
+(* src/HOL/Set.thy:1085,1088 @ f7e02b7e.  Isabelle reads a proper subset
+   through the claset alone: [psubsetI] [intro!] and [psubsetE] [elim!],
+   whose second fact is that the larger set is not a subset of the
+   smaller; [psubset_eq] (:1095) is declared nowhere. *)
+Theorem PSUBSET_I_AUTO[sintro]:
+  !small large.
+    small SUBSET large ==> small <> large ==> small PSUBSET large
+Proof
+  REWRITE_TAC [pred_setTheory.PSUBSET_DEF] THEN METIS_TAC []
+QED
+
+Theorem PSUBSET_E_AUTO[selim]:
+  !small large conclusion.
+    small PSUBSET large ==>
+    (small SUBSET large ==> ~(large SUBSET small) ==> conclusion) ==>
+    conclusion
+Proof
+  REWRITE_TAC [pred_setTheory.PSUBSET_DEF] THEN
+  METIS_TAC [pred_setTheory.SUBSET_ANTISYM]
+QED
 
 (* src/HOL/Set.thy:598-601 @ f7e02b7e.  Isabelle states UNIV_I as [simp]
    and declares the classical half separately as an unsafe [intro] --
@@ -111,8 +130,28 @@ Proof
   SIMP_TAC bool_ss [pred_setTheory.IN_BIGUNION_IMAGE] THEN METIS_TAC []
 QED
 
-(* src/HOL/Set.thy:1746-1752 @ f7e02b7e. *)
-Theorem IN_PREIMAGE_AUTO[iff] = pred_setTheory.IN_PREIMAGE
+(* src/HOL/Set.thy:1740,1746,1752 @ f7e02b7e.  [vimage_eq] is simp, as
+   pred_set's IN_PREIMAGE is; the claset has [vimageI] [intro], an
+   unsafe introduction through the image the search has to name, and
+   [vimageE] [elim!].  The safe introduction [vimageI2] (:1749) is
+   declared nowhere. *)
+Theorem PREIMAGE_I_AUTO[intro]:
+  !function item image collection.
+    function item = image ==> image IN collection ==>
+    item IN PREIMAGE function collection
+Proof
+  REWRITE_TAC [pred_setTheory.IN_PREIMAGE] THEN METIS_TAC []
+QED
+
+Theorem PREIMAGE_E_AUTO[selim]:
+  !function item collection conclusion.
+    item IN PREIMAGE function collection ==>
+    (!image. function item = image ==> image IN collection ==>
+             conclusion) ==>
+    conclusion
+Proof
+  REWRITE_TAC [pred_setTheory.IN_PREIMAGE] THEN METIS_TAC []
+QED
 
 (* src/HOL/Set.thy:824-825 @ f7e02b7e.  [singletonI] [intro!], whose
    own comment there reads "Redundant?  But unlike insertCI, it proves
@@ -379,7 +418,55 @@ Theorem EMPTY_REL_AUTO[iff] = relationTheory.EMPTY_REL_DEF
 Theorem RUNIV_AUTO[iff] = relationTheory.RUNIV
 Theorem RINTER_AUTO[iff] = relationTheory.RINTER
 Theorem RUNION_AUTO[iff] = relationTheory.RUNION
-Theorem REL_COMP_AUTO[iff] = relationTheory.O_DEF
 Theorem REL_INV_AUTO[iff] = relationTheory.inv_DEF
-Theorem IN_RDOM_AUTO[iff] = relationTheory.IN_RDOM
-Theorem IN_RRANGE_AUTO[iff] = relationTheory.IN_RRANGE
+
+(* src/HOL/Relation.thy:1135,1147,1413,1417,1421,1425 @ f7e02b7e.  A
+   composition, domain or range is read through the claset alone: an
+   unsafe introduction, [relcompI], [DomainI] and [RangeI] [intro],
+   since each names an intermediate point or partner the search has to
+   find, and a safe elimination, [relcomppE], [DomainE] and [RangeE]
+   [elim!].  The unfoldings [relcompp_apply] (:1229), [Domain_iff] and
+   [Range_iff] (:1482,1485) are declared nowhere. *)
+Theorem REL_COMP_I_AUTO[intro]:
+  !left right first middle last.
+    right first middle ==> left middle last ==> (left O right) first last
+Proof
+  REWRITE_TAC [relationTheory.O_DEF] THEN METIS_TAC []
+QED
+
+Theorem REL_COMP_E_AUTO[selim]:
+  !left right first last conclusion.
+    (left O right) first last ==>
+    (!middle. right first middle ==> left middle last ==> conclusion) ==>
+    conclusion
+Proof
+  REWRITE_TAC [relationTheory.O_DEF] THEN METIS_TAC []
+QED
+
+Theorem RDOM_I_AUTO[intro]:
+  !relation item partner. relation item partner ==> item IN RDOM relation
+Proof
+  REWRITE_TAC [relationTheory.IN_RDOM] THEN METIS_TAC []
+QED
+
+Theorem RDOM_E_AUTO[selim]:
+  !relation item conclusion.
+    item IN RDOM relation ==>
+    (!partner. relation item partner ==> conclusion) ==> conclusion
+Proof
+  REWRITE_TAC [relationTheory.IN_RDOM] THEN METIS_TAC []
+QED
+
+Theorem RRANGE_I_AUTO[intro]:
+  !relation item partner. relation partner item ==> item IN RRANGE relation
+Proof
+  REWRITE_TAC [relationTheory.IN_RRANGE] THEN METIS_TAC []
+QED
+
+Theorem RRANGE_E_AUTO[selim]:
+  !relation item conclusion.
+    item IN RRANGE relation ==>
+    (!partner. relation partner item ==> conclusion) ==> conclusion
+Proof
+  REWRITE_TAC [relationTheory.IN_RRANGE] THEN METIS_TAC []
+QED
