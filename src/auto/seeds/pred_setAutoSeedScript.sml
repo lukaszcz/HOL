@@ -181,22 +181,58 @@ Proof
   REPEAT GEN_TAC THEN DISCH_THEN SUBST_ALL_TAC THEN metis_tac[]
 QED
 
-(* src/HOL/Set.thy:1192-1195 @ f7e02b7e.  Collect_empty_eq and
-   empty_Collect_eq.  Sets are predicates here, so every set is a set
-   former and Isabelle's two rules are one schema stated on an arbitrary
-   set, in both orientations.  Without it an emptiness claim reached by
-   unfolding stays an equation between formers, and the search can only
-   attack it by splitting the equation on an undetermined item. *)
-Theorem SET_EQ_EMPTY_AUTO[iff]:
-  !collection. (collection = {}) <=> !item. item NOTIN collection
+(* src/HOL/Set.thy:1192,1195 @ f7e02b7e.  [Collect_empty_eq] and
+   [empty_Collect_eq] are simp there: a set former is empty when its
+   predicate holds nowhere.  Isabelle's set former is [Collect], and the
+   comprehensions [{f x |x. P x}] and [{(x, y). P x y}] are written with
+   it; HOL4 writes both as a GSPEC, over one bound variable or over a
+   pair, and each form carries both rules.  A set that is not a former,
+   a variable or an intersection, keeps an emptiness claim as an
+   equation, as in Isabelle, where an assumption [A = {}] is
+   substituted.
+
+   HOL4 can also write a former as the predicate itself, an
+   abstraction, and Isabelle's rules hold of that form too, but it is
+   not declared: the simplifier reads a rule whose left-hand side
+   applies [=] to an abstraction as asking to eta-expand the left side
+   of every equation, and stated so the rules cost 0.27 s of CPU time on
+   [CURRY (UNCURRY f) = f] (Product_Type.thy:797) and close nothing
+   (2026-12-20). *)
+Theorem GSPEC_EQ_EMPTY_AUTO[simp]:
+  (!(function : 'a -> 'b) predicate.
+     {function item | predicate item} = {} <=> !item. ~predicate item) /\
+  (!(function : 'a -> 'c -> 'b) predicate.
+     {function left right | predicate left right} = {} <=>
+     !left right. ~predicate left right)
 Proof
-  REWRITE_TAC [pred_setTheory.EXTENSION, pred_setTheory.NOT_IN_EMPTY]
+  SIMP_TAC (srw_ss ()) [pred_setTheory.EXTENSION, pairTheory.FORALL_PROD]
+  THEN METIS_TAC []
 QED
 
-Theorem EMPTY_EQ_SET_AUTO[iff]:
-  !collection. ({} = collection) <=> !item. item NOTIN collection
+Theorem EMPTY_EQ_GSPEC_AUTO[simp]:
+  (!(function : 'a -> 'b) predicate.
+     {} = {function item | predicate item} <=> !item. ~predicate item) /\
+  (!(function : 'a -> 'c -> 'b) predicate.
+     {} = {function left right | predicate left right} <=>
+     !left right. ~predicate left right)
 Proof
-  ONCE_REWRITE_TAC [boolTheory.EQ_SYM_EQ] THEN
+  SIMP_TAC (srw_ss ()) [pred_setTheory.EXTENSION, pairTheory.FORALL_PROD]
+  THEN METIS_TAC []
+QED
+
+(* src/HOL/Set.thy:1640 @ f7e02b7e.  [all_not_in_conv] is simp there:
+   that nothing is a member of a set is the set's emptiness, the
+   reverse of reading an emptiness claim as memberships.  Declared
+   [simp_bottom_up] because the subject is a quantifier whose body has to
+   be normal first: Isabelle's simplifier reaches the quantifier after
+   its body, so a membership the body still reads further, in a union or
+   an image, is taken apart first, and only a membership in a set it
+   cannot read becomes that set's emptiness.  HOL4 reaches the
+   quantifier first, and there the law would fold every such membership
+   into an emptiness claim nothing takes apart again. *)
+Theorem ALL_NOT_IN_AUTO[simp_bottom_up]:
+  !collection. (!item. item NOTIN collection) <=> collection = {}
+Proof
   REWRITE_TAC [pred_setTheory.EXTENSION, pred_setTheory.NOT_IN_EMPTY]
 QED
 
@@ -216,10 +252,11 @@ QED
    membership alone; pred_set declares IN_IMAGE [simp], so HOL4's
    simplifier rewrites every one to an existential before [image_eqI]'s
    conditional rewrite could fire, which leaves that rewrite nothing to
-   do but to be tried: declared, it costs 128 inferences or more on 122 corpus goals
-   and closes none (2026-12-20).  It is not declared.  IN_IMAGE_AUTO
-   restates pred_set's rewrite in the order of Isabelle's [image_def]
-   (:883), the bounded domain premise before the value equation.  The
+   do but to be tried: declared, it costs 128 inferences or more on 122
+   corpus goals and closes none (2026-12-20).  It is not declared.
+   IN_IMAGE_AUTO restates pred_set's rewrite in the order of Isabelle's
+   [image_def] (:883), the bounded domain premise before the value
+   equation.  The
    order is what a conditional rewrite under the membership needs: the
    simplifier carries a conjunct's left siblings into it as context, so
    stated the source's way the membership is in hand when the
