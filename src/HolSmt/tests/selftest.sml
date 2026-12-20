@@ -4078,8 +4078,8 @@ val _ = block (fn () =>
        "(assume @p3 (not (= v0 (+ v0 1))))" ^
        "(step @p4 :rule trans :premises (@p1 @p2))" ^
        "(step @p5 false :rule contra :premises (@p4 @p3))")
-    (* Exceed the direct provenance limit and require the shared TRANS path
-       to preserve the non-reflexive endpoint for the next certificate. *)
+    (* Exceed the direct provenance limit so shared TRANS is tried first.
+       Preserve the non-reflexive endpoint for the next certificate. *)
     val (sum, product, sum_text, product_text) = polynomial 100
     fun neutral premises =
       check [boolSyntax.mk_eq (sum, sum), boolSyntax.mk_eq (product, next)]

@@ -9382,9 +9382,18 @@ local
                         (fn () =>
                           profile "CPC(rung:trans/TAUT)"
                             tautLib.TAUT_PROVE bridge_target)
-                    val bridge = SmtResource.or_else
-                      (fn () => arithmetic_endpoint_equality bridge_target)
-                      word_or_boolean_bridge
+                    (* A reflexive premise is neutral to the direct TRANS
+                       fallback. Keep the original shared bridges on these
+                       pairs: a new polynomial bridge could otherwise change
+                       the endpoint needed by the next certificate step. *)
+                    val bridge =
+                      if SmtReplayCanon.is_arith_type (Term.type_of left_canonical)
+                         andalso not (same accumulated_left accumulated_right orelse
+                                      same next_left next_right) then
+                        SmtResource.or_else
+                          (fn () => arithmetic_endpoint_equality bridge_target)
+                          word_or_boolean_bridge
+                      else word_or_boolean_bridge ()
                   in
                     (Thm.TRANS left_theorem bridge, right_theorem)
                   end
@@ -9423,11 +9432,7 @@ local
             in result (Thm.TRANS accumulated next)
               (fn ((_, right), (next_left, _)) => (right, next_left)) end
         in
-          if same accumulated_left accumulated_right then
-            (retain_support next accumulated, endpoints next_step)
-          else if same next_left next_right then
-            (retain_support accumulated next, accumulated_provenance)
-          else if Portable.pointer_eq (accumulated_right, next_left) then
+          if Portable.pointer_eq (accumulated_right, next_left) then
             result (Thm.TRANS accumulated next)
               (fn ((left, _), (_, right)) => (left, right))
           else if same accumulated_right next_left then
