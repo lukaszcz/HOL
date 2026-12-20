@@ -5538,10 +5538,15 @@ val _ = (tprint "incremental LHS view tables equal fresh derivations";
          else die "LHS view cache invalidation or reuse is incomplete");
 
 (* Incremental tables against fresh derivations over random scope
-   changes: rules added, removed, reordered and toggled to [Once],
-   procedures and keyed conversions added, and scopes withdrawn, from a
-   fixed seed.  Rules come from a small pool over [view_f0..4], each
-   rewriting to a smaller index, so the views are many and overlap. *)
+   changes: rules added, removed, reordered, swapped and toggled to
+   [Once], procedures and keyed conversions added, and scopes withdrawn,
+   from a fixed seed.  Rules come from a small pool over [view_f0..4],
+   each rewriting to a larger index, so the views are many and overlap.
+   [view_ob x = view_oc x] and [view_ob x = view_od x] rewrite the same
+   argument of [view_oa (view_ob x) = view_oe x] two ways, so their
+   order decides that view; no other rule mentions these.  As in a scope, each simpset is built on the
+   simpset of its longest prefix built before, so the table is updated
+   from simpsets that share their fragments. *)
 fun view_differential_fixture () =
   let
     val saved = Context.snapshot ()
@@ -5609,11 +5614,22 @@ fun view_differential_fixture () =
                | _ => raise Fail "differential context"}
         val keyed_rule = proof ``!x. view_f3 x = view_f4 x``
         val trigger_rule = proof ``!x. view_trigger x = view_f4 x``
+        val overlap_definitions = map (fn name =>
+          new_definition ("view_o" ^ name ^ "_def",
+            mk_eq (mk_comb (mk_var ("view_o" ^ name,``:num -> num``),x),x)))
+          ["a","b","c","d","e"]
+        fun overlap_proof tm = Tactical.prove (tm,
+          Rewrite.REWRITE_TAC overlap_definitions)
+        val overlap_c = overlap_proof ``!x. view_ob x = view_oc x``
+        val overlap_d = overlap_proof ``!x. view_ob x = view_od x``
+        val source_rule =
+          overlap_proof ``!x. view_oa (view_ob x) = view_oe x``
         fun named name theorem ss = simpLib.++ (ss,
           simpLib.name_ss name (simpLib.rewrites_with_names
             [({Thy=Theory.current_theory (),Name=name},theorem)]))
         datatype fragment = Rule of string * int * bool
                           | Named_procedure | Procedure | Keyed | Trigger
+                          | Overlap_c | Overlap_d | Source
         fun install (Rule (name,i,once)) ss =
               let val theorem = Vector.sub (rules,i)
               in named name (if once then BoundedRewrites.Once theorem
@@ -5629,9 +5645,20 @@ fun view_differential_fixture () =
                conv=fn _ => fn _ => Conv.REWR_CONV
                  (Drule.SPEC_ALL keyed_rule)})
           | install Trigger ss = named "differential_trigger" trigger_rule ss
-        fun build fragments =
-          List.foldl (fn (fragment,ss) => install fragment ss)
-            simpLib.empty_ss fragments
+          | install Overlap_c ss = named "differential_overlap_c" overlap_c ss
+          | install Overlap_d ss = named "differential_overlap_d" overlap_d ss
+          | install Source ss = named "differential_source" source_rule ss
+        val built = ref ([] : (fragment list * simpLib.simpset) list)
+        fun build [] = simpLib.empty_ss
+          | build fragments =
+              case List.find (fn (key,_) => key = fragments) (!built) of
+                  SOME (_,ss) => ss
+                | NONE =>
+                    let
+                      val count = length fragments
+                      val ss = install (List.last fragments)
+                                 (build (List.take (fragments,count - 1)))
+                    in built := (fragments,ss) :: !built; ss end
         fun shuffle [] = []
           | shuffle l =
               let val i = random (length l)
@@ -5639,7 +5666,7 @@ fun view_differential_fixture () =
                    shuffle (List.take (l,i) @ List.drop (l,i + 1))
               end
         fun change fragments =
-          case random 10 of
+          case random 12 of
               0 => fragments @ [Named_procedure]
             | 1 => fragments @ [Procedure]
             | 2 => fragments @ [Keyed]
@@ -5670,6 +5697,18 @@ fun view_differential_fixture () =
                                           else once)
                                 | fragment => fragment) fragments
                        end)
+            | 7 => fragments @ [pick [Overlap_c,Overlap_d,Source]]
+            | 8 =>
+                if length fragments < 2 then fragments
+                else
+                  let
+                    val i = random (length fragments)
+                    val j = random (length fragments)
+                  in
+                    List.tabulate (length fragments,fn k =>
+                      List.nth (fragments,
+                                if k = i then j else if k = j then i else k))
+                  end
             | _ => fragments @
                      [Rule ("r" ^ Int.toString (random 6),random 14,false)]
         fun sequence steps =
@@ -5685,7 +5724,7 @@ fun view_differential_fixture () =
                     equals_fresh_table ss (get ss) andalso
                     loop (n - 1) (next::history) next
                   end
-          in loop steps [[]] [] end
+          in built := []; loop steps [[]] [] end
       in
         List.all (fn _ => sequence 25) (List.tabulate (80,fn _ => ()))
       end
