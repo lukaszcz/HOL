@@ -590,7 +590,11 @@ struct
      application, and so does this one.  It does so only where the set and
      the application have the same rigid head, the one case where the
      unfolded membership can unify with it, and comparing the terms as they
-     stand has to fail: every unifier found before is found the same way. *)
+     stand has to fail: every unifier found before is found the same way.
+     A set that is an unassigned variable has no head to meet: [?x IN ?S]
+     would meet any application, [?S] taking its function whatever its
+     type, as [~A] gives [?S := $~] whatever [?x] ranges over, and the
+     replay could only reject the proof. *)
   fun membership_parts ((head $ item) $ set) =
         if membership head then SOME (item, set) else NONE
     | membership_parts _ = NONE
@@ -601,7 +605,7 @@ struct
     | same_rigid_head _ = false
 
   fun meets (set, other as _ $ _) =
-        same_rigid_head (head_of set, head_of other)
+        same_rigid_head (head_of (wkNorm set), head_of other)
     | meets _ = false
 
   fun crossing (left, right) =
