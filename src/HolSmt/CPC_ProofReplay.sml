@@ -5254,10 +5254,7 @@ local
         raise ERR "arithmetic_endpoint_equality" "polynomial forms unchanged"
     end
 
-  val aci_word_arithmetic =
-    profile "CPC(rung:word/aci_norm)" wordsLib.WORD_ARITH_PROVE
-
-  fun replay_aci_norm_fallback word_arithmetic admit target =
+  fun replay_aci_norm_fallback admit target =
     let
       fun reflexive () =
         boolSyntax.is_eq target andalso
@@ -5475,7 +5472,8 @@ local
           (boolean_aci ()
           handle Feedback.HOL_ERR _ => word_ac ()
           handle Feedback.HOL_ERR _ =>
-            word_arithmetic target))
+            profile "CPC(rung:word/aci_norm)"
+              wordsLib.WORD_ARITH_PROVE target))
         (fn () =>
           SmtResource.or_else
             (fn () =>
@@ -5495,7 +5493,7 @@ local
     let val target = expect_one_arg "aci_norm" args in
       SmtResource.or_else
         (fn () => arithmetic_endpoint_equality target)
-        (fn () => replay_aci_norm_fallback aci_word_arithmetic admit target)
+        (fn () => replay_aci_norm_fallback admit target)
     end
 
   (* Bound the input tree, DAG and word widths before expanding bits.
@@ -9231,55 +9229,7 @@ local
         raise ERR "nary_cong" "DAG congruence made no progress"
     in theorem end
 
-  (* The first large-premise shared attempt can be repeated after direct
-     and canonical replay decline. Only reuse an ordinary WORD_DP miss on
-     the same arithmetic equality within this two-premise TRANS step. *)
-  fun trans_word_arithmetic two_premises =
-    if not two_premises orelse Library.no_fastpath () then
-      aci_word_arithmetic
-    else
-      let
-        val rewrites = Rewrite.implicit_rewrites ()
-        val signatures = SmtReplayAttempt.signatures ()
-        val budget = SmtResource.current_budget ()
-        val misses = ref ([] : (Term.term * Feedback.hol_error) list)
-        fun same_scope () =
-          Portable.pointer_eq (rewrites, Rewrite.implicit_rewrites ()) andalso
-          SmtReplayAttempt.same_signatures
-            (signatures, SmtReplayAttempt.signatures ()) andalso
-          budget = SmtResource.current_budget ()
-        fun ordinary_miss error =
-          case Feedback.origins_of error of
-            [{origin_structure = "wordsLib", origin_function = "WORD_DP",
-              ...}] => true
-          | _ => false
-        fun prove target =
-          if boolSyntax.is_eq target andalso
-             SmtReplayCanon.is_arith_type
-               (Term.type_of (boolSyntax.lhs target)) andalso same_scope ()
-          then
-            case List.find (fn (saved, _) => shared_aconv saved target)
-                (!misses) of
-              SOME (_, error) =>
-                (profile_event "CPC(word/aci_norm:reused_miss)";
-                 raise Feedback.HOL_ERR error)
-            | NONE =>
-                (aci_word_arithmetic target
-                 handle Feedback.HOL_ERR error =>
-                   (if ordinary_miss error andalso same_scope () then
-                      misses := (target, error) :: !misses
-                    else ();
-                    raise Feedback.HOL_ERR error))
-          else aci_word_arithmetic target
-      in
-        (* A bounded rewrite can change behavior without changing its net. *)
-        if List.exists (Lib.can BoundedRewrites.DEST_BOUNDED)
-             (Rewrite.dest_rewrites rewrites)
-        then aci_word_arithmetic
-        else prove
-      end
-
-  fun replay_shared_trans_result word_arithmetic premise_steps =
+  fun replay_shared_trans_result premise_steps =
     let
       fun shared_phase name work =
         if cpc_trace_full () then
@@ -9426,7 +9376,7 @@ local
                                  xor_tautology bridge_target)
                              (fn () =>
                                shared_phase "bridge_aci" (fn () =>
-                               replay_aci_norm_fallback word_arithmetic
+                               replay_aci_norm_fallback
                                  (SmtDatatypeProve.default_admission ())
                                  bridge_target))))
                     val bridge =
@@ -23250,14 +23200,7 @@ local
                 else case conclusion of
                   SOME _ => opaque (canonical_trans ())
                 | NONE =>
-                    (let
-                       val word_arithmetic = Portable.HOLSusp.delay (fn () =>
-                         trans_word_arithmetic (length premise_steps = 2))
-                       fun shared () = replay_shared_trans_result
-                         (fn target =>
-                           Portable.HOLSusp.force word_arithmetic target)
-                         premise_steps
-                     in case trans_phase "classify" (fn () =>
+                    (case trans_phase "classify" (fn () =>
                        let
                          val measures = trans_phase "measure" (fn () =>
                            List.map (fn premise =>
@@ -23278,7 +23221,8 @@ local
                          if large then
                            (SmtResource.or_else
                               (fn () =>
-                                SOME (trans_phase "shared" shared))
+                                SOME (trans_phase "shared" (fn () =>
+                                  replay_shared_trans_result premise_steps)))
                               (fn () => NONE))
                          else NONE
                        end) of
@@ -23293,10 +23237,11 @@ local
                            strong_canon premise_steps
                          handle Feedback.HOL_ERR canonical_error =>
                            ((let
-                               val shared_result = shared ()
+                               val shared =
+                                 replay_shared_trans_result premise_steps
                              in
-                               (result_theorem shared_result,
-                                result_provenance shared_result)
+                               (result_theorem shared,
+                                result_provenance shared)
                              end)
                             handle Feedback.HOL_ERR shared_error =>
                               (canonical_trans (),
@@ -23330,8 +23275,7 @@ local
                                    propositional_circuit_proof strong_canon
                                    premise_steps)
                     in trans_phase "result" (fn () =>
-                      exact_result provenance theorem) end
-                     end)
+                      exact_result provenance theorem) end)
                     )
            | HCong =>
                (if Option.getOpt
