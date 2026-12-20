@@ -5090,6 +5090,32 @@ val _ =
    if lhs_dependency_fixture () then OK ()
    else die "LHS view dependency inventory or rejection is incomplete");
 
+fun same_theorem (a,b) = aconv (concl a) (concl b) andalso
+  HOLset.equal (hypset a,hypset b)
+
+fun same_view (NONE,NONE) = true
+  | same_view (SOME a,SOME b) = same_theorem (a,b)
+  | same_view _ = false
+
+fun same_view_entry (a : clasimpLib.lhs_view_entry,
+                     b : clasimpLib.lhs_view_entry) =
+  simpLib.same_rewrite_source (#origin a,#origin b) andalso
+  #1 (#source a) = #1 (#source b) andalso
+  same_theorem (#2 (#source a),#2 (#source b)) andalso
+  same_view (#view a,#view b) andalso
+  #rejection a = #rejection b andalso
+  #normalization a = #normalization b andalso
+  ListPair.allEq (fn (a,b) => aconv a b) (#footprint a,#footprint b) andalso
+  ListPair.allEq
+    (fn (a,b) =>
+       Lib.pair_compare (KernelSig.id_compare,Int.compare) (a,b) = EQUAL)
+    (#abstraction_positions a,#abstraction_positions b)
+
+fun equals_fresh_table ss table =
+  ListPair.allEq same_view_entry
+    (clasimpLib.lhs_view_table_entries table,
+     clasimpLib.derive_lhs_view_entries (fn () => ()) ss)
+
 fun lhs_cache_fixture () =
   let
     val saved = Context.snapshot ()
@@ -5132,31 +5158,10 @@ fun lhs_cache_fixture () =
                     else raise Fail "cache derivation charge accounting"
             val _ = generations := HOLset.add (!generations,generation)
           in table end
-        fun same_theorem (a,b) = aconv (concl a) (concl b) andalso
-          HOLset.equal (hypset a,hypset b)
-        fun same_view (NONE,NONE) = true
-          | same_view (SOME a,SOME b) = same_theorem (a,b)
-          | same_view _ = false
-        fun same_entry (a : clasimpLib.lhs_view_entry,
-                        b : clasimpLib.lhs_view_entry) =
-          simpLib.same_rewrite_source (#origin a,#origin b) andalso
-          #1 (#source a) = #1 (#source b) andalso
-          same_theorem (#2 (#source a),#2 (#source b)) andalso
-          same_view (#view a,#view b) andalso
-          #rejection a = #rejection b andalso
-          #normalization a = #normalization b andalso
-          ListPair.allEq (fn (a,b) => aconv a b)
-            (#footprint a,#footprint b) andalso
-          ListPair.allEq
-            (fn (a,b) => Lib.pair_compare
-               (KernelSig.id_compare,Int.compare) (a,b) = EQUAL)
-            (#abstraction_positions a,#abstraction_positions b)
         fun checked ss =
           let
             val table = get ss
-            val entries = clasimpLib.lhs_view_table_entries table
-            val fresh = clasimpLib.derive_lhs_view_entries (fn () => ()) ss
-            val _ = if ListPair.allEq same_entry (entries,fresh) then ()
+            val _ = if equals_fresh_table ss table then ()
                     else raise Fail
                       "incremental table differs from fresh table"
           in table end
@@ -5274,7 +5279,7 @@ fun lhs_cache_fixture () =
         val fresh = clasimpLib.derive_lhs_view_entries (fn () => ()) reducing
         val recovered_work = !recovered_charges
         val recovery = cutoff andalso
-          ListPair.allEq same_entry
+          ListPair.allEq same_view_entry
             (clasimpLib.lhs_view_table_entries recovered,fresh) andalso
           #derived (stats recovered) = 2 andalso recovered_work > 0
         val _ = ignore (recover reducing)
@@ -5325,7 +5330,7 @@ fun lhs_cache_fixture () =
         val readded_reused = has_view readded andalso
           #derived (stats readded) = 0 andalso
           #reused (stats readded) = 2 andalso
-          ListPair.allEq same_entry
+          ListPair.allEq same_view_entry
             (clasimpLib.lhs_view_table_entries readded,
              clasimpLib.derive_lhs_view_entries (fn () => ()) readded_ss)
         fun source_named ss prefix = valOf (List.find
@@ -5365,6 +5370,205 @@ fun lhs_cache_fixture () =
 val _ = (tprint "incremental LHS view tables equal fresh derivations";
          if lhs_cache_fixture () then OK ()
          else die "LHS view cache invalidation or reuse is incomplete");
+
+(* Incremental tables against fresh derivations over random scope
+   changes: rules added, removed, reordered and toggled to [Once],
+   procedures and keyed conversions added, and scopes withdrawn, from a
+   fixed seed.  Rules come from a small pool over [view_f0..4], each
+   rewriting to a smaller index, so the views are many and overlap. *)
+fun view_differential_fixture () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        open boolSyntax
+        val _ = new_theory "viewDifferential"
+        val x = mk_var ("x",``:num``)
+        val definitions = List.tabulate (5,fn i =>
+          new_definition ("view_f" ^ Int.toString i ^ "_def",
+            mk_eq (mk_comb (mk_var ("view_f" ^ Int.toString i,
+                                    ``:num -> num``),x),x)))
+        val holds_def =
+          new_definition ("view_holds_def", ``view_holds (x:num) = T``)
+        val witness_def = new_definition ("view_c_def", ``view_c = 0``)
+        val trigger_def =
+          new_definition ("view_trigger_def", ``view_trigger (x:num) = x``)
+        fun f i = fst (strip_comb (lhs (#2 (strip_forall
+          (concl (List.nth (definitions,i)))))))
+        val holds = ``view_holds``
+        val witness = ``view_c``
+        fun proof tm = Tactical.prove (tm,Rewrite.REWRITE_TAC
+          (holds_def::trigger_def::definitions))
+        val seed = ref 0w1
+        fun random n =
+          (seed := !seed * 0w1103515245 + 0w12345;
+           Word.toInt (Word.mod (Word.>> (!seed,0w8),Word.fromInt n)))
+        fun pick l = List.nth (l,random (length l))
+        fun random_rule () =
+          let
+            val i = random 4
+            val j = random 5
+            val k = i + 1 + random (4 - i)
+            val nested = mk_comb (f i,mk_comb (f j,x))
+            val single = mk_comb (f i,x)
+            val smaller = mk_comb (f k,x)
+          in
+            proof (case random 6 of
+                0 => mk_forall (x,mk_eq (nested,smaller))
+              | 1 => mk_forall (x,mk_eq (single,smaller))
+              | 2 => mk_forall (x,mk_imp (mk_comb (holds,x),
+                                          mk_eq (nested,smaller)))
+              | 3 => mk_eq (mk_comb (f i,witness),mk_comb (f k,witness))
+              | 4 => mk_forall (x,mk_comb (holds,single))
+              | _ => mk_forall (x,mk_eq (nested,x)))
+          end
+        val rules = Vector.tabulate (14,fn _ => random_rule ())
+        exception DifferentialContext of thm list
+        val trigger = ``view_trigger``
+        fun has_trigger theorem =
+          Lib.can (find_term (same_const trigger)) (concl theorem)
+        val procedure_rule = proof ``!x. view_f1 x = view_f2 x``
+        val decision = Traverse.CONTEXT_REDUCER
+          {name=SOME "differential context",
+           initial=DifferentialContext [],
+           addcontext=fn (DifferentialContext old,added) =>
+             DifferentialContext (added @ old)
+                       | _ => raise Fail "differential context",
+           apply=fn {context,...} =>
+             case context of
+                 DifferentialContext rules =>
+                   (fn tm => if List.exists has_trigger rules then
+                       Conv.REWR_CONV (Drule.SPEC_ALL procedure_rule) tm
+                     else raise Conv.UNCHANGED)
+               | _ => raise Fail "differential context"}
+        val keyed_rule = proof ``!x. view_f3 x = view_f4 x``
+        val trigger_rule = proof ``!x. view_trigger x = view_f4 x``
+        fun named name theorem ss = simpLib.++ (ss,
+          simpLib.name_ss name (simpLib.rewrites_with_names
+            [({Thy=Theory.current_theory (),Name=name},theorem)]))
+        datatype fragment = Rule of string * int * bool
+                          | Named_procedure | Procedure | Keyed | Trigger
+        fun install (Rule (name,i,once)) ss =
+              let val theorem = Vector.sub (rules,i)
+              in named name (if once then BoundedRewrites.Once theorem
+                             else theorem) ss
+              end
+          | install Named_procedure ss = simpLib.++ (ss,
+              simpLib.name_ss "differential_procedure"
+                (simpLib.dproc_ss decision))
+          | install Procedure ss = simpLib.++ (ss,simpLib.dproc_ss decision)
+          | install Keyed ss = simpLib.++ (ss,simpLib.conv_ss
+              {name="differential_keyed",key=SOME ([],``view_f3 (x:num)``),
+               trace=100,
+               conv=fn _ => fn _ => Conv.REWR_CONV
+                 (Drule.SPEC_ALL keyed_rule)})
+          | install Trigger ss = named "differential_trigger" trigger_rule ss
+        fun build fragments =
+          List.foldl (fn (fragment,ss) => install fragment ss)
+            simpLib.empty_ss fragments
+        fun shuffle [] = []
+          | shuffle l =
+              let val i = random (length l)
+              in List.nth (l,i) ::
+                   shuffle (List.take (l,i) @ List.drop (l,i + 1))
+              end
+        fun change fragments =
+          case random 10 of
+              0 => fragments @ [Named_procedure]
+            | 1 => fragments @ [Procedure]
+            | 2 => fragments @ [Keyed]
+            | 3 => fragments @ [Trigger]
+            | 4 =>
+                (case List.mapPartial
+                        (fn Rule (name,_,_) => SOME name | _ => NONE)
+                        fragments of
+                     [] => fragments
+                   | names =>
+                       let val name = pick names
+                       in List.filter
+                            (fn Rule (other,_,_) => other <> name
+                              | _ => true) fragments
+                       end)
+            | 5 => shuffle fragments
+            | 6 =>
+                (case List.filter (fn Rule _ => true | _ => false)
+                        fragments of
+                     [] => fragments
+                   | rules =>
+                       let val name = case pick rules of
+                                          Rule (name,_,_) => name
+                                        | _ => raise Fail "differential"
+                       in map (fn Rule (other,i,once) =>
+                                    Rule (other,i,
+                                          if other = name then not once
+                                          else once)
+                                | fragment => fragment) fragments
+                       end)
+            | _ => fragments @
+                     [Rule ("r" ^ Int.toString (random 6),random 14,false)]
+        fun sequence steps =
+          let
+            val get = clasimpLib.make_lhs_view_cache (fn () => ())
+            fun loop 0 _ _ = true
+              | loop n history fragments =
+                  let
+                    val next = if random 8 = 0 then pick history
+                               else change fragments
+                    val ss = build next
+                  in
+                    equals_fresh_table ss (get ss) andalso
+                    loop (n - 1) (next::history) next
+                  end
+          in loop steps [[]] [] end
+      in
+        List.all (fn _ => sequence 25) (List.tabulate (80,fn _ => ()))
+      end
+  in Portable.finally (fn () => Context.restore saved) run () end
+
+val _ = (tprint "incremental LHS view tables equal fresh ones under change";
+         if view_differential_fixture () then OK ()
+         else die "an incremental LHS view table differs from a fresh one")
+
+(* [fa (fb x) = fe x]'s view depends on which of [fb x = fc x] and
+   [fb x = fd x] rewrites [fb x] first, so swapping them is a change,
+   even when the same rewrites come back with new handles. *)
+fun view_order_fixture () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = new_theory "viewOrder"
+        val definitions = map new_definition
+          [("order_fa_def", ``order_fa (x:num) = 0``),
+           ("order_fb_def", ``order_fb (x:num) = x``),
+           ("order_fc_def", ``order_fc (x:num) = x``),
+           ("order_fd_def", ``order_fd (x:num) = x``),
+           ("order_fe_def", ``order_fe (x:num) = 0``)]
+        fun proof tm =
+          Tactical.prove (tm,Rewrite.REWRITE_TAC definitions)
+        val source = proof ``!x. order_fa (order_fb x) = order_fe x``
+        val first = proof ``!x. order_fb x = order_fc x``
+        val second = proof ``!x. order_fb x = order_fd x``
+        fun named name theorem ss = simpLib.++ (ss,
+          simpLib.name_ss name (simpLib.rewrites_with_names
+            [({Thy=Theory.current_theory (),Name=name},theorem)]))
+        fun agrees sequence =
+          let val get = clasimpLib.make_lhs_view_cache (fn () => ())
+          in List.all (fn ss => equals_fresh_table ss (get ss)) sequence
+          end
+        val e = simpLib.empty_ss
+      in
+        agrees [named "S" second (named "R" first (named "src" source e)),
+                named "R" first (named "S" second (named "src" source e))]
+        andalso
+        agrees [named "src" source (named "S" second (named "R" first e)),
+                named "src" source (named "R" first (named "S" second e))]
+      end
+  in Portable.finally (fn () => Context.restore saved) run () end
+
+val _ = (tprint "swapped overlapping rewrites rederive the view they reach";
+         if view_order_fixture () then OK ()
+         else die "a view kept the order of rewrites that changed places")
 
 (* Supplied views share one binding and charge equally on cold/warm memos. *)
 fun supplied_view_fixture () =

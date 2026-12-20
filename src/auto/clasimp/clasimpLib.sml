@@ -1555,6 +1555,87 @@ fun pair_moved_sources added removed =
      moved)
   end
 
+(* The sources of [kept] left out of a longest run whose positions in
+   [old_sources] increase. *)
+fun longest_run_complement old_sources kept =
+  let
+    val (_,positions) = List.foldl
+      (fn (source,(n,map)) => (n + 1,Binarymap.insert (map,source,n)))
+      (0,Binarymap.mkDict source_compare) old_sources
+    val items = Vector.fromList (List.mapPartial
+      (fn (source,old) =>
+         Option.map (fn n => (source,n)) (Binarymap.peek (positions,old)))
+      kept)
+    val count = Vector.length items
+    fun position i = #2 (Vector.sub (items,i))
+    val tails = Array.array (count,0)
+    val previous = Array.array (count,~1)
+    fun place (i,length) =
+      let
+        fun search (low,high) =
+          if low = high then low
+          else
+            let val middle = (low + high) div 2
+            in
+              if position (Array.sub (tails,middle)) < position i
+              then search (middle + 1,high)
+              else search (low,middle)
+            end
+        val t = search (0,length)
+      in
+        if t > 0 then Array.update (previous,i,Array.sub (tails,t - 1))
+        else ();
+        Array.update (tails,t,i);
+        if t = length then length + 1 else length
+      end
+    val length = List.foldl place 0 (List.tabulate (count,fn i => i))
+    val in_run = Array.array (count,false)
+    fun mark i = if i < 0 then ()
+                 else (Array.update (in_run,i,true);
+                       mark (Array.sub (previous,i)))
+    val _ = if length > 0 then mark (Array.sub (tails,length - 1)) else ()
+  in
+    Vector.foldri
+      (fn (i,(source,_),found) =>
+         if Array.sub (in_run,i) then found else source::found)
+      [] items
+  end
+
+(* The sources of the new inventory [sources] that keep an entry of the
+   predecessor's [old_sources] ([counterpart] gives the old source whose
+   entry a source keeps) but not their order.  Where two rewrites that
+   changed places both apply, a derivation may use the other one now;
+   the longest run in order leaves out one of each such pair, whose key
+   then reaches that term.  Kept sources are mostly in order, which one
+   walk over the old inventory confirms. *)
+fun reordered_sources old_sources sources counterpart =
+  let
+    fun same (a,b) = source_compare (a,b) = EQUAL
+    fun in_order [] _ = true
+      | in_order (source::rest) olds =
+          case counterpart source of
+              NONE => in_order rest olds
+            | SOME old =>
+                let
+                  fun find [] = NONE
+                    | find (candidate::later) =
+                        if same (old,candidate) then SOME later
+                        else find later
+                in
+                  case find olds of
+                      NONE => false
+                    | SOME later => in_order rest later
+                end
+  in
+    if in_order sources old_sources then []
+    else
+      longest_run_complement old_sources
+        (List.mapPartial
+           (fn source => Option.map (fn old => (source,old))
+                           (counterpart source))
+           sources)
+  end
+
 (* A table for [ss] that reuses [previous]'s entries for the sources whose
    footprint no changed rewrite key reaches: a key reaches a footprint
    term the simplifier's net would try it on.  A new source paired with
@@ -1622,9 +1703,11 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
                 else case remaining of
                          [] => NONE
                        | source::rest => additions rest (source::added)
+              val shared_additions = additions sources []
+              val shared = Option.isSome shared_additions
               val (added,removed,moved) =
                 (fn (added,removed) => pair_moved_sources added removed)
-                (case additions sources [] of
+                (case shared_additions of
                     SOME added =>
                       (* A shared suffix still has the last entry at
                          each old origin, including repeated origins. *)
@@ -1651,7 +1734,37 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
                                     (source,current)))
                           (#sources old)
                       in (added,removed) end)
-              val keys = map key (added @ removed) @ #keys context
+              (* An inventory sharing the old one as its suffix keeps
+                 the order of every retained source. *)
+              val reordered =
+                if shared andalso null moved then []
+                else
+                  let
+                    val unpaired = HOLset.addList (no_sources,added)
+                    val pairs = List.foldl
+                      (fn ((source,old),map) =>
+                         Binarymap.insert (map,source,old))
+                      (Binarymap.mkDict source_compare) moved
+                    fun counterpart source =
+                      if HOLset.member (unpaired,source) then NONE
+                      else if null moved then SOME source
+                      else SOME (Option.getOpt
+                             (Binarymap.peek (pairs,source),source))
+                  in
+                    reordered_sources (#sources old) sources counterpart
+                  end
+              val moved =
+                if null reordered then moved
+                else
+                  let
+                    val set = HOLset.addList (no_sources,reordered)
+                  in
+                    List.filter
+                      (fn (source,_) => not (HOLset.member (set,source)))
+                      moved
+                  end
+              val keys =
+                map key (added @ removed @ reordered) @ #keys context
               val full = #rebuild context orelse
                 not (HOLset.equal (#positions old,positions))
               val selected =
