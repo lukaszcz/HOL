@@ -86,8 +86,8 @@ described in `../RESOURCE_BUDGETS.md`.
   before simplification and the pointwise step after it; FASTFORCE,
   SLOWSIMP and BESTSIMP apply only `extensional_normalize`; CLARSIMP
   and the safe cascade take neither.
-- **Rewrite LHS views** (`derive_lhs_view_entries`,
-  `make_lhs_view_cache`, `working_simpset`).  An ambient or supplied
+- **Rewrite LHS views** (`update_lhs_view_table`,
+  `make_lhs_view_cache_of_base`, `working_simpset`).  An ambient or supplied
   rewrite gains a kernel-certified view whose left-hand side arguments
   are in child-first normal form; the original stays installed.
   Unchanged, joinable, renaming-unstable, limited and unsupported

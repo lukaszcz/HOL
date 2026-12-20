@@ -1691,9 +1691,6 @@ fun strip_view_procedures ss : view_base =
 val view_derivation_base =
   memoUtil.keyed_memo (Lib.curry Portable.pointer_eq) strip_view_procedures
 
-fun view_derivation_simpset ss =
-  Susp.force (#derivation (view_derivation_base ss))
-
 fun stripped_view_base ss : view_base Susp.susp =
   Susp.delay (fn () => view_derivation_base ss)
 
@@ -1865,21 +1862,6 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
       end
   in one end
 
-fun prepare_lhs_view_derivation caller_charge ss =
-  prepare_lhs_view_derivation_with_positions caller_charge
-    (view_derivation_simpset ss)
-    (positions_of_sources (#1 (simpLib.rewrite_sources ss [])))
-
-fun derive_lhs_view_entries caller_charge ss =
-  map (prepare_lhs_view_derivation caller_charge ss)
-      (simpLib.rewrite_source_handles ss)
-
-fun derive_lhs_view_entries_with_positions caller_charge ss positions =
-  map (prepare_lhs_view_derivation_with_positions caller_charge
-        (view_derivation_simpset ss)
-        (HOLset.addList (no_positions,positions)))
-      (simpLib.rewrite_source_handles ss)
-
 (* Decision-fragment replay must retain consumed native rewrite controls. *)
 fun strip_decisions ss =
   let
@@ -1915,15 +1897,9 @@ datatype lhs_view_table = LHSViewTable of
    heads : dependency_index Susp.susp,
    rewrite_patterns : rewrite_pattern_index Susp.susp,
    positions : abstraction_position HOLset.set,
-   generation : int, derived : int, reused : int, rebuild : bool,
-   normalization : int, full : simpLib.simpset Susp.susp,
-   decisions : decision_base Susp.susp,plain : decision_base Susp.susp}
+   generation : int, derived : int, reused : int}
 
 fun lhs_view_table_entries (LHSViewTable data) = #entries data
-fun lhs_view_table_generation (LHSViewTable data) = #generation data
-fun lhs_view_table_stats (LHSViewTable data) =
-  {derived= #derived data,reused= #reused data,rebuild= #rebuild data,
-   normalization= #normalization data}
 
 val view_generation = ref 0
 val source_compare = simpLib.rewrite_source_compare
@@ -2155,8 +2131,6 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
       positions =
   let
     val sources = simpLib.rewrite_source_handles ss
-    val charged = ref 0
-    fun charge () = (charged := !charged + 1; caller_charge ())
     fun key source =
       let
         val (_,theorem) = simpLib.source_rewrite source
@@ -2196,9 +2170,9 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
       in
         Option.map #2 (List.foldl add (SOME ([],no_sources)) keys)
       end
-    val (old_index,dirty,moved,rebuild) =
+    val (old_index,dirty,moved) =
       case previous of
-          NONE => (Binarymap.mkDict source_compare,NONE,[],true)
+          NONE => (Binarymap.mkDict source_compare,NONE,[])
         | SOME (LHSViewTable old) =>
             let
               val index = Susp.force (#index old)
@@ -2289,7 +2263,7 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
                 else if null keys then SOME no_sources
                 else affected (Susp.force (#heads old)) keys
             in
-              (index,selected,moved,full orelse not (Option.isSome selected))
+              (index,selected,moved)
             end
     val moved_from = List.foldl
       (fn ((source,old),map) => Binarymap.insert (map,source,old))
@@ -2307,7 +2281,7 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
             end
     val derived = ref 0
     val derive = Susp.delay (fn () =>
-      prepare_lhs_view_derivation_with_positions charge
+      prepare_lhs_view_derivation_with_positions caller_charge
         (Susp.force (#derivation (Susp.force base))) positions)
     fun obtain source =
       case reusable source of
@@ -2326,11 +2300,6 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
     (* Only converse detection needs this index. Most table consumers use
        the views directly, and a prior converse binding can be reused. *)
     val rewrite_patterns = Susp.delay (fn () => rewrite_pattern_index sources)
-    val full = Susp.delay (fn () =>
-      case supplied_view_associations entries of
-          [] => ss
-        | views => simpLib.++ (ss,simpLib.name_ss "CLASIMP_REWRITE_VIEWS"
-                                   (simpLib.rewrite_views views)))
     val _ = view_generation := !view_generation + 1
   in
     LHSViewTable
@@ -2338,10 +2307,7 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
        heads=heads,
        rewrite_patterns=rewrite_patterns,
        positions=positions,generation= !view_generation,
-       derived= !derived,reused=length sources - !derived,
-       rebuild=rebuild,normalization= !charged,full=full,
-       decisions=Susp.delay (fn () => strip_decisions (Susp.force full)),
-       plain=Susp.delay (fn () => strip_decisions ss)}
+       derived= !derived,reused=length sources - !derived}
   end
 
 fun update_lhs_view_table caller_charge previous base ss =
@@ -2418,10 +2384,6 @@ fun make_lhs_view_cache_of_base caller_charge =
               val kept = List.take (!tables,Int.min (7,length (!tables)))
             in tables := table::kept; table end
   in get end
-
-fun make_lhs_view_cache caller_charge =
-  let val get = make_lhs_view_cache_of_base caller_charge
-  in fn ss => get (stripped_view_base ss) ss end
 
 fun marker_skip theorem =
   Option.isSome (clasetLib.marker_of theorem) orelse
@@ -2759,35 +2721,17 @@ fun prepare_supplied_rules ss arguments =
         positions=positions,witnessed=[]}
   end
 
-fun supplied_rule_controls (SuppliedRuleBinding data) = #controls data
 fun supplied_rules_empty (SuppliedRuleBinding data) =
   null (#originals data) andalso null (#witnessed data)
-fun supplied_rule_policy charge ss (SuppliedRuleBinding data) =
-  position_policy charge (HOLset.union (#positions data,
-    positions_of_sources (#1 (simpLib.rewrite_sources ss []))))
 fun install_supplied_rules (SuppliedRuleBinding {bundle,witnessed,...}) ss =
   with_witnessed_rewrites (simpLib.install_rewrite_bundle bundle [] ss)
     witnessed
 
 datatype supplied_view_binding = SuppliedViewBinding of
-  {rules : supplied_rule_binding,entries : lhs_view_entry list,
-   positions : abstraction_position HOLset.set,
-   table : lhs_view_table,suspended : simpLib.rewrite_source list,
-   normalization : int,derived : int,memoized : int}
+  {entries : lhs_view_entry list,table : lhs_view_table,
+   suspended : simpLib.rewrite_source list}
 
-fun supplied_view_entries (SuppliedViewBinding data) = #entries data
 fun supplied_view_table (SuppliedViewBinding data) = #table data
-fun supplied_view_suspended (SuppliedViewBinding data) = #suspended data
-fun supplied_view_stats (SuppliedViewBinding data) =
-  {normalization= #normalization data,derived= #derived data,
-   memoized= #memoized data}
-fun supplied_view_policy charge (SuppliedViewBinding data) =
-  position_policy charge (#positions data)
-fun install_supplied_views
-      (SuppliedViewBinding {rules=SuppliedRuleBinding {bundle,...},
-                            entries,suspended,...}) ss =
-  simpLib.install_rewrite_bundle bundle (supplied_view_associations entries)
-    (simpLib.suspend_rewrite_sources suspended ss)
 
 (* Attach to surviving originals, including an already exhausted quota. *)
 fun add_supplied_views (SuppliedViewBinding {entries,suspended,...}) ss =
@@ -2918,8 +2862,7 @@ fun store_supplied_memo memo scanned previous matches entry =
 datatype supplied_converse_binding = SuppliedConverseBinding of
   {rules : supplied_rule_binding,ambient : simpLib.simpset,
    working : simpLib.simpset,positions : abstraction_position HOLset.set,
-   suspended : simpLib.rewrite_source list,charge : unit -> unit,
-   normalization : int,derived : int,memoized : int}
+   suspended : simpLib.rewrite_source list,charge : unit -> unit}
 
 (* [index] names the patterns, which depend on the rewrites alone;
    [generation] names the simpset, whose other parts a suspension
@@ -2994,8 +2937,6 @@ fun make_supplied_converse_cache () =
             | NONE => positions_of_sources
                 (#1 (simpLib.rewrite_sources ambient [])))
         val charged = ref 0
-        val derived = ref 0
-        val memoized = ref 0
         fun charge () = (caller_charge (); charged := !charged + 1)
         fun detect (data : converse_inventory) (theorem,sources) =
           let
@@ -3010,8 +2951,7 @@ fun make_supplied_converse_cache () =
           in
             case Option.mapPartial #converses previous of
                 SOME (suspended,units) =>
-                  (replay_normalization charge units;
-                   memoized := !memoized + 1; suspended)
+                  (replay_normalization charge units; suspended)
               | NONE =>
                   let
                     val start = !charged
@@ -3024,7 +2964,6 @@ fun make_supplied_converse_cache () =
                        converses=SOME (suspended,!charged-start)}
                     val _ =
                       store_supplied_memo memo scanned previous matches entry
-                    val _ = derived := !derived + 1
                   in suspended end
           end
         val suspended = case input of NONE => no_sources
@@ -3039,8 +2978,7 @@ fun make_supplied_converse_cache () =
       in SuppliedConverseBinding
            {rules=binding,ambient=ambient,working=working,
             positions=effective_positions,charge=caller_charge,
-            suspended=HOLset.listItems suspended,normalization= !charged,
-            derived= !derived,memoized= !memoized}
+            suspended=HOLset.listItems suspended}
       end
   in bind end
 
@@ -3049,23 +2987,17 @@ fun supplied_converse_working (SuppliedConverseBinding data) = #working data
 fun supplied_converse_policy (SuppliedConverseBinding data) =
   position_policy (#charge data) (#positions data)
 fun supplied_converse_suspended (SuppliedConverseBinding data) = #suspended data
-fun supplied_converse_stats (SuppliedConverseBinding data) =
-  {normalization= #normalization data,derived= #derived data,
-   memoized= #memoized data}
 
-fun make_supplied_view_cache_core () =
+fun make_supplied_view_cache_after () =
   let
     val memo = ref ([] : supplied_view_memo list)
     val adjusted = ref
       ([] : (int * source_set * abstraction_position HOLset.set *
              lhs_view_table) list)
     (* Supplied rules affect policy, never the ambient reducer inventory. *)
-    fun working_table (ambient as LHSViewTable table) suspended supplied
-          prepared =
+    fun working_table (ambient as LHSViewTable table) suspended supplied ss =
       let
-        val already_masked = case prepared of
-            SOME ss => Portable.pointer_eq (ss,#simpset table)
-          | NONE => false
+        val already_masked = Portable.pointer_eq (ss,#simpset table)
         val effective_suspension = if already_masked then no_sources
           else suspended
       in
@@ -3080,10 +3012,6 @@ fun make_supplied_view_cache_core () =
             SOME (_,_,_,table) => table
           | NONE =>
               let
-                val ss = case prepared of SOME ss => ss
-                  | NONE => if HOLset.isEmpty suspended then #simpset table
-                    else simpLib.suspend_rewrite_sources
-                      (HOLset.listItems suspended) (#simpset table)
                 val positions = if HOLset.isEmpty effective_suspension then
                     #positions table
                   else positions_of_sources
@@ -3128,70 +3056,29 @@ fun make_supplied_view_cache_core () =
        view= #view old,rejection= #rejection old,footprint= #footprint old,
        abstraction_positions= #abstraction_positions old,
        normalization= #normalization old}
-    fun bind prior caller_charge (ambient as LHSViewTable table)
-          (binding as SuppliedRuleBinding
-            {bundle,positions=supplied_positions,...}) =
+    fun bind (SuppliedConverseBinding data) (ambient as LHSViewTable table) =
       let
+        val SuppliedRuleBinding {bundle,positions=supplied_positions,...} =
+          #rules data
+        val charge = #charge data
         val rules = simpLib.rewrite_bundle_rules bundle
-        val initial_positions = HOLset.union
-          (#positions table,supplied_positions)
-        val _ = case prior of NONE => ()
-          | SOME (SuppliedConverseBinding data) =>
-              if Portable.pointer_eq (#simpset table,#ambient data) orelse
-                 Portable.pointer_eq (#simpset table,#working data) then ()
-              else raise ERR "make_supplied_view_cache_after"
-                "ambient table belongs to another binding"
-        val charged = ref (case prior of NONE => 0
-          | SOME (SuppliedConverseBinding data) => #normalization data)
-        fun charge () = (caller_charge (); charged := !charged + 1)
-        fun detect (theorem,sources) =
-          let
-            val matches = matching (#generation table) initial_positions
-              theorem sources
-            val scanned = !memo
-            val previous = List.find matches scanned
-          in
-            case Option.mapPartial #converses previous of
-                SOME (suspended,units) =>
-                  (replay_normalization charge units; suspended)
-              | NONE =>
-                  let
-                    val start = !charged
-                    val suspended =
-                      if null sources then []
-                      else HOLset.listItems
-                        (converse_sources charge
-                          (Susp.force (#rewrite_patterns table))
-                          sources)
-                    val entry =
-                      {generation= #generation table,theorem=theorem,
-                       positions=initial_positions,
-                       sources=map simpLib.source_rewrite sources,
-                       entries=Option.mapPartial #entries previous,
-                       converses=SOME (suspended,!charged-start)}
-                    val _ =
-                      store_supplied_memo memo scanned previous matches entry
-                  in suspended end
-          end
-        val suspended = HOLset.addList (no_sources,case prior of
-            NONE => List.concat (map detect rules)
-          | SOME (SuppliedConverseBinding data) => #suspended data)
-        val prepared = case prior of NONE => NONE
-          | SOME (SuppliedConverseBinding data) => SOME (#working data)
+        val _ =
+          if Portable.pointer_eq (#simpset table,#ambient data) orelse
+             Portable.pointer_eq (#simpset table,#working data) then ()
+          else raise ERR "make_supplied_view_cache_after"
+            "ambient table belongs to another binding"
+        val suspended = HOLset.addList (no_sources,#suspended data)
         val effective as LHSViewTable working =
-          working_table ambient suspended supplied_positions prepared
+          working_table ambient suspended supplied_positions (#working data)
         val positions = #positions working
-        val _ = case prior of NONE => ()
-          | SOME (SuppliedConverseBinding data) =>
-              if HOLset.equal (positions,#positions data) then ()
-              else raise ERR "make_supplied_view_cache_after"
-                "ambient table has another abstraction policy"
+        val _ =
+          if HOLset.equal (positions,#positions data) then ()
+          else raise ERR "make_supplied_view_cache_after"
+            "ambient table has another abstraction policy"
         val derive = Susp.delay (fn () =>
           prepare_lhs_view_derivation_with_positions charge
             (Susp.force (#derivation (Susp.force (#base working))))
             positions)
-        val derived = ref 0
-        val memoized = ref 0
         fun one (theorem,sources) =
           let
             val matches = matching (#generation working) positions
@@ -3207,7 +3094,6 @@ fun make_supplied_view_cache_core () =
                       (fn (entry : lhs_view_entry) =>
                         replay_normalization charge (#normalization entry))
                       entries
-                    val _ = memoized := !memoized + 1
                   in entries end
               | NONE =>
                   let
@@ -3216,29 +3102,20 @@ fun make_supplied_view_cache_core () =
                       {generation= #generation working,theorem=theorem,
                        positions=positions,
                        sources=map simpLib.source_rewrite sources,
-                       entries=SOME entries,
-                       converses=Option.mapPartial #converses previous}
+                       entries=SOME entries,converses=NONE}
                     val _ =
                       store_supplied_memo memo scanned previous matches entry
-                    val _ = derived := !derived + 1
                   in entries end
           end
         val entries = List.concat (map one rules)
       in
         SuppliedViewBinding
-          {rules=binding,entries=entries,positions=positions,
-           table=effective,suspended=HOLset.listItems suspended,
-           normalization= !charged,derived= !derived,memoized= !memoized}
+          {entries=entries,table=effective,
+           suspended=HOLset.listItems suspended}
       end
   in
-    {bind=bind NONE,
-     after=fn table => fn early as SuppliedConverseBinding data =>
-       bind (SOME early) (#charge data) table (#rules data)}
+    fn table => fn early => bind early table
   end
-
-fun make_supplied_view_cache () = #bind (make_supplied_view_cache_core ())
-fun make_supplied_view_cache_after () =
-  #after (make_supplied_view_cache_core ())
 
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
@@ -3306,14 +3183,10 @@ fun deferred_view_tactic make goal ctxt =
 
 datatype working_simpset = WorkingSimpset of
   {original : simpLib.simpset,table : lhs_view_table Susp.susp,
-   full : simpLib.simpset Susp.susp,
-   decisions : decision_base Susp.susp,plain : decision_base Susp.susp}
+   plain : decision_base Susp.susp}
 
 fun working_original (WorkingSimpset data) = #original data
 fun working_view_table (WorkingSimpset data) = Susp.force (#table data)
-fun working_full_simpset (WorkingSimpset data) = Susp.force (#full data)
-fun working_decision_base (WorkingSimpset data) =
-  Susp.force (#decisions data)
 fun working_plain_decision_base (WorkingSimpset data) =
   Susp.force (#plain data)
 
@@ -3331,32 +3204,14 @@ fun make_working_simpset_cache_of_base caller_charge =
         | NONE =>
             let
               val table = Susp.delay (fn () => tables base ss)
-              val full = Susp.delay (fn () =>
-                let val LHSViewTable data = Susp.force table
-                in Susp.force (#full data) end)
               val state = WorkingSimpset
-                {original=ss,table=table,full=full,
-                 decisions=Susp.delay (fn () =>
-                   let val LHSViewTable data = Susp.force table
-                   in Susp.force (#decisions data) end),
+                {original=ss,table=table,
                  plain=Susp.delay (fn () => strip_decisions ss)}
               val kept = List.take (!states,Int.min (7,length (!states)))
             in states := state::kept; state end
   in get end
 
-fun make_working_simpset_cache caller_charge =
-  let val get = make_working_simpset_cache_of_base caller_charge
-  in fn ss => get (stripped_view_base ss) ss end
-
 val cached_working_simpset = make_working_simpset_cache_of_base (fn () => ())
-
-(* Materialize the adjusted table, never its earlier raw-simpset policy. *)
-fun working_simpset_for (SuppliedViewBinding {table,...}) =
-  let val LHSViewTable data = table
-  in WorkingSimpset
-       {original= #simpset data,table=Susp.delay (fn () => table),
-        full= #full data,decisions= #decisions data,plain= #plain data}
-  end
 
 (* The working state a clasimp-derived value owns, for the simpset [ss]
    whose LHS views derive from [base].  The shared bounded cache keeps
@@ -3479,10 +3334,6 @@ fun clasimp_value_of ctxt =
 
 fun clasimp_ss_of ctxt = #full (clasimp_value_of ctxt)
 fun clasimp_ss () = clasimp_ss_of (Context.snapshot ())
-
-fun clasimp_working_simpset_of ctxt = #working (clasimp_value_of ctxt)
-fun clasimp_working_simpset () =
-  clasimp_working_simpset_of (Context.snapshot ())
 
 fun working_simpset_of ss =
   case !selected_default of
@@ -4061,14 +3912,13 @@ fun bound_global_simp config safe viewed
   in markerLib.mk_require_tac (fn _ => step) required end
 
 fun asm_full_simp_bound viewed
-      (state as BoundSimplification {rules=SuppliedRuleBinding data,...})
-      extras =
+      (state as BoundSimplification {rules=SuppliedRuleBinding data,...}) =
   with_permutation_instances_controlled
-    (List.filter is_assumption_control (#controls data @ extras))
-    (bound_global_simp asm_full_simp_config false viewed state) extras
+    (List.filter is_assumption_control (#controls data))
+    (bound_global_simp asm_full_simp_config false viewed state) []
 
 fun safe_asm_full_simp_bound viewed state =
-  bound_global_simp asm_full_simp_config true viewed state
+  bound_global_simp asm_full_simp_config true viewed state []
 
 fun standalone_simp safe ss arguments goal =
   let val budget = normalization_budget ()
@@ -4083,7 +3933,7 @@ fun standalone_simp safe ss arguments goal =
           deferred_view_tactic
             (fn viewed =>
               (if safe then safe_asm_full_simp_bound else asm_full_simp_bound)
-                viewed state []) current ctxt
+                viewed state) current ctxt
         end)) arguments goal
   end
 
@@ -4107,7 +3957,7 @@ val cascade_simp_config : simpLib.xsimptac_config =
    imp_premises = false}
 
 fun cascade_safe_simp_bound viewed state =
-  bound_global_simp cascade_simp_config true viewed state
+  bound_global_simp cascade_simp_config true viewed state []
 
 fun cascade_safe_simp policy ss =
   simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
@@ -4136,11 +3986,11 @@ fun add_safe_simp_wrapper_tactic simplify =
       ("safe_asm_full_simp_tac", wrapper)
   end
 
-fun add_simp_wrapper_bound viewed state extras =
-  add_simp_wrapper_tactic (asm_full_simp_bound viewed state extras)
+fun add_simp_wrapper_bound viewed state =
+  add_simp_wrapper_tactic (asm_full_simp_bound viewed state)
 
-fun add_safe_simp_wrapper_bound viewed state extras =
-  add_safe_simp_wrapper_tactic (cascade_safe_simp_bound viewed state extras)
+fun add_safe_simp_wrapper_bound viewed state =
+  add_safe_simp_wrapper_tactic (cascade_safe_simp_bound viewed state)
 
 (* Each application of the wrapped simplification allocates its own
    normalization budget. *)
@@ -5639,10 +5489,10 @@ type simplification_driver =
 fun bound_simplification_driver viewed state : simplification_driver =
   {policy=bound_simplification_policy state,
    ss=bound_simplification_simpset viewed state,
-   simplify=asm_full_simp_bound viewed state [],
-   safe_simplify=safe_asm_full_simp_bound viewed state [],
-   add_simp=add_simp_wrapper_bound viewed state [],
-   add_safe_simp=add_safe_simp_wrapper_bound viewed state []}
+   simplify=asm_full_simp_bound viewed state,
+   safe_simplify=safe_asm_full_simp_bound viewed state,
+   add_simp=add_simp_wrapper_bound viewed state,
+   add_safe_simp=add_safe_simp_wrapper_bound viewed state}
 
 fun auto_driver {blast, depth}
       ({policy,ss,simplify,add_simp,add_safe_simp,...} :
