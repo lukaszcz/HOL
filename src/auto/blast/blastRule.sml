@@ -821,6 +821,12 @@ fun remember (Cache {contents, ...}) key safe vars formula rules =
        newest = SOME entry, templates = templates + size}
   end
 
+(* A rigid type variable of the goal may be one [Type.gen_tyvar] made,
+   such as the type of a fact's schematic view; decoding its name
+   restores it, which is no user's non-standard syntax to warn about. *)
+val decode_vartype =
+  HOLFlags.with_bflags [(Type.vartype_fmt_complaint, false)] Type.mk_vartype
+
 fun query_skeleton_measured checkpoint measured normalize need_distinct_query
       formula =
   let
@@ -852,7 +858,7 @@ fun query_skeleton_measured checkpoint measured normalize need_distinct_query
     fun decode term =
       (checkpoint ();
        case term of
-           Fvar name => Type.mk_vartype name
+           Fvar name => decode_vartype name
          | Var variable =>
              (case !variable of
                   SOME value => decode value

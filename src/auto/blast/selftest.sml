@@ -4607,6 +4607,37 @@ fun blast_error_message action =
   (action (); NONE)
   handle HOL_ERR error => SOME (Feedback.message_of error)
 
+(* A supplied fact whose type variables no goal variable fixes reaches
+   the search with fresh ones, which [Type.gen_tyvar] names.  Querying
+   the rule nets decodes those names again: no user wrote them, so
+   nothing warns. *)
+val _ =
+  test
+    ("BLAST_DEPTH_TAC raises no warning for a fact's fresh type variables",
+     fn () =>
+       let
+         val output = ref ([] : string list)
+         fun collect text = output := text :: !output
+         val goal =
+           ([], ``!R A B XS YS.
+                    (!x. x IN A ==> ?y. y IN B /\ R x y) ==>
+                    (!xs. xs IN XS ==>
+                          ?ys. ys IN YS /\ LIST_REL R xs ys) ==>
+                    !z. (?h t. h IN A /\ t IN XS /\ z = h::t) ==>
+                        ?w. (?h t. h IN B /\ t IN YS /\ w = h::t) /\
+                            LIST_REL R z w``)
+         val _ =
+           Lib.with_flag (Feedback.WARNING_outstream, collect)
+             (fn () =>
+                blast_error_message
+                  (fn () =>
+                     Tactical.VALID
+                       (tableauLib.BLAST_DEPTH_TAC 1
+                          [listTheory.LIST_REL_CONS1]) goal)) ()
+       in
+         null (!output)
+       end)
+
 (* A swapped introduction's minor premise keeps its own quantified
    conclusion, which the replay goal leaves standing rather than
    discharging.  The duplicated major must still arrive as that goal's
