@@ -1108,6 +1108,30 @@ val _ =
            ``!x y. (g : num -> num -> num) x y = g y x``],
           ``(g : num -> num -> num) a (g b c) = g b (g a c)``))
 
+(* A rule whose right-hand side names a variable only its condition
+   binds rewrites, the condition naming the variable from the context:
+   Isabelle's [x : A ==> F A = G x]. *)
+local
+  val witnessed_f_def =
+    new_definition ("witnessed_f_def", ``witnessed_f (A : num set) = 0n``)
+  val witnessed_g_def =
+    new_definition ("witnessed_g_def", ``witnessed_g (x : num) = 0n``)
+  val witnessed_rule =
+    Tactical.prove
+      (``!A x. x IN A ==> witnessed_f A = witnessed_g x``,
+       Rewrite.REWRITE_TAC [witnessed_f_def, witnessed_g_def])
+in
+val _ =
+  check
+    ("a variable only the condition binds is named from the context",
+     fn () =>
+       valid_closes
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+            [witnessed_rule])
+         ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``],
+          ``(P : num -> bool) (witnessed_f B)``))
+end
+
 val _ =
   check
     ("eta-short applications alone do not trigger witness matching",

@@ -1790,9 +1790,227 @@ fun marker_skip theorem =
          marker_skip body
      | SOME _ => true)
 
+(* A conditional rule whose right-hand side has variables only its
+   conditions bind: [x IN A ==> F A = G x].  Isabelle keeps it as a
+   rewrite ([rewrite_rule_extra_vars] counts the conditions' variables
+   as bound, src/Pure/raw_simplifier.ML) beside its eq_True variant
+   [x IN A ==> (F A = G x) = True] ([rrule_eq_True]), and its solver
+   instantiates [x] while discharging the condition, by resolving it
+   with an assumption.  HOL4's rule maker instead closes [x] in the
+   condition and makes the equation, in both orientations, a rewrite to
+   T, so the rule never rewrites [F A].  The reducer below serves both
+   of Isabelle's rules in place of HOL4's: on an instance of a left-hand
+   side it matches the conditions naming the remaining variables against
+   the context, and discharges the instantiated conditions with the
+   context theorem they are, or else with the simplifier's solver. *)
+type witnessed_rule =
+  {theorem : thm, conditions : term list, left : term,
+   witnessed : term list, fact : bool}
+
+(* The statement's shape decides before any inference is spent: a
+   right-hand side with a variable the left-hand side lacks. *)
+fun may_be_witnessed theorem =
+  let
+    fun statement term =
+      let val body = snd (boolSyntax.strip_forall term)
+      in
+        if boolSyntax.is_imp_only body then
+          statement (snd (boolSyntax.dest_imp body))
+        else body
+      end
+  in
+    case Lib.total boolSyntax.dest_eq (statement (Thm.concl theorem)) of
+        NONE => false
+      | SOME (left, right) =>
+          not (is_var left) andalso
+          let val bound = Term.FVL [left] Term.empty_tmset
+          in
+            List.exists (fn v => not (HOLset.member (bound, v)))
+              (Term.free_vars right)
+          end
+  end
+
+(* The rewrite and its eq_True variant, or nothing. *)
+fun witnessed_rules theorem : witnessed_rule list =
+  if not (may_be_witnessed theorem) then [] else
+  let
+    fun canon theorem conditions =
+      let val theorem = Drule.SPEC_ALL theorem
+      in
+        if boolSyntax.is_imp_only (Thm.concl theorem) then
+          canon (Drule.UNDISCH theorem)
+            (conditions @ [fst (boolSyntax.dest_imp (Thm.concl theorem))])
+        else (theorem, conditions)
+      end
+    val (stated, conditions) = canon theorem []
+    val fixed = Term.FVL (Thm.hyp theorem) Term.empty_tmset
+    val variables =
+      HOLset.listItems
+        (HOLset.difference
+           (Term.FVL (Thm.concl stated :: conditions) Term.empty_tmset,
+            fixed))
+    val fresh = map (fn v => v |-> Term.genvar (type_of v)) variables
+    val renamed = Thm.INST fresh stated
+    val conditions = map (Term.subst fresh) conditions
+    val schematic = map #residue fresh
+    fun open_in terms =
+      let val bound = Term.FVL terms Term.empty_tmset
+      in
+        List.filter
+          (fn v => not (HOLset.member (bound, v)) andalso
+                   List.exists (fn v' => Term.aconv v v') schematic)
+          (HOLset.listItems
+             (Term.FVL (Thm.concl renamed :: conditions) Term.empty_tmset))
+      end
+  in
+    case Lib.total boolSyntax.dest_eq (Thm.concl renamed) of
+        NONE => []
+      | SOME (left, right) =>
+        let
+          val bound = Term.FVL [left] Term.empty_tmset
+          val in_right =
+            List.filter
+              (fn v => not (HOLset.member (bound, v)) andalso
+                       List.exists (fn v' => Term.aconv v v') schematic)
+              (Term.free_vars right)
+        in
+          if null in_right orelse is_var left orelse
+             List.exists
+               (fn v => not (List.exists (Term.free_in v) conditions))
+               in_right
+          then []
+          else
+            [{theorem = renamed, conditions = conditions, left = left,
+              witnessed = open_in [left], fact = false},
+             {theorem = renamed, conditions = conditions,
+              left = Thm.concl renamed,
+              witnessed = open_in [Thm.concl renamed], fact = true}]
+        end
+  end
+  handle HOL_ERR _ => []
+
+exception witnessed_context of thm list
+
+fun context_conjuncts theorems =
+  List.concat (map
+    (fn theorem =>
+       if boolSyntax.is_conj (Thm.concl theorem) then
+         theorem :: Drule.CONJUNCTS theorem
+       else [theorem]) theorems)
+
+fun witnessed_rewrite (rule : witnessed_rule) solver stack context term =
+  let
+    val (instantiation, types) = Term.match_term (#left rule) term
+    val instantiate = Term.subst instantiation o Term.inst types
+    fun pending variables term =
+      List.exists (fn v => Term.free_in v term) variables
+    (* Name the open variables conjunct by conjunct, each from a context
+       theorem, then discharge the instantiated conditions. *)
+    fun search theorem conditions variables [] =
+          if List.exists (pending variables) (Thm.concl theorem :: conditions)
+          then raise ERR "witnessed_rewrite" "witness not determined"
+          else
+            List.foldl
+              (fn (condition, theorem) =>
+                 Drule.PROVE_HYP
+                   (case List.find
+                           (fn fact => Term.aconv (Thm.concl fact) condition)
+                           context of
+                        SOME fact => fact
+                      | NONE => solver stack condition)
+                   theorem)
+              theorem conditions
+      | search theorem conditions variables (conjunct :: rest) =
+          if not (pending variables conjunct) then
+            search theorem conditions variables rest
+          else
+            let
+              val fixed =
+                HOLset.difference (Term.FVL [conjunct] Term.empty_tmset,
+                                   HOLset.fromList Term.compare variables)
+              fun extend [] = raise ERR "witnessed_rewrite" "no witness"
+                | extend (assumption :: others) =
+                    (case Lib.total (Term.match_terml [] fixed conjunct)
+                            (Thm.concl assumption) of
+                         NONE => extend others
+                       | SOME (subst, tysubst) =>
+                           let
+                             val step = Term.subst subst o Term.inst tysubst
+                           in
+                             search
+                               (Thm.INST subst
+                                  (Thm.INST_TYPE tysubst theorem))
+                               (map step conditions)
+                               (List.filter
+                                  (fn v => not (List.exists
+                                     (fn {redex, ...} => Term.aconv redex v)
+                                     subst))
+                                  variables)
+                               (map step rest)
+                           end
+                           handle HOL_ERR _ => extend others)
+            in
+              extend context
+            end
+    val conditions = map instantiate (#conditions rule)
+  in
+    search
+      (Thm.INST instantiation (Thm.INST_TYPE types (#theorem rule)))
+      conditions
+      (map instantiate (#witnessed rule))
+      (List.concat (map boolSyntax.strip_conj conditions))
+  end
+
+val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
+
+(* The context is split into conjuncts only where a rule applies. *)
+fun witnessed_reducer (rules : witnessed_rule list) =
+  let
+    val net =
+      List.foldl
+        (fn (rule, net) =>
+           Ho_Net.enter ([], #left rule, rule) net)
+        Ho_Net.empty rules
+  in
+    Traverse.REDUCER
+      {name = SOME "witnessed rewrites",
+       initial = witnessed_context [],
+       addcontext = fn (witnessed_context theorems, added) =>
+                         witnessed_context (added @ theorems)
+                     | (context, _) => context,
+       apply = fn {solver, context, stack, ...} => fn term =>
+         case Ho_Net.lookup term net of
+             [] => raise no_witnessed_rule
+           | candidates =>
+             let
+               val theorems =
+                 case context of
+                     witnessed_context theorems => context_conjuncts theorems
+                   | _ => []
+               fun attempt [] = raise no_witnessed_rule
+                 | attempt ((rule : witnessed_rule) :: rest) =
+                     let
+                       val theorem =
+                         witnessed_rewrite rule solver stack theorems term
+                     in
+                       if #fact rule then Drule.EQT_INTRO theorem
+                       else theorem
+                     end
+                     handle HOL_ERR _ => attempt rest
+             in
+               attempt candidates
+             end}
+  end
+
+fun with_witnessed_rewrites ss [] = ss
+  | with_witnessed_rewrites ss rules =
+      simpLib.++ (ss, simpLib.name_ss "WITNESSED"
+                        (simpLib.dproc_ss (witnessed_reducer rules)))
+
 datatype supplied_rule_binding = SuppliedRuleBinding of
   {bundle : simpLib.rewrite_bundle,controls : thm list,originals : thm list,
-   positions : abstraction_position HOLset.set}
+   positions : abstraction_position HOLset.set,
+   witnessed : witnessed_rule list}
 
 (* Bind before any first pass; deferred views must retain these origins. *)
 fun prepare_supplied_rules ss arguments =
@@ -1805,16 +2023,20 @@ fun prepare_supplied_rules ss arguments =
           (#2 (simpLib.source_rewrite source)) found) found sources)
       no_positions (simpLib.rewrite_bundle_rules bundle)
   in SuppliedRuleBinding
-       {bundle=bundle,controls=controls,originals=originals,positions=positions}
+       {bundle=bundle,controls=controls,originals=originals,
+        positions=positions,witnessed=[]}
   end
 
 fun supplied_rule_controls (SuppliedRuleBinding data) = #controls data
 fun supplied_rule_originals (SuppliedRuleBinding data) = #originals data
+fun supplied_rules_empty (SuppliedRuleBinding data) =
+  null (#originals data) andalso null (#witnessed data)
 fun supplied_rule_policy charge ss (SuppliedRuleBinding data) =
   position_policy charge (HOLset.union (#positions data,
     positions_of_sources (#1 (simpLib.rewrite_sources ss []))))
-fun install_supplied_rules (SuppliedRuleBinding {bundle,...}) =
-  simpLib.install_rewrite_bundle bundle []
+fun install_supplied_rules (SuppliedRuleBinding {bundle,witnessed,...}) ss =
+  with_witnessed_rewrites (simpLib.install_rewrite_bundle bundle [] ss)
+    witnessed
 
 datatype supplied_view_binding = SuppliedViewBinding of
   {rules : supplied_rule_binding,entries : lhs_view_entry list,
@@ -2294,7 +2516,7 @@ fun make_bound_simplification prepare_runtime provide_table early =
       supplied_converse_rules early
     val raw = supplied_converse_working early
     val prepared = prepare_runtime raw
-    val initial = if null (supplied_rule_originals rules) then prepared
+    val initial = if supplied_rules_empty rules then prepared
       else install_supplied_rules rules prepared
     fun viewed () =
       let
@@ -2630,12 +2852,19 @@ fun prepare_invocation_rules ss arguments =
     val controls = List.filter
       (fn theorem => is_requirement theorem orelse is_tactic_control theorem)
       arguments
-    val (ambient,originals) = simpLib.prepare_rewrite_arguments ss
-      (map strip_requirements arguments)
+    val stripped = map strip_requirements arguments
+    (* A rule the witnessed reducer serves is not also made into HOL4's
+       rewrites to T (see [witnessed_rules]). *)
+    val served =
+      map (fn theorem => (theorem, witnessed_rules theorem)) stripped
+    val (ambient,originals) = simpLib.prepare_rewrite_arguments
+      ss (List.mapPartial (fn (theorem, []) => SOME theorem | _ => NONE)
+            served)
     val SuppliedRuleBinding data = prepare_supplied_rules ambient originals
     val rules = SuppliedRuleBinding
       {bundle= #bundle data,controls=controls @ #controls data,
-       originals= #originals data,positions= #positions data}
+       originals= #originals data,positions= #positions data,
+       witnessed= List.concat (map #2 served)}
   in (ambient,rules) end
 
 fun prepare_bound_rules level runtime charge ambient rules =
@@ -4676,7 +4905,8 @@ fun callback_bound_rules ambient rules [] goal ctxt = (ambient,rules)
            controls= #controls additional @ #controls supplied,
            originals= #originals additional @ #originals supplied,
            positions=HOLset.union
-             (#positions additional,#positions supplied)}
+             (#positions additional,#positions supplied),
+           witnessed= #witnessed additional @ #witnessed supplied}
       in (ambient,rules) end
 
 fun CS_of_with allocate safe_only body cs ss goal ctxt =
