@@ -227,17 +227,6 @@ val map_sum_commuted_under_a_fact =
      ^ "out even a budget ten times the measurement's")
     ["map_L810_graph_map_add"]
 
-(* src/HOL/String.thy:344 @ f7e02b7e. *)
-val a_paired_let_left_standing =
-  classified_on "2026-12-17" "a paired let left standing"
-    ("with the cited facts the left side is [Char] of the eight bits "
-     ^ "[(number / 2 ** i) % 2 = 1] and the right side the same bits "
-     ^ "bound by eight nested [let (q, b) = (q / 2, q % 2 = 1)]: "
-     ^ "Isabelle's simp reduces a paired let on an explicit pair, and "
-     ^ "HOL4's simpset leaves it standing (engine gap E8, "
-     ^ "2026-12-17)")
-    ["string_L344_char_of_integer_code"]
-
 val sigma_and_times_rule_forms =
   classified "Sigma and Times rule forms"
     ("the goal equates a set written as a paired abstraction with a "
@@ -306,7 +295,6 @@ val execution : benchLib.shortfall list =
   distinctness_through_a_mapped_set @
   a_value_only_a_condition_binds @
   map_sum_commuted_under_a_fact @
-  a_paired_let_left_standing @
   sigma_and_times_rule_forms
 
 end
