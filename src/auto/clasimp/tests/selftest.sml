@@ -1142,6 +1142,22 @@ val _ =
        valid_closes (clasimpLib.CLARSIMP_TAC [])
          ([``!n : num. P (n + 2) : bool``], ``P (SUC (SUC m)) : bool``))
 
+(* An arithmetic side condition reaches the arithmetic solver as it
+   stands where simplification would leave it outside arithmetic:
+   SUB_RIGHT_LESS turns EL_MAP's [LENGTH l - (i + 1) < LENGTH l] into
+   [0 < LENGTH l], which the supplied LENGTH_NON_NIL turns into
+   [l <> []], and only the original follows from the assumptions. *)
+val _ =
+  check
+    ("an arithmetic condition reaches the solver as stated",
+     fn () =>
+       valid_closes
+         (clasimpLib.CLARSIMP_TAC
+            [listTheory.EL_MAP, listTheory.LENGTH_NON_NIL])
+         ([``j < LENGTH (l : 'a list)``, ``i <= (j : num)``],
+          ``EL (LENGTH l - (i + 1)) (MAP (f : 'a -> 'b) l) =
+            f (EL (LENGTH l - (i + 1)) l)``))
+
 (* Isabelle turns an assumption rule round when its left-hand side
    occurs in its condition: [m1 k] here rewrites to nothing, and [m2 k]
    and [m3 k] rewrite towards [m1 k], whose value an assumption gives. *)
@@ -1207,7 +1223,8 @@ val _ =
               [Thm.ASSUME ``witness_p (3:num) /\ witness_q (4:num)``]}
          val budget = searchBudget.unbounded ()
          val result =
-           clasimpLib.witness_subgoaler_budgeted budget context condition
+           clasimpLib.witness_subgoaler_budgeted (Context.snapshot ())
+             budget context condition
          val usage = searchBudget.usage budget
        in
          not (Lib.can (HolKernel.find_term boolSyntax.is_exists) condition)
@@ -1229,7 +1246,8 @@ val _ =
              {candidates = NONE, applications = NONE,
               normalization = SOME 0}
          val result =
-           clasimpLib.witness_subgoaler_budgeted used context condition
+           clasimpLib.witness_subgoaler_budgeted (Context.snapshot ())
+             used context condition
          val usage = searchBudget.usage used
        in
          Term.aconv (Thm.concl result)
@@ -1237,7 +1255,8 @@ val _ =
          #normalization usage = 1 andalso #candidates usage = 0 andalso
          #applications usage = 0 andalso
          ((ignore
-             (clasimpLib.witness_subgoaler_budgeted zero context condition);
+             (clasimpLib.witness_subgoaler_budgeted (Context.snapshot ())
+               zero context condition);
            false)
           handle searchBudget.LimitReached
                    (searchBudget.Normalization, usage) =>
@@ -1262,14 +1281,14 @@ val _ =
               normalization = NONE}
          val used = searchBudget.unbounded ()
          val _ =
-           clasimpLib.witness_subgoaler_budgeted used
+           clasimpLib.witness_subgoaler_budgeted (Context.snapshot ()) used
              context condition
        in
          #candidates (searchBudget.usage used) > 0 andalso
          #normalization (searchBudget.usage used) > 0 andalso
          #applications (searchBudget.usage used) > 0 andalso
          ((ignore
-             (clasimpLib.witness_subgoaler_budgeted zero
+             (clasimpLib.witness_subgoaler_budgeted (Context.snapshot ()) zero
                 context condition);
            false)
           handle searchBudget.LimitReached
@@ -1294,7 +1313,8 @@ val _ =
              {candidates = SOME 0, applications = NONE,
               normalization = NONE}
          val reduction =
-           clasimpLib.witness_subgoaler_budgeted budget context condition
+           clasimpLib.witness_subgoaler_budgeted (Context.snapshot ())
+             budget context condition
        in
          Term.aconv (Thm.concl reduction)
            (boolSyntax.mk_eq (condition, condition)) andalso

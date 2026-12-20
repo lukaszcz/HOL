@@ -18,8 +18,9 @@ with the context's claset and its clasimpset. The clasimpset is
   with the other congruences of `CONG_ss` and congruences that simplify
   an existential bounded by list or set membership with the bound in
   context; the conditional-rewrite depth is 40;
-- `simpLib.split_ss`, `boolSimps.ETA_ss` and `numSimps.SUC_FILTER_ss`
-  are added, and conversions that write a natural-number sum `n + 1`,
+- `simpLib.split_ss`, `boolSimps.ETA_ss` and the filter of
+  `numSimps.SUC_FILTER_ss`, with its variant of a rule about `SUC n`
+  taken at numerals only, are added, and conversions that write a natural-number sum `n + 1`,
   `1 + n`, `n + 2` or `2 + n` as `SUC n` or `SUC (SUC n)`, as
   Isabelle's simpset does, unless `n` is a numeral;
 - `APPEND_ASSOC` is removed, and the `list EQ` fragment is replaced by

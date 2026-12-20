@@ -89,7 +89,8 @@ fun has_witness_quantifier root =
     reachable root [] false
   end
 
-fun witness_subgoaler_with_charge charge : Traverse.subgoaler =
+fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
+      : Traverse.subgoaler =
   let
     (* The conditions are matched one at a time against the context, each
        under what the earlier matches have already named: the rewrite's
@@ -235,7 +236,8 @@ fun witness_subgoaler_with_charge charge : Traverse.subgoaler =
           stack
       end
   in
-    fn ({recurse, context_thms, stack} : Traverse.simp_prover_ctxt) =>
+    fn (prover_ctxt as {recurse, context_thms, stack}
+          : Traverse.simp_prover_ctxt) =>
       fn term =>
         if regrows context_thms stack term then
           case witness_proof context_thms term of
@@ -251,17 +253,29 @@ fun witness_subgoaler_with_charge charge : Traverse.subgoaler =
           if Term.aconv reduced boolSyntax.T then reduction
           else
             case witness_proof context_thms reduced of
-                NONE => reduction
-              | SOME theorem =>
+                SOME theorem =>
                   Thm.TRANS reduction (Drule.EQT_INTRO theorem)
+              | NONE =>
+                  (* An arithmetic literal that simplification took out
+                     of arithmetic -- [0 < LENGTH l] to [l <> []] -- is
+                     offered to the arithmetic solver as it stands, which
+                     can still decide it from the context; the solvers
+                     get the reduced condition if it cannot. *)
+                  if linarithDecomp.is_relevant term andalso
+                     not (linarithDecomp.is_relevant reduced)
+                  then
+                    (Drule.EQT_INTRO (#solve arithmetic prover_ctxt term)
+                     handle HOL_ERR _ => reduction)
+                  else reduction
         end
   end
 
 val witness_subgoaler : Traverse.subgoaler =
-  witness_subgoaler_with_charge (fn _ => ())
+  witness_subgoaler_with (fn _ => ()) linarithLib.linarith_solver
 
-fun witness_subgoaler_budgeted budget =
-  witness_subgoaler_with_charge (searchBudget.charge budget)
+fun witness_subgoaler_budgeted ctxt budget =
+  witness_subgoaler_with (searchBudget.charge budget)
+    (linarithLib.linarith_solver_budgeted ctxt budget)
 
 (* The simplifier proves a rewrite's side condition by simplifying it,
    and a search simplifies its assumptions afresh at every step, so the
@@ -882,6 +896,48 @@ in
              else raise Conv.UNCHANGED))}]}
 end
 
+(* numSimps' SUC_FILTER derives from a rule about [f (SUC n)] the
+   variant [0 < n ==> f n = g (PRE n)], which matches any [n] whose
+   positivity can be shown and not just the numerals it is there for:
+   at a symbolic bound it unfolds [source_upt i (i + LENGTH xs)] one
+   step, below the [EL] or [LENGTH] rule about the whole interval that
+   would have closed the goal.  The variant here is that rule at
+   numerals, [0 < NUMERAL n ==> f (NUMERAL n) = g (PRE (NUMERAL n))].
+   The variant for a rule that also mentions [n] outside its SUC, which
+   SUC_FILTER binds by an equation [SUC n = m], is left as it is. *)
+local
+  val successor_filter =
+    valOf (#filter (simpLib.dest_ssfrag numSimps.SUC_FILTER_ss))
+  fun positive_variable condition =
+    case Lib.total numSyntax.dest_less condition of
+        SOME (zero, variable) =>
+          if Term.aconv zero numSyntax.zero_tm andalso Term.is_var variable
+          then SOME variable
+          else NONE
+      | NONE => NONE
+  fun at_numerals theorem =
+    let
+      val (conditions, _) = boolSyntax.strip_imp_only (Thm.concl theorem)
+      val variables = List.mapPartial positive_variable conditions
+    in
+      Thm.INST
+        (map (fn variable =>
+                variable |-> Term.mk_comb (numSyntax.numeral_tm, variable))
+           variables)
+        theorem
+    end
+  fun filter rule =
+    case successor_filter rule of
+        [original, (variant, bound)] =>
+          [original, (at_numerals variant, bound)]
+      | rules => rules
+in
+  val numeral_successor_ss =
+    simpLib.SSFRAG
+      {name = SOME "SUC_FILTER", ac = [], congs = [], convs = [],
+       dprocs = [], filter = SOME filter, rewrs = []}
+end
+
 (* The clasimp simpset in two layers.  [clasimp_core] is everything that
    does not depend on the [arith] facts of a context, and is derived once
    for an srw_ss.  [clasimp_with_facts] adds the linear-arithmetic layer,
@@ -914,8 +970,8 @@ fun clasimp_core ss =
      form, and a cited SUC rule then never meets the goal.  SUC_FILTER
      closes the gap from HOL4's side, deriving the numeral-matching
      variant of each SUC rule as it enters, which leaves HOL4's normal
-     form alone. *)
-  |> (fn ss' => simpLib.++ (ss', numSimps.SUC_FILTER_ss))
+     form alone ([numeral_successor_ss]). *)
+  |> (fn ss' => simpLib.++ (ss', numeral_successor_ss))
   (* A sum that is a successor is the one place this cannot be done from
      HOL4's side: Isabelle's rules rewrite it, so the layer does too
      ([successor_ss]). *)
@@ -5556,7 +5612,8 @@ fun public_bound_using_budgeted budget consumer body theorems
       (goal as (_,target)) ctxt =
   let
     fun runtime ss = simpLib.set_subgoaler
-      (witness_subgoaler_budgeted budget) (budgeted_decisions ctxt budget ss)
+      (witness_subgoaler_budgeted ctxt budget)
+      (budgeted_decisions ctxt budget ss)
     val (goals,validation) =
       process_clasimp_bound_fact_views true consumer budget runtime
         (fn state => fn cs => fn _ => body state cs)

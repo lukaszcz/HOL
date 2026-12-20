@@ -25,9 +25,11 @@ sig
      solvers and the condition depth. *)
   val witness_subgoaler : Traverse.subgoaler
   (* The same witness search with candidate charges for each context
-     theorem match, and normalization/application charges for replay. *)
+     theorem match, and normalization/application charges for replay;
+     its arithmetic solver reads the context's [arith] facts and charges
+     the budget. *)
   val witness_subgoaler_budgeted :
-    searchBudget.budget -> Traverse.subgoaler
+    Context.t -> searchBudget.budget -> Traverse.subgoaler
 
   (* Replaces the CONG fragment of a simpset by the weak conditional
      congruence, which simplifies the condition and leaves the branches
