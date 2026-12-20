@@ -57,10 +57,10 @@ described in `../RESOURCE_BUDGETS.md`.
   witness remains; with several, the rewrite to `T` of the whole
   equation chooses.
 - **Assumption orientation** (`assumption_orientation_ss`).  Rules with
-  hypotheses, as assumptions make, are oriented as Isabelle's `orient_rrule` orients
-  them: one that is not a usable rewrite as stated is reversed, or
-  made a rewrite to `T` when neither direction is; a permutative one is
-  kept.
+  hypotheses, as assumptions make, are oriented as Isabelle's
+  `orient_rrule` orients them: one that is not a usable rewrite as
+  stated is reversed, or made a rewrite to `T` when neither direction
+  is; a permutative one is kept.
 - **Permutation instances** (`permutation_instances`).  Before unsafe
   simplification, a permutative rule among the goal's assumptions
   (where supplied facts are inserted) is instantiated at each matching

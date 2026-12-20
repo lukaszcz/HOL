@@ -5544,9 +5544,10 @@ val _ = (tprint "incremental LHS view tables equal fresh derivations";
    each rewriting to a larger index, so the views are many and overlap.
    [view_ob x = view_oc x] and [view_ob x = view_od x] rewrite the same
    argument of [view_oa (view_ob x) = view_oe x] two ways, so their
-   order decides that view; no other rule mentions these.  As in a scope, each simpset is built on the
-   simpset of its longest prefix built before, so the table is updated
-   from simpsets that share their fragments. *)
+   order decides that view; no other rule mentions these.  As in a
+   scope, each simpset is built on the simpset of its longest prefix
+   built before, so the table is updated from simpsets that share their
+   fragments. *)
 fun view_differential_fixture () =
   let
     val saved = Context.snapshot ()
