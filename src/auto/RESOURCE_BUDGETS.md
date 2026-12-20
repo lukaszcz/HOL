@@ -119,7 +119,10 @@ slice, so a small slice cannot restart it.
 - Rewrite LHS views and fact/rule transport have a private cap of
   20000 normalization units per source or view and also charge the
   caller's callback; exhausting the cap only rejects that view, while
-  the invocation's `LimitReached` propagates.
+  the invocation's `LimitReached` propagates.  Known limitation: the
+  cap bounds one source, not the invocation.  Every unit a rejected
+  view spends is still charged, so about fifty rules whose transport
+  loops spend AUTO's 1000000 and end the call in `LimitReached`.
 - The raw pass runs first; views are requested only if it leaves goals
   open, and the viewed pass shares the budget and the remaining
   `Once`/`Ntimes` allowances.  Building the cached ambient view tables
