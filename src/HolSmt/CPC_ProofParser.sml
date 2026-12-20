@@ -4005,11 +4005,10 @@ local
               else if rule_name = "arith-mod-over-mod" orelse
                       rule_name = "arith-mod-over-mod-mult" then
                 attrs seen_premises true premises (structured_terms [])
-              else if handler = CPC_Proof.HRareInventory then
-                (* Declarative RARE recipes distinguish one term from a
-                   variadic list formal.  Preserve each CPC @list (and each
-                   recorded alias for one) as exactly one HOL list wrapper;
-                   the owning replay contract validates and unwraps it. *)
+              else if handler = CPC_Proof.HRareInventory orelse
+                      handler = CPC_Proof.HSplit then
+                (* Preserve list arguments and aliases as HOL list wrappers
+                   so the replay contract can check their type and arity. *)
                 attrs seen_premises true premises (structured_terms [])
               else
                 let val args = terms [] in
