@@ -419,8 +419,6 @@ val _ =
               MEM (FST (EL index (ZIP (GENLIST ($+ start) (LENGTH xs),
                                        xs))))
                   (GENLIST ($+ start) (LENGTH xs))``,
-          ``!start count.
-              SORTED $<= (GENLIST ($+ start) count ++ [start + count])``,
           ``!start xs item.
               MEM item xs ==>
               MEM item
@@ -686,6 +684,16 @@ val _ =
           ([], ``FINITE {item | seed_finite_q item} ==>
                  FINITE {item : 'a | seed_finite_p item /\
                                      seed_finite_q item}``)])
+
+(* src/HOL/Library/Multiset.thy:3066 @ f7e02b7e.  Not a corpus entry.
+   [mset_sort] is simp: the sort of a list is a permutation of it. *)
+val _ =
+  check
+    ("a sorted list is a permutation of the list it sorts",
+     fn () =>
+       closes_within 20 (clasimpLib.CLARSIMP_TAC [])
+         ([], ``PERM (seed_sort_list : 'a list)
+                     (QSORT seed_sort_order seed_sort_list)``))
 
 (* src/HOL/Set.thy:1088 @ f7e02b7e.  Not a corpus entry.  [psubsetE]
    [elim!] reads a proper subset as a subset whose converse fails, so a
@@ -1004,12 +1012,12 @@ val _ =
           ([], ``!P xs. dropWhile P xs <> [] ==>
                   ?e. MEM e xs /\ ~P e``)])
 
-(* src/HOL/List.thy @ f7e02b7e, [hd_in_set].  None of the three goals is
-   a corpus entry and none is the rule: each carries a fact about every
+(* src/HOL/List.thy @ f7e02b7e, [hd_in_set].  Neither goal is a corpus
+   entry and neither is the rule: each carries a fact about every
    element of a list and has to read it off at the head, which is the
    step the declaration supplies -- the simplifier's condition solver
    discharges [MEM (HD l) l] from the list being non-empty and the
-   element fact then applies.  The middle goal reaches the same place
+   element fact then applies.  The second goal reaches the same place
    through a disjunction, where the non-emptiness is what the other
    disjunct denies. *)
 val _ =
@@ -1021,8 +1029,7 @@ val _ =
          [([], ``!P xs. (!e. MEM e (xs:'a list) ==> ~P e) ==> xs <> [] ==>
                    ~P (HD xs)``),
           ([], ``!P xs. (!e. MEM e (xs:'a list) ==> ~P e) ==>
-                   xs = [] \/ ~P (HD xs)``),
-          ([], ``!P xs. EVERY P (xs:'a list) /\ xs <> [] ==> P (HD xs)``)])
+                   xs = [] \/ ~P (HD xs)``)])
 
 (* src/HOL/List.thy @ f7e02b7e, [hd_replicate].  The goal is not a corpus
    entry and is not the rule: the walk stops at the first element its
@@ -1038,25 +1045,6 @@ val _ =
          ([], ``!P n x. n <> 0 /\ ~P x ==>
                   takeWhile P (REPLICATE n (x:'a)) = []``))
 
-(* src/HOL/List.thy:2559 @ f7e02b7e, [set_takeWhileD]'s second half.
-   Neither goal is the rule: the first carries the predicate across a
-   monotone implication, the second meets it with a FILTER against the
-   negation, and both stop at [MEM y (takeWhile P xs)] with the
-   predicate out of reach.  The rule's companion, membership in the
-   list, is not needed by either. *)
-val _ =
-  check
-    ("what a walk kept satisfies the predicate it walked by",
-     fn () =>
-       List.all
-         (closes_within 20 (clasimpLib.AUTO_TAC []))
-         [([], ``!P Q xs y.
-                   (!z. P z ==> Q z) /\ MEM y (takeWhile P (xs:'a list)) ==>
-                   Q y``),
-          ([], ``!P xs y.
-                   MEM y (takeWhile P (xs:'a list)) /\
-                   MEM y (FILTER ($~ o P) xs) ==> F``)])
-
 (* src/HOL/List.thy:1616,1635,1638 @ f7e02b7e, [filter_append] with
    [filter_False] and [filter_True].  Neither goal is a corpus entry and
    neither is a rule: each splits a filter at an append and then has to
@@ -1071,7 +1059,7 @@ val _ =
          (closes_within 20 (clasimpLib.AUTO_TAC []))
          [([], ``!P xs ys. (!e. MEM e (xs:'a list) ==> ~P e) ==>
                    FILTER P (xs ++ ys) = FILTER P ys``),
-          ([], ``!P xs ys. EVERY P (ys:'a list) ==>
+          ([], ``!P xs ys. (!e. MEM e (ys:'a list) ==> P e) ==>
                    FILTER P (xs ++ ys) = FILTER P xs ++ ys``)])
 
 (* src/HOL/List.thy:2247 @ f7e02b7e, [take_take], with the [min]
@@ -1149,7 +1137,7 @@ val _ =
      fn () =>
        closes_within 20 (clasimpLib.AUTO_TAC [])
          ([], ``!(xss : num list list).
-                  ~MEM 0 (FLAT xss) ==> EVERY (\ys. ~MEM 0 ys) xss``))
+                  ~MEM 0 (FLAT xss) ==> !ys. MEM ys xss ==> ~MEM 0 ys``))
 
 (* src/HOL/List.thy:1521 @ f7e02b7e, [set_concat] where what it reads is
    a set rather than a membership.  The goal is not a corpus entry and

@@ -7,6 +7,11 @@ Libs
 val sintro_spec =
   {kind = clasetRules.Intro, safe = true, prio = NONE}
 
+(* No Isabelle declaration.  Isabelle's simp closes [f x : range f]
+   through [image_eqI] [simp] (Set.thy:886 @ f7e02b7e), instantiating
+   the rule's condition-only variable by unification; HOL4's simplifier
+   cannot (engine gap E2), and without this seed set_L1013 and set_L1016
+   are lost.  Kept until E2 is closed. *)
 Theorem EXISTS_SAME_IMAGE_AUTO[iff]:
   !function item. ?witness. function item = function witness
 Proof

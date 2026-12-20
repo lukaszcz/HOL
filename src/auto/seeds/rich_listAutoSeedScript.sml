@@ -6,10 +6,6 @@ Libs
 
 val sintro_spec =
   {kind = clasetRules.Intro, safe = true, prio = NONE}
-val dest_spec =
-  {kind = clasetRules.Dest, safe = false, prio = NONE}
-val forward_spec =
-  {kind = clasetRules.Forward, safe = false, prio = SOME 10}
 
 (* src/HOL/List.thy:8215,5001,5031 @ f7e02b7e.  [list_all_rev],
    [in_set_replicate] and [replicate_empty] are simp.  HOL4 states the
@@ -84,16 +80,9 @@ Theorem HEAD_MEM_AUTO[simp] = rich_listTheory.HEAD_MEM
    listAutoSeed, which states them. *)
 Theorem TAKE_APPEND_AUTO[simp] = rich_listTheory.TAKE_APPEND
 
+(* HOL-Library/Sublist.thy:24,529 @ f7e02b7e.  Reflexivity of prefix
+   and suffix is a safe rule there (both close [by safe]: the order
+   interpretations carry [order_refl] [iff]). *)
 val _ =
   List.app (clasetLib.export_rule sintro_spec)
     ["rich_list.IS_PREFIX_REFL", "rich_list.IS_SUFFIX_REFL"]
-
-val _ =
-  List.app (clasetLib.export_rule dest_spec)
-    ["rich_list.EVERY_TAKE", "rich_list.EVERY_DROP",
-     "rich_list.MEM_TAKE", "rich_list.MEM_DROP_IMP"]
-
-val _ =
-  List.app (clasetLib.export_rule forward_spec)
-    ["rich_list.IS_PREFIX_ANTISYM", "rich_list.IS_PREFIX_TRANS",
-     "rich_list.IS_SUFFIX_TRANS"]

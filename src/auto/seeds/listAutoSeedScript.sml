@@ -43,7 +43,6 @@ Theorem MAP_EQ_NIL_LEFT_AUTO[iff] =
 Theorem MAP_EQ_NIL_RIGHT_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL listTheory.MAP_EQ_NIL))
 
-Theorem MAP_EQ_CONS_AUTO[iff] = listTheory.MAP_EQ_CONS
 Theorem REVERSE_EQ_NIL_AUTO[iff] = listTheory.REVERSE_EQ_NIL
 Theorem REVERSE_11_AUTO[iff] = listTheory.REVERSE_11
 
@@ -62,10 +61,15 @@ Theorem LIST_REL_NIL_LEFT_AUTO[iff] =
 Theorem LIST_REL_NIL_RIGHT_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL listTheory.LIST_REL_NIL))
 
-Theorem LIST_REL_CONS1_AUTO[iff] = listTheory.LIST_REL_CONS1
-Theorem LIST_REL_CONS2_AUTO[iff] = listTheory.LIST_REL_CONS2
 (* src/HOL/List.thy:8207 @ f7e02b7e.  [list_all_append] is simp. *)
 Theorem EVERY_APPEND_AUTO[simp] = listTheory.EVERY_APPEND
+
+(* HOL4's library states as EVERY what Isabelle states as a bounded
+   quantifier over the list's set, and its [list_all_iff] (List.thy:8167
+   @ f7e02b7e) is code_abbrev only.  Without this reading back,
+   list_L2545, L2585, L3093, L3116, L4637 and L8044 are lost: their
+   cited HOL4 facts (EVERY2_EVERY and the walk lemmas) leave EVERY where
+   the source has the quantifier. *)
 Theorem EVERY_MEM_AUTO[iff] = listTheory.EVERY_MEM
 
 (* src/HOL/List.thy:1378 @ f7e02b7e.  [set_filter], simp, reads a membership in
@@ -92,7 +96,8 @@ QED
 (* src/HOL/List.thy:1616,1635,1638 @ f7e02b7e.  [filter_append] is simp
    there and declared to no simpset here, and with it the two rules that
    collapse a filter whose predicate the list itself settles,
-   [filter_True] and [filter_False].  HOL4 states the collapses as
+   [filter_True] and [filter_False], whose conditions are bounded
+   quantifiers over the list's elements.  HOL4 states the collapses as
    equivalences between an equation and an EVERY and declares neither,
    so a goal that filters across an append keeps the append whole, and
    the half whose elements the context already decides stays a filter
@@ -106,15 +111,15 @@ QED
 Theorem FILTER_APPEND_DISTRIB_AUTO[simp] = listTheory.FILTER_APPEND_DISTRIB
 
 Theorem FILTER_NONE_AUTO[simp]:
-  !P l. EVERY (\item. ~P item) l ==> FILTER P l = []
+  !P l. (!item. MEM item l ==> ~P item) ==> FILTER P l = []
 Proof
-  simp[listTheory.FILTER_EQ_NIL]
+  simp[listTheory.FILTER_EQ_NIL, listTheory.EVERY_MEM]
 QED
 
 Theorem FILTER_ID_AUTO[simp]:
-  !P l. EVERY P l ==> FILTER P l = l
+  !P l. (!item. MEM item l ==> P item) ==> FILTER P l = l
 Proof
-  simp[listTheory.FILTER_EQ_ID]
+  simp[listTheory.FILTER_EQ_ID, listTheory.EVERY_MEM]
 QED
 
 (* src/HOL/List.thy:1348,1521 @ f7e02b7e.  [set_map] and [set_concat]
@@ -394,26 +399,19 @@ Theorem dropWhile_APPEND_EVERY_AUTO[simp] = listTheory.dropWhile_APPEND_EVERY
 Theorem dropWhile_APPEND_EXISTS_AUTO[simp] = listTheory.dropWhile_APPEND_EXISTS
 
 (* src/HOL/List.thy:2599,2603 @ f7e02b7e.  [takeWhile_eq_all_conv] and
-   [dropWhile_eq_Nil_conv] are simp. *)
-Theorem takeWhile_id_AUTO[simp] = listTheory.takeWhile_id
-Theorem dropWhile_eq_nil_AUTO[simp] = listTheory.dropWhile_eq_nil
-
-(* src/HOL/List.thy:2559 @ f7e02b7e.  [set_takeWhileD] reads a member of
-   a takeWhile as a member of the list that satisfies the predicate, and
-   Isabelle declares it to no simpset and no claset.  HOL4 states its
-   first half as [MEM_takeWhile_IMP] and carries the second only inside
-   [EVERY_takeWhile], where nothing takes it apart: a walk stopped by
-   its own predicate leaves an element of the prefix against the
-   predicate it was taken by, and neither system's declared rules reach
-   it.  Declared here as a dest rule, which is a declaration Isabelle
-   does not make: the target is automation at least as strong as
-   Isabelle's, and what is declared is a schema about the walk.  Its
-   companion needs no declaration -- [MEM_takeWhile_IMP] gives
-   membership in the list, which the goals reach by other routes. *)
-Theorem MEM_takeWhile_HOLDS_AUTO[dest]:
-  !P l x. MEM x (takeWhile P (l : 'a list)) ==> P x
+   [dropWhile_eq_Nil_conv] are simp, and state the walk's end as a
+   bounded quantifier over the list's elements, where HOL4's takeWhile_id
+   and dropWhile_eq_nil state it as EVERY. *)
+Theorem takeWhile_id_AUTO[simp]:
+  !P xs. takeWhile P xs = xs <=> !x. MEM x xs ==> P x
 Proof
-  metis_tac [listTheory.EVERY_takeWhile, listTheory.EVERY_MEM]
+  simp [listTheory.takeWhile_id, listTheory.EVERY_MEM]
+QED
+
+Theorem dropWhile_eq_nil_AUTO[simp]:
+  !P xs. dropWhile P xs = [] <=> !x. MEM x xs ==> P x
+Proof
+  simp [listTheory.dropWhile_eq_nil, listTheory.EVERY_MEM]
 QED
 
 (* src/HOL/List.thy:7279 @ f7e02b7e.  Isabelle gives lexicographic
