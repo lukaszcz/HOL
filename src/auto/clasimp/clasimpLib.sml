@@ -207,9 +207,28 @@ fun witness_subgoaler_with_charge charge : Traverse.subgoaler =
       handle Portable.Interrupt => raise Portable.Interrupt
            | e as searchBudget.LimitReached _ => raise e
            | _ => NONE
+    (* A rule whose condition holds an instance of its own left-hand side
+       fires again while that condition is simplified, with a larger
+       condition each time: map_inj_on's
+       [?f. MAP f xs = MAP f ys /\ ...] on its own [MAP f xs = MAP f ys],
+       through MAP_MAP_o.  A condition that is a strictly larger instance
+       of an existential condition pending on the stack is refused, which
+       cuts that recursion; the pending condition is still discharged
+       from the context at its own level. *)
+    fun regrows stack term =
+      boolSyntax.is_exists term andalso
+      List.exists
+        (fn pending =>
+           boolSyntax.is_exists pending andalso
+           Term.term_size pending < Term.term_size term andalso
+           Lib.can (Term.match_term pending) term)
+        stack
   in
-    fn ({recurse, context_thms, ...} : Traverse.simp_prover_ctxt) =>
+    fn ({recurse, context_thms, stack} : Traverse.simp_prover_ctxt) =>
       fn term =>
+        if regrows stack term then
+          raise ERR "witness_subgoaler" "condition regrows a pending one"
+        else
         let
           val reduction = recurse term
           val reduced = boolSyntax.rhs (Thm.concl reduction)

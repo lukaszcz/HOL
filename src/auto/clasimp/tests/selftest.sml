@@ -1031,6 +1031,19 @@ val _ =
          List.all (Term.aconv assumption) (Thm.hyp result)
        end)
 
+(* INJ_MAP_EQ's condition [?f. INJ f .. /\ MAP f l1 = MAP f l2] holds an
+   equation between lists, on which the rule fires again with a larger
+   condition, without end. *)
+val _ =
+  check
+    ("a rule firing inside its own growing condition stops",
+     fn () =>
+       not (null (residual
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+            [listTheory.INJ_MAP_EQ])
+         ([``P:bool``], ``(xs:'a list) = ys``)))
+       handle searchBudget.LimitReached _ => false)
+
 val _ =
   check
     ("eta-short applications alone do not trigger witness matching",
