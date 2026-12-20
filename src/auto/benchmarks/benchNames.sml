@@ -1173,11 +1173,11 @@ val table : (string * (unit -> resolution)) list =
          ("function", ``:'a -> 'b``), ("function'", ``:'a -> 'b``)])
      (translated "source_image_cong")),
   ("image_eqI",
-   translated "source_image_eqI"),
+   library "pred_setAutoSeed" "IMAGE_EQ_I_AUTO"),
   ("image_eqI[where ?x = \"u - {a}\" for u]",
    goal_instance ["u"]
-     [("witness", ``(u : 'a set) DIFF {v_a0 : 'a}``)]
-     (translated "source_image_eqI")),
+     [("item", ``(u : 'a set) DIFF {v_a0 : 'a}``)]
+     (library "pred_setAutoSeed" "IMAGE_EQ_I_AUTO")),
   ("image_image",
    library "pred_set" "IMAGE_IMAGE"),
   ("in_set_butlastD",

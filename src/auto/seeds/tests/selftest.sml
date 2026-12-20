@@ -630,6 +630,46 @@ val _ =
        not (closes_within 20 (classicalLib.SAFE_TAC []) seed_univ_goal)
        andalso closes_within 20 (tableauLib.BLAST_TAC []) seed_univ_goal)
 
+(* src/HOL/Set.thy:886,896 @ f7e02b7e.  Neither goal is a corpus entry.
+   Isabelle introduces an image membership with [image_eqI], an unsafe
+   [intro], and eliminates one with [imageE] [elim!].  The safe layer
+   leaves a membership to prove alone, since proving it means choosing
+   the element, and takes a membership among the assumptions apart into
+   the element and its domain. *)
+val seed_image_goal : Abbrev.goal =
+  ([], ``(seed_image_y : 'b) IN
+         IMAGE (seed_image_f : 'a -> 'b) seed_image_s``)
+
+val _ =
+  check
+    ("an image membership is a search step and not a safe one",
+     fn () =>
+       (case Tactical.VALID (classicalLib.SAFE_TAC []) seed_image_goal
+               (Context.snapshot ()) of
+            ([(assumptions, conclusion)], _) =>
+              null assumptions andalso
+              aconv conclusion (snd seed_image_goal)
+          | _ => false)
+         handle HOL_ERR _ => true)
+
+val _ =
+  check
+    ("an image membership among the assumptions names its element",
+     fn () =>
+       case Tactical.VALID (classicalLib.SAFE_TAC [])
+              ([], ``(seed_image_y : 'b) IN
+                       IMAGE (seed_image_f : 'a -> 'b) seed_image_s ==>
+                     seed_image_p seed_image_y``)
+              (Context.snapshot ()) of
+           ([([assumption], conclusion)], _) =>
+             is_comb conclusion andalso
+             aconv (rator conclusion) ``seed_image_p : 'b -> bool`` andalso
+             aconv (rand assumption) ``seed_image_s : 'a -> bool`` andalso
+             aconv (rand conclusion)
+               (mk_comb (``seed_image_f : 'a -> 'b``,
+                         rand (rator assumption)))
+         | _ => false)
+
 (* src/HOL/Orderings.thy:620-658 @ f7e02b7e.  Isabelle's order solver
    takes the axioms off the linorder class; the translation states them
    as a premise about the relation instead, and a conditional rewrite

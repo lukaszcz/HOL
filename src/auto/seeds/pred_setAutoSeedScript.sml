@@ -200,16 +200,50 @@ Proof
   REWRITE_TAC [pred_setTheory.EXTENSION, pred_setTheory.NOT_IN_EMPTY]
 QED
 
-(* src/HOL/Set.thy:883-884 @ f7e02b7e.  Isabelle's [image_def] exposes
-   the bounded-domain premise before the value equality, and pred_set's
-   IN_IMAGE states it after.  The order is what a conditional rewrite
-   under the membership needs: the simplifier carries a conjunct's left
-   siblings into it as context, so stated the source's way the
-   membership is in hand when the equality's right-hand side is
-   simplified, and a fact of the form [x IN s ==> f x = g x] applies
-   there.  Stated the other way it never does.  The content is IN_IMAGE
-   itself; only the order differs. *)
-Theorem IN_IMAGE_AUTO[iff]:
+(* src/HOL/Set.thy:886,896,907 @ f7e02b7e.  Isabelle's claset reads an
+   image membership through two rules: [image_eqI] [simp, intro], an
+   unsafe introduction, since the element it asks for is a witness the
+   search has to find, and [imageE] [elim!], which names that element.
+   Safe, the introduction would replace a witness a method supplies by
+   an existential no unification reaches.  [image_iff] (:907) has no
+   attribute.  [imageE] obtains the equation and the domain membership;
+   stated here in [image_def]'s order (:883), the membership first, the
+   tableau takes the membership in before it substitutes the equation,
+   and set_theory_L79 searches 120 branches where it searched 142 in
+   Isabelle's order (0.47 s against 0.28 s of CPU, 2026-12-20).
+
+   The simp half differs.  Isabelle's simplifier leaves an image
+   membership alone; pred_set declares IN_IMAGE [simp], so HOL4's
+   simplifier rewrites every one to an existential before [image_eqI]'s
+   conditional rewrite could fire, which leaves that rewrite nothing to
+   do but to be tried: declared, it costs 128 inferences or more on 122 corpus goals
+   and closes none (2026-12-20).  It is not declared.  IN_IMAGE_AUTO
+   restates pred_set's rewrite in the order of Isabelle's [image_def]
+   (:883), the bounded domain premise before the value equation.  The
+   order is what a conditional rewrite under the membership needs: the
+   simplifier carries a conjunct's left siblings into it as context, so
+   stated the source's way the membership is in hand when the
+   equation's right-hand side is simplified, and a fact of the form
+   [x IN s ==> f x = g x] applies there.  Stated pred_set's way it
+   never does. *)
+Theorem IMAGE_EQ_I_AUTO[intro]:
+  !value function item collection.
+    value = function item ==> item IN collection ==>
+    value IN IMAGE function collection
+Proof
+  REWRITE_TAC [pred_setTheory.IN_IMAGE] THEN metis_tac []
+QED
+
+Theorem IMAGE_E_AUTO[selim]:
+  !value function collection conclusion.
+    value IN IMAGE function collection ==>
+    (!item. item IN collection ==> value = function item ==> conclusion) ==>
+    conclusion
+Proof
+  REWRITE_TAC [pred_setTheory.IN_IMAGE] THEN metis_tac []
+QED
+
+Theorem IN_IMAGE_AUTO[simp]:
   !function collection value.
     value IN IMAGE function collection <=>
     ?item. item IN collection /\ value = function item

@@ -2791,7 +2791,7 @@ val _ =
          fun instance_at goal =
            List.mapPartial
              (fn benchLib.IntroAdd (_, {name, theorem}) =>
-                   if name = "parityTranslation$source_image_eqI"
+                   if name = "pred_setAutoSeed$IMAGE_EQ_I_AUTO"
                    then SOME theorem
                    else NONE
                | _ => NONE)
