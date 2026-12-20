@@ -67,7 +67,7 @@ Proof
   rw[sortingTheory.SORTED_EL_SUC] >> simp[]
 QED
 
-(* src/HOL/List.thy:5882 @ f7e02b7e.  [sorted_wrt_take] and
+(* src/HOL/List.thy:5938 @ f7e02b7e.  [sorted_wrt_take] and
    [sorted_wrt_drop] are simp there.  HOL4 states neither.  Isabelle's
    sorted_wrt is all-pairs and HOL4's SORTED adjacent, but a segment of a
    SORTED list is SORTED for the adjacent reading too, with no side

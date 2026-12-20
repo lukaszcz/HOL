@@ -26,7 +26,7 @@ Proof
   Cases_on `n` >> simp []
 QED
 
-(* src/HOL/Nat.thy:2632 @ f7e02b7e.  [diff_diff_left] is simp there:
+(* src/HOL/Nat.thy:2635 @ f7e02b7e.  [diff_diff_left] is simp there:
    two subtractions in a row are one subtraction of a sum, which is
    where an AC normalisation of the addition reaches the two
    subtrahends.  HOL4 agrees on the normal form and puts it in

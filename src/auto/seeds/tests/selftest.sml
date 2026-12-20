@@ -333,7 +333,7 @@ val _ =
          [``!Q. (!p : 'a # 'b. Q (FST p) (SND p)) <=> (!x y. Q x y)``,
           ``!Q. (?p : 'a # 'b. Q (FST p) (SND p)) <=> (?x y. Q x y)``])
 
-(* src/HOL/Product_Type.thy:600,607 @ f7e02b7e.  Isabelle decides
+(* src/HOL/Product_Type.thy:600,608 @ f7e02b7e.  Isabelle decides
    [case_prodI2'] and [case_prodE'] ambiently: a paired abstraction
    applied to further arguments is still read at the components of the
    pair.  Neither goal below is a corpus entry and neither is the rule
@@ -353,9 +353,9 @@ val _ =
           ``(\(a,b). \n. (\(c,d). \m. qq c d m) (b,a) n) p k ==>
             (\(a,b). \n. qq b a n) p k``])
 
-(* src/HOL/List.thy:3231 @ f7e02b7e.  Isabelle decides [fold_append]
+(* src/HOL/List.thy:3424 @ f7e02b7e.  Isabelle decides [foldl_append]
    ambiently: a fold across an append is the two folds in sequence.
-   Neither goal below is a corpus entry, and neither is [fold_append]
+   Neither goal below is a corpus entry, and neither is [foldl_append]
    itself -- one folds across two appends and the other across a snoc
    -- and excluding the seed leaves both with the fold unsplit. *)
 val _ =
@@ -942,7 +942,7 @@ val _ =
          not (closes_within 20 tactic extension_edge_goal)
        end)
 
-(* src/HOL/List.thy:1830,1966-1969,2328,2337,1824 @ f7e02b7e.  None
+(* src/HOL/List.thy:1879,2015-2018,2377,2386,1873 @ f7e02b7e.  None
    of the goals below is a corpus entry, and none is one of the rules:
    each indexes a list built by a constructor the seeds push an
    index through, and then asks something the arithmetic settles.
@@ -1073,7 +1073,7 @@ val _ =
          ([], ``!P n x. n <> 0 /\ ~P x ==>
                   takeWhile P (REPLICATE n (x:'a)) = []``))
 
-(* src/HOL/List.thy:1616,1635,1638 @ f7e02b7e, [filter_append] with
+(* src/HOL/List.thy:1665,1684,1687 @ f7e02b7e, [filter_append] with
    [filter_False] and [filter_True].  Neither goal is a corpus entry and
    neither is a rule: each splits a filter at an append and then has to
    settle one half from what the context says about its elements, which
@@ -1090,7 +1090,7 @@ val _ =
           ([], ``!P xs ys. (!e. MEM e (ys:'a list) ==> P e) ==>
                    FILTER P (xs ++ ys) = FILTER P xs ++ ys``)])
 
-(* src/HOL/List.thy:2247 @ f7e02b7e, [take_take], with the [min]
+(* src/HOL/List.thy:2296 @ f7e02b7e, [take_take], with the [min]
    absorptions of src/HOL/Lattices.thy:556.  The goal is not a corpus
    entry and is not a rule: two takes in a row have to become one, and
    the length that decides which one needs the comparison between them
@@ -1102,7 +1102,7 @@ val _ =
        closes_within 20 (clasimpLib.AUTO_TAC [])
          ([], ``!n m l. TAKE n (TAKE (n + m) (l : 'a list)) = TAKE n l``))
 
-(* src/HOL/Nat.thy:2632 @ f7e02b7e, [diff_diff_left].  The goal is not
+(* src/HOL/Nat.thy:2635 @ f7e02b7e, [diff_diff_left].  The goal is not
    a corpus entry and is not the rule: the same two subtrahends are
    taken off in the two orders, under a list operation that no
    arithmetic decision procedure sees into, so the subtractions have to
@@ -1117,7 +1117,7 @@ val _ =
          ([], ``!n l. TAKE (LENGTH (l : 'a list) - n - 1) l =
                         TAKE (LENGTH l - 1 - n) l``))
 
-(* src/HOL/List.thy:2209 @ f7e02b7e, [length_take], with
+(* src/HOL/List.thy:2258 @ f7e02b7e, [length_take], with
    [min_less_iff_conj] of src/HOL/Lattices.thy:573.  The goal is not a
    corpus entry and is not a rule: an index known only to be inside a
    take has to be read as inside both the list and the take's length
@@ -1131,7 +1131,7 @@ val _ =
                   index < LENGTH (TAKE n (l : 'a list)) ==>
                   EL index (TAKE n l) = EL index l``))
 
-(* src/HOL/List.thy:2256 @ f7e02b7e, [drop_drop].  The goal is not a
+(* src/HOL/List.thy:2305 @ f7e02b7e, [drop_drop].  The goal is not a
    corpus entry and is not the rule: two drops in a row are one drop of
    the sum, and only then does the order they were taken in stop
    mattering. *)
@@ -1144,7 +1144,7 @@ val _ =
          ([], ``!n m l. DROP n (DROP m (l : 'a list)) =
                           DROP m (DROP n l)``))
 
-(* src/HOL/List.thy:1348 @ f7e02b7e, [set_map].  The goal is not a
+(* src/HOL/List.thy:1375 @ f7e02b7e, [set_map].  The goal is not a
    corpus entry and is not the rule: what is known about the mapped
    list's elements is a property of the image, which is reached only
    once the element the image came from has been named. *)
@@ -1155,7 +1155,7 @@ val _ =
        closes_within 20 (clasimpLib.AUTO_TAC [])
          ([], ``!(xs : num list) y. MEM y (MAP SUC xs) ==> y <> 0``))
 
-(* src/HOL/List.thy:1521 @ f7e02b7e, [set_concat].  The goal is not a
+(* src/HOL/List.thy:1548 @ f7e02b7e, [set_concat].  The goal is not a
    corpus entry and is not the rule: a claim about every inner list is
    read off one about the flattened one, which needs the inner list an
    element sits in to be named. *)
@@ -1167,7 +1167,7 @@ val _ =
          ([], ``!(xss : num list list).
                   ~MEM 0 (FLAT xss) ==> !ys. MEM ys xss ==> ~MEM 0 ys``))
 
-(* src/HOL/List.thy:1521 @ f7e02b7e, [set_concat] where what it reads is
+(* src/HOL/List.thy:1548 @ f7e02b7e, [set_concat] where what it reads is
    a set rather than a membership.  The goal is not a corpus entry and
    is not the rule: the flattened list stands under a function of sets,
    with no membership around it, so the two sides meet only once the
@@ -1183,7 +1183,7 @@ val _ =
                   measure (set (FLAT xss)) =
                   measure (BIGUNION (IMAGE set (set xss)))``))
 
-(* src/HOL/List.thy:2749 @ f7e02b7e, [zip_append].  The goal is not a
+(* src/HOL/List.thy:2786 @ f7e02b7e, [zip_append].  The goal is not a
    corpus entry and is not the rule: two lists sharing a prefix are
    zipped and the pairs read off, and a pair is one of the shared
    prefix's or one of the tails' only once the zip comes apart there.
@@ -1200,7 +1200,7 @@ val _ =
                   MEM pair (ZIP (xs ++ ys, xs ++ zs)) <=>
                   MEM pair (ZIP (xs, xs)) \/ MEM pair (ZIP (ys, zs))``))
 
-(* src/HOL/List.thy:1348,1521 @ f7e02b7e, the two together.  The goal is
+(* src/HOL/List.thy:1375,1548 @ f7e02b7e, the two together.  The goal is
    not a corpus entry and is not either rule: the pair has to be placed
    in the inner list its first component builds, and that list in the
    flattened one. *)
@@ -1213,7 +1213,7 @@ val _ =
                   MEM a xs /\ MEM b ys ==>
                   MEM (a, b) (FLAT (MAP (\x. MAP (\y. (x, y)) ys) xs))``))
 
-(* src/HOL/List.thy:1351 @ f7e02b7e, [set_filter].  The goal is not a
+(* src/HOL/List.thy:1378 @ f7e02b7e, [set_filter].  The goal is not a
    corpus entry and is not the rule: what the context states about the
    list's own elements is stated the source's way round, and only a
    filtered membership read the same way round meets it.  The tactic is
@@ -1229,7 +1229,7 @@ val _ =
                   (!x. MEM x xs /\ P x <=> Q x) ==>
                   !y. MEM y (FILTER P xs) ==> Q y``))
 
-(* src/HOL/List.thy:1106,1115 @ f7e02b7e, [map_map] and [map_eq_conv].
+(* src/HOL/List.thy:1107,1116 @ f7e02b7e, [map_map] and [map_eq_conv].
    The goal is not a corpus entry and is not either rule: the two sides
    walk the list a different number of times, so the fusion has to
    happen before the mapped functions can be compared, and comparing
@@ -1259,7 +1259,7 @@ val _ =
          ([], ``!(xs : 'a list) n.
                   TAKE (PRE n) xs ++ DROP (n - 1) xs = xs``))
 
-(* src/HOL/List.thy:1807 @ f7e02b7e, [nth_Cons_pos].  The goal is not a
+(* src/HOL/List.thy:1856 @ f7e02b7e, [nth_Cons_pos].  The goal is not a
    corpus entry and is not the rule: the list is a singleton appended
    to the rest, so the append has to be walked into a cons before the
    rule can reach the index at all, and the index is then read on the
@@ -1272,7 +1272,7 @@ val _ =
          ([], ``!(xs : 'a list) x n.
                   0 < n ==> EL n ([x] ++ xs) = EL (n - 1) xs``))
 
-(* src/HOL/List.thy:1222 @ f7e02b7e, [rev_append].  Neither goal is a
+(* src/HOL/List.thy:1249 @ f7e02b7e, [rev_append].  Neither goal is a
    corpus entry and neither is the rule: the first needs the reversal
    moved past the append before the supplied fold law reaches the
    append underneath it, the second before the ambient involution
@@ -1296,7 +1296,7 @@ val _ =
                      REVERSE (REVERSE xs ++ ys) = REVERSE ys ++ xs``)])
   end
 
-(* src/HOL/List.thy:2045,2085 @ f7e02b7e, [butlast_snoc] and
+(* src/HOL/List.thy:2094,2134 @ f7e02b7e, [butlast_snoc] and
    [append_butlast_last_id].  Neither goal is a corpus entry and
    neither is a rule: the first reads a front off under a REVERSE, the
    second puts a list back together under a further append.  HOL4
@@ -1313,7 +1313,7 @@ val _ =
           ([], ``!(ys : 'a list) x.
                    ys <> [] ==> FRONT ys ++ [LAST ys] ++ [x] = ys ++ [x]``)])
 
-(* src/HOL/List.thy:5882 @ f7e02b7e, [sorted_wrt_take] and
+(* src/HOL/List.thy:5938 @ f7e02b7e, [sorted_wrt_take] and
    [sorted_wrt_drop].  Neither goal is a corpus entry and neither is a
    rule: the first takes a segment of a segment, so it needs both rules
    composed, and the second has to strip a head off the sorted list
@@ -1352,7 +1352,7 @@ val _ =
          ([], ``!(xs : 'a list) (ys : 'a list).
                   NULL xs /\ LENGTH ys = LENGTH xs ==> ys = []``))
 
-(* src/HOL/List.thy:1348,1521 and src/HOL/Set.thy:893 @ f7e02b7e.
+(* src/HOL/List.thy:1375,1548 and src/HOL/Set.thy:896 @ f7e02b7e.
    Neither goal is a corpus entry.  A membership in a flattened map is
    two decompositions deep, and MEM_MAP_CASES_AUTO is declared safe
    there, as Isabelle declares [imageE] [elim!]: the decompositions are
@@ -1386,7 +1386,7 @@ val _ =
                      (FLAT (MAP (MAP seed_flat_f) seed_flat_lists)) ==>
                    seed_flat_q seed_flat_y``)])
 
-(* src/HOL/Complete_Lattices.thy:1052 and src/HOL/Set.thy:1663
+(* src/HOL/Complete_Lattices.thy:1052 and src/HOL/Set.thy:1666
    @ f7e02b7e.  Neither goal is a corpus entry.  [UN_iff] and the image
    clause of [bex_simps] are simp there, and what they buy is applying
    the function: a membership in a union of an image names the element
@@ -1477,7 +1477,7 @@ val _ =
        end
        handle Conv.UNCHANGED => false)
 
-(* src/HOL/Set.thy:1650,1660 @ f7e02b7e.  Neither goal is a corpus
+(* src/HOL/Set.thy:1653,1664 @ f7e02b7e.  Neither goal is a corpus
    entry, and neither is the clause: each asks for it twice over, at a
    list of two whose tail is still a variable, so the head splits off
    and the clause must meet what it left behind.  The insert clauses of
@@ -1509,7 +1509,7 @@ val _ =
              seed_cons_p seed_cons_a \/ seed_cons_p seed_cons_b \/
              ?e. MEM e seed_cons_xs /\ seed_cons_p e``])
 
-(* src/HOL/Set.thy:824-825 @ f7e02b7e.  Not a corpus entry.  The
+(* src/HOL/Set.thy:827 @ f7e02b7e.  Not a corpus entry.  The
    witness is a singleton and nothing in the goal names it.  The safe
    introduction the iff derives, [x = y ==> x IN {y}], settles the set
    on a singleton and leaves the equation that names the element

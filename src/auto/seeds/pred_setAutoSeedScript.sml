@@ -158,7 +158,7 @@ Proof
   REWRITE_TAC [pred_setTheory.IN_PREIMAGE] THEN METIS_TAC []
 QED
 
-(* src/HOL/Set.thy:824-825 @ f7e02b7e.  [singletonI] [intro!], whose
+(* src/HOL/Set.thy:827 @ f7e02b7e.  [singletonI] [intro!], whose
    own comment there reads "Redundant?  But unlike insertCI, it proves
    the subgoal immediately!".  That is the whole of what it adds: the
    iff derived from IN_SING already gives the safe introduction
@@ -352,7 +352,7 @@ Proof
   MATCH_ACCEPT_TAC pred_setTheory.IMAGE_SURJ
 QED
 
-(* src/HOL/Complete_Lattices.thy:1052 and src/HOL/Set.thy:1652,1663
+(* src/HOL/Complete_Lattices.thy:1052 and src/HOL/Set.thy:1655,1666
    @ f7e02b7e.  [UN_iff] and the image clause of [bex_simps] are simp
    there and pred_set declares neither.  Isabelle's [UN x:A. B x] is
    BIGUNION (IMAGE B A), so [UN_iff] is the fused reading of a

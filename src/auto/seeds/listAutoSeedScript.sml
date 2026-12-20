@@ -24,7 +24,7 @@ Theorem APPEND_11_LEFT_AUTO[iff] = CONJUNCT1 listTheory.APPEND_11
 Theorem APPEND_11_RIGHT_AUTO[iff] = CONJUNCT2 listTheory.APPEND_11
 Theorem SNOC_11_AUTO[iff] = listTheory.SNOC_11
 
-(* src/HOL/List.thy:1106,1115 @ f7e02b7e.  [map_map] and [map_eq_conv]
+(* src/HOL/List.thy:1107,1116 @ f7e02b7e.  [map_map] and [map_eq_conv]
    are simp there and declared to no simpset here.  Without the first a
    map of a map stays two walks down the list; without the second an
    equality between two maps over one list is left as it stands, and
@@ -46,7 +46,7 @@ Theorem MAP_EQ_NIL_RIGHT_AUTO[iff] =
 Theorem REVERSE_EQ_NIL_AUTO[iff] = listTheory.REVERSE_EQ_NIL
 Theorem REVERSE_11_AUTO[iff] = listTheory.REVERSE_11
 
-(* src/HOL/List.thy:1222 @ f7e02b7e.  [rev_append] is simp there and
+(* src/HOL/List.thy:1249 @ f7e02b7e.  [rev_append] is simp there and
    declared to no simpset here.  HOL4's ambient REVERSE rules take the
    reversal off a membership, a length or an EVERY; none of them moves
    it past an append, so a law stated on an appended list is out of
@@ -93,7 +93,7 @@ Proof
   metis_tac [LIST_REL_REVERSE, REVERSE_REVERSE]
 QED
 
-(* src/HOL/List.thy:1616,1635,1638 @ f7e02b7e.  [filter_append] is simp
+(* src/HOL/List.thy:1665,1684,1687 @ f7e02b7e.  [filter_append] is simp
    there and declared to no simpset here, and with it the two rules that
    collapse a filter whose predicate the list itself settles,
    [filter_True] and [filter_False], whose conditions are bounded
@@ -122,7 +122,7 @@ Proof
   simp[listTheory.FILTER_EQ_ID, listTheory.EVERY_MEM]
 QED
 
-(* src/HOL/List.thy:1348,1521 @ f7e02b7e.  [set_map] and [set_concat]
+(* src/HOL/List.thy:1375,1548 @ f7e02b7e.  [set_map] and [set_concat]
    are simp there, so a membership in a mapped or a flattened list is
    read as one in the image, or the union, the list is built from.  HOL4
    states the composite readings as MEM_MAP and MEM_FLAT and declares
@@ -139,7 +139,7 @@ QED
    The union is a rewrite and the image is not, which is the split the
    source makes: [UN_iff] of src/HOL/Complete_Lattices.thy:1052 is simp,
    while an image membership is left to [image_eqI] and [imageE] of
-   src/HOL/Set.thy:882,893 -- an unsafe introduction and a safe
+   src/HOL/Set.thy:886,896 -- an unsafe introduction and a safe
    elimination -- and [image_iff] beside them is declared to nothing.
    The split earns its keep here: a rewrite of the image reading reaches
    an enclosing membership before the MAP beneath it, and the ambient
@@ -172,8 +172,8 @@ Proof
   simp[listTheory.LIST_TO_SET_FLAT, listTheory.LIST_TO_SET_MAP]
 QED
 
-(* src/HOL/Set.thy:1652,1663 @ f7e02b7e, at the mapped list
-   src/HOL/List.thy:1348's [set_map] takes to an image.  The image
+(* src/HOL/Set.thy:1655,1666 @ f7e02b7e, at the mapped list
+   src/HOL/List.thy:1375's [set_map] takes to an image.  The image
    clauses of [ball_simps] and [bex_simps] are simp there; seeded on
    the image in pred_setAutoSeed, they do not reach a list, whose
    membership HOL4 states as MEM and not as [IN set].  These are that
@@ -204,7 +204,7 @@ Proof
   simp[listTheory.MEM_MAP] >> metis_tac[]
 QED
 
-(* src/HOL/Set.thy:1650,1660 @ f7e02b7e, at the list src/HOL/List.thy
+(* src/HOL/Set.thy:1653,1664 @ f7e02b7e, at the list src/HOL/List.thy
    states as a cons.  The insert clauses of [ball_simps] and
    [bex_simps] are simp there, and Isabelle's [set (x # xs)] is
    [insert x (set xs)], so a bounded quantifier over a cons meets them
@@ -295,7 +295,7 @@ Proof
   rpt gen_tac >> simp[listTheory.MEM_GENLIST]
 QED
 
-(* src/HOL/List.thy:174-176,2700-2703 @ f7e02b7e.  zip is primrec on its
+(* src/HOL/List.thy:174-176,2737-2743 @ f7e02b7e.  zip is primrec on its
    second argument, so [zip xs [] = []] is simp there, [zip_Nil] and
    [zip_Cons_Cons] are declared beside it, and only [zip_Cons], the case
    split, is simp del.  HOL4 exports [ZIP], which is the cons/cons
@@ -305,7 +305,7 @@ QED
 Theorem ZIP_NIL_LEFT_AUTO[simp] = CONJUNCT1 listTheory.ZIP_def
 Theorem ZIP_NIL_RIGHT_AUTO[simp] = CONJUNCT1 (CONJUNCT2 listTheory.ZIP_def)
 
-(* src/HOL/List.thy:2749 @ f7e02b7e.  [zip_append] is simp there and
+(* src/HOL/List.thy:2786 @ f7e02b7e.  [zip_append] is simp there and
    undeclared here: HOL4 states the same fact as rich_list's ZIP_APPEND,
    which reads the two zips into one rather than the one into two and
    asks both pairs to be of equal length where the source asks it of the
@@ -335,7 +335,7 @@ Theorem EL_ZIP_AUTO[simp] = listTheory.EL_ZIP
    bound already in hand. *)
 Theorem EL_MEM_AUTO[simp] = listTheory.EL_MEM
 
-(* src/HOL/List.thy:1830,1966-1969,2328,2337 @ f7e02b7e.  The rest of
+(* src/HOL/List.thy:1879,2015-2018,2377,2386 @ f7e02b7e.  The rest of
    the indexing family, which Isabelle declares simp entire so that an
    index reaches through a list however the list was built: nth_map,
    nth_list_update_eq and _neq, nth_take, nth_drop.  HOL4 states each
@@ -362,14 +362,14 @@ QED
 Theorem EL_TAKE_AUTO[simp] = listTheory.EL_TAKE
 Theorem EL_DROP_AUTO[simp] = listTheory.EL_DROP
 
-(* src/HOL/List.thy:2247 @ f7e02b7e.  [take_take] is simp there and
+(* src/HOL/List.thy:2296 @ f7e02b7e.  [take_take] is simp there and
    declared to no simpset here, so a take of a take stays two walks
    down the list and the length that decides it is never formed.  Its
    [drop_drop] counterpart is seeded in rich_listAutoSeed, which
    states it. *)
 Theorem TAKE_TAKE_MIN_AUTO[simp] = listTheory.TAKE_TAKE_MIN
 
-(* src/HOL/List.thy:2209 @ f7e02b7e.  [length_take] is simp there and
+(* src/HOL/List.thy:2258 @ f7e02b7e.  [length_take] is simp there and
    is unconditional, the length being the smaller of the two.  HOL4
    declares the conditional reading, which says nothing about a take
    whose length is not already known to be within the list, and states
@@ -468,7 +468,7 @@ Theorem SHORTLEX_TRANSITIVE_AUTO[intro] = listTheory.SHORTLEX_transitive
    where the list does. *)
 Theorem adjacent_iff_AUTO[simp] = listTheory.adjacent_iff
 
-(* src/HOL/List.thy:8499-8500 @ f7e02b7e.  Isabelle's [null] is defined
+(* src/HOL/List.thy:8559 @ f7e02b7e.  Isabelle's [null] is defined
    by [null_iff], and that equation carries [simp]: a null is a list
    being empty, everywhere, before anything else is tried.  HOL4 states
    the same equation as [NULL_EQ] and declares it to no simpset, so
@@ -502,7 +502,7 @@ Proof
   Cases >> simp[]
 QED
 
-(* src/HOL/List.thy:2045,2085 @ f7e02b7e.  [butlast_snoc] and
+(* src/HOL/List.thy:2094,2134 @ f7e02b7e.  [butlast_snoc] and
    [append_butlast_last_id] are simp there, and both are stated on the
    append with a singleton: a list built by appending one element has
    its front read off, and a non-empty list is put back together from

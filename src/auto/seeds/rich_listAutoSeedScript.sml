@@ -42,17 +42,17 @@ QED
 Theorem LENGTH_FILTER_LEQ_AUTO[simp] = rich_listTheory.LENGTH_FILTER_LEQ
 Theorem FILTER_ALL_DISTINCT_AUTO[simp] = listTheory.FILTER_ALL_DISTINCT
 
-(* src/HOL/List.thy:2256 @ f7e02b7e.  [drop_drop] is simp there and
+(* src/HOL/List.thy:2305 @ f7e02b7e.  [drop_drop] is simp there and
    declared to no simpset here; HOL4 states the unconditional equation
    as DROP_DROP_T.  Its [take_take] half is seeded in listAutoSeed. *)
 Theorem DROP_DROP_T_AUTO[simp] = rich_listTheory.DROP_DROP_T
 
-(* src/HOL/List.thy:3231 @ f7e02b7e.  [fold_append] is simp there and
+(* src/HOL/List.thy:3424 @ f7e02b7e.  [foldl_append] is simp there and
    declared to no simpset here, so a fold across an append stays
    whole. *)
 Theorem FOLDL_APPEND_AUTO[simp] = rich_listTheory.FOLDL_APPEND
 
-(* src/HOL/List.thy:1824 @ f7e02b7e.  [nth_append_length] is simp there:
+(* src/HOL/List.thy:1873 @ f7e02b7e.  [nth_append_length] is simp there:
    indexing an append at exactly the left length reaches the right
    list's head.  HOL4 states it on a non-empty right list and declares
    it nowhere.  Its [_plus] companion has no HOL4 counterpart, and the
@@ -61,7 +61,7 @@ Theorem FOLDL_APPEND_AUTO[simp] = rich_listTheory.FOLDL_APPEND
    listAutoSeed. *)
 Theorem EL_LENGTH_APPEND_AUTO[simp] = rich_listTheory.EL_LENGTH_APPEND
 
-(* src/HOL/List.thy:1807 @ f7e02b7e.  [nth_Cons_pos] is simp there and
+(* src/HOL/List.thy:1856 @ f7e02b7e.  [nth_Cons_pos] is simp there and
    declared to no simpset here.  It is the constructor the indexing
    family in listAutoSeed leaves out -- a cons against an index known
    only to be non-zero, which is what a case split on the index leaves

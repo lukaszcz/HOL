@@ -21,7 +21,7 @@ Proof
   Cases_on `p` >> simp [UNCURRY_DEF]
 QED
 
-(* src/HOL/Product_Type.thy:600,607 @ f7e02b7e.  Isabelle states
+(* src/HOL/Product_Type.thy:600,608 @ f7e02b7e.  Isabelle states
    [case_prodI2'] and [case_prodE'] separately from the two above, and
    declares both safe, because a paired abstraction can be applied to
    further arguments: the rule above is about a proposition and this one
