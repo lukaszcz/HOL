@@ -6,7 +6,9 @@ open HolKernel
 type meta = term
 type tymeta = hol_type
 
-val meta_prefix = "%%claset_meta%%"
+(* Metavariables are compared by name throughout a search, and every
+   comparison reads through the shared prefix first, so it is short. *)
+val meta_prefix = "%%meta"
 val tymeta_prefix = "'claset_tymeta_"
 
 fun marked prefix name = String.isPrefix prefix name
@@ -128,13 +130,17 @@ fun absorb {base, extensions} =
     List.foldl merge base extensions
   end
 
-fun fresh_meta ty =
-  let
-    val generated = genvar ty
-    val (name, _) = dest_var generated
-  in
-    mk_var (meta_prefix ^ name, ty)
-  end
+(* The names are counted here rather than taken from genvar, whose
+   counter is shared with every other library and synchronised, and
+   whose names carry a second prefix.  The prefix keeps them apart from
+   every name a goal can hold, and the count from one another. *)
+local
+  val made = ref 0
+in
+  fun fresh_meta ty =
+    (made := !made + 1;
+     mk_var (meta_prefix ^ Int.toString (!made), ty))
+end
 
 fun fresh_tymeta () =
   let
