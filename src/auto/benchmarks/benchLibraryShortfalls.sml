@@ -105,7 +105,7 @@ val emptiness_as_a_membership =
     ("the [A = {}] direction is left as [!item. item NOTIN domain' "
      ^ "|- sorted_key_list_of_set ... domain' = []]: the "
      ^ "SET_EQ_EMPTY_AUTO seed turns [A = {}] into its membership "
-     ^ "form, where Isabelle's all_not_in_conv [simp] (Set.thy:1637) "
+     ^ "form, where Isabelle's all_not_in_conv [simp] (Set.thy:1640) "
      ^ "goes the other way and the substituted [{}] closes by "
      ^ "[fold_insort_key.empty] (seed design gap, 2026-12-20)")
     ["list_L6669_sorted_key_list_of_set_eq_Nil_iff"]

@@ -719,7 +719,7 @@ val declaration_sites =
    ("parityTranslation$source_char_inject", "src/HOL/String.thy:24"),
    ("parityTranslation$source_char_sel", "src/HOL/String.thy:24"),
    ("parityTranslation$source_insort_key_not_nil",
-    "src/HOL/List.thy:6245"),
+    "src/HOL/List.thy:6301"),
    ("parityTranslation$source_fold_insort_key_empty",
     "src/HOL/List.thy:6631"),
    ("parityTranslation$source_fold_insort_key_infinite",

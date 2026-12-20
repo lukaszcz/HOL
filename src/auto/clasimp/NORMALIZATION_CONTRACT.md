@@ -42,17 +42,22 @@ described in `../RESOURCE_BUDGETS.md`.
   premises only, so the conjunct split is stronger than Isabelle: it
   stands in for Isabelle's separate meta-premises.  A condition that is
   a strictly larger instance of an existential condition pending on the
-  stack (the goal's assumption variables fixed) is not simplified
-  further, which cuts a rule firing inside its own growing condition;
-  it is still matched against the context.
+  stack (the goal's assumption variables fixed) is simplified the first
+  time, so a rule can discharge it, and not after that, which cuts a
+  rule firing inside its own growing condition; it is still matched
+  against the context.
 - **Witnessed rewrites** (`witnessed_rules`).  A supplied rule whose
   right-hand side has a variable only its conditions bind is served by
   a reducer, in place of HOL4's rewrite to `T`, as Isabelle keeps it: at
   an instance of the left-hand side the variable is named by matching
-  the conditions against the context theorems, and the instantiated
-  conditions are discharged from the context or by the solver.
-- **Assumption orientation** (`assumption_orientation_ss`).  Rules made
-  from assumptions are oriented as Isabelle's `orient_rrule` orients
+  the conditions' conjuncts, one at a time, against the context
+  theorems, each named conjunct being discharged from the context at
+  once.  A conjunct no context theorem has the shape of is simplified
+  once, its variables still open.  The rule rewrites only when one
+  witness remains; with several, the rewrite to `T` of the whole
+  equation chooses.
+- **Assumption orientation** (`assumption_orientation_ss`).  Rules with
+  hypotheses, as assumptions make, are oriented as Isabelle's `orient_rrule` orients
   them: one that is not a usable rewrite as stated is reversed, or
   made a rewrite to `T` when neither direction is; a permutative one is
   kept.
