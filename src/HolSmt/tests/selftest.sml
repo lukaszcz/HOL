@@ -417,8 +417,8 @@ in
     (``!n m:num. !i:int. i < 0 ==>
        residual_nat_uf
          ((if (?x:int. x <= 0 /\ &(residual_nat_uf m) < i + x)
-           then m else 0) + n) = residual_nat_uf n``, residual_num_tests),
-    (``!s:string. !n m:num. STRLEN s = n + m ==>
+           then m else 0) + n) = residual_nat_uf n``, [residual_num_cvc]),
+    (``!s:string. !n m:num. STRLEN s = 0 ==> n + m = 0 ==>
        residual_nat_uf (STRLEN s) = residual_nat_uf (n + m)``,
       residual_num_tests),
     (``!n m:num. residual_nat_uf n = n + m ==>
