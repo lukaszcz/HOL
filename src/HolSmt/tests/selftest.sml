@@ -408,6 +408,14 @@ in
     (``!n:num. residual_nat_uf n < 2 ==>
        residual_nat_uf (residual_nat_uf n DIV 2) = residual_nat_uf 0``,
       residual_num_tests),
+    (``!n m:num. !i:int. i < 0 ==>
+       residual_nat_uf ((if &(residual_nat_uf m) < i then m else 0) + n) =
+       residual_nat_uf n``, residual_num_tests),
+    (``!n m:num. residual_nat_uf n = n + m ==>
+       residual_nat_uf (residual_nat_uf n) = residual_nat_uf (n + m)``,
+      residual_num_tests),
+    (``!n:num. !i:int. Num i = n + 1 ==>
+       residual_nat_uf (n + 1) = residual_nat_uf (Num i)``, residual_num_tests),
     (``!i:int. !m:num. m <= Num i ==>
        residual_nat_uf (Num i - m + m) = residual_nat_uf (Num i)``,
       residual_num_tests),

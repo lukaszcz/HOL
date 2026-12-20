@@ -71,7 +71,6 @@ struct
   fun for_goal preserve_bound_arith opaque roots =
     let
       fun supported tm = Option.isSome (image_rule tm)
-      fun candidate tm = supported tm orelse numSyntax.is_numeral tm
 
       fun in_value_branch memo test tm =
         SmtPointerTable.memo memo tm (fn () =>
@@ -89,9 +88,29 @@ struct
         else []
 
       val has_arithmetic = in_value_branch (new_memo ()) supported
-      val has_candidate = in_value_branch (new_memo ()) candidate
       val active = List.exists (SmtResource.exists_dag
         (not o null o arguments has_arithmetic)) roots
+
+      (* An opaque argument can share an integer view with a premise,
+         even if the argument itself is not an arithmetic expression. *)
+      val cast_operands =
+        let
+          val operands = ref Term.empty_tmset
+          fun visit tm =
+            if intSyntax.is_injected tm then
+              operands := HOLset.add (!operands, intSyntax.dest_injected tm)
+            else ()
+        in
+          if active then List.app (SmtResource.app_dag visit) roots
+          else ();
+          !operands
+        end
+
+      fun candidate tm =
+        supported tm orelse numSyntax.is_numeral tm orelse
+        intSyntax.is_Num tm orelse HOLset.member (cast_operands, tm)
+
+      val has_candidate = in_value_branch (new_memo ()) candidate
 
       fun enclosing_vars bound tm =
         if null bound then [] else
@@ -111,8 +130,8 @@ struct
               in add (no, add (yes, found)) end
             else if candidate arg then
               let val enclosing = enclosing_vars bound arg in
-                if preserve_bound_arith andalso not (null enclosing) andalso
-                   supported arg then raise BoundArithmetic
+                if preserve_bound_arith andalso not (null enclosing) then
+                  if supported arg then raise BoundArithmetic else found
                 else (enclosing, arg) :: found
               end
             else found
@@ -206,9 +225,6 @@ struct
                       add_fact bound (Thm.SPEC operand integerTheory.INT_POS)
                         (add_fact bound (round_trip operand) found)
                   end
-                else if boolSyntax.is_cond tm then
-                  let val (_, yes, no) = boolSyntax.dest_cond tm
-                  in visit no (visit yes found) end
                 else if Term.is_comb tm then
                   visit (Term.rand tm) (visit (Term.rator tm) found)
                 else found
