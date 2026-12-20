@@ -2823,15 +2823,18 @@ local
     [opaque,
      ``!n m:num. m <= m + smt_range_num n``,
      ``smt_range_num = smt_range_peer ==> !n:num.
-       0 < 1 + &(smt_range_num n)``,
-     ``~(?i:int. 1 + &(smt_range_int i) < 1)``,
+       (0:int) < 1 + &(smt_range_num n)``,
+     ``~(?i:int. (1:int) + &(smt_range_int i) < 1)``,
      ``~(?i:int. i = 1 + &(smt_range_num n) /\ i < 1)``,
+     ``!(g:int->int) j n.
+       (!i:int. g i = &(smt_range_int i)) ==>
+       0 <= g j + &(smt_range_num n)``,
      ``!n:num. !x:int option.
        0 < (case x of NONE => 1 + &(smt_range_num n)
              | SOME j => 1 + &(smt_range_num n) + j * j)``,
      ``!n:num. !j:int.
        0 < (let x = j * j in x + 1 + &(smt_range_num n))``,
-     ``!n:num. 0 < 1 + &(smt_range_num (Num (&(smt_range_num n))))``]
+     ``!n:num. (0:int) < 1 + &(smt_range_num (Num (&(smt_range_num n))))``]
   fun run_oracle (name, configured, tac) =
     if not configured then () else
       expect_thm false name (introduce tac) opaque
