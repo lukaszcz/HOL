@@ -4051,8 +4051,43 @@ fun cascade_safe_simp policy ss =
   simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
     policy {safe = true} cascade_simp_config (remembering_simpset ss)
 
+(* A search simplifies the same goal at many of its nodes: every branch
+   that the same rule leaves with the same premises meets it again, and a
+   failed contradiction leaves [F] under the same assumptions over and
+   over.  The simplifier answers a goal the same way each time, so the
+   wrapper of one invocation keeps each goal's answer, and a failure as
+   well as a result. *)
+datatype simplified = Simplified of goal list * validation | Unchanged of exn
+
+fun goal_compare ((asl, w), (asl', w')) =
+  Lib.list_compare Term.compare (w :: asl, w' :: asl')
+
+fun remembered_simplification simplify =
+  let
+    val answers = ref (Redblackmap.mkDict goal_compare)
+    fun answer goal ctxt =
+      Simplified (simplify goal ctxt)
+      handle e as HOL_ERR _ => Unchanged e
+  in
+    fn goal => fn ctxt =>
+      let
+        val outcome =
+          case Redblackmap.peek (!answers, goal) of
+              SOME (context, outcome) =>
+                if Portable.pointer_eq (context, ctxt) then outcome
+                else answer goal ctxt
+            | NONE => answer goal ctxt
+        val _ = answers := Redblackmap.insert (!answers, goal, (ctxt, outcome))
+      in
+        case outcome of
+            Simplified result => result
+          | Unchanged e => raise e
+      end
+  end
+
 fun add_simp_wrapper_tactic simplify =
   let
+    val simplify = remembered_simplification simplify
     fun wrapper step =
       NTactical.NAPPEND
         (NTactical.NCHANGED
