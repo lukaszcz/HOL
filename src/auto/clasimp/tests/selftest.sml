@@ -4152,23 +4152,23 @@ val _ =
 
 (* Symmetry never reaches [force_spent_R b a] from [force_spent_R a c],
    and instantiating the symmetry rule has no end, so the search runs
-   until FORCE's own work budget is spent. *)
+   until the tactic's own work budget is spent. *)
 val _ =
   check
-    ("FORCE_TAC and CS_FORCE_TAC fail when their work budget is spent",
+    ("FORCE_TAC and FASTFORCE_TAC fail when their work budget is spent",
      fn () =>
        let
          val goal : Abbrev.goal =
            ([],
             ``(!x y : num. force_spent_R x y ==> force_spent_R y x) /\
               force_spent_R a c ==> force_spent_R (b : num) a``)
+         val cs = clasetLib.the_claset ()
+         val ss = clasimpLib.clasimp_ss ()
        in
          tactic_fails (clasimpLib.FORCE_TAC []) goal andalso
-         tactic_fails
-           (clasimpLib.CS_FORCE_TAC
-              (clasetLib.the_claset ())
-              (clasimpLib.clasimp_ss ()))
-           goal
+         tactic_fails (clasimpLib.CS_FORCE_TAC cs ss) goal andalso
+         tactic_fails (clasimpLib.FASTFORCE_TAC []) goal andalso
+         tactic_fails (clasimpLib.CS_FASTFORCE_TAC cs ss) goal
        end)
 
 val force_witness_goals : (string * tactic * Abbrev.goal) list =

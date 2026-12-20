@@ -229,7 +229,8 @@ sig
   val AUTO_TAC : thm list -> tactic
   val FORCE_TAC : thm list -> tactic
   (* FORCE_TAC and CLARSIMP_TAC charging the given budget instead of a
-     fresh one; exhausting it raises searchBudget.LimitReached. *)
+     fresh one; exhausting it raises searchBudget.LimitReached, where the
+     tactics that allocate their own budget fail. *)
   val FORCE_TAC_BUDGETED :
     searchBudget.budget -> thm list -> tactic
   val FASTFORCE_TAC : thm list -> tactic

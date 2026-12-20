@@ -5687,7 +5687,17 @@ fun callback_bound_rules ambient rules [] goal ctxt = (ambient,rules)
            witnessed= #witnessed additional @ #witnessed supplied}
       in (ambient,rules) end
 
-fun CS_of_with allocate safe_only body cs ss goal ctxt =
+(* A tactic that allocates the work budget it runs under, where Isabelle's
+   methods run without one, fails as any tactic does when the budget is
+   spent: spending it is the method failing to find a proof, and a
+   caller's TRY or ORELSE goes on.  The _BUDGETED entry points charge the
+   caller's budget, and its exhaustion is the caller's to see. *)
+fun failing_when_spent name tactic goal ctxt =
+  tactic goal ctxt
+  handle searchBudget.LimitReached _ =>
+    raise ERR name "work budget spent without a proof"
+
+fun CS_of_budget allocate safe_only body cs ss goal ctxt =
   let
     val consumer = if safe_only then clasetLib.SafeFacts
       else clasetLib.SearchFacts
@@ -5719,10 +5729,13 @@ fun CS_of_with allocate safe_only body cs ss goal ctxt =
                state cs environment goal ctxt end
   end
 
-fun CS_of safe_only body =
-  CS_of_with normalization_budget safe_only (fn _ => body)
+fun CS_of_with name allocate safe_only body cs ss =
+  failing_when_spent name (CS_of_budget allocate safe_only body cs ss)
 
-fun CS_AUTO_TAC bounds = CS_of false (auto_driver bounds)
+fun CS_of name safe_only body =
+  CS_of_with name normalization_budget safe_only (fn _ => body)
+
+fun CS_AUTO_TAC bounds = CS_of "CS_AUTO_TAC" false (auto_driver bounds)
 
 type force_slice =
   {candidates : int, applications : int, normalization : int}
@@ -5949,19 +5962,9 @@ fun force_driver name budget
     must_close name script
   end
 
-(* FORCE allocates the work budget it runs under, where Isabelle's force
-   runs without one: spending it is the search failing to find a proof,
-   so it fails as any tactic does, and a caller's TRY or ORELSE goes on.
-   The _BUDGETED entry points charge the caller's budget, and its
-   exhaustion is the caller's to see. *)
-fun failing_when_spent name tactic goal ctxt =
-  tactic goal ctxt
-  handle searchBudget.LimitReached _ =>
-    raise ERR name "work budget spent without a proof"
-
 fun CS_FORCE_TAC cs ss =
-  failing_when_spent "CS_FORCE_TAC"
-    (CS_of_with force_budget false (force_driver "CS_FORCE_TAC") cs ss)
+  CS_of_with "CS_FORCE_TAC" force_budget false
+    (force_driver "CS_FORCE_TAC") cs ss
 
 (* [engine] succeeds only by closing the goal. *)
 fun search_driver name engine
@@ -5983,11 +5986,14 @@ val simp_search =
 val (fast_search, slow_search, best_search) = simp_search
 
 val CS_FASTFORCE_TAC =
-  CS_of false (search_driver "CS_FASTFORCE_TAC" fast_search)
+  CS_of "CS_FASTFORCE_TAC" false
+    (search_driver "CS_FASTFORCE_TAC" fast_search)
 val CS_SLOWSIMP_TAC =
-  CS_of false (search_driver "CS_SLOWSIMP_TAC" slow_search)
+  CS_of "CS_SLOWSIMP_TAC" false
+    (search_driver "CS_SLOWSIMP_TAC" slow_search)
 val CS_BESTSIMP_TAC =
-  CS_of false (search_driver "CS_BESTSIMP_TAC" best_search)
+  CS_of "CS_BESTSIMP_TAC" false
+    (search_driver "CS_BESTSIMP_TAC" best_search)
 
 fun clarsimp_driver
       ({safe_simplify,add_safe_simp,...} : simplification_driver) cs =
@@ -6007,7 +6013,7 @@ fun clarsimp_driver
     Tactical.CHANGED_TAC script
   end
 
-val CS_CLARSIMP_TAC = CS_of true clarsimp_driver
+val CS_CLARSIMP_TAC = CS_of "CS_CLARSIMP_TAC" true clarsimp_driver
 
 fun auto_bound bounds viewed state =
   auto_driver bounds (bound_simplification_driver viewed state)
@@ -6063,41 +6069,45 @@ fun public_bound_using_budgeted budget consumer body theorems
         theorems goal ctxt
   in (goals,restore_normalized_target budget target validation) end
 
-fun public_bound_using_with allocate consumer make_body arguments goal ctxt =
-  let val budget = allocate ()
-  in public_bound_using_budgeted budget consumer (make_body budget)
-       arguments goal ctxt end
+fun public_bound_using_with name allocate consumer make_body arguments =
+  failing_when_spent name
+    (fn goal => fn ctxt =>
+       let val budget = allocate ()
+       in public_bound_using_budgeted budget consumer (make_body budget)
+            arguments goal ctxt end)
 
-fun public_bound_using consumer body =
-  public_bound_using_with normalization_budget consumer (fn _ => body)
+fun public_bound_using name consumer body =
+  public_bound_using_with name normalization_budget consumer (fn _ => body)
 
-fun AUTO_DEPTH_TAC bounds =
-  public_bound_using clasetLib.SearchFacts
+fun auto_depth name bounds =
+  public_bound_using name clasetLib.SearchFacts
     (deferred_bound_driver (auto_bound bounds))
 
+val AUTO_DEPTH_TAC = auto_depth "AUTO_DEPTH_TAC"
+
 fun AUTO_TAC theorems =
-  AUTO_DEPTH_TAC {blast=4,depth=2} theorems
+  auto_depth "AUTO_TAC" {blast=4,depth=2} theorems
 
 fun FORCE_TAC theorems =
-  failing_when_spent "FORCE_TAC"
-    (public_bound_using_with force_budget clasetLib.SearchFacts
-      (fn budget => deferred_bound_driver (force_bound budget)) theorems)
+  public_bound_using_with "FORCE_TAC" force_budget clasetLib.SearchFacts
+    (fn budget => deferred_bound_driver (force_bound budget)) theorems
 
 fun FORCE_TAC_BUDGETED budget =
   public_bound_using_budgeted budget clasetLib.SearchFacts
     (deferred_bound_driver (force_bound budget))
 
 val FASTFORCE_TAC =
-  public_bound_using clasetLib.SearchFacts
+  public_bound_using "FASTFORCE_TAC" clasetLib.SearchFacts
     (deferred_bound_driver fastforce_bound)
 val SLOWSIMP_TAC =
-  public_bound_using clasetLib.SearchFacts
+  public_bound_using "SLOWSIMP_TAC" clasetLib.SearchFacts
     (deferred_bound_driver slowsimp_bound)
 val BESTSIMP_TAC =
-  public_bound_using clasetLib.SearchFacts
+  public_bound_using "BESTSIMP_TAC" clasetLib.SearchFacts
     (deferred_bound_driver bestsimp_bound)
 val CLARSIMP_TAC =
-  public_bound_using clasetLib.SafeFacts (deferred_bound_driver clarsimp_bound)
+  public_bound_using "CLARSIMP_TAC" clasetLib.SafeFacts
+    (deferred_bound_driver clarsimp_bound)
 
 fun CLARSIMP_TAC_BUDGETED budget =
   public_bound_using_budgeted budget clasetLib.SafeFacts

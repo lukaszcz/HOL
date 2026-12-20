@@ -24,7 +24,8 @@ assumptions or, if implications, used as unsafe destruction rules. See
 
 ### Failure
 
-Fails unless the search solves the goal; it may diverge instead. Also fails
+Fails unless the search solves the goal, including when the call's work
+budget is spent first; it may diverge instead. Also fails
 if a marked rule is ill-formed or `thms` contains a marker the clasimp
 tactics do not accept.
 

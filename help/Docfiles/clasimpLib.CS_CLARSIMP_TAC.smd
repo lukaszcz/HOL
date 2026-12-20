@@ -17,7 +17,8 @@ takes no theorem list.
 
 ### Failure
 
-Fails if the call leaves the goal unchanged.
+Fails if the call leaves the goal unchanged, or if the call's work
+budget is spent before it finishes.
 
 ### Example
 
