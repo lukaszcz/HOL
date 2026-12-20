@@ -95,19 +95,6 @@ val over_budget_with_no_residual =
      ^ "without leaving a residual (LimitReached Normalization)")
     ["list_L6138_map_sorted_distinct_set_unique"]
 
-(* src/HOL/List.thy:6761 @ f7e02b7e. *)
-val a_class_parameter_only_a_condition_binds =
-  classified_on "2026-12-17" "a class parameter only a condition binds"
-    ("the cited [strict_sorted_equal] is stated as Isabelle states "
-     ^ "it and is supplied, and the residual is that lemma itself.  "
-     ^ "Its order [le] is a variable only the condition binds, where "
-     ^ "Isabelle's [<] is the class constant, so the simplifier's "
-     ^ "[simp_argument_can_fire] drops it, and the witness subgoaler "
-     ^ "matches the condition against whole context theorems and "
-     ^ "never splits the goal's conjunctive antecedent (engine gap "
-     ^ "E2, 2026-12-17)")
-    ["list_L6761_anon_L6761"]
-
 (* src/HOL/List.thy:6669 @ f7e02b7e.  The method's one fact,
    [fold_insort_key.remove], is translated and the locale's simp facts
    are ambient.  Checked 2026-12-19: with the SET_EQ_EMPTY_AUTO pair
@@ -309,7 +296,6 @@ val execution : benchLib.shortfall list =
   transpose_column_lengths @
   list_set_of_a_map @
   over_budget_with_no_residual @
-  a_class_parameter_only_a_condition_binds @
   a_variable_only_a_condition_binds @
   the_minimums_simp_facts @
   the_codomain_the_source_predicate_has_not @
