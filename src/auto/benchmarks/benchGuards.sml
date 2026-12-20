@@ -367,7 +367,12 @@ val waivers : waiver list =
       "List.thy:6761 @ f7e02b7e is [by (simp add: Uniq_def " ^
       "strict_sorted_equal)], and the cited [strict_sorted_equal] " ^
       "(List.thy:6737 @ f7e02b7e) is translated as Isabelle states " ^
-      "it; the source proof is this one step"},
+      "it; the source proof is this one step.  simp closes it by " ^
+      "reading the order [le], the translation of the class " ^
+      "parameter, off a conjunct of the goal's antecedent, where " ^
+      "Isabelle's [<] is the class constant and needs no witness; " ^
+      "Isabelle's solvers see whole premises only, so this step is " ^
+      "stronger than Isabelle's"},
    {id = "map_L877_map_le_refl",
     claim =
       recognised "parityTranslation$source_map_le_def" "REWRITE_TAC"
