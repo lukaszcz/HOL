@@ -3569,9 +3569,40 @@ val remove_iff =
    than its name.  A conditional equation between variables whose conditions
    the two sides do determine -- [LIST_EQ] is one -- carries no existential
    and keeps its rewrite, and so does an argument that prepares to several
-   rewrites of which any is usable. *)
+   rewrites of which any is usable.  So does one each of whose condition
+   variables shares a conjunct of the condition with a side of the
+   equation, and whose condition holds no equation it matches: the match
+   names that side, and matching that conjunct against the context then
+   names the variable, as Isabelle's unifier does.
+   [strict_sorted_equal] at an order parameter is one:
+   [(?le. WeakLinearOrder le /\ SORTED le xs /\ ...) ==> (ys = xs <=> T)]
+   finds [le] where an assumption states [SORTED le xs].  [inj_onD]'s
+   [t] shares its only conjunct, [INJ f s t], with neither side, and its
+   [f x = f y] is an equation the rule matches. *)
 val undetermined_dest_spec : clasetLib.rulespec =
   {kind = clasetRules.Dest, safe = false, prio = NONE}
+
+(* Whether each variable of an existential condition occurs in a conjunct
+   of its body with a side of the equation [pattern], and [pattern]
+   matches no equation of the condition.  A rule that matches its own
+   condition fires again while that condition is discharged, at every
+   equation the discharge meets. *)
+fun condition_pinned condition pattern =
+  let
+    val (left, right) = boolSyntax.dest_eq pattern
+    val (variables, body) = boolSyntax.strip_exists condition
+    val conjuncts = boolSyntax.strip_conj body
+    fun pinned variable =
+      List.exists
+        (fn conjunct =>
+           Term.free_in variable conjunct andalso
+           (Term.free_in left conjunct orelse Term.free_in right conjunct))
+        conjuncts
+  in
+    List.all pinned variables andalso
+    not (Lib.can (HolKernel.find_term (Lib.can (Term.match_term pattern)))
+           body)
+  end
 
 fun rewrites_every_equation rule =
   let
@@ -3584,7 +3615,10 @@ fun rewrites_every_equation rule =
          SOME (pattern, value) =>
            aconv value boolSyntax.T andalso
            (case Lib.total boolSyntax.dest_eq pattern of
-                SOME (left, right) => is_var left andalso is_var right
+                SOME (left, right) =>
+                  is_var left andalso is_var right andalso
+                  not (condition_pinned
+                         (fst (boolSyntax.dest_imp conclusion)) pattern)
               | NONE => false)
        | NONE => false)
   end

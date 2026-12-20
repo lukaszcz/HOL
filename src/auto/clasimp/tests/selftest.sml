@@ -1044,6 +1044,24 @@ val _ =
          ([``P:bool``], ``(xs:'a list) = ys``)))
        handle searchBudget.LimitReached _ => false)
 
+(* [pinned_rule]'s condition is [?s. pin_same s /\ x IN s /\ y IN s]: s
+   shares a conjunct with a side of [x = y], so matching that conjunct
+   against the context names it, and the rule stays a rewrite. *)
+local
+  val pin_same_def =
+    new_definition ("pin_same_def",
+      ``pin_same (s:'a set) <=> !x y. x IN s /\ y IN s ==> x = y``)
+  val pinned_rule =
+    Tactical.prove
+      (``!s (x:'a) y. pin_same s /\ x IN s /\ y IN s ==> x = y``,
+       metisLib.METIS_TAC [pin_same_def])
+in
+val _ =
+  check
+    ("a rule whose condition variables the match pins can fire",
+     fn () => clasimpLib.simp_argument_can_fire pinned_rule)
+end
+
 val _ =
   check
     ("eta-short applications alone do not trigger witness matching",
