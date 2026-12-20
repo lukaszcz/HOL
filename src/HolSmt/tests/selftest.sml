@@ -405,6 +405,12 @@ in
     (``!n m:num. m <= residual_nat_uf n ==>
        residual_nat_uf (residual_nat_uf n - m + m) =
        residual_nat_uf (residual_nat_uf n)``, residual_num_tests),
+    (``!n:num. residual_nat_uf n < 2 ==>
+       residual_nat_uf (residual_nat_uf n DIV 2) = residual_nat_uf 0``,
+      residual_num_tests),
+    (``!i:int. !m:num. m <= Num i ==>
+       residual_nat_uf (Num i - m + m) = residual_nat_uf (Num i)``,
+      residual_num_tests),
     (``!s:string. !n m:num. STRLEN s = n ==>
        residual_nat_uf (STRLEN s + m) = residual_nat_uf (n + m)``,
       residual_num_tests),

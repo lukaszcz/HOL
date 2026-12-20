@@ -749,7 +749,9 @@ applications can still take natural-valued arguments. For residual
 addition, subtraction, multiplication, division and modulus in those
 positions, preprocessing supplies a proved equality to `Num` of the
 corresponding integer expression. The original arguments remain available
-for congruence with other occurrences. The same transfer covers squares
+for congruence with other occurrences. The image facts link `Num`
+operands to their absolute-value images and give any remaining casts
+the nonnegative range of naturals. The same transfer covers squares
 and cubes exposed by simplification, arithmetic in natural conditional
 arguments, and literals at those positions in an active goal. It preserves
 saturated subtraction and the HOL zero-divisor cases. The cvc5 path retains

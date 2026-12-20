@@ -167,8 +167,32 @@ struct
               else (HOLset.add (seen, key), closed :: facts)
             end
 
+          fun add_image bound arg eq found =
+            add_fact bound
+              (Thm.TRANS (round_trip arg) (Thm.AP_TERM intSyntax.Num_tm eq))
+              found
+
+          (* The conversion removes casts of Num operands from the image.
+             Relate those operands to the image before looking for casts
+             that remain. *)
+          fun add_num_images bound arg facts =
+            let
+              val seen = new_memo ()
+              fun visit (tm, found) =
+                if not (SmtPointerTable.mark seen tm) then found
+                else if intSyntax.is_Num tm then
+                  add_image bound tm (image tm) found
+                else if num_cond tm then
+                  let val (_, yes, no) = boolSyntax.dest_cond tm
+                  in visit (no, visit (yes, found)) end
+                else if supported tm then
+                  List.foldl visit found (#2 (boolSyntax.strip_comb tm))
+                else found
+            in visit (arg, facts) end
+
           (* A remaining cast is an integer view of a natural term also
-             present in the original goal. Connect the two views. *)
+             present in the original goal. Connect the two views and
+             record the range of the integer view. *)
           fun add_leaf_facts bound rhs facts =
             let
               val seen = new_memo ()
@@ -178,7 +202,9 @@ struct
                   let val operand = intSyntax.dest_injected tm
                   in
                     if numSyntax.is_numeral operand then found
-                    else add_fact bound (round_trip operand) found
+                    else
+                      add_fact bound (Thm.SPEC operand integerTheory.INT_POS)
+                        (add_fact bound (round_trip operand) found)
                   end
                 else if boolSyntax.is_cond tm then
                   let val (_, yes, no) = boolSyntax.dest_cond tm
@@ -191,9 +217,7 @@ struct
           fun add_argument ((bound, arg), found) =
             let
               val eq = image arg
-              val view = Thm.TRANS (round_trip arg)
-                (Thm.AP_TERM intSyntax.Num_tm eq)
-              val found = add_fact bound view found
+              val found = add_num_images bound arg (add_image bound arg eq found)
             in add_leaf_facts bound (boolSyntax.rhs (Thm.concl eq)) found end
 
           val (_, facts) =
