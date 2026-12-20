@@ -412,9 +412,27 @@ fun through_aliases ({name, theorem} : benchLib.named_thm) =
    theorem =
      Rewrite.PURE_REWRITE_RULE (map #theorem alias_definitions) theorem}
 
+(* Class instances.  Isabelle's unification discharges a sort
+   constraint at a type the class has an instance for, in every method;
+   the translation makes the constraint a premise, so an instance is the
+   premise at that type, carried as a rewrite that settles it.  The
+   order classes' instances at the types the corpus orders are [nat]
+   (Nat.thy:388) and [int] (Int.thy:84), whose <= and < render the two
+   premises.  An [iff] would hand the claset the same four facts too:
+   no goal's outcome differs, and the heaviest goals took 2-3% longer
+   preparing the extra rules. *)
+val class_instances =
+  map
+    (fn name =>
+      {name = "parityTranslation$" ^ name,
+       theorem = DB.fetch "parityTranslation" name})
+    ["source_num_weak_linear_order", "source_num_strong_linear_order",
+     "source_int_weak_linear_order", "source_int_strong_linear_order"]
+
 val ambient_lemmas =
   map through_aliases
-    (sorted_wrt_correspondence :: class_inclusions @ declared_results)
+    (sorted_wrt_correspondence :: class_inclusions @ class_instances @
+     declared_results)
 
 val _ =
   benchLib.set_class_facts
@@ -554,7 +572,15 @@ val _ = benchLib.set_ambient_citations arguments
    definition's line [benchIsabelleAmbient] records already, and an
    argument the tables do not cover raises there. *)
 val declaration_sites =
-  [("parityTranslation$source_card_lessThan",
+  [("parityTranslation$source_num_weak_linear_order",
+    "src/HOL/Nat.thy:388"),
+   ("parityTranslation$source_num_strong_linear_order",
+    "src/HOL/Nat.thy:388"),
+   ("parityTranslation$source_int_weak_linear_order",
+    "src/HOL/Int.thy:84"),
+   ("parityTranslation$source_int_strong_linear_order",
+    "src/HOL/Int.thy:84"),
+   ("parityTranslation$source_card_lessThan",
     "src/HOL/Set_Interval.thy:1461"),
    ("parityTranslation$source_card_atMost",
     "src/HOL/Set_Interval.thy:1464"),

@@ -51,14 +51,20 @@ val classified = classified_on "2026-08-28"
    discharges [sorted_iff_nth_mono]'s [linorder] constraint at [nat]
    (instance at Nat.thy:388), and its simp then discharges [nth_map]'s
    condition [length T - Suc i < length T] by linear arithmetic over the
-   atom [length T]. *)
+   atom [length T]: [diff_less] (Nat.thy:2122) is conditional, so the
+   atom survives it.  HOL4's SUB_RIGHT_LESS rewrites the condition
+   unconditionally to [0 < length T], which the [iff] reading makes
+   [T <> []].  Past that, the cited CARD_SUBSET nests its second
+   quantifier under the first premise, and the claset takes the nested
+   statement for the rule's conclusion where [card_mono]
+   (Finite_Set.thy:1798) has two premises. *)
 val transpose_column_lengths =
   classified_on "2026-12-20" "transpose column lengths"
-    ("no step applies: the cited [source_sorted_iff_nth_mono] needs "
-     ^ "[WeakLinearOrder ($<= : num -> num -> bool)], and the ambient "
-     ^ "context carries no class instance; with one, the residual "
+    ("the cited [source_sorted_iff_nth_mono] applies through the "
+     ^ "ambient [nat] instance of [linorder], and the residual "
      ^ "compares two entries of [MAP LENGTH T] whose EL_MAP condition "
-     ^ "the [iff] reading of [0 < LENGTH T] has turned into [T <> []]")
+     ^ "HOL4's SUB_RIGHT_LESS and the [iff] reading of [0 < LENGTH T] "
+     ^ "have turned into [T <> []]")
     ["list_L6453_sorted_transpose"]
 
 (* src/HOL/List.thy:8673 @ f7e02b7e.  Isabelle's simp takes both sides

@@ -24,7 +24,8 @@ sig
 
   (* The whole ambient context as recipe arguments:
      [ambient_definitions], the correspondence [source_sorted_wrt_bridge],
-     the subclass inclusions and [declared_results], then
+     the subclass inclusions, the class instances and [declared_results],
+     then
      [declared_rules] and the class rules: the class facts, what Isabelle
      holds about a type class, are stated on the structure the
      translation makes the class's premise (see benchAmbient.sml).  The

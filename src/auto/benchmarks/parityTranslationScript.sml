@@ -2842,6 +2842,9 @@ Proof
   >> simp[]
 QED
 
+(* src/HOL/Nat.thy:388 and src/HOL/Int.thy:84 @ f7e02b7e: [nat] and
+   [int] are instances of [linorder], whose <= and < the translation
+   renders as a WeakLinearOrder and a StrongLinearOrder. *)
 Theorem source_num_weak_linear_order:
   relation$WeakLinearOrder ($<= : num -> num -> bool)
 Proof
@@ -2861,6 +2864,27 @@ Proof
        relationTheory.reflexive_def,
        relationTheory.transitive_def,
        relationTheory.antisymmetric_def,
+       relationTheory.trichotomous]
+  >> intLib.ARITH_TAC
+QED
+
+Theorem source_num_strong_linear_order:
+  relation$StrongLinearOrder ($< : num -> num -> bool)
+Proof
+  simp[relationTheory.StrongLinearOrder,
+       relationTheory.StrongOrder,
+       relationTheory.irreflexive_def,
+       relationTheory.transitive_def,
+       relationTheory.trichotomous]
+QED
+
+Theorem source_int_strong_linear_order:
+  relation$StrongLinearOrder ($< : int -> int -> bool)
+Proof
+  simp[relationTheory.StrongLinearOrder,
+       relationTheory.StrongOrder,
+       relationTheory.irreflexive_def,
+       relationTheory.transitive_def,
        relationTheory.trichotomous]
   >> intLib.ARITH_TAC
 QED
