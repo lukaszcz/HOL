@@ -2147,21 +2147,28 @@ local
 
   fun query_subterms roots = List.concat (List.map Library.subterms roots)
 
-  fun query_collection_closure dialect roots inventory =
+  fun close_query_collection roots inventory operations collect =
     let
       val closure : Term.term SmtLib_CollectionMarkers.closure_operations =
         {compare=Term.compare,share_symbol=collection_symbol,
          let_body=fn term => #2 (dest_carrier_let term)}
-      fun close operations collect =
-        case List.foldl (fn (term,acc) => collect term acc) [] roots of
-          [] => ([],[])
-        | seeds => SmtLib_CollectionMarkers.close_indexed
-            operations closure (fn Feedback.HOL_ERR _ => true | _ => false)
-            (Susp.force inventory) seeds
-      val sets = close set_marker_operations collect_native_set_terms
-      val bag_ops = bag_marker_operations dialect
-      val bags = close bag_ops (collect_bag_markers bag_ops)
-    in (sets,bags) end
+    in
+      case List.foldl (fn (term,acc) => collect term acc) [] roots of
+        [] => ([],[])
+      | seeds => SmtLib_CollectionMarkers.close_indexed
+          operations closure (fn Feedback.HOL_ERR _ => true | _ => false)
+          (Susp.force inventory) seeds
+    end
+
+  fun query_bag_closure dialect roots inventory =
+    let val operations = bag_marker_operations dialect
+    in close_query_collection roots inventory operations
+         (collect_bag_markers operations) end
+
+  fun query_collection_closure dialect roots inventory =
+    (close_query_collection roots inventory set_marker_operations
+       collect_native_set_terms,
+     query_bag_closure dialect roots inventory)
 
   (* One grammar serves the ordinary emitter and authenticated graph
      carriers. Primitive syntax callbacks retain the Term adapter's exact
@@ -9547,13 +9554,38 @@ end
            List.exists (same_const head) indexed_or_coercion_heads) andalso
       collection_symbol head
   in
-    fun RESIDUAL_NUM_TAC preserve_bound_arith (g as (asms, concl)) =
+    fun RESIDUAL_NUM_TAC preserve_bound_arith dialect (g as (asms, concl)) =
       if goal_entangles_num_and_word g then Tactical.ALL_TAC g
       else
-        Tactical.MAP_EVERY
-          (Tactic.ASSUME_TAC o Conv.CONV_RULE HOL_STRING_TO_SMT_CONV)
-          (SmtLib_ResidualNum.for_goal preserve_bound_arith
-             opaque_application (asms, concl)) g
+        let
+          val roots = concl :: asms
+          val bags = Susp.delay (fn () =>
+            let
+              val inventory = Susp.delay (fn () => query_subterms roots)
+              val (terms, _) = query_bag_closure dialect roots inventory
+            in HOLset.addList (Term.empty_tmset, terms) end)
+          fun bag_count tm =
+            if Term.is_comb tm then
+              let
+                val (head, args) = boolSyntax.strip_comb tm
+                val function = Term.rator tm
+              in
+                Option.isSome
+                  ((#bag_count_application term_collection_recognizers)
+                    head args) orelse
+                (is_bag_type function andalso
+                 (HOLset.member (Susp.force bags, function) orelse
+                  (dialect = Standard27 andalso
+                   is_parsed_bag_literal function)))
+              end
+            else false
+        in
+          Tactical.MAP_EVERY
+            (Tactic.ASSUME_TAC o Conv.CONV_RULE HOL_STRING_TO_SMT_CONV)
+            (SmtLib_ResidualNum.for_goal
+               {preserve_bound_arith = preserve_bound_arith,
+                opaque = opaque_application, bag_count = bag_count} g) g
+        end
   end
 
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
@@ -9644,6 +9676,7 @@ end
     HOL_STRING_TO_SMT_TAC THEN
     DATATYPE_TO_SMT_TAC THEN
     RESIDUAL_NUM_TAC preserve_bound_arith
+      (if preserve_native_bags then Standard27 else Z3LambdaArray)
   end
 
   fun SIMP_TAC simp_let =

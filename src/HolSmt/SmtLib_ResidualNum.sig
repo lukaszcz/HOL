@@ -3,7 +3,10 @@
 signature SmtLib_ResidualNum =
 sig
   (* Prove integer-image equalities for arithmetic in opaque arguments.
-     The first argument preserves cvc5's bound-dependent encoding. *)
-  val for_goal : bool -> (Term.term * Term.term list -> bool) ->
-                 Term.term list * Term.term -> Thm.thm list
+     Bag counts already have an integer representation in the solver. *)
+  val for_goal :
+    {preserve_bound_arith : bool,
+     opaque : Term.term * Term.term list -> bool,
+     bag_count : Term.term -> bool} ->
+    Term.term list * Term.term -> Thm.thm list
 end

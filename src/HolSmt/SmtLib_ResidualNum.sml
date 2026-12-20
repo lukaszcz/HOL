@@ -74,7 +74,7 @@ struct
 
   exception BoundArithmetic
 
-  fun for_goal preserve_bound_arith opaque (asms, concl) =
+  fun for_goal {preserve_bound_arith, opaque, bag_count} (asms, concl) =
     let
       val roots = concl :: asms
       fun supported tm = Option.isSome (image_rule tm)
@@ -121,7 +121,8 @@ struct
 
       fun candidate tm =
         supported tm orelse numSyntax.is_numeral tm orelse
-        intSyntax.is_Num tm orelse HOLset.member (cast_operands, tm)
+        intSyntax.is_Num tm orelse
+        (HOLset.member (cast_operands, tm) andalso not (bag_count tm))
 
       val has_candidate = in_value_branch (new_memo ()) candidate
 
@@ -257,9 +258,14 @@ struct
                            not (null (enclosing_vars local_bound operand)) then
                           found
                         else
-                          add_fact bound
-                            (Thm.SPEC operand integerTheory.INT_POS)
-                            (add_fact bound (round_trip operand) found)
+                          let
+                            val found =
+                              if bag_count operand then found
+                              else add_fact bound (round_trip operand) found
+                          in
+                            add_fact bound
+                              (Thm.SPEC operand integerTheory.INT_POS) found
+                          end
                       end
                     else if Term.is_abs tm then
                       let val (v, body) = Term.dest_abs tm
