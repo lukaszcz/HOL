@@ -5974,9 +5974,7 @@ fun supplied_view_fixture () =
         val marker_views = derive table marked
         val markers = ListPair.allEq same_theorem
           (controls,clasimpLib.supplied_rule_controls marked) andalso
-          ListPair.allEq same_theorem
-            ([original,once],clasimpLib.supplied_rule_originals marked)
-          andalso length (entries marker_views) = 2
+          length (entries marker_views) = 2
         exception SuppliedContext of thm list
         val primed = ref ([] : thm list list)
         val decision = Traverse.CONTEXT_REDUCER

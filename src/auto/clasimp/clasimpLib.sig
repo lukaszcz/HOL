@@ -152,7 +152,6 @@ sig
   val prepare_supplied_rules : simpLib.simpset -> thm list ->
     supplied_rule_binding
   val supplied_rule_controls : supplied_rule_binding -> thm list
-  val supplied_rule_originals : supplied_rule_binding -> thm list
   (* The abstraction policy of the compiled originals' positions and
      those of the given ambient set; never recompiles the arguments. *)
   val supplied_rule_policy : (unit -> unit) -> simpLib.simpset ->

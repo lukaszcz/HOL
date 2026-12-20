@@ -2478,7 +2478,6 @@ fun prepare_supplied_rules ss arguments =
   end
 
 fun supplied_rule_controls (SuppliedRuleBinding data) = #controls data
-fun supplied_rule_originals (SuppliedRuleBinding data) = #originals data
 fun supplied_rules_empty (SuppliedRuleBinding data) =
   null (#originals data) andalso null (#witnessed data)
 fun supplied_rule_policy charge ss (SuppliedRuleBinding data) =
