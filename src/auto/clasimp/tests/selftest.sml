@@ -1129,6 +1129,19 @@ val _ =
        tactic_fails (clasimpLib.CLARSIMP_TAC [])
          ([], ``let v = (x : num) + y in (f v v : bool)``))
 
+(* Isabelle reads [n + 1], [1 + n], [n + 2] and [2 + n] at nat as
+   successors (One_nat_def, add_Suc_right, add_Suc, add_2_eq_Suc'), so a
+   fact with one spelling meets a goal with the other. *)
+val _ =
+  check
+    ("a successor written as a sum meets SUC",
+     fn () =>
+       valid_closes (clasimpLib.CLARSIMP_TAC [])
+         ([], ``EL ((1 + i) MOD LENGTH (xs : 'a list)) xs =
+                EL (SUC i MOD LENGTH xs) xs``) andalso
+       valid_closes (clasimpLib.CLARSIMP_TAC [])
+         ([``!n : num. P (n + 2) : bool``], ``P (SUC (SUC m)) : bool``))
+
 (* Isabelle turns an assumption rule round when its left-hand side
    occurs in its condition: [m1 k] here rewrites to nothing, and [m2 k]
    and [m3 k] rewrite towards [m1 k], whose value an assumption gives. *)

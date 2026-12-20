@@ -796,6 +796,54 @@ in
        dprocs = [], convs = [], rewrs = [], filter = SOME orient}
 end
 
+(* A successor written as an addition.  At nat Isabelle rewrites [n + 1]
+   and [1 + n] to [Suc n] -- [One_nat_def] (Nat.thy:261) turns the 1 into
+   [Suc 0], and [add_Suc_right] (Nat.thy:223) or [add_Suc] with the
+   neutral laws take the Suc outside -- and [n + 2] and [2 + n] to
+   [Suc (Suc n)] ([add_2_eq_Suc'], [add_2_eq_Suc], Num.thy:1174-1177), so
+   a fact stated with one spelling meets a goal written with the other.
+   HOL4 keeps both standing.  The numeral 1 alone is left as it is:
+   rewriting it to [SUC 0] would fight the numeral evaluation that folds
+   [SUC 0] back, and the sums the rules reach are the same either way.  A
+   numeral summand is left to that evaluation too. *)
+local
+  fun successor_conv rule summand term =
+    let val operand = summand term
+    in
+      if numSyntax.is_numeral operand then raise Conv.UNCHANGED
+      else Thm.SPEC operand rule
+    end
+  fun entry (name, key, rule, summand) =
+    {name = name, trace = 2, key = SOME ([], key),
+     conv = K (K (successor_conv rule summand))}
+  val n = mk_var ("n", numSyntax.num)
+  fun sum (left, right) =
+    numSyntax.mk_plus (left, right)
+  val (one, two) = (numSyntax.term_of_int 1, numSyntax.term_of_int 2)
+  val (first, second) =
+    (fst o numSyntax.dest_plus, snd o numSyntax.dest_plus)
+  val add_two =
+    prove (``!n. n + 2 = SUC (SUC n)``,
+           Rewrite.REWRITE_TAC
+             [arithmeticTheory.TWO, arithmeticTheory.ONE,
+              arithmeticTheory.ADD_CLAUSES])
+in
+  val successor_ss =
+    simpLib.SSFRAG
+      {name = SOME "SUCCESSOR", ac = [], congs = [], dprocs = [],
+       filter = NONE, rewrs = [],
+       convs =
+         map entry
+           [("add_Suc_right", sum (n, one),
+             Conv.GSYM arithmeticTheory.ADD1, first),
+            ("add_Suc", sum (one, n),
+             Conv.GSYM arithmeticTheory.SUC_ONE_ADD, second),
+            ("add_2_eq_Suc'", sum (n, two), add_two, first),
+            ("add_2_eq_Suc", sum (two, n),
+             Rewrite.ONCE_REWRITE_RULE [arithmeticTheory.ADD_COMM] add_two,
+             second)]}
+end
+
 (* Isabelle's [let_simp] simproc (src/HOL/HOL.thy) unfolds a [let] whose
    bound value is a variable or a constant, whose body is no abstraction
    -- a paired [let] is one, its body a [case_prod] -- or whose bound
@@ -868,6 +916,10 @@ fun clasimp_core ss =
      variant of each SUC rule as it enters, which leaves HOL4's normal
      form alone. *)
   |> (fn ss' => simpLib.++ (ss', numSimps.SUC_FILTER_ss))
+  (* A sum that is a successor is the one place this cannot be done from
+     HOL4's side: Isabelle's rules rewrite it, so the layer does too
+     ([successor_ss]). *)
+  |> (fn ss' => simpLib.++ (ss', successor_ss))
   (* The same mismatch again, and this one HOL4's normal form cannot be
      left alone through.  Isabelle's [append_assoc] is a simp rule that
      reads into the right-nested form and its [append_Cons] keeps a cons
