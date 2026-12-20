@@ -62,4 +62,21 @@ fun bounded_memo n same compute =
           | _ => recompute key
     end
 
+fun answer_tables n same =
+  bounded_memo n same (fn _ => ref Termtab.empty)
+
+fun same_statements recorded context =
+  Lib.list_eq
+    (fn left => fn right =>
+      Portable.pointer_eq (left, right) orelse
+      Term.aconv (Thm.concl left) (Thm.concl right))
+    recorded context
+
+fun within_hypotheses context theorem =
+  HOLset.isEmpty (Thm.hypset theorem) orelse
+  HOLset.isSubset
+    (Thm.hypset theorem,
+     List.foldl (fn (premise, set) => HOLset.union (Thm.hypset premise, set))
+       Term.empty_tmset context)
+
 end

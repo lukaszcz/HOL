@@ -702,6 +702,61 @@ val _ =
          same_goals other arithmetic andalso other_used = arithmetic_used
        end)
 
+(* The simplifier proves a rewrite's side condition by simplifying it,
+   and a search simplifies its goal afresh at each step.  A condition
+   already answered under the same assumptions is not simplified again,
+   so a search that finds nothing but simplification to do asks about a
+   condition as often as one CLARSIMP does.  remembered_c remembered_a
+   stays open. *)
+val remembered_c_def =
+  new_definition ("remembered_c_def", ``remembered_c (x:'a) = (x = x)``)
+val remembered_f_def =
+  new_definition
+    ("remembered_f_def",
+     ``remembered_f (x:'a) (y:'a) = if remembered_c x then x else y``)
+
+val _ =
+  check
+    ("a search asks about a side condition as often as one CLARSIMP",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x y. remembered_c x ==> (remembered_f x y = x)``,
+              Tactical.EVERY
+                [Tactic.GEN_TAC, Tactic.GEN_TAC, Tactic.DISCH_TAC,
+                 Rewrite.ASM_REWRITE_TAC [remembered_f_def]])
+         val asked = ref 0
+         fun count _ _ _ = (asked := !asked + 1; raise Conv.UNCHANGED)
+         val counting =
+           simpLib.SSFRAG
+             {name = SOME "remembered_count",
+              convs = [{name = "remembered_count", trace = 2,
+                        key = SOME ([], ``remembered_c (x:'a)``),
+                        conv = count}],
+              rewrs = [], congs = [], filter = NONE, ac = [], dprocs = []}
+         val ss =
+           simpLib.++
+             (simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites [rule]),
+              counting)
+         val goal =
+           ([``remembered_p (remembered_a:'a) : bool``],
+            ``remembered_q (remembered_f remembered_a (remembered_b:'a))
+              : bool``)
+         fun asked_by tactic =
+           (asked := 0;
+            (ignore
+               (Tactical.VALID (tactic (clasetLib.the_claset ()) ss) goal)
+             handle HOL_ERR _ => ());
+            !asked)
+         val once = asked_by clasimpLib.CS_CLARSIMP_TAC
+       in
+         once > 0 andalso
+         List.all (fn tactic => asked_by tactic = once)
+           [clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2},
+            clasimpLib.CS_FORCE_TAC, clasimpLib.CS_FASTFORCE_TAC]
+       end)
+
 val _ =
   check
     ("CLARSIMP charges literal fact insertion to its invocation",

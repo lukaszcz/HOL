@@ -23,4 +23,19 @@ sig
      costs a recomputation and nothing else.  n below 1 keeps no
      entry. *)
   val bounded_memo : int -> ('a -> 'a -> bool) -> ('a -> 'b) -> 'a -> 'b
+
+  (* Answers a procedure gave under a context of theorems.
+     answer_tables n same is a table of answers, by question, for each
+     of the n contexts most recently asked about, kept as bounded_memo
+     keeps them; same says when two contexts are one.  Term.compare
+     finds a question by its alpha class. *)
+  val answer_tables :
+    int -> ('c -> 'c -> bool) -> 'c -> 'a Termtab.table ref
+  (* Two lists of theorems state the same things in the same order,
+     which is all that what can be proved from them depends on. *)
+  val same_statements : Thm.thm list -> Thm.thm list -> bool
+  (* within_hypotheses context theorem: the theorem's hypotheses are
+     among the context's, so it holds there.  A context assumed afresh
+     states what an earlier one stated under hypotheses of its own. *)
+  val within_hypotheses : Thm.thm list -> Thm.thm -> bool
 end

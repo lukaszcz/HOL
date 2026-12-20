@@ -221,6 +221,55 @@ val witness_subgoaler : Traverse.subgoaler =
 fun witness_subgoaler_budgeted budget =
   witness_subgoaler_with_charge (searchBudget.charge budget)
 
+(* The simplifier proves a rewrite's side condition by simplifying it,
+   and a search simplifies its assumptions afresh at every step, so the
+   same condition comes before the subgoaler again and again under the
+   same context; most of those times it is not provable, which is the
+   expensive answer.  The subgoaler's equation for a condition is a
+   function of the simpset, the condition, the side conditions it is
+   proved within and the context theorems, so the equations are kept by
+   the last two, for the 8 contexts most recently asked about, by a
+   subgoaler that serves one simpset.  An equation is reused only where
+   its hypotheses are the context's. *)
+fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
+    : Traverse.subgoaler =
+  let
+    val tables =
+      memoUtil.answer_tables 8
+        (fn (stack, context) => fn (stack', context') =>
+           Lib.list_eq Term.aconv stack stack' andalso
+           memoUtil.same_statements context context')
+  in
+    fn (prover as {stack, context_thms, ...} : Traverse.simp_prover_ctxt) =>
+      fn term =>
+        let
+          val table = tables (stack, context_thms)
+          fun answer_afresh () =
+            let val answer = subgoaler prover term
+            in table := Termtab.update (term, answer) (!table); answer end
+        in
+          case Termtab.lookup (!table) term of
+              SOME answer =>
+                if memoUtil.within_hypotheses context_thms answer then
+                  Thm.TRANS
+                    (Thm.ALPHA term (boolSyntax.lhs (Thm.concl answer)))
+                    answer
+                else answer_afresh ()
+            | NONE => answer_afresh ()
+        end
+  end
+
+(* A search's simplification steps get the remembering subgoaler, one
+   for each simpset they simplify with, which is the same simpset at
+   every step of a search. *)
+val remembering_simpset =
+  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    (fn ss =>
+       case #subgoaler (simpLib.traverseconfig_for_ss ss) of
+           SOME subgoaler =>
+             simpLib.set_subgoaler (remembering_subgoaler subgoaler) ss
+         | NONE => ss)
+
 (* HOL4's COND_CONG simplifies both branches of a conditional as well as
    its condition.  A recursive equation whose right-hand side is a
    conditional -- how an interval or an iteration is ordinarily stated --
@@ -2602,7 +2651,8 @@ fun bound_global_simp config safe viewed
   let
     val (required,controls) = List.partition is_requirement (#controls data)
     val step = simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
-      policy {safe=safe} config (bound_simplification_simpset viewed state)
+      policy {safe=safe} config
+      (remembering_simpset (bound_simplification_simpset viewed state))
       (#bundle data) (controls @ extras)
     (* Their payloads already belong to the bundle. Only the requirement
        checks recur here; recompiling the payload would grant fresh quotas. *)
@@ -2659,7 +2709,7 @@ fun cascade_safe_simp_bound viewed state =
 
 fun cascade_safe_simp policy ss =
   simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
-    policy {safe = true} cascade_simp_config ss
+    policy {safe = true} cascade_simp_config (remembering_simpset ss)
 
 fun add_simp_wrapper_tactic simplify =
   let

@@ -1323,40 +1323,16 @@ val (unguarded_cached_linarith, linarith_cache) =
    [NONE] for a declined question; any other outcome is not an answer and
    is not kept.  A theorem is reused only where its hypotheses are the
    context's, which a context assumed afresh need not repeat. *)
-type answers = (thm list * thm option Termtab.table ref) list ref
+type answers = thm list -> thm option Termtab.table ref
 
-fun same_statements (recorded, context) =
-  Lib.list_eq
-    (fn left => fn right =>
-      Portable.pointer_eq (left, right) orelse
-      Term.aconv (concl left) (concl right))
-    recorded context
-
-fun answers_under (answers : answers) context =
-  case List.find (fn (recorded, _) => same_statements (recorded, context))
-         (!answers) of
-      SOME (_, table) => table
-    | NONE =>
-        let
-          val table = ref Termtab.empty
-          val kept = List.take (!answers, Int.min (length (!answers), 7))
-        in
-          answers := (context, table) :: kept;
-          table
-        end
-
-fun within_hypotheses context theorem =
-  HOLset.isEmpty (Thm.hypset theorem) orelse
-  HOLset.isSubset
-    (Thm.hypset theorem,
-     List.foldl (fn (premise, set) => HOLset.union (Thm.hypset premise, set))
-       Term.empty_tmset context)
+fun new_answers () : answers =
+  memoUtil.answer_tables 8 memoUtil.same_statements
 
 (* A recorded answer was proved for an alpha-equivalent question, and is
    restated for this one. *)
-fun remembered answers context tm prove =
+fun remembered (answers : answers) context tm prove =
   let
-    val table = answers_under answers context
+    val table = answers context
     fun answer_afresh () =
       let
         val answer = SOME (prove ()) handle Declined _ => NONE
@@ -1369,7 +1345,7 @@ fun remembered answers context tm prove =
   in
     case Termtab.lookup (!table) tm of
         SOME (SOME theorem) =>
-          if within_hypotheses context theorem then
+          if memoUtil.within_hypotheses context theorem then
             EQ_MP (ALPHA (concl theorem) tm) theorem
           else answer_afresh ()
       | SOME NONE => decline ""
@@ -1563,8 +1539,8 @@ fun cached_with_source source context tm =
       case !global_answers of
           SOME (recorded, answers) =>
             if Portable.pointer_eq (recorded, envelope) then answers
-            else ref []
-        | NONE => ref []
+            else new_answers ()
+        | NONE => new_answers ()
     val _ = global_answers := SOME (envelope, answers)
   in
     EQT_INTRO
@@ -1644,7 +1620,7 @@ fun memo_budgeted_with_arith ctxt budget =
       Cache.RCACHE {capacity = 2000, per_key_cap = 50}
         (linarith_vars, fn _ => true, conversion)
     (* A remembered answer does no work, so it charges none. *)
-    val answers = ref [] : answers
+    val answers = ref (new_answers ())
     fun ask context tm =
       if not (cache_check tm) then decline ""
       else
@@ -1653,7 +1629,7 @@ fun memo_budgeted_with_arith ctxt budget =
           val _ =
             if current_generation = !generation then ()
             else (Cache.clear_cache table;
-                  answers := [];
+                  answers := new_answers ();
                   generation := current_generation)
           fun prove extend =
             let
@@ -1680,7 +1656,7 @@ fun memo_budgeted_with_arith ctxt budget =
                 | NONE => EQT_ELIM equation
             end
         in
-          remembered answers context tm (fn () =>
+          remembered (!answers) context tm (fn () =>
             with_envelope (arith_envelope facts) prove)
         end
   in
