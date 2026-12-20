@@ -307,7 +307,9 @@ fun relation tm =
                                  | NONE => NONE)
                       end))
 
-fun decompose tm =
+(* The relation a term states, with its negation, if it is one the
+   procedure reads.  This looks at the term's head alone. *)
+fun stated_relation tm =
   let
     val (negated, body) =
       case Lib.total boolSyntax.dest_neg tm of
@@ -317,25 +319,25 @@ fun decompose tm =
     case relation body of
         NONE => NONE
       | SOME (rel, lhs, rhs) =>
-          (case linarithData.instance_for (Term.type_of lhs) of
-               NONE => NONE
-             | SOME instance =>
-                 let
-                   val (lhs_atoms, lhs_const) = poly lhs
-                   val (rhs_atoms, rhs_const) = poly rhs
-                   val (rel', negated') =
-                     if rel = linarithSolve.REL_EQ andalso negated then
-                       (linarithSolve.REL_NEQ, false)
-                     else (rel, negated)
-                 in
-                   SOME
-                     (linarithSolve.Decomp
-                        {lhs = lhs_atoms, lhs_const = lhs_const,
-                         rel = rel', rhs = rhs_atoms,
-                         rhs_const = rhs_const,
-                         discrete = Option.isSome (#discrete instance),
-                         negated = negated'})
-                 end)
+          Option.map (fn instance => (negated, rel, lhs, rhs, instance))
+            (linarithData.instance_for (Term.type_of lhs))
+  end
+
+fun decompose_relation (negated, rel, lhs, rhs, instance) =
+  let
+    val (lhs_atoms, lhs_const) = poly lhs
+    val (rhs_atoms, rhs_const) = poly rhs
+    val (rel', negated') =
+      if rel = linarithSolve.REL_EQ andalso negated then
+        (linarithSolve.REL_NEQ, false)
+      else (rel, negated)
+  in
+    linarithSolve.Decomp
+      {lhs = lhs_atoms, lhs_const = lhs_const,
+       rel = rel', rhs = rhs_atoms,
+       rhs_const = rhs_const,
+       discrete = Option.isSome (#discrete instance),
+       negated = negated'}
   end
 
 (* Decomposing a term is a pure function of it and of the instance and
@@ -343,8 +345,10 @@ fun decompose tm =
    several times over: the result cache in linarithLib screens the goal
    with is_relevant and reads the atoms of the goal and of every context
    theorem, and the procedure behind it screens the goal again.  So the
-   answers are remembered, keyed on the registry generation through
-   linarithData.memo.
+   decompositions are remembered, keyed on the registry generation
+   through linarithData.memo.  Most terms offered are no relation at
+   all, and their head says so for less than a lookup among large terms
+   costs, so only a relation is looked up.
 
    The table is bounded because this sits under the simplifier and is
    offered every boolean subterm of every simplification; it is meant
@@ -357,25 +361,28 @@ val memo_capacity = 2000
 val decomp_table =
   linarithData.memo
     (fn () =>
-      ref (Termtab.empty : linarithSolve.decomp option Termtab.table))
+      ref (Termtab.empty : linarithSolve.decomp Termtab.table))
 
 fun decomp tm =
-  let
-    val table = decomp_table ()
-  in
-    case Termtab.lookup (!table) tm of
-        SOME answer => answer
-      | NONE =>
-          let
-            val answer = decompose tm
-            val kept =
-              if Termtab.size (!table) < memo_capacity then !table
-              else Termtab.empty
-          in
-            table := Termtab.update (tm, answer) kept;
-            answer
-          end
-  end
+  case stated_relation tm of
+      NONE => NONE
+    | SOME stated =>
+        let
+          val table = decomp_table ()
+        in
+          case Termtab.lookup (!table) tm of
+              SOME answer => SOME answer
+            | NONE =>
+                let
+                  val answer = decompose_relation stated
+                  val kept =
+                    if Termtab.size (!table) < memo_capacity then !table
+                    else Termtab.empty
+                in
+                  table := Termtab.update (tm, answer) kept;
+                  SOME answer
+                end
+        end
 
 fun is_nonnegative tm =
   case linarithData.instance_for (Term.type_of tm) of
