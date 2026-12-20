@@ -373,9 +373,13 @@ fun residual_num_test configured name tactic =
     (mk_test_fun configured (expect_thm true) name
        (REPEAT (GEN_TAC ORELSE DISCH_TAC) THEN tactic))
 
+val residual_num_cvc =
+  residual_num_test (CVC.is_configured ()) "cvc5 residual num"
+    HolSmtLib.CVC_TAC
+
 val residual_num_tests =
-  [residual_num_test (Z3.is_configured ()) "Z3 residual num" HolSmtLib.Z3_TAC,
-   residual_num_test (CVC.is_configured ()) "cvc5 residual num" HolSmtLib.CVC_TAC]
+  [residual_num_test (Z3.is_configured ()) "Z3 residual num"
+     HolSmtLib.Z3_TAC, residual_num_cvc]
 
 
 in
@@ -403,8 +407,13 @@ in
     (``!n m. m <= n ==>
        residual_nat_uf (residual_nat_uf (n - m + m) + 1) =
        residual_nat_uf (residual_nat_uf n + 1)``, residual_num_tests),
-    (``!n. (!m. m <= n ==> residual_nat_uf (n - m + m) = residual_nat_uf n) /\ T``,
-      residual_num_tests),
+    (``!n m. (!x. residual_nat_uf (n + x) = residual_nat_uf n) ==>
+       residual_nat_uf (m + n) = residual_nat_uf n``, residual_num_tests),
+    (``!n m x y:num. x < y ==>
+       residual_nat_uf (if x < y then 0 else 1) = residual_nat_uf (n + m) ==>
+       residual_nat_uf 0 = residual_nat_uf (n + m)``, residual_num_tests),
+    (``!n m. residual_nat_uf (n + m) = 0 ==> "abc" <> "ab"``,
+      [residual_num_cvc]),
 
 
     (``(~P (s:'a) \/ ((x:'b) = y)) ==> P s ==> (y = x)``,

@@ -8,7 +8,8 @@ struct
     let
       fun index th =
         let
-          val lhs = boolSyntax.lhs (#2 (boolSyntax.strip_forall (Thm.concl th)))
+          val lhs =
+            boolSyntax.lhs (#2 (boolSyntax.strip_forall (Thm.concl th)))
           val (head, _) = boolSyntax.strip_comb (intSyntax.dest_injected lhs)
         in (head, REWR_CONV th) end
     in List.map index SmtLib_NumericStock.residual_image_rewrites end
@@ -37,12 +38,17 @@ struct
         if Term.is_comb tm then
           let val application as (_, args) = boolSyntax.strip_comb tm
           in
-            if List.exists pick args andalso opaque application then SOME application
+            if List.exists pick args andalso opaque application then
+              SOME application
             else NONE
           end
         else NONE
       fun supported tm = Option.isSome (image_rule tm)
-      fun needs_conversion tm = supported tm orelse numSyntax.is_numeral tm
+      fun image_arg tm = supported tm orelse numSyntax.is_numeral tm
+      fun num_cond tm =
+        boolSyntax.is_cond tm andalso
+        Type.compare (Term.type_of tm, numSyntax.num) = EQUAL
+      fun needs_conversion tm = image_arg tm orelse num_cond tm
       val active = List.exists (Library.exists_shared_subterm
         (Option.isSome o arguments supported)) roots
     in
@@ -50,9 +56,11 @@ struct
       else
         let
           val image_memo = new_memo ()
+          val cond_memo = new_memo ()
           val conversion_memo = new_memo ()
           val num_image =
-            Conv.THENC (REWR_CONV integerTheory.Num_EQ_ABS, REWR_CONV integerTheory.INT_ABS)
+            Conv.THENC (REWR_CONV integerTheory.Num_EQ_ABS,
+                        REWR_CONV integerTheory.INT_ABS)
 
           fun image tm = SmtPointerTable.memo image_memo tm (fn () =>
             let val cast = intSyntax.mk_injected tm in
@@ -69,16 +77,20 @@ struct
             else descend lower_casts tm
 
           fun normalize_arg tm =
-            if needs_conversion tm then
+            if image_arg tm then
               Thm.TRANS (Thm.SYM (Thm.SPEC tm integerTheory.NUM_OF_INT))
                 (Thm.AP_TERM intSyntax.Num_tm (image tm))
+            else if num_cond tm then
+              SmtPointerTable.memo cond_memo tm
+                (fn () => BINOP_CONV normalize_arg tm)
             else Thm.REFL tm
 
           fun normalize_args tm =
             case arguments needs_conversion tm of
               NONE => raise UNCHANGED
             | SOME (head, args) =>
-                List.foldl (fn (arg, eq) => Thm.MK_COMB (eq, normalize_arg arg))
+                List.foldl
+                  (fn (arg, eq) => Thm.MK_COMB (eq, normalize_arg arg))
                   (Thm.REFL head) args
 
           fun convert tm =
