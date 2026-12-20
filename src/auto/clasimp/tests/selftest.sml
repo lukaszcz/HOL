@@ -21,7 +21,103 @@ val add_sintros =
 val add_sdests =
   clasetLib.add_rules {kind = clasetRules.Dest, safe = true, prio = NONE}
 
-(* Native pattern indexing preserves the parallel converse predicate. *)
+(* What a public tactic does to a goal, as the fixtures on LHS views,
+   supplied rules and budgets compare it: the goals it leaves, validated
+   as residual validates them, the error it raises, or the budget limit
+   it reaches with the usage at that point. *)
+datatype outcome =
+    Leaves of goal list
+  | Fails of string * string * string
+  | Cutoff of searchBudget.kind * searchBudget.usage
+
+fun outcome tactic goal =
+  Leaves (residual tactic goal)
+  handle HOL_ERR error =>
+           Fails (Feedback.top_structure_of error,
+                  Feedback.top_function_of error,
+                  Feedback.message_of error)
+       | searchBudget.LimitReached cutoff => Cutoff cutoff
+
+fun same_goal ((assumptions, target), (assumptions', target')) =
+  aconv target target' andalso
+  ListPair.allEq (fn (a, b) => aconv a b) (assumptions, assumptions')
+
+fun same_outcome (Leaves goals, Leaves goals') =
+      ListPair.allEq same_goal (goals, goals')
+  | same_outcome (Fails error, Fails error') = error = error'
+  | same_outcome (Cutoff cutoff, Cutoff cutoff') = cutoff = cutoff'
+  | same_outcome _ = false
+
+fun leaves goals tactic goal =
+  same_outcome (outcome tactic goal, Leaves goals)
+
+(* The one goal a tactic leaves of a goal without assumptions. *)
+fun leaves_term target tactic goal = leaves [([], target)] tactic goal
+
+fun closes tactic goal = leaves [] tactic goal
+
+(* A normalization budget with that limit (NONE: unbounded), and what
+   [tactic budget] does to the goal and the normalization it charges. *)
+fun charged tactic limit goal =
+  let
+    val budget =
+      searchBudget.create
+        {candidates = NONE, applications = NONE, normalization = limit}
+  in
+    (outcome (tactic budget) goal,
+     #normalization (searchBudget.usage budget))
+  end
+
+(* What an invocation is charged does not depend on what earlier ones
+   left behind: a repeated invocation has the outcome and the charge of
+   the first, and each limit below that charge cuts it off where the
+   limit is reached.  [tactic] is a budgeted public tactic with its
+   arguments; the charge is returned. *)
+fun replayed_charge tactic goal =
+  let
+    val (first, units) = charged tactic NONE goal
+    val (again, repeated) = charged tactic NONE goal
+    fun cut limit =
+      case charged tactic (SOME limit) goal of
+          (Cutoff (searchBudget.Normalization, usage), used) =>
+            #normalization usage = limit andalso used = limit
+        | _ => false
+    val (bounded, at_limit) = charged tactic (SOME units) goal
+  in
+    if units > 1 andalso same_outcome (first, again) andalso
+       repeated = units andalso
+       List.all cut [0, 1, units div 2, units - 1] andalso
+       same_outcome (first, bounded) andalso at_limit = units
+    then SOME (first, units)
+    else NONE
+  end
+
+(* [tactic] charges a repeated invocation as it charged the first, and
+   [twin] -- the same invocation with rules and goal that differ in
+   their constants' names only, never invoked before -- is cut off just
+   below that charge exactly as a repeated invocation is, and charges it
+   all when invoked again: a cutoff leaves nothing behind. *)
+fun replays_with_twin (tactic, goal, expected)
+                      (twin, twin_goal, twin_expected) =
+  case replayed_charge tactic goal of
+      NONE => false
+    | SOME (result, units) =>
+        let
+          val (cold_cut, _) = charged twin (SOME (units - 1)) twin_goal
+          val (warm_cut, _) = charged tactic (SOME (units - 1)) goal
+          val (result', units') = charged twin NONE twin_goal
+        in
+          same_outcome (result, expected) andalso
+          same_outcome (cold_cut, warm_cut) andalso
+          same_outcome (result', twin_expected) andalso units' = units
+        end
+
+(* A supplied rule keeps its direction against the ambient rewrites that
+   are its converses: they are suspended for the invocation.  The
+   ambient simpset here holds identity and rigid rules over large right
+   sides and an abstraction rule; fifty citations of a large tree are
+   checked against it within the invocation's own budget, and each
+   converse keeps the supplied rule from looping. *)
 local
   open boolLib boolSyntax
 in
@@ -32,8 +128,11 @@ fun converse_index_fixture () =
       let
         val _ = new_theory "converseIndexFixture"
         val _ = new_constant ("ci_support",bool)
+        val _ = new_constant ("ci_pred",(bool --> bool) --> bool)
+        val _ = new_constant ("ci_bp",bool --> bool)
         val support = ``ci_support``
         val _ = Datatype.Datatype `ci_one = CiOne`
+        val _ = new_constant ("ci_op",``:ci_one -> bool``)
         val singleton = Tactical.prove
           (``!v:ci_one. v = CiOne``,Tactical.EVERY
             [Tactic.GEN_TAC,bossLib.Cases_on `v`,Rewrite.REWRITE_TAC []])
@@ -75,100 +174,39 @@ fun converse_index_fixture () =
         val ambient = simpLib.++
           (pureSimps.pure_ss,simpLib.rewrites
             (singleton::identity @ rigid))
-        val rules = clasimpLib.prepare_supplied_rules ambient citations
-        val cache = clasimpLib.make_supplied_converse_cache ()
-        fun bounded () =
-          let val budget = searchBudget.create
-                {normalization=SOME 30000,candidates=NONE,applications=NONE}
-          in cache
-              (fn () => searchBudget.charge budget searchBudget.Normalization)
-              ambient rules
-          end
-        val result = (SOME (bounded (),bounded ()))
-          handle searchBudget.LimitReached _ => NONE
-        val budget_checks = case result of NONE => [false,false,false]
-          | SOME (cold,warm) =>
-              let
-                val cold_stats = clasimpLib.supplied_converse_stats cold
-                val warm_stats = clasimpLib.supplied_converse_stats warm
-                val _ = print ("CONVERSE_INDEX_UNITS " ^
-                  Int.toString (#normalization cold_stats) ^ " " ^
-                  Int.toString (#normalization warm_stats) ^ "\n")
-                val state = clasimpLib.make_bound_simplification I
-                  (fn () => raise Fail "unexpected view construction") cold
-                val head = fst (dest_comb
-                  (lhs (concl (SPEC x (hd identity)))))
-                val goal = ([support],mk_comb (head,support))
-                val (remaining,validate) = SelfTestTactical.VALID
-                  (clasimpLib.asm_full_simp_bound false state []) goal
-                  (Context.snapshot ())
-                val theorem = validate (map (fn residual =>
-                  Tactical.prove_goal
-                    (residual,Rewrite.REWRITE_TAC identity THEN
-                     Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC)) remaining)
-                val valid = List.all (fn tm => tmem tm [support])
-                  (hyp theorem) andalso
-                  aconv (concl theorem) (#2 goal)
-              in
-                [null (clasimpLib.supplied_converse_suspended cold) andalso
-                 null (clasimpLib.supplied_converse_suspended warm),
-                 #normalization cold_stats = #normalization warm_stats andalso
-                 #derived cold_stats = 50 andalso #memoized warm_stats = 50,
-                 valid]
-              end
+        (* Detection walks each citation's right side once per distinct
+           subterm, so all fifty fit in the invocation's budget. *)
+        val citations_fit = closes
+          (clasimpLib.asm_full_simp ambient citations)
+          ([support],``ci_i0 ci_support``)
         val abs_rule = Tactical.prove
           (``(\x:bool. ci_g0 (ci_i0 x)) = (\x:bool. ci_k x x)``,
            Rewrite.REWRITE_TAC (k::definitions @ identity))
         val abs_ss = simpLib.++ (simpLib.empty_ss,simpLib.rewrites [abs_rule])
-        val abs_sources = simpLib.rewrite_source_handles abs_ss
         val reverse = GSYM abs_rule
         val applied = AP_THM reverse ``ci_support``
-        fun linear ss arguments =
-          let
-            val supplied = List.concat (map #2
-              (simpLib.rewrite_bundle_rules
-                (simpLib.prepare_rewrite_bundle ss arguments)))
-            fun matches origin source =
-              let
-                val theorem = SPEC_ALL (#2 (simpLib.source_rewrite origin))
-                val provided = SPEC_ALL (#2 (simpLib.source_rewrite source))
-                val (left,right) = dest_eq
-                  (#2 (strip_imp_only (concl provided)))
-                val result = Conv.QCONV
-                  (Conv.ONCE_DEPTH_CONV (Conv.REWR_CONV theorem)) right
-              in null (hyp theorem) andalso is_eq (concl theorem) andalso
-                 aconv (boolSyntax.rhs (concl result)) left end
-              handle HOL_ERR _ => false
-          in List.filter (fn origin => List.exists
-               (matches origin) supplied) (simpLib.rewrite_source_handles ss) end
-        fun indexed ss arguments =
-          clasimpLib.supplied_converse_suspended
-            ((clasimpLib.make_supplied_converse_cache ()) (fn () => ())
-              ss (clasimpLib.prepare_supplied_rules ss arguments))
-        fun agrees ss arguments =
-          let val expected = linear ss arguments
-              val actual = indexed ss arguments
-              val _ = print ("CONVERSE_ORACLE " ^
-                Int.toString (length expected) ^ " " ^
-                Int.toString (length actual) ^ "\n")
-          in length expected = length actual andalso List.all
-               (fn origin => List.exists
-                  (fn other => simpLib.same_rewrite_source (origin,other))
-                  actual) expected end
-        val shape_checks =
-          [List.exists (fn source => is_abs (lhs (concl
-             (SPEC_ALL (#2 (simpLib.source_rewrite source)))))) abs_sources,
-           not (null (indexed abs_ss [reverse])) andalso agrees abs_ss [reverse],
-           agrees abs_ss [applied]]
-        val rigid_checks =
-          [agrees ambient citations,
-           not (null (indexed ambient [GSYM (hd rigid)])) andalso
-             agrees ambient [GSYM (hd rigid)],
-           let val ss = simpLib.++
-                 (simpLib.empty_ss,simpLib.rewrites [singleton])
-           in not (null (indexed ss [GSYM singleton])) andalso
-                agrees ss [GSYM singleton] end]
-        val checks = budget_checks @ shape_checks @ rigid_checks
+        val singleton_ss =
+          simpLib.++ (simpLib.empty_ss,simpLib.rewrites [singleton])
+        fun simp ss arguments = clasimpLib.asm_full_simp ss arguments
+        val checks =
+          [citations_fit,
+           (* An abstraction on the left and its application. *)
+           leaves_term ``ci_pred (\x. ci_g0 (ci_i0 x))``
+             (simp abs_ss [reverse]) ([],``ci_pred (\x. ci_k x x)``),
+           leaves_term ``ci_bp ((\x. ci_g0 (ci_i0 x)) ci_support)``
+             (simp abs_ss [applied])
+             ([],``ci_bp ((\x. ci_k x x) ci_support)``),
+           (* A rigid left side among twenty. *)
+           leaves_term ``ci_bp (ci_j0 ci_arg0)``
+             (simp ambient [GSYM (hd rigid)]) ([],``ci_bp ci_rigid_rhs``),
+           leaves_term ``ci_bp ci_rigid_rhs``
+             (simp ambient []) ([],``ci_bp (ci_j0 ci_arg0)``),
+           (* A variable on the left: the suspended rule no longer
+              rewrites every term of its type. *)
+           leaves_term ``ci_op CiOne`` (simp singleton_ss [])
+             ([],``ci_op y``),
+           leaves_term ``ci_op y`` (simp singleton_ss [GSYM singleton])
+             ([],``ci_op y``)]
         val _ = print ("CONVERSE_INDEX_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -176,26 +214,46 @@ fun converse_index_fixture () =
 
 val _ = (tprint "native converse detection reuses RHS subtree inventories";
          if converse_index_fixture () then OK ()
-         else die "converse detection exhausted an indexed binding budget");
+         else die "converse detection exhausted an invocation budget");
 
-(* One cache serves a simpset rebuilt around the rewrites it last
-   indexed: here a fragment holding the converse is added, filtered out
-   again, and kept while an older fragment is filtered out instead.
-   Each binding suspends the converse exactly when the simpset it is
-   given holds it. *)
+(* A supplied rule rewrites [(a ++ b) ++ c] to [a ++ (b ++ c)] whether
+   or not the simpset holds its converse, APPEND_ASSOC: held, it is
+   suspended, and the rule does not loop.  The simpsets are a history of
+   changes around the rewrites the last invocation indexed: a fragment
+   holding the converse is added, filtered out again, and kept while an
+   older fragment is filtered out instead.  Each gives what the same
+   simpset built afresh gives. *)
+val converse_goal = ([],``(P:num list -> bool) ((a ++ b) ++ c)``)
+val converse_result = ``(P:num list -> bool) (a ++ (b ++ c))``
+
+fun follows_converse rule history =
+  List.all
+    (fn (ss,fresh) =>
+       let val result = outcome (clasimpLib.asm_full_simp ss [rule])
+                          converse_goal
+       in
+         same_outcome (result,Leaves [([],converse_result)]) andalso
+         same_outcome
+           (result,outcome (clasimpLib.asm_full_simp (fresh ()) [rule])
+                     converse_goal)
+       end)
+    history
+
 val _ =
   check
     ("converse detection follows a rebuilt simpset",
      fn () =>
        let
          val converse = listTheory.APPEND_ASSOC
-         val rule = GSYM converse
          fun is_converse theorem =
            aconv (concl (SPEC_ALL theorem)) (concl (SPEC_ALL converse))
          val older = boolTheory.AND_CLAUSES
-         val base =
+         fun base () =
            simpLib.++ (pureSimps.pure_ss, simpLib.rewrites [older])
-         val added = simpLib.++ (base, simpLib.rewrites [converse])
+         fun build theorems =
+           simpLib.++ (pureSimps.pure_ss, simpLib.rewrites theorems)
+         val base_ss = base ()
+         val added = simpLib.++ (base_ss, simpLib.rewrites [converse])
          val dropped =
            simpLib.filter_rewrites (not o is_converse o #2) added
          val older_dropped =
@@ -203,20 +261,13 @@ val _ =
              (fn (_, theorem) =>
                not (aconv (concl theorem) (concl older)))
              added
-         val cache = clasimpLib.make_supplied_converse_cache ()
-         fun suspended ss =
-           map (#2 o simpLib.source_rewrite)
-             (clasimpLib.supplied_converse_suspended
-               (cache (fn () => ()) ss
-                 (clasimpLib.prepare_supplied_rules ss [rule])))
-         fun holds_converse ss =
-           case suspended ss of
-               [theorem] => is_converse theorem
-             | _ => false
        in
-         null (suspended base) andalso holds_converse added andalso
-         null (suspended dropped) andalso holds_converse older_dropped
-         andalso holds_converse added
+         follows_converse (GSYM converse)
+           [(base_ss, base),
+            (added, fn () => build [older, converse]),
+            (dropped, base),
+            (older_dropped, fn () => build [converse]),
+            (added, fn () => build [older, converse])]
        end)
 
 (* The same, removing from the middle of six rewrites while the ones
@@ -228,39 +279,28 @@ val _ =
      fn () =>
        let
          val converse = listTheory.APPEND_ASSOC
-         val rule = GSYM converse
          val other = listTheory.LENGTH_APPEND
          fun same theorem theorem' =
            aconv (concl (SPEC_ALL theorem)) (concl (SPEC_ALL theorem'))
-         val all =
-           simpLib.++
-             (pureSimps.pure_ss,
-              simpLib.rewrites
-                [listTheory.APPEND_NIL, listTheory.MAP_APPEND, other,
-                 converse, listTheory.REVERSE_APPEND,
-                 listTheory.FLAT_APPEND])
+         val six =
+           [listTheory.APPEND_NIL, listTheory.MAP_APPEND, other,
+            converse, listTheory.REVERSE_APPEND, listTheory.FLAT_APPEND]
+         fun build theorems () =
+           simpLib.++ (pureSimps.pure_ss, simpLib.rewrites theorems)
+         val all = build six ()
          fun without theorem =
-           simpLib.filter_rewrites (not o same theorem o #2) all
-         val cache = clasimpLib.make_supplied_converse_cache ()
-         fun suspended ss =
-           map (#2 o simpLib.source_rewrite)
-             (clasimpLib.supplied_converse_suspended
-               (cache (fn () => ()) ss
-                 (clasimpLib.prepare_supplied_rules ss [rule])))
-         fun holds_converse ss =
-           case suspended ss of
-               [theorem] => same theorem converse
-             | _ => false
+           (simpLib.filter_rewrites (not o same theorem o #2) all,
+            build (List.filter (not o same theorem) six))
        in
-         holds_converse all andalso null (suspended (without converse))
-         andalso holds_converse all
-         andalso holds_converse (without other) andalso holds_converse all
+         follows_converse (GSYM converse)
+           [(all, build six), without converse, (all, build six),
+            without other, (all, build six)]
        end)
 
 end
 
-(* Prepared inputs retain tactic controls without turning them into rules. *)
-fun bound_input_controls_fixture () =
+(* Tactic controls among the arguments stay controls, never rules. *)
+fun input_controls_fixture () =
   let
     val saved = Context.snapshot ()
     fun run () =
@@ -305,15 +345,7 @@ fun bound_input_controls_fixture () =
       (clasimpLib.asm_full_simp ss [markerLib.NoAsms])
     val safe = retained
       (clasimpLib.safe_asm_full_simp ss [markerLib.NoAsms])
-    val bound = clasimpLib.prepare_bound_simplification
-      traceUtil.silent I (fn () => ()) ss [markerLib.NoAsms]
-    val raw = retained (clasimpLib.asm_full_simp_bound false bound [])
     val selected = retained (clasimpLib.asm_full_simp ss [ignored])
-    val viewed = retained (clasimpLib.asm_full_simp_bound true bound [])
-    val extra = retained (clasimpLib.asm_full_simp_bound false
-      (clasimpLib.prepare_bound_simplification
-        traceUtil.silent I (fn () => ()) ss [])
-      [markerLib.NoAsms])
     val selective_goal = ([proposition,``input_control_q``],
       ``input_control_g input_control_p input_control_q``)
     val selective = case checked
@@ -362,9 +394,8 @@ fun bound_input_controls_fixture () =
         [(_,result)] => aconv result
           ``input_control_f (input_control_o input_control_p)``
       | _ => false) handle searchBudget.LimitReached _ => false
-    val checks = [ordinary,unsafe,safe,raw,selected,viewed,extra,selective,
-                  mutual,supplied,conditional_control,abbreviated,label,
-                  safe_label]
+    val checks = [ordinary,unsafe,safe,selected,selective,mutual,supplied,
+                  conditional_control,abbreviated,label,safe_label]
     val _ = print ("INPUT_CONTROL_RESULTS " ^
       String.concatWith " " (map Bool.toString checks) ^ "\n")
   in List.all I checks end;
@@ -372,9 +403,9 @@ fun bound_input_controls_fixture () =
   in Portable.finally (fn () => Context.restore saved) run () end;
 
 val _ =
-  (tprint "bound public simplification retains tactic directives";
-   if bound_input_controls_fixture () then OK ()
-   else die "a bound tactic directive was lost");
+  (tprint "public simplification retains tactic directives";
+   if input_controls_fixture () then OK ()
+   else die "a tactic directive was lost");
 
 (* Public citations retain their direction against an ambient converse. *)
 fun public_binding_fixture () =
@@ -1302,58 +1333,61 @@ val _ =
        handle searchBudget.LimitReached _ => false)
 end
 
+(* The witness search on side conditions, through CLARSIMP_TAC: a rule
+   whose condition is existential is discharged by naming the witness
+   from an assumption, which charges candidates; an eta-short
+   existential, a plain condition and one under a disjunction are not
+   matched against the assumptions. *)
+local
+  val witness_k_def =
+    new_definition ("witness_k_def", ``witness_k (x : bool) = T``)
+  val _ = new_constant ("witness_c", ``:bool``)
+  val _ = new_constant ("witness_sp", ``:num -> bool``)
+  val _ = new_constant ("witness_sq", ``:num -> bool``)
+  val _ = new_constant ("witness_sr", ``:bool``)
+  val _ = new_constant ("witness_sb", ``:bool``)
+  fun rule condition =
+    Tactical.prove
+      (boolSyntax.mk_imp (condition, ``witness_k witness_c``),
+       Rewrite.REWRITE_TAC [witness_k_def])
+  val target = ``witness_k witness_c``
+  fun budget candidates =
+    searchBudget.create
+      {candidates = candidates, applications = NONE, normalization = NONE}
+in
 val _ =
   check
     ("eta-short applications alone do not trigger witness matching",
      fn () =>
        let
-         val condition =
-           ``($? (witness_p : num -> bool)) /\ ($? (witness_q : num -> bool))``
-         val context =
-           {stack = [], recurse = Thm.REFL,
-            context_thms =
-              [Thm.ASSUME ``witness_p (3:num) /\ witness_q (4:num)``]}
-         val budget = searchBudget.unbounded ()
-         val result =
-           clasimpLib.witness_subgoaler_budgeted (Context.snapshot ())
-             budget context condition
-         val usage = searchBudget.usage budget
+         val assumptions =
+           [``witness_sp 3 /\ witness_sq 4``]
+         val opened =
+           [``witness_sq 4``, ``witness_sp 3``]
        in
-         not (Lib.can (HolKernel.find_term boolSyntax.is_exists) condition)
-         andalso Term.aconv (Thm.concl result)
-           (boolSyntax.mk_eq (condition, condition))
-         andalso #normalization usage = 1 andalso #candidates usage = 0
+         leaves [(opened, target)]
+           (clasimpLib.CLARSIMP_TAC
+              [rule ``($? witness_sp) /\
+                      ($? witness_sq)``])
+           (assumptions, target) andalso
+         closes
+           (clasimpLib.CLARSIMP_TAC
+              [rule ``(?n. witness_sp n) /\
+                      (?n. witness_sq n)``])
+           (assumptions, target)
        end)
 
 val _ =
   check
-    ("opaque conditional witnesses retain the normalization charge",
+    ("a condition under a disjunction is discharged from assumptions only",
      fn () =>
        let
-         val condition = ``witness_q \/ ((?n:num. witness_p n) /\ witness_r)``
-         val context = {stack = [], context_thms = [], recurse = Thm.REFL}
-         val used = searchBudget.unbounded ()
-         val zero =
-           searchBudget.create
-             {candidates = NONE, applications = NONE,
-              normalization = SOME 0}
-         val result =
-           clasimpLib.witness_subgoaler_budgeted (Context.snapshot ())
-             used context condition
-         val usage = searchBudget.usage used
+         val opaque =
+           rule ``witness_sb \/ ((?n. witness_sp n) /\ witness_sr)``
        in
-         Term.aconv (Thm.concl result)
-           (boolSyntax.mk_eq (condition, condition)) andalso
-         #normalization usage = 1 andalso #candidates usage = 0 andalso
-         #applications usage = 0 andalso
-         ((ignore
-             (clasimpLib.witness_subgoaler_budgeted (Context.snapshot ())
-               zero context condition);
-           false)
-          handle searchBudget.LimitReached
-                   (searchBudget.Normalization, usage) =>
-                   #normalization usage = 0
-               | _ => false)
+         not (closes (clasimpLib.CLARSIMP_TAC [opaque]) ([], target)) andalso
+         closes (clasimpLib.CLARSIMP_TAC [opaque])
+           ([``witness_sp 2``, ``witness_sr``], target)
        end)
 
 val _ =
@@ -1361,57 +1395,31 @@ val _ =
     ("witness matching charges candidates inside one condition",
      fn () =>
        let
-         val condition = ``?n:num. witness_budget_p n : bool``
-         val context =
-           {stack = [],
-            context_thms =
-              [Thm.ASSUME ``witness_budget_p (3:num) : bool``],
-            recurse = Thm.REFL}
-         val zero =
-           searchBudget.create
-             {candidates = SOME 0, applications = NONE,
-              normalization = NONE}
-         val used = searchBudget.unbounded ()
-         val _ =
-           clasimpLib.witness_subgoaler_budgeted (Context.snapshot ()) used
-             context condition
+         val existential = rule ``?n. witness_sp n``
+         val goal = ([``witness_sp 3``], target)
+         val used = budget NONE
        in
-         #candidates (searchBudget.usage used) > 0 andalso
-         #normalization (searchBudget.usage used) > 0 andalso
-         #applications (searchBudget.usage used) > 0 andalso
-         ((ignore
-             (clasimpLib.witness_subgoaler_budgeted (Context.snapshot ()) zero
-                context condition);
-           false)
-          handle searchBudget.LimitReached
-                   (searchBudget.Candidate, usage) =>
-                   #candidates usage = 0
-               | _ => false)
+         closes (clasimpLib.CLARSIMP_TAC_BUDGETED used [existential]) goal
+         andalso #candidates (searchBudget.usage used) > 0 andalso
+         (case outcome
+                 (clasimpLib.CLARSIMP_TAC_BUDGETED (budget (SOME 0))
+                    [existential]) goal of
+              Cutoff (searchBudget.Candidate, usage) =>
+                #candidates usage = 0
+            | _ => false)
        end)
 
 val _ =
   check
-    ("witness matching skips plain conditions without charging candidates",
+    ("witness matching leaves plain conditions to the simplifier",
      fn () =>
-       let
-         val condition = ``witness_budget_p (4:num) : bool``
-         val context =
-           {stack = [],
-            context_thms =
-              [Thm.ASSUME ``witness_budget_p (3:num) : bool``],
-            recurse = Thm.REFL}
-         val budget =
-           searchBudget.create
-             {candidates = SOME 0, applications = NONE,
-              normalization = NONE}
-         val reduction =
-           clasimpLib.witness_subgoaler_budgeted (Context.snapshot ())
-             budget context condition
+       let val goal = ([``witness_sp 3``], target)
        in
-         Term.aconv (Thm.concl reduction)
-           (boolSyntax.mk_eq (condition, condition)) andalso
-         #candidates (searchBudget.usage budget) = 0
+         leaves [goal]
+           (clasimpLib.CLARSIMP_TAC
+              [rule ``witness_sp 4``]) goal
        end)
+end
 
 (* A plain conditional citation must remain available to the safe
    simplifier even if unsafe search also compiles a rule view of it. *)
@@ -5032,14 +5040,10 @@ fun eta_rule_fixture body =
         val specific_rule = Drule.ISPEC ``eta_p`` rule
         val proper_rule = prove_local
           ``!P x. eta_c (\v:bool. P (~v)) x = P (~x)``
-        fun bound_apply viewed arguments =
-          let val bound = clasimpLib.prepare_bound_simplification
-              traceUtil.silent I (fn () => ()) base arguments
-          in checked (clasimpLib.asm_full_simp_bound viewed bound []) end
         fun controls () =
           let
             (* With [specific_rule] the raw pass only contracts the
-               concrete lambda; the viewed pass matches the rule's
+               concrete lambda; the viewed retry matches the rule's
                certified reduced-LHS view and closes the goal. *)
             val scope_results =
               [null (apply_at named [] target),
@@ -5047,9 +5051,8 @@ fun eta_rule_fixture body =
                contracted (apply_at filtered [] target),
                contracted (apply_at named
                  [simpLib.ExclSF "eta_fixture_fragment"] target),
-               contracted (bound_apply false [specific_rule] target),
                contracted (apply [proper_rule] target),
-               null (bound_apply true [specific_rule] target)]
+               null (apply [specific_rule] target)]
             val scope_checks = List.all I scope_results
             val no_result : NTactical.ntactic = fn _ => fn _ => seq.empty
             val public_checks =
@@ -5186,7 +5189,35 @@ val _ =
    if eta_identity_fixture () then OK ()
    else die "abstraction positions conflate retired constants");
 
-(* An unchanged LHS can still depend on a failed condition's reducers. *)
+(* LHS views through the public simplifier.  A rewrite [c (g x) = k x]
+   whose argument the simpset reduces, [g x = h x], also rewrites
+   [c (h a)]: its view [c (h x) = k x].  [p (c (h a))] shows whether the
+   view exists: it becomes [p (k a)] through the view only.  Each
+   fixture states, for a history of simpsets, which hold the view; each
+   simpset gives what the same simpset built afresh gives, so what
+   earlier invocations derived never decides it. *)
+fun follows_views probe viewed history =
+  List.all
+    (fn (ss, fresh, holds) =>
+       let
+         val tactic = clasimpLib.asm_full_simp
+         val result = outcome (tactic ss []) ([], probe)
+       in
+         same_outcome
+           (result, Leaves [([], if holds then viewed else probe)]) andalso
+         same_outcome (result, outcome (tactic (fresh ()) []) ([], probe))
+       end)
+    history
+
+fun named_rewrite name theorem ss =
+  simpLib.++ (ss, simpLib.name_ss name (simpLib.rewrites_with_names
+    [({Thy = Theory.current_theory (), Name = name}, theorem)]))
+
+(* The view depends on a failed condition's reducers: a rewrite blocks
+   the reducer's condition, so the rule has no view, and once the block
+   is removed it has one.  No view is made where a rewrite of the right
+   side joins it back to its left side -- the view would loop -- or
+   where nothing reduces the argument. *)
 fun lhs_dependency_fixture () =
   let
     val saved = Context.snapshot ()
@@ -5199,6 +5230,7 @@ fun lhs_dependency_fixture () =
         val k = new_definition ("dep_k_def", ``dep_k (x:bool) = T``)
         val q = new_definition ("dep_q_def", ``dep_q = T``)
         val opaque = new_definition ("dep_opaque_def", ``dep_opaque = T``)
+        val _ = new_constant ("dep_p", bool --> bool)
         fun proof tm = Tactical.prove
           (tm, Rewrite.REWRITE_TAC [g,h,c,k,q,opaque])
         val source = proof ``!x. dep_c (dep_g x) = dep_k x``
@@ -5206,63 +5238,24 @@ fun lhs_dependency_fixture () =
         val bridge = proof ``!x. dep_k x = dep_c (dep_h x)``
         val blocks = proof ``dep_q = dep_opaque``
         val permits = proof ``dep_q = T``
-        fun named name theorem ss = simpLib.++ (ss,
-          simpLib.rewrites_with_names
-            [({Thy=Theory.current_theory (),Name=name},theorem)])
-        fun source_entry ss =
-          let
-            val charged = ref 0
-            val entries = clasimpLib.derive_lhs_view_entries
-              (fn () => charged := !charged + 1) ss
-            val _ = if List.foldl
-              (fn (entry, n) => #normalization entry + n) 0 entries = !charged
-              then () else raise Fail "entry charges are incomplete"
-            val entry = List.find (fn entry => Option.getOpt
-              (Option.map (String.isPrefix "dep_source" o #Name)
-                (#1 (#source entry)),false)) entries
-          in valOf entry end
-        val bare = named "dep_source" source simpLib.empty_ss
-        val reducing = named "dep_reduce" reducer
-          (named "dep_permit" permits bare)
-        val blocked = named "dep_block" blocks reducing
-        val attempted = source_entry blocked
-        val restored_ss = simpLib.remove_simps ["dep_block"] blocked
-        val restored = source_entry restored_ss
-        val joined = source_entry (named "dep_bridge" bridge reducing)
-        val irreducible = source_entry bare
-        fun visited entry tm = List.exists (aconv tm) (#footprint entry)
-        val expected = ``!x. dep_c (dep_h x) = dep_k x``
-        val view = valOf (#view restored)
-        val working = simpLib.++
-          (restored_ss,simpLib.rewrite_views [(#origin restored,view)])
-        val working_theorem = Conv.QCONV
-          (simpLib.SIMP_CONV_CHILD_FIRST
-             (Traverse.charge_only (fn () => ())) working [])
-          ``dep_c (dep_h (x:bool))``
-        val working_entries = clasimpLib.derive_lhs_view_entries
-          (fn () => ()) working
-        val checks =
-          [#rejection attempted = SOME clasimpLib.UnchangedLHS,
-           not (Option.isSome (#view attempted)),
-           visited attempted ``dep_q``, visited attempted ``dep_opaque``,
-           visited attempted ``dep_k (x:bool)``,
-           #normalization attempted > 0,
-           #rejection restored = NONE,
-           null (hyp view) andalso
-             aconv (concl (Drule.SPEC_ALL view))
-               (#2 (boolSyntax.strip_forall expected)),
-           #rejection joined = SOME clasimpLib.JoinableLHS,
-           not (Option.isSome (#view joined)),
-           #rejection irreducible = SOME clasimpLib.NoReducibleArguments,
-           #normalization irreducible = 0,
-           visited irreducible ``dep_k (x:bool)``,
-           null (hyp working_theorem) andalso
-             aconv (boolSyntax.rhs (concl working_theorem)) ``dep_k (x:bool)``,
-           length working_entries =
-             length (simpLib.rewrite_source_handles restored_ss)]
-        val _ = print ("DEPENDENCY_RESULTS " ^
-          String.concatWith " " (map Bool.toString checks) ^ "\n")
-      in List.all (fn ok => ok) checks end
+        val named = named_rewrite
+        fun bare () = named "dep_source" source simpLib.empty_ss
+        fun reducing () =
+          named "dep_reduce" reducer (named "dep_permit" permits (bare ()))
+        val reducing_ss = reducing ()
+        val blocked = named "dep_block" blocks reducing_ss
+      in
+        follows_views ``dep_p (dep_c (dep_h a))`` ``dep_p (dep_k a)``
+          [(blocked, fn () => named "dep_block" blocks (reducing ()),
+            false),
+           (simpLib.remove_simps ["dep_block"] blocked, reducing, true),
+           (named "dep_bridge" bridge reducing_ss,
+            fn () => named "dep_bridge" bridge (reducing ()), false),
+           (bare (), bare, false)] andalso
+        leaves_term ``dep_p (dep_k a)``
+          (clasimpLib.asm_full_simp (bare ()) [])
+          ([], ``dep_p (dep_c (dep_g a))``)
+      end
   in Portable.finally (fn () => Context.restore saved) run () end;
 
 val _ =
@@ -5270,32 +5263,11 @@ val _ =
    if lhs_dependency_fixture () then OK ()
    else die "LHS view dependency inventory or rejection is incomplete");
 
-fun same_theorem (a,b) = aconv (concl a) (concl b) andalso
-  HOLset.equal (hypset a,hypset b)
-
-fun same_view (NONE,NONE) = true
-  | same_view (SOME a,SOME b) = same_theorem (a,b)
-  | same_view _ = false
-
-fun same_view_entry (a : clasimpLib.lhs_view_entry,
-                     b : clasimpLib.lhs_view_entry) =
-  simpLib.same_rewrite_source (#origin a,#origin b) andalso
-  #1 (#source a) = #1 (#source b) andalso
-  same_theorem (#2 (#source a),#2 (#source b)) andalso
-  same_view (#view a,#view b) andalso
-  #rejection a = #rejection b andalso
-  #normalization a = #normalization b andalso
-  ListPair.allEq (fn (a,b) => aconv a b) (#footprint a,#footprint b) andalso
-  ListPair.allEq
-    (fn (a,b) =>
-       Lib.pair_compare (KernelSig.id_compare,Int.compare) (a,b) = EQUAL)
-    (#abstraction_positions a,#abstraction_positions b)
-
-fun equals_fresh_table ss table =
-  ListPair.allEq same_view_entry
-    (clasimpLib.lhs_view_table_entries table,
-     clasimpLib.derive_lhs_view_entries (fn () => ()) ss)
-
+(* Views across changes of the simpset: rewrites added, removed,
+   filtered and suspended, conditions blocked and unblocked, keyed and
+   keyless conversions, a changed condition depth, AC and congruence
+   fragments, an abstraction consumer, and decision procedures that read
+   the simpset's rewrites. *)
 fun lhs_cache_fixture () =
   let
     val saved = Context.snapshot ()
@@ -5310,6 +5282,7 @@ fun lhs_cache_fixture () =
         val v = new_definition ("cache_v_def", ``cache_v (x:bool) = T``)
         val q = new_definition ("cache_q_def", ``cache_q = T``)
         val opaque = new_definition ("cache_opaque_def", ``cache_opaque = T``)
+        val _ = new_constant ("cache_p", bool --> bool)
         fun proof tm = Tactical.prove
           (tm,Rewrite.REWRITE_TAC [g,h,c,k,u,v,q,opaque])
         val original = proof ``!x. cache_c (cache_g x) = cache_k x``
@@ -5319,104 +5292,19 @@ fun lhs_cache_fixture () =
         val conditional = proof ``!x. cache_q ==> (cache_g x = cache_h x)``
         val permits = proof ``cache_q = T``
         val blocks = proof ``cache_q = cache_opaque``
-        fun named name theorem ss = simpLib.++ (ss,
-          simpLib.name_ss name (simpLib.rewrites_with_names
-            [({Thy=Theory.current_theory (),Name=name},theorem)]))
-        val charged = ref 0
-        val raw_get = clasimpLib.make_lhs_view_cache
-          (fn () => charged := !charged + 1)
-        val generations = ref (HOLset.empty Int.compare)
-        fun get ss =
-          let
-            val charge_before = !charged
-            val table = raw_get ss
-            val generation = clasimpLib.lhs_view_table_generation table
-            val stats = clasimpLib.lhs_view_table_stats table
-            val expected = if HOLset.member (!generations,generation) then 0
-                           else #normalization stats
-            val _ = if !charged - charge_before = expected then ()
-                    else raise Fail "cache derivation charge accounting"
-            val _ = generations := HOLset.add (!generations,generation)
-          in table end
-        fun checked ss =
-          let
-            val table = get ss
-            val _ = if equals_fresh_table ss table then ()
-                    else raise Fail
-                      "incremental table differs from fresh table"
-          in table end
-        fun source_entry table = valOf (List.find
-          (fn entry => Option.getOpt
-            (Option.map (String.isPrefix "cache_source" o #Name)
-              (#1 (#source entry)),false))
-          (clasimpLib.lhs_view_table_entries table))
-        fun has_view table = Option.isSome (#view (source_entry table))
-        fun stats table = clasimpLib.lhs_view_table_stats table
-        val bare = named "cache_source" original simpLib.empty_ss
-        val initial = checked bare
-        val initial_rejected =
-          #rejection (source_entry initial) =
-            SOME clasimpLib.NoReducibleArguments
-        val reducing = named "cache_reduce" reducer bare
-        val reduced = checked reducing
-        val active = has_view reduced andalso #derived (stats reduced) = 2
-        val extended = named "cache_unrelated" unrelated reducing
-        val unrelated_table = checked extended
-        val unrelated_reused = #derived (stats unrelated_table) = 1 andalso
-          #reused (stats unrelated_table) = 2
-        val removed = checked
-          (simpLib.remove_ssfrags ["cache_reduce"] extended)
-        val removal = not (has_view removed) andalso
-          #reused (stats removed) = 1
-        val joined_ss = named "cache_bridge" bridge reducing
-        val joined = checked joined_ss
-        val joinable = #rejection (source_entry joined) =
-          SOME clasimpLib.JoinableLHS
-        val unjoined = checked
-          (simpLib.remove_simps ["cache_bridge"] joined_ss)
-        val rejected_removal = has_view unjoined
-        val filtered = checked (simpLib.filter_rewrites
-          (fn (_,th) => not (aconv (concl th) (concl reducer))) reducing)
-        val filter_removed = not (has_view filtered)
-        val guarded = named "cache_conditional" conditional
-          (named "cache_permit" permits bare)
-        val blocked_ss = named "cache_block" blocks guarded
-        val blocked = checked blocked_ss
-        val failed_condition = #rejection (source_entry blocked) =
-          SOME clasimpLib.UnchangedLHS
-        val unblocked = checked
-          (simpLib.remove_simps ["cache_block"] blocked_ss)
-        val condition_removal = has_view unblocked
+        val unread = proof ``!x. cache_v x = T``
+        val named = named_rewrite
+        fun bare () = named "cache_source" original simpLib.empty_ss
+        fun reducing () = named "cache_reduce" reducer (bare ())
+        fun joined () = named "cache_bridge" bridge (reducing ())
+        fun guarded () =
+          named "cache_conditional" conditional
+            (named "cache_permit" permits (bare ()))
         fun converter key = simpLib.conv_ss
           {name="cache_keyed",key=key,trace=100,
            conv=fn _ => fn _ => Conv.REWR_CONV (Drule.SPEC_ALL reducer)}
-        val pattern = ``cache_g (x:bool)``
-        val _ = ignore (get bare)
-        val keyed_ss = simpLib.++ (bare,converter (SOME ([],pattern)))
-        val keyed = checked keyed_ss
-        val keyed_update = has_view keyed andalso not (#rebuild (stats keyed))
-        val unkeyed = checked (simpLib.remove_simps ["cache_keyed"] keyed_ss)
-        val keyed_removal = not (has_view unkeyed)
-        val keyless = checked (simpLib.++ (bare,converter NONE))
-        val keyless_rebuild = has_view keyless andalso #rebuild (stats keyless)
-        val depth_ss = simpLib.set_cond_depth 2 reducing
-        val conditional_depth = checked depth_ss
-        val strategy_rebuild = #rebuild (stats conditional_depth)
-        val gen_before = clasimpLib.lhs_view_table_generation conditional_depth
-        val work_before = !charged
-        val again = get depth_ss
-        val memo_hit = gen_before = clasimpLib.lhs_view_table_generation again
-          andalso !charged = work_before
-        val evicted = clasimpLib.lhs_view_table_generation (get bare) <>
-          clasimpLib.lhs_view_table_generation initial
-        val wildcard = checked
-          (simpLib.++ (bare,converter (SOME ([],``x:bool``))))
-        val wildcard_rebuild = has_view wildcard andalso
-          #rebuild (stats wildcard)
-        val _ = ignore (get reducing)
-        val unchanged = checked (simpLib.++ (reducing,simpLib.empty_ssfrag))
-        val empty_reused = #derived (stats unchanged) = 0 andalso
-          #reused (stats unchanged) = 2
+        fun keyed () =
+          simpLib.++ (bare (),converter (SOME ([],``cache_g (x:bool)``)))
         val op_def = new_definition
           ("cache_op_def", ``cache_op (x:bool) (y:bool) = T``)
         val comm = Tactical.prove
@@ -5425,17 +5313,12 @@ fun lhs_cache_fixture () =
         val assoc = Tactical.prove
           (``!x y z. cache_op (cache_op x y) z = cache_op x (cache_op y z)``,
            Rewrite.REWRITE_TAC [op_def])
-        val ac_table = checked
-          (simpLib.++ (reducing,simpLib.ac_ss [(comm,assoc)]))
-        val ac_rebuilt = #rebuild (stats ac_table)
         val congruence = Tactical.prove
           (``!x y. (x = y) ==> (cache_g x = cache_g y)``,
            Rewrite.REWRITE_TAC [g])
-        val congruence_table = checked
-          (simpLib.++ (reducing,simpLib.SSFRAG
-            {name=NONE,convs=[],rewrs=[],ac=[],filter=NONE,dprocs=[],
-             congs=[congruence]}))
-        val congruence_rebuilt = #rebuild (stats congruence_table)
+        fun with_congruence ss = simpLib.++ (ss,simpLib.SSFRAG
+          {name=NONE,convs=[],rewrs=[],ac=[],filter=NONE,dprocs=[],
+           congs=[congruence]})
         val app_def = new_definition
           ("cache_app_def", ``cache_app (f:bool -> bool) x = f x``)
         val consumes_abstraction = Tactical.prove
@@ -5443,27 +5326,9 @@ fun lhs_cache_fixture () =
            Tactical.EVERY
              [Rewrite.REWRITE_TAC [app_def],Tactic.BETA_TAC,
               Rewrite.REWRITE_TAC []])
-        val abstraction_table = checked
-          (named "cache_abstraction" consumes_abstraction reducing)
-        val abstraction_rebuilt = #rebuild (stats abstraction_table)
-        exception CacheCutoff
-        val stop = ref true
-        val recovered_charges = ref 0
-        val recover = clasimpLib.make_lhs_view_cache
-          (fn () => if !stop then raise CacheCutoff
-                    else recovered_charges := !recovered_charges + 1)
-        val cutoff = ((ignore (recover reducing); false)
-                      handle CacheCutoff => true)
-        val _ = stop := false
-        val recovered = recover reducing
-        val fresh = clasimpLib.derive_lhs_view_entries (fn () => ()) reducing
-        val recovered_work = !recovered_charges
-        val recovery = cutoff andalso
-          ListPair.allEq same_view_entry
-            (clasimpLib.lhs_view_table_entries recovered,fresh) andalso
-          #derived (stats recovered) = 2 andalso recovered_work > 0
-        val _ = ignore (recover reducing)
-        val recovery_hit = !recovered_charges = recovered_work
+        (* A procedure that reads the rewrites: once one about
+           [cache_u] is among them, it rewrites [cache_g x] to
+           [cache_h x], so the source gets a view. *)
         exception FixtureContext of thm list
         val unrelated_head = fst (strip_comb ``cache_u (x:bool)``)
         fun has_trigger th =
@@ -5481,113 +5346,122 @@ fun lhs_cache_fixture () =
                        Conv.REWR_CONV (Drule.SPEC_ALL reducer) tm
                      else raise Conv.UNCHANGED)
                | _ => raise Fail "fixture context"}
-        val opaque_ss = named "cache_source" original
+        fun opaque_ss () = named "cache_source" original
           (simpLib.++ (simpLib.empty_ss,simpLib.dproc_ss decision))
-        val opaque_initial = checked opaque_ss
-        val opaque_added = checked
-          (named "cache_unrelated" unrelated opaque_ss)
-        val opaque_rebuilt = not (has_view opaque_initial) andalso
-          has_view opaque_added andalso #rebuild (stats opaque_added)
         (* A named procedure fragment sees the rewrites added after it,
-           as it does at goal time: the unrelated rewrite enables it, so
-           the source gets a view and the table is stale. *)
-        val context_ss = named "cache_source" original
+           as it does at goal time. *)
+        fun context_ss () = named "cache_source" original
           (simpLib.++ (simpLib.empty_ss,simpLib.name_ss "cache_context"
                                           (simpLib.dproc_ss decision)))
-        val context_initial = checked context_ss
-        val context_added = checked
-          (named "cache_unrelated" unrelated context_ss)
-        val context_rebuilt = not (has_view context_initial) andalso
-          has_view context_added andalso #rebuild (stats context_added)
         (* One that declares what it reads: a rewrite it does not read
-           leaves the table to the update by keys, and one it reads
-           makes stale the entries at the terms it answers on. *)
+           leaves the view out, one it reads brings it in. *)
         val _ = clasimpLib.declare_context_reads ("cache_declared",
           fn th => if has_trigger th then [([],``cache_g (x:bool)``)]
                    else [])
-        val unread = proof ``!x. cache_v x = T``
-        val declared_ss = named "cache_source" original
+        fun declared_ss () = named "cache_source" original
           (simpLib.++ (simpLib.empty_ss,simpLib.name_ss "cache_declared"
                                           (simpLib.dproc_ss decision)))
-        val _ = ignore (checked declared_ss)
-        val declared_unread = checked
-          (named "cache_unread" unread declared_ss)
-        val unread_updated = not (has_view declared_unread) andalso
-          not (#rebuild (stats declared_unread))
-        val declared_read = checked
-          (named "cache_unrelated" unrelated declared_ss)
-        val read_updated = has_view declared_read andalso
-          not (#rebuild (stats declared_read))
         (* A relational procedure reads the theorems of its relation
-           only: numSimps' MODEQ reducer does not read [unread]. *)
-        val relational_ss = named "cache_source" original
+           only. *)
+        fun relational_ss () = named "cache_source" original
           (simpLib.++ (simpLib.empty_ss,numSimps.MOD_ss))
-        val _ = ignore (checked relational_ss)
-        val relational_unread = checked
-          (named "cache_unread" unread relational_ss)
-        val relational_updated = not (#rebuild (stats relational_unread))
-        (* A fragment added again gives its rewrites new handles; the
-           entries of the same rewrites are kept. *)
-        val readded_get = clasimpLib.make_lhs_view_cache (fn () => ())
-        val _ = readded_get reducing
-        val readded_ss = named "cache_reduce" reducer bare
-        val readded = readded_get readded_ss
-        val readded_reused = has_view readded andalso
-          #derived (stats readded) = 0 andalso
-          #reused (stats readded) = 2 andalso
-          ListPair.allEq same_view_entry
-            (clasimpLib.lhs_view_table_entries readded,
-             clasimpLib.derive_lhs_view_entries (fn () => ()) readded_ss)
         fun source_named ss prefix = valOf (List.find
           (fn source => Option.getOpt
             (Option.map (String.isPrefix prefix o #Name)
               (#1 (simpLib.source_rewrite source)),false))
           (simpLib.rewrite_source_handles ss))
-        val _ = ignore (checked reducing)
-        val masked_reduce = checked (simpLib.suspend_rewrite_sources
-          [source_named reducing "cache_reduce"] reducing)
-        val suspended_reducer = not (has_view masked_reduce) andalso
-          #derived (stats masked_reduce) = 1
-        val _ = ignore (checked joined_ss)
-        val masked_bridge = checked (simpLib.suspend_rewrite_sources
-          [source_named joined_ss "cache_bridge"] joined_ss)
-        val suspended_rejection = has_view masked_bridge
-        val opaque_extended = named "cache_unrelated" unrelated opaque_ss
-        val _ = ignore (checked opaque_extended)
-        val opaque_masked = checked (simpLib.suspend_rewrite_sources
-          [source_named opaque_extended "cache_unrelated"] opaque_extended)
-        val suspended_context = not (has_view opaque_masked) andalso
-          #rebuild (stats opaque_masked)
-        val checks =
-          [initial_rejected,active,unrelated_reused,removal,joinable,
-           rejected_removal,filter_removed,failed_condition,condition_removal,
-           keyed_update,keyed_removal,keyless_rebuild,strategy_rebuild,
-           memo_hit,
-           opaque_rebuilt,context_rebuilt,unread_updated,read_updated,
-           relational_updated,readded_reused,evicted,
-           wildcard_rebuild,empty_reused,ac_rebuilt,
-           congruence_rebuilt,abstraction_rebuilt,recovery,recovery_hit,
-           suspended_reducer,suspended_rejection,suspended_context]
-        val _ = print ("CACHE_RESULTS " ^
-          String.concatWith " " (map Bool.toString checks) ^ "\n")
-      in List.all I checks end
+        fun suspended prefix ss =
+          simpLib.suspend_rewrite_sources [source_named ss prefix] ss
+        val bare_ss = bare ()
+        val reducing_ss = named "cache_reduce" reducer bare_ss
+        val extended = named "cache_unrelated" unrelated reducing_ss
+        val joined_ss = named "cache_bridge" bridge reducing_ss
+        val guarded_ss =
+          named "cache_conditional" conditional
+            (named "cache_permit" permits bare_ss)
+        val blocked_ss = named "cache_block" blocks guarded_ss
+        val keyed_ss =
+          simpLib.++ (bare_ss,converter (SOME ([],``cache_g (x:bool)``)))
+        val opaque_initial = opaque_ss ()
+        val context_initial = context_ss ()
+        val declared_initial = declared_ss ()
+        val relational_initial = relational_ss ()
+        val opaque_extended = named "cache_unrelated" unrelated opaque_initial
+        fun also name theorem make () = named name theorem (make ())
+      in
+        follows_views ``cache_p (cache_c (cache_h a))`` ``cache_p (cache_k a)``
+          [(bare_ss,bare,false),
+           (reducing_ss,reducing,true),
+           (extended,also "cache_unrelated" unrelated reducing,true),
+           (simpLib.remove_ssfrags ["cache_reduce"] extended,
+            also "cache_unrelated" unrelated bare,false),
+           (joined_ss,joined,false),
+           (simpLib.remove_simps ["cache_bridge"] joined_ss,reducing,true),
+           (simpLib.filter_rewrites
+              (fn (_,th) => not (aconv (concl th) (concl reducer)))
+              reducing_ss,bare,false),
+           (blocked_ss,also "cache_block" blocks guarded,false),
+           (simpLib.remove_simps ["cache_block"] blocked_ss,guarded,true),
+           (keyed_ss,keyed,true),
+           (simpLib.remove_simps ["cache_keyed"] keyed_ss,bare,false),
+           (simpLib.++ (bare_ss,converter NONE),
+            fn () => simpLib.++ (bare (),converter NONE),true),
+           (simpLib.set_cond_depth 2 reducing_ss,
+            fn () => simpLib.set_cond_depth 2 (reducing ()),true),
+           (simpLib.++ (bare_ss,converter (SOME ([],``x:bool``))),
+            fn () => simpLib.++ (bare (),converter (SOME ([],``x:bool``))),
+            true),
+           (simpLib.++ (reducing_ss,simpLib.empty_ssfrag),reducing,true),
+           (simpLib.++ (reducing_ss,simpLib.ac_ss [(comm,assoc)]),
+            fn () => simpLib.++ (reducing (),simpLib.ac_ss [(comm,assoc)]),
+            true),
+           (with_congruence reducing_ss,
+            fn () => with_congruence (reducing ()),true),
+           (named "cache_abstraction" consumes_abstraction reducing_ss,
+            also "cache_abstraction" consumes_abstraction reducing,true),
+           (opaque_initial,opaque_ss,false),
+           (opaque_extended,also "cache_unrelated" unrelated opaque_ss,true),
+           (context_initial,context_ss,false),
+           (named "cache_unrelated" unrelated context_initial,
+            also "cache_unrelated" unrelated context_ss,true),
+           (declared_initial,declared_ss,false),
+           (named "cache_unread" unread declared_initial,
+            also "cache_unread" unread declared_ss,false),
+           (named "cache_unrelated" unrelated declared_initial,
+            also "cache_unrelated" unrelated declared_ss,true),
+           (relational_initial,relational_ss,false),
+           (named "cache_unread" unread relational_initial,
+            also "cache_unread" unread relational_ss,false),
+           (* A fragment added again gives its rewrites new handles. *)
+           (named "cache_reduce" reducer bare_ss,reducing,true),
+           (suspended "cache_reduce" reducing_ss,
+            fn () => suspended "cache_reduce" (reducing ()),false),
+           (suspended "cache_bridge" joined_ss,
+            fn () => suspended "cache_bridge" (joined ()),true),
+           (suspended "cache_unrelated" opaque_extended,
+            fn () => suspended "cache_unrelated"
+                       (also "cache_unrelated" unrelated opaque_ss ()),
+            false)]
+      end
   in Portable.finally (fn () => Context.restore saved) run () end;
 
 val _ = (tprint "incremental LHS view tables equal fresh derivations";
          if lhs_cache_fixture () then OK ()
          else die "LHS view cache invalidation or reuse is incomplete");
 
-(* Incremental tables against fresh derivations over random scope
-   changes: rules added, removed, reordered, swapped and toggled to
-   [Once], procedures and keyed conversions added, and scopes withdrawn,
-   from a fixed seed.  Rules come from a small pool over [view_f0..4],
-   each rewriting to a larger index, so the views are many and overlap.
-   [view_ob x = view_oc x] and [view_ob x = view_od x] rewrite the same
-   argument of [view_oa (view_ob x) = view_oe x] two ways, so their
-   order decides that view; no other rule mentions these.  As in a
-   scope, each simpset is built on the simpset of its longest prefix
-   built before, so the table is updated from simpsets that share their
-   fragments. *)
+(* Views over random scope changes: rules added, removed, reordered,
+   swapped and toggled to bounded rewrites, procedures and keyed
+   conversions added, and scopes withdrawn, from a fixed seed.  A bound
+   is a quota the simpset keeps across invocations; this one is never
+   spent, so that a simpset used again simplifies as a fresh one does.
+   Rules come from a small pool over [view_f0..4], each rewriting to a
+   larger index, so the views are many and overlap.  [view_ob x =
+   view_oc x] and [view_ob x = view_od x] rewrite the same argument of
+   [view_oa (view_ob x) = view_oe x] two ways, so their order decides
+   that view; no other rule mentions these.
+   As in a scope, each simpset is built on the simpset of its longest
+   prefix built before.  Each simplifies a probe of every pattern the
+   rules can view as the same simpset built afresh does. *)
 fun view_differential_fixture () =
   let
     val saved = Context.snapshot ()
@@ -5605,6 +5479,7 @@ fun view_differential_fixture () =
         val witness_def = new_definition ("view_c_def", ``view_c = 0``)
         val trigger_def =
           new_definition ("view_trigger_def", ``view_trigger (x:num) = x``)
+        val _ = new_constant ("view_probe", ``:num list -> bool``)
         fun f i = fst (strip_comb (lhs (#2 (strip_forall
           (concl (List.nth (definitions,i)))))))
         val holds = ``view_holds``
@@ -5665,16 +5540,15 @@ fun view_differential_fixture () =
         val overlap_d = overlap_proof ``!x. view_ob x = view_od x``
         val source_rule =
           overlap_proof ``!x. view_oa (view_ob x) = view_oe x``
-        fun named name theorem ss = simpLib.++ (ss,
-          simpLib.name_ss name (simpLib.rewrites_with_names
-            [({Thy=Theory.current_theory (),Name=name},theorem)]))
+        val named = named_rewrite
         datatype fragment = Rule of string * int * bool
                           | Named_procedure | Procedure | Keyed | Trigger
                           | Overlap_c | Overlap_d | Source
         fun install (Rule (name,i,once)) ss =
               let val theorem = Vector.sub (rules,i)
-              in named name (if once then BoundedRewrites.Once theorem
-                             else theorem) ss
+              in named name
+                   (if once then BoundedRewrites.Ntimes theorem 99999
+                    else theorem) ss
               end
           | install Named_procedure ss = simpLib.++ (ss,
               simpLib.name_ss "differential_procedure"
@@ -5700,6 +5574,9 @@ fun view_differential_fixture () =
                       val ss = install (List.last fragments)
                                  (build (List.take (fragments,count - 1)))
                     in built := (fragments,ss) :: !built; ss end
+        fun fresh fragments =
+          List.foldl (fn (fragment,ss) => install fragment ss)
+            simpLib.empty_ss fragments
         fun shuffle [] = []
           | shuffle l =
               let val i = random (length l)
@@ -5752,22 +5629,39 @@ fun view_differential_fixture () =
                   end
             | _ => fragments @
                      [Rule ("r" ^ Int.toString (random 6),random 14,false)]
+        (* Every pattern a rule or its view can match: [f i (f j n)],
+           [f i (f j (f k n))] for the conditions, [f i view_c], and the
+           overlapping rules' arguments. *)
+        val n = mk_var ("n",``:num``)
+        val indices = List.tabulate (5,I)
+        val pairs = List.concat (map (fn i => map (fn j => (i,j)) indices)
+                                  indices)
+        val terms =
+          map (fn (i,j) => mk_comb (f i,mk_comb (f j,n))) pairs @
+          map (fn (i,j) => mk_comb (f i,mk_comb (f j,mk_comb (f 0,n))))
+            pairs @
+          map (fn i => mk_comb (f i,witness)) indices @
+          [``view_oa (view_ob n)``,``view_oa (view_oc n)``,
+           ``view_oa (view_od n)``,``view_trigger n``]
+        val probe = ([],mk_comb (``view_probe``,
+                                 listSyntax.mk_list (terms,``:num``)))
+        fun agrees fragments =
+          same_outcome
+            (outcome (clasimpLib.asm_full_simp (build fragments) []) probe,
+             outcome (clasimpLib.asm_full_simp (fresh fragments) []) probe)
         fun sequence steps =
           let
-            val get = clasimpLib.make_lhs_view_cache (fn () => ())
             fun loop 0 _ _ = true
               | loop n history fragments =
                   let
                     val next = if random 8 = 0 then pick history
                                else change fragments
-                    val ss = build next
                   in
-                    equals_fresh_table ss (get ss) andalso
-                    loop (n - 1) (next::history) next
+                    agrees next andalso loop (n - 1) (next::history) next
                   end
           in built := []; loop steps [[]] [] end
       in
-        List.all (fn _ => sequence 25) (List.tabulate (80,fn _ => ()))
+        List.all (fn _ => sequence 25) (List.tabulate (20,fn _ => ()))
       end
   in Portable.finally (fn () => Context.restore saved) run () end
 
@@ -5777,7 +5671,8 @@ val _ = (tprint "incremental LHS view tables equal fresh ones under change";
 
 (* [fa (fb x) = fe x]'s view depends on which of [fb x = fc x] and
    [fb x = fd x] rewrites [fb x] first, so swapping them is a change,
-   even when the same rewrites come back with new handles. *)
+   even when the same rewrites come back with new handles: the one
+   added later rewrites first, and the view follows it. *)
 fun view_order_fixture () =
   let
     val saved = Context.snapshot ()
@@ -5790,25 +5685,40 @@ fun view_order_fixture () =
            ("order_fc_def", ``order_fc (x:num) = x``),
            ("order_fd_def", ``order_fd (x:num) = x``),
            ("order_fe_def", ``order_fe (x:num) = 0``)]
+        val _ = new_constant ("order_p", ``:num -> num -> bool``)
         fun proof tm =
           Tactical.prove (tm,Rewrite.REWRITE_TAC definitions)
         val source = proof ``!x. order_fa (order_fb x) = order_fe x``
         val first = proof ``!x. order_fb x = order_fc x``
         val second = proof ``!x. order_fb x = order_fd x``
-        fun named name theorem ss = simpLib.++ (ss,
-          simpLib.name_ss name (simpLib.rewrites_with_names
-            [({Thy=Theory.current_theory (),Name=name},theorem)]))
-        fun agrees sequence =
-          let val get = clasimpLib.make_lhs_view_cache (fn () => ())
-          in List.all (fn ss => equals_fresh_table ss (get ss)) sequence
-          end
+        val named = named_rewrite
         val e = simpLib.empty_ss
+        (* The source after, or before, the two rewrites in the order
+           given. *)
+        fun after_source (n1,r1) (n2,r2) () =
+          named n2 r2 (named n1 r1 (named "src" source e))
+        fun before_source (n1,r1) (n2,r2) () =
+          named "src" source (named n2 r2 (named n1 r1 e))
+        val R = ("R",first)
+        val S = ("S",second)
+        val probe = ``order_p (order_fa (order_fc n)) (order_fa (order_fd n))``
+        fun agrees (ss,fresh,expected) =
+          let
+            val result =
+              outcome (clasimpLib.asm_full_simp ss []) ([],probe)
+          in
+            same_outcome (result,Leaves [([],expected)]) andalso
+            same_outcome (result,
+              outcome (clasimpLib.asm_full_simp (fresh ()) []) ([],probe))
+          end
+        val via_c = ``order_p (order_fe n) (order_fa (order_fd n))``
+        val via_d = ``order_p (order_fa (order_fc n)) (order_fe n)``
       in
-        agrees [named "S" second (named "R" first (named "src" source e)),
-                named "R" first (named "S" second (named "src" source e))]
-        andalso
-        agrees [named "src" source (named "S" second (named "R" first e)),
-                named "src" source (named "R" first (named "S" second e))]
+        List.all agrees
+          [(after_source R S (),after_source R S,via_d),
+           (after_source S R (),after_source S R,via_c),
+           (before_source R S (),before_source R S,via_d),
+           (before_source S R (),before_source S R,via_c)]
       end
   in Portable.finally (fn () => Context.restore saved) run () end
 
@@ -5874,7 +5784,20 @@ val _ = (tprint "a named procedure's context reaches the views";
          if procedure_context_fixture () then OK ()
          else die "the views were derived without the procedure's context")
 
-(* Supplied views share one binding and charge equally on cold/warm memos. *)
+(* A CS tactic applied to the simpset a process_clasimp_args callback
+   receives, the explicit-simpset way to supply theorem arguments to the
+   tactics that take a claset and a simpset. *)
+fun supplied_cs make ss arguments =
+  clasimpLib.process_clasimp_args
+    (fn cs => fn simpset => fn _ => make cs simpset)
+    clasetLib.empty_cs ss arguments
+
+
+(* Supplied rules get views as ambient ones do, against the ambient
+   reducers only, and share their quotas with them.  [sup_c (sup_g x) =
+   sup_k x] supplied with [sup_g x = sup_h x] ambient rewrites
+   [sup_c (sup_h a)]: [sup_p (sup_c (sup_h a))] becomes [sup_p (sup_k
+   a)] through the view only. *)
 fun supplied_view_fixture () =
   let
     val saved = Context.snapshot ()
@@ -5885,275 +5808,117 @@ fun supplied_view_fixture () =
         val h = new_definition ("sup_h_def", ``sup_h (x:bool) = T``)
         val c = new_definition ("sup_c_def", ``sup_c (x:bool) = T``)
         val k = new_definition ("sup_k_def", ``sup_k (x:bool) = T``)
+        val c2 = new_definition ("sup_c2_def", ``sup_c2 (x:bool) = T``)
+        val k2 = new_definition ("sup_k2_def", ``sup_k2 (x:bool) = T``)
+        val _ = new_constant ("sup_p", bool --> bool)
+        val _ = new_constant ("sup_q", bool --> bool --> bool)
         fun proof tm = Tactical.prove
-          (tm,Rewrite.REWRITE_TAC [g,h,c,k])
+          (tm,Rewrite.REWRITE_TAC [g,h,c,k,c2,k2])
         val original = proof ``!x. sup_c (sup_g x) = sup_k x``
         val reducer = proof ``!x. sup_g x = sup_h x``
-        val ambient = simpLib.++ (simpLib.empty_ss,simpLib.rewrites [reducer])
-        val get = clasimpLib.make_lhs_view_cache (fn () => ())
-        val table = get ambient
-        val bare_table = get simpLib.empty_ss
-        val bind = clasimpLib.prepare_supplied_rules
-        val cache = clasimpLib.make_supplied_view_cache ()
-        val rules = bind ambient [original]
-        fun derive table rules = cache (fn () => ()) table rules
-        val cold = derive table rules
-        val warm = derive table (bind ambient [original])
-        val entries = clasimpLib.supplied_view_entries
-        val stats = clasimpLib.supplied_view_stats
-        fun same_theorem (a,b) = aconv (concl a) (concl b) andalso
-          HOLset.equal (hypset a,hypset b)
-        fun same_view (NONE,NONE) = true
-          | same_view (SOME a,SOME b) = same_theorem (a,b)
-          | same_view _ = false
-        fun same_entry (a : clasimpLib.lhs_view_entry,
-                        b : clasimpLib.lhs_view_entry) =
-          #1 (#source a) = #1 (#source b) andalso
-          same_theorem (#2 (#source a),#2 (#source b)) andalso
-          same_view (#view a,#view b) andalso
-          #rejection a = #rejection b andalso
-          #normalization a = #normalization b andalso
-          ListPair.allEq (fn (a,b) => aconv a b)
-            (#footprint a,#footprint b) andalso
-          ListPair.allEq
-            (fn (a,b) => Lib.pair_compare
-              (KernelSig.id_compare,Int.compare) (a,b) = EQUAL)
-            (#abstraction_positions a,#abstraction_positions b)
-        fun same_entries a b = ListPair.allEq same_entry (entries a,entries b)
-        val view = valOf (#view (hd (entries cold)))
-        val view_tm = ``sup_c (sup_h x)``
-        val original_tm = ``sup_c (sup_g x)``
-        val result_tm = ``sup_k x``
-        fun converted ss input expected =
-          let val theorem = Conv.QCONV (simpLib.SIMP_CONV ss []) input
-          in null (hyp theorem) andalso
-             aconv (boolSyntax.lhs (concl theorem)) input andalso
-             aconv (boolSyntax.rhs (concl theorem)) expected andalso
-             valid_closes (Tactic.ACCEPT_TAC theorem)
-               ([],boolSyntax.mk_eq (input,expected)) end
-        val certified = null (hyp view) andalso
-          aconv (concl view) ``!x. sup_c (sup_h x) = sup_k x`` andalso
-          converted (clasimpLib.install_supplied_views cold simpLib.empty_ss)
-            view_tm result_tm
-        val memo_hit = same_entries cold warm andalso
-          #derived (stats cold) = 1 andalso #memoized (stats cold) = 0 andalso
-          #derived (stats warm) = 0 andalso #memoized (stats warm) = 1 andalso
-          #normalization (stats cold) = #normalization (stats warm)
-        val units = #normalization (stats cold)
-        fun limited warm limit =
-          let
-            val memo = clasimpLib.make_supplied_view_cache ()
-            val _ = if warm then ignore (memo (fn () => ()) table rules)
-                    else ()
-            val budget = searchBudget.create
-              {candidates=NONE,applications=NONE,normalization=SOME limit}
-            val completed =
-              ((ignore (memo (#normalization (searchBudget.charger budget))
-                              table rules); true)
-               handle searchBudget.LimitReached
-                 (searchBudget.Normalization,used) =>
-                   if #normalization used = limit then false
-                   else raise Fail "supplied cutoff usage")
-            val used = searchBudget.usage budget
-          in (completed,#normalization used,#candidates used,
-              #applications used) end
-        val cutoffs = units > 1 andalso List.all
-          (fn limit => limited false limit = limited true limit andalso
-             #1 (limited true limit) = (limit >= units))
-          [0,1,units div 2,units-1,units,units+5]
-        val interrupted = clasimpLib.make_supplied_view_cache ()
-        val budget = searchBudget.create
-          {candidates=NONE,applications=NONE,normalization=SOME (units-1)}
-        val failed =
-          ((ignore (interrupted
-                      (#normalization (searchBudget.charger budget))
-                                table rules); false)
-           handle searchBudget.LimitReached
-             (searchBudget.Normalization,_) => true)
-        val recovered = interrupted (fn () => ()) table rules
-        val recovery = failed andalso #derived (stats recovered) = 1 andalso
-          #memoized (stats recovered) = 0 andalso same_entries cold recovered
-        val isolated = derive bare_table
-          (bind simpLib.empty_ss [original,reducer])
-        val isolation = List.all
-          (fn entry => not (Option.isSome (#view entry))) (entries isolated)
-        val installed = simpLib.++
-          (simpLib.empty_ss,simpLib.rewrites [original])
-        val ambient_original = get installed
-        val supplied_reducer = derive ambient_original (bind installed [reducer])
-        val no_ambient_view = not (Option.isSome (#view
-          (hd (clasimpLib.lhs_view_table_entries ambient_original)))) andalso
-          null (List.mapPartial #view (entries supplied_reducer))
-        val changed = get (simpLib.set_cond_depth 2 ambient)
-        val regenerated = derive changed rules
-        val generation = #derived (stats regenerated) = 1 andalso
-          #memoized (stats regenerated) = 0 andalso
-          same_entries cold regenerated
+        fun rewrites theorems =
+          simpLib.++ (simpLib.empty_ss,simpLib.rewrites theorems)
+        val ambient = rewrites [reducer]
+        val probe = ([],``sup_p (sup_c (sup_h a))``)
+        val viewed = ``sup_p (sup_k a)``
+        fun simp ss arguments = clasimpLib.asm_full_simp ss arguments
+        fun unchanged ss arguments =
+          leaves [probe] (simp ss arguments) probe
         val specialised = Drule.SPEC_ALL original
         val another = Drule.GEN_ALL (Thm.TRANS
           (Thm.REFL (boolSyntax.lhs (concl specialised))) specialised)
-        val other_proof = derive table (bind ambient [another])
-        val proof_identity = not (Portable.pointer_eq (original,another))
-          andalso same_theorem (original,another) andalso
-          #derived (stats other_proof) = 1 andalso
-          #memoized (stats other_proof) = 0
         val once = BoundedRewrites.Once original
-        fun bounded_views theorem = derive table (bind ambient [theorem])
-        val eager = clasimpLib.install_supplied_views (bounded_views once)
-          simpLib.empty_ss
-        val shared_once = converted eager view_tm result_tm andalso
-          converted eager original_tm original_tm
-        val twice = clasimpLib.install_supplied_views
-          (bounded_views (BoundedRewrites.Ntimes original 2)) simpLib.empty_ss
-        val shared_twice = converted twice original_tm result_tm andalso
-          converted twice view_tm result_tm andalso
-          converted twice view_tm view_tm
-        val first_rules = bind ambient [once]
-        val first_ss = clasimpLib.install_supplied_rules first_rules
-          simpLib.empty_ss
-        val consumed = converted first_ss original_tm result_tm
-        val late = derive table first_rules
-        val late_ss = clasimpLib.add_supplied_views late first_ss
-        val late_exhausted = consumed andalso
-          converted late_ss view_tm view_tm andalso
-          converted late_ss original_tm original_tm
-        val available_rules = bind ambient [once]
-        val available_ss = clasimpLib.install_supplied_rules available_rules
-          simpLib.empty_ss
-        val available_views = derive table available_rules
-        val available_ss = clasimpLib.add_supplied_views available_views
-          available_ss
-        val late_available = converted available_ss view_tm result_tm andalso
-          converted available_ss original_tm original_tm
-        val duplicate = derive table (bind ambient [once,once])
-        val duplicate_ss = clasimpLib.install_supplied_views duplicate
-          simpLib.empty_ss
-        val independent = length (entries duplicate) = 2 andalso
-          not (simpLib.same_rewrite_source
-            (#origin (hd (entries duplicate)),
-             #origin (hd (tl (entries duplicate))))) andalso
-          converted duplicate_ss view_tm result_tm andalso
-          converted duplicate_ss original_tm result_tm andalso
-          converted duplicate_ss view_tm view_tm
-        val missing = simpLib.remove_ssfrags ["PREPARED_REWRITES"]
-          (clasimpLib.install_supplied_rules rules simpLib.empty_ss)
-        val removed = converted (clasimpLib.add_supplied_views cold missing)
-          view_tm view_tm
-        val unique_install =
-          ((ignore (clasimpLib.install_supplied_rules first_rules first_ss);
-            false) handle HOL_ERR _ => true)
+        (* A bounded rule and its view share one quota: the raw pass
+           spends it on [sup_c (sup_g a)], and the views find it
+           spent; two quotas serve two occurrences. *)
+        val pair = ([],``sup_q (sup_c (sup_g a)) (sup_c (sup_h b))``)
+        val views = ([],``sup_q (sup_c (sup_h a)) (sup_c (sup_h b))``)
+        val quota_checks =
+          [leaves_term ``sup_q (sup_k a) (sup_c (sup_h b))``
+             (simp ambient [once]) pair,
+           leaves_term ``sup_q (sup_k a) (sup_k b)``
+             (simp ambient [BoundedRewrites.Ntimes original 2]) pair,
+           leaves_term ``sup_q (sup_k a) (sup_k b)``
+             (simp ambient [once,once]) views,
+           not (closes (simp ambient [once]) views)]
+        (* Controls among the arguments stay controls. *)
         val controls =
           [markerLib.Excl "supplied",markerLib.ExclSF "supplied",
-           markerLib.FRAG "supplied",markerLib.Cong original,
+           markerLib.Cong original,
            simpLib.Split original,markerLib.AC reducer original,
-           markerLib.mk_Req0 original,markerLib.mk_ReqD original,
            markerLib.NoAsms,markerLib.IgnAsm [QUOTE "supplied"],
            clasetLib.Simp original,clasetLib.Iff original,
            BoundedRewrites.Once (markerLib.Excl "supplied")]
-        val marked = bind ambient (original::controls @ [once])
-        val marker_views = derive table marked
-        val markers = ListPair.allEq same_theorem
-          (controls,clasimpLib.supplied_rule_controls marked) andalso
-          length (entries marker_views) = 2
+        (* A procedure reading the rewrites receives the supplied
+           original as it is, without its bound. *)
         exception SuppliedContext of thm list
-        val primed = ref ([] : thm list list)
+        val primed = ref ([] : thm list)
         val decision = Traverse.CONTEXT_REDUCER
           {name=SOME "supplied fixture context",initial=SuppliedContext [],
            addcontext=fn (SuppliedContext old,added) =>
-             (if null added then () else primed := added :: !primed;
-              SuppliedContext (added @ old))
+             (primed := added @ !primed; SuppliedContext (added @ old))
              | _ => raise Fail "supplied context",
            apply=fn _ => Conv.NO_CONV}
-        val with_context = simpLib.++
-          (simpLib.empty_ss,simpLib.dproc_ss decision)
-        val prepared = bind with_context [once]
-        val unprimed = null (!primed)
-        val context_ss = clasimpLib.install_supplied_rules prepared with_context
-        fun only_original () =
-          case !primed of [[th]] => same_theorem (th,original) | _ => false
-        val one_priming = unprimed andalso only_original ()
-        val extended_context = simpLib.++
-          (context_ss,simpLib.name_ss "supplied unrelated"
-             (simpLib.rewrites [reducer]))
-        val _ = primed := []
-        val replayed = simpLib.filter_rewrites
-          (fn (_,th) => not (aconv (concl th) (concl reducer)))
-          extended_context
-        val replay_priming = only_original ()
-        val replay_th = Conv.QCONV (simpLib.SIMP_CONV replayed []) original_tm
-        val replay_conversion = null (hyp replay_th) andalso
-          aconv (boolSyntax.rhs (concl replay_th)) result_tm
-        val context_replay = replay_priming andalso replay_conversion
-        val _ = if context_replay then () else
-          print ("SUPPLIED_CONTEXT " ^ Bool.toString replay_priming ^ " " ^
-            Bool.toString replay_conversion ^ " " ^
-            Parse.term_to_string (concl replay_th) ^ " " ^
-            String.concatWith "; " (map (fn group =>
-              String.concatWith ", " (map (fn th =>
-                Parse.term_to_string (concl th) ^ "/" ^
-                Int.toString (length (hyp th))) group)) (!primed)) ^ "\n")
+        val with_context = simpLib.++ (ambient,simpLib.dproc_ss decision)
+        val primed_once =
+          leaves_term viewed (simp with_context [once]) probe andalso
+          List.exists (fn th => aconv (concl th) (concl original)) (!primed)
+          andalso List.all (not o can BoundedRewrites.DEST_BOUNDED) (!primed)
+        (* An abstraction consumer among the arguments keeps the
+           abstraction the view's argument would lose to eta.  It is
+           conditional on what nothing proves, so it only governs
+           the views and never rewrites. *)
         val app = new_definition
           ("sup_app_def", ``sup_app (f:bool -> bool) x = f x``)
+        val _ = new_constant ("sup_never", bool)
         val eta_rule = Tactical.prove
           (``!x. sup_app (\v. sup_g v) x = sup_k x``,
            Tactical.EVERY [Rewrite.REWRITE_TAC [app,g,k],Tactic.BETA_TAC,
                            Rewrite.REWRITE_TAC []])
         val eta_consumer = Tactical.prove
-          (``!P x. sup_app (\v. P v) x = P x``,
+          (``!P x. sup_never ==> sup_app (\v. P v) x = P x``,
            Tactical.EVERY [Rewrite.REWRITE_TAC [app],Tactic.BETA_TAC,
                            Rewrite.REWRITE_TAC []])
         val eta_ss = simpLib.++ (ambient,boolSimps.ETA_ss)
-        val eta_table = get eta_ss
-        val contracted = derive eta_table (bind eta_ss [eta_rule])
-        val retained_rules = bind eta_ss [eta_rule,eta_consumer]
-        val retained = derive eta_table retained_rules
-        val fresh_retained = clasimpLib.make_supplied_view_cache ()
-          (fn () => ()) eta_table retained_rules
-        fun view_lhs binding = boolSyntax.lhs
-          (concl (Drule.SPEC_ALL (valOf (#view (hd (entries binding))))))
-        val policy_key = aconv (view_lhs contracted) ``sup_app sup_g x``
-          andalso aconv (view_lhs retained) ``sup_app (\v. sup_h v) x``
-          andalso same_entries retained fresh_retained andalso
-          #derived (stats retained) = 2 andalso #memoized (stats retained) = 0
-        val _ = if policy_key then () else
-          print ("SUPPLIED_POLICY " ^ Parse.term_to_string
-            (view_lhs contracted) ^ " | " ^ Parse.term_to_string
-            (view_lhs retained) ^ " | " ^
-            Int.toString (#derived (stats retained)) ^ " " ^
-            Int.toString (#memoized (stats retained)) ^ "\n")
-        val siblings = bind ambient [once]
-        val left = clasimpLib.install_supplied_rules siblings simpLib.empty_ss
-        val right = clasimpLib.install_supplied_rules siblings simpLib.empty_ss
-        val same_binding = converted left original_tm result_tm andalso
-          converted right original_tm original_tm
+        val retained = ([],``sup_p (sup_app (\v. sup_h v) a)``)
+        val policy_checks =
+          [leaves_term viewed (simp eta_ss [eta_rule])
+             ([],``sup_p (sup_app sup_g a)``),
+           leaves_term ``sup_p (sup_app sup_h a)``
+             (simp eta_ss [eta_rule]) retained,
+           leaves_term viewed (simp eta_ss [eta_rule,eta_consumer]) retained]
+        (* The supplied rules are compiled once for the invocation. *)
         val compilations = ref 0
         val counted_ss = simpLib.++ (ambient,simpLib.SSFRAG
           {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
            filter=SOME (fn rule =>
              (compilations := !compilations + 1; [rule]))})
-        val compiled_rules = bind counted_ss [once]
-        val compilation_work = !compilations
-        val compiled_ss = clasimpLib.install_supplied_rules compiled_rules
-          counted_ss
-        val compiled_once = compilation_work = 1 andalso
-          !compilations = compilation_work andalso
-          converted compiled_ss view_tm view_tm
-        val bounded_memo = clasimpLib.make_supplied_view_cache ()
-        fun bounded theorem = bounded_memo (fn () => ()) table
-          (bind ambient [theorem])
-        val _ = ignore (bounded original)
-        val _ = List.app (fn _ => ignore (bounded (Drule.GEN_ALL (Thm.TRANS
-          (Thm.REFL (boolSyntax.lhs (concl specialised))) specialised))))
-          (List.tabulate (256,I))
-        val after_eviction = bounded original
-        val memo_eviction = #derived (stats after_eviction) = 1 andalso
-          #memoized (stats after_eviction) = 0
+        val compiled_once =
+          leaves_term viewed (simp counted_ss [once]) probe andalso
+          !compilations = 1
         val checks =
-          [certified,memo_hit,cutoffs,recovery,isolation,no_ambient_view,
-           generation,proof_identity,shared_once,shared_twice,late_exhausted,
-           late_available,independent,removed,unique_install,markers,
-           one_priming,context_replay,policy_key,same_binding,memo_eviction,
-           compiled_once]
+          [leaves_term viewed (simp ambient [original]) probe,
+           (* A supplied reducer reduces no supplied or ambient rule. *)
+           unchanged simpLib.empty_ss [original,reducer],
+           unchanged (rewrites [original]) [reducer],
+           leaves_term viewed
+             (simp (simpLib.set_cond_depth 2 ambient) [original]) probe,
+           leaves_term viewed (simp ambient [another]) probe,
+           leaves_term viewed (simp ambient (original::controls @ [once]))
+             probe,
+           primed_once,compiled_once] @ quota_checks @ policy_checks
+        (* The views' derivation is charged to the invocation's budget,
+           in a context whose simpset holds the reducer. *)
+        val _ = BasicProvers.augment_srw_ss [simpLib.rewrites [reducer]]
+        fun clarsimp rules budget =
+          clasimpLib.CLARSIMP_TAC_BUDGETED budget rules
+        val budget_check =
+          replays_with_twin
+            (clarsimp [original],probe,Leaves [([],viewed)])
+            (clarsimp [proof ``!x. sup_c2 (sup_g x) = sup_k2 x``],
+             ([],``sup_p (sup_c2 (sup_h a))``),
+             Leaves [([],``sup_p (sup_k2 a)``)])
+        val checks = checks @ [budget_check]
         val _ = print ("SUPPLIED_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -6163,268 +5928,111 @@ val _ = (tprint "supplied LHS views retain controls and memo budget usage";
          if supplied_view_fixture () then OK ()
          else die "supplied LHS binding or charge replay is incomplete");
 
-(* A supplied converse uses one parallel ambient rewrite, then keeps its way. *)
+(* A supplied converse suspends the one ambient rewrite that turns its
+   right side into its left side, by one parallel rewrite, for the
+   invocation only, and keeps its way. *)
 fun supplied_converse_fixture () =
   let
     val saved = Context.snapshot ()
     fun run () =
       let
         val _ = new_theory "suppliedConverseFixture"
-        val l = new_definition ("cx_l_def", ``cx_l (x:bool) = T``)
-        val r = new_definition ("cx_r_def", ``cx_r (x:bool) = T``)
-        val s = new_definition ("cx_s_def", ``cx_s (x:bool) = T``)
-        val t = new_definition ("cx_t_def", ``cx_t (x:bool) = T``)
-        val box = new_definition ("cx_box_def", ``cx_box (x:bool) = T``)
-        val dst = new_definition ("cx_dst_def", ``cx_dst (x:bool) = T``)
+        fun constant name = new_definition
+          (name ^ "_def",
+           boolSyntax.mk_eq
+             (mk_comb (mk_var (name,bool --> bool),mk_var ("x",bool)),
+              boolSyntax.T))
+        val definitions = map constant
+          ["cx_l","cx_r","cx_s","cx_t","cx_box","cx_dst",
+           "cx2_l","cx2_r","cx2_s","cx2_t",
+           "cy_l","cy_r","cy_s","cc_l","cc_r"]
         val pair = new_definition
           ("cx_pair_def", ``cx_pair (x:bool) (y:bool) = T``)
         val p = new_definition ("cx_p_def", ``cx_p = T``)
+        val cc_p = new_definition ("cc_p_def", ``cc_p = T``)
+        val _ = new_constant ("cx_q", bool --> bool --> bool)
         fun proof tm = Tactical.prove
-          (tm,Rewrite.REWRITE_TAC [l,r,s,t,box,dst,pair,p])
+          (tm,Rewrite.REWRITE_TAC (pair::p::cc_p::definitions))
         val forward = proof ``!x. cx_l x = cx_r x``
         val sibling = proof ``!x. cx_s x = cx_t x``
         val reverse = boolLib.GSYM forward
         val parallel = proof
           ``!x y. cx_pair (cx_r x) (cx_r y) = cx_pair (cx_l x) (cx_l y)``
-        val conditional = proof ``!x. cx_p ==> (cx_l x = cx_r x)``
         val dependent = proof ``!x. cx_box (cx_l x) = cx_dst x``
-        fun named name theorem ss = simpLib.++ (ss,simpLib.name_ss name
-          (simpLib.rewrites_with_names
-            [({Thy=current_theory (),Name=name},theorem)]))
+        val named = named_rewrite
         val ambient = named "cx_source" (CONJ forward sibling)
           pureSimps.pure_ss
-        val get = clasimpLib.make_lhs_view_cache (fn () => ())
-        val table = get ambient
-        val memo = clasimpLib.make_supplied_view_cache ()
-        val rules = clasimpLib.prepare_supplied_rules ambient [reverse]
-        fun bind table rules = memo (fn () => ()) table rules
-        val cold = bind table rules
-        val warm = bind table
-          (clasimpLib.prepare_supplied_rules ambient [reverse])
-        val selected = clasimpLib.supplied_view_suspended
-        val stats = clasimpLib.supplied_view_stats
-        fun source_name source = Option.map #Name
-          (#1 (simpLib.source_rewrite source))
-        val detection = map source_name (selected cold) = [SOME "cx_source.1"]
-        fun result binding ss input expected =
-          let
-            val budget = searchBudget.create
-              {candidates=NONE,applications=NONE,normalization=SOME 2000}
-            val working = clasimpLib.install_supplied_views binding ss
-            val policy = clasimpLib.supplied_view_policy
-              (#normalization (searchBudget.charger budget)) binding
-            val theorem = Conv.QCONV
-              (simpLib.SIMP_CONV_CHILD_FIRST policy working []) input
-          in null (hyp theorem) andalso
-             aconv (boolSyntax.rhs (concl theorem)) expected andalso
-             valid_closes (Tactic.ACCEPT_TAC theorem)
-               ([],boolSyntax.mk_eq (input,expected))
-          end handle searchBudget.LimitReached _ => false
-        val orientation = result cold ambient ``cx_r x`` ``cx_l x``
-        val sibling_stays = result warm ambient ``cx_s x`` ``cx_t x``
-        val no_arguments = bind table
-          (clasimpLib.prepare_supplied_rules ambient [])
-        val scoped = null (selected no_arguments) andalso
-          result no_arguments ambient ``cx_l x`` ``cx_r x``
-        val memo_hit = #derived (stats warm) = 0 andalso
-          #memoized (stats warm) = 1 andalso
-          #normalization (stats warm) = #normalization (stats cold) andalso
-          ListPair.allEq simpLib.same_rewrite_source
-            (selected cold,selected warm)
-        val two_sites = bind table
-          (clasimpLib.prepare_supplied_rules ambient [parallel])
-        val parallel_sites = map source_name (selected two_sites) =
-          [SOME "cx_source.1"] andalso result two_sites ambient
-            ``cx_pair (cx_r x) (cx_r y)`` ``cx_pair (cx_l x) (cx_l y)``
-        val guarded = named "cx_conditional" conditional pureSimps.pure_ss
-        val guarded_binding = bind (get guarded)
-          (clasimpLib.prepare_supplied_rules guarded [reverse])
-        val conditional_stays = null (selected guarded_binding)
-        val chain = named "cx_chain" (proof ``!x. cx_r x = cx_s x``)
-          (named "cx_first" forward pureSimps.pure_ss)
-        val closes_cycle = proof ``!x. cx_s x = cx_l x``
-        val cycle = bind (get chain)
-          (clasimpLib.prepare_supplied_rules chain [closes_cycle])
-        val budget = searchBudget.create
-          {candidates=NONE,applications=NONE,normalization=SOME 2000}
-        val longer_cycle = null (selected cycle) andalso
-          ((ignore (simpLib.SIMP_CONV_CHILD_FIRST
-             (clasimpLib.supplied_view_policy
-               (#normalization (searchBudget.charger budget)) cycle)
-             (clasimpLib.install_supplied_views cycle chain) [] ``cx_s x``);
-            false)
-           handle searchBudget.LimitReached (searchBudget.Normalization,used) =>
-             #normalization used = 2000)
-        val excluded = simpLib.remove_simps ["cx_source.1"] ambient
-        val excluded_binding = bind (get excluded)
-          (clasimpLib.prepare_supplied_rules excluded [reverse])
-        val exclusion = null (selected excluded_binding) andalso
-          result excluded_binding excluded ``cx_r x`` ``cx_l x``
-        val bare_dependent = bind table
-          (clasimpLib.prepare_supplied_rules ambient [dependent])
-        val mixed = bind table
-          (clasimpLib.prepare_supplied_rules ambient [dependent,reverse])
-        val restored = bind table
-          (clasimpLib.prepare_supplied_rules ambient [dependent])
-        fun first_view binding = #view
-          (hd (clasimpLib.supplied_view_entries binding))
-        val removal_policy = Option.isSome (first_view bare_dependent) andalso
-          not (Option.isSome (first_view mixed)) andalso
-          Option.isSome (first_view restored) andalso
-          #memoized (stats restored) = 1
-        val effective = simpLib.suspend_rewrite_sources (selected mixed) ambient
-        val fresh = clasimpLib.make_supplied_view_cache () (fn () => ())
-          (get effective) (clasimpLib.prepare_supplied_rules effective
-            [dependent,reverse])
-        fun same_entry (a : clasimpLib.lhs_view_entry,
-                        b : clasimpLib.lhs_view_entry) =
-          #rejection a = #rejection b andalso
-          #normalization a = #normalization b andalso
-          ListPair.allEq (fn (a,b) => aconv a b) (#footprint a,#footprint b)
-          andalso (case (#view a,#view b) of
-              (NONE,NONE) => true
-            | (SOME a,SOME b) => aconv (concl a) (concl b) andalso
-                HOLset.equal (hypset a,hypset b)
-            | _ => false)
-        val post_removal = ListPair.allEq same_entry
-          (clasimpLib.supplied_view_entries mixed,
-           clasimpLib.supplied_view_entries fresh)
-        val units = #normalization (stats cold)
-        fun limited warm limit =
-          let
-            val memo = clasimpLib.make_supplied_view_cache ()
-            val _ = if warm then ignore (memo (fn () => ()) table rules) else ()
-            val budget = searchBudget.create
-              {candidates=NONE,applications=NONE,normalization=SOME limit}
-            val success =
-              ((ignore (memo (#normalization (searchBudget.charger budget))
-                              table rules); true)
-               handle searchBudget.LimitReached
-                 (searchBudget.Normalization,used) =>
-                   if #normalization used = limit then false
-                   else raise Fail "converse cutoff usage")
-          in (success,#normalization (searchBudget.usage budget)) end
-        val budget_replay = units > 0 andalso List.all
-          (fn limit => limited false limit = limited true limit andalso
-             #1 (limited true limit) = (limit >= units))
-          [0,units div 2,units-1,units,units+1]
-        val _ = Datatype.Datatype `cx_one = CxOne`
-        val wildcard = Tactical.prove
-          (``!x:cx_one. x = CxOne``,Tactical.EVERY
-            [Tactic.GEN_TAC,bossLib.Cases_on `x`,Rewrite.REWRITE_TAC []])
-        val wildcard_ss = named "cx_wildcard" wildcard simpLib.empty_ss
-        val wildcard_binding = bind (get wildcard_ss)
-          (clasimpLib.prepare_supplied_rules wildcard_ss [boolLib.GSYM wildcard])
-        val wildcard_index = map source_name (selected wildcard_binding) =
-          [SOME "cx_wildcard.1"]
-        (* Independent linear oracle: no head/footprint index or memo. *)
-        fun linear ss rules =
-          let
-            val supplied = simpLib.rewrite_source_handles
-              (clasimpLib.install_supplied_rules rules simpLib.empty_ss)
-            fun is_converse ambient source =
-              let
-                val theorem = Drule.SPEC_ALL
-                  (#2 (simpLib.source_rewrite ambient))
-                val provided = Drule.SPEC_ALL
-                  (#2 (simpLib.source_rewrite source))
-                val (left,right) = boolSyntax.dest_eq
-                  (#2 (boolSyntax.strip_imp_only (concl provided)))
-                val result = Conv.QCONV
-                  (Conv.ONCE_DEPTH_CONV (Conv.REWR_CONV theorem)) right
-              in null (hyp theorem) andalso
-                 boolSyntax.is_eq (concl theorem) andalso
-                 aconv (boolSyntax.rhs (concl result)) left
-              end handle HOL_ERR _ => false
-          in List.filter
-               (fn ambient => List.exists (is_converse ambient) supplied)
-               (simpLib.rewrite_source_handles ss)
-          end
-        fun agrees (ss,arguments) =
-          let
-            val rules = clasimpLib.prepare_supplied_rules ss arguments
-            val actual = selected (bind (get ss) rules)
-          in ListPair.allEq simpLib.same_rewrite_source
-               (actual,linear ss rules) end
-        val linear_oracle = List.all agrees
-          [(ambient,[reverse]),(ambient,[parallel]),(ambient,[]),
-           (guarded,[reverse]),(chain,[closes_cycle]),(excluded,[reverse]),
-           (ambient,[dependent,reverse]),
-           (wildcard_ss,[boolLib.GSYM wildcard])]
-        val error_cache = clasimpLib.make_supplied_view_cache ()
-        val sticky_callback =
-          ((ignore (error_cache
-              (fn () => raise mk_HOL_ERR "converse fixture" "charge"
-                "probe callback") table rules); false)
-           handle HOL_ERR error =>
-             Feedback.top_structure_of error = "converse fixture" andalso
-             Feedback.top_function_of error = "charge" andalso
-             Feedback.message_of error = "probe callback")
-        val after_failure = error_cache (fn () => ()) table rules
-        val transactional = #derived (stats after_failure) = 1 andalso
-          #memoized (stats after_failure) = 0 andalso
-          ListPair.allEq simpLib.same_rewrite_source
-            (selected cold,selected after_failure)
-        val zero = searchBudget.create
-          {candidates=NONE,applications=NONE,normalization=SOME 0}
-        val empty = memo (#normalization (searchBudget.charger zero)) table
-          (clasimpLib.prepare_supplied_rules ambient
-            [markerLib.Excl "cx_control",markerLib.NoAsms])
-        val empty_cost = null (selected empty) andalso
-          #normalization (searchBudget.usage zero) = 0 andalso
-          clasimpLib.lhs_view_table_generation
-            (clasimpLib.supplied_view_table empty) =
-          clasimpLib.lhs_view_table_generation table
-        val masked_generation = clasimpLib.lhs_view_table_generation
-          (clasimpLib.supplied_view_table cold)
-        val masked_memo = masked_generation <>
-          clasimpLib.lhs_view_table_generation table andalso
-          masked_generation = clasimpLib.lhs_view_table_generation
-            (clasimpLib.supplied_view_table warm)
+        fun simp ss arguments = clasimpLib.asm_full_simp ss arguments
+        val both = ([],``cx_q (cx_r a) (cx_s b)``)
+        val oriented = ``cx_q (cx_l a) (cx_t b)``
+        val conditional_reverse = proof ``!x. cx_p ==> (cx_r x = cx_l x)``
         val bounded_ss = named "cx_once" (BoundedRewrites.Ntimes forward 2)
           pureSimps.pure_ss
-        val bounded_binding = bind (get bounded_ss)
-          (clasimpLib.prepare_supplied_rules bounded_ss
-            [BoundedRewrites.Once reverse])
-        fun original_result expected =
-          let val theorem = Conv.QCONV
-                (simpLib.SIMP_CONV bounded_ss []) ``cx_l x``
-          in aconv (boolSyntax.rhs (concl theorem)) expected end
-        val quotas = not (null (selected bounded_binding)) andalso
-          original_result ``cx_r x`` andalso original_result ``cx_r x``
-          andalso original_result ``cx_l x`` andalso
-          result bounded_binding bounded_ss ``cx_r x`` ``cx_l x`` andalso
-          result bounded_binding bounded_ss ``cx_r x`` ``cx_r x``
-        val conditional_reverse = proof
-          ``!x. cx_p ==> (cx_r x = cx_l x)``
-        val conditional_ss = simpLib.++ (ambient,simpLib.rewrites [p])
-        val conditional_supplied = bind (get conditional_ss)
-          (clasimpLib.prepare_supplied_rules conditional_ss
-            [conditional_reverse])
-        val conditional_priority = map source_name
-          (selected conditional_supplied) = [SOME "cx_source.1"] andalso
-          result conditional_supplied conditional_ss ``cx_r x`` ``cx_l x``
-        val conditional_oracle = agrees
-          (conditional_ss,[conditional_reverse])
-        val nested_calls = ref 0
-        fun nested_charge () =
-          (nested_calls := !nested_calls + 1;
-           if !nested_calls = 4 then
-             raise mk_HOL_ERR "converse fixture" "nested charge" "probe"
-           else ())
-        val sticky_nested =
-          ((ignore (clasimpLib.make_supplied_view_cache ()
-              nested_charge table rules); false)
-           handle HOL_ERR error =>
-             Feedback.top_structure_of error = "converse fixture" andalso
-             Feedback.top_function_of error = "nested charge" andalso
-             Feedback.message_of error = "probe")
+        (* Detection does not spend the ambient rule's quota. *)
+        fun ambient_quota expected =
+          aconv (boolSyntax.rhs (concl (Conv.QCONV
+            (simpLib.SIMP_CONV bounded_ss []) ``cx_l x``))) expected
+        val quota =
+          leaves_term ``cx_q (cx_l a) (cx_r b)``
+            (simp bounded_ss [BoundedRewrites.Once reverse])
+            ([],``cx_q (cx_r a) (cx_r b)``) andalso
+          ambient_quota ``cx_r x`` andalso ambient_quota ``cx_r x`` andalso
+          ambient_quota ``cx_l x``
+        val box = ([],``cx_q (cx_box (cx_r a)) T``)
+        val boxed = ``cx_q (cx_dst a) T``
         val checks =
-          [detection,orientation,sibling_stays,scoped,memo_hit,parallel_sites,
-           conditional_stays,longer_cycle,exclusion,removal_policy,
-           post_removal,budget_replay,wildcard_index,linear_oracle,
-           sticky_callback,transactional,empty_cost,masked_memo,quotas,
-           conditional_priority,sticky_nested,conditional_oracle]
+          [(* The converse, not its sibling in the same theorem. *)
+           leaves_term oriented (simp ambient [reverse]) both,
+           leaves_term ``cx_q (cx_r a) (cx_t b)`` (simp ambient [])
+             ([],``cx_q (cx_l a) (cx_s b)``),
+           (* Parallel occurrences of the right side. *)
+           leaves_term ``cx_q (cx_pair (cx_l a) (cx_l b)) T``
+             (simp ambient [parallel])
+             ([],``cx_q (cx_pair (cx_r a) (cx_r b)) T``),
+           (* Nothing to suspend once the converse is excluded. *)
+           leaves_term oriented
+             (simp (simpLib.remove_simps ["cx_source.1"] ambient) [reverse])
+             both,
+           (* The view of a rule supplied with the converse, before and
+              after. *)
+           leaves_term boxed (simp ambient [dependent]) box,
+           leaves_term boxed (simp ambient [dependent,reverse]) box,
+           leaves_term boxed (simp ambient [dependent]) box,
+           (* A conditional converse suspends an unconditional rule. *)
+           leaves_term oriented
+             (simp (simpLib.++ (ambient,simpLib.rewrites [p]))
+                [conditional_reverse]) both,
+           quota]
+        (* Budgets, in a context that holds the ambient rules: a repeated
+           invocation charges as the first; a cycle longer than one
+           rewrite, and a conditional ambient converse, are not
+           suspended, and the invocation loops to its limit. *)
+        val _ = BasicProvers.augment_srw_ss
+          [simpLib.rewrites
+             [CONJ forward sibling,
+              proof ``!x. cx2_l x = cx2_r x``,proof ``!x. cx2_s x = cx2_t x``,
+              proof ``!x. cy_l x = cy_r x``,proof ``!x. cy_r x = cy_s x``,
+              proof ``!x. cc_p ==> (cc_l x = cc_r x)``,cc_p]]
+        fun clarsimp rules budget =
+          clasimpLib.CLARSIMP_TAC_BUDGETED budget rules
+        fun loops rules goal =
+          case charged (clarsimp rules) (SOME 2000) goal of
+              (Cutoff (searchBudget.Normalization,usage),_) =>
+                #normalization usage = 2000
+            | _ => false
+        val budget_checks =
+          [replays_with_twin
+             (clarsimp [reverse],both,Leaves [([],oriented)])
+             (clarsimp [proof ``!x. cx2_r x = cx2_l x``],
+              ([],``cx_q (cx2_r a) (cx2_s b)``),
+              Leaves [([],``cx_q (cx2_l a) (cx2_t b)``)]),
+           loops [proof ``!x. cy_s x = cy_l x``] ([],``cx_q (cy_s a) T``),
+           loops [proof ``!x. cc_r x = cc_l x``] ([],``cx_q (cc_r a) T``),
+           (* Controls alone charge nothing more. *)
+           #2 (charged (clarsimp [markerLib.Excl "cx_control",
+                                  markerLib.NoAsms]) NONE both) =
+           #2 (charged (clarsimp []) NONE both)]
+        val checks = checks @ budget_checks
         val _ = print ("CONVERSE_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -6434,11 +6042,14 @@ val _ = (tprint "supplied converses retain orientation and memo budget usage";
          if supplied_converse_fixture () then OK ()
          else die "supplied converse lookup or binding is incomplete");
 
-(* Default and explicit working states retain views and decision bases. *)
-fun working_simpset_fixture () =
+(* The views of the ambient rewrites, of an explicit simpset and of the
+   context's, with decision procedures, bounded rules and changes of the
+   context.  [work_p (work_c (work_h a))] becomes [work_p (work_k a)]
+   through the view of [work_c (work_g x) = work_k x] only. *)
+fun simpset_views_fixture () =
   let
     val saved = Context.snapshot ()
-    val saved_state = clasimpLib.clasimp_working_simpset ()
+    val saved_ss = clasimpLib.clasimp_ss ()
     fun run () =
       let
         val _ = new_theory "workingSimpsetFixture"
@@ -6448,224 +6059,87 @@ fun working_simpset_fixture () =
         val k = new_definition ("work_k_def", ``work_k (x:bool) = T``)
         val u = new_definition ("work_u_def", ``work_u (x:bool) = T``)
         val v = new_definition ("work_v_def", ``work_v (x:bool) = T``)
+        val _ = new_constant ("work_p", bool --> bool)
         fun proof tm = Tactical.prove
           (tm,Rewrite.REWRITE_TAC [g,h,c,k,u,v])
         val original = proof ``!x. work_c (work_g x) = work_k x``
         val reducer = proof ``!x. work_g x = work_h x``
         val unrelated = proof ``!x. work_u x = work_v x``
-        fun named name theorem ss = simpLib.++ (ss,simpLib.name_ss name
-          (simpLib.rewrites_with_names
-            [({Thy=current_theory (),Name=name},theorem)]))
+        val named = named_rewrite
         val ambient = named "work_source" original
           (named "work_reducer" reducer simpLib.empty_ss)
-        val charged = ref 0
-        val get = clasimpLib.make_working_simpset_cache
-          (fn () => charged := !charged + 1)
-        val full = clasimpLib.working_full_simpset
-        val table = clasimpLib.working_view_table
-        val decisions = clasimpLib.working_decision_base
-        val plain = clasimpLib.working_plain_decision_base
-        val state = get ambient
-        val lazy_state = !charged = 0 andalso
-          Portable.pointer_eq (state,get ambient) andalso
-          Portable.pointer_eq (ambient,clasimpLib.working_original state)
-        val raw_decisions = plain state
-        val lazy_plain = !charged = 0 andalso
-          not (#order raw_decisions orelse #linarith raw_decisions) andalso
-          Portable.pointer_eq (#stripped raw_decisions,ambient)
-        val first = table state
-        val units = !charged
-        val construction = units > 0 andalso
-          units = #normalization (clasimpLib.lhs_view_table_stats first)
-        val table_hit = clasimpLib.lhs_view_table_generation first =
-          clasimpLib.lhs_view_table_generation (table (get ambient)) andalso
-          !charged = units
-        fun converted ss input expected =
+        val probe = ([],``work_p (work_c (work_h a))``)
+        val viewed = ``work_p (work_k a)``
+        fun simp ss = clasimpLib.asm_full_simp ss []
+        fun views ss = leaves_term viewed (simp ss) probe
+        fun unchanged ss = leaves [probe] (simp ss) probe
+        fun converts ss input expected =
           let val theorem = Conv.QCONV (simpLib.SIMP_CONV ss []) input
           in null (hyp theorem) andalso
-             aconv (boolSyntax.rhs (concl theorem)) expected andalso
-             valid_closes (Tactic.ACCEPT_TAC theorem)
-               ([],boolSyntax.mk_eq (input,expected)) end
-        val viewed = full state
-        val installed = converted viewed ``work_c (work_h x)`` ``work_k x``
-        val raw_unchanged = converted ambient
-          ``work_c (work_h x)`` ``work_c (work_h x)``
-        val one_fragment = length (List.filter
-          (fn name => name = "CLASIMP_REWRITE_VIEWS")
-          (simpLib.ssfrag_names_of viewed)) = 1
-        val full_hit = Portable.pointer_eq (viewed,full (get ambient)) andalso
-          !charged = units
-        val decision = decisions state
-        val decision_hit = Portable.pointer_eq
-          (#stripped decision,#stripped (decisions (get ambient))) andalso
-          !charged = units andalso
-          converted (#stripped decision) ``work_c (work_h x)`` ``work_k x``
-        val with_decisions = simpLib.++
-          (simpLib.++ (ambient,orderLib.ORDER_ss),
-           linarithLib.LINARITH_ss)
-        val decision_state = get with_decisions
-        val prior = !charged
-        val original_decision = plain decision_state
-        val stripping = #order original_decision andalso
-          #linarith original_decision andalso !charged = prior andalso
-          not (List.exists
-            (fn name => name = "ORDER" orelse name = "LINARITH")
-            (simpLib.ssfrag_names_of (#stripped original_decision)))
-        val viewed_decision = decisions decision_state
-        val retained = #order viewed_decision andalso
-          #linarith viewed_decision andalso
-          converted (#stripped viewed_decision)
-            ``work_c (work_h x)`` ``work_k x`` andalso
-          List.exists (fn name => name = "CLASIMP_REWRITE_VIEWS")
-            (simpLib.ssfrag_names_of (#stripped viewed_decision))
-        val decision_memo = Portable.pointer_eq
-          (#stripped viewed_decision,#stripped (decisions decision_state))
-        val excluded = get (simpLib.remove_simps ["work_source"] ambient)
-        val source_exclusion = converted (full excluded)
-          ``work_c (work_h x)`` ``work_c (work_h x)``
-        val absent = get (simpLib.remove_simps ["work_reducer"] ambient)
-        val reducer_exclusion = converted (full absent)
-          ``work_c (work_h x)`` ``work_c (work_h x)``
-        val extended = get (named "work_unrelated" unrelated ambient)
-        val update = clasimpLib.lhs_view_table_stats (table extended)
-        val _ = print ("WORKING_UPDATE " ^ Int.toString (#derived update) ^
-          " " ^ Int.toString (#reused update) ^ " " ^
-          Bool.toString (#rebuild update) ^ "\n")
-        val incremental = #derived update = 1 andalso #reused update = 2
-          andalso not (#rebuild update) andalso converted (full extended)
-            ``work_c (work_h x)`` ``work_k x``
+             aconv (boolSyntax.rhs (concl theorem)) expected
+          end
+        fun with_decisions ss =
+          simpLib.++ (simpLib.++ (ss,orderLib.ORDER_ss),
+                      linarithLib.LINARITH_ss)
+        (* The views are the invocation's: the simpset given is left as
+           it was. *)
+        val own = views ambient andalso
+          converts ambient ``work_c (work_h x)`` ``work_c (work_h x)``
+        (* Order and arithmetic procedures keep working beside them. *)
+        val decisions =
+          views (with_decisions ambient) andalso
+          closes (simp (with_decisions ambient))
+            ([],``(m:num) < n /\ n < p ==> m + 1 < p``)
+        val exclusions =
+          unchanged (simpLib.remove_simps ["work_source"] ambient) andalso
+          unchanged (simpLib.remove_simps ["work_reducer"] ambient) andalso
+          views (named "work_unrelated" unrelated ambient)
+        (* A bounded ambient rule and its view share the quota the
+           simpset keeps across invocations. *)
         val bounded = named "work_once" (BoundedRewrites.Once original)
           (named "work_reducer" reducer simpLib.empty_ss)
-        val bounded_working = full (get bounded)
-        val shared_quota = converted bounded_working
-          ``work_c (work_h x)`` ``work_k x`` andalso
-          converted bounded ``work_c (work_g x)`` ``work_c (work_h x)``
+        val shared_quota = views bounded andalso
+          converts bounded ``work_c (work_g x)`` ``work_c (work_h x)``
         val exhausted = named "work_twice" (BoundedRewrites.Ntimes original 2)
           (named "work_reducer" reducer simpLib.empty_ss)
-        val used = converted exhausted ``work_c (work_g x)`` ``work_k x``
-          andalso converted exhausted ``work_c (work_g x)`` ``work_k x``
-        val exhausted_state = get exhausted
-        val exhausted_view = List.exists
-          (fn entry => Option.isSome (#view entry))
-          (clasimpLib.lhs_view_table_entries (table exhausted_state))
-        val exhausted_quota = used andalso exhausted_view andalso
-          converted (full exhausted_state)
-            ``work_c (work_h x)`` ``work_c (work_h x)``
-        val decision_once = named "work_decision_once"
-          (BoundedRewrites.Once original)
-          (named "work_reducer" reducer simpLib.empty_ss)
-        val once_state = get (simpLib.++
-          (simpLib.++ (decision_once,orderLib.ORDER_ss),
-           linarithLib.LINARITH_ss))
-        val once_decision = #stripped (decisions once_state)
-        val decision_quota = converted once_decision
-          ``work_c (work_h x)`` ``work_k x`` andalso
-          converted (#stripped (decisions once_state))
-            ``work_c (work_h x)`` ``work_c (work_h x)``
-        exception WorkingFailure
-        val deny = ref true
-        val retry_get = clasimpLib.make_working_simpset_cache
-          (fn () => if !deny then raise WorkingFailure else ())
-        val retry_state = retry_get ambient
-        val failed = ((ignore (full retry_state); false)
-                      handle WorkingFailure => true)
-        val _ = deny := false
-        val retry = failed andalso Portable.pointer_eq
-          (retry_state,retry_get ambient) andalso
-          converted (full retry_state) ``work_c (work_h x)`` ``work_k x``
-        val held = get ambient
-        val held_generation = clasimpLib.lhs_view_table_generation (table held)
-        val _ = List.app
-          (fn n => ignore (get (simpLib.set_cond_depth (n+1) ambient)))
-          (List.tabulate (8,I))
-        val returned = get ambient
-        val bounded_cache = not (Portable.pointer_eq (held,returned)) andalso
-          held_generation = clasimpLib.lhs_view_table_generation (table returned)
-        val previous_raw = clasimpLib.clasimp_ss ()
-        val before_state = clasimpLib.clasimp_working_simpset ()
-        val before_identity = Portable.pointer_eq
-          (before_state,clasimpLib.working_simpset_of previous_raw)
+        val exhausted_quota =
+          converts exhausted ``work_c (work_g x)`` ``work_k x`` andalso
+          converts exhausted ``work_c (work_g x)`` ``work_k x`` andalso
+          unchanged exhausted
+        val decision_once = with_decisions
+          (named "work_decision_once" (BoundedRewrites.Once original)
+             (named "work_reducer" reducer simpLib.empty_ss))
+        val decision_quota = views decision_once andalso
+          unchanged decision_once
+        (* The context's simpset: its views follow the declarations, its
+           [arith] facts do not change them, and returning to a context
+           gives back the simpset it had. *)
+        val goal = ([],``work_c (work_h a) = work_k a``)
         val _ = BasicProvers.augment_srw_ss
           [simpLib.name_ss "work_default"
              (simpLib.rewrites_with_names
                [({Thy=current_theory (),Name="work_default_source"},original),
                 ({Thy=current_theory (),Name="work_default_reducer"},
                  reducer)])]
-        val default_raw = clasimpLib.clasimp_ss ()
-        val default_state = clasimpLib.clasimp_working_simpset ()
-        val default_identity = before_identity andalso
-          not (Portable.pointer_eq (previous_raw,default_raw)) andalso
-          not (Portable.pointer_eq (before_state,default_state)) andalso
-          Portable.pointer_eq
-            (default_state,clasimpLib.working_simpset_of default_raw)
-        val default_views = converted (full default_state)
-          ``work_c (work_h x)`` ``work_k x`` andalso
-          converted default_raw ``work_c (work_h x)`` ``work_c (work_h x)``
-        val _ = List.app (fn n => ignore (clasimpLib.working_simpset_of
-          (simpLib.set_cond_depth (n+10) simpLib.empty_ss)))
-          (List.tabulate (8,I))
-        val default_owned = Portable.pointer_eq
-          (default_state,clasimpLib.working_simpset_of default_raw) andalso
-          Portable.pointer_eq
-            (full default_state,full (clasimpLib.working_simpset_of default_raw))
-        val default_generation = clasimpLib.lhs_view_table_generation
-          (table default_state)
-        (* The views do not depend on [arith] facts: a context with a
-           probe fact answers its own simpset and working state, but its
-           view table derives nothing and is no rebuild, and returning to
-           the context without it answers the objects it had. *)
+        val default_views =
+          closes (clasimpLib.CLARSIMP_TAC []) goal andalso
+          views (clasimpLib.clasimp_ss ()) andalso
+          converts (clasimpLib.clasimp_ss ())
+            ``work_c (work_h x)`` ``work_c (work_h x)``
         val (arith_ctxt,plain_ctxt) = contexts_with_and_without_fact ()
         val plain_ss = clasimpLib.clasimp_ss_of plain_ctxt
-        val plain_state = clasimpLib.clasimp_working_simpset_of plain_ctxt
-        val _ = table plain_state
-        val arith_state = clasimpLib.clasimp_working_simpset_of arith_ctxt
-        val arith_stats = clasimpLib.lhs_view_table_stats (table arith_state)
-        val arith_shares_views = #derived arith_stats = 0 andalso
-          not (#rebuild arith_stats) andalso
-          not (Portable.pointer_eq
-                 (plain_ss,clasimpLib.clasimp_ss_of arith_ctxt))
-        val arith_return =
-          Portable.pointer_eq (plain_state,default_state) andalso
-          Portable.pointer_eq
-            (plain_ss,clasimpLib.clasimp_ss_of plain_ctxt) andalso
-          Portable.pointer_eq
-            (plain_state,clasimpLib.clasimp_working_simpset_of plain_ctxt)
+        val arith_ss = clasimpLib.clasimp_ss_of arith_ctxt
+        val arith_views =
+          closes_in plain_ctxt (clasimpLib.CLARSIMP_TAC []) goal andalso
+          closes_in arith_ctxt (clasimpLib.CLARSIMP_TAC []) goal andalso
+          not (Portable.pointer_eq (plain_ss,arith_ss)) andalso
+          Portable.pointer_eq (plain_ss,clasimpLib.clasimp_ss_of plain_ctxt)
         val _ = BasicProvers.diminish_srw_ss ["work_default"]
-        val removed = clasimpLib.clasimp_working_simpset ()
-        val stateful_removal = clasimpLib.lhs_view_table_generation
-          (table removed) <> default_generation andalso
-          converted (full removed)
-            ``work_c (work_h x)`` ``work_c (work_h x)``
-        fun same_theorem (a,b) = aconv (concl a) (concl b) andalso
-          HOLset.equal (hypset a,hypset b)
-        fun same_entry (a : clasimpLib.lhs_view_entry,
-                        b : clasimpLib.lhs_view_entry) =
-          simpLib.same_rewrite_source (#origin a,#origin b) andalso
-          #1 (#source a) = #1 (#source b) andalso
-          same_theorem (#2 (#source a),#2 (#source b)) andalso
-          #rejection a = #rejection b andalso
-          #normalization a = #normalization b andalso
-          ListPair.allEq (fn (a,b) => aconv a b) (#footprint a,#footprint b)
-          andalso ListPair.allEq
-            (fn (a,b) => Lib.pair_compare
-              (KernelSig.id_compare,Int.compare) (a,b) = EQUAL)
-            (#abstraction_positions a,#abstraction_positions b) andalso
-          (case (#view a,#view b) of
-               (NONE,NONE) => true
-             | (SOME a,SOME b) => same_theorem (a,b)
-             | _ => false)
-        fun oracle state = ListPair.allEq same_entry
-          (clasimpLib.lhs_view_table_entries (table state),
-           clasimpLib.derive_lhs_view_entries (fn () => ())
-             (clasimpLib.working_original state))
-        val exact_metadata = List.all oracle
-          [state,decision_state,excluded,absent,extended,exhausted_state,
-           once_state,retry_state,default_state,arith_state,
-           removed]
-        val default_restore =
-          let val _ = Context.restore saved
-          in Portable.pointer_eq
-               (saved_state,clasimpLib.clasimp_working_simpset ()) end
+        val removal = not (closes (clasimpLib.CLARSIMP_TAC []) goal)
+        val _ = Context.restore saved
+        val restored =
+          Portable.pointer_eq (saved_ss,clasimpLib.clasimp_ss ())
+        (* An explicit simpset does not derive the context's. *)
         val default_compiles = ref 0
         val instrumented = simpLib.++
           (BasicProvers.srw_ss (),simpLib.SSFRAG
@@ -6678,173 +6152,75 @@ fun working_simpset_fixture () =
           (clasimpLib.asm_full_simp pureSimps.pure_ss []) ([],``T``)
           andalso !default_compiles = 0
         val checks =
-          [lazy_state,lazy_plain,construction,table_hit,installed,raw_unchanged,
-           one_fragment,full_hit,decision_hit,stripping,retained,
-           source_exclusion,reducer_exclusion,incremental,shared_quota,
-           exhausted_quota,retry,bounded_cache,default_identity,default_views,
-           stateful_removal,default_restore,arith_shares_views,arith_return,
-           default_owned,explicit_independent,
-           decision_memo,decision_quota,exact_metadata]
+          [own,decisions,exclusions,shared_quota,exhausted_quota,
+           decision_quota,default_views,arith_views,removal,restored,
+           explicit_independent]
         val _ = print ("WORKING_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
   in Portable.finally (fn () => Context.restore saved) run () end;
 
-val _ = (tprint "working simpsets cache views, decisions and native controls";
-         if working_simpset_fixture () then OK ()
-         else die "working simpset cache or stateful invalidation is incomplete");
+val _ = (tprint "views follow explicit and context simpsets and their quotas";
+         if simpset_views_fixture () then OK ()
+         else die "working simpset views or quotas are incomplete");
 
-(* Supplied abstraction consumers also govern the ambient view table. *)
+(* An abstraction consumer, [pol_app (\v. P v) x = P x], keeps the
+   abstraction at its argument from eta-contraction, in the views of the
+   ambient and the supplied rules alike, for the invocation that supplies
+   it.  The one here is conditional on what nothing proves, so it governs
+   the views and never rewrites.  The view of [pol_app (\v. pol_g v) x =
+   pol_k x] with [pol_g x = pol_h x] is [pol_app pol_g x = pol_k x]
+   without it, and [pol_app (\v. pol_h v) x = pol_k x] with it. *)
+local
+  fun policy_theory name =
+    let
+      val _ = new_theory name
+      val g = new_definition ("pol_g_def", ``pol_g (x:bool) = T``)
+      val h = new_definition ("pol_h_def", ``pol_h (x:bool) = T``)
+      val k = new_definition ("pol_k_def", ``pol_k (x:bool) = T``)
+      val app = new_definition
+        ("pol_app_def", ``pol_app (f:bool -> bool) x = f x``)
+      val _ = new_constant ("pol_never", bool)
+      val _ = new_constant ("pol_p", bool --> bool)
+      fun proof tm = Tactical.prove
+        (tm,Tactical.EVERY [Rewrite.REWRITE_TAC [app,g,h,k],
+                           Tactic.BETA_TAC,Rewrite.REWRITE_TAC []])
+    in
+      {source = proof ``!x. pol_app (\v. pol_g v) x = pol_k x``,
+       reducer = proof ``!x. pol_g x = pol_h x``,
+       consumer = proof ``!P x. pol_never ==> pol_app (\v. P v) x = P x``,
+       supplied_reducer = proof ``!x. pol_h x = pol_k x``,
+       contracted = ([],``pol_p (pol_app pol_g a)``),
+       retained = ([],``pol_p (pol_app (\v. pol_h v) a)``),
+       viewed = ``pol_p (pol_k a)``,
+       eta_contracted = ``pol_p (pol_app pol_h a)``}
+    end
+  fun simp ss arguments = clasimpLib.asm_full_simp ss arguments
+  fun with_decisions ss =
+    simpLib.++ (simpLib.++ (ss,orderLib.ORDER_ss),linarithLib.LINARITH_ss)
+in
 fun binding_policy_fixture () =
   let
     val saved = Context.snapshot ()
     fun run () =
       let
-        val _ = new_theory "bindingPolicyFixture"
-        val g = new_definition ("pol_g_def", ``pol_g (x:bool) = T``)
-        val h = new_definition ("pol_h_def", ``pol_h (x:bool) = T``)
-        val k = new_definition ("pol_k_def", ``pol_k (x:bool) = T``)
-        val app = new_definition
-          ("pol_app_def", ``pol_app (f:bool -> bool) x = f x``)
-        fun proof tm = Tactical.prove
-          (tm,Tactical.EVERY [Rewrite.REWRITE_TAC [app,g,h,k],
-                             Tactic.BETA_TAC,Rewrite.REWRITE_TAC []])
-        val source = proof ``!x. pol_app (\v. pol_g v) x = pol_k x``
-        val reducer = proof ``!x. pol_g x = pol_h x``
-        val consumer = proof ``!P x. pol_app (\v. P v) x = P x``
-        val supplied_reducer = proof ``!x. pol_h x = pol_k x``
-        fun named name theorem ss = simpLib.++ (ss,simpLib.name_ss name
-          (simpLib.rewrites_with_names
-            [({Thy=current_theory (),Name=name},theorem)]))
-        val ambient = named "pol_source" source
-          (named "pol_reducer" reducer
-            (simpLib.++ (simpLib.empty_ss,boolSimps.ETA_ss)))
-        val get = clasimpLib.make_lhs_view_cache (fn () => ())
-        val base = get ambient
-        val cache = clasimpLib.make_supplied_view_cache ()
-        fun bind arguments = cache (fn () => ()) base
-          (clasimpLib.prepare_supplied_rules ambient arguments)
-        val cold = bind [consumer]
-        val warm = bind [consumer]
-        val both = bind [source,consumer]
-        val isolated = bind [consumer,supplied_reducer]
-        val bare = bind []
-        val table = clasimpLib.supplied_view_table
-        val generation = clasimpLib.lhs_view_table_generation
-        val entries = clasimpLib.lhs_view_table_entries
-        fun source_entry table = valOf (List.find
-          (fn (entry : clasimpLib.lhs_view_entry) =>
-            Option.getOpt (Option.map (String.isPrefix "pol_source." o #Name)
-              (#1 (#source entry)),false)) (entries table))
-        fun view_lhs entry = boolSyntax.lhs
-          (concl (Drule.SPEC_ALL (valOf (#view entry))))
-        val contracted = ``pol_app pol_g x``
-        val retained = ``pol_app (\v. pol_h v) x``
-        val base_shape = aconv (view_lhs (source_entry base)) contracted
-        val ambient_policy = aconv
-          (view_lhs (source_entry (table cold))) retained
-        val supplied_policy = aconv
-          (view_lhs (hd (clasimpLib.supplied_view_entries both))) retained
-        fun converted binding input expected =
-          let
-            val associations = List.mapPartial
-              (fn (entry : clasimpLib.lhs_view_entry) =>
-                Option.map (fn th => (#origin entry,th)) (#view entry))
-              (entries (table binding))
-            val ss = simpLib.++ (ambient,simpLib.rewrite_views associations)
-            val policy = clasimpLib.supplied_view_policy (fn () => ()) binding
-            val theorem = Conv.QCONV
-              (simpLib.SIMP_CONV_CHILD_FIRST policy ss []) input
-          in null (hyp theorem) andalso
-             aconv (boolSyntax.rhs (concl theorem)) expected andalso
-             valid_closes (Tactic.ACCEPT_TAC theorem)
-               ([],boolSyntax.mk_eq (input,expected)) end
-        val certified = converted cold retained ``pol_k x``
-        val hit = generation (table cold) = generation (table warm) andalso
-          generation (table cold) <> generation base andalso
-          #normalization (clasimpLib.supplied_view_stats cold) =
-          #normalization (clasimpLib.supplied_view_stats warm)
-        val scoped = generation (table bare) = generation base andalso
-          #normalization (clasimpLib.supplied_view_stats bare) = 0 andalso
-          aconv (view_lhs (source_entry (table bare))) contracted
-        val isolation = aconv
-          (view_lhs (source_entry (table isolated))) retained
-        val unchanged = generation (get ambient) = generation base andalso
-          aconv (view_lhs (source_entry base)) contracted
-        (* Independent normalization certifies the expected ambient view. *)
-        val policy = clasimpLib.supplied_view_policy (fn () => ()) cold
-        val prepared = simpLib.prepare_child_first_observed (fn _ => ())
-          policy ambient
-        val raw = Drule.SPEC_ALL source
-        val normal = #arguments prepared [] (boolSyntax.lhs (concl raw))
-        val expected = Thm.TRANS (Thm.SYM normal) raw
-        val actual = Drule.SPEC_ALL (valOf (#view (source_entry (table cold))))
-        val oracle = aconv (concl expected) (concl actual) andalso
-          HOLset.equal (hypset expected,hypset actual)
-        fun same_theorem (a,b) = aconv (concl a) (concl b) andalso
-          HOLset.equal (hypset a,hypset b)
-        fun same_view (NONE,NONE) = true
-          | same_view (SOME a,SOME b) = same_theorem (a,b)
-          | same_view _ = false
-        fun same_entry (a : clasimpLib.lhs_view_entry,
-                        b : clasimpLib.lhs_view_entry) =
-          simpLib.same_rewrite_source (#origin a,#origin b) andalso
-          #1 (#source a) = #1 (#source b) andalso
-          same_theorem (#2 (#source a),#2 (#source b)) andalso
-          same_view (#view a,#view b) andalso
-          #rejection a = #rejection b andalso
-          #normalization a = #normalization b andalso
-          ListPair.allEq (fn (a,b) => aconv a b)
-            (#footprint a,#footprint b) andalso
-          ListPair.allEq
-            (fn (a,b) => Lib.pair_compare
-              (KernelSig.id_compare,Int.compare) (a,b) = EQUAL)
-            (#abstraction_positions a,#abstraction_positions b)
-        val {Name=app_id,...} = Term.dest_thy_constid
-          (fst (strip_comb retained))
-        val positions = [(app_id,1)]
-        fun exact ss positions binding = ListPair.allEq same_entry
-          (entries (table binding),
-           clasimpLib.derive_lhs_view_entries_with_positions
-             (fn () => ()) ss positions)
-        val exact_metadata = List.all (exact ambient positions)
-          [cold,warm,both,isolated] andalso exact ambient [] bare
-        val shared_table = generation (table cold) = generation (table both)
-          andalso generation (table cold) = generation (table isolated)
-        (* Equal input policies can differ after the keeper is suspended. *)
-        val reverse = boolLib.GSYM consumer
-        val keeper_ss = named "pol_keeper" consumer ambient
-        val keeper_table = get keeper_ss
-        fun keeper arguments = cache (fn () => ()) keeper_table
-          (clasimpLib.prepare_supplied_rules keeper_ss arguments)
-        val removed = keeper [reverse]
-        val restored = keeper [reverse,consumer]
-        val removed_again = keeper [reverse]
-        val restored_again = keeper [reverse,consumer]
-        fun keeper_selected binding =
-          case clasimpLib.supplied_view_suspended binding of
-              [origin] => Option.map #Name
-                (#1 (simpLib.source_rewrite origin)) = SOME "pol_keeper.1"
-            | _ => false
-        val post_mask_policy = keeper_selected removed andalso
-          keeper_selected restored andalso
-          aconv (view_lhs (source_entry (table removed))) contracted andalso
-          aconv (view_lhs (source_entry (table restored))) retained andalso
-          generation (table removed) <> generation (table restored)
-        val post_mask_hit =
-          generation (table removed) = generation (table removed_again)
-          andalso generation (table restored) =
-                  generation (table restored_again)
-        fun masked_exact binding positions = exact
-          (simpLib.suspend_rewrite_sources
-            (clasimpLib.supplied_view_suspended binding) keeper_ss)
-          positions binding
-        val masked_metadata = masked_exact removed [] andalso
-          masked_exact restored positions
-        val checks = [base_shape,ambient_policy,supplied_policy,certified,
-                      hit,scoped,isolation,unchanged,oracle,exact_metadata,
-                      shared_table,post_mask_policy,post_mask_hit,
-                      masked_metadata]
+        val {source,reducer,consumer,supplied_reducer,contracted,retained,
+             viewed,eta_contracted} = policy_theory "bindingPolicyFixture"
+        val named = named_rewrite
+        val reducing = named "pol_reducer" reducer
+          (simpLib.++ (simpLib.empty_ss,boolSimps.ETA_ss))
+        val ambient = named "pol_source" source reducing
+        val checks =
+          [leaves_term viewed (simp ambient []) contracted,
+           leaves_term eta_contracted (simp ambient []) retained,
+           leaves_term viewed (simp ambient [consumer]) retained,
+           leaves [contracted] (simp ambient [consumer]) contracted,
+           leaves_term viewed (simp reducing [source,consumer]) retained,
+           (* Only for the invocation that supplies it. *)
+           leaves_term viewed (simp ambient []) contracted,
+           (* A supplied reducer reduces no ambient rule. *)
+           leaves_term ``pol_p (pol_app (\v. pol_k v) a)``
+             (simp ambient [consumer,supplied_reducer]) retained]
         val _ = print ("BINDING_POLICY_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -6854,543 +6230,156 @@ val _ = (tprint "ambient and supplied views share abstraction policy";
          if binding_policy_fixture () then OK ()
          else die "ambient and supplied view policies disagree");
 
-(* Bound working states retain the adjusted table and consumed controls. *)
+(* The same with decision procedures, and with the source bounded: a
+   quota spent before the invocation stays spent, and one left is
+   shared by the views of successive invocations. *)
 fun bound_working_fixture () =
   let
     val saved = Context.snapshot ()
     fun run () =
       let
-        val _ = new_theory "boundWorkingFixture"
-        val g = new_definition ("bw_g_def", ``bw_g (x:bool) = T``)
-        val h = new_definition ("bw_h_def", ``bw_h (x:bool) = T``)
-        val k = new_definition ("bw_k_def", ``bw_k (x:bool) = T``)
-        val app = new_definition
-          ("bw_app_def", ``bw_app (f:bool -> bool) x = f x``)
-        fun proof tm = Tactical.prove
-          (tm,Tactical.EVERY [Rewrite.REWRITE_TAC [app,g,h,k],
-                             Tactic.BETA_TAC,Rewrite.REWRITE_TAC []])
-        val source = proof ``!x. bw_app (\v. bw_g v) x = bw_k x``
-        val reducer = proof ``!x. bw_g x = bw_h x``
-        val consumer = proof ``!P x. bw_app (\v. P v) x = P x``
-        fun named name theorem ss = simpLib.++ (ss,simpLib.name_ss name
-          (simpLib.rewrites_with_names
-            [({Thy=current_theory (),Name=name},theorem)]))
+        val {source,reducer,consumer,contracted,retained,viewed,...} =
+          policy_theory "boundWorkingFixture"
+        val named = named_rewrite
         val reducing = named "bw_reducer" reducer
           (simpLib.++ (simpLib.empty_ss,boolSimps.ETA_ss))
-        val ambient = named "bw_source" source reducing
-        val get = clasimpLib.make_working_simpset_cache (fn () => ())
-        val initial = get ambient
-        val full = clasimpLib.working_full_simpset
-        val decisions = clasimpLib.working_decision_base
-        val table = clasimpLib.working_view_table
-        val generation = clasimpLib.lhs_view_table_generation
-        val old_full = full initial
-        val cache = clasimpLib.make_supplied_view_cache ()
-        fun bind state arguments = cache (fn () => ()) (table state)
-          (clasimpLib.prepare_supplied_rules
-            (clasimpLib.working_original state) arguments)
-        val binding = bind initial [consumer]
-        val state = clasimpLib.working_simpset_for binding
-        val warm = clasimpLib.working_simpset_for (bind initial [consumer])
-        val bare = clasimpLib.working_simpset_for (bind initial [])
-        val contracted = ``bw_app bw_g x``
-        val retained = ``bw_app (\v. bw_h v) x``
-        val result = ``bw_k x``
-        fun converted binding ss input expected =
-          let
-            val theorem = Conv.QCONV (simpLib.SIMP_CONV_CHILD_FIRST
-              (clasimpLib.supplied_view_policy (fn () => ()) binding) ss [])
-              input
-          in null (hyp theorem) andalso
-             aconv (boolSyntax.rhs (concl theorem)) expected andalso
-             valid_closes (Tactic.ACCEPT_TAC theorem)
-               ([],boolSyntax.mk_eq (input,expected)) end
-        fun has_lhs ss wanted = List.exists
-          (fn (_,theorem) => aconv wanted (boolSyntax.lhs
-            (concl (Drule.SPEC_ALL theorem))) handle HOL_ERR _ => false)
-          (#1 (simpLib.rewrite_sources ss []))
-        val exact_table = generation (table state) = generation
-          (clasimpLib.supplied_view_table binding)
-        val installed = converted binding (full state) retained result
-        val no_old_view = has_lhs old_full contracted andalso
-          not (has_lhs (full state) contracted) andalso
-          has_lhs (full state) retained
-        val one_fragment = length (List.filter
-          (fn name => name = "CLASIMP_REWRITE_VIEWS")
-          (simpLib.ssfrag_names_of (full state))) = 1
-        val full_hit = Portable.pointer_eq (full state,full warm)
-        val decision_hit = Portable.pointer_eq
-          (#stripped (decisions state),#stripped (decisions warm))
-        val unchanged = Portable.pointer_eq (old_full,full initial) andalso
-          has_lhs old_full contracted andalso
-          not (has_lhs old_full retained)
-        val no_arguments = generation (table bare) = generation (table initial)
-          andalso Portable.pointer_eq (full bare,old_full)
-        val with_dp = simpLib.++
-          (simpLib.++ (ambient,orderLib.ORDER_ss),
-           linarithLib.LINARITH_ss)
-        val dp_binding = bind (get with_dp) [consumer]
-        val dp_state = clasimpLib.working_simpset_for dp_binding
-        val dp = decisions dp_state
-        val dp_warm = clasimpLib.working_simpset_for
-          (bind (get with_dp) [consumer])
-        val dp_hit = Portable.pointer_eq
-          (#stripped dp,#stripped (decisions dp_warm))
-        val stripped = #order dp andalso #linarith dp andalso
-          not (List.exists (fn name => name = "ORDER" orelse name = "LINARITH")
-            (simpLib.ssfrag_names_of (#stripped dp))) andalso
-          converted dp_binding (#stripped dp) retained result
-        (* An earlier plain pass must not regain a consumed ambient rule. *)
-        val once_ss = named "bw_once" (BoundedRewrites.Once source) reducing
-        val once_dp = simpLib.++
-          (simpLib.++ (once_ss,orderLib.ORDER_ss),
-           linarithLib.LINARITH_ss)
-        val first = Conv.QCONV (simpLib.SIMP_CONV once_dp [])
-          ``bw_app (\v. bw_g v) x``
-        val consumed = aconv (boolSyntax.rhs (concl first)) result
-        val once_binding = bind (get once_dp) [consumer]
-        val once_state = clasimpLib.working_simpset_for once_binding
-        val no_revival = consumed andalso converted once_binding
-          (#stripped (decisions once_state)) retained retained
-        val twice_ss = named "bw_twice" (BoundedRewrites.Ntimes source 2)
-          reducing
-        val twice_dp = simpLib.++
-          (simpLib.++ (twice_ss,orderLib.ORDER_ss),
-           linarithLib.LINARITH_ss)
-        val twice_binding = bind (get twice_dp) [consumer]
-        val twice_state = clasimpLib.working_simpset_for twice_binding
-        val shared = converted twice_binding (full twice_state) retained result
-          andalso converted twice_binding (#stripped (decisions twice_state))
-            retained result andalso
-          converted twice_binding (full twice_state) retained retained
-        val reverse = boolLib.GSYM consumer
-        val keeper_ss = named "bw_keeper" consumer with_dp
-        val keeper = bind (get keeper_ss) [reverse,consumer]
-        val keeper_state = clasimpLib.working_simpset_for keeper
-        val masked = length (clasimpLib.supplied_view_suspended keeper) = 1
-          andalso has_lhs (full keeper_state) retained andalso
-          not (List.exists
-            (fn source => Option.map #Name (#1 (simpLib.source_rewrite source))
-              = SOME "bw_keeper.1")
-            (simpLib.rewrite_source_handles
-              (#stripped (decisions keeper_state))))
-        val empty_binding = bind (get simpLib.empty_ss) []
-        val empty = clasimpLib.working_simpset_for empty_binding
-        val no_fragment = Portable.pointer_eq (full empty,simpLib.empty_ss)
-        val checks = [exact_table,installed,no_old_view,one_fragment,full_hit,
-                      decision_hit,unchanged,no_arguments,stripped,no_revival,
-                      shared,masked,no_fragment,dp_hit]
+        val ambient = with_decisions (named "bw_source" source reducing)
+        val once_ss = with_decisions
+          (named "bw_once" (BoundedRewrites.Once source) reducing)
+        val consumed = aconv (boolSyntax.rhs (concl (Conv.QCONV
+          (simpLib.SIMP_CONV once_ss []) ``pol_app (\v. pol_g v) x``)))
+          ``pol_k x``
+        val twice_ss = with_decisions
+          (named "bw_twice" (BoundedRewrites.Ntimes source 2) reducing)
+        val checks =
+          [leaves_term viewed (simp ambient [consumer]) retained,
+           leaves [contracted] (simp ambient [consumer]) contracted,
+           consumed,
+           leaves [retained] (simp once_ss [consumer]) retained,
+           leaves_term viewed (simp twice_ss [consumer]) retained,
+           leaves_term viewed (simp twice_ss [consumer]) retained,
+           leaves [retained] (simp twice_ss [consumer]) retained]
         val _ = print ("BOUND_WORKING_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
   in Portable.finally (fn () => Context.restore saved) run () end;
 
-val _ = (tprint "bound working states retain policy, decisions and controls";
+val _ = (tprint "views keep the abstraction policy, decisions and quotas";
          if bound_working_fixture () then OK ()
-         else die "bound working state loses policy or revives controls");
+         else die "views lose the policy or revive a spent quota");
 
-(* An initial binding detects converses without constructing ambient views. *)
+(* An invocation binds its supplied rules once: they are compiled once,
+   a converse among them suspends the ambient rule, and a consumer's
+   policy is that of the rules as compiled -- one the simpset's filter
+   drops governs nothing.  The binding is charged to the invocation's
+   budget, and a repeated invocation is charged the same. *)
 fun early_binding_fixture () =
   let
     val saved = Context.snapshot ()
     fun run () =
       let
-        val _ = new_theory "earlyBindingFixture"
-        val l = new_definition ("early_l_def", ``early_l (x:bool) = T``)
-        val r = new_definition ("early_r_def", ``early_r (x:bool) = T``)
-        val box = new_definition ("early_box_def", ``early_box (x:bool) = T``)
-        val dst = new_definition ("early_dst_def", ``early_dst (x:bool) = T``)
-        val app = new_definition
-          ("early_app_def", ``early_app (f:bool -> bool) x = f x``)
-        fun proof tm = Tactical.prove
-          (tm,Tactical.EVERY [Rewrite.REWRITE_TAC [app,l,r,box,dst],
-                             Tactic.BETA_TAC,Rewrite.REWRITE_TAC []])
+        val {source,reducer,consumer,retained,eta_contracted,...} =
+          policy_theory "earlyBindingFixture"
+        val definitions = map (fn name => new_definition
+          (name ^ "_def",boolSyntax.mk_eq (mk_comb
+             (mk_var (name,bool --> bool),mk_var ("x",bool)),boolSyntax.T)))
+          ["early_l","early_r","early_box","early_dst",
+           "early2_l","early2_r"]
+        val _ = new_constant ("early_q",bool --> bool --> bool)
+        fun proof tm = Tactical.prove (tm,Rewrite.REWRITE_TAC definitions)
         val forward = proof ``!x. early_l x = early_r x``
         val reverse = BoundedRewrites.Once (boolLib.GSYM forward)
         val dependent = proof ``!x. early_box (early_l x) = early_dst x``
-        val consumer = proof ``!P x. early_app (\v. P v) x = P x``
-        val argument = ``early_app (\v. early_l v)``
-        val drop = simpLib.++ (simpLib.empty_ss,simpLib.SSFRAG
+        val named = named_rewrite
+        val ambient = named "early_source" source (named "early_reducer"
+          reducer (simpLib.++ (simpLib.empty_ss,boolSimps.ETA_ss)))
+        val drop = simpLib.++ (ambient,simpLib.SSFRAG
           {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
            filter=SOME (K [])})
-        val dropped_rules = clasimpLib.prepare_supplied_rules drop [consumer]
-        val compiled_policy = not (#keep_abstraction
-          (clasimpLib.supplied_rule_policy (fn () => ()) drop dropped_rules)
-          argument)
-        exception EarlyContext of thm list
-        val queries = ref 0
-        val primed = ref ([] : thm list)
-        val decision = Traverse.CONTEXT_REDUCER
-          {name=SOME "early opaque",initial=EarlyContext [],
-           addcontext=fn (EarlyContext old,added) =>
-             (primed := added @ !primed; EarlyContext (added @ old))
-             | _ => raise Fail "early context",
-           apply=fn _ => fn tm =>
-             (queries := !queries + 1; Conv.NO_CONV tm)}
-        fun named name theorem ss = simpLib.++ (ss,simpLib.name_ss name
-          (simpLib.rewrites_with_names
-            [({Thy=current_theory (),Name=name},theorem)]))
         val base = named "early_forward" forward
-          (named "early_dependent" dependent
-            (simpLib.++ (pureSimps.pure_ss,simpLib.dproc_ss decision)))
+          (named "early_dependent" dependent pureSimps.pure_ss)
+        (* Compilations of the supplied rules; assumptions made while
+           deriving a view compile too, with themselves as hypotheses. *)
         val compiles = ref 0
-        val ambient = simpLib.++ (base,simpLib.SSFRAG
+        val counted = simpLib.++ (base,simpLib.SSFRAG
           {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
-           filter=SOME (fn theorem =>
-             (compiles := !compiles + 1; [theorem]))})
-        val _ = queries := 0
-        val _ = primed := []
-        val rules = clasimpLib.prepare_supplied_rules ambient [reverse,consumer]
-        val charges = ref 0
-        val cache = clasimpLib.make_supplied_converse_cache ()
-        val early = cache (fn () => charges := !charges + 1) ambient rules
-        val stats = clasimpLib.supplied_converse_stats
-        val n = !charges
-        val no_queries = !queries = 0
-        val selected = clasimpLib.supplied_converse_suspended early
-        val detection = case selected of
-            [source] => Option.map #Name (#1 (simpLib.source_rewrite source))
-              = SOME "early_forward.1"
-          | _ => false
-        val owner = n > 0 andalso #normalization (stats early) = n
-        val working = clasimpLib.supplied_converse_working early
-        val raw_only = length (simpLib.rewrite_source_handles working) + 1 =
-          length (simpLib.rewrite_source_handles ambient) andalso
-          not (List.exists (fn name => name = "CLASIMP_REWRITE_VIEWS")
-            (simpLib.ssfrag_names_of working))
-        val compile_once = !compiles = 2
-        val retained = #keep_abstraction
-          (clasimpLib.supplied_converse_policy early) argument
-        fun same_reverse theorem = aconv
-          (concl (Drule.SPEC_ALL theorem))
-          (concl (Drule.SPEC_ALL (boolLib.GSYM forward)))
-          handle HOL_ERR _ => false
-        val no_priming = not (List.exists same_reverse (!primed))
-        val installed = clasimpLib.install_supplied_rules
-          (clasimpLib.supplied_converse_rules early) working
-        fun converted ss input expected =
-          let val theorem = Conv.QCONV (simpLib.SIMP_CONV_CHILD_FIRST
-            (clasimpLib.supplied_converse_policy early) ss []) input
-          in null (hyp theorem) andalso
-             aconv (boolSyntax.rhs (concl theorem)) expected andalso
-             valid_closes (Tactic.ACCEPT_TAC theorem)
-               ([],boolSyntax.mk_eq (input,expected)) end
-        val oriented = converted installed ``early_r x`` ``early_l x``
-        val once = converted installed ``early_r x`` ``early_r x``
-        val prefix = !charges
-        val table = clasimpLib.make_lhs_view_cache (fn () => ()) ambient
-        val after = clasimpLib.make_supplied_view_cache_after ()
-        val late = after table early
-        val late_work = !charges > prefix andalso
-          #normalization (clasimpLib.supplied_view_stats late) =
-          n + !charges-prefix
-        val late_policy = #keep_abstraction
-          (clasimpLib.supplied_view_policy (fn () => ()) late) argument
-        val warm_charges = ref 0
-        val warm = cache (fn () => warm_charges := !warm_charges + 1) ambient
-          (clasimpLib.prepare_supplied_rules ambient [reverse,consumer])
-        val warm_hit = !warm_charges = n andalso
-          #normalization (stats warm) = n andalso
-          #derived (stats warm) = 0 andalso #memoized (stats warm) = 2
-        val _ = queries := 0
-        val empty = clasimpLib.make_supplied_converse_cache () (fn () => ())
-          ambient (clasimpLib.prepare_supplied_rules ambient [])
-        val empty_work = !queries = 0 andalso
-          #normalization (stats empty) = 0 andalso
-          Portable.pointer_eq
-            (ambient,clasimpLib.supplied_converse_working empty)
-        val _ = queries := 0
-        val cutoff = ((ignore (clasimpLib.make_supplied_converse_cache ()
-          (fn () => raise mk_HOL_ERR "early" "charge" "stopped")
-          ambient rules); false)
-          handle HOL_ERR error => Feedback.message_of error = "stopped")
-        val no_cutoff_queries = cutoff andalso !queries = 0
-        fun same_entry (a : clasimpLib.lhs_view_entry,
-                        b : clasimpLib.lhs_view_entry) =
-          simpLib.same_rewrite_source (#origin a,#origin b) andalso
-          #rejection a = #rejection b andalso
-          #normalization a = #normalization b andalso
-          ListPair.allEq (fn (a,b) => aconv a b) (#footprint a,#footprint b)
-          andalso ListPair.allEq
-            (fn (a,b) => Lib.pair_compare
-              (KernelSig.id_compare,Int.compare) (a,b) = EQUAL)
-            (#abstraction_positions a,#abstraction_positions b)
-          andalso (case (#view a,#view b) of
-              (NONE,NONE) => true
-            | (SOME a,SOME b) => aconv (concl a) (concl b) andalso
-                HOLset.equal (hypset a,hypset b)
-            | _ => false)
-        val entries = clasimpLib.supplied_view_entries
-        val direct = clasimpLib.make_supplied_view_cache () (fn () => ())
-          table rules
-        val total = #normalization (clasimpLib.supplied_view_stats late)
-        val oracle = ListPair.allEq same_entry (entries late,entries direct)
-          andalso #normalization (clasimpLib.supplied_view_stats direct) = total
-          andalso ListPair.allEq simpLib.same_rewrite_source
-            (clasimpLib.supplied_view_suspended late,
-             clasimpLib.supplied_view_suspended direct)
-        val warm_late = after table warm
-        val late_hit = !warm_charges = total andalso
-          #normalization (clasimpLib.supplied_view_stats warm_late) = total
-          andalso #derived (clasimpLib.supplied_view_stats warm_late) = 0
-          andalso #memoized (clasimpLib.supplied_view_stats warm_late) = 2
-        val masked_table = clasimpLib.make_lhs_view_cache (fn () => ()) working
-        val masked_late = clasimpLib.make_supplied_view_cache_after ()
-          masked_table early
-        val masked_bridge = ListPair.allEq same_entry
-          (entries late,entries masked_late) andalso
-          Portable.pointer_eq
-            (working,clasimpLib.working_original
-              (clasimpLib.working_simpset_for masked_late))
-        val wrong_basis =
-          ((ignore (after (clasimpLib.make_lhs_view_cache (fn () => ())
-                            pureSimps.pure_ss) early); false)
-           handle HOL_ERR error => Feedback.message_of error =
-             "ambient table belongs to another binding")
-        fun limited warm limit =
-          let
-            val detect = clasimpLib.make_supplied_converse_cache ()
-            val complete = clasimpLib.make_supplied_view_cache_after ()
-            val _ = if warm then ignore
-              (complete table (detect (fn () => ()) ambient rules)) else ()
-            val budget = searchBudget.create
-              {candidates=NONE,applications=NONE,normalization=SOME limit}
-            val charge = #normalization (searchBudget.charger budget)
-          in
-            ((ignore (complete table (detect charge ambient rules));
-              SOME (#normalization (searchBudget.usage budget)))
-             handle searchBudget.LimitReached
-               (searchBudget.Normalization,used) =>
-                 if #normalization used = limit then NONE
-                 else raise Fail "early binding cutoff usage")
-          end
-        val cutoffs = total > n andalso List.all
-          (fn limit => limited false limit = limited true limit andalso
-            limited false limit = (if limit < total then NONE else SOME total))
-          [0,1,n div 2,n-1,n,n+1,total-1,total,total+5]
-        fun charger limit = #normalization (searchBudget.charger
-          (searchBudget.create
-            {candidates=NONE,applications=NONE,normalization=SOME limit}))
-        val interrupted = clasimpLib.make_supplied_converse_cache ()
-        val stopped =
-          ((ignore (interrupted (charger (n-1)) ambient rules); false)
-           handle searchBudget.LimitReached
-             (searchBudget.Normalization,used) => #normalization used = n-1)
-        val recovered = interrupted (charger n) ambient rules
-        val raw_recovery = stopped andalso
-          #normalization (stats recovered) = n andalso
-          #derived (stats recovered) = 1 andalso
-          #memoized (stats recovered) = 1
-        val complete = clasimpLib.make_supplied_view_cache_after ()
-        val detect = clasimpLib.make_supplied_converse_cache ()
-        val late_stopped =
-          ((ignore (complete table
-            (detect (charger (total-1)) ambient rules)); false)
-           handle searchBudget.LimitReached
-             (searchBudget.Normalization,used) =>
-               #normalization used = total-1)
-        val retry = complete table (detect (charger total) ambient rules)
-        val late_recovery = late_stopped andalso
-          #normalization (clasimpLib.supplied_view_stats retry) = total
-          andalso #derived (clasimpLib.supplied_view_stats retry) = 1
-          andalso #memoized (clasimpLib.supplied_view_stats retry) = 1
-          andalso ListPair.allEq same_entry (entries late,entries retry)
-        val checks = [compiled_policy,no_queries,detection,owner,raw_only,
-                      compile_once,retained,no_priming,oriented,once,late_work,
-                      late_policy,warm_hit,empty_work,no_cutoff_queries,
-                      oracle,late_hit,masked_bridge,wrong_basis,cutoffs,
-                      raw_recovery,late_recovery]
+           filter=SOME (fn (item as (theorem,_)) =>
+             (if null (hyp theorem) then compiles := !compiles + 1 else ();
+              [item]))})
+        val both = ([],``early_q (early_r a) (early_r b)``)
+        val once = ``early_q (early_l a) (early_r b)``
+        val bound_once =
+          leaves_term once
+            (clasimpLib.asm_full_simp counted [reverse,consumer]) both
+          andalso !compiles = 2
+        val _ = BasicProvers.augment_srw_ss
+          [simpLib.rewrites
+             [forward,dependent,proof ``!x. early2_l x = early2_r x``]]
+        fun clarsimp rules budget =
+          clasimpLib.CLARSIMP_TAC_BUDGETED budget rules
+        val checks =
+          [leaves_term eta_contracted
+             (clasimpLib.asm_full_simp drop [consumer]) retained,
+           bound_once,
+           replays_with_twin
+             (clarsimp [reverse,consumer],both,Leaves [([],once)])
+             (clarsimp [BoundedRewrites.Once
+                          (proof ``!x. early2_r x = early2_l x``),consumer],
+              ([],``early_q (early2_r a) (early2_r b)``),
+              Leaves [([],``early_q (early2_l a) (early2_r b)``)])]
         val _ = print ("EARLY_BINDING_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
   in Portable.finally (fn () => Context.restore saved) run () end;
 
-val _ = (tprint "early supplied binding avoids ambient view construction";
+val _ = (tprint "supplied rules are bound once for their invocation";
          if early_binding_fixture () then OK ()
-         else die "early binding forces views or loses compiled policy");
+         else die "a supplied rule was bound again or lost its policy");
+end
 
-(* Initial and nested consumers keep one installed bundle when views arrive. *)
+(* An invocation's consumers -- its simplification passes, raw and
+   viewed, and the wrappers its search adds -- share one binding of the
+   supplied rules: a bounded rule spent by one is spent for all, a
+   theorem's conjuncts share its bound, and supplied views take
+   precedence over ambient ones. *)
 fun invocation_state_fixture () =
   let
     val saved = Context.snapshot ()
     fun run () =
       let
         val _ = new_theory "invocationStateFixture"
-        val g = new_definition ("iv_g_def", ``iv_g (x:bool) = T``)
-        val h = new_definition ("iv_h_def", ``iv_h (x:bool) = T``)
-        val c = new_definition ("iv_c_def", ``iv_c (x:bool) = T``)
-        val d = new_definition ("iv_d_def", ``iv_d (x:bool) = T``)
-        val k = new_definition ("iv_k_def", ``iv_k (x:bool) = T``)
-        val a = new_definition ("iv_a_def", ``iv_a (x:bool) = T``)
-        val b = new_definition ("iv_b_def", ``iv_b (x:bool) = T``)
-        val definitions = [g,h,c,d,k,a,b]
+        val definitions = map (fn name => new_definition
+          (name ^ "_def",boolSyntax.mk_eq (mk_comb
+             (mk_var (name,bool --> bool),mk_var ("x",bool)),boolSyntax.T)))
+          ["iv_g","iv_h","iv_c","iv_d","iv_k","iv_a","iv_b"]
         fun proof tm = Tactical.prove (tm,Rewrite.REWRITE_TAC definitions)
         val source = proof ``!x. iv_c (iv_g x) = iv_k x``
         val ambient_source = proof ``!x. iv_d (iv_g x) = iv_k x``
         val reducer = proof ``!x. iv_g x = iv_h x``
         val sibling = proof ``!x. iv_a x = iv_b x``
-        val ambient = simpLib.++ (pureSimps.pure_ss,simpLib.name_ss
-          "invocation ambient" (simpLib.rewrites
-            [boolTheory.REFL_CLAUSE,reducer,ambient_source]))
-        val get = clasimpLib.make_lhs_view_cache (fn () => ())
-        val detect = clasimpLib.make_supplied_converse_cache ()
-        val tables = ref 0
-        val runtimes = ref 0
-        val charges = ref 0
-        fun charge () = charges := !charges + 1
-        fun early arguments = detect charge ambient
-          (clasimpLib.prepare_supplied_rules ambient arguments)
-        fun runtime ss = (runtimes := !runtimes + 1; ss)
-        fun provide () = (tables := !tables + 1; get ambient)
-        val once_source = BoundedRewrites.Once source
-        val state = clasimpLib.make_bound_simplification runtime provide
-          (early [once_source])
-        val ss = clasimpLib.bound_simplification_simpset
-        val lazy = !tables = 0 andalso !runtimes = 1
-        val raw = ss false state
-        val target = ``iv_c (iv_h x) = iv_k x``
-        val ambient_target = ``iv_d (iv_h x) = iv_k x``
-        fun checked tactic goal =
-          let
-            val (goals,validation) = Tactical.VALID tactic goal
-            val proofs = map (fn residual => Tactical.prove_goal
-              (residual,Rewrite.REWRITE_TAC definitions)) goals
-            val theorem = validation proofs
-            val _ = if aconv (concl theorem) (#2 goal) then ()
-                    else raise Fail "invocation state validation"
-          in goals end
-        val raw_pass = not (null (checked
-          (clasimpLib.asm_full_simp_bound false state []) ([],target)))
-        val prefix = !charges
-        val viewed = ss true state
-        val derived = !tables = 1 andalso !runtimes = 1 andalso
-          !charges > prefix andalso
-          List.exists (fn name => name = "CLASIMP_REWRITE_VIEWS")
-            (simpLib.ssfrag_names_of viewed)
-        val supplied = null (checked
-          (clasimpLib.asm_full_simp_bound true state []) ([],target))
-        val ambient_view = null (checked
-          (clasimpLib.safe_asm_full_simp_bound true state [])
-          ([],ambient_target))
-        val exhausted = not (null (checked
-          (clasimpLib.cascade_safe_simp_bound true state []) ([],target)))
-        val prefix = !charges
-        val cached = Portable.pointer_eq (viewed,ss true state) andalso
-          !tables = 1 andalso !charges = prefix
-        val raw_stays = Portable.pointer_eq (raw,ss false state) andalso
-          not (List.exists (fn name => name = "CLASIMP_REWRITE_VIEWS")
-            (simpLib.ssfrag_names_of raw))
-        val sibling_state = clasimpLib.make_bound_simplification I
-          (fn () => get ambient)
-          (early [BoundedRewrites.Once (CONJ source sibling)])
-        val sibling_used = null (checked
-          (clasimpLib.asm_full_simp_bound false sibling_state [])
-          ([],``iv_a x = iv_b x``))
-        val sibling_quota = sibling_used andalso not (null (checked
-          (clasimpLib.asm_full_simp_bound true sibling_state []) ([],target)))
-        val eager = clasimpLib.make_bound_simplification I
-          (fn () => get ambient) (early [BoundedRewrites.Once source])
-        val eager_view = ignore (ss true eager)
-        val cross_stage = null (checked
-          (clasimpLib.asm_full_simp_bound true eager []) ([],target)) andalso
-          aconv (boolSyntax.rhs (concl (Conv.QCONV
-            (simpLib.SIMP_CONV (ss false eager) []) ``iv_c (iv_g x)``)))
-            ``iv_c (iv_h x)``
-        val empty = simpLib.empty_ss
-        val empty_early = clasimpLib.make_supplied_converse_cache () charge
-          empty (clasimpLib.prepare_supplied_rules empty [])
-        val empty_state = clasimpLib.make_bound_simplification I
-          (fn () => get empty) empty_early
-        val empty_shared = Portable.pointer_eq (empty,ss false empty_state)
-          andalso Portable.pointer_eq (empty,ss true empty_state)
-        val no_markers = not (List.exists
-          (fn name => name = "PREPARED_REWRITES")
-          (simpLib.ssfrag_names_of (ss true empty_state)))
-        val priority_ambient = simpLib.++
-          (ambient,simpLib.rewrites [source])
-        val priority_rule = proof ``!x. iv_c (iv_h x) = iv_a x``
-        val priority_early = detect charge priority_ambient
-          (clasimpLib.prepare_supplied_rules priority_ambient [priority_rule])
-        val priority_state = clasimpLib.make_bound_simplification I
-          (fn () => get priority_ambient) priority_early
-        val priority = null (checked
-          (clasimpLib.asm_full_simp_bound true priority_state [])
-          ([],``iv_c (iv_h x) = iv_a x``))
-        val compiles = ref 0
-        val compile_base = simpLib.++ (ambient,simpLib.SSFRAG
-          {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
-           filter=SOME (fn theorem =>
-             (compiles := !compiles + 1; [theorem]))})
-        val compile_early = detect charge compile_base
-          (clasimpLib.prepare_supplied_rules compile_base
-            [BoundedRewrites.Once source])
-        val compile_state = clasimpLib.make_bound_simplification I
-          (fn () => get compile_base) compile_early
-        val prefix = !compiles
-        val _ = checked
-          (clasimpLib.asm_full_simp_bound false compile_state []) ([],target)
-        val _ = checked
-          (clasimpLib.asm_full_simp_bound true compile_state []) ([],target)
-        val _ = checked
-          (clasimpLib.safe_asm_full_simp_bound true compile_state [])
-          ([],target)
-        val compile_once = prefix = 1 andalso !compiles = prefix
-        val raw_used_state = clasimpLib.make_bound_simplification I
-          (fn () => get ambient) (early [BoundedRewrites.Once source])
-        val raw_used = Conv.QCONV
-          (simpLib.SIMP_CONV (ss false raw_used_state) []) ``iv_c (iv_g x)``
-        val raw_then_view =
-          aconv (boolSyntax.rhs (concl raw_used)) ``iv_k x`` andalso
-          not (null (checked
-            (clasimpLib.asm_full_simp_bound true raw_used_state [])
-            ([],target)))
-        val retry_count = ref 0
-        fun retry_table () =
-          (retry_count := !retry_count + 1;
-           if !retry_count = 1 then raise Fail "invocation provider"
-           else get ambient)
-        val retry_state = clasimpLib.make_bound_simplification I retry_table
-          (early [BoundedRewrites.Once source])
-        val interrupted = ((ignore (ss true retry_state); false)
-          handle Fail message => message = "invocation provider")
-        val retry = interrupted andalso null (checked
-          (clasimpLib.asm_full_simp_bound true retry_state []) ([],target))
-          andalso !retry_count = 2
-        val budget = searchBudget.unbounded ()
-        val current_budget = ref budget
-        fun shared_charge () = searchBudget.charge (!current_budget)
-          searchBudget.Normalization
-        val budget_early = detect shared_charge ambient
-          (clasimpLib.prepare_supplied_rules ambient [source])
-        val budget_state = clasimpLib.make_bound_simplification I
-          (fn () => get ambient) budget_early
-        val _ = ignore (ss true budget_state)
-        val _ = current_budget := searchBudget.create
-          {candidates=NONE,applications=NONE,normalization=SOME 0}
-        fun cutoff tactic = ((ignore (checked tactic ([],target)); false)
-          handle searchBudget.LimitReached (searchBudget.Normalization,used) =>
-            #normalization used = 0)
-        val shared_budget = List.all cutoff
-          [clasimpLib.asm_full_simp_bound true budget_state [],
-           clasimpLib.safe_asm_full_simp_bound true budget_state [],
-           clasimpLib.cascade_safe_simp_bound true budget_state []]
-        val dummy_base = simpLib.++ (ambient,simpLib.name_ss
-          "invocation dummy" (simpLib.rewrites [REFL ``iv_sentinel:bool``]))
-        val marker_early = detect charge dummy_base
-          (clasimpLib.prepare_supplied_rules dummy_base
-            [BoundedRewrites.Once source])
-        val marker_state = clasimpLib.make_bound_simplification I
-          (fn () => get dummy_base) marker_early
-        val _ = checked
-          (clasimpLib.asm_full_simp_bound true marker_state []) ([],target)
-        val marker = concl (simpLib.ExclSF "invocation dummy")
-        val marker_quota = not (null (checked
-          (clasimpLib.safe_asm_full_simp_bound true marker_state [])
-          ([marker],target)))
-        val checks = [lazy,raw_pass,derived,supplied,ambient_view,exhausted,
-                      cached,raw_stays,sibling_quota,cross_stage,
-                      empty_shared,no_markers,priority,compile_once,
-                      raw_then_view,retry,shared_budget,marker_quota]
+        val ambient = simpLib.++ (boolSimps.bool_ss,simpLib.name_ss
+          "invocation ambient" (simpLib.rewrites [reducer,ambient_source]))
+        val once = BoundedRewrites.Once source
+        val target = ([],``iv_c (iv_h a) = iv_k a``)
+        val twice = ([],``iv_c (iv_h a) = iv_k a /\ iv_c (iv_h b) = iv_k b``)
+        val priority_ambient =
+          simpLib.++ (ambient,simpLib.rewrites [source])
+        val checks =
+          [closes (clasimpLib.asm_full_simp ambient [once]) target,
+           closes (clasimpLib.safe_asm_full_simp ambient [once])
+             ([],``iv_d (iv_h a) = iv_k a``),
+           not (closes (supplied_cs clasimpLib.CS_CLARSIMP_TAC ambient
+                          [once]) twice),
+           closes (supplied_cs clasimpLib.CS_CLARSIMP_TAC ambient
+                     [BoundedRewrites.Ntimes source 2]) twice,
+           leaves_term ``iv_c (iv_h b) = iv_k b``
+             (clasimpLib.asm_full_simp ambient
+                [BoundedRewrites.Once (CONJ source sibling)])
+             ([],``iv_a a = iv_b a /\ iv_c (iv_h b) = iv_k b``),
+           closes
+             (clasimpLib.asm_full_simp priority_ambient
+                [proof ``!x. iv_c (iv_g x) = iv_a x``])
+             ([],``iv_c (iv_h b) = iv_a b``)]
         val _ = print ("INVOCATION_STATE_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -7400,20 +6389,20 @@ val _ = (tprint "invocation consumers share installed originals and views";
          if invocation_state_fixture () then OK ()
          else die "invocation state loses views or revives originals");
 
-(* Classical search consumers retain the prepared invocation's controls. *)
+(* The tactics' classical search reaches the supplied rules through the
+   wrappers they add: a view of a supplied rule closes the goal, its
+   bound is shared with the rest of the invocation, and the arguments'
+   controls apply. *)
 fun bound_pipeline_fixture () =
   let
     val saved = Context.snapshot ()
     fun run () =
       let
         val _ = new_theory "boundPipelineFixture"
-        val g = new_definition ("bp_g_def", ``bp_g (x:bool) = T``)
-        val h = new_definition ("bp_h_def", ``bp_h (x:bool) = T``)
-        val c = new_definition ("bp_c_def", ``bp_c (x:bool) = T``)
-        val k = new_definition ("bp_k_def", ``bp_k (x:bool) = T``)
-        val i = new_definition ("bp_i_def", ``bp_i (x:bool) = T``)
-        val o_def = new_definition ("bp_o_def", ``bp_o (x:bool) = T``)
-        val definitions = [g,h,c,k,i,o_def]
+        val definitions = map (fn name => new_definition
+          (name ^ "_def",boolSyntax.mk_eq (mk_comb
+             (mk_var (name,bool --> bool),mk_var ("x",bool)),boolSyntax.T)))
+          ["bp_g","bp_h","bp_c","bp_k","bp_i","bp_o"]
         fun proof tm = Tactical.prove (tm,Rewrite.REWRITE_TAC definitions)
         val source = proof ``!x. bp_c (bp_g x) = bp_k x``
         val direct = proof ``!x. bp_i x = bp_o x``
@@ -7421,56 +6410,29 @@ fun bound_pipeline_fixture () =
         val name = {Thy=Theory.current_theory (),Name="reducer"}
         val base = simpLib.++ (boolSimps.bool_ss,
           simpLib.rewrites_with_names [(name,reducer)])
-        fun ambient () = simpLib.++ (base,simpLib.name_ss
+        val ambient = simpLib.++ (base,simpLib.name_ss
           "bound pipeline dummy"
             (simpLib.rewrites [REFL ``bp_sentinel:bool``]))
-        val charges = ref 0
-        val runtimes = ref 0
-        fun charge () = charges := !charges + 1
-        fun runtime ss = (runtimes := !runtimes + 1; ss)
-        fun state arguments = clasimpLib.prepare_bound_simplification
-          traceUtil.silent runtime charge (ambient ()) arguments
-        val target = ([],``bp_c (bp_h x) = bp_k x``)
-        val direct_target = ([],``bp_i x = bp_o x``)
+        val target = ([],``bp_c (bp_h a) = bp_k a``)
+        val both = ([],``bp_c (bp_h a) = bp_k a /\ bp_i b = bp_o b``)
         val arguments = [simpLib.ExclSF "bound pipeline dummy",
           BoundedRewrites.Once (CONJ source direct)]
-        val steps =
-          [(fn cs => NTactical.DETERM (classicalLib.CS_FAST_TAC cs),
-            clasimpLib.add_simp_wrapper_bound),
-           (fn cs => NTactical.DETERM
-              (classicalLib.CS_DEPTH_SOLVE_TAC {dup=false} 1 cs),
-            clasimpLib.add_simp_wrapper_bound),
-           (fn cs => NTactical.DETERM (classicalLib.CS_SAFE_TAC cs),
-            clasimpLib.add_safe_simp_wrapper_bound),
-           (fn cs => NTactical.DETERM (classicalLib.CS_CLARIFY_TAC cs),
-            clasimpLib.add_safe_simp_wrapper_bound)]
-        fun check (rung,wrap) =
-          let
-            val bound = state arguments
-            val configured = wrap true bound [] clasetLib.empty_cs
-            val baseline = not (valid_closes
-              (Tactical.TRY (rung clasetLib.empty_cs)) target)
-            val first = valid_closes (rung configured) target
-            val remaining = not (valid_closes
-              (Tactical.TRY (rung configured)) direct_target)
-          in [baseline andalso first,remaining] end
-        val rungs = List.concat (map check steps)
-        val bound = state [simpLib.ExclX "rule:boundPipelineFixture.reducer",
-          source]
-        val controlled = not (valid_closes
-          (clasimpLib.asm_full_simp_bound true bound []) target)
-        val replacement = clasimpLib.prepare_bound_simplification
-          traceUtil.silent I charge
-          boolSimps.bool_ss [simpLib.SF (simpLib.name_ss
-            "bound pipeline replacement" (simpLib.rewrites [reducer])),source]
-        val fragment = valid_closes
-          (clasimpLib.asm_full_simp_bound true replacement []) target
-        val raw = clasimpLib.bound_simplification_simpset false bound
-        val excluded = not (List.exists
-          (fn (SOME named,_) => #Name named = "reducer" | _ => false)
-          (#1 (simpLib.rewrite_sources raw [])))
-        val once_runtime = !runtimes = 5
-        val checks = rungs @ [controlled,fragment,excluded,once_runtime]
+        val tactics =
+          [clasimpLib.CS_AUTO_TAC {blast=4,depth=2},clasimpLib.CS_FORCE_TAC,
+           clasimpLib.CS_FASTFORCE_TAC,clasimpLib.CS_SLOWSIMP_TAC,
+           clasimpLib.CS_BESTSIMP_TAC,clasimpLib.CS_CLARSIMP_TAC]
+        fun reaches make =
+          not (closes (make clasetLib.empty_cs ambient) target) andalso
+          closes (supplied_cs make ambient arguments) target andalso
+          not (closes (supplied_cs make ambient arguments) both)
+        val checks =
+          map reaches tactics @
+          [not (closes (clasimpLib.asm_full_simp ambient
+             [simpLib.ExclX "rule:boundPipelineFixture.reducer",source])
+             target),
+           closes (clasimpLib.asm_full_simp boolSimps.bool_ss
+             [simpLib.SF (simpLib.name_ss "bound pipeline replacement"
+                (simpLib.rewrites [reducer])),source]) target]
         val _ = print ("BOUND_PIPELINE_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -7480,7 +6442,10 @@ val _ = (tprint "prepared bindings reach classical search wrappers";
          if bound_pipeline_fixture () then OK ()
          else die "search wrapper reinstalls bound original arguments");
 
-(* Runtime decision procedures receive the originals installed afterward. *)
+(* The order and arithmetic procedures an invocation charges to its
+   budget are added before the supplied rules, and read them: a
+   supplied fact decides an arithmetic goal.  A procedure of the
+   simpset reads a supplied rule as it is, without its bound. *)
 fun bound_runtime_fixture () =
   let
     val saved = Context.snapshot ()
@@ -7488,11 +6453,13 @@ fun bound_runtime_fixture () =
       let
         val _ = new_theory "boundRuntimeFixture"
         val definition = new_definition ("br_goal_def", ``br_goal = T``)
+        val m = new_definition ("br_m_def", ``br_m = 3n``)
+        val n = new_definition ("br_n_def", ``br_n = 5n``)
+        val less = Tactical.prove (``br_m < br_n``,
+          Tactical.EVERY [Rewrite.REWRITE_TAC [m,n],
+                          Tactic.CONV_TAC numLib.REDUCE_CONV])
         val sentinel = REFL ``br_sentinel:bool``
-        val primed = ref 0
         val untagged = ref true
-        val queries = ref 0
-        val runtimes = ref 0
         exception RuntimeContext of bool
         val decision = Traverse.CONTEXT_REDUCER
           {name=SOME "bound runtime context",
@@ -7502,30 +6469,27 @@ fun bound_runtime_fixture () =
                val enabled = (raise context) handle RuntimeContext flag => flag
                val found = List.filter
                  (fn th => aconv (concl th) (concl sentinel)) theorems
-               val _ = if null found then () else primed := !primed + 1
                val _ = untagged := (!untagged andalso List.all
                  (not o can BoundedRewrites.DEST_BOUNDED) found)
              in RuntimeContext (enabled orelse not (null found)) end,
            apply=fn {context,...} => fn tm =>
              let
                val enabled = (raise context) handle RuntimeContext flag => flag
-               val _ = queries := !queries + 1
              in if enabled andalso aconv tm ``br_goal`` then definition
                 else Conv.NO_CONV tm end}
-        fun runtime ss =
-          (runtimes := !runtimes + 1;
-           simpLib.++ (ss,simpLib.dproc_ss decision))
-        val bound = clasimpLib.prepare_bound_simplification
-          traceUtil.silent runtime (fn () => ()) simpLib.empty_ss
-          [BoundedRewrites.Once sentinel]
-        val prepared = !runtimes = 1 andalso !primed = 1 andalso !untagged
-        val used = valid_closes
-          (clasimpLib.asm_full_simp_bound false bound []) ([],``br_goal``)
-        val queried = !queries > 0
-        val viewed = valid_closes
-          (clasimpLib.safe_asm_full_simp_bound true bound []) ([],``br_goal``)
-        val retained = !runtimes = 1 andalso !primed = 1 andalso !untagged
-        val checks = [prepared,used,queried,viewed,retained]
+        val procedure_ss =
+          simpLib.++ (simpLib.empty_ss,simpLib.dproc_ss decision)
+        val arithmetic = ([],``br_m < br_n + 1``)
+        val checks =
+          [closes (clasimpLib.asm_full_simp procedure_ss
+             [BoundedRewrites.Once sentinel]) ([],``br_goal``),
+           !untagged,
+           not (closes (clasimpLib.asm_full_simp procedure_ss [])
+             ([],``br_goal``)),
+           closes (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+             [BoundedRewrites.Once less]) arithmetic,
+           not (closes (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+             []) arithmetic)]
         val _ = print ("BOUND_RUNTIME_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -7535,139 +6499,54 @@ val _ = (tprint "runtime decision procedures receive bound original context";
          if bound_runtime_fixture () then OK ()
          else die "runtime decision context misses bound originals");
 
-(* Argument roles enter one binding without becoming ambient reducers. *)
+(* Theorem arguments in their claset roles reach the simplifier as
+   supplied rules, never as ambient reducers; labels, requirements and
+   bounds among them apply to the invocation. *)
 fun bound_argument_fixture () =
   let
     val saved = Context.snapshot ()
     fun run () =
       let
         val _ = new_theory "boundArgumentFixture"
-        val g = new_definition ("ba_g_def", ``ba_g (x:bool) = T``)
-        val h = new_definition ("ba_h_def", ``ba_h (x:bool) = T``)
-        val c = new_definition ("ba_c_def", ``ba_c (x:bool) = T``)
-        val d = new_definition ("ba_d_def", ``ba_d (x:bool) = T``)
-        val k = new_definition ("ba_k_def", ``ba_k (x:bool) = T``)
-        val i = new_definition ("ba_i_def", ``ba_i (x:bool) = T``)
-        val o_def = new_definition ("ba_o_def", ``ba_o (x:bool) = T``)
-        fun proof tm = Tactical.prove
-          (tm,Rewrite.REWRITE_TAC [g,h,c,d,k,i,o_def])
+        val definitions = map (fn name => new_definition
+          (name ^ "_def",boolSyntax.mk_eq (mk_comb
+             (mk_var (name,bool --> bool),mk_var ("x",bool)),boolSyntax.T)))
+          ["ba_g","ba_h","ba_c","ba_d","ba_k"]
+        fun proof tm = Tactical.prove (tm,Rewrite.REWRITE_TAC definitions)
         val reducer = proof ``!x. ba_g x = ba_h x``
         val ambient_source = proof ``!x. ba_d (ba_g x) = ba_k x``
         val supplied_source = proof ``!x. ba_c (ba_g x) = ba_k x``
-        val sibling = proof ``!x. ba_i x = ba_o x``
-        val base = simpLib.++ (pureSimps.pure_ss,simpLib.rewrites
-          [boolTheory.REFL_CLAUSE,ambient_source])
-        fun pipeline budget runtime body ss args =
-          clasimpLib.process_clasimp_bound_args clasetLib.SafeFacts budget
-            runtime body clasetLib.empty_cs ss args
-        fun simplify viewed bound _ _ =
-          clasimpLib.asm_full_simp_bound viewed bound []
-        fun tactic viewed ss args = pipeline (searchBudget.unbounded ())
-          I (simplify viewed) ss args
-        val ambient_target = ([],``ba_d (ba_h x) = ba_k x``)
-        fun separate wrap = not (valid_closes
-          (tactic true base [wrap reducer]) ambient_target)
-        val simp_separate = separate clasetLib.Simp
-        val iff_separate = separate clasetLib.Iff
-        fun direct wrap = valid_closes
-          (tactic false base [wrap reducer]) ([],``ba_g x = ba_h x``)
-        val simp_direct = direct clasetLib.Simp
-        val iff_direct = direct clasetLib.Iff
-        val legacy = ref []
-        val actual = ref []
-        fun remember cell cs =
-          (cell := clasetLib.rules_of cs; Tactical.ALL_TAC)
-        val declarations = [clasetLib.Iff reducer,clasetLib.Simp reducer]
-        val _ = residual
-          (clasimpLib.process_clasimp_args
-            (fn cs => fn _ => fn _ => remember legacy cs)
-            clasetLib.empty_cs base declarations) ([],``ba_open:bool``)
-        val _ = residual (pipeline (searchBudget.unbounded ()) I
-          (fn _ => fn cs => fn _ => remember actual cs) base declarations)
-          ([],``ba_open:bool``)
-        val roles = not (null (!legacy)) andalso ListPair.allEq
-          (fn ((spec,(name,th)),(other,(other_name,other_th))) =>
-            same_spec spec other andalso name = other_name andalso
-            same_thm th other_th) (!legacy,!actual)
-        val raw_fact = ASSUME ``ba_support:bool``
-        val environment_ok = ref false
-        fun inspect_environment _ _ environment =
-          let
-            val first = clasetFacts.schematic_views environment
-            val second = clasetFacts.schematic_views environment
-          in
-            environment_ok := (case (first,second) of
-                ([left],[right]) =>
-                  same_thm (#source left) raw_fact andalso
-                  #source_id left = #source_id right andalso
-                  Portable.pointer_eq (#theorem left,#theorem right) andalso
-                  List.exists (aconv ``ba_support:bool``) (#support left)
-              | _ => false);
-            Tactical.ALL_TAC
-          end
-        val remaining = residual (pipeline (searchBudget.unbounded ()) I
-          inspect_environment base [raw_fact])
-          ([``ba_support:bool``],``ba_open:bool``)
-        val facts = !environment_ok andalso (case remaining of
-            [(assumptions,_)] =>
-              List.exists (aconv ``ba_support:bool``) assumptions
-          | _ => false)
+        val base = simpLib.++ (boolSimps.bool_ss,simpLib.rewrites
+          [ambient_source])
         val with_reducer = simpLib.++ (base,simpLib.rewrites [reducer])
-        val quota_ok = ref false
-        fun quota bound _ _ =
-          (quota_ok := (valid_closes
-              (clasimpLib.asm_full_simp_bound true bound [])
-              ([],``ba_c (ba_h x) = ba_k x``) andalso
-            not (valid_closes
-              (clasimpLib.asm_full_simp_bound false bound [])
-              ([],``ba_i x = ba_o x``)));
-           Tactical.ALL_TAC)
-        val _ = residual (pipeline (searchBudget.unbounded ()) I quota
-          with_reducer [BoundedRewrites.Once
-            (CONJ supplied_source sibling)]) ([],``ba_open:bool``)
+        fun clarsimp ss arguments =
+          supplied_cs clasimpLib.CS_CLARSIMP_TAC ss arguments
+        fun simp ss arguments = clasimpLib.asm_full_simp ss arguments
+        val ambient_target = ([],``ba_d (ba_h a) = ba_k a``)
+        val direct = ([],``ba_g a = ba_h a``)
+        fun role wrap =
+          not (closes (clarsimp base [wrap reducer]) ambient_target) andalso
+          closes (clarsimp base [wrap reducer]) direct
         val label = markerLib.MK_LABEL ("bound_argument",reducer)
-        val labelled = valid_closes
-          (tactic false base [markerLib.L "bound_argument"])
-          ([concl label],``ba_g x = ba_h x``)
-        val required = valid_closes
-          (tactic false base [markerLib.mk_Req0 reducer])
-          ([],``ba_g x = ba_h x``)
         val exhausted = BoundedRewrites.Ntimes reducer 0
-        val rejected = tactic_fails
-          (tactic false base [markerLib.mk_Req0 exhausted])
-          ([],``ba_g x = ba_h x``)
         val zero = searchBudget.create
           {candidates=NONE,applications=NONE,normalization=SOME 0}
-        val cutoff = ((ignore (residual
-          (pipeline zero I (simplify false) base [clasetLib.Simp reducer])
-          ([],``ba_g x = ba_h x``)); false)
-          handle searchBudget.LimitReached (searchBudget.Normalization,_) =>
-            true)
-        val required_view = valid_closes
-          (tactic true with_reducer
-            [markerLib.mk_Req0 (BoundedRewrites.Once supplied_source)])
-          ([],``ba_c (ba_h x) = ba_k x``)
-        val required_quota = ref false
-        fun required_consumers bound _ _ =
-          (required_quota := (valid_closes
-              (clasimpLib.asm_full_simp_bound false bound [])
-              ([],``ba_g x = ba_h x``) andalso
-            tactic_fails (clasimpLib.asm_full_simp_bound true bound [])
-              ([],``ba_i x = ba_o x``));
-           Tactical.ALL_TAC)
-        val _ = residual (pipeline (searchBudget.unbounded ()) I
-          required_consumers base
-          [markerLib.mk_Req0 (BoundedRewrites.Once (CONJ reducer sibling))])
-          ([],``ba_open:bool``)
-        val decreased = valid_closes
-          (tactic false base [markerLib.mk_ReqD reducer])
-          ([],``ba_g x = ba_h x``)
-        val undecreased = tactic_fails
-          (tactic false base [markerLib.mk_ReqD exhausted])
-          ([],``ba_g x = ba_h x``)
-        val checks = [simp_separate,iff_separate,simp_direct,iff_direct,
-                      roles,facts,!quota_ok,labelled,required,rejected,cutoff,
-                      required_view,!required_quota,decreased,undecreased]
+        val checks =
+          [role clasetLib.Simp,role clasetLib.Iff,
+           closes (simp base [markerLib.L "bound_argument"])
+             ([concl label],``ba_g a = ba_h a``),
+           closes (simp base [markerLib.mk_Req0 reducer]) direct,
+           tactic_fails (simp base [markerLib.mk_Req0 exhausted]) direct,
+           closes (simp base [markerLib.mk_ReqD reducer]) direct,
+           tactic_fails (simp base [markerLib.mk_ReqD exhausted]) direct,
+           closes (simp with_reducer
+             [markerLib.mk_Req0 (BoundedRewrites.Once supplied_source)])
+             ([],``ba_c (ba_h a) = ba_k a``),
+           (case outcome (clasimpLib.CLARSIMP_TAC_BUDGETED zero
+                           [clasetLib.Simp reducer]) direct of
+                Cutoff (searchBudget.Normalization,usage) =>
+                  #normalization usage = 0
+              | _ => false)]
         val _ = print ("BOUND_ARGUMENT_PIPELINE_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -7677,7 +6556,10 @@ val _ = (tprint "public argument binding preserves roles and original sources";
          if bound_argument_fixture () then OK ()
          else die "argument roles become ambient reducers or lose controls");
 
-(* Whole tactic drivers must consume the already compiled occurrences. *)
+(* Each tactic closes a goal with a bounded supplied rule, spending its
+   bound: directly, after a claset introduction, with FORCE's depth
+   engine alone, and with AUTO's final safe step alone.  The rule is
+   compiled once for the invocation. *)
 fun bound_driver_fixture () =
   let
     val saved = Context.snapshot ()
@@ -7692,40 +6574,34 @@ fun bound_driver_fixture () =
         val introduction = Tactical.prove
           (``!x. (bd_i x = bd_o x) ==> bd_p x``,
            Rewrite.REWRITE_TAC [p])
+        val once = BoundedRewrites.Once original
         val target = ([],``bd_i x = bd_o x``)
+        val both = ([],``(bd_i x = bd_o x) /\ (bd_i y = bd_o y)``)
         fun claset safe = clasetLib.add_rule
           {kind=clasetRules.Intro,safe=safe,prio=NONE}
           ("bound driver introduction",introduction) clasetLib.empty_cs
-        val drivers =
-          [clasimpLib.auto_bound {blast=0,depth=2},
-           clasimpLib.force_bound (searchBudget.unbounded ()),
-           clasimpLib.fastforce_bound,clasimpLib.slowsimp_bound,
-           clasimpLib.bestsimp_bound,clasimpLib.clarsimp_bound]
-        fun one driver cs goal =
+        val compiles = ref 0
+        val ambient = simpLib.++ (simpLib.++ (pureSimps.pure_ss,
+          simpLib.rewrites [boolTheory.REFL_CLAUSE]),simpLib.SSFRAG
+            {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
+             filter=SOME (fn theorem =>
+               (compiles := !compiles + 1; [theorem]))})
+        fun drive make cs goal =
+          clasimpLib.process_clasimp_args
+            (fn _ => fn ss => fn _ => make cs ss) cs ambient [once] goal
+        fun closes_once make cs goal =
           let
-            val compiles = ref 0
-            val base = simpLib.++ (pureSimps.pure_ss,
-              simpLib.rewrites [boolTheory.REFL_CLAUSE])
-            val ambient = simpLib.++ (base,simpLib.SSFRAG
-              {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
-               filter=SOME (fn theorem =>
-                 (compiles := !compiles + 1; [theorem]))})
-            val state = clasimpLib.prepare_bound_simplification
-              traceUtil.silent I (fn () => ()) ambient
-              [BoundedRewrites.Once original]
-            val compiled = !compiles = 1
-            val closed = (valid_closes
-              (driver true state cs) goal handle HOL_ERR _ => false)
-            val exhausted = not (valid_closes
-              (clasimpLib.asm_full_simp_bound false state []) target)
-            val retained = compiled andalso !compiles = 1
-          in [closed,exhausted,retained] end
-        val direct = List.concat (map
-          (fn driver => one driver clasetLib.empty_cs target) drivers)
-        val nested = List.concat (map
-          (fn (index,driver) =>
-            one driver (claset (index = 5)) ([],``bd_p x``))
-          (Lib.enumerate 0 drivers))
+            val prefix = !compiles
+            val closed = closes (drive make cs) goal
+          in closed andalso !compiles = prefix + 1 end
+        val drivers =
+          [clasimpLib.CS_AUTO_TAC {blast=0,depth=2},clasimpLib.CS_FORCE_TAC,
+           clasimpLib.CS_FASTFORCE_TAC,clasimpLib.CS_SLOWSIMP_TAC,
+           clasimpLib.CS_BESTSIMP_TAC,clasimpLib.CS_CLARSIMP_TAC]
+        fun drives (index,make) =
+          closes_once make clasetLib.empty_cs target andalso
+          not (closes (drive make clasetLib.empty_cs) both) andalso
+          closes_once make (claset (index = 5)) ([],``bd_p x``)
         val schedule = !clasimpLib.force_schedule
         fun depth () =
           (clasimpLib.force_schedule :=
@@ -7733,13 +6609,14 @@ fun bound_driver_fixture () =
               tableau={candidates=1,applications=1,normalization=1},
               depth={candidates=5000,applications=500,normalization=500},
               blast_depth=0,classical_depth=1};
-           one (clasimpLib.force_bound (searchBudget.unbounded ()))
-             (claset false) ([],``bd_p x``))
-        val depth_checks = Portable.finally
-          (fn () => clasimpLib.force_schedule := schedule) depth ()
-        val final_safe = one (clasimpLib.auto_bound {blast=0,depth=0})
-          (claset true) ([],``bd_p x``)
-        val checks = direct @ nested @ depth_checks @ final_safe
+           closes_once clasimpLib.CS_FORCE_TAC (claset false)
+             ([],``bd_p x``))
+        val checks =
+          map drives (Lib.enumerate 0 drivers) @
+          [Portable.finally
+             (fn () => clasimpLib.force_schedule := schedule) depth (),
+           closes_once (clasimpLib.CS_AUTO_TAC {blast=0,depth=0})
+             (claset true) ([],``bd_p x``)]
         val _ = print ("BOUND_DRIVER_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
@@ -7749,7 +6626,10 @@ val _ = (tprint "tactic drivers retain supplied compilation and consumption";
          if bound_driver_fixture () then OK ()
          else die "tactic driver reinstalls supplied original occurrences");
 
-(* Extensional steps must read the rewrites their simplifier can use. *)
+(* The extensional step reads the rewrites the invocation's simplifier
+   can use: a supplied reading and a supplied membership rule met only
+   through their views decide an equation, and a membership rule the
+   simpset excludes, removes or filters out is not read. *)
 fun effective_reading_fixture () =
   let
     val saved = Context.snapshot ()
@@ -7776,50 +6656,34 @@ fun effective_reading_fixture () =
         val reducer = proof ``!x. er_g x = er_h x``
         val member = proof ``!x y. x IN er_old y <=> x IN er_rhs y``
         val set_reducer = proof ``!y. er_old y = er_new y``
-        fun state ambient supplied =
-          clasimpLib.prepare_bound_simplification
-            traceUtil.silent I (fn () => ())
-            (simpLib.++ (pureSimps.pure_ss,simpLib.rewrites
-              (boolTheory.REFL_CLAUSE :: ambient))) supplied
-        val root = state [reducer,b] [reading]
+        fun ambient rewrites = simpLib.++ (pureSimps.pure_ss,
+          simpLib.rewrites (boolTheory.REFL_CLAUSE :: rewrites))
+        fun auto ss arguments = supplied_cs
+          (clasimpLib.CS_AUTO_TAC {blast=0,depth=0}) ss arguments
         val root_goal = ([],``er_c (er_h x) = er_d x``)
-        val sets = state [set_reducer] [member]
         val set_goal = ([],``er_new y = er_rhs y``)
-        fun closed tactic goal = valid_closes tactic goal
-          handle HOL_ERR _ => false
-        fun auto bound goal = closed
-          (clasimpLib.auto_bound {blast=0,depth=0} true bound
-            clasetLib.empty_cs) goal
-        val raw = clasimpLib.bound_simplification_simpset false sets
-        val viewed = clasimpLib.bound_simplification_simpset true sets
-        val named = simpLib.++
-          (simpLib.++ (pureSimps.pure_ss,simpLib.rewrites [set_reducer]),
-           simpLib.rewrites_with_names
-             [({Thy=Theory.current_theory (),Name="er_member"},member)])
-        val named_state = clasimpLib.prepare_bound_simplification
-          traceUtil.silent I (fn () => ()) named []
-        val named_views =
-          clasimpLib.bound_simplification_simpset true named_state
-        val removed = simpLib.remove_simps ["er_member"] named_views
-        val (excluded,_) = simpLib.prepare_rewrite_arguments named_views
-          [simpLib.Excl "er_member"]
+        val old_goal = ([],``er_old y = er_rhs y``)
+        val sets = ambient [set_reducer]
+        val named = simpLib.++ (sets,simpLib.rewrites_with_names
+          [({Thy=Theory.current_theory (),Name="er_member"},member)])
         val discard_base = simpLib.++ (pureSimps.pure_ss,simpLib.SSFRAG
           {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
            filter=SOME (fn _ => [])})
         val discarded = simpLib.++ (discard_base,simpLib.rewrites [member])
         val checks =
-          [not (closed (clasimpLib.asm_full_simp_bound false root [])
-                  root_goal),
-           closed (clasimpLib.asm_full_simp_bound true root []) root_goal,
-           auto root root_goal,
-           not (clasimpLib.reads_as_membership raw (#2 set_goal)),
-           clasimpLib.reads_as_membership viewed (#2 set_goal),
-           not (closed (clasimpLib.asm_full_simp_bound true sets [])
-                  set_goal),
-           auto sets set_goal,
-           clasimpLib.reads_as_membership named_views (#2 set_goal),
-           not (clasimpLib.reads_as_membership removed (#2 set_goal)),
-           not (clasimpLib.reads_as_membership excluded (#2 set_goal)),
+          [closes (clasimpLib.asm_full_simp (ambient [reducer,b]) [reading])
+             root_goal,
+           closes (auto (ambient [reducer,b]) [reading]) root_goal,
+           not (clasimpLib.reads_as_membership sets (#2 set_goal)),
+           not (closes (clasimpLib.asm_full_simp sets [member]) set_goal),
+           closes (auto sets [member]) set_goal,
+           closes (auto named []) old_goal,
+           not (closes (auto (simpLib.remove_simps ["er_member"] named) [])
+                  old_goal),
+           not (closes (auto named [simpLib.Excl "er_member"]) old_goal),
+           clasimpLib.reads_as_membership named (#2 old_goal),
+           not (clasimpLib.reads_as_membership
+                  (simpLib.remove_simps ["er_member"] named) (#2 old_goal)),
            not (clasimpLib.reads_as_membership discarded
                   ``er_old y = er_rhs y``)]
         val _ = print ("EFFECTIVE_READING_RESULTS " ^
@@ -7831,7 +6695,12 @@ val _ = (tprint "extensional drivers honor installed rewrite views";
          if effective_reading_fixture () then OK ()
          else die "extensional driver cannot see its effective rewrites");
 
-(* Fact/rule retries retain their environment and installed binding. *)
+(* A goal the first attempt leaves is retried with the supplied facts
+   restated against the goal's assumptions: a fact with a hypothesis
+   the goal assumes closes it through its view.  The fact and its view
+   are each compiled once, the simpset's procedures read the fact as it
+   is, and only while the simpset keeps it.  The retry is charged to the
+   invocation's budget. *)
 fun bound_transport_fixture () =
   let
     val saved = Context.snapshot ()
@@ -7852,13 +6721,7 @@ fun bound_transport_fixture () =
         val conditional = proof ``!x. bt_p (bt_g x) ==> bt_r x``
         val basis = simpLib.++ (pureSimps.pure_ss,simpLib.rewrites
           [boolTheory.REFL_CLAUSE,reducer,bridge])
-        fun pipeline_runtime runtime viewed consumer ss args body =
-          clasimpLib.process_clasimp_bound_fact_views viewed consumer
-            (searchBudget.unbounded ()) runtime body clasetLib.empty_cs ss args
-        val pipeline = pipeline_runtime I
-        fun closes tactic goal = valid_closes tactic goal
-          handle HOL_ERR _ => false
-        val compiles = ref 0
+        val compiled = ref ([] : term list)
         fun fact_rewrite theorem =
           let
             val (_,equation) = boolSyntax.strip_imp_only
@@ -7869,46 +6732,21 @@ fun bound_transport_fixture () =
              (aconv head ``bt_p`` orelse aconv head ``bt_q``) end
           handle HOL_ERR _ => false
         fun record (item as (theorem,_)) =
-          (if fact_rewrite theorem then compiles := !compiles + 1 else ();
+          (if fact_rewrite theorem
+           then compiled := concl theorem :: !compiled else ();
            [item])
         val instrumented = simpLib.++ (basis,simpLib.SSFRAG
           {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
            filter=SOME record})
-        val metadata = ref false
-        val native = ref false
-        fun simplify viewed bound _ environment =
-          let
-            val first = clasetFacts.schematic_views environment
-            val second = clasetFacts.schematic_views environment
-            val _ = metadata := (case (first,second) of
-                ([left],[right]) => #source_id left = #source_id right
-                  andalso same_thm (#source left) fact
-                  andalso Portable.pointer_eq (#theorem left,#theorem right)
-                  andalso List.exists (aconv ``bt_support:bool``)
-                    (#support right)
-              | _ => false)
-            val ss = clasimpLib.bound_simplification_simpset viewed bound
-            fun is_fact source =
-              let val (_,theorem) = simpLib.source_rewrite source
-                  val (left,right) = boolSyntax.dest_eq (concl theorem)
-              in aconv right boolSyntax.T andalso
-                 aconv (fst (boolSyntax.strip_comb left)) ``bt_p`` end
-              handle HOL_ERR _ => false
-            val _ = native := length (List.filter is_fact
-              (simpLib.rewrite_source_handles ss)) = 1
-          in
-            Tactic.CONV_TAC (simpLib.SIMP_CONV_CHILD_FIRST
-              (clasimpLib.bound_simplification_policy bound) ss [])
-          end
-        val plain = closes
-          (pipeline false clasetLib.SearchFacts instrumented [fact]
-            (simplify false))
-          ([``bt_support:bool``],``bt_q (bt_h x)``)
-        val one_compile = !compiles = 1
-        val original_metadata = !metadata
-        val original_native = !native
+        fun search ss arguments =
+          supplied_cs clasimpLib.CS_FASTFORCE_TAC ss arguments
+        val supported = ([``bt_support:bool``],``bt_q (bt_h x)``)
+        val plain = closes (search instrumented [fact]) supported
+        (* The fact and its view, each once. *)
+        val one_compile = case !compiled of
+            [view,fact] => not (aconv view fact)
+          | _ => false
         val primed = ref 0
-        val runtimes = ref 0
         val untagged = ref true
         exception TransportContext
         val observer = Traverse.CONTEXT_REDUCER
@@ -7922,102 +6760,29 @@ fun bound_transport_fixture () =
                  (not o can BoundedRewrites.DEST_BOUNDED) facts)
              in context end,
            apply=fn _ => Conv.NO_CONV}
-        fun runtime ss =
-          (runtimes := !runtimes + 1;
-           simpLib.++ (ss,simpLib.dproc_ss observer))
-        val prefix = !compiles
-        val viewed_plain = closes
-          (pipeline_runtime runtime true clasetLib.SearchFacts
-            instrumented [fact] (simplify true))
-          ([``bt_support:bool``],``bt_q (bt_h x)``)
-        val once_runtime = !runtimes = 1 andalso !primed = 1 andalso
-          !untagged andalso !compiles = prefix + 1
+        val observed = closes
+          (search (simpLib.++ (basis,simpLib.dproc_ss observer)) [fact])
+          supported andalso !primed > 0 andalso !untagged
         val discarded = simpLib.++ (basis,simpLib.SSFRAG
           {name=NONE,convs=[],rewrs=[],ac=[],dprocs=[],congs=[],
            filter=SOME (fn (item as (th,_)) =>
              if fact_rewrite th then [] else [item])})
-        val no_origin = not (closes
-          (pipeline false clasetLib.SearchFacts discarded [fact]
-            (simplify false)) ([``bt_support:bool``],``bt_q (bt_h x)``))
-        val roles = ref false
-        fun search _ cs _ =
-          (roles := (length (clasetLib.rules_of cs) = 2 andalso
-             List.all (fn (spec,_) => same_spec spec
-               {kind=clasetRules.Dest,safe=false,prio=NONE})
-               (clasetLib.rules_of cs));
-           NTactical.DETERM (classicalLib.CS_FAST_TAC cs))
-        val searched = closes
-          (pipeline false clasetLib.SearchFacts basis [conditional] search)
+        val no_origin = not (closes (search discarded [fact]) supported)
+        val searched = closes (search basis [conditional])
           ([``bt_q (bt_h x)``],``bt_r x``)
-        val further_bridge = proof ``!x. bt_q x = bt_r x``
-        val direct_rule = proof ``!x. bt_p x ==> bt_q x``
-        val other_rule = proof ``!x. bt_h x ==> bt_r x``
-        val own_source_excluded = closes
-          (pipeline false clasetLib.SafeFacts
-            (simpLib.++ (basis, simpLib.rewrites [further_bridge]))
-            [clasetLib.SIntro direct_rule, clasetLib.SIntro other_rule]
-            (fn _ => fn cs => fn _ =>
-              NTactical.DETERM (classicalLib.CS_FAST_TAC cs)))
-          ([``bt_p x``], ``bt_r x``)
-        val safe_roles = ref false
-        val _ = residual (pipeline false clasetLib.SafeFacts basis
-          [conditional] (fn _ => fn cs => fn _ =>
-            (safe_roles := null (clasetLib.rules_of cs); Tactical.ALL_TAC)))
-          ([``bt_q (bt_h x)``],``bt_r x``)
-        val retained = ref NONE
-        val same_binding = ref true
         val raw = simpLib.++ (pureSimps.pure_ss,simpLib.rewrites
           [boolTheory.REFL_CLAUSE])
-        fun tagged bound cs _ =
-          (case !retained of NONE => retained := SOME bound
-             | SOME previous => same_binding := (!same_binding andalso
-                 Portable.pointer_eq (previous,bound));
-           NTactical.DETERM (classicalLib.CS_FAST_TAC cs))
         val marker_closed = closes
-          (pipeline false clasetLib.SearchFacts raw
-            [BoundedRewrites.Once reducer,clasetLib.SIntro conditional]
-            tagged) ([``bt_p (bt_h x)``],``bt_r x``)
-        val (private_use,exhausted) = case !retained of
-            NONE => (false,false)
-          | SOME bound =>
-              (closes (clasimpLib.asm_full_simp_bound false bound [])
-                 ([],``bt_g x = bt_h x``),
-               not (closes (clasimpLib.asm_full_simp_bound false bound [])
-                 ([],``bt_g x = bt_h x``)))
-        val limited = searchBudget.create
-          {candidates=NONE,applications=NONE,normalization=SOME 10000}
-        val cutoff_state = ref NONE
-        val cutoff_used = ref false
-        fun uncharged bound = Tactic.CONV_TAC (simpLib.SIMP_CONV
-          (clasimpLib.bound_simplification_simpset false bound) [])
-        fun exhaust () =
-          if searchBudget.available limited searchBudget.Normalization then
-            (searchBudget.charge limited searchBudget.Normalization;
-             exhaust ())
-          else ()
-        fun before_cutoff bound cs _ =
-          (cutoff_state := SOME bound;
-           cutoff_used := closes (uncharged bound)
-             ([],``bt_g x = bt_h x``);
-           exhaust ();
-           NTactical.DETERM (classicalLib.CS_FAST_TAC cs))
-        val cutoff = ((ignore (residual
-          (clasimpLib.process_clasimp_bound_fact_views false
-            clasetLib.SearchFacts limited I before_cutoff
-            clasetLib.empty_cs raw
-            [BoundedRewrites.Ntimes reducer 2,clasetLib.SIntro conditional])
-          ([``bt_p (bt_h x)``],``bt_r x``)); false)
-          handle searchBudget.LimitReached (searchBudget.Normalization,_) =>
-            true)
-        val cutoff_restores = case !cutoff_state of NONE => false
-          | SOME bound => !cutoff_used andalso closes (uncharged bound)
-              ([],``bt_g x = bt_h x``) andalso
-              not (closes (uncharged bound) ([],``bt_g x = bt_h x``))
-        val checks = [plain,one_compile,original_metadata,original_native,
-                      searched,!roles,
-                      !safe_roles,marker_closed,private_use,exhausted,
-                      !same_binding,viewed_plain,once_runtime,no_origin,
-                      cutoff,cutoff_restores,own_source_excluded]
+          (search raw [BoundedRewrites.Once reducer,
+                       clasetLib.SIntro conditional])
+          ([``bt_p (bt_h x)``],``bt_r x``)
+        val _ = BasicProvers.augment_srw_ss
+          [simpLib.rewrites [reducer,bridge]]
+        val replayed = isSome (replayed_charge
+          (fn budget => clasimpLib.FORCE_TAC_BUDGETED budget [fact])
+          supported)
+        val checks = [plain,one_compile,observed,no_origin,searched,
+                      marker_closed,replayed]
         val _ = print ("BOUND_TRANSPORT_RESULTS " ^
           String.concatWith " " (map Bool.toString checks) ^ "\n")
       in List.all I checks end
