@@ -4209,22 +4209,39 @@ Proof
   simp[source_lists_def, pred_setTheory.EXTENSION]
 QED
 
+(* src/HOL/Wellfounded.thy:1004 @ f7e02b7e, [acc], an inductive set:
+   the accessible part of a relation.  [relationTheory.WFP] is the same
+   notion as a predicate -- both read as "every predecessor is
+   accessible" -- so the set is WFP's.  The source's [acc r] is a
+   constant its simplifier leaves in place, and its lemmas are about
+   membership in it, so it is a constant here too: spelt as the set
+   former, a membership in it would be reduced to WFP's predicate, where
+   the source keeps [x : acc r]. *)
+Definition source_acc_def:
+  source_acc relation = {value | relation$WFP relation value}
+End
+
+(* Wellfounded.thy:1127 [wf_iff_acc], attributed to no set: HOL4's
+   [WF_EQ_WFP] over that set. *)
+Theorem source_wf_iff_acc:
+  !relation. relation$WF relation <=> !value. value IN source_acc relation
+Proof
+  simp[source_acc_def, relationTheory.WF_EQ_WFP]
+QED
+
 (* Isabelle/HOL src/HOL/List.thy:7831, "Accessible part and
-   wellfoundedness".  [Wellfounded.acc] is [relationTheory.WFP]: both
-   read as "every predecessor is accessible", and both are what their
-   library's well-foundedness characterisation -- Isabelle's
-   [wf_iff_acc], HOL4's [WF_EQ_WFP] -- turns a well-foundedness
-   statement into.  The three results below are stated in the source
+   wellfoundedness".  The three results below are stated in the source
    over its [lists] set, and the pointwise [source_lists] is that set. *)
 
 (* src/HOL/List.thy:7890 [Cons_acc_listrel1I], declared [intro!]. *)
 Theorem source_Cons_acc_listrel1I:
   !relation item items.
-    relation$WFP relation item ==>
-    relation$WFP (source_listrel1 relation) items ==>
-    relation$WFP (source_listrel1 relation) (item::items)
+    item IN source_acc relation ==>
+    items IN source_acc (source_listrel1 relation) ==>
+    item::items IN source_acc (source_listrel1 relation)
 Proof
-  gen_tac
+  simp[source_acc_def]
+  >> gen_tac
   >> `!item.
         relation$WFP relation item ==>
         !items.
@@ -4248,12 +4265,13 @@ QED
 (* src/HOL/List.thy:7902 [lists_accD], attributed to no set. *)
 Theorem source_lists_accD:
   !relation items.
-    items IN source_lists {value | relation$WFP relation value} ==>
-    relation$WFP (source_listrel1 relation) items
+    items IN source_lists (source_acc relation) ==>
+    items IN source_acc (source_listrel1 relation)
 Proof
   gen_tac
   >> Induct
   >- (strip_tac
+      >> simp[source_acc_def]
       >> irule relationTheory.WFP_RULES
       >> simp[source_not_listrel1_Nil])
   >> rpt strip_tac
@@ -4268,10 +4286,11 @@ QED
    hypothesis reaches every member. *)
 Theorem source_lists_accI_lists:
   !relation items.
-    relation$WFP (source_listrel1 relation) items ==>
-    items IN source_lists {value | relation$WFP relation value}
+    items IN source_acc (source_listrel1 relation) ==>
+    items IN source_lists (source_acc relation)
 Proof
-  gen_tac
+  simp[source_acc_def]
+  >> gen_tac
   >> ho_match_mp_tac relationTheory.WFP_INDUCT
   >> rpt strip_tac
   >> simp[source_lists_def, listTheory.EVERY_MEM]
@@ -4295,8 +4314,8 @@ QED
    it says the head of an accessible list is itself accessible. *)
 Theorem source_lists_accI:
   !relation item items.
-    relation$WFP (source_listrel1 relation) (item::items) ==>
-    relation$WFP relation item
+    item::items IN source_acc (source_listrel1 relation) ==>
+    item IN source_acc relation
 Proof
   rpt strip_tac
   >> drule source_lists_accI_lists

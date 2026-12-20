@@ -60,6 +60,7 @@ val introductions =
    ("source_Sigma_def", Definition, "src/HOL/Product_Type.thy:1006"),
    ("source_abort_def", Simp, "src/HOL/String.thy:914"),
    ("source_abort_empty_set_def", Simp, "src/HOL/List.thy:3344"),
+   ("source_acc_def", Definition, "src/HOL/Wellfounded.thy:1004"),
    ("source_add_image_def", Notation, "src/HOL/Set.thy:883"),
    ("source_alookup_def", Primrec, "src/HOL/Map.thy:90"),
    ("source_ascii_of_def", Definition, "src/HOL/String.thy:373"),

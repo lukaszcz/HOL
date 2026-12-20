@@ -950,11 +950,10 @@ val table : (string * (unit -> resolution)) list =
   ("idem_if_sorted_distinct",
    translated "source_idem_if_sorted_distinct"),
   ("listrel_subset", translated "source_listrel_subset"),
-  (* Isabelle's [Wellfounded.acc] is [relationTheory.WFP]; both lemmas
-     are about the accessible part of its [lists] set, which the
-     translation states pointwise.  The second is cited already
-     resolved through [Cons_in_lists_iff], and the translation states
-     it in that resolved form. *)
+  (* Both lemmas are about the [lists] set of an accessible part,
+     which the translation states pointwise.  The second is cited
+     already resolved through [Cons_in_lists_iff], and the translation
+     states it in that resolved form. *)
   ("lists_accD", translated "source_lists_accD"),
   ("lists_accI[THEN Cons_in_lists_iff[THEN iffD1, THEN conjunct1]]",
    translated "source_lists_accI"),
@@ -966,7 +965,7 @@ val table : (string * (unit -> resolution)) list =
   ("set_takeWhileD",
    translated "source_set_takeWhileD"),
   ("takeWhile_nth", library "list" "EL_takeWhile"),
-  ("wf_iff_acc", library "relation" "WF_EQ_WFP"),
+  ("wf_iff_acc", translated "source_wf_iff_acc"),
 
   (* ---- Names resolved to a HOL4 theorem ---- *)
   ("Int_def", library "pred_set" "INTER_DEF"),
