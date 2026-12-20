@@ -745,6 +745,22 @@ lowers maps and application to nested Array/select.  Both dialects
 eta-expand partially applied ranked constants whose omission would lose a
 built-in's semantics.
 
+On the natural-to-integer preprocessing path, saturated opaque constant
+applications can still take natural-valued arguments. For residual
+addition, subtraction, multiplication, division and modulus in those
+positions, preprocessing supplies a proved equality to `Num` of the
+corresponding integer expression. The original arguments remain available
+for congruence with other occurrences. The image facts link `Num`
+operands to their absolute-value images and give any remaining casts
+the nonnegative range of naturals. Bag counts keep the solver's integer
+representation without a round trip through the opaque natural sort.
+The same transfer covers squares
+and cubes exposed by simplification, arithmetic in natural conditional
+arguments, and literals at those positions in an active goal. It preserves
+saturated subtraction and the HOL zero-divisor cases. The cvc5 path retains
+the original encoding when such arithmetic depends on a bound variable
+and can affect quantifier instantiation.
+
 The Z3 lowering is part of the trusted translation surface.  SMT-LIB 2.7
 section 3.9 interprets map sorts as total maps, so a map `A -> B` and an
 extensional Z3 `Array A B` have the same application and equality behavior:

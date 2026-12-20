@@ -5,6 +5,7 @@ sig
   val for_head_preserving_num : bool -> Term.term -> Thm.thm list
   val rewrites : Thm.thm list
   val bag_count_rewrites : Thm.thm list
+  val residual_image_rewrites : Thm.thm list
   (* Shared old helper values; initialization occurs once, not per producer. *)
   val exp_one_rewrites : Thm.thm list
   val INT_EXP_1 : Thm.thm
