@@ -14,21 +14,56 @@ Libs
 Theorem FORALL_PROD_AUTO[iff] = pairTheory.FORALL_PROD
 Theorem EXISTS_PROD_AUTO[iff] = pairTheory.EXISTS_PROD
 
-(* src/HOL/Product_Type.thy:604-637 @ f7e02b7e *)
-Theorem UNCURRY_AUTO_IFF[iff]:
+(* src/HOL/Product_Type.thy:596-637 @ f7e02b7e.  A paired abstraction
+   applied to a pair the goal does not spell.  The rewrite reads it as
+   a statement about every pair the argument can be.  The claset proves
+   it that way ([case_prodI2] [intro!]), but takes it apart as Isabelle
+   does ([case_prodE] [elim!]), naming the pair's components: read as a
+   universal, a hypothesis needs a witness for each component, which
+   the tableau cannot supply, so it lost [UNCURRY c p ==> ?x y. c x y],
+   the seeds test "a paired abstraction names its components". *)
+Theorem UNCURRY_AUTO_IFF[simp]:
   !c p. UNCURRY c p <=> !x y. p = (x,y) ==> c x y
 Proof
   Cases_on `p` >> simp [UNCURRY_DEF]
 QED
 
-(* src/HOL/Product_Type.thy:600,608 @ f7e02b7e.  Isabelle states
-   [case_prodI2'] and [case_prodE'] separately from the two above, and
-   declares both safe, because a paired abstraction can be applied to
-   further arguments: the rule above is about a proposition and this one
-   about a predicate.  The two do not overlap -- [UNCURRY c p] there is
-   a boolean and here it is a function. *)
-Theorem UNCURRY_APPLIED_AUTO_IFF[iff]:
+Theorem UNCURRY_I_AUTO[sintro]:
+  !c p. (!x y. p = (x,y) ==> c x y) ==> UNCURRY c p
+Proof
+  REWRITE_TAC [UNCURRY_AUTO_IFF]
+QED
+
+Theorem UNCURRY_E_AUTO[selim]:
+  !c p conclusion.
+    UNCURRY c p ==> (!x y. p = (x,y) ==> c x y ==> conclusion) ==>
+    conclusion
+Proof
+  Cases_on `p` >> simp [UNCURRY_DEF]
+QED
+
+(* src/HOL/Product_Type.thy:600,607 @ f7e02b7e.  Isabelle states
+   [case_prodI2'] and [case_prodE'] separately from the rules above,
+   and declares both safe, because a paired abstraction can be applied
+   to further arguments: the rules above are about a proposition and
+   these about a predicate.  The two do not overlap -- [UNCURRY c p]
+   there is a boolean and here it is a function. *)
+Theorem UNCURRY_APPLIED_AUTO_IFF[simp]:
   !c p z. UNCURRY c p z <=> !x y. p = (x,y) ==> c x y z
+Proof
+  Cases_on `p` >> simp [UNCURRY_DEF]
+QED
+
+Theorem UNCURRY_APPLIED_I_AUTO[sintro]:
+  !c p z. (!x y. p = (x,y) ==> c x y z) ==> UNCURRY c p z
+Proof
+  REWRITE_TAC [UNCURRY_APPLIED_AUTO_IFF]
+QED
+
+Theorem UNCURRY_APPLIED_E_AUTO[selim]:
+  !c p z conclusion.
+    UNCURRY c p z ==> (!x y. p = (x,y) ==> c x y z ==> conclusion) ==>
+    conclusion
 Proof
   Cases_on `p` >> simp [UNCURRY_DEF]
 QED

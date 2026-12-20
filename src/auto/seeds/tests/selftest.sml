@@ -353,6 +353,20 @@ val _ =
           ``(\(a,b). \n. (\(c,d). \m. qq c d m) (b,a) n) p k ==>
             (\(a,b). \n. qq b a n) p k``])
 
+(* src/HOL/Product_Type.thy:604,608 @ f7e02b7e.  [case_prodE] and
+   [case_prodE'] [elim!]: a paired abstraction that holds of a pair
+   names the pair's components, so the tableau, which has no simpset,
+   finds the witnesses.  Read as a universal over the components, the
+   hypothesis asks for witnesses instead, and neither goal closes. *)
+val _ =
+  check
+    ("a paired abstraction names its components",
+     fn () =>
+       List.all
+         (solved (tableauLib.BLAST_TAC []))
+         [``UNCURRY (c : 'a -> 'b -> bool) p ==> ?x y. c x y``,
+          ``UNCURRY (c : 'a -> 'b -> 'c -> bool) p z ==> ?x y. c x y z``])
+
 (* src/HOL/List.thy:3424 @ f7e02b7e.  Isabelle decides [foldl_append]
    ambiently: a fold across an append is the two folds in sequence.
    Neither goal below is a corpus entry, and neither is [foldl_append]
