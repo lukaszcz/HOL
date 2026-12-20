@@ -558,6 +558,11 @@ in
     (* Z3 proves this through an array lemma outside its checked Bag replay
        ladder; cvc5 supplies the native checked Bag certificate. *)
     (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``, [thm_CVCp]),
+    (``!(b:int -> num) x.
+        FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
+    (``!(p:(int -> int) -> bool) (b:int -> num) x.
+        p (\k. k + 1) ==> FINITE_BAG b ==> BAG_IN x b ==>
+        (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho]),
     (``(smt_set_of (a : 'a) = (s : 'b set)) /\ (a = b) ==>
         (s = smt_set_of b)``, [thm_Z3p_v4, thm_CVCp]),
     (* Sets in cvc5's array encoding: a singleton, an applied set and an

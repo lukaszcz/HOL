@@ -5636,6 +5636,28 @@ local
     val native_bag_count_application =
       fn head => fn args => expected (fn () =>
         (#bag_count_application recognizers) head args)
+    fun emit_bag_count (bag, element) =
+      let
+        val (acc, (bag_decls, bag_name)) = translate (acc, (bounds, bag))
+        val (acc, (element_decls, element_name)) =
+          translate (acc, (bounds, element))
+        val count = case !(current_bag_backend ()) of
+            CVC5NativeBag => sexpr "bag.count" [element_name, bag_name]
+          | _ => sexpr "select" [bag_name, element_name]
+      in
+        (acc, (bag_decls @ element_decls, count))
+      end
+    (* The Int result of bag.count already represents the injected count. *)
+    fun native_bag_count_cast (rator, [count]) =
+          if !(current_bag_backend ()) = CVC5NativeBag andalso
+             (carrier_same_const rator intSyntax.int_injection orelse
+              carrier_same_const rator int_of_num_tm) then
+            (case optional carrier_dest_comb count of
+               SOME (operands as (bag, _)) =>
+                 if carrier_is_marked_bag_term bag then SOME operands else NONE
+             | NONE => NONE)
+          else NONE
+      | native_bag_count_cast _ = NONE
     fun native_bag_builtin (rator, rands) =
       if carrier_same_const rator intSyntax.int_injection orelse
          carrier_same_const rator int_of_num_tm then
@@ -5643,21 +5665,7 @@ local
            (case native_bag_count_application
                (Lib.fst (carrier_strip_comb card))
                (Lib.snd (carrier_strip_comb card)) of
-              SOME (bag, element) =>
-                let
-                  val (acc, (bag_decls, bag_name)) =
-                    translate (acc, (bounds, bag))
-                  val (acc, (element_decls, element_name)) =
-                    translate
-                      (acc, (bounds, element))
-                  val count =
-                    case !(current_bag_backend ()) of
-                      CVC5NativeBag =>
-                        sexpr "bag.count" [element_name, bag_name]
-                    | _ => sexpr "select" [bag_name, element_name]
-                in
-                  (acc, (bag_decls @ element_decls, count))
-                end
+              SOME operands => emit_bag_count operands
             | NONE =>
                 let
                   val bag = carrier_dest_bag_card card
@@ -6098,18 +6106,12 @@ local
         NativeSequence input => native_sequence_builtin input
       | NativeSet input => native_set_builtin input
       | NativeBag input => native_bag_builtin input
-      | NativeBuiltin input => builtin_symbol input
+      | NativeBuiltin input =>
+          (case native_bag_count_cast input of
+             SOME operands => emit_bag_count operands
+           | NONE => builtin_symbol input)
       | NativeEquality input => builtin_equality input
-      | NativeBagCount (bag,element) =>
-          let
-            val (acc, (bag_decls, bag_name)) =
-              translate (acc, (bounds, bag))
-            val (acc, (element_decls, element_name)) =
-              translate (acc, (bounds, element))
-            val count = case !(current_bag_backend ()) of
-                CVC5NativeBag => sexpr "bag.count" [element_name, bag_name]
-              | _ => sexpr "select" [bag_name, element_name]
-          in (acc, (bag_decls @ element_decls, count)) end
+      | NativeBagCount operands => emit_bag_count operands
     fun has_semantic_function_prefix head rands =
       let
         fun loop _ [] = false
