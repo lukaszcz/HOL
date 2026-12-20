@@ -2865,8 +2865,6 @@ local
           raise ERR "trans" "quantified Boolean prefix limit exceeded"
         else check_prefix (remaining - 1)
           (SmtReplayImport.count_body (Term.rand term))
-      val _ = check_prefix 256 left
-      val _ = check_prefix 256 right
       fun prove (left, right) =
         let
           val (left_variable, left_body) = boolSyntax.dest_forall left
@@ -2886,7 +2884,11 @@ local
           Thm.AP_TERM (Term.rator left) (Thm.ABS variable body_equality)
         end
     in
-      prove (left, right)
+      if boolSyntax.is_forall left andalso boolSyntax.is_forall right then
+        Lib.total (fn () =>
+          (check_prefix 256 left; check_prefix 256 right;
+           prove (left, right))) ()
+      else NONE
     end
 
   val quantified_boolean_equality =
@@ -3074,8 +3076,7 @@ local
                     if Term.aconv normalized_left normalized_right then
                       finish left_norm' right_norm'
                     else if rung = 0 then refine 1
-                    else case Lib.total
-                        (quantified_boolean_equality_using propositional)
+                    else case quantified_boolean_equality_using propositional
                         (normalized_left, normalized_right) of
                       SOME bridge =>
                         finish (Thm.TRANS left_norm' bridge) right_norm'
@@ -3607,11 +3608,19 @@ local
       (theorem, provenance)
     end
 
+  (* TAUT_PROVE abstracts a non-Boolean equality as one Boolean variable. *)
+  fun raw_tautology prove label target =
+    if boolSyntax.is_eq target andalso
+       Term.type_of (boolSyntax.lhs target) <> Type.bool then
+      (profile_event "CPC(raw-taut:inapplicable)";
+       raise ERR "tautology" "non-Boolean equality is a propositional atom")
+    else profile label prove target
+
   fun tautology name target =
     profile "CPC(rung:rewrite/METIS)" Tactical.TAC_PROOF
       (([], target), metisLib.METIS_TAC [])
     handle Feedback.HOL_ERR _ =>
-      profile "CPC(rung:rewrite/TAUT)" tautLib.TAUT_PROVE target
+      raw_tautology tautLib.TAUT_PROVE "CPC(rung:rewrite/TAUT)" target
     handle Feedback.HOL_ERR _ =>
       raise ERR name "could not prove the captured CPC rewrite shape"
 
@@ -5231,9 +5240,22 @@ local
         | _ => semantic_provenance ()
     end
 
-  fun replay_aci_norm_admitted admit args =
+  fun arithmetic_endpoint_equality target =
     let
-      val target = expect_one_arg "aci_norm" args
+      val (left, right) = boolSyntax.dest_eq target
+      val _ = SmtReplayCanon.is_arith_type (Term.type_of left) orelse
+        raise ERR "arithmetic_endpoint_equality" "non-arithmetic endpoints"
+    in
+      if Term.aconv left right then Thm.REFL left
+      else profile "CPC(rung:arith/endpoint_equality)"
+        (SmtResource.with_resource_step_time "Arithmetic" "endpoint-equality"
+          SmtReplayCanon.prove_polynomial_equality) target
+      handle Conv.UNCHANGED =>
+        raise ERR "arithmetic_endpoint_equality" "polynomial forms unchanged"
+    end
+
+  fun replay_aci_norm_fallback admit target =
+    let
       fun reflexive () =
         boolSyntax.is_eq target andalso
         let val (left, right) = boolSyntax.dest_eq target
@@ -5467,8 +5489,12 @@ local
                     (tautology "aci_norm") target))))
     end
 
-  fun replay_aci_norm args = replay_aci_norm_admitted
-    (SmtDatatypeProve.default_admission ()) args
+  fun replay_aci_norm_admitted admit args =
+    let val target = expect_one_arg "aci_norm" args in
+      SmtResource.or_else
+        (fn () => arithmetic_endpoint_equality target)
+        (fn () => replay_aci_norm_fallback admit target)
+    end
 
   (* Bound the input tree, DAG and word widths before expanding bits.
      A decline leaves the original checked procedure available. *)
@@ -9328,7 +9354,7 @@ local
                 same left_canonical right_canonical
               val (left_theorem, right_theorem) =
                 if canonical_same then (left_theorem, right_theorem)
-                else case Lib.total quantified_boolean_equality
+                else case quantified_boolean_equality
                     (left_canonical, right_canonical) of
                   SOME bridge =>
                     (Thm.TRANS left_theorem bridge, right_theorem)
@@ -9350,18 +9376,20 @@ local
                                  xor_tautology bridge_target)
                              (fn () =>
                                shared_phase "bridge_aci" (fn () =>
-                               replay_aci_norm [bridge_target]))))
+                               replay_aci_norm_fallback
+                                 (SmtDatatypeProve.default_admission ())
+                                 bridge_target))))
                     val bridge =
-                      (SmtResource.or_else
-                         (fn () =>
-                           (shared_phase "bridge_word" (fn () =>
-                              prove_word_graph_tautology
-                                "cpc-trans-word" bridge_target)
-                            handle Conv.UNCHANGED => after_word ()
-                                 | Feedback.HOL_ERR _ => after_word ()))
-                         (fn () =>
-                           profile "CPC(rung:trans/TAUT)"
-                             tautLib.TAUT_PROVE bridge_target))
+                      SmtResource.or_else
+                        (fn () =>
+                          (shared_phase "bridge_word" (fn () =>
+                             prove_word_graph_tautology
+                               "cpc-trans-word" bridge_target)
+                           handle Conv.UNCHANGED => after_word ()
+                                | Feedback.HOL_ERR _ => after_word ()))
+                        (fn () =>
+                          raw_tautology tautLib.TAUT_PROVE
+                            "CPC(rung:trans/TAUT)" bridge_target)
                   in
                     (Thm.TRANS left_theorem bridge, right_theorem)
                   end

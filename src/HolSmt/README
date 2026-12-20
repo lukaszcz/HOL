@@ -789,6 +789,8 @@ Z3 replay records overall and ladder timings in Profile. To also time
 every proof rule and conclusion check, enable the per-step timers with
 `HOLFlags.set_trace "HolSmtLib.z3_profile_steps" 1`. They are off by
 default because the timer calls can dominate short inferences.
+For detailed shared arithmetic and linear-tactic validation timings, enable
+`HOLFlags.set_trace "HolSmtLib.arith_profile_details" 1`.
 
 The Z3 rewrite and th-lemma ladders use integer-sequential profile rungs.
 Each classified rung is recorded in the replay source as an E1(a) complete
