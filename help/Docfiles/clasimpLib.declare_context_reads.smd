@@ -1,0 +1,38 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `declare_context_reads`
+
+``` hol4
+clasimpLib.declare_context_reads :
+  string * (thm -> (term list * term) list) -> unit
+```
+
+------------------------------------------------------------------------
+
+Declares which context theorems a simpset fragment's decision procedures
+read.
+
+The clasimp tactics keep, for each simpset, the left-hand-side views of
+its rewrites, and update them when the rewrites change. A decision
+procedure is given the rewrites added after it as context, so a changed
+rewrite can change any view the procedure took part in.
+`declare_context_reads (name, reads)` states this for the procedures of
+the fragment called `name`: `reads th` is the list of keys, each a list
+of fixed variables and a pattern, of the terms on which the context
+theorem `th` can change their answers, and `[]` if they do not read
+`th`. A pattern without a constant head reaches every term.
+
+Where every procedure fragment of a simpset has declared its reads, a
+change of rewrites rederives only the views whose derivation met a term
+those keys, or the changed rewrites' left-hand sides, match. Otherwise
+every view is rederived. Relational procedures (`simpLib.relsimp_ss`)
+read the theorems of their relation without a declaration. A later
+declaration for the same name replaces an earlier one.
+
+### Failure
+
+Never fails. A declaration that leaves out a theorem the procedures read
+makes the views wrong.
+
+### See also
+
+[`clasimpLib.clasimp_ss`](#clasimpLib.clasimp_ss)

@@ -85,6 +85,19 @@ sig
   val derive_lhs_view_entries_with_positions : (unit -> unit) ->
     simpLib.simpset -> (KernelSig.kernelid * int) list -> lhs_view_entry list
 
+  (* What a decision procedure reads of the rewrites simpLib gives it as
+     context.  [declare_context_reads (name, reads)] declares it for the
+     procedures of the simpset fragment called [name]: [reads th] is the
+     keys (fixed variables, pattern) of the terms on which the context
+     theorem [th] can change the procedures' answers, [] if they do not
+     read it.  A key whose pattern has no constant head reaches every
+     term.  With every procedure of a simpset declared, a change of its
+     rewrites rederives only the LHS views those keys and the changed
+     rewrites' own reach; otherwise it rederives them all.  Relational
+     procedures (simpLib.relsimp_ss) need no declaration. *)
+  val declare_context_reads :
+    string * (thm -> (term list * term) list) -> unit
+
   type lhs_view_table
   (* Eight identity-memoized tables with exact dependency invalidation.
      Each table owns lazy viewed/decision bases, including policy-adjusted

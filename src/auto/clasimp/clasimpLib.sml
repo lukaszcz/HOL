@@ -1216,16 +1216,101 @@ fun remove_present_frags names ss =
    congruence rules at most, but no rewrite or conversion), delayed.
    Views depend on the core's rewrites through the terms the derivation
    visits, which an entry's footprint records, so a change of them makes
-   stale only the entries whose footprint it reaches.  A procedure
-   fragment other than the bottom-up layer, which reads no context,
-   makes the base one of [readers]: such a procedure is offered every
-   term a derivation visits, with the rewrites as its context, so in
-   such a base any change of rewrites makes every entry stale. *)
+   stale only the entries whose footprint it reaches.  A procedure is
+   offered every term a derivation visits, with the rewrites as its
+   context, so a change of a rewrite it reads can change any entry its
+   answer reaches.  What a procedure fragment reads is its [reads]: the
+   keys of the terms a context theorem can change its answer on, none
+   for a theorem it does not read (see [declare_context_reads]).  A
+   relational procedure reads the theorems of its relation and of the
+   relations its subset theorems name, and changes its answer on the
+   terms their left-hand sides match, as simpLib's relational reducer
+   stores them.  A base whose procedures all declare their reads has
+   [reads], the union, and a change of rewrites makes stale the entries
+   that the changed rewrites' own keys and the keys their reads give
+   reach; one with a procedure that declares none has no [reads], and
+   any change of rewrites makes every entry stale. *)
+type context_reads = thm -> (term list * term) list
+
 type view_base =
   {core : simpLib.simpset Susp.susp, derivation : simpLib.simpset,
-   readers : bool}
+   reads : context_reads option}
 
 val bottom_up_fragment_name = "clasimp-bottom-up"
+
+val declared_reads =
+  ref (Binarymap.mkDict String.compare
+         : (string, context_reads) Binarymap.dict)
+
+fun declare_context_reads (name, reads) =
+  declared_reads := Binarymap.insert (!declared_reads, name, reads)
+
+(* The bottom-up layer's procedures read no context, and neither does
+   patternMatchesLib's PMATCH simplification, whose context function
+   keeps none: what it asks the simplifier is a recursion the
+   derivation observes. *)
+val _ = declare_context_reads (bottom_up_fragment_name, K [])
+val _ = declare_context_reads ("patternMatchesSimp", K [])
+
+(* As simpLib's relational reducer files a context theorem
+   ([simpLib.mk_reducer]'s munger): conjuncts and the conclusions of
+   implications, at the relation or, through a subset theorem, at the
+   relation it names. *)
+fun relational_reads ({refl, subsets, ...} : simpLib.relsimpdata) theorem =
+  let
+    val (relation, _) =
+      dest_comb (rator (#2 (boolSyntax.strip_forall (concl refl))))
+    val subset_relations =
+      map (rator o rator o #1 o boolSyntax.dest_imp o #2 o
+           boolSyntax.strip_forall o concl)
+        subsets
+    val fixed = free_varsl (hyp theorem)
+    fun binary term =
+      let val (operator_left, right) = dest_comb term
+      in (dest_comb operator_left, right) end
+    fun keys conclusion =
+      case Lib.total binary (#2 (boolSyntax.strip_forall conclusion)) of
+          NONE => []
+        | SOME ((operator, left), right) =>
+            if same_const operator boolSyntax.conjunction then
+              keys left @ keys right
+            else if same_const operator boolSyntax.implication then
+              keys right
+            else if Opening.samerel relation operator orelse
+                    List.exists (aconv operator) subset_relations
+            then [(fixed, left)]
+            else []
+  in
+    keys (concl (Drule.SPEC_ALL theorem))
+  end
+
+(* A procedure fragment's reads: those of its relations, with those
+   declared under its name when it carries decision procedures. *)
+fun fragment_reads fragment =
+  let
+    val {dprocs, relsimps, ...} = simpLib.dest_ssfrag fragment
+    val relational = map relational_reads relsimps
+    val declared =
+      if null dprocs then SOME []
+      else
+        case simpLib.frag_name fragment of
+            NONE => NONE
+          | SOME name =>
+              Option.map (fn reads => [reads])
+                (Binarymap.peek (!declared_reads, name))
+  in
+    Option.map
+      (fn declared => fn theorem =>
+         List.concat (map (fn reads => reads theorem)
+                        (declared @ relational)))
+      declared
+  end
+
+fun union_reads readss =
+  if List.all Option.isSome readss then
+    SOME (fn theorem =>
+            List.concat (map (fn reads => valOf reads theorem) readss))
+  else NONE
 
 fun is_procedure_fragment fragment =
   let val {dprocs, rewrs, convs, ac, filter, relsimps, has_extensions, ...} =
@@ -1236,24 +1321,22 @@ fun is_procedure_fragment fragment =
     not has_extensions
   end
 
-fun procedure_names ss =
-  List.mapPartial
-    (fn fragment =>
-       if is_procedure_fragment fragment then simpLib.frag_name fragment
-       else NONE)
-    (simpLib.ssfrags_of ss)
-
 fun strip_view_procedures ss : view_base =
   let
     val derivation =
       remove_present_frags [linarithLib.linarith_fragment_name] ss
       |> simpLib.remove_solver linarithLib.linarith_solver_name
-    val names = procedure_names derivation
+    val procedures =
+      List.filter
+        (fn fragment =>
+           is_procedure_fragment fragment andalso
+           Option.isSome (simpLib.frag_name fragment))
+        (simpLib.ssfrags_of derivation)
+    val names = List.mapPartial simpLib.frag_name procedures
   in
     {core = Susp.delay (fn () => remove_present_frags names derivation),
      derivation = derivation,
-     readers = List.exists (fn name => name <> bottom_up_fragment_name)
-       names}
+     reads = union_reads (map fragment_reads procedures)}
   end
 
 val view_derivation_base =
@@ -1267,36 +1350,38 @@ fun stripped_view_base ss : view_base Susp.susp =
 (* The base with a layer added on top of its derivation simpset; the
    layer must be procedure fragments that read no context, which the core
    leaves out. *)
-fun layered_view_base add ({core, derivation, readers} : view_base)
+fun layered_view_base add ({core, derivation, reads} : view_base)
       : view_base =
-  {core = core, derivation = add derivation, readers = readers}
+  {core = core, derivation = add derivation, reads = reads}
 
 (* Whether views derived from two bases may differ beyond what changed
-   among their rewrites and keyed conversions ([keys]), and whether
-   either has procedures that read the rewrites ([readers]).  Where one
-   has, any change makes every entry stale, so the derivations are
-   compared as they are, and their cores are not built. *)
+   among their rewrites and keyed conversions ([keys]), and what the
+   procedures of either read of the rewrites ([reads]).  Where one has a
+   procedure that declares no reads, any change makes every entry stale,
+   so the derivations are compared as they are, and their cores are not
+   built. *)
 fun view_base_changes (old : view_base, new : view_base) =
-  if #readers old orelse #readers new then
-    let
-      val changes =
-        simpLib.rewrite_context_changes (#derivation old, #derivation new)
-    in
-      {keys = #keys changes, rebuild = #rebuild changes, readers = true}
-    end
-  else
-    let
-      val changes = simpLib.rewrite_context_changes
-        (Susp.force (#core old), Susp.force (#core new))
-      fun procedures ({derivation, ...} : view_base) =
-        List.filter is_procedure_fragment (simpLib.ssfrags_of derivation)
-    in
-      {keys = #keys changes,
-       rebuild = #rebuild changes orelse
-         not (ListPair.allEq Portable.pointer_eq
-                (procedures old, procedures new)),
-       readers = false}
-    end
+  case (#reads old, #reads new) of
+      (SOME old_reads, SOME new_reads) =>
+        let
+          val changes = simpLib.rewrite_context_changes
+            (Susp.force (#core old), Susp.force (#core new))
+          fun procedures ({derivation, ...} : view_base) =
+            List.filter is_procedure_fragment (simpLib.ssfrags_of derivation)
+        in
+          {keys = #keys changes,
+           rebuild = #rebuild changes orelse
+             not (ListPair.allEq Portable.pointer_eq
+                    (procedures old, procedures new)),
+           reads = SOME (fn theorem => old_reads theorem @ new_reads theorem)}
+        end
+    | _ =>
+        let
+          val changes = simpLib.rewrite_context_changes
+            (#derivation old, #derivation new)
+        in
+          {keys = #keys changes, rebuild = #rebuild changes, reads = NONE}
+        end
 
 (* The private allowance of a view (RESOURCE_BUDGETS.md): each source
    may spend [view_allowance_steps] normalization steps, each also charged
@@ -1830,11 +1915,18 @@ fun update_lhs_view_table_with_positions caller_charge previous base ss
                       (fn (source,_) => not (HOLset.member (set,source)))
                       moved
                   end
+              val changed = added @ removed @ reordered
               val keys =
-                map key (added @ removed @ reordered) @ #keys context
+                map key changed @ #keys context @
+                (case #reads context of
+                     NONE => []
+                   | SOME reads =>
+                       List.concat
+                         (map (reads o #2 o simpLib.source_rewrite)
+                            changed))
               val full = #rebuild context orelse
                 not (HOLset.equal (#positions old,positions)) orelse
-                (#readers context andalso
+                (not (Option.isSome (#reads context)) andalso
                  not (null keys andalso null moved))
               val selected =
                 if full then NONE
@@ -2558,13 +2650,13 @@ fun make_supplied_view_cache_core () =
                   if Portable.pointer_eq (ss,#simpset table) then #base table
                   else Susp.delay (fn () =>
                     let
-                      val {core,derivation,readers} =
+                      val {core,derivation,reads} =
                         Susp.force (#base table)
                       val suspend = simpLib.suspend_rewrite_sources
                         (HOLset.listItems suspended)
                     in
                       {core = Susp.delay (fn () => suspend (Susp.force core)),
-                       derivation = suspend derivation,readers = readers}
+                       derivation = suspend derivation,reads = reads}
                     end)
                 val next = update_lhs_view_table_with_positions
                   (fn () => ()) (SOME ambient) base ss
@@ -2924,7 +3016,7 @@ val {get = _, get_of = clasimp_derived_of} =
                           (Susp.delay (fn () =>
                              {core = Susp.delay (fn () => simpLib.empty_ss),
                               derivation = simpLib.empty_ss,
-                              readers = false}))
+                              reads = SOME (K [])}))
                           simpLib.empty_ss})
 
 val selected_default = ref (NONE : working_simpset option)

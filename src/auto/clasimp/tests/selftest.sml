@@ -5347,6 +5347,33 @@ fun lhs_cache_fixture () =
           (named "cache_unrelated" unrelated context_ss)
         val context_rebuilt = not (has_view context_initial) andalso
           has_view context_added andalso #rebuild (stats context_added)
+        (* One that declares what it reads: a rewrite it does not read
+           leaves the table to the update by keys, and one it reads
+           makes stale the entries at the terms it answers on. *)
+        val _ = clasimpLib.declare_context_reads ("cache_declared",
+          fn th => if has_trigger th then [([],``cache_g (x:bool)``)]
+                   else [])
+        val unread = proof ``!x. cache_v x = T``
+        val declared_ss = named "cache_source" original
+          (simpLib.++ (simpLib.empty_ss,simpLib.name_ss "cache_declared"
+                                          (simpLib.dproc_ss decision)))
+        val _ = ignore (checked declared_ss)
+        val declared_unread = checked
+          (named "cache_unread" unread declared_ss)
+        val unread_updated = not (has_view declared_unread) andalso
+          not (#rebuild (stats declared_unread))
+        val declared_read = checked
+          (named "cache_unrelated" unrelated declared_ss)
+        val read_updated = has_view declared_read andalso
+          not (#rebuild (stats declared_read))
+        (* A relational procedure reads the theorems of its relation
+           only: numSimps' MODEQ reducer does not read [unread]. *)
+        val relational_ss = named "cache_source" original
+          (simpLib.++ (simpLib.empty_ss,numSimps.MOD_ss))
+        val _ = ignore (checked relational_ss)
+        val relational_unread = checked
+          (named "cache_unread" unread relational_ss)
+        val relational_updated = not (#rebuild (stats relational_unread))
         (* A fragment added again gives its rewrites new handles; the
            entries of the same rewrites are kept. *)
         val readded_get = clasimpLib.make_lhs_view_cache (fn () => ())
@@ -5384,7 +5411,8 @@ fun lhs_cache_fixture () =
            rejected_removal,filter_removed,failed_condition,condition_removal,
            keyed_update,keyed_removal,keyless_rebuild,strategy_rebuild,
            memo_hit,
-           opaque_rebuilt,context_rebuilt,readded_reused,evicted,
+           opaque_rebuilt,context_rebuilt,unread_updated,read_updated,
+           relational_updated,readded_reused,evicted,
            wildcard_rebuild,empty_reused,ac_rebuilt,
            congruence_rebuilt,abstraction_rebuilt,recovery,recovery_hit,
            suspended_reducer,suspended_rejection,suspended_context]

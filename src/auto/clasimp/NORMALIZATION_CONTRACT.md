@@ -93,10 +93,15 @@ described in `../RESOURCE_BUDGETS.md`.
   rewrites added after it as context, as it does at goal time.  Tables
   are cached and updated incrementally from dependency footprints: a
   changed, added, removed or reordered rewrite makes stale the entries
-  whose footprint its left-hand side reaches.  Where the simpset has a
-  context-reading procedure fragment (any but the bottom-up layer),
-  every visited term was offered to it, so any change of rewrites
-  rederives the whole table.
+  whose footprint its left-hand side reaches.  Every visited term was
+  offered to the simpset's procedures with its rewrites as context, so
+  a changed rewrite a procedure reads also makes stale the entries
+  whose footprint reaches the terms the procedure's declared reads
+  name (`declare_context_reads`; relational procedures read the
+  theorems of their relation).  Where a procedure fragment declares no
+  reads -- the order procedure, for now -- any change of rewrites
+  rederives the whole table.  The bottom-up layer and PMATCH
+  simplification read nothing.
 - **Converse suspension** (`make_supplied_converse_cache`).  An
   unconditional ambient conjunct that reverses a supplied rewrite in
   one parallel step is suspended for that invocation only; its
