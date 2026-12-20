@@ -421,6 +421,12 @@ in
     (``!s:string. !n m:num. STRLEN s = 0 ==> n + m = 0 ==>
        residual_nat_uf (STRLEN s) = residual_nat_uf (n + m)``,
       residual_num_tests),
+    (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
+       residual_nat_uf (if &(BAG_UNION b c x) < i then m + n else n) =
+       residual_nat_uf n``, [residual_num_cvc]),
+    (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
+       residual_nat_uf ((if &(BAG_UNION b c x) < i then m else 0) + n) =
+       residual_nat_uf n``, [residual_num_cvc]),
     (``!n m:num. residual_nat_uf n = n + m ==>
        residual_nat_uf (residual_nat_uf n) = residual_nat_uf (n + m)``,
       residual_num_tests),
