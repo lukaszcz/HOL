@@ -28,8 +28,7 @@ val translation : benchLib.shortfall list =
   [encoding_gap "list_L8259_anon_L8259" 8259,
    encoding_gap "list_L8273_anon_L8273" 8273]
 
-val over_budget =
-  ["list_L8999_set_Cons_transfer"]
+val over_budget : string list = []
 
 fun record date note id : benchLib.shortfall =
   {id = id, cause = benchLib.EngineLimitation, date = date,
@@ -97,18 +96,6 @@ val the_minimums_simp_facts =
      ^ "[SUC (CARD A - 1) = CARD A] at a nonempty finite [A]")
     ["list_L6847_sorted_list_of_set_nonempty"]
 
-(* src/HOL/List.thy:8999 @ f7e02b7e. *)
-val a_search_per_forall_exists_hypothesis =
-  classified_on "2026-12-17" "a search per forall-exists hypothesis"
-    ("the cited [rel_set_def] is list's [SET_REL_THM], Isabelle's two "
-     ^ "bounded forall-exists conjuncts, and the unfolded goal has four "
-     ^ "such hypotheses.  Measured 2026-12-16 by FASTFORCE_TAC on the "
-     ^ "unfolded goal: the forward half closes in 0.4 s given the two "
-     ^ "hypotheses it needs and not in 60 s given all four, and the "
-     ^ "whole goal not in 120 s.  What the search spends on the two "
-     ^ "it does not need is not established")
-    ["list_L8999_set_Cons_transfer"]
-
 val sigma_and_times_rule_forms =
   classified "Sigma and Times rule forms"
     ("the goal equates a set written as a paired abstraction with a "
@@ -167,7 +154,6 @@ val execution : benchLib.shortfall list =
   transpose_column_lengths @
   emptiness_as_a_membership @
   the_minimums_simp_facts @
-  a_search_per_forall_exists_hypothesis @
   restatements @
   sigma_and_times_rule_forms
 
