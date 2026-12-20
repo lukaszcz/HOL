@@ -159,7 +159,11 @@ QED
    The split earns its keep here: a rewrite of the image reading reaches
    an enclosing membership before the MAP beneath it, and the ambient
    projections of a zip, which are conditional on the two sides having
-   equal length, then never see the MAP they reduce.
+   equal length, then never see the MAP they reduce.  A membership in a
+   mapped list still reaches the image, through the mapped list itself:
+   LIST_TO_SET_MAP_AUTO below takes it to an image, and HOL4's own image
+   membership rewrite (pred_set's IN_IMAGE, which IN_IMAGE_AUTO
+   restates) names the element where Isabelle leaves that to [imageE].
 
    The elimination is declared safe, which is the class the source gives
    [imageE].  A safe decomposition spends no stage of the classical leg,
@@ -176,48 +180,26 @@ Theorem MEM_FLAT_AUTO[simp] = listTheory.MEM_FLAT
    [CARD (set (FLAT xss)) = CARD (BIGUNION (IMAGE set (set xss)))],
    two readings of one set under a CARD.  The rule is stated in
    the source's image form rather than HOL4's LIST_TO_SET_FLAT, whose
-   [set (MAP set ls)] right-hand side would need the image reading of a
-   mapped list, which this layer declines to declare for the reason
-   above.  A membership still meets MEM_FLAT_AUTO first: it stands at
-   the head of the term, and HOL4's traversal rewrites there before it
-   reaches the set beneath. *)
+   [set (MAP set ls)] right-hand side reaches that form only by a
+   further step, LIST_TO_SET_MAP_AUTO's below.  A membership still meets
+   MEM_FLAT_AUTO first: it stands at the head of the term, and HOL4's
+   traversal rewrites there before it reaches the set beneath. *)
 Theorem LIST_TO_SET_FLAT_AUTO[simp]:
   !ls. set (FLAT ls) = BIGUNION (IMAGE set (set ls))
 Proof
   simp[listTheory.LIST_TO_SET_FLAT, listTheory.LIST_TO_SET_MAP]
 QED
 
-(* src/HOL/Set.thy:1655,1666 @ f7e02b7e, at the mapped list
-   src/HOL/List.thy:1375's [set_map] takes to an image.  The image
-   clauses of [ball_simps] and [bex_simps] are simp there; seeded on
-   the image in pred_setAutoSeed, they do not reach a list, whose
-   membership HOL4 states as MEM and not as [IN set].  These are that
-   reading, and they are not the image rewrite the split above
-   declines: a bare [MEM y (MAP f xs)] is left alone, and only the
-   membership a quantifier binds is taken -- which is the position
-   MEM_FLAT_AUTO's right-hand side puts it in, and the only one where
-   applying the function to the name costs nothing, the name being
-   quantified in either reading.
-
-   That position is where a flatten over a map stands.  Without these
-   the membership stops at [?l. MEM l (MAP f xs) /\ MEM y l], whose l
-   is fixed only by an equation under a further existential; with them
-   it is [?x. MEM x xs /\ MEM y (f x)], and [f x] applied exposes the
-   next layer, so a second flatten beneath the first is reached rather
-   than left to a search that has to guess the list it names. *)
-Theorem EXISTS_MEM_MAP_AUTO[simp]:
-  !f P (xs : 'a list).
-    (?y. MEM y (MAP f xs) /\ P y) <=> ?x. MEM x xs /\ P (f x)
-Proof
-  simp[listTheory.MEM_MAP] >> metis_tac[]
-QED
-
-Theorem FORALL_MEM_MAP_AUTO[simp]:
-  !f P (xs : 'a list).
-    (!y. MEM y (MAP f xs) ==> P y) <=> !x. MEM x xs ==> P (f x)
-Proof
-  simp[listTheory.MEM_MAP] >> metis_tac[]
-QED
+(* src/HOL/List.thy:1375 @ f7e02b7e.  [set_map] itself, in the set
+   reading Isabelle declares it [simp] in.  Without it [set (MAP f xs)]
+   and [IMAGE f (set xs)] are two spellings nothing relates: a premise
+   stated on one beside a conclusion on the other, or [CARD] or
+   [ALL_DISTINCT] of a set of mapped lists.  Isabelle's proofs of
+   List.thy:3381, 3385, 5441 and 8673 take this step.  A quantifier
+   bounded by a mapped list then meets the image clauses of
+   [ball_simps] and [bex_simps] (Set.thy:1655,1666), seeded in
+   pred_setAutoSeed, as it does in Isabelle. *)
+Theorem LIST_TO_SET_MAP_AUTO[simp] = listTheory.LIST_TO_SET_MAP
 
 (* src/HOL/Set.thy:1653,1664 @ f7e02b7e, at the list src/HOL/List.thy
    states as a cons.  The insert clauses of [ball_simps] and

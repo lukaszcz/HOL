@@ -317,7 +317,7 @@ fun restatement_section rows =
      "fails the same way once that fact is withheld, so the goal ",
      "measures no automation. Where HOL4 has the fact it is withheld ",
      "because it states the goal; where HOL4 lacks it, as for ",
-     "`list_L8642` and `list_L9013` below, nothing is withheld. These ",
+     "`list_L9013` below, nothing is withheld. These ",
      "goals are not run, and they are counted neither as ",
      "assigned-tactic limitations nor in the measured goals the solved ",
      "count is read against.\n\n"] @

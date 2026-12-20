@@ -418,8 +418,8 @@ end
    simplified, the body with the membership in context, and the
    membership is left as it stands.  Isabelle's [Bex] has no membership
    to rewrite, so the rules stated of the bounded quantifier --
-   [bex_simps]' image clause, EXISTS_IN_IMAGE_AUTO and
-   EXISTS_MEM_MAP_AUTO here -- meet it before anything else does.  HOL4
+   [bex_simps]' image and insert clauses, EXISTS_IN_IMAGE_AUTO and
+   EXISTS_MEM_CONS_AUTO here -- meet it before anything else does.  HOL4
    has rewrites of the membership itself (IN_IMAGE, IN_INSERT, MEM
    over a cons), and simplified first, as a child-first traversal
    would, the membership becomes an existential or a disjunction those

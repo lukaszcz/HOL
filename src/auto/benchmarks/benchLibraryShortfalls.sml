@@ -67,22 +67,6 @@ val transpose_column_lengths =
      ^ "have turned into [T <> []]")
     ["list_L6453_sorted_transpose"]
 
-(* src/HOL/List.thy:8673 @ f7e02b7e.  Isabelle's simp takes both sides
-   to [x : the ` {a : set xs. EX y. a = Some y}] and closes by
-   reflexivity; the step that meets them is [set_map] [simp]
-   (List.thy:1375), which turns the [set (map the ...)] on the right
-   into an image.  Checked 2026-12-16: supplying LIST_TO_SET_MAP or
-   MEM_MAP as an ambient rewrite closes it here (0.05 s). *)
-val list_set_of_a_map =
-  classified_on "2026-12-17" "list set of a map"
-    ("with the cited [these_eq] the left side is the image of [THE] "
-     ^ "over the [SOME] members, as in Isabelle, and the residual "
-     ^ "equates it pointwise with membership in [MAP THE (FILTER ...)]; "
-     ^ "the step that would meet the two is Isabelle's [set_map] "
-     ^ "[simp], which the ambient seeds do not carry (seed gap: "
-     ^ "set_map missing, 2026-12-17)")
-    ["list_L8673_these_set_code"]
-
 (* src/HOL/List.thy:6138 @ f7e02b7e.  Since 2026-12-19 the cited
    [sorted_distinct_set_unique] carries its linorder premise, which the
    goal's sort discharges, and [map_inj_on] resolves at both of the
@@ -160,28 +144,6 @@ val a_search_per_forall_exists_hypothesis =
      ^ "it does not need is not established")
     ["list_L8999_set_Cons_transfer"]
 
-(* src/HOL/List.thy:3381,3385 @ f7e02b7e. *)
-val list_set_of_a_mapped_list =
-  classified_on "2026-12-17" "list set of a mapped list"
-    ("the premise is the cited [Inf_set_fold] at [map f xs], as the "
-     ^ "source's [using] gives it, and the residual is that premise "
-     ^ "beside the goal: one aggregates [set (map f xs)], the other "
-     ^ "[f ` set xs].  Isabelle meets the two by [set_map] [simp], "
-     ^ "which the ambient seeds do not carry (seed gap: set_map "
-     ^ "missing, 2026-12-17)")
-    ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
-
-(* src/HOL/List.thy:5441 @ f7e02b7e. *)
-val distinctness_through_a_mapped_set =
-  classified_on "2026-12-17" "distinctness through a mapped set"
-    ("the residual is [ALL_DISTINCT (MAP set (subseqs xs))].  Isabelle "
-     ^ "fires the cited [card_distinct] by simplifying its side "
-     ^ "condition, and its first step there is [set_map] [simp], "
-     ^ "which the ambient seeds do not carry (seed gap: set_map "
-     ^ "missing, 2026-12-17)")
-    ["list_L5441_distinct_set_subseqs"]
-
-
 (* src/HOL/Map.thy:810 @ f7e02b7e.  [map_add_comm] goes in as a fact,
    so it stands as a universal assumption with a domain-disjointness
    condition, and the simplifier the search runs before each unsafe
@@ -231,8 +193,8 @@ val restatements =
      ("list_L8642_image_set",
       "the proof is [by simp] through [set_map] [simp] (List.thy:1375), "
       ^ "the goal reversed; Isabelle's simp fails with [set_map] "
-      ^ "deleted.  HOL4's ambient context has no [set_map], so nothing "
-      ^ "is withheld"),
+      ^ "deleted.  HOL4's is the seed LIST_TO_SET_MAP_AUTO, withheld "
+      ^ "because it states the goal"),
      ("list_L8660_card_set",
       "the cited [length_remdups_card_conv] is the goal reversed; "
       ^ "Isabelle's simp fails without it"),
@@ -255,15 +217,12 @@ val restatements =
 
 val execution : benchLib.shortfall list =
   transpose_column_lengths @
-  list_set_of_a_map @
   over_budget_with_no_residual @
   emptiness_as_a_membership @
   the_minimums_simp_facts @
   the_codomain_the_source_predicate_has_not @
   a_search_per_forall_exists_hypothesis @
-  list_set_of_a_mapped_list @
   restatements @
-  distinctness_through_a_mapped_set @
   map_sum_commuted_under_a_fact @
   sigma_and_times_rule_forms
 
