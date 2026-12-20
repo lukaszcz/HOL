@@ -229,7 +229,57 @@ fun expand_binders is_hole tm =
     traverse tm
   end
 
-val reduction = Conv.REDEPTH_CONV (reduction_step true)
+(* Whether [reduction_step eta] fires at the top of a term, read off its
+   shape without attempting the step. *)
+fun redex_at eta tm =
+  if is_comb tm then
+    let val (operator, operand) = dest_comb tm
+    in
+      is_abs operator orelse
+      (is_abs operand andalso membership_operator operator) orelse
+      ((same_const operator pairSyntax.fst_tm orelse
+        same_const operator pairSyntax.snd_tm) andalso
+       pairSyntax.is_pair operand)
+    end
+  else
+    eta andalso is_abs tm andalso
+    let val (bound, body) = dest_abs tm
+    in
+      is_comb body andalso term_eq (rand body) bound andalso
+      not (free_in bound (rator body))
+    end
+
+(* Whether [reduction_step eta] fires anywhere in a term. *)
+fun reducible eta tm =
+  redex_at eta tm orelse
+  (if is_comb tm then
+     reducible eta (rator tm) orelse reducible eta (rand tm)
+   else is_abs tm andalso reducible eta (#2 (dest_abs tm)))
+
+(* [Conv.REDEPTH_CONV (reduction_step eta)], asking [redex_at] before
+   attempting the step.  Replay meets mostly terms already reduced, where
+   the plain traversal attempts the step, and builds its failure, at
+   every subterm; such a term is answered by one walk. *)
+fun reduce_depth eta =
+  let
+    fun traverse tm =
+      let
+        fun top tm =
+          if redex_at eta tm then
+            Conv.THENC (reduction_step eta, traverse) tm
+          else raise Conv.UNCHANGED
+        val inside =
+          if is_comb tm then Conv.COMB_CONV traverse
+          else if is_abs tm then Conv.ABS_CONV traverse
+          else Conv.ALL_CONV
+      in
+        Conv.THENC (inside, top) tm
+      end
+  in
+    fn tm => if reducible eta tm then traverse tm else raise Conv.UNCHANGED
+  end
+
+val reduction = reduce_depth true
 
 val reduce_conv = Conv.QCONV reduction
 
@@ -241,7 +291,7 @@ val reduce_conv = Conv.QCONV reduction
 val goal_reduce_conv =
   Conv.QCONV
     (Conv.THENC
-      (Conv.REDEPTH_CONV (reduction_step false),
+      (reduce_depth false,
        expand_binders clasetMeta.is_meta))
 
 val normalize_conv =
@@ -319,19 +369,21 @@ fun align_goal (asl, w) theorem =
     List.foldl restore aligned (List.filter (not o posed) (hyp aligned))
   end
 
+(* A reduced term is left alone, with no inference spent on it. *)
 fun normalize_thm theorem =
-  Conv.CONV_RULE reduce_conv theorem
+  Conv.CONV_RULE reduction theorem
 
 fun normalize_rule_thm theorem =
   let
     fun normalize_hypothesis (hypothesis, current) =
       let
-        val equality = reduce_conv hypothesis
+        val equality = reduction hypothesis
         val normalized = rhs (concl equality)
         val original = EQ_MP (SYM equality) (ASSUME normalized)
       in
         Drule.PROVE_HYP original current
       end
+      handle Conv.UNCHANGED => current
   in
     normalize_thm
       (List.foldl normalize_hypothesis theorem (hyp theorem))
@@ -339,10 +391,11 @@ fun normalize_rule_thm theorem =
 
 fun normalize_assumption_thm theorem =
   let
-    val equality = reduce_conv (concl theorem)
+    val equality = reduction (concl theorem)
   in
     (rhs (concl equality), EQ_MP equality theorem)
   end
+  handle Conv.UNCHANGED => (concl theorem, theorem)
 
 fun normalize_assumption assumption =
   normalize_assumption_thm (ASSUME assumption)

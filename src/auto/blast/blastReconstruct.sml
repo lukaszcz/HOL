@@ -91,8 +91,11 @@ fun instantiate translation conclusion_target theorem
       ({outer = cell_outer, cells, conclusion} : blastRule.instance) =
   let
     val {terms, types} = Portable.HOLSusp.force cells
+    (* A rule stated at the goal's own type variable is instantiated at
+       it, and the kernel rebuilds a theorem even for that. *)
     val type_substitution =
-      List.map (fn (ty, cell) => ty |-> blastRule.holType cell) types
+      List.filter (fn {redex, residue} => redex <> residue)
+        (List.map (fn (ty, cell) => ty |-> blastRule.holType cell) types)
     val typed = INST_TYPE type_substitution stated
     fun free name =
       case List.find (fn variable => name_of variable = name)

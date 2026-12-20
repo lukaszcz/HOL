@@ -351,13 +351,19 @@ fun rule_tac_with function_name make_children
     val aligned_rule =
       Drule.INST_TY_TERM
         (term_substitution, type_substitution) rule0
-    val normalized_asl = map normalize_assumption asl
+    (* Only a rule with hypotheses reads the assumptions here. *)
     val rule =
-      List.foldl
-        (fn (hypothesis, current) =>
-          Drule.PROVE_HYP
-            (theorem_hypothesis normalized_asl hypothesis) current)
-        aligned_rule (hyp aligned_rule)
+      case hyp aligned_rule of
+          [] => aligned_rule
+        | hypotheses =>
+            let val normalized_asl = map normalize_assumption asl
+            in
+              List.foldl
+                (fn (hypothesis, current) =>
+                  Drule.PROVE_HYP
+                    (theorem_hypothesis normalized_asl hypothesis) current)
+                aligned_rule hypotheses
+            end
     val (premises0, _) =
       split_imp_prefix function_name recorded_arity (concl rule)
     val (supplied, premises, parent_asl) =
