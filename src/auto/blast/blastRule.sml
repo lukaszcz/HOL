@@ -760,7 +760,7 @@ datatype lookup_result = Cached of templates | Uncached of cache_key
    that would interrupt it. *)
 val cache_capacity = 4096
 
-fun insert_entry contents key formula safe vars rules =
+fun insert_entry (Cache {contents, ...}) key safe vars formula rules =
   let
     val {entries, older, newest, templates} = !contents
     val stamp = case newest of NONE => 0 | SOME entry => #stamp entry + 1
@@ -779,7 +779,7 @@ fun insert_entry contents key formula safe vars rules =
        older = older, newest = SOME entry, templates = templates + size}
   end
 
-fun cachedWith measured checkpoint (Cache {contents, hits, ...})
+fun cachedWith measured checkpoint (cache as Cache {contents, hits, ...})
       safe vars formula =
   let
     fun same_measured ([], []) = true
@@ -817,7 +817,7 @@ fun cachedWith measured checkpoint (Cache {contents, hits, ...})
               case search older of
                   NONE => Uncached primary
                 | SOME (entry as {formula, rules, ...}) =>
-                    (insert_entry contents primary formula safe vars rules;
+                    (insert_entry cache primary safe vars formula rules;
                      hit entry)
       end
   in
@@ -830,14 +830,12 @@ fun cachedWith measured checkpoint (Cache {contents, hits, ...})
       | _ => lookup ()
   end
 
-fun remember (Cache {contents, ...}) key safe vars formula rules =
-  insert_entry contents key formula safe vars rules
-
 (* A rigid type variable of the goal may be one [Type.gen_tyvar] made,
-   such as the type of a fact's schematic view; decoding its name
-   restores it, which is no user's non-standard syntax to warn about.
-   Turning the complaint off costs more than the decoding, so only such
-   names do. *)
+   such as the type of a fact's schematic view.  Decoding its name
+   re-creates a type variable that already exists, so it does not
+   repeat the complaint [Type.mk_vartype] makes about a name
+   [Lexis.allowed_user_type_var] rejects.  Turning the complaint off
+   costs more than the decoding, so only those names do. *)
 val quiet_vartype =
   HOLFlags.with_bflags [(Type.vartype_fmt_complaint, false)] Type.mk_vartype
 
@@ -1351,7 +1349,7 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
                 {rules = copies, copy_plan = copy_plan}
               end
           (* The primary key is stable across variable assignments. *)
-          val _ = remember cache primary safe vars formula templates
+          val _ = insert_entry cache primary safe vars formula templates
         in
           rules
         end
