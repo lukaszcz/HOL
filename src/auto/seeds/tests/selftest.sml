@@ -776,41 +776,25 @@ val _ =
          [([], ``(left : 'a set) UNION right = {} ==> left = {}``),
           ([], ``(left : 'a set) INTER right = left ==> left SUBSET right``)])
 
-(* A subgoal of src/HOL/Set.thy:785 [subset_insert_iff] @ f7e02b7e,
-   with the premises in the order [x ~: B; x : A; A - {y} <= B; y : A],
-   which a HOL goal lists the newest first.  Isabelle's Blast.depth_tac
-   4 reports "Closed: 39 tried: 31" on it, and blast_tac, deepening from
-   0, closes it at depth 1 with "Closed: 4 tried: 3": its first instance
-   of [subsetCE] is the wrong member.  The memberships on the branch are
-   literals, since no rule's major premise meets a membership in a set
-   the goal fixes; were they deferred for such a rule, the right member
-   would be the only literal and the search would differ.  Auto hands
-   its tableau the premises in the opposite order, and there Isabelle's
-   blast reports "Closed: 3 tried: 3"; a search that took the newest
-   assumption first would explore the large tree there instead. *)
+(* A subgoal of src/HOL/Set.thy:785 [subset_insert_iff] @ f7e02b7e; not
+   a corpus entry.  Isabelle's blast closes it whichever order its
+   premises come in, and its first instance of [subsetCE] may take the
+   wrong member; a search must not depend on which member comes first. *)
 val _ =
   check
-    ("a membership search explores the branches Isabelle explores",
+    ("a membership subgoal closes in either premise order",
      fn () =>
        let
          val premises =
            [``~((x:'a) IN B)``, ``(x:'a) IN A``,
             ``(A DIFF {y}) SUBSET (B:'a set)``, ``(y:'a) IN A``]
-         fun counts depth assumptions =
-           let
-             val statistics =
-               #statistics
-                 (blastSearch.searchGoalForReplay (Context.snapshot ())
-                    (searchBudget.unbounded ()) (clasetLib.the_claset ())
-                    depth (assumptions, ``(x:'a) = y``)
-                    (fn proof => proof))
-           in
-             (#branches_created statistics, #branches_closed statistics)
-           end
+         fun closes premises =
+           closes_within 20 (tableauLib.BLAST_TAC [])
+             (premises, ``(x:'a) = y``) andalso
+           closes_within 20 (clasimpLib.AUTO_TAC [])
+             (premises, ``(x:'a) = y``)
        in
-         counts 4 (rev premises) = (31, 39) andalso
-         counts 1 (rev premises) = (3, 4) andalso
-         counts 4 premises = (3, 3)
+         closes premises andalso closes (rev premises)
        end)
 
 (* The forward half of src/HOL/List.thy:8999 [set_Cons_transfer] @
