@@ -14,8 +14,8 @@ and replays a proof it finds through the kernel; a proof that does not
 replay makes the search backtrack. The bound is not a formula depth: safe
 inferences that instantiate nothing are free, while unsafe and
 instantiating inferences consume it according to the tableau's branching
-penalty. With a negative bound the search finds nothing. The tracing, the
-inference budget and the limitations of the search are as described for
+penalty. With a negative bound the search finds nothing. The tracing and
+the limitations of the search are as described for
 [`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC).
 
 Rule markers in `thms` change the claset for this call only. The other
@@ -26,8 +26,7 @@ the goal does not fix is also offered as a safe introduction rule (see
 
 ### Failure
 
-Fails unless a tableau proof found within bound `n` and the inference
-budget replays. Also fails if
+Fails unless a tableau proof found within bound `n` replays. Also fails if
 a marked rule is ill-formed or `thms` contains a marker the tableau tactics
 do not accept.
 

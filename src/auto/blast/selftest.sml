@@ -51,12 +51,9 @@ fun blast_solves tactic goal =
 fun blast_fails tactic goal =
   not (Option.isSome (total (Tactical.VALID tactic) goal))
 
-(* Fixed-depth search and reconstruction as the tactics run them, with
-   no inference budget. *)
-fun unbounded_search ctxt =
-  blastSearch.searchGoalForReplay ctxt (searchBudget.unbounded ())
+(* Fixed-depth search and reconstruction as the tactics run them. *)
 fun search_goal ctxt cs depth goal cont =
-  #result (unbounded_search ctxt cs depth goal cont)
+  #result (blastSearch.searchGoalForReplay ctxt cs depth goal cont)
 fun try_goal ctxt cs depth goal =
   search_goal ctxt cs depth goal (fn proof => proof)
 fun reconstruct ctxt goal proof =
@@ -1064,7 +1061,7 @@ val _ =
          fun branches depth =
            #branches_created
              (#statistics
-                (unbounded_search (Context.snapshot ())
+                (blastSearch.searchGoalForReplay (Context.snapshot ())
                   cs depth goal (fn p => p)))
        in
          branches 5 = 12 andalso branches 8 = 87
@@ -1513,7 +1510,7 @@ val _ =
          val claset = clasetLib.the_claset ()
          fun run () =
            #statistics
-             (unbounded_search
+             (blastSearch.searchGoalForReplay
                (Context.snapshot ()) claset 0 goal
                 (fn proof => proof))
          val first = run ()
@@ -1539,7 +1536,7 @@ val _ =
          val px = mk_comb (p, x)
          val py = mk_comb (p, y)
          val report =
-           unbounded_search
+           blastSearch.searchGoalForReplay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([mk_eq (x, y), px], py) (fn proof => proof)
          val statistics = #statistics report
@@ -1565,7 +1562,7 @@ val _ =
        let
          val p = mk_var ("instrument_safe_p", bool)
          val report =
-           unbounded_search
+           blastSearch.searchGoalForReplay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([], mk_imp (p, p)) (fn proof => proof)
          val statistics = #statistics report
@@ -1811,7 +1808,7 @@ val _ =
            add_intros
              [("exists", EXISTS_INTRO_THM)] clasetLib.empty_cs
          val report =
-           unbounded_search (Context.snapshot ()) cs 0
+           blastSearch.searchGoalForReplay (Context.snapshot ()) cs 0
              ([], mk_exists (x, mk_comb (p, x)))
              (fn proof => proof)
          val statistics = #statistics report
@@ -2019,7 +2016,7 @@ val _ =
      fn () =>
        let
          val report =
-           unbounded_search
+           blastSearch.searchGoalForReplay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([boolSyntax.T], boolSyntax.T) (fn proof => proof)
        in
@@ -2334,7 +2331,7 @@ val _ =
                search_goal (Context.snapshot ()) cs depth goal
                  (continuation ordinary_attempts)
              val stats =
-               unbounded_search
+               blastSearch.searchGoalForReplay
                  (Context.snapshot ()) cs depth goal
                  (continuation stats_attempts)
              val measured =
@@ -2398,7 +2395,7 @@ val _ =
                     the fresh consequent can independently be false. *)
                  val goal = ([mk_disj (query, witness)], consequent)
                  val stats =
-                   unbounded_search
+                   blastSearch.searchGoalForReplay
                      (Context.snapshot ()) cs 2 goal
                      (fn proof => proof)
                  val measured =
@@ -3255,7 +3252,7 @@ val _ =
             if !attempts = 1 then raise blastSearch.PROOF_FAILED
             else proof)
          val report =
-           unbounded_search (Context.snapshot ()) cs 1
+           blastSearch.searchGoalForReplay (Context.snapshot ()) cs 1
              ([p, q], mk_disj (p, q)) accept
          val statistics = #statistics report
        in
@@ -4643,19 +4640,25 @@ val _ =
 
 (* An implication fact with a flexible major premise becomes an unsafe
    destruction that applies to every literal, so the search explodes
-   long before the largest bound.  It ends when the application has
-   spent its inference budget, not when the last bound is exhausted. *)
+   long before the largest bound.  As in Isabelle, only the bound or an
+   interrupt ends it, and the interrupt must take effect promptly. *)
 val _ =
   test
-    ("BLAST_TAC ends an exploding search on its inference budget",
+    ("BLAST_TAC yields an exploding search to a time limit",
      fn () =>
        let
          val step = ASSUME ``!P (x:'a). P x ==> P (f x)``
          val goal = ([], ``(p:'a -> bool) a ==> q b``)
+         val timer = Timer.startRealTimer ()
+         val timed_out =
+           Timeout.apply (Time.fromSeconds 2)
+             (fn () =>
+                (Tactical.VALID (tableauLib.BLAST_TAC [step]) goal; false))
+             ()
+           handle Timeout.TIMEOUT _ => true
        in
-         blast_error_message
-           (fn () => Tactical.VALID (tableauLib.BLAST_TAC [step]) goal) =
-         SOME "blast search spent its 100000 inferences"
+         timed_out andalso
+         Time.< (Timer.checkRealTimer timer, Time.fromSeconds 5)
        end)
 
 (* A swapped introduction's minor premise keeps its own quantified

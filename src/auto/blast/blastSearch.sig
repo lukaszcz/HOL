@@ -136,13 +136,10 @@ sig
      Of these, only configured_depth and branches_created of one
      completed fixed-depth run correspond to columns (depth, ntried) of
      Table 1 in Paulson's blast report; the other counters and sums over
-     iterative-deepening runs have no published counterpart.
-
-     Each inference charges the budget one application first; its
-     LimitReached propagates and ends the run. *)
+     iterative-deepening runs have no published counterpart. *)
   val searchGoalForReplay :
-    Context.t -> searchBudget.budget -> claset -> int -> goal ->
-    (proof -> 'a) -> {result : 'a option, statistics : statistics}
+    Context.t -> claset -> int -> goal -> (proof -> 'a) ->
+    {result : 'a option, statistics : statistics}
 
   (* Cooperative fixed-depth search.  stop is polled while translating and
      collecting variables from the initial goal, at every prv entry, and

@@ -111,19 +111,9 @@ fun failed_stats summary search_time reconstruction_time =
      "; reconstruction " ^
      Time.toString reconstruction_time ^ "s")
 
-(* Every bound an application tries shares one budget of tableau
-   inferences, so a search that explodes before it reaches its bound
-   still ends.  The hardest proofs the tests and benchmarks find take
-   about 40000 (Pelletier 45, at bound 11). *)
-val inference_limit = 100000
-
 fun run_depths base_cs initial_depth next_depth goal ctxt =
   let
     val cs = add_blast_selims base_cs
-    val budget =
-      searchBudget.create
-        {candidates = NONE, applications = SOME inference_limit,
-         normalization = NONE}
     (* Counters and timing are collected and reported only at blast.trace
        level 2 or above. *)
     val summary =
@@ -156,8 +146,7 @@ fun run_depths base_cs initial_depth next_depth goal ctxt =
       | search (SOME depth) =
           let
             val report =
-              blastSearch.searchGoalForReplay ctxt budget cs depth goal
-                accept
+              blastSearch.searchGoalForReplay ctxt cs depth goal accept
             val _ =
               case summary of
                   NONE => ()
@@ -169,9 +158,7 @@ fun run_depths base_cs initial_depth next_depth goal ctxt =
               | result => result
           end
 
-    val (result, exhausted) =
-      (search initial_depth, false)
-      handle searchBudget.LimitReached _ => (NONE, true)
+    val result = search initial_depth
     val _ =
       case summary of
           NONE => ()
@@ -191,10 +178,7 @@ fun run_depths base_cs initial_depth next_depth goal ctxt =
         SOME (_, tactic_result) => tactic_result
       | NONE =>
           raise mk_HOL_ERR "tableauLib" "run_depths"
-            (if exhausted then
-               "blast search spent its " ^ Int.toString inference_limit ^
-               " inferences"
-             else "blast search found no reconstructible proof")
+            "blast search found no reconstructible proof"
   end
 
 fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =

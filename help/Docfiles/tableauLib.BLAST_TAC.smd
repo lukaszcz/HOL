@@ -13,8 +13,7 @@ Solves a goal by classical tableau search with kernel-checked replay.
 [`tableauLib.BLAST_DEPTH_TAC`](#tableauLib.BLAST_DEPTH_TAC) does, at the
 bounds 0, 1, ... up to `!tableauLib.depth_limit` (initially 20), read when
 the tactic is applied, and stops at the first bound that yields a proof.
-All the bounds share a budget of 100000 tableau inferences, so a search
-that explodes below the last bound still ends. There is no timeout.
+There is no timeout.
 
 Rule markers in `thms` change the claset for this call only. The other
 theorems are facts: an implication is used as an unsafe destruction rule,
@@ -39,8 +38,7 @@ finite-word goals.
 ### Failure
 
 Fails if no bound up to `!tableauLib.depth_limit` yields a proof that
-replays before the search has spent its inference budget, or at once if
-that value is negative. Also fails if a marked rule
+replays, or at once if that value is negative. Also fails if a marked rule
 is ill-formed or `thms` contains a marker the tableau tactics do not
 accept.
 
