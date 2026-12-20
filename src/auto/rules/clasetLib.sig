@@ -169,12 +169,16 @@ sig
   val transport_rules :
     {safe_only : bool} -> claset -> claset -> transport_rule list
   val transport_rule_theorem : transport_rule -> thm
-  (* Whether a view of the rule must keep its major premise whole: a safe
-     elimination or destruction consumes that premise, and is safe only
-     while it consumes all of it.  Split, a conjoined major premise would
-     be consumed one conjunct at a time, and a subgoal proving the others
-     would have lost the consumed one. *)
-  val transport_rule_keeps_major : transport_rule -> bool
+  (* The premise a view of the rule keeps whole.  A safe rule's view
+     keeps the one its canonical form keeps (clasetRules.exemption_of):
+     split, a conjoined major premise would be consumed one conjunct at
+     a time by a step never undone, and a subgoal proving the others
+     would have lost the consumed one.  An unsafe rule's view keeps none,
+     so a major premise the simpset unfolds into a conjunction still
+     meets the assumptions its conjuncts become; backtracking undoes a
+     step that consumed too little. *)
+  val transport_rule_exemption :
+    transport_rule -> clasetRules.spine_exemption
   val prepare_transported_rule :
     transport_rule -> thm -> (string -> claset -> claset) option
 

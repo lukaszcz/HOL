@@ -1513,9 +1513,9 @@ fun transport_rules {safe_only}
 
 fun transport_rule_theorem (decl : transport_rule) = #orig decl
 
-fun transport_rule_keeps_major
+fun transport_rule_exemption
       ({spec = {kind, safe, ...}, ...} : transport_rule) =
-  safe andalso (kind = Elim orelse kind = Dest)
+  if safe then clasetRules.exemption_of kind else clasetRules.ExemptNone
 
 (* Admission canonicalizes the original against the signature at the
    time the returned function is called. *)

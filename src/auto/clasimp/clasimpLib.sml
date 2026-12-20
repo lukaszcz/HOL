@@ -3365,16 +3365,29 @@ fun extend_bound_invocation
 val curry_premises =
   Conv.REDEPTH_CONV (Conv.REWR_CONV (Conv.GSYM boolTheory.AND_IMP_INTRO))
 
-(* Every premise curried but the first, whose own conjunction stays: the
-   view of a rule that consumes its major premise whole
-   (clasetLib.transport_rule_keeps_major). *)
-fun curry_minor_premises term =
-  if boolSyntax.is_forall term then
-    Conv.BINDER_CONV curry_minor_premises term
-  else if boolSyntax.is_imp_only term then
-    Conv.THENC
-      (Conv.LAND_CONV curry_premises, Conv.RAND_CONV curry_premises) term
-  else curry_premises term
+(* Every premise curried but the one [exemption] names, whose own
+   conjunction stays: the view of a rule keeps the premise its canonical
+   form keeps (clasetLib.transport_rule_exemption). *)
+fun curry_premises_except clasetRules.ExemptNone term = curry_premises term
+  | curry_premises_except exemption term =
+      if boolSyntax.is_forall term then
+        Conv.BINDER_CONV (curry_premises_except exemption) term
+      else
+        case Lib.total boolSyntax.dest_imp_only term of
+            NONE => curry_premises term
+          | SOME (premise, rest) =>
+              if not (clasetRules.premise_exempt exemption rest) andalso
+                 boolSyntax.is_conj premise
+              then
+                Conv.THENC
+                  (Conv.REWR_CONV (Conv.GSYM boolTheory.AND_IMP_INTRO),
+                   curry_premises_except exemption) term
+              else
+                Conv.THENC
+                  (Conv.LAND_CONV curry_premises,
+                   Conv.RAND_CONV
+                     (curry_premises_except
+                        (clasetRules.next_exemption exemption))) term
 
 (* The simpset's normal form of a rule, with conjoined premises curried
    by [curry]. *)
@@ -3496,9 +3509,8 @@ fun transport_claset_rules budget invocation_policy ss rules cs =
             fun convert (index, (source, theorem, _)) =
               let
                 val curry =
-                  if clasetLib.transport_rule_keeps_major source then
-                    curry_minor_premises
-                  else curry_premises
+                  curry_premises_except
+                    (clasetLib.transport_rule_exemption source)
               in
                 #renew allowance ();
                 (index,

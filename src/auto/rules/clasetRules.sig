@@ -26,6 +26,16 @@ sig
      results cannot make GEN reject a free hypothesis. *)
   val fresh_forall_vars : thm -> term list -> term list
 
+  (* Which premise of a rule's spine keeps its own conjunction when the
+     others are curried: Intro and Norm keep none, Elim and Dest the
+     first (major) premise, and Forward the last.  [premise_exempt e rest]
+     says whether the premise before [rest] is that one, and
+     [next_exemption e] is the exemption for the premises after it. *)
+  datatype spine_exemption = ExemptNone | ExemptFirst | ExemptLast
+  val exemption_of : rulekind -> spine_exemption
+  val premise_exempt : spine_exemption -> term -> bool
+  val next_exemption : spine_exemption -> spine_exemption
+
   val canonical_rule : thm -> thm
   val canonical_rule_of : rulekind -> thm -> thm
   val canonical_form_of : rulekind -> thm -> canonical
