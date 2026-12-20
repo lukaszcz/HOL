@@ -160,8 +160,9 @@ sig
   val process_claset_tags : thm list -> claset -> claset * thm list
 
   (* [transport_rules {safe_only} base effective] lists base's
-     declarations, then effective's marker declarations; with safe_only,
-     only the safe ones.  [prepare_transported_rule rule th] derives th's
+     declarations effective still has, then effective's marker
+     declarations; with safe_only, only the safe ones.
+     [prepare_transported_rule rule th] derives th's
      rule forms under rule's spec and returns a function adding th, as a
      derived rule, under a given name -- or NONE if th falls in another
      safe class (Safe0/SafeP) than rule. *)

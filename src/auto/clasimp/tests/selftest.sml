@@ -2903,6 +2903,26 @@ val _ =
 
 val _ =
   check
+    ("a rule deleted for the call is not transported",
+     fn () =>
+       let
+         val goal =
+           ([``transport_q (n:num)``], ``transport_r n``)
+         val cs =
+           add_sdests
+             [("deleted_transport", transport_fact)]
+             clasetLib.empty_cs
+       in
+         clasetLib.with_claset cs
+           (fn () =>
+              tactic_fails
+                (clasimpLib.AUTO_TAC
+                   [clasetLib.Simp transport_bridge,
+                    clasetLib.Del "deleted_transport"]) goal) ()
+       end)
+
+val _ =
+  check
     ("persistent safe introduction reaches CLARSIMP's normal form",
      fn () =>
        let

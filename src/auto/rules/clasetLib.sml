@@ -1504,9 +1504,11 @@ fun transport_rules {safe_only}
       (CS {decls = base, ...}) (CS {decls = effective, ...}) =
   let
     fun eligible (decl : decl) = not safe_only orelse #safe (#spec decl)
+    (* A declaration the call deleted is not transported. *)
+    fun kept (decl : decl) =
+      decl_name_member effective (#name decl) andalso eligible decl
   in
-    (if safe_only then List.filter eligible (dest_decls base)
-     else dest_decls base) @
+    List.filter kept (dest_decls base) @
     List.filter (fn decl => marker_decl decl andalso eligible decl)
       (dest_decls effective)
   end
