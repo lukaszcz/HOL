@@ -1083,6 +1083,52 @@ fun merge_candidates [] right = right
         second :: merge_candidates left rest2
       else first :: merge_candidates rest1 right
 
+(* Both lists are in declaration order; a rule both retrieve is kept once. *)
+fun union_candidates [] right = right
+  | union_candidates left [] = left
+  | union_candidates (left as (first as (tag1, _)) :: rest1)
+                     (right as (second as (tag2, _)) :: rest2) =
+      case clasetRules.compare_tag (tag1, tag2) of
+          LESS => first :: union_candidates rest1 right
+        | GREATER => second :: union_candidates left rest2
+        | EQUAL => first :: union_candidates rest1 rest2
+
+(* The index is keyed on the rules as stated.  Blast holds a membership in
+   a compound set, [p IN UNCURRY f], where the rules about the set are
+   stated applied, [UNCURRY c p], and the crossing does not reach across a
+   compound head; so such a literal is looked up applied as well, as the
+   classical engine looks a goal up in each of its spellings
+   ([clasetGoal.lookup_spellings]).  The unifier then meets the two.  A
+   query is only a key, so the spelling is made on the term, not proved. *)
+fun compound_membership tm =
+  case boolSyntax.strip_comb tm of
+      (head, [_, set]) =>
+        Term.same_const head boolSyntax.IN_tm andalso not (Term.is_var set)
+    | _ => false
+
+fun applied tm =
+  if Term.is_comb tm then
+    case boolSyntax.strip_comb tm of
+        (head, [item, set]) =>
+          if Term.same_const head boolSyntax.IN_tm then
+            let val set' = applied set
+            in
+              if Term.is_abs set' then
+                Term.beta_conv (Term.mk_comb (set', applied item))
+              else Term.mk_comb (set', applied item)
+            end
+          else Term.mk_comb (applied (Term.rator tm), applied (Term.rand tm))
+      | _ => Term.mk_comb (applied (Term.rator tm), applied (Term.rand tm))
+  else if Term.is_abs tm then
+    let val (variable, body) = Term.dest_abs tm
+    in Term.mk_abs (variable, applied body) end
+  else tm
+
+fun applied_spelling query =
+  if can (HolKernel.find_term compound_membership) query then
+    SOME (applied query)
+  else NONE
+
 fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       claset safe formula =
   if not (isGoal formula) andalso isVarForm formula then []
@@ -1099,15 +1145,22 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       val (query, distinct_query) =
         query_skeleton_measured checkpoint measured normalize
           (measured orelse clasetLib.has_distinct_rules first) formula
-      val select =
+      val select_as =
         if isGoal formula then
-          fn part =>
+          fn query => fn part =>
             clasetLib.unify_intro_candidates_measured checkpoint part query
         else
-          fn part =>
+          fn query => fn part =>
             clasetLib.unify_elim_candidates_with
               {checkpoint = checkpoint, derive = listUtil.no_checkpoint}
               part query distinct_query
+      val select =
+        case applied_spelling query of
+            NONE => select_as query
+          | SOME applied =>
+              fn part =>
+                union_candidates (select_as query part)
+                  (select_as applied part)
       val initial = select first
       val order = clasetRules.candidate_order_measured checkpoint
     in

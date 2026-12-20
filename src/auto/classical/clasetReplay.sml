@@ -317,21 +317,31 @@ fun rule_tac_with function_name make_children
     val (_, initial_conclusion) =
       split_imp_prefix function_name recorded_arity (concl rule0)
     (* The search may have matched this rule across the membership crossing,
-       in which case only the form the rule was stated in matches here.  The
-       goal as it stands is tried first, so an ordinary replay is untouched;
+       in which case only the form the rule was stated in matches here: the
+       crossed one, or, where the search's unifier unfolded a membership in
+       a compound set such as [UNCURRY f], the applied one.  The goal as it
+       stands is tried first, so an ordinary replay is untouched;
        [restore_target] carries the result back to [w] either way. *)
     val (normalized_target, term_substitution, type_substitution) =
-      case total (Term.match_term initial_conclusion) reduced_target of
-          SOME (terms, types) => (reduced_target, terms, types)
-        | NONE =>
-            let
-              val crossed =
-                rhs (concl (clasetNorm.membership_conv reduced_target))
-              val (terms, types) =
-                Term.match_term initial_conclusion crossed
-            in
-              (crossed, terms, types)
-            end
+      let
+        fun spelt [] =
+              raise mk_HOL_ERR "clasetReplay" function_name
+                "the rule's conclusion matches no spelling of the goal"
+          | spelt (spelling :: rest) =
+              let val target = spelling ()
+              in
+                case total (Term.match_term initial_conclusion) target of
+                    SOME (terms, types) => (target, terms, types)
+                  | NONE => spelt rest
+              end
+        fun converted conversion () =
+          rhs (concl (conversion reduced_target))
+      in
+        spelt
+          [fn () => reduced_target,
+           converted clasetNorm.membership_conv,
+           converted clasetNorm.applied_conv]
+      end
     fun allowed_parameter {redex, residue} =
       is_var redex andalso is_var residue andalso
       tmem redex parameters

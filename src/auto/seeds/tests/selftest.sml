@@ -834,6 +834,26 @@ val _ =
                     ?w. (?h t. h IN B /\ t IN YS /\ w = h::t) /\
                         LIST_REL R z w``))
 
+(* A paired abstraction is a set, [UNCURRY f], and the UNCURRY seeds are
+   stated applied: a membership in it meets them only once the membership
+   is unfolded, which the engines' unifiers do and which blast's rule
+   lookup and the classical engine's replay have to follow.  Isabelle's
+   blast and fast prove each goal below from case_prodI2 and case_prodE.
+   None is a corpus entry. *)
+val paired_abstraction_goals : goal list =
+  [([], ``(a:'a, b:'b) IN (\(x,y). P x /\ Q y) ==> P a``),
+   ([], ``P (a:'a) /\ Q (b:'b) ==> (a,b) IN (\(x,y). P x /\ Q y)``),
+   ([], ``(\(x:'a,y:'b). P x /\ Q y) SUBSET (\(x,y). P x)``)]
+
+val _ =
+  check
+    ("blast and fast meet a membership in a paired abstraction",
+     fn () =>
+       List.all (closes_within 20 (tableauLib.BLAST_TAC []))
+         paired_abstraction_goals andalso
+       List.all (closes_within 20 (classicalLib.FAST_TAC []))
+         paired_abstraction_goals)
+
 (* A set former reached in the middle of a search is read the way the
    goal's own atoms are: [P x] among the hypotheses is the membership
    [x IN P], and so is the [P b] of the former once [x] is put for [b]. *)
