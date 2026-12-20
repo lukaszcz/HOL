@@ -734,47 +734,79 @@ val remembered_f_def =
     ("remembered_f_def",
      ``remembered_f (x:'a) (y:'a) = if remembered_c x then x else y``)
 
+(* How often CLARSIMP asks about the conditions [key] matches, given
+   [rules], and whether every search asks as often. *)
+fun searches_ask_as_often_as_clarsimp rules key goal =
+  let
+    val asked = ref 0
+    fun count _ _ _ = (asked := !asked + 1; raise Conv.UNCHANGED)
+    val counting =
+      simpLib.SSFRAG
+        {name = SOME "condition_count",
+         convs = [{name = "condition_count", trace = 2, key = SOME ([], key),
+                   conv = count}],
+         rewrs = [], congs = [], filter = NONE, ac = [], dprocs = []}
+    val ss =
+      simpLib.++
+        (simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites rules),
+         counting)
+    fun asked_by tactic =
+      (asked := 0;
+       (ignore (Tactical.VALID (tactic (clasetLib.the_claset ()) ss) goal)
+        handle HOL_ERR _ => ());
+       !asked)
+    val once = asked_by clasimpLib.CS_CLARSIMP_TAC
+  in
+    once > 0 andalso
+    List.all (fn tactic => asked_by tactic = once)
+      [clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2},
+       clasimpLib.CS_FORCE_TAC, clasimpLib.CS_FASTFORCE_TAC]
+  end
+
 val _ =
   check
     ("a search asks about a side condition as often as one CLARSIMP",
      fn () =>
-       let
-         val rule =
-           Tactical.prove
-             (``!x y. remembered_c x ==> (remembered_f x y = x)``,
-              Tactical.EVERY
-                [Tactic.GEN_TAC, Tactic.GEN_TAC, Tactic.DISCH_TAC,
-                 Rewrite.ASM_REWRITE_TAC [remembered_f_def]])
-         val asked = ref 0
-         fun count _ _ _ = (asked := !asked + 1; raise Conv.UNCHANGED)
-         val counting =
-           simpLib.SSFRAG
-             {name = SOME "remembered_count",
-              convs = [{name = "remembered_count", trace = 2,
-                        key = SOME ([], ``remembered_c (x:'a)``),
-                        conv = count}],
-              rewrs = [], congs = [], filter = NONE, ac = [], dprocs = []}
-         val ss =
-           simpLib.++
-             (simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites [rule]),
-              counting)
-         val goal =
-           ([``remembered_p (remembered_a:'a) : bool``],
-            ``remembered_q (remembered_f remembered_a (remembered_b:'a))
-              : bool``)
-         fun asked_by tactic =
-           (asked := 0;
-            (ignore
-               (Tactical.VALID (tactic (clasetLib.the_claset ()) ss) goal)
-             handle HOL_ERR _ => ());
-            !asked)
-         val once = asked_by clasimpLib.CS_CLARSIMP_TAC
-       in
-         once > 0 andalso
-         List.all (fn tactic => asked_by tactic = once)
-           [clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2},
-            clasimpLib.CS_FORCE_TAC, clasimpLib.CS_FASTFORCE_TAC]
-       end)
+       searches_ask_as_often_as_clarsimp
+         [Tactical.prove
+            (``!x y. remembered_c x ==> (remembered_f x y = x)``,
+             Tactical.EVERY
+               [Tactic.GEN_TAC, Tactic.GEN_TAC, Tactic.DISCH_TAC,
+                Rewrite.ASM_REWRITE_TAC [remembered_f_def]])]
+         ``remembered_c (x:'a)``
+         ([``remembered_p (remembered_a:'a) : bool``],
+          ``remembered_q (remembered_f remembered_a (remembered_b:'a))
+            : bool``))
+
+(* Simplifying a condition asks about the conditions of the rewrites
+   inside it, each a level deeper.  Those answers do not displace the
+   outer condition's: nested_c 0 nested_a is answered through a chain of
+   conditions as deep as the simpset's depth allows, which stays open,
+   and a search asks about the chain as often as one CLARSIMP. *)
+val nested_c_def =
+  new_definition ("nested_c_def",
+                  ``nested_c (n:num) (x:'a) = (x = x)``)
+val nested_f_def =
+  new_definition
+    ("nested_f_def",
+     ``nested_f (x:'a) (y:'a) = if nested_c 0 x then x else y``)
+
+val _ =
+  check
+    ("a nested condition leaves the outer condition's answer in place",
+     fn () =>
+       searches_ask_as_often_as_clarsimp
+         [Tactical.prove
+            (``!x y. nested_c 0 x ==> (nested_f x y = x)``,
+             Tactical.EVERY
+               [Tactic.GEN_TAC, Tactic.GEN_TAC, Tactic.DISCH_TAC,
+                Rewrite.ASM_REWRITE_TAC [nested_f_def]]),
+          Tactical.prove
+            (``!n (x:'a). nested_c (SUC n) x ==> (nested_c n x <=> T)``,
+             Rewrite.REWRITE_TAC [nested_c_def])]
+         ``nested_c n (x:'a)``
+         ([``nested_p (nested_a:'a) : bool``],
+          ``nested_q (nested_f nested_a (nested_b:'a)) : bool``))
 
 val _ =
   check

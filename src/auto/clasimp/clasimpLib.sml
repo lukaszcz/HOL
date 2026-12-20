@@ -227,35 +227,42 @@ fun witness_subgoaler_budgeted budget =
    same context; most of those times it is not provable, which is the
    expensive answer.  The subgoaler's equation for a condition is a
    function of the simpset, the condition, the side conditions it is
-   proved within and the context theorems, so the equations are kept by
-   the last two, for the 8 contexts most recently asked about, by a
-   subgoaler that serves one simpset.  An equation is reused only where
-   its hypotheses are the context's. *)
+   proved within and the context theorems, so a subgoaler that serves
+   one simpset keeps them for the 8 contexts most recently asked about,
+   by condition and then by the side conditions above it.  Those are
+   not part of the context's key: simplifying one condition asks about
+   the conditions of the rewrites inside it, each under a deeper stack,
+   and were each stack a context of its own they would push the outer
+   condition's answer out before it is asked for again.  An equation is
+   reused only where its hypotheses are the context's. *)
 fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
     : Traverse.subgoaler =
   let
-    val tables =
-      memoUtil.answer_tables 8
-        (fn (stack, context) => fn (stack', context') =>
-           Lib.list_eq Term.aconv stack stack' andalso
-           memoUtil.same_statements context context')
+    val tables = memoUtil.answer_tables 8 memoUtil.same_statements
   in
     fn (prover as {stack, context_thms, ...} : Traverse.simp_prover_ctxt) =>
       fn term =>
         let
-          val table = tables (stack, context_thms)
-          fun answer_afresh () =
+          val table = tables context_thms
+          val recorded = Option.getOpt (Termtab.lookup (!table) term, [])
+          fun answer_afresh others =
             let val answer = subgoaler prover term
-            in table := Termtab.update (term, answer) (!table); answer end
+            in
+              table := Termtab.update (term, (stack, answer) :: others)
+                         (!table);
+              answer
+            end
         in
-          case Termtab.lookup (!table) term of
-              SOME answer =>
+          case List.partition
+                 (fn (stack', _) => Lib.list_eq Term.aconv stack stack')
+                 recorded of
+              ([(_, answer)], others) =>
                 if memoUtil.within_hypotheses context_thms answer then
                   Thm.TRANS
                     (Thm.ALPHA term (boolSyntax.lhs (Thm.concl answer)))
                     answer
-                else answer_afresh ()
-            | NONE => answer_afresh ()
+                else answer_afresh others
+            | (_, others) => answer_afresh others
         end
   end
 
