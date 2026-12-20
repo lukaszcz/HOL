@@ -115,6 +115,11 @@ struct
                 ((#type_of operations) variable))
               ((#free_variables operations) function)
         | NONE => false
+      fun marked_application_prefix term =
+        case Lib.total (#dest_comb operations) term of
+          SOME (function, _) =>
+            is_marked term orelse marked_application_prefix function
+        | NONE => false
       fun visit bound term =
         memoize bound term (fn () =>
           if (#is_abstraction operations) term then
@@ -134,9 +139,10 @@ struct
             in
               (applies_bound andalso has_collection_argument) orelse
               computed_applies_bound () orelse
-              (check_marked_results andalso is_marked term andalso
-               ((applies_bound andalso not (List.null arguments)) orelse
-                computed_bound_result bound term)) orelse
+              (check_marked_results andalso
+               (if applies_bound then marked_application_prefix term
+                else is_marked term andalso computed_bound_result bound term))
+              orelse
               (check_marked_results andalso
                (#is_abstraction operations) function andalso
                visit bound function) orelse

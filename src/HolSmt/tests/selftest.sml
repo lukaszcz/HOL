@@ -4454,6 +4454,9 @@ val _ = block (fn () =>
       BAG_IN x ((if p then h else h') i)``
     val redex = ``!h:int -> int -> num. BAG_IN x ((\k. h k) i)``
     val let_bound = ``let h = h' : int -> int -> num in BAG_IN x (h i)``
+    val free_bag = ``BAG_IN (x:int) ((h:int -> int -> num) i)``
+    val shadow = ``!h:int -> int -> num. (0:int) <= &(h j x)``
+    val ordinary = ``!q:int -> int -> num. (0:int) <= &(q j x)``
     fun reject (label, asms) =
       (testutils.tprint label;
        ignore (CVC.goal_to_SmtLib_translation (asms, boolSyntax.F));
@@ -4468,18 +4471,38 @@ val _ = block (fn () =>
         [higher_order, quantified]),
        ("LET-bound function with bag result", [higher_order, let_bound]),
        ("Computed bound function with bag result", [higher_order, computed]),
-       ("Lambda application with bound bag-valued result", [redex])]
+       ("Lambda application with bound bag-valued result", [redex]),
+       ("First-order bound function with a marked bag prefix",
+        [free_bag, shadow]),
+       ("Higher-order bound function with a marked bag prefix",
+        [higher_order, free_bag, shadow])]
     val dropping = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
       (SOME true) CVC.goal_to_SmtLib_translation
     val guard = ``(i:int) < j``
-    val goal = ([computed, guard], ``(i:int) <= j``)
-    val (translation, _) = dropping goal
+    val conclusion = ``(i:int) <= j``
+    fun check_sent (label, asms, expected) =
+      let
+        val _ = testutils.tprint label
+        val goal = (asms, conclusion)
+        val (translation, _) = dropping goal
+      in
+        if ListPair.allEq (fn (kept, wanted) => Term.aconv kept wanted)
+            (#1 (SmtLib.sent_goal translation goal), expected)
+        then testutils.OK ()
+        else die "wrong premises kept"
+      end
   in
-    testutils.tprint "cvc5 drops unsupported bound bag-valued premise";
-    case #1 (SmtLib.sent_goal translation goal) of
-      [kept] => if Term.aconv kept guard then testutils.OK ()
-                else die "wrong premise kept"
-    | _ => die "wrong number of premises kept"
+    List.app check_sent
+      [("cvc5 drops unsupported bound bag-valued premise",
+        [computed, guard], [guard]),
+       ("cvc5 drops bound bag prefix in FirstOrder",
+        [free_bag, shadow, guard], [free_bag, guard]),
+       ("cvc5 drops bound bag prefix in HigherOrder",
+        [higher_order, free_bag, shadow, guard],
+        [higher_order, free_bag, guard]),
+       ("cvc5 retains an ordinary bound function application",
+        [higher_order, free_bag, ordinary, guard],
+        [higher_order, free_bag, ordinary, guard])]
   end)
 
 val _ = block (fn () =>
