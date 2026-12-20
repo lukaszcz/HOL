@@ -6188,3 +6188,41 @@ val _ =
           ``?(f:'a->'b->bool) x y. f x y \/ ~f x y``,
           ``?(F:(num->bool)->num->bool) g y. F g y \/ ~F g y``,
           ``?(f:num->bool->bool) x b. f x b \/ ~f x b``])
+
+(* A supplied rule's binder that the statement never uses, and a type
+   variable only a premise's bound variable carries, leave the proof
+   nothing to fix them by: each is still given one value. *)
+val _ =
+  let
+    val n = ``n:num``
+    val unused_binder =
+      Thm.GEN ``y:'a`` arithmeticTheory.ZERO_LESS_EQ
+    val premise_type =
+      Thm.GEN n
+        (Thm.DISCH ``?f:'b->'c. T`` (Thm.SPEC n arithmeticTheory.ZERO_LESS_EQ))
+  in
+    test
+      ("blast uses a rule whose binders and types the proof leaves free",
+       fn () =>
+         List.all
+           (fn rule =>
+              blast_solves (tableauLib.BLAST_TAC [clasetLib.Intro rule])
+                ([], ``0 <= (k:num)``))
+           [unused_binder, premise_type])
+  end
+
+(* A supplied rule's hypothesis is discharged by the goal's assumption
+   that states it, however differently blast spells the two. *)
+val _ =
+  let
+    val hypothesis = ``(\x:num. (Q:num->bool) x) a``
+  in
+    test
+      ("blast discharges a rule's hypothesis it spells anew",
+       fn () =>
+         blast_solves
+           (tableauLib.BLAST_TAC
+              [clasetLib.Intro
+                 (Drule.ADD_ASSUM hypothesis arithmeticTheory.ZERO_LESS_EQ)])
+           ([hypothesis], ``0 <= (k:num)``))
+  end

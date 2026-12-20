@@ -128,9 +128,11 @@ fun instantiate unassigned translation conclusion_target theorem
 
 fun forall_type tm =
   case total dest_forall tm of
-      SOME (bound, _) => SOME (type_of bound)
+      SOME (bound, _) => type_of bound
     | NONE =>
-        Option.map (type_of o #1) (clasetReplay.eta_forall_predicate tm)
+        (case clasetReplay.eta_forall_predicate tm of
+             SOME (bound, _) => type_of bound
+           | NONE => failure "forall_type" "the goal is no universal")
 
 (* A Skolem's variable: no user writes a name that starts with [%]. *)
 fun eigen_name skolem = "%" ^ skolem
@@ -197,33 +199,23 @@ fun perform ctxt goal
         | blastSearch.UnsafeRule {rule, duplicate, major, ...} =>
             apply_rule duplicate major rule current
 
-    (* A stored rule's premises may already account for a tableau
-       introduction, so where the goal is not the connective the
-       introduction takes apart the step leaves it as it is. *)
     and apply_rule duplicate major (rule : blastRule.tableau_rule)
           (current as (_, w)) =
       case #origin rule of
-          blastRule.ImpIntro =>
-            if is_imp_only w then close current (Tactic.DISCH_TAC current ctxt)
-            else prove current
+          blastRule.ImpIntro => close current (Tactic.DISCH_TAC current ctxt)
         | blastRule.AllIntro =>
-            (case forall_type w of
-                 NONE => prove current
-               | SOME ty =>
-                   let
-                     val skolem =
-                       case #eigens (blastRule.resolveProvenance rule) of
-                           [[binder]] => skolem_name binder
-                         | _ =>
-                             failure "apply_rule"
-                               "an introduction of a universal binds no \
-                               \Skolem"
-                   in
-                     register (skolem, ty);
-                     close current
-                       (clasetReplay.GEN_NAMED_TAC (eigen_name skolem)
-                          current ctxt)
-                   end)
+            let
+              val skolem =
+                case #eigens (blastRule.resolveProvenance rule) of
+                    [[binder]] => skolem_name binder
+                  | _ =>
+                      failure "apply_rule"
+                        "an introduction of a universal binds no Skolem"
+            in
+              register (skolem, forall_type w);
+              close current
+                (clasetReplay.GEN_NAMED_TAC (eigen_name skolem) current ctxt)
+            end
         | blastRule.Stored {is_elim, theorem} =>
             let
               val {instance, eigens = binders} =
