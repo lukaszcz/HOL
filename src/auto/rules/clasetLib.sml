@@ -173,16 +173,7 @@ fun delete_aesop_decl by_pattern (decl : decl)
    all of them, not the ones matching one goal.  Held in [dest_decls] order
    so that [norm_rules] agrees with filtering [rules_of], which is the
    tiebreak the penalty sort relies on. *)
-fun insert_norm_decl (decl : decl) decls =
-  let
-    fun insert [] = [decl]
-      | insert (current :: rest) =
-          case decl_order (decl, current) of
-              GREATER => current :: insert rest
-            | _ => decl :: current :: rest
-  in
-    insert decls
-  end
+val insert_norm_decl = insert_in_decl_order
 
 fun delete_norm_decl (decl : decl) decls =
   let

@@ -99,6 +99,8 @@ sig
      within the group.  Exposed so that a derived list can be maintained
      in [dest_decls] order without re-sorting. *)
   val decl_order : decl * decl -> order
+  (* Insert into a list held in [decl_order]. *)
+  val insert_in_decl_order : decl -> decl list -> decl list
   val merge_decls : decls * decls -> decl list * decls
   (* Fewer subgoals first, then more recent declarations. *)
   val compare_tag : tag * tag -> order

@@ -701,69 +701,70 @@ fun collect_decls byconcl =
 
 fun ordered_decls byconcl = Listsort.sort decl_order (collect_decls byconcl)
 
+(* The conclusions a declaration's rule views derive. *)
 fun derived_keys (decl : decl) =
   let
     val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped)} =
       #info decl
   in
     Lib.op_mk_set aconv
-      (map concl (plain :: duplicate ::
-         List.mapPartial Lib.I [swapped, dup_swapped]))
+      (map concl
+        (plain :: duplicate :: List.mapPartial Lib.I [swapped, dup_swapped]))
   end
 
-fun derived_decls ordered =
-  let
-    fun add (decl : decl, table) =
-      List.foldl
-        (fn (key, index) => Termtab.map_default (key, []) (cons decl) index)
-        table (derived_keys decl)
-  in
-    List.foldr add Termtab.empty ordered
-  end
-
-(* One declaration more in a derived index, each of its lists kept in
-   [decl_order]. *)
-fun extend_derived decl table =
+fun insert_in_decl_order (decl : decl) decls =
   let
     fun insert [] = [decl]
-      | insert (all as old :: rest) =
-          (case decl_order (decl, old) of
-               GREATER => old :: insert rest
-             | _ => decl :: all)
+      | insert (current :: rest) =
+          case decl_order (decl, current) of
+              GREATER => current :: insert rest
+            | _ => decl :: current :: rest
   in
-    List.foldl
-      (fn (key, index) => Termtab.map_default (key, []) insert index)
-      table (derived_keys decl)
+    insert decls
   end
 
+(* [derived] indexes the declarations by the conclusions of their rule
+   views, each bucket in [decl_order].  Each declaration set computes it,
+   when first asked, from the index of the set it was made from: an
+   invocation's claset is a small extension of a large one, and
+   rebuilding the whole index for each such claset costs more than a
+   short search does. *)
 datatype decls =
   Decls of {next : int, byconcl : decl list Termtab.table,
             byname : decl Symtab.table,
             ordered : decl list Portable.HOLSusp.susp,
             derived : decl list Termtab.table Portable.HOLSusp.susp}
 
-fun make_decls next byconcl byname =
-  let
-    open Portable.HOLSusp
-    val ordered = delay (fn () => ordered_decls byconcl)
-  in
-    Decls {next = next, byconcl = byconcl, byname = byname, ordered = ordered,
-           derived = delay (fn () => derived_decls (force ordered))}
-  end
-
-(* A claset one declaration larger than one already searched with -- the
-   invocation-scoped rules on an ambient claset -- shares that claset's
-   derived index rather than rebuilding it over every declaration.  The
-   declaration's index is fresh, so it ties with none in [decl_order]. *)
-fun extended_decls next byconcl byname decl
-      (Decls {derived = parent, ...}) =
+fun make_decls next byconcl byname derived =
   Decls {next = next, byconcl = byconcl, byname = byname,
          ordered = Portable.HOLSusp.delay (fn () => ordered_decls byconcl),
-         derived = Portable.HOLSusp.delay (fn () =>
-           extend_derived decl (Portable.HOLSusp.force parent))}
+         derived = derived}
 
 val empty_decls =
   make_decls ~1 Termtab.empty Symtab.empty
+    (Portable.HOLSusp.delay (fn () => Termtab.empty))
+
+fun add_derived decl derived =
+  Portable.HOLSusp.delay (fn () =>
+    List.foldl
+      (fn (key, index) =>
+        Termtab.map_default (key, []) (insert_in_decl_order decl) index)
+      (Portable.HOLSusp.force derived) (derived_keys decl))
+
+fun remove_derived (decl : decl) derived =
+  let
+    fun remove (key, index) =
+      case Termtab.lookup index key of
+          NONE => index
+        | SOME decls =>
+            (case List.filter (fn other : decl => #name other <> #name decl)
+                    decls of
+                 [] => Termtab.delete_safe key index
+               | kept => Termtab.update (key, kept) index)
+  in
+    Portable.HOLSusp.delay (fn () =>
+      List.foldl remove (Portable.HOLSusp.force derived) (derived_keys decl))
+  end
 
 fun reserve_decl_indices count
       (Decls {next, byconcl, byname, ordered, derived}) =
@@ -822,7 +823,7 @@ fun rule_description ({kind, safe, ...} : rulespec) =
    leave the other's contribution in place.  Name collisions are refused
    either way, since a name identifies at most one declaration. *)
 fun extend_decl_gen {derived} (decl : decl)
-      (decls as Decls {next, byconcl, byname, ...}) =
+      (decls as Decls {next, byconcl, byname, derived = index, ...}) =
   let
     val key = canonical_key (#orig decl)
     val old = Option.getOpt (Termtab.lookup byconcl key, [])
@@ -851,16 +852,17 @@ fun extend_decl_gen {derived} (decl : decl)
            orig = #orig decl}
       in
         (SOME decl',
-         extended_decls (next - 1)
-           (Termtab.update (key, decl' :: old) byconcl)
-           (Symtab.update (#name decl', decl') byname) decl' decls)
+         make_decls (next - 1) (Termtab.update (key, decl' :: old) byconcl)
+           (Symtab.update (#name decl', decl') byname)
+           (add_derived decl' index))
       end
   end
 
 val extend_decl = extend_decl_gen {derived = false}
 val extend_derived_decl = extend_decl_gen {derived = true}
 
-fun remove_decl name (decls as Decls {next, byconcl, byname, ...}) =
+fun remove_decl name
+      (decls as Decls {next, byconcl, byname, derived, ...}) =
   case Symtab.lookup byname name of
       NONE => ([], decls)
     | SOME decl =>
@@ -872,7 +874,9 @@ fun remove_decl name (decls as Decls {next, byconcl, byname, ...}) =
             if List.null kept then Termtab.delete_safe key byconcl
             else Termtab.update (key, kept) byconcl
         in
-          ([decl], make_decls next byconcl' (Symtab.delete_safe name byname))
+          ([decl],
+           make_decls next byconcl' (Symtab.delete_safe name byname)
+             (remove_derived decl derived))
         end
 
 fun merge_decls (left, Decls {byconcl, ...}) =
