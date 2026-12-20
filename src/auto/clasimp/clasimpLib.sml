@@ -667,6 +667,120 @@ fun weaken_cond_congruence ss =
 
 val cond_depth = 40
 
+(* Isabelle orients a rewrite made of an assumption before using it
+   ([orient_rrule] and [default_reorient], src/Pure/raw_simplifier.ML);
+   a rule of the simpset is used as stated.  An assumption rule is turned
+   round when its left-hand side occurs in its right-hand side or in a
+   condition, when the right-hand side has a schematic variable the left
+   and the conditions lack, when the left-hand side is headed by a
+   schematic variable, when it is unconditional and the right-hand side
+   is an instance of the left, or when the left-hand side is a constant
+   and the right is not.  Where the reverse is as bad, the equation is
+   kept as a fact, rewritten to T, which is what HOL4's rule maker
+   already does with most such rules.  A permutative rule, such as a
+   commutativity, is left alone: it rewrites in order.  An assumption
+   [(?y. m1 a = SOME y) ==> m1 a = m2 a] thus rewrites [m2 a] to
+   [m1 a] where HOL4's rule would rewrite [m1 a] inside its own
+   condition.
+
+   HOL4 makes its context rules with the simpset's rule maker, so the
+   orientation is a filter on that maker.  A rule with hypotheses comes
+   from an assumption; the simpset's own rules are closed.  Schematic
+   variables are the free variables the hypotheses do not fix. *)
+local
+  fun reorient fixed (conditions, left, right) =
+    let
+      val schematic = Lib.filter (fn v => not (HOLset.member (fixed, v)))
+      val bound = Term.FVL (left :: conditions) Term.empty_tmset
+      val (head, _) = boolSyntax.strip_comb left
+    in
+      List.exists (fn v => not (HOLset.member (bound, v)))
+        (schematic (Term.free_vars right)) orelse
+      (is_var head andalso not (HOLset.member (fixed, head))) orelse
+      List.exists (Term.free_in left) (right :: conditions) orelse
+      (null conditions andalso
+       Lib.can (Term.match_terml [] fixed left) right) orelse
+      (is_const left andalso not (is_const right))
+    end
+  (* Isabelle's [var_perm]: the two sides differ only in a permutation
+     of their schematic variables. *)
+  fun permutative fixed (left, right) =
+    let
+      fun schematic v = is_var v andalso not (HOLset.member (fixed, v))
+      fun same (l, r) =
+        if schematic l then schematic r
+        else if is_comb l then
+          is_comb r andalso
+          same (rator l, rator r) andalso same (rand l, rand r)
+        else if is_abs l then
+          is_abs r andalso
+          let
+            val (lv, lb) = dest_abs l
+            val (rv, rb) = dest_abs r
+          in
+            Term.aconv lv rv andalso same (lb, rb)
+          end
+        else Term.aconv l r
+      fun variables t =
+        HOLset.filter schematic (Term.FVL [t] Term.empty_tmset)
+    in
+      not (schematic left) andalso not (Term.aconv left right) andalso
+      same (left, right) andalso
+      HOLset.equal (variables left, variables right)
+    end
+  (* Where HOL4's rule maker already makes the equation a rewrite to T
+     -- a right-hand side with a variable neither the left-hand side nor
+     the hypotheses fix, a left-hand side inside the right, or a boolean
+     variable on the left -- the rule is left to it. *)
+  fun rewritten_to_truth fixed (left, right) =
+    List.exists
+      (fn v => not (Term.free_in v left) andalso
+               not (HOLset.member (fixed, v)))
+      (Term.free_vars right) orelse
+    Term.free_in left right orelse
+    (is_var left andalso type_of left = Type.bool)
+  fun conclusion_conv count conv =
+    if count = 0 then conv
+    else Conv.RAND_CONV (conclusion_conv (count - 1) conv)
+  (* [p] to [p <=> T]. *)
+  fun as_fact proposition =
+    Thm.SYM (Thm.CONJUNCT1 (Thm.CONJUNCT2
+      (Thm.SPEC proposition boolTheory.EQ_CLAUSES)))
+  fun orient (controlled as (theorem, control)) =
+    if null (Thm.hyp theorem) then [controlled]
+    else
+      let
+        val (conditions, equation) =
+          boolSyntax.strip_imp_only (Thm.concl theorem)
+      in
+        case Lib.total boolSyntax.dest_eq equation of
+            NONE => [controlled]
+          | SOME (left, right) =>
+            let
+              val fixed = Term.FVL (Thm.hyp theorem) Term.empty_tmset
+              val count = length conditions
+            in
+              if Term.aconv right boolSyntax.T orelse
+                 permutative fixed (left, right) orelse
+                 not (reorient fixed (conditions, left, right))
+              then [controlled]
+              else if reorient fixed (conditions, right, left) then
+                if rewritten_to_truth fixed (left, right) then [controlled]
+                else
+                  [(Conv.CONV_RULE (conclusion_conv count as_fact) theorem,
+                    control)]
+              else
+                [(Conv.CONV_RULE (conclusion_conv count Conv.SYM_CONV)
+                    theorem, control)]
+            end
+      end
+in
+  val assumption_orientation_ss =
+    simpLib.SSFRAG
+      {name = SOME "ASSUMPTION_ORIENTATION", ac = [], congs = [],
+       dprocs = [], convs = [], rewrs = [], filter = SOME orient}
+end
+
 (* Isabelle's [let_simp] simproc (src/HOL/HOL.thy) unfolds a [let] whose
    bound value is a variable or a constant, whose body is no abstraction
    -- a paired [let] is one, its body a [case_prod] -- or whose bound
@@ -800,6 +914,7 @@ fun clasimp_core ss =
      normalisation on its own, and it is num only; the int and real
      instances have no AC fragment to add. *)
   |> (fn ss' => simpLib.++ (ss', numSimps.ARITH_AC_ss))
+  |> (fn ss' => simpLib.++ (ss', assumption_orientation_ss))
   |> simpLib.set_safe_solvers [safe_solver]
   |> simpLib.set_subgoaler witness_subgoaler
 

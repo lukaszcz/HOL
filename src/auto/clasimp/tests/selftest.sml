@@ -1080,6 +1080,34 @@ val _ =
        tactic_fails (clasimpLib.CLARSIMP_TAC [])
          ([], ``let v = (x : num) + y in (f v v : bool)``))
 
+(* Isabelle turns an assumption rule round when its left-hand side
+   occurs in its condition: [m1 k] here rewrites to nothing, and [m2 k]
+   and [m3 k] rewrite towards [m1 k], whose value an assumption gives. *)
+val _ =
+  check
+    ("an assumption rule whose condition holds its left side is reversed",
+     fn () =>
+       valid_closes
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [])
+         ([``(m1 : num -> num option) a = SOME x``,
+           ``!k. (?y. (m2 : num -> num option) k = SOME y) ==>
+                 m2 k = (m3 : num -> num option) k``,
+           ``!k. (?y. (m1 : num -> num option) k = SOME y) ==>
+                 m1 k = m2 k``],
+          ``(m2 : num -> num option) a = m3 a``))
+
+(* A permutative assumption, a commutativity, is not turned round:
+   Isabelle keeps it as an ordered rewrite. *)
+val _ =
+  check
+    ("a commutative assumption still rewrites in order",
+     fn () =>
+       valid_closes
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [])
+         ([``!x y z. (g : num -> num -> num) (g x y) z = g x (g y z)``,
+           ``!x y. (g : num -> num -> num) x y = g y x``],
+          ``(g : num -> num -> num) a (g b c) = g b (g a c)``))
+
 val _ =
   check
     ("eta-short applications alone do not trigger witness matching",
