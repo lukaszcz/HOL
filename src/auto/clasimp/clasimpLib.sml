@@ -3806,7 +3806,15 @@ fun with_extensionality ss simplify =
    occurrence of the redex, since the rewrite removes the left-hand side
    it fires on and nothing else can reach it.  Every hypothesis of an
    instance is one of the goal's assumptions, so a proof that uses it
-   still answers the goal it was read from. *)
+   still answers the goal it was read from.
+
+   Isabelle's search makes the instance in one branch, by an unsafe step
+   its other branches never take, and its simplifier reads the fact
+   schematically everywhere else.  An instance read off the goal reaches
+   every branch alike, so it is taken only where it closes the goal it is
+   read from, and the goal is otherwise simplified as Isabelle's leaves
+   it: commuted in a goal that closes without the commutation, the redex
+   would no longer be the one the rest of the context speaks of. *)
 local
   fun permutative_equation theorem =
     let
@@ -3972,19 +3980,31 @@ fun with_permutation_instances_controlled controls step simp_args =
    else markerLib.process_taclist_then {arg=controls})
     (fn theorems =>
        fn goal => fn ctxt =>
-         let
-           val instances = permutation_instances theorems goal
-           val _ =
-             if null instances then ()
-             else
-               traceUtil.trace (traceUtil.level_of tracer ctxt) 2
-                 (fn () =>
-                    "permutation instances: " ^
-                    String.concatWith ", "
-                      (map (Parse.term_to_string o Thm.concl) instances))
-         in
-           step (simp_args @ instances) goal ctxt
-         end)
+         case permutation_instances theorems goal of
+             [] => step simp_args goal ctxt
+           | instances =>
+               let
+                 fun closing () =
+                   case step (simp_args @ instances) goal ctxt of
+                       closed as ([], _) =>
+                         (traceUtil.trace (traceUtil.level_of tracer ctxt) 2
+                            (fn () =>
+                               "permutation instances: " ^
+                               String.concatWith ", "
+                                 (map (Parse.term_to_string o Thm.concl)
+                                    instances));
+                          SOME closed)
+                     | _ => NONE
+                 fun closing_or otherwise =
+                   case (closing () handle HOL_ERR _ => NONE) of
+                       SOME closed => closed
+                     | NONE => otherwise ()
+               in
+                 (case step simp_args goal ctxt of
+                      closed as ([], _) => closed
+                    | left => closing_or (fn () => left))
+                 handle e as HOL_ERR _ => closing_or (fn () => raise e)
+               end)
 
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,

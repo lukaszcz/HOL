@@ -3806,6 +3806,27 @@ val _ =
             (permutation_target,
              ``EVEN ((clasimp_perm_e : num) - (clasimp_perm_f : num))``)))
 
+(* The same instance where the goal closes without it: the condition's
+   assumption now holds of [clasimp_perm_b], which the redex as written
+   already puts in the argument the conditional assumption reads.
+   Isabelle's search makes an instance in the branch that takes it, and
+   its simplifier leaves this goal as written; commuted everywhere, the
+   redex would ask the conditional assumption about [clasimp_perm_a]
+   instead, and nothing would close it. *)
+val _ =
+  check
+    ("a commuting assumption is not applied where the goal closes without it",
+     fn () =>
+       let
+         val goal =
+           (permutation_rule :: permutation_condition ::
+            [``EVEN (clasimp_perm_b : num)``, List.last permutation_context],
+            permutation_target)
+       in
+         valid_closes (clasimpLib.AUTO_TAC []) goal andalso
+         valid_closes (clasimpLib.FORCE_TAC []) goal
+       end)
+
 val auto_linarith_rewrite =
   hd (Drule.CONJUNCTS arithmeticTheory.MIN_EQ_LE)
 
