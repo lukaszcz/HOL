@@ -9532,10 +9532,41 @@ end
     cvc5_native_bags goal bag_terms
   end
 
+  val residual_collection_recognizers = collection_recognizers_with
+    term_collection_recognition_operations
+    {sequence_emission = Lib.K true, is_raw_number = Lib.K false}
+
+  (* Transfer may leave casts of opaque natural terms. Supply their range
+     only after the last transfer, which rewrites INT_POS to truth. *)
+  fun ADD_RESIDUAL_NUM_RANGE_TAC native_int_bv (g as (asl, concl)) =
+    if not (!include_theorems) orelse
+       List.exists (Term.aconv (Thm.concl integerTheory.INT_POS)) asl then
+      Tactical.ALL_TAC g
+    else
+      let
+        val roots = concl :: asl
+        val seq_emitted = Susp.delay (fn () =>
+          native_sequence_subterms (query_subterms roots))
+        fun skip_cast (cast_tm, operand) =
+          (#set_symbol residual_collection_recognizers) int_of_num_tm [operand]
+          orelse
+          (#bag_symbol residual_collection_recognizers) int_of_num_tm [operand]
+          orelse
+          ((#sequence_symbol residual_collection_recognizers)
+             cast_tm int_of_num_tm [operand] andalso Susp.force seq_emitted)
+          orelse (native_int_bv andalso wordsSyntax.is_w2n operand)
+        val facts = SmtLib_NumericStock.residual_int_of_num_range_thms
+          {skip_cast = skip_cast} roots
+        val new_facts = List.filter (fn th =>
+          not (List.exists (Term.aconv (Thm.concl th)) asl)) facts
+      in
+        Tactical.MAP_EVERY Tactic.ASSUME_TAC new_facts g
+      end
+
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
-  fun SIMP_TAC_WITH_NATIVE_BAGS preserve_native_bags simp_let =
+  fun SIMP_TAC_WITH_NATIVE_BAGS preserve_native_bags native_int_bv simp_let =
   let
     open Tactical simpLib
     fun num_to_int g =
@@ -9618,11 +9649,14 @@ end
     num_to_int THEN
     CLEANUP_ASSUMPTIONS_TAC THEN
     HOL_STRING_TO_SMT_TAC THEN
-    DATATYPE_TO_SMT_TAC
+    DATATYPE_TO_SMT_TAC THEN
+    ADD_RESIDUAL_NUM_RANGE_TAC native_int_bv
   end
 
-  fun SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS false simp_let
-  fun CVC_SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS true simp_let
+  fun SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS false false simp_let
+  fun CVC_SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS true false simp_let
+  fun CVC_ORACLE_SIMP_TAC native_int_bv simp_let =
+    SIMP_TAC_WITH_NATIVE_BAGS true native_int_bv simp_let
 
   (* The oracle tactics trust the solver's verdict, so they can also
      translate the Int/bit-vector conversions natively, which checked replay
@@ -9637,7 +9671,8 @@ end
       val INT_BV_TAC = Tactical.THEN
         (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
     in
-      Tactical.THEN (Tactical.THEN (INT_BV_TAC, simp_tac false), INT_BV_TAC)
+      Tactical.THEN
+        (Tactical.THEN (INT_BV_TAC, simp_tac true false), INT_BV_TAC)
     end
 
   (* An oracle first asks about the goal with these conversions
@@ -9652,7 +9687,7 @@ end
       fun mentions tm = Option.isSome (Lib.total (HolKernel.find_term
         (fn t => Term.is_const t andalso conversion t)) tm)
     in
-      case oracle (simp_tac false) goal of
+      case oracle (simp_tac false false) goal of
         result as SolverSpec.UNSAT _ => result
       | result =>
           if List.exists mentions (concl :: asms) then
@@ -9899,8 +9934,9 @@ end
     val Z3_ASSERTION_TO_SMT_TAC =
       assertion_to_smt z3_assertion_roundtrip_total_conv
 
-    fun Z3_SIMP_TAC simp_let =
-      Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
+    fun Z3_SIMP_TAC native_int_bv simp_let =
+      Tactical.THEN (SIMP_TAC_WITH_NATIVE_BAGS false native_int_bv simp_let,
+        Z3_ASSERTION_TO_SMT_TAC)
 
     fun Z3_CHECKED_SIMP_TAC compute_last_index =
       Tactical.THEN (SIMP_TAC true, assertion_to_smt

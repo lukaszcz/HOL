@@ -2807,6 +2807,45 @@ val _ = List.app (fn (solvers, goal) =>
     block (fn () => List.app (fn solver => proves solver goal) solvers))
   proved_goals
 
+(* Natural-valued constants may remain opaque after semantic transfer. *)
+val _ = new_constant ("smt_range_num", ``:num -> num``)
+val _ = new_constant ("smt_range_peer", ``:num -> num``)
+val _ = new_constant ("smt_range_int", ``:int -> num``)
+
+local
+  fun introduce tac = Tactical.THEN
+    (Tactical.REPEAT (Tactical.ORELSE (Tactic.GEN_TAC, Tactic.DISCH_TAC)),
+     tac)
+  fun introduced (name, configured, tac) =
+    (name, configured, introduce tac)
+  val opaque = ``!n:num. !k:int. k = 1 + &(smt_range_num n) ==> 0 < k``
+  val goals =
+    [opaque,
+     ``!n m:num. m <= m + smt_range_num n``,
+     ``smt_range_num = smt_range_peer ==> !n:num.
+       0 < 1 + &(smt_range_num n)``,
+     ``~(?i:int. 1 + &(smt_range_int i) < 1)``,
+     ``~(?i:int. i = 1 + &(smt_range_num n) /\ i < 1)``,
+     ``!n:num. !x:int option.
+       0 < (case x of NONE => 1 + &(smt_range_num n)
+             | SOME j => 1 + &(smt_range_num n) + j * j)``,
+     ``!n:num. !j:int.
+       0 < (let x = j * j in x + 1 + &(smt_range_num n))``,
+     ``!n:num. 0 < 1 + &(smt_range_num (Num (&(smt_range_num n))))``]
+  fun run_oracle (name, configured, tac) =
+    if not configured then () else
+      expect_thm false name (introduce tac) opaque
+  fun run_disabled (name, configured, tac) =
+    if not configured then () else
+      expect_sat name (introduce tac) opaque
+in
+  val _ = List.app (fn goal => block (fn () =>
+    List.app (fn solver => proves (introduced solver) ([], goal)) [z3, cvc]))
+    goals
+  val _ = block (fn () => List.app run_oracle [z3o, cvco])
+  val _ = block (fn () => List.app run_disabled [z3, cvc])
+end
+
 val _ = block (fn () =>
   List.app (fn goal => List.app (fn solver => satisfiable solver goal)
       [z3o, cvco])

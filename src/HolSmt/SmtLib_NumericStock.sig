@@ -4,6 +4,9 @@ sig
   (* Retain the natural arithmetic bridge when semantic transfer is skipped. *)
   val for_head_preserving_num : bool -> Term.term -> Thm.thm list
   val rewrites : Thm.thm list
+  val residual_int_of_num_range_thms :
+    {skip_cast : Term.term * Term.term -> bool} -> Term.term list ->
+    Thm.thm list
   (* Shared old helper values; initialization occurs once, not per producer. *)
   val exp_one_rewrites : Thm.thm list
   val INT_EXP_1 : Thm.thm

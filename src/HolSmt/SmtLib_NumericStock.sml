@@ -77,6 +77,51 @@ struct
     Drule.GEN_ALL (Thm.SYM intrealTheory.real_of_int_num)
   ]
 
+  fun residual_int_of_num_range_thms {skip_cast} roots =
+    let
+      val operands = ref Term.empty_tmset
+      val needs_universal = ref false
+      fun is_cast tm = Term.is_const tm andalso
+        Term.same_const tm intSyntax.int_injection
+      fun collect bound =
+        let
+          val seen = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 2039,
+             plateau = Array.maxLen}
+          fun captures_bound tm =
+            not (List.null bound) andalso
+            let val free = SmtReplayImport.free_variables_dag tm in
+              List.exists (fn v => HOLset.member (free, v)) bound
+            end
+          fun record_cast tm operand =
+            if skip_cast (tm, operand) then ()
+            else if captures_bound operand then needs_universal := true
+            else operands := HOLset.add (!operands, operand)
+          fun visit tm =
+            if Term.is_comb tm then
+              SmtPointerTable.memo seen tm (fn () =>
+                let val (operator, operand) = Term.dest_comb tm in
+                  if is_cast operator then
+                    if numSyntax.is_numeral operand then ()
+                    else (record_cast tm operand; visit operand)
+                  else (visit operator; visit operand)
+                end)
+            else if Term.is_abs tm then
+              SmtPointerTable.memo seen tm (fn () =>
+                let val (v, body) = Term.dest_abs tm in
+                  collect (v :: bound) body
+                end)
+            else if is_cast tm then needs_universal := true
+            else ()
+        in visit end
+      val () = List.app (collect []) roots
+      val range = integerTheory.INT_POS
+      val ground = List.map (fn tm => Thm.SPEC tm range)
+        (HOLset.listItems (!operands))
+    in
+      if !needs_universal then range :: ground else ground
+    end
+
   local
     structure A = arithmeticTheory
     structure I = integerTheory
