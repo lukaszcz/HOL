@@ -66,3 +66,9 @@ Theorem BOOL_AUTO_EX_IMP_LEFT[simp_bottom_up] = boolTheory.LEFT_EXISTS_IMP_THM
 
 Theorem BOOL_AUTO_EX_IMP_RIGHT[simp_bottom_up] =
   boolTheory.RIGHT_EXISTS_IMP_THM
+
+(* src/HOL/HOL.thy:1089,1424 @ f7e02b7e.  [imp_disjL] is simp there: an
+   implication from a disjunction is one implication for each disjunct,
+   so each disjunct reaches the conclusion as a hypothesis of its own.
+   HOL4 proves the law as DISJ_IMP_THM and declares it to no simpset. *)
+Theorem BOOL_AUTO_IMP_DISJ_LEFT[simp] = boolTheory.DISJ_IMP_THM

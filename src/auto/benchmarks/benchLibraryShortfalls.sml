@@ -55,13 +55,6 @@ val transpose_column_lengths =
      ^ "rather than a rewrite")
     ["list_L6453_sorted_transpose"]
 
-val emptiness_from_disjoint_membership =
-  classified "emptiness from disjoint membership"
-    ("the residual is [x = []] under hypotheses saying no element "
-     ^ "of x occurs in either of two other lists; concluding it "
-     ^ "needs induction on x, which the search does not perform")
-    ["list_L1367_append_eq_append_conv_if_disj"]
-
 (* src/HOL/List.thy:8673 @ f7e02b7e.  Isabelle's simp takes both sides
    to [x : the ` {a : set xs. EX y. a = Some y}] and closes by
    reflexivity; the step that meets them is [set_map] [simp]
@@ -297,7 +290,6 @@ val restatements =
 
 val execution : benchLib.shortfall list =
   transpose_column_lengths @
-  emptiness_from_disjoint_membership @
   list_set_of_a_map @
   over_budget_with_no_residual @
   a_class_parameter_only_a_condition_binds @

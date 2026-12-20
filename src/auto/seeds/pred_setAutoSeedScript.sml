@@ -329,6 +329,35 @@ Theorem FINITE_COUNT_AUTO[iff] = pred_setTheory.FINITE_COUNT
 Theorem FINITE_UNION_AUTO[iff] = pred_setTheory.FINITE_UNION
 Theorem FINITE_POW_AUTO[iff] = pred_setTheory.FINITE_POW_EQN
 
+(* src/HOL/Finite_Set.thy:158,161,246 @ f7e02b7e.  The set formers of
+   the numbers below and up to a bound are finite, [iff], and a former
+   whose predicate is a conjunction is finite when the former of either
+   conjunct is, [simp, intro]: an unsafe introduction, since it chooses
+   the conjunct. *)
+Theorem FINITE_LESS_AUTO[iff]:
+  !bound. FINITE {item | item < bound}
+Proof
+  REWRITE_TAC [GSYM pred_setTheory.count_def, pred_setTheory.FINITE_COUNT]
+QED
+
+Theorem FINITE_LESS_EQ_AUTO[iff]:
+  !bound. FINITE {item | item <= bound}
+Proof
+  GEN_TAC THEN
+  MATCH_MP_TAC pred_setTheory.SUBSET_FINITE_I THEN
+  Q.EXISTS_TAC `count (SUC bound)` THEN
+  SIMP_TAC (srw_ss ()) [pred_setTheory.SUBSET_DEF, pred_setTheory.FINITE_COUNT]
+  THEN DECIDE_TAC
+QED
+
+Theorem FINITE_GSPEC_CONJ_AUTO[simp, intro]:
+  !predicate predicate'.
+    FINITE {item | predicate item} \/ FINITE {item | predicate' item} ==>
+    FINITE {item | predicate item /\ predicate' item}
+Proof
+  REWRITE_TAC [pred_setTheory.GSPEC_AND, pred_setTheory.FINITE_INTER]
+QED
+
 (* src/HOL/Finite_Set.thy:300 @ f7e02b7e.  [finite_imageI] is a [simp]
    rule and an unsafe [intro]; pred_set states the same content as
    IMAGE_FINITE and declares it to neither, so a finiteness goal over

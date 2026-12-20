@@ -628,6 +628,65 @@ val _ =
                 seed_empty_use seed_empty_s``)
          ``seed_empty_use ({} : 'a set) : bool``)
 
+(* src/HOL/Set.thy:1640 and src/HOL/List.thy:1362 @ f7e02b7e.  Not a
+   corpus entry.  A list membership is a membership in the list's set,
+   so [all_not_in_conv] and [set_empty] together read a list no item is
+   a member of as the empty list, which is then substituted. *)
+val _ =
+  check
+    ("a list no item is a member of is the empty list",
+     fn () =>
+       clarsimp_leaves_only
+         ([], ``(!item. ~MEM item (seed_empty_l : 'a list)) ==>
+                seed_empty_use seed_empty_l``)
+         ``seed_empty_use ([] : 'a list) : bool``)
+
+(* src/HOL/HOL.thy:1089,1424 @ f7e02b7e.  Not a corpus entry.
+   [imp_disjL] is simp: an implication from a disjunction becomes one
+   implication for each disjunct. *)
+val _ =
+  check
+    ("an implication from a disjunction is one per disjunct",
+     fn () =>
+       case Tactical.VALID (clasimpLib.CLARSIMP_TAC [])
+              ([], ``(seed_disj_p \/ seed_disj_q ==> seed_disj_r) ==>
+                     seed_disj_s``)
+              (Context.snapshot ()) of
+           ([(assumptions, conclusion)], _) =>
+             aconv conclusion ``seed_disj_s : bool`` andalso
+             length assumptions = 2 andalso
+             List.all
+               (fn expected => List.exists (aconv expected) assumptions)
+               [``seed_disj_p ==> seed_disj_r``,
+                ``seed_disj_q ==> seed_disj_r``]
+         | _ => false)
+
+(* src/HOL/Finite_Set.thy:158,161,246 @ f7e02b7e.  None is a corpus
+   entry.  The numbers below and up to a bound form finite sets, and a
+   former whose predicate is a conjunction is finite when either
+   conjunct's former is. *)
+val _ =
+  check
+    ("the numbers below or up to a bound form a finite set",
+     fn () =>
+       List.all
+         (closes_within 20 (clasimpLib.CLARSIMP_TAC []))
+         [([], ``FINITE {item | item < (seed_finite_k : num)}``),
+          ([], ``FINITE {item | item <= (seed_finite_k : num)}``)])
+
+val _ =
+  check
+    ("a conjunctive set former is finite when either conjunct's is",
+     fn () =>
+       List.all
+         (closes_within 20 (clasimpLib.AUTO_TAC []))
+         [([], ``FINITE {item | seed_finite_p item} ==>
+                 FINITE {item : 'a | seed_finite_p item /\
+                                     seed_finite_q item}``),
+          ([], ``FINITE {item | seed_finite_q item} ==>
+                 FINITE {item : 'a | seed_finite_p item /\
+                                     seed_finite_q item}``)])
+
 (* src/HOL/Set.thy:551 @ f7e02b7e.  Neither goal is a corpus entry.
    Without SET_EQUALITY_CASES_AUTO the claset handles a set equality by
    introduction only, so a search that has to read an equality out of
