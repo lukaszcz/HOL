@@ -35,7 +35,8 @@ sig
     'term contextual_signatures -> 'term -> (int * int) option
   val contextual_signatures_with :
     'term operations -> ('term * 'term -> order) ->
-    {is_head : 'term -> bool, collection : 'term -> collection_kind option} ->
+    {is_head : 'term -> bool, collection : 'term -> collection_kind option,
+     abstraction_children : 'term -> 'term list option} ->
     'term list ->
     {signatures : 'term contextual_signatures, rejects : 'term -> bool,
      other_applications : 'term list -> 'term list}

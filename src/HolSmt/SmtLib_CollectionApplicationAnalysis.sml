@@ -186,14 +186,17 @@ struct
       (last_argument, last_result)) (Redblackmap.peek (signatures, head))
 
   fun contextual_signatures_with (operations : 'term operations) compare
-      {is_head, collection} roots =
+      {is_head, collection, abstraction_children} roots =
     let
       fun scan check term =
         let
           fun visit bound term =
             if (#is_abstraction operations) term then
-              let val (var, body) = (#dest_abs operations) term
-              in visit (var :: bound) body end
+              (case abstraction_children term of
+                 SOME children => List.exists (visit bound) children
+               | NONE =>
+                   let val (var, body) = (#dest_abs operations) term
+                   in visit (var :: bound) body end)
             else
               let
                 val (head, args) = (#strip_comb operations) term

@@ -79,8 +79,8 @@ type translation = {
   (* Built lazily.  Diagnostics and checked replay force this through
      [translation_records] and [translation_definitions], respectively. *)
   records : unit -> translation_record list,
-  (* the assumptions [drop_untranslatable_assumptions] left out *)
-  dropped : Term.term list
+  (* Original indices left out by [drop_untranslatable_assumptions]. *)
+  dropped : int list
 }
 
 type logic_selection_policy = {
@@ -1572,10 +1572,26 @@ local
     classify_set_marker_with (same_const rator)
       pred_setSyntax.is_empty pred_setSyntax.is_univ tm
 
-  val set_marker_operations :
+  (* The synthetic element test is part of the parsed literal encoding. *)
+  val dest_parsed_bag_literal = #dest_parsed_bag_literal
+    term_literal_recognizers
+  val is_parsed_bag_literal = #is_parsed_bag_literal term_literal_recognizers
+
+  fun parsed_bag_literal_children dialect tm =
+    if dialect = Standard27 then
+      Option.map (fn (element, count) => [element, count])
+        (Lib.total dest_parsed_bag_literal tm)
+    else NONE
+
+  fun collection_abstraction_children dialect tm =
+    let val body = Term.body tm in
+      Option.getOpt (parsed_bag_literal_children dialect tm, [body])
+    end
+
+  fun set_marker_operations dialect :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
-     abstraction_children = fn tm => [Term.body tm],
+     abstraction_children = collection_abstraction_children dialect,
      dest_comb = Term.dest_comb,
      condition = Lib.total boolSyntax.dest_cond,
      bindings = fn tm => #1 (dest_carrier_let tm),
@@ -1583,8 +1599,8 @@ local
      member = mem_aconv,
      is_collection_type = is_set_type,
      classify = classify_set_marker}
-  val collect_native_set_terms =
-    SmtLib_CollectionMarkers.collect set_marker_operations
+  fun collect_native_set_terms operations =
+    SmtLib_CollectionMarkers.collect operations
       {propagate_bindings = true, visit_prefix = false}
 
   fun is_marked_set_term tm = Redblackset.member (!(current_set_terms ()), tm)
@@ -1632,13 +1648,6 @@ local
   fun add_bag_term tm terms =
     if is_bag_type tm andalso not (mem_aconv tm terms) then tm :: terms
     else terms
-
-  (* cvc5 bag literals are parsed as their extensional HOL function.  Retain
-     this exact shape so a checked proof can be sent back as a Bag literal,
-     rather than as an unrelated higher-order lambda. *)
-  val dest_parsed_bag_literal = #dest_parsed_bag_literal
-    term_literal_recognizers
-  val is_parsed_bag_literal = #is_parsed_bag_literal term_literal_recognizers
 
   (* The bag closure opens LET bodies and indexes terms query-wide.
      Give independent lexical binders distinct keys before it runs. *)
@@ -1774,15 +1783,7 @@ local
   fun bag_marker_operations dialect literal_result :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
-     (* The synthetic element test is part of the literal encoding. *)
-     abstraction_children = fn tm =>
-       let val body = Term.body tm in
-         if dialect = Standard27 then
-           case Lib.total dest_parsed_bag_literal tm of
-             SOME (element, count) => [element, count]
-           | NONE => [body]
-         else [body]
-       end,
+     abstraction_children = collection_abstraction_children dialect,
      dest_comb = Term.dest_comb,
      condition = Lib.total boolSyntax.dest_cond,
      bindings = fn tm => #1 (dest_carrier_let tm),
@@ -2290,13 +2291,22 @@ local
       val closure : Term.term SmtLib_CollectionMarkers.closure_operations =
         {compare=Term.compare,share_symbol=collection_symbol,
          let_body=fn term => #2 (dest_carrier_let term)}
+      val closure_inventory = Susp.delay (fn () =>
+        let val terms = Susp.force inventory in
+          if dialect = Standard27 andalso List.exists
+              (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm) terms
+          then List.concat (List.map (Library.subterms_with
+            (collection_abstraction_children dialect)) roots)
+          else terms
+        end)
       fun close operations collect =
         case List.foldl (fn (term,acc) => collect term acc) [] roots of
           [] => ([],[])
         | seeds => SmtLib_CollectionMarkers.close_indexed
             operations closure (fn Feedback.HOL_ERR _ => true | _ => false)
-            (Susp.force inventory) seeds
-      val sets = close set_marker_operations collect_native_set_terms
+            (Susp.force closure_inventory) seeds
+      val set_ops = set_marker_operations dialect
+      val sets = close set_ops (collect_native_set_terms set_ops)
       val bag_ops = bag_marker_operations dialect
         (bag_literal_results scoped inventory)
       val bags = close bag_ops (collect_bag_markers bag_ops)
@@ -5297,6 +5307,14 @@ local
       carrier_is_marked_set_term term andalso not (contextual_zero_prefix term)
     fun effective_bag term =
       carrier_is_marked_bag_term term andalso not (contextual_zero_prefix term)
+    fun reject_collection_index index =
+      if (!(current_bag_backend ()) <> Z3ArrayBag andalso
+          effective_bag index) orelse
+         (!(current_set_backend ()) <> Z3Set andalso effective_set index) then
+        raise (#commit_error operations)
+          ((#syntax_error operations) "translate_term"
+            "unsupported cvc5 collection-valued index")
+      else ()
     val bound_insert = fn input => expected (fn () => bound_insert input)
     val bound_items = fn input => expected (fn () => bound_items input)
     val bound_count = fn input => expected (fn () => bound_count input)
@@ -5772,6 +5790,16 @@ local
          | _ => raise ERR "native_set_builtin" "wrong card arity")
       else
       let
+        val _ =
+          case rands of
+            [first, second] =>
+              if carrier_same_const rator pred_setSyntax.in_tm orelse
+                 carrier_same_const rator pred_setSyntax.insert_tm then
+                reject_collection_index first
+              else if carrier_same_const rator pred_setSyntax.delete_tm then
+                reject_collection_index second
+              else ()
+          | _ => ()
         val (acc, declnames) = Lib.foldl_map
           (fn (a, t) => translate (a, (bounds, t)))
           (acc, rands)
@@ -5906,6 +5934,7 @@ local
     fun translate_parsed_bag_literal acc =
       let
         val (element, count) = carrier_dest_parsed_bag_literal tm
+        val _ = reject_collection_index element
         val (acc, (element_decls, element_name)) =
           translate (acc, (bounds, element))
         val (acc, (count_decls, count_name)) =
@@ -5942,6 +5971,7 @@ local
         (#bag_count_application recognizers) head args)
     fun emit_bag_count (bag,element) =
       let
+        val _ = reject_collection_index element
         val (acc, (bag_decls, bag_name)) =
           translate (acc, (bounds, bag))
         val (acc, (element_decls, element_name)) =
@@ -5988,6 +6018,14 @@ local
          | _ => raise ERR "native_bag_builtin" "wrong card arity")
       else
       let
+        val _ =
+          case rands of
+            [element, _] =>
+              if carrier_same_const rator bag_in_tm orelse
+                 carrier_same_const rator bagSyntax.BAG_INSERT_tm then
+                reject_collection_index element
+              else ()
+          | _ => ()
         fun translate_bag_arg (a, t) =
           translate (a, (bounds, t))
         val (acc, declnames) = Lib.foldl_map translate_bag_arg (acc, rands)
@@ -6396,11 +6434,19 @@ local
       end
     val cvc_array_bags = !(current_bag_backend ()) = CVC5ArrayBag
     fun reject_raw_bag_count () =
-      if cvc_array_bags andalso carrier_is_raw_number tm then
-        raise (#commit_error operations)
-          ((#syntax_error operations) "translate_term"
-            "cvc5 array bag count requires an Int coercion")
-      else ()
+      let
+        fun reject message = raise (#commit_error operations)
+          ((#syntax_error operations) "translate_term" message)
+      in
+        if carrier_is_raw_number tm then
+          case !(current_bag_backend ()) of
+            CVC5ArrayBag =>
+              reject "cvc5 array bag count requires an Int coercion"
+          | CVC5NativeBag =>
+              reject "native cvc5 bag.count requires an Int coercion"
+          | Z3ArrayBag => ()
+        else ()
+      end
     fun emit_native_candidate candidate =
       case candidate of
         NativeSequence input => native_sequence_builtin input
@@ -6536,16 +6582,21 @@ local
        cvc5's Array backend gives a literal an Array sort only where it is
        a marked bag; elsewhere, as the element of a nested bag or the
        argument of an uninterpreted function, it stays a function. *)
-    (if carrier_is_parsed_bag_literal tm andalso
-        (!(current_bag_backend ()) <> CVC5ArrayBag orelse
-         carrier_is_marked_bag_term tm)
-     then translate_parsed_bag_literal acc
-     else
-       case regime of
-         FirstOrder => raise ERR "translate_term" "not first-order"
-       | HigherOrder _ =>
-           if array_collection tm then translate_array_abstraction acc
-           else translate_lambda acc)
+    (let val literal = carrier_is_parsed_bag_literal tm in
+       if literal andalso
+          (!(current_bag_backend ()) <> CVC5ArrayBag orelse
+           carrier_is_marked_bag_term tm)
+       then translate_parsed_bag_literal acc
+       else
+         (if literal then
+            reject_collection_index (#1 (carrier_dest_parsed_bag_literal tm))
+          else ();
+          case regime of
+            FirstOrder => raise ERR "translate_term" "not first-order"
+          | HigherOrder _ =>
+              if array_collection tm then translate_array_abstraction acc
+              else translate_lambda acc)
+     end)
     handle DispatchFailure _ =>
 
     (* translate the entire term (e.g., for numerals), using the dictionary of
@@ -6606,6 +6657,7 @@ local
          2.7 maps have no store operator, so preserve UPDATE with a lambda. *)
       let
         val ((index, value), array) = carrier_dest_update_comb tm
+        val _ = reject_collection_index index
       in
         case (regime, array_collection tm) of
           (HigherOrder Standard27, false) =>
@@ -6647,6 +6699,10 @@ local
 
       let
         val (function, argument) = carrier_dest_comb tm
+        val _ =
+          if effective_set function orelse effective_bag function then
+            reject_collection_index argument
+          else ()
         (* Defer these applications to the ranked declaration path so their
            collection arguments determine the corresponding domain sorts. *)
         val _ =
@@ -6672,14 +6728,6 @@ local
         val native_collection_argument =
           regime = FirstOrder andalso carrier_is_var function andalso
           (native_set_argument orelse native_bag_argument)
-        val _ =
-          if !(current_bag_backend ()) = CVC5NativeBag andalso
-             effective_bag function andalso
-             carrier_is_raw_number tm then
-            raise (#commit_error operations)
-              ((#syntax_error operations) "translate_term"
-              "native cvc5 bag.count requires an Int coercion")
-          else ()
         val semantically_ranked_partial =
           carrier_is_const rator andalso
           let val rank = carrier_declared_const_arity rator
@@ -7337,12 +7385,6 @@ local
       if get_proof then [text "(get-proof)\n",text "(exit)\n"]
       else [text "(exit)\n"] end
 
-  fun assumption_membership [] = Lib.K false
-    | assumption_membership [assumption] = Term.aconv assumption
-    | assumption_membership assumptions =
-        let val indexed = HOLset.addList (Term.empty_tmset, assumptions)
-        in fn assumption => HOLset.member (indexed, assumption) end
-
   fun goal_to_SmtLib_aux_inner (request as AutomaticRegime dialect)
       apply_operator
       (policy : logic_selection_policy) target emit_sequences
@@ -7359,13 +7401,6 @@ local
       query_collection_closure dialect scoped roots inventory
     val marked_sets = Redblackset.addList (empty_marked_terms, set_terms)
     val marked_bags = Redblackset.addList (empty_marked_terms, bag_terms)
-    (* Num retains its HOL-num sort in opaque positions, including beneath
-       an uninterpreted integer coercion. *)
-    val raw_num_terms =
-      SmtLib_RawNumAnalysis.collect_terms raw_num_operations bag_terms roots
-    (* A symbol has one fixed SMT domain sort.  A collection argument is
-       ambiguous only if that same function position is also used as an
-       ordinary array argument. *)
     val subterms = Susp.force inventory
     val collection_operations :
         Term.term SmtLib_CollectionApplicationAnalysis.operations =
@@ -7387,33 +7422,29 @@ local
     val computed_set_applications = computed_applications marked_sets
     val computed_bag_applications = computed_applications marked_bags
     (* Keep lexical binder context separate from the supplied inventory. *)
-    fun bound_collection_application check_marked_results roots marked =
+    fun bound_collection_application check_marked_results roots marked
+        member =
       not (Redblackset.isEmpty marked) andalso
       SmtLib_CollectionApplicationAnalysis.has_bound_application_with
         collection_operations {check_marked_results=check_marked_results}
-        (fn term => Redblackset.member (marked, term)) roots
+        member roots
+    fun set_member tm = Redblackset.member (marked_sets, tm)
+    fun bound_set roots =
+      bound_collection_application false roots marked_sets set_member
     val cvc5 = case target of SOME {solver="cvc5",...} => true | _ => false
     val (choose_term_backends, term_backend_selection) =
       if cvc5 then new_term_backend_selection ()
       else uncached_term_backend_selection
     val {finite_set_term,finite_bag_term,...} = term_backend_selection
-    val refused_assumption = assumption_membership refused
+    val refused_indices = Redblackset.addList
+      (Redblackset.empty Int.compare, refused)
     val dropping = dropping_untranslatable ()
-    (* dropping, an assumption the solver preflight refused ([refused]),
-       with a bound function over a cvc5 collection, or with a card the
-       selected cvc5 array encoding lacks is left out of the translation *)
-    fun left_out backends tm =
-      refused_assumption tm orelse
-      (dropping andalso cvc5 andalso
-       (bound_collection_application false [tm] marked_sets orelse
-        bound_collection_application true [tm] marked_bags orelse
-        Option.isSome ((#card_refusal term_backend_selection) target backends
-          [tm])))
-    fun has_mixed_collection_argument subterms marked =
+    val indexed_assumptions = Lib.mapi (fn i => fn tm => (i, tm)) original_ts
+    (* One symbol may not use incompatible sorts in the same argument. *)
+    fun has_mixed_collection_argument subterms marked member =
       not (Redblackset.isEmpty marked) andalso
       SmtLib_CollectionApplicationAnalysis.has_mixed_argument_with
-        collection_operations Term.compare Lib.I
-        (fn term => Redblackset.member (marked, term)) (subterms ())
+        collection_operations Term.compare Lib.I member (subterms ())
     (* dropping, cvc5's refusal of a bound function over a collection is
        about the conclusion only; an assumption with one is left out *)
     val bound_roots = if dropping then [t] else roots
@@ -7421,19 +7452,39 @@ local
         {goal=goal,sets=set_terms,bags=bag_terms,
          computed_set=not (List.null computed_set_applications),
          computed_bag=not (List.null computed_bag_applications),
-         bound_set=fn () =>
-           bound_collection_application false bound_roots marked_sets,
-         bound_bag=fn () =>
-           bound_collection_application true bound_roots marked_bags,
+         bound_set=fn () => bound_set bound_roots,
+         bound_bag=Lib.K false,
          mixed_set=Lib.K false,mixed_bag=Lib.K false}
     val backends as {set_backend=backend,bag_backend} =
       choose_term_backends target selection
+    fun effective_bag tm =
+      Redblackset.member (marked_bags, tm) orelse
+      (bag_backend = CVC5NativeBag andalso is_parsed_bag_literal tm)
+    fun bound_bag roots =
+      bound_collection_application true roots marked_bags effective_bag
+    val _ =
+      if cvc5 andalso bound_bag bound_roots then
+        raise ERR "goal_to_SmtLib_aux_inner"
+          "higher-order cvc5 functions over Sets or Bags are unsupported"
+      else ()
+    val raw_bags =
+      if bag_backend = CVC5NativeBag then
+        bag_terms @ List.filter
+          (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm) subterms
+      else bag_terms
+    val raw_num_terms =
+      SmtLib_RawNumAnalysis.collect_terms raw_num_operations raw_bags roots
     val _ =
       case (#card_refusal term_backend_selection) target backends
              bound_roots of
         SOME message => raise ERR "goal_to_SmtLib_aux_inner" message
       | NONE => ()
-    val left_out = left_out backends
+    fun left_out (index, tm) =
+      Redblackset.member (refused_indices, index) orelse
+      (dropping andalso cvc5 andalso
+       (bound_set [tm] orelse bound_bag [tm] orelse
+        Option.isSome ((#card_refusal term_backend_selection) target backends
+          [tm])))
     val _ = current_set_backend () := backend
     val _ = current_set_terms () := marked_sets
     val _ = current_raw_num_terms () := Redblackset.addList (empty_marked_terms,
@@ -7443,7 +7494,7 @@ local
     val _ = current_bag_helpers () := []
     (* Finiteness is a semantic fact of cvc5's native finite collection
        models, including beneath Boolean connectives. *)
-    (* each assumption beside its rewriting *)
+    (* Each indexed source assumption beside its rewriting. *)
     val (pairs, t) =
       if backend = CVC5NativeSet orelse bag_backend = CVC5NativeBag then
         let
@@ -7495,24 +7546,25 @@ local
                 else Term.mk_abs (var,body')
               end
             else tm
-          val assumptions = List.filter (fn tm =>
+          val assumptions = List.filter (fn (_, tm) =>
             not (backend = CVC5NativeSet andalso
                  Option.isSome (finite_set_hypothesis tm)) andalso
             not (bag_backend = CVC5NativeBag andalso
-                 Option.isSome (finite_bag_hypothesis tm))) original_ts
+                 Option.isSome (finite_bag_hypothesis tm))) indexed_assumptions
         in
-          (List.map (fn tm => (tm, replace_finite tm)) assumptions,
-           replace_finite t)
+          (List.map (fn (index, tm) => (index, tm, replace_finite tm))
+             assumptions, replace_finite t)
         end
-      else (List.map (fn tm => (tm, tm)) original_ts, t)
-    val preflight = List.map (fn pair as (original, _) =>
-      (dropping andalso left_out original, pair)) pairs
+      else (List.map (fn (index, tm) => (index, tm, tm))
+              indexed_assumptions, t)
+    val preflight = List.map (fn (index, original, tm) =>
+      (dropping andalso left_out (index, original), (index, tm))) pairs
     fun sent_assumptions pairs =
       List.mapPartial (fn (excluded, (_, tm)) =>
         if excluded then NONE else SOME tm) pairs
     val ts =
       if dialect = Standard27 andalso dropping then sent_assumptions preflight
-      else List.map Lib.snd pairs
+      else List.map (fn (_, _, tm) => tm) pairs
     val (regime, regime_reason) = select_regime request (ts, t)
     val higher_standard = regime = HigherOrder Standard27
     fun contextual_head head =
@@ -7529,7 +7581,8 @@ local
           bag_backend = CVC5NativeBag) then
         CollectionApplications.contextual_signatures_with
           collection_operations Term.compare
-          {is_head=contextual_head, collection=collection} (t :: ts)
+          {is_head=contextual_head, collection=collection,
+           abstraction_children=parsed_bag_literal_children dialect} (t :: ts)
       else
         {signatures=empty_contextual_signatures, rejects=Lib.K false,
          other_applications=query_subterms}
@@ -7558,11 +7611,12 @@ local
         if List.exists Lib.fst checked then
           query_subterms (t :: sent_assumptions checked)
         else subterms)
-    fun mixed marked =
-      has_mixed_collection_argument (fn () => Susp.force mixed_subterms) marked
+    fun mixed marked member =
+      has_mixed_collection_argument (fn () => Susp.force mixed_subterms)
+        marked member
     val _ = check_mixed_collection_arguments target backends
-      {mixed_set=fn () => mixed marked_sets,
-       mixed_bag=fn () => mixed marked_bags}
+      {mixed_set=fn () => mixed marked_sets set_member,
+       mixed_bag=fn () => mixed marked_bags effective_bag}
     val tydict = Redblackmap.mkDict Type.compare
     val tmdict = Redblackmap.mkDict
       (Lib.pair_compare (Term.compare, Int.compare))
@@ -7581,7 +7635,7 @@ local
     (* Dropping, an assumption that fails to translate leaves the
        accumulator and the emission cells as they were before it.  No
        reachable input is known that changes a cell before failing. *)
-    fun translate_assumption ((acc, kept, dropped), (original, tm)) =
+    fun translate_assumption ((acc, kept, dropped), (index, tm)) =
       let
         val restorers = [
           save_cell (current_generated_forall_emissions ()),
@@ -7596,17 +7650,17 @@ local
         let val (acc', smtlib) = translate (acc, tm)
         in (acc', (tm, smtlib) :: kept, dropped) end
         handle Feedback.HOL_ERR _ =>
-                 (restore_cells restorers; (acc, kept, original :: dropped))
+                 (restore_cells restorers; (acc, kept, index :: dropped))
              | NestedTranslation _ =>
-                 (restore_cells restorers; (acc, kept, original :: dropped))
+                 (restore_cells restorers; (acc, kept, index :: dropped))
       end
     val (acc, ts, smtlibs, dropped) =
       if dropping then
         let
           val (acc, kept, dropped) =
-            List.foldl (fn ((excluded, pair as (original, _)),
+            List.foldl (fn ((excluded, pair as (index, _)),
                             state as (acc, kept, dropped)) =>
-                if excluded then (acc, kept, original :: dropped)
+                if excluded then (acc, kept, index :: dropped)
                 else translate_assumption (state, pair))
               ((tydict, tmdict), [], []) checked
           val (ts, smtlibs) = ListPair.unzip (List.rev kept)
@@ -9132,8 +9186,14 @@ in
       (goal as (assumptions, conclusion)) =
     if null dropped then goal
     else
-      (List.filter (not o assumption_membership dropped) assumptions,
-       conclusion)
+      let
+        val indices = Redblackset.addList (Redblackset.empty Int.compare,
+          dropped)
+        val sent = List.mapPartial Lib.I
+          (Lib.mapi (fn index => fn asm =>
+            if Redblackset.member (indices, index) then NONE else SOME asm)
+            assumptions)
+      in (sent, conclusion) end
 
   (* The immutable Task06 view, also used by bounded checked adapters. *)
   val replay_datatype_destructor_theorems = datatype_destructor_theorems
@@ -9344,7 +9404,8 @@ in
         val refused =
           if dropping_untranslatable () then
             (check (([], concl), inventory_of [concl]);
-             List.filter refuses asms)
+             List.mapPartial Lib.I (Lib.mapi (fn index => fn asm =>
+               if refuses asm then SOME index else NONE) asms))
           else (check (goal, inventory); [])
         val tail = outbound_query_tail string_output_operations get_proof
       in
@@ -9734,7 +9795,8 @@ local
       (not (native_set_term set) orelse
        (expand_native andalso
         not (List.all (finite_set_term finite_terms)
-          (collect_native_set_terms set [set])) andalso
+          (collect_native_set_terms (set_marker_operations Standard27)
+            set [set])) andalso
         not (has_set_complement tm)))
   in
     if same_const rator pred_setSyntax.in_tm then
