@@ -47,12 +47,18 @@ fun classified_on date classification note ids =
 
 val classified = classified_on "2026-08-28"
 
+(* src/HOL/List.thy:6453 @ f7e02b7e.  Isabelle's unification
+   discharges [sorted_iff_nth_mono]'s [linorder] constraint at [nat]
+   (instance at Nat.thy:388), and its simp then discharges [nth_map]'s
+   condition [length T - Suc i < length T] by linear arithmetic over the
+   atom [length T]. *)
 val transpose_column_lengths =
-  classified "transpose column lengths"
-    ("the residual is that the column lengths of a transpose "
-     ^ "decrease; it holds because the number of rows reaching an "
-     ^ "index falls as the index grows, which is an induction "
-     ^ "rather than a rewrite")
+  classified_on "2026-12-20" "transpose column lengths"
+    ("no step applies: the cited [source_sorted_iff_nth_mono] needs "
+     ^ "[WeakLinearOrder ($<= : num -> num -> bool)], and the ambient "
+     ^ "context carries no class instance; with one, the residual "
+     ^ "compares two entries of [MAP LENGTH T] whose EL_MAP condition "
+     ^ "the [iff] reading of [0 < LENGTH T] has turned into [T <> []]")
     ["list_L6453_sorted_transpose"]
 
 (* src/HOL/List.thy:8673 @ f7e02b7e.  Isabelle's simp takes both sides
