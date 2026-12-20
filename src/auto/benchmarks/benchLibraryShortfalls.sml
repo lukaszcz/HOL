@@ -171,18 +171,6 @@ val list_set_of_a_mapped_list =
      ^ "missing, 2026-12-17)")
     ["list_L3381_anon_L3381", "list_L3385_anon_L3385"]
 
-val numeral_against_Suc =
-  classified_on "2026-12-19" "numeral against Suc"
-    ("the successor is in both spellings -- [index + 1] in the cited "
-     ^ "fact and [SUC index] in the goal -- and neither is HOL4's "
-     ^ "normal form for the other, where Isabelle's arithmetic simp "
-     ^ "takes [1 + n] to [Suc n] and the two meet.  The fact's "
-     ^ "[rotate 1] meets the goal's [rotate1] through the ambient "
-     ^ "[rotate_Suc] and [rotate0], so what is left is "
-     ^ "[EL ((index + 1) MOD LENGTH xs) xs = EL (SUC index MOD LENGTH "
-     ^ "xs) xs] (engine gap E8, 2026-12-19)")
-    ["list_L5301_nth_rotate1"]
-
 (* src/HOL/List.thy:5441 @ f7e02b7e. *)
 val distinctness_through_a_mapped_set =
   classified_on "2026-12-17" "distinctness through a mapped set"
@@ -274,7 +262,6 @@ val execution : benchLib.shortfall list =
   the_codomain_the_source_predicate_has_not @
   a_search_per_forall_exists_hypothesis @
   list_set_of_a_mapped_list @
-  numeral_against_Suc @
   restatements @
   distinctness_through_a_mapped_set @
   map_sum_commuted_under_a_fact @
