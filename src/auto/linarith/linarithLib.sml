@@ -1308,7 +1308,22 @@ val (unguarded_cached_linarith, linarith_cache) =
   Cache.RCACHE {capacity = 2000, per_key_cap = 50}
     (linarith_vars, K true, cache_visible_procedure)
 
-fun clear_linarith_caches () = Cache.clear_cache linarith_cache
+(* Questions asked with no context theorem: the envelope's facts are
+   the whole of what the procedure reads, so the answer depends on the
+   envelope and the question alone.  The simplifier asks them in large
+   numbers -- every relation a rewrite's side condition or a subterm
+   puts before the reducer, each time it is met -- and asking the
+   result cache costs more than the cheap ones take to decide: it
+   re-reads every envelope fact for each question.  They are kept here
+   instead, by envelope and question, and cleared with the result
+   cache. *)
+type envelope = thm list * (thm list -> thm list)
+
+val context_free_results =
+  ref (NONE : (envelope * thm option Termtab.table * int) option)
+
+fun clear_linarith_caches () =
+  (context_free_results := NONE; Cache.clear_cache linarith_cache)
 
 (* The result cache is derived from the instance and injection
    registries and the ambient [arith_split] table exactly as the split
@@ -1472,10 +1487,53 @@ fun fixed_envelope facts =
 fun with_envelope (source_facts, extend) prove =
   Lib.rev_itlist PROVE_HYP source_facts (prove extend)
 
+(* A question with no context theorem is answered from
+   context_free_results when it has been asked under the same envelope,
+   and recorded there when it is first asked.  A recorded answer was
+   proved for an alpha-equivalent question, and is restated for this
+   one. *)
+val context_free_capacity = 4096
+
+fun context_free_question envelope tm =
+  let
+    val _ = discard_stale_results (Context.snapshot ())
+    val (table, size) =
+      case !context_free_results of
+          SOME (recorded, table, size) =>
+            if Portable.pointer_eq (recorded, envelope) then (table, size)
+            else (Termtab.empty, 0)
+        | NONE => (Termtab.empty, 0)
+    fun record answer =
+      context_free_results :=
+        SOME (envelope,
+              if size < context_free_capacity then
+                Termtab.update (tm, answer) table
+              else Termtab.make [(tm, answer)],
+              if size < context_free_capacity then size + 1 else 1)
+  in
+    case Termtab.lookup table tm of
+        SOME (SOME theorem) => Thm.TRANS (Thm.REFL tm) theorem
+      | SOME NONE => decline ""
+      | NONE =>
+          let
+            val answer =
+              SOME (with_envelope envelope
+                      (fn extend => cached_prove (extend []) tm))
+              handle Declined _ => NONE
+          in
+            record answer;
+            case answer of
+                SOME theorem => theorem
+              | NONE => decline ""
+          end
+  end
+
 (* The conversion and solver screen queries before calling this. *)
 fun cached_with_source source context tm =
-  with_envelope (source ())
-    (fn extend => cached_prove (extend context) tm)
+  if null context then context_free_question (source ()) tm
+  else
+    with_envelope (source ())
+      (fn extend => cached_prove (extend context) tm)
 
 (* The ladder of decide, climbed with a cache question per rung: a
    conversion must answer T or F, so a term the first rung leaves

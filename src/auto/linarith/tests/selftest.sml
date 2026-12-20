@@ -3458,6 +3458,33 @@ val _ =
                envelope_rounds * length envelope_facts * discharge_prims
          | _ => false)
 
+(* A question asked with no context theorem is decided by the table and
+   the question alone, so asking it again under the same table re-reads
+   none of the table's facts: a repeat costs what it costs with the
+   table empty.  The simplifier asks such questions of every relation a
+   rewrite's side condition puts before it. *)
+val _ =
+  check
+    ("a repeated context-free question pays nothing for the [arith] table",
+     fn () =>
+       let
+         val question =
+           num_leq public_x (numSyntax.mk_plus (public_x, public_y))
+         fun ask () = ignore (linarithLib.CACHED_LINARITH [] question)
+         fun repeat 0 = ()
+           | repeat rounds = (ask (); repeat (rounds - 1))
+         fun repeats named_thms =
+           with_arith_exports named_thms
+             (fn () =>
+               (linarithLib.clear_linarith_caches ();
+                ask ();
+                counted (fn () => repeat envelope_rounds)))
+       in
+         case (repeats [], repeats envelope_facts) of
+             (SOME bare, SOME loaded) => loaded = bare
+           | _ => false
+       end)
+
 (* Data the tactic layer derives from the registry and from the
    [arith_split] table is built once per state of them rather than once
    per call, so the failure to watch for is a stale rule that silently
