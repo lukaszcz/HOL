@@ -81,13 +81,15 @@ sig
   val dup_part : claset -> claset_part
   (* Whether this partition can generate lazy constructor clashes. *)
   val has_distinct_rules : claset_part -> bool
-  (* The term queries the static net, with every free variable
-     schematic; the record is the query for lazy constructor pairs: the
-     term, its genuine metas, and which type variables are schematic.
-     [checkpoint] runs before each unit of retrieval work; [derive] runs
-     once before each constructor pair not yet derived and cached in the
-     claset.  [unify_intro_candidates_measured] treats every free
-     variable and type variable as schematic. *)
+  (* The term queries the static net, with its genvars schematic and
+     every other free variable an opaque rigid term
+     ([clasetNet.unifyOpaqueMeasured]); the record is the query for lazy
+     constructor pairs: the term, its genuine metas, and which type
+     variables are schematic.  [checkpoint] runs before each unit of
+     retrieval work; [derive] runs once before each constructor pair not
+     yet derived and cached in the claset.
+     [unify_intro_candidates_measured] treats the term's genvars and every
+     type variable as schematic. *)
   val unify_elim_candidates_with :
     {checkpoint : unit -> unit, derive : unit -> unit} ->
     claset_part -> term ->

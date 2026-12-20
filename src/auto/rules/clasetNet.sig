@@ -16,6 +16,11 @@ sig
      so every checkpoint is safe.  The result has the same order as an
      ordinary query. *)
   val unifyFreesMeasured : (unit -> unit) -> term -> 'a net -> 'a list
+  (* The same, with the query's schematic variables those the predicate
+     accepts.  Every other free variable is an opaque rigid term: it
+     meets a pattern variable or any free variable of a pattern. *)
+  val unifyOpaqueMeasured :
+    (unit -> unit) -> (term -> bool) -> term -> 'a net -> 'a list
   val vfilter : ('a -> bool) -> 'a net -> 'a net
   val listItems : 'a net -> 'a list
 end

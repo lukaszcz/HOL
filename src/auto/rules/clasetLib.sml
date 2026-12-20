@@ -641,18 +641,25 @@ fun has_distinct_rules ((_, distinct) : claset_part) =
 fun unify_candidates checkpoint net tm =
   clasetNet.unifyFreesMeasured checkpoint tm net
 
+(* A tableau query spells each unknown as a genvar and each rigid atom --
+   a Skolem term, which is also what a goal's free variable becomes -- as
+   another variable, as Isabelle's blast keys a Skolem as a constant and a
+   Free as a Free.  Such an atom retrieves only the rules whose pattern
+   has a variable there. *)
+fun unify_unknowns checkpoint net tm =
+  clasetNet.unifyOpaqueMeasured checkpoint is_genvar tm net
+
 fun unify_intro_candidates_measured checkpoint
       (((inet, _), _) : claset_part) tm =
   candidate_order_measured checkpoint
-    (map #1 (unify_candidates checkpoint inet tm))
+    (map #1 (unify_unknowns checkpoint inet tm))
 
-(* The static net is queried with every free variable of [tm] schematic;
-   only lazy pair generation distinguishes the query's genuine metas from
-   rigid frees. *)
+(* Only lazy pair generation distinguishes the query's genuine metas from
+   its other unknowns. *)
 fun unify_elim_candidates_lazy (meter as {checkpoint, ...})
       (((_, enet), distinct) : claset_part) tm query =
   let
-    val static = map #1 (unify_candidates checkpoint enet tm)
+    val static = map #1 (unify_unknowns checkpoint enet tm)
     (* Declaration and constructor-pair indices are disjoint, so one sort
        suffices. Keep the first sort when comparisons are measured. *)
     val static =

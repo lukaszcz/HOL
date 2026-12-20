@@ -963,6 +963,13 @@ fun query_skeleton_measured checkpoint measured normalize need_distinct_query
                     if type_of result = expected then result
                     else genvar expected
                   end
+              (* A Skolem term, which a goal's free variable also
+                 becomes, and a free variable are rigid: the unifier
+                 meets them only with themselves or an unknown, so the
+                 net is asked for a rigid term there
+                 ([clasetLib.unify_intro_candidates_measured]). *)
+              | (Fvar name, []) => mk_var (name, expected)
+              | (Skolem (name, _), []) => mk_var (name, expected)
               | (head, _) =>
                   (* A measured query polls while walking to the head. *)
                   unknown track expected term
@@ -1348,8 +1355,13 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
               in
                 {rules = copies, copy_plan = copy_plan}
               end
-          (* The primary key is stable across variable assignments. *)
-          val _ = insert_entry cache primary safe vars formula templates
+          (* The primary key is stable across variable assignments.  A
+             formula no rule applies to is not kept: the net answers for
+             it at once, and the literals a branch accumulates would
+             otherwise fill the buckets every lookup scans. *)
+          val _ =
+            if null rules then ()
+            else insert_entry cache primary safe vars formula templates
         in
           rules
         end

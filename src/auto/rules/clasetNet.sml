@@ -238,7 +238,13 @@ fun match tm net =
     walk [(tm, [])] net []
   end
 
-fun unify_with checkpoint measured schematic q net =
+(* [opaque] says what a free variable the query does not take as schematic
+   stands for.  Ordinarily it is itself, and meets only a pattern variable
+   or a pattern's free variable of its name.  An opaque one is a rigid
+   term the query cannot name, such as a tableau's Skolem for a goal's free
+   variable, and meets a pattern variable or any pattern free variable:
+   the pattern's may be the very one the Skolem stands for. *)
+fun unify_with checkpoint measured schematic opaque q net =
   let
     fun concat_map f items = concatMapMeasured checkpoint f items
     fun bound tm bvars = existsMeasured checkpoint (aconv tm) bvars
@@ -288,6 +294,15 @@ fun unify_with checkpoint measured schematic q net =
           if measured then
             concat_map (fn child => walk rest child []) (skip_one_m node)
           else skip_unmeasured (walk rest) 1 node suffix
+        else if opaque andalso is_var tm andalso not (bound tm bvars) then
+          List.foldr
+            (fn ((label, child), sofar) =>
+              (checkpoint ();
+               case label of
+                   V => walk rest child sofar
+                 | Fvar _ => walk rest child sofar
+                 | _ => sofar))
+            suffix (case node of NODE (_, edges) => edges)
         else if measured then
           follow_measured checkpoint walk (tm, bvars) rest node suffix
         else
@@ -298,13 +313,20 @@ fun unify_with checkpoint measured schematic q net =
   end
 
 fun unify {q, qvars} net =
-  unify_with no_checkpoint false (fn v => HOLset.member (qvars, v)) q net
+  unify_with no_checkpoint false (fn v => HOLset.member (qvars, v)) false
+    q net
 
 (* Eta contraction adds no free variables and the walk already excludes
    opened binders before testing whether a variable is schematic. *)
-fun unifyFreesMeasured checkpoint q net =
+fun measured_unify checkpoint schematic opaque q net =
   unify_with checkpoint
-    (not (Portable.pointer_eq (checkpoint, no_checkpoint))) (K true) q net
+    (not (Portable.pointer_eq (checkpoint, no_checkpoint))) schematic opaque
+    q net
+
+fun unifyFreesMeasured checkpoint = measured_unify checkpoint (K true) false
+
+fun unifyOpaqueMeasured checkpoint schematic =
+  measured_unify checkpoint schematic true
 
 fun vfilter pred net =
   let

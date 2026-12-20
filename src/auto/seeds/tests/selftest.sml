@@ -776,6 +776,37 @@ val _ =
          [([], ``(left : 'a set) UNION right = {} ==> left = {}``),
           ([], ``(left : 'a set) INTER right = left ==> left SUBSET right``)])
 
+(* The subgoal of src/HOL/Set.thy:785 [subset_insert_iff] @ f7e02b7e
+   that auto hands its tableau.  Isabelle's Blast.depth_tac 4 reports
+   "Closed: 39 tried: 31" on it, and blast_tac, deepening from 0, closes
+   it at depth 1 with "Closed: 4 tried: 3": its first instance of
+   [subsetCE] is the wrong member.  The memberships on the branch are
+   literals, since no rule's major premise meets a membership in a set
+   the goal fixes; were they deferred for such a rule, the right member
+   would be the only literal and the search would differ. *)
+val _ =
+  check
+    ("a membership search explores the branches Isabelle explores",
+     fn () =>
+       let
+         val goal =
+           ([``~((x:'a) IN B)``, ``(x:'a) IN A``,
+             ``(A DIFF {y}) SUBSET (B:'a set)``, ``(y:'a) IN A``],
+            ``(x:'a) = y``)
+         fun counts depth =
+           let
+             val statistics =
+               #statistics
+                 (blastSearch.searchGoalForReplay (Context.snapshot ())
+                    (searchBudget.unbounded ()) (clasetLib.the_claset ())
+                    depth goal (fn proof => proof))
+           in
+             (#branches_created statistics, #branches_closed statistics)
+           end
+       in
+         counts 4 = (31, 39) andalso counts 1 = (3, 4)
+       end)
+
 (* src/HOL/Set.thy:598-601 @ f7e02b7e.  Neither goal is a corpus entry.
    Isabelle states UNIV_I as [simp] and declares the classical half on a
    line of its own as an unsafe [intro] -- "unsafe makes it less likely

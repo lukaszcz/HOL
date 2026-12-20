@@ -2044,7 +2044,7 @@ val _ =
 
 val _ =
   test
-    ("measured candidate FVL preserves a free variable beside its shadow",
+    ("measured candidate lookup keeps an unknown beside a binder",
      fn () =>
        let
          val rigid =
@@ -2052,8 +2052,10 @@ val _ =
          val rule = ASSUME rigid
          val cs = add_intros [("rigid", rule)] empty_cs
          val query =
-           ``(P : bool -> (bool -> bool) -> bool) (x : bool)
-               (\x : bool. x)``
+           mk_comb
+             (mk_comb (``P : bool -> (bool -> bool) -> bool``,
+                       genvar bool),
+              ``\x : bool. x``)
          val ordinary = unify_intro_candidates (unsafe_part cs) query
          val polls = ref 0
          val measured =
@@ -2062,6 +2064,23 @@ val _ =
        in
          !polls > 0 andalso has_thm rule ordinary andalso
          same_candidates ordinary measured
+       end)
+
+(* A tableau asks for a rigid term where its goal has a free variable or
+   a Skolem: only a rule whose pattern has a variable there can unify with
+   it. *)
+val _ =
+  test
+    ("candidate lookup keeps a query's named variable rigid",
+     fn () =>
+       let
+         val rule = arithmeticTheory.EVEN_DOUBLE
+         val cs = add_intros [("even_double", rule)] empty_cs
+         fun found query =
+           has_thm rule (unify_intro_candidates (unsafe_part cs) query)
+       in
+         not (found ``EVEN (m : num)``) andalso
+         found (mk_comb (``EVEN``, genvar ``:num``))
        end)
 
 fun rule_entries index kind (th, swapped) =
@@ -2286,7 +2305,7 @@ val _ =
          val cs' =
            List.foldl (fn (name, acc) => remove_rule name acc) cs
              ["truthI", "falseE", "andIS", "orES", "andI", "orE"]
-         val variable = ``z : bool``
+         val variable = genvar bool
          fun has_intro part =
            not (List.null (unify_intro_candidates part variable))
          fun has_elim part =
@@ -3009,9 +3028,15 @@ val _ =
          val matched = actual false globals
          val unified = actual true globals
          val eager_inspections = ref 0
+         (* The classical engine's static lookup takes every free variable
+            as unknown, which a tableau query spells as a genvar. *)
+         fun unknowns q =
+           Term.subst
+             (map (fn v => v |-> genvar (type_of v)) (free_vars q)) q
+         fun unify_intros part q = unify_intro_candidates part (unknowns q)
          fun unify_elims part q =
            (eager_inspections := !eager_inspections + 1;
-            unify_elim_candidates_with unmetered part q
+            unify_elim_candidates_with unmetered part (unknowns q)
               {q = q, qvars = qvars q, flexible_type = K true})
          val no_distinct = actual true without_distinct
        in
@@ -3019,10 +3044,10 @@ val _ =
            (expected match_intro_candidates match_elim_candidates globals)
          andalso
          same_candidates unified
-           (expected unify_intro_candidates unify_elims globals)
+           (expected unify_intros unify_elims globals)
          andalso
          same_candidates no_distinct
-           (expected unify_intro_candidates unify_elims without_distinct)
+           (expected unify_intros unify_elims without_distinct)
          andalso !eager_inspections = 10 andalso
          (case !inspected of [q] => aconv q equality | _ => false)
        end)

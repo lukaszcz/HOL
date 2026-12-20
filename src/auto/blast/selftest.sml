@@ -1328,7 +1328,20 @@ val _ =
          val cache = blastRule.newCache traceUtil.silent
          val oracle = ref ([] : reference_cache_entry list)
          val next_marker = ref 0
-         val empty = clasetLib.empty_cs
+         (* A formula no rule applies to is not cached, so every formula
+            here needs one: an elimination whose major premise is a bare
+            variable applies to all but a variable. *)
+         val any = mk_var ("cache_any", bool)
+         val result = mk_var ("cache_result", bool)
+         val universal =
+           GENL [any, result]
+             (DISCH any (DISCH ``T ==> ^result``
+                (MP (ASSUME ``T ==> ^result``) boolTheory.TRUTH)))
+         val claset =
+           clasetLib.add_selims [("cache_any_safe", universal)]
+             (clasetLib.add_rules
+                {kind = clasetRules.Elim, safe = false, prio = NONE}
+                [("cache_any_unsafe", universal)] clasetLib.empty_cs)
          val first_var = ref NONE
          val second_var = ref NONE
          val head_var = ref NONE
@@ -1353,21 +1366,21 @@ val _ =
              val hits_before = blastRule.hitCount cache
              val rules =
                if safe then
-                 blastRule.safeRules cache empty vars formula
-               else blastRule.unsafeRules cache empty vars formula
+                 blastRule.safeRules cache claset vars formula
+               else blastRule.unsafeRules cache claset vars formula
              val after = blastRule.hitCount cache
              val actual_hit = after = hits_before + 1
              val expected_hit = Option.isSome expected
              val marker = !next_marker
              val _ =
-               if expected_hit then ()
+               if expected_hit orelse null rules then ()
                else
                  (next_marker := marker + 1;
                   oracle :=
                     {formula = formula, safe = safe, vars = vars,
                      marker = marker} :: !oracle)
            in
-             null rules andalso actual_hit = expected_hit
+             actual_hit = expected_hit
            end
 
          fun random 0 _ = true
@@ -1447,55 +1460,70 @@ val _ =
        let
          val head = Const ({Thy = "bool", Name = "/\\"}, [])
          val truth = Const ({Thy = "bool", Name = "T"}, [])
-         val concrete = mkGoal ((head $ truth) $ truth)
+         val body = (head $ truth) $ truth
+         val concrete = mkGoal body
+         (* Only a formula some rule applies to is cached, so the
+            variable's lookups go to a claset of their own: which entry
+            a lookup reaches shows in the rule it returns. *)
          val cs =
            add_sintros
              [("cache_var_head", boolTheory.AND_INTRO_THM)]
              clasetLib.empty_cs
+         val truth_cs =
+           add_sintros [("cache_var_truth", boolTheory.TRUTH)]
+             clasetLib.empty_cs
+         fun from theorem rules =
+           case rules of
+               [{origin = blastRule.Stored {theorem = stored, ...}, ...} :
+                blastRule.tableau_rule] =>
+                 Term.aconv (Thm.concl stored) (Thm.concl theorem)
+             | _ => false
+         val conjunction = from boolTheory.AND_INTRO_THM
+         val truth_rule = from boolTheory.TRUTH
 
          val newest_cache = blastRule.newCache traceUtil.silent
          val newest_var = ref NONE
          val concrete_rules =
            blastRule.safeRules newest_cache cs [newest_var] concrete
          val variable_rules =
-           blastRule.safeRules newest_cache clasetLib.empty_cs
-             [newest_var] (Var newest_var)
+           blastRule.safeRules newest_cache truth_cs
+             [newest_var] (mkGoal (Var newest_var))
          val newest_bound =
-           unify (newState ()) ([], Var newest_var, concrete)
+           unify (newState ()) ([], Var newest_var, body)
          val newest_selected =
            blastRule.safeRules newest_cache cs [newest_var] concrete
 
          val concrete_cache = blastRule.newCache traceUtil.silent
          val concrete_var = ref NONE
          val earlier_variable =
-           blastRule.safeRules concrete_cache clasetLib.empty_cs
-             [concrete_var] (Var concrete_var)
+           blastRule.safeRules concrete_cache truth_cs
+             [concrete_var] (mkGoal (Var concrete_var))
          val later_concrete =
            blastRule.safeRules concrete_cache cs [concrete_var] concrete
          val concrete_bound =
-           unify (newState ()) ([], Var concrete_var, concrete)
+           unify (newState ()) ([], Var concrete_var, body)
          val concrete_selected =
-           blastRule.safeRules concrete_cache clasetLib.empty_cs
-             [concrete_var] (Var concrete_var)
+           blastRule.safeRules concrete_cache truth_cs
+             [concrete_var] (mkGoal (Var concrete_var))
 
          val resolved_cache = blastRule.newCache traceUtil.silent
          val resolved_var = ref NONE
          val resolved_stored =
            blastRule.safeRules resolved_cache cs [resolved_var] concrete
          val resolved_bound =
-           unify (newState ()) ([], Var resolved_var, concrete)
+           unify (newState ()) ([], Var resolved_var, body)
          val resolved_selected =
-           blastRule.safeRules resolved_cache clasetLib.empty_cs
-             [resolved_var] (Var resolved_var)
+           blastRule.safeRules resolved_cache truth_cs
+             [resolved_var] (mkGoal (Var resolved_var))
        in
-         length concrete_rules = 1 andalso null variable_rules andalso
-         newest_bound andalso null newest_selected andalso
+         conjunction concrete_rules andalso truth_rule variable_rules andalso
+         newest_bound andalso truth_rule newest_selected andalso
          blastRule.hitCount newest_cache = 1 andalso
-         null earlier_variable andalso length later_concrete = 1 andalso
-         concrete_bound andalso length concrete_selected = 1 andalso
+         truth_rule earlier_variable andalso conjunction later_concrete andalso
+         concrete_bound andalso conjunction concrete_selected andalso
          blastRule.hitCount concrete_cache = 1 andalso
-         length resolved_stored = 1 andalso resolved_bound andalso
-         length resolved_selected = 1 andalso
+         conjunction resolved_stored andalso resolved_bound andalso
+         conjunction resolved_selected andalso
          blastRule.hitCount resolved_cache = 1
        end)
 
@@ -1506,7 +1534,9 @@ val _ =
        let
          val p = mk_var ("cache_search_p", bool)
          val q = mk_var ("cache_search_q", bool)
-         val goal = ([p, p], q)
+         val r = mk_var ("cache_search_r", bool)
+         val pq = mk_conj (p, q)
+         val goal = ([pq, pq], r)
          val claset = clasetLib.the_claset ()
          fun run () =
            #statistics
@@ -2489,6 +2519,19 @@ val _ =
          val p = mk_var ("cache_goal_p", bool)
          val body = blastRule.fromGoalTerm (mk_imp (p, p))
          val rigid = mkGoal body
+         (* Only a formula some rule applies to is cached.  The goal
+            variable meets TRUTH, the implication only its pseudo-rule,
+            and a bare variable nothing, so the rule a lookup returns
+            shows which entry it reached. *)
+         val truth_cs =
+           add_sintros [("cache_goal_truth", boolTheory.TRUTH)]
+             clasetLib.empty_cs
+         fun reached rules =
+           case rules of
+               [{origin = blastRule.ImpIntro, ...} : blastRule.tableau_rule] =>
+                 SOME true
+             | [{origin = blastRule.Stored _, ...}] => SOME false
+             | _ => NONE
          fun check acquire order =
            let
              val head = ref NONE
@@ -2496,23 +2539,28 @@ val _ =
              val variable_head = mkGoal (Var head)
              val variable_root = Var root
              val cache = blastRule.newCache traceUtil.silent
-             fun lookup formula = acquire cache clasetLib.empty_cs [] formula
+             fun lookup formula = acquire cache truth_cs [] formula
              val inputs = order (rigid, variable_head, variable_root)
              val _ = List.app (ignore o lookup) inputs
-             val rigid_newest = aconv (hd (rev inputs), rigid)
+             val rigid_newest =
+               aconv
+                 (hd (List.filter
+                        (fn f => not (aconv (f, variable_root)))
+                        (rev inputs)),
+                  rigid)
              val _ = head := SOME body
              val _ = root := SOME rigid
              val agrees =
                List.all
-                 (fn formula => (not (null (lookup formula))) = rigid_newest)
+                 (fn formula => reached (lookup formula) = SOME rigid_newest)
                  [rigid, variable_head, variable_root]
              val _ = root := NONE
              val _ = head := NONE
            in
-             agrees andalso not (null (lookup rigid)) andalso
-             null (lookup variable_head) andalso
+             agrees andalso reached (lookup rigid) = SOME true andalso
+             reached (lookup variable_head) = SOME false andalso
              null (lookup variable_root) andalso
-             blastRule.hitCount cache = 6
+             blastRule.hitCount cache = 5
            end
          val orders =
            [fn (rigid, head, root) => [head, root, rigid],
@@ -3528,9 +3576,8 @@ val _ =
            (clasetLib.the_claset ()) 0 goal of
              SOME (proof, ([], validation)) =>
                selector_view proof =
-                 ["defer", "safe:2", "safe:3", "contr:1:2",
-                  "contr:3:1", "safe:3", "safe:4", "contr:1:3",
-                  "contr:4:1", "contr:3:1"] andalso
+                 ["safe:1", "safe:2", "contr:1:2", "assume:1", "safe:2",
+                  "safe:3", "contr:1:3", "assume:1", "assume:1"] andalso
                #branches_created proof > 1 andalso
                (ignore (validation []); true)
            | _ => false
