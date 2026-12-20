@@ -4091,6 +4091,21 @@ val _ = block (fn () =>
          "(step @p5 (= (+ v0 1) " ^ product_text ^ ") :rule symm :premises (@p4))" ^
          "(step @p6 false :rule contra :premises (@p5 @p3))")
     val _ = List.app neutral ["@p1 @p2", "@p2 @p1"]
+    (* Both middle pairings are provable, but the original shared route
+       chooses S = (if x < 0 then S else S), preserving the P endpoint. *)
+    val conditional = boolSyntax.mk_cond
+      (intSyntax.mk_less (x, intSyntax.zero_tm), sum, sum)
+    val conditional_text =
+      "(ite (< v0 0) " ^ sum_text ^ " " ^ sum_text ^ ")"
+    val _ = check [boolSyntax.mk_eq (x, sum),
+                   boolSyntax.mk_eq (product, conditional)]
+      (boolSyntax.mk_eq (product, x))
+      ("(assume @p1 (= v0 " ^ sum_text ^ "))" ^
+       "(assume @p2 (= " ^ product_text ^ " " ^ conditional_text ^ "))" ^
+       "(assume @p3 (not (= " ^ product_text ^ " v0)))" ^
+       "(step @p4 :rule trans :premises (@p1 @p2))" ^
+       "(step @p5 (= " ^ product_text ^ " v0) :rule symm :premises (@p4))" ^
+       "(step @p6 false :rule contra :premises (@p5 @p3))")
     val _ = (aci ``(x:int) + 1 = x`` "(= (+ v0 1) v0)";
              die "accepted false arithmetic equality")
       handle Feedback.HOL_ERR _ => ()
