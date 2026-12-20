@@ -783,6 +783,26 @@ val waivers : waiver list =
       "(checked in Isabelle2025-2 by [simp add: nth_list_update del: " ^
       "nth_list_update_eq], .agent-files/evidence/parity-2026-12-16/" ^
       "W5a/isa2/W5aIsa6.thy)"},
+   {id = "list_L2015_nth_list_update_eq",
+    claim =
+      recognised "listAutoSeed$EL_LUPDATE_AUTO" "SIMP_TAC bool_ss"
+        Seeded,
+    date = "2026-12-20",
+    reason =
+      "the seed's copy of EL_LUPDATE, HOL4's [nth_list_update] " ^
+      "(List.thy:2011 @ f7e02b7e), which List.thy:2015 @ f7e02b7e " ^
+      "cites in [by (simp add: nth_list_update)]; the source proof " ^
+      "is this one rewrite (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W5a/isa2/W5aIsa6.thy)"},
+   {id = "list_L2015_nth_list_update_eq",
+    claim = recognised "list$EL_LUPDATE" "SIMP_TAC bool_ss" Seeded,
+    date = "2026-12-20",
+    reason =
+      "EL_LUPDATE as the seed declares it, HOL4's [nth_list_update] " ^
+      "(List.thy:2011 @ f7e02b7e), which List.thy:2015 @ f7e02b7e " ^
+      "cites in [by (simp add: nth_list_update)]; the source proof " ^
+      "is this one rewrite (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W5a/isa2/W5aIsa6.thy)"},
    {id = "product_type_L976_pair_in_swap_image",
     claim = NoSearchWork,
     date = "2026-12-20",
