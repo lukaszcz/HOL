@@ -1015,6 +1015,24 @@ val _ =
 
 val _ =
   check
+    ("conditional witnesses come from the conjuncts of a context theorem",
+     fn () =>
+       let
+         val condition = ``?n:num. witness_p n /\ witness_q n``
+         val assumption =
+           ``witness_p (3:num) /\ witness_q (3:num) /\ witness_r``
+         val result =
+           clasimpLib.witness_subgoaler
+             {stack = [], context_thms = [Thm.ASSUME assumption],
+              recurse = Thm.REFL} condition
+       in
+         Term.aconv (Thm.concl result)
+           (boolSyntax.mk_eq (condition, boolSyntax.T)) andalso
+         List.all (Term.aconv assumption) (Thm.hyp result)
+       end)
+
+val _ =
+  check
     ("eta-short applications alone do not trigger witness matching",
      fn () =>
        let

@@ -133,6 +133,14 @@ fun witness_subgoaler_with_charge charge : Traverse.subgoaler =
             (Term.FVL [pulled] Term.empty_tmset,
              HOLset.fromList Term.compare vars)
         val fixed_types = Term.type_vars_in_term pulled
+        (* Isabelle's simplifier makes a rule of each conjunct of an
+           assumption, and its solver resolves a condition with any of
+           them; a conjunction is matched whole and by its conjuncts. *)
+        val context_thms = List.concat (map
+          (fn theorem =>
+             if boolSyntax.is_conj (Thm.concl theorem) then
+               theorem :: Drule.CONJUNCTS theorem
+             else [theorem]) context_thms)
         val assumptions = map Thm.concl context_thms
         fun attempt conditions =
           witnesses assumptions fixed fixed_types conditions
