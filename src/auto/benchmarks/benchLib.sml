@@ -2101,7 +2101,7 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
                        (simps @ controls_for_simp)),
                   Tactical.ORELSE (predicate_abstraction_tac, automatic))))
       end
-  | tactic_for simpset goal Blast handed args _ exclusions =
+  | tactic_for _ goal Blast handed args _ exclusions =
       (fn state as (assumptions, _) =>
       let
         (* Neither the pass nor the normaliser of the facts reads an
@@ -2152,8 +2152,19 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
                (accept_supplied,
                 Tactical.THEN (Tactic.EQ_TAC, accept_supplied)))
         val controls_for_simp = simp_controls goal exclusions
+        (* The pass is a form pass and not a simplification: the
+           rewrites the method unfolds with, and set formers read as the
+           predicates they are -- a membership in an abstraction, which
+           the set-equality step writes, and a set comprehension over a
+           variable, which unfolding a definition stated as one leaves
+           and which Isabelle's mem_Collect_eq [iff] takes apart.  The
+           search reads a membership in an abstraction the same way
+           wherever an instantiation creates one. *)
+        fun form_rewrites rewrites =
+          pred_setTheory.GSPEC_ETA :: pred_setTheory.IN_ABS ::
+          sorts @ rewrites @ controls_for_simp
         val simplify =
-          simpLib.SIMP_TAC simpset (sorts @ simps @ controls_for_simp)
+          simpLib.SIMP_TAC boolSimps.bool_ss (form_rewrites simps)
         (* Isabelle's [blast] never simplifies, so the pass below is
            the [unfolding] the method asked for and nothing else: it
            runs unconditionally exactly where there is a rewrite to run
@@ -2196,8 +2207,8 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
             (Conv.THENC
               (Conv.TRY_CONV
                  (Conv.ONCE_DEPTH_CONV set_eq_conv),
-               simpLib.SIMP_CONV simpset
-                 (sorts @ rewrites @ controls_for_simp)))
+               simpLib.SIMP_CONV boolSimps.bool_ss
+                 (form_rewrites rewrites)))
         fun normalised_by conversion theorem =
           case Lib.total (Conv.CONV_RULE conversion) theorem of
               SOME normalised => normalised
@@ -2647,6 +2658,7 @@ fun run_goal_with_timing {now, prepare} budget recipe
             preparation = Time.zeroTime}
 
 fun uses_simpset Safe = false
+  | uses_simpset Blast = false
   | uses_simpset Clarify = false
   | uses_simpset Metis = false
   | uses_simpset Linarith = false

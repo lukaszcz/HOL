@@ -1599,17 +1599,19 @@ val _ =
                 withheld_definition_goal))
        end)
 
-(* Isabelle's [blast] never simplifies, so the harness simplifies a
-   blast goal for the [unfolding] the method asked for and for nothing
+(* Isabelle's [blast] never simplifies, so the harness rewrites a blast
+   goal with the [unfolding] the method asked for and with nothing
    else.  The goal below is one the simpset closes and the tableau does
-   not, which is what makes the last two rows mean anything: the
-   recipe must leave it open when what it carries is a classical rule
-   -- and the ambient claset is a classical rule every blast goal
-   carries -- and must still close it when what it carries is the
-   rewrite an [unfolding] resolves to.  The first two rows keep the
-   others honest: a tableau that closed the goal itself, or a simpset
-   that did not, would let them pass. *)
-val blast_gate_goal = ``LENGTH [bench_gate_a; bench_gate_b; bench_gate_c] = 3``
+   not, and unfolded it states the same term on both sides, which is
+   what makes the last two rows mean anything: the recipe must leave it
+   open when what it carries is a classical rule -- and the ambient
+   claset is a classical rule every blast goal carries -- and must
+   still close it when what it carries is the rewrite an [unfolding]
+   resolves to.  The first two rows keep the others honest: a tableau
+   that closed the goal itself, or a simpset that did not, would let
+   them pass. *)
+val blast_gate_goal =
+  ``LENGTH [bench_gate_a; bench_gate_b; bench_gate_c] = SUC (SUC (SUC 0))``
 
 val blast_gate_rule =
   benchLib.DestAdd
