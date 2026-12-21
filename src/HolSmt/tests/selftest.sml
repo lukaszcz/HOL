@@ -5277,6 +5277,9 @@ val _ = block (fn () =>
       ([``let (a,b) = (x:int,y:int)
           in (P:int -> int -> bool) (FST (a,b)) (SND (a,b))``],
        ``(P:int -> int -> bool) (FST (x:int,y:int)) (SND (x,y))``)
+    val computed_projection =
+      ([``(P:int -> int -> bool) (FST (p:int#int)) (SND p)``],
+       ``let (a,b) = (p:int#int) in P a b``)
     val guard = ``(i:int) < j``
     val goal = ``(i:int) <= j``
     val member = ``BAG_IN (x:int) (b:int -> num)``
@@ -5419,6 +5422,23 @@ val _ = block (fn () =>
       if List.all (fn fragment => String.isSubstring fragment
         (String.concat query)) fragments then check label input hyps result
       else die "wrong scoped collection representation"
+    fun check_shared_sorts ordinary_sort check label input hyps
+        (result as (translation,_)) =
+      let
+        val (types, _) = SmtLib.translation_dicts translation
+        val num_sort = Redblackmap.find (types, numSyntax.num)
+        val records = SmtLib.translation_records translation
+        fun has_sort (term,sort) =
+          List.exists (fn SmtLib.TermDeclaration
+              {hol_term,arity,range_sort,...} =>
+                arity = 0 andalso hol_term ~~ term andalso range_sort = sort
+              | _ => false) records
+      in
+        if has_sort (``bag:int -> num``,"(Array Int Int)") andalso
+           has_sort (``ordinary:int -> num``,ordinary_sort num_sort)
+        then check label input hyps result
+        else die "wrong shared LET operand sorts"
+      end
     fun rename_callback names premise =
       let
         fun rename [] tm = tm
@@ -5490,6 +5510,8 @@ val _ = block (fn () =>
          ("parallel paired LET returning a lambda",
           parallel_lambda, #1 parallel_lambda),
          ("paired LET with tuple projections", projected, #1 projected),
+         ("computed paired LET with explicit projections",
+          computed_projection, #1 computed_projection),
          ("paired LET with a bag",
           (native @ [lexical], ``let (k,v) = (b:int -> num, 1:num)
                                   in BAG_IN (x:int) k``), [member]),
@@ -5504,7 +5526,9 @@ val _ = block (fn () =>
         (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
           (SOME (Z3.version_string ()))) z3_check
         [("parallel paired LET", parallel, #1 parallel),
-         ("paired LET with tuple projections", projected, #1 projected)];
+         ("paired LET with tuple projections", projected, #1 projected),
+         ("computed paired LET with explicit projections",
+          computed_projection, #1 computed_projection)];
     if not (CVC.is_configured ()) then () else
       check_prefixes "cvc5" CVC.goal_to_SmtLib_with_get_proof_translation
         cvc_check;
@@ -5516,8 +5540,8 @@ val _ = block (fn () =>
       let val translate = CVC.goal_to_SmtLib_with_get_proof_translation in
         compare_cases "cvc5" translate cvc_check collisions;
         compare_cases "cvc5" translate
-          (check_fragments ["(declare-const v4 (Array Int Int))",
-            "(declare-const v5 (-> Int t0))"] cvc_check) [cvc_shared]
+          (check_shared_sorts (fn ty => "(-> Int " ^ ty ^ ")") cvc_check)
+          [cvc_shared]
       end;
     if not (Z3.is_configured ()) then () else
       let
@@ -5527,12 +5551,26 @@ val _ = block (fn () =>
       in
         compare_cases "Z3" translate z3_check (collisions @ callbacks);
         compare_cases "Z3" translate
-          (check_fragments ["(declare-fun v4 () (Array Int Int))",
-            "(declare-fun v6 () (Array Int t0))"] z3_check) [z3_shared];
+          (check_shared_sorts (fn ty => "(Array Int " ^ ty ^ ")") z3_check)
+          [z3_shared];
         compare_cases "Z3" translate
           (check_fragments ["(seq.mapi (lambda ((b0 Int) (b1 (Array Int Int)))"]
             z3_check) [genuine_callback]
       end;
+    run_test (fn () =>
+      let
+        val _ = testutils.tprint "Residual analysis declines oversized binder"
+        val leaf = ``(P:int -> bool) (x:int)``
+        val node = Lib.funpow 20
+          (fn body => boolSyntax.mk_conj (body,body)) leaf
+        val goal = ([],boolSyntax.mk_forall (``x:int``,node))
+        fun declines (preserve,dialect) =
+          null (SmtLib.residual_num_thms preserve dialect goal)
+      in
+        if List.all declines
+             [(false,SmtLib.Z3LambdaArray),(true,SmtLib.Standard27)]
+        then testutils.OK () else die "unexpected residual facts"
+      end);
     List.app (fn (solver,simp) =>
       List.app (fn (name,premise) => run_test (fn () =>
         let

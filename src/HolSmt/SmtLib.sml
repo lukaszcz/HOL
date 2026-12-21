@@ -1439,16 +1439,7 @@ local
       fun split_pair value =
         case Lib.total pairSyntax.dest_pair value of
           SOME components => components
-        | NONE =>
-            let
-              val (left_ty,right_ty) =
-                pairSyntax.dest_prod (Term.type_of value)
-              val left = Term.genvar left_ty
-              val right = Term.genvar right_ty
-              fun select variable =
-                pairSyntax.mk_pair_case {pairtm = value,
-                  ftm = Term.list_mk_abs ([left,right],variable)}
-            in (select left,select right) end
+        | NONE => (pairSyntax.mk_fst value, pairSyntax.mk_snd value)
       fun flatten ((pattern,value), bindings) =
         if Term.is_var pattern then (pattern,value) :: bindings
         else
@@ -4381,10 +4372,16 @@ local
                          scrutinee : Term.term}
     | ParserTester of {constructor : Term.term, scrutinee : Term.term}
 
-  (* These are exactly the HOL terms installed in the parser dictionary for
-     SMT datatype selectors and testers.  Recognizing them centrally makes
-     them fixed points of both preprocessing and outbound translation. *)
+  (* Native selectors include FST and SND as well as the case expressions
+     installed in the parser dictionary. *)
   fun parser_datatype_case tm =
+    if Term.is_comb tm andalso
+       (same_const pairSyntax.fst_tm (Term.rator tm) orelse
+        same_const pairSyntax.snd_tm (Term.rator tm))
+    then SOME (ParserSelector {constructor = pairSyntax.comma_tm,
+      selector_index = if pairSyntax.is_fst tm then 0 else 1,
+      scrutinee = Term.rand tm})
+    else
     let
       val (_, scrutinee, clauses) = TypeBase.dest_case tm
       val ty = Term.type_of scrutinee
@@ -10490,6 +10487,10 @@ end
                 opaque = opaque_application, bag_count = bag_count,
                 string_to_smt = HOL_STRING_TO_SMT_CONV} scoped_goal)
         end
+      handle failure as Feedback.HOL_ERR error =>
+        if SmtResource.is_limit error andalso
+           Feedback.top_function_of error = "term_children" then []
+        else raise failure
   end
 
   (* Only add range facts in the ordinary natural-number encoding.
