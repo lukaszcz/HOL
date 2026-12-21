@@ -688,6 +688,9 @@ val _ =
            searchBudget.create
              {candidates = SOME 0, applications = NONE,
               normalization = NONE}
+         (* An answer the funded run left behind would cost nothing;
+            the question is asked afresh. *)
+         val _ = linarithLib.clear_linarith_caches ()
          val cutoff =
            ((ignore
                (Tactical.VALID
