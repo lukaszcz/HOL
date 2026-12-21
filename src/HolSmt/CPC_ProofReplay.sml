@@ -24371,7 +24371,7 @@ local
      assumption while the HOL goal retains its surface form.  Discharge only
      hypotheses that follow from the original replay context; this is a
      checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps retry (asl, g, thm) =
+  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
     let
       val context = boolSyntax.mk_neg g :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
@@ -24500,6 +24500,27 @@ local
           identity () handle Feedback.HOL_ERR _ =>
             array_set_context hyp_eq
         end
+      val array_bag_context = index_context (fn assumption =>
+        Thm.EQ_MP (SmtBagProve.count_echo_conv assumption) (Thm.ASSUME assumption))
+      fun prove_array_bag_hyp hyp =
+        let val equation = SmtBagProve.count_echo_conv hyp in
+          Drule.EQT_ELIM equation handle Feedback.HOL_ERR _ =>
+            array_bag_context equation
+        end
+      fun prove_array_hyp hyp =
+        let
+          fun prove_set () =
+            profile "CPC(remove_extra_hyps:array_set)" prove_array_set_hyp hyp
+          fun prove_bag () =
+            profile "CPC(remove_extra_hyps:array_bag)"
+              (Timeout.apply SmtResource.max_hypothesis_entailment_time
+                prove_array_bag_hyp) hyp
+            handle Timeout.TIMEOUT _ =>
+              SmtResource.raise_limit "prove_array_bag_hyp" "bag echo timeout"
+        in
+          if bag_arrays then SmtResource.or_else prove_bag prove_set
+          else prove_set ()
+        end
       fun prove_from_context hyp =
         Tactical.TAC_PROOF ((context, hyp),
           Tactical.THEN
@@ -24518,9 +24539,7 @@ local
             profile "CPC(remove_extra_hyps:finite_image)" prove_finite_image hyp)
           (fn () =>
         SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:array_set)"
-              prove_array_set_hyp hyp)
+          (fn () => prove_array_hyp hyp)
           (fn () =>
         SmtResource.or_else
           (fn () =>
@@ -24573,7 +24592,7 @@ local
             ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
              "bridges; hypothesis=" ^ Library.term_to_string hyp ^
              "; attempted=[canonical assumption, opaque image finiteness, " ^
-             "array-set echo, " ^
+             "array echo, " ^
              "FP special values, " ^
              "floor/ceiling negation, datatype normalization, conditional " ^
              "arithmetic]; " ^
@@ -25519,7 +25538,7 @@ in
          TextIO.flushOut TextIO.stdOut)
       else ()
 
-    fun finish_checked_proof trace (asl, g, allowed, state : state, thm) =
+    fun finish_checked_proof bag_arrays trace (asl, g, allowed, state : state, thm) =
     let
       fun trace_check message = trace_proof_closure trace message
       (* Command replay has finished. Its optional normalization hints must
@@ -25549,7 +25568,7 @@ in
         (discharge_later_checked_steps state allowed) thm
       val _ = trace_check "checked hypotheses discharged"
       val thm = profile "CPC(check:remove_extra_hyps)"
-        (remove_extra_hyps retry)
+        (remove_extra_hyps bag_arrays retry)
         (asl, g, thm)
       val _ = trace_check "extra hypotheses removed"
       val _ = profile "CPC(check:hypotheses)" HOLset.isSubset
@@ -25564,7 +25583,7 @@ in
       thm
     end
   in
-    fun check_proof_impl definitions args =
+    fun check_proof_impl definitions bag_arrays args =
       with_replay_memos_for max_word_graph_tautology_entries
         (fn (asl, g, proof : proof) => let
         val trace = cpc_trace_on ()
@@ -25599,13 +25618,20 @@ in
           cache_stats = #cache_stats state
         }
       in
-        finish_checked_proof trace (asl, g, allowed, closure, thm)
+        finish_checked_proof bag_arrays trace (asl, g, allowed, closure, thm)
       end) args
   end
 
-  fun check_proof_with_definitions definitions (args as (_, _, proof)) =
+  fun check_proof definitions bag_arrays (args as (_, _, proof)) =
     CPC_ProofParser.with_cpc_fp_private_proof proof
-      (profile "CPC(check_proof:total)" (check_proof_impl definitions)) args
+      (profile "CPC(check_proof:total)"
+        (check_proof_impl definitions bag_arrays)) args
+
+  fun check_proof_with_definitions definitions = check_proof definitions false
+
+  fun check_proof_for_translation (translation : SmtLib.translation) =
+    check_proof (SmtLib.translation_definitions translation)
+      (Option.isSome (#bag_array_sorts translation))
 
 end
 

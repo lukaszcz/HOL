@@ -1652,7 +1652,7 @@ struct
   (* every subterm of 'tm' (including 'tm' itself), in pre-order; threading an
      accumulator keeps the walk linear rather than quadratic in the size of
      the application spine *)
-  fun subterms tm =
+  fun subterms_with abstraction_children tm =
     let
       fun walk (tm, acc) =
         tm ::
@@ -1660,12 +1660,26 @@ struct
            let val (rator, rand) = Term.dest_comb tm
            in walk (rator, walk (rand, acc)) end
          else if Term.is_abs tm then
-           let val (_, body) = Term.dest_abs tm
-           in walk (body, acc) end
+           List.foldr walk acc (abstraction_children tm)
          else acc)
     in
       walk (tm, [])
     end
+
+  (* A lexical binder's application spine is not a collection of
+     separately emitted function calls. Keep the maximal application. *)
+  fun maximal_applications_pruned stop tm =
+    let
+      fun walk (tm, acc) =
+        if stop tm then acc
+        else if Term.is_abs tm then walk (Term.body tm, acc)
+        else if Term.is_comb tm then
+          let val (head, args) = boolSyntax.strip_comb tm
+          in tm :: walk (head, List.foldr walk acc args) end
+        else acc
+    in walk (tm, []) end
+
+  fun subterms tm = subterms_with (fn tm => [Term.body tm]) tm
 
   local
   fun exists_subterm_pruned

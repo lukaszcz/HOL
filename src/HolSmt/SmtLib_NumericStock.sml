@@ -168,6 +168,10 @@ struct
     end
   end
 
+  val bag_count_rewrites =
+    [integerTheory.Num_EQ_ABS, int_arithTheory.INT_NUM_SUB,
+     int_arithTheory.INT_NUM_COND]
+
   val rewrites = num_transfer_rewrites
   val for_head_preserving_num = thms_per_const
 end

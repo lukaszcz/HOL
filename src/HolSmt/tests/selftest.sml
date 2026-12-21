@@ -2881,6 +2881,81 @@ fun prove_with prove (name, configured, tac) (goal as (asms, concl)) =
 
 val proves = prove_with Tactical.TAC_PROOF
 
+val _ = new_constant ("eq_num_f", ``:num -> num``)
+val _ = new_constant ("eq_num_g", ``:num -> num``)
+val _ = new_constant ("eq_int_f", ``:int -> num``)
+val _ = new_constant ("eq_int_g", ``:int -> num``)
+val _ = new_constant ("eq_int_h", ``:int -> num``)
+val _ = new_constant ("eq_int_set", ``:int -> bool``)
+val _ = new_constant ("collection_function", Type.alpha)
+val _ = new_constant ("test_raw_count", ``:num -> bool``)
+val bag_string_index = SmtLib_String_Literal.mk_string_term "x"
+val _ = new_constant ("eq_string_bag",
+  Type.--> (Term.type_of bag_string_index, numSyntax.num))
+
+fun check_cvc_bag_array_goals () =
+  let
+    fun prove (goal, tac) = Tactical.TAC_PROOF (goal,
+      REPEAT (GEN_TAC ORELSE DISCH_TAC) THEN tac)
+  in
+    List.app (prove_with prove cvc o (fn goal => ([], goal)))
+      [``eq_num_f = eq_num_g ==> !i j:int. i < j ==> i + 1 <= j``,
+       ``eq_int_f = eq_int_g ==> !x.
+           (if eq_int_f x = eq_int_g x then eq_int_f else eq_int_h) x =
+           eq_int_g x``,
+       ``eq_int_f = eq_int_g ==> !p x.
+           (if p then eq_int_f else eq_int_h) x = eq_int_g x \/
+           (if p then eq_int_f else eq_int_h) x = eq_int_h x``,
+       ``!x:int. eq_int_f = eq_int_g /\ BAG_IN x eq_int_f ==>
+           BAG_IN x eq_int_g``,
+       ``!x:int. BAG_IN x eq_int_f ==> (0:int) < &(eq_int_f x)``,
+       ``!P:(int -> num) -> bool. !x:int.
+           eq_int_f = eq_int_g /\ BAG_IN x eq_int_f /\ P eq_int_f ==>
+           P eq_int_g``,
+       ``!x:int. BAG_IN x (BAG_UNION eq_int_f eq_int_g) ==>
+           BAG_IN x (BAG_UNION eq_int_g eq_int_f)``,
+       ``!x:int. (let b = eq_int_f in BAG_IN x (BAG_UNION b eq_int_g)) ==>
+           BAG_IN x (BAG_UNION eq_int_g eq_int_f)``,
+       ``BAG_UNION eq_int_f EMPTY_BAG = eq_int_f``,
+       ``!x:int. (let b = eq_int_f in BAG_IN x (BAG_MERGE b eq_int_g)) ==>
+           BAG_IN x (BAG_MERGE eq_int_g eq_int_f)``,
+       ``!x:int. (let b = eq_int_f in BAG_IN x (BAG_INTER b eq_int_g)) ==>
+           BAG_IN x eq_int_f``,
+       ``!(f:int -> int) (s:int -> bool).
+           (let h = f; b = eq_int_f in
+              ((\k:int. BAG_IN (h k) (BAG_UNION b eq_int_g)) UNION
+               eq_int_set) = s) ==>
+           s = eq_int_set UNION
+             (\k:int. BAG_IN (f k) (BAG_UNION eq_int_g eq_int_f))``,
+       ``!(s:int -> bool).
+           (let b = eq_string_bag in
+              ((\k:int. BAG_IN ^bag_string_index b) UNION eq_int_set) = s) ==>
+           s = eq_int_set UNION
+             (\k:int. BAG_IN ^bag_string_index eq_string_bag)``,
+       ``!(f:int -> int) (x:int). BAG_IN x (\k:int. Num (f k)) ==>
+           (0:int) < ABS (f x)``,
+       ``!x:int. BAG_IN x (\k. eq_int_f (k + 1)) ==>
+           0i < &(eq_int_f (x + 1))``,
+       ``!p (f:int -> int) (x:int).
+           BAG_IN x (\k. if p then Num (f k) else eq_int_f (k + 1)) ==>
+           (\k. if p then Num (f k) else eq_int_f (k + 1)) =
+           (\k. if ~p then eq_int_f (k + 1) else Num (f k))``,
+       ``!(h:int -> int -> num) i j x. i < j /\ j <= i + 1 ==>
+           BAG_IN x (h (i + 1)) ==> BAG_IN x (h j)``,
+       ``!(P:(int -> int) -> bool) x. P (\k. k + 1) ==>
+           BAG_IN x eq_int_f ==> eq_int_f = eq_int_g ==>
+           (collection_function:(int -> num) -> bool) eq_int_f ==>
+           (collection_function:(int -> num) -> bool) eq_int_g``,
+       ``!(P:(int -> int) -> bool) x i j. P (\k. k + 1) ==>
+           i < j /\ j <= i + 1 ==>
+           BAG_IN x ((collection_function:int -> int -> num) (i + 1)) ==>
+           BAG_IN x ((collection_function:int -> int -> num) j)``,
+       ``!(P:(int -> int) -> bool) x i j. P (\k. k + 1) ==>
+           BAG_IN x eq_int_f ==> i < j /\ j <= i + 1 ==>
+           (collection_function:(int -> num) -> int -> bool) eq_int_f (i+1) ==>
+           (collection_function:(int -> num) -> int -> bool) eq_int_f j``]
+  end
+
 local
   val dicts = SmtLib_Logics.parsedicts_of_logic "ALL"
   fun parse_proof dicts sources commands =
@@ -4595,6 +4670,1223 @@ val _ = block (fn () =>
          ":args ((or v0 v1)))" ^ contra, conclusion_error)]
   in
     proves cvc ([], ``a <= 5 ==> a * b <= 5 * (b:num)``)
+  end)
+
+val _ = block check_cvc_bag_array_goals
+
+val _ = block (fn () =>
+  let
+    fun check label term =
+      (testutils.tprint label;
+       Library.check_oracle_tags "selftest" label
+         (Drule.EQT_ELIM (SmtBagProve.count_echo_conv term));
+       testutils.OK ())
+  in
+    check "Array bag difference count echo"
+      ``(let b = f:int -> num in BAG_IN (x:int) (BAG_DIFF b g)) <=>
+        0i < (if int_of_num (f x) < int_of_num (g x) then 0i
+              else int_of_num (f x) - int_of_num (g x))``;
+    check "Array bag insertion count echo"
+      ``(let b = f:int -> num in BAG_IN (x:int) (BAG_INSERT y b)) <=>
+        0i < ((y =+ (int_of_num (f y) + 1i)) (\k:int. int_of_num (f k))) x``
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    fun check label assertion expected forbidden =
+      let
+        val _ = testutils.tprint label
+        val script = "(set-logic HO_ALL)(declare-const b (Bag Int))" ^
+          "(declare-const p Bool)(declare-fun test ((Bag Int)) Bool)" ^
+          "(assert " ^ assertion ^ ")(check-sat)"
+        val asms = #assertions
+          (parse_script SmtLib_Parser.default_typecheck_options script)
+        val (_, query) = CVC.goal_to_SmtLib_translation (asms, boolSyntax.F)
+        val text = String.concat query
+      in
+        if String.isSubstring expected text andalso
+           not (String.isSubstring forbidden text)
+        then testutils.OK () else die text
+      end
+  in
+    check "Bag literal supplied by an enclosing let"
+      "(let ((a (bag 1 2))) (let ((alias a)) (= b (ite p alias b))))"
+      "(store ((as const (Array Int Int)) 0)" "(lambda";
+    check "Bag literal supplied by a let inside an equality operand"
+      "(= b (let ((a (bag 1 2))) (let ((alias a)) (ite p alias b))))"
+      "(store ((as const (Array Int Int)) 0)" "(lambda";
+    check "Bag literal in a shadowed binding"
+      "(let ((a (bag 1 2))) (let ((a b)) (= b a)))"
+      "(lambda" "(Array Int Int)";
+    check "Bag literal passed directly to an opaque function"
+      "(test (bag 1 2))" "(lambda" "(Array Int Int)";
+    check "Bag literal used as the element of another bag"
+      "(let ((a (bag 1 2))) (= (bag a 3) (bag a 4)))"
+      "(store ((as const (Array (-> Int " "(Array Int Int)"
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    fun reject label reason action =
+      (testutils.tprint label;
+       action ();
+       die "unexpected acceptance")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring reason (Feedback.message_of e) then
+          testutils.OK ()
+        else die (Feedback.message_of e)
+    val x = ``x:int``
+    val asm = ``BAG_IN (x:int) eq_int_f``
+    val goal = ``BAG_IN (y:int) eq_int_f``
+    val (translation, _) = CVC.goal_to_SmtLib_translation ([asm], goal)
+    fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
+    val bag = symbol ``eq_int_f:int -> num``
+    val decl = "(declare-const " ^ bag ^ " (Array Int Int))"
+    fun parse steps =
+      Portable.bracket (fn () => TextIO.openString ("(" ^ steps ^ ")"))
+        TextIO.closeIn (CPC_ProofParser.parse_stream_with_version
+          (SmtLib.parser_dicts_for_solver_translation "cvc5" translation) "1.3.4")
+    val member = "(< 0 (select " ^ bag ^ " " ^ symbol x ^ "))"
+    val assumed = "(assume @p1 " ^ member ^ ")"
+    val alleged = "(assume @p2 (not " ^ member ^ "))"
+    val contra = "(step @p3 false :rule contra :premises (@p1 @p2))"
+    val _ = reject "CPC bag array: wrong count sort"
+      "incompatible redeclaration" (fn () => ignore
+        (parse ("(declare-const " ^ bag ^ " (Array Int Bool))")))
+    val _ = reject "CPC bag array: wrong index sort"
+      "operand sort does not match" (fn () => ignore (parse
+        (decl ^ "(assume @p1 (< 0 (select " ^ bag ^ " false)))")))
+    val _ = reject "CPC bag array: unjustified membership echo"
+      "extra hypothesis" (fn () => ignore
+        (CPC_ProofReplay.check_proof_for_translation translation
+          ([asm], goal, parse (decl ^ assumed ^ alleged ^ contra))))
+  in
+    reject "cvc5 bag array: opaque natural count"
+      "bag count requires an Int coercion" (fn () => ignore
+        (CVC.goal_to_SmtLib_translation
+          ([asm], ``test_raw_count (eq_int_f (x:int))``)))
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val quantified = ``!h:int -> int -> num. BAG_IN x (h i)``
+    val higher_order = ``(P:(int -> int) -> bool) (\k. k + 1)``
+    val computed = ``!h:int -> int -> num.
+      BAG_IN x ((if p then h else h') i)``
+    val redex = ``!h:int -> int -> num. BAG_IN x ((\k. h k) i)``
+    val let_bound = ``let h = h' : int -> int -> num in BAG_IN x (h i)``
+    val free_bag = ``BAG_IN (x:int) ((h:int -> int -> num) i)``
+    val shadow = ``!h:int -> int -> num. (0:int) <= &(h j x)``
+    val ordinary = ``!q:int -> int -> num. (0:int) <= &(q j x)``
+    fun reject (label, asms) =
+      (testutils.tprint label;
+       ignore (CVC.goal_to_SmtLib_translation (asms, boolSyntax.F));
+       die "unexpected bound application")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring "higher-order cvc5 functions over Sets or Bags"
+             (Feedback.message_of e) then testutils.OK ()
+        else die (Feedback.message_of e)
+    val _ = List.app reject
+      [("First-order bound function with bag result", [quantified]),
+       ("Higher-order bound function with bag result",
+        [higher_order, quantified]),
+       ("LET-bound function with bag result", [higher_order, let_bound]),
+       ("Computed bound function with bag result", [higher_order, computed]),
+       ("Lambda application with bound bag-valued result", [redex]),
+       ("First-order bound function with a marked bag prefix",
+        [free_bag, shadow]),
+       ("Higher-order bound function with a marked bag prefix",
+        [higher_order, free_bag, shadow])]
+    val dropping = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) CVC.goal_to_SmtLib_translation
+    val guard = ``(i:int) < j``
+    val conclusion = ``(i:int) <= j``
+    fun check_sent (label, asms, expected) =
+      let
+        val _ = testutils.tprint label
+        val goal = (asms, conclusion)
+        val (translation, _) = dropping goal
+      in
+        if ListPair.allEq (fn (kept, wanted) => Term.aconv kept wanted)
+            (#1 (SmtLib.sent_goal translation goal), expected)
+        then testutils.OK ()
+        else die "wrong premises kept"
+      end
+  in
+    List.app check_sent
+      [("cvc5 drops unsupported bound bag-valued premise",
+        [computed, guard], [guard]),
+       ("cvc5 drops bound bag prefix in FirstOrder",
+        [free_bag, shadow, guard], [free_bag, guard]),
+       ("cvc5 drops bound bag prefix in HigherOrder",
+        [higher_order, free_bag, shadow, guard],
+        [higher_order, free_bag, guard]),
+       ("cvc5 retains an ordinary bound function application",
+        [higher_order, free_bag, ordinary, guard],
+        [higher_order, free_bag, ordinary, guard])]
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val higher_order = ``(P:(int -> int) -> bool) (\k. k + 1)``
+    val goal = ``(i:int) <= j``
+    val bag = ``BAG_IN (x:int) eq_int_f``
+    val set = ``(x:int) IN eq_int_set``
+    val unary = ``(collection_function:(int -> num) -> bool) eq_int_f``
+    val curried =
+      ``(collection_function:(int -> num) -> int -> bool) eq_int_f (x:int)``
+    val set_call = ``(collection_function:(int -> bool) -> bool) eq_int_set``
+    val bare = ``(collection_function:(int -> num) -> bool) = f``
+    val bag_domain = [higher_order, bag]
+    val raw = CVC.goal_to_SmtLib_translation
+    val drop = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) raw
+    val contextual = "SMT sort mismatch"
+    fun reject (label, reason, trans, input) =
+      (testutils.tprint label;
+       ignore (trans input);
+       die "unexpected translation")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring reason (Feedback.message_of e) then
+          testutils.OK ()
+        else die (Feedback.message_of e)
+    fun check (label, trans, kept, omitted, regime, fragment) =
+      let
+        val _ = testutils.tprint label
+        val input = (omitted @ kept, goal)
+        val (translation, query) = trans input
+        val script = String.concat query
+        val _ = parse_script SmtLib_Parser.default_typecheck_options script
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+      in
+        if #regime translation = regime andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b) (sent, kept) andalso
+           Term.aconv conclusion goal andalso
+           String.isSubstring fragment script
+        then testutils.OK () else die script
+      end
+    val ho = SmtLib.HigherOrder SmtLib.Standard27
+    fun check_escape (label, premise, kept) =
+      (reject (label ^ " in a strict premise", contextual, raw,
+         (premise :: kept, goal));
+       reject (label ^ " in the conclusion", contextual, drop, (kept,premise));
+       check (label ^ " dropped", drop, kept, [premise], ho, ""))
+    val _ = List.app check_escape
+      [("Bare collection consumer equality", bare, unary :: bag_domain),
+       ("Bare set consumer equality",
+        ``(collection_function:(int -> bool) -> bool) = f``,
+        [set_call, set, higher_order]),
+       ("Conditional collection consumer",
+        ``(if p then (collection_function:(int -> num) -> bool) else f) = g``,
+        unary :: bag_domain),
+       ("LET collection consumer",
+        ``let f = (collection_function:(int -> num) -> bool) in f = g``,
+        unary :: bag_domain),
+       ("Collection consumer used as argument",
+        ``(Q:((int -> num) -> bool) -> bool)
+             (collection_function:(int -> num) -> bool)``,
+        unary :: bag_domain),
+       ("Marked partial collection consumer",
+        ``(collection_function:(int -> num) -> (int -> num) -> bool)
+            eq_int_f = f``,
+        ``(collection_function:(int -> num) -> (int -> num) -> bool)
+            eq_int_f eq_int_f`` :: bag_domain),
+       ("Computed collection consumer",
+        ``(if p then (collection_function:(int -> num) -> bool) else f)
+            eq_int_f``,
+        unary :: bag_domain)]
+    val partial = ``(Q:(int -> bool) -> bool)
+      ((collection_function:(int -> num) -> int -> bool) eq_int_f)``
+    val _ = check ("CVC well-sorted partial collection consumer", raw,
+      partial :: curried :: bag_domain, [], ho, "(-> (Array Int Int)")
+    val shadow = ``!(f:(int -> num) -> bool). f = g ==> f = g``
+    val shadowed = shadow :: ``(f:(int -> num) -> bool) eq_int_f`` ::
+      bag_domain
+    val numeric_application =
+      ``(collection_function:(int -> num) -> num) eq_int_f = n``
+    val numeric_cast =
+      ``0i < &((collection_function:(int -> num) -> num) eq_int_f)``
+    val numeric_bag =
+      ``BAG_IN eq_int_f (collection_function:(int -> num) -> num)``
+    val finite_bag = ``FINITE_BAG (b:int -> num)``
+    val member = ``BAG_IN (x:int) b``
+    val native = [higher_order, finite_bag, member]
+    val literal =
+      ``(f:(int -> num) -> int -> bool)
+        (\k:int. if k = 1 then 2:num else 0) 0``
+    val _ = check_escape ("Native bag literal signature",
+      ``(f:(int -> num) -> int -> bool) ordinary 0``, literal :: native)
+    val _ = check ("CVC set function domain", raw,
+      [higher_order, set, set_call], [], ho, "(-> (Array Int Bool) Bool)")
+    val _ = check ("CVC keeps free collection use beside bound equality",
+      raw, shadowed, [], ho, "(-> (Array Int Int) Bool)")
+    val _ = check ("CVC permissive bound equality keeps free collection use",
+      drop, shadowed, [], ho, "(-> (Array Int Int) Bool)")
+    val _ = check ("CVC drops the bag observation and keeps numeric calls",
+      drop, numeric_application :: numeric_cast :: bag_domain, [numeric_bag],
+      ho, "")
+    val _ = check ("CVC chooses the regime after dropping its only HO premise",
+      drop, [``BAG_IN (x:int) ((collection_function:int -> int -> num) 0)``],
+      [``!h:int -> int -> num. BAG_IN x ((\k. h k) i)``],
+      SmtLib.FirstOrder, "")
+    val _ = check ("CVC selects from a set result of a native bag function",
+      raw, native @
+        [``(x:int) IN ((f:(int -> num) -> int -> bool) b)``,
+         ``(f:(int -> num) -> int -> bool) b (y:int)``], [],
+      ho, "(-> (Bag Int) (Array Int Bool))")
+    val _ = check ("CVC membership of a native set", raw,
+      [higher_order, ``FINITE (s:int -> bool)``, ``(x:int) IN s``,
+       ``(s:int -> bool) y``], [], ho, "(Set Int)")
+  in
+    reject ("CVC native bag raw count", "bag.count requires an Int coercion",
+      raw, (native @ [``(b:int -> num) y = n``], goal))
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val goal = ``(f:int -> bool) (x:int)``
+    val asms = [``(P:(int -> int) -> bool) (\k. k + 1)``, goal]
+    val (translation, _) = CVC.goal_to_SmtLib_translation (asms, goal)
+    fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
+    val f = symbol ``f:int -> bool``
+    val x = symbol ``x:int``
+    fun parse steps =
+      Portable.bracket (fn () => TextIO.openString ("(" ^ steps ^ ")"))
+        TextIO.closeIn (CPC_ProofParser.parse_stream_with_version
+          (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
+          "1.3.4")
+    val member = "(@purify " ^ f ^ " " ^ x ^ ")"
+    val steps = "(assume @a " ^ member ^ ")(assume @b (not " ^ member ^ "))" ^
+      "(step @c false :rule contra :premises (@a @b))"
+    val _ = testutils.tprint "CPC checks applied inline purification"
+    val contradiction = CPC_ProofReplay.check_proof_for_translation
+      translation (asms, goal, parse steps)
+    val theorem = Thm.CCONTR goal contradiction
+    val _ = if Term.aconv (Thm.concl theorem) goal andalso
+               List.all (Term.aconv goal) (Thm.hyp theorem) then
+        (check_oracle_tags "CPC checks applied inline purification" theorem;
+         testutils.OK ())
+      else die "unexpected purification theorem"
+    fun reject (label, rhs, expected) =
+      (testutils.tprint label;
+       ignore (parse ("(define @t () " ^ rhs ^ ")"));
+       die "unexpected proof alias")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring expected (Feedback.message_of e) then
+          testutils.OK () else die (Feedback.message_of e)
+  in
+    List.app reject
+      [("CPC rejects empty purification", "(@purify)", "explicit argument"),
+       ("CPC rejects ill-typed purification", "(@purify " ^ f ^ " false)",
+        "attempt to match different tyops"),
+       ("CPC rejects over-applied purification",
+        "(@purify " ^ f ^ " " ^ x ^ " " ^ x ^ ")", "not a function type")]
+  end)
+
+fun replay_cvc_translation label input (translation, query) =
+  let
+    fun prepare _ =
+      (((SmtLib.sent_goal translation input, hd, []),
+        (translation, CVC.arrays_exp query)), query)
+    val solver = CVC.mk_CVC_CPC_fun label prepare CVC.cpc_command
+      (fn data => CPC_ProofParser.with_cpc_checked_post_scope
+        (CVC.checked_post label CVC.cpc_command
+          (fn dicts => CPC_ProofParser.parse_stream_with_version dicts
+            (CVC.version_string ()))
+          CPC_ProofReplay.check_proof_for_translation data))
+  in
+    case solver input of
+      SolverSpec.UNSAT (SOME th) => th
+    | _ => die "expected checked cvc5 proof"
+  end
+
+val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)
+val _ = new_constant ("test_count_property", ``:int -> bool``)
+val _ = new_constant ("test_bag_indexed_set", ``:(int -> num) -> bool``)
+val _ = new_constant ("test_constructor_bag_at", ``:int -> int -> num``)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val shadow = ``!h:int -> int -> num. test_count_property (&(h j x))``
+    val kept = ``!q:int -> int -> num. test_count_property (&(q j x))``
+    val bag = ``BAG_IN (x:int) ((h:int -> int -> num) i)``
+    val ho = ``(P:(int -> int) -> bool) (\k. k + 1)``
+    val goal = ``test_count_property (&((g:int -> int -> num) j x))``
+    val drop = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) CVC.goal_to_SmtLib_with_get_proof_translation
+    fun check (label, premises) =
+      let
+        val _ = testutils.tprint label
+        val input = (ho :: bag :: premises, goal)
+        val (translation, query) = drop input
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+        val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
+            (sent, [ho, bag, kept]) andalso Term.aconv conclusion goal
+          then () else die "wrong assumption occurrence retained"
+        val th = replay_cvc_translation label input (translation, query)
+      in
+        if Thm.concl th ~~ goal andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b)
+             (Thm.hyp th, [kept]) then
+          (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end
+  in
+    List.app (fn input => run_test (fn () => check input))
+      [("cvc5 kept quantified premise alone", [kept]),
+       ("cvc5 drops first occurrence of alpha-equivalent premise",
+        [shadow, kept]),
+       ("cvc5 drops last occurrence of alpha-equivalent premise",
+        [kept, shadow])]
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val finite_bag = ``FINITE_BAG (b:int -> num)``
+    val member = ``BAG_IN (x:int) (b:int -> num)``
+    val finite_set = ``FINITE (s:int -> bool)``
+    val set_member = ``(x:int) IN s``
+    val guard = ``(i:int) < j``
+    val goal = ``(i:int) <= j``
+    val raw = CVC.goal_to_SmtLib_translation
+    val drop = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) raw
+    val native = [finite_bag, member, guard]
+    fun reject (label, reason, translation, input) =
+      (testutils.tprint label;
+       ignore (translation input);
+       die "unexpected acceptance")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring reason (Feedback.message_of e)
+        then testutils.OK ()
+        else die (Feedback.message_of e)
+    fun check_drop (label, reason, context, premise) =
+      let
+        val _ = reject (label ^ " strict premise", reason, raw,
+          (context @ [premise], goal))
+        val _ = reject (label ^ " conclusion", reason, drop,
+          (context, premise))
+        val _ = testutils.tprint (label ^ " dropped")
+        val input = (context @ [premise], goal)
+        val (translation, _) = drop input
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+      in
+        if ListPair.allEq (fn (a,b) => Term.identical a b) (sent, context)
+           andalso conclusion ~~ goal then testutils.OK ()
+        else die "wrong premises kept"
+      end
+    val raw_error = "native cvc5 bag.count requires an Int coercion"
+    val native_literal = ``(\k:int. if k = 1 then 2:num else 0) x = n``
+    val compound = ``BAG_UNION (b:int -> num) b (x:int) = (n:num)``
+    val bound = ``!(h:(int -> num) -> bool).
+      h (\k:int. if k = 1 then 2:num else 0)``
+    val mixed =
+      ``test_collection_predicate (\k:int. if k = 1 then 2:num else 0)``
+    val unmarked = ``test_collection_predicate ordinary``
+    val _ = List.app (fn input => run_test (fn () => check_drop input))
+      [("Native bag literal raw count", raw_error, native, native_literal),
+       ("Compound native bag raw count", raw_error, native, compound),
+       ("Native compound count after finite-bag rewrite", raw_error, native,
+        ``BAG_UNION (b:int -> num) b (if FINITE_BAG b then x else y) = n``),
+       ("Native direct count after finite-bag rewrite", raw_error, native,
+        ``(b:int -> num) (if FINITE_BAG b then x else y) = n``),
+       ("Native count after finite-set rewrite", raw_error,
+        finite_set :: set_member :: native,
+        ``BAG_UNION (b:int -> num) b (if FINITE (s:int -> bool) then x else y) = n``),
+       ("Native raw count through literal alias", raw_error, native,
+        ``let a = (\k:int. if k = 1 then 2:num else 0) in a x = n``),
+       ("Native literal alias passed to bound function",
+        "higher-order cvc5 functions over Sets or Bags", native,
+        ``!h:(int -> num) -> bool.
+           let a = (\k:int. if k = 1 then 2:num else 0) in h a``),
+       ("Native literal alias chain passed to bound function",
+        "higher-order cvc5 functions over Sets or Bags", native,
+        ``!h:(int -> num) -> bool.
+           let a = (\k:int. if k = 1 then 2:num else 0) in
+           let c = a in h c``),
+       ("Native literal passed to bound function",
+        "higher-order cvc5 functions over Sets or Bags", native, bound)]
+    val _ = run_test (fn () =>
+      check_drop ("Ranked native collection argument with mixed sort",
+        "SMT sort mismatch", native @ [mixed], unmarked))
+    val _ = run_test (fn () =>
+      check_drop ("Ranked native literal alias with mixed sort",
+        "SMT sort mismatch", native @
+          [``let a = (\k:int. if k = 1 then 2:num else 0) in
+              test_collection_predicate a``], unmarked))
+    val _ = run_test (fn () =>
+      let
+        val donor = ``!h:int -> int -> num.
+          BAG_IN (x:int) ((if p then h else g) i)``
+        val consumer = ``!h:int -> int -> num.
+          0i <= &((if p then h else g) i x)``
+        val ordinary = ``!u:int -> int -> num.
+          0i <= &((if p then u else g) i x)``
+        val context = [``(P:(int -> int) -> bool) (\k. k + 1)``, guard]
+        val _ = reject ("Computed bound result prefix strict",
+          "higher-order cvc5 functions over Sets or Bags", raw,
+          (context @ [donor, consumer], goal))
+        val _ = testutils.tprint "Computed bound result prefix dropping"
+        val input = (context @ [donor, consumer, ordinary], goal)
+        val (translation, query) = drop input
+        val _ = parse_script SmtLib_Parser.default_typecheck_options
+          (String.concat query)
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+      in
+        if ListPair.allEq (fn (a,b) => Term.identical a b)
+            (sent, context @ [ordinary]) andalso conclusion ~~ goal
+        then testutils.OK () else die "wrong computed-prefix premises kept"
+      end)
+    val _ = run_test (fn () =>
+      let
+        val _ = testutils.tprint "Native literal alias and rewritten cast"
+        val (_, alias_query) = raw (native,
+          ``let a = (\k:int. if k = 1 then 2:num else 0) in 0i < &(a 1)``)
+        val (_, finite_query) = raw (native,
+          ``0i < &((b:int -> num) (if FINITE_BAG b then x else y))``)
+        val scripts = List.map String.concat [alias_query, finite_query]
+        val _ = List.app (ignore o
+          parse_script SmtLib_Parser.default_typecheck_options) scripts
+      in
+        if List.all (String.isSubstring "bag.count") scripts then
+          testutils.OK () else die (String.concat scripts)
+      end)
+    val _ = run_test (fn () =>
+      let
+        val label = "Ordinary literal binder beside same-named free bag"
+        val _ = testutils.tprint label
+        val asms =
+          [``BAG_IN (x:int) (k:int -> num)``,
+           ``(P:((int -> num) -> num) -> bool)
+             (\k:int -> num. if k = u then 3:num else 0)``, guard]
+        val input = (asms, goal)
+        val (translation, query) =
+          CVC.goal_to_SmtLib_with_get_proof_translation input
+        val _ = parse_script SmtLib_Parser.default_typecheck_options
+          (String.concat query)
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+        val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
+            (sent, asms) andalso conclusion ~~ goal
+          then () else die "wrong assumptions retained"
+        val th = replay_cvc_translation label input (translation, query)
+      in
+        if Thm.concl th ~~ goal andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b)
+             (Thm.hyp th, [guard])
+        then (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end)
+    fun check_sent input expected translation =
+      let val (sent, conclusion) = SmtLib.sent_goal translation input in
+        if ListPair.allEq (fn (a,b) => Term.identical a b) (sent, expected)
+           andalso conclusion ~~ #2 input then () else die "wrong sent goal"
+      end
+    fun checked label trans input expected hyps =
+      let
+        val _ = testutils.tprint label
+        val result as (translation, _) = trans input
+        val _ = check_sent input expected translation
+        val th = replay_cvc_translation label input result
+      in
+        if Thm.concl th ~~ #2 input andalso
+           length (Thm.hyp th) = length hyps andalso
+           List.all (fn h => List.exists (Term.aconv h) hyps) (Thm.hyp th)
+        then (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end
+    val raw_proof = CVC.goal_to_SmtLib_with_get_proof_translation
+    val drop_proof = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) raw_proof
+    val _ = run_test (fn () =>
+      let
+        val donor = ``!h:int -> int -> num.
+          BAG_IN (x:int) ((if p then h else g)
+            (if FINITE (s:int -> bool) then i else j))``
+        val consumer = ``!h:int -> int -> num.
+          0i <= &((if p then h else g)
+            (if FINITE (t:int -> bool) then i else j) x)``
+        val context = [finite_set, ``FINITE (t:int -> bool)``, guard]
+        val reason = "higher-order cvc5 functions over Sets or Bags"
+        val _ = reject ("Finite distinct bound prefixes strict", reason, raw,
+          (context @ [donor, consumer], goal))
+        val expected = context @ [consumer]
+      in
+        checked "Finite distinct bound prefixes dropping" drop_proof
+          (context @ [donor, consumer], goal) expected [guard];
+        checked "Finite distinct bound prefixes reverse order" drop_proof
+          (context @ [consumer, donor], goal) expected [guard]
+      end)
+    fun valid_query (label, trans, input, expected) =
+      let
+        val _ = testutils.tprint label
+        val (translation, query) = trans input
+        val _ = check_sent input expected translation
+        val _ = parse_script SmtLib_Parser.default_typecheck_options
+          (String.concat query)
+        (* Exercise the actual solver input without requesting a certificate. *)
+        val solver = CVC.mk_CVC_fun label
+          (fn _ => (CVC.arrays_exp query, query))
+          (fn arrays => " --quiet --fp-exp --sets-exp " ^
+            CVC.arrays_exp_option arrays ^ "--lang smt ")
+          (Lib.K CVC.is_sat_file)
+      in
+        case solver input of
+          SolverSpec.UNSAT NONE => testutils.OK ()
+        | _ => die "expected unsat cvc5 query"
+      end
+    val result_context = [guard,
+      ``BAG_IN (x:int) ((p:int -> int -> num) j)``,
+      ``BAG_IN (x:int) ((q:int -> int -> num) j)``]
+    val argument_context = [guard, member,
+      ``(p:(int -> num) -> bool) b``, ``(q:(int -> num) -> bool) b``]
+    val prefix_context = [guard, member,
+      ``0i <= (p:(int -> num) -> int -> int) b (x:int)``,
+      ``0i <= (q:(int -> num) -> int -> int) b (x:int)``]
+    val _ = List.app (fn (label, context, premise) =>
+      List.app (fn (mode, trans) => run_test (fn () =>
+        let val asms = context @ [premise]
+        in checked (label ^ mode) trans (asms, goal) asms [guard] end))
+        [(" strict", raw_proof), (" permissive", drop_proof)])
+      [("Bound variable only in collection-result guard", result_context,
+        ``!h:int -> int -> num.
+           BAG_IN (x:int) ((if h i y = n then p else q) (j:int))``),
+       ("Nested conditional collection-result guard", result_context,
+        ``!h:int -> int -> num.
+           BAG_IN (x:int) ((if h i y = n then (if r then p else q)
+                            else p) (j:int))``),
+       ("Bound variable only in collection-argument guard", argument_context,
+        ``!h:(int -> num) -> bool. (if h u then p else q) (b:int -> num)``),
+       ("Bound variable only in lambda bag-insertion guard", [guard, member],
+        ``!h:int -> int -> num. BAG_IN (x:int)
+           ((\i:int. BAG_INSERT (if h i i = n then i else 0) b) (j:int))``)]
+    val _ = List.app (fn (label, context, premise) => run_test (fn () =>
+      let
+        val reason = "higher-order cvc5 functions over Sets or Bags"
+        val input = (context @ [premise], goal)
+        val _ = reject (label ^ " strict", reason, raw, input)
+        val _ = reject (label ^ " conclusion", reason, drop, (context, premise))
+      in checked (label ^ " dropped") drop_proof input context [guard] end))
+      [("Bound collection result branch", result_context,
+        ``!h:int -> int -> num. BAG_IN (x:int)
+           ((if r then h else p) (j:int))``),
+       ("Bound collection argument branch", argument_context,
+        ``!h:(int -> num) -> bool. (if r then h else p) (b:int -> num)``),
+       ("Bound collection argument inside guard", argument_context,
+        ``!h:(int -> num) -> bool. (if h (b:int -> num) then p else q) b``),
+       ("Bound bag argument before final argument", prefix_context,
+        ``let h = (p:(int -> num) -> int -> int) in
+            0i <= (if r then h else q) b x``),
+       ("Bound bag argument prefix inside guard", prefix_context,
+        ``let h = (p:(int -> num) -> int -> int) in
+            (if (if r then h else q) b x = 0i then p else q) b = p b``),
+       ("Bound set argument prefix inside guard", [guard, set_member],
+        ``let h = (p:(int -> bool) -> int -> int) in
+            (if (if r then h else q) s x = 0i then p else q) s = p s``)]
+    val _ = run_test (fn () =>
+      let
+        val context = [guard, member]
+        val premise = ``!h:(int -> num) -> num.
+          ((\a:int -> num. if h a = 0 then 1:num else 0) b) = n``
+        val input = (context @ [premise], goal)
+        val reason = "SMT sort mismatch"
+        val _ = reject ("Marked argument through lambda guard strict",
+          reason, raw, input)
+        val _ = reject ("Marked argument through lambda guard conclusion",
+          reason, drop, (context, premise))
+      in checked "Marked argument through lambda guard dropped"
+        drop_proof input context [guard] end)
+    val array_context = [finite_set, ``FINITE (t:int -> bool)``,
+      ``BAG_IN (x:int) (\k:int. if FINITE (s:int -> bool) then 1:num else 0)``,
+      guard]
+    val _ = List.app (fn (label, premise) => run_test (fn () =>
+      let val asms = array_context @ [premise] in
+        valid_query (label ^ " strict", raw, (asms, goal), asms);
+        valid_query (label ^ " permissive", drop, (asms, goal), asms)
+      end))
+      [("Raw count with distinct finite test",
+        ``(\k:int. if FINITE (t:int -> bool) then 1:num else 0) x = n``),
+       ("Ordinary LET alias with distinct finite test",
+        ``let a = (\k:int. if FINITE (t:int -> bool) then 1:num else 0)
+           in 0i < &(a x)``)]
+    val _ = List.app (fn (label, premise) => run_test (fn () =>
+      let val asms = native @ [premise] in
+        checked (label ^ " strict") raw_proof (asms, goal) asms [guard];
+        checked (label ^ " permissive") drop_proof (asms, goal) asms [guard]
+      end))
+      [("Native literal and ordinary LET bindings",
+        ``(let c = (\k:int. if k = 1 then 2:num else 0) in (&(c 1):int)) <
+           (let d = f:int -> num in &(d 1))``),
+       ("Native literal alias and ordinary LET bindings",
+        ``let a = (\k:int. if k = 1 then 2:num else 0) in
+           (let c = a in (&(c 1):int)) < (let d = f:int -> num in &(d 1))``)]
+    val _ = run_test (fn () =>
+      let val asms = native @
+        [``FINITE (s:bool -> bool)``,
+         ``FINITE (test_collection_predicate
+           (\k:int. if k = 1 then 2:num else 0) INSERT s) ==> (i:int) < j``,
+         unmarked]
+      in
+        valid_query ("Finite-only native collection application", raw,
+          (asms, goal), asms)
+      end)
+    val _ = run_test (fn () =>
+      let
+        val kept = native @
+          [``(P:(int -> int) -> bool) (\k. k + 1)``,
+           ``LET (p:(int -> num) -> bool) b``]
+        val asms = kept @ [``LET (q:(int -> num) -> bool) (f:int -> num)``]
+      in
+        reject ("Mixed nonlexical LET strict", "SMT sort mismatch", raw,
+          (asms, goal));
+        valid_query ("Mixed nonlexical LET permissive", drop, (asms, goal), kept)
+      end)
+    val _ = run_test (fn () =>
+      let
+        val asms = [finite_set, guard,
+          ``!k:int. smtfp_is_nan
+            (smtfp_intro (if FINITE (k INSERT s) then a else b) : (4,3) smtfp)``]
+      in
+        checked "Finite-only float dependency strict" raw_proof
+          (asms, goal) asms [guard];
+        checked "Finite-only float dependency permissive" drop_proof
+          (asms, goal) asms [guard]
+      end)
+    val _ = List.app (fn (label, conclusion, key) => run_test (fn () =>
+      let
+        val input = ([finite_set], conclusion)
+        val (translation, _) = raw input
+        val _ = if Redblackmap.peek (#tmdict translation, (key, 0)) <> NONE
+          then () else die "missing folded atomic image"
+      in
+        (* The solver input is the same as with the earlier whole-goal
+           finiteness rewrite. Exercise its sort and shared image key. *)
+        valid_query (label, raw, input, [finite_set])
+      end))
+      [("Finite float image equality",
+        ``!k:int. smtfp_is_nan
+          (smtfp_intro (if FINITE (k INSERT s) then a else b) : (4,3) smtfp) =
+          smtfp_is_nan (smtfp_intro (if T then a else b) : (4,3) smtfp)``,
+        ``smtfp_intro (if T then a else b) : (4,3) smtfp``),
+       ("Finite string image equality",
+        ``!k:int. str_inj (if FINITE (k INSERT s) then a else b) =
+          str_inj (if T then a else b)``,
+        ``str_inj (if T then a else b)``)]
+    val _ = run_test (fn () =>
+      let
+        val asms = [finite_set, guard,
+          ``!k:int. str_inj (if FINITE (k INSERT s) then a else b) = u``]
+      in
+        checked "Finite-only string dependency strict" raw_proof
+          (asms, goal) asms [guard];
+        checked "Finite-only string dependency permissive" drop_proof
+          (asms, goal) asms [guard]
+      end)
+    val _ = run_test (fn () => check_drop
+      ("Genuinely bound-dependent float image",
+       "non-atomic injected term depends on a bound variable", [finite_set, guard],
+       ``!k:int. smtfp_is_nan
+          (smtfp_intro (if k = 0 then a else b) : (4,3) smtfp)``))
+    val set_cond = ``if FINITE (s:int -> bool) then (i:int) < j else p``
+    val bag_cond = ``if FINITE_BAG (b:int -> num) then (i:int) < j else p``
+    val array_member =
+      ``BAG_IN (x:int) (\k:int. if FINITE (s:int -> bool) then 1:num else 0)``
+    val _ = List.app (fn (label, asms, conclusion, hyps) => run_test (fn () =>
+      checked label raw_proof (asms, conclusion) asms hyps))
+      [("Finite insert proof", [finite_set],
+        ``FINITE ((x:int) INSERT s)``, [finite_set]),
+       ("Finite set under conditional proof", [finite_set, set_cond],
+        goal, [finite_set, set_cond]),
+       ("Finite bag under conditional proof", [finite_bag, member, bag_cond],
+        goal, [finite_bag, member, bag_cond]),
+       ("Finite guarded fallback count proof", [finite_set, array_member],
+        ``0i < &((\k:int. if FINITE (s:int -> bool) then 1:num else 0) x)``,
+        [finite_set])]
+    val _ = run_test (fn () =>
+      let
+        val label = "Finite guard in generated case body"
+        val _ = testutils.tprint label
+        val input = ([finite_set],
+          ``(case v:int option of NONE => 0i
+            | SOME y => if FINITE (y INSERT s) then 1i else 0i) <= 1i``)
+        val (translation, query) = raw input
+        val _ = parse_script SmtLib_Parser.default_typecheck_options
+          (String.concat query)
+      in
+        if String.isSubstring "(ite true" (String.concat query) andalso
+           not (Redblackmap.existsi
+             (fn ((tm, _), _) => Term.same_const tm pred_setSyntax.finite_tm)
+             (#tmdict translation))
+        then testutils.OK () else die (String.concat query)
+      end)
+    val _ = List.app (fn (label, asms, conclusion) => run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val (translation, query) = raw (asms, conclusion)
+        val records = SmtLib.translation_records translation
+        fun features (SmtLib.LogicSelection
+              {features=SmtLib.LogicFeatures {arrays, bitvectors, ...}, ...}) =
+              not arrays andalso not bitvectors
+          | features _ = false
+        fun unneeded (SmtLib.EncodedSymbol {hol_term, ...}) =
+              Term.same_const hol_term intSyntax.div_tm
+          | unneeded _ = false
+      in
+        if #regime translation = SmtLib.FirstOrder andalso
+           List.exists features records andalso not (List.exists unneeded records)
+        then testutils.OK () else die (String.concat query)
+      end))
+      [("Finite-only word set features",
+        [``FINITE (s:word8 -> bool)``],
+        ``FINITE (s:word8 -> bool) ==> (i:int) <= j``),
+       ("Finite-only bag literal regime", [finite_bag],
+        ``FINITE_BAG (\k:int. if k = 1 then 2:num else 0) ==> (i:int) <= j``),
+       ("Finite-only division encoding", [finite_set],
+        ``FINITE (((a:int) / b) INSERT s) ==> (i:int) <= j``)]
+    val _ = testutils.tprint "Native finiteness hypotheses retained for replay"
+    val native_assumptions = finite_set :: set_member :: native
+    val (translation, _) = raw (native_assumptions, goal)
+    val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
+        (#1 (SmtLib.sent_goal translation (native_assumptions, goal)),
+         native_assumptions)
+      then testutils.OK () else die "finiteness hints lost"
+    fun count_control (label, asms, conclusion, fragment) =
+      let
+        val _ = testutils.tprint label
+        val (_, query) = raw (asms, conclusion)
+        val (_, _, tac) = cvc
+        val theorem = Tactical.TAC_PROOF ((asms, conclusion), tac)
+      in
+        if String.isSubstring fragment (String.concat query) andalso
+           Thm.concl theorem ~~ conclusion andalso
+           length (Thm.hyp theorem) = length asms andalso
+           List.all (fn h => List.exists (Term.aconv h) asms) (Thm.hyp theorem)
+        then (check_oracle_tags label theorem; testutils.OK ())
+        else die (Hol_pp.thm_to_string theorem)
+      end
+  in
+    count_control ("Native compound count control", [finite_bag, member],
+      ``0i < &(BAG_UNION (b:int -> num) b (x:int))``, "bag.count");
+    count_control ("Array ordinary count control", [member],
+      ``0i < &((b:int -> num) (x:int))``, "select")
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val raw = CVC.goal_to_SmtLib_translation
+    val drop = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) raw
+    val ho = ``(P:(int -> int) -> bool) (\k. k + 1)``
+    val guard = ``(i:int) < j``
+    val goal = ``(i:int) <= j``
+    val bag = ``BAG_IN (x:int) (a:int -> num)``
+    val bag_index = ``(q:int -> num) IN (s:(int -> num) -> bool)``
+    val set = ``(x:int) IN (p:int -> bool)``
+    val set_index = ``(q:int -> bool) IN (s:(int -> bool) -> bool)``
+    val native_bag = [``FINITE_BAG (b:int -> num)``,
+      ``BAG_IN (x:int) b``, guard]
+    val native_set = [``FINITE (s:int -> bool)``, ``(x:int) IN s``]
+    val index_error = "cvc5 collection-valued index"
+    val contextual_error = "SMT sort mismatch"
+    fun reject (label, reason, translation, input) =
+      (testutils.tprint label;
+       ignore (translation input);
+       die "unexpected collection index")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring reason (Feedback.message_of e)
+        then testutils.OK ()
+        else die (Feedback.message_of e)
+    fun check_with (label, reason, context, premise, fragments, retained) =
+      let
+        val _ = reject (label ^ " strict premise", reason, raw,
+          (context @ [premise], goal))
+        val _ = reject (label ^ " conclusion", reason, drop,
+          (context, premise))
+        val _ = testutils.tprint (label ^ " dropped")
+        val input = (context @ [premise], goal)
+        val (translation, query) = drop input
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+      in
+        if ListPair.allEq (fn (a,b) => Term.identical a b) (sent, retained)
+           andalso conclusion ~~ goal andalso
+           List.all (fn fragment => String.isSubstring fragment
+             (String.concat query)) fragments then
+          let val solver = CVC.mk_CVC_fun label
+              (fn _ => (CVC.arrays_exp query, query))
+              (fn arrays => " --quiet --fp-exp --sets-exp " ^
+                CVC.arrays_exp_option arrays ^ "--lang smt ")
+              (Lib.K CVC.is_sat_file)
+          in case solver input of
+               SolverSpec.UNSAT NONE => testutils.OK ()
+             | _ => die "expected unsat cvc5 query"
+          end
+        else die (String.concat query)
+      end
+    fun check (label, context, premise) =
+      check_with (label, index_error, context, premise, [], context)
+    fun check_declaration (label, context, premise, retained) =
+      check_with (label, "cvc5", context, premise, [], retained)
+    val constructor_bag = ``BAG_IN (x:int) (b:int -> num)``
+    val constructor_finite_bag = ``FINITE_BAG (b:int -> num)``
+    val constructor_finite_set = ``FINITE (s:int set)``
+    val constructor_direct = ``SOME (b:int -> num) = q``
+    fun constructor_check (label, witnesses, premise) =
+      let val context = witnesses @ [guard] in
+        check_with ("Datatype field " ^ label, contextual_error,
+                    context, premise, [], context)
+      end
+    fun constructor_control (label, premises) =
+      let
+        val _ = testutils.tprint ("Datatype field " ^ label)
+        val assumptions = premises @ [guard]
+        val thm = Tactical.TAC_PROOF
+          ((assumptions, goal), HolSmtLib.CVC_TAC)
+        val _ = check_oracle_tags label thm
+      in
+        if Thm.concl thm ~~ goal andalso
+           HOLset.equal (Thm.hypset thm, HOLset.addList
+             (Term.empty_tmset, assumptions))
+        then testutils.OK ()
+        else die (Hol_pp.thm_to_string thm)
+      end
+    val bag_read = ``(s:(int -> num) -> bool) (a:int -> num)``
+    val bag_update = ``((a =+ T) (s:(int -> num) -> bool)) = t``
+    val set_update = ``((p =+ T) (s:(int -> bool) -> bool)) = t``
+    val bag_context = [bag, bag_index, guard]
+    val set_context = [set, set_index, guard]
+    val ranked_index = ``(q:int -> num) IN test_bag_indexed_set``
+    val ranked_read = ``test_bag_indexed_set (a:int -> num)``
+    val nested_bag = ``(P:((int -> num) -> num) -> bool)
+      (\k:int -> num. if k = b then 3:num else 0)``
+    val nested_set = ``(P:((int -> bool) -> num) -> bool)
+      (\k:int -> bool. if k = s then 3:num else 0)``
+    val bag_equality = [``FINITE_BAG (b2:int -> num)``,
+      ``(b:int -> num) = b2``]
+    val set_equality = [``FINITE (s2:int -> bool)``, ``(s:int -> bool) = s2``]
+    fun ordinary_literal () =
+      let
+        val _ = testutils.tprint
+          "Native literal with ordinary function element"
+        val context = native_set @ set_equality @ native_bag @
+          [``(P:((int -> bool) -> num) -> bool)
+                (\k:int -> bool. if k = u then 3:num else 0)``]
+        val (_, query) = raw (context, goal)
+        val script = String.concat query
+      in
+        if List.all (fn fragment => String.isSubstring fragment script)
+            ["(Bag Int)", "(Set Int)", "(bag "] then testutils.OK ()
+        else die script
+      end
+    fun contextual_read () =
+      let
+        val context = [ho, bag, guard]
+        val input = (ho :: bag_context @ [bag_read], goal)
+        val _ = reject ("HigherOrder contextual collection read",
+          contextual_error, raw, input)
+        val _ = testutils.tprint "HigherOrder contextual read retains the call"
+        val (translation, query) = drop input
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+        val (ct, cq) = drop (ho :: bag_context, bag_read)
+        val (cs, cc) = SmtLib.sent_goal ct (ho :: bag_context, bag_read)
+      in
+        if ListPair.allEq (fn (a,b) => Term.identical a b)
+             (sent, context @ [bag_read]) andalso conclusion ~~ goal andalso
+           ListPair.allEq (fn (a,b) => Term.identical a b) (cs, context)
+           andalso cc ~~ bag_read andalso
+           List.all (String.isSubstring "(-> (Array Int Int) Bool)")
+             [String.concat query, String.concat cq]
+        then testutils.OK () else die (String.concat query)
+      end
+  in
+    List.app (fn input => run_test (fn () => check input))
+      [("HigherOrder UPDATE with set index", ho :: set_context, set_update),
+       ("HigherOrder UPDATE with bag index", ho :: bag_context, bag_update),
+       ("UPDATE with unmarked outer function", [ho, bag, guard],
+        ``((a =+ (1:int)) (u:(int -> num) -> int)) = v``),
+       ("HigherOrder direct read at marked bag",
+        [ho, bag, ranked_index, guard], ranked_read),
+       ("Set deletion with marked set", ho :: set_context,
+        ``((s:(int -> bool) -> bool) DELETE p) = t``),
+       ("Bag membership with marked bag", [bag, guard],
+        ``BAG_IN (a:int -> num) (s:(int -> num) -> num)``),
+       ("Bag insertion with marked set", [set, guard],
+        ``BAG_INSERT (p:int -> bool) (s:(int -> bool) -> num) = t``)];
+    List.app (fn input => run_test (fn () => check_declaration input))
+      [("FirstOrder UPDATE with set index", set_context, set_update, [set, guard]),
+       ("FirstOrder UPDATE with bag index", bag_context, bag_update, [bag, guard]),
+       ("FirstOrder direct read at marked bag", bag_context, bag_read, [bag, guard]),
+       ("Set membership with marked set", set_context,
+        ``(p:int -> bool) IN (s:(int -> bool) -> bool)``, [set, guard]),
+       ("Set insertion with marked bag", bag_context,
+        ``((a:int -> num) INSERT s) = t``, [bag, guard]),
+       ("Compound bag count at marked bag", native_bag @
+          [``BAG_IN (q:int -> num) (g:(int -> num) -> num)``],
+        ``0i < &(BAG_UNION g g (b:int -> num))``, native_bag)];
+    run_test contextual_read;
+    List.app (fn (label,reason,context,premise,fragments) =>
+        run_test (fn () => check_with
+          (label,reason,context,premise,fragments,context)))
+      [("Native literal holding marked bag", index_error, native_bag,
+        nested_bag, ["(Bag Int)"]),
+       ("Native literal holding marked set", index_error,
+        native_set @ native_bag, nested_set, ["(Bag Int)", "(Set Int)"]),
+       ("Array-backend literal holding native set", index_error,
+        guard :: native_set, nested_set, ["(Set Int)"]),
+       ("Array-backend literal holding marked bag", index_error,
+        [``BAG_IN (x:int) (b:int -> num)``, guard], nested_bag,
+        ["(Array Int Int)"]),
+       ("Native literal holding bag beside equality", index_error,
+        native_bag @ bag_equality, nested_bag, ["(Bag Int)"]),
+       ("Native literal count at marked bag", index_error, native_bag,
+        ``0i < &((\k:int -> num. if k = q then 3:num else 0) b)``,
+        ["(Bag Int)"])];
+    run_test ordinary_literal;
+    List.app (fn input => run_test (fn () => constructor_check input))
+      [("paired-let", [constructor_finite_bag,constructor_bag],
+         ``(let (k,v) = (b:int -> num, 1:num)
+            in if k = f then 3:num else 0) = n``),
+       ("direct-array-bag", [constructor_finite_bag,constructor_bag,
+          ``BAG_IN (x:int) (a:int -> num)``], constructor_direct),
+       ("direct-native-bag", [constructor_finite_bag,constructor_bag],
+         constructor_direct),
+       ("bag-case", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (BAG_INSERT x (b:int -> num))) = q``),
+       ("set-finite", [constructor_finite_set],
+         ``SOME ((if FINITE (s:int set) then (x:int) else y) INSERT s) = q``),
+       ("bag-finite", [constructor_finite_bag,constructor_bag],
+         ``SOME (BAG_INSERT (if FINITE_BAG (b:int -> num)
+            then (x:int) else y) b) = q``),
+       ("set-nested", [constructor_finite_set,``(z:int) IN (s:int set)``],
+         ``SOME (if FINITE (s:int set) then (x:int) INSERT s else s) = q``),
+       ("bag-case-conditional", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (if x = 0 then BAG_INSERT x (b:int -> num)
+                           else BAG_INSERT (x+1) b)) = q``),
+       ("bag-case-let", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME
+              (let z = x + 1 in BAG_INSERT z (b:int -> num))) = q``),
+       ("bag-case-branch", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (case (r:int option) of
+              NONE => BAG_INSERT x (b:int -> num)
+            | SOME z => BAG_INSERT z b)) = q``),
+       ("bag-case-alias", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (let f = BAG_INSERT x (b:int -> num) in f)) = q``),
+       ("case-shared-head", [``BAG_IN (y:int) (test_constructor_bag_at 0)``],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (test_constructor_bag_at x)) = q``),
+       ("finite-shared-head", [constructor_finite_set,
+          ``BAG_IN (y:int) (test_constructor_bag_at 0)``],
+         ``SOME (test_constructor_bag_at
+           (if FINITE (s:int set) then (x:int) else y)) = q``),
+       ("let-native-alias", [constructor_finite_bag,constructor_bag],
+         ``SOME (let f = (\z:int. if z = x then 1:num else 0) in f) = q``)];
+    List.app (fn input => run_test (fn () => constructor_control input))
+      [("ordinary-tuple", [``(f:int -> num, 1:num) = p``]),
+       ("first-order-array-set",
+         [``(x:int) IN (s:int set)``, ``SOME (s:int set) = q``]),
+       ("pair-selector", [``BAG_IN (x:int)
+          (case (p:(int -> num) # num) of (k,v) => k)``]),
+       ("option-selector", [``FINITE_BAG
+          (case (p:(int -> num) option) of NONE => ARB | SOME k => k)``,
+          ``BAG_IN (x:int)
+          (case (p:(int -> num) option) of NONE => ARB | SOME k => k)``])];
+    if not (Z3.is_configured ()) then () else
+      let
+        val _ = testutils.tprint "Z3 permits collection index"
+        val (_, query) = Z3.goal_to_SmtLib_translation_for_version
+          (SOME (Z3.version_string ())) (set_context @ [set_update], goal)
+      in
+        if String.isSubstring "store" (String.concat query) then
+          testutils.OK () else die (String.concat query)
+      end
+  end)
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val guard = ``(i:int) < j``
+    val goal = ``(i:int) <= j``
+    val native = [``FINITE_BAG (b:int -> num)``, ``BAG_IN (x:int) b``, guard]
+    val array_bag = [``BAG_IN (x:int) (b:int -> num)``, guard]
+    val native_set = [``(x:bool) IN (s:bool -> bool)``, guard]
+    val array_set = [``(x:int) IN (s:int -> bool)``, guard]
+    val ordinary = ``(f:int -> num) = g``
+    val sequence_context = [guard, ``BAG_IN (x:int) (a:int -> num)``]
+    val raw = CVC.goal_to_SmtLib_with_get_proof_translation
+    val drop = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) raw
+    fun checked label translate input expected =
+      let
+        val _ = testutils.tprint label
+        val (translation,query) = translate input
+        val (sent,conclusion) = SmtLib.sent_goal translation input
+        val _ = if conclusion ~~ goal andalso
+            ListPair.allEq (fn (a,b) => Term.identical a b) (sent,expected)
+          then () else die "wrong retained premises"
+        val th = replay_cvc_translation label input (translation,query)
+      in
+        if Thm.concl th ~~ goal andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b) (Thm.hyp th,[guard])
+        then (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end
+    fun reject label translate input =
+      (testutils.tprint label; ignore (translate input);
+       die "unexpected ill-sorted translation")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring "SMT sort mismatch" (Feedback.message_of e)
+        then testutils.OK () else die (Feedback.message_of e)
+    fun mismatch (label,context,premise) =
+      (reject (label ^ " strict") raw (context @ [premise],goal);
+       reject (label ^ " conclusion") drop (context,premise);
+       checked (label ^ " dropped") drop (context @ [premise],goal) context)
+    fun homogeneous (label,context) =
+      (checked (label ^ " strict") raw (context,goal) context;
+       checked (label ^ " permissive") drop (context,goal) context)
+  in
+    List.app (fn input => run_test (fn () => homogeneous input))
+      [("Parallel LET declaration order", [guard,
+          ``let a = (f:int -> num) and c = (g:int -> num) in a = c``]),
+       ("Native bag and ordinary function equality",
+        native @ [``FINITE_BAG (c:int -> num)``, ``(b:int -> num) = c``,ordinary]),
+       ("Captured bag sequence in generated definition",
+        sequence_context @
+          [``let xs = [BAG_INSERT (x:int) EMPTY_BAG;
+                       BAG_INSERT y EMPTY_BAG] in
+              !b:int -> num. BAG_IN (z:int)
+                (BAG_UNION b (BAG_UNION (smt_seq_nth xs 0)
+                                        (smt_seq_nth xs 1)))``]),
+       ("Captured nested bag sequence in generated definition",
+        sequence_context @
+          [``let xs = [[BAG_INSERT (x:int) EMPTY_BAG;
+                        BAG_INSERT y EMPTY_BAG]] in
+              !b:int -> num. BAG_IN (z:int)
+                (BAG_UNION b
+                  (BAG_UNION (smt_seq_nth (smt_seq_nth xs 0) 0)
+                             (smt_seq_nth (smt_seq_nth xs 0) 1)))``]),
+       ("Ordinary free bag-typed sequence", sequence_context @
+          [``0i <= &(LENGTH (xs:(int -> num) list))``]),
+       ("Singleton bag sequences", [guard,
+          ``[BAG_INSERT (x:int) EMPTY_BAG] =
+             [BAG_INSERT (y:int) EMPTY_BAG]``]),
+       ("Homogeneous bag sequence operations", [guard,
+          ``[BAG_INSERT (x:int) EMPTY_BAG; BAG_INSERT y EMPTY_BAG] =
+             [BAG_INSERT x EMPTY_BAG] ++ [BAG_INSERT y EMPTY_BAG]``,
+          ``&(LENGTH [BAG_INSERT (x:int) EMPTY_BAG]) = (1:int)``,
+          ``REVERSE [BAG_INSERT (x:int) EMPTY_BAG] =
+             [BAG_INSERT x EMPTY_BAG]``]),
+       ("Bag literal equality seeds lexical LET", [guard,
+          ``FINITE_BAG (b:bool -> num)``, ``BAG_IN (x:bool) b``,
+          ``(let k = (f:bool -> num) in
+               if k = (\z. if z = x then 2:num else 0)
+               then 3:num else 0) = n``]),
+       ("Separate homogeneous conditional sorts",
+        native @ [ordinary,
+          ``(P:(int -> num) -> bool)
+              (if p then (\k:int. if k = 1 then 2:num else 0)
+               else (\k:int. if k = 2 then 3:num else 0))``,
+          ``(Q:(int -> num) -> bool) (if p then f else g)``]),
+       ("Genuine equality in lexical bag LET body",
+        array_bag @ [``(let k = b:int -> num in if k = f then 3:num else 0) = n``]),
+       ("Genuine equality in nested lexical bag LET body",
+        array_bag @ [``(let k = b:int -> num in let c = k in
+                        if c = f then 3:num else 0) = n``]),
+       ("Genuine equality in lexical native set LET body",
+        native_set @ [``(let k = s:bool -> bool in if k = f then 3:num else 0) = n``]),
+       ("Genuine equality in lexical array set LET body",
+        array_set @ [``(let k = s:int -> bool in if k = f then 3:num else 0) = n``]),
+       ("Well-sorted partial collection consumer",
+        array_bag @
+          [``(P:(int -> int) -> bool) (\k. k + 1)``,
+           ``(collection_function:(int -> num) -> int -> bool) b x``,
+           ``(Q:(int -> bool) -> bool)
+               ((collection_function:(int -> num) -> int -> bool) b)``])];
+    List.app (fn input => run_test (fn () => mismatch input))
+      [("Free sequence with incompatible bag count sort", sequence_context,
+        ``!b:int -> num. BAG_IN (z:int)
+            (BAG_UNION b (BAG_UNION
+              (smt_seq_nth (xs:(int -> num) list) 0)
+              (smt_seq_nth xs 1)))``),
+       ("Mixed bag and ordinary sequence elements", [guard],
+        ``[BAG_INSERT (1:int) EMPTY_BAG; (f:int -> num)] =
+           [BAG_INSERT 2 EMPTY_BAG; g]``),
+       ("Mixed bag and ordinary sequence append", [guard],
+        ``[BAG_INSERT (1:int) EMPTY_BAG] ++ [(f:int -> num)] =
+           [BAG_INSERT 2 EMPTY_BAG] ++ [g]``),
+       ("Native bag literal in mixed conditional", native @ [ordinary],
+        ``(P:(int -> num) -> bool)
+          (if p then (\k:int. if k = 1 then 2:num else 0) else f)``),
+       ("Native bag literal in mixed datatype case", native @ [ordinary],
+        ``(P:(int -> num) -> bool)
+          (case v:int option of NONE => (\k:int. if k = 1 then 2:num else 0)
+           | SOME y => f)``),
+       ("Partial native bag equality", native,
+        ``(P:((int -> num) -> bool) -> bool) ($= (b:int -> num))``),
+       ("Partial native set equality", native_set,
+        ``(P:((bool -> bool) -> bool) -> bool) ($= (s:bool -> bool))``),
+       ("Native bag-valued UPDATE", native,
+        ``(P:(int -> int -> num) -> bool)
+          (((i:int) =+ (\k:int. if k = 1 then 2:num else 0)) (f:int -> int -> num))``),
+       ("Nested lambda returning native bag", native @ [ordinary],
+        ``(P:(int -> int -> num) -> bool)
+          (\i:int. \k:int. if k = 1 then 2:num else 0)``),
+       ("Native bag literal in constructor field", native,
+        ``(P:((int -> num) # int) -> bool)
+          ((\k:int. if k = 1 then 2:num else 0),1i)``)]
+  end)
+
+val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  let
+    val guard = ``(i:int) < j``
+    val goal = ``(i:int) <= j``
+    fun check (label, premises, fragments) =
+      let
+        val _ = testutils.tprint label
+        val asms = premises @ [guard]
+        val input = (asms, goal)
+        val (translation, query) = Z3.goal_to_SmtLib_translation_for_version
+          (SOME "4.15.3") input
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+        val solver = Z3.mk_Z3_fun label (fn _ => ((), query))
+          " -smt2 -file:" (Lib.K Z3.is_sat_file)
+        val _ = if ListPair.allEq (fn (a,b) => Term.identical a b) (sent, asms) andalso
+          conclusion ~~ goal andalso List.all (fn fragment =>
+            String.isSubstring fragment (String.concat query)) fragments
+          then () else die (String.concat query)
+        val _ = case solver input of SolverSpec.UNSAT NONE => ()
+          | _ => die "expected unsat Z3 query"
+        val thm = Tactical.TAC_PROOF (input, HolSmtLib.Z3_TAC)
+      in
+        if Thm.concl thm ~~ goal andalso HOLset.equal
+          (Thm.hypset thm, HOLset.addList (Term.empty_tmset, asms))
+        then (check_oracle_tags label thm; testutils.OK ())
+        else die (Hol_pp.thm_to_string thm)
+      end
+    val {assertions,...} = parse_script
+      {dict_logic=NONE,solver=SOME "Z3",elaborate_datatypes=false}
+      "(set-logic ALL)(declare-const s String)(declare-const t String)\
+      \(assert (= (seq.nth s 0) (seq.nth t 0)))"
+    val _ = run_test (fn () => check ("Z3 String nth with native sequence",
+      ``APPEND (a:int list) b = c`` :: assertions, ["seq.nth","seq.++"]))
+  in
+    check ("Z3 mapping and folding sequence sorts",
+      [``MAP (\v:int. v+1) (a:int list) = m``,
+       ``FOLDL (\k:int. \v:int. k+v) (0:int) a = z``,
+       ``smt_seq_mapi (\i:int. \v:int. i+v) 0 a = m``,
+       ``smt_seq_foldli (\i:int. \k:int. \v:int. k+v+i) 0 0 a = z``],
+      ["seq.map","seq.foldl","seq.mapi","seq.foldli"])
   end)
 
 val _ = block (fn () =>

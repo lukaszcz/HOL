@@ -2127,6 +2127,10 @@ local
             (* CPC packs the variadic element operands in a syntax-only list. *)
             Lib.DIFF (RawList (RawAtom "set.insert" ::
               normalized_list (elements @ [set])))
+        | RawList [RawAtom "@purify", payload] =>
+            Lib.DIFF (normalized payload)
+        | RawList (RawAtom "@purify" :: (terms as _ :: _ :: _)) =>
+            Lib.DIFF (RawList (RawAtom "@" :: normalized_list terms))
         | RawList [RawAtom "and"] => Lib.DIFF (RawAtom "true")
         | RawList [RawAtom "or"] => Lib.DIFF (RawAtom "false")
         | RawList [RawAtom "and", operand] =>
@@ -3495,24 +3499,13 @@ local
                 fun list_terms acc =
                   let val token = get_token () in
                     if token = ")" then List.rev acc
-                    else list_terms (parse_term dicts_ref
+                    else list_terms (parse_recorded_term dicts_ref
                       (Library.undo_look_ahead [token] get_token) :: acc)
                   end
                 val terms = list_terms []
                 val _ = add_cpc_list key terms
                 val _ = Library.expect_token ")" (get_token ())
               in NONE end
-            else if head = "@purify" then
-              let
-                val payload = parse_located_term dicts_ref get_token
-                val _ = Library.expect_token ")" (get_token ())
-              in
-                (* CPC's purify definition names the payload and its
-                   `skolem_intro` step exposes that definitional equality.
-                   Keeping the alias avoids inventing an unconstrained HOL
-                   variable for a proof-local sharing marker. *)
-                SOME payload
-              end
             else if head = "@var" then
               SOME {term = parse_cpc_var get_token (#1 (!dicts_ref)),
                 provenance = AtomicProvenance}
