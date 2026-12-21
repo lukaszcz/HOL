@@ -805,18 +805,37 @@ val _ =
    among the premises, as Isabelle's contr_tac tries them; the newest is
    the witness an earlier instance introduced, and closing it there
    leaves [R x y] about the wrong [x], which the search then pursues
-   through the list rules without end. *)
+   through the list rules without end.  A member [d] of [A] stated before
+   [h] fits first instead, and the search has to close in either order:
+   the review of 2026-12-20 found the goals with [d]. *)
 val _ =
   check
-    ("a search closes a membership against the oldest member that fits",
+    ("a search closes a membership whichever member of a set fits first",
      fn () =>
-       closes_within 20 (classicalLib.FAST_TAC [])
-         ([], ``(!x. x IN A ==> ?y. y IN B /\ R x y) /\
-                (!y. y IN B ==> ?x. x IN A /\ R x y) /\
-                (!xs. xs IN XS ==> ?ys. ys IN YS /\ LIST_REL R xs ys) ==>
-                !z. (?h t. h IN A /\ t IN XS /\ z = h::t) ==>
-                    ?w. (?h t. h IN B /\ t IN YS /\ w = h::t) /\
-                        LIST_REL R z w``))
+       let
+         (* Typed alike, so the separate quotations share their
+            variables. *)
+         val h1 = ``!x:'a. x IN A ==> ?y:'b. y IN B /\ R x y``
+         val h2 = ``!y:'b. y IN B ==> ?x:'a. x IN A /\ R x y``
+         val h3 =
+           ``!xs:'a list. xs IN XS ==>
+                          ?ys:'b list. ys IN YS /\ LIST_REL R xs ys``
+         val decoy = ``(d:'a) IN A``
+         val forward =
+           ``!z:'a list. (?h t. h IN A /\ t IN XS /\ z = h::t) ==>
+                         ?w:'b list. (?h t. h IN B /\ t IN YS /\ w = h::t) /\
+                                     LIST_REL R z w``
+         fun goal hypotheses : goal =
+           ([], boolSyntax.mk_imp
+                  (boolSyntax.list_mk_conj hypotheses, forward))
+         val goals =
+           [goal [h1, h2, h3], goal [h1, h3], goal [decoy, h1, h3],
+            goal [h1, h3, decoy]]
+       in
+         List.all
+           (fn tactic => List.all (closes_within 20 tactic) goals)
+           [classicalLib.FAST_TAC [], clasimpLib.FASTFORCE_TAC []]
+       end)
 
 (* A paired abstraction is a set, [UNCURRY f], and the UNCURRY seeds are
    stated applied: a membership in it meets them only once the membership

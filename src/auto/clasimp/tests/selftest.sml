@@ -7136,3 +7136,55 @@ val _ =
   check
     ("AUTO_TAC keeps the binder of an Iff's derived introduction rule",
      nested_iff_keeps_binder)
+
+(* A fast search closes a subgoal against the oldest premise that fits,
+   as Isabelle's fast does.  In each goal below two premises fit and one
+   leads into an endless chain of the supplied [qq (ff x) ==> qq x]; which
+   one depends on the order of the premises, and both orders close.  Not
+   corpus entries; the review of 2026-12-20 found them. *)
+fun closes_in_either_premise_order () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = Theory.new_theory "closingOrderFixture"
+        val _ = new_constant ("closing_order_qq", ``:num -> bool``)
+        val ff_def =
+          boolLib.new_definition
+            ("closing_order_ff_def", ``closing_order_ff (x:num) = x``)
+        val rule =
+          Tactical.prove
+            (``!x. closing_order_qq (closing_order_ff x) ==>
+                   closing_order_qq x``,
+             Rewrite.REWRITE_TAC [ff_def])
+        val rules = [clasetLib.Intro rule]
+        fun closes tactic goal =
+          (Timeout.apply (Time.fromSeconds 20)
+             (fn () => null (#1 (Tactical.VALID tactic goal)))
+             ()
+           handle HOL_ERR _ => false)
+          handle Timeout.TIMEOUT _ => false
+        fun chain first second : Abbrev.goal =
+          ([], ``P ^first ==> P ^second ==>
+                 (!x. P x ==> closing_order_qq x ==> R) ==>
+                 closing_order_qq b ==> R``)
+        val witness = [``P (a:num) : bool``, ``P (b:num) : bool``,
+                       ``closing_order_qq b``]
+        fun choice assumptions : Abbrev.goal =
+          (assumptions, ``?x:num. P x /\ closing_order_qq x``)
+        val goals =
+          [chain ``a:num`` ``b:num``, chain ``b:num`` ``a:num``,
+           choice witness, choice (rev witness)]
+      in
+        List.all
+          (fn tactic => List.all (closes tactic) goals)
+          [classicalLib.FAST_TAC rules, clasimpLib.FASTFORCE_TAC rules]
+      end
+  in
+    Portable.finally (fn () => Context.restore saved) run ()
+  end
+
+val _ =
+  check
+    ("FAST_TAC and FASTFORCE_TAC close in either order of the premises",
+     closes_in_either_premise_order)

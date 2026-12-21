@@ -11,6 +11,12 @@ sig
      at; a tactic reads it from its context with traceUtil.level_of
      clasetReplay.tracer. *)
   val DEPTH_SOLVE : traceUtil.level -> expansion -> expansion
+  (* [RACING_DEPTH_SOLVE level patience primary secondary] is DEPTH_SOLVE
+     over [primary] until it has taken [patience] steps, and from then on
+     takes turns, one step each, with DEPTH_SOLVE over [secondary].  It
+     ends when the primary search does. *)
+  val RACING_DEPTH_SOLVE :
+    traceUtil.level -> int -> expansion -> expansion -> expansion
   val BEST_FIRST : traceUtil.level -> (node -> bool) -> expansion -> expansion
   val ASTAR : traceUtil.level -> (node -> bool) -> expansion -> expansion
 
