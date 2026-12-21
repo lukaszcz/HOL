@@ -1990,32 +1990,30 @@ fun used_as_value reads_as_membership variable =
     walk
   end
 
-(* The left-hand sides, sets or functions other than a bare variable, of
-   the supplied rewrites' equations, conjunct by conjunct and under their
-   conditions.  Such a rewrite states a side of an equation it matches
-   once the side's beta-redexes are reduced: [ran_distinct] states
-   [ran (map_of xs) = set (map snd xs)] of the map, not of its members.
-   Isabelle's simp rewrites the side there, so the equation is left at
-   the function level for the method's own simplifier to meet. *)
+(* The left-hand sides that are abstractions, sets or functions written
+   out, of the supplied rewrites' equations, conjunct by conjunct and
+   under their conditions.  Such a rewrite states a side of an equation
+   it matches once the side's head beta-redexes are reduced, and the
+   membership reading would reduce that side away: [ran_distinct] states
+   [ran (map_of xs) = set (map snd xs)] of the map, with [ran] written
+   out, and read member by member the range becomes an existential over
+   the map's keys that no rule settles.  Isabelle's simp rewrites the
+   side, so the equation is left at the function level for the method's
+   own simplifier to meet.  A side a constant heads, as in [Pow_def],
+   stays a subterm of its membership, where the rewrite still meets it. *)
 fun side_patterns rewrites =
   let
+    fun readings statement =
+      map (#2 o boolSyntax.strip_imp_only o #2 o boolSyntax.strip_forall)
+        (boolSyntax.strip_conj (#2 (boolSyntax.strip_forall statement)))
     fun pattern reading =
-      let
-        val (_, statement) = boolSyntax.strip_imp_only (Thm.concl reading)
-      in
-        if boolSyntax.is_eq statement then
-          let val pattern = boolSyntax.lhs statement
-          in
-            if not (Term.is_var pattern) andalso
-               Lib.can Type.dom_rng (Term.type_of pattern)
-            then SOME pattern
-            else NONE
-          end
-        else NONE
-      end
+      if boolSyntax.is_eq reading andalso
+         Term.is_abs (boolSyntax.lhs reading)
+      then SOME (boolSyntax.lhs reading)
+      else NONE
   in
     List.mapPartial pattern
-      (List.concat (map (Drule.CONJUNCTS o Drule.SPEC_ALL) rewrites))
+      (List.concat (map (readings o Thm.concl) rewrites))
   end
 
 fun states_a_side [] _ = false
@@ -2023,8 +2021,9 @@ fun states_a_side [] _ = false
       boolSyntax.is_eq term andalso
       let
         fun reduced side =
-          boolSyntax.rhs
-            (Thm.concl (Conv.QCONV (Conv.REDEPTH_CONV Thm.BETA_CONV) side))
+          if Term.is_comb side andalso Term.is_abs (Term.rator side)
+          then reduced (Term.beta_conv side)
+          else side
         val (left, right) = boolSyntax.dest_eq term
         val sides = [reduced left, reduced right]
       in
