@@ -2648,7 +2648,8 @@ val _ =
            in
              Lib.op_mk_set aconv
                [tm, spell clasetNorm.membership_conv,
-                spell clasetNorm.crossed_conv, spell clasetNorm.applied_conv]
+                spell clasetNorm.crossed_conv,
+                spell clasetNorm.lookup_applied_conv]
            end
          fun check use_size =
            let
@@ -2668,6 +2669,33 @@ val _ =
            end
        in
          check false andalso check true
+       end)
+
+(* A set the search has yet to choose is looked up as a membership only:
+   applied, the unknown would meet every rule about anything of one
+   argument. *)
+val _ =
+  test
+    ("a membership in an unknown set is looked up as a membership",
+     fn () =>
+       let
+         val (meta, pending) =
+           clasetMeta.new_meta {allow = [], ty = Type.ind --> Type.bool}
+             clasetMeta.empty
+         val store = pending
+         val membership =
+           Term.list_mk_comb
+             (Term.inst [Type.alpha |-> Type.ind] boolSyntax.IN_tm,
+              [phase1_a, meta])
+         val goal = {params = [], asl = [membership], w = membership}
+         val node =
+           clasetGoal.create {goals = [goal], store = store, level = 0}
+         val {conclusion, assumptions} = clasetGoal.lookup_spellings node 1
+       in
+         case (conclusion, assumptions) of
+             ([only], [[assumed]]) =>
+               aconv only membership andalso aconv assumed membership
+           | _ => false
        end)
 
 val _ =

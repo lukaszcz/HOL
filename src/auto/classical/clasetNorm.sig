@@ -23,6 +23,8 @@ sig
   val membership_conv_with : (term -> bool) -> conv
   val membership_conv : conv
   val applied_conv : conv
+  (* [applied_conv] for a lookup: a membership in an unknown set stays. *)
+  val lookup_applied_conv : conv
   (* [meeting_conv pattern] spells a term as the unifiers meet [pattern]
      in it: a membership facing an application unfolded, on either side. *)
   val meeting_conv : term -> conv

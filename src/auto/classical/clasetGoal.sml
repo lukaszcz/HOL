@@ -597,7 +597,8 @@ fun lookup_spellings (node as Node {spellings, ...}) pos =
           fun applied tm =
             (* Rendering has already reduced beta redexes. An applied
                spelling can change only at a membership subterm. *)
-            if has_membership tm then spelling clasetNorm.applied_conv tm
+            if has_membership tm then
+              spelling clasetNorm.lookup_applied_conv tm
             else tm
           fun forms tm =
             case dest_term tm of

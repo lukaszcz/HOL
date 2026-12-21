@@ -425,7 +425,9 @@ fun dedup_tagged [] = []
    against [f p x] -- it leaves both forms alone and neither of them
    reaches the other.  [crossed_conv] and [applied_conv] are the two
    total spellings; asking for both is what makes "both spellings" true
-   there.  [clasetGoal.lookup_spellings] supplies the forms. *)
+   there.  A membership in an unknown set is asked for only as one
+   ([clasetNorm.lookup_applied_conv]).  [clasetGoal.lookup_spellings]
+   supplies the forms. *)
 fun candidates derive store mode part forms =
   dedup_tagged
     (clasetLib.prepared_classical_candidates
