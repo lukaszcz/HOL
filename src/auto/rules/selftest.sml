@@ -4001,6 +4001,37 @@ val _ =
            | _ => false
        end)
 
+(* A fact can name a type only in an abstraction: the pair map below
+   is the goal's at [:num # 'b], and no constant-headed term of the
+   fact, none of which the goal has, says what the pair's second
+   component is.  The fact is inserted at the type matching the
+   abstraction reads off. *)
+val component_map =
+  Thm.REFL ``I (\pair : num # 'c. (SUC (FST pair), SND pair))``
+
+val _ =
+  test
+    ("a fact is inserted at a type an abstraction shares with the goal",
+     fn () =>
+       let
+         val goal =
+           ([] : term list,
+            ``(\pair : num # 'b. (SUC (FST pair), SND pair)) =
+              (\pair. (SUC (FST pair), SND pair))``)
+         val instance =
+           concl (Thm.INST_TYPE [gamma |-> beta] component_map)
+       in
+         case #1
+                (Tactical.VALID
+                   (INSERT_FACTS_TAC [component_map]) goal
+                   (Context.snapshot())) of
+             [(assumptions, _)] =>
+               List.exists
+                 (fn assumption => Term.aconv assumption instance)
+                 assumptions
+           | _ => false
+       end)
+
 (* A free variable the fact shares with the goal ties the fact to it:
    instantiating that variable's type would leave the fact speaking of
    a different variable, so such a match contributes nothing and the

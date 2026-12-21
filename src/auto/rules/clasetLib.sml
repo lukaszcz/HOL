@@ -1648,15 +1648,23 @@ fun invocation_facts theorems =
     else (check_aesop_markers "invocation_facts" rest; rest)
   end
 
-(* Matching uses applications with a constant head. After crossing an
-   abstraction on the fact's side, check that the site's variables also
-   occur free in the whole fact. *)
+(* Matching uses applications with a constant head, and abstractions,
+   which matching takes apart with their bound variables in scope: the
+   pair map [\p. (f (FST p), SND p)] says what its pair's second
+   component is when no constant-headed term of a fact does.  After
+   crossing an abstraction on the fact's side, check that the site's
+   variables also occur free in the whole fact. *)
+val abstraction_key = ""
+
 fun matchable_subterms_with checkpoint under_abstraction term =
   let
     fun head_name sub =
       if is_comb sub then head_name (rator sub)
       else if is_const sub then SOME (fst (dest_const sub))
       else NONE
+
+    fun eligible under_binder sub =
+      not under_binder orelse under_abstraction sub
 
     (* Visit in [find_terms] order, returning the sites in reverse.  Every
        operator in an application spine has the same head. *)
@@ -1673,14 +1681,17 @@ fun matchable_subterms_with checkpoint under_abstraction term =
             val sites' =
               case name of
                   SOME key =>
-                    if not under_binder orelse under_abstraction sub
+                    if eligible under_binder sub
                     then (key, sub) :: sites else sites
                 | NONE => sites
           in
             visit NONE under_binder operand
               (visit (SOME name) under_binder operator sites')
           end
-        else if is_abs sub then visit NONE true (body sub) sites
+        else if is_abs sub then
+          visit NONE true (body sub)
+            (if eligible under_binder sub
+             then (abstraction_key, sub) :: sites else sites)
         else sites
       end
   in
