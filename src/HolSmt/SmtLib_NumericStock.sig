@@ -4,9 +4,11 @@ sig
   (* Retain the natural arithmetic bridge when semantic transfer is skipped. *)
   val for_head_preserving_num : bool -> Term.term -> Thm.thm list
   val rewrites : Thm.thm list
+  datatype residual_cast_range =
+      SkipCast | OrdinaryCast | RetainSpecializedCast
   val residual_int_of_num_range_thms :
-    {skip_cast : Term.term * Term.term -> bool} -> Term.term list ->
-    Thm.thm list
+    {classify : Term.term * Term.term * bool -> residual_cast_range,
+     has_universal : bool} -> (Term.term * Term.term) list -> Thm.thm list
   val bag_count_rewrites : Thm.thm list
   val residual_image_rewrites : Thm.thm list
   (* Shared old helper values; initialization occurs once, not per producer. *)

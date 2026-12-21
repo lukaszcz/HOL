@@ -86,12 +86,18 @@ struct
     Drule.GEN_ALL (Thm.SYM intrealTheory.real_of_int_num)
   ]
 
-  fun residual_int_of_num_range_thms {skip_cast} roots =
+  datatype residual_cast_range =
+      SkipCast | OrdinaryCast | RetainSpecializedCast
+
+  fun residual_int_of_num_range_thms {classify,has_universal} roots =
     let
-      val operands = ref Term.empty_tmset
+      val ordinary = ref Term.empty_tmset
+      val retained = ref Term.empty_tmset
       val needs_universal = ref false
       fun is_cast tm = Term.is_const tm andalso
         Term.same_const tm intSyntax.int_injection
+      (* The second term has the emitter's scoped binders. Only specialize
+         the theorem with the original operand, preserving its syntax. *)
       fun collect bound =
         let
           val seen = SmtPointerTable.new
@@ -102,33 +108,55 @@ struct
             let val free = SmtReplayImport.free_variables_dag tm in
               List.exists (fn v => HOLset.member (free, v)) bound
             end
-          fun record_cast tm operand =
-            if skip_cast (tm, operand) then ()
-            else if captures_bound operand then needs_universal := true
-            else operands := HOLset.add (!operands, operand)
-          fun visit tm =
+          fun record_cast tm operand original =
+            let val captured = captures_bound operand in
+              case classify (tm, operand, captured) of
+                SkipCast => ()
+              | OrdinaryCast =>
+                  if captured then needs_universal := true
+                  else ordinary := HOLset.add (!ordinary, original)
+              | RetainSpecializedCast =>
+                  if captured then ()
+                  else retained := HOLset.add (!retained, original)
+            end
+          fun visit (original, tm) =
             if Term.is_comb tm then
               SmtPointerTable.memo seen tm (fn () =>
-                let val (operator, operand) = Term.dest_comb tm in
+                let
+                  val (operator, operand) = Term.dest_comb tm
+                  val (orig_operator, orig_operand) =
+                    if Portable.pointer_eq (original, tm) then
+                      (operator, operand)
+                    else Term.dest_comb original
+                in
                   if is_cast operator then
                     if numSyntax.is_numeral operand then ()
-                    else (record_cast tm operand; visit operand)
-                  else (visit operator; visit operand)
+                    else (record_cast tm operand orig_operand;
+                          visit (orig_operand, operand))
+                  else (visit (orig_operator, operator);
+                        visit (orig_operand, operand))
                 end)
             else if Term.is_abs tm then
               SmtPointerTable.memo seen tm (fn () =>
-                let val (v, body) = Term.dest_abs tm in
-                  collect (v :: bound) body
-                end)
+                let
+                  val (v, body) = Term.dest_abs tm
+                  val orig_body =
+                    if Portable.pointer_eq (original, tm) then body
+                    else #2 (Term.dest_abs original)
+                in collect (v :: bound) (orig_body, body) end)
             else if is_cast tm then needs_universal := true
             else ()
         in visit end
       val () = List.app (collect []) roots
       val range = integerTheory.INT_POS
+      val selected =
+        if has_universal orelse !needs_universal then !retained
+        else HOLset.union (!ordinary, !retained)
       val ground = List.map (fn tm => Thm.SPEC tm range)
-        (HOLset.listItems (!operands))
+        (HOLset.listItems selected)
     in
-      if !needs_universal then range :: ground else ground
+      if !needs_universal andalso not has_universal then range :: ground
+      else ground
     end
 
   local

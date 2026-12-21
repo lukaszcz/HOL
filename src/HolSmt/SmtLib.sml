@@ -2346,16 +2346,53 @@ local
     in close_query_collection roots closure_inventory operations
          (collect_bag_markers operations) end
 
-  fun query_collection_closure dialect scoped roots inventory =
+  val term_collection_application_operations :
+      Term.term SmtLib_CollectionApplicationAnalysis.operations =
+    {same = fn (left, right) => Term.aconv left right,
+     type_of = Term.type_of,
+     is_variable = Term.is_var,
+     is_constant = Term.is_const,
+     declared_const_arity = declared_const_arity,
+     strip_comb = boolSyntax.strip_comb,
+     dest_comb = Term.dest_comb,
+     is_abstraction = Term.is_abs,
+     dest_abs = Term.dest_abs,
+     dest_cond = Lib.total boolSyntax.dest_cond}
+
+  fun query_collection_inputs dialect scoped roots inventory =
     let
       val closure_inventory =
         collection_closure_inventory dialect roots inventory
       val set_ops = set_marker_operations dialect
+      fun inputs collect = Susp.delay (fn () =>
+        let
+          val (terms, parameters) = collect ()
+          val marked = Redblackset.addList (empty_marked_terms, terms)
+          val computed =
+            if Redblackset.isEmpty marked then []
+            else SmtLib_CollectionApplicationAnalysis.computed_applications_with
+              term_collection_application_operations
+              (fn tm => Redblackset.member (marked, tm))
+              (Susp.force inventory)
+        in {terms=terms, parameters=parameters, marked=marked,
+            computed=computed} end)
     in
-      (close_query_collection roots closure_inventory set_ops
-         (collect_native_set_terms set_ops),
-       query_bag_closure dialect scoped roots inventory closure_inventory)
+      (inputs (fn () => close_query_collection roots closure_inventory
+         set_ops (collect_native_set_terms set_ops)),
+       inputs (fn () =>
+         query_bag_closure dialect scoped roots inventory closure_inventory))
     end
+
+  (* A native literal's representation also flows to its lexical aliases.
+     Do not propagate this evidence through shared symbol positions. *)
+  fun raw_bag_terms bag_backend scoped inventory bags =
+    if bag_backend = CVC5NativeBag then
+      let val literal_result = bag_literal_results true scoped inventory in
+        bags @ List.filter
+          (fn tm => is_bag_type tm andalso literal_result tm)
+          (Susp.force inventory)
+      end
+    else bags
 
   (* One grammar serves the ordinary emitter and authenticated graph
      carriers. Primitive syntax callbacks retain the Term adapter's exact
@@ -7746,30 +7783,12 @@ local
     val _ = generated_array_definitions () := []
     val _ = emitted_datatypes () := []
     val roots = t :: original_ts
-    val ((set_terms,set_parameters),(bag_terms,bag_parameters)) =
-      query_collection_closure dialect scoped roots inventory
-    val marked_sets = Redblackset.addList (empty_marked_terms, set_terms)
-    val marked_bags = Redblackset.addList (empty_marked_terms, bag_terms)
-    val subterms = Susp.force inventory
-    val collection_operations :
-        Term.term SmtLib_CollectionApplicationAnalysis.operations =
-      {same = fn (left, right) => Term.aconv left right,
-       type_of = Term.type_of,
-       is_variable = Term.is_var,
-       is_constant = Term.is_const,
-       declared_const_arity = declared_const_arity,
-       strip_comb = boolSyntax.strip_comb,
-       dest_comb = Term.dest_comb,
-       is_abstraction = Term.is_abs,
-       dest_abs = Term.dest_abs,
-       dest_cond = Lib.total boolSyntax.dest_cond}
-    fun computed_applications marked =
-      if Redblackset.isEmpty marked then []
-      else SmtLib_CollectionApplicationAnalysis.computed_applications_with
-        collection_operations
-        (fn term => Redblackset.member (marked, term)) subterms
-    val computed_set_applications = computed_applications marked_sets
-    val computed_bag_applications = computed_applications marked_bags
+    val (sets, bags) = query_collection_inputs dialect scoped roots inventory
+    val {terms=set_terms, parameters=set_parameters, marked=marked_sets,
+         computed=computed_set_applications} = Susp.force sets
+    val {terms=bag_terms, parameters=bag_parameters, marked=marked_bags,
+         computed=computed_bag_applications} = Susp.force bags
+    val collection_operations = term_collection_application_operations
     (* Keep lexical binder context separate from the supplied inventory. *)
     fun bound_collection_application check_marked_results roots marked
         member =
@@ -7801,15 +7820,7 @@ local
          mixed_set=Lib.K false,mixed_bag=Lib.K false}
     val backends as {set_backend=backend,bag_backend} =
       choose_term_backends target selection
-    (* A native literal's representation also flows to its lexical aliases.
-       Do not propagate this evidence through shared symbol positions. *)
-    val raw_bags =
-      if bag_backend = CVC5NativeBag then
-        let val literal_result = bag_literal_results true scoped inventory in
-          bag_terms @ List.filter
-            (fn tm => is_bag_type tm andalso literal_result tm) subterms
-        end
-      else bag_terms
+    val raw_bags = raw_bag_terms bag_backend scoped inventory bag_terms
     val marked_bags = Redblackset.addList (marked_bags, raw_bags)
     fun effective_bag tm = Redblackset.member (marked_bags, tm)
     fun bound_bag roots =
@@ -10250,32 +10261,99 @@ end
     term_collection_recognition_operations
     {sequence_emission = Lib.K true, is_raw_number = Lib.K false}
 
+  fun classify_bag_count_range scoped goal roots inventory =
+    let
+      open SmtLib_NumericStock
+      val (sets, bags) =
+        query_collection_inputs Standard27 scoped roots inventory
+      val literal_result = bag_literal_results true scoped inventory
+      val native = Susp.delay (fn () =>
+        let
+          val {terms=set_terms, computed=computed_sets,...} = Susp.force sets
+          val {terms=bag_terms, computed=computed_bags,...} = Susp.force bags
+          val (choose_backends, _) = new_term_backend_selection ()
+          val {bag_backend,...} =
+            choose_backends (SOME {solver="cvc5",version=NONE})
+              {goal=goal, sets=set_terms, bags=bag_terms,
+               computed_set=not (null computed_sets),
+               computed_bag=not (null computed_bags),
+               bound_set=Lib.K false, bound_bag=Lib.K false,
+               mixed_set=Lib.K false, mixed_bag=Lib.K false}
+        in
+          if bag_backend = CVC5NativeBag then
+            SOME (Redblackset.addList (empty_marked_terms,
+              raw_bag_terms bag_backend scoped inventory bag_terms))
+          else NONE
+        end)
+    in fn (tm, captured) =>
+      if Term.is_comb tm then
+        let val (function, index) = Term.dest_comb tm in
+          if is_bag_type function then
+            let val marked =
+              Redblackset.member (#marked (Susp.force bags), function)
+            in
+              (* Bound selects cannot use INT_POS over the opaque coercion.
+                 Collection indices may use contextual applications. *)
+              if captured andalso marked andalso
+                 not (is_set_type index orelse is_bag_type index)
+              then SkipCast
+              else if (marked orelse literal_result function) andalso
+                (case Susp.force native of
+                  SOME marked => Redblackset.member (marked, function) orelse
+                    is_parsed_bag_literal function
+                | NONE => false)
+              then SkipCast
+              (* A signed array select needs its own range statement. *)
+              else if not captured andalso marked then RetainSpecializedCast
+              else OrdinaryCast
+            end
+          else OrdinaryCast
+        end
+      else OrdinaryCast
+    end
+
   (* Transfer may leave casts of opaque natural terms. Supply their range
      only after the last transfer, which rewrites INT_POS to truth. *)
-  fun ADD_RESIDUAL_NUM_RANGE_TAC native_int_bv (g as (asl, concl)) =
-    if not (!include_theorems) orelse
-       List.exists (Term.aconv (Thm.concl integerTheory.INT_POS)) asl then
-      Tactical.ALL_TAC g
-    else
-      let
-        val roots = concl :: asl
-        val seq_emitted = Susp.delay (fn () =>
-          native_sequence_subterms (query_subterms roots))
-        fun skip_cast (cast_tm, operand) =
-          (#set_symbol residual_collection_recognizers) int_of_num_tm [operand]
-          orelse
-          (#bag_symbol residual_collection_recognizers) int_of_num_tm [operand]
-          orelse
-          ((#sequence_symbol residual_collection_recognizers)
-             cast_tm int_of_num_tm [operand] andalso Susp.force seq_emitted)
-          orelse (native_int_bv andalso wordsSyntax.is_w2n operand)
-        val facts = SmtLib_NumericStock.residual_int_of_num_range_thms
-          {skip_cast = skip_cast} roots
-        val new_facts = List.filter (fn th =>
-          not (List.exists (Term.aconv (Thm.concl th)) asl)) facts
-      in
-        Tactical.MAP_EVERY Tactic.ASSUME_TAC new_facts g
-      end
+  fun ADD_RESIDUAL_NUM_RANGE_TAC preserve_native_bags native_int_bv
+        (g as (asl, orig_concl)) =
+    let
+      open SmtLib_NumericStock
+      val has_universal =
+        List.exists (Term.aconv (Thm.concl integerTheory.INT_POS)) asl
+    in
+      if not (!include_theorems) orelse
+         (has_universal andalso not preserve_native_bags) then
+        Tactical.ALL_TAC g
+      else
+        let
+          val (goal as (asms, concl), scoped) =
+            if preserve_native_bags then scope_bag_variables Standard27 g
+            else (g, false)
+          val roots = concl :: asms
+          val inventory = Susp.delay (fn () => query_subterms roots)
+          val seq_emitted = Susp.delay (fn () =>
+            native_sequence_subterms (Susp.force inventory))
+          val bag_count = classify_bag_count_range scoped goal roots inventory
+          fun classify (cast_tm, operand, captured) =
+            if (#set_symbol residual_collection_recognizers) int_of_num_tm
+                 [operand] orelse
+               (#bag_symbol residual_collection_recognizers) int_of_num_tm
+                 [operand] orelse
+               ((#sequence_symbol residual_collection_recognizers)
+                 cast_tm int_of_num_tm [operand] andalso Susp.force seq_emitted)
+               orelse (native_int_bv andalso wordsSyntax.is_w2n operand)
+            then SkipCast
+            else if preserve_native_bags then bag_count (operand, captured)
+            else OrdinaryCast
+          val facts = residual_int_of_num_range_thms
+            {classify=classify, has_universal=has_universal}
+            (ListPair.zip (orig_concl :: asl, roots))
+          val new_facts = List.filter (fn th =>
+            not (List.exists (Term.aconv (Thm.concl th)) asl)) facts
+        in
+          Tactical.MAP_EVERY Tactic.ASSUME_TAC new_facts g
+        end
+    end
 
   local
     val indexed_or_coercion_heads =
@@ -10420,7 +10498,7 @@ end
     DATATYPE_TO_SMT_TAC THEN
     RESIDUAL_NUM_TAC preserve_bound_arith
       (if preserve_native_bags then Standard27 else Z3LambdaArray) THEN
-    ADD_RESIDUAL_NUM_RANGE_TAC native_int_bv
+    ADD_RESIDUAL_NUM_RANGE_TAC preserve_native_bags native_int_bv
   end
 
   fun SIMP_TAC simp_let =

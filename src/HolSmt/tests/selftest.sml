@@ -3211,6 +3211,8 @@ val _ = new_constant ("smt_range_num", ``:num -> num``)
 val _ = new_constant ("smt_range_peer", ``:num -> num``)
 val _ = new_constant ("smt_range_int", ``:int -> num``)
 val _ = new_constant ("smt_range_cast_user", ``:(num -> int) -> int``)
+val _ = new_constant ("smt_range_bag_array", ``:int -> num``)
+val _ = new_constant ("smt_range_lambda", ``:(int -> int) -> num``)
 
 local
   fun introduce tac = Tactical.THEN
@@ -3221,6 +3223,32 @@ local
   val opaque = ``!n:num. !k:int. k = 1 + &(smt_range_num n) ==> 0 < k``
   val bare_cast = ``smt_range_cast_user integer$int_of_num =
       &(smt_range_num 0) ==> 0 <= smt_range_cast_user integer$int_of_num``
+  val marked_bag : goal =
+    ([``FINITE_BAG (b:int -> num)``,
+      ``!i:int. (g:int -> int) i = &((b:int -> num) i)``],
+     ``(0:int) < 1 + (g:int -> int) j``)
+  val marked_count : goal =
+    ([``FINITE_BAG (b:int -> num)``],
+     ``(0:int) < 1 + &((b:int -> num) j)``)
+  val array_count : goal =
+    ([``BAG_IN (x:int) smt_range_bag_array``],
+     ``(0:int) < 1 + &(smt_range_bag_array (j:int))``)
+  val bound_array_count : goal =
+    ([``BAG_IN (x:int) smt_range_bag_array``],
+     ``let i = (x:int) + 1 in (k:int) < 1 + &(smt_range_bag_array i)``)
+  val alias_count : goal =
+    ([``FINITE_BAG (b:int -> num)``, ``BAG_IN (x:int) (b:int -> num)``],
+     ``let a = (\k:int. if k = 1 then 2:num else 0) in
+         (0:int) < 1 + &(a (j:int))``)
+  val mixed : goal =
+    ([``!i:int. (g:int -> int) i = &(smt_range_int i)``],
+     ``(0:int) <= (g:int -> int) j + &(smt_range_num n) + &(smt_range_num m)``)
+  val mixed_array : goal =
+    (``BAG_IN (x:int) smt_range_bag_array`` :: #1 mixed,
+     ``(0:int) <= (g:int -> int) j + &(smt_range_num n) + &(smt_range_bag_array k)``)
+  fun range_of term = Thm.concl (Thm.SPEC term integerTheory.INT_POS)
+  fun has terms term = List.exists (Term.aconv term) terms
+  val universal = Thm.concl integerTheory.INT_POS
   val goals =
     [opaque, bare_cast,
      ``!n m:num. m <= m + smt_range_num n``,
@@ -3256,9 +3284,121 @@ in
       then testutils.OK ()
       else die "Missing universal range fact for unapplied natural cast"
     end)
+  val _ = block (fn () =>
+    let
+      fun check simp_tac =
+        let val ((asms, _), _) = SolverSpec.simplify simp_tac mixed
+        in
+          if has asms universal andalso
+             not (has asms (range_of ``smt_range_num (n:num)``) orelse
+                  has asms (range_of ``smt_range_num (m:num)``))
+          then ()
+          else die "Ordinary range instances duplicated a universal fact"
+        end
+    in
+      check (SmtLib.SIMP_TAC true);
+      check (SmtLib.CVC_SIMP_TAC true);
+      List.app (fn solver => proves solver mixed) [z3, cvc]
+    end)
+  val _ = block (fn () =>
+    let
+      open SmtLib_NumericStock
+      val original = ``integer$int_of_num (smt_range_lambda (\i:int. i + 1))``
+      val (cast, operand) = Term.dest_comb original
+      val (head, lambda) = Term.dest_comb operand
+      val scoped = Term.mk_comb (cast, Term.mk_comb
+        (head, Term.rename_bvar "range_scoped_binder" lambda))
+      val ordinary = ``integer$int_of_num (smt_range_num n)``
+      val facts = residual_int_of_num_range_thms
+        {classify=fn (_, tm, _) =>
+           if Term.aconv tm operand then RetainSpecializedCast
+           else OrdinaryCast,
+         has_universal=true}
+        [(original, scoped), (ordinary, ordinary)]
+    in
+      case facts of
+        [th] =>
+          if Term.aconv (Thm.concl th) (range_of operand) andalso
+             null (Thm.hyp th)
+          then
+            let val binder = Term.bvar (HolKernel.find_term Term.is_abs
+                  (Thm.concl th))
+            in
+              if #1 (Term.dest_var binder) = #1 (Term.dest_var (Term.bvar lambda))
+              then testutils.OK ()
+              else die "Range theorem used a scoped binder name"
+            end
+          else die "Incorrect retained range with existing universal fact"
+      | _ => die "Universal fact repeated or ordinary instance retained"
+    end)
+  val _ = block (fn () =>
+    if not (CVC.is_configured ()) then () else
+    let
+      fun check_native checked input =
+        let
+          val (prepared, _) = SolverSpec.simplify
+            (SmtLib.CVC_SIMP_TAC checked) input
+          val (_, query) = CVC.goal_to_SmtLib_translation prepared
+          val text = String.concat query
+        in
+          if String.isSubstring "bag.count" text andalso
+             not (String.isSubstring "(declare-sort " text)
+          then ()
+          else die ("Unexpected native bag count encoding: " ^ text)
+        end
+      val ((asms, _), _) = SolverSpec.simplify
+        (SmtLib.CVC_SIMP_TAC true) array_count
+      val range = Thm.concl (Thm.SPEC ``smt_range_bag_array (j:int)``
+        integerTheory.INT_POS)
+      val (bound_prepared, _) = SolverSpec.simplify
+        (SmtLib.CVC_SIMP_TAC false) bound_array_count
+      val (_, bound_query) = CVC.goal_to_SmtLib_translation bound_prepared
+      val bound_text = String.concat bound_query
+    in
+      if List.exists (Term.aconv range) asms then ()
+      else die "Missing range fact for array-backed bag count";
+      proves cvc array_count;
+      let val ((mixed_asms, _), _) = SolverSpec.simplify
+            (SmtLib.CVC_SIMP_TAC true) mixed_array
+      in
+        if has mixed_asms universal andalso
+           has mixed_asms (range_of ``smt_range_bag_array (k:int)``) andalso
+           not (has mixed_asms (range_of ``smt_range_num (n:num)``))
+        then proves cvc mixed_array
+        else die "Mixed range facts lost the distinct array count"
+      end;
+      if String.isSubstring "(let " bound_text andalso
+         String.isSubstring "(select " bound_text andalso
+         not (String.isSubstring "(declare-sort " bound_text)
+      then satisfiable cvco bound_array_count
+      else die ("Unexpected bound array count encoding: " ^ bound_text);
+      List.app (fn input => (check_native true input; proves cvc input))
+        [marked_bag, marked_count];
+      check_native false alias_count;
+      let
+        val scoped_lambda : goal =
+          (#1 alias_count,
+           ``let p = (\k:int. if k = 1 then 2:num else 0) in
+               (0:int) <= &(smt_range_lambda (\i:int. i + 1)) + &(p (j:int))``)
+        val ((scoped_asms, _), _) = SolverSpec.simplify
+          (SmtLib.CVC_SIMP_TAC false) scoped_lambda
+        val range = range_of ``smt_range_lambda (\i:int. i + 1)``
+      in
+        case List.find (Term.aconv range) scoped_asms of
+          NONE => die "Missing free lambda cast range under scoped LET"
+        | SOME fact =>
+            let val binder = Term.bvar (HolKernel.find_term Term.is_abs fact)
+            in
+              if String.isPrefix "%%genvar%%" (#1 (Term.dest_var binder))
+              then die "Scoped LET leaked a binder into a range fact"
+              else testutils.OK ()
+            end
+      end
+    end)
   val _ = block (fn () => List.app run_oracle [z3o, cvco])
   val _ = block (fn () => List.app run_disabled [z3, cvc])
 end
+
 
 val _ = block (fn () =>
   List.app (fn goal => List.app (fn solver => satisfiable solver goal)
