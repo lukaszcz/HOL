@@ -5,11 +5,11 @@ struct
 
   datatype term =
       Const of KernelSig.kernelname * term list
-    | Skolem of string * term option ref list
-    | Fvar of string
+    | Skolem of string * term option ref list * term
+    | Fvar of string * term
     | Goal
     | False
-    | Var of term option ref
+    | Var of term option ref * term
     | Bound of int
     | Abs of string * term
     | $ of term * term
@@ -18,16 +18,24 @@ struct
 
   type var = term option ref
 
+  (* No type is the goal marker, so it marks the absence of one. *)
+  val untyped = Goal
+
+  (* [locals] and [guards] serve one unification at a time: see
+     [assign_local]. *)
   datatype state = State of
     {trail : var list ref,
-     ntrail : int ref}
+     ntrail : int ref,
+     locals : var list ref,
+     guards : int ref}
 
   fun mkGoal p = Goal $ p
 
   fun isGoal (Goal $ _) = true
     | isGoal _ = false
 
-  fun newState () = State {trail = ref [], ntrail = ref 0}
+  fun newState () =
+    State {trail = ref [], ntrail = ref 0, locals = ref [], guards = ref 0}
 
   fun trailSize (State {ntrail, ...}) = !ntrail
 
@@ -36,7 +44,7 @@ struct
   fun is_Var (Var _) = true
     | is_Var _ = false
 
-  fun dest_Var (Var v) = v
+  fun dest_Var (Var (v, _)) = v
     | dest_Var _ = raise Fail "blastTerm.dest_Var"
 
   fun rand (_ $ x) = x
@@ -60,21 +68,21 @@ struct
 
   and aconv_structural (Const (a, ts), Const (b, us)) =
         a = b andalso aconvs (ts, us)
-    | aconv_structural (Skolem (a, _), Skolem (b, _)) = a = b
-    | aconv_structural (Fvar a, Fvar b) = a = b
+    | aconv_structural (Skolem (a, _, _), Skolem (b, _, _)) = a = b
+    | aconv_structural (Fvar (a, _), Fvar (b, _)) = a = b
     | aconv_structural (Goal, Goal) = true
     | aconv_structural (False, False) = true
-    | aconv_structural (left as Var v, u) =
+    | aconv_structural (left as Var (v, _), u) =
         (case !v of
              SOME t => aconv (t, u)
            | NONE =>
                (case u of
-                    Var w =>
+                    Var (w, _) =>
                       (case !w of
                            SOME t => aconv (left, t)
                          | NONE => v = w)
                   | _ => false))
-    | aconv_structural (t, Var v) =
+    | aconv_structural (t, Var (v, _)) =
         (case !v of
              SOME u => aconv (t, u)
            | NONE => false)
@@ -95,21 +103,21 @@ struct
          case (left, right) of
              (Const (a, ts), Const (b, us)) =>
                a = b andalso equals (ts, us)
-           | (Skolem (a, _), Skolem (b, _)) => a = b
-           | (Fvar a, Fvar b) => a = b
+           | (Skolem (a, _, _), Skolem (b, _, _)) => a = b
+           | (Fvar (a, _), Fvar (b, _)) => a = b
            | (Goal, Goal) => true
            | (False, False) => true
-           | (Var v, u) =>
+           | (left as Var (v, _), u) =>
                (case !v of
                     SOME t => equal (t, u)
                   | NONE =>
                       (case u of
-                           Var w =>
+                           Var (w, _) =>
                              (case !w of
-                                  SOME t => equal (Var v, t)
+                                  SOME t => equal (left, t)
                                 | NONE => v = w)
                          | _ => false))
-           | (t, Var v) =>
+           | (t, Var (v, _)) =>
                (case !v of SOME u => equal (t, u) | NONE => false)
            | (Bound i, Bound j) => i = j
            | (Abs (_, t), Abs (_, u)) => equal (t, u)
@@ -129,11 +137,14 @@ struct
   fun ins_var (v, vars) =
     if mem_var (v, vars) then vars else v :: vars
 
-  fun add_term_vars (Skolem (_, args), vars) =
+  (* An unknown's type holds unknowns of the term too. *)
+  fun add_term_vars (Skolem (_, args, _), vars) =
         add_vars_vars (args, vars)
-    | add_term_vars (Var v, vars) =
+    | add_term_vars (Var (v, ty), vars) =
         (case !v of
-             NONE => ins_var (v, vars)
+             NONE =>
+               if mem_var (v, vars) then vars
+               else add_term_vars (ty, v :: vars)
            | SOME term => add_term_vars (term, vars))
     | add_term_vars (Const (_, terms), vars) =
         add_terms_vars (terms, vars)
@@ -159,10 +170,14 @@ struct
       fun add_term (item, accumulated) =
         (checkpoint ();
          case item of
-             Skolem (_, args) => add_vars (args, accumulated)
-           | Var v =>
+             Skolem (_, args, _) => add_vars (args, accumulated)
+           | Var (v, ty) =>
                (case !v of
-                    NONE => add_var (v, accumulated)
+                    NONE =>
+                      if existsMeasured checkpoint (fn w => v = w)
+                           accumulated
+                      then accumulated
+                      else add_term (ty, v :: accumulated)
                   | SOME body => add_term (body, accumulated))
            | Const (_, terms) => add_terms (terms, accumulated)
            | Abs (_, body) => add_term (body, accumulated)
@@ -214,7 +229,7 @@ struct
                    add
                      (vs,
                       add_term_vars_measured checkpoint
-                        (Var v, accumulated)))
+                        (Var (v, untyped), accumulated)))
     in
       add (vars, [])
     end
@@ -354,8 +369,8 @@ struct
 
   fun norm term =
     case term of
-        Skolem (_, []) => term
-      | Skolem (name, args) => Skolem (name, vars_in_vars args)
+        Skolem (_, [], _) => term
+      | Skolem (name, args, ty) => Skolem (name, vars_in_vars args, ty)
       | Const (_, []) => term
       | Const (name, terms) =>
           let
@@ -370,7 +385,7 @@ struct
                 Portable.SAME => term
               | Portable.DIFF result => Const (name, result)
           end
-      | Var v =>
+      | Var (v, _) =>
           (case !v of
                NONE => term
              | SOME body => norm body)
@@ -402,11 +417,11 @@ struct
       fun normalize item =
         (checkpoint ();
          case item of
-             Skolem (name, args) =>
-               Skolem (name, vars_in_vars_measured checkpoint args)
+             Skolem (name, args, ty) =>
+               Skolem (name, vars_in_vars_measured checkpoint args, ty)
            | Const (name, terms) =>
                Const (name, mapMeasured checkpoint normalize terms)
-           | Var v =>
+           | Var (v, _) =>
                (case !v of NONE => item | SOME body => normalize body)
            | f $ x =>
                (case normalize f of
@@ -437,7 +452,7 @@ struct
 
   fun wkNormAux term =
     case term of
-        Var v =>
+        Var (v, _) =>
           (case !v of
                SOME body => wkNorm body
              | NONE => term)
@@ -493,7 +508,7 @@ struct
       fun weak_aux item =
         (checkpoint ();
          case item of
-             Var v =>
+             Var (v, _) =>
                (case !v of SOME body => weak body | NONE => item)
            | f $ x =>
                (case weak_aux f of
@@ -537,6 +552,114 @@ struct
       weak term
     end
 
+  fun encodeTypeWith poll variable =
+    let
+      fun encode ty =
+        (poll ();
+         if Type.is_vartype ty then variable ty
+         else
+           let val {Thy, Tyop, Args} = Type.dest_thy_type ty
+           in
+             list_comb
+               (Const ({Thy = Thy, Name = Tyop}, []),
+                mapMeasured poll encode Args)
+           end)
+    in
+      encode
+    end
+
+  (* Beside a constant's generic type, the type encoded with [Bound i]
+     for its [i]th type variable, which its [i]th argument instantiates:
+     no type has a bound variable. *)
+  val generic_cache :
+    (KernelSig.kernelname,
+     (Type.hol_type * Type.hol_type list) * term) Redblackmap.dict ref =
+    ref (Redblackmap.mkDict KernelSig.name_compare)
+
+  fun generic_entry (name as {Thy, Name}) =
+    case Redblackmap.peek (!generic_cache, name) of
+        SOME entry => entry
+      | NONE =>
+          let
+            val generic =
+              Term.type_of (Term.prim_mk_const {Thy = Thy, Name = Name})
+            val variables = Type.type_vars generic
+            fun index (ty, i, variable :: rest) =
+                  if ty = variable then Bound i else index (ty, i + 1, rest)
+              | index _ = raise Fail "blastTerm.generic_entry"
+            val template =
+              encodeTypeWith no_checkpoint
+                (fn ty => index (ty, 0, variables)) generic
+            val entry = ((generic, variables), template)
+          in
+            generic_cache := Redblackmap.insert (!generic_cache, name, entry);
+            entry
+          end
+
+  fun generic_info name = #1 (generic_entry name)
+
+  val fun_name = {Thy = "min", Name = "fun"}
+  val bool_type = Const ({Thy = "min", Name = "bool"}, [])
+
+  (* The type of [term], read off its head: the type an atom carries or
+     a constant's generic type instantiated by its arguments, less one
+     domain for each argument the head is applied to.  [weak] is weak
+     normalization; [poll] runs at each type it reaches. *)
+  fun typeOfWith (poll, weak) term =
+    let
+      fun range (ty, 0) = ty
+        | range (ty, n) =
+            (poll ();
+             case weak ty of
+                 (Const (name, _) $ _) $ result =>
+                   if name = fun_name then range (result, n - 1)
+                   else untyped
+               | _ => untyped)
+
+      fun constant (name, arguments, n) =
+        let
+          fun instantiate ty =
+            (poll ();
+             case ty of
+                 Bound i => List.nth (arguments, i)
+               | f $ x =>
+                   let
+                     val f' = instantiate f
+                     val x' = instantiate x
+                   in
+                     if Portable.pointer_eq (f, f') andalso
+                        Portable.pointer_eq (x, x') then ty
+                     else f' $ x'
+                   end
+               | _ => ty)
+          fun peel (ty, 0) = instantiate ty
+            | peel ((Const (head, _) $ _) $ result, n) =
+                if head = fun_name then (poll (); peel (result, n - 1))
+                else untyped
+            | peel (Bound i, n) = range (List.nth (arguments, i), n)
+            | peel _ = untyped
+          val template =
+            SOME (#2 (generic_entry name))
+            handle Feedback.HOL_ERR _ => NONE
+        in
+          case template of
+              SOME generic => peel (generic, n)
+            | NONE => untyped
+        end
+
+      fun head (f $ _, n) = (poll (); head (f, n + 1))
+        | head (Var (_, ty), n) = range (ty, n)
+        | head (Skolem (_, _, ty), n) = range (ty, n)
+        | head (Fvar (_, ty), n) = range (ty, n)
+        | head (Const (name, arguments), n) = constant (name, arguments, n)
+        | head (False, n) = range (bool_type, n)
+        | head _ = untyped
+    in
+      head (weak term, 0)
+    end
+
+  val typeOf = typeOfWith (no_checkpoint, wkNorm)
+
   fun varOccur v =
     let
       fun occ_vars _ [] = false
@@ -547,8 +670,8 @@ struct
         (case !w of
              NONE => false
            | SOME term => occ level term)
-      and occ level (Var w) = occ_var level w
-        | occ level (Skolem (_, args)) = occ_vars level args
+      and occ level (Var (w, _)) = occ_var level w
+        | occ level (Skolem (_, args, _)) = occ_vars level args
         | occ level (Bound i) = level <= i
         | occ level (Abs (_, body)) = occ (level + 1) body
         | occ level (f $ x) = occ level x orelse occ level f
@@ -563,18 +686,19 @@ struct
       fun occ level term =
         (checkpoint ();
          case term of
-             Var w =>
+             Var (w, _) =>
                v = w orelse
                (case !w of
                     NONE => false
                   | SOME body => occ level body)
-           | Skolem (_, args) => occ_vars level args
+           | Skolem (_, args, _) => occ_vars level args
            | Bound i => level <= i
            | Abs (_, body) => occ (level + 1) body
            | f $ x => occ level x orelse occ level f
            | _ => false)
       and occ_vars level =
-        existsMeasured checkpoint (fn variable => occ level (Var variable))
+        existsMeasured checkpoint
+          (fn variable => occ level (Var (variable, untyped)))
     in
       occ 0
     end
@@ -585,54 +709,116 @@ struct
      proposition.  Blast holds membership as the spelling of an application
      of a variable to one argument, but [Q x y] stays applied, and a rule
      about [Sigma] states [y IN Q x]; a rule about a compound set states
-     [UNCURRY c p] where blast holds [p IN UNCURRY f].  The classical
-     engine's unifier meets the two by unfolding a membership that faces an
-     application, and so does this one.  It does so only where the set and
-     the application have the same rigid head, the one case where the
-     unfolded membership can unify with it, and only once comparing the
-     terms as they stand has failed, so every unifier found before is found
-     the same way.  The terms as they stand can unify only where that head
-     is membership itself.  The set has to be an application itself, as
-     [Q x] and [UNCURRY f] are.  A set that is a constant alone is how
-     blast spells a predicate on the way in, so it faces an application of
-     itself only where an instantiation has built one: a set rule then
-     reaches a predicate the search introduced, which Isabelle, whose sets
-     and predicates have distinct types, never applies to it.  A set that
-     is an unassigned variable has no head to meet: [?x IN ?S] would meet
-     any application, [?S] taking its function whatever its type, as [~A]
-     gives [?S := $~] whatever [?x] ranges over, and the replay could only
-     reject the proof. *)
+     [UNCURRY c p] where blast holds [p IN UNCURRY f]; a rule's [?P ?x]
+     faces a branch's [x IN P].  The classical engine's unifier
+     meets the two by unfolding a membership that faces an application,
+     and so does this one, where the set and the application have the
+     same rigid head or a head an assignment could give.  The terms are
+     compared as they stand first, so every unifier found before is found
+     the same way, and the membership is unfolded only where that fails:
+     [?P ?x] against [x IN P] as it stands gives
+     [?P := $IN x], which the unknowns' types reject, and unfolded gives
+     [?P := P] and [?x := x].  The types keep an unfolding whose set is an
+     unknown honest too: [?x IN ?S] meets [~A] only where [?x] can be a
+     boolean.  Where the heads are the same and rigid, the set has to be
+     an application itself, as [Q x] and [UNCURRY f] are.  A set that is
+     a constant alone is how blast spells a predicate on the way in, so it
+     faces an application of itself only where an instantiation has built
+     one: a set rule then reaches a predicate the search introduced, which
+     Isabelle, whose sets and predicates have distinct types, never
+     applies to it.  Only where neither side holds an unknown do the two
+     spellings of one proposition still meet ([meet]). *)
   fun membership_parts ((head $ item) $ set) =
         if membership head then SOME (item, set) else NONE
     | membership_parts _ = NONE
 
+  fun is_membership term = Option.isSome (membership_parts term)
+
   fun same_rigid_head (Const (left, _), Const (right, _)) = left = right
-    | same_rigid_head (Fvar left, Fvar right) = left = right
-    | same_rigid_head (Skolem (left, _), Skolem (right, _)) = left = right
+    | same_rigid_head (Fvar (left, _), Fvar (right, _)) = left = right
+    | same_rigid_head (Skolem (left, _, _), Skolem (right, _, _)) =
+        left = right
     | same_rigid_head _ = false
 
-  fun meets (set, other as _ $ _) =
-        (case wkNorm set of
-             set as _ $ _ => same_rigid_head (head_of set, head_of other)
-           | _ => false)
-    | meets _ = false
+  fun rigid (Const _) = true
+    | rigid (Fvar _) = true
+    | rigid (Skolem _) = true
+    | rigid _ = false
 
-  fun crossing (left, right) =
-    case membership_parts left of
-        SOME (item, set) =>
-          if meets (set, right) then SOME (set $ item, right) else NONE
-      | NONE =>
-          (case membership_parts right of
-               SOME (item, set) =>
-                 if meets (set, left) then SOME (left, set $ item) else NONE
-             | NONE => NONE)
+  (* Whether a term holds no unassigned unknown.  A constant's type
+     instantiation is not read: the proposition does not depend on it. *)
+  fun free_of_unknowns term =
+    case wkNorm term of
+        Var _ => false
+      | f $ x => free_of_unknowns f andalso free_of_unknowns x
+      | Abs (_, body) => free_of_unknowns body
+      | _ => true
+
+  (* How two applications meet when one is a membership.  Where its set
+     is an application with the other application's rigid head, they are
+     [Crossed]: as they stand they can unify only where that head is
+     membership itself.  So too where the set is that head alone and
+     neither term holds an unknown: an instantiation has built [S t], and
+     whether it states [t IN S] is a question with one answer, which
+     assigns nothing.  With an unknown there, as [?x IN S] against
+     [S ?y], they meet only as they stand, as they do where both heads
+     are rigid but differ or both terms are memberships.  Elsewhere the
+     membership is [Unfolded].  Either way the two are compared unfolded
+     where they fail as they stand.
+     [unfold] gives the pair with the membership unfolded. *)
+  datatype meeting = Positional | Crossed | Unfolded
+
+  fun meet (membership, set, other, other_membership) =
+    let
+      val set = wkNorm set
+      val set_head = head_of set
+      val other_head = head_of other
+    in
+      if same_rigid_head (set_head, other_head) then
+        case set of
+            _ $ _ => Crossed
+          | _ =>
+              if free_of_unknowns membership andalso free_of_unknowns other
+              then Crossed
+              else Positional
+      else if other_membership orelse
+              (rigid set_head andalso rigid other_head)
+      then Positional
+      else Unfolded
+    end
+
+  fun meeting (left, right) =
+    let
+      fun right_membership () =
+        case right of
+            (head $ _) $ set =>
+              if membership head then meet (right, set, left, false)
+              else Positional
+          | _ => Positional
+    in
+      case left of
+          (head $ _) $ set =>
+            if membership head then
+              meet (left, set, right, is_membership right)
+            else right_membership ()
+        | _ => right_membership ()
+    end
+
+  fun unfold (left, right) =
+    case left of
+        (head $ item) $ set =>
+          if membership head then (set $ item, right)
+          else unfold_right (left, right)
+      | _ => unfold_right (left, right)
+  and unfold_right (left, (_ $ item) $ set) = (left, set $ item)
+    | unfold_right _ = raise Fail "blastTerm.unfold: no membership"
 
   (* Whether [unify] could succeed on the two terms, read without
-     assigning anything: an unassigned variable, or an application of
-     one, could become anything, and so could a membership whose set
-     has a variable head, which an assignment could give a head to cross
-     with.  Below the root, an assignment made in an earlier argument can
-     also reduce such a membership to anything else, so it might meet an
+     assigning anything or reading types: an unassigned variable, or an
+     application of one, could become anything, and so could a
+     membership that meets an application [Unfolded].  Below the root, an
+     assignment made in an earlier argument can also reduce a membership
+     whose set has a variable head to anything else, so it might meet an
      atom or an abstraction there too; at the root nothing is assigned
      first.  Only rigid structure the two do not share is a no. *)
   fun mightUnifyWith (poll, weak, same) =
@@ -654,13 +840,13 @@ struct
                  a = b andalso mights (ats, bts)
              | (Abs (_, t'), Abs (_, u')) => might true (t', u')
              | (f $ t', g $ u') =>
-                 (case crossing (nt, nu) of
-                      SOME crossed =>
-                        (might true (f, g) andalso might true (t', u')) orelse
-                        might nested crossed
-                    | NONE =>
-                        flexible_set nt orelse flexible_set nu orelse
-                        (might true (f, g) andalso might true (t', u')))
+                 (case meeting (nt, nu) of
+                      Positional =>
+                        might true (f, g) andalso might true (t', u')
+                    | Crossed =>
+                        (might true (f, g) andalso might true (t', u'))
+                        orelse might nested (unfold (nt, nu))
+                    | Unfolded => true)
              | _ =>
                  same (nt, nu) orelse
                  nested andalso (flexible_set nt orelse flexible_set nu))
@@ -684,7 +870,7 @@ struct
 
   (* [poll] runs before each trail item is inspected, [note] after its
      assignment has been restored. *)
-  fun clearTrail (poll, note, message) (State {ntrail, trail}) mark =
+  fun clearTrail (poll, note, message) (State {ntrail, trail, ...}) mark =
     while !ntrail <> mark do
       (poll ();
        case !trail of
@@ -716,35 +902,43 @@ struct
          clearTo cleanup_state cleanup_mark)
       checkpoint state mark
 
-  (* Undo the assignments made since [mark] and since [locals]: those to
-     trailed variables and those to the local [vars], which the trail does
-     not record. *)
-  fun undoSince state (mark, locals) local_bound =
-    let
-      fun undo [] = []
-        | undo (bound as v :: vs) =
-            if Portable.pointer_eq (bound, locals) then bound
-            else (v := NONE; undo vs)
-    in
-      clearTo state mark;
-      local_bound := undo (!local_bound)
-    end
+  fun typed Goal = false
+    | typed _ = true
+
+  (* An assignment to a rule's variable is off the trail.  One made while
+     a spelling the unifier may give up is compared is also kept in
+     [locals], newest first, so that giving the spelling up can undo it:
+     [guards] counts the spellings being compared.  A unification starts
+     both afresh. *)
+  fun local_assignments (State {locals, guards, ...}) =
+    (locals := []; guards := 0; (locals, guards))
+
+  fun assign_local (locals, guards) (v, value) =
+    (v := SOME value;
+     if !guards = 0 then () else locals := v :: !locals)
+
+  fun undo_locals locals mark =
+    case !locals of
+        v :: vs =>
+          if Portable.pointer_eq (!locals, mark) then ()
+          else (v := NONE; locals := vs; undo_locals locals mark)
+      | [] => ()
 
   fun unify state (vars, left, right) =
     let
-      val State {ntrail, trail} = state
+      val State {ntrail, trail, ...} = state
       val mark = !ntrail
-      val local_bound = ref []
-      fun bind_local v other =
-        (v := SOME other; local_bound := v :: !local_bound)
+      val locals as (local_list, guards) = local_assignments state
 
-      fun update (term as Var v, other) =
+      fun update (term as Var (v, ty), other, head) =
             if aconv (term, other) then true
             else if varOccur v other then false
-            else if mem_var (v, vars) then (bind_local v other; true)
+            else if head andalso not (unify_types (ty, other)) then false
+            else if mem_var (v, vars) then
+              (assign_local locals (v, other); true)
             else if is_Var other andalso
                     mem_var (dest_Var other, vars)
-            then (bind_local (dest_Var other) term; true)
+            then (assign_local locals (dest_Var other, term); true)
             else
               (v := SOME other;
                trail := v :: !trail;
@@ -752,25 +946,43 @@ struct
                true)
         | update _ = false
 
+      and unify_types (ty, other) =
+        not (typed ty) orelse
+        (let val other_type = typeOf other
+         in not (typed other_type) orelse unifyAux (ty, other_type) end)
+
+      and unifyAux terms = unifyAt false terms
+
       (* Identical subterms see the same variable assignments. They need
-         no bindings, even if weak normalization would expose a redex. *)
-      fun unifyAux (terms as (t, u)) =
+         no bindings, even if weak normalization would expose a redex.
+         [head] says the heads of two applications that met: only there
+         can an assignment's types differ (see blastRule.can_head),
+         so only there are they compared. *)
+      and unifyAt head (terms as (t, u)) =
         Portable.pointer_eq terms orelse
         (case (wkNorm t, wkNorm u) of
-             (nt as Var _, nu) => update (nt, nu)
-           | (nu, nt as Var _) => update (nt, nu)
+             (nt as Var _, nu) => update (nt, nu, head)
+           | (nu, nt as Var _) => update (nt, nu, head)
            | (Const (a, ats), Const (b, bts)) =>
                a = b andalso unifysAux (ats, bts)
            | (Abs (_, t'), Abs (_, u')) => unifyAux (t', u')
            | (nt as f $ t', nu as g $ u') =>
-               (case crossing (nt, nu) of
-                    NONE => unifyAux (f, g) andalso unifyAux (t', u')
-                  | SOME crossed =>
-                      let val saved = (!ntrail, !local_bound)
+               (case meeting (nt, nu) of
+                    Positional =>
+                      unifyAt true (f, g) andalso unifyAux (t', u')
+                  | _ =>
+                      let
+                        val trail_mark = !ntrail
+                        val local_mark = !local_list
+                        val _ = guards := !guards + 1
+                        val as_they_stand =
+                          unifyAt true (f, g) andalso unifyAux (t', u')
                       in
-                        (unifyAux (f, g) andalso unifyAux (t', u')) orelse
-                        (undoSince state saved local_bound;
-                         unifyAux crossed)
+                        guards := !guards - 1;
+                        as_they_stand orelse
+                        (clearTo state trail_mark;
+                         undo_locals local_list local_mark;
+                         unifyAux (unfold (nt, nu)))
                       end)
            | (nt, nu) => aconv (nt, nu))
 
@@ -784,53 +996,81 @@ struct
 
   fun unifyMeasuredWith cleanup checkpoint state (vars, left, right) =
     let
-      val State {ntrail, trail} = state
+      val State {ntrail, trail, ...} = state
       val mark = !ntrail
-      val local_bound = ref []
-      fun bind_local v other =
-        (v := SOME other; local_bound := v :: !local_bound)
+      val locals as (local_list, guards) = local_assignments state
 
       val weak = wkNormMeasured checkpoint
+      val type_of = typeOfWith (checkpoint, weak)
 
       fun member_var value =
         existsMeasured checkpoint (fn other => value = other)
 
       val occurs = varOccurMeasured checkpoint
 
-      fun update (term as Var v, other) =
+      fun update (term as Var (v, ty), other, head) =
             (checkpoint ();
              if aconvMeasured checkpoint (term, other) then ()
              else if occurs v other then raise UNIFY
-             else if member_var v vars then bind_local v other
-             else if is_Var other andalso
-                     member_var (dest_Var other) vars
-             then bind_local (dest_Var other) term
              else
-               (v := SOME other;
-                trail := v :: !trail;
-                ntrail := !ntrail + 1))
+               (if head then unify_types (ty, other) else ();
+                if member_var v vars then assign_local locals (v, other)
+                else if is_Var other andalso
+                        member_var (dest_Var other) vars
+                then assign_local locals (dest_Var other, term)
+                else
+                  (v := SOME other;
+                   trail := v :: !trail;
+                   ntrail := !ntrail + 1)))
         | update _ = raise UNIFY
 
-      fun unifyAux polled (t, u) =
+      and unify_types (ty, other) =
+        if typed ty then
+          let val other_type = type_of other
+          in
+            if typed other_type then unifyAux true (ty, other_type)
+            else ()
+          end
+        else ()
+
+      and unifyAux polled terms = unifyAt (polled, false) terms
+
+      (* [head] as in [unify]. *)
+
+      and unifyAt (polled, head) (t, u) =
         let
           val _ = if polled then checkpoint () else ()
         in
           case (weak t, weak u) of
-              (nt as Var _, nu) => update (nt, nu)
-            | (nu, nt as Var _) => update (nt, nu)
+              (nt as Var _, nu) => update (nt, nu, head)
+            | (nu, nt as Var _) => update (nt, nu, head)
             | (Const (a, ats), Const (b, bts)) =>
                 if a = b then unifysAux (ats, bts) else raise UNIFY
             | (Abs (_, t'), Abs (_, u')) => unifyAux true (t', u')
             | (nt as f $ t', nu as g $ u') =>
-                (case crossing (nt, nu) of
-                     NONE => (unifyAux true (f, g); unifyAux true (t', u'))
-                   | SOME crossed =>
-                       let val saved = (!ntrail, !local_bound)
+                (case meeting (nt, nu) of
+                     Positional =>
+                       (unifyAt (true, true) (f, g); unifyAux true (t', u'))
+                   | _ =>
+                       let
+                         val trail_mark = !ntrail
+                         val local_mark = !local_list
                        in
-                         (unifyAux true (f, g); unifyAux true (t', u'))
+                         (guards := !guards + 1;
+                          unifyAt (true, true) (f, g);
+                          unifyAux true (t', u');
+                          guards := !guards - 1)
                          handle UNIFY =>
-                           (undoSince state saved local_bound;
-                            unifyAux true crossed)
+                           (* An interrupted rollback is finished
+                              by the cleanup below. *)
+                           (guards := !guards - 1;
+                            clearTrail
+                              (checkpoint, noHook,
+                               "blastTerm.unifyMeasuredWith: " ^
+                               "invalid trail mark")
+                              state trail_mark;
+                            undo_locals local_list local_mark;
+                            unifyAux true (unfold (nt, nu)))
                        end)
             | (nt, nu) =>
                 if aconvMeasured checkpoint (nt, nu) then ()

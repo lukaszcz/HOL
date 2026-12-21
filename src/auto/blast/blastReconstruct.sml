@@ -137,7 +137,7 @@ fun forall_type tm =
 (* A Skolem's variable: no user writes a name that starts with [%]. *)
 fun eigen_name skolem = "%" ^ skolem
 
-fun skolem_name (blastTerm.Skolem (name, _)) = name
+fun skolem_name (blastTerm.Skolem (name, _, _)) = name
   | skolem_name _ = failure "skolem_name" "a binder is not a Skolem"
 
 fun single_child [child] = child

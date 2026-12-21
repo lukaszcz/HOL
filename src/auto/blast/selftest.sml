@@ -102,11 +102,16 @@ fun unassigned v =
       NONE => true
     | SOME _ => false
 
+(* Untyped atoms, which the unifier assigns without a type check. *)
+fun var cell = Var (cell, untyped)
+fun fvar name = Fvar (name, untyped)
+fun skolem (name, dependencies) = Skolem (name, dependencies, untyped)
+
 val _ =
   test
     ("reserved and real constant heads cannot collide",
      fn () =>
-       isGoal (mkGoal (Fvar "p")) andalso
+       isGoal (mkGoal (fvar "p")) andalso
        not (isGoal (Const ({Thy = "x", Name = "Goal"}, []))) andalso
        not (isGoal Goal))
 
@@ -118,9 +123,9 @@ val _ =
          val state = newState ()
          val x = ref NONE
          val y = ref NONE
-         val direct = not (unify state ([], Var x, Fvar "f" $ Var x))
-         val linked = unify state ([], Var x, Var y)
-         val indirect = not (unify state ([], Var y, Fvar "g" $ Var x))
+         val direct = not (unify state ([], var x, fvar "f" $ var x))
+         val linked = unify state ([], var x, var y)
+         val indirect = not (unify state ([], var y, fvar "g" $ var x))
        in
          direct andalso linked andalso indirect andalso
          trailSize state = 1 andalso unassigned y
@@ -134,8 +139,8 @@ val _ =
          val state = newState ()
          val v = ref NONE
        in
-         not (unify state ([], Var v, Bound 0)) andalso
-         not (unify state ([], Abs ("x", Var v),
+         not (unify state ([], var v, Bound 0)) andalso
+         not (unify state ([], Abs ("x", var v),
                             Abs ("y", Bound 0))) andalso
          unassigned v andalso trailSize state = 0
        end)
@@ -152,10 +157,10 @@ val _ =
          val other = ref NONE
        in
          not (unify denied_state
-                ([], Var denied, Skolem ("s", [denied]))) andalso
+                ([], var denied, skolem ("s", [denied]))) andalso
          unassigned denied andalso
          unify allowed_state
-           ([], Var allowed, Skolem ("t", [other])) andalso
+           ([], var allowed, skolem ("t", [other])) andalso
          trailSize allowed_state = 1
        end)
 
@@ -167,13 +172,13 @@ val _ =
          val state = newState ()
          val type_var = ref NONE
          val left =
-           Abs ("x", Const (test_name "c", [Var type_var]) $ Bound 0)
+           Abs ("x", Const (test_name "c", [var type_var]) $ Bound 0)
          val right =
-           Abs ("y", Const (test_name "c", [Fvar "ty"]) $ Bound 0)
+           Abs ("y", Const (test_name "c", [fvar "ty"]) $ Bound 0)
        in
          unify state ([], left, right) andalso
          not (unify state
-           ([], Const (test_name "c", [Fvar "a"]),
+           ([], Const (test_name "c", [fvar "a"]),
             Const (test_name "c", []))) andalso
          not (unify state
            ([], Const (test_name "c", []), Const (test_name "d", [])))
@@ -187,9 +192,9 @@ val _ =
          val state = newState ()
          val v = ref NONE
          val left =
-           (Const (test_name "f", []) $ Var v) $ Const (test_name "a", [])
+           (Const (test_name "f", []) $ var v) $ Const (test_name "a", [])
          val right =
-           (Const (test_name "f", []) $ Fvar "x") $
+           (Const (test_name "f", []) $ fvar "x") $
            Const (test_name "b", [])
        in
          not (unify state ([], left, right)) andalso
@@ -205,13 +210,13 @@ val _ =
          val dependency = ref NONE
          val argument = ref NONE
          val combine = Const (test_name "combine", [])
-         val leaf = Abs ("x", Skolem ("s", [dependency]) $ Bound 0)
+         val leaf = Abs ("x", skolem ("s", [dependency]) $ Bound 0)
          fun double 0 term = term
            | double n term = double (n - 1) (combine $ term $ term)
          val shared = double 18 leaf
-         val value = Fvar "value"
-         val left = (combine $ Var argument $ shared) $ Fvar "end"
-         fun right last = (combine $ value $ shared) $ Fvar last
+         val value = fvar "value"
+         val left = (combine $ var argument $ shared) $ fvar "end"
+         fun right last = (combine $ value $ shared) $ fvar last
          val matches =
            unify state ([], left, right "end") andalso
            trailSize state = 1 andalso
@@ -233,13 +238,13 @@ val _ =
          val state = newState ()
          val x = ref NONE
          val y = ref NONE
-         val first = unify state ([], Var x, Fvar "a")
+         val first = unify state ([], var x, fvar "a")
          val mark = trailSize state
-         val second = unify state ([], Var y, Fvar "b")
+         val second = unify state ([], var y, fvar "b")
          val _ = clearTo state mark
          val x_ok =
            case !x of
-               SOME (Fvar "a") => true
+               SOME (Fvar ("a", _)) => true
              | _ => false
        in
          first andalso second andalso x_ok andalso unassigned y andalso
@@ -255,8 +260,8 @@ val _ =
          val x = ref NONE
          val y = ref NONE
          val polls = ref 0
-         val _ = unify state ([], Var x, Fvar "a")
-         val _ = unify state ([], Var y, Fvar "b")
+         val _ = unify state ([], var x, fvar "a")
+         val _ = unify state ([], var y, fvar "b")
          val _ =
            clearToMeasured (fn () => polls := !polls + 1) state 0
        in
@@ -276,9 +281,9 @@ val _ =
          val y = ref NONE
          val z = ref NONE
          val polls = ref 0
-         val _ = unify state ([], Var x, Fvar "a")
-         val _ = unify state ([], Var y, Fvar "b")
-         val _ = unify state ([], Var z, Fvar "c")
+         val _ = unify state ([], var x, fvar "a")
+         val _ = unify state ([], var y, fvar "b")
+         val _ = unify state ([], var z, fvar "c")
          fun checkpoint () =
            (polls := !polls + 1;
             if !polls = 2 then raise CleanupStop sentinel else ())
@@ -298,14 +303,14 @@ val _ =
        let
          val state = newState ()
          val v = ref NONE
-         val _ = unify state ([], Var v, Fvar "z")
-         val beta = Abs ("x", Bound 0) $ Var v
+         val _ = unify state ([], var v, fvar "z")
+         val beta = Abs ("x", Bound 0) $ var v
          val typed =
-           Const (test_name "c", [Abs ("x", Bound 0) $ Fvar "a"])
-         val under_abs = Abs ("x", Abs ("y", Bound 0) $ Fvar "a")
+           Const (test_name "c", [Abs ("x", Bound 0) $ fvar "a"])
+         val under_abs = Abs ("x", Abs ("y", Bound 0) $ fvar "a")
        in
-         aconv (norm beta, Fvar "z") andalso
-         aconv (norm typed, Const (test_name "c", [Fvar "a"])) andalso
+         aconv (norm beta, fvar "z") andalso
+         aconv (norm typed, Const (test_name "c", [fvar "a"])) andalso
          aconv (norm under_abs, under_abs)
        end)
 
@@ -317,10 +322,10 @@ val _ =
          val state = newState ()
          val assigned = ref NONE
          val live = ref NONE
-         val _ = unify state ([], Var assigned, Var live)
+         val _ = unify state ([], var assigned, var live)
        in
-         case norm (Skolem ("s", [assigned])) of
-             Skolem ("s", [v]) => v = live
+         case norm (skolem ("s", [assigned])) of
+             Skolem ("s", [v], _) => v = live
            | _ => false
        end)
 
@@ -329,16 +334,16 @@ val _ =
     ("wkNorm performs head beta and eta contraction",
      fn () =>
        let
-         val beta = (Abs ("x", Bound 0) $ Fvar "a") $ Fvar "b"
-         val eta = Abs ("x", Fvar "f" $ Bound 0)
+         val beta = (Abs ("x", Bound 0) $ fvar "a") $ fvar "b"
+         val eta = Abs ("x", fvar "f" $ Bound 0)
          val no_eta = Abs ("x", Bound 0 $ Bound 0)
-         val nested = Fvar "f" $ Abs ("y", Bound 0)
+         val nested = fvar "f" $ Abs ("y", Bound 0)
          val nested_eta = Abs ("x", nested $ Bound 0)
          val nested_no_eta =
-           Abs ("x", (Fvar "f" $ Abs ("y", Bound 1)) $ Bound 0)
+           Abs ("x", (fvar "f" $ Abs ("y", Bound 1)) $ Bound 0)
        in
-         aconv (wkNorm beta, Fvar "a" $ Fvar "b") andalso
-         aconv (wkNorm eta, Fvar "f") andalso
+         aconv (wkNorm beta, fvar "a" $ fvar "b") andalso
+         aconv (wkNorm eta, fvar "f") andalso
          aconv (wkNorm no_eta, no_eta) andalso
          aconv (wkNorm nested_eta, nested) andalso
          aconv (wkNorm nested_no_eta, nested_no_eta)
@@ -351,7 +356,7 @@ val _ =
        let
          val body = Abs ("y", Bound 1)
        in
-         aconv (subst_bound (Fvar "a", body), Abs ("y", Fvar "a"))
+         aconv (subst_bound (fvar "a", body), Abs ("y", fvar "a"))
          andalso
          aconv (subst_bound (Bound 0, body), Abs ("y", Bound 1))
          andalso
@@ -366,13 +371,13 @@ val _ =
      fn () =>
        let
          val shared = ref NONE
-         val argument = Abs ("a", Bound 0 $ Bound 1 $ Var shared)
+         val argument = Abs ("a", Bound 0 $ Bound 1 $ var shared)
          val body =
            Bound 0 $
              Abs ("x", Bound 1 $ Bound 1 $
                Abs ("y", Bound 2 $ Bound 2 $ Bound 0) $ Bound 1)
-         val under_x = Abs ("a", Bound 0 $ Bound 2 $ Var shared)
-         val under_y = Abs ("a", Bound 0 $ Bound 3 $ Var shared)
+         val under_x = Abs ("a", Bound 0 $ Bound 2 $ var shared)
+         val under_y = Abs ("a", Bound 0 $ Bound 3 $ var shared)
          val expected =
            argument $
              Abs ("x", under_x $ under_x $
@@ -391,12 +396,12 @@ val _ =
          val checkpoint = fn () => ()
          val first = ref NONE
          val second = ref NONE
-         val assigned = ref (SOME (Var second))
+         val assigned = ref (SOME (var second))
          val body =
            Abs
              ("hot_x",
               Const (test_name "hot_f", []) $
-                Bound 0 $ Var first $ Var assigned)
+                Bound 0 $ var first $ var assigned)
          val argument = Const (test_name "hot_a", [])
          fun same_vars (left, right) =
            ListPair.allEq (fn (x, y) => x = y) (left, right)
@@ -430,15 +435,15 @@ val _ =
      fn () =>
        let
          val target = ref NONE
-         val alias = ref (SOME (Var target))
+         val alias = ref (SOME (var target))
          val binder = ref (SOME (Bound 0))
          val name = "occurs"
          val state = newState ()
        in
-         not (unify state ([], Var target, Skolem (name, [alias])))
+         not (unify state ([], var target, skolem (name, [alias])))
          andalso unassigned target andalso trailSize state = 0
-         andalso varOccur target (Skolem (name, [binder]))
-         andalso not (varOccur target (Abs ("x", Skolem (name, [binder]))))
+         andalso varOccur target (skolem (name, [binder]))
+         andalso not (varOccur target (Abs ("x", skolem (name, [binder]))))
        end)
 
 val _ =
@@ -449,10 +454,10 @@ val _ =
          val state = newState ()
          val branch = ref NONE
          val rule_var = ref NONE
-         val ok = unify state ([rule_var], Var branch, Var rule_var)
+         val ok = unify state ([rule_var], var branch, var rule_var)
          val local_ok =
            case !rule_var of
-               SOME (Var v) => v = branch
+               SOME (Var (v, _)) => v = branch
              | _ => false
        in
          ok andalso local_ok andalso unassigned branch andalso
@@ -470,15 +475,15 @@ val _ =
          val left =
            Const
              (test_name "f",
-              [Var rule_var, Var branch, Const (test_name "a", [])])
+              [var rule_var, var branch, Const (test_name "a", [])])
          val right =
            Const
              (test_name "f",
-              [Fvar "l", Fvar "b", Const (test_name "c", [])])
+              [fvar "l", fvar "b", Const (test_name "c", [])])
          val failed = not (unify state ([rule_var], left, right))
          val local_ok =
            case !rule_var of
-               SOME (Fvar "l") => true
+               SOME (Fvar ("l", _)) => true
              | _ => false
        in
          failed andalso local_ok andalso unassigned branch andalso
@@ -523,7 +528,7 @@ val _ =
          val fun_type =
            list_comb
              (Const ({Thy = "min", Name = "fun"}, []),
-              [Fvar "'a", Const ({Thy = "min", Name = "bool"}, [])])
+              [fvar "'a", Const ({Thy = "min", Name = "bool"}, [])])
        in
          case (bool_args, fun_args) of
              ([Const ({Thy = "min", Name = "bool"}, [])], [encoded]) =>
@@ -548,12 +553,12 @@ val _ =
                 ((Const
                     ({Thy = "min", Name = "="},
                      [Const ({Thy = "min", Name = "bool"}, [])]) $
-                    Skolem (bool_left, [])) $
-                   Skolem (bool_right, []))) $
+                    Skolem (bool_left, [], _)) $
+                   Skolem (bool_right, [], _))) $
                ((Const
-                   ({Thy = "min", Name = "="}, [Fvar "'metadata_a"]) $
-                   Skolem (alpha_left, [])) $
-                  Skolem (alpha_right, [])) =>
+                   ({Thy = "min", Name = "="}, [Fvar ("'metadata_a", _)]) $
+                   Skolem (alpha_left, [], _)) $
+                  Skolem (alpha_right, [], _)) =>
                bool_left = bool_right andalso
                alpha_left = alpha_right andalso
                bool_left <> alpha_left
@@ -563,12 +568,12 @@ val _ =
 fun polymorphic_pair term =
   case term of
       (Const ({Thy = "bool", Name = "/\\"}, []) $
-         ((Const ({Thy = "min", Name = "="}, [Var left_type]) $
-             Var left_first) $
-            Var left_second)) $
-        ((Const ({Thy = "min", Name = "="}, [Var right_type]) $
-             Var right_first) $
-           Var right_second) =>
+         ((Const ({Thy = "min", Name = "="}, [Var (left_type, _)]) $
+             Var (left_first, _)) $
+            Var (left_second, _))) $
+        ((Const ({Thy = "min", Name = "="}, [Var (right_type, _)]) $
+             Var (right_first, _)) $
+           Var (right_second, _)) =>
           SOME
             (left_type, left_first, left_second,
              right_type, right_first, right_second)
@@ -576,8 +581,8 @@ fun polymorphic_pair term =
 
 fun polymorphic_equality term =
   case term of
-      (Const ({Thy = "min", Name = "="}, [Var equality_type]) $
-         Var first) $ Var second =>
+      (Const ({Thy = "min", Name = "="}, [Var (equality_type, _)]) $
+         Var (first, _)) $ Var (second, _) =>
         SOME (equality_type, first, second)
     | _ => NONE
 
@@ -668,8 +673,8 @@ val _ =
          fun names () =
            case blastRule.fromGoalTerm (mk_eq (x, x)) of
                (Const ({Thy = "min", Name = "="}, _) $
-                  Skolem (left, [])) $
-                 Skolem (right, []) => SOME (left, right)
+                  Skolem (left, [], _)) $
+                 Skolem (right, [], _) => SOME (left, right)
              | _ => NONE
        in
          case (names (), names ()) of
@@ -697,7 +702,8 @@ val _ =
            head_args (rand (#pattern converted_again))
        in
          case (equality_args, other_args, equality_terms) of
-             ([Var variable], [Var other], [Var left, Var right]) =>
+             ([Var (variable, _)], [Var (other, _)],
+              [Var (left, _), Var (right, _)]) =>
                !variable = NONE andalso !other = NONE andalso
                variable <> other andalso left = right
            | _ => false
@@ -800,8 +806,8 @@ val _ =
        in
          case blastRule.initialBranch (blastRule.newCache traceUtil.silent)
                 ([p, q], r) of
-             [Goal $ Skolem (rname, []), Skolem (pname, []),
-              Skolem (qname, [])] =>
+             [Goal $ Skolem (rname, [], _), Skolem (pname, [], _),
+              Skolem (qname, [], _)] =>
                pname <> qname andalso pname <> rname andalso
                qname <> rname
            | _ => false
@@ -900,8 +906,8 @@ fun rule_cells (rule : blastRule.tableau_rule) =
     fun cells (term, collected) =
       case term of
           Const (_, arguments) => List.foldl cells collected arguments
-        | Skolem (_, arguments) => arguments @ collected
-        | Var variable => variable :: collected
+        | Skolem (_, arguments, _) => arguments @ collected
+        | Var (variable, _) => variable :: collected
         | Abs (_, body) => cells (body, collected)
         | left $ right => cells (left, cells (right, collected))
         | _ => collected
@@ -969,11 +975,11 @@ val _ =
                #hidden_assumptions imp_rule = [NONE] andalso
                #hidden_assumptions all_rule = [NONE] andalso
                (case #premises imp_rule of
-                    [[Goal $ Skolem (qname, []),
-                      Skolem (pname, [])]] => pname <> qname
+                    [[Goal $ Skolem (qname, [], _),
+                      Skolem (pname, [], _)]] => pname <> qname
                   | _ => false) andalso
                (case #premises all_rule of
-                    [[Goal $ (_ $ Skolem (_, []))]] => true
+                    [[Goal $ (_ $ Skolem (_, [], _))]] => true
                   | _ => false)
            | _ => false
        end)
@@ -1012,7 +1018,7 @@ val _ =
      fn () =>
        let
          val cache = blastRule.newCache traceUtil.silent
-         val variable = Var (ref NONE)
+         val variable = var (ref NONE)
          val negated = Const ({Thy = "bool", Name = "~"}, []) $ variable
          val claset = clasetLib.the_claset ()
        in
@@ -1033,7 +1039,7 @@ val _ =
          val other = ref NONE
          val constant = Const ({Thy = "bool", Name = "T"}, [])
          val _ = chosen := SOME constant
-         val _ = shared := SOME (Var other)
+         val _ = shared := SOME (var other)
          val _ = matched := SOME constant
          fun guessed assigned rule_vars =
            blastSearch.guessedShape
@@ -1166,7 +1172,7 @@ val _ =
 fun skolem_dependencies term =
   case term of
       Const (_, args) => List.concat (map skolem_dependencies args)
-    | Skolem (_, arguments) =>
+    | Skolem (_, arguments, _) =>
         arguments @
         List.concat
           (map
@@ -1175,7 +1181,7 @@ fun skolem_dependencies term =
                     NONE => []
                   | SOME value => skolem_dependencies value)
              arguments)
-    | Var variable =>
+    | Var (variable, _) =>
         (case !variable of
              NONE => []
            | SOME value => skolem_dependencies value)
@@ -1262,7 +1268,7 @@ val _ =
          val formula = mkGoal (blastRule.fromGoalTerm (apply witnesses))
          val cache = blastRule.newCache traceUtil.silent
          val branch = ref NONE
-         fun skolem_name (Skolem (name, [dependency])) =
+         fun skolem_name (Skolem (name, [dependency], _)) =
                if dependency = branch then name
                else raise Fail "cached Skolem lost its branch dependency"
            | skolem_name _ = raise Fail "expected a Skolem argument"
@@ -1374,13 +1380,13 @@ val _ =
          val alpha_left = Abs ("left", Bound 0)
          val alpha_right = Abs ("right", Bound 0)
          val plain = Const (test_name "cache-plain", [])
-         val variable = Var head_var
+         val variable = var head_var
          val formulas =
            [alpha_left, alpha_right, plain,
-            Const (test_name "cache-f", []) $ Var first_var,
-            Const (test_name "cache-f", []) $ Var second_var,
-            Skolem ("cache-skolem", [first_var]),
-            Fvar "cache-free", Bound 3, variable]
+            Const (test_name "cache-f", []) $ var first_var,
+            Const (test_name "cache-f", []) $ var second_var,
+            skolem ("cache-skolem", [first_var]),
+            fvar "cache-free", Bound 3, variable]
          val variable_lists =
            [[], [first_var], [second_var],
             [first_var, second_var], [second_var, first_var]]
@@ -1459,13 +1465,13 @@ val _ =
              [("cache_order_second", reversed)] clasetLib.empty_cs
          val head = Const ({Thy = "bool", Name = "/\\"}, [])
          val truth = Const ({Thy = "bool", Name = "T"}, [])
-         val first_formula = mkGoal ((head $ Var left) $ truth)
-         val second_formula = mkGoal ((head $ Var right) $ truth)
+         val first_formula = mkGoal ((head $ var left) $ truth)
+         val second_formula = mkGoal ((head $ var right) $ truth)
          val first =
            safe_rules cache first_cs vars first_formula
          val second =
            safe_rules cache second_cs vars second_formula
-         val joined = unify (newState ()) ([], Var left, Var right)
+         val joined = unify (newState ()) ([], var left, var right)
          val selected =
            safe_rules cache clasetLib.empty_cs vars first_formula
          fun is_reversed
@@ -1513,9 +1519,9 @@ val _ =
            safe_rules newest_cache cs [newest_var] concrete
          val variable_rules =
            safe_rules newest_cache truth_cs
-             [newest_var] (mkGoal (Var newest_var))
+             [newest_var] (mkGoal (var newest_var))
          val newest_bound =
-           unify (newState ()) ([], Var newest_var, body)
+           unify (newState ()) ([], var newest_var, body)
          val newest_selected =
            safe_rules newest_cache cs [newest_var] concrete
 
@@ -1523,24 +1529,24 @@ val _ =
          val concrete_var = ref NONE
          val earlier_variable =
            safe_rules concrete_cache truth_cs
-             [concrete_var] (mkGoal (Var concrete_var))
+             [concrete_var] (mkGoal (var concrete_var))
          val later_concrete =
            safe_rules concrete_cache cs [concrete_var] concrete
          val concrete_bound =
-           unify (newState ()) ([], Var concrete_var, body)
+           unify (newState ()) ([], var concrete_var, body)
          val concrete_selected =
            safe_rules concrete_cache truth_cs
-             [concrete_var] (mkGoal (Var concrete_var))
+             [concrete_var] (mkGoal (var concrete_var))
 
          val resolved_cache = blastRule.newCache traceUtil.silent
          val resolved_var = ref NONE
          val resolved_stored =
            safe_rules resolved_cache cs [resolved_var] concrete
          val resolved_bound =
-           unify (newState ()) ([], Var resolved_var, body)
+           unify (newState ()) ([], var resolved_var, body)
          val resolved_selected =
            safe_rules resolved_cache truth_cs
-             [resolved_var] (mkGoal (Var resolved_var))
+             [resolved_var] (mkGoal (var resolved_var))
        in
          conjunction concrete_rules andalso truth_rule variable_rules andalso
          newest_bound andalso truth_rule newest_selected andalso
@@ -2289,13 +2295,13 @@ fun new_alpha_comparator () : alpha_comparator =
          | _ => false)
     and term (Const (left, left_args), Const (right, right_args)) =
           left = right andalso same_list term (left_args, right_args)
-      | term (Skolem (left, left_deps), Skolem (right, right_deps)) =
+      | term (Skolem (left, left_deps, _), Skolem (right, right_deps, _)) =
           bijection (op =) skolems (left, right) andalso
           same_list variable (left_deps, right_deps)
-      | term (Fvar left, Fvar right) = left = right
+      | term (Fvar (left, _), Fvar (right, _)) = left = right
       | term (Goal, Goal) = true
       | term (False, False) = true
-      | term (Var left, Var right) = variable (left, right)
+      | term (Var (left, _), Var (right, _)) = variable (left, right)
       | term (Bound left, Bound right) = left = right
       | term (Abs (_, left), Abs (_, right)) = term (left, right)
       | term (left_f $ left_x, right_f $ right_x) =
@@ -2347,7 +2353,7 @@ val _ =
          val branch = ref NONE
          val local_cell = ref NONE
          val imp = Const ({Thy = "min", Name = "==>"}, [])
-         val formula = mkGoal (imp $ Var branch $ Var local_cell)
+         val formula = mkGoal (imp $ var branch $ var local_cell)
          val monitor : blastRule.monitor =
            {candidate = fn () => (), conversion = fn () => (),
             checkpoint = fn () => ()}
@@ -2637,8 +2643,8 @@ val _ =
            let
              val head = ref NONE
              val root = ref NONE
-             val variable_head = mkGoal (Var head)
-             val variable_root = Var root
+             val variable_head = mkGoal (var head)
+             val variable_root = var root
              val cache = blastRule.newCache traceUtil.silent
              fun lookup formula = acquire cache truth_cs [] formula
              val inputs = order (rigid, variable_head, variable_root)
@@ -2689,32 +2695,32 @@ val _ =
          val shared_right = ref NONE
          val broken_right = ref NONE
          val sharing_left =
-           [rule (Const (test_name "sharing", []) $ Var shared_left)
-              [[Var shared_left]]]
+           [rule (Const (test_name "sharing", []) $ var shared_left)
+              [[var shared_left]]]
          val sharing_right =
-           [rule (Const (test_name "sharing", []) $ Var shared_right)
-              [[Var broken_right]]]
+           [rule (Const (test_name "sharing", []) $ var shared_right)
+              [[var broken_right]]]
          val typed_left =
-           [rule (Const (test_name "typed", [Fvar "'a", Fvar "'b"])) []]
+           [rule (Const (test_name "typed", [fvar "'a", fvar "'b"])) []]
          val typed_swapped =
-           [rule (Const (test_name "typed", [Fvar "'b", Fvar "'a"])) []]
+           [rule (Const (test_name "typed", [fvar "'b", fvar "'a"])) []]
          val dependency_left = ref NONE
          val dependency_right = ref NONE
          val dependency_other = ref NONE
          val dependencies =
            [rule
-              (Skolem ("left_skolem",
+              (skolem ("left_skolem",
                  [dependency_left, dependency_left])) []]
          val renamed_dependencies =
            [rule
-              (Skolem ("right_skolem",
+              (skolem ("right_skolem",
                  [dependency_right, dependency_right])) []]
          val wrong_identity =
            [rule
-              (Skolem ("right_skolem",
+              (skolem ("right_skolem",
                  [dependency_right, dependency_other])) []]
          val wrong_count =
-           [rule (Skolem ("right_skolem", [dependency_right])) []]
+           [rule (skolem ("right_skolem", [dependency_right])) []]
          val hidden_left : blastRule.tableau_rule list =
            [{origin = blastRule.ImpIntro,
              pattern = Const (test_name "hidden", []), premises = [[]],
@@ -3442,8 +3448,8 @@ val _ =
     ("initial blast formulae all receive the duplication flag",
      fn () =>
        let
-         val p = Fvar "p"
-         val q = Fvar "q"
+         val p = fvar "p"
+         val q = fvar "q"
          val branch = blastSearch.initBranch ([p, q], 3)
        in
          #lim branch = 3 andalso
@@ -3778,9 +3784,9 @@ val _ =
     ("gamma retention is requeued at the back of its level",
      fn () =>
        let
-         val h = Fvar "H"
-         val first = (Fvar "A", false)
-         val second = (Fvar "B", true)
+         val h = fvar "H"
+         val first = (fvar "A", false)
+         val second = (fvar "B", true)
        in
          blastSearch.requeueGamma (h, true) [first, second] true =
            [first, second, (h, true)] andalso
@@ -3822,12 +3828,12 @@ val _ =
     ("recursive premises share a level and nonrecursive ones do not",
      fn () =>
        let
-         val pattern = Const (test_name "R", []) $ Var (ref NONE)
+         val pattern = Const (test_name "R", []) $ var (ref NONE)
        in
          blastSearch.recursivePremise pattern
-           [Const (test_name "R", []) $ Fvar "a"] andalso
+           [Const (test_name "R", []) $ fvar "a"] andalso
          not (blastSearch.recursivePremise pattern
-           [Const (test_name "S", []) $ Fvar "a"])
+           [Const (test_name "S", []) $ fvar "a"])
        end)
 
 val _ =
@@ -3846,7 +3852,7 @@ val _ =
              {branches = branches, next_vars = next_vars,
               trail_mark = 10, trail = trail,
               choices = choices}
-         val indirect = ref (SOME (Var changed))
+         val indirect = ref (SOME (var changed))
        in
          plan 3 [unrelated] = [(2, 2)] andalso
          plan 3 [changed] = choices andalso
@@ -3875,9 +3881,9 @@ val _ =
          undo false true newer andalso
          undo false false old andalso
          not (undo false false newer) andalso
-         blastSearch.killsAllAlternatives ~1 [[Fvar "child"]] andalso
+         blastSearch.killsAllAlternatives ~1 [[fvar "child"]] andalso
          not (blastSearch.killsAllAlternatives ~1 []) andalso
-         not (blastSearch.killsAllAlternatives 0 [[Fvar "child"]])
+         not (blastSearch.killsAllAlternatives 0 [[fvar "child"]])
        end)
 
 val _ =
@@ -4373,7 +4379,7 @@ val _ =
        end)
 
 (* blast.ML:749--755 substitutes a metavariable away on neither side, so
-   a metavariable equated with a Skolem parameter is eliminated on the
+   a metavariable equated with a skolem parameter is eliminated on the
    right.  The replay sees that equation only once the metavariable is
    bound, when both sides can be substitutable, and the recorded side is
    the only record of which one the search removed; what the replay then
@@ -4770,6 +4776,29 @@ val _ =
                 (tableauLib.CS_BLAST_DEPTH_TAC cs 2) goal) ()
        end)
 
+(* Blast holds the goal's [v b] as the membership [b IN v], and the rule's
+   [~P b] meets it.  As they stand the two give [P := $IN b] and [b := v],
+   which puts a set where the rule wants a boolean; only the membership
+   unfolded, [P := v] and [b := b], is a proof the kernel can replay. *)
+val _ =
+  test
+    ("a rule's applied unknowns meet a membership at their types",
+     fn () =>
+       let
+         val swapped_cases =
+           prove (``!P b r. ~P b ==> (~r ==> P T) ==> (~r ==> P F) ==> r``,
+                  PROVE_TAC [boolTheory.bool_INDUCT])
+         val cs =
+           add_elims [("swapped_bool_cases", swapped_cases)]
+             clasetLib.empty_cs
+         val v = mk_var ("typed_cases_v", bool --> bool)
+         val b = mk_var ("typed_cases_b", bool)
+         val goal =
+           ([mk_neg (mk_comb (v, b)), mk_comb (v, T), mk_comb (v, F)], F)
+       in
+         blast_solves (tableauLib.CS_BLAST_DEPTH_TAC cs 1) goal
+       end)
+
 val _ =
   test
     ("budgeted blast entry returns a validated proof or a typed yield",
@@ -4938,9 +4967,9 @@ val _ =
            (blastRule.fromGoalTerm ``BlastClashN0 = BlastClashN1``)
          val f = ref NONE
          val g = ref NONE
-         val left = Var f $ Fvar "a"
-         val right = Var f $ Fvar "b"
-         val independent = Var g $ Fvar "b"
+         val left = var f $ fvar "a"
+         val right = var f $ fvar "b"
+         val independent = var g $ fvar "b"
          val cs = clasetLib.the_claset ()
          val head = ref (SOME equality)
          fun count head vars rhs =
@@ -4948,7 +4977,7 @@ val _ =
              (safe_rules (blastRule.newCache traceUtil.silent) cs
                 vars (blastTerm.list_comb (head, [left, rhs])))
          val direct = count equality [f, g]
-         val bound_head = count (Var head) [head, f, g]
+         val bound_head = count (var head) [head, f, g]
          val different_apps = direct right
        in
          different_apps = direct independent andalso

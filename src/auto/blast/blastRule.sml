@@ -113,8 +113,8 @@ fun cache_key_compare
 fun stable_head_tag formula =
   case head_of formula of
       Const (name, _) => HConst name
-    | Skolem (name, _) => HSkolem name
-    | Fvar name => HFvar name
+    | Skolem (name, _, _) => HSkolem name
+    | Fvar (name, _) => HFvar name
     | Goal => HGoal
     | False => HFalse
     | Var _ => HVar
@@ -128,13 +128,13 @@ fun stable_head_tag formula =
    have to inspect after the variable is assigned. *)
 fun resolved_head_tag formula =
   case head_of formula of
-      Var variable =>
+      Var (variable, _) =>
         (case !variable of
              NONE => HVar
            | SOME assigned => resolved_head_tag assigned)
     | head => stable_head_tag head
 
-fun dereference (term as Var variable) =
+fun dereference (term as Var (variable, _)) =
       (case !variable of
            NONE => term
          | SOME assigned => dereference assigned)
@@ -200,22 +200,25 @@ fun freshName _ prefix =
 val tracer =
     traceUtil.create {group = "blast", max = 7, emit = Feedback.HOL_MESG}
 
-val generic_cache :
-  (KernelSig.kernelname, hol_type * hol_type list) Redblackmap.dict ref =
-  ref (Redblackmap.mkDict KernelSig.name_compare)
+(* Where two applications meet, their heads are unified first, and
+   heads of one type make their arguments' types agree: two constants by
+   their type instantiations, two equal free variables or Skolems by
+   being one.  Only an unknown that heads an application can meet a term
+   of another type, one heading a longer or shorter application, so
+   unification compares types only there, and only an atom that can head
+   an application carries its type: one of function type, or of a type
+   variable, which a rule's instance may make a function type. *)
+fun can_head ty =
+  Type.is_vartype ty orelse
+  (case Type.dest_thy_type ty of
+       {Thy = "min", Tyop = "fun", ...} => true
+     | _ => false)
 
-fun generic_info (name as {Thy, Name}) =
-  case Redblackmap.peek (!generic_cache, name) of
-      SOME info => info
-    | NONE =>
-        let
-          val generic = type_of (prim_mk_const {Thy = Thy, Name = Name})
-          val info = (generic, Type.type_vars generic)
-        in
-          generic_cache :=
-            Redblackmap.insert (!generic_cache, name, info);
-          info
-        end
+fun encoded_atom_type
+      (ty as (Const ({Thy = "min", Name = "fun"}, _) $ _) $ _) = ty
+  | encoded_atom_type (ty as Var _) = ty
+  | encoded_atom_type (ty as Fvar _) = ty
+  | encoded_atom_type _ = untyped
 
 fun member_term_measured checkpoint tm =
   existsMeasured checkpoint (Term.aconv tm)
@@ -224,51 +227,24 @@ fun translatorMeasured checkpoint
       {rigid_types, goal_frees, rule_vars, term_map, type_map, fixed} =
   let
 
-    fun encode_type ty =
-      let
-        val _ = checkpoint ()
-      in
-        if Type.is_vartype ty then
-          if rigid_types then Fvar (Type.dest_vartype ty)
-          else
-            (case Redblackmap.peek (!type_map, ty) of
-                 SOME value => value
-               | NONE =>
-                   let val value = Var (ref NONE)
-                   in
-                     type_map :=
-                       Redblackmap.insert (!type_map, ty, value);
-                     value
-                   end)
-        else
-          let
-            val {Thy, Tyop, Args} = Type.dest_thy_type ty
-            val head = Const ({Thy = Thy, Name = Tyop}, [])
-          in
-            list_comb (head, mapMeasured checkpoint encode_type Args)
-          end
-      end
-
-    fun generic {Thy, Name} =
-      let
-        val name = {Thy = Thy, Name = Name}
-        val _ = checkpoint ()
-      in
-        case Redblackmap.peek (!generic_cache, name) of
-            SOME info => info
+    fun type_variable ty =
+      if rigid_types then Fvar (Type.dest_vartype ty, untyped)
+      else
+        case Redblackmap.peek (!type_map, ty) of
+            SOME value => value
           | NONE =>
-              let
-                val _ = checkpoint ()
-                val generic =
-                  type_of (prim_mk_const {Thy = Thy, Name = Name})
-                val _ = checkpoint ()
-                val info = (generic, Type.type_vars generic)
+              let val value = Var (ref NONE, untyped)
               in
-                generic_cache :=
-                  Redblackmap.insert (!generic_cache, name, info);
-                info
+                type_map := Redblackmap.insert (!type_map, ty, value);
+                value
               end
-      end
+
+    val encode_type = encodeTypeWith checkpoint type_variable
+
+    fun atom_type ty =
+      if can_head ty then encode_type ty else untyped
+
+    fun generic name = (checkpoint (); generic_info name)
 
     fun const_args {Thy, Name, Ty} =
       let
@@ -298,14 +274,19 @@ fun translatorMeasured checkpoint
            SOME binder_depth => Bound (depth - binder_depth)
          | NONE =>
              if member_term_measured checkpoint tm rule_vars then
-               fresh_variable tm (fn () => Var (ref NONE))
+               fresh_variable tm
+                 (fn () => Var (ref NONE, atom_type (type_of tm)))
              else if goal_frees then
                fresh_variable tm
-                 (fn () => Skolem (freshName () "*Free*", []))
+                 (fn () =>
+                    Skolem
+                      (freshName () "*Free*", [], atom_type (type_of tm)))
              else
                case fixed tm of
                    SOME goal_term => goal_term
-                 | NONE => let val (name, _) = dest_var tm in Fvar name end)
+                 | NONE =>
+                     let val (name, ty) = dest_var tm
+                     in Fvar (name, atom_type ty) end)
 
     fun from depth bounds tm =
       let
@@ -469,8 +450,10 @@ fun proto_imp ((Const ({Thy = "min", Name = "==>"}, _) $ left) $ right) =
       SOME (left, right)
   | proto_imp _ = NONE
 
-fun dest_forall_body (Const ({Thy = "bool", Name = "!"}, _) $ predicate) =
-      SOME predicate
+(* The type the binder's Skolem carries and the predicate. *)
+fun dest_forall_body
+      (Const ({Thy = "bool", Name = "!"}, [binder]) $ predicate) =
+      SOME (encoded_atom_type binder, predicate)
   | dest_forall_body _ = NONE
 
 fun apply_predicate_measured checkpoint predicate argument =
@@ -490,9 +473,9 @@ val template_vars : var list = [ref NONE]
 fun skoPremMeasured checkpoint cache vars term =
   (checkpoint ();
    case dest_forall_body term of
-       SOME predicate =>
+       SOME (binder, predicate) =>
          let
-           val skolem = Skolem (freshName cache "S", vars)
+           val skolem = Skolem (freshName cache "S", vars, binder)
            val _ = checkpoint ()
            val body = apply_predicate_measured checkpoint predicate skolem
            val (inner, skolems) =
@@ -521,7 +504,7 @@ exception ElimBadPrem
 
 fun is_false_var term =
   case term of
-      Var v =>
+      Var (v, _) =>
         (case !v of
              SOME False => true
            | _ => false)
@@ -558,7 +541,7 @@ fun compute_canonical_data checkpoint fixed is_elim theorem =
     fun cell variable =
       case Redblackmap.peek (!term_map, variable) of
           SOME value => value
-        | NONE => Var (ref NONE)
+        | NONE => Var (ref NONE, untyped)
   in
     {outer = outer, hol_conclusion = #concl form,
      premises = premises, conclusion = conclusion,
@@ -622,12 +605,14 @@ fun copy_canonical checkpoint
        case term of
            Const (name, args) =>
              Const (name, mapMeasured checkpoint copy_term args)
-         | Skolem (name, arguments) =>
-             Skolem (name, mapMeasured checkpoint copy_variable arguments)
-         | Fvar name => Fvar name
+         | Skolem (name, arguments, ty) =>
+             Skolem
+               (name, mapMeasured checkpoint copy_variable arguments,
+                copy_term ty)
+         | Fvar (name, ty) => Fvar (name, copy_term ty)
          | Goal => Goal
          | False => False
-         | Var variable => Var (copy_variable variable)
+         | Var (variable, ty) => Var (copy_variable variable, copy_term ty)
          | Bound index => Bound index
          | Abs (name, body) => Abs (name, copy_term body)
          | left $ right => copy_term left $ copy_term right)
@@ -777,7 +762,7 @@ fun elimConversionMeasured checkpoint cache vars theorem =
     val _ = if formula_variable then () else raise ElimBadConcl
     val false_var =
       case conclusion of
-          Var variable => variable
+          Var (variable, _) => variable
         | _ => raise ElimBadConcl
     val (major, minors) =
       case premises of
@@ -1062,8 +1047,8 @@ fun pair_query_measured checkpoint measured body =
     fun decode term =
       (checkpoint ();
        case term of
-           Fvar name => decode_vartype name
-         | Var variable =>
+           Fvar (name, _) => decode_vartype name
+         | Var (variable, _) =>
              (case !variable of
                   SOME value => decode value
                 | NONE =>
@@ -1148,8 +1133,8 @@ fun pair_query_measured checkpoint measured body =
                   end
               (* A Skolem term, which a goal's free variable also
                  becomes, and a free variable are rigid. *)
-              | (Fvar name, []) => mk_var (name, expected)
-              | (Skolem (name, _), []) => mk_var (name, expected)
+              | (Fvar (name, _), []) => mk_var (name, expected)
+              | (Skolem (name, _, _), []) => mk_var (name, expected)
               | (head, _) =>
                   (* A measured query polls while walking to the head. *)
                   unknown expected term
@@ -1234,9 +1219,10 @@ fun pseudoRulesMeasured checkpoint cache formula =
         | NONE =>
             (checkpoint ();
              case dest_forall_body body of
-                 SOME predicate =>
+                 SOME (binder, predicate) =>
                    let
-                     val skolem = Skolem (freshName cache "S", template_vars)
+                     val skolem =
+                       Skolem (freshName cache "S", template_vars, binder)
                      val _ = checkpoint ()
                      val applied =
                        apply_predicate_measured checkpoint predicate skolem
@@ -1357,6 +1343,10 @@ fun rule_copier checkpoint measured cache vars =
   let
     val variable_copies = ref ([] : (var * var) list)
     val skolem_copies = ref (NameList [])
+    (* A template holds one object for each type ([leave_types_out]), and
+       a copy copies each once. *)
+    val type_copies = ref ([] : (pterm * pterm) list)
+    val instantiation_copies = ref ([] : (pterm list * pterm list) list)
 
     fun variable_member value =
       existsMeasured checkpoint (fn other => value = other)
@@ -1420,23 +1410,91 @@ fun rule_copier checkpoint measured cache vars =
                copy
              end)
 
+    (* A type is copied only where it holds a cell to copy, and is
+       shared elsewhere.  An unknown the branch keeps keeps its type, and
+       so does a Skolem the template shares with the branch. *)
     and copy_term term =
       (checkpoint ();
        case term of
-           Const (name, args) => Const (name, copy_terms args)
-         | Skolem (name, arguments) =>
+           Const (name, args) =>
+             let val args' = copy_instantiation args
+             in
+               if Portable.pointer_eq (args, args') then term
+               else Const (name, args')
+             end
+         | Skolem (name, arguments, ty) =>
              if Portable.pointer_eq (arguments, template_vars) then
-               Skolem (copy_skolem name, vars)
-             else Skolem (name, copy_variables arguments)
-         | Fvar name => Fvar name
+               Skolem (copy_skolem name, vars, copy_type ty)
+             else Skolem (name, copy_variables arguments, ty)
+         | Fvar (name, ty) =>
+             let val ty' = copy_type ty
+             in
+               if Portable.pointer_eq (ty, ty') then term
+               else Fvar (name, ty')
+             end
          | Goal => Goal
          | False => False
-         | Var variable => Var (copy_variable variable)
+         | Var (variable, ty) =>
+             let val copy = copy_variable variable
+             in
+               if copy = variable then term
+               else Var (copy, copy_type ty)
+             end
          | Bound index => Bound index
          | Abs (name, body) => Abs (name, copy_term body)
          | left $ right => copy_term left $ copy_term right)
 
-    and copy_terms terms = mapMeasured checkpoint copy_term terms
+    and copy_type (ty as Goal) = ty
+      | copy_type ty =
+          case List.find (fn (known, _) => Portable.pointer_eq (known, ty))
+                 (!type_copies) of
+              SOME (_, copy) => copy
+            | NONE =>
+                let val copy = copy_type_walk ty
+                in type_copies := (ty, copy) :: !type_copies; copy end
+
+    and copy_type_walk ty =
+          (checkpoint ();
+           case ty of
+               Var (variable, _) =>
+                 let val copy = copy_variable variable
+                 in if copy = variable then ty else Var (copy, untyped) end
+             | left $ right =>
+                 let
+                   val left' = copy_type_walk left
+                   val right' = copy_type_walk right
+                 in
+                   if Portable.pointer_eq (left, left') andalso
+                      Portable.pointer_eq (right, right') then ty
+                   else left' $ right'
+                 end
+             | _ => ty)
+
+    and copy_instantiation [] = []
+      | copy_instantiation args =
+          case List.find
+                 (fn (known, _) => Portable.pointer_eq (known, args))
+                 (!instantiation_copies) of
+              SOME (_, copy) => copy
+            | NONE =>
+                let val copy = copy_types args
+                in
+                  instantiation_copies :=
+                    (args, copy) :: !instantiation_copies;
+                  copy
+                end
+
+    and copy_types [] = []
+      | copy_types (types as ty :: rest) =
+          let
+            val _ = checkpoint ()
+            val ty' = copy_type ty
+            val rest' = copy_types rest
+          in
+            if Portable.pointer_eq (ty, ty') andalso
+               Portable.pointer_eq (rest, rest') then types
+            else ty' :: rest'
+          end
 
     and copy_variables variables =
       mapMeasured checkpoint copy_variable variables
@@ -1453,6 +1511,8 @@ fun rule_copier checkpoint measured cache vars =
           : tableau_rule) =>
       (checkpoint ();
        if measured then () else variable_copies := [];
+       type_copies := [];
+       instantiation_copies := [];
        {origin = origin,
         pattern = copy_term pattern,
         premises = copy_premises premises,
@@ -1637,15 +1697,111 @@ fun elim_with_parameters_substituted theorem =
       end
   end
 
+(* The unifier compares an unknown's type only where the unknown heads
+   an application ([blastTerm.unify]).  An unknown of a rule that heads
+   none of the rule's applications, nor stands for a set a membership
+   unfolds into one, meets no head through the rule, so its template
+   leaves its type out, and no copy carries one. *)
+fun heading_unknowns ({pattern, premises, ...} : tableau_rule) =
+  let
+    fun add (Var (variable, _)) heads =
+          if List.exists (fn head => head = variable) heads then heads
+          else variable :: heads
+      | add _ heads = heads
+    fun walk term heads =
+      case term of
+          (Const (name, _) $ item) $ set =>
+            if name = membership_name then
+              walk item (walk set (add (head_of set) heads))
+            else walk_application term heads
+        | _ $ _ => walk_application term heads
+        | Abs (_, body) => walk body heads
+        | _ => heads
+    and walk_application term heads =
+      let
+        fun spine (function $ argument) heads =
+              spine function (walk argument heads)
+          | spine head heads = walk head (add head heads)
+      in
+        spine term heads
+      end
+  in
+    List.foldl
+      (fn (premise, heads) =>
+         List.foldl (fn (term, heads) => walk term heads) heads premise)
+      (walk pattern []) premises
+  end
+
+(* Every copy of a template copies the types it holds ([rule_copier]),
+   once for each distinct type object, so the template holds one object
+   for each type: a constant's instantiation, or an atom's type. *)
+fun leave_types_out (rule as {origin, pattern, premises, hidden_assumptions,
+                              provenance} : tableau_rule) =
+  let
+    val heads = heading_unknowns rule
+    val types = ref ([] : pterm list)
+    val instantiations = ref ([] : pterm list list)
+    fun share ty =
+      if Portable.pointer_eq (ty, untyped) then ty
+      else
+        case List.find (fn known => aconv (known, ty)) (!types) of
+            SOME known => known
+          | NONE => (types := ty :: !types; ty)
+    fun share_all args =
+      case List.find (fn known => ListPair.allEq aconv (known, args))
+             (!instantiations) of
+          SOME known => known
+        | NONE =>
+            let val args' = map share args
+            in instantiations := args' :: !instantiations; args' end
+    fun strip term =
+      case term of
+          Var (variable, ty) =>
+            if Portable.pointer_eq (ty, untyped) then term
+            else if List.exists (fn head => head = variable) heads then
+              Var (variable, share ty)
+            else Var (variable, untyped)
+        | Const (name, args as _ :: _) => Const (name, share_all args)
+        | Fvar (name, ty) =>
+            if Portable.pointer_eq (ty, untyped) then term
+            else Fvar (name, share ty)
+        | Skolem (name, arguments, ty) =>
+            if Portable.pointer_eq (ty, untyped) then term
+            else Skolem (name, arguments, share ty)
+        | left $ right =>
+            let
+              val left' = strip left
+              val right' = strip right
+            in
+              if Portable.pointer_eq (left, left') andalso
+                 Portable.pointer_eq (right, right')
+              then term
+              else left' $ right'
+            end
+        | Abs (name, body) =>
+            let val body' = strip body
+            in
+              if Portable.pointer_eq (body, body') then term
+              else Abs (name, body')
+            end
+        | _ => term
+  in
+    {origin = origin, pattern = strip pattern,
+     premises = map (map strip) premises,
+     hidden_assumptions = hidden_assumptions, provenance = provenance}
+  end
+
 fun convertTemplate checkpoint cache is_elim theorem =
   if is_elim then
     case elimConversionMeasured checkpoint cache template_vars
            (elim_with_parameters_substituted theorem) of
-        Rule rule => Rule (template rule)
+        Rule rule => Rule (template (leave_types_out rule))
       | Fault fault => Fault fault
   else
     Rule (template
-            (convertIntroMeasured checkpoint cache template_vars theorem))
+            (leave_types_out
+               (convertIntroMeasured checkpoint cache template_vars
+                  theorem)))
 
 (* A rule that cannot be used is reported to every search that takes it,
    once, whether its conversion was made for that search or kept. *)
@@ -1864,11 +2020,17 @@ fun rotatePremises index
    pays for a copy's provenance with one record and nothing else. *)
 fun pair_copies (source, copy) (cells, names) =
   case (source, copy) of
-      (Var from, Var to) =>
-        if from = to then (cells, names) else ((from, to) :: cells, names)
-    | (Skolem (from, sources), Skolem (to, copies)) =>
-        (pair_cell_lists (sources, copies) cells,
-         if from = to then names else (from, to) :: names)
+      (Var (from, source_type), Var (to, copy_type)) =>
+        if from = to then (cells, names)
+        else
+          pair_copies (source_type, copy_type) ((from, to) :: cells, names)
+    | (Skolem (from, sources, source_type),
+       Skolem (to, copies, copy_type)) =>
+        pair_copies (source_type, copy_type)
+          (pair_cell_lists (sources, copies) cells,
+           if from = to then names else (from, to) :: names)
+    | (Fvar (_, source_type), Fvar (_, copy_type)) =>
+        pair_copies (source_type, copy_type) (cells, names)
     | (Const (_, sources), Const (_, copies)) =>
         pair_copy_lists (sources, copies) (cells, names)
     | (Abs (_, source_body), Abs (_, copy_body)) =>
@@ -1888,15 +2050,15 @@ and pair_cell_lists (from :: sources, to :: copies) cells =
         (if from = to then cells else (from, to) :: cells)
   | pair_cell_lists _ cells = cells
 
-fun copied_cell cells (term as Var from) =
+fun copied_cell cells (term as Var (from, ty)) =
       (case List.find (fn (source, _) => source = from) cells of
-           SOME (_, to) => Var to
+           SOME (_, to) => Var (to, ty)
          | NONE => term)
   | copied_cell _ term = term
 
-fun copied_skolem names (term as Skolem (from, arguments)) =
+fun copied_skolem names (term as Skolem (from, arguments, ty)) =
       (case List.find (fn (source, _) => source = from) names of
-           SOME (_, to) => Skolem (to, arguments)
+           SOME (_, to) => Skolem (to, arguments, ty)
          | NONE => term)
   | copied_skolem _ term = term
 
@@ -1989,8 +2151,8 @@ fun has_unassigned term =
 (* The HOL type a type prototerm encodes. *)
 fun holType unassigned term =
   case norm term of
-      Var cell => cell_type unassigned cell
-    | Fvar name => decode_vartype name
+      Var (cell, _) => cell_type unassigned cell
+    | Fvar (name, _) => decode_vartype name
     | normal =>
         (case strip_comb normal of
              (Const ({Thy, Name}, _), arguments) =>
@@ -2031,8 +2193,8 @@ fun inferUnassigned unassigned {skolem, fvar}
     let
       fun type_pretype term =
         case norm term of
-            Var cell => cell_pretype unassigned cell
-          | Fvar name => Pretype.fromType (decode_vartype name)
+            Var (cell, _) => cell_pretype unassigned cell
+          | Fvar (name, _) => Pretype.fromType (decode_vartype name)
           | normal =>
               (case strip_comb normal of
                    (Const ({Thy, Name}, _), arguments) =>
@@ -2055,11 +2217,12 @@ fun inferUnassigned unassigned {skolem, fvar}
       fun unify (left, right) = in_env unassigned (Pretype.unify left right)
       fun infer bounds term =
         case norm term of
-            Var cell => cell_pretype unassigned cell
+            Var (cell, _) => cell_pretype unassigned cell
           | Const (name, arguments) =>
               constant_pretype type_pretype name arguments
-          | Skolem (name, _) => Pretype.fromType (type_of (skolem name))
-          | Fvar name => Pretype.fromType (type_of (fvar name))
+          | Skolem (name, _, _) =>
+              Pretype.fromType (type_of (skolem name))
+          | Fvar (name, _) => Pretype.fromType (type_of (fvar name))
           | Bound index => List.nth (bounds, index)
           | False => Pretype.fromType Type.bool
           | Abs (_, body) =>
@@ -2134,11 +2297,11 @@ fun holTerm unassigned {skolem, fvar} expected term =
     and atom environment head =
       case head of
           Const constant_term => constant constant_term
-        | Skolem (name, _) => skolem name
-        | Fvar name => fvar name
+        | Skolem (name, _, _) => skolem name
+        | Fvar (name, _) => fvar name
         | Bound index => List.nth (environment, index)
         | False => boolSyntax.F
-        | Var cell => mk_arb (cell_type unassigned cell)
+        | Var (cell, _) => mk_arb (cell_type unassigned cell)
         | _ =>
             raise mk_HOL_ERR "blastRule" "holTerm"
               "the prototerm has no HOL head"
@@ -2148,7 +2311,7 @@ fun holTerm unassigned {skolem, fvar} expected term =
 
 fun goalFrees (Cache {goal_terms, ...}) =
   Redblackmap.foldl
-    (fn (free, Skolem (name, []), names) =>
+    (fn (free, Skolem (name, [], _), names) =>
           Redblackmap.insert (names, name, free)
       | (_, _, names) => names)
     (Redblackmap.mkDict String.compare) (!goal_terms)

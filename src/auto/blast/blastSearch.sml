@@ -437,7 +437,7 @@ fun chosenShapeWith checkpoint rule_vars =
     fun rigid term =
       (checkpoint ();
        case head_of term of
-           Var assignment =>
+           Var (assignment, _) =>
              (case !assignment of
                   NONE => false
                 | SOME body => rigid body)
@@ -494,7 +494,7 @@ fun recursivePremiseMeasured checkpoint pattern premise =
       | matches (Const (a, ats)) (Const (b, bts)) =
           (checkpoint ();
            a = b andalso match_lists (ats, bts))
-      | matches (Fvar a) (Fvar b) = (checkpoint (); a = b)
+      | matches (Fvar (a, _)) (Fvar (b, _)) = (checkpoint (); a = b)
       | matches Goal Goal = (checkpoint (); true)
       | matches False False = (checkpoint (); true)
       | matches (Bound i) (Bound j) = (checkpoint (); i = j)
@@ -550,7 +550,8 @@ fun clashVar [] _ = false
           | clash (_, []) = false
           | clash (left, variable :: variables) =
               List.exists
-                (fn next => varOccur variable (Var next)) vars orelse
+                (fn next => varOccur variable (Var (next, untyped)))
+                vars orelse
               clash (left - 1, variables)
       in
         clash (n, trail)
@@ -564,7 +565,8 @@ fun clashVarMeasured checkpoint vars (n, trail) =
   let
     fun occurs_in variable =
       existsMeasured checkpoint
-        (fn next => varOccurMeasured checkpoint variable (Var next))
+        (fn next =>
+           varOccurMeasured checkpoint variable (Var (next, untyped)))
     fun clash (0, _) = false
       | clash (_, []) = false
       | clash (left, variable :: variables) =
@@ -712,7 +714,7 @@ fun substAtomicWith checkpoint (old, replacement) term =
     fun subst value =
       (checkpoint ();
        case value of
-           Var variable =>
+           Var (variable, _) =>
              (case !variable of
                   SOME assigned => subst assigned
                 | NONE =>
@@ -763,7 +765,7 @@ fun destEqWith checkpoint equal term =
     fun occurs target =
       let
         val allowed =
-          case target of Skolem (_, variables) => variables | _ => []
+          case target of Skolem (_, variables, _) => variables | _ => []
         fun member variable =
           existsMeasured checkpoint (fn item => variable = item)
         fun occursEqual value =
@@ -771,7 +773,7 @@ fun destEqWith checkpoint equal term =
         and visit value =
           (checkpoint ();
            case value of
-               Var variable =>
+               Var (variable, _) =>
                  (case !variable of
                       SOME assigned => occursEqual assigned
                     | NONE => not (member variable allowed))
@@ -979,12 +981,12 @@ fun termString term =
     | Const (name, args) =>
         KernelSig.name_toString name ^ "{" ^
         String.concatWith "," (map termString args) ^ "}"
-    | Skolem (name, variables) =>
+    | Skolem (name, variables, _) =>
         name ^ "[" ^ Int.toString (length variables) ^ "]"
-    | Fvar name => name
+    | Fvar (name, _) => name
     | Goal => "*Goal*"
     | False => "*False*"
-    | Var variable =>
+    | Var (variable, _) =>
         (case !variable of
              SOME value => termString value
            | NONE => "?")

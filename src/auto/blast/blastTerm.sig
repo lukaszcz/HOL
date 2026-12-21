@@ -5,17 +5,34 @@ sig
      persistent stores or shared with the classical search engine. *)
   datatype term =
       Const of KernelSig.kernelname * term list
-    | Skolem of string * term option ref list
-    | Fvar of string
+    | Skolem of string * term option ref list * term
+    | Fvar of string * term
     | Goal
     | False
-    | Var of term option ref
+    | Var of term option ref * term
     | Bound of int
     | Abs of string * term
     | $ of term * term
+  (* An unknown, a Skolem and a free variable carry their type, encoded
+     as a prototerm: a type operator is a constant applied to its
+     arguments, a rigid type variable an [Fvar] and a flexible one an
+     unknown.  A type-level atom, an atom whose type is not known and
+     one that cannot head an application (see blastRule.can_head) carry
+     [untyped].  A constant carries its type instantiation, the encoded
+     types for its generic type's [Type.type_vars], in order. *)
+  val untyped : term
 
   type var = term option ref
   type state
+
+  (* A constant's generic type and its type variables, in the order its
+     arguments instantiate them.  Raises HOL_ERR for no constant. *)
+  val generic_info :
+    KernelSig.kernelname -> Type.hol_type * Type.hol_type list
+  (* A HOL type as a prototerm, its type variables as [variable] gives,
+     polling at each type it reaches. *)
+  val encodeTypeWith :
+    (unit -> unit) -> (Type.hol_type -> term) -> Type.hol_type -> term
 
   val mkGoal : term -> term
   val isGoal : term -> bool
@@ -74,7 +91,9 @@ sig
 
   (* [vars] are variables local to the freshly converted rule.  Their
      assignments are deliberately off-trail; branch-variable assignments
-     are trailed and are rolled back if unification fails. *)
+     are trailed and are rolled back if unification fails.  A typed
+     unknown is assigned only a value whose type unifies with its own,
+     on the same terms. *)
   val unify : state -> var list * term * term -> bool
   (* Whether [unify] could succeed on the two terms: false only where
      their rigid structure differs, so a true can still fail. *)
