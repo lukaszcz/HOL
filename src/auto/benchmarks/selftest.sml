@@ -1582,10 +1582,10 @@ val _ =
 (* Isabelle has no [strict_sorted]: the source writes [sorted_wrt (<)]
    inline, so [strict_sorted_list_of_set] (List.thy:6788) is a
    [sorted_wrt] statement, and the ambient set reads the translation's
-   lemma through the Notation definition that spells it so.  Unfolding the strict sortedness
-   of a cons leaves the tail's spelled through [sorted_wrt], and the
-   goal below -- not a corpus entry -- is settled only if the lemma
-   meets it there. *)
+   lemma through the Notation definition that spells it so.  Unfolding
+   the strict sortedness of a cons leaves the tail's spelled through
+   [sorted_wrt], and the goal below -- not a corpus entry -- is settled
+   only if the lemma meets it there. *)
 val _ =
   check
     ("a declared result is read through the ambient notations",
