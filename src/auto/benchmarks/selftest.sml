@@ -2862,7 +2862,11 @@ val _ =
          val method = "by (simp add: refl_on_def)"
          fun cited goal =
            List.mapPartial
-             (fn benchLib.RewriteAdd {theorem, ...} => SOME (concl theorem)
+             (fn benchLib.RewriteAdd {name, theorem} =>
+                   if Lib.mem name ["relation$reflexive_def",
+                                    "parityTranslation$source_refl_on_def"]
+                   then SOME (concl theorem)
+                   else NONE
                | _ => NONE)
              (benchLib.recipe_arguments
                (benchDerive.recipe_of "src/HOL/List.thy:7998" goal method))
