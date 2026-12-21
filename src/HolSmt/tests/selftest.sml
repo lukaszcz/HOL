@@ -4466,6 +4466,18 @@ val _ = block (fn () =>
                 (if FINITE (k INSERT (s DIFF t1 DIFF t2 DIFF t3 DIFF
                                       t4 DIFF t5 DIFF t6 DIFF t7))
                  then a else b))``),
+         ("finite conditional set in a string image",
+          [finite, ``FINITE (r : int -> bool)``, ``FINITE (t : int -> bool)``,
+           ``FINITE (if FINITE (r : int -> bool)
+                     then (s : int -> bool) else t)``],
+          ``!k : int. smtstr_concat
+             (str_inj (if FINITE (k INSERT
+                                    (if FINITE (r : int -> bool) then s else t))
+                       then a else b))
+             (SmtStr []) =
+             str_inj (if FINITE (k INSERT
+                                    (if FINITE (r : int -> bool) then s else t))
+                      then a else b)``),
          ("symbolic string condition", [],
           ``smtstr_concat (str_inj (if p then a else b)) (SmtStr []) =
             str_inj (if p then a else b)``)]

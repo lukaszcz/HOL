@@ -24356,8 +24356,10 @@ local
           Drule.EQT_INTRO (prove_finite tm)
           handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
         else raise Conv.UNCHANGED
-      val canon =
-        Conv.THENC (Conv.DEPTH_CONV proved_atom, SmtReplayCanon.cpc_canon_conv)
+      (* Try the original atom first, as the emitter does. Rewriting an
+         operand first can hide the exact context fact that proves it. *)
+      val canon = Conv.THENC
+        (Conv.TOP_SWEEP_CONV proved_atom, SmtReplayCanon.cpc_canon_conv)
     in
       fn tm =>
         (SmtResource.check_nodes "finite_image_canon"
