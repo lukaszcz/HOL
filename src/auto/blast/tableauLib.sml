@@ -30,11 +30,20 @@ val notableau_data =
      apply_to_global = thmTable.apply_delta}
 
 (* The claset the tableau searches: the given one with the elimination
-   rules above, and without the rules declared [notableau]. *)
+   rules above, and without the rules declared [notableau].  It is made
+   once for each claset and declaration table: a search asked of several
+   goals, as clasimp's tableau stage is, hands the same claset in again. *)
+val tableau_claset_of =
+  memoUtil.keyed_memo
+    (fn (cs, hidden) => fn (cs', hidden') =>
+       Portable.pointer_eq (cs, cs') andalso
+       Portable.pointer_eq (hidden, hidden'))
+    (fn (cs, hidden) =>
+       Symtab.fold (fn (name, _) => clasetLib.remove_rule name) hidden
+         (clasetLib.merge_cs (cs, blast_selims)))
+
 fun tableau_claset ctxt cs =
-  Symtab.fold (fn (name, _) => clasetLib.remove_rule name)
-    (#get_global_value_of notableau_data ctxt)
-    (clasetLib.merge_cs (cs, blast_selims))
+  tableau_claset_of (cs, #get_global_value_of notableau_data ctxt)
 
 (* Every tactic here closes the goal or fails, so it reads every set
    former. *)
