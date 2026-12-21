@@ -112,11 +112,13 @@ sig
   type classical_entry = (tag * brl) * prepared_rule option
   (* Intro candidates for every conclusion term and elim candidates for
      every assumption term, sorted together by tag.  [query_metas],
+     [schematic] (the free variables unification may assign),
      [flexible_type] and [derive] (on constructor-pair cache misses) are
      used only when [unify] is set. *)
   val prepared_classical_candidates :
     {unify : bool, derive : unit -> unit,
-     query_metas : term -> term HOLset.set, flexible_type : hol_type -> bool} ->
+     query_metas : term -> term HOLset.set, schematic : term -> bool,
+     flexible_type : hol_type -> bool} ->
     claset_part ->
     {conclusion : term list, assumptions : term list list} ->
     classical_entry list

@@ -341,9 +341,9 @@ fun unify {q, qvars} net =
   unify_with no_checkpoint false (fn v => HOLset.member (qvars, v)) false
     q net
 
-fun unifyFreesMeasured checkpoint q net =
+fun unifyMeasured checkpoint schematic q net =
   unify_with checkpoint
-    (not (Portable.pointer_eq (checkpoint, no_checkpoint))) (K true) false
+    (not (Portable.pointer_eq (checkpoint, no_checkpoint))) schematic true
     q net
 
 fun unifyViewMeasured checkpoint view q net =

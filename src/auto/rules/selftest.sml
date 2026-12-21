@@ -23,7 +23,8 @@ fun match_candidates part forms =
   map #1
     (prepared_classical_candidates
        {unify = false, derive = listUtil.no_checkpoint,
-        query_metas = K Term.empty_tmset, flexible_type = K true}
+        query_metas = K Term.empty_tmset, schematic = K false,
+        flexible_type = K true}
        part forms)
 fun match_intro_candidates part tm =
   match_candidates part {conclusion = [tm], assumptions = []}
@@ -448,10 +449,10 @@ val _ =
              val polls = ref 0
              fun poll () = polls := !polls + 1
              val ordinary = unify query net
-             val measured = unifyFreesMeasured poll q net
+             val measured = unifyMeasured poll (K true) q net
            in
              mem hit ordinary andalso not (mem miss ordinary) andalso
-             unifyFreesMeasured no_checkpoint q net = ordinary andalso
+             unifyMeasured no_checkpoint (K true) q net = ordinary andalso
              measured = ordinary andalso !polls > 0
            end
        in
@@ -3052,6 +3053,32 @@ val _ =
          count (clash_query ``ClasetWide15 n = ClasetWide15 m`` []) = 0
        end)
 
+(* Unification can assign only a metavariable, so a classical lookup
+   by unification reads any other free variable of the query as rigid:
+   it retrieves the rules with a variable at that position, and not one
+   with a constant there. *)
+val _ =
+  test
+    ("classical unification lookup assigns only metavariables",
+     fn () =>
+       let
+         val s = ``s:'a -> bool``
+         val t = ``t:'a -> bool``
+         val emptiness =
+           ASSUME ``!c:'a -> bool. (!x. ~c x) ==> c = \x:'a. F``
+         val part =
+           safep_part (add_sintros [("emptiness", emptiness)] empty_cs)
+         fun retrieved schematic =
+           not (null
+             (classical_candidates
+                {unify = true, derive = listUtil.no_checkpoint,
+                 query_metas = K Term.empty_tmset, schematic = schematic,
+                 flexible_type = K true}
+                part {conclusion = [mk_eq (s, t)], assumptions = []}))
+       in
+         not (retrieved (K false)) andalso retrieved (fn v => aconv v t)
+       end)
+
 val _ =
   test
     ("classical lookup shares ordering and collects metas only for clashes",
@@ -3076,7 +3103,7 @@ val _ =
            classical_candidates
              {unify = unify, derive = listUtil.no_checkpoint,
               query_metas = fn q => (inspected := q :: !inspected; qvars q),
-              flexible_type = K true} part forms
+              schematic = K true, flexible_type = K true} part forms
          fun expected intros elims part =
            candidate_order
              (List.concat (map (intros part) conclusion) @
@@ -3084,8 +3111,8 @@ val _ =
          val matched = actual false globals
          val unified = actual true globals
          val eager_inspections = ref 0
-         (* The classical engine's static lookup takes every free variable
-            as unknown, which a tableau query spells as a genvar. *)
+         (* Taking every free variable as a metavariable, the classical
+            engine's static lookup is a tableau query on genvars. *)
          fun unknowns q =
            Term.subst
              (map (fn v => v |-> genvar (type_of v)) (free_vars q)) q

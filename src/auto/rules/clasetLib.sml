@@ -672,8 +672,6 @@ fun dup_part (CS {index = {dup, ...}, ...}) = (dup, empty_distinct)
 fun has_distinct_rules ((_, distinct) : claset_part) =
   not (Redblackmap.isEmpty distinct)
 
-fun unify_candidates checkpoint net tm =
-  clasetNet.unifyFreesMeasured checkpoint tm net
 
 (* A tableau query is read through its own view ([clasetNet.view]): it
    offers each unknown as schematic and each rigid atom -- a Skolem term,
@@ -708,13 +706,17 @@ fun unify_elim_candidates_with (meter as {checkpoint, ...})
     candidate_order_measured checkpoint (static @ pairs)
   end
 
-fun prepared_classical_candidates {unify, derive, query_metas, flexible_type}
+fun prepared_classical_candidates
+      {unify, derive, query_metas, schematic, flexible_type}
       (part as ((inet, enet), distinct) : claset_part)
       {conclusion, assumptions} =
   let
     val checkpoint = listUtil.no_checkpoint
+    (* Only a metavariable can be assigned, so another free variable
+       retrieves only the rules with a variable at its position. *)
     val lookup =
-      if unify then unify_candidates checkpoint
+      if unify then
+        fn net => fn q => clasetNet.unifyMeasured checkpoint schematic q net
       else fn net => fn q => clasetNet.match q net
     val has_distinct = has_distinct_rules part
     val meter = {checkpoint = checkpoint,

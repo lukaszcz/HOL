@@ -33,7 +33,8 @@ fun match_intro_candidates part tm =
   map #1
     (prepared_classical_candidates
        {unify = false, derive = listUtil.no_checkpoint,
-        query_metas = K Term.empty_tmset, flexible_type = K true}
+        query_metas = K Term.empty_tmset, schematic = K false,
+        flexible_type = K true}
        part {conclusion = [tm], assumptions = []})
 fun unify_intro_candidates part tm =
   unify_intro_candidates_measured listUtil.no_checkpoint part

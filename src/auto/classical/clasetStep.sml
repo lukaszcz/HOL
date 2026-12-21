@@ -434,6 +434,7 @@ fun candidates derive store mode part forms =
     (clasetLib.prepared_classical_candidates
       {unify = mode = clasetUnify.Unify, derive = derive,
        query_metas = HOLset.fromList Term.compare o clasetMeta.metas_of store,
+       schematic = clasetMeta.is_meta,
        flexible_type = clasetMeta.is_tymeta} part forms)
 
 fun type_variables th =
