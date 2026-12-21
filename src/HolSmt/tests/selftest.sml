@@ -3225,6 +3225,11 @@ val _ = new_constant ("smt_range_peer", ``:num -> num``)
 val _ = new_constant ("smt_range_int", ``:int -> num``)
 val _ = new_constant ("smt_range_cast_user", ``:(num -> int) -> int``)
 val _ = new_constant ("smt_range_bag_array", ``:int -> num``)
+val _ = bossLib.Hol_datatype `smt_range_string_box = SmtRangeString of smtstr`
+val _ = bossLib.Hol_datatype
+  `smt_range_float_box = SmtRangeFloat of (4,3) smtfp`
+val _ = bossLib.Hol_datatype
+  `smt_range_outer_box = SmtRangeOuter of smt_range_string_box`
 
 local
   fun introduce tac = Tactical.THEN
@@ -3373,8 +3378,14 @@ in
       val folded = ``!i:int. str_inj
         (if i < j /\ FINITE ((&^hidden:int) INSERT s) then a else b) =
         (u:smtstr)``
+      val string_box = ``(x:smt_range_string_box) = y``
+      val float_box = ``(x:smt_range_float_box) = y``
+      val outer_box = ``(x:smt_range_outer_box) = y``
       val controls =
-        [([finite], [finite]),
+        [([string_box], [string_box]),
+         ([float_box], [float_box]),
+         ([outer_box], [outer_box]),
+         ([finite], [finite]),
          ([bag], [bag]),
          ([``(xs:int list) = ys``], [``(xs:int list) = ys``]),
          ([``^string_image = (u:smtstr)``], [``^string_image = (u:smtstr)``]),

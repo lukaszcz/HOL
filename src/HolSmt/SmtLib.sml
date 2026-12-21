@@ -3281,6 +3281,15 @@ local
       else
         NONE
 
+  fun constructor_field_types ty =
+    case TypeBase.fetch ty of
+      SOME tyinfo =>
+        List.concat (List.map (fn constructor =>
+          Lib.fst (boolSyntax.strip_fun
+            (Term.type_of (TypeBasePure.cinst ty constructor))))
+          (TypeBasePure.constructors_of tyinfo))
+    | NONE => []
+
   val unsupported_smtfloat_constant_diagnostic =
     "HOLSMT_TRANSLATION_UNSUPPORTED_SMTFLOAT_CONSTANT"
 
@@ -3636,14 +3645,6 @@ local
              constructor field, so a theory sort can reach the query through
              a field alone.  Field datatypes are type dictionary entries
              themselves. *)
-          fun constructor_field_types ty =
-            case TypeBase.fetch ty of
-              SOME tyinfo =>
-                List.concat (List.map (fn constructor =>
-                  Lib.fst (boolSyntax.strip_fun
-                    (Term.type_of (TypeBasePure.cinst ty constructor))))
-                  (TypeBasePure.constructors_of tyinfo))
-            | NONE => []
           fun field_types_have predicate =
             type_exists (fn ty =>
               case datatype_family ty of
@@ -10423,6 +10424,19 @@ end
         ty = reglan_ty orelse type_is_smtfp ty orelse
         type_is_binary_ieee_float ty orelse
         Option.isSome (seq_reglan_element ty)
+      val seen_types = ref (HOLset.empty Type.compare)
+      fun special_type_reachable ty =
+        if special_type ty then true
+        else if HOLset.member (!seen_types, ty) then false
+        else
+          (seen_types := HOLset.add (!seen_types, ty);
+           List.exists special_type_reachable
+             (#2 (Type.dest_type ty) handle Feedback.HOL_ERR _ => []) orelse
+           case datatype_family ty of
+             SOME family => List.exists
+               (List.exists special_type_reachable o constructor_field_types)
+               family
+           | NONE => false)
       fun special_atom tm =
         same_const pred_setSyntax.in_tm tm orelse
         (case Lib.total Term.dest_thy_const tm of
@@ -10431,9 +10445,7 @@ end
               "smtstring", "smtstringz3",
               "smtfloat", "binary_ieee"]
          | NONE => false) orelse
-        Library.type_contains_pure_with
-          (fn ty => #2 (Type.dest_type ty) handle Feedback.HOL_ERR _ => [])
-          special_type (Term.type_of tm)
+        special_type_reachable (Term.type_of tm)
       fun special_term tm =
         if Term.is_comb tm then
           boolSyntax.is_eq tm andalso is_set_type (boolSyntax.lhs tm)
