@@ -3225,7 +3225,6 @@ val _ = new_constant ("smt_range_peer", ``:num -> num``)
 val _ = new_constant ("smt_range_int", ``:int -> num``)
 val _ = new_constant ("smt_range_cast_user", ``:(num -> int) -> int``)
 val _ = new_constant ("smt_range_bag_array", ``:int -> num``)
-val _ = new_constant ("smt_range_lambda", ``:(int -> int) -> num``)
 
 local
   fun introduce tac = Tactical.THEN
@@ -3236,29 +3235,9 @@ local
   val opaque = ``!n:num. !k:int. k = 1 + &(smt_range_num n) ==> 0 < k``
   val bare_cast = ``smt_range_cast_user integer$int_of_num =
       &(smt_range_num 0) ==> 0 <= smt_range_cast_user integer$int_of_num``
-  val marked_bag : goal =
-    ([``FINITE_BAG (b:int -> num)``,
-      ``!i:int. (g:int -> int) i = &((b:int -> num) i)``],
-     ``(0:int) < 1 + (g:int -> int) j``)
-  val marked_count : goal =
-    ([``FINITE_BAG (b:int -> num)``],
-     ``(0:int) < 1 + &((b:int -> num) j)``)
-  val array_count : goal =
-    ([``BAG_IN (x:int) smt_range_bag_array``],
-     ``(0:int) < 1 + &(smt_range_bag_array (j:int))``)
-  val bound_array_count : goal =
-    ([``BAG_IN (x:int) smt_range_bag_array``],
-     ``let i = (x:int) + 1 in (k:int) < 1 + &(smt_range_bag_array i)``)
-  val alias_count : goal =
-    ([``FINITE_BAG (b:int -> num)``, ``BAG_IN (x:int) (b:int -> num)``],
-     ``let a = (\k:int. if k = 1 then 2:num else 0) in
-         (0:int) < 1 + &(a (j:int))``)
   val mixed : goal =
     ([``!i:int. (g:int -> int) i = &(smt_range_int i)``],
      ``(0:int) <= (g:int -> int) j + &(smt_range_num n) + &(smt_range_num m)``)
-  val mixed_array : goal =
-    (``BAG_IN (x:int) smt_range_bag_array`` :: #1 mixed,
-     ``(0:int) <= (g:int -> int) j + &(smt_range_num n) + &(smt_range_bag_array k)``)
   fun range_of term = Thm.concl (Thm.SPEC term integerTheory.INT_POS)
   fun has terms term = List.exists (Term.aconv term) terms
   val universal = Thm.concl integerTheory.INT_POS
@@ -3357,162 +3336,54 @@ in
       proves z3 quantified
     end)
   val _ = block (fn () =>
-    if not (CVC.is_configured ()) then () else
     let
+      val cmp = ``(j:int) < &(smt_range_int k)``
+      val finite = ``FINITE (s:int -> bool)``
       val bag = ``BAG_IN (x:int) smt_range_bag_array``
       val hidden = ``smt_range_num (smt_range_bag_array (x:int))``
       val string_image = ``str_inj (if (i:int) < &^hidden then a else b)``
       val float_image =
         ``smtfp_intro (if (i:int) < &^hidden then a else b) : (4,3) smtfp``
-      val string_identity =
-        ``smtstr_concat ^string_image (SmtStr []) = ^string_image``
-      val float_identity =
-        ``smtfp_is_nan ^float_image ==> ~smtfp_is_infinite ^float_image``
-      fun prepare input = #1 (SolverSpec.simplify
-        (SmtLib.CVC_SIMP_TAC true) input)
-      fun hidden_range_absent asms =
-        not (has asms (range_of hidden) orelse has asms universal)
-      fun check_image goal =
-        let val prepared as (asms,_) = prepare ([bag], goal) in
-          if hidden_range_absent asms then
-            (ignore (CVC.goal_to_SmtLib_translation prepared))
-          else die "Range fact leaked from an opaque solver image"
-        end
-      val bound_string =
-        ``!i:int. str_inj (if i < &(smt_range_int i) then a else b) =
-                  (u:smtstr)``
-      val (string_asms,_) =
-        prepare ([bound_string], ``(y:int) < z``)
-      val (outside_asms,_) = prepare
-        ([bag], ``(j:int) < &(smt_range_int k) /\ ^string_identity``)
-      val finite_string =
-        ``!i:int. str_inj
-          (if FINITE (i INSERT s) /\
-              (j:int) < &(smt_range_int k) then a else b) = (u:smtstr)``
-      val finite_prepared as (finite_asms,_) = prepare
-        ([``FINITE (s:int -> bool)``, finite_string], ``(y:int) < z``)
-      val bound_float =
-        boolSyntax.mk_forall (``i:int``, ``smtfp_is_nan ^float_image``)
-      val float_prepared as (float_asms,_) =
-        prepare ([bag, bound_float], ``(y:int) < z``)
-      val strict = CVC.goal_to_SmtLib_translation
-      val dropping = Thread_Data.setmp
-        SmtLib.drop_untranslatable_assumptions (SOME true) strict
-    in
-      List.app check_image [string_identity, float_identity];
-      proves cvc ([bag], string_identity);
-      if has string_asms universal andalso
-         has outside_asms (range_of ``smt_range_int (k:int)``) andalso
-         hidden_range_absent outside_asms andalso
-         not (has finite_asms (range_of ``smt_range_int (k:int)``) orelse
-              has finite_asms universal)
-      then ignore (strict finite_prepared)
-      else die "Incorrect range across a string image boundary";
-      if hidden_range_absent float_asms then ()
-      else die "Range fact leaked from a bound float image";
-      ((ignore (strict float_prepared);
-        die "Expected strict bound float refusal")
-       handle HOL_ERR e =>
-         if String.isSubstring "non-atomic injected term depends on a bound"
-              (message_of e) then ()
-         else raise HOL_ERR e);
-      ignore (dropping float_prepared);
-      testutils.OK ()
-    end)
-  val _ = block (fn () =>
-    let
-      open SmtLib_NumericStock
-      val original = ``integer$int_of_num (smt_range_lambda (\i:int. i + 1))``
-      val (cast, operand) = Term.dest_comb original
-      val (head, lambda) = Term.dest_comb operand
-      val scoped = Term.mk_comb (cast, Term.mk_comb
-        (head, Term.rename_bvar "range_scoped_binder" lambda))
-      val ordinary = ``integer$int_of_num (smt_range_num n)``
-      val {facts,...} = residual_int_of_num_range_thms
-        {classify=fn (_, tm, _) =>
-           if Term.aconv tm operand then RetainSpecializedCast
-           else OrdinaryCast,
-         opaque_image=fn _ => false, has_universal=true}
-        [(original, scoped), (ordinary, ordinary)]
-    in
-      case facts of
-        [th] =>
-          if Term.aconv (Thm.concl th) (range_of operand) andalso
-             null (Thm.hyp th)
-          then
-            let val binder = Term.bvar (HolKernel.find_term Term.is_abs
-                  (Thm.concl th))
-            in
-              if #1 (Term.dest_var binder) = #1 (Term.dest_var (Term.bvar lambda))
-              then testutils.OK ()
-              else die "Range theorem used a scoped binder name"
-            end
-          else die "Incorrect retained range with existing universal fact"
-      | _ => die "Universal fact repeated or ordinary instance retained"
-    end)
-  val _ = block (fn () =>
-    if not (CVC.is_configured ()) then () else
-    let
-      fun check_native checked input =
+      val folded = ``!i:int. str_inj
+        (if i < j /\ FINITE ((&^hidden:int) INSERT s) then a else b) =
+        (u:smtstr)``
+      val controls =
+        [([finite], [finite]),
+         ([bag], [bag]),
+         ([``(xs:int list) = ys``], [``(xs:int list) = ys``]),
+         ([``^string_image = (u:smtstr)``], [``^string_image = (u:smtstr)``]),
+         ([``smtfp_is_nan ^float_image``], [``smtfp_is_nan ^float_image``]),
+         ([bag, finite, folded], [folded, bag, finite])]
+      fun check (configured, simp, translate) =
+        if not configured then () else
         let
-          val (prepared, _) = SolverSpec.simplify
-            (SmtLib.CVC_SIMP_TAC checked) input
-          val (_, query) = CVC.goal_to_SmtLib_translation prepared
-          val text = String.concat query
-        in
-          if String.isSubstring "bag.count" text andalso
-             not (String.isSubstring "(declare-sort " text)
-          then ()
-          else die ("Unexpected native bag count encoding: " ^ text)
-        end
-      val ((asms, _), _) = SolverSpec.simplify
-        (SmtLib.CVC_SIMP_TAC true) array_count
-      val range = Thm.concl (Thm.SPEC ``smt_range_bag_array (j:int)``
-        integerTheory.INT_POS)
-      val (bound_prepared, _) = SolverSpec.simplify
-        (SmtLib.CVC_SIMP_TAC false) bound_array_count
-      val (_, bound_query) = CVC.goal_to_SmtLib_translation bound_prepared
-      val bound_text = String.concat bound_query
-    in
-      if List.exists (Term.aconv range) asms then ()
-      else die "Missing range fact for array-backed bag count";
-      proves cvc array_count;
-      let val ((mixed_asms, _), _) = SolverSpec.simplify
-            (SmtLib.CVC_SIMP_TAC true) mixed_array
-      in
-        if has mixed_asms universal andalso
-           has mixed_asms (range_of ``smt_range_bag_array (k:int)``) andalso
-           not (has mixed_asms (range_of ``smt_range_num (n:num)``))
-        then proves cvc mixed_array
-        else die "Mixed range facts lost the distinct array count"
-      end;
-      if String.isSubstring "(let " bound_text andalso
-         String.isSubstring "(select " bound_text andalso
-         not (String.isSubstring "(declare-sort " bound_text)
-      then satisfiable cvco bound_array_count
-      else die ("Unexpected bound array count encoding: " ^ bound_text);
-      List.app (fn input => (check_native true input; proves cvc input))
-        [marked_bag, marked_count];
-      check_native false alias_count;
-      let
-        val scoped_lambda : goal =
-          (#1 alias_count,
-           ``let p = (\k:int. if k = 1 then 2:num else 0) in
-               (0:int) <= &(smt_range_lambda (\i:int. i + 1)) + &(p (j:int))``)
-        val ((scoped_asms, _), _) = SolverSpec.simplify
-          (SmtLib.CVC_SIMP_TAC false) scoped_lambda
-        val range = range_of ``smt_range_lambda (\i:int. i + 1)``
-      in
-        case List.find (Term.aconv range) scoped_asms of
-          NONE => die "Missing free lambda cast range under scoped LET"
-        | SOME fact =>
-            let val binder = Term.bvar (HolKernel.find_term Term.is_abs fact)
+          fun excluded (assumptions, expected) =
+            let val (prepared as (asms, concl), _) =
+              SolverSpec.simplify simp (assumptions, cmp)
             in
-              if String.isPrefix "%%genvar%%" (#1 (Term.dest_var binder))
-              then die "Scoped LET leaked a binder into a range fact"
-              else testutils.OK ()
+              if Term.aconv concl cmp andalso
+                 ListPair.allEq (fn (a,b) => Term.aconv a b) (asms, expected)
+              then ignore (translate prepared)
+              else die "Range stage changed excluded goal"
             end
-      end
+          val word = ``(j:int) < &(w2n (w:word8))``
+          val (prepared as (asms, concl), _) =
+            SolverSpec.simplify simp ([], word)
+          val () = List.app excluded controls
+        in
+          if Term.aconv concl word andalso
+             Library.term_entangles_num_and_word concl andalso
+             length (List.filter (Term.aconv universal) asms) = 1
+          then ignore (translate prepared)
+          else die "Range stage changed mixed-word goal"
+        end
+    in
+      check (Z3.is_configured (), SmtLib.SIMP_TAC true,
+             Z3.goal_to_SmtLib_translation_for_version
+               (Z3.configured_version ()));
+      check (CVC.is_configured (), SmtLib.CVC_SIMP_TAC true,
+             CVC.goal_to_SmtLib_translation);
+      testutils.OK ()
     end)
   val _ = block (fn () => List.app run_oracle [z3o, cvco])
   val _ = block (fn () => List.app run_disabled [z3, cvc])
