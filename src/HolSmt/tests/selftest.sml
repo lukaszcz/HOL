@@ -5046,38 +5046,40 @@ val _ = block (fn () =>
         [higher_order, quantified]),
        ("LET-bound function with bag result", [higher_order, let_bound]),
        ("Computed bound function with bag result", [higher_order, computed]),
-       ("Lambda application with bound bag-valued result", [redex]),
-       ("First-order bound function with a marked bag prefix",
-        [free_bag, shadow]),
-       ("Higher-order bound function with a marked bag prefix",
-        [higher_order, free_bag, shadow])]
+       ("Lambda application with bound bag-valued result", [redex])]
+    val raw = CVC.goal_to_SmtLib_translation
     val dropping = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
-      (SOME true) CVC.goal_to_SmtLib_translation
+      (SOME true) raw
     val guard = ``(i:int) < j``
     val conclusion = ``(i:int) <= j``
-    fun check_sent (label, asms, expected) =
+    fun check_sent translate asms expected =
       let
-        val _ = testutils.tprint label
         val goal = (asms, conclusion)
-        val (translation, _) = dropping goal
+        val (translation, query) = translate goal
+        val (sent, _) = SmtLib.sent_goal translation goal
       in
-        if ListPair.allEq (fn (kept, wanted) => Term.aconv kept wanted)
-            (#1 (SmtLib.sent_goal translation goal), expected)
-        then testutils.OK ()
-        else die "wrong premises kept"
+        if ListPair.allEq (fn (a,b) => Term.identical a b) (sent, expected)
+        then String.concat query else die "wrong premises kept"
       end
+    fun check_ordinary (label, context) =
+      (testutils.tprint label;
+       List.app (fn translate =>
+         let
+           val actual = context @ [free_bag, shadow, ordinary, guard]
+           val control = context @ [free_bag, ordinary, ordinary, guard]
+         in
+           if check_sent translate actual actual =
+              check_sent translate control control then ()
+           else die "ordinary bound function changed representation"
+         end) [raw,dropping];
+       testutils.OK ())
+    val _ = List.app check_ordinary
+      [("First-order independent bound function and free bag", []),
+       ("Higher-order independent bound function and free bag", [higher_order])]
   in
-    List.app check_sent
-      [("cvc5 drops unsupported bound bag-valued premise",
-        [computed, guard], [guard]),
-       ("cvc5 drops bound bag prefix in FirstOrder",
-        [free_bag, shadow, guard], [free_bag, guard]),
-       ("cvc5 drops bound bag prefix in HigherOrder",
-        [higher_order, free_bag, shadow, guard],
-        [higher_order, free_bag, guard]),
-       ("cvc5 retains an ordinary bound function application",
-        [higher_order, free_bag, ordinary, guard],
-        [higher_order, free_bag, ordinary, guard])]
+    testutils.tprint "cvc5 drops unsupported bound bag-valued premise";
+    ignore (check_sent dropping [computed, guard] [guard]);
+    testutils.OK ()
   end)
 
 val _ = block (fn () =>
@@ -5346,6 +5348,79 @@ val _ = block (fn () =>
               with_prefix actual, [guard])]
         end)
         [("forall",boolSyntax.list_mk_forall),("exists",boolSyntax.list_mk_exists)]
+    val collision_index = Term.mk_var ("h", ``:int``)
+    val renamed_function = Term.mk_var ("r", ``:int -> num``)
+    val count = ``n:num``
+    val collision_bag = ``BAG_IN (x:int) (h:int -> num)``
+    fun equation f = boolSyntax.mk_eq (Term.mk_comb (f,collision_index),count)
+    fun paired_scope f = boolSyntax.mk_let
+      (pairSyntax.mk_pabs (pairSyntax.mk_pair (collision_index,``w:int``),
+        boolSyntax.mk_exists (f,equation f)), ``(y:int,1:int)``)
+    fun prefix bind f = bind ([f,collision_index],equation f)
+    val selector =
+      ``case (h:int option) of NONE => T | SOME y =>
+          ?h:int -> num. h y = (n:num)``
+    val selector_control =
+      ``case (h:int option) of NONE => T | SOME y =>
+          ?r:int -> num. r y = (n:num)``
+    val shared = boolSyntax.mk_exists (function,equation function)
+    val shared_control =
+      boolSyntax.mk_exists (renamed_function,equation renamed_function)
+    fun shared_scopes abstraction =
+      boolSyntax.mk_conj (boolSyntax.mk_forall (index,abstraction),
+        boolSyntax.mk_exists (``w:int``,abstraction))
+    val collisions =
+      [("outer paired LET and inner function", collision_bag,
+        paired_scope function, paired_scope renamed_function),
+       ("case-free mixed-type forall", collision_bag,
+        prefix boolSyntax.list_mk_forall function,
+        prefix boolSyntax.list_mk_forall renamed_function),
+       ("case-free mixed-type exists", collision_bag,
+        prefix boolSyntax.list_mk_exists function,
+        prefix boolSyntax.list_mk_exists renamed_function),
+       ("selector primes branch binder", ``BAG_IN (x:int) (h':int -> num)``,
+        selector, selector_control),
+       ("shared abstraction in separate lexical scopes", collision_bag,
+        shared_scopes shared, shared_scopes shared_control)]
+    fun compare_cases solver translate check cases =
+      List.app (fn (label,bag,actual,control) =>
+        let
+          fun input premise =
+            ([guard, ``(P:(int -> int) -> bool) (\k. k + 1)``,bag,premise],
+             goal)
+        in
+          in_both_modes solver (compare_prefix translate (input control))
+            check [(label, input actual, [guard])]
+        end) cases
+    fun rename_callback names premise =
+      let
+        fun rename [] tm = tm
+          | rename (name::rest) tm =
+              let val (v,body) = Term.dest_abs tm in
+                Term.rename_bvar name (Term.mk_abs (v,rename rest body))
+              end
+        val (lhs,rhs) = boolSyntax.dest_eq premise
+        val (head,callback::args) = boolSyntax.strip_comb lhs
+      in boolSyntax.mk_eq
+        (Term.list_mk_comb (head,rename names callback :: args),rhs) end
+    val foldl = ``FOLDL (\(f:int -> num) (y:int).
+      if f y = (n:num) then f else (k:int -> num))
+      (init:int -> num) (xs:int list) = result``
+    val foldli = ``smt_seq_foldli (\i:int. \(f:int -> num) (y:int).
+      if f y = (n:num) then f else (k:int -> num))
+      0 (init:int -> num) (xs:int list) = result``
+    val mapi = ``smt_seq_mapi (\(i:int) (f:int -> num). f i = (n:num))
+      0 (xs:(int -> num) list) = result``
+    val genuine = ``smt_seq_mapi (\(i:int) (f:int -> num). BAG_IN i f)
+      0 [BAG_INSERT (x:int) EMPTY_BAG] = result``
+    val primed_bag = ``BAG_IN (x:int) (h':int -> num)``
+    val callbacks =
+      [("FOLDL callback", primed_bag, rename_callback ["h","h"] foldl, foldl),
+       ("foldli callback", primed_bag,
+        rename_callback ["i","h","h"] foldli, foldli),
+       ("mapi callback", collision_bag, rename_callback ["h","h"] mapi, mapi),
+       ("mapi genuine bound bag", boolSyntax.T,
+        rename_callback ["h","h"] genuine, genuine)]
     fun cvc_check label input hyps result =
       check_proof label (replay_cvc_translation label input result) input hyps
     fun z3_check label input hyps (translation,query) =
@@ -5406,7 +5481,14 @@ val _ = block (fn () =>
     if not (Z3.is_configured ()) then () else
       check_prefixes "Z3"
         (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
-          (SOME (Z3.version_string ()))) z3_check
+          (SOME (Z3.version_string ()))) z3_check;
+    if not (CVC.is_configured ()) then () else
+      compare_cases "cvc5" CVC.goal_to_SmtLib_with_get_proof_translation
+        cvc_check collisions;
+    if not (Z3.is_configured ()) then () else
+      compare_cases "Z3"
+        (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
+          (SOME (Z3.version_string ()))) z3_check (collisions @ callbacks)
   end)
 
 val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)
@@ -5422,16 +5504,19 @@ val _ = block (fn () =>
     val bag = ``BAG_IN (x:int) ((h:int -> int -> num) i)``
     val ho = ``(P:(int -> int) -> bool) (\k. k + 1)``
     val goal = ``test_count_property (&((g:int -> int -> num) j x))``
+    val unsupported = ``!h:int -> int -> num.
+      BAG_IN (x:int) ((if p then h else h') i)``
+    val raw = CVC.goal_to_SmtLib_with_get_proof_translation
     val drop = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
-      (SOME true) CVC.goal_to_SmtLib_with_get_proof_translation
-    fun check (label, premises) =
+      (SOME true) raw
+    fun check (label, translate, premises, expected) =
       let
         val _ = testutils.tprint label
         val input = (ho :: bag :: premises, goal)
-        val (translation, query) = drop input
+        val (translation, query) = translate input
         val (sent, conclusion) = SmtLib.sent_goal translation input
         val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
-            (sent, [ho, bag, kept]) andalso Term.aconv conclusion goal
+            (sent, ho :: bag :: expected) andalso Term.aconv conclusion goal
           then () else die "wrong assumption occurrence retained"
         val th = replay_cvc_translation label input (translation, query)
       in
@@ -5443,11 +5528,14 @@ val _ = block (fn () =>
       end
   in
     List.app (fn input => run_test (fn () => check input))
-      [("cvc5 kept quantified premise alone", [kept]),
-       ("cvc5 drops first occurrence of alpha-equivalent premise",
-        [shadow, kept]),
-       ("cvc5 drops last occurrence of alpha-equivalent premise",
-        [kept, shadow])]
+      [("cvc5 retains both independently bound premises", raw,
+        [shadow, kept], [shadow, kept]),
+       ("cvc5 retains both premises in reverse order", drop,
+        [kept, shadow], [kept, shadow]),
+       ("cvc5 drops first unsupported bound bag premise", drop,
+        [unsupported, kept], [kept]),
+       ("cvc5 drops last unsupported bound bag premise", drop,
+        [kept, unsupported], [kept])]
   end)
 
 val _ = block (fn () =>
@@ -5545,7 +5633,7 @@ val _ = block (fn () =>
         val (sent, conclusion) = SmtLib.sent_goal translation input
       in
         if ListPair.allEq (fn (a,b) => Term.identical a b)
-            (sent, context @ [ordinary]) andalso conclusion ~~ goal
+            (sent, context @ [consumer, ordinary]) andalso conclusion ~~ goal
         then testutils.OK () else die "wrong computed-prefix premises kept"
       end)
     val _ = run_test (fn () =>

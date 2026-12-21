@@ -1693,115 +1693,6 @@ local
          | NONE => false)
     handle Feedback.HOL_ERR _ => false
 
-  (* Unrelated bound and free applications must have distinct typed heads
-     when a case branch is opened for rank and collection inference. *)
-  fun case_binder_collisions roots =
-    let
-      val binders = ref (Redblackmap.mkDict Term.compare)
-      val repeated = ref Term.empty_varset
-      fun inspect term =
-        (if Term.is_abs term then
-           if not (is_function_type (Term.type_of (Term.bvar term))) then ()
-           else
-             let val (variable,_) = Term.dest_abs term in
-               case Redblackmap.peek (!binders,variable) of
-                 NONE => binders := Redblackmap.insert (!binders,variable,term)
-               | SOME other =>
-                   if Portable.pointer_eq (other,term) then ()
-                   else repeated := HOLset.add (!repeated,variable)
-             end
-         else ();
-         false)
-      val _ = List.app
-        (ignore o Library.exists_shared_subterm inspect) roots
-    in
-      if Redblackmap.numItems (!binders) = 0 orelse not
-           (List.exists (Library.exists_shared_atom (Lib.K false)
-              datatype_case_head) roots)
-      then Term.empty_varset
-      else
-        let val free = SmtReplayImport.FVL_dag roots Term.empty_varset in
-          HOLset.foldl (fn (variable, collisions) =>
-            if Redblackmap.inDomain (!binders,variable)
-            then HOLset.add (collisions,variable)
-            else collisions) (!repeated) free
-        end
-    end
-
-  (* The collection inventory opens LET bodies and literal abstractions.
-     Keep their binders distinct from unrelated marked variables. *)
-  fun scope_bag_variables dialect (goal as (assumptions, conclusion)) =
-    let
-      val roots = conclusion :: assumptions
-      val has_let =
-        List.exists (Library.contains_const boolSyntax.let_tm) roots
-      val scope_literals = (has_let orelse dialect = Standard27) andalso
-        List.exists (Library.exists_shared_subterm
-          (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
-      val collisions = case_binder_collisions roots
-    in
-      if has_let orelse scope_literals orelse not (HOLset.isEmpty collisions)
-      then
-        let
-          val used = ref Term.empty_varset
-          fun reserve term =
-            (if Term.is_var term then used := HOLset.add (!used, term)
-             else ();
-             false)
-          val _ = List.app (ignore o
-            Library.exists_shared_atom (Lib.K false) reserve) roots
-          fun fresh_name ty =
-            let val variable = Term.genvar ty in
-              if HOLset.member (!used, variable) then fresh_name ty
-              else #1 (Term.dest_var variable)
-            end
-          val rewritten = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_code 4, initial = 31,
-             plateau = 4093}
-          fun rename_abs rename_body term =
-            let
-              val name = fresh_name (Term.type_of (Term.bvar term))
-              val (variable, body) = Term.dest_abs (Term.rename_bvar name term)
-            in Term.mk_abs (variable, rename_body body) end
-          fun rename tm =
-            if Term.is_abs tm then
-              SmtPointerTable.memo rewritten tm (fn () =>
-                if scope_literals andalso
-                   (has_let orelse is_parsed_bag_literal tm) then
-                  rename_abs rename tm
-                else
-                  let val (variable, body) = Term.dest_abs tm in
-                    if HOLset.member (collisions,variable) then
-                      rename_abs rename tm
-                    else Term.mk_abs (variable, rename body)
-                  end)
-            else if Term.is_comb tm then
-              let val (rator, rand) = Term.dest_comb tm
-              in
-                if same_const boolSyntax.let_tm rator then
-                  Term.mk_comb (rator, rename_let_function rand)
-                else SmtPointerTable.memo rewritten tm (fn () =>
-                  Term.mk_comb (rename rator, rename rand))
-              end
-            else tm
-          (* Distinct LET applications may share their function. Rename
-             its binder spine per application, including paired lets. *)
-          and rename_let_function tm =
-            if Term.is_abs tm then rename_abs rename_let_function tm
-            else if boolSyntax.is_let tm then
-              let val (function, value) = boolSyntax.dest_let tm
-              in
-                boolSyntax.mk_let (rename_let_function function, rename value)
-              end
-            else if Term.is_comb tm andalso
-                    same_const pairSyntax.uncurry_tm (Term.rator tm) then
-              Term.mk_comb (Term.rator tm,
-                rename_let_function (Term.rand tm))
-            else rename tm
-        in ((List.map rename assumptions, rename conclusion), has_let) end
-      else (goal, false)
-    end
-
   fun bag_literal_results definite scoped inventory =
     let
       val lets = Susp.delay (fn () =>
@@ -2340,6 +2231,108 @@ local
      ("smt_seq_replace_re_all", "str.replace_re_all")]
   val smt_seq_mapi_tm = holsmt_const "smt_seq_mapi"
   val smt_seq_foldli_tm = holsmt_const "smt_seq_foldli"
+  (* Opening function abstractions through different binder APIs must
+     preserve their identity in the collection inventory and emitter. *)
+  fun function_binders_need_scope roots =
+    let
+      val binders = ref (Redblackmap.mkDict Term.compare)
+      fun inspect term =
+        if Term.is_abs term andalso
+           is_function_type (Term.type_of (Term.bvar term)) then
+          let val (variable,_) = Term.dest_abs term in
+            case Redblackmap.peek (!binders,variable) of
+              NONE => (binders := Redblackmap.insert (!binders,variable,term);
+                       false)
+            | SOME other => not (Portable.pointer_eq (other,term))
+          end
+        else false
+      val repeated = List.exists (Library.exists_shared_subterm inspect) roots
+      fun bulk_or_case head =
+        datatype_case_head head orelse
+        List.exists (same_const head)
+          [seq_foldl_tm, smt_seq_mapi_tm, smt_seq_foldli_tm]
+    in
+      repeated orelse
+      (Redblackmap.numItems (!binders) > 0 andalso
+       (List.exists (Library.exists_shared_atom (Lib.K false) bulk_or_case)
+          roots orelse
+        isSome (HOLset.find
+          (fn variable => Redblackmap.inDomain (!binders,variable))
+          (SmtReplayImport.FVL_dag roots Term.empty_varset))))
+    end
+
+  fun scope_bag_variables dialect (goal as (assumptions, conclusion)) =
+    let
+      val roots = conclusion :: assumptions
+      val has_let =
+        List.exists (Library.contains_const boolSyntax.let_tm) roots
+      val scope_literals = (has_let orelse dialect = Standard27) andalso
+        List.exists (Library.exists_shared_subterm
+          (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
+    in
+      if has_let orelse scope_literals orelse function_binders_need_scope roots
+      then
+        let
+          val used = ref (HOLset.empty String.compare)
+          fun reserve term =
+            (if Term.is_var term then
+               used := HOLset.add (!used, #1 (Term.dest_var term))
+             else ();
+             false)
+          val _ = List.app (ignore o
+            Library.exists_shared_atom (Lib.K false) reserve) roots
+          fun fresh_name ty =
+            let val name = #1 (Term.dest_var (Term.genvar ty)) in
+              if HOLset.member (!used, name) then fresh_name ty
+              else (used := HOLset.add (!used, name); name)
+            end
+          val next_scope = ref 0
+          val rewritten = SmtPointerTable.new
+            {hint = fn (scope,tm) =>
+               Word.xorb (Word.fromInt scope, SmtReplayImport.pointer_code 4 tm),
+             initial = 31, plateau = 4093}
+          fun same_scope ((s,tm),(s',tm')) =
+            s = s' andalso Portable.pointer_eq (tm,tm')
+          fun open_abs fresh rename_body term =
+            let
+              val opened = if fresh then
+                Term.rename_bvar (fresh_name (Term.type_of (Term.bvar term)))
+                  term
+                else term
+              val (variable, body) = Term.dest_abs opened
+              val _ = next_scope := !next_scope + 1
+            in Term.mk_abs (variable, rename_body (!next_scope) body) end
+          fun rename scope tm =
+            if Term.is_abs tm then
+              open_abs (is_function_type (Term.type_of (Term.bvar tm)) orelse
+                (scope_literals andalso
+                 (has_let orelse is_parsed_bag_literal tm))) rename tm
+            else if Term.is_comb tm then
+              let val (rator, rand) = Term.dest_comb tm in
+                if same_const boolSyntax.let_tm rator then
+                  Term.mk_comb (rator, rename_let_function scope rand)
+                else SmtPointerTable.memo_with same_scope rewritten (scope,tm)
+                  (fn () => Term.mk_comb (rename scope rator, rename scope rand))
+              end
+            else tm
+          (* Distinct LET applications may share their function. Rename
+             its binder spine per application, including paired lets. *)
+          and rename_let_function scope tm =
+            if Term.is_abs tm then open_abs true rename_let_function tm
+            else if boolSyntax.is_let tm then
+              let val (function, value) = boolSyntax.dest_let tm in
+                boolSyntax.mk_let (rename_let_function scope function,
+                  rename scope value)
+              end
+            else if Term.is_comb tm andalso
+                    same_const pairSyntax.uncurry_tm (Term.rator tm) then
+              Term.mk_comb (Term.rator tm,
+                rename_let_function scope (Term.rand tm))
+            else rename scope tm
+        in ((List.map (rename 0) assumptions, rename 0 conclusion), has_let) end
+      else (goal, false)
+    end
+
   val z3_sequence_heads = List.map #1 z3_sequence_operators
   val z3_sequence_names = List.map (#Name o Term.dest_thy_const)
     z3_sequence_heads
