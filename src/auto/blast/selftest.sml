@@ -6240,6 +6240,32 @@ val _ =
           ``?(F:(num->bool)->num->bool) g y. F g y \/ ~F g y``,
           ``?(f:num->bool->bool) x b. f x b \/ ~f x b``])
 
+(* A goal's type may be a variable [Type.gen_tyvar] made, as a fact's
+   schematic view is; the witnesses the proof leaves unfixed are then of
+   that type, with nothing to warn about. *)
+val _ =
+  let
+    val generated = Type.gen_tyvar ()
+    fun quietly goal =
+      let
+        val strict = !Feedback.WARNINGs_as_ERRs
+        val _ = Feedback.WARNINGs_as_ERRs := true
+        val result =
+          blast_solves (tableauLib.BLAST_TAC []) ([], goal)
+          handle e => (Feedback.WARNINGs_as_ERRs := strict; raise e)
+      in
+        Feedback.WARNINGs_as_ERRs := strict;
+        result
+      end
+  in
+    test
+      ("blast leaves a generated type variable as it is",
+       fn () =>
+         List.all (quietly o Term.inst [alpha |-> generated])
+           [``?(f:'a->bool) y. f y \/ ~f y``,
+            ``?(R:'a->'a->bool) a b. R a b ==> R a b``])
+  end
+
 (* A supplied rule's binder that the statement never uses, and a type
    variable only a premise's bound variable carries, leave the proof
    nothing to fix them by: each is still given one value. *)

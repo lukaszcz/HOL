@@ -1806,7 +1806,7 @@ fun newUnassigned () : unassigned =
 
 fun resolved ({env, ...} : unassigned) pretype =
   let
-    fun hol (Pretype.Vartype name) = Type.mk_vartype name
+    fun hol (Pretype.Vartype name) = decode_vartype name
       | hol (Pretype.Tyop {Thy, Tyop, Args}) =
           Type.mk_thy_type {Thy = Thy, Tyop = Tyop, Args = map hol Args}
       | hol (Pretype.UVar _) = Type.bool
