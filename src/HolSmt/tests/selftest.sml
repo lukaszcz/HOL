@@ -2912,7 +2912,23 @@ local
      "(= (_ (lambda (@list @a) (+ @a 1)) 2) 3)",
      ``(\x:int. x + 1) 2 = 3``),
     ("(declare-fun |@var| (Int) Bool)", "(|@var| 2)",
-     Term.mk_comb (Term.mk_var ("@var", ``:int -> bool``), ``2:int``))]
+     Term.mk_comb (Term.mk_var ("@var", ``:int -> bool``), ``2:int``)),
+    ("", "(let ((x 2)) (= (lambda (@list (@var \"x\" Int)) " ^
+     "(+ (@var \"x\" Int) x)) (lambda ((z Int)) (+ z 2))))",
+     ``(\x:int. x + 2) = (\z:int. z + 2)``),
+    ("", "(= (lambda (@list (@var \"x\" Int)) (let ((x 2)) " ^
+     "(+ (@var \"x\" Int) x))) (lambda ((z Int)) (+ z 2)))",
+     ``(\x:int. x + 2) = (\z:int. z + 2)``),
+    ("(define @a () (@var \"x\" Int))",
+     "(= (lambda (@list (@var \"x\" Int)) (let ((x 2)) @a)) " ^
+     "(lambda ((z Int)) z))", ``(\x:int. x) = (\z:int. z)``),
+    ("", "(= (lambda ((x Int)) (_ (lambda (@list (@var \"x\" Int)) " ^
+     "(+ (@var \"x\" Int) x)) 2)) (lambda ((z Int)) (+ 2 z)))",
+     ``(\x:int. (\y:int. y + x) 2) = (\z:int. 2 + z)``),
+    ("(declare-const x Int)",
+     "(= (lambda (@list (@var \"x\" Int)) (+ (@var \"x\" Int) x)) " ^
+     "(lambda ((z Int)) (+ z x)))",
+     ``(\y:int. y + x) = (\z:int. z + x)``)]
   fun check (definitions, expression, expected) = block (fn () =>
     let
       val _ = testutils.tprint ("CPC nested inline binder: " ^ expression)
@@ -2988,6 +3004,39 @@ in
       if provenance = EqualityProvenance (expected, expected)
       then testutils.OK () else die "wrong CPC variable provenance"
     end)
+  val _ = block (fn () =>
+    let
+      open CPC_Proof
+      val _ = testutils.tprint "CPC lexical binder provenance"
+      val defs = "(declare-const q Bool)(declare-const r Bool)" ^
+        "(define @a () (@var \"x\" Int))(define @xs () (@list @a))"
+      val inline = "(lambda (@list (@var \"x\" Int)) x)"
+      val alias = "(lambda (@list @a) x)"
+      val list_alias = "(lambda @xs x)"
+      val expected = BinderBlockProvenance ("lambda", 1,
+        ConjunctionProvenance (ParsedConjunction,
+          [AtomicProvenance, AtomicProvenance]))
+      fun check defs expression expected_term body =
+        let val {term, provenance, ...} =
+          parse_located dicts [] defs expression
+        in
+          if Term.aconv term expected_term andalso
+             provenance = EqualityProvenance (body, body) then ()
+          else die ("wrong CPC lexical provenance: " ^ expression)
+        end
+      val expected_term = ``(\x:int. q /\ r) = (\z:int. q /\ r)``
+      fun check_let left = check defs
+        ("(let ((x (and q r))) (= " ^ left ^ " " ^ alias ^ "))")
+        expected_term expected
+      val _ = List.app check_let [inline, list_alias]
+      val _ = check (defs ^ "(define x () (and q r))")
+        ("(= " ^ inline ^ " " ^ alias ^ ")") expected_term expected
+      val _ = check defs
+        ("(let ((x (and q r))) (= (lambda ((x Bool)) x) " ^
+         "(lambda ((z Bool)) z)))")
+        ``(\x:bool. x) = (\z:bool. z)``
+        (BinderBlockProvenance ("lambda", 1, AtomicProvenance))
+    in testutils.OK () end)
 end
 
 local
