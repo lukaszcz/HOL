@@ -1365,6 +1365,32 @@ val _ =
            ``!x y. (g : num -> num -> num) x y = g y x``],
           ``(g : num -> num -> num) a (g b c) = g b (g a c)``))
 
+(* Isabelle makes an assumption [!x. x ~: A] the equation [A = {}]
+   ([all_not_in_conv], Set.thy:1640) and rewrites [A] with it, so a goal
+   about [A] meets what is known of [{}]; the set may be any term. *)
+val _ =
+  check
+    ("an assumption that a set has no members rewrites the set to {}",
+     fn () =>
+       List.all
+         (valid_closes
+            (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) []))
+         [([``!x. x NOTIN (emptied_d : 'a set)``,
+            ``(emptied_p : 'a set -> bool) {}``],
+           ``(emptied_p : 'a set -> bool) emptied_d``),
+          ([``!y x. x NOTIN (emptied_f : 'b -> 'a set) y``,
+            ``(emptied_p : 'a set -> bool) {}``],
+           ``(emptied_p : 'a set -> bool) (emptied_f (b : 'b))``)])
+
+val _ =
+  check
+    ("AUTO substitutes an emptiness assumed in membership form",
+     fn () =>
+       valid_closes (clasimpLib.AUTO_TAC [])
+         ([], ``(!x. x NOTIN (emptied_d : 'a set)) ==>
+                (emptied_p : 'a set -> bool) {} ==>
+                emptied_p emptied_d``))
+
 (* A rule whose right-hand side names a variable only its condition
    binds rewrites, the condition naming the variable from the context:
    Isabelle's [x : A ==> F A = G x]. *)

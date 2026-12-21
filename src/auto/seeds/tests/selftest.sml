@@ -737,6 +737,26 @@ val _ =
        closes_within 20 (clasimpLib.CLARSIMP_TAC [])
          ([], ``FINITE (seed_characters : char set)``))
 
+(* src/HOL/Set.thy:1640 @ f7e02b7e.  Isabelle's [all_not_in_conv] keeps
+   an emptiness an equation, which then substitutes; SET_EQ_EMPTY_AUTO
+   turns it into membership form, and the assumption still rewrites the
+   set to [{}]. *)
+val _ =
+  check
+    ("an assumed emptiness substitutes in either orientation",
+     fn () =>
+       List.all
+         (closes_within 20 (clasimpLib.AUTO_TAC []))
+         [([], ``(seed_empty_d : 'a set) = {} ==>
+                 (seed_empty_p : 'a set -> bool) {} ==>
+                 seed_empty_p seed_empty_d``),
+          ([], ``{} = (seed_empty_d : 'a set) ==>
+                 (seed_empty_p : 'a set -> bool) {} ==>
+                 seed_empty_p seed_empty_d``),
+          ([], ``(seed_empty_p : 'a set -> bool) {} ==>
+                 (!s x. x IN s ==> ~seed_empty_p s) ==>
+                 (seed_empty_p seed_empty_d <=> seed_empty_d = {})``)])
+
 (* src/HOL/Set.thy:1192-1195 and Option.thy:296 @ f7e02b7e.  The
    emptiness of a set the invocation unfolds is read after the
    unfolding: Isabelle simplifies [these B = {}] by [these_def] first

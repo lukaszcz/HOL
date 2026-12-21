@@ -45,21 +45,6 @@ fun classified_on date classification note ids =
 
 val classified = classified_on "2026-08-28"
 
-(* src/HOL/List.thy:6669 @ f7e02b7e.  The method's one fact,
-   [fold_insort_key.remove], is translated and the locale's simp facts
-   are ambient.  Checked 2026-12-20: the [A ~= {}] direction closes, the
-   cited rule rewriting the list to an insertion with its element named
-   from the membership hypothesis, as Isabelle's solver names it. *)
-val emptiness_as_a_membership =
-  classified_on "2026-12-20" "emptiness as a membership"
-    ("the [A = {}] direction is left as [!item. item NOTIN domain' "
-     ^ "|- sorted_key_list_of_set ... domain' = []]: the "
-     ^ "SET_EQ_EMPTY_AUTO seed turns [A = {}] into its membership "
-     ^ "form, where Isabelle's all_not_in_conv [simp] (Set.thy:1640) "
-     ^ "goes the other way and the substituted [{}] closes by "
-     ^ "[fold_insort_key.empty] (seed design gap, 2026-12-20)")
-    ["list_L6669_sorted_key_list_of_set_eq_Nil_iff"]
-
 (* src/HOL/List.thy:6847 @ f7e02b7e.  Checked 2026-12-19 by taking the
    method's facts out one at a time: only without LT_LE did the run end
    in a residual.  Rechecked 2026-12-20: the normalisation budget went
@@ -125,7 +110,6 @@ val restatements =
       ^ "as unrepresented, so nothing is withheld")]
 
 val execution : benchLib.shortfall list =
-  emptiness_as_a_membership @
   the_minimums_simp_facts @
   restatements
 

@@ -61,6 +61,11 @@ described in `../RESOURCE_BUDGETS.md`.
   `orient_rrule` orients them: one that is not a usable rewrite as
   stated is reversed, or made a rewrite to `T` when neither direction
   is; a permutative one is kept.
+- **Assumed emptiness** (`assumed_emptiness_ss`).  An assumption rule
+  `x IN A = F` whose item is schematic also rewrites `A` to `{}`, as
+  Isabelle's `all_not_in_conv` turns the assumption into `A = {}` and
+  rewrites with it; `A` is neither `{}` nor headed by a schematic
+  variable.
 - **Permutation instances** (`permutation_instances`).  Before unsafe
   simplification, a permutative rule among the goal's assumptions
   (where supplied facts are inserted) is instantiated at each matching

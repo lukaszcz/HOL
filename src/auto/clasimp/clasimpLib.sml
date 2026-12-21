@@ -1115,6 +1115,54 @@ in
        dprocs = [], convs = [], rewrs = [], filter = SOME orient}
 end
 
+(* Isabelle reads an emptiness as an equation: [all_not_in_conv]
+   (Set.thy:1640) is simp, so an assumption [!x. x ~: A] becomes
+   [A = {}], and the simplifier uses that assumption to rewrite [A] to
+   [{}] -- as it does an assumption [A = {}] stated so.  The seeds read
+   emptiness the other way, as membership ([SET_EQ_EMPTY_AUTO]), the
+   form the classical search reasons with, and an assumption in that
+   form rewrites only the memberships [x IN A].  So an assumption rule
+   [x IN A = F] whose item is schematic also rewrites [A] to [{}]: a
+   goal about [A] then meets the rules and assumptions stated at [{}],
+   which is how Isabelle closes an emptiness assumed in the membership
+   form or reached by the seeds.  [A] may be any term but [{}] and one
+   headed by a schematic variable, as for Isabelle's orientation. *)
+local
+  val emptied =
+    prove (``!s. (!item. (item IN s) = F) ==> (s = {})``,
+           Rewrite.REWRITE_TAC
+             [pred_setTheory.EXTENSION, pred_setTheory.NOT_IN_EMPTY])
+  fun empty_set (controlled as (theorem, control)) =
+    if null (Thm.hyp theorem) then [controlled]
+    else
+      case Lib.total boolSyntax.dest_eq (Thm.concl theorem) of
+          NONE => [controlled]
+        | SOME (membership, falsity) =>
+          case (Term.aconv falsity boolSyntax.F,
+                Lib.total pred_setSyntax.dest_in membership) of
+              (true, SOME (item, set)) =>
+              let
+                val fixed = Term.FVL (Thm.hyp theorem) Term.empty_tmset
+                fun schematic v =
+                  is_var v andalso not (HOLset.member (fixed, v))
+              in
+                if schematic item andalso not (Term.free_in item set) andalso
+                   not (pred_setSyntax.is_empty set) andalso
+                   not (schematic (fst (boolSyntax.strip_comb set)))
+                then
+                  [controlled,
+                   (Thm.MP (Drule.ISPEC set emptied) (Thm.GEN item theorem),
+                    control)]
+                else [controlled]
+              end
+            | _ => [controlled]
+in
+  val assumed_emptiness_ss =
+    simpLib.SSFRAG
+      {name = SOME "ASSUMED_EMPTINESS", ac = [], congs = [], dprocs = [],
+       convs = [], rewrs = [], filter = SOME empty_set}
+end
+
 (* A successor written as an addition.  At nat Isabelle rewrites [n + 1]
    and [1 + n] to [Suc n] -- [One_nat_def] (Nat.thy:261) turns the 1 into
    [Suc 0], and [add_Suc_right] (Nat.thy:223) or [add_Suc] with the
@@ -1372,6 +1420,7 @@ fun clasimp_core ss =
      instances have no AC fragment to add. *)
   |> (fn ss' => simpLib.++ (ss', numSimps.ARITH_AC_ss))
   |> (fn ss' => simpLib.++ (ss', assumption_orientation_ss))
+  |> (fn ss' => simpLib.++ (ss', assumed_emptiness_ss))
   |> simpLib.set_safe_solvers [safe_solver]
   |> simpLib.set_subgoaler witness_subgoaler
 
