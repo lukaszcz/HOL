@@ -26,8 +26,9 @@ assumption. See
 ### Failure
 
 Fails if the call leaves the goal unchanged, up to alpha conversion, or
-if the call's work budget is spent before it finishes. Also fails if a marked rule is ill-formed or `thms` contains a marker the
-clasimp tactics do not accept.
+if the call's work budget is spent before it finishes. Also fails if a
+marked rule is ill-formed or `thms` contains a marker the clasimp tactics
+do not accept.
 
 ### Example
 

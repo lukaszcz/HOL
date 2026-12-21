@@ -25,8 +25,8 @@ assumptions or, if implications, used as unsafe destruction rules. See
 ### Failure
 
 Fails unless the search solves the goal within `clasetSearch.node_limit`
-and the call's work budget. Also fails if a marked rule is ill-formed or `thms` contains a marker the
-clasimp tactics do not accept.
+and the call's work budget. Also fails if a marked rule is ill-formed or
+`thms` contains a marker the clasimp tactics do not accept.
 
 ### Example
 
