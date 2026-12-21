@@ -3933,9 +3933,10 @@ val _ =
 (* Where a later step needs the commuted redex -- a witness the context
    states commuted, an assumption that has to be instantiated at it -- the
    commutation closes nothing by itself.  A search takes the commuted goal
-   as an alternative step, as Isabelle's search takes the step that makes
-   the instance, and auto takes it where its whole method then closes the
-   goal.  Nothing here is a benchmark entry. *)
+   as a step where its other steps run out, as Isabelle's search takes the
+   step that makes the instance, and auto runs its method on the commuted
+   goal where it makes no progress on the goal as written.  Nothing here
+   is a benchmark entry. *)
 val commuted_witness_goals : (string * Abbrev.goal) list =
   [("a witness stated commuted",
     ([``SS (cc : num) (clasimp_perm_b - clasimp_perm_a : num) : bool``],
@@ -3970,6 +3971,24 @@ val _ =
                  clasimpLib.FASTFORCE_TAC []]
             end))
     commuted_witness_goals
+
+(* Where nothing else applies, auto commutes the redex and leaves what
+   remains, as Isabelle's simplifier, which commutes it in one direction,
+   does there; it does not fail for want of progress.  Not a benchmark
+   entry. *)
+val _ =
+  check
+    ("AUTO_TAC leaves the commuted goal where nothing else applies",
+     fn () =>
+       case residual (clasimpLib.AUTO_TAC [])
+              ([permutation_rule, permutation_condition],
+               ``(clasimp_perm_Q : num -> bool)
+                   ((clasimp_perm_a : num) - (clasimp_perm_b : num))``) of
+           [(_, conclusion)] =>
+             aconv conclusion
+               ``(clasimp_perm_Q : num -> bool)
+                   ((clasimp_perm_b : num) - (clasimp_perm_a : num))``
+         | _ => false)
 
 val auto_linarith_rewrite =
   hd (Drule.CONJUNCTS arithmeticTheory.MIN_EQ_LE)

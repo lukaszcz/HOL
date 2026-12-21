@@ -3956,18 +3956,25 @@ fun pointwise_with charge heads goal =
    pay for a whole simplification at each.  The safe cascade does not
    take it at all: Isabelle's [ext] is an introduction rule and not a
    safe one, and a safe step that rewrote every function equation would
-   change what SAFE_TAC leaves. *)
-fun with_extensionality_with charge heads simplify =
+   change what SAFE_TAC leaves.
+
+   [first] is the simplification that has to apply, before or after the
+   first pointwise step, for the composite to apply where no pointwise
+   step does; [simplify] is the one after the later steps. *)
+fun extensionality_with charge heads {first, after_pointwise, simplify} =
   let
-    val pointwise_then =
-      Tactical.THEN
-        (pointwise_with charge heads,
-         Tactical.TRY simplify)
+    fun pointwise_then simplification =
+      Tactical.THEN (pointwise_with charge heads, simplification)
   in
     Tactical.THEN
-      (Tactical.ORELSE (simplify, pointwise_then),
-       Tactical.REPEAT pointwise_then)
+      (Tactical.ORELSE (first, pointwise_then after_pointwise),
+       Tactical.REPEAT (pointwise_then (Tactical.TRY simplify)))
   end
+
+fun with_extensionality_with charge heads simplify =
+  extensionality_with charge heads
+    {first = simplify, after_pointwise = Tactical.TRY simplify,
+     simplify = simplify}
 
 fun with_extensionality ss simplify =
   with_extensionality_with (fn () => ())
@@ -4181,7 +4188,71 @@ end
    ambient simplification has simplified it: an assumption that states a
    permutation is its own decreasing rewrite, so the pass that reads the
    goal's own equations turns it into T and drops it. *)
-datatype instance_use = ClosingInstances | CommutedInstances
+datatype instance_use =
+    ClosingInstances | CommutedInstances | MeetingInstances
+
+(* [CommutedInstances] takes the goal with the instances' redexes
+   commuted; [MeetingInstances] takes it only where that can make the goal
+   meet its context (see [commuting_meets]).
+
+   Whether commuting the instances' redexes makes a conclusion atom of
+   the goal meet an atom of one of its assumptions that it did not meet
+   as written: unify with it, the variables either one quantifies taken
+   as unknowns.  This reads the terms only; it simplifies nothing. *)
+fun commuting_meets instances (assumptions, conclusion) =
+  let
+    val commute =
+      Term.subst
+        (map (fn instance =>
+                let val (redex, commuted) = dest_eq (concl instance)
+                in redex |-> commuted end)
+             instances)
+    fun connected tm =
+      SOME (boolSyntax.dest_conj tm)
+      handle HOL_ERR _ =>
+        (SOME (boolSyntax.dest_disj tm)
+         handle HOL_ERR _ =>
+           (SOME (boolSyntax.dest_imp_only tm) handle HOL_ERR _ => NONE))
+    fun atoms bound tm =
+      case Lib.total boolSyntax.dest_forall tm of
+          SOME (v, body) => atoms (v :: bound) body
+        | NONE =>
+          case Lib.total boolSyntax.dest_exists tm of
+              SOME (v, body) => atoms (v :: bound) body
+            | NONE =>
+              case Lib.total boolSyntax.dest_neg tm of
+                  SOME body => atoms bound body
+                | NONE =>
+                  case connected tm of
+                      SOME (left, right) =>
+                        atoms bound left @ atoms bound right
+                    | NONE =>
+                        let
+                          val fresh = map (genvar o type_of) bound
+                        in
+                          [(fresh,
+                            Term.subst (ListPair.map op|-> (bound, fresh)) tm)]
+                        end
+    fun meet ((unknowns, left), (unknowns', right)) =
+      Lib.can
+        (Unify.simp_unify_terms
+           (op_set_diff aconv (free_varsl [left, right])
+              (unknowns @ unknowns'))
+           left)
+        right
+    val goal_atoms = atoms [] conclusion
+    val context_atoms = List.concat (map (atoms []) assumptions)
+    fun commuted (unknowns, atom) = (unknowns, commute atom)
+  in
+    List.exists
+      (fn goal_atom =>
+         List.exists
+           (fn context_atom =>
+              meet (commuted goal_atom, commuted context_atom) andalso
+              not (meet (goal_atom, context_atom)))
+           context_atoms)
+      goal_atoms
+  end
 
 (* [primary]'s result, unless it leaves open a goal [alternative] closes.
    An alternative that fails closes nothing.  A spent budget is the
@@ -4207,40 +4278,49 @@ fun assumed_permutations tactic (goal as (assumptions, _)) =
   else tactic [] goal
 
 fun with_permutation_instances_controlled use controls step simp_args =
-  (if null controls then assumed_permutations
-   else markerLib.process_taclist_then {arg=controls})
-    (fn theorems =>
-       fn goal => fn ctxt =>
-         case (use, permutation_instances theorems goal) of
-             (ClosingInstances, []) => step simp_args goal ctxt
-           | (CommutedInstances, []) =>
-               raise ERR "with_permutation_instances" "no commuting instance"
-           | (ClosingInstances, instances) =>
-               let
-                 fun instantiated goal ctxt =
-                   let val result = step (simp_args @ instances) goal ctxt
-                   in
-                     if null (#1 result) then
-                       traceUtil.trace (traceUtil.level_of tracer ctxt) 2
-                         (fn () =>
-                            "permutation instances: " ^
-                            String.concatWith ", "
-                              (map (Parse.term_to_string o Thm.concl)
-                                 instances))
-                     else ();
-                     result
-                   end
-               in
-                 unless_closed_by instantiated (step simp_args) goal ctxt
-               end
-           | (CommutedInstances, instances) =>
-               (* The closing use has answered a goal the commuted one
-                  closes. *)
-               (case step (simp_args @ instances) goal ctxt of
-                    ([], _) =>
-                      raise ERR "with_permutation_instances"
-                        "the closing simplification has taken the instances"
-                  | commuted => commuted))
+  let
+    (* The closing use has answered a goal the commuted one closes. *)
+    fun commuted instances goal ctxt =
+      case step (simp_args @ instances) goal ctxt of
+          ([], _) =>
+            raise ERR "with_permutation_instances"
+              "the closing simplification has taken the instances"
+        | result => result
+  in
+    (if null controls then assumed_permutations
+     else markerLib.process_taclist_then {arg=controls})
+      (fn theorems =>
+         fn goal => fn ctxt =>
+           case (use, permutation_instances theorems goal) of
+               (ClosingInstances, []) => step simp_args goal ctxt
+             | (_, []) =>
+                 raise ERR "with_permutation_instances" "no commuting instance"
+             | (ClosingInstances, instances) =>
+                 let
+                   fun instantiated goal ctxt =
+                     let val result = step (simp_args @ instances) goal ctxt
+                     in
+                       if null (#1 result) then
+                         traceUtil.trace (traceUtil.level_of tracer ctxt) 2
+                           (fn () =>
+                              "permutation instances: " ^
+                              String.concatWith ", "
+                                (map (Parse.term_to_string o Thm.concl)
+                                   instances))
+                       else ();
+                       result
+                     end
+                 in
+                   unless_closed_by instantiated (step simp_args) goal ctxt
+                 end
+             | (CommutedInstances, instances) => commuted instances goal ctxt
+             | (MeetingInstances, instances) =>
+                 if commuting_meets instances goal then
+                   commuted instances goal ctxt
+                 else
+                   raise ERR "with_permutation_instances"
+                     "no commuting instance meets the context")
+  end
 
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,
@@ -5870,7 +5950,9 @@ fun staged_auto_search {blast, depth} tableau_cs classical_cs =
 
 type simplification_driver =
   {policy : Traverse.child_first_policy,ss : simpLib.simpset,
-   simplify : tactic,commuted_simplify : tactic,safe_simplify : tactic,
+   simplify : tactic,
+   commuted : {simplify : tactic, closing_only : bool},
+   safe_simplify : tactic,
    add_simp : clasetLib.claset -> clasetLib.claset,
    add_safe_simp : clasetLib.claset -> clasetLib.claset}
 
@@ -5878,20 +5960,30 @@ fun bound_simplification_driver viewed state : simplification_driver =
   {policy=bound_simplification_policy state,
    ss=bound_simplification_simpset viewed state,
    simplify=asm_full_simp_bound viewed state,
-   commuted_simplify=instance_simp_bound CommutedInstances viewed state,
+   commuted=
+     {simplify=
+        instance_simp_bound
+          (if viewed then MeetingInstances else CommutedInstances)
+          viewed state,
+      closing_only=viewed},
    safe_simplify=safe_asm_full_simp_bound viewed state,
    add_simp=add_simp_wrapper_bound viewed state,
    add_safe_simp=add_safe_simp_wrapper_bound viewed state}
 
-(* A commuted attempt that spends the budget closes nothing: the plain
-   run's result stands, and its validation charges nothing. *)
-fun spent_closes_nothing tactic goal ctxt =
-  tactic goal ctxt
-  handle searchBudget.LimitReached _ =>
-    raise ERR "AUTO_TAC" "the commuted attempt spent the budget"
+(* [primary]'s result, or where [primary] fails, [alternative]'s: whatever
+   it leaves, or with [closing_only] only where it closes the goal.  An
+   alternative that spends the budget fails, and the primary's failure is
+   raised. *)
+fun otherwise_tried {closing_only} alternative primary goal ctxt =
+  primary goal ctxt
+  handle e as HOL_ERR _ =>
+    (case alternative goal ctxt of
+         closed as ([], _) => closed
+       | left => if closing_only then raise e else left)
+    handle HOL_ERR _ => raise e | searchBudget.LimitReached _ => raise e
 
 fun auto_driver {blast, depth}
-      ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,...} :
+      ({policy,ss,simplify,commuted,add_simp,add_safe_simp,...} :
         simplification_driver) cs =
   let
     val search_cs = add_simp cs
@@ -5918,15 +6010,25 @@ fun auto_driver {blast, depth}
             Tactical.TRY initial_safe,
             Tactical.TRY search,
             Tactical.TRY final_safe])
+    val plain =
+      script
+        (with_extensionality_with (#charge policy) (#heads inventory)
+           simplify)
   in
     (* A commuting instance read off the goal is taken where the method
-       closes the goal with it, as a one-shot simplification takes it
-       where the simplification closes the goal: see
-       [with_permutation_instances_controlled]. *)
-    unless_closed_by (spent_closes_nothing (script commuted_simplify))
+       makes no progress on the goal without it.  The search offers the
+       commuted goal where its steps run out (see [simp_wrapper]), but
+       auto's search is bounded, and taking the instance as the method's
+       first step leaves it the whole bound.  The second view goes on
+       from what the first left: there the instance is taken only where
+       it makes the goal meet its context ([MeetingInstances]) and the
+       method then closes the goal. *)
+    otherwise_tried {closing_only = #closing_only commuted}
       (script
-         (with_extensionality_with (#charge policy) (#heads inventory)
-            simplify))
+         (extensionality_with (#charge policy) (#heads inventory)
+            {first = #simplify commuted, after_pointwise = #simplify commuted,
+             simplify = simplify}))
+      plain
   end
 
 fun callback_bound_rules ambient rules [] goal ctxt = (ambient,rules)
