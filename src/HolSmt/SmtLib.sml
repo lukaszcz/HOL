@@ -10410,7 +10410,7 @@ end
         end
   end
 
-  (* Only add a universal range in the ordinary natural-number encoding.
+  (* Only add range facts in the ordinary natural-number encoding.
      Collection and image translation can use a different representation. *)
   fun residual_num_range_plan arithmetic (asl, concl) =
     let
@@ -10443,6 +10443,46 @@ end
       fun has_cast tm =
         Library.exists_shared_atom intSyntax.is_int_literal
           (same_const int_of_num_tm) tm
+      (* A cast in a binder body needs the universal fact only when its
+         operand depends on that binder. Visit shared terms once per scope. *)
+      fun free_operands () =
+        let
+          exception Universal
+          val operands = ref Term.empty_tmset
+          fun collect bound =
+            let
+              val seen = SmtPointerTable.new
+                {hint = SmtReplayImport.pointer_code 4,
+                 initial = 31, plateau = Array.maxLen}
+              fun visit tm =
+                if not (SmtPointerTable.mark seen tm) then ()
+                else if Term.is_comb tm then
+                  let val (operator, operand) = Term.dest_comb tm in
+                    if same_const operator int_of_num_tm then
+                      if numSyntax.is_numeral operand then ()
+                      else
+                        let
+                          val captured = not (null bound) andalso
+                            let val free = SmtReplayImport.free_variables_dag operand
+                            in List.exists (fn v => HOLset.member (free, v)) bound
+                            end
+                        in
+                          if captured then raise Universal
+                          else (operands := HOLset.add (!operands, operand);
+                                visit operand)
+                        end
+                    else (visit operator; visit operand)
+                  end
+                else if Term.is_abs tm then
+                  let val (v, body) = Term.dest_abs tm
+                  in collect (v :: bound) body end
+                else if same_const tm int_of_num_tm then raise Universal
+                else ()
+            in visit end
+        in
+          (List.app (collect []) roots;
+           SOME (HOLset.listItems (!operands))) handle Universal => NONE
+        end
     in
       if !include_theorems andalso
          not (List.exists (Term.aconv universal) prior) andalso
@@ -10450,11 +10490,21 @@ end
          not (goal_entangles_num_and_word (prior, concl)) andalso
          not (List.exists (Library.exists_shared_subterm special_term) roots)
       then
-        let
-          val body = #2 (boolSyntax.strip_forall universal)
-          fun covered th = Lib.can (Term.match_term body)
-            (#2 (boolSyntax.strip_forall (Thm.concl th)))
-        in (List.filter (not o covered) arithmetic, [range]) end
+        case free_operands () of
+          SOME operands =>
+            let
+              val present = HOLset.addList (Term.empty_tmset, prior)
+              val facts = List.map (fn tm => Thm.SPEC tm range) operands
+            in
+              (arithmetic, List.filter
+                (fn th => not (HOLset.member (present, Thm.concl th))) facts)
+            end
+        | NONE =>
+            let
+              val body = #2 (boolSyntax.strip_forall universal)
+              fun covered th = Lib.can (Term.match_term body)
+                (#2 (boolSyntax.strip_forall (Thm.concl th)))
+            in (List.filter (not o covered) arithmetic, [range]) end
       else (arithmetic, [])
     end
 

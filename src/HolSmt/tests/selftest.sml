@@ -3278,6 +3278,31 @@ in
     end)
   val _ = block (fn () =>
     let
+      val goal : goal =
+        ([], ``(j:int) < &(smt_range_int k) + &(smt_range_int l) +
+                         &(smt_range_int k)``)
+      val k_range = range_of ``smt_range_int (k:int)``
+      val l_range = range_of ``smt_range_int (l:int)``
+      fun check simp_tac =
+        let
+          val ((asms,_),_) = SolverSpec.simplify simp_tac goal
+          val ((with_range,_),_) = SolverSpec.simplify simp_tac
+            ([k_range], #2 goal)
+          fun exact ranges =
+            not (has ranges universal) andalso
+            length (List.filter (Term.aconv k_range) ranges) = 1 andalso
+            length (List.filter (Term.aconv l_range) ranges) = 1
+        in
+          if exact asms andalso exact with_range then ()
+          else die "Free range facts should be specialized without duplicates"
+        end
+    in
+      check (SmtLib.SIMP_TAC true);
+      check (SmtLib.CVC_SIMP_TAC true);
+      testutils.OK ()
+    end)
+  val _ = block (fn () =>
+    let
       fun check simp_tac =
         let val ((asms, _), _) = SolverSpec.simplify simp_tac mixed
         in
