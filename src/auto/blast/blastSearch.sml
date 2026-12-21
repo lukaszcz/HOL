@@ -1762,15 +1762,18 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                    rule_count = rule_count, copy = copy,
                    noteAttempt = noteSafeRuleAttempt, fire = fire}
 
-              fun closeF _ [] = raise CLOSEF
-                | closeF literal_of (item :: items) =
+              (* The formula closes against each literal in turn; when a
+                 list runs out, [next] goes on to the following one, and
+                 the last raises [CLOSEF]. *)
+              fun closeF _ [] next = next ()
+                | closeF literal_of (item :: items) next =
                     let
                       val _ = checkpointAt mark
                       val _ = noteLiteralAttempt ()
                     in
                       case tryCloseAt mark assumptions
                              (formula, literal_of item) of
-                          NONE => closeF literal_of items
+                          NONE => closeF literal_of items next
                         | SOME step =>
                             let
                               val _ = noteLiteralSuccess ()
@@ -1786,7 +1789,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                 (fn PRV =>
                                       SOME (fn () =>
                                         (rollbackAt mark;
-                                         closeF literal_of items))
+                                         closeF literal_of items next))
                                   | _ => NONE)
                                 (fn () =>
                                   prv
@@ -1802,12 +1805,10 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               fun closeLevels [] = raise CLOSEF
                 | closeLevels ((level_safe, level_unsafe) :: rest) =
                     (checkpointAt mark;
-                     onClose
+                     closeF Lib.fst level_safe
                        (fn () =>
-                         onClose
-                           (fn () => closeLevels rest)
-                           (fn () => closeF Lib.fst level_unsafe))
-                       (fn () => closeF Lib.fst level_safe))
+                          closeF Lib.fst level_unsafe
+                            (fn () => closeLevels rest)))
 
               fun cascade () =
                 if lim < 0 then backtrack choices
@@ -1822,7 +1823,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                   (fn () =>
                                     closeLevels
                                       ((safe, unsafe) :: pairs)))
-                              (fn () => closeF Lib.I lits))
+                              (fn () =>
+                                 closeF Lib.I lits
+                                   (fn () => raise CLOSEF)))
                       | _ => NONE)
                     (fn () =>
                       let
