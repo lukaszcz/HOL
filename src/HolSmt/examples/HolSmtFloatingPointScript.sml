@@ -16,7 +16,8 @@ Proof
 QED
 
 Theorem comparison_asymmetry:
-  smtfp_lt (x : (10, 5) smtfp) y ==> ~smtfp_lt y x
+  float_less_than (x : (10, 5) binary_ieee$float) y ==>
+  ~float_less_than y x
 Proof
   Z3_TAC
 QED

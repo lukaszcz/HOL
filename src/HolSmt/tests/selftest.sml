@@ -603,34 +603,47 @@ in
     (``case p of T => (q ==> p) | F => (p ==> q)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
 
-    (* Native HOL strings are proved through the smtstring injection.  The
-       oracle path only: Z3 discharges the injected goals with seq
-       th-lemmas over the str_inj image and cvc5 with the trust and
-       str-substr-full-eq CPC rules, none of which replay.  The checked
-       tactics are covered by the ground smtstr goals below. *)
+    (* Native HOL strings use the proved injection. Use the unfiltered
+       cvc5 check even for STRLEN and literals containing CHR numerals. *)
     (``STRCAT (STRCAT (s:string) t) u = STRCAT s (STRCAT t u)``,
-      [thm_Z3]),
-    (``isPREFIX (s:string) s``, [thm_Z3]),
-    (``~((s:string) < s)``, [thm_Z3]),
-    (``(s:string) <= s``, [thm_Z3]),
+      [thm_Z3, thm_Z3p, thm_CVCp_all]),
+    (``isPREFIX (s:string) s``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
+    (``IS_SUFFIX (STRCAT (s:string) t) t``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``IS_SUBLIST (STRCAT (STRCAT (s:string) t) u) t``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``IS_SUFFIX (STRCAT (s:string) (STRCAT t u)) (STRCAT t u)``,
+      [thm_CVCp_all]),
+    (``~IS_SUFFIX "abc" "ab"``, [thm_Z3p, thm_CVCp_all]),
+    (``~IS_SUBLIST "abc" "ac"``, [thm_Z3p, thm_CVCp_all]),
+    (``IS_SUBLIST "abc" "b"``, [thm_Z3p, thm_CVCp_all]),
+    (``isPREFIX "a" (STRCAT "a" "b")``, [thm_Z3p, thm_CVCp_all]),
+    (``(s:string) > t <=> t < s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``(s:string) >= t <=> t <= s``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``~((s:string) < s)``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
+    (``(s:string) <= s``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
     (* A str_inj image of a bound string, or of a term mentioning one, is an
        application of str_inj as an uninterpreted function, so the bound
        string may also occur outside the injection. *)
-    (``!s:string. isPREFIX s s``, [thm_Z3, thm_CVC]),
+    (``!s:string. isPREFIX s s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
     (``(!s:string t. P s /\ isPREFIX s t ==> P t) ==>
        !s t u. P s /\ isPREFIX s t /\ isPREFIX t u ==> P u``,
-      [thm_Z3, thm_CVC]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
     (``!s:string. P s ==> isPREFIX (f s) (STRCAT (f s) (g s))``,
-      [thm_Z3, thm_CVC]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
 
     (``(s:string) = STRCAT t u ==> STRLEN s = STRLEN t + STRLEN u``,
-      [thm_Z3, thm_CVC]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
     (``STRLEN (STRCAT (s:string) t) = STRLEN s + STRLEN t``,
-      [thm_Z3, thm_CVC]),
-    (``(s:string) = "abc" ==> STRLEN s = 3``, [thm_Z3, thm_CVC]),
-    (``0 <= (&(STRLEN (s:string)) : int)``, [thm_Z3, thm_CVC]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``(s:string) = "abc" ==> STRLEN s = 3``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``0 <= (&(STRLEN (s:string)) : int)``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
     (``(s:string) = STRCAT t u /\ P u ==>
-        STRLEN s = STRLEN t + STRLEN u``, [thm_Z3, thm_CVC]),
+        STRLEN s = STRLEN t + STRLEN u``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
 
     (* Native SMT-LIB Unicode strings exercise checked Z3 replay end to end. *)
     (``~((smtstring$smtstr_concat x y = smtstring$SmtStr [97; 98; 99] /\
@@ -4776,6 +4789,34 @@ val _ = block (fn () =>
         (if q then (ARB:real) else 0)``
   in testutils.OK () end)
 
+val _ = block (fn () =>
+  let
+    val _ = testutils.tprint "CPC str-contains-refl conclusion and premises"
+    val goal = ``smtstring$smtstr_contains s s <=> T``
+    val result = "(= (str.contains v0 v0) true)"
+    fun replay declared premises =
+      replay_cpc_fixture ([], goal) (Lib.K
+        ("(assume @p1 (not " ^ result ^ "))" ^
+         "(step @p2 " ^ declared ^ " :rule str-contains-refl " ^
+           premises ^ " :args (v0))" ^
+         "(step @p3 false :rule contra :premises (@p2 @p1))"))
+    fun check declared =
+      let val th = replay declared "" in
+        check_oracle_tags "str-contains-refl" th;
+        if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
+        then () else die "unexpected str-contains-refl theorem"
+      end
+    fun reject declared premises expected =
+      (ignore (replay declared premises); die "accepted bad str-contains-refl")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring expected (Feedback.message_of e) then ()
+        else die (Feedback.message_of e)
+    val _ = check ""
+    val _ = check result
+    val _ = reject "false" "" "conclusion does not match"
+    val _ = reject "" ":premises (@p1)" "premises do not match"
+  in testutils.OK () end)
+
 (* A split preserves the compound pivot as one clause literal. *)
 val _ = block (fn () =>
   let
@@ -6175,6 +6216,358 @@ val _ = block (fn () =>
           ``smtstr_concat (str_inj (if p then a else b)) (SmtStr []) =
             str_inj (if p then a else b)``)]
     in List.app (fn test => run_test (fn () => check test)) cases end)
+
+(* Check the rewrite from the residual_nat_uf (n MOD m) test even when
+   the installed Z3 keeps the absolute divisor in its proof. *)
+val _ = block (fn () =>
+  let
+    val canon = SmtReplayCanon.z3_rewrite_canon_conv
+    val expected = ``emod a b = emod a b``
+  in
+    testutils.convtest ("Z3 mod drops absolute divisor", canon,
+      ``emod a (if b < 0 then -b else b) = emod a b``, expected);
+    testutils.convtest ("Z3 mod changes divisor guard and negation", canon,
+      ``emod a (if b < 0 then -b else b) =
+        emod a (if 0 <= b then b else -1 * b)``, expected)
+  end)
+
+local
+  fun expect_sent (asms, goal) translation input =
+    let val (sent, concl) = SmtLib.sent_goal translation input in
+      if ListPair.allEq (fn (a, b) => Term.identical a b) (sent, asms) andalso
+         Term.identical concl goal then ()
+      else die "wrong sent goal"
+    end
+
+  fun translate_dropping translate =
+    Thread_Data.setmp SmtLib.drop_untranslatable_assumptions (SOME true)
+      translate
+
+  fun check_queries translate label input fragments check =
+    let
+      val _ = testutils.tprint label
+      fun run trans =
+        let
+          val result as (info, query) = trans input
+          val text = String.concat query
+          val _ = expect_sent input info input
+          val _ = if List.all (fn f => String.isSubstring f text) fragments
+                  then () else die text
+        in check result end
+    in
+      List.app run [translate, translate_dropping translate];
+      testutils.OK ()
+    end
+
+  fun expect_theorem label goal used th =
+    if Thm.concl th ~~ goal andalso HOLset.equal
+        (Thm.hypset th, HOLset.addList (Term.empty_tmset, used))
+    then check_oracle_tags label th
+    else die (Hol_pp.thm_to_string th)
+
+  fun check_replay translate replay label (input as (_, goal)) used fragments =
+    check_queries translate label input fragments (fn result =>
+      expect_theorem label goal used (replay label input result))
+
+  fun replay_z3_translation label input (translation, query) =
+    let
+      fun post () path = Portable.bracket (fn () => TextIO.openIn path)
+        TextIO.closeIn (fn stream =>
+          case Z3.is_sat_stream stream of
+            SolverSpec.UNSAT NONE =>
+              let
+                val (asms, goal) = SmtLib.sent_goal translation input
+                val proof = Z3_ProofParser.parse_stream_with_version
+                  (SmtLib.parser_dicts_for_solver_translation "Z3" translation)
+                  (Z3.version_string ()) stream
+                val th = Z3_ProofReplay.check_proof_with_definitions
+                  (SmtLib.translation_definitions translation)
+                  (asms, goal, proof)
+              in SolverSpec.UNSAT (SOME (Thm.CCONTR goal th)) end
+          | verdict => verdict)
+      val solve = Z3.mk_Z3_fun label (fn _ => ((), query))
+        Z3.proof_cmd_stem post
+    in
+      case solve input of
+        SolverSpec.UNSAT (SOME th) => th
+      | _ => die "expected checked Z3 proof"
+    end
+
+  val ordinary_nth =
+    ``smt_seq_nth (xs:(int -> int) list) 0 x = y``
+  val curried_nth = ``smt_seq_nth [f:int -> int -> int] 0 x y = z``
+  val higher_order = ``(P:(int -> int) -> bool) (\k. k + 1)``
+  fun string_cases solver =
+    [(solver ^ " partially applies a sequence element to a string",
+      [``smt_seq_nth [f:string -> int -> int] 0 s = g``],
+      ``(f:string -> int -> int) s = g``, "(select (seq.nth "),
+     (solver ^ " applies a sequence element returning a string",
+      [``smt_seq_nth [f:int -> string] 0 x = s``],
+      ``(f:int -> string) x = s``, "(select (seq.nth ")]
+  val recursive_nth =
+    ([``smt_seq_nth (xs:(smt_tree list -> int) list) 0 =
+        smt_seq_nth ys 0``],
+     ``smt_seq_nth (xs:(smt_tree list -> int) list) 0 ts =
+       smt_seq_nth ys 0 ts``)
+  val empty_bag_seq = "(as seq.empty (Seq (Array Int Int)))"
+in
+  val _ = block (fn () =>
+    if not (Z3.is_configured ()) then () else
+    let
+      val translate = Z3.goal_to_SmtLib_with_get_proof_translation_for_version
+        (Z3.configured_version ())
+      fun check (label, asms, goal, fragment) =
+        run_test (fn () => check_replay translate replay_z3_translation
+          label (asms, goal) asms [fragment])
+    in
+      List.app check
+        ([("Z3 selects from a sequence element",
+          [``smt_seq_nth [f:int -> int] 0 x = y``],
+          ``(f:int -> int) x = y``, "(select (seq.nth "),
+         ("Z3 applies a curried sequence element",
+          [curried_nth], ``(f:int -> int -> int) x y = z``,
+          "(select (select (seq.nth "),
+         ("Z3 selects from a sequence of sets",
+          [``(x:int) IN s ==> p``, ``smt_seq_nth [s:int -> bool] 0 x``],
+          ``p:bool``, "(select (seq.nth ")] @ string_cases "Z3");
+      run_test (fn () =>
+        let
+          val label = "Z3 emits an indexed function on a recursive list"
+          val translate = Z3.goal_to_SmtLib_translation_for_version
+            (Z3.configured_version ())
+          fun check (_, query) =
+            let
+              val solve = Z3.mk_Z3_fun label (fn _ => ((), query))
+                " -smt2 -file:" (Lib.K Z3.is_sat_file)
+            in
+              case solve recursive_nth of
+                SolverSpec.UNSAT NONE => ()
+              | _ => die "expected unsat Z3 query"
+            end
+        in
+          check_queries translate label recursive_nth
+            ["(Seq (Array List_Smt_tree Int))", "(select (seq.nth "] check
+        end);
+      run_test (fn () =>
+        let
+          val label = "Z3 refuses a seq.nth residual index of the wrong sort"
+          val _ = testutils.tprint label
+          val guard = ``(i:int) < j``
+          val goal = ``(i:int) <= j``
+          val bad = ``smt_seq_nth (xs:((int -> num) -> int) list) 0
+                        (BAG_INSERT (x:int) EMPTY_BAG) = y``
+          val input = ([guard, bad], goal)
+          val _ = (ignore (translate input); die "unexpected translation")
+            handle Feedback.HOL_ERR e =>
+              if String.isSubstring "incompatible array index sort"
+                (Feedback.message_of e) then ()
+              else die (Feedback.message_of e)
+          val result as (info, _) = translate_dropping translate input
+          val _ = expect_sent ([guard], goal) info input
+          val _ = expect_theorem label goal [guard]
+            (replay_z3_translation label input result)
+        in testutils.OK () end)
+    end)
+
+  val _ = block (fn () =>
+    if not (CVC.is_configured ()) then () else
+    let
+      val translate = CVC.goal_to_SmtLib_with_get_proof_translation
+      val set_nth = ``smt_seq_nth [(s:int -> bool) INTER t] 0 x``
+      val conditional = ``case u:int option of NONE => T | SOME y =>
+        BAG_IN (x:int) (if y = 0 then b else c) ==>
+        0i < &((if y = 0 then b else c) x)``
+      val outside = ``case u:int option of NONE => T | SOME y =>
+        1i < &((if y = 0 then b else c) (x:int))``
+      val literal = ``case u:int option of NONE => T | SOME y =>
+        1i < &((if y = 0 then (\k:int. if k = 1 then 2:num else 0)
+                else (\k:int. if k = 3 then 2:num else 0)) (x:int))``
+      fun check (label, asms, goal, fragment) =
+        run_test (fn () => check_replay translate replay_cvc_translation
+          label (asms, goal) asms [fragment])
+      fun check_premise (label, evidence, premise, fragments) =
+        let val needed = [premise, ``^premise ==> p``] in
+          run_test (fn () => check_replay translate replay_cvc_translation
+            label (evidence @ needed, ``p:bool``) needed fragments)
+        end
+    in
+      List.app check
+        ([("cvc5 selects from a FirstOrder sequence element",
+          [ordinary_nth], ``y = smt_seq_nth (xs:(int -> int) list) 0 x``,
+          "(select (seq.nth "),
+         ("cvc5 applies a curried sequence element",
+          [curried_nth], ``z = smt_seq_nth [f:int -> int -> int] 0 x y``,
+          "(select (select (seq.nth "),
+         ("cvc5 selects from an array set in a sequence",
+          [set_nth], ``^set_nth \/ q``, "(select (seq.nth "),
+         ("cvc5 applies a Standard27 sequence element",
+          [higher_order, ordinary_nth],
+          ``(y = smt_seq_nth (xs:(int -> int) list) 0 x) /\ ^higher_order``,
+          "(@ (seq.nth ")] @ string_cases "cvc5");
+      check ("cvc5 applies an indexed function to a recursive list",
+        #1 recursive_nth, #2 recursive_nth, "(select (seq.nth ");
+      List.app check_premise
+        [("cvc5 casts a conditional count under an option case",
+          [], conditional, ["(select (ite "]),
+         ("cvc5 uses bag evidence outside the option case",
+          [``BAG_IN (x:int) b``, ``BAG_IN (x:int) c``], outside,
+          ["(select (ite "]),
+         ("cvc5 casts a conditional count of native bag literals",
+          [``FINITE_BAG (m:int -> num)``, ``BAG_IN (x:int) m``], literal,
+          ["(bag.count ", "(ite ", "(bag "]),
+         ("cvc5 types an initial empty sequence from concatenated bags",
+          [], ``APPEND [] [BAG_INSERT (x:int) EMPTY_BAG] =
+                 [BAG_INSERT (y:int) EMPTY_BAG]``,
+          ["(seq.++ " ^ empty_bag_seq ^ " (seq.unit "]),
+         ("cvc5 types a final empty sequence from concatenated bags",
+          [], ``APPEND [BAG_INSERT (x:int) EMPTY_BAG] [] =
+                 [BAG_INSERT (y:int) EMPTY_BAG]``,
+          ["(seq.++ (seq.unit ", " " ^ empty_bag_seq ^ ")"]),
+         ("cvc5 types an empty left operand from its bag sequence peer",
+          [], ``[] = [BAG_INSERT (x:int) EMPTY_BAG]``,
+          ["(= " ^ empty_bag_seq ^ " (seq.unit "]),
+         ("cvc5 types an empty right operand from its bag sequence peer",
+          [], ``[BAG_INSERT (x:int) EMPTY_BAG] = []``,
+          ["(= (seq.unit ", " " ^ empty_bag_seq ^ ")"])]
+    end)
+
+  val _ = block (fn () =>
+    if not (CVC.is_configured ()) then () else
+    let
+      val translate = CVC.goal_to_SmtLib_translation
+      val goal = ``p:bool``
+      fun reject (label, context, premise, reason) =
+        let
+          val _ = testutils.tprint label
+          val input = (context @ [premise], goal)
+          val _ = (ignore (translate input); die "unexpected translation")
+            handle Feedback.HOL_ERR error =>
+              if String.isSubstring reason (Feedback.message_of error) then ()
+              else die (Feedback.message_of error)
+          val (info, _) = translate_dropping translate input
+          val _ = expect_sent (context, goal) info input
+        in testutils.OK () end
+      fun control (label, premise, fragments) =
+        check_queries translate label ([premise], goal) fragments (Lib.K ())
+    in
+      List.app (fn test => run_test (fn () => reject test))
+        [("cvc5 refuses an uncast conditional count", [],
+          ``case u:int option of NONE => T | SOME y =>
+            BAG_IN (x:int) (if y = 0 then b else c) ==>
+            (P:num -> bool) ((if y = 0 then b else c) x)``,
+          "application of non-function sort"),
+         ("cvc5 refuses a raw count of a bag sequence element", [],
+          ``(P:num -> bool)
+            (smt_seq_nth [BAG_INSERT (x:int) EMPTY_BAG] 0 x)``,
+          "array bag count requires an Int coercion"),
+         ("cvc5 refuses a bag-valued sequence element index",
+          [``BAG_IN (x:int) b``],
+          ``smt_seq_nth (xs:((int -> num) -> int) list) 0 b = y``,
+          "array-valued array indices"),
+         ("cvc5 refuses a bare seq.nth in FirstOrder", [],
+          ``f = (smt_seq_nth : int list -> int -> int)``,
+          "incompatible application arity"),
+         ("cvc5 refuses a bare seq.nth in Standard27", [higher_order],
+          ``(Q:(int list -> int -> int) -> bool) smt_seq_nth``,
+          "incompatible application arity"),
+         ("cvc5 refuses a short seq.nth prefix", [higher_order],
+          ``(P:(int -> int) -> bool) (smt_seq_nth (xs:int list))``,
+          "incompatible application arity"),
+         ("cvc5 refuses different nonempty sequence sorts", [],
+          ``[f:int -> num] = [BAG_INSERT (x:int) EMPTY_BAG]``,
+          "incompatible = operands")];
+      List.app (fn test => run_test (fn () => control test))
+        [("cvc5 retains an ordinary conditional numerical function",
+          ``case u:int option of NONE => T | SOME y =>
+            0i < &((if y = 0 then f else g) (x:int))``, ["(@ (ite "]),
+         ("cvc5 retains two empty sequence operands",
+          ``([]:int list) = []``,
+          ["(= (as seq.empty (Seq Int)) (as seq.empty (Seq Int)))"]),
+         ("cvc5 types an empty sequence beside a function sequence",
+          ``APPEND [] [f:int -> int] = [g:int -> int]``, [empty_bag_seq]),
+         ("cvc5 types an empty sequence beside a datatype sequence",
+          ``[] = [SOME (x:int)]``,
+          ["(= (as seq.empty (Seq Option_Int)) " ^
+           "(seq.unit (ctor_Option_Int_SOME "])]
+    end)
+end
+
+val _ = block (fn () =>
+  CPC_ProofParser.with_cpc_checked_post_scope (fn () =>
+    let
+      val goal = ``(?x:int. f x) = ~(!x:int. ~f x)``
+      val input = ([], goal)
+      val (translation, _) = SmtLib.goal_to_SmtLib_translation_for_solver
+        {policy = CVC.cvc_logic_policy, dialect = SmtLib.Standard27,
+         apply_operator = SmtLib.ApplyAt, get_proof = true,
+         target = SOME {solver = "cvc5", version = SOME "1.3.4"}} input
+      (* cvc5 1.3.4: CPC, dsl-rewrite, on the negated duality goal above. *)
+      val recording = String.concatWith "\n"
+        ["unsat",
+         "(",
+         "(declare-const v0 (-> Int Bool))",
+         "(define @t1 () (@var \"x\" Int))",
+         "(define @t2 () (v0 @t1))",
+         "(define @t3 () (@list @t1))",
+         "(define @t4 () (not (forall @t3 (not @t2))))",
+         "(define @t5 () (= (exists @t3 @t2) @t4))",
+         "(define @t6 () (not @t5))",
+         "(assume @p1 @t6)",
+         "(step @p2 :rule evaluate :args ((not true)))",
+         "(step @p3 :rule eq-refl :args (@t4))",
+         "(step @p4 :rule refl :args (@t4))",
+         "(step @p5 :rule exists-elim :args (@t5))",
+         "(step @p6 :rule cong :premises (@p5 @p4) :args (@t5))",
+         "(step @p7 :rule trans :premises (@p6 @p3))",
+         "(step @p8 :rule cong :premises (@p7) :args (@t6))",
+         "(step @p9 :rule trans :premises (@p8 @p2))",
+         "(step @p10 false :rule eq_resolve :premises (@p1 @p9))",
+         ")",
+         ""]
+      val alias_step = "(step @p5 :rule exists-elim :args (@t5))"
+      val lines = String.tokens (fn c => c = #"\n") recording
+      val _ = if List.exists (fn line => line = alias_step) lines then ()
+              else die "missing recorded exists-elim step"
+      fun parse replacement =
+        let
+          val text = String.concatWith "\n"
+            (List.map (fn line =>
+              if line = alias_step then replacement else line) lines) ^ "\n"
+        in
+          Portable.bracket (fn () => TextIO.openString text) TextIO.closeIn
+            (fn stream => case CVC.is_sat_stream stream of
+              SolverSpec.UNSAT NONE => CPC_ProofParser.parse_stream_with_version
+                (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
+                "1.3.4" stream
+            | _ => die "expected unsat recording")
+        end
+      fun step binders argument =
+        "(step @p5 :rule exists-elim :args ((= (exists " ^ binders ^
+        " (@purify v0 " ^ argument ^
+        ")) (not (forall @t3 (not (@purify v0 @t1)))))))"
+      val label = "CPC checks inline applied purification in exists-elim"
+      val _ = testutils.tprint label
+      val proof = parse (step "@t3" "@t1")
+      val th = Thm.CCONTR goal
+        (CPC_ProofReplay.check_proof_for_translation translation
+          ([], goal, proof))
+      val _ = if Thm.concl th ~~ goal andalso List.null (Thm.hyp th) then
+                (check_oracle_tags label th; testutils.OK ())
+              else die (Hol_pp.thm_to_string th)
+      fun reject (label, replacement, reason) =
+        (testutils.tprint label; ignore (parse replacement);
+         die "unexpected parse of malformed exists-elim argument")
+        handle Feedback.HOL_ERR error =>
+          if String.isSubstring reason (Feedback.message_of error)
+          then testutils.OK () else die (Feedback.message_of error)
+    in
+      List.app (fn test => run_test (fn () => reject test))
+        [("CPC rejects an empty exists-elim binder alias",
+          "(define @empty () (@list))\n" ^ step "@empty" "@t1",
+          "CPC binder list must be nonempty"),
+         ("CPC rejects ill-typed inline purification in exists-elim",
+          step "@t3" "false", "attempt to match different tyops")]
+    end) ())
 
 val () =
   case List.rev (!failures) of

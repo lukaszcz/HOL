@@ -52,8 +52,8 @@ Holmake
 | `HolSmtDataScript.sml` | User datatypes, records, options, and case expressions |
 | `HolSmtCollectionsScript.sml` | Lists/sequences and sets |
 | `HolSmtWordsScript.sml` | Fixed-width bit-vector operations |
-| `HolSmtStringsScript.sml` | Native SMT Unicode strings and regular languages |
-| `HolSmtFloatingPointScript.sml` | Native SMT floating-point terms |
+| `HolSmtStringsScript.sml` | HOL strings and SMT regular languages |
+| `HolSmtFloatingPointScript.sml` | HOL float comparisons and SMT floating-point terms |
 | `HolSmtCvc5Script.sml` | Checked cvc5 tactics, bags, floating point, and `CVC_PROVE` |
 
 The files above tour the supported theories one feature at a time.  The
