@@ -1129,18 +1129,48 @@ struct
       val _ = admit application
       val instantiated = theorem (Drule.INST_TY_TERM
         (Term.match_term pattern application) nth_boundary_thm)
-      val theorem = Thm.EQ_MP
-        (simplify [] (Thm.concl instantiated)) instantiated
-      val normalization = simplify [] t
-        handle Conv.UNCHANGED =>
-          raise ERR "nth_boundary_prove"
-            "rewrite has no nth boundary normalization"
+      (* Z3 replay can reorder either guard and represent <= as >=. *)
+      fun normalize_guard equation =
+        if boolSyntax.is_eq equation andalso
+           boolSyntax.is_cond (boolSyntax.rhs equation) then
+          let
+            val guard = Conv.QCONV (simpLib.SIMP_CONV pureSimps.pure_ss
+              [boolTheory.DE_MORGAN_THM,
+               boolTheory.CONJ_COMM, boolTheory.DISJ_COMM,
+               integerTheory.INT_GE, integerTheory.INT_NOT_LT,
+               integerTheory.INT_NOT_LE])
+          in
+            Conv.RAND_CONV (Conv.RATOR_CONV (Conv.RATOR_CONV
+              (Conv.RAND_CONV guard))) equation
+          end
+        else Thm.REFL equation
+      fun normalize equation =
+        let
+          val guard = theorem (normalize_guard equation)
+          val rest = Conv.QCONV (simplify []) (boolSyntax.rhs (Thm.concl guard))
+        in Thm.TRANS guard rest end
+      fun normal_theorem th = Thm.EQ_MP (normalize (Thm.concl th)) th
+      val direct = normal_theorem instantiated
+      val normalization = normalize t
       val normalized = boolSyntax.rhs (Thm.concl normalization)
-      val _ = Term.aconv (Thm.concl theorem) normalized orelse
-        raise ERR "nth_boundary_prove"
-          "rewrite is not the total nth semantic boundary"
+      fun mismatch () = raise ERR "nth_boundary_prove"
+        "rewrite is not the total nth semantic boundary"
+      val proof =
+        if Term.aconv (Thm.concl direct) normalized then direct
+        else
+          let
+            val _ = if boolSyntax.is_cond (boolSyntax.rhs t) then ()
+                    else mismatch ()
+            val swap = Conv.REWR_CONV (Conv.GSYM HolSmtTheory.COND_NEG)
+            val flipped = theorem (Thm.TRANS instantiated
+              (swap (boolSyntax.rhs (Thm.concl instantiated))))
+            val proof = normal_theorem flipped
+          in
+            if Term.aconv (Thm.concl proof) normalized then proof
+            else mismatch ()
+          end
     in
-      Thm.EQ_MP (Thm.SYM normalization) theorem
+      Thm.EQ_MP (Thm.SYM normalization) proof
     end
 
   fun nth_decomposition_prove t =
