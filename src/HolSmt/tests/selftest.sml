@@ -5743,7 +5743,9 @@ val _ = block (fn () =>
        checked (label ^ " permissive") drop (context,goal) context)
   in
     List.app (fn input => run_test (fn () => homogeneous input))
-      [("Native bag and ordinary function equality",
+      [("Parallel LET declaration order", [guard,
+          ``let a = (f:int -> num) and c = (g:int -> num) in a = c``]),
+       ("Native bag and ordinary function equality",
         native @ [``FINITE_BAG (c:int -> num)``, ``(b:int -> num) = c``,ordinary]),
        ("Singleton bag sequences", [guard,
           ``[BAG_INSERT (x:int) EMPTY_BAG] =

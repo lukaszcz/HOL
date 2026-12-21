@@ -6864,13 +6864,11 @@ local
       val (bounds, smtvars) = Lib.foldl_map create_bound_name
         (bounds, ListPair.zipEq (vars,binder_sorts))
       val decls_bodies_smtvars = ListPair.zipEq (decls_bodies, smtvars)
-      val (decls, smtbinds) = List.foldl (fn (((d, b), v), (decls,
-        smtbinds)) =>
-        (d @ decls,
-         output_concat [output_text ("(" ^ v ^ " "), document b, output_text ")"] ::
-           smtbinds)) ([], [])
-          decls_bodies_smtvars
-      val bindings = output_join " " (List.rev smtbinds)
+      val decls = List.concat (List.map Lib.fst decls_bodies)
+      val smtbinds = List.map (fn ((_, b), v) =>
+        output_concat [output_text ("(" ^ v ^ " "), document b,
+                       output_text ")"]) decls_bodies_smtvars
+      val bindings = output_join " " smtbinds
       val (acc, (bodydecls, body)) =
         translate_body (acc, (bounds, body))
     in
