@@ -3811,22 +3811,32 @@ fun with_extensionality ss simplify =
    Isabelle's search makes the instance in one branch, by an unsafe step
    its other branches never take, and its simplifier reads the fact
    schematically everywhere else.  An instance read off the goal reaches
-   every branch alike, so it is taken only where it closes the goal it is
-   read from, and the goal is otherwise simplified as Isabelle's leaves
-   it: commuted in a goal that closes without the commutation, the redex
-   would no longer be the one the rest of the context speaks of. *)
+   every branch alike, so a one-shot simplification takes it only where
+   it closes the goal it is read from, and otherwise simplifies the goal
+   as Isabelle's leaves it: commuted in a goal that closes without the
+   commutation, the redex would no longer be the one the rest of the
+   context speaks of.  A search's unsafe simplification step offers the
+   commuted goal as an alternative after its unsafe steps, as Isabelle's
+   search makes the instance by one of those steps, and auto,
+   whose search is too shallow to reach it there, takes the instance
+   where its whole method then closes the goal. *)
 local
-  fun permutative_equation theorem =
+  fun permutative_left statement =
     let
-      val specialised = Drule.SPEC_ALL theorem
-      val (_, equation) = boolSyntax.strip_imp (Thm.concl specialised)
+      val (_, equation) = boolSyntax.strip_imp statement
       val (left, right) = boolSyntax.dest_eq equation
-      val (head, _) = boolSyntax.strip_comb left
     in
-      if Cond_rewr.is_var_perm (left, right) then SOME (specialised, head)
-      else NONE
+      if Cond_rewr.is_var_perm (left, right) then SOME left else NONE
     end
     handle HOL_ERR _ => NONE
+
+  fun permutative_equation theorem =
+    let val specialised = Drule.SPEC_ALL theorem
+    in
+      case permutative_left (Thm.concl specialised) of
+          SOME left => SOME (specialised, #1 (boolSyntax.strip_comb left))
+        | NONE => NONE
+    end
 
   fun redexes head terms =
     let
@@ -3894,6 +3904,9 @@ local
     end
     handle HOL_ERR _ => NONE
 in
+  fun states_permutation statement =
+    Option.isSome (permutative_left (#2 (boolSyntax.strip_forall statement)))
+
   fun permutation_instances theorems (assumptions, conclusion) =
     let
       (* Goals with few distinct conditions need only the lookup results.
@@ -3975,36 +3988,66 @@ end
    ambient simplification has simplified it: an assumption that states a
    permutation is its own decreasing rewrite, so the pass that reads the
    goal's own equations turns it into T and drops it. *)
-fun with_permutation_instances_controlled controls step simp_args =
-  (if null controls then Tactical.ASSUM_LIST
+datatype instance_use = ClosingInstances | CommutedInstances
+
+(* [primary]'s result, unless it leaves open a goal [alternative] closes.
+   An alternative that fails, or spends the budget, closes nothing. *)
+fun unless_closed_by alternative primary goal ctxt =
+  let
+    fun closing otherwise =
+      case (SOME (alternative goal ctxt)
+            handle HOL_ERR _ => NONE | searchBudget.LimitReached _ => NONE) of
+          SOME (closed as ([], _)) => closed
+        | _ => otherwise ()
+  in
+    (case primary goal ctxt of
+         closed as ([], _) => closed
+       | left => closing (fn () => left))
+    handle e as HOL_ERR _ => closing (fn () => raise e)
+  end
+
+(* Most goals state no permutation, which their terms show without the
+   theorems [ASSUM_LIST] would make. *)
+fun assumed_permutations tactic (goal as (assumptions, _)) =
+  if List.exists states_permutation assumptions then
+    Tactical.ASSUM_LIST tactic goal
+  else tactic [] goal
+
+fun with_permutation_instances_controlled use controls step simp_args =
+  (if null controls then assumed_permutations
    else markerLib.process_taclist_then {arg=controls})
     (fn theorems =>
        fn goal => fn ctxt =>
-         case permutation_instances theorems goal of
-             [] => step simp_args goal ctxt
-           | instances =>
+         case (use, permutation_instances theorems goal) of
+             (ClosingInstances, []) => step simp_args goal ctxt
+           | (CommutedInstances, []) =>
+               raise ERR "with_permutation_instances" "no commuting instance"
+           | (ClosingInstances, instances) =>
                let
-                 fun closing () =
-                   case step (simp_args @ instances) goal ctxt of
-                       closed as ([], _) =>
-                         (traceUtil.trace (traceUtil.level_of tracer ctxt) 2
-                            (fn () =>
-                               "permutation instances: " ^
-                               String.concatWith ", "
-                                 (map (Parse.term_to_string o Thm.concl)
-                                    instances));
-                          SOME closed)
-                     | _ => NONE
-                 fun closing_or otherwise =
-                   case (closing () handle HOL_ERR _ => NONE) of
-                       SOME closed => closed
-                     | NONE => otherwise ()
+                 fun instantiated goal ctxt =
+                   let val result = step (simp_args @ instances) goal ctxt
+                   in
+                     if null (#1 result) then
+                       traceUtil.trace (traceUtil.level_of tracer ctxt) 2
+                         (fn () =>
+                            "permutation instances: " ^
+                            String.concatWith ", "
+                              (map (Parse.term_to_string o Thm.concl)
+                                 instances))
+                     else ();
+                     result
+                   end
                in
-                 (case step simp_args goal ctxt of
-                      closed as ([], _) => closed
-                    | left => closing_or (fn () => left))
-                 handle e as HOL_ERR _ => closing_or (fn () => raise e)
-               end)
+                 unless_closed_by instantiated (step simp_args) goal ctxt
+               end
+           | (CommutedInstances, instances) =>
+               (* The closing use has answered a goal the commuted one
+                  closes. *)
+               (case step (simp_args @ instances) goal ctxt of
+                    ([], _) =>
+                      raise ERR "with_permutation_instances"
+                        "the closing simplification has taken the instances"
+                  | commuted => commuted))
 
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,
@@ -4019,16 +4062,18 @@ fun bound_global_simp config safe viewed
        checks recur here; recompiling the payload would grant fresh quotas. *)
   in markerLib.mk_require_tac (fn _ => step) required end
 
-fun asm_full_simp_bound viewed
+fun instance_simp_bound use viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,...}) =
-  with_permutation_instances_controlled
+  with_permutation_instances_controlled use
     (List.filter is_assumption_control (#controls data))
     (bound_global_simp asm_full_simp_config false viewed state) []
+
+val asm_full_simp_bound = instance_simp_bound ClosingInstances
 
 fun safe_asm_full_simp_bound viewed state =
   bound_global_simp asm_full_simp_config true viewed state []
 
-fun standalone_simp safe ss arguments goal =
+fun standalone_simp use ss arguments goal =
   let val budget = normalization_budget ()
   in
     markerLib.ABBRS_THEN (markerLib.LLABEL_RES_THEN
@@ -4040,13 +4085,15 @@ fun standalone_simp safe ss arguments goal =
         in
           deferred_view_tactic
             (fn viewed =>
-              (if safe then safe_asm_full_simp_bound else asm_full_simp_bound)
-                viewed state) current ctxt
+              case use of
+                  NONE => safe_asm_full_simp_bound viewed state
+                | SOME use => instance_simp_bound use viewed state)
+            current ctxt
         end)) arguments goal
   end
 
-val asm_full_simp = standalone_simp false
-val safe_asm_full_simp = standalone_simp true
+val asm_full_simp = standalone_simp (SOME ClosingInstances)
+val safe_asm_full_simp = standalone_simp NONE
 
 (* Inside the classical cascade the split between assumptions and
    conclusion is the cascade's own: its negation introduction strips a
@@ -4105,17 +4152,21 @@ fun remembered_simplification simplify =
       end
   end
 
-fun add_simp_wrapper_tactic simplify =
-  let
-    val simplify = remembered_simplification simplify
-    fun wrapper step =
-      NTactical.NAPPEND
-        (NTactical.NCHANGED
-           (NTactical.LIFT simplify),
-         step)
-  in
-    clasetLib.add_unsafe_wrapper ("asm_full_simp_tac", wrapper)
-  end
+(* [commuted] is the alternative a goal's commuting instances give: see
+   [with_permutation_instances_controlled]. *)
+fun simp_wrapper (simplify, commuted) =
+  clasetLib.add_unsafe_wrapper
+    ("asm_full_simp_tac",
+     fn step =>
+       NTactical.NAPPEND
+         (NTactical.NCHANGED (NTactical.LIFT simplify),
+          NTactical.NAPPEND
+            (step, NTactical.NCHANGED (NTactical.LIFT commuted))))
+
+fun add_simp_wrapper_tactic (simplify, commuted) =
+  simp_wrapper
+    (remembered_simplification simplify,
+     remembered_simplification commuted)
 
 fun add_safe_simp_wrapper_tactic simplify =
   let
@@ -4130,7 +4181,9 @@ fun add_safe_simp_wrapper_tactic simplify =
   end
 
 fun add_simp_wrapper_bound viewed state =
-  add_simp_wrapper_tactic (asm_full_simp_bound viewed state)
+  add_simp_wrapper_tactic
+    (asm_full_simp_bound viewed state,
+     instance_simp_bound CommutedInstances viewed state)
 
 fun add_safe_simp_wrapper_bound viewed state =
   add_safe_simp_wrapper_tactic (cascade_safe_simp_bound viewed state)
@@ -4138,14 +4191,9 @@ fun add_safe_simp_wrapper_bound viewed state =
 (* Each application of the wrapped simplification allocates its own
    normalization budget. *)
 fun add_simp_wrapper ss simp_args =
-  let
-    fun wrapper step =
-      NTactical.NAPPEND
-        (NTactical.NCHANGED
-           (NTactical.LIFT (asm_full_simp ss simp_args)), step)
-  in
-    clasetLib.add_unsafe_wrapper ("asm_full_simp_tac", wrapper)
-  end
+  simp_wrapper
+    (asm_full_simp ss simp_args,
+     standalone_simp (SOME CommutedInstances) ss simp_args)
 
 fun add_safe_simp_wrapper ss simp_args =
   let
@@ -5625,7 +5673,7 @@ fun staged_auto_search {blast, depth} tableau_cs classical_cs =
 
 type simplification_driver =
   {policy : Traverse.child_first_policy,ss : simpLib.simpset,
-   simplify : tactic,safe_simplify : tactic,
+   simplify : tactic,commuted_simplify : tactic,safe_simplify : tactic,
    add_simp : clasetLib.claset -> clasetLib.claset,
    add_safe_simp : clasetLib.claset -> clasetLib.claset}
 
@@ -5633,12 +5681,13 @@ fun bound_simplification_driver viewed state : simplification_driver =
   {policy=bound_simplification_policy state,
    ss=bound_simplification_simpset viewed state,
    simplify=asm_full_simp_bound viewed state,
+   commuted_simplify=instance_simp_bound CommutedInstances viewed state,
    safe_simplify=safe_asm_full_simp_bound viewed state,
    add_simp=add_simp_wrapper_bound viewed state,
    add_safe_simp=add_safe_simp_wrapper_bound viewed state}
 
 fun auto_driver {blast, depth}
-      ({policy,ss,simplify,add_simp,add_safe_simp,...} :
+      ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,...} :
         simplification_driver) cs =
   let
     val search_cs = add_simp cs
@@ -5656,15 +5705,24 @@ fun auto_driver {blast, depth}
        revisits a residue when solving another goal instantiates shared
        schematic variables.  HOL4 kernel subgoals cannot share
        metavariables, so one TRY per subgoal (from THEN) is equivalent. *)
-    val script =
-      Tactical.EVERY
-        [Tactical.TRY (extensional_normalize_with (#charge policy) inventory),
-         with_extensionality_with (#charge policy) (#heads inventory) simplify,
-         Tactical.TRY initial_safe,
-         Tactical.TRY search,
-         Tactical.TRY final_safe]
+    fun script simplification =
+      Tactical.CHANGED_TAC
+        (Tactical.EVERY
+           [Tactical.TRY
+              (extensional_normalize_with (#charge policy) inventory),
+            simplification,
+            Tactical.TRY initial_safe,
+            Tactical.TRY search,
+            Tactical.TRY final_safe])
   in
-    Tactical.CHANGED_TAC script
+    (* A commuting instance read off the goal is taken where the method
+       closes the goal with it, as a one-shot simplification takes it
+       where the simplification closes the goal: see
+       [with_permutation_instances_controlled]. *)
+    unless_closed_by (script commuted_simplify)
+      (script
+         (with_extensionality_with (#charge policy) (#heads inventory)
+            simplify))
   end
 
 fun callback_bound_rules ambient rules [] goal ctxt = (ambient,rules)
