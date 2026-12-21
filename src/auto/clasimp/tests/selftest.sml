@@ -1122,6 +1122,36 @@ val _ =
          [``x:num``, ``z:num``])
 end
 
+(* A premise about a variable an earlier rule's premise bound is
+   simplified when it is not that premise again at other terms: simp
+   proves [C] from [P1 x ==> C], [Q1 x y ==> P1 x] and
+   [MEM z [y] ==> Q1 x y], as Isabelle's does, whatever the first
+   rule's goal variable is called. *)
+local
+  val q = new_definition ("oc_q_def",
+    ``oc_q (x:num) (y:num) <=> ?z:num. MEM z [y]``)
+  val p = new_definition ("oc_p_def",
+    ``oc_p (x:num) (u:num) <=> ?w:num. oc_q x w``)
+  val c = new_definition ("oc_c_def", ``oc_c <=> ?x u. oc_p x u``)
+  fun proof statement = Tactical.prove (statement,
+    Tactical.EVERY
+      [Rewrite.REWRITE_TAC [c, p, q], Tactical.REPEAT Tactic.STRIP_TAC,
+       metisLib.METIS_TAC [listTheory.MEM]])
+  val first = proof ``!u x. oc_p x u ==> oc_c``
+  val second = proof ``!x y w. oc_q x w ==> oc_p x y``
+  val third = proof ``!x w z. MEM z [w] ==> oc_q x w``
+  fun closes_with goal_variable =
+    null (residual
+      (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+         [Thm.SPEC goal_variable first, second, third])
+      ([], ``oc_c``))
+in
+val _ =
+  check
+    ("a rule's premise about an opened variable is simplified",
+     fn () => List.all closes_with [``u:num``, ``w:num``])
+end
+
 (* A rule supplied with [simp] that no rewrite of can fire is a
    destruction rule, and how it is stated must not decide how dear it is
    to use: Isabelle's [inj_onD] states the equation [f x = f y] before

@@ -335,7 +335,13 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
        condition is still simplified, as simplification may well prove
        it ([?y. MEM y [x]] by MEM and one-point).  The descent is cut at
        such a condition under another one, as the loop above produces;
-       that condition is only discharged from the context. *)
+       that condition is only discharged from the context, and only
+       when it restates a pending existential condition at other
+       terms, its variables taken as schematic: that is the chain's
+       shape.  An opened condition of any other shape is a rule's
+       premise about a variable an earlier rule bound, and is
+       simplified, as Isabelle's simp proves [C] from [P1 x ==> C],
+       [Q1 x y ==> P1 x] and [MEM z [y] ==> Q1 x y]. *)
     fun opened context_thms entries term =
       boolSyntax.is_exists term andalso not (null entries) andalso
       let
@@ -353,7 +359,11 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
           | nested (condition :: older) =
               opened context_thms older condition orelse nested older
       in
-        opened context_thms pending term andalso nested pending
+        opened context_thms pending term andalso nested pending andalso
+        List.exists
+          (fn condition => boolSyntax.is_exists condition andalso
+                           Lib.can (Term.match_term condition) term)
+          pending
       end
   in
     fn (prover_ctxt as {recurse, context_thms, stack}
