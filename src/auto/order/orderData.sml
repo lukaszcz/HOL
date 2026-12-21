@@ -229,9 +229,42 @@ fun weak_context_with meter relation entries reduction =
    [order_strict_of_strong] states [R = STRORD (RC R)], whose right side
    contains its own left, so it is applied at the outermost position it
    matches and not underneath -- rewriting to a fixpoint would not
-   terminate. *)
+   terminate.  Where [R]'s head is a constant, only a subterm with that
+   head can match, and a term without the constant has none: the walk
+   skips such a term, and tries the rewrite only at that head, where a
+   failed match costs the kernel an error message. *)
 fun strict_reduction equation =
-  Conv.QCONV (ONCE_DEPTH_CONV (REWR_CONV equation))
+  let
+    val rewrite = REWR_CONV equation
+    val (head, arguments) = strip_comb (lhs (concl equation))
+  in
+    if is_const head then
+      let
+        val arity = length arguments
+        val not_relation = mk_HOL_ERR "orderData" "strict_reduction" ""
+        fun at term =
+          let val (term_head, term_arguments) = strip_comb term
+          in
+            if is_const term_head andalso same_const term_head head andalso
+               length term_arguments = arity
+            then rewrite term
+            else raise not_relation
+          end
+        val mentions =
+          raw_fold
+            {atom = fn _ => fn atom =>
+               is_const atom andalso same_const atom head,
+             bv = fn _ => fn _ => false,
+             comb = fn _ => fn left => fn right => left orelse right,
+             abs = fn _ => fn _ => fn body => body} 0
+        val reduce = ONCE_DEPTH_CONV at
+      in
+        Conv.QCONV
+          (fn term => if mentions term then reduce term
+                      else raise Conv.UNCHANGED)
+      end
+    else Conv.QCONV (ONCE_DEPTH_CONV rewrite)
+  end
 
 fun strict_context_with memoize meter relation entries irreflexive transitive =
   let
