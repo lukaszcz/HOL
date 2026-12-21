@@ -10,6 +10,40 @@ val _ =
 
 val _ = print "Testing HolSmtLib\n"
 
+local
+  fun check prover expected executable prove =
+    let
+      val selection = if expected = "" then "<unconfigured>" else expected
+      val actual = executable ()
+      val () =
+        if actual = selection then ()
+        else raise Fail (prover ^ " selected " ^ actual ^ ", expected " ^
+                         selection)
+    in
+      if expected <> "" then ()
+      else
+        ((ignore (prove boolSyntax.T);
+          raise Fail (prover ^ " proved a goal while disabled"))
+         handle HOL_ERR err =>
+           if top_structure_of err = prover andalso
+              String.isPrefix (prover ^ " not configured:") (message_of err)
+           then () else raise HOL_ERR err)
+    end
+in
+  val _ =
+    case OS.Process.getEnv "HOL4_SELFTEST_EXPECT_Z3" of
+      NONE => ()
+    | SOME z3 =>
+        ((check "Z3" z3 Z3.executable_string HolSmtLib.Z3_PROVE;
+          check "CVC" (valOf (OS.Process.getEnv "HOL4_SELFTEST_EXPECT_CVC"))
+            CVC.executable_string HolSmtLib.CVC_PROVE;
+          print "solver selection successful\n";
+          OS.Process.exit OS.Process.success)
+         handle e =>
+           (print (General.exnMessage e ^ "\n");
+            OS.Process.exit OS.Process.failure))
+end
+
 (*****************************************************************************)
 (* tracing/pretty-printing options useful for debugging                      *)
 (*****************************************************************************)

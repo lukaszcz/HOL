@@ -262,7 +262,9 @@ via `$HOL4_CSDP_EXECUTABLE`, or found as `csdp` on `$PATH`).
 
 cvc5 is available for various platforms from
 <https://cvc5.github.io/>.  HolSmt uses `$HOL4_CVC_EXECUTABLE` when
-set, otherwise `$CVC5`, and otherwise `cvc5` found on `$PATH`.
+set to a nonempty value.  An empty value disables cvc5.  If the
+variable is unset, HolSmt tries a nonempty `$CVC5` and then `cvc5` on
+`$PATH`.
 
 Yices is available for various platforms from
 <https://yices.csl.sri.com/>.  After installation, you must set
@@ -272,8 +274,9 @@ HOL.
 
 Z3 is available for various platforms from
 <https://github.com/Z3Prover/z3>.  HolSmt uses
-`$HOL4_Z3_EXECUTABLE` when set, otherwise `$Z3`, and otherwise `z3`
-found on `$PATH`.
+`$HOL4_Z3_EXECUTABLE` when set to a nonempty value.  An empty value
+disables Z3.  If the variable is unset, HolSmt tries a nonempty
+`$Z3` and then `z3` on `$PATH`.
 
 It should be relatively straightforward to integrate other SMT
 solvers that support the SMT-LIB 2 input format as oracles.
