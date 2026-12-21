@@ -3106,6 +3106,9 @@ val _ =
                searchBudget.create
                  {candidates = SOME 0, applications = NONE,
                   normalization = NONE}
+             (* An answer the funded run left behind would cost nothing;
+                the question is asked afresh. *)
+             val _ = linarithLib.clear_linarith_caches ()
              val limited =
                ((ignore (conversion zero target); false)
                 handle searchBudget.LimitReached
@@ -3212,6 +3215,9 @@ val _ =
              (simpLib.++
                 (simpLib.empty_ss, simpLib.rewrites [min_le_rule]),
               linarithLib.LINARITH_ss_budgeted ctxt zero)
+         (* An answer the funded run left behind would cost nothing;
+            the question is asked afresh. *)
+         val _ = linarithLib.clear_linarith_caches ()
          val cutoff =
            ((ignore
                (Tactical.VALID
@@ -4010,6 +4016,43 @@ val _ =
                    [1, 2, 3]
              in
                first andalso repeats andalso 0 < after_first andalso
+               !nonneg_calls = after_first
+             end)])
+
+(* Each tactic invocation installs its own budgeted solver, and an
+   invocation on the same goal meets the same questions: what an earlier
+   installation decided is answered without asking the procedure again,
+   as the unbudgeted solver's process-wide cache answers it. *)
+fun budgeted_solver_discharges_public_p () =
+  let
+    val {solve, ...} =
+      linarithLib.linarith_solver_budgeted (Context.snapshot ())
+        (searchBudget.unbounded ())
+  in
+    Term.aconv
+      (Thm.concl
+        (solve
+          {stack = [],
+           context_thms = [Thm.ASSUME public_successor_bound],
+           recurse = Conv.NO_CONV} public_p))
+      public_p
+  end
+
+val _ =
+  check
+    ("a later invocation's solver reuses an earlier one's answer",
+     fn () =>
+       with_num_instances
+         [(counting_num_instance,
+           fn () =>
+             let
+               val _ = linarithLib.clear_linarith_caches ()
+               val _ = nonneg_calls := 0
+               val first = budgeted_solver_discharges_public_p ()
+               val after_first = !nonneg_calls
+               val second = budgeted_solver_discharges_public_p ()
+             in
+               first andalso second andalso 0 < after_first andalso
                !nonneg_calls = after_first
              end)])
 

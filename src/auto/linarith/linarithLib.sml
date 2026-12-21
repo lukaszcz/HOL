@@ -1375,8 +1375,26 @@ type envelope = thm list * (thm list -> thm list)
 
 val global_answers = ref (NONE : (envelope * answers) option)
 
+(* The budgeted procedures' own result cache and answers, process-wide as
+   these are (see memo_budgeted_with_arith).  A miss runs the asking
+   invocation's budgeted search, which [budgeted_conversion] names for
+   the duration of its question. *)
+val budgeted_conversion =
+  ref (fn (_ : thm list) => fn (_ : term) => decline "" : thm)
+
+val (budgeted_cached, budgeted_table) =
+  Cache.RCACHE {capacity = 2000, per_key_cap = 50}
+    (linarith_vars, fn _ => true,
+     fn context => fn tm => !budgeted_conversion context tm)
+
+val budgeted_answers = ref (NONE : (envelope * answers) option)
+
+fun clear_budgeted_caches () =
+  (budgeted_answers := NONE; Cache.clear_cache budgeted_table)
+
 fun clear_linarith_caches () =
-  (global_answers := NONE; Cache.clear_cache linarith_cache)
+  (global_answers := NONE; Cache.clear_cache linarith_cache;
+   clear_budgeted_caches ())
 
 (* The result cache is derived from the instance and injection
    registries and the ambient [arith_split] table exactly as the split
@@ -1617,38 +1635,54 @@ fun budgeted_context_prove ctxt budget context tm =
   end
 
 (* A failed arithmetic question may be offered many times as the context
-   grows.  RCACHE partitions that context by arithmetic variables and
+   grows, and again by every invocation that meets it: the reducer and
+   the solver of one invocation, and each later invocation on the same
+   goal.  RCACHE partitions that context by arithmetic variables and
    remembers which components cannot prove the question.  Its table is
-   local to this reducer or solver installation.  Applicability gates
-   input-context charges, and a limit or interrupt is rethrown even when
-   RCACHE's ordinary failed-conversion path catches the exception. *)
+   process-wide, as the static procedure's is, and so are the answers
+   under each envelope: a theorem or a declined search answers its
+   question under that context whichever invocation asked it.  Only a
+   miss does work, under the asking invocation's budget.  Applicability
+   gates input-context charges, and a limit or interrupt is rethrown
+   even when RCACHE's ordinary failed-conversion path catches the
+   exception; the table is cleared then, since RCACHE has recorded the
+   interrupted question as a failure. *)
+(* The table answers under the registries and the [arith_split] table
+   its entries were proved under, as the static procedure's does. *)
+val discard_stale_budgeted =
+  linarithData.memo_with_splits
+    (fn _ => clear_budgeted_caches ())
+
 fun memo_budgeted_with_arith ctxt budget =
   let
     val deferred = ref (NONE : exn option)
-    val generation = ref (linarithData.generation ())
-    (* ctxt is fixed for the installation, so its [arith] table is too;
-       only the generation can move under the result cache. *)
+    (* ctxt is fixed for the installation, so its [arith] table is too. *)
     val facts = linarithData.arith_facts_of ctxt
     fun conversion context tm =
       EQT_INTRO (budgeted_context_prove ctxt budget context tm)
       handle Declined _ => decline ""
            | error => (deferred := SOME error; raise error)
+    fun cached combined tm =
+      let val outer = !budgeted_conversion
+      in
+        budgeted_conversion := conversion;
+        Portable.finally (fn () => budgeted_conversion := outer)
+          (budgeted_cached combined) tm
+      end
     (* ask screens every cache question before charging its context. *)
-    val (cached, table) =
-      Cache.RCACHE {capacity = 2000, per_key_cap = 50}
-        (linarith_vars, fn _ => true, conversion)
-    (* A remembered answer does no work, so it charges none. *)
-    val answers = ref (new_answers ())
     fun ask context tm =
       if not (cache_check tm) then decline ""
       else
         let
-          val current_generation = linarithData.generation ()
-          val _ =
-            if current_generation = !generation then ()
-            else (Cache.clear_cache table;
-                  answers := new_answers ();
-                  generation := current_generation)
+          val _ = discard_stale_budgeted ctxt
+          val envelope = arith_envelope facts
+          val answers =
+            case !budgeted_answers of
+                SOME (recorded, answers) =>
+                  if Portable.pointer_eq (recorded, envelope) then answers
+                  else new_answers ()
+              | NONE => new_answers ()
+          val _ = budgeted_answers := SOME (envelope, answers)
           fun prove extend =
             let
               val _ = deferred := NONE
@@ -1665,17 +1699,18 @@ fun memo_budgeted_with_arith ctxt budget =
                 handle error =>
                   (case !deferred of
                        SOME original =>
-                         (Cache.clear_cache table; raise original)
+                         (Cache.clear_cache budgeted_table; raise original)
                      | NONE => decline "")
             in
               case !deferred of
                   SOME original =>
-                    (Cache.clear_cache table; raise original)
+                    (Cache.clear_cache budgeted_table; raise original)
                 | NONE => EQT_ELIM equation
             end
         in
-          remembered (!answers) context tm (fn () =>
-            with_envelope (arith_envelope facts) prove)
+          (* A remembered answer does no work, so it charges none. *)
+          remembered answers context tm (fn () =>
+            with_envelope envelope prove)
         end
   in
     ask
