@@ -1656,7 +1656,8 @@ struct
       val expand = Conv.TOP_DEPTH_CONV PairedLambda.GEN_LET_CONV
       val project = simpLib.SIMP_CONV pureSimps.pure_ss
         [pairTheory.pair_CASE_def, pairTheory.FST, pairTheory.SND]
-      val normalize = Conv.THENC (expand, project)
+      val normalize = Conv.EVERY_CONV
+        [expand, project, Conv.TOP_DEPTH_CONV Drule.ETA_CONV]
       val operators = [boolSyntax.let_tm, pairSyntax.pair_case_tm,
                        pairSyntax.fst_tm, pairSyntax.snd_tm]
       fun reducible tm =

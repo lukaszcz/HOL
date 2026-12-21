@@ -1423,8 +1423,8 @@ local
 
   val same_const = Library.same_const
 
-  fun pair_projection_head matches head =
-    matches head pairSyntax.fst_tm orelse matches head pairSyntax.snd_tm
+  fun pair_projection_head head =
+    same_const pairSyntax.fst_tm head orelse same_const pairSyntax.snd_tm head
 
   (* Simple, paired and parallel lets.  A function binding keeps its
      abstraction as the bound value: `let f x = e` binds f to a lambda.
@@ -2355,7 +2355,7 @@ local
         in Redblackset.member (builtin_const_names,(Thy,Name)) end
     in (Term.is_var head orelse Term.is_const head) andalso
       not (builtin orelse datatype_case_head head orelse
-        pair_projection_head same_const head orelse
+        pair_projection_head head orelse
         List.exists (same_const head) (seq_length_tm :: native_sequence_heads)
         orelse same_const head boolSyntax.conditional orelse
         same_const head boolSyntax.equality orelse
@@ -4380,7 +4380,7 @@ local
      installed in the parser dictionary. *)
   fun parser_datatype_case tm =
     if Term.is_comb tm andalso
-       pair_projection_head same_const (Term.rator tm)
+       pair_projection_head (Term.rator tm)
     then SOME (ParserSelector {constructor = pairSyntax.comma_tm,
       selector_index = if pairSyntax.is_fst tm then 0 else 1,
       scrutinee = Term.rand tm})
@@ -5272,7 +5272,7 @@ local
       | NONE => NONE),
     datatype_selector_term = (datatype_selector_term),
     has_ranked_semantics = (fn c => TypeBase.is_constructor c orelse
-      pair_projection_head same_const c orelse
+      pair_projection_head c orelse
       (Term.is_const c andalso
         let val {Thy, Name, ...} = Term.dest_thy_const c
         in Redblackset.member (builtin_const_names, (Thy, Name)) end)),
@@ -7733,7 +7733,7 @@ local
             same_const head smt_seq_foldli_tm
         | NONE => false
       fun function_projection head arguments =
-        pair_projection_head same_const head andalso
+        pair_projection_head head andalso
         (case arguments of
            [] => true
          | argument :: _ =>
