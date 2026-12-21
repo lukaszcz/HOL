@@ -1609,27 +1609,17 @@ type decision_base =
   {stripped : simpLib.simpset, order : bool, linarith : bool,
    solver : bool}
 
-(* Why a source has no LHS view:
-   NoReducibleArguments  it is unconditional and the pre-test
-                         (may_reduce_arguments of simpLib's
-                         prepare_child_first) rules out reducing its
-                         LHS's arguments;
-   UnchangedLHS          normalizing the arguments left the LHS as it was;
-   JoinableLHS           the normalized LHS meets the RHS or its normal
-                         form;
-   RenamingUnstable      renaming the source's variables changes the view;
-   DerivationLimited     the per-source normalization allowance ran out;
-   UnsupportedLHS        the derivation failed, or the view would keep an
-                         assumed premise as a hypothesis. *)
-datatype lhs_view_rejection =
-    NoReducibleArguments | UnchangedLHS | JoinableLHS
-  | RenamingUnstable | DerivationLimited | UnsupportedLHS
-
+(* A source has no LHS view when it is unconditional and the pre-test
+   (may_reduce_arguments of simpLib's prepare_child_first) rules out
+   reducing its LHS's arguments; when normalizing the arguments leaves
+   the LHS as it was; when the normalized LHS meets the RHS or its
+   normal form; when renaming the source's variables changes the view;
+   when the per-source normalization allowance runs out; and when the
+   derivation fails or the view would keep an assumed premise as a
+   hypothesis. *)
 type lhs_view_entry =
-  {origin : simpLib.rewrite_source,
-   source : simpLib.thname option * thm, view : thm option,
-   rejection : lhs_view_rejection option, footprint : term list,
-   abstraction_positions : abstraction_position list, normalization : int}
+  {origin : simpLib.rewrite_source, view : thm option,
+   footprint : term list, normalization : int}
 
 fun rename_view_variables theorem =
   let
@@ -2093,7 +2083,7 @@ fun view_allowance caller_charge =
 fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
   let
     datatype candidate_result =
-        Rejected of lhs_view_rejection
+        Rejected
       | Candidate of term * term * thm
     val callback_failure = ref (NONE : exn option)
     val footprint = ref (HOLset.empty Term.compare)
@@ -2120,7 +2110,7 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
       in
         if null premises andalso
            not (#may_reduce_arguments prepared left) then
-          Rejected NoReducibleArguments
+          Rejected
         else
           let
             val assumptions = map Thm.ASSUME premises
@@ -2128,8 +2118,8 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
             val left' = boolSyntax.rhs (concl normal)
             val _ = inventory left'
           in
-            if aconv left left' then Rejected UnchangedLHS
-            else if aconv left' right then Rejected JoinableLHS
+            if aconv left left' then Rejected
+            else if aconv left' right then Rejected
             else
               let
                 val right_normal = #normalize prepared assumptions right
@@ -2142,16 +2132,16 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
                 val discharged = List.foldr
                   (fn (p, th) => Thm.DISCH p th) derived premises
               in
-                if aconv left' right' then Rejected JoinableLHS
+                if aconv left' right' then Rejected
                 else if not (null (hyp discharged)) then
-                  Rejected UnsupportedLHS
+                  Rejected
                 else Candidate (left', right', Drule.GEN_ALL discharged)
               end
           end
       end
     fun derive theorem =
       case candidate theorem of
-          Rejected reason => (NONE, SOME reason)
+          Rejected => NONE
         | Candidate (left, right, view) =>
             let val (other, undo) =
                   rename_view_variables (Drule.SPEC_ALL theorem)
@@ -2160,31 +2150,28 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
                   Candidate (left', right', _) =>
                     if aconv left (undo left') andalso
                        aconv right (undo right')
-                    then (SOME view, NONE)
-                    else (NONE, SOME RenamingUnstable)
-                | Rejected _ => (NONE, SOME RenamingUnstable)
+                    then SOME view
+                    else NONE
+                | Rejected => NONE
             end
     fun one origin : lhs_view_entry =
       let
-        val source as (_, theorem) = simpLib.source_rewrite origin
+        val (_, theorem) = simpLib.source_rewrite origin
         val _ = #renew allowance ()
         val _ = callback_failure := NONE
         val _ = footprint := HOLset.empty Term.compare
-        val (view, rejection) =
+        val view =
           derive theorem
           handle HOL_ERR _ =>
                    (case !callback_failure of
                         SOME e => raise e
-                      | NONE => (NONE, SOME UnsupportedLHS))
+                      | NONE => NONE)
                | e =>
-                   if #exhausted allowance e then
-                     (NONE, SOME DerivationLimited)
+                   if #exhausted allowance e then NONE
                    else raise e
       in
-        {origin=origin, source=source, view=view, rejection=rejection,
+        {origin=origin, view=view,
          footprint=HOLset.listItems (!footprint),
-         abstraction_positions=HOLset.listItems
-           (rule_abstraction_positions theorem no_positions),
          normalization= #used allowance ()}
       end
   in one end
@@ -2222,9 +2209,8 @@ datatype lhs_view_table = LHSViewTable of
    sources : simpLib.rewrite_source list, entries : lhs_view_entry list,
    index : source_index Susp.susp,
    heads : dependency_index Susp.susp,
-   rewrite_patterns : rewrite_pattern_index Susp.susp,
    positions : abstraction_position HOLset.set,
-   generation : int, derived : int, reused : int}
+   generation : int}
 
 fun lhs_view_table_entries (LHSViewTable data) = #entries data
 
@@ -2520,7 +2506,7 @@ fun update_lhs_view_table_with_positions previous base ss positions =
                       (* A shared suffix still has the last entry at
                          each old origin, including repeated origins. *)
                       (added, if Binarymap.numItems index =
-                                 #derived old + #reused old
+                                 length (#sources old)
                               then []
                               else List.filter
                                 (not o Option.isSome o retained index)
@@ -2605,35 +2591,24 @@ fun update_lhs_view_table_with_positions previous base ss positions =
               if HOLset.member (found,origin) then NONE
               else retained old_index origin
             end
-    val derived = ref 0
     val derive = Susp.delay (fn () =>
       prepare_lhs_view_derivation_with_positions (fn () => ())
         (Susp.force (#derivation (Susp.force base))) positions)
     fun obtain source =
       case reusable source of
-          NONE =>
-            (derived := !derived + 1; Susp.force derive source)
+          NONE => Susp.force derive source
         | SOME old =>
-          {origin=source,source=simpLib.source_rewrite source,
-           view= #view old,rejection= #rejection old,
-           footprint= #footprint old,
-           abstraction_positions= #abstraction_positions old,
+          {origin=source,view= #view old,footprint= #footprint old,
            normalization= #normalization old}
     val entries = map obtain sources
     (* Only predecessor reuse needs these indices. *)
     val index = Susp.delay (fn () => table_source_index entries)
     val heads = Susp.delay (fn () => table_dependency_index entries)
-    (* Only converse detection needs this index. Most table consumers use
-       the views directly, and a prior converse binding can be reused. *)
-    val rewrite_patterns = Susp.delay (fn () => rewrite_pattern_index sources)
     val _ = view_generation := !view_generation + 1
   in
     LHSViewTable
       {simpset=ss,base=base,sources=sources,entries=entries,index=index,
-       heads=heads,
-       rewrite_patterns=rewrite_patterns,
-       positions=positions,generation= !view_generation,
-       derived= !derived,reused=length sources - !derived}
+       heads=heads,positions=positions,generation= !view_generation}
   end
 
 fun update_lhs_view_table previous base ss =
@@ -3076,12 +3051,14 @@ fun trace_suspended_converses level sources = List.app
          (SOME {Thy,Name},_) => Thy ^ "." ^ Name
        | (NONE,theorem) => Parse.thm_to_string theorem))) sources
 
-type supplied_view_memo =
+(* What binding a supplied theorem's sources produced: the converses
+   they suspend, with the units their detection charged, or their
+   views. *)
+type 'a supplied_memo =
   {generation : int,theorem : thm,
    positions : abstraction_position HOLset.set,
    sources : (simpLib.thname option * thm) list,
-   entries : lhs_view_entry list option,
-   converses : (simpLib.rewrite_source list * int) option}
+   result : 'a}
 
 (* A memo hit charges the units the derivation it replaces charged,
    including those spent before a cutoff. *)
@@ -3186,7 +3163,7 @@ fun store_supplied_memo memo scanned previous matches entry =
   end
 
 datatype supplied_converse_binding = SuppliedConverseBinding of
-  {rules : supplied_rule_binding,ambient : simpLib.simpset,
+  {rules : supplied_rule_binding,
    working : simpLib.simpset,positions : abstraction_position HOLset.set,
    suspended : simpLib.rewrite_source list,charge : unit -> unit}
 
@@ -3202,7 +3179,8 @@ fun make_supplied_converse_cache () =
   let
     val inventories = ref ([] : converse_inventory list)
     val generation = ref 0
-    val memo = ref ([] : supplied_view_memo list)
+    val memo =
+      ref ([] : (simpLib.rewrite_source list * int) supplied_memo list)
     val masked = ref ([] : (int * source_set * simpLib.simpset) list)
     (* The last index built and the rewrites it indexes, which the
        next simpset's index starts from. *)
@@ -3266,7 +3244,8 @@ fun make_supplied_converse_cache () =
         fun charge () = (caller_charge (); charged := !charged + 1)
         fun detect (data : converse_inventory) (theorem,sources) =
           let
-            fun matches (entry : supplied_view_memo) =
+            fun matches
+                  (entry : (simpLib.rewrite_source list * int) supplied_memo) =
               #generation entry = #index data andalso
               Portable.pointer_eq (#theorem entry,theorem) andalso
               HOLset.equal (#positions entry,initial_positions) andalso
@@ -3275,7 +3254,7 @@ fun make_supplied_converse_cache () =
             val scanned = !memo
             val previous = List.find matches scanned
           in
-            case Option.mapPartial #converses previous of
+            case Option.map #result previous of
                 SOME (suspended,units) =>
                   (replay_normalization charge units; suspended)
               | NONE =>
@@ -3286,8 +3265,8 @@ fun make_supplied_converse_cache () =
                     val entry =
                       {generation= #index data,theorem=theorem,
                        positions=initial_positions,
-                       sources=map simpLib.source_rewrite sources,entries=NONE,
-                       converses=SOME (suspended,!charged-start)}
+                       sources=map simpLib.source_rewrite sources,
+                       result=(suspended,!charged-start)}
                     val _ =
                       store_supplied_memo memo scanned previous matches entry
                   in suspended end
@@ -3302,7 +3281,7 @@ fun make_supplied_converse_cache () =
           else HOLset.union (positions,positions_of_sources
             (#1 (simpLib.rewrite_sources working [])))
       in SuppliedConverseBinding
-           {rules=binding,ambient=ambient,working=working,
+           {rules=binding,working=working,
             positions=effective_positions,charge=caller_charge,
             suspended=HOLset.listItems suspended}
       end
@@ -3317,7 +3296,7 @@ fun supplied_converse_suspended (SuppliedConverseBinding data) =
 
 fun make_supplied_view_cache_after () =
   let
-    val memo = ref ([] : supplied_view_memo list)
+    val memo = ref ([] : lhs_view_entry list supplied_memo list)
     val adjusted = ref
       ([] : (int * source_set * abstraction_position HOLset.set *
              lhs_view_table) list)
@@ -3344,8 +3323,9 @@ fun make_supplied_view_cache_after () =
                   else positions_of_sources
                     (#1 (simpLib.rewrite_sources ss []))
                 (* ss is the table's simpset or its suspension by
-                   `suspended` (a prepared simpset is the latter, by the
-                   check in bind), so the base is the table's base,
+                   `suspended`: the converse binding makes its working
+                   simpset by suspending exactly those sources of the
+                   ambient one.  So the base is the table's base,
                    suspended the same way. *)
                 val base =
                   if Portable.pointer_eq (ss,#simpset table) then #base table
@@ -3372,16 +3352,14 @@ fun make_supplied_view_cache_after () =
               end
       end
     fun matching generation positions theorem sources
-          (entry : supplied_view_memo) =
+          (entry : lhs_view_entry list supplied_memo) =
       #generation entry = generation andalso
       Portable.pointer_eq (#theorem entry,theorem) andalso
       HOLset.equal (#positions entry,positions) andalso
       ListPair.allEq compatible_supplied_source
         (sources,#sources entry)
     fun rebind (source,old : lhs_view_entry) : lhs_view_entry =
-      {origin=source,source=simpLib.source_rewrite source,
-       view= #view old,rejection= #rejection old,footprint= #footprint old,
-       abstraction_positions= #abstraction_positions old,
+      {origin=source,view= #view old,footprint= #footprint old,
        normalization= #normalization old}
     fun bind (SuppliedConverseBinding data) ambient =
       let
@@ -3404,7 +3382,7 @@ fun make_supplied_view_cache_after () =
             val scanned = !memo
             val previous = List.find matches scanned
           in
-            case Option.mapPartial #entries previous of
+            case Option.map #result previous of
                 SOME old_entries =>
                   let
                     val entries = ListPair.mapEq rebind (sources,old_entries)
@@ -3420,7 +3398,7 @@ fun make_supplied_view_cache_after () =
                       {generation= #generation working,theorem=theorem,
                        positions=positions,
                        sources=map simpLib.source_rewrite sources,
-                       entries=SOME entries,converses=NONE}
+                       result=entries}
                     val _ =
                       store_supplied_memo memo scanned previous matches entry
                   in entries end

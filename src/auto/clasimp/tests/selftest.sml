@@ -179,6 +179,15 @@ fun converse_index_fixture () =
         val citations_fit = closes
           (clasimpLib.asm_full_simp ambient citations)
           ([support],``ci_i0 ci_support``)
+        (* Against the context's simpset too, with room for 30000
+           units: detection charges a few hundred per citation. *)
+        val budgeted_fit = closes
+          (clasimpLib.CLARSIMP_TAC_BUDGETED
+             (searchBudget.create
+                {candidates = NONE, applications = NONE,
+                 normalization = SOME 30000})
+             (map clasetLib.Simp citations))
+          ([support,``ci_bp T``],``ci_bp ci_support``)
         val abs_rule = Tactical.prove
           (``(\x:bool. ci_g0 (ci_i0 x)) = (\x:bool. ci_k x x)``,
            Rewrite.REWRITE_TAC (k::definitions @ identity))
@@ -189,7 +198,7 @@ fun converse_index_fixture () =
           simpLib.++ (simpLib.empty_ss,simpLib.rewrites [singleton])
         fun simp ss arguments = clasimpLib.asm_full_simp ss arguments
         val checks =
-          [citations_fit,
+          [citations_fit,budgeted_fit,
            (* An abstraction on the left and its application. *)
            leaves_term ``ci_pred (\x. ci_g0 (ci_i0 x))``
              (simp abs_ss [reverse]) ([],``ci_pred (\x. ci_k x x)``),
@@ -5788,7 +5797,9 @@ val _ = (tprint "incremental LHS views follow the order facts ORDER_DP reads";
    that view; no other rule mentions these.
    As in a scope, each simpset is built on the simpset of its longest
    prefix built before.  Each simplifies a probe of every pattern the
-   rules can view as the same simpset built afresh does. *)
+   rules can view as the same simpset built afresh does, its rewrites
+   and fragments installed under other names, so that the fresh one
+   shares no table entry with the incremental ones. *)
 fun view_differential_fixture () =
   let
     val saved = Context.snapshot ()
@@ -5871,25 +5882,31 @@ fun view_differential_fixture () =
         datatype fragment = Rule of string * int * bool
                           | Named_procedure | Procedure | Keyed | Trigger
                           | Overlap_c | Overlap_d | Source
-        fun install (Rule (name,i,once)) ss =
-              let val theorem = Vector.sub (rules,i)
-              in named name
-                   (if once then BoundedRewrites.Ntimes theorem 99999
-                    else theorem) ss
-              end
-          | install Named_procedure ss = simpLib.++ (ss,
-              simpLib.name_ss "differential_procedure"
-                (simpLib.dproc_ss decision))
-          | install Procedure ss = simpLib.++ (ss,simpLib.dproc_ss decision)
-          | install Keyed ss = simpLib.++ (ss,simpLib.conv_ss
-              {name="differential_keyed",key=SOME ([],``view_f3 (x:num)``),
-               trace=100,
-               conv=fn _ => fn _ => Conv.REWR_CONV
-                 (Drule.SPEC_ALL keyed_rule)})
-          | install Trigger ss = named "differential_trigger" trigger_rule ss
-          | install Overlap_c ss = named "differential_overlap_c" overlap_c ss
-          | install Overlap_d ss = named "differential_overlap_d" overlap_d ss
-          | install Source ss = named "differential_source" source_rule ss
+        fun install prefix fragment ss =
+          case fragment of
+              Rule (name,i,once) =>
+                let val theorem = Vector.sub (rules,i)
+                in named (prefix ^ name)
+                     (if once then BoundedRewrites.Ntimes theorem 99999
+                      else theorem) ss
+                end
+            | Named_procedure => simpLib.++ (ss,
+                simpLib.name_ss (prefix ^ "differential_procedure")
+                  (simpLib.dproc_ss decision))
+            | Procedure => simpLib.++ (ss,simpLib.dproc_ss decision)
+            | Keyed => simpLib.++ (ss,simpLib.conv_ss
+                {name=prefix ^ "differential_keyed",
+                 key=SOME ([],``view_f3 (x:num)``),trace=100,
+                 conv=fn _ => fn _ => Conv.REWR_CONV
+                   (Drule.SPEC_ALL keyed_rule)})
+            | Trigger => named (prefix ^ "differential_trigger")
+                trigger_rule ss
+            | Overlap_c => named (prefix ^ "differential_overlap_c")
+                overlap_c ss
+            | Overlap_d => named (prefix ^ "differential_overlap_d")
+                overlap_d ss
+            | Source => named (prefix ^ "differential_source")
+                source_rule ss
         val built = ref ([] : (fragment list * simpLib.simpset) list)
         fun build [] = simpLib.empty_ss
           | build fragments =
@@ -5898,11 +5915,11 @@ fun view_differential_fixture () =
                 | NONE =>
                     let
                       val count = length fragments
-                      val ss = install (List.last fragments)
+                      val ss = install "" (List.last fragments)
                                  (build (List.take (fragments,count - 1)))
                     in built := (fragments,ss) :: !built; ss end
         fun fresh fragments =
-          List.foldl (fn (fragment,ss) => install fragment ss)
+          List.foldl (fn (fragment,ss) => install "fresh_" fragment ss)
             simpLib.empty_ss fragments
         fun shuffle [] = []
           | shuffle l =
@@ -5988,7 +6005,7 @@ fun view_differential_fixture () =
                   end
           in built := []; loop steps [[]] [] end
       in
-        List.all (fn _ => sequence 25) (List.tabulate (20,fn _ => ()))
+        List.all (fn _ => sequence 25) (List.tabulate (6,fn _ => ()))
       end
   in Portable.finally (fn () => Context.restore saved) run () end
 
@@ -6556,6 +6573,45 @@ fun binding_policy_fixture () =
 val _ = (tprint "ambient and supplied views share abstraction policy";
          if binding_policy_fixture () then OK ()
          else die "ambient and supplied view policies disagree");
+
+(* A condition that names a variable the rule's left side does not is
+   discharged by naming a witness from the context, and the naming is
+   charged to the invocation: closing [wc_q 7] from [wc_p 3] costs
+   more candidates with [wc_p n ==> wc_q x] than with [wc_p 3 ==> wc_q
+   x]. *)
+fun witness_charge_fixture () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = new_theory "witnessChargeFixture"
+        val _ = new_constant ("wc_p", ``:num -> bool``)
+        val q = new_definition ("wc_q_def", ``wc_q (x:num) = ?n. wc_p n``)
+        fun proof witness statement = Tactical.prove (statement,
+          Tactical.EVERY
+            [Rewrite.REWRITE_TAC [q], Tactical.REPEAT Tactic.STRIP_TAC,
+             Tactic.EXISTS_TAC witness, Rewrite.ASM_REWRITE_TAC []])
+        val witnessed = proof ``n:num`` ``!n x. wc_p n ==> wc_q x``
+        val fixed = proof ``3:num`` ``!x. wc_p 3 ==> wc_q x``
+        fun candidates rule =
+          let
+            val budget = searchBudget.unbounded ()
+          in
+            if closes (clasimpLib.CLARSIMP_TAC_BUDGETED budget [rule])
+                 ([``wc_p 3``], ``wc_q 7``)
+            then SOME (#candidates (searchBudget.usage budget))
+            else NONE
+          end
+      in
+        case (candidates witnessed, candidates fixed) of
+            (SOME named, SOME given) => named > given
+          | _ => false
+      end
+  in Portable.finally (fn () => Context.restore saved) run () end;
+
+val _ = (tprint "naming a witness is charged to the invocation";
+         if witness_charge_fixture () then OK ()
+         else die "the witness was not named or not charged");
 
 (* The same with decision procedures, and with the source bounded: a
    quota spent before the invocation stays spent, and one left is

@@ -33,12 +33,13 @@ described in `../RESOURCE_BUDGETS.md`.
   `weaken_cond_congruence`).  The condition is simplified; the branches
   are left to the case split (`split_ss`), so a recursive equation
   whose right-hand side is a conditional does not unfold without end.
-- **Conditional witness subgoaler** (`witness_subgoaler`,
-  `witness_subgoaler_budgeted`).  After the traversal's own recursion, a
-  side condition left existentially closed is matched, condition by
-  condition, against the context theorems and their conjuncts, with the
-  other variables and types fixed.  The proof is built from those
-  theorems; no witness is guessed.  Isabelle's solvers see whole
+- **Conditional witness subgoaler** (`witness_subgoaler`, and the
+  budgeted instance a budgeted public tactic installs).  After the
+  traversal's own recursion, a side condition left existentially
+  closed is matched, condition by condition, against the context
+  theorems and their conjuncts, with the other variables and types
+  fixed.  The proof is built from those theorems; no witness is
+  guessed.  Isabelle's solvers see whole
   premises only, so the conjunct split is stronger than Isabelle: it
   stands in for Isabelle's separate meta-premises.  A condition that is
   a strictly larger instance of an existential condition pending on the
