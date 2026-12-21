@@ -430,9 +430,15 @@ fun witness_subgoaler_budgeted ctxt budget =
    A condition that is an equation is one question whichever way round
    it is stated, and it comes both ways round: a rule met again with
    its arguments exchanged states its condition the other way round.
-   Its answer is kept under one orientation and read either way, and the
-   side conditions above it, the condition itself among them, are
-   compared the same way. *)
+   Its answer is kept under one orientation and read either way.  The
+   side conditions above it are compared as they are stated, as the
+   simplifier's loop check compares them, except the condition itself,
+   which the simplifier puts there and which is read either way round as
+   the question is.
+
+   A simpset with a rewrite limit gets no memory: the simplifier answers
+   a condition it ran out of rewrites on as it stands, and that answer
+   would outlast the limit. *)
 fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
     : Traverse.subgoaler =
   let
@@ -444,8 +450,17 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
               boolSyntax.mk_eq (right, left)
             else term
         | NONE => term
-    fun same_question asked asked' =
-      Term.aconv (question asked) (question asked')
+    (* The side conditions above [term], itself among them. *)
+    fun same_stack term stack stack' =
+      let
+        val asked = question term
+        fun same entry entry' =
+          Term.aconv entry entry' orelse
+          (Term.aconv (question entry) asked andalso
+           Term.aconv (question entry') asked)
+      in
+        Lib.list_eq same stack stack'
+      end
     (* The recorded equation answers [term] or its mirror image. *)
     fun restated term answer =
       let val asked = boolSyntax.lhs (Thm.concl answer)
@@ -477,7 +492,7 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
             end
         in
           case List.partition
-                 (fn (stack', _) => Lib.list_eq same_question stack stack')
+                 (fn (stack', _) => same_stack term stack stack')
                  recorded of
               ([(_, answer)], others) =>
                 if memoUtil.within_hypotheses context_thms answer then
@@ -493,10 +508,11 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
 val remembering_simpset =
   memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
     (fn ss =>
-       case #subgoaler (simpLib.traverseconfig_for_ss ss) of
-           SOME subgoaler =>
+       case (#subgoaler (simpLib.traverseconfig_for_ss ss),
+             #limit (simpLib.dest_simpset ss)) of
+           (SOME subgoaler, NONE) =>
              simpLib.set_subgoaler (remembering_subgoaler subgoaler) ss
-         | NONE => ss)
+         | _ => ss)
 
 (* HOL4's COND_CONG simplifies both branches of a conditional as well as
    its condition.  A recursive equation whose right-hand side is a
