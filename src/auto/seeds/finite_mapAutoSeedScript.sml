@@ -33,8 +33,12 @@ QED
    claset reads a domain membership as a defined lookup, safely in both
    directions, and the simpset leaves it a membership.  Here the simpset
    reads it as well, so a membership under a function or a filter is
-   read where the claset cannot take it apart.  The rewrite comes after
-   the rules, whose proofs unfold FLOOKUP to the membership it reads. *)
+   read where the claset cannot take it apart.  It is stated in the form
+   srw_ss leaves a defined lookup in, an existential value: stated as a
+   lookup other than NONE it costs the simplifier a second rewrite at
+   each use, and every search that meets a NONE a candidate rewrite to
+   rule out.  The rewrite comes after the rules, whose proofs unfold
+   FLOOKUP to the membership it reads. *)
 Theorem FMAP_AUTO_FLOOKUP_DOM_I[sintro]:
   !f k. FLOOKUP f k <> NONE ==> k IN FDOM f
 Proof
@@ -48,7 +52,7 @@ Proof
 QED
 
 Theorem FMAP_AUTO_FLOOKUP_DOM[simp]:
-  k IN FDOM f <=> FLOOKUP f k <> NONE
+  k IN FDOM f <=> ?v. FLOOKUP f k = SOME v
 Proof
   simp [finite_mapTheory.FLOOKUP_DEF]
 QED
