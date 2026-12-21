@@ -165,8 +165,8 @@ val applied_conv = Conv.QCONV (Conv.REDEPTH_CONV applied_step)
 (* The applied spelling a lookup asks for first.  A membership in a set
    the search has yet to choose stays one, as in blast's unifier
    ([blastTerm.crossing]); Isabelle's [x : ?A] keeps its constant head
-   likewise.  [clasetStep.held_back_rung] asks for its applied spelling
-   last. *)
+   likewise.  [clasetStep.held_back_results] asks for its applied
+   spelling after the rest. *)
 fun unknown_membership tm =
   is_comb tm andalso membership_operator (rator tm) andalso
   clasetMeta.is_meta (rand tm)

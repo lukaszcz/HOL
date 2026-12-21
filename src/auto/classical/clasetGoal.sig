@@ -116,6 +116,6 @@ sig
   val lookup_spellings : node -> int -> spellings
   (* The applied spelling of each formula that has a membership in an
      unknown set, which [lookup_spellings] asks for as a membership only;
-     NONE when there is none.  See [clasetStep.held_back_rung]. *)
+     NONE when there is none.  See [clasetStep.held_back_results]. *)
   val held_back_spellings : node -> int -> spellings option
 end

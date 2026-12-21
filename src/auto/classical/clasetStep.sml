@@ -426,7 +426,7 @@ fun dedup_tagged [] = []
    reaches the other.  [crossed_conv] and [applied_conv] are the two
    total spellings; asking for both is what makes "both spellings" true
    there.  A membership in an unknown set is asked for as one
-   ([clasetNorm.lookup_applied_conv]); see [held_back_rung] for its
+   ([clasetNorm.lookup_applied_conv]); see [held_back_results] for its
    applied spelling.  [clasetGoal.lookup_spellings] supplies the
    forms. *)
 fun candidates derive store mode part forms =
@@ -683,7 +683,7 @@ fun skip_note ctxt () =
 
 fun no_note () = ()
 
-fun try_rule note_skip mode origin node pos
+fun try_rule_admitting admit note_skip mode origin node pos
     (tag, (is_elim, theorem)) prepared assumption =
   let
     val (asl, w) = clasetGoal.render node pos
@@ -709,6 +709,11 @@ fun try_rule note_skip mode origin node pos
         end
       else (NONE, [], #premises fresh, store1)
     val residual_terms = remaining @ hyp (#core fresh)
+    val _ =
+      if admit {store = store2, created = #terms (#metas fresh),
+                residual = residual_terms}
+      then ()
+      else raise Match
     val (final_store, normalized_rule) =
       settle_rule mode (#core fresh) (#metas fresh) asl note_skip
         residual_terms store2
@@ -766,6 +771,8 @@ fun try_rule note_skip mode origin node pos
   handle Match => raise Match
        | HOL_ERR _ => raise Match
        | Empty => raise Match
+
+fun try_rule note_skip = try_rule_admitting (fn _ => true) note_skip
 
 (* The major premise is the last immediate one and comes fixed from the
    caller; the earlier premises are resolved against the assumptions here.
@@ -1078,7 +1085,7 @@ fun rule_candidates derive mode part (node, pos) =
     (clasetGoal.lookup_spellings node pos)
 
 (* The rules only the applied spelling of a membership in an unknown set
-   reaches ([clasetGoal.held_back_spellings]); see [held_back_rung]. *)
+   reaches ([clasetGoal.held_back_spellings]); see [held_back_results]. *)
 fun held_back_candidates mode part (input as (node, pos)) =
   case clasetGoal.held_back_spellings node pos of
       NONE => []
@@ -1093,8 +1100,8 @@ fun held_back_candidates mode part (input as (node, pos)) =
                part held)
         end
 
-fun rule_applications note_skip mode cs duplicated weight_filter get_tagged
-      (node, pos) =
+fun rule_applications_admitting admit note_skip mode cs duplicated
+      weight_filter get_tagged (node, pos) =
   seq.delay
     (fn () =>
       let
@@ -1111,7 +1118,7 @@ fun rule_applications note_skip mode cs duplicated weight_filter get_tagged
               (case asl of _ :: _ :: _ => true | _ => false)
             val origin = replay_origin many_majors cs duplicated theorem
             val attempt = total
-              (try_rule note_skip mode origin
+              (try_rule_admitting admit note_skip mode origin
                  node pos entry prepared)
           in
             if is_elim then
@@ -1137,10 +1144,72 @@ fun rule_applications note_skip mode cs duplicated weight_filter get_tagged
         entries tagged
       end)
 
+fun rule_applications note_skip =
+  rule_applications_admitting (fn _ => true) note_skip
+
+fun all_weights _ = true
+
+(* Whether [store] makes each unknown set of [node] it chooses, the rule's
+   own unknowns ([created]) aside, one that holds of nothing: [\x. P], for
+   a proposition [P] a contradictory fact refutes. *)
+fun chooses_empty_sets node store created =
+  let
+    fun chosen meta =
+      not (List.exists (clasetMeta.same_meta meta) created)
+    fun empty meta =
+      let val set = clasetMeta.norm store meta
+      in
+        is_abs set andalso
+        let val (element, body) = dest_abs set
+        in not (free_in element body) end
+      end
+    val {terms, ...} =
+      clasetMeta.new_bindings (clasetGoal.store node) store
+  in
+    case List.filter chosen terms of
+        [] => false
+      | sets => List.all empty sets
+  end
+
+(* A membership in an unknown set, applied, is an application of an
+   unknown: it meets every rule about anything of one argument, and each
+   would choose the set its own way.  So the rules only that spelling
+   reaches are offered after all the others.  Among them, every
+   contradictory fact makes the set one more spelling of the empty set
+   and closes the goal; those are one choice, and once one is offered the
+   rest are not tried. *)
+fun held_back_results cs part (input as (node, _)) =
+  let
+    val offered = ref false
+    fun admit {store, created, residual} =
+      not (!offered andalso null residual andalso
+           chooses_empty_sets node store created)
+    fun note direct =
+      (if null (#1 (direct_result direct)) andalso
+          chooses_empty_sets node (direct_store direct)
+            (#terms (direct_created direct))
+       then offered := true
+       else ();
+       direct)
+  in
+    seq.map note
+      (rule_applications_admitting admit no_note clasetUnify.Unify cs false
+         all_weights
+         (fn () => held_back_candidates clasetUnify.Unify part input) input)
+  end
+
 fun rule_results_with derive note_skip mode cs duplicated part weight_filter
       input =
-  rule_applications note_skip mode cs duplicated weight_filter
-    (fn () => rule_candidates derive mode part input) input
+  let
+    val results =
+      rule_applications note_skip mode cs duplicated weight_filter
+        (fn () => rule_candidates derive mode part input) input
+  in
+    if mode = clasetUnify.Unify then
+      seq.append results
+        (seq.delay (fn () => held_back_results cs part input))
+    else results
+  end
 
 fun rule_results note_skip =
   rule_results_with listUtil.no_checkpoint note_skip
@@ -1186,7 +1255,6 @@ fun supplied_rule_results_with charge note_skip mode cs
     rule_attempts attempt elim node pos
   end
 
-fun all_weights _ = true
 fun weight_is expected ({weight, ...} : clasetLib.tag) = weight = expected
 
 fun is_product_type ty =
@@ -1869,8 +1937,12 @@ fun unsafe_candidates cs =
   rule_candidates listUtil.no_checkpoint clasetUnify.Unify
     (clasetLib.unsafe_part cs)
 
-fun unsafe_applications cs =
-  rule_applications no_note clasetUnify.Unify cs false all_weights
+fun unsafe_applications cs tagged input =
+  seq.append
+    (rule_applications no_note clasetUnify.Unify cs false all_weights
+       tagged input)
+    (seq.delay
+       (fn () => held_back_results cs (clasetLib.unsafe_part cs) input))
 
 fun unsafe_cascade cs input =
   unsafe_applications cs (fn () => unsafe_candidates cs input) input
@@ -2288,30 +2360,12 @@ fun unsafe_rung derive fast cs (input as (node, _)) =
                   seq.cons first (guesses_last_after metas deferred rest))
     end
 
-(* A membership in an unknown set, applied, is an application of an
-   unknown: it meets every rule about anything of one argument, and each
-   would choose the set its own way -- a contradictory fact, say, makes
-   it one more spelling of the empty set.  So the rules only that spelling
-   reaches are the last rung: a node is offered them only when no other
-   unifying or unsafe step applies to it. *)
-fun held_back_rung cs input =
-  append_many
-    (map
-       (fn part =>
-          rule_applications no_note clasetUnify.Unify cs false all_weights
-            (fn () => held_back_candidates clasetUnify.Unify part input))
-       [clasetLib.safe0_part cs, clasetLib.safep_part cs,
-        clasetLib.unsafe_part cs])
-    input
-
 fun general_step_in derive ctxt fast cs (input as (node, _)) =
   case safe_saturate_all_in ctxt cs node of
       SOME result => seq.result result
     | NONE =>
         wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
-          (fn cs =>
-             first_nonempty [unsafe_rung derive fast cs, held_back_rung cs])
-          cs input
+          (unsafe_rung derive fast) cs input
 
 fun step_in_with derive ctxt cs = general_step_in derive ctxt true cs
 fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs

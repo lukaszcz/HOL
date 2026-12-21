@@ -5476,7 +5476,7 @@ fun tactic_solves tactic goal =
 
 (* A membership in an unknown set is looked up applied too, after the
    rest: a rule about an application of one argument chooses the set,
-   here [$~]. *)
+   here [$~], also where another rule applies first and leads nowhere. *)
 val _ =
   test
     ("a rule stated applied chooses an unknown set",
@@ -5491,9 +5491,20 @@ val _ =
          val not_false = Drule.EQF_ELIM (REFL boolSyntax.F)
          val exists =
            [("applied-exists", clasetSeedTheory.EXISTS_INTRO_THM)]
+         val x = Term.mk_var ("applied_x", Type.bool)
+         val s = Term.mk_var ("applied_s", Type.bool --> Type.bool)
+         val member =
+           Term.list_mk_comb
+             (Term.inst [Type.alpha |-> Type.bool] boolSyntax.IN_tm, [x, s])
+         val falsity = ASSUME boolSyntax.F
+         val dead_end =
+           Thm.GENL [x, s, r]
+             (DISCH member (DISCH boolSyntax.F (Drule.CONTR r falsity)))
          val elim_cs =
            add_elims [("applied-elim", not_true)]
              (add_intros exists clasetLib.empty_cs)
+         val dead_end_cs =
+           add_elims [("applied-dead-end", dead_end)] elim_cs
          val intro_cs =
            add_intros (("applied-intro", not_false) :: exists)
              clasetLib.empty_cs
@@ -5503,6 +5514,7 @@ val _ =
            handle HOL_ERR _ => false
        in
          solves elim_cs ``?s. T IN s ==> F`` andalso
+         solves dead_end_cs ``?s. T IN s ==> F`` andalso
          solves intro_cs ``?s. F IN s``
        end)
 
