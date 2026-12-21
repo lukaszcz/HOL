@@ -5400,9 +5400,12 @@ val _ = block (fn () =>
                 Term.rename_bvar name (Term.mk_abs (v,rename rest body))
               end
         val (lhs,rhs) = boolSyntax.dest_eq premise
-        val (head,callback::args) = boolSyntax.strip_comb lhs
-      in boolSyntax.mk_eq
-        (Term.list_mk_comb (head,rename names callback :: args),rhs) end
+      in
+        case boolSyntax.strip_comb lhs of
+          (head,callback::args) => boolSyntax.mk_eq
+            (Term.list_mk_comb (head,rename names callback :: args),rhs)
+        | _ => die "expected a sequence callback application"
+      end
     val foldl = ``FOLDL (\(f:int -> num) (y:int).
       if f y = (n:num) then f else (k:int -> num))
       (init:int -> num) (xs:int list) = result``
