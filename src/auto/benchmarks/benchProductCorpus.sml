@@ -310,7 +310,7 @@ v_f0 v_x0``,
  provenance = {file = "src/HOL/Product_Type.thy", line = 976, commit = "f7e02b7e"},
  representative = false},
 {id = "product_type_L988_bij_swap",
- goal = ``BIJ (λb_swap_pair. (SND b_swap_pair,FST b_swap_pair)) 𝕌(:α # β) 𝕌(:β # α)``,
+ goal = ``source_bij_betw (λb_swap_pair. (SND b_swap_pair,FST b_swap_pair)) 𝕌(:α # β) 𝕌(:β # α)``,
  source_method = "by (simp add: bij_def)",
  provenance = {file = "src/HOL/Product_Type.thy", line = 988, commit = "f7e02b7e"},
  representative = false},
@@ -655,36 +655,36 @@ IMAGE (λb_y. (v_x0,b_y)) v_B0 ∪
  provenance = {file = "src/HOL/Product_Type.thy", line = 1220, commit = "f7e02b7e"},
  representative = false},
 {id = "product_type_L1223_inj_on_apfst",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:γ # β))
+ goal = ``source_inj_on
   ((λb_apfst_func b_apfst_pair.
         (b_apfst_func (FST b_apfst_pair),SND b_apfst_pair)) v_f0)
   (source_Sigma v_A0 (λb_uu_. 𝕌(:β))) ⇔
-(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:γ)) v_f0 v_A0``,
+source_inj_on v_f0 v_A0``,
  source_method = "by (auto simp add: inj_on_def)",
  provenance = {file = "src/HOL/Product_Type.thy", line = 1223, commit = "f7e02b7e"},
  representative = false},
 {id = "product_type_L1226_inj_apfst",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:γ # β))
+ goal = ``source_inj_on
   ((λb_apfst_func b_apfst_pair.
         (b_apfst_func (FST b_apfst_pair),SND b_apfst_pair)) v_f0) 𝕌(:α # β) ⇔
-(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:γ)) v_f0 𝕌(:α)``,
+source_inj_on v_f0 𝕌(:α)``,
  source_method = "using inj_on_apfst[of f UNIV] by simp",
  provenance = {file = "src/HOL/Product_Type.thy", line = 1226, commit = "f7e02b7e"},
  representative = false},
 {id = "product_type_L1229_inj_on_apsnd",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:α # γ))
+ goal = ``source_inj_on
   ((λb_apsnd_func b_apsnd_pair.
         (FST b_apsnd_pair,b_apsnd_func (SND b_apsnd_pair))) v_f0)
   (source_Sigma 𝕌(:α) (λb_uu_. v_A0)) ⇔
-(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:γ)) v_f0 v_A0``,
+source_inj_on v_f0 v_A0``,
  source_method = "by (auto simp add: inj_on_def)",
  provenance = {file = "src/HOL/Product_Type.thy", line = 1229, commit = "f7e02b7e"},
  representative = false},
 {id = "product_type_L1232_inj_apsnd",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:α # γ))
+ goal = ``source_inj_on
   ((λb_apsnd_func b_apsnd_pair.
         (FST b_apsnd_pair,b_apsnd_func (SND b_apsnd_pair))) v_f0) 𝕌(:α # β) ⇔
-(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:γ)) v_f0 𝕌(:β)``,
+source_inj_on v_f0 𝕌(:β)``,
  source_method = "using inj_on_apsnd[of f UNIV] by simp",
  provenance = {file = "src/HOL/Product_Type.thy", line = 1232, commit = "f7e02b7e"},
  representative = false},
@@ -696,9 +696,9 @@ v_x0 ∈
  provenance = {file = "src/HOL/Product_Type.thy", line = 1241, commit = "f7e02b7e"},
  representative = false},
 {id = "product_type_L1329_bij_betw_map_prod",
- goal = ``BIJ v_f0 v_A0 v_C0 ⇒
-BIJ v_g0 v_B0 v_D0 ⇒
-BIJ
+ goal = ``source_bij_betw v_f0 v_A0 v_C0 ⇒
+source_bij_betw v_g0 v_B0 v_D0 ⇒
+source_bij_betw
   ((λb_map_left b_map_right b_map_pair.
         (b_map_left (FST b_map_pair),b_map_right (SND b_map_pair))) v_f0 v_g0)
   (source_Sigma v_A0 (λb_uu_. v_B0))

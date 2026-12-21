@@ -70,6 +70,7 @@ val introductions =
    ("source_atMost_def", Simp, "src/HOL/Set_Interval.thy:126"),
    ("source_ball_def", Definition, "src/HOL/Set.thy:207"),
    ("source_bex_def", Definition, "src/HOL/Set.thy:210"),
+   ("source_bij_betw_def", Definition, "src/HOL/Fun.thy:143"),
    ("source_bit_cut_integer_def", Definition, "src/HOL/Code_Numeral.thy:715"),
    ("source_bit_def", Definition, "src/HOL/Bit_Operations.thy:426"),
    ("source_bool_num_def", Representation, "src/HOL/String.thy:24"),

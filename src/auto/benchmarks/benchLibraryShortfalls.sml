@@ -69,8 +69,7 @@ val transpose_column_lengths =
 
 (* src/HOL/List.thy:6138 @ f7e02b7e.  Since 2026-12-19 the cited
    [sorted_distinct_set_unique] carries its linorder premise, which the
-   goal's sort discharges, and [map_inj_on] resolves at both of the
-   corpus's spellings of [inj_on]. *)
+   goal's sort discharges. *)
 val over_budget_with_no_residual =
   classified_on "2026-12-19" "over budget with no residual"
     ("the recipe runs a live search with both of the method's "
@@ -109,28 +108,6 @@ val the_minimums_simp_facts =
      ^ "of the list of the rest, [A DELETE Min A], and the arithmetic "
      ^ "[SUC (CARD A - 1) = CARD A] at a nonempty finite [A]")
     ["list_L6847_sorted_list_of_set_nonempty"]
-
-(* src/HOL/Fun.thy:140-141,196-201 @ f7e02b7e.  The layer's ambient INJ
-   unfolding is the owner's decision, so this goal keeps a record. *)
-val the_codomain_the_source_predicate_has_not =
-  classified "the codomain the source predicate has not"
-    ("Isabelle's [inj_on f A] carries no codomain and HOL4's "
-     ^ "[INJ f s t] does, so the translation of the method's own "
-     ^ "cited [inj_on_nth] concludes [INJ f s UNIV] and does not "
-     ^ "unify with a goal whose codomain is a real set.  The road "
-     ^ "that would join them -- discharging the codomain obligation "
-     ^ "separately and leaving the codomain-free injectivity "
-     ^ "standing -- is closed by this layer's own ambient unfolding "
-     ^ "of INJ, which dissolves the literal before any rule "
-     ^ "concluding one is offered a redex.  Measured: the citation "
-     ^ "never fires either way, and with the unfolding withheld and "
-     ^ "the codomain discharged by an unsafe introduction the goal "
-     ^ "closes in 0.046s.  The unfolding stays because Isabelle keeps "
-     ^ "[inj_on] opaque while declaring specific facts about it "
-     ^ "simp, and this layer puts one blanket rewrite where that set "
-     ^ "of facts stands")
-    ["list_L3919_bij_betw_nth"]
-
 
 (* src/HOL/List.thy:8999 @ f7e02b7e. *)
 val a_search_per_forall_exists_hypothesis =
@@ -220,7 +197,6 @@ val execution : benchLib.shortfall list =
   over_budget_with_no_residual @
   emptiness_as_a_membership @
   the_minimums_simp_facts @
-  the_codomain_the_source_predicate_has_not @
   a_search_per_forall_exists_hypothesis @
   restatements @
   map_sum_commuted_under_a_fact @

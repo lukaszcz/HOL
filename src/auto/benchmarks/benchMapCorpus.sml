@@ -120,10 +120,10 @@ v_n0 v_k0 = NONE ∧ v_m0 v_k0 = NONE``,
  provenance = {file = "src/HOL/Map.thy", line = 372, commit = "f7e02b7e"},
  representative = false},
 {id = "map_L394_inj_on_map_add_dom",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:β option))
+ goal = ``source_inj_on
   (source_map_add v_m0 v_m_0)
   ((λb_dom_func b_dom_key. b_dom_func b_dom_key ≠ NONE) v_m_0) ⇔
-(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:β option)) v_m_0
+source_inj_on v_m_0
   ((λb_dom_func b_dom_key. b_dom_func b_dom_key ≠ NONE) v_m_0)``,
  source_method = "by (fastforce simp: map_add_def dom_def inj_on_def split: option.splits)",
  provenance = {file = "src/HOL/Map.thy", line = 394, commit = "f7e02b7e"},
@@ -399,7 +399,7 @@ source_fun_upd v_m0 v_k0 NONE = v_m0``,
  representative = false},
 {id = "map_L730_ran_map_upd_Some",
  goal = ``v_m0 v_x0 = SOME v_y0 ⇒
-(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:α option)) v_m0
+source_inj_on v_m0
   ((λb_dom_func b_dom_key. b_dom_func b_dom_key ≠ NONE) v_m0) ⇒
 v_z0 ∉
 (λb_ran_func b_ran_value. ∃b_ran_key. b_ran_func b_ran_key = SOME b_ran_value)
@@ -586,7 +586,7 @@ IMAGE (λb_x. (b_x,THE (v_m0 b_x)))
  provenance = {file = "src/HOL/Map.thy", line = 832, commit = "f7e02b7e"},
  representative = false},
 {id = "map_L849_inj_on_fst_graph",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:α)) FST
+ goal = ``source_inj_on FST
   ((λb_graph_func b_graph_pair.
         b_graph_func (FST b_graph_pair) = SOME (SND b_graph_pair)) v_m0)``,
  source_method = "unfolding graph_def inj_on_def by force",

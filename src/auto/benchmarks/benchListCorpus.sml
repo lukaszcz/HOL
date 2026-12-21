@@ -5,13 +5,13 @@ open HolKernel autoSeedTheory
 
 val goals : benchLib.source_goal list =
 [{id = "list_L849_inj_split_Cons",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:α list))
+ goal = ``source_inj_on
   (λ(b_xs,b_n). b_n::b_xs) v_X0``,
  source_method = "by (auto intro!: inj_onI)",
  provenance = {file = "src/HOL/List.thy", line = 849, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L852_inj_on_Cons1",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:α list)) (CONS v_x0) v_A0``,
+ goal = ``source_inj_on (CONS v_x0) v_A0``,
  source_method = "by(simp add: inj_on_def)",
  provenance = {file = "src/HOL/List.thy", line = 852, commit = "f7e02b7e"},
  representative = false},
@@ -88,29 +88,29 @@ MAP v_f0 v_xs0 = MAP v_g0 v_ys0``,
  provenance = {file = "src/HOL/List.thy", line = 1119, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L1193_inj_on_map_eq_map",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:β)) v_f0
+ goal = ``source_inj_on v_f0
   (set v_xs0 ∪ set v_ys0) ⇒
 (MAP v_f0 v_xs0 = MAP v_f0 v_ys0 ⇔ v_xs0 = v_ys0)``,
  source_method = "by(blast dest:map_inj_on)",
  provenance = {file = "src/HOL/List.thy", line = 1193, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L1201_inj_map_eq_map",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:β)) v_f0 𝕌(:α) ⇒
+ goal = ``source_inj_on v_f0 𝕌(:α) ⇒
 (MAP v_f0 v_xs0 = MAP v_f0 v_ys0 ⇔ v_xs0 = v_ys0)``,
  source_method = "by(blast dest:map_injective)",
  provenance = {file = "src/HOL/List.thy", line = 1201, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L1210_inj_map",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:β list)) (MAP v_f0)
+ goal = ``source_inj_on (MAP v_f0)
   𝕌(:α list) ⇔
-(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:β)) v_f0 𝕌(:α)``,
+source_inj_on v_f0 𝕌(:α)``,
  source_method = "by (blast dest: inj_mapD intro: inj_mapI)",
  provenance = {file = "src/HOL/List.thy", line = 1210, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L1213_inj_on_mapI",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:β)) v_f0
+ goal = ``source_inj_on v_f0
   (BIGUNION (IMAGE set v_A0)) ⇒
-(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:β list)) (MAP v_f0) v_A0``,
+source_inj_on (MAP v_f0) v_A0``,
  source_method = "by (blast intro:inj_onI dest:inj_onD map_inj_on)",
  provenance = {file = "src/HOL/List.thy", line = 1213, commit = "f7e02b7e"},
  representative = false},
@@ -130,7 +130,7 @@ MAP v_f0 v_xs0 = MAP v_g0 v_ys0``,
  provenance = {file = "src/HOL/List.thy", line = 1287, commit = "f7e02b7e"},
  representative = false},
 {id = "list_L1292_inj_on_rev",
- goal = ``(λb_inj_func b_inj_set. INJ b_inj_func b_inj_set 𝕌(:α list)) REVERSE v_A0``,
+ goal = ``source_inj_on REVERSE v_A0``,
  source_method = "by(simp add:inj_on_def)",
  provenance = {file = "src/HOL/List.thy", line = 1292, commit = "f7e02b7e"},
  representative = false},
@@ -872,7 +872,7 @@ MEM v_x0 v_xs0 ⇒
  goal = ``ALL_DISTINCT v_xs0 ⇒
 v_A0 = (λb_less_than b_less_item. b_less_item < b_less_than) (LENGTH v_xs0) ⇒
 v_B0 = set v_xs0 ⇒
-BIJ ((λb_nth_list b_nth_index. b_nth_list❲b_nth_index❳) v_xs0) v_A0 v_B0``,
+source_bij_betw ((λb_nth_list b_nth_index. b_nth_list❲b_nth_index❳) v_xs0) v_A0 v_B0``,
  source_method = "using assms unfolding bij_betw_def by (auto intro!: inj_on_nth simp: set_conv_nth)",
  provenance = {file = "src/HOL/List.thy", line = 3919, commit = "f7e02b7e"},
  representative = false},

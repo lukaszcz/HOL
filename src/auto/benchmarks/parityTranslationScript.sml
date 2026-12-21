@@ -1157,16 +1157,22 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/Fun.thy:143 @ f7e02b7e: [bij_betw_def]; the translation
-   writes [bij_betw] as HOL4's [BIJ]. *)
-Theorem source_bij_betw_def:
-  !function domain target.
-    BIJ function domain target <=>
+(* src/HOL/Fun.thy:143 @ f7e02b7e: [bij_betw_def].  Fun.thy:160
+   abbreviates [bij f] as [bij_betw f UNIV UNIV] and [surj f] as
+   [range f = UNIV], so those read [source_bij_betw f UNIV UNIV] and
+   [IMAGE f UNIV = UNIV]. *)
+Definition source_bij_betw_def:
+  source_bij_betw function domain target <=>
     source_inj_on function domain /\ IMAGE function domain = target
+End
+
+(* src/HOL/Fun.thy:373 @ f7e02b7e: [bij_def]. *)
+Theorem source_bij_def:
+  !function.
+    source_bij_betw function UNIV UNIV <=>
+    source_inj_on function UNIV /\ IMAGE function UNIV = UNIV
 Proof
-  rw[pred_setTheory.BIJ_DEF, pred_setTheory.INJ_DEF,
-     pred_setTheory.SURJ_DEF, source_inj_on_def, pred_setTheory.EXTENSION]
-  >> metis_tac[]
+  rw[source_bij_betw_def]
 QED
 
 (* src/HOL/Finite_Set.thy:310 @ f7e02b7e: [finite_imageD]. *)
@@ -2254,13 +2260,14 @@ Proof
   >> metis_tac[]
 QED
 
+(* src/HOL/List.thy:3867 @ f7e02b7e: [inj_on_nth]. *)
 Theorem source_inj_on_nth:
   !xs indices.
     ALL_DISTINCT xs ==>
     (!index. index IN indices ==> index < LENGTH xs) ==>
-    INJ (\index. EL index xs) indices UNIV
+    source_inj_on (\index. EL index xs) indices
 Proof
-  simp[pred_setTheory.INJ_DEF]
+  simp[source_inj_on_def]
   >> metis_tac[listTheory.ALL_DISTINCT_EL_IMP]
 QED
 
@@ -2523,36 +2530,33 @@ Proof
           GSYM listTheory.SNOC_APPEND]
 QED
 
-(* Isabelle's [inj], [surj] and [bij] are [inj_on f UNIV], [range f =
-   UNIV] and [bij_betw f UNIV UNIV]; the HOL4 library states all three
-   of a function between two sets, so the three read [INJ], [SURJ] and
-   [BIJ] at [UNIV], which is what the [bij_rotate1] goal is stated
-   with.  A [blast] that is handed the two of them and [bijI] matches
-   atoms, exactly as the source method's does. *)
+(* src/HOL/List.thy:5249 and 5255 @ f7e02b7e: [inj_rotate1] and
+   [surj_rotate1], of Isabelle's [inj] and [surj], which abbreviate
+   [inj_on f UNIV] and [range f = UNIV].  A [blast] that is handed the
+   two of them and [bijI] matches atoms, exactly as the source method's
+   does. *)
 Theorem source_rotate1_inj:
-  INJ source_rotate1 UNIV UNIV
+  source_inj_on source_rotate1 UNIV
 Proof
-  simp[pred_setTheory.INJ_DEF]
+  simp[source_inj_on_def]
   >> metis_tac[source_rotate1_inverse]
 QED
 
 Theorem source_rotate1_surj:
-  SURJ source_rotate1 UNIV UNIV
+  IMAGE source_rotate1 UNIV = UNIV
 Proof
-  simp[pred_setTheory.SURJ_DEF]
+  simp[pred_setTheory.EXTENSION]
   >> metis_tac[source_rotate1_inverse]
 QED
 
-(* Isabelle/HOL src/HOL/Fun.thy:376.  HOL4 states the same content as
-   the definition of [BIJ], an equivalence the claset cannot take as
-   the introduction the method asks for. *)
+(* src/HOL/Fun.thy:376 @ f7e02b7e: [bijI]. *)
 Theorem source_bijI:
-  !function source target.
-    INJ function source target ==>
-    SURJ function source target ==>
-    BIJ function source target
+  !function.
+    source_inj_on function UNIV ==>
+    IMAGE function UNIV = UNIV ==>
+    source_bij_betw function UNIV UNIV
 Proof
-  simp[pred_setTheory.BIJ_DEF]
+  simp[source_bij_betw_def]
 QED
 
 (* Isabelle/HOL src/HOL/List.thy:292-293 (the definition) and
@@ -6251,6 +6255,30 @@ Proof
   rw[source_Sigma_membership, boolTheory.IN_DEF]
 QED
 
+(* src/HOL/Product_Type.thy:978 and 984 @ f7e02b7e: [inj_swap] and
+   [surj_swap], both [simp], with [prod.swap] written out as the
+   translation writes it. *)
+Theorem source_inj_swap:
+  !domain. source_inj_on (\pair. (SND pair, FST pair)) domain
+Proof
+  rw[source_inj_on_def, pairTheory.FORALL_PROD]
+QED
+
+Theorem source_surj_swap:
+  IMAGE (\pair. (SND pair, FST pair)) UNIV = UNIV
+Proof
+  rw[pred_setTheory.EXTENSION, pairTheory.EXISTS_PROD,
+     pairTheory.FORALL_PROD]
+QED
+
+(* src/HOL/Product_Type.thy:1060 @ f7e02b7e: [UNIV_Times_UNIV], [simp]. *)
+Theorem source_UNIV_Times_UNIV:
+  source_Sigma UNIV (\first. UNIV) = UNIV
+Proof
+  rw[pred_setTheory.EXTENSION, pairTheory.FORALL_PROD,
+     source_mem_Sigma_iff]
+QED
+
 (* src/HOL/Product_Type.thy:1238 [Product_Type.product], a qualified
    definition standing for [A * B].  It is a constant there and
    [member_product] is proved by naming [product_def]; carrying the
@@ -6313,27 +6341,26 @@ Proof
 QED
 
 (* src/HOL/Product_Type.thy:1223 and :1229 @ f7e02b7e: inj_on_apfst and
-   inj_on_apsnd, both [simp].  [inj_on] is inlined as INJ into the
-   universe and [apfst]/[apsnd] as the functions they are. *)
+   inj_on_apsnd, both [simp].  [apfst]/[apsnd] are inlined as the
+   functions they are, and [A \<times> B] is [Sigma A (%_. B)], as the
+   translation writes it. *)
 Theorem source_inj_on_apfst:
   !function domain.
-    INJ (\pair. (function (FST pair), SND pair))
-      (domain CROSS UNIV) UNIV <=>
-    INJ function domain UNIV
+    source_inj_on (\pair. (function (FST pair), SND pair))
+      (source_Sigma domain (\first. UNIV)) <=>
+    source_inj_on function domain
 Proof
-  rw[pred_setTheory.INJ_DEF, pairTheory.FORALL_PROD,
-     pred_setTheory.IN_CROSS]
+  rw[source_inj_on_def, pairTheory.FORALL_PROD, source_mem_Sigma_iff]
   >> metis_tac[]
 QED
 
 Theorem source_inj_on_apsnd:
   !function domain.
-    INJ (\pair. (FST pair, function (SND pair)))
-      (UNIV CROSS domain) UNIV <=>
-    INJ function domain UNIV
+    source_inj_on (\pair. (FST pair, function (SND pair)))
+      (source_Sigma UNIV (\first. domain)) <=>
+    source_inj_on function domain
 Proof
-  rw[pred_setTheory.INJ_DEF, pairTheory.FORALL_PROD,
-     pred_setTheory.IN_CROSS]
+  rw[source_inj_on_def, pairTheory.FORALL_PROD, source_mem_Sigma_iff]
   >> metis_tac[]
 QED
 
@@ -6482,60 +6509,51 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/List.thy: map_inj_on and map_injective. *)
+(* src/HOL/List.thy:1156 and 1170 @ f7e02b7e: map_inj_on and
+   map_injective. *)
 Theorem source_map_inj_on:
   !function xs ys.
     MAP function xs = MAP function ys ==>
-    INJ function (LIST_TO_SET xs UNION LIST_TO_SET ys) UNIV ==>
+    source_inj_on function (LIST_TO_SET xs UNION LIST_TO_SET ys) ==>
     xs = ys
 Proof
-  metis_tac[listTheory.INJ_MAP_EQ]
-QED
-
-(* The corpus's two spellings of Isabelle's [inj_on]: the generated
-   goals write [INJ _ _ UNIV], the hand-written ones the translated
-   constant. *)
-Theorem source_inj_on_INJ:
-  !function source.
-    source_inj_on function source <=> INJ function source UNIV
-Proof
-  rw[source_inj_on_def, pred_setTheory.INJ_DEF]
-  >> metis_tac[]
+  rpt strip_tac
+  >> irule listTheory.INJ_MAP_EQ
+  >> qexists_tac `function`
+  >> rw[pred_setTheory.INJ_DEF]
+  >> fs[source_inj_on_def]
 QED
 
 Theorem source_map_injective:
   !function xs ys.
     MAP function xs = MAP function ys ==>
-    INJ function UNIV UNIV ==>
+    source_inj_on function UNIV ==>
     xs = ys
 Proof
-  metis_tac[listTheory.INJ_MAP_EQ,
-            pred_setTheory.INJ_SUBSET_UNIV]
+  rpt strip_tac
+  >> irule source_map_inj_on
+  >> fs[source_inj_on_def]
+  >> metis_tac[]
 QED
 
-(* src/HOL/List.thy: inj_mapI and inj_mapD. *)
+(* src/HOL/List.thy:1177 and 1180 @ f7e02b7e: inj_mapI and inj_mapD. *)
 Theorem source_inj_mapI:
   !function.
-    INJ function UNIV UNIV ==>
-    INJ (MAP function) UNIV UNIV
+    source_inj_on function UNIV ==>
+    source_inj_on (MAP function) UNIV
 Proof
-  rpt gen_tac
-  >> strip_tac
-  >> simp[pred_setTheory.INJ_DEF]
-  >> rpt strip_tac
-  >> match_mp_tac (Q.SPEC `function` listTheory.INJ_MAP_EQ)
-  >> conj_tac
-  >- (irule pred_setTheory.INJ_SUBSET_UNIV
-      >> FIRST_ASSUM ACCEPT_TAC)
-  >> FIRST_ASSUM ACCEPT_TAC
+  rw[source_inj_on_def]
+  >> irule source_map_injective
+  >> qexists_tac `function`
+  >> rw[source_inj_on_def]
 QED
 
 Theorem source_inj_mapD:
   !function.
-    INJ (MAP function) UNIV UNIV ==>
-    INJ function UNIV UNIV
+    source_inj_on (MAP function) UNIV ==>
+    source_inj_on function UNIV
 Proof
-  simp[pred_setTheory.INJ_DEF]
+  simp[source_inj_on_def]
   >> rpt strip_tac
   >> rename [`function left = function right`]
   >> qpat_x_assum
@@ -6544,7 +6562,7 @@ Proof
   >> simp[]
 QED
 
-(* src/HOL/Set.thy: inj_onI and inj_onD. *)
+(* src/HOL/Fun.thy:218 and 228 @ f7e02b7e: inj_onI and inj_onD. *)
 Theorem source_inj_onI:
   !function source.
     (!left right.
@@ -6552,20 +6570,20 @@ Theorem source_inj_onI:
        right IN source ==>
        function left = function right ==>
        left = right) ==>
-    INJ function source UNIV
+    source_inj_on function source
 Proof
-  simp[pred_setTheory.INJ_DEF]
+  simp[source_inj_on_def]
 QED
 
 Theorem source_inj_onD:
   !function source left right.
-    INJ function source UNIV ==>
+    source_inj_on function source ==>
     left IN source ==>
     right IN source ==>
     function left = function right ==>
     left = right
 Proof
-  metis_tac[pred_setTheory.INJ_DEF]
+  metis_tac[source_inj_on_def]
 QED
 
 (* src/HOL/List.thy: Cons_eq_append_conv. *)

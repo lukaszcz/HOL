@@ -65,7 +65,8 @@ val goals =
          EL (SUC index MOD LENGTH xs) xs``,
    entry "list_L5325_bij_rotate1" 5325
      "using bijI inj_rotate1 surj_rotate1 by blast"
-     ``BIJ parityTranslation$source_rotate1 UNIV UNIV``]
+     ``parityTranslation$source_bij_betw parityTranslation$source_rotate1
+         UNIV UNIV``]
 
 val shortfalls : benchLib.shortfall list = []
 

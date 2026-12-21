@@ -68,20 +68,6 @@ fun bundle builds () = Theorems (List.concat (map resolved builds))
 (* One lemma in each of the corpus's spellings of a constant. *)
 fun spellings builds () = Spellings (map resolved builds)
 
-(* The lemma in the corpus's other spelling of a constant: [equation]
-   states the other spelling equal to the one the lemma uses, and the
-   lemma is rewritten into it. *)
-fun respelled equation build () =
-  let
-    val respell =
-      Rewrite.PURE_REWRITE_RULE
-        (map (Conv.GSYM o #theorem) (resolved equation))
-  in
-    Theorems
-      (map (fn {name, theorem} => {name = name, theorem = respell theorem})
-        (resolved build))
-  end
-
 fun symmetric build () =
   Theorems
     (map (fn {name, theorem} =>
@@ -529,14 +515,8 @@ val table : (string * (unit -> resolution)) list =
    translated "source_hd_append"),
   ("tl_append",
    translated "source_tl_append"),
-  (* The corpus spells Isabelle's one [inj_on] two ways, as
-     [INJ _ _ UNIV] and as [source_inj_on], and a goal is given the
-     lemma in the one it uses. *)
   ("map_inj_on",
-   spellings
-     [translated "source_map_inj_on",
-      respelled (translated "source_inj_on_INJ")
-        (translated "source_map_inj_on")]),
+   translated "source_map_inj_on"),
   ("map_injective",
    translated "source_map_injective"),
   ("inj_mapD",
@@ -1060,9 +1040,6 @@ val table : (string * (unit -> resolution)) list =
      (library "option" "FORALL_OPTION")),
   ("list_eq_iff_nth_eq",
    library "list" "LIST_EQ_REWRITE"),
-  (* [bijI] is an introduction rule; HOL4 has its content as the
-     definition of [BIJ], an equivalence the claset cannot take as
-     one. *)
   ("bijI",
    translated "source_bijI"),
   ("inj_rotate1",
@@ -1106,7 +1083,7 @@ val table : (string * (unit -> resolution)) list =
   ("append_eq_append_conv2",
    library "list" "APPEND_EQ_APPEND"),
   ("bij_def",
-   library "pred_set" "BIJ_DEF"),
+   translated "source_bij_def"),
   ("bot_fun_def",
    library "pred_set" "EMPTY_DEF"),
   ("butlast_append",
