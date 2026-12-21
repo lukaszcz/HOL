@@ -616,22 +616,39 @@ fun collect_decls byconcl =
 
 fun ordered_decls byconcl = Listsort.sort decl_order (collect_decls byconcl)
 
+fun derived_keys (decl : decl) =
+  let
+    val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped)} =
+      #info decl
+  in
+    Lib.op_mk_set aconv
+      (map concl (plain :: duplicate ::
+         List.mapPartial Lib.I [swapped, dup_swapped]))
+  end
+
 fun derived_decls ordered =
   let
     fun add (decl : decl, table) =
-      let
-        val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped)} =
-          #info decl
-        val keys = Lib.op_mk_set aconv
-          (map concl (plain :: duplicate ::
-             List.mapPartial Lib.I [swapped, dup_swapped]))
-      in
-        List.foldl
-          (fn (key, index) => Termtab.map_default (key, []) (cons decl) index)
-          table keys
-      end
+      List.foldl
+        (fn (key, index) => Termtab.map_default (key, []) (cons decl) index)
+        table (derived_keys decl)
   in
     List.foldr add Termtab.empty ordered
+  end
+
+(* One declaration more in a derived index, each of its lists kept in
+   [decl_order]. *)
+fun extend_derived decl table =
+  let
+    fun insert [] = [decl]
+      | insert (all as old :: rest) =
+          (case decl_order (decl, old) of
+               GREATER => old :: insert rest
+             | _ => decl :: all)
+  in
+    List.foldl
+      (fn (key, index) => Termtab.map_default (key, []) insert index)
+      table (derived_keys decl)
   end
 
 datatype decls =
@@ -648,6 +665,17 @@ fun make_decls next byconcl byname =
     Decls {next = next, byconcl = byconcl, byname = byname, ordered = ordered,
            derived = delay (fn () => derived_decls (force ordered))}
   end
+
+(* A claset one declaration larger than one already searched with -- the
+   invocation-scoped rules on an ambient claset -- shares that claset's
+   derived index rather than rebuilding it over every declaration.  The
+   declaration's index is fresh, so it ties with none in [decl_order]. *)
+fun extended_decls next byconcl byname decl
+      (Decls {derived = parent, ...}) =
+  Decls {next = next, byconcl = byconcl, byname = byname,
+         ordered = Portable.HOLSusp.delay (fn () => ordered_decls byconcl),
+         derived = Portable.HOLSusp.delay (fn () =>
+           extend_derived decl (Portable.HOLSusp.force parent))}
 
 val empty_decls =
   make_decls ~1 Termtab.empty Symtab.empty
@@ -738,8 +766,9 @@ fun extend_decl_gen {derived} (decl : decl)
            orig = #orig decl}
       in
         (SOME decl',
-         make_decls (next - 1) (Termtab.update (key, decl' :: old) byconcl)
-           (Symtab.update (#name decl', decl') byname))
+         extended_decls (next - 1)
+           (Termtab.update (key, decl' :: old) byconcl)
+           (Symtab.update (#name decl', decl') byname) decl' decls)
       end
   end
 
