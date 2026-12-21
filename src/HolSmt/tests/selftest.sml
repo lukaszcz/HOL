@@ -5436,6 +5436,20 @@ val _ = block (fn () =>
     List.app (fn input => run_test (fn () => homogeneous input))
       [("Native bag and ordinary function equality",
         native @ [``FINITE_BAG (c:int -> num)``, ``(b:int -> num) = c``,ordinary]),
+       ("Singleton bag sequences", [guard,
+          ``[BAG_INSERT (x:int) EMPTY_BAG] =
+             [BAG_INSERT (y:int) EMPTY_BAG]``]),
+       ("Homogeneous bag sequence operations", [guard,
+          ``[BAG_INSERT (x:int) EMPTY_BAG; BAG_INSERT y EMPTY_BAG] =
+             [BAG_INSERT x EMPTY_BAG] ++ [BAG_INSERT y EMPTY_BAG]``,
+          ``&(LENGTH [BAG_INSERT (x:int) EMPTY_BAG]) = (1:int)``,
+          ``REVERSE [BAG_INSERT (x:int) EMPTY_BAG] =
+             [BAG_INSERT x EMPTY_BAG]``]),
+       ("Bag literal equality seeds lexical LET", [guard,
+          ``FINITE_BAG (b:bool -> num)``, ``BAG_IN (x:bool) b``,
+          ``(let k = (f:bool -> num) in
+               if k = (\z. if z = x then 2:num else 0)
+               then 3:num else 0) = n``]),
        ("Separate homogeneous conditional sorts",
         native @ [ordinary,
           ``(P:(int -> num) -> bool)
@@ -5458,7 +5472,13 @@ val _ = block (fn () =>
            ``(Q:(int -> bool) -> bool)
                ((collection_function:(int -> num) -> int -> bool) b)``])];
     List.app (fn input => run_test (fn () => mismatch input))
-      [("Native bag literal in mixed conditional", native @ [ordinary],
+      [("Mixed bag and ordinary sequence elements", [guard],
+        ``[BAG_INSERT (1:int) EMPTY_BAG; (f:int -> num)] =
+           [BAG_INSERT 2 EMPTY_BAG; g]``),
+       ("Mixed bag and ordinary sequence append", [guard],
+        ``[BAG_INSERT (1:int) EMPTY_BAG] ++ [(f:int -> num)] =
+           [BAG_INSERT 2 EMPTY_BAG] ++ [g]``),
+       ("Native bag literal in mixed conditional", native @ [ordinary],
         ``(P:(int -> num) -> bool)
           (if p then (\k:int. if k = 1 then 2:num else 0) else f)``),
        ("Native bag literal in mixed datatype case", native @ [ordinary],

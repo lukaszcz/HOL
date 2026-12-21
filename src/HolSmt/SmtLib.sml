@@ -1583,15 +1583,28 @@ local
         (Lib.total dest_parsed_bag_literal tm)
     else NONE
 
+  (* The abstraction in a lexical LET is binding syntax. Walk its actual
+     body, even when the abstraction itself looks like a parsed literal. *)
+  fun collection_let_children tm =
+    if boolSyntax.is_let tm then
+      Option.map (fn (bindings,body) => body :: List.map Lib.snd bindings)
+        (Lib.total dest_carrier_let tm)
+    else NONE
+
   fun collection_abstraction_children dialect tm =
     let val body = Term.body tm in
       Option.getOpt (parsed_bag_literal_children dialect tm, [body])
     end
 
+  fun collection_special_children dialect tm =
+    case if dialect = Standard27 then collection_let_children tm else NONE of
+      SOME children => children
+    | NONE => collection_abstraction_children dialect tm
+
   fun set_marker_operations dialect :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
-     abstraction_children = collection_abstraction_children dialect,
+     special_children = collection_special_children dialect,
      dest_comb = Term.dest_comb,
      condition = Lib.total boolSyntax.dest_cond,
      bindings = fn tm => #1 (dest_carrier_let tm),
@@ -1790,7 +1803,7 @@ local
   fun bag_marker_operations dialect literal_result :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
-     abstraction_children = collection_abstraction_children dialect,
+     special_children = collection_special_children dialect,
      dest_comb = Term.dest_comb,
      condition = Lib.total boolSyntax.dest_cond,
      bindings = fn tm => #1 (dest_carrier_let tm),
@@ -2300,13 +2313,9 @@ local
             (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm) terms
         then
           let
-            (* A LET's abstraction is binding syntax, even when its body
-               has the shape of a parsed bag literal. Walk the actual body. *)
             fun walk (tm, acc) =
-              tm :: (case if boolSyntax.is_let tm then
-                        Lib.total dest_carrier_let tm else NONE of
-                SOME (bindings,body) =>
-                  List.foldr walk (walk (body,acc)) (List.map Lib.snd bindings)
+              tm :: (case collection_let_children tm of
+                SOME children => List.foldr walk acc children
               | NONE =>
                   if Term.is_comb tm then
                     let val (rator,rand) = Term.dest_comb tm
@@ -5871,12 +5880,41 @@ local
                 [element, accumulator] (carrier_list_mk_abs (rest, body))
           | _ =>
               translate (acc, (bounds, function))
+        fun cvc5_sequence name names =
+          case names of
+            first :: _ =>
+              let
+                val element = collection_element name "Seq" first
+                val seq = sort_of first
+                fun emit domains range =
+                  (match_args domains names; rendered range name names)
+              in
+                case name of
+                  "seq.++" => emit [seq,seq] seq
+                | "seq.len" => emit [seq] int_sort
+                | "seq.rev" => emit [seq] seq
+                | "seq.prefixof" => emit [seq,seq] bool_sort
+                | "seq.suffixof" => emit [seq,seq] bool_sort
+                | "seq.contains" => emit [seq,seq] bool_sort
+                | "seq.nth" => emit [seq,int_sort] element
+                | "seq.at" => emit [seq,int_sort] seq
+                | "seq.extract" => emit [seq,int_sort,int_sort] seq
+                | "seq.indexof" => emit [seq,seq,int_sort] int_sort
+                | "seq.replace" => emit [seq,seq,seq] seq
+                | "seq.replace_all" => emit [seq,seq,seq] seq
+                | "seq.update" => emit [seq,int_sort,seq] seq
+                | _ => sort_error ("unsupported sequence operator " ^ name)
+              end
+          | [] => sort_error "missing sequence operand"
         fun emit name args =
-          let val (acc, (decls, names)) = translate_args args
-              val _ = check_static_arguments acc args names
-          in (acc, (decls, rendered
-            (if name = "seq.len" then int_sort else static_result acc tm)
-            name names)) end
+          let
+            val (acc, (decls, names)) = translate_args args
+            val result = if cvc5_collections () then
+                cvc5_sequence name names
+              else rendered
+                (if name = "seq.len" then int_sort else static_result acc tm)
+                name names
+          in (acc, (decls, result)) end
         (* Z3's indexed operators expect a multi-domain array. HOL callbacks
            can be curried values, so eta-expand whichever arguments do not
            already have an explicit binder. *)
@@ -5962,16 +6000,24 @@ local
              else if carrier_same_const rator seq_cons_tm then
                (case rands of
                   [element, tail] =>
-                    let val (acc, (decls, names)) = translate_args rands
-                        val _ = check_static_arguments acc rands names
-                    in case names of [element_name, tail_name] =>
-                        if carrier_is_nil tail then
-                          (acc, (decls, rendered (Sort ("Seq",[sort_of element_name])) "seq.unit" [element_name]))
-                        else
-                          (acc, (decls, rendered (sort_of tail_name) "seq.++"
-                            [rendered (Sort ("Seq",[sort_of element_name])) "seq.unit" [element_name], tail_name]))
-                    | _ => raise ERR "native_sequence_builtin"
-                        "wrong cons arity"
+                    let
+                      val (acc, (decls, element_name)) =
+                        translate (acc, (bounds, element))
+                      val seq = Sort ("Seq",[sort_of element_name])
+                      val unit = rendered seq "seq.unit" [element_name]
+                    in
+                      if carrier_is_nil tail andalso cvc5_collections () then
+                        (acc, (decls, unit))
+                      else
+                        let
+                          val (acc, (tail_decls, tail_name)) =
+                            translate (acc, (bounds, tail))
+                          val _ = require "incompatible seq.cons tail sort"
+                            seq (sort_of tail_name)
+                          val result = if carrier_is_nil tail then unit
+                            else rendered (sort_of tail_name) "seq.++"
+                              [unit, tail_name]
+                        in (acc, (decls @ tail_decls, result)) end
                     end
                 | _ => raise ERR "native_sequence_builtin" "wrong cons arity")
              else if carrier_same_const rator seq_reverse_tm then emit

@@ -7,7 +7,7 @@ struct
 
   type 'term operations =
     {strip_comb : 'term -> 'term * 'term list,
-     abstraction_children : 'term -> 'term list,
+     special_children : 'term -> 'term list,
      dest_comb : 'term -> 'term * 'term,
      condition : 'term -> ('term * 'term * 'term) option,
      bindings : 'term -> ('term * 'term) list,
@@ -88,7 +88,7 @@ struct
           val (rator, rands) = (#strip_comb operations) term
           val terms =
             (List.foldl (fn (child, acc) => walk child acc) terms
-               ((#abstraction_children operations) term)
+               ((#special_children operations) term)
              handle primary => if is_syntax_error primary then
                List.foldl (fn (arg, acc) => walk arg acc) terms rands
              else raise primary)

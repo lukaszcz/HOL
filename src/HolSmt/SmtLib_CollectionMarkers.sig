@@ -9,7 +9,7 @@ sig
 
   type 'term operations =
     {strip_comb : 'term -> 'term * 'term list,
-     abstraction_children : 'term -> 'term list,
+     special_children : 'term -> 'term list,
      dest_comb : 'term -> 'term * 'term,
      condition : 'term -> ('term * 'term * 'term) option,
      bindings : 'term -> ('term * 'term) list,
