@@ -45,26 +45,6 @@ fun classified_on date classification note ids =
 
 val classified = classified_on "2026-08-28"
 
-(* src/HOL/List.thy:6453 @ f7e02b7e.  Isabelle's unification
-   discharges [sorted_iff_nth_mono]'s [linorder] constraint at [nat]
-   (instance at Nat.thy:388), and its simp then discharges [nth_map]'s
-   condition [length T - Suc i < length T] by linear arithmetic over the
-   atom [length T]: [diff_less] (Nat.thy:2122) is conditional, so the
-   atom survives it.  HOL4's SUB_RIGHT_LESS rewrites the condition
-   unconditionally to [0 < length T], which the [iff] reading makes
-   [T <> []].  Past that, the cited CARD_SUBSET nests its second
-   quantifier under the first premise, and the claset takes the nested
-   statement for the rule's conclusion where [card_mono]
-   (Finite_Set.thy:1798) has two premises. *)
-val transpose_column_lengths =
-  classified_on "2026-12-20" "transpose column lengths"
-    ("the cited [source_sorted_iff_nth_mono] applies through the "
-     ^ "ambient [nat] instance of [linorder], and the residual "
-     ^ "compares two entries of [MAP LENGTH T] whose EL_MAP condition "
-     ^ "HOL4's SUB_RIGHT_LESS and the [iff] reading of [0 < LENGTH T] "
-     ^ "have turned into [T <> []]")
-    ["list_L6453_sorted_transpose"]
-
 (* src/HOL/List.thy:6669 @ f7e02b7e.  The method's one fact,
    [fold_insort_key.remove], is translated and the locale's simp facts
    are ambient.  Checked 2026-12-20: the [A ~= {}] direction closes, the
@@ -145,7 +125,6 @@ val restatements =
       ^ "as unrepresented, so nothing is withheld")]
 
 val execution : benchLib.shortfall list =
-  transpose_column_lengths @
   emptiness_as_a_membership @
   the_minimums_simp_facts @
   restatements
