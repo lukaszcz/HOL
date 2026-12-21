@@ -73,7 +73,26 @@ Theorem EVERY_APPEND_AUTO[iff] = listTheory.EVERY_APPEND
    list_L2545, L2585, L3093, L3116, L4637 and L8044 are lost: their
    cited HOL4 facts (EVERY2_EVERY and the walk lemmas) leave EVERY where
    the source has the quantifier. *)
-Theorem EVERY_MEM_AUTO[iff] = listTheory.EVERY_MEM
+Theorem EVERY_MEM_AUTO[simp] = listTheory.EVERY_MEM
+
+(* Its classical views, the elimination safe and the introduction not.
+   Isabelle has no classical rule for the reading; a safe introduction
+   would be tried first on every EVERY goal, its one premise ahead of the
+   two of EVERY_CONS_AUTO's and EVERY_APPEND_AUTO's, and would leave
+   [MEM e (x :: l)] or [MEM e (l ++ m)] where lists.Cons and
+   append_in_lists(p)_conv (src/HOL/List.thy:6918,6951,6954 @ f7e02b7e)
+   close at once. *)
+Theorem EVERY_MEM_D_AUTO[sdest]:
+  !P l. EVERY P l ==> !e. MEM e l ==> P e
+Proof
+  rw [listTheory.EVERY_MEM]
+QED
+
+Theorem EVERY_MEM_I_AUTO[intro]:
+  !P l. (!e. MEM e l ==> P e) ==> EVERY P l
+Proof
+  rw [listTheory.EVERY_MEM]
+QED
 
 (* src/HOL/List.thy:1378 @ f7e02b7e.  [set_filter], simp, reads a membership in
    a filtered list as the membership in the list and then the predicate;
@@ -94,8 +113,13 @@ QED
    a list no item is a member of as the empty list, which is then
    substituted.  The seeds read a set's emptiness the other way, as
    memberships (SET_EQ_EMPTY_AUTO), so the set law is not declared; the
-   list's reading is, stated on MEM, which is where a list's set ends. *)
-Theorem NO_MEMBER_NIL_AUTO[simp]:
+   list's reading is, stated on MEM, which is where a list's set ends.
+   It is [iff] so that the classical engines take the same last step: a
+   hypothesis [set l = {}] that SET_EQ_EMPTY_D_AUTO reads as memberships
+   before LIST_TO_SET_EQ_EMPTY_AUTO's view is reached still comes to
+   [l = []], whichever of the two equal-weight eliminations a context
+   orders first. *)
+Theorem NO_MEMBER_NIL_AUTO[iff]:
   !l. (!x. ~MEM x l) <=> l = []
 Proof
   Cases >> simp [] >> metis_tac []
@@ -656,6 +680,36 @@ QED
 
 (* src/HOL/List.thy:1347 @ f7e02b7e. *)
 Theorem FINITE_LIST_TO_SET_AUTO[iff] = listTheory.FINITE_LIST_TO_SET
+
+(* src/HOL/List.thy:1362,1365 @ f7e02b7e.  [set_empty] and [set_empty2]
+   are iff there, one equation each.  HOL4 states the two as the one
+   conjunction LIST_TO_SET_EQ_EMPTY, of which [iff] would make a single
+   introduction of the whole conjunction and no view of either
+   equation, so each is declared on its own. *)
+Theorem LIST_TO_SET_EQ_EMPTY_AUTO[iff] =
+  GEN_ALL (CONJUNCT1 listTheory.LIST_TO_SET_EQ_EMPTY)
+
+Theorem EMPTY_EQ_LIST_TO_SET_AUTO[iff] =
+  GEN_ALL (CONJUNCT2 listTheory.LIST_TO_SET_EQ_EMPTY)
+
+(* The set of the empty list, simp in Isabelle through the list
+   datatype's [set_simps], as a rule with no premise: it closes
+   [set [] = {}] ahead of the one-premise introductions.  Through
+   SET_EQ_EMPTY_I_AUTO the goal would become a membership in the empty
+   list, which no rule takes apart: an elimination of it would let every
+   membership in an unknown set be closed by choosing the set empty, and
+   list_L4707 and L4781 then fail. *)
+Theorem LIST_TO_SET_NIL_AUTO[sintro]:
+  set [] = {}
+Proof
+  rw []
+QED
+
+Theorem EMPTY_EQ_LIST_TO_SET_NIL_AUTO[sintro]:
+  {} = set []
+Proof
+  rw []
+QED
 
 (* src/HOL/List.thy:6917-6921 @ f7e02b7e.  [lists.Nil] and [lists.Cons]
    are intro!, [listsE] and [listspE] elim!: the classical views of the

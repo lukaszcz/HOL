@@ -2173,7 +2173,10 @@ val _ =
        List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
          seed_audit_simp_goals)
 
-(* The same audit of List.thy's declarations about sets of lists. *)
+(* The same audit of List.thy's declarations about sets of lists.  The
+   last five are set_empty, set_empty2, lists.Cons, append_in_lists_conv
+   and append_in_listsp_conv (src/HOL/List.thy:1362,1365,6918,6951,6954
+   @ f7e02b7e), the last with its predicate an application. *)
 val seed_audit_list_classical_goals : Abbrev.goal list =
   [([], ``INJ (REVERSE : 'a list -> 'a list) seed_audit_s UNIV``),
    ([], ``FINITE (set (seed_audit_l : 'a list))``),
@@ -2184,7 +2187,20 @@ val seed_audit_list_classical_goals : Abbrev.goal list =
    ([], ``WF (seed_audit_r : 'a -> 'a -> bool) ==>
           WF (SHORTLEX seed_audit_r)``),
    ([], ``LIST_REL (RTC (seed_audit_r : 'a -> 'a -> bool)) seed_audit_l
-            seed_audit_l``)]
+            seed_audit_l``),
+   ([], ``set (seed_audit_l : 'a list) = {} <=> seed_audit_l = []``),
+   ([], ``{} = set (seed_audit_l : 'a list) <=> seed_audit_l = []``),
+   ([], ``(seed_audit_x : 'a) IN seed_audit_s /\
+          EVERY (\y. y IN seed_audit_s) seed_audit_l ==>
+          EVERY (\y. y IN seed_audit_s) (seed_audit_x :: seed_audit_l)``),
+   ([], ``EVERY (\y. (y : 'a) IN seed_audit_s)
+            (seed_audit_l ++ seed_audit_m) <=>
+          EVERY (\y. y IN seed_audit_s) seed_audit_l /\
+          EVERY (\y. y IN seed_audit_s) seed_audit_m``),
+   ([], ``EVERY (\y. (seed_audit_q : 'a -> 'b -> bool) y seed_audit_z)
+            (seed_audit_l ++ seed_audit_m) <=>
+          EVERY (\y. seed_audit_q y seed_audit_z) seed_audit_l /\
+          EVERY (\y. seed_audit_q y seed_audit_z) seed_audit_m``)]
 
 val seed_audit_list_simp_goals : Abbrev.goal list =
   [([], ``~MEM (seed_audit_x : 'a) seed_audit_l ==>
