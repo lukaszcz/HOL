@@ -4420,6 +4420,11 @@ val _ = block (fn () =>
     let
       val finite = ``FINITE (s : int -> bool)``
       val finite_bag = ``FINITE_BAG (m : int -> num)``
+      val finite_sets = finite ::
+        [``FINITE (t1 : int -> bool)``, ``FINITE (t2 : int -> bool)``,
+         ``FINITE (t3 : int -> bool)``, ``FINITE (t4 : int -> bool)``,
+         ``FINITE (t5 : int -> bool)``, ``FINITE (t6 : int -> bool)``,
+         ``FINITE (t7 : int -> bool)``]
       fun check (label, asms, goal) =
         let
           val _ = testutils.tprint ("CPC opaque image: " ^ label)
@@ -4449,6 +4454,18 @@ val _ = block (fn () =>
           ``!k j : int.
              str_inj (if FINITE_BAG (BAG_INSERT k m) then a else b) = z ==>
              str_inj (if FINITE_BAG (BAG_INSERT j m) then a else b) = z``),
+         ("nested set differences in a string image", finite_sets,
+          ``!k : int.
+             (smtstr_concat
+               (str_inj
+                 (if FINITE (k INSERT (s DIFF t1 DIFF t2 DIFF t3 DIFF
+                                       t4 DIFF t5 DIFF t6 DIFF t7))
+                  then a else b))
+               (SmtStr []) =
+              str_inj
+                (if FINITE (k INSERT (s DIFF t1 DIFF t2 DIFF t3 DIFF
+                                      t4 DIFF t5 DIFF t6 DIFF t7))
+                 then a else b))``),
          ("symbolic string condition", [],
           ``smtstr_concat (str_inj (if p then a else b)) (SmtStr []) =
             str_inj (if p then a else b)``)]

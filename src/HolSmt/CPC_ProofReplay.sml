@@ -24303,42 +24303,58 @@ local
                boolTheory.COND_EXPAND] subset
           in rule checked end
     in
-      Drule.EQT_INTRO
-        (if is_finite_bag tm then
-           let
-             val conversion = Conv.REWR_CONV
-               (Conv.GSYM bagTheory.FINITE_SET_OF_BAG) tm
-             val set = pred_setSyntax.dest_finite
-               (boolSyntax.rhs (Thm.concl conversion))
-           in
-             Thm.EQ_MP (Thm.SYM conversion) (bag_support (Term.rand tm) set)
-           end
-         else finite_univ (pred_setSyntax.dest_finite tm))
+      if is_finite_bag tm then
+        let
+          val conversion = Conv.REWR_CONV
+            (Conv.GSYM bagTheory.FINITE_SET_OF_BAG) tm
+          val set = pred_setSyntax.dest_finite
+            (boolSyntax.rhs (Thm.concl conversion))
+        in
+          Thm.EQ_MP (Thm.SYM conversion) (bag_support (Term.rand tm) set)
+        end
+      else finite_univ (pred_setSyntax.dest_finite tm)
     end
+
+  (* Each rule asks only about immediate collection operands. Instantiating
+     the rule directly avoids the simplifier's conditional rewrite depth. *)
+  val finite_collection_rules = Susp.delay (fn () =>
+    let
+      val facts = [pred_setTheory.FINITE_EMPTY, bagTheory.FINITE_EMPTY_BAG]
+      val implications =
+        [pred_setTheory.FINITE_INTER, pred_setTheory.FINITE_DIFF,
+         bagTheory.FINITE_BAG_INSERT, bagTheory.FINITE_BAG_DIFF,
+         bagTheory.BAG_INTER_FINITE]
+      val equivalences =
+        [pred_setTheory.FINITE_INSERT, pred_setTheory.FINITE_DELETE,
+         pred_setTheory.FINITE_UNION, bagTheory.FINITE_BAG_UNION,
+         bagTheory.FINITE_BAG_MERGE]
+      val from_operands = #2 o Thm.EQ_IMP_RULE o Drule.SPEC_ALL
+    in
+      List.map (Drule.PART_MATCH (Lib.snd o boolSyntax.strip_imp))
+        (List.concat (List.map Drule.IMP_CANON
+          (facts @ implications @ List.map from_operands equivalences)))
+    end)
 
   fun finite_image_canon asms =
     let
-      val set_pat = pred_setSyntax.mk_finite
-        (Term.mk_var ("s", pred_setSyntax.mk_set_type Type.alpha))
-      val bag_pat = Term.mk_comb (finite_bag_tm,
-        Term.mk_var ("b", bagSyntax.bag_ty))
-      val ss = simpLib.++ (boolSimps.bool_ss, simpLib.std_conv_ss
-        {name = "finite_collection_leaf", pats = [set_pat, bag_pat],
-         conv = finite_collection_leaf})
-      val facts = List.map Thm.ASSUME (List.filter is_finiteness asms)
-      val finite_conv = simpLib.SIMP_CONV ss
-        (facts @ [pred_setTheory.FINITE_EMPTY, pred_setTheory.FINITE_INSERT,
-         pred_setTheory.FINITE_DELETE, pred_setTheory.FINITE_UNION,
-         pred_setTheory.FINITE_INTER, pred_setTheory.FINITE_DIFF,
-         bagTheory.FINITE_BAG_THM, bagTheory.FINITE_BAG_UNION,
-         bagTheory.FINITE_BAG_DIFF, bagTheory.FINITE_BAG_MERGE,
-         bagTheory.BAG_INTER_FINITE])
+      val facts = HOLset.addList (Term.empty_tmset,
+        List.filter is_finiteness asms)
+      val rules = Susp.force finite_collection_rules
+      fun prove_finite tm =
+        if HOLset.member (facts, tm) then Thm.ASSUME tm
+        else
+          case Lib.total finite_collection_leaf tm of
+            SOME theorem => theorem
+          | NONE => Lib.tryfind (apply_rule tm) rules
+      and apply_rule tm select =
+        let
+          val instance = select tm
+          val (premises, _) = boolSyntax.strip_imp (Thm.concl instance)
+        in Drule.LIST_MP (List.map prove_finite premises) instance end
       fun proved_atom tm =
         if is_finiteness tm then
-          let val eq = finite_conv tm in
-            if Term.aconv boolSyntax.T (boolSyntax.rhs (Thm.concl eq)) then eq
-            else raise Conv.UNCHANGED
-          end
+          Drule.EQT_INTRO (prove_finite tm)
+          handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
         else raise Conv.UNCHANGED
       val canon =
         Conv.THENC (Conv.DEPTH_CONV proved_atom, SmtReplayCanon.cpc_canon_conv)
