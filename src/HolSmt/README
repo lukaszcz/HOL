@@ -97,7 +97,9 @@ it is outside the checked `Z3_TAC` trusted-code-base boundary.
 with `--proof-granularity=dsl-rewrite`; the CPC parser version-gates every
 rule and the replay engine reconstructs a HOL theorem before `CVC.sml` checks
 its hypotheses, conclusion, and oracle tags.  Set `HOL4_CVC_EXECUTABLE` to
-select cvc5.  CPC is the sole checked cvc5 replay format.
+select cvc5, or set it to the empty string to disable cvc5.  If unset,
+HolSmt tries `CVC5` and then `cvc5` on `PATH`.  CPC is the sole checked
+cvc5 replay format.
 CPC bit-vector extraction rewrites include distributing complement through
 a bounded slice (`bv-extract-not`), re-proved by HOL word decision.
 Array-encoded set assumptions are matched to their source context through
@@ -213,8 +215,9 @@ Supported Z3 proof dialect and tested anchors:
   Z3 4.x quantified          (check-sat-using smt)           v4 proof path
 
 Both checked rows use `proof=true pp.simplify_implies=false`.  The configured
-executable comes from `HOL4_Z3_EXECUTABLE` when set, then
-`Z3`, and otherwise `z3` on `PATH`.  Proof parse and replay diagnostics
+executable comes from `HOL4_Z3_EXECUTABLE` when set.  An empty value
+disables Z3.  If unset, HolSmt tries `Z3` and then `z3` on `PATH`.
+Proof parse and replay diagnostics
 include the discovered Z3 version and command stem.
 The checked-in proof corpus, local contract, and version verifier use the
 exact tested anchors 4.11.2, 4.12.4, 4.13.0, 4.14.1, and 4.15.3.  On all five,
