@@ -866,12 +866,15 @@ val ambient_citations :
 val crossing_citations :
     (term * comparison_statement) Symtab.table ref = ref Symtab.empty
 
-(* And for a class fact's instances at a goal's sort, which the goal's
-   every run hands the guard again: each is registered when
-   [class_instances] makes it, beside the other instances of the same
-   fact. *)
-val class_instance_citations :
-    (term * comparison_statement) list Symtab.table ref = ref Symtab.empty
+(* A class fact's instances, each made once at a sort by
+   [class_instances] and kept under the fact's name with the fact, the
+   premise it was made at and its reading: every goal fixing the same
+   premise is handed the same theorem, so what is prepared from it --
+   that reading, its rewrites in the simpset of its scope, its claset
+   half -- is prepared once for all of them. *)
+val class_instances_made :
+    (thm * term * named_thm * comparison_statement) list Symtab.table ref =
+  ref Symtab.empty
 
 (* What is derived from the ambient rows, one table for each kind of
    derivation; see [derived_once]. *)
@@ -904,10 +907,11 @@ fun argument_is_goal goal ({name, theorem} : named_thm) =
         | NONE => NONE
     val statement = Thm.concl theorem
     fun instance () =
-      Option.map #2
+      Option.map #4
         (List.find
-           (fn (made, _) => Portable.pointer_eq (made, statement))
-           (Symtab.lookup_list (!class_instance_citations) name))
+           (fn (_, _, made : named_thm, _) =>
+              Portable.pointer_eq (Thm.concl (#theorem made), statement))
+           (Symtab.lookup_list (!class_instances_made) name))
   in
     case registered ambient_citations of
         SOME citation => compare_with_goal goal citation
@@ -1675,9 +1679,11 @@ fun crossings entry args =
    simpset, go to the simpset the invocation starts from, prepared once
    per scope ([scope_simpset]); an [iff] row's rules, and a classical
    row and its crossing, go to the claset the invocation starts from
-   ([ambient_rule]).  A rewrite HOL4's simplifier cannot fire is left
-   out: in the simpset it would do nothing.  The method's own arguments
-   and the class facts declared at the goal's sort are handed to the
+   ([ambient_rule]).  A class fact's instance at the goal's sort is
+   such a row: made once for every goal fixing that premise
+   ([class_instances]), it is prepared with the scope's.  A rewrite
+   HOL4's simplifier cannot fire is left out: in the simpset it would
+   do nothing.  The method's own arguments are handed to the
    invocation.  The first result is the rewrites, in argument order;
    the second the arguments the invocation is handed, each with its
    origin. *)
@@ -2460,25 +2466,36 @@ fun fixed_class_premises goal =
 fun is_class_fact ({theorem, ...} : named_thm) =
   List.exists (fn fact => Portable.pointer_eq (fact, theorem)) (!class_facts)
 
-fun class_instances goal (entry as {name, theorem} : named_thm) =
+fun class_instance (entry as {name, theorem} : named_thm) premise =
+  case List.find
+         (fn (fact, made_at, _, _) =>
+            Portable.pointer_eq (fact, theorem) andalso
+            aconv made_at premise)
+         (Symtab.lookup_list (!class_instances_made) name) of
+      SOME (_, _, instance, _) => instance
+    | NONE =>
+        let
+          val instance =
+            Conv.BETA_RULE
+              (Drule.UNDISCH (Drule.ISPEC (Term.rand premise) theorem))
+          val made = {name = name, theorem = instance}
+        in
+          class_instances_made :=
+            Symtab.cons_list
+              (name,
+               (theorem, premise, made,
+                memoized_citation (Thm.concl instance)))
+              (!class_instances_made);
+          made
+        end
+
+fun class_instances goal (entry as {theorem, ...} : named_thm) =
   if is_class_fact entry then
     List.mapPartial
       (fn premise =>
         if Term.same_const (class_of theorem)
              (#1 (boolSyntax.strip_comb premise))
-        then
-          let
-            val instance =
-              Conv.BETA_RULE
-                (Drule.UNDISCH (Drule.ISPEC (Term.rand premise) theorem))
-            val statement = Thm.concl instance
-          in
-            class_instance_citations :=
-              Symtab.cons_list
-                (name, (statement, memoized_citation statement))
-                (!class_instance_citations);
-            SOME {name = name, theorem = instance}
-          end
+        then SOME (class_instance entry premise)
         else NONE)
       (fixed_class_premises goal)
   else [entry]

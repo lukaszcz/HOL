@@ -545,11 +545,11 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
 
        A class fact in it is declared at the goal's sort: at each class
        premise the goal states, whatever the goal is ([at_class_premises]),
-       as Isabelle declares it at the type the lemma fixes.  Each other
-       row is marked [Ambient], which is what the invocation reads to
-       install it where the method starts from; the class facts at the
-       goal's sort are handed to it, as the method's own arguments are.
-       Each argument here is paired with whether it is such a row. *)
+       as Isabelle declares it at the type the lemma fixes.  Each row,
+       and each instance of a class fact, is marked [Ambient], which is
+       what the invocation reads to install it where the method starts
+       from.  Each argument here is paired with whether it is such a
+       row. *)
     val in_scope =
       List.concat
         (map
@@ -557,7 +557,7 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
              case benchLib.named_theorem row of
                  SOME named =>
                    if benchLib.is_class_fact named then
-                     map (fn instance => (false, instance))
+                     map (fn instance => (true, instance))
                        (benchLib.at_class_premises goal [row])
                    else [(true, row)]
                | NONE => [(true, row)])
