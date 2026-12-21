@@ -3339,6 +3339,7 @@ in
     let
       val cmp = ``(j:int) < &(smt_range_int k)``
       val finite = ``FINITE (s:int -> bool)``
+      val complement = ``(x:int) IN COMPL (s:int -> bool)``
       val bag = ``BAG_IN (x:int) smt_range_bag_array``
       val hidden = ``smt_range_num (smt_range_bag_array (x:int))``
       val string_image = ``str_inj (if (i:int) < &^hidden then a else b)``
@@ -3354,7 +3355,7 @@ in
          ([``^string_image = (u:smtstr)``], [``^string_image = (u:smtstr)``]),
          ([``smtfp_is_nan ^float_image``], [``smtfp_is_nan ^float_image``]),
          ([bag, finite, folded], [folded, bag, finite])]
-      fun check (configured, simp, translate) =
+      fun check (configured, simp, translate, expected_membership) =
         if not configured then () else
         let
           fun excluded (assumptions, expected) =
@@ -3369,7 +3370,8 @@ in
           val word = ``(j:int) < &(w2n (w:word8))``
           val (prepared as (asms, concl), _) =
             SolverSpec.simplify simp ([], word)
-          val () = List.app excluded controls
+          val () = List.app excluded
+            (([complement], [expected_membership]) :: controls)
         in
           if Term.aconv concl word andalso
              Library.term_entangles_num_and_word concl andalso
@@ -3380,9 +3382,10 @@ in
     in
       check (Z3.is_configured (), SmtLib.SIMP_TAC true,
              Z3.goal_to_SmtLib_translation_for_version
-               (Z3.configured_version ()));
+               (Z3.configured_version ()), complement);
       check (CVC.is_configured (), SmtLib.CVC_SIMP_TAC true,
-             CVC.goal_to_SmtLib_translation);
+             CVC.goal_to_SmtLib_translation,
+             ``~((x:int) IN (s:int -> bool))``);
       testutils.OK ()
     end)
   val _ = block (fn () => List.app run_oracle [z3o, cvco])

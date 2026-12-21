@@ -10424,6 +10424,7 @@ end
         type_is_binary_ieee_float ty orelse
         Option.isSome (seq_reglan_element ty)
       fun special_atom tm =
+        same_const pred_setSyntax.in_tm tm orelse
         (case Lib.total Term.dest_thy_const tm of
            SOME {Thy,...} => List.exists (fn name => Thy = name)
              ["pred_set", "bag", "list", "string",
