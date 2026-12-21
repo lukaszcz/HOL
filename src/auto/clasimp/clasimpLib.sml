@@ -3862,7 +3862,10 @@ fun working_simpset_of ss =
    [derive] is applied to that as well, so an invocation over a derived
    simpset finds its base by that, with no replay of its history.  The
    first derivation keeps the replay: stripping [ss] and deriving from it
-   costs a single simpset more than replaying it. *)
+   costs a single simpset more than replaying it.  [derive] reaches the
+   stripped simpset only when an invocation first forces the base, so
+   one that fails there falls back to the replay rather than failing
+   the invocation. *)
 val derivations = ref ([] : (simpLib.simpset * int ref) list)
 
 fun derive_simpset derive ss =
@@ -3886,23 +3889,27 @@ fun derive_simpset derive ss =
       let
         val {stripped, ...} =
           working_plain_decision_base (working_simpset_of ss)
-        val derived_base = derive stripped
       in
-        if frag_present derived_base "ORDER" orelse
-           frag_present derived_base linarith
-        then replayed_decision_base derived
-        else
-          let
-            val present = frag_present derived
-            val without_solver =
-              simpLib.remove_solver linarithLib.linarith_solver_name derived
-          in
-            {stripped =
-               simpLib.remove_solver linarithLib.linarith_solver_name
-                 derived_base,
-             order = present "ORDER", linarith = present linarith,
-             solver = not (Portable.pointer_eq (without_solver, derived))}
-          end
+        case Lib.total derive stripped of
+            NONE => replayed_decision_base derived
+          | SOME derived_base =>
+            if frag_present derived_base "ORDER" orelse
+               frag_present derived_base linarith
+            then replayed_decision_base derived
+            else
+              let
+                val present = frag_present derived
+                val without_solver =
+                  simpLib.remove_solver linarithLib.linarith_solver_name
+                    derived
+              in
+                {stripped =
+                   simpLib.remove_solver linarithLib.linarith_solver_name
+                     derived_base,
+                 order = present "ORDER", linarith = present linarith,
+                 solver =
+                   not (Portable.pointer_eq (without_solver, derived))}
+              end
       end
   in
     if !count < 2 then derived

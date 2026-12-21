@@ -751,6 +751,28 @@ val _ =
            [arithmetic, order]
        end)
 
+(* derive_simpset applies its derivation to the stripped simpset only
+   when an invocation first asks for the decision base, long after the
+   call.  A derivation that cannot be applied there leaves the invocation
+   the base it would have had without derive_simpset. *)
+val _ =
+  check
+    ("a derivation that fails on the stripped simpset decides as before",
+     fn () =>
+       let
+         val base = simpLib.++ (boolSimps.bool_ss, linarithLib.LINARITH_ss)
+         fun derive ss =
+           if Lib.mem linarithLib.linarith_fragment_name
+                (simpLib.ssfrag_names_of ss)
+           then simpLib.++ (ss, simpLib.rewrites [arithmeticTheory.SUC_SUB1])
+           else raise mk_HOL_ERR "selftest" "derive" "no arithmetic"
+         val _ = clasimpLib.derive_simpset derive base
+         val derived = clasimpLib.derive_simpset derive base
+       in
+         valid_closes (clasimpLib.asm_full_simp derived [])
+           ([], ``(m:num) < n /\ n < p ==> m + 1 < SUC p - 1``)
+       end)
+
 (* The rules an invocation is given reach the arithmetic solver's
    context as well as its simpset.  A rule is no fact the solver can
    search, so one that never fires costs the same whether or not it is

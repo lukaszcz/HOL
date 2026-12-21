@@ -18,9 +18,13 @@ taking them out replays the simpset's whole history. From the second
 simpset derived from `ss` on, `derive_simpset` applies `derive` to that
 simpset of `ss` as well, which is made once for `ss`, so the tactics
 find it for the derived simpset with no replay. The first keeps the
-replay, which costs less than making both. `derive` must depend on the
-simpset only through its rewrites and settings; if it adds an `ORDER` or
-`LINARITH` fragment, the derived simpset is prepared as any other.
+replay, which costs less than making both.
+
+`derive` must be pure: it is applied to the stripped simpset only when
+a tactic first asks for the derived simpset's preparation, so its
+result must depend on the simpset it is given alone. If it adds an
+`ORDER` or `LINARITH` fragment, or fails on the stripped simpset, the
+derived simpset is prepared as any other.
 
 ### Failure
 

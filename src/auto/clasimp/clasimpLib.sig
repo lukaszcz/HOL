@@ -60,8 +60,9 @@ sig
      here find what they prepare of it from what they prepared of [ss]:
      from the second simpset derived from [ss] on, [derive] is applied to
      the simpset without its decision procedures as well, which is
-     stripped once for [ss].  [derive] must not depend on the simpset
-     beyond its rewrites and settings. *)
+     stripped once for [ss].  [derive] must be pure: it is applied to
+     the stripped simpset only when a tactic first needs that, and where
+     it fails there the derived simpset is prepared as any other. *)
   val derive_simpset :
     (simpLib.simpset -> simpLib.simpset) -> simpLib.simpset ->
     simpLib.simpset
