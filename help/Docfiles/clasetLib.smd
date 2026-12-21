@@ -37,8 +37,8 @@ stays, and so does one whose lifting would leave a conclusion headed by a
 variable of the rule. A safe introduction rule keeps every binder it
 states, since it is invertible only in that form. Elimination rules use a
 major premise matched against an assumption. Destruction rules are
-converted internally to elimination form. Forward rules derive and add a new assumption from an
-existing one.
+converted internally to elimination form. Forward rules derive and add a
+new assumption from an existing one.
 
 Forward, normalisation and Aesop simplification rules are used only by the
 Aesop tactics; the last two run in the normalisation phase of
