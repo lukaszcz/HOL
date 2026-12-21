@@ -1,0 +1,176 @@
+structure clasetFormer :> clasetFormer =
+struct
+
+open Abbrev HolKernel boolSyntax
+
+val ERR = mk_HOL_ERR "clasetFormer"
+
+val set_former_data =
+  thmTable.register
+    {settype = "set_former", initial_value = Symtab.empty,
+     apply_delta = thmTable.apply_delta,
+     apply_to_global = thmTable.apply_delta}
+
+fun remove_set_former name =
+  thmTable.remove
+    {data = set_former_data, apply_to_global = thmTable.apply_delta,
+     error = ERR "remove_set_former"} name
+
+fun left_side theorem = lhs (snd (strip_forall (concl theorem)))
+
+(* An equation is more specific than another when the other rewrites its
+   left side and it does not rewrite the other's: the plain former
+   [{x | P x}] is the former [{f x | P x}] of the identity, and read
+   through the latter it would come out as [?x. v = x /\ P x].  Matching
+   is an instance preorder, so its strict part is acyclic and some
+   equation always has none more specific than itself; the equations are
+   taken in that order, ties in the table's. *)
+fun specific_first [] = []
+  | specific_first equations =
+      let
+        fun rewrites (_, rewrite) (left, _) = can rewrite left
+        fun more_specific (equation, other) =
+          rewrites other equation andalso not (rewrites equation other)
+        fun covered equation =
+          List.exists (fn other => more_specific (other, equation))
+            equations
+        val (first, rest) = Lib.pluck (not o covered) equations
+      in
+        first :: specific_first rest
+      end
+
+fun head_constant theorem =
+  let val head = #1 (strip_comb (left_side theorem))
+  in
+    if is_const head then head
+    else
+      raise ERR "set_former"
+        ("the left side of " ^ Parse.thm_to_string theorem ^
+         " has no constant head")
+  end
+
+(* Every former is read, wherever it stands: a former a search would
+   meet only once a rule is instantiated -- the [{y | P y}] of
+   [x IN IMAGE f {y | P y}], which an image's elimination turns into a
+   membership -- reaches it already read.  A reading's own formers are
+   read in turn, since a tupled former reads as a membership in another
+   former.  Instantiation leaves beta redexes, and the memberships in a
+   reading are too; [clasetNorm.goal_reduce_conv] is the reduction the
+   engines give a goal anyway. *)
+fun reading_conv theorems =
+  let
+    val heads = Lib.op_mk_set same_const (map head_constant theorems)
+    val rewrite =
+      Conv.FIRST_CONV
+        (map #2
+          (specific_first
+            (map (fn theorem =>
+                    (left_side theorem, Conv.HO_REWR_CONV theorem))
+                 theorems)))
+    fun registered tm = is_const tm andalso List.exists (same_const tm) heads
+    fun walk tm =
+      if registered (#1 (strip_comb tm)) then
+        case Lib.total rewrite tm of
+            SOME equation =>
+              Thm.TRANS equation (Conv.QCONV walk (rhs (concl equation)))
+          | NONE => descend tm
+      else descend tm
+    and descend tm =
+      if is_comb tm then Conv.COMB_CONV walk tm
+      else if is_abs tm then Conv.ABS_CONV walk tm
+      else raise Conv.UNCHANGED
+    fun mentions tm = can (find_term registered) tm
+  in
+    fn tm =>
+      if mentions tm then
+        let val equation = walk tm
+        in
+          Thm.TRANS equation
+            (clasetNorm.goal_reduce_conv (rhs (concl equation)))
+        end
+      else raise Conv.UNCHANGED
+  end
+
+val reading_of =
+  memoUtil.bounded_memo 4 memoUtil.same_statements
+    (fn [] => NONE | theorems => SOME (reading_conv theorems))
+
+(* The goal in its reading, with the step back: the conclusion read
+   backwards, each assumption read forwards where the proof uses it. *)
+fun read_goal conversion (assumptions, conclusion) =
+  let
+    fun reading tm = SOME (conversion tm) handle Conv.UNCHANGED => NONE
+    fun read (SOME equation) _ = rhs (concl equation)
+      | read NONE tm = tm
+    val conclusion_reading = reading conclusion
+    val assumption_readings = map reading assumptions
+    fun discharge (SOME equation, assumption) theorem =
+          Drule.PROVE_HYP (EQ_MP equation (ASSUME assumption)) theorem
+      | discharge (NONE, _) theorem = theorem
+    fun justify theorem =
+      List.foldl (fn (pair, theorem) => discharge pair theorem)
+        (case conclusion_reading of
+             SOME equation => EQ_MP (Thm.SYM equation) theorem
+           | NONE => theorem)
+        (ListPair.zip (assumption_readings, assumptions))
+  in
+    if Option.isSome conclusion_reading orelse
+       List.exists Option.isSome assumption_readings
+    then
+      SOME
+        ((ListPair.map (fn (r, tm) => read r tm)
+            (assumption_readings, assumptions),
+          read conclusion_reading conclusion),
+         justify)
+    else NONE
+  end
+
+(* The stored rules in the reading the goal is given: a rule stated
+   about a former, such as the finiteness of [{n | n < k}], meets the
+   goal's reading of the former only if it is read as well.  The context's
+   claset changes rarely, so the restated one is kept for the few most
+   recent clasets and readings. *)
+val read_claset =
+  memoUtil.bounded_memo 4
+    (fn (cs, conversion) => fn (cs', conversion') =>
+       Portable.pointer_eq (cs, cs') andalso
+       Portable.pointer_eq (conversion, conversion'))
+    (fn (cs, conversion) =>
+       clasetLib.restate_rules
+         (fn theorem =>
+            SOME (EQ_MP (conversion (concl theorem)) theorem)
+            handle Conv.UNCHANGED => NONE)
+         cs)
+
+(* The one invocation the classical engines share with the tableau: the
+   place where the goal, its assumptions, the facts the user supplies and
+   the context's claset all arrive together with the context that holds
+   the [set_former] table.  The clasimp and aesop tactics have their own
+   invocations, whose simpset reads memberships in formers already and
+   whose rules meet the formers as the user wrote them. *)
+fun with_context_claset consumer body theorems goal ctxt =
+  let
+    fun invoke cs =
+      clasetLib.with_invocation_fact_env
+        {iff_prefix = "", extra_markers = clasetLib.no_extra_markers,
+         consumer = consumer}
+        (fn invocation_cs => fn _ => fn _ => fn _ => body invocation_cs)
+        cs (NONE : unit clasetLib.invocation_simpset option)
+    val cs = clasetLib.the_claset_of ctxt
+  in
+    case reading_of (thmTable.thms_of set_former_data ctxt) of
+        NONE => invoke cs theorems goal ctxt
+      | SOME conversion =>
+          let
+            val read_cs = invoke (read_claset (cs, conversion))
+            val facts = map (Conv.CONV_RULE conversion) theorems
+          in
+            case read_goal conversion goal of
+                NONE => read_cs facts goal ctxt
+              | SOME (read, justify) =>
+                  let val (goals, validation) = read_cs facts read ctxt
+                  in (goals, justify o validation) end
+          end
+  end
+
+end

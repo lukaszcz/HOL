@@ -96,6 +96,10 @@ sig
   val extend_decl : decl -> decls -> decl option * decls
   val extend_derived_decl : decl -> decls -> decl option * decls
   val remove_decl : string -> decls -> decl list * decls
+  (* [restate_decl old new decls] puts [new] where the declaration [old]
+     was, under [old]'s index; the result's first component is [new] as
+     stored. *)
+  val restate_decl : decl -> decl -> decls -> decl * decls
   val find_decl : decls -> string -> decl option
   val decl_count : decls -> int
   val decl_name_member : decls -> string -> bool

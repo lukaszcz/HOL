@@ -921,6 +921,22 @@ fun duplicate decl ds =
 fun rule_description ({kind, safe, ...} : rulespec) =
   (if safe then "safe " else "unsafe ") ^ kind_name kind ^ " rule"
 
+fun indexed_decl index ({name, spec, tag = {weight, ...}, info, orig} : decl)
+    : decl =
+  {name = name, spec = spec, tag = {weight = weight, index = index},
+   info = info, orig = orig}
+
+(* [bucket] is what [byconcl] holds under [key], the canonical key of the
+   declaration's statement. *)
+fun insert_decl next byconcl byname derived (key, bucket) (decl : decl) =
+  make_decls next (Termtab.update (key, decl :: bucket) byconcl)
+    (Symtab.update (#name decl, decl) byname)
+    (add_derived decl derived)
+
+fun canonical_bucket byconcl (decl : decl) =
+  let val key = canonical_key (#orig decl)
+  in (key, Option.getOpt (Termtab.lookup byconcl key, [])) end
+
 (* [derived] marks a rule a library computed from a user declaration rather
    than one the user named.  Such a rule carries neither the duplicate and
    cross-kind diagnostics -- a rule the caller never named cannot be the
@@ -935,8 +951,7 @@ fun rule_description ({kind, safe, ...} : rulespec) =
 fun extend_decl_gen {derived} (decl : decl)
       (decls as Decls {next, byconcl, byname, derived = index, ...}) =
   let
-    val key = canonical_key (#orig decl)
-    val old = Option.getOpt (Termtab.lookup byconcl key, [])
+    val bucket as (_, old) = canonical_bucket byconcl decl
     fun warn message =
       if derived then ()
       else HOL_WARNING "clasetRules" "extend_decl" message
@@ -955,16 +970,10 @@ fun extend_decl_gen {derived} (decl : decl)
           then warn ("Rule already declared as a different " ^
                      rule_description (#spec (hd old)))
           else ()
-        val {weight, ...} = #tag decl
-        val decl' =
-          {name = #name decl, spec = #spec decl,
-           tag = {weight = weight, index = next}, info = #info decl,
-           orig = #orig decl}
+        val decl' = indexed_decl next decl
       in
         (SOME decl',
-         make_decls (next - 1) (Termtab.update (key, decl' :: old) byconcl)
-           (Symtab.update (#name decl', decl') byname)
-           (add_derived decl' index))
+         insert_decl (next - 1) byconcl byname index bucket decl')
       end
   end
 
@@ -977,8 +986,7 @@ fun remove_decl name
       NONE => ([], decls)
     | SOME decl =>
         let
-          val key = canonical_key (#orig decl)
-          val old = Option.getOpt (Termtab.lookup byconcl key, [])
+          val (key, old) = canonical_bucket byconcl decl
           val kept = List.filter (fn d => #name d <> name) old
           val byconcl' =
             if List.null kept then Termtab.delete_safe key byconcl
@@ -988,6 +996,19 @@ fun remove_decl name
            make_decls next byconcl' (Symtab.delete_safe name byname)
              (remove_derived decl derived))
         end
+
+(* The declaration [old] names, restated as [new] in [old]'s place: under
+   its index, so that it keeps its rank among rules of equal weight. *)
+fun restate_decl (old : decl) (new : decl) decls =
+  let
+    val (_, Decls {next, byconcl, byname, derived, ...}) =
+      remove_decl (#name old) decls
+    val new' = indexed_decl (#index (#tag old)) new
+  in
+    (new',
+     insert_decl next byconcl byname derived
+       (canonical_bucket byconcl new') new')
+  end
 
 fun merge_decls (left, Decls {byconcl, ...}) =
   let

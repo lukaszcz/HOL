@@ -7813,3 +7813,60 @@ val _ =
          closes_in_time (classicalLib.FAST_TAC naming_rules) goal andalso
          closes_in_time (classicalLib.SLOW_TAC naming_rules) goal
        end)
+
+(* [set_former]: a theory gives the classical engines the reading of a
+   membership in a former, here a constant of this test's.  A goal reads
+   it from the declaration on and not after the declaration's removal,
+   and of two declarations the one whose left side the other also
+   rewrites is the reading taken: read through the general equation, the
+   membership in [cf_former r r] would be a conjunction SAFE splits in
+   two. *)
+val cf_former_def =
+  new_definition
+    ("cf_former_def",
+     ``cf_former (p : 'a -> bool) q = \x. p x /\ q x``)
+
+val cf_former_same =
+  Tactical.prove
+    (``!p : 'a -> bool. cf_former p p = \x. p x``,
+     Rewrite.REWRITE_TAC [cf_former_def])
+
+val _ =
+  test
+    ("a set former's declared reading reaches the classical engines",
+     fn () =>
+       let
+         val saved = Context.snapshot ()
+         fun proves () =
+           List.all
+             (fn goal =>
+                (case total (Tactical.VALID (classicalLib.FAST_TAC [])) goal
+                 of
+                     SOME ([], _) => true
+                   | _ => false))
+             [([], ``(x : 'a) IN cf_former p q ==> p x``),
+              ([], ``cf_former (p : 'a -> bool) q x ==> q x``)]
+         fun split () =
+           case total (Tactical.VALID (classicalLib.SAFE_TAC []))
+                  ([], ``(x : 'a) IN cf_former r r``)
+           of
+               SOME (residue, _) => length residue
+             | NONE => 0
+         fun run () =
+           let
+             val undeclared = proves ()
+             val _ = boolLib.save_thm ("cf_general[set_former]", cf_former_def)
+             val declared = proves ()
+             val general_alone = split ()
+             val _ = boolLib.save_thm ("cf_same[set_former]", cf_former_same)
+             val specific_first = split ()
+             val _ = clasetFormer.remove_set_former "cf_general"
+             val _ = clasetFormer.remove_set_former "cf_same"
+             val removed = proves ()
+           in
+             not undeclared andalso declared andalso general_alone = 2 andalso
+             specific_first = 1 andalso not removed
+           end
+       in
+         Portable.finally (fn () => Context.restore saved) run ()
+       end)

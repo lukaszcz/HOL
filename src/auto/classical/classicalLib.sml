@@ -400,9 +400,10 @@ fun CS_DEEPEN_TAC cs {start} goal ctxt =
     (clasetSearch.DEEPEN (classical_level ctxt) (2, 10)
       (bounded_depth_in ctxt {dup = true} cs) start) goal ctxt
 
-fun invocation body = clasetLib.with_context_claset clasetLib.SearchFacts body
+fun invocation body =
+  clasetFormer.with_context_claset clasetLib.SearchFacts body
 fun safe_invocation body =
-  clasetLib.with_context_claset clasetLib.SafeFacts body
+  clasetFormer.with_context_claset clasetLib.SafeFacts body
 
 fun public tactic = invocation (NTactical.DETERM o tactic)
 fun public_safe tactic = safe_invocation (NTactical.DETERM o tactic)

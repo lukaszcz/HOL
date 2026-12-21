@@ -78,6 +78,10 @@ The argument-free `[aesop_simp]` attribute adds a theorem to Aesop's
 persistent rewrite set. This set extends `srw_ss()` for Aesop
 normalisation; it does not add the theorem to `srw_ss()` itself.
 
+The argument-free `[set_former]` attribute declares how the classical
+and tableau tactics read a set former; see
+[`clasetFormer.remove_set_former`](#clasetFormer.remove_set_former).
+
 All these declarations are inherited through theory ancestry. The usual
 `local` theorem modifier makes a declaration local, as in
 `[intro=75,local]`. Rule removal is provided by `delrule` and

@@ -490,6 +490,29 @@ fun remove_rule name (CS {decls, wrappers, index, distinct}) =
         index = List.foldl delete index old_decls}
   end
 
+(* Each restated rule is replaced where it stands: its declaration keeps
+   its index, and the nets drop the old entry and take the new one. *)
+fun restate_rules restate (stated as CS {decls = stated_decls, ...}) =
+  let
+    fun restate_in (old, cs as CS {decls, wrappers, index, distinct}) =
+      case Option.mapPartial
+             (fn theorem =>
+                Lib.total (make_rule_decl (#spec old)) (#name old, theorem))
+             (restate (#orig old))
+      of
+          NONE => cs
+        | SOME new =>
+            let val (stored, decls') = restate_decl old new decls
+            in
+              CS {decls = decls', wrappers = wrappers, distinct = distinct,
+                  index =
+                    add_decl stored
+                      (delete_decl (decl_count decls > 64) old index)}
+            end
+  in
+    List.foldl restate_in stated (dest_decls stated_decls)
+  end
+
 fun merge_alists left [] = left
   | merge_alists [] right = right
   | merge_alists left right =
@@ -2382,12 +2405,5 @@ fun with_invocation_fact_env_budgeted budget options body base_cs simpset =
     options body base_cs simpset
 
 fun no_extra_markers theorems cs = (cs, theorems)
-
-fun with_context_claset consumer body theorems goal ctxt =
-  with_invocation_fact_env
-    {iff_prefix="", extra_markers=no_extra_markers, consumer=consumer}
-    (fn cs => fn _ => fn _ => fn _ => body cs)
-    (the_claset_of ctxt)
-    (NONE : unit invocation_simpset option) theorems goal ctxt
 
 end

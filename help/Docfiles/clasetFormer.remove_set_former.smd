@@ -1,0 +1,52 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `remove_set_former`
+
+``` hol4
+clasetFormer.remove_set_former : string -> unit
+```
+
+------------------------------------------------------------------------
+
+Removes a persistent `[set_former]` declaration by theorem name.
+
+The argument-free `[set_former]` theorem attribute declares an equation
+`former = reading` whose left side has a constant head. The classical
+and tableau tactics ([`classicalLib.FAST_TAC`](#classicalLib.FAST_TAC),
+[`classicalLib.SAFE_TAC`](#classicalLib.SAFE_TAC),
+[`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC) and the rest of their
+families) have no simpset; before they start, they rewrite every former
+in the goal, its assumptions, the supplied theorems and the statements
+of the context's rules to its reading, and the reading's own formers in
+turn, beta-reduced. A membership in a former, including one a rule's
+instantiation produces, thus reaches them as the reading's condition.
+Left sides are matched higher-order. An equation whose left side another
+declared equation also rewrites is tried first, so a specific reading
+wins over a general one. `pred_setAutoSeed` declares the readings of the
+plain, image-form and tupled `GSPEC` set formers. The clasimp tactics,
+whose simpset reads these memberships, see the formers as written.
+
+`remove_set_former name` records a removal in the current theory and
+retracts the declaration from then on; the removal is inherited through
+theory ancestry. The name may be bare (resolved in the current theory),
+`Thy.name` or `Thy$name`; removing a name that is not declared does
+nothing.
+
+### Failure
+
+Fails if `name` contains more than one `.` and no `$`. A tactic of the
+families above fails when a declared equation's left side has no
+constant head.
+
+### Example
+
+``` hol4
+Theorem GSPEC_PREDICATE_AUTO[set_former]:
+  !predicate. {x | predicate x} = (\x. predicate x)
+Proof
+  ...
+QED
+```
+
+### See also
+
+[`clasetLib.add_rule`](#clasetLib.add_rule)

@@ -35,6 +35,11 @@ sig
   val add_rules : rulespec -> (string * thm) list -> claset -> claset
   val add_selims : (string * thm) list -> claset -> claset
   val remove_rule : string -> claset -> claset
+  (* restate_rules restate cs restates each rule of cs whose statement
+     restate gives a new one, under the rule's name and spec and in its
+     place among the rules; a statement the rule's kind cannot take
+     leaves the rule as it was. *)
+  val restate_rules : (thm -> thm option) -> claset -> claset
   val merge_cs : claset * claset -> claset
 
   (* The claset of the context a tactic is run in; the_claset is that of
@@ -246,12 +251,6 @@ sig
   (* The extra_markers of an engine with no marker vocabulary of its own:
      every fact is passed on unchanged. *)
   val no_extra_markers : thm list -> claset -> claset * thm list
-
-  (* with_context_claset consumer body facts runs body on the claset of
-     the context the tactic is applied in, with the facts installed for
-     consumer and no simpset half. *)
-  val with_context_claset :
-    fact_consumer -> (claset -> tactic) -> thm list -> tactic
 
   (* Inserts the facts so that they appear in the assumption list in the
      order given.  They occupy the most-recent end, ahead of the goal's own
