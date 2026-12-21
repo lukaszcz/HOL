@@ -203,11 +203,7 @@ fun diagnostic_output text =
 fun diagnostics_enabled () =
   Option.isSome (OS.Process.getEnv "HOLBENCHDIAGNOSTICS")
 
-fun claset_names name =
-  [name,
-   name ^ ".__clasimp_iff_intro",
-   name ^ ".__clasimp_iff_dest",
-   name ^ ".__clasimp_iff_elim"]
+val claset_names = clasetLib.declaration_names
 
 (* The view of the product type the translation needs: [prod.case],
    [prod.collapse], [split_paired_All] and [split_paired_Ex] are [simp]

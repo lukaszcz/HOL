@@ -2311,6 +2311,33 @@ val _ =
               (clasimpLib.clasimp_ss ()))
        end)
 
+(* [notableau] keeps every rule an [iff] declaration derives out of the
+   tableau, which then has nothing that links the two predicates; the
+   classical tactics still use them. *)
+val _ = new_constant ("notableau_iff_q", ``:'a -> bool``)
+val notableau_iff_p_def =
+  new_definition
+    ("notableau_iff_p_def",
+     ``notableau_iff_p (x : 'a) <=> notableau_iff_q x``)
+val _ =
+  boolLib.save_thm
+    ("notableau_iff_rule[iff,notableau]", notableau_iff_p_def)
+
+val _ =
+  check
+    ("an iff rule declared notableau is not offered to the tableau",
+     fn () =>
+       let
+         val goals =
+           [([], ``notableau_iff_q (a : 'a) ==> notableau_iff_p a``),
+            ([], ``notableau_iff_p (a : 'a) ==> notableau_iff_q a``)]
+       in
+         List.all (tactic_fails (tableauLib.BLAST_DEPTH_TAC 4 [])) goals
+         andalso
+         List.all (closes (classicalLib.CLARIFY_TAC [])) goals andalso
+         List.all (closes (clasimpLib.AUTO_TAC [])) goals
+       end)
+
 val _ =
   check
     ("a rejected remove_iff leaves a colliding claset rule installed",

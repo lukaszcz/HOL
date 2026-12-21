@@ -1220,6 +1220,26 @@ fun typebase_update tyi =
 
 val _ = TypeBase.register_update_fn typebase_update
 
+(* The rules [iff_rules stem] derives are named [stem] with their kind. *)
+fun iff_rule_name stem kind =
+  stem ^ (case kind of
+              clasetRules.Intro => "_intro"
+            | clasetRules.Dest => "_dest"
+            | _ => "_elim")
+
+fun iff_rule_names stem =
+  map (iff_rule_name stem) [clasetRules.Intro, clasetRules.Dest,
+                            clasetRules.Elim]
+
+(* An [iff] declaration's rules live below the theorem's name. *)
+fun iff_stem name = name ^ ".__clasimp_iff"
+
+fun declaration_names name = name :: iff_rule_names (iff_stem name)
+
+fun remove_declaration name cs =
+  List.foldl (fn (rule, cs) => remove_rule rule cs) cs
+    (declaration_names name)
+
 fun iff_rules name theorem =
   let
     val (outer_vars, _) = strip_forall (concl theorem)
@@ -1270,8 +1290,10 @@ fun iff_rules name theorem =
         val intro = rotate_major right (MP backward (ASSUME right))
         val dest = rotate_major left (MP forward (ASSUME left))
       in
-        [(spec clasetRules.Intro, (name ^ "_intro", intro)),
-         (spec clasetRules.Dest, (name ^ "_dest", dest))]
+        [(spec clasetRules.Intro,
+          (iff_rule_name name clasetRules.Intro, intro)),
+         (spec clasetRules.Dest,
+          (iff_rule_name name clasetRules.Dest, dest))]
       end
 
     fun not_rule () =
@@ -1285,7 +1307,8 @@ fun iff_rules name theorem =
         val result = MP (SPEC result_var boolTheory.FALSITY) false_th
         val elim = rotate_major major result
       in
-        [(spec clasetRules.Elim, (name ^ "_elim", elim))]
+        [(spec clasetRules.Elim,
+          (iff_rule_name name clasetRules.Elim, elim))]
       end
   in
     if boolSyntax.is_eq final andalso
@@ -1294,7 +1317,7 @@ fun iff_rules name theorem =
     else if boolSyntax.is_neg final then not_rule ()
     else
       [(spec clasetRules.Intro,
-        (name ^ "_intro", gen_all_ordered th))]
+        (iff_rule_name name clasetRules.Intro, gen_all_ordered th))]
   end
 
 fun number_contribution make_rule ths =
