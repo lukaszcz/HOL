@@ -1680,6 +1680,7 @@ local
 
   fun datatype_case_head head =
     Term.is_const head andalso
+    not (same_const head boolSyntax.conditional) andalso
     (case Lib.total Type.dom_rng (Term.type_of head) of
        NONE => false
      | SOME (domain,_) =>
