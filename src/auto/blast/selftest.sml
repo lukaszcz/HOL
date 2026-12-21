@@ -4855,6 +4855,33 @@ val _ =
    the state anything doing either is called in anyway. *)
 val _ = Theory.new_theory "blastSelftest"
 
+(* A rule is copied for unification only if its pattern could unify with
+   the formula.  A membership whose set is an unknown could become
+   anything once a sibling argument has assigned the set: below, [?S]
+   meets [\y. screen_c] first, and [a IN ?S] then reduces to the rule's
+   [screen_c]. *)
+val _ = Theory.new_constant ("screen_c", bool)
+val _ = Theory.new_constant ("screen_pair", ``:('a -> bool) -> bool -> bool``)
+val screen_holds_def =
+  Definition.new_definition ("screen_holds_def", ``screen_holds (b:bool) = T``)
+
+val _ =
+  test
+    ("a membership in an unknown set can meet a rigid term",
+     fn () =>
+       let
+         val rule =
+           prove (``screen_holds (screen_pair (\y:'a. screen_c) screen_c)``,
+                  REWRITE_TAC [screen_holds_def])
+         val cs =
+           add_sintros [("screen_rule", rule)]
+             (add_intros [("screen_ex", EXISTS_INTRO_THM)]
+                clasetLib.empty_cs)
+       in
+         blast_solves (tableauLib.CS_BLAST_DEPTH_TAC cs 4)
+           ([], ``?s. screen_holds (screen_pair s ((a:'a) IN s))``)
+       end)
+
 val _ = Datatype.Datatype
   `blast_clash_narrow =
    BlastClashN0 | BlastClashN1 | BlastClashN2 | BlastClashN3 |

@@ -631,7 +631,10 @@ struct
      assigning anything: an unassigned variable, or an application of
      one, could become anything, and so could a membership whose set
      has a variable head, which an assignment could give a head to cross
-     with.  Only rigid structure the two do not share is a no. *)
+     with.  Below the root, an assignment made in an earlier argument can
+     also reduce such a membership to anything else, so it might meet an
+     atom or an abstraction there too; at the root nothing is assigned
+     first.  Only rigid structure the two do not share is a no. *)
   fun mightUnifyWith (poll, weak, same) =
     let
       fun flexible term = is_Var (head_of term)
@@ -639,7 +642,7 @@ struct
         case membership_parts term of
             SOME (_, set) => flexible (weak set)
           | NONE => false
-      fun might (t, u) =
+      fun might nested (t, u) =
         Portable.pointer_eq (t, u) orelse
         let
           val _ = poll ()
@@ -648,20 +651,22 @@ struct
           flexible nt orelse flexible nu orelse
           (case (nt, nu) of
                (Const (a, ats), Const (b, bts)) =>
-                 a = b andalso ListPair.allEq might (ats, bts)
-             | (Abs (_, t'), Abs (_, u')) => might (t', u')
+                 a = b andalso ListPair.allEq (might true) (ats, bts)
+             | (Abs (_, t'), Abs (_, u')) => might true (t', u')
              | (f $ t', g $ u') =>
                  (case crossing (nt, nu) of
                       SOME crossed =>
-                        (might (f, g) andalso might (t', u')) orelse
-                        might crossed
+                        (might true (f, g) andalso might true (t', u')) orelse
+                        might nested crossed
                     | NONE =>
                         flexible_set nt orelse flexible_set nu orelse
-                        (might (f, g) andalso might (t', u')))
-             | _ => same (nt, nu))
+                        (might true (f, g) andalso might true (t', u')))
+             | _ =>
+                 same (nt, nu) orelse
+                 nested andalso (flexible_set nt orelse flexible_set nu))
         end
     in
-      might
+      might false
     end
 
   val mightUnify = mightUnifyWith (fn () => (), wkNorm, aconv)
