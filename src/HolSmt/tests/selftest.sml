@@ -5369,8 +5369,16 @@ val _ = block (fn () =>
     fun shared_scopes abstraction =
       boolSyntax.mk_conj (boolSyntax.mk_forall (index,abstraction),
         boolSyntax.mk_exists (``w:int``,abstraction))
+    fun nested_prefix (i,b,f,n) =
+      boolSyntax.list_mk_forall ([i,b],boolSyntax.mk_disj (b,
+        boolSyntax.list_mk_exists ([f,n],
+          boolSyntax.mk_eq (Term.mk_comb (f,i),n))))
     val collisions =
-      [("outer paired LET and inner function", collision_bag,
+      [("nested scalar and function prefixes", collision_bag,
+        nested_prefix (collision_index,Term.mk_var ("h", ``:bool``),
+          function,Term.mk_var ("h", ``:num``)),
+        nested_prefix (index,``p:bool``,renamed_function,count)),
+       ("outer paired LET and inner function", collision_bag,
         paired_scope function, paired_scope renamed_function),
        ("case-free mixed-type forall", collision_bag,
         prefix boolSyntax.list_mk_forall function,
@@ -5392,6 +5400,25 @@ val _ = block (fn () =>
           in_both_modes solver (compare_prefix translate (input control))
             check [(label, input actual, [guard])]
         end) cases
+    fun shared_let_case name (shared, first, second) =
+      let
+        fun body (a,b) = boolSyntax.mk_conj
+          (boolSyntax.mk_let (a,``bag:int -> num``),
+           boolSyntax.mk_let (b,``ordinary:int -> num``))
+      in (name,``BAG_IN (x:int) (bag:int -> num)``,
+        body (shared,shared),body (first,second)) end
+    val cvc_shared = shared_let_case "shared LET function representations"
+      (``\(k:int -> num). 0i < &(k (x:int))``,
+       ``\(r:int -> num). 0i < &(r (x:int))``,
+       ``\(s:int -> num). 0i < &(s (x:int))``)
+    val z3_shared = shared_let_case "shared LET function representations"
+      (``\(k:int -> num). k (x:int) = k (y:int)``,
+       ``\(r:int -> num). r (x:int) = r (y:int)``,
+       ``\(s:int -> num). s (x:int) = s (y:int)``)
+    fun check_fragments fragments check label input hyps (result as (_,query)) =
+      if List.all (fn fragment => String.isSubstring fragment
+        (String.concat query)) fragments then check label input hyps result
+      else die "wrong scoped collection representation"
     fun rename_callback names premise =
       let
         fun rename [] tm = tm
@@ -5421,9 +5448,9 @@ val _ = block (fn () =>
       [("FOLDL callback", primed_bag, rename_callback ["h","h"] foldl, foldl),
        ("foldli callback", primed_bag,
         rename_callback ["i","h","h"] foldli, foldli),
-       ("mapi callback", collision_bag, rename_callback ["h","h"] mapi, mapi),
-       ("mapi genuine bound bag", boolSyntax.T,
-        rename_callback ["h","h"] genuine, genuine)]
+       ("mapi callback", collision_bag, rename_callback ["h","h"] mapi, mapi)]
+    val genuine_callback = ("mapi genuine bound bag", boolSyntax.T,
+      rename_callback ["h","h"] genuine, genuine)
     fun cvc_check label input hyps result =
       check_proof label (replay_cvc_translation label input result) input hyps
     fun z3_check label input hyps (translation,query) =
@@ -5486,12 +5513,43 @@ val _ = block (fn () =>
         (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
           (SOME (Z3.version_string ()))) z3_check;
     if not (CVC.is_configured ()) then () else
-      compare_cases "cvc5" CVC.goal_to_SmtLib_with_get_proof_translation
-        cvc_check collisions;
+      let val translate = CVC.goal_to_SmtLib_with_get_proof_translation in
+        compare_cases "cvc5" translate cvc_check collisions;
+        compare_cases "cvc5" translate
+          (check_fragments ["(declare-const v4 (Array Int Int))",
+            "(declare-const v5 (-> Int t0))"] cvc_check) [cvc_shared]
+      end;
     if not (Z3.is_configured ()) then () else
-      compare_cases "Z3"
-        (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
-          (SOME (Z3.version_string ()))) z3_check (collisions @ callbacks)
+      let
+        val translate =
+          Z3.goal_to_SmtLib_with_get_proof_translation_for_version
+            (SOME (Z3.version_string ()))
+      in
+        compare_cases "Z3" translate z3_check (collisions @ callbacks);
+        compare_cases "Z3" translate
+          (check_fragments ["(declare-fun v4 () (Array Int Int))",
+            "(declare-fun v6 () (Array Int t0))"] z3_check) [z3_shared];
+        compare_cases "Z3" translate
+          (check_fragments ["(seq.mapi (lambda ((b0 Int) (b1 (Array Int Int)))"]
+            z3_check) [genuine_callback]
+      end;
+    List.app (fn (solver,simp) =>
+      List.app (fn (name,premise) => run_test (fn () =>
+        let
+          val _ = testutils.tprint (solver ^ " scoped residual counts " ^ name)
+          val asms = [``let (k,v) = (eq_int_f,x:int) in BAG_IN v k``,
+            premise,``0i <= &(eq_int_g (x:int))``]
+          val conclusion = ``0i < &(smt_range_num (eq_int_g (x:int) + 1))``
+          val ((sent,_),_) = SolverSpec.simplify simp (asms,conclusion)
+          val fact = ``eq_int_g (x:int) = Num (&(eq_int_g x))``
+        in
+          if List.exists (fn tm => tm ~~ fact) sent then testutils.OK ()
+          else die "missing ordinary residual number round-trip fact"
+        end))
+        [("same names",``let (k,v) = (eq_int_g,y:int) in 0i < &(k v)``),
+         ("renamed",``let (q,w) = (eq_int_g,y:int) in 0i < &(q w)``)])
+      [("Z3",SmtLib.SIMP_TAC false),
+       ("cvc5",SmtLib.CVC_SIMP_TAC false)]
   end)
 
 val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)

@@ -2247,8 +2247,13 @@ local
           end
         else false
       val repeated = List.exists (Library.exists_shared_subterm inspect) roots
+      fun scalar_quantifier head =
+        (same_const boolSyntax.universal head orelse
+         same_const boolSyntax.existential head) andalso
+        not (is_function_type
+          (#1 (Type.dom_rng (#1 (Type.dom_rng (Term.type_of head))))))
       fun bulk_or_case head =
-        datatype_case_head head orelse
+        datatype_case_head head orelse scalar_quantifier head orelse
         List.exists (same_const head)
           [seq_foldl_tm, smt_seq_mapi_tm, smt_seq_foldli_tm]
     in
@@ -10448,17 +10453,19 @@ end
            List.exists (same_const head) indexed_or_coercion_heads) andalso
       collection_symbol head
   in
-    fun residual_num_thms preserve_bound_arith dialect (g as (asms, concl)) =
+    fun residual_num_thms preserve_bound_arith dialect g =
       if goal_entangles_num_and_word g then []
       else
         let
+          val (scoped_goal as (asms, concl), scoped) =
+            scope_bag_variables dialect g
           val roots = concl :: asms
           val bags = Susp.delay (fn () =>
             let
               val inventory = Susp.delay (fn () => query_subterms roots)
               val closure_inventory =
                 collection_closure_inventory dialect roots inventory
-              val (terms, _) = query_bag_closure dialect false roots inventory
+              val (terms, _) = query_bag_closure dialect scoped roots inventory
                 closure_inventory
             in HOLset.addList (Term.empty_tmset, terms) end)
           fun bag_count tm =
@@ -10481,7 +10488,7 @@ end
             (SmtLib_ResidualNum.for_goal
                {preserve_bound_arith = preserve_bound_arith,
                 opaque = opaque_application, bag_count = bag_count,
-                string_to_smt = HOL_STRING_TO_SMT_CONV} g)
+                string_to_smt = HOL_STRING_TO_SMT_CONV} scoped_goal)
         end
   end
 
