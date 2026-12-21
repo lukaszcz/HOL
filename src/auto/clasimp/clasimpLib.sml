@@ -4346,14 +4346,18 @@ fun remembered_simplification simplify =
   end
 
 (* [commuted] is the alternative a goal's commuting instances give: see
-   [with_permutation_instances_controlled]. *)
+   [with_permutation_instances_controlled].  It is offered where the step
+   it wraps offers nothing.  Commuting a redex and taking a step commute,
+   so offered beside every step it would put the same states below each
+   of them twice; where a step applies the search goes on below it, and
+   the commuted goal is offered where the steps run out. *)
 fun simp_wrapper (simplify, commuted) =
   clasetLib.add_unsafe_wrapper
     ("asm_full_simp_tac",
      fn step =>
        NTactical.NAPPEND
          (NTactical.NCHANGED (NTactical.LIFT simplify),
-          NTactical.NAPPEND
+          NTactical.NORELSE
             (step, NTactical.NCHANGED (NTactical.LIFT commuted))))
 
 fun add_simp_wrapper_tactic (simplify, commuted) =
