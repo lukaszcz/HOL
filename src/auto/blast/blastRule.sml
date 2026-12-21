@@ -1348,6 +1348,11 @@ fun rule_copier checkpoint measured cache vars =
     val type_copies = ref ([] : (pterm * pterm) list)
     val instantiation_copies = ref ([] : (pterm list * pterm list) list)
 
+    fun copy_of key ((known, copy) :: rest) =
+          if Portable.pointer_eq (known, key) then SOME copy
+          else copy_of key rest
+      | copy_of _ [] = NONE
+
     fun variable_member value =
       existsMeasured checkpoint (fn other => value = other)
 
@@ -1378,13 +1383,14 @@ fun rule_copier checkpoint measured cache vars =
                 (Redblackmap.insertList
                    (Redblackmap.mkDict String.compare, entry :: entries))
 
+    (* A variable copied before is not one of [vars]: look there first. *)
     fun copy_variable variable =
       (checkpoint ();
-       if variable_member variable vars then variable
-       else
-         case find_variable variable (!variable_copies) of
-             SOME copy => copy
-           | NONE =>
+       case find_variable variable (!variable_copies) of
+           SOME copy => copy
+         | NONE =>
+             if variable_member variable vars then variable
+             else
                let
                  val copy = ref NONE
                  val _ =
@@ -1446,9 +1452,8 @@ fun rule_copier checkpoint measured cache vars =
 
     and copy_type (ty as Goal) = ty
       | copy_type ty =
-          case List.find (fn (known, _) => Portable.pointer_eq (known, ty))
-                 (!type_copies) of
-              SOME (_, copy) => copy
+          case copy_of ty (!type_copies) of
+              SOME copy => copy
             | NONE =>
                 let val copy = copy_type_walk ty
                 in type_copies := (ty, copy) :: !type_copies; copy end
@@ -1472,10 +1477,8 @@ fun rule_copier checkpoint measured cache vars =
 
     and copy_instantiation [] = []
       | copy_instantiation args =
-          case List.find
-                 (fn (known, _) => Portable.pointer_eq (known, args))
-                 (!instantiation_copies) of
-              SOME (_, copy) => copy
+          case copy_of args (!instantiation_copies) of
+              SOME copy => copy
             | NONE =>
                 let val copy = copy_types args
                 in

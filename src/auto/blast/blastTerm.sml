@@ -951,15 +951,15 @@ struct
         (let val other_type = typeOf other
          in not (typed other_type) orelse unifyAux (ty, other_type) end)
 
-      and unifyAux terms = unifyAt false terms
+      and unifyAux (t, u) = unifyAt (false, t, u)
 
       (* Identical subterms see the same variable assignments. They need
          no bindings, even if weak normalization would expose a redex.
          [head] says the heads of two applications that met: only there
          can an assignment's types differ (see blastRule.can_head),
          so only there are they compared. *)
-      and unifyAt head (terms as (t, u)) =
-        Portable.pointer_eq terms orelse
+      and unifyAt (head, t, u) =
+        Portable.pointer_eq (t, u) orelse
         (case (wkNorm t, wkNorm u) of
              (nt as Var _, nu) => update (nt, nu, head)
            | (nu, nt as Var _) => update (nt, nu, head)
@@ -969,14 +969,14 @@ struct
            | (nt as f $ t', nu as g $ u') =>
                (case meeting (nt, nu) of
                     Positional =>
-                      unifyAt true (f, g) andalso unifyAux (t', u')
+                      unifyAt (true, f, g) andalso unifyAux (t', u')
                   | _ =>
                       let
                         val trail_mark = !ntrail
                         val local_mark = !local_list
                         val _ = guards := !guards + 1
                         val as_they_stand =
-                          unifyAt true (f, g) andalso unifyAux (t', u')
+                          unifyAt (true, f, g) andalso unifyAux (t', u')
                       in
                         guards := !guards - 1;
                         as_they_stand orelse
@@ -1028,16 +1028,16 @@ struct
         if typed ty then
           let val other_type = type_of other
           in
-            if typed other_type then unifyAux true (ty, other_type)
+            if typed other_type then unifyAux (true, ty, other_type)
             else ()
           end
         else ()
 
-      and unifyAux polled terms = unifyAt (polled, false) terms
+      and unifyAux (polled, t, u) = unifyAt (polled, false, t, u)
 
       (* [head] as in [unify]. *)
 
-      and unifyAt (polled, head) (t, u) =
+      and unifyAt (polled, head, t, u) =
         let
           val _ = if polled then checkpoint () else ()
         in
@@ -1046,19 +1046,19 @@ struct
             | (nu, nt as Var _) => update (nt, nu, head)
             | (Const (a, ats), Const (b, bts)) =>
                 if a = b then unifysAux (ats, bts) else raise UNIFY
-            | (Abs (_, t'), Abs (_, u')) => unifyAux true (t', u')
+            | (Abs (_, t'), Abs (_, u')) => unifyAux (true, t', u')
             | (nt as f $ t', nu as g $ u') =>
                 (case meeting (nt, nu) of
                      Positional =>
-                       (unifyAt (true, true) (f, g); unifyAux true (t', u'))
+                       (unifyAt (true, true, f, g); unifyAux (true, t', u'))
                    | _ =>
                        let
                          val trail_mark = !ntrail
                          val local_mark = !local_list
                        in
                          (guards := !guards + 1;
-                          unifyAt (true, true) (f, g);
-                          unifyAux true (t', u');
+                          unifyAt (true, true, f, g);
+                          unifyAux (true, t', u');
                           guards := !guards - 1)
                          handle UNIFY =>
                            (* An interrupted rollback is finished
@@ -1070,7 +1070,8 @@ struct
                                "invalid trail mark")
                               state trail_mark;
                             undo_locals local_list local_mark;
-                            unifyAux true (unfold (nt, nu)))
+                            let val (t'', u'') = unfold (nt, nu)
+                            in unifyAux (true, t'', u'') end)
                        end)
             | (nt, nu) =>
                 if aconvMeasured checkpoint (nt, nu) then ()
@@ -1080,11 +1081,11 @@ struct
       and unifysAux ([], []) = ()
         | unifysAux (t :: ts, u :: us) =
             (checkpoint ();
-             unifyAux true (t, u);
+             unifyAux (true, t, u);
              unifysAux (ts, us))
         | unifysAux _ = raise UNIFY
     in
-      ((unifyAux false (left, right); true)
+      ((unifyAux (false, left, right); true)
        handle UNIFY =>
                 (clearToMeasuredWith cleanup checkpoint state mark; false)
             | exn => (cleanup exn state mark; raise exn))
