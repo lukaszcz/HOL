@@ -6368,15 +6368,18 @@ fun bound_simplification_driver viewed state : simplification_driver =
    add_safe_simp=add_safe_simp_wrapper_bound viewed state}
 
 (* [primary]'s result, or where [primary] fails, [alternative]'s, whatever
-   it leaves.  An alternative that spends the budget fails, and the
-   primary's failure is raised. *)
-fun otherwise_tried alternative primary goal ctxt =
+   it leaves.  An alternative that spends the tactic's own budget fails,
+   and the primary's failure is raised; a caller's budget spent is the
+   caller's to see. *)
+fun otherwise_tried own_budget alternative primary goal ctxt =
   primary goal ctxt
   handle e as HOL_ERR _ =>
     (alternative goal ctxt
-     handle HOL_ERR _ => raise e | searchBudget.LimitReached _ => raise e)
+     handle HOL_ERR _ => raise e
+          | spent as searchBudget.LimitReached _ =>
+              raise (if own_budget then e else spent))
 
-fun auto_driver {blast, depth}
+fun auto_driver own_budget {blast, depth}
       ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,...} :
         simplification_driver) cs =
   let
@@ -6418,7 +6421,7 @@ fun auto_driver {blast, depth}
     case commuted_simplify of
         NONE => plain
       | SOME commuted =>
-          otherwise_tried
+          otherwise_tried own_budget
             (script
                (extensionality_with (#charge policy) (#heads inventory)
                   {first = commuted, after_pointwise = commuted,
@@ -6494,7 +6497,8 @@ fun CS_of_with name allocate safe_only body cs ss =
 fun CS_of name safe_only body =
   CS_of_with name normalization_budget safe_only (fn _ => body)
 
-fun CS_AUTO_TAC bounds = CS_of "CS_AUTO_TAC" false (auto_driver bounds)
+fun CS_AUTO_TAC bounds =
+  CS_of "CS_AUTO_TAC" false (auto_driver true bounds)
 
 type force_slice =
   {candidates : int, applications : int, normalization : int}
@@ -6774,8 +6778,10 @@ fun clarsimp_driver
 
 val CS_CLARSIMP_TAC = CS_of "CS_CLARSIMP_TAC" true clarsimp_driver
 
-fun auto_bound bounds viewed state =
-  auto_driver bounds (bound_simplification_driver viewed state)
+fun auto_bound_with own_budget bounds viewed state =
+  auto_driver own_budget bounds (bound_simplification_driver viewed state)
+
+val auto_bound = auto_bound_with false
 
 fun force_bound budget viewed state =
   force_driver "FORCE_TAC" budget (bound_simplification_driver viewed state)
@@ -6839,7 +6845,7 @@ fun public_bound_using name consumer body =
 
 fun auto_depth name bounds =
   public_bound_using name clasetLib.SearchFacts
-    (deferred_bound_driver (auto_bound bounds))
+    (deferred_bound_driver (auto_bound_with true bounds))
 
 val AUTO_DEPTH_TAC = auto_depth "AUTO_DEPTH_TAC"
 
