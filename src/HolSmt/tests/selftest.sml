@@ -6010,14 +6010,15 @@ local
       testutils.OK ()
     end
 
+  fun expect_theorem label goal used th =
+    if Thm.concl th ~~ goal andalso HOLset.equal
+        (Thm.hypset th, HOLset.addList (Term.empty_tmset, used))
+    then check_oracle_tags label th
+    else die (Hol_pp.thm_to_string th)
+
   fun check_replay translate replay label (input as (_, goal)) used fragments =
     check_queries translate label input fragments (fn result =>
-      let val th = replay label input result in
-        if Thm.concl th ~~ goal andalso HOLset.equal
-            (Thm.hypset th, HOLset.addList (Term.empty_tmset, used))
-        then check_oracle_tags label th
-        else die (Hol_pp.thm_to_string th)
-      end)
+      expect_theorem label goal used (replay label input result))
 
   fun replay_z3_translation label input (translation, query) =
     let
@@ -6047,6 +6048,13 @@ local
     ``smt_seq_nth (xs:(int -> int) list) 0 x = y``
   val curried_nth = ``smt_seq_nth [f:int -> int -> int] 0 x y = z``
   val higher_order = ``(P:(int -> int) -> bool) (\k. k + 1)``
+  fun string_cases solver =
+    [(solver ^ " partially applies a sequence element to a string",
+      [``smt_seq_nth [f:string -> int -> int] 0 s = g``],
+      ``(f:string -> int -> int) s = g``, "(select (seq.nth "),
+     (solver ^ " applies a sequence element returning a string",
+      [``smt_seq_nth [f:int -> string] 0 x = s``],
+      ``(f:int -> string) x = s``, "(select (seq.nth ")]
   val empty_bag_seq = "(as seq.empty (Seq (Array Int Int)))"
 in
   val _ = block (fn () =>
@@ -6059,7 +6067,7 @@ in
           label (asms, goal) asms [fragment])
     in
       List.app check
-        [("Z3 selects from a sequence element",
+        ([("Z3 selects from a sequence element",
           [``smt_seq_nth [f:int -> int] 0 x = y``],
           ``(f:int -> int) x = y``, "(select (seq.nth "),
          ("Z3 applies a curried sequence element",
@@ -6067,7 +6075,26 @@ in
           "(select (select (seq.nth "),
          ("Z3 selects from a sequence of sets",
           [``(x:int) IN s ==> p``, ``smt_seq_nth [s:int -> bool] 0 x``],
-          ``p:bool``, "(select (seq.nth ")]
+          ``p:bool``, "(select (seq.nth ")] @ string_cases "Z3");
+      run_test (fn () =>
+        let
+          val label = "Z3 refuses a seq.nth residual index of the wrong sort"
+          val _ = testutils.tprint label
+          val guard = ``(i:int) < j``
+          val goal = ``(i:int) <= j``
+          val bad = ``smt_seq_nth (xs:((int -> num) -> int) list) 0
+                        (BAG_INSERT (x:int) EMPTY_BAG) = y``
+          val input = ([guard, bad], goal)
+          val _ = (ignore (translate input); die "unexpected translation")
+            handle Feedback.HOL_ERR e =>
+              if String.isSubstring "incompatible array index sort"
+                (Feedback.message_of e) then ()
+              else die (Feedback.message_of e)
+          val result as (info, _) = translate_dropping translate input
+          val _ = expect_sent ([guard], goal) info input
+          val _ = expect_theorem label goal [guard]
+            (replay_z3_translation label input result)
+        in testutils.OK () end)
     end)
 
   val _ = block (fn () =>
@@ -6093,7 +6120,7 @@ in
         end
     in
       List.app check
-        [("cvc5 selects from a FirstOrder sequence element",
+        ([("cvc5 selects from a FirstOrder sequence element",
           [ordinary_nth], ``y = smt_seq_nth (xs:(int -> int) list) 0 x``,
           "(select (seq.nth "),
          ("cvc5 applies a curried sequence element",
@@ -6104,7 +6131,7 @@ in
          ("cvc5 applies a Standard27 sequence element",
           [higher_order, ordinary_nth],
           ``(y = smt_seq_nth (xs:(int -> int) list) 0 x) /\ ^higher_order``,
-          "(@ (seq.nth ")];
+          "(@ (seq.nth ")] @ string_cases "cvc5");
       List.app check_premise
         [("cvc5 casts a conditional count under an option case",
           [], conditional, ["(select (ite "]),

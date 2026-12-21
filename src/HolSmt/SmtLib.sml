@@ -2475,9 +2475,14 @@ local
 
         fun native_sequence_symbol tm rator rands =
           sequence_emission () andalso
-          List.all (fn part =>
-            not (listSyntax.is_list_type (type_of part)) orelse
-            is_native_sequence_type (type_of part)) (tm :: rands) andalso
+          (if same_const rator smt_seq_nth_tm then
+             case rands of
+               sequence :: _ => is_native_sequence_type (type_of sequence)
+             | [] => false
+           else
+             List.all (fn part =>
+               not (listSyntax.is_list_type (type_of part)) orelse
+               is_native_sequence_type (type_of part)) (tm :: rands)) andalso
           (is_nil tm orelse
           ((same_const rator intSyntax.int_injection orelse
             same_const rator int_of_num_tm) andalso
@@ -6019,12 +6024,15 @@ local
                        translate (acc, (bounds, argument))
                      val applied =
                        case sort_of function of
-                         Sort ("Array", [_, range]) =>
+                         Sort ("Array", [domain, range]) =>
                            (reject_collection_index argument;
+                            if domain <> sort_of arg then
+                              sort_error "incompatible array index sort"
+                            else ();
                             if cvc_array_bags andalso range = int_sort andalso
                                Type.compare (result_type, numSyntax.num) = EQUAL
                             then reject_bag_count CVC5ArrayBag else ();
-                            sexpr "select" [function, arg])
+                            rendered range "select" [function, arg])
                        | Sort ("->", _) =>
                            if regime = HigherOrder Standard27 then
                              explicit_apply function arg
