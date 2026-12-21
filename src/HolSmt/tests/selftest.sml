@@ -2847,6 +2847,82 @@ fun prove_with prove (name, configured, tac) (goal as (asms, concl)) =
 
 val proves = prove_with Tactical.TAC_PROOF
 
+local
+  val dicts = SmtLib_Logics.parsedicts_of_logic "ALL"
+  fun parse definitions expression =
+    let
+      val proof = Portable.bracket
+        (fn () => TextIO.openString
+          ("(" ^ definitions ^ "(assume @p " ^ expression ^ "))"))
+        TextIO.closeIn
+        (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
+    in
+      case CPC_Proof.proof_commands proof of
+        [CPC_Proof.ASSUME (_, {term, ...})] => term
+      | _ => die "unexpected CPC command sequence"
+    end
+  val abs = "(lambda (@list (@var \"a\" Int)) (+ (@var \"a\" Int) 1))"
+  val cases = [
+    ("", "(= " ^ abs ^ " (lambda ((x Int)) (+ x 1)))",
+     ``(\x:int. x + 1) = (\x:int. x + 1)``),
+    ("", "(= (_ " ^ abs ^ " 2) 3)", ``(\x:int. x + 1) 2 = 3``),
+    ("", "(let ((f " ^ abs ^ ")) (= (_ f 2) 3))", ``(2:int) + 1 = 3``),
+    ("", "(let ((z 2)) (= (_ (lambda (@list (@var \"a\" Int)) " ^
+     "(+ (@var \"a\" Int) z)) 1) 3))", ``(\x:int. x + 2) 1 = 3``),
+    ("(define @a () (@var \"a\" Int))",
+     "(= (_ (lambda (@list @a) (+ @a 1)) 2) 3)",
+     ``(\x:int. x + 1) 2 = 3``),
+    ("(declare-fun |@var| (Int) Bool)", "(|@var| 2)",
+     Term.mk_comb (Term.mk_var ("@var", ``:int -> bool``), ``2:int``))]
+  fun check (definitions, expression, expected) = block (fn () =>
+    let
+      val _ = testutils.tprint ("CPC nested inline binder: " ^ expression)
+      val actual = parse definitions expression
+    in
+      if Term.aconv actual expected then testutils.OK ()
+      else die ("wrong parsed CPC term: " ^ term_with_types actual)
+    end)
+  fun reject (definitions, expression) =
+    (ignore (parse definitions expression);
+     die ("accepted malformed CPC binder " ^ expression))
+    handle Feedback.HOL_ERR _ => ()
+in
+  val _ = List.app check cases
+  val _ = block (fn () =>
+    (testutils.tprint "CPC rejects malformed nested binders";
+     List.app reject [
+       ("", "(= (lambda (@list (@var \"a\" Int Bool)) 0) " ^
+            "(lambda ((x Int)) 0))"),
+       ("", "(= (lambda (@list (@var \"a\" MissingSort)) 0) " ^
+            "(lambda ((x Int)) 0))"),
+       ("", "(= (lambda (@list (@var 123 Int)) 0) " ^
+            "(lambda ((x Int)) 0))"),
+       ("", "(= (lambda (@list 1) 0) (lambda ((x Int)) 0))"),
+       ("", "(= (lambda (@list) 0) 0)"),
+       ("(define @empty () (@list))", "(= (lambda @empty 0) 0)")];
+     testutils.OK ()))
+end
+
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then () else
+  let
+    val name = "CVC_TAC nested inline lambda"
+    val _ = testutils.tprint name
+    val guard = ``(i:int) < j``
+    val premise = ``(f:(int -> int) -> int) (\b:int. i + 1) = y``
+    val goal = ``(i:int) <= j``
+    val thm = Tactical.TAC_PROOF
+      (([guard, premise], goal), HolSmtLib.CVC_TAC)
+    val _ = check_oracle_tags name thm
+  in
+    if Term.aconv (Thm.concl thm) goal andalso
+       HOLset.equal (Thm.hypset thm,
+         HOLset.addList (Term.empty_tmset, [guard, premise]))
+    then testutils.OK () else die ("wrong hypotheses or conclusion: " ^
+      String.concatWith ", " (List.map term_with_types (Thm.hyp thm)) ^
+      " |- " ^ term_with_types (Thm.concl thm))
+  end)
+
 (* The oracle tactic reports the goal's negation satisfiable. *)
 fun satisfiable (name, configured, tac) goal =
   if not configured then () else

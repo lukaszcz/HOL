@@ -439,19 +439,6 @@ local
           in variable end
     end
 
-  val cpc_cfg : SmtLib_Parser.parser_cfg = {
-    mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
-    mk_let = SmtLib_Parser.smtlib_mk_let,
-    mk_bound_var = cpc_source_variable,
-    lookup_binder_list = lookup_cpc_list,
-    record_binder_block = record_cpc_binder_block,
-    symbol_key = quoted_symbol_key,
-    type_symbol_key = quoted_symbol_key,
-    parse_choice = false,
-    parse_lambda = true,
-    parse_cpc_const = true
-  }
-
   fun cpc_symbol_key where_ token =
     case SmtLib_Parser.proof_string_token token of
       SOME _ => raise ERR where_ "string literal used as a symbol"
@@ -503,13 +490,45 @@ local
             ("invalid CPC " ^ description ^ " '" ^ text ^ "'")
         end
 
+  val cpc_term_syntax_names =
+    ["_", "!", "as", "let", "forall", "exists", "lambda", "match", "par"]
+
   (* cvc5's @var production is the one CPC context whose name is serialized
      as an SMT-LIB String token.  Decode it to the corresponding HOL name;
      no ordinary identifier position receives this exception. *)
   fun cpc_var_name token =
     case SmtLib_Parser.proof_string_token token of
       SOME name => name
-    | NONE => SmtLib_Parser.proof_symbol_text token
+    | NONE =>
+        (case SmtLib_Parser.proof_quoted_symbol_token token of
+           SOME name => name
+         | NONE =>
+             if cpc_simple_symbol token andalso
+                not (List.exists (Lib.equal token) cpc_term_syntax_names)
+             then token
+             else raise ERR "cpc_var_name" "invalid CPC variable name")
+
+  fun parse_cpc_var get_token tydict =
+    let
+      val name = cpc_var_name (get_token ())
+      val ty = parse_cpc_type get_token tydict
+      val _ = Library.expect_token ")" (get_token ())
+    in cpc_source_variable (name, ty) end
+
+  val cpc_cfg : SmtLib_Parser.parser_cfg = {
+    mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
+    mk_let = SmtLib_Parser.smtlib_mk_let,
+    mk_bound_var = cpc_source_variable,
+    lookup_binder_list = lookup_cpc_list,
+    record_binder_block = record_cpc_binder_block,
+    parse_term_head = fn head => fn get_token => fn tydict =>
+      if head = "@var" then SOME (parse_cpc_var get_token tydict) else NONE,
+    symbol_key = quoted_symbol_key,
+    type_symbol_key = quoted_symbol_key,
+    parse_choice = false,
+    parse_lambda = true,
+    parse_cpc_const = true
+  }
 
   (* Source terms are supplied by the caller, not recovered by probing
      dictionary callbacks. Keep this scope separate from per-parse avoids.
@@ -2005,21 +2024,15 @@ local
               SmtLib_Parser.apply_term tmdict "is"
                 [constructor_parameter] [scrutinee]
             end
-          else if head = "@var" then
-            let
-              val var_name = cpc_var_name (get_token ())
-              val var_type = parse_cpc_type get_token
-                (#1 (!dicts_ref))
-              val _ = Library.expect_token ")" (get_token ())
-            in
-              cpc_source_variable (var_name, var_type)
-            end
           else if head = "forall" orelse head = "exists" orelse
                   head = "lambda" then
             let
               val binders = get_token ()
               fun bind vars body =
                 let
+                  val _ = if List.null vars then
+                    raise ERR "parse_term" "CPC binder list must be nonempty"
+                    else ()
                   val term =
                     if head = "forall" then
                       boolSyntax.list_mk_forall (vars, body)
@@ -2172,9 +2185,7 @@ local
       not (Option.isSome (quoted_symbol token)) andalso token = expected
     fun string_literal token =
       Option.isSome (SmtLib_Parser.proof_string_token token)
-    val reserved =
-      ["_", "!", "as", "let", "forall", "exists", "lambda",
-       "match", "par"]
+    val reserved = cpc_term_syntax_names
     fun all_chars predicate text =
       List.all predicate (String.explode text)
     fun ascii_letter c =
@@ -3486,15 +3497,8 @@ local
                 SOME payload
               end
             else if head = "@var" then
-              let
-                val var_name = cpc_var_name (get_token ())
-                val var_type = parse_cpc_type get_token
-                  (#1 (!dicts_ref))
-                val _ = Library.expect_token ")" (get_token ())
-              in
-                SOME {term = cpc_source_variable (var_name, var_type),
-                  provenance = AtomicProvenance}
-              end
+              SOME {term = parse_cpc_var get_token (#1 (!dicts_ref)),
+                provenance = AtomicProvenance}
             else
               SOME (parse_located_term dicts_ref
                 (Library.undo_look_ahead ["(", head] get_token))
@@ -4237,8 +4241,8 @@ in
 
   (* Proof-command syntax: never available as a source or proof symbol. *)
   val cpc_command_syntax_names =
-    ["_", "!", "as", "let", "forall", "exists", "lambda", "match", "par",
-     "declare-const", "declare-fun", "declare-sort", "declare-datatype",
+    cpc_term_syntax_names @
+    ["declare-const", "declare-fun", "declare-sort", "declare-datatype",
      "declare-datatypes", "define", "assume", "assume-push", "step",
      "step-pop"]
 
