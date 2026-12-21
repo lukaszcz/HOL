@@ -1651,6 +1651,59 @@ val _ =
        blast_gate_solves
          (benchLib.Invoke (benchLib.Blast, [blast_gate_rewrite])))
 
+(* Whether a recipe solves a goal, and the kernel inferences of its second
+   run. *)
+fun recipe_inferences recipe id goal =
+  let
+    val entry = recipe_goal id recipe goal
+    fun run () =
+      let
+        val _ = Count.counting_thms true
+        val _ = Count.reset_thm_count ()
+        val outcome = benchLib.run_goal (Time.fromSeconds 5) recipe entry
+        val count = #total (Count.thm_count ())
+        val _ = Count.counting_thms false
+      in
+        (benchLib.outcome_solved outcome, count)
+      end
+    val _ = run ()
+  in
+    run ()
+  end
+
+(* A blast goal is given no fact about pairs that its method does not
+   supply: the pair seeds carry Product_Type's [case_prodI2] and
+   [case_prodE] ambiently, as Isabelle's claset does.  Unfolded SigmaI
+   below is proved as the same goal over any other constructor is, down
+   to the kernel inferences of a run. *)
+val _ =
+  check
+    ("a blast goal about pairs is searched as any other",
+     fn () =>
+       let
+         val blast_inferences =
+           recipe_inferences (benchLib.Invoke (benchLib.Blast, []))
+             "unit-blast-pair"
+         val (paired_solved, paired) =
+           blast_inferences
+             ``bench_a IN bench_A ==> bench_b IN bench_B bench_a ==>
+               (bench_a : 'a, bench_b : 'b) IN
+               BIGUNION
+                 (IMAGE (\x. BIGUNION (IMAGE (\y. {(x, y)}) (bench_B x)))
+                    bench_A)``
+         val (built_solved, built) =
+           blast_inferences
+             ``bench_a IN bench_A ==> bench_b IN bench_B bench_a ==>
+               bench_mk (bench_a : 'a) (bench_b : 'b) IN
+               BIGUNION
+                 (IMAGE
+                    (\x. BIGUNION (IMAGE (\y. {bench_mk x y : 'c})
+                                     (bench_B x)))
+                    bench_A)``
+       in
+         paired_solved andalso built_solved andalso paired = built
+       end)
+
 
 fun goal_named id goals =
   case List.filter
@@ -1749,25 +1802,9 @@ val _ =
     ("the pre-pass reads a goal up to renaming of bound variables",
      fn () =>
        let
-         val recipe = benchLib.Invoke (benchLib.Auto, [])
-         fun inferences goal =
-           let
-             val entry = recipe_goal "unit-shadowed-binder" recipe goal
-             fun run () =
-               let
-                 val _ = Count.counting_thms true
-                 val _ = Count.reset_thm_count ()
-                 val outcome =
-                   benchLib.run_goal (Time.fromSeconds 5) recipe entry
-                 val count = #total (Count.thm_count ())
-                 val _ = Count.counting_thms false
-               in
-                 (benchLib.outcome_solved outcome, count)
-               end
-             val _ = run ()
-           in
-             run ()
-           end
+         val inferences =
+           recipe_inferences (benchLib.Invoke (benchLib.Auto, []))
+             "unit-shadowed-binder"
          val (shadowed_solved, shadowed) =
            inferences
              ``!bench_a (bench_x : 'a).

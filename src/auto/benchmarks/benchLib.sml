@@ -1398,36 +1398,6 @@ fun blast_arg (IntroAdd (SafeRule, {theorem, ...})) =
 
 fun all_blast_args args = List.concat (map blast_arg args)
 
-(* The translation writes a set of pairs as a predicate over a pair
-   variable, so a goal can need [PAIR] where the Isabelle source it came
-   from never wrote a pair down.  It is support for that spelling and not
-   a fact the source method names: Isabelle's [blast] takes the tuple
-   pattern apart with Product_Type's [case_prodI] [intro!] and
-   [case_prodE] [elim!] (Product_Type.thy:604-635), which precede every
-   corpus goal with a pair in it, and the translation has no pattern
-   for them to apply to.  A goal with no pair in it is given it
-   neither faithfully nor usefully: it arrives as an assumption, which
-   is a universal the search instantiates afresh on every branch it
-   opens. *)
-fun type_mentions_pair ty =
-  case Lib.total Type.dest_thy_type ty of
-      SOME {Thy = "pair", Tyop = "prod", ...} => true
-    | SOME {Args, ...} => List.exists type_mentions_pair Args
-    | NONE => false
-
-(* The operator's type already contains the result type of an application.
-   An abstraction's type is covered by its binder and body, even when the
-   binder is unused. Inspecting only atomic types avoids retyping a spine. *)
-fun mentions_pair term =
-  case Term.dest_term term of
-      VAR (_, ty) => type_mentions_pair ty
-    | CONST {Ty, ...} => type_mentions_pair Ty
-    | COMB (rator, rand) => mentions_pair rator orelse mentions_pair rand
-    | LAMB (bound, body) => mentions_pair bound orelse mentions_pair body
-
-fun blast_translation_args goal =
-  if mentions_pair goal then [pairTheory.PAIR] else []
-
 (* A [simp add:] argument the simplifier can make no firing rewrite of is
    not passed to one.  The invocations below reach their simpsets twice --
    once through a front end that routes such an argument to its claset, and
@@ -2225,9 +2195,7 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
              Tactical.THEN
                (trace_residual,
                 tableauLib.BLAST_TAC
-                  (all_blast_args args @
-                   blast_translation_args goal @
-                   classical_controls exclusions))))
+                  (all_blast_args args @ classical_controls exclusions))))
           state
       end)
   | tactic_for simpset goal Force handed args _ exclusions =
