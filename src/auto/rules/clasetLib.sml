@@ -1410,17 +1410,49 @@ val Forward_t = mk_marker_const "Forward"
 val SForward_t = mk_marker_const "SForward"
 val Del_t = mk_marker_const "Del"
 
-val SIntro = markerLib.genCong clasetMarkerTheory.SIntro_def
-val Intro = markerLib.genCong clasetMarkerTheory.Intro_def
-val SElim = markerLib.genCong clasetMarkerTheory.SElim_def
-val Elim = markerLib.genCong clasetMarkerTheory.Elim_def
-val SDest = markerLib.genCong clasetMarkerTheory.SDest_def
-val Dest = markerLib.genCong clasetMarkerTheory.Dest_def
-val Simp = markerLib.genCong clasetMarkerTheory.Simp_def
-val Iff = markerLib.genCong clasetMarkerTheory.Iff_def
-val Norm = markerLib.genCong clasetMarkerTheory.Norm_def
-val Forward = markerLib.genCong clasetMarkerTheory.Forward_def
-val SForward = markerLib.genCong clasetMarkerTheory.SForward_def
+(* A caller that hands a tactic the same rules at every call -- a
+   scope's rows, a fixed list of arguments -- marks the same theorems
+   each time, and the tactic takes each mark apart again.  Both are
+   functions of the theorem, so each is derived once: kept under the
+   statement, and reused for the very theorem it was derived from.  A
+   rule the search never uses then costs a call nothing. *)
+fun theorem_memo derive =
+  let
+    val memo = ref (Redblackmap.mkDict Term.compare)
+  in
+    fn theorem =>
+      case Redblackmap.peek (!memo, concl theorem) of
+          SOME (known, derived) =>
+            if Portable.pointer_eq (known, theorem) then derived
+            else
+              let val derived = derive theorem
+              in
+                memo := Redblackmap.insert (!memo, concl theorem,
+                                            (theorem, derived));
+                derived
+              end
+        | NONE =>
+            let val derived = derive theorem
+            in
+              memo := Redblackmap.insert (!memo, concl theorem,
+                                          (theorem, derived));
+              derived
+            end
+  end
+
+fun memo_marker def = theorem_memo (markerLib.genCong def)
+
+val SIntro = memo_marker clasetMarkerTheory.SIntro_def
+val Intro = memo_marker clasetMarkerTheory.Intro_def
+val SElim = memo_marker clasetMarkerTheory.SElim_def
+val Elim = memo_marker clasetMarkerTheory.Elim_def
+val SDest = memo_marker clasetMarkerTheory.SDest_def
+val Dest = memo_marker clasetMarkerTheory.Dest_def
+val Simp = memo_marker clasetMarkerTheory.Simp_def
+val Iff = memo_marker clasetMarkerTheory.Iff_def
+val Norm = memo_marker clasetMarkerTheory.Norm_def
+val Forward = memo_marker clasetMarkerTheory.Forward_def
+val SForward = memo_marker clasetMarkerTheory.SForward_def
 
 val destSIntro =
   markerLib.genUnCong SIntro_t clasetMarkerTheory.SIntro_def
@@ -1448,7 +1480,7 @@ type marker_registration =
   {spec : rulespec option, dest : thm -> marker_payload option}
 
 fun theorem_marker name spec dest : string * marker_registration =
-  (name, {spec = spec, dest = Option.map Theorem o dest})
+  (name, {spec = spec, dest = theorem_memo (Option.map Theorem o dest)})
 
 val marker_registry = Symtab.make
   [theorem_marker "SIntro" (SOME sintro_spec) destSIntro,

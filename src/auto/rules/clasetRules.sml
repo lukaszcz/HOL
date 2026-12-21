@@ -881,12 +881,39 @@ fun assemble_decl name spec weight info orig : decl =
 fun make_decl {name, spec, weight, info, orig} =
   assemble_decl name spec weight info (declared_rule_of spec orig)
 
+(* A tactic declares the rules it is given at every call, and a caller
+   that hands the same rules to call after call -- a scope's rows, a
+   tactic's fixed arguments -- would have each derived again each time,
+   whether or not the search ever uses it.  What a declaration derives
+   is a function of the theorem, its kind and its safety, so it is
+   derived once: kept under the statement, and reused for the very
+   theorem it was derived from. *)
+val rule_decl_memo :
+  ((string * bool) * term, thm * (int * info * thm)) Redblackmap.dict ref =
+  ref (Redblackmap.mkDict
+         (Portable.pair_compare
+            (Portable.pair_compare (String.compare, Portable.bool_compare),
+             Term.compare)))
+
 fun make_rule_decl spec (name, th) =
   let
     val kind = #kind spec
-    val orig = declared_rule_of spec th
-    val info = ext_info_of_canonical spec orig
-    val weight = subgoals_of (is_elim kind, #1 (#rl info))
+    val key = ((kind_name kind, #safe spec), concl th)
+    fun derive () =
+      let
+        val orig = declared_rule_of spec th
+        val info = ext_info_of_canonical spec orig
+        val derived = (subgoals_of (is_elim kind, #1 (#rl info)), info, orig)
+      in
+        rule_decl_memo :=
+          Redblackmap.insert (!rule_decl_memo, key, (th, derived));
+        derived
+      end
+    val (weight, info, orig) =
+      case Redblackmap.peek (!rule_decl_memo, key) of
+          SOME (known, derived) =>
+            if Portable.pointer_eq (known, th) then derived else derive ()
+        | NONE => derive ()
   in
     assemble_decl name spec weight info orig
   end

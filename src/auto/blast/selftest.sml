@@ -6236,6 +6236,35 @@ val _ =
                  blast_regression_budget)
        end)
 
+(* A caller that hands the search the same rules at every call pays for
+   the ones the search uses, not for being handed them: marking a rule,
+   taking the mark apart and declaring it are done once for the theorem. *)
+val _ =
+  test
+    ("a rule given again costs a call nothing it does not use",
+     fn () =>
+       let
+         val p = mk_var ("given_again_p", bool)
+         val q = mk_var ("given_again_q", bool)
+         val goal : Abbrev.goal =
+           ([], mk_imp (mk_imp (p, q), mk_imp (mk_neg q, mk_neg p)))
+         fun inferences rules =
+           let
+             val _ = Count.counting_thms true
+             val _ = Count.reset_thm_count ()
+             val solved = blast_solves (tableauLib.BLAST_TAC rules) goal
+             val total = #total (Count.thm_count ())
+             val _ = Count.counting_thms false
+           in
+             if solved then SOME total else NONE
+           end
+         fun given () = [clasetLib.Intro SUBSET_TRANS]
+         val _ = inferences (given ())
+         val again = inferences (given ())
+       in
+         Option.isSome again andalso again = inferences []
+       end)
+
 (* Every fixed-depth run reports its depth, branches and inferences to the
    shared meter, so a caller can tell a searched proof from a rewritten
    one without reading blast's own statistics record. *)
