@@ -6605,6 +6605,53 @@ Proof
   metis_tac[source_inj_on_def]
 QED
 
+(* The facts about [inj_on] that src/HOL @ f7e02b7e declares simp or
+   iff: List.thy:852 [inj_on_Cons1] and :1201 [inj_map_eq_map] simp,
+   List.thy:1210 [inj_map] and :1292 [inj_on_rev] iff, and Map.thy:394
+   [inj_on_map_add_dom] iff.  [inj f] is [inj_on f UNIV], and Map.thy's
+   [dom m] is written as the translation writes it. *)
+Theorem source_inj_on_Cons1:
+  !head domain. source_inj_on (CONS head) domain
+Proof
+  rw[source_inj_on_def]
+QED
+
+Theorem source_inj_map_eq_map:
+  !function xs ys.
+    source_inj_on function UNIV ==>
+    (MAP function xs = MAP function ys <=> xs = ys)
+Proof
+  metis_tac[source_map_injective]
+QED
+
+Theorem source_inj_map:
+  !function.
+    source_inj_on (MAP function) UNIV <=> source_inj_on function UNIV
+Proof
+  metis_tac[source_inj_mapI, source_inj_mapD]
+QED
+
+Theorem source_inj_on_rev:
+  !domain. source_inj_on REVERSE domain
+Proof
+  rw[source_inj_on_def]
+QED
+
+Theorem source_inj_on_map_add_dom:
+  !left right.
+    source_inj_on (source_map_add left right)
+      ((\func key. func key <> NONE) right) <=>
+    source_inj_on right ((\func key. func key <> NONE) right)
+Proof
+  rw[source_inj_on_def, source_map_add_def, IN_DEF]
+  >> eq_tac
+  >> rpt strip_tac
+  >> first_x_assum irule
+  >> Cases_on `right left'`
+  >> Cases_on `right right'`
+  >> fs[]
+QED
+
 (* src/HOL/List.thy: Cons_eq_append_conv. *)
 Theorem source_Cons_eq_append_conv:
   !head tail left right.

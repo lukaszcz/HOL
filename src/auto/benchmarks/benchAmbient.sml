@@ -108,6 +108,13 @@ val sorted_wrt_correspondence =
    proof reaches a point, and the other two are the only two shapes
    Isabelle collapses without one.
 
+   The facts about [inj_on] that Isabelle declares simp or iff reach a
+   source proof about an injective function without being named:
+   Product_Type.thy:1223 [inj_on_apfst] and :1229 [inj_on_apsnd],
+   List.thy:852 [inj_on_Cons1] and :1201 [inj_map_eq_map] simp,
+   List.thy:1210 [inj_map] and :1292 [inj_on_rev] iff, and Map.thy:394
+   [inj_on_map_add_dom] iff.
+
    List.thy introduces [lists] as an inductive set (:6913) and leaves
    its definition folded, declaring instead [lists.Nil] (:6917) and
    [lists_Int_eq] (:6946), [lists_empty] (:6978) and [lists_UNIV]
@@ -253,6 +260,13 @@ val declared_results =
        "source_inj_swap",
        "source_surj_swap",
        "source_UNIV_Times_UNIV",
+       "source_inj_on_apfst",
+       "source_inj_on_apsnd",
+       "source_inj_on_Cons1",
+       "source_inj_map_eq_map",
+       "source_inj_map",
+       "source_inj_on_rev",
+       "source_inj_on_map_add_dom",
        "source_rel_image_singleton",
        "source_char_roundtrip",
        "source_code_roundtrip",
@@ -557,7 +571,13 @@ val iff_declarations =
       declared [iff]. *)
    "parityTranslation$source_not_Nil_listrel1",
    "parityTranslation$source_not_listrel1_Nil",
-   "parityTranslation$source_Cons_listrel1_Cons"]
+   "parityTranslation$source_Cons_listrel1_Cons",
+   (* src/HOL/List.thy:1210 [inj_map], :1292 [inj_on_rev] and
+      src/HOL/Map.thy:394 [inj_on_map_add_dom], all three declared
+      [iff]. *)
+   "parityTranslation$source_inj_map",
+   "parityTranslation$source_inj_on_rev",
+   "parityTranslation$source_inj_on_map_add_dom"]
 
 fun ambient_argument (named as {name, ...} : benchLib.named_thm) =
   if List.exists (fn entry => entry = name) iff_declarations then
@@ -663,6 +683,15 @@ val declaration_sites =
     "src/HOL/Product_Type.thy:985"),
    ("parityTranslation$source_UNIV_Times_UNIV",
     "src/HOL/Product_Type.thy:1064"),
+   ("parityTranslation$source_inj_on_apfst",
+    "src/HOL/Product_Type.thy:1223"),
+   ("parityTranslation$source_inj_on_apsnd",
+    "src/HOL/Product_Type.thy:1229"),
+   ("parityTranslation$source_inj_on_Cons1", "src/HOL/List.thy:852"),
+   ("parityTranslation$source_inj_map_eq_map", "src/HOL/List.thy:1201"),
+   ("parityTranslation$source_inj_map", "src/HOL/List.thy:1210"),
+   ("parityTranslation$source_inj_on_rev", "src/HOL/List.thy:1292"),
+   ("parityTranslation$source_inj_on_map_add_dom", "src/HOL/Map.thy:394"),
    ("parityTranslation$source_rel_image_singleton",
     "src/HOL/Relation.thy:1572"),
    ("parityTranslation$source_char_roundtrip", "src/HOL/String.thy:64"),
