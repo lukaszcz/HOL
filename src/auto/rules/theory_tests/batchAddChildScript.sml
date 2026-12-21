@@ -35,8 +35,9 @@ fun match_intro_candidates part tm =
        {unify = false, derive = listUtil.no_checkpoint,
         query_metas = K Term.empty_tmset, flexible_type = K true}
        part {conclusion = [tm], assumptions = []})
-val unify_intro_candidates =
-  unify_intro_candidates_measured listUtil.no_checkpoint
+fun unify_intro_candidates part tm =
+  unify_intro_candidates_measured listUtil.no_checkpoint part
+    (clasetNet.termView listUtil.no_checkpoint is_genvar true) (tm, [])
 
 val match_unsafe =
   select unsafe_expected

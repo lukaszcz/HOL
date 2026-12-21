@@ -16,11 +16,30 @@ sig
      so every checkpoint is safe.  The result has the same order as an
      ordinary query. *)
   val unifyFreesMeasured : (unit -> unit) -> term -> 'a net -> 'a list
-  (* The same, with the query's schematic variables those the predicate
-     accepts.  Every other free variable is an opaque rigid term: it
-     meets a pattern variable or any free variable of a pattern. *)
-  val unifyOpaqueMeasured :
-    (unit -> unit) -> (term -> bool) -> term -> 'a net -> 'a list
+  (* What a query offers the walk at one of its positions: see
+     [unifyViewMeasured]. *)
+  datatype 'a view =
+      Schematic
+    | Opaque
+    | BoundVar
+    | Constant of KernelSig.kernelname
+    | Free of string
+    | Abstraction of 'a
+    | Application of 'a * 'a
+  (* A query in any representation, read through its view, which the walk
+     asks at each position it reaches, from the top: a schematic position
+     meets any stored subterm, an opaque one a pattern variable or any
+     pattern free variable, a bound variable only a pattern variable, and
+     the rest the patterns labelled alike.  Stored patterns are labelled
+     eta-contracted, so the view should be too. *)
+  val unifyViewMeasured :
+    (unit -> unit) -> ('b -> 'b view) -> 'b -> 'a net -> 'a list
+  (* A HOL term's view, with the binders enclosing the position: the
+     predicate says which of its free variables are schematic, and the
+     flag whether the others are opaque or labelled. *)
+  val termView :
+    (unit -> unit) -> (term -> bool) -> bool ->
+    term * term list -> (term * term list) view
   val vfilter : ('a -> bool) -> 'a net -> 'a net
   val listItems : 'a net -> 'a list
 end

@@ -29,13 +29,21 @@ fun match_intro_candidates part tm =
   match_candidates part {conclusion = [tm], assumptions = []}
 fun match_elim_candidates part tm =
   match_candidates part {conclusion = [], assumptions = [[tm]]}
-val unify_intro_candidates =
-  unify_intro_candidates_measured listUtil.no_checkpoint
+(* A tableau's query as a HOL term: its genvars are its unknowns, and
+   its other free variables rigid atoms. *)
+fun tableau_view_with checkpoint =
+  clasetNet.termView checkpoint is_genvar true
+val tableau_view = tableau_view_with listUtil.no_checkpoint
+fun unify_intro_candidates part tm =
+  unify_intro_candidates_measured listUtil.no_checkpoint part tableau_view
+    (tm, [])
 fun unify_elim_candidates part tm =
   unify_elim_candidates_with
     {checkpoint = listUtil.no_checkpoint, derive = listUtil.no_checkpoint}
-    part tm
-    {q = tm, qvars = Term.FVL [tm] Term.empty_tmset, flexible_type = K true}
+    part tableau_view (tm, [])
+    (SOME
+       {q = tm, qvars = Term.FVL [tm] Term.empty_tmset,
+        flexible_type = K true})
 fun classical_candidates config part forms =
   map #1 (prepared_classical_candidates config part forms)
 fun aesop_hyp_rules cs {q, qvars} =
@@ -2073,9 +2081,10 @@ val _ =
               ``\x : bool. x``)
          val ordinary = unify_intro_candidates (unsafe_part cs) query
          val polls = ref 0
+         fun poll () = polls := !polls + 1
          val measured =
-           unify_intro_candidates_measured
-             (fn () => polls := !polls + 1) (unsafe_part cs) query
+           unify_intro_candidates_measured poll (unsafe_part cs)
+             (tableau_view_with poll) (query, [])
        in
          !polls > 0 andalso has_thm rule ordinary andalso
          same_candidates ordinary measured
@@ -3023,12 +3032,14 @@ val _ =
            (clash_query both [x, y])
          val names = map #name candidates
          val tagged = unify_elim_candidates_with unmetered
-           (safe0_part seed_claset) both (schematic_query both [x, y])
+           (safe0_part seed_claset) tableau_view (both, [])
+           (SOME (schematic_query both [x, y]))
          val polls = ref 0
+         fun poll () = polls := !polls + 1
          val measured = unify_elim_candidates_with
-           {checkpoint = fn () => polls := !polls + 1,
-            derive = listUtil.no_checkpoint}
-           (safe0_part seed_claset) both (schematic_query both [x, y])
+           {checkpoint = poll, derive = listUtil.no_checkpoint}
+           (safe0_part seed_claset) (tableau_view_with poll) (both, [])
+           (SOME (schematic_query both [x, y]))
          val indices = map (#index o #1) tagged
        in
          count (clash_query one []) = 0 andalso
@@ -3081,8 +3092,9 @@ val _ =
          fun unify_intros part q = unify_intro_candidates part (unknowns q)
          fun unify_elims part q =
            (eager_inspections := !eager_inspections + 1;
-            unify_elim_candidates_with unmetered part (unknowns q)
-              {q = q, qvars = qvars q, flexible_type = K true})
+            unify_elim_candidates_with unmetered part tableau_view
+              (unknowns q, [])
+              (SOME {q = q, qvars = qvars q, flexible_type = K true}))
          val no_distinct = actual true without_distinct
        in
          same_candidates matched
@@ -3129,8 +3141,9 @@ val _ =
        in
          ((ignore (unify_elim_candidates_with
               {checkpoint = checkpoint, derive = listUtil.no_checkpoint}
-              (safe0_part only_distinct) equality
-              (schematic_query equality [x, y])); false)
+              (safe0_part only_distinct) (tableau_view_with checkpoint)
+              (equality, []) (SOME (schematic_query equality [x, y])));
+           false)
           handle ClashLimit => !polls = 50)
        end)
 

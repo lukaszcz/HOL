@@ -1023,12 +1023,13 @@ fun decode_vartype name =
   if Lexis.allowed_user_type_var name then Type.mk_vartype name
   else quiet_vartype name
 
-fun query_skeleton_measured checkpoint measured normalize need_distinct_query
-      formula =
+(* The constructor-pair query: the formula as a HOL equation, to the
+   depth the static lookup reads, its unknowns tracked as the query's
+   metas.  Rigid goal types decode to named type variables; only the
+   generated ones stand for type metas. *)
+fun pair_query_measured checkpoint measured body =
   let
-    val goal = isGoal formula
-    val body = if goal then rand formula else formula
-    val depth = if goal then 2 else 3
+    val depth = 3
     val decoded = ref []
     val variables = ref []
     val qvars = ref Term.empty_tmset
@@ -1097,31 +1098,26 @@ fun query_skeleton_measured checkpoint measured normalize need_distinct_query
               Ty = Type.type_subst subst generic}
          end)
 
-    fun unknown track expected term head =
+    fun unknown expected term head =
       case head of
           Var _ =>
-            if not track then genvar expected
-            else
-              (case findMeasured checkpoint
-                 (fn (key, tm) =>
-                   aconvMeasured checkpoint (key, term) andalso
-                   type_of tm = expected) (!variables) of
-                   SOME (_, tm) => tm
-                 | NONE =>
-                     let val tm = genvar expected
-                     in
-                       variables := (term, tm) :: !variables;
-                       qvars := HOLset.add (!qvars, tm);
-                       tm
-                     end)
+            (case findMeasured checkpoint
+               (fn (key, tm) =>
+                 aconvMeasured checkpoint (key, term) andalso
+                 type_of tm = expected) (!variables) of
+                 SOME (_, tm) => tm
+               | NONE =>
+                   let val tm = genvar expected
+                   in
+                     variables := (term, tm) :: !variables;
+                     qvars := HOLset.add (!qvars, tm);
+                     tm
+                   end)
         | _ => genvar expected
 
-    fun build track expected 0 term =
-          (checkpoint ();
-           if track orelse measured then
-             unknown track expected term (query_head term)
-           else genvar expected)
-      | build track expected level term =
+    fun build expected 0 term =
+          (checkpoint (); unknown expected term (query_head term))
+      | build expected level term =
           (checkpoint ();
            (case strip term of
                 (Const (name, proto_args), actual_args) =>
@@ -1131,7 +1127,7 @@ fun query_skeleton_measured checkpoint measured normalize need_distinct_query
                           let
                             val _ = checkpoint ()
                             val (domain, _) = Type.dom_rng (type_of head)
-                            val arg' = build track domain (level - 1) arg
+                            val arg' = build domain (level - 1) arg
                             val _ = checkpoint ()
                           in
                             apply (mk_comb (head, arg'), args)
@@ -1144,29 +1140,75 @@ fun query_skeleton_measured checkpoint measured normalize need_distinct_query
                     else genvar expected
                   end
               (* A Skolem term, which a goal's free variable also
-                 becomes, and a free variable are rigid: the unifier
-                 meets them only with themselves or an unknown, so the
-                 net is asked for a rigid term there
-                 ([clasetLib.unify_intro_candidates_measured]). *)
+                 becomes, and a free variable are rigid. *)
               | (Fvar name, []) => mk_var (name, expected)
               | (Skolem (name, _), []) => mk_var (name, expected)
               | (head, _) =>
                   (* A measured query polls while walking to the head. *)
-                  unknown track expected term
+                  unknown expected term
                     (if measured then poll_head term else head))
            handle HOL_ERR _ => genvar expected)
   in
-    let
-      val static = build false bool depth body
-      val query =
-        if goal orelse not need_distinct_query then static
-        else build true bool depth (normalize body)
-    in
-      (* Rigid goal types decode to named type variables; only the
-         generated ones stand for type metas. *)
-      (static,
-       {q = query, qvars = !qvars, flexible_type = Type.is_gen_tyvar})
-    end
+    {q = build bool depth body, qvars = !qvars,
+     flexible_type = Type.is_gen_tyvar}
+  end
+
+val membership_name = {Thy = "bool", Name = "IN"}
+
+(* Only an equation can be a constructor clash. *)
+fun equation_measured checkpoint term =
+  let
+    fun spine (left $ _) count = (checkpoint (); spine left (count + 1))
+      | spine head count = (head, count)
+  in
+    case spine term 0 of
+        (Const ({Thy = "min", Name = "="}, _), 2) => true
+      | _ => false
+  end
+
+(* The formula as the static index reads it ([clasetNet.view]), without
+   building a HOL term: to depth three below a literal's top and two below
+   a goal's, its constants labelled and its Skolem and free-variable atoms
+   opaque; an unknown, any other head, and whatever lies deeper are
+   schematic.  Assignments are not followed, so a position an unknown
+   holds is schematic whatever it has been given.  [applied] spells a
+   membership as the application it is ([compound_membership]). *)
+datatype query_position =
+    At of pterm * int * bool
+  | Spine of KernelSig.kernelname * pterm list * int * bool
+
+fun query_view checkpoint position =
+  let
+    fun strip term =
+      let
+        fun collect (left $ right, args) =
+              (checkpoint (); collect (left, right :: args))
+          | collect result = (checkpoint (); result)
+      in
+        collect (term, [])
+      end
+    fun spine (name, [], _, _) = clasetNet.Constant name
+      | spine (name, last :: front, level, applied) =
+          clasetNet.Application
+            (Spine (name, front, level, applied),
+             At (last, level - 1, applied))
+  in
+    checkpoint ();
+    case position of
+        Spine shape => spine shape
+      | At (_, 0, _) => clasetNet.Schematic
+      | At (term, level, applied) =>
+          (case strip term of
+               (Const (name, _), [item, set]) =>
+                 if applied andalso name = membership_name then
+                   clasetNet.Application
+                     (At (set, level - 1, true), At (item, level - 1, true))
+                 else spine (name, [set, item], level, applied)
+             | (Const (name, _), args) =>
+                 spine (name, List.rev args, level, applied)
+             | (Fvar _, []) => clasetNet.Opaque
+             | (Skolem _, []) => clasetNet.Opaque
+             | _ => clasetNet.Schematic)
   end
 
 fun pseudoRulesMeasured checkpoint cache formula =
@@ -1231,38 +1273,11 @@ fun union_candidates [] right = right
    compound head; so such a literal is looked up applied as well, as the
    classical engine looks a goal up in each of its spellings
    ([clasetGoal.lookup_spellings]).  The unifier then meets the two.  A
-   query is only a key, so the spelling is made on the term, not proved. *)
-fun compound_membership tm =
-  Term.is_comb tm andalso
-  let val operator = Term.rator tm
-  in
-    Term.is_comb operator andalso
-    Term.same_const (Term.rator operator) boolSyntax.IN_tm andalso
-    not (Term.is_var (Term.rand tm))
-  end
-
-fun applied tm =
-  if Term.is_comb tm then
-    case boolSyntax.strip_comb tm of
-        (head, [item, set]) =>
-          if Term.same_const head boolSyntax.IN_tm then
-            let val set' = applied set
-            in
-              if Term.is_abs set' then
-                Term.beta_conv (Term.mk_comb (set', applied item))
-              else Term.mk_comb (set', applied item)
-            end
-          else Term.mk_comb (applied (Term.rator tm), applied (Term.rand tm))
-      | _ => Term.mk_comb (applied (Term.rator tm), applied (Term.rand tm))
-  else if Term.is_abs tm then
-    let val (variable, body) = Term.dest_abs tm
-    in Term.mk_abs (variable, applied body) end
-  else tm
-
-(* A literal is the formula the search holds, so a membership is looked
-   for at its top, and a query that is none costs one test. *)
-fun applied_spelling query =
-  if compound_membership query then SOME (applied query) else NONE
+   query is only a key, so the spelling is the view's, not proved. *)
+fun compound_membership ((Const (name, _) $ _) $ set) =
+      name = membership_name andalso
+      (case head_of set of Const _ => true | _ => false)
+  | compound_membership _ = false
 
 fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       claset safe formula =
@@ -1272,30 +1287,38 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       val first =
         if safe then clasetLib.safe0_part claset
         else clasetLib.unsafe_part claset
-      val normalize =
-        if measured then blastTerm.normMeasured checkpoint
-        else blastTerm.norm
-      (* Only the safe zero-premise partition can hold constructor clashes;
-         a measured lookup builds the distinct query regardless. *)
-      val (query, distinct_query) =
-        query_skeleton_measured checkpoint measured normalize
-          (measured orelse clasetLib.has_distinct_rules first) formula
-      val select_as =
-        if isGoal formula then
-          fn query => fn part =>
-            clasetLib.unify_intro_candidates_measured checkpoint part query
+      val goal = isGoal formula
+      val body = if goal then rand formula else formula
+      val depth = if goal then 2 else 3
+      val view = query_view checkpoint
+      (* Only the safe zero-premise partition can hold constructor
+         clashes, and only an equation can be one. *)
+      val pair_query =
+        if goal orelse not (clasetLib.has_distinct_rules first) then NONE
         else
-          fn query => fn part =>
-            clasetLib.unify_elim_candidates_with
-              {checkpoint = checkpoint, derive = listUtil.no_checkpoint}
-              part query distinct_query
+          let
+            val normal =
+              if measured then blastTerm.normMeasured checkpoint body
+              else blastTerm.norm body
+          in
+            if equation_measured checkpoint normal then
+              SOME (pair_query_measured checkpoint measured normal)
+            else NONE
+          end
+      fun select_as applied part =
+        if goal then
+          clasetLib.unify_intro_candidates_measured checkpoint part view
+            (At (body, depth, applied))
+        else
+          clasetLib.unify_elim_candidates_with
+            {checkpoint = checkpoint, derive = listUtil.no_checkpoint}
+            part view (At (body, depth, applied))
+            (if clasetLib.has_distinct_rules part then pair_query else NONE)
       val select =
-        case applied_spelling query of
-            NONE => select_as query
-          | SOME applied =>
-              fn part =>
-                union_candidates (select_as query part)
-                  (select_as applied part)
+        if compound_membership body then
+          fn part =>
+            union_candidates (select_as false part) (select_as true part)
+        else select_as false
       val initial = select first
       val order = clasetRules.candidate_order_measured checkpoint
     in

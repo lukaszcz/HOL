@@ -81,22 +81,21 @@ sig
   val dup_part : claset -> claset_part
   (* Whether this partition can generate lazy constructor clashes. *)
   val has_distinct_rules : claset_part -> bool
-  (* The term queries the static net, with its genvars schematic and
-     every other free variable an opaque rigid term
-     ([clasetNet.unifyOpaqueMeasured]); the record is the query for lazy
-     constructor pairs: the term, its genuine metas, and which type
+  (* The query, read through its view, asks the static net
+     ([clasetNet.unifyViewMeasured]); the record, if any, is the query for
+     lazy constructor pairs: the term, its genuine metas, and which type
      variables are schematic.  [checkpoint] runs before each unit of
      retrieval work; [derive] runs once before each constructor pair not
-     yet derived and cached in the claset.
-     [unify_intro_candidates_measured] treats the term's genvars and every
-     type variable as schematic. *)
+     yet derived and cached in the claset. *)
   val unify_elim_candidates_with :
     {checkpoint : unit -> unit, derive : unit -> unit} ->
-    claset_part -> term ->
-    {q : term, qvars : term HOLset.set, flexible_type : hol_type -> bool} ->
+    claset_part -> ('a -> 'a clasetNet.view) -> 'a ->
+    {q : term, qvars : term HOLset.set, flexible_type : hol_type -> bool}
+      option ->
     (tag * brl) list
   val unify_intro_candidates_measured :
-    (unit -> unit) -> claset_part -> term -> (tag * brl) list
+    (unit -> unit) -> claset_part -> ('a -> 'a clasetNet.view) -> 'a ->
+    (tag * brl) list
   (* A prepared rule (the theorem and its type variables) is present only
      for an indexed theorem that canonicalisation left unchanged. *)
   type prepared_rule = (thm * hol_type list) Portable.HOLSusp.susp

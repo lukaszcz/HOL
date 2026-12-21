@@ -89,13 +89,6 @@ fun stored_label patvars bvars tm =
   else if is_comb tm then Cmb
   else const_label tm
 
-fun query_label checkpoint bvars tm =
-  if is_var tm andalso is_bound checkpoint bvars tm then NONE
-  else if is_var tm then SOME (fvar_label tm)
-  else if is_abs tm then SOME Lam
-  else if is_comb tm then SOME Cmb
-  else SOME (const_label tm)
-
 fun edge checkpoint label edges =
   Option.map #2 (findMeasured checkpoint (fn (l, _) => l = label) edges)
 
@@ -162,37 +155,53 @@ fun filter_at {pat, patvars} keep net =
 fun join left [] = left
   | join left right = left @ right
 
-fun follow_measured checkpoint walk (tm, bvars) rest (NODE (_, edges)) suffix =
+(* What a query offers the walk at one of its positions.  A schematic
+   position meets any stored subterm; an opaque one is a rigid term the
+   query cannot name, such as a tableau's Skolem for a goal's free
+   variable, and meets a pattern variable or any pattern free variable:
+   the pattern's may be the very one it stands for.  A bound variable
+   meets only a pattern variable.  The rest are labelled as stored
+   patterns are, with the positions below them. *)
+datatype 'a view =
+    Schematic
+  | Opaque
+  | BoundVar
+  | Constant of KernelSig.kernelname
+  | Free of string
+  | Abstraction of 'a
+  | Application of 'a * 'a
+
+fun labelled (Constant name) rest = (Cnst name, rest)
+  | labelled (Free name) rest = (Fvar name, rest)
+  | labelled (Abstraction body) rest = (Lam, body :: rest)
+  | labelled (Application (rator, rand)) rest = (Cmb, rator :: rand :: rest)
+  | labelled _ _ = raise Fail "clasetNet.labelled: no label"
+
+fun follow_measured checkpoint walk shape rest (NODE (_, edges)) suffix =
   let
     val vbranch =
       case edge checkpoint V edges of
           NONE => suffix
         | SOME node => walk rest node suffix
-    fun exact label more =
-      case edge checkpoint label edges of
-          NONE => vbranch
-        | SOME node =>
-            appendMeasured checkpoint (walk more node []) vbranch
   in
-    case query_label checkpoint bvars tm of
-        NONE => vbranch
-      | SOME Lam =>
-          let val (bvar, body) = dest_abs tm
-          in exact Lam ((body, bvar :: bvars) :: rest)
+    case shape of
+        BoundVar => vbranch
+      | _ =>
+          let val (label, more) = labelled shape rest
+          in
+            case edge checkpoint label edges of
+                NONE => vbranch
+              | SOME node =>
+                  appendMeasured checkpoint (walk more node []) vbranch
           end
-      | SOME Cmb =>
-          let val (rator, rand) = dest_comb tm
-          in exact Cmb ((rator, bvars) :: (rand, bvars) :: rest)
-          end
-      | SOME label => exact label rest
   end
 
-fun follow_plain walk (tm, bvars) rest (NODE (_, edges)) suffix =
+fun follow_plain walk shape rest (NODE (_, edges)) suffix =
   let
     fun wildcard [] = suffix
       | wildcard ((V, node) :: _) = walk rest node suffix
       | wildcard (_ :: more) = wildcard more
-    fun exact label tasks =
+    fun exact (label, tasks) =
       let
         fun seek_exact suffix [] = suffix
           | seek_exact suffix ((key, node) :: more) =
@@ -211,43 +220,53 @@ fun follow_plain walk (tm, bvars) rest (NODE (_, edges)) suffix =
         seek_both edges
       end
   in
-    case query_label no_checkpoint bvars tm of
-        NONE => wildcard edges
-      | SOME Lam =>
-          let val (bvar, body) = dest_abs tm
-          in exact Lam ((body, bvar :: bvars) :: rest)
-          end
-      | SOME Cmb =>
-          let val (rator, rand) = dest_comb tm
-          in exact Cmb ((rator, bvars) :: (rand, bvars) :: rest)
-          end
-      | SOME label => exact label rest
+    case shape of
+        BoundVar => wildcard edges
+      | _ => exact (labelled shape rest)
+  end
+
+(* A term with its enclosing binders, as the walk reaches it, read
+   eta-contracted.  The matcher's query is rigid, so its free variables are
+   labelled. *)
+fun termView checkpoint schematic opaque (tm0, bvars) =
+  let val tm = eta_contract tm0
+  in
+    if is_var tm then
+      if is_bound checkpoint bvars tm then BoundVar
+      else if schematic tm then Schematic
+      else if opaque then Opaque
+      else Free (#1 (dest_var tm))
+    else if is_abs tm then
+      let val (bvar, body) = dest_abs tm
+      in Abstraction (body, bvar :: bvars)
+      end
+    else if is_comb tm then
+      let val (rator, rand) = dest_comb tm
+      in Application ((rator, bvars), (rand, bvars))
+      end
+    else
+      let val {Name, Thy, ...} = dest_thy_const tm
+      in Constant {Name = Name, Thy = Thy}
+      end
   end
 
 fun match tm net =
   let
+    val view = termView no_checkpoint (K false) false
     fun walk [] (NODE (tips, _)) suffix = join tips suffix
       | walk (_ :: _) (NODE (_, [])) suffix = suffix
       (* The sole wildcard consumes the entire pending subterm. *)
       | walk (_ :: rest) (NODE (_, [(V, child)])) suffix =
           walk rest child suffix
       | walk ((task, bvars) :: rest) node suffix =
-          follow_plain walk
-            (eta_contract task, bvars) rest node suffix
+          follow_plain walk (view (task, bvars)) rest node suffix
   in
     walk [(tm, [])] net []
   end
 
-(* [opaque] says what a free variable the query does not take as schematic
-   stands for.  Ordinarily it is itself, and meets only a pattern variable
-   or a pattern's free variable of its name.  An opaque one is a rigid
-   term the query cannot name, such as a tableau's Skolem for a goal's free
-   variable, and meets a pattern variable or any pattern free variable:
-   the pattern's may be the very one the Skolem stands for. *)
-fun unify_with checkpoint measured schematic opaque q net =
+fun unify_view checkpoint measured view q net =
   let
     fun concat_map f items = concatMapMeasured checkpoint f items
-    fun bound tm bvars = existsMeasured checkpoint (aconv tm) bvars
 
     fun skip_one_m (NODE (_, edges)) =
       let
@@ -285,48 +304,51 @@ fun unify_with checkpoint measured schematic opaque q net =
                 [] => suffix
               | [(V, child)] => walk rest child suffix
               | _ => walk_term task rest node suffix
-    and walk_term (tm0, bvars) rest node suffix =
+    and walk_term task rest node suffix =
       let
         val _ = checkpoint ()
-        val tm = eta_contract tm0
       in
-        if is_var tm andalso not (bound tm bvars) andalso schematic tm then
-          if measured then
-            concat_map (fn child => walk rest child []) (skip_one_m node)
-          else skip_unmeasured (walk rest) 1 node suffix
-        else if opaque andalso is_var tm andalso not (bound tm bvars) then
-          List.foldr
-            (fn ((label, child), sofar) =>
-              (checkpoint ();
-               case label of
-                   V => walk rest child sofar
-                 | Fvar _ => walk rest child sofar
-                 | _ => sofar))
-            suffix (case node of NODE (_, edges) => edges)
-        else if measured then
-          follow_measured checkpoint walk (tm, bvars) rest node suffix
-        else
-          follow_plain walk (tm, bvars) rest node suffix
+        case view task of
+            Schematic =>
+              if measured then
+                concat_map (fn child => walk rest child []) (skip_one_m node)
+              else skip_unmeasured (walk rest) 1 node suffix
+          | Opaque =>
+              List.foldr
+                (fn ((label, child), sofar) =>
+                  (checkpoint ();
+                   case label of
+                       V => walk rest child sofar
+                     | Fvar _ => walk rest child sofar
+                     | _ => sofar))
+                suffix (case node of NODE (_, edges) => edges)
+          | shape =>
+              if measured then
+                follow_measured checkpoint walk shape rest node suffix
+              else follow_plain walk shape rest node suffix
       end
   in
-    walk [(q, [])] net []
+    walk [q] net []
   end
+
+(* Eta contraction adds no free variables and the walk already excludes
+   opened binders before testing whether a variable is schematic. *)
+fun unify_with checkpoint measured schematic opaque q net =
+  unify_view checkpoint measured
+    (termView checkpoint schematic opaque) (q, []) net
 
 fun unify {q, qvars} net =
   unify_with no_checkpoint false (fn v => HOLset.member (qvars, v)) false
     q net
 
-(* Eta contraction adds no free variables and the walk already excludes
-   opened binders before testing whether a variable is schematic. *)
-fun measured_unify checkpoint schematic opaque q net =
+fun unifyFreesMeasured checkpoint q net =
   unify_with checkpoint
-    (not (Portable.pointer_eq (checkpoint, no_checkpoint))) schematic opaque
+    (not (Portable.pointer_eq (checkpoint, no_checkpoint))) (K true) false
     q net
 
-fun unifyFreesMeasured checkpoint = measured_unify checkpoint (K true) false
-
-fun unifyOpaqueMeasured checkpoint schematic =
-  measured_unify checkpoint schematic true
+fun unifyViewMeasured checkpoint view q net =
+  unify_view checkpoint
+    (not (Portable.pointer_eq (checkpoint, no_checkpoint))) view q net
 
 fun vfilter pred net =
   let

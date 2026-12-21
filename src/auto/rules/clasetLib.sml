@@ -632,39 +632,38 @@ fun has_distinct_rules ((_, distinct) : claset_part) =
 fun unify_candidates checkpoint net tm =
   clasetNet.unifyFreesMeasured checkpoint tm net
 
-(* A tableau query spells each unknown as a genvar and each rigid atom --
-   a Skolem term, which is also what a goal's free variable becomes -- as
-   another variable, as Isabelle's blast keys a Skolem as a constant and a
-   Free as a Free.  Such an atom retrieves only the rules whose pattern
-   has a variable there. *)
-fun unify_unknowns checkpoint net tm =
-  clasetNet.unifyOpaqueMeasured checkpoint is_genvar tm net
-
+(* A tableau query is read through its own view ([clasetNet.view]): it
+   offers each unknown as schematic and each rigid atom -- a Skolem term,
+   which is also what a goal's free variable becomes -- as opaque, as
+   Isabelle's blast keys a Skolem as a constant and a Free as a Free.  Such
+   an atom retrieves only the rules whose pattern has a variable there. *)
 fun unify_intro_candidates_measured checkpoint
-      (((inet, _), _) : claset_part) tm =
+      (((inet, _), _) : claset_part) view q =
   candidate_order_measured checkpoint
-    (map #1 (unify_unknowns checkpoint inet tm))
+    (map #1 (clasetNet.unifyViewMeasured checkpoint view q inet))
 
 (* Only lazy pair generation distinguishes the query's genuine metas from
    its other unknowns. *)
-fun unify_elim_candidates_lazy (meter as {checkpoint, ...})
-      (((_, enet), distinct) : claset_part) tm query =
+fun unify_elim_candidates_with (meter as {checkpoint, ...})
+      (((_, enet), distinct) : claset_part) view q pair_query =
   let
-    val static = map #1 (unify_unknowns checkpoint enet tm)
+    val static =
+      map #1 (clasetNet.unifyViewMeasured checkpoint view q enet)
     (* Declaration and constructor-pair indices are disjoint, so one sort
        suffices. Keep the first sort when comparisons are measured. *)
     val static =
       if Portable.pointer_eq (checkpoint, listUtil.no_checkpoint) then static
       else candidate_order_measured checkpoint static
+    val pairs =
+      case pair_query of
+          NONE => []
+        | SOME {q, qvars, flexible_type} =>
+            map distinct_brl
+              (distinct_candidates_lazy meter distinct
+                 {q = q, qvars = K qvars, flexible_type = flexible_type})
   in
-    candidate_order_measured checkpoint
-      (static @
-       map distinct_brl (distinct_candidates_lazy meter distinct query))
+    candidate_order_measured checkpoint (static @ pairs)
   end
-
-fun unify_elim_candidates_with meter part tm {q, qvars, flexible_type} =
-  unify_elim_candidates_lazy meter part tm
-    {q = q, qvars = K qvars, flexible_type = flexible_type}
 
 fun prepared_classical_candidates {unify, derive, query_metas, flexible_type}
       (part as ((inet, enet), distinct) : claset_part)

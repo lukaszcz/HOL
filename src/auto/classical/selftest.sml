@@ -6963,14 +6963,16 @@ fun underived_pairs ty =
     fun polls () =
       let
         val count = ref 0
+        fun poll () = count := !count + 1
       in
         ignore
           (clasetLib.unify_elim_candidates_with
-             {checkpoint = fn () => count := !count + 1,
-              derive = listUtil.no_checkpoint}
-             (clasetLib.safe0_part (clasetLib.the_claset ())) equality
-             {q = equality, qvars = Term.FVL [equality] Term.empty_tmset,
-              flexible_type = K true});
+             {checkpoint = poll, derive = listUtil.no_checkpoint}
+             (clasetLib.safe0_part (clasetLib.the_claset ()))
+             (clasetNet.termView poll is_genvar true) (equality, [])
+             (SOME
+                {q = equality, qvars = Term.FVL [equality] Term.empty_tmset,
+                 flexible_type = K true}));
         !count
       end
     val cold = polls ()
@@ -7218,9 +7220,13 @@ val _ =
                (clasetLib.unify_elim_candidates_with
                   {checkpoint = listUtil.no_checkpoint,
                    derive = listUtil.no_checkpoint}
-                  (clasetLib.safe0_part only_own) equality
-                  {q = equality, qvars = HOLset.fromList Term.compare [x, y],
-                   flexible_type = clasetMeta.is_tymeta})
+                  (clasetLib.safe0_part only_own)
+                  (clasetNet.termView listUtil.no_checkpoint is_genvar true)
+                  (equality, [])
+                  (SOME
+                     {q = equality,
+                      qvars = HOLset.fromList Term.compare [x, y],
+                      flexible_type = clasetMeta.is_tymeta}))
            end
        in
          lookup tymeta = clash_pairs andalso
