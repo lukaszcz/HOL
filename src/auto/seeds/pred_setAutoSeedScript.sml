@@ -66,7 +66,12 @@ Theorem IMAGE_EQ_EMPTY_2_AUTO[iff] =
 (* src/HOL/Set.thy:1085,1088 @ f7e02b7e.  Isabelle reads a proper subset
    through the claset alone: [psubsetI] [intro!] and [psubsetE] [elim!],
    whose second fact is that the larger set is not a subset of the
-   smaller; [psubset_eq] (:1095) is declared nowhere. *)
+   smaller; [psubset_eq] (:1095) is declared nowhere.  The rewrite is
+   declared beside the rules: it reads a proper subset wherever one
+   stands, under a function or a set former the claset cannot take
+   apart as well. *)
+Theorem PSUBSET_DEF_AUTO[simp] = pred_setTheory.PSUBSET_DEF
+
 Theorem PSUBSET_I_AUTO[sintro]:
   !small large.
     small SUBSET large ==> small <> large ==> small PSUBSET large
@@ -474,7 +479,14 @@ Theorem REL_INV_AUTO[iff] = relationTheory.inv_DEF
    since each names an intermediate point or partner the search has to
    find, and a safe elimination, [relcomppE], [DomainE] and [RangeE]
    [elim!].  The unfoldings [relcompp_apply] (:1229), [Domain_iff] and
-   [Range_iff] (:1482,1485) are declared nowhere. *)
+   [Range_iff] (:1482,1485) are declared nowhere; they are rewrites
+   here, beside the rules, so a composition, domain or range is read
+   wherever it stands, under a function the claset cannot take apart as
+   well. *)
+Theorem REL_COMP_AUTO[simp] = relationTheory.O_DEF
+Theorem IN_RDOM_AUTO[simp] = relationTheory.IN_RDOM
+Theorem IN_RRANGE_AUTO[simp] = relationTheory.IN_RRANGE
+
 Theorem REL_COMP_I_AUTO[intro]:
   !left right first middle last.
     right first middle ==> left middle last ==> (left O right) first last

@@ -727,6 +727,63 @@ val _ =
          ([], ``(seed_small : 'a set) PSUBSET seed_large ==>
                 seed_large SUBSET seed_small ==> F``))
 
+(* Set.thy:1095, Relation.thy:1229,1482,1485 and Map.thy:575 @
+   f7e02b7e.  None is a corpus entry.  Isabelle reads a proper subset, a
+   composition, a domain, a range and a finite map's domain through its
+   claset alone ([psubset_eq], [relcompp_apply], [Domain_iff] and
+   [Range_iff] are declared nowhere, [domIff] is [simp del]), so it
+   leaves each of them standing under a function the claset cannot take
+   apart.  The seeds rewrite them too, and each closes there. *)
+fun rewritten_under_a_function goal =
+  closes_within 20 (clasimpLib.CLARSIMP_TAC []) ([], goal)
+
+val _ =
+  check
+    ("a proper subset is rewritten under a function",
+     fn () =>
+       rewritten_under_a_function
+         ``(seed_view : bool -> 'b)
+             ((seed_small : 'a set) PSUBSET seed_large) =
+           seed_view (seed_small SUBSET seed_large /\
+                        seed_small <> seed_large)``)
+
+val _ =
+  check
+    ("a composition is rewritten under a function",
+     fn () =>
+       rewritten_under_a_function
+         ``(seed_view : bool -> 'b)
+             (((seed_outer : 'c -> 'd -> bool) O
+               (seed_inner : 'a -> 'c -> bool)) seed_x seed_z) =
+           seed_view (?y. seed_inner seed_x y /\ seed_outer y seed_z)``)
+
+val _ =
+  check
+    ("a domain membership is rewritten under a function",
+     fn () =>
+       rewritten_under_a_function
+         ``(seed_view : bool -> 'b)
+             ((seed_x : 'a) IN RDOM (seed_rel : 'a -> 'c -> bool)) =
+           seed_view (?y. seed_rel seed_x y)``)
+
+val _ =
+  check
+    ("a range membership is rewritten under a function",
+     fn () =>
+       rewritten_under_a_function
+         ``(seed_view : bool -> 'b)
+             ((seed_x : 'a) IN RRANGE (seed_rel : 'c -> 'a -> bool)) =
+           seed_view (?y. seed_rel y seed_x)``)
+
+val _ =
+  check
+    ("a finite map's domain membership is rewritten under a function",
+     fn () =>
+       rewritten_under_a_function
+         ``(seed_view : bool -> 'b)
+             ((seed_key : 'a) IN FDOM (seed_map : 'a |-> 'c)) =
+           seed_view (FLOOKUP seed_map seed_key <> NONE)``)
+
 (* src/HOL/String.thy:231 and src/HOL/Finite_Set.thy:730 @ f7e02b7e.
    Not a corpus entry.  Every set of characters is finite, not only
    the universe. *)
