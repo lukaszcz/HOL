@@ -731,6 +731,9 @@ val _ =
               linarithLib.LINARITH_ss)
          fun derive ss =
            simpLib.++ (ss, simpLib.rewrites [arithmeticTheory.SUC_SUB1])
+         (* The second simpset derived from base is the one that finds
+            its decision base by derivation. *)
+         val _ = clasimpLib.derive_simpset derive base
          val derived = clasimpLib.derive_simpset derive base
          val arithmetic =
            ([] : term list,

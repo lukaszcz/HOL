@@ -1138,31 +1138,23 @@ val filtered_simpset =
        andalso names = names')
     (fn (simpset, goal, names) =>
        let
-         val prepared = ambient_simpset_statements simpset
+         val statements = ref (ambient_simpset_statements simpset)
          val compare = compare_with_goal goal
-         (* The cache and the filter walk the same fragment history, which
-            the simpset without its decision procedures shares: they hold
-            no rewrites.  Confirm each theorem's identity before reusing
-            its prepared statement. *)
-         fun filtered simpset =
-           let
-             val statements = ref prepared
-             fun keep (_, theorem) =
-               case !statements of
-                   (expected, statement) :: rest =>
-                     if Portable.pointer_eq (theorem, expected) then
-                       (statements := rest; not (compare statement))
-                     else
-                       (statements := [];
-                        not (theorem_is_goal goal theorem))
-                 | [] => not (theorem_is_goal goal theorem)
-           in
-             #1 (simpLib.prepare_rewrite_arguments
-                   (simpLib.filter_rewrites keep simpset)
-                   (map rewrite_exclusion names))
-           end
+         (* The cache and the filter walk the same fragment history.
+            Confirm each theorem's identity before reusing its prepared
+            statement. *)
+         fun keep (_, theorem) =
+           case !statements of
+               (expected, statement) :: rest =>
+                 if Portable.pointer_eq (theorem, expected) then
+                   (statements := rest; not (compare statement))
+                 else
+                   (statements := []; not (theorem_is_goal goal theorem))
+             | [] => not (theorem_is_goal goal theorem)
        in
-         clasimpLib.derive_simpset filtered simpset
+         #1 (simpLib.prepare_rewrite_arguments
+               (simpLib.filter_rewrites keep simpset)
+               (map rewrite_exclusion names))
        end)
 
 fun clean_simpset ctxt ({goal, excl, ...} : corpus_goal) =

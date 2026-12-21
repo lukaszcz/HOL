@@ -58,9 +58,10 @@ sig
 
   (* [derive_simpset derive ss] is [derive ss], made so that the tactics
      here find what they prepare of it from what they prepared of [ss]:
-     [derive] is applied to the simpset without its decision procedures
-     as well, which is stripped once for [ss].  [derive] must not depend
-     on the simpset beyond its rewrites and settings. *)
+     from the second simpset derived from [ss] on, [derive] is applied to
+     the simpset without its decision procedures as well, which is
+     stripped once for [ss].  [derive] must not depend on the simpset
+     beyond its rewrites and settings. *)
   val derive_simpset :
     (simpLib.simpset -> simpLib.simpset) -> simpLib.simpset ->
     simpLib.simpset

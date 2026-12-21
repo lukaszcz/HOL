@@ -2189,7 +2189,7 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
 (* The decision bases [derive_simpset] made with the simpsets it derived,
    the most recent first. *)
 val derived_decision_bases =
-  ref ([] : (simpLib.simpset * decision_base) list)
+  ref ([] : (simpLib.simpset * decision_base Susp.susp) list)
 
 (* Decision-fragment replay must retain consumed native rewrite controls. *)
 fun replayed_decision_base ss =
@@ -2211,7 +2211,7 @@ fun replayed_decision_base ss =
 fun strip_decisions ss =
   case List.find (fn (derived, _) => Portable.pointer_eq (derived, ss))
          (!derived_decision_bases) of
-      SOME (_, base) => base
+      SOME (_, base) => Susp.force base
     | NONE => replayed_decision_base ss
 
 fun supplied_view_associations entries = List.mapPartial
@@ -3760,38 +3760,61 @@ fun working_simpset_of ss =
         else cached_working_simpset (stripped_view_base ss) ss
     | NONE => cached_working_simpset (stripped_view_base ss) ss
 
-(* [derive_simpset derive ss] is [derive ss].  Where [derive] adds no
-   decision procedure, it is applied to the decision base of [ss] as well,
-   so an invocation over the derived simpset finds its base made, with no
-   replay of the simpset's history: the base is stripped once for [ss]
-   and every simpset derived from it shares that work. *)
+(* [derive_simpset derive ss] is [derive ss].  Once a second simpset is
+   derived from [ss], [ss] is stripped of its decision procedures once and
+   [derive] is applied to that as well, so an invocation over a derived
+   simpset finds its base by that, with no replay of its history.  The
+   first derivation keeps the replay: stripping [ss] and deriving from it
+   costs a single simpset more than replaying it. *)
+val derivations = ref ([] : (simpLib.simpset * int ref) list)
+
 fun derive_simpset derive ss =
   let
     val derived = derive ss
-    val {stripped, ...} = working_plain_decision_base (working_simpset_of ss)
-    val derived_base = derive stripped
-    val present = frag_present derived
+    val count =
+      case List.find (fn (source, _) => Portable.pointer_eq (source, ss))
+             (!derivations) of
+          SOME (_, count) => count
+        | NONE =>
+            let val count = ref 0
+            in
+              derivations :=
+                (ss, count) ::
+                List.take (!derivations, Int.min (31, length (!derivations)));
+              count
+            end
+    val _ = count := !count + 1
     val linarith = linarithLib.linarith_fragment_name
-  in
-    if frag_present derived_base "ORDER" orelse
-       frag_present derived_base linarith
-    then derived
-    else
+    fun base () =
       let
-        val without_solver =
-          simpLib.remove_solver linarithLib.linarith_solver_name derived
-        val base =
-          {stripped =
-             simpLib.remove_solver linarithLib.linarith_solver_name
-               derived_base,
-           order = present "ORDER", linarith = present linarith,
-           solver = not (Portable.pointer_eq (without_solver, derived))}
-        val kept = List.take (!derived_decision_bases,
-                              Int.min (31, length (!derived_decision_bases)))
+        val {stripped, ...} =
+          working_plain_decision_base (working_simpset_of ss)
+        val derived_base = derive stripped
       in
-        derived_decision_bases := (derived, base) :: kept;
-        derived
+        if frag_present derived_base "ORDER" orelse
+           frag_present derived_base linarith
+        then replayed_decision_base derived
+        else
+          let
+            val present = frag_present derived
+            val without_solver =
+              simpLib.remove_solver linarithLib.linarith_solver_name derived
+          in
+            {stripped =
+               simpLib.remove_solver linarithLib.linarith_solver_name
+                 derived_base,
+             order = present "ORDER", linarith = present linarith,
+             solver = not (Portable.pointer_eq (without_solver, derived))}
+          end
       end
+  in
+    if !count < 2 then derived
+    else
+      (derived_decision_bases :=
+         (derived, Susp.delay base) ::
+         List.take (!derived_decision_bases,
+                    Int.min (31, length (!derived_decision_bases)));
+       derived)
   end
 
 (* Isabelle's asm_full_simp_tac simplifies premises mutually and turns the
