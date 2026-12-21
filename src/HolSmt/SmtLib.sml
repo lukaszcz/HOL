@@ -1649,13 +1649,14 @@ local
     if is_bag_type tm andalso not (mem_aconv tm terms) then tm :: terms
     else terms
 
-  (* The bag closure opens LET bodies and indexes terms query-wide.
-     Give independent lexical binders distinct keys before it runs. *)
-  fun scope_bag_let_variables (goal as (assumptions, conclusion)) =
+  (* The collection inventory opens LET bodies and literal abstractions.
+     Keep their binders distinct from unrelated marked variables. *)
+  fun scope_bag_variables dialect (goal as (assumptions, conclusion)) =
     let
       val roots = conclusion :: assumptions
+      val has_let = List.exists (Library.contains_const boolSyntax.let_tm) roots
     in
-      if List.exists (Library.contains_const boolSyntax.let_tm) roots andalso
+      if (has_let orelse dialect = Standard27) andalso
          List.exists (Library.exists_shared_subterm
            (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
       then
@@ -1683,7 +1684,11 @@ local
           fun rename tm =
             if Term.is_abs tm then
               SmtPointerTable.memo rewritten tm (fn () =>
-                rename_abs rename tm)
+                if has_let orelse is_parsed_bag_literal tm then
+                  rename_abs rename tm
+                else
+                  let val (variable, body) = Term.dest_abs tm
+                  in Term.mk_abs (variable, rename body) end)
             else if Term.is_comb tm then
               let val (rator, rand) = Term.dest_comb tm
               in
@@ -1707,11 +1712,11 @@ local
               Term.mk_comb (Term.rator tm,
                 rename_let_function (Term.rand tm))
             else rename tm
-        in ((List.map rename assumptions, rename conclusion), true) end
+        in ((List.map rename assumptions, rename conclusion), has_let) end
       else (goal, false)
     end
 
-  fun bag_literal_results scoped inventory =
+  fun bag_literal_results definite scoped inventory =
     let
       val lets = Susp.delay (fn () =>
         List.foldl (fn (tm, values) =>
@@ -1740,7 +1745,9 @@ local
                 end)
         else if not (Term.is_comb current) then false
         else case Lib.total boolSyntax.dest_cond current of
-          SOME (_, left, right) => literal left orelse literal right
+          SOME (_, left, right) =>
+            if definite then literal left andalso literal right
+            else literal left orelse literal right
         | NONE =>
             case Lib.total dest_carrier_let current of
               SOME (_, body) => literal body
@@ -2311,7 +2318,7 @@ local
 
   fun query_bag_closure dialect scoped roots inventory closure_inventory =
     let val operations = bag_marker_operations dialect
-      (bag_literal_results scoped inventory)
+      (bag_literal_results false scoped inventory)
     in close_query_collection roots closure_inventory operations
          (collect_bag_markers operations) end
 
@@ -7472,9 +7479,17 @@ local
          mixed_set=Lib.K false,mixed_bag=Lib.K false}
     val backends as {set_backend=backend,bag_backend} =
       choose_term_backends target selection
-    fun effective_bag tm =
-      Redblackset.member (marked_bags, tm) orelse
-      (bag_backend = CVC5NativeBag andalso is_parsed_bag_literal tm)
+    (* A native literal's representation also flows to its lexical aliases.
+       Do not propagate this evidence through shared symbol positions. *)
+    val raw_bags =
+      if bag_backend = CVC5NativeBag then
+        let val literal_result = bag_literal_results true scoped inventory in
+          bag_terms @ List.filter
+            (fn tm => is_bag_type tm andalso literal_result tm) subterms
+        end
+      else bag_terms
+    val marked_bags = Redblackset.addList (marked_bags, raw_bags)
+    fun effective_bag tm = Redblackset.member (marked_bags, tm)
     fun bound_bag roots =
       bound_collection_application true roots marked_bags effective_bag
     val _ =
@@ -7482,11 +7497,6 @@ local
         raise ERR "goal_to_SmtLib_aux_inner"
           "higher-order cvc5 functions over Sets or Bags are unsupported"
       else ()
-    val raw_bags =
-      if bag_backend = CVC5NativeBag then
-        bag_terms @ List.filter
-          (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm) subterms
-      else bag_terms
     val raw_num_terms =
       SmtLib_RawNumAnalysis.collect_terms raw_num_operations raw_bags roots
     val _ =
@@ -7561,6 +7571,13 @@ local
                 else Term.mk_abs (var,body')
               end
             else tm
+          (* The emitter looks up the rewritten terms, including the
+             rewritten operands of raw count applications. *)
+          fun rewrite_keys cell terms =
+            cell := Redblackset.addList (!cell, List.map replace_finite terms)
+          val _ = rewrite_keys (current_set_terms ()) set_terms
+          val _ = rewrite_keys (current_bag_terms ()) raw_bags
+          val _ = rewrite_keys (current_raw_num_terms ()) raw_num_terms
           val assumptions = List.filter (fn (_, tm) =>
             not (backend = CVC5NativeSet andalso
                  Option.isSome (finite_set_hypothesis tm)) andalso
@@ -7630,8 +7647,8 @@ local
       has_mixed_collection_argument (fn () => Susp.force mixed_subterms)
         marked member
     val _ = check_mixed_collection_arguments target backends
-      {mixed_set=fn () => mixed marked_sets set_member,
-       mixed_bag=fn () => mixed marked_bags effective_bag}
+      {mixed_set=fn () => mixed marked_sets is_marked_set_term,
+       mixed_bag=fn () => mixed marked_bags is_marked_bag_term}
     val tydict = Redblackmap.mkDict Type.compare
     val tmdict = Redblackmap.mkDict
       (Lib.pair_compare (Term.compare, Int.compare))
@@ -9397,7 +9414,7 @@ in
           apply_operator, policy, get_proof, target} : smtlib_emit_options)
         input =
       let
-        val (goal as (asms, concl), scoped) = scope_bag_let_variables input
+        val (goal as (asms, concl), scoped) = scope_bag_variables dialect input
         fun inventory_of terms = Susp.delay (fn () => query_subterms terms)
         val inventory = inventory_of (concl :: asms)
         val sequence_emission = Susp.delay
@@ -9912,12 +9929,13 @@ end
 
   fun cvc_native_bag_goal input =
   let
-    val (goal as (assumptions, conclusion), scoped) = scope_bag_let_variables input
+    val (goal as (assumptions, conclusion), scoped) =
+      scope_bag_variables Standard27 input
     val roots = conclusion :: assumptions
     val inventory = Susp.delay (fn () => query_subterms roots)
     val (_, {cvc5_native_bags,...}) = new_term_backend_selection ()
     val operations = bag_marker_operations Standard27
-      (bag_literal_results scoped inventory)
+      (bag_literal_results false scoped inventory)
     val bag_terms = List.foldl
       (fn (term, terms) => collect_bag_markers operations term terms) [] roots
   in

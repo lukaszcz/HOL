@@ -4869,12 +4869,109 @@ val _ = block (fn () =>
     val _ = List.app (fn input => run_test (fn () => check_drop input))
       [("Native bag literal raw count", raw_error, native, native_literal),
        ("Compound native bag raw count", raw_error, native, compound),
+       ("Native compound count after finite-bag rewrite", raw_error, native,
+        ``BAG_UNION (b:int -> num) b (if FINITE_BAG b then x else y) = n``),
+       ("Native direct count after finite-bag rewrite", raw_error, native,
+        ``(b:int -> num) (if FINITE_BAG b then x else y) = n``),
+       ("Native count after finite-set rewrite", raw_error,
+        finite_set :: set_member :: native,
+        ``BAG_UNION (b:int -> num) b (if FINITE (s:int -> bool) then x else y) = n``),
+       ("Native raw count through literal alias", raw_error, native,
+        ``let a = (\k:int. if k = 1 then 2:num else 0) in a x = n``),
+       ("Native literal alias passed to bound function",
+        "higher-order cvc5 functions over Sets or Bags", native,
+        ``!h:(int -> num) -> bool.
+           let a = (\k:int. if k = 1 then 2:num else 0) in h a``),
+       ("Native literal alias chain passed to bound function",
+        "higher-order cvc5 functions over Sets or Bags", native,
+        ``!h:(int -> num) -> bool.
+           let a = (\k:int. if k = 1 then 2:num else 0) in
+           let c = a in h c``),
        ("Native literal passed to bound function",
         "higher-order cvc5 functions over Sets or Bags", native, bound)]
     val _ = run_test (fn () =>
       reject ("Ranked native collection argument with mixed sort",
         "native collection passed to an ambiguously typed HOL function", raw,
         (native @ [mixed, unmarked], goal)))
+    val _ = run_test (fn () =>
+      reject ("Ranked native literal alias with mixed sort",
+        "native collection passed to an ambiguously typed HOL function", raw,
+        (native @
+          [``let a = (\k:int. if k = 1 then 2:num else 0) in
+              test_collection_predicate a``, unmarked], goal)))
+    val _ = run_test (fn () =>
+      let
+        val donor = ``!h:int -> int -> num.
+          BAG_IN (x:int) ((if p then h else g) i)``
+        val consumer = ``!h:int -> int -> num.
+          0i <= &((if p then h else g) i x)``
+        val ordinary = ``!u:int -> int -> num.
+          0i <= &((if p then u else g) i x)``
+        val context = [``(P:(int -> int) -> bool) (\k. k + 1)``, guard]
+        val _ = reject ("Computed bound result prefix strict",
+          "higher-order cvc5 functions over Sets or Bags", raw,
+          (context @ [donor, consumer], goal))
+        val _ = testutils.tprint "Computed bound result prefix dropping"
+        val input = (context @ [donor, consumer, ordinary], goal)
+        val (translation, query) = drop input
+        val _ = parse_script SmtLib_Parser.default_typecheck_options
+          (String.concat query)
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+      in
+        if ListPair.allEq (fn (a,b) => Term.identical a b)
+            (sent, context @ [ordinary]) andalso conclusion ~~ goal
+        then testutils.OK () else die "wrong computed-prefix premises kept"
+      end)
+    val _ = run_test (fn () =>
+      let
+        val _ = testutils.tprint "Native literal alias and rewritten cast"
+        val (_, alias_query) = raw (native,
+          ``let a = (\k:int. if k = 1 then 2:num else 0) in 0i < &(a 1)``)
+        val (_, finite_query) = raw (native,
+          ``0i < &((b:int -> num) (if FINITE_BAG b then x else y))``)
+        val scripts = List.map String.concat [alias_query, finite_query]
+        val _ = List.app (ignore o
+          parse_script SmtLib_Parser.default_typecheck_options) scripts
+      in
+        if List.all (String.isSubstring "bag.count") scripts then
+          testutils.OK () else die (String.concat scripts)
+      end)
+    val _ = run_test (fn () =>
+      let
+        val label = "Ordinary literal binder beside same-named free bag"
+        val _ = testutils.tprint label
+        val asms =
+          [``BAG_IN (x:int) (k:int -> num)``,
+           ``(P:((int -> num) -> num) -> bool)
+             (\k:int -> num. if k = u then 3:num else 0)``, guard]
+        val input = (asms, goal)
+        val (translation, query) =
+          CVC.goal_to_SmtLib_with_get_proof_translation input
+        val _ = parse_script SmtLib_Parser.default_typecheck_options
+          (String.concat query)
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+        val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
+            (sent, asms) andalso conclusion ~~ goal
+          then () else die "wrong assumptions retained"
+        fun prepare _ =
+          (((SmtLib.sent_goal translation input, hd, []),
+            (translation, CVC.arrays_exp query)), query)
+        val solver = CVC.mk_CVC_CPC_fun label prepare CVC.cpc_command
+          (fn data => CPC_ProofParser.with_cpc_checked_post_scope
+            (CVC.checked_post label CVC.cpc_command
+              (fn dicts => CPC_ProofParser.parse_stream_with_version dicts
+                (CVC.version_string ()))
+              CPC_ProofReplay.check_proof_for_translation data))
+      in
+        case solver input of
+          SolverSpec.UNSAT (SOME th) =>
+            if Thm.concl th ~~ goal andalso
+               ListPair.allEq (fn (a,b) => Term.aconv a b)
+                 (Thm.hyp th, [guard])
+            then (check_oracle_tags label th; testutils.OK ())
+            else die (Hol_pp.thm_to_string th)
+        | _ => die "expected checked cvc5 proof"
+      end)
     val _ = testutils.tprint "Native finiteness hypotheses retained for replay"
     val native_assumptions = finite_set :: set_member :: native
     val (translation, _) = raw (native_assumptions, goal)
