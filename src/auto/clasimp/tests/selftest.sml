@@ -1803,9 +1803,9 @@ val _ =
          (boolSyntax.rhs
             (Thm.concl
                (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()) []
-                  ``?x:'b. (?y:'a. nested_q y /\ x = nested_f y) /\
-                           nested_p x``)))
-         ``?y:'a. nested_q y /\ nested_p (nested_f y : 'b)``)
+                  ``?x:'b. (?y:'a. unwound_q y /\ x = unwound_f y) /\
+                           unwound_p x``)))
+         ``?y:'a. unwound_q y /\ unwound_p (unwound_f y : 'b)``)
 
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
