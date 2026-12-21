@@ -7772,3 +7772,44 @@ val _ =
             classicalLib.SLOW_TAC growing_rules,
             classicalLib.BEST_TAC growing_rules]
        end)
+
+(* Two assumptions close [gd_P ?x]; the instance the other goal's
+   conclusion names, [c], leaves [gd_K c] to a rule whose premise assumes
+   one more fact at every step, so its branch never ends.  The oldest
+   assumption, [a], leads to the proof.  Isabelle's fast proves the goal.
+   Not a corpus entry; the review of 2026-12-21 found it. *)
+val _ = new_constant ("gd_Z", ``:num -> bool``)
+val _ = new_constant ("gd_rr", ``:num -> bool``)
+val gd_K_def = new_definition ("gd_K_def", ``gd_K (x:num) <=> T``)
+val gd_S_def = new_definition ("gd_S_def", ``gd_S (x:num) (y:num) <=> T``)
+val gd_g2_def = new_definition ("gd_g2_def", ``gd_g2 (x:num) = x``)
+val naming_rules =
+  [clasetLib.Intro
+     (Tactical.prove
+        (``!u y z. gd_Z u ==> gd_K u ==> gd_S y z``,
+         Rewrite.REWRITE_TAC [gd_S_def])),
+   clasetLib.Intro
+     (Tactical.prove
+        (``!x. (gd_rr (gd_g2 x) ==> gd_K (gd_g2 x)) ==> gd_K x``,
+         Rewrite.REWRITE_TAC [gd_K_def]))]
+
+fun closes_in_time tactic goal =
+  (case Timeout.apply (Time.fromSeconds 20)
+          (total (Tactical.VALID tactic)) goal of
+       SOME ([], _) => true
+     | _ => false)
+  handle Timeout.TIMEOUT _ => false
+
+fun naming_goal premises : Abbrev.goal =
+  ([], boolSyntax.list_mk_imp
+         (premises, ``?x y. gd_P x /\ (gd_Z x ==> gd_S y c)``))
+
+val _ =
+  test
+    ("the oldest closing instance comes before one a conclusion names",
+     fn () =>
+       let val goal = naming_goal [``gd_P a``, ``gd_P c``, ``gd_K a``]
+       in
+         closes_in_time (classicalLib.FAST_TAC naming_rules) goal andalso
+         closes_in_time (classicalLib.SLOW_TAC naming_rules) goal
+       end)
