@@ -1509,6 +1509,28 @@ val _ =
                 class_goal_solves "src/HOL/HOL.thy:100" method goal)
               class_goals))
 
+(* Isabelle's [strict_sorted] is its parser's abbreviation of
+   [sorted_wrt (<)], so [strict_sorted_list_of_set] (List.thy:6788) is
+   a [sorted_wrt] statement, and the ambient set reads it through the
+   translation's Notation definition.  Unfolding the strict sortedness
+   of a cons leaves the tail's spelled through [sorted_wrt], and the
+   goal below -- not a corpus entry -- is settled only if the lemma
+   meets it there. *)
+val _ =
+  check
+    ("a declared result is read through the ambient notations",
+     fn () =>
+       class_goal_solves "src/HOL/List.thy:6800" "by simp"
+         ``!le (items : 'a set) first.
+             relation$WeakLinearOrder le ==>
+             (parityTranslation$source_strict_sorted le
+                (first :: parityTranslation$source_sorted_list_of_set le
+                            items) <=>
+              !item.
+                MEM item
+                  (parityTranslation$source_sorted_list_of_set le items) ==>
+                relation$STRORD le first item)``)
+
 (* The cut is what a method reads, not just what a table says.  The
    goal below is not a corpus entry: it takes a Sigma apart and builds
    another one over a wider fibre, which needs both declared rules and

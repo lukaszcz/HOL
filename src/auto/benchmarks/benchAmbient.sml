@@ -411,24 +411,34 @@ val class_facts =
    is gone and ORD stands where it was.  A lemma still stated on the
    alias then matches nothing -- [source_code_roundtrip] is the ambient
    reading of Isabelle's [of_char_of], and the residual it has to close
-   spells the same term with ORD.  Reading the lemmas through the
-   aliases states them in the vocabulary the ambient set leaves, and
-   makes which of the two rules reaches a term first stop mattering.
-   Only the aliases are unfolded: they rename a constant argument for
-   argument, so the reading is the same statement. *)
-val alias_definitions =
+   spells the same term with ORD.  A Notation definition is ambient
+   too, and is Isabelle's abbreviation, which its parser expands: the
+   source's own statement of a lemma spells the expansion, so
+   [strict_sorted_list_of_set] is a [sorted_wrt (<)] statement, which
+   is what a strict sortedness reached by unfolding a cons is left as.
+   Reading the lemmas through the aliases and the notations states
+   them in the vocabulary the ambient set leaves, and makes which of
+   the two rules reaches a term first stop mattering.  Only these two
+   kinds are unfolded: an alias renames a constant argument for
+   argument and a notation is the source's own spelling, so the
+   reading is the same statement. *)
+fun introduced_as kind =
   List.filter
     (fn {name, ...} : benchLib.named_thm =>
       List.exists
         (fn (entry, introduction, _) =>
-          entry = name andalso introduction = benchIsabelleAmbient.Alias)
+          entry = name andalso introduction = kind)
         benchIsabelleAmbient.introductions)
     definitions
 
-fun through_aliases ({name, theorem} : benchLib.named_thm) =
+val alias_definitions = introduced_as benchIsabelleAmbient.Alias
+val notation_definitions = introduced_as benchIsabelleAmbient.Notation
+
+fun through_abbreviations ({name, theorem} : benchLib.named_thm) =
   {name = name,
    theorem =
-     Rewrite.PURE_REWRITE_RULE (map #theorem alias_definitions) theorem}
+     Rewrite.PURE_REWRITE_RULE
+       (map #theorem (alias_definitions @ notation_definitions)) theorem}
 
 (* Class instances.  Isabelle's unification discharges a sort
    constraint at a type the class has an instance for, in every method;
@@ -448,7 +458,7 @@ val class_instances =
      "source_int_weak_linear_order", "source_int_strong_linear_order"]
 
 val ambient_lemmas =
-  map through_aliases
+  map through_abbreviations
     (sorted_wrt_correspondence :: class_inclusions @ class_instances @
      declared_results)
 
@@ -498,7 +508,7 @@ val declared_rules =
     fun named constructor safety name =
       constructor
         (safety,
-         through_aliases
+         through_abbreviations
            {name = "parityTranslation$" ^ name,
             theorem = DB.fetch "parityTranslation" name})
   in
@@ -951,16 +961,6 @@ val _ = benchLib.set_definitional_context (map #theorem wrapper_definitions)
    about a sorted list is a [sorted_wrt] statement, and the ambient
    bridge then takes it to SORTED; stated on [source_sorted], it would
    meet neither the goal the bridge has rewritten nor the bridge. *)
-val notation_definitions =
-  List.filter
-    (fn {name, ...} : benchLib.named_thm =>
-      List.exists
-        (fn (entry, introduction, _) =>
-          entry = name andalso
-          introduction = benchIsabelleAmbient.Notation)
-        benchIsabelleAmbient.introductions)
-    definitions
-
 val _ =
   benchLib.set_correspondences
     (#theorem sorted_wrt_correspondence ::
