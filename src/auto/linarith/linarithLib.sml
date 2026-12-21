@@ -1378,14 +1378,19 @@ val global_answers = ref (NONE : (envelope * answers) option)
 (* The budgeted procedures' own result cache and answers, process-wide as
    these are (see memo_budgeted_with_arith).  A miss runs the asking
    invocation's budgeted search, which [budgeted_conversion] names for
-   the duration of its question. *)
-val budgeted_conversion =
-  ref (fn (_ : thm list) => fn (_ : term) => decline "" : thm)
+   the duration of its question, in the thread that asks it. *)
+val budgeted_conversion : (thm list -> conv) option ThreadLocal.t =
+  ThreadLocal.new ()
+
+fun asked_conversion () =
+  case ThreadLocal.get budgeted_conversion of
+      SOME (SOME conversion) => conversion
+    | _ => (fn _ => fn _ => decline "")
 
 val (budgeted_cached, budgeted_table) =
   Cache.RCACHE {capacity = 2000, per_key_cap = 50}
     (linarith_vars, fn _ => true,
-     fn context => fn tm => !budgeted_conversion context tm)
+     fn context => fn tm => asked_conversion () context tm)
 
 val budgeted_answers = ref (NONE : (envelope * answers) option)
 
@@ -1663,10 +1668,11 @@ fun memo_budgeted_with_arith ctxt budget =
       handle Declined _ => decline ""
            | error => (deferred := SOME error; raise error)
     fun cached combined tm =
-      let val outer = !budgeted_conversion
+      let val outer = Option.join (ThreadLocal.get budgeted_conversion)
       in
-        budgeted_conversion := conversion;
-        Portable.finally (fn () => budgeted_conversion := outer)
+        ThreadLocal.set (budgeted_conversion, SOME conversion);
+        Portable.finally
+          (fn () => ThreadLocal.set (budgeted_conversion, outer))
           (budgeted_cached combined) tm
       end
     (* ask screens every cache question before charging its context. *)
