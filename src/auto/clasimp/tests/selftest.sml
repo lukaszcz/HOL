@@ -4439,6 +4439,58 @@ val _ =
                    ((clasimp_perm_b : num) - (clasimp_perm_a : num))``
          | _ => false)
 
+(* The one-shot simplification takes a commuting instance where
+   commuting makes the goal meet its context, also where the goal does
+   not close: [clasimp_perm_P (a - b)] commuted is an assumption, and
+   [x = y] is left.  Not a benchmark entry. *)
+val _ =
+  check
+    ("asm_full_simp commutes where the goal meets its context and stays",
+     fn () =>
+       case residual
+              (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [])
+              ([permutation_rule, permutation_condition,
+                ``(clasimp_perm_P : num -> bool)
+                    ((clasimp_perm_b : num) - (clasimp_perm_a : num))``],
+               ``(clasimp_perm_P : num -> bool)
+                   ((clasimp_perm_a : num) - (clasimp_perm_b : num)) /\
+                 (x : num) + 0 = y``) of
+           [(_, conclusion)] => aconv conclusion ``(x : num) = y``
+         | _ => false)
+
+(* Two rules stating the permutation under two conditions give one
+   instance, and auto treats it as it treats the instance one rule
+   gives: in the branch of [clasimp_perm_W] the commuted conjunct meets
+   nothing and is left as written.  Not a benchmark entry. *)
+val _ =
+  check
+    ("AUTO_TAC takes an instance two rules give as the one it is",
+     fn () =>
+       let
+         val second_rule =
+           ``!x y : num. clasimp_perm_S x y ==> (x - y = y - x)``
+         val second_condition =
+           ``clasimp_perm_S (clasimp_perm_a : num) (clasimp_perm_b : num)
+               : bool``
+         val context =
+           [``(clasimp_perm_P : num -> bool)
+                ((clasimp_perm_b : num) - (clasimp_perm_a : num)) \/
+              clasimp_perm_W``]
+         val conclusion =
+           ``(clasimp_perm_P : num -> bool)
+               ((clasimp_perm_a : num) - (clasimp_perm_b : num)) /\
+             (x : num) + 0 = y``
+         fun left assumptions =
+           map #2
+             (residual (clasimpLib.AUTO_TAC [])
+                (assumptions @ context, conclusion))
+       in
+         ListPair.allEq (uncurry aconv)
+           (left [permutation_rule, second_rule, permutation_condition,
+                  second_condition],
+            left [permutation_rule, permutation_condition])
+       end)
+
 val auto_linarith_rewrite =
   hd (Drule.CONJUNCTS arithmeticTheory.MIN_EQ_LE)
 
