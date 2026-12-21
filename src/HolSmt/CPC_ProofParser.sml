@@ -379,6 +379,8 @@ local
   val cpc_source_variables =
     ThreadCell.new (fn () => (Redblackmap.mkDict Term.var_compare))
   val cpc_source_images = ThreadCell.new (fn () => Term.empty_varset)
+  val cpc_source_free_variables =
+    ThreadCell.new (fn () => Susp.delay (fn () => Term.empty_varset))
   val cpc_reserved_source_scope =
     ThreadCell.new (fn () => ([] : Term.term list))
 
@@ -402,12 +404,14 @@ local
   fun cpc_variant variable =
     let
       val occupied = cpc_occupied_names ()
+      val sources = Susp.force (!(cpc_source_free_variables ()))
       (* [variant] with no avoid list still checks the constant signature.
          Reserve names at every type, just as the full avoid list did. *)
       fun next variable =
         let val candidate = Term.variant [] variable
             val (name, ty) = Term.dest_var candidate
-        in if HOLset.member (occupied, name) then
+        in if HOLset.member (occupied, name) orelse
+              HOLset.member (sources, candidate) then
              next (Term.mk_var (name ^ "'", ty))
            else candidate
         end
@@ -416,8 +420,8 @@ local
   (* A proof-local @var/declaration/binder can be printed AFTER a private
      allocation with that allocation's exact HOL descriptor. Preserve the
      ordinary descriptor's identity in a separate namespace in either
-     declaration order. Original query variables are already reserved by
-     the Source scope and therefore never require renaming here. Store all
+     declaration order. Keep descriptors distinct from the free variables
+     returned by the source dictionary. Store all
      ordinary identities (not just collisions), so a later descriptor also
      cannot alias an earlier collision's renamed image. *)
   fun cpc_source_variable specification =
@@ -428,7 +432,9 @@ local
           let
             val variable =
               if HOLset.member (!(cpc_fp_private_allocated ()), original) orelse
-                 HOLset.member (!(cpc_source_images ()), original)
+                 HOLset.member (!(cpc_source_images ()), original) orelse
+                 HOLset.member
+                   (Susp.force (!(cpc_source_free_variables ())), original)
               then cpc_variant original
               else original
             val _ = cpc_source_variables () := Redblackmap.insert
@@ -532,8 +538,7 @@ local
 
   (* Source terms are supplied by the caller, not recovered by probing
      dictionary callbacks. Keep this scope separate from per-parse avoids.
-     Ordinary non-FP parsing does no source traversal: each scope collects
-     and memoizes its variables only when a private marker is requested. *)
+     The all-variable scan is only needed for private FP marker freshness. *)
   val cpc_fp_private_source_avoid =
     ThreadCell.new (fn () => ((fn () => []) : unit -> Term.term list))
 
@@ -567,6 +572,7 @@ local
   fun with_cpc_fp_private_source_terms terms action input =
     let
       val saved = !(cpc_fp_private_source_avoid ())
+      val saved_free = !(cpc_source_free_variables ())
       val cached = ref NONE
       fun avoid () =
         case !cached of
@@ -577,9 +583,12 @@ local
               val _ = cached := SOME variables
             in variables end
       val _ = cpc_fp_private_source_avoid () := avoid
+      val _ = cpc_source_free_variables () := Susp.delay (fn () =>
+        SmtReplayImport.FVL_dag terms (Susp.force saved_free))
     in
       Portable.finally
-        (fn () => cpc_fp_private_source_avoid () := saved) action input
+        (fn () => (cpc_fp_private_source_avoid () := saved;
+                   cpc_source_free_variables () := saved_free)) action input
     end
 
   fun fresh_cpc_fp_private_marker ty =
@@ -2613,6 +2622,7 @@ local
     | RawList [RawAtom "=", left, right] =>
         sparse_equality (provenance_of_raw_in environment left)
           (provenance_of_raw_in environment right)
+    | RawList [RawAtom "@var", _, _] => AtomicProvenance
     | RawList [RawAtom head, binders, body] =>
         if head = "forall" orelse head = "exists" orelse
            head = "lambda"
@@ -2645,7 +2655,7 @@ local
         else if head = "match" orelse head = "par" then
           UnavailableProvenance
             ("unsupported binding form " ^ head)
-        else if head = "@var" orelse head = "@const" then AtomicProvenance
+        else if head = "@const" then AtomicProvenance
         else exact_application head
           (List.map (provenance_of_raw_in environment) operands)
     | RawList entries =>

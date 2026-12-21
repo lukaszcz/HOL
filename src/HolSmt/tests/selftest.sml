@@ -2883,18 +2883,21 @@ val proves = prove_with Tactical.TAC_PROOF
 
 local
   val dicts = SmtLib_Logics.parsedicts_of_logic "ALL"
-  fun parse definitions expression =
+  fun parse_located dicts sources definitions expression =
     let
       val proof = Portable.bracket
         (fn () => TextIO.openString
           ("(" ^ definitions ^ "(assume @p " ^ expression ^ "))"))
         TextIO.closeIn
-        (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
+        (CPC_ProofParser.with_cpc_fp_private_source_terms sources
+          (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"))
     in
       case CPC_Proof.proof_commands proof of
-        [CPC_Proof.ASSUME (_, {term, ...})] => term
+        [CPC_Proof.ASSUME (_, located)] => located
       | _ => die "unexpected CPC command sequence"
     end
+  fun parse definitions expression =
+    #term (parse_located dicts [] definitions expression)
   val abs = "(lambda (@list (@var \"a\" Int)) (+ (@var \"a\" Int) 1))"
   val cases = [
     ("", "(= " ^ abs ^ " (lambda ((x Int)) (+ x 1)))",
@@ -2935,27 +2938,72 @@ in
        ("", "(= (lambda (@list) 0) 0)"),
        ("(define @empty () (@list))", "(= (lambda @empty 0) 0)")];
      testutils.OK ()))
+  val _ = block (fn () =>
+    let
+      val _ = testutils.tprint "CPC binder avoids free source variables"
+      val free = ``b0:int``
+      val free2 = ``b0':int``
+      val (types, terms) = dicts
+      val extended = (types, Redblackmap.insert
+        (Redblackmap.insert
+          (terms, "source", [SmtLib_Theories.K_zero_zero free]),
+          "source2", [SmtLib_Theories.K_zero_zero free2]))
+      val inline = "(lambda (@list (@var \"b0\" Int)) " ^
+        "(+ (+ (@var \"b0\" Int) source) source2))"
+      val alias = "(lambda (@list @a) (+ (+ @a source) source2))"
+      val {term, ...} = parse_located extended [free, free2]
+        "(define @a () (@var \"b0\" Int))"
+        ("(= " ^ inline ^ " " ^ alias ^ ")")
+      val expected = ``(\x:int. x + b0 + b0') = (\x:int. x + b0 + b0')``
+    in
+      if Term.aconv term expected then testutils.OK ()
+      else die ("captured CPC free variable: " ^ term_with_types term)
+    end)
+  val _ = block (fn () =>
+    let
+      open CPC_Proof
+      val _ = testutils.tprint "CPC inline and alias variable provenance"
+      val defs = "(declare-const q Bool)(declare-const r Bool)" ^
+        "(define @a () (@var \"x\" Bool))"
+      val inline = "(lambda (@list (@var \"x\" Bool)) " ^
+        "(= (@var \"x\" Bool) (and q r)))"
+      val alias = "(lambda (@list @a) (= @a (and q r)))"
+      val {provenance, ...} = parse_located dicts [] defs
+        ("(= " ^ inline ^ " " ^ alias ^ ")")
+      val expected = BinderBlockProvenance ("lambda", 1,
+        EqualityProvenance (AtomicProvenance,
+          ConjunctionProvenance (ParsedConjunction,
+            [AtomicProvenance, AtomicProvenance])))
+    in
+      if provenance = EqualityProvenance (expected, expected)
+      then testutils.OK () else die "wrong CPC variable provenance"
+    end)
 end
 
-val _ = block (fn () =>
-  if not (CVC.is_configured ()) then () else
-  let
-    val name = "CVC_TAC nested inline lambda"
-    val _ = testutils.tprint name
-    val guard = ``(i:int) < j``
-    val premise = ``(f:(int -> int) -> int) (\b:int. i + 1) = y``
-    val goal = ``(i:int) <= j``
-    val thm = Tactical.TAC_PROOF
-      (([guard, premise], goal), HolSmtLib.CVC_TAC)
-    val _ = check_oracle_tags name thm
-  in
-    if Term.aconv (Thm.concl thm) goal andalso
-       HOLset.equal (Thm.hypset thm,
-         HOLset.addList (Term.empty_tmset, [guard, premise]))
-    then testutils.OK () else die ("wrong hypotheses or conclusion: " ^
-      String.concatWith ", " (List.map term_with_types (Thm.hyp thm)) ^
-      " |- " ^ term_with_types (Thm.concl thm))
-  end)
+local
+  fun check name assumptions goal = block (fn () =>
+    if not (CVC.is_configured ()) then () else
+    let
+      val _ = testutils.tprint name
+      val thm = Tactical.TAC_PROOF
+        ((assumptions, goal), HolSmtLib.CVC_TAC)
+      val _ = check_oracle_tags name thm
+    in
+      if Term.aconv (Thm.concl thm) goal andalso
+         HOLset.equal (Thm.hypset thm,
+           HOLset.addList (Term.empty_tmset, assumptions))
+      then testutils.OK () else die ("wrong hypotheses or conclusion: " ^
+        String.concatWith ", " (List.map term_with_types (Thm.hyp thm)) ^
+        " |- " ^ term_with_types (Thm.concl thm))
+    end)
+in
+  val _ = check "CVC_TAC nested inline lambda"
+    [``(i:int) < j``, ``(f:(int -> int) -> int) (\b:int. i + 1) = y``]
+    ``(i:int) <= j``
+  val _ = check "CVC_TAC nested lambda with free source name"
+    [``(f:(int -> int) -> int) (\b:int. b0 + 1) = y``]
+    ``(f:(int -> int) -> int) (\b:int. b0 + 1) <= y``
+end
 
 (* The oracle tactic reports the goal's negation satisfiable. *)
 fun satisfiable (name, configured, tac) goal =
