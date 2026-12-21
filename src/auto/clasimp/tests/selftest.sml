@@ -1315,7 +1315,11 @@ val _ =
          ([], ``EL ((1 + i) MOD LENGTH (xs : 'a list)) xs =
                 EL (SUC i MOD LENGTH xs) xs``) andalso
        valid_closes (clasimpLib.CLARSIMP_TAC [])
-         ([``!n : num. P (n + 2) : bool``], ``P (SUC (SUC m)) : bool``))
+         ([``!n : num. P (n + 2) : bool``], ``P (SUC (SUC m)) : bool``) andalso
+       valid_closes (clasimpLib.CLARSIMP_TAC [])
+         ([``(n : num) + 2 = n``], ``Q : bool``) andalso
+       valid_closes (clasimpLib.CLARSIMP_TAC [])
+         ([], ``(m : num) <> 1 + m /\ m < m + 2``))
 
 (* An arithmetic side condition reaches the arithmetic solver as it
    stands where simplification would leave it outside arithmetic:

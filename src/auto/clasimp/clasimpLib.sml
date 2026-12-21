@@ -1124,7 +1124,15 @@ end
    HOL4 keeps both standing.  The numeral 1 alone is left as it is:
    rewriting it to [SUC 0] would fight the numeral evaluation that folds
    [SUC 0] back, and the sums the rules reach are the same either way.  A
-   numeral summand is left to that evaluation too. *)
+   numeral summand is left to that evaluation too.
+
+   Isabelle's [nateq_cancel_sums], [natless_cancel_sums] and
+   [natle_cancel_sums] simprocs (Nat.thy:1971-1981) cancel what a
+   successor shares with the other side, so [Suc n = n] is false there.
+   HOL4's laws for that ([ADD_INV_0_EQ], [X_LT_X_PLUS], [X_LE_X_PLUS])
+   are stated about sums, which no longer reach them once written as
+   successors, so the fragment carries them at the successors it
+   writes. *)
 local
   fun successor_conv rule summand term =
     let val operand = summand term
@@ -1146,6 +1154,19 @@ local
            Rewrite.REWRITE_TAC
              [arithmeticTheory.TWO, arithmeticTheory.ONE,
               arithmeticTheory.ADD_CLAUSES])
+  (* A law [!n. l n = r n], applied to the instances of [l n] alone: the
+     key net does not check that both occurrences of [n] agree. *)
+  fun cancellation (name, statement) =
+    let
+      val law = Drule.EQT_ELIM (Arith.ARITH_CONV statement)
+      val (bound, equation) = boolSyntax.dest_forall (concl law)
+      val pattern = boolSyntax.lhs equation
+      fun conv term =
+        Thm.SPEC (Term.subst (fst (Term.match_term pattern term)) bound) law
+        handle HOL_ERR _ => raise Conv.UNCHANGED
+    in
+      {name = name, trace = 2, key = SOME ([], pattern), conv = K (K conv)}
+    end
 in
   val successor_ss =
     simpLib.SSFRAG
@@ -1160,7 +1181,14 @@ in
             ("add_2_eq_Suc'", sum (n, two), add_two, first),
             ("add_2_eq_Suc", sum (two, n),
              Rewrite.ONCE_REWRITE_RULE [arithmeticTheory.ADD_COMM] add_two,
-             second)]}
+             second)] @
+         map cancellation
+           [("nateq_cancel_sums", ``!n. (SUC n = n) <=> F``),
+            ("nateq_cancel_sums'", ``!n. (n = SUC n) <=> F``),
+            ("nateq_cancel_sums2", ``!n. (SUC (SUC n) = n) <=> F``),
+            ("nateq_cancel_sums2'", ``!n. (n = SUC (SUC n)) <=> F``),
+            ("natless_cancel_sums2", ``!n. n < SUC (SUC n) <=> T``),
+            ("natle_cancel_sums2", ``!n. n <= SUC (SUC n) <=> T``)]}
 end
 
 (* Isabelle's [let_simp] simproc (src/HOL/HOL.thy) unfolds a [let] whose
