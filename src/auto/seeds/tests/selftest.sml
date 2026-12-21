@@ -1087,7 +1087,8 @@ val _ =
    membership in a former is read, the step Isabelle's clarify takes
    through [mem_Collect_eq] [iff], so [x IN {y | y < n}] comes back as
    [x < n] while [FINITE {x | x < n}] comes back as it was given, for a
-   later step stated about the former to meet. *)
+   later step stated about the former to meet.  A membership inside a
+   former that is not itself a membership stays as written with it. *)
 val seed_former_residues : (Abbrev.goal * Abbrev.goal list) list =
   [(([], ``FINITE {x | x < (seed_former_n : num)} /\ seed_former_b ==>
            seed_former_c``),
@@ -1102,7 +1103,13 @@ val seed_former_residues : (Abbrev.goal * Abbrev.goal list) list =
            seed_former_s seed_former_m``),
     [([``FINITE {y | y < (seed_former_n : num)}``,
        ``(seed_former_m : num) < seed_former_n``],
-      ``(seed_former_s : num -> bool) seed_former_m``)])]
+      ``(seed_former_s : num -> bool) seed_former_m``)]),
+   (([], ``(seed_former_u : (num -> bool) -> bool)
+             {y | y IN {z | z < seed_former_n}} ==>
+           seed_former_c``),
+    [([``(seed_former_u : (num -> bool) -> bool)
+           {y | y IN {z | z < seed_former_n}}``],
+      ``seed_former_c : bool``)])]
 
 fun same_goals left right =
   Lib.list_eq
@@ -1113,7 +1120,8 @@ fun same_goals left right =
 
 val _ =
   check
-    ("SAFE and CLARIFY keep a former outside a membership as written",
+    ("SAFE, CLARIFY and STEP keep a former outside a membership as " ^
+     "written",
      fn () =>
        List.all
          (fn tactic =>
@@ -1127,7 +1135,8 @@ val _ =
                      SOME (goals, _) => same_goals goals residue
                    | NONE => false)
               seed_former_residues)
-         [classicalLib.SAFE_TAC [], classicalLib.CLARIFY_TAC []])
+         [classicalLib.SAFE_TAC [], classicalLib.CLARIFY_TAC [],
+          classicalLib.STEP_TAC []])
 
 (* A set former reached in the middle of a search is read the way the
    goal's own atoms are: [P x] among the hypotheses is the membership

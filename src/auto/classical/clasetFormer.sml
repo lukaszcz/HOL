@@ -56,7 +56,8 @@ datatype scope = Everywhere | AtMemberships
    image's elimination turns into a membership -- reaches it already
    read.  Read AtMemberships, only the set of a membership [x IN former],
    or the former applied as [former x], is read, and the membership is
-   reduced where it stands, so the rest of the term stays as written.  A
+   reduced where it stands, so the rest of the term stays as written --
+   a former that is not read keeps the memberships inside it too.  A
    reading's own formers are read in turn, since a tupled former reads
    as a membership in another former.  Instantiation leaves beta
    redexes, and the memberships in a reading are too;
@@ -96,7 +97,11 @@ fun reading_conv theorems =
             Thm.TRANS equation
               (Conv.QCONV (walk scope) (rhs (concl equation)))
         | NONE => descend scope tm
-    and descend scope tm =
+    and descend AtMemberships tm =
+          if former tm then raise Conv.UNCHANGED
+          else descend_into AtMemberships tm
+      | descend Everywhere tm = descend_into Everywhere tm
+    and descend_into scope tm =
       if is_comb tm then Conv.COMB_CONV (walk scope) tm
       else if is_abs tm then Conv.ABS_CONV (walk scope) tm
       else raise Conv.UNCHANGED
