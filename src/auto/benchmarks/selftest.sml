@@ -1535,7 +1535,11 @@ val _ =
    and the instance, not the fact as stated, is what can state the
    goal: stated as [Min_le] at a linorder, a goal is measured without
    the instance, while the goal above, which is not the rule, keeps
-   it.  Neither goal is a corpus entry. *)
+   it.  Neither goal is a corpus entry.  This is coverage of the
+   answer, not of how it is reached: the instance's reading is
+   registered once so that it is not prepared again on every run, and
+   preparing it again gives the same answer, so no test of the answer
+   can fail before the registration. *)
 val _ =
   check
     ("a class fact's instance that states the goal is withheld there",
@@ -1575,10 +1579,10 @@ val _ =
                le (parityTranslation$source_minimum le items) other``
        end)
 
-(* Isabelle's [strict_sorted] is its parser's abbreviation of
-   [sorted_wrt (<)], so [strict_sorted_list_of_set] (List.thy:6788) is
-   a [sorted_wrt] statement, and the ambient set reads it through the
-   translation's Notation definition.  Unfolding the strict sortedness
+(* Isabelle has no [strict_sorted]: the source writes [sorted_wrt (<)]
+   inline, so [strict_sorted_list_of_set] (List.thy:6788) is a
+   [sorted_wrt] statement, and the ambient set reads the translation's
+   lemma through the Notation definition that spells it so.  Unfolding the strict sortedness
    of a cons leaves the tail's spelled through [sorted_wrt], and the
    goal below -- not a corpus entry -- is settled only if the lemma
    meets it there. *)

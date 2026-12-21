@@ -429,10 +429,12 @@ val class_facts =
    alias then matches nothing -- [source_code_roundtrip] is the ambient
    reading of Isabelle's [of_char_of], and the residual it has to close
    spells the same term with ORD.  A Notation definition is ambient
-   too, and is Isabelle's abbreviation, which its parser expands: the
-   source's own statement of a lemma spells the expansion, so
-   [strict_sorted_list_of_set] is a [sorted_wrt (<)] statement, which
-   is what a strict sortedness reached by unfolding a cons is left as.
+   too, and stands for what the source spells inline -- an Isabelle
+   abbreviation the parser expands, or, for [source_strict_sorted], the
+   [sorted_wrt (<)] the source writes, there being no [strict_sorted]
+   at f7e02b7e: [strict_sorted_list_of_set] is a [sorted_wrt (<)]
+   statement, which is what a strict sortedness reached by unfolding a
+   cons is left as.
    Reading the lemmas through the aliases and the notations states
    them in the vocabulary the ambient set leaves, and makes which of
    the two rules reaches a term first stop mattering.  Only these two

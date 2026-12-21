@@ -349,9 +349,10 @@ fun recognised theorem route origin =
 val image_rules_reason =
   "ruling 5: Set.thy:886 @ f7e02b7e declares [image_eqI] [simp, " ^
   "intro], of which IMAGE_IN and IMAGE_EQ_I_AUTO are the HOL4 " ^
-  "statement, and IN_IMAGE, [image_iff] (:907), is strength the owner " ^
-  "kept; none states the goal.  List.thy:6363's [simp] closes the goal " ^
-  "with it deleted, through [image_ident] (:931), and metis with " ^
+  "statement, and IN_IMAGE, [image_iff] (:907), and IN_IMAGE_AUTO, the " ^
+  "same rewrite in the order of [image_def] (:883), are strength the " ^
+  "owner kept; none states the goal.  List.thy:6363's [simp] closes " ^
+  "the goal with it deleted, through [image_ident] (:931), and metis with " ^
   "[image_eqI] and the cited fact does too (checked in Isabelle2025-2, " ^
   ".agent-files/evidence/parity-2026-12-16/W5c2/isa/W5c2H1.thy, H2)"
 
@@ -924,7 +925,10 @@ val waivers : waiver list =
       "clarsimp, and simp then safe with [Min_in] unsafe leave " ^
       "[insert (Min A) A = A] or [Min A : A] (checked in Isabelle2025-2, " ^
       ".agent-files/evidence/parity-2026-12-16/W5c2/isa/W5c2J1.thy to " ^
-      "J4).  HOL4's simp closes the set equation from the [simp] [Min_in]"}]
+      "J4).  HOL4's simpset has no [insert_absorb]: its [auto] takes " ^
+      "the set equation left after simplification pointwise, by " ^
+      "clasimp's membership extensionality, and closes it from IN_INSERT " ^
+      "and the [simp] [Min_in]"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of

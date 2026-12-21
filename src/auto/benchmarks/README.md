@@ -59,10 +59,7 @@ cannot be handed a fact its source proof did not name.
   (`benchLib.sort_rewrites`): one that reads the goal's assumptions
   reads it there, and nothing rewrites it; one that reads none of them
   takes it as a rewrite (presburger's, and blast's pass and the
-  normaliser of its facts); and the `FULL_SIMP_TAC` pass of `auto` and
-  `force`, which simplifies each assumption against a rewrite list
-  built again for each, runs beside it, since a sort has nothing to
-  simplify, and takes it as a rewrite.  Every such fact of
+  normaliser of its facts).  Every such fact of
   the classes the premises render is carried; `benchAmbient.sml` lists
   those left out and why.  The kind was approved by the owner on
   2026-12-18 ("Ambient class facts"); declaring the facts at the sort
@@ -93,12 +90,23 @@ cannot be handed a fact its source proof did not name.
   derived rules and the crossings of the classical rows join the
   `intro`/`elim`/`dest` rows in the claset the invocation starts from,
   each derived once.  A `simp` row is therefore not a classical search
-  fact, as Isabelle's attribute does not make it one.  The method's own
-  arguments and the class facts declared at the goal's sort are still
-  handed to each invocation.
+  fact, as Isabelle's attribute does not make it one.  A class fact's
+  instance at the goal's sort is such a row: it is made once for every
+  goal fixing that premise (`benchLib.class_instances`) and prepared
+  with the scope's rows.  The method's own arguments are handed to
+  each invocation.
+- A goal's parameters, Isabelle's `!!`, are the outermost `!` of its
+  statement, and `benchLib.run_goal` fixes them before the recipe
+  runs.  A cited rule about parameters rather than terms
+  (`split_tupled_all`, listed in `benchNames.parameter_rules`) becomes
+  a `benchLib.ParameterRewrite` and is applied to that prefix first,
+  and to nothing else: no variable the statement fixes, and no
+  quantifier inside it.
 - A citation or ambient result that states the goal itself is withheld
   on that goal (`benchLib.permitted_for`); `benchDerive.self_supplied`
-  names those citations for the report.
+  names those citations for the report.  A seed rewrite annotated as
+  restating a seed rule (`benchLib.restating_rewrites`) is withheld
+  wherever the rule is.
 
 A *shortfall* is a dated record of a goal the assigned tactic does not
 close, or of a source result that could not be translated, with its
