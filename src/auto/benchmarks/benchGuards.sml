@@ -792,31 +792,41 @@ val waivers : waiver list =
     claim =
       recognised "listAutoSeed$EL_LUPDATE_AUTO" "SIMP_TAC bool_ss"
         Seeded,
-    date = "2026-12-20",
+    date = "2026-12-21",
     reason =
-      "the seed's copy of EL_LUPDATE, HOL4's [nth_list_update] " ^
+      "a faithful translation of the fact the source method names: " ^
+      "the seed states EL_LUPDATE, HOL4's [nth_list_update] " ^
       "(List.thy:2011 @ f7e02b7e), which List.thy:2015 @ f7e02b7e " ^
-      "cites in [by (simp add: nth_list_update)]; the source proof " ^
-      "is this one rewrite (checked in Isabelle2025-2, " ^
-      ".agent-files/evidence/parity-2026-12-16/W5a/isa2/W5aIsa6.thy)"},
+      "names in [by (simp add: nth_list_update)], and the source " ^
+      "proof is this one rewrite (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W5a/isa2/W5aIsa6.thy); " ^
+      "Isabelle declares [nth_list_update] to no simpset, so it is " ^
+      "the citation and not an ambient declaration that waives it"},
    {id = "list_L2015_nth_list_update_eq",
     claim = recognised "list$EL_LUPDATE" "SIMP_TAC bool_ss" Seeded,
-    date = "2026-12-20",
+    date = "2026-12-21",
     reason =
-      "EL_LUPDATE as the seed declares it, HOL4's [nth_list_update] " ^
-      "(List.thy:2011 @ f7e02b7e), which List.thy:2015 @ f7e02b7e " ^
-      "cites in [by (simp add: nth_list_update)]; the source proof " ^
-      "is this one rewrite (checked in Isabelle2025-2, " ^
-      ".agent-files/evidence/parity-2026-12-16/W5a/isa2/W5aIsa6.thy)"},
+      "a faithful translation of the fact the source method names: " ^
+      "EL_LUPDATE as the seed declares it is HOL4's " ^
+      "[nth_list_update] (List.thy:2011 @ f7e02b7e), which " ^
+      "List.thy:2015 @ f7e02b7e names in [by (simp add: " ^
+      "nth_list_update)], and the source proof is this one rewrite " ^
+      "(checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W5a/isa2/W5aIsa6.thy); " ^
+      "Isabelle declares [nth_list_update] to no simpset, so it is " ^
+      "the citation and not an ambient declaration that waives it"},
    {id = "product_type_L976_pair_in_swap_image",
     claim = NoSearchWork,
-    date = "2026-12-20",
+    date = "2026-12-21",
     reason =
       "Product_Type.thy:976 @ f7e02b7e is [by (auto intro!: " ^
-      "image_eqI)]; Isabelle's [simp] alone closes it (checked in " ^
-      "Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/W5a/" ^
-      "isa2/W5aIsa7.thy), so [auto] closes it in its simplification " ^
-      "stage, as HOL4's does"}]
+      "image_eqI)], and Isabelle closes it with the method's own " ^
+      "fact by safe and simp steps alone, with no search: " ^
+      "[safe intro!: image_eqI] then [simp_all], the goal lemma " ^
+      "deleted (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/main-r1-review/isa/" ^
+      "MR1L976b.thy; [simp] alone and [clarsimp] fail there), as " ^
+      "HOL4's [auto] closes it without search"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of
