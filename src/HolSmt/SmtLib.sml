@@ -1422,18 +1422,30 @@ local
     let
       fun not_a_let () = Feedback.mk_HOL_ERR "pairSyntax" "dest_anylet"
         "not a \"let\"-term"
-      fun fallback action next = action () handle Feedback.HOL_ERR _ => next ()
       fun zip [] [] = []
         | zip (left :: lefts) (right :: rights) =
             (left,right) :: zip lefts rights
         | zip _ _ = raise not_a_let ()
-      fun simple current =
-        let val (function,value) = boolSyntax.dest_let current
-            val (variable,body) = Term.dest_abs function
-        in ([(variable,value)],body) end
-      fun paired current =
-        let val (variable,value,body) = pairSyntax.dest_plet current
-        in ([(variable,value)],body) end
+      fun split_pair value =
+        case Lib.total pairSyntax.dest_pair value of
+          SOME components => components
+        | NONE =>
+            let
+              val (left_ty,right_ty) =
+                pairSyntax.dest_prod (Term.type_of value)
+              val left = Term.genvar left_ty
+              val right = Term.genvar right_ty
+              fun select variable =
+                pairSyntax.mk_pair_case {pairtm = value,
+                  ftm = Term.list_mk_abs ([left,right],variable)}
+            in (select left,select right) end
+      fun flatten ((pattern,value), bindings) =
+        if Term.is_var pattern then (pattern,value) :: bindings
+        else
+          let
+            val (left,right) = pairSyntax.dest_pair pattern
+            val (first,second) = split_pair value
+          in flatten ((left,first), flatten ((right,second), bindings)) end
       fun parallel current values =
         let val (function,value) = boolSyntax.dest_let current
         in if boolSyntax.is_let function then
@@ -1443,9 +1455,13 @@ local
             in (zip variables (value :: values),body) end
         end
     in
-      fallback (fn () => simple term)
-        (fn () => fallback (fn () => paired term)
-          (fn () => parallel term []))
+      let
+        val (function,value) = boolSyntax.dest_let term
+        val (bindings,body) =
+          case Lib.total pairSyntax.dest_pabs function of
+            SOME (pattern,body) => ([(pattern,value)],body)
+          | NONE => parallel term []
+      in (List.foldr flatten [] bindings,body) end
       handle Feedback.HOL_ERR _ => raise not_a_let ()
     end
 
@@ -1662,16 +1678,64 @@ local
     if is_bag_type tm andalso not (mem_aconv tm terms) then tm :: terms
     else terms
 
+  fun datatype_case_head head =
+    Term.is_const head andalso
+    (case Lib.total Type.dom_rng (Term.type_of head) of
+       NONE => false
+     | SOME (domain,_) =>
+         case TypeBase.fetch domain of
+           SOME info => same_const head (TypeBasePure.case_const_of info)
+         | NONE => false)
+    handle Feedback.HOL_ERR _ => false
+
+  (* Unrelated bound and free applications must have distinct typed heads
+     when a case branch is opened for rank and collection inference. *)
+  fun case_binder_collisions roots =
+    let
+      val binders = ref (Redblackmap.mkDict Term.compare)
+      val repeated = ref Term.empty_varset
+      fun inspect term =
+        (if Term.is_abs term then
+           if not (is_function_type (Term.type_of (Term.bvar term))) then ()
+           else
+             let val (variable,_) = Term.dest_abs term in
+               case Redblackmap.peek (!binders,variable) of
+                 NONE => binders := Redblackmap.insert (!binders,variable,term)
+               | SOME other =>
+                   if Portable.pointer_eq (other,term) then ()
+                   else repeated := HOLset.add (!repeated,variable)
+             end
+         else ();
+         false)
+      val _ = List.app
+        (ignore o Library.exists_shared_subterm inspect) roots
+    in
+      if Redblackmap.numItems (!binders) = 0 orelse not
+           (List.exists (Library.exists_shared_atom (Lib.K false)
+              datatype_case_head) roots)
+      then Term.empty_varset
+      else
+        let val free = SmtReplayImport.FVL_dag roots Term.empty_varset in
+          HOLset.foldl (fn (variable, collisions) =>
+            if Redblackmap.inDomain (!binders,variable)
+            then HOLset.add (collisions,variable)
+            else collisions) (!repeated) free
+        end
+    end
+
   (* The collection inventory opens LET bodies and literal abstractions.
      Keep their binders distinct from unrelated marked variables. *)
   fun scope_bag_variables dialect (goal as (assumptions, conclusion)) =
     let
       val roots = conclusion :: assumptions
-      val has_let = List.exists (Library.contains_const boolSyntax.let_tm) roots
+      val has_let =
+        List.exists (Library.contains_const boolSyntax.let_tm) roots
+      val scope_literals = (has_let orelse dialect = Standard27) andalso
+        List.exists (Library.exists_shared_subterm
+          (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
+      val collisions = case_binder_collisions roots
     in
-      if (has_let orelse dialect = Standard27) andalso
-         List.exists (Library.exists_shared_subterm
-           (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
+      if has_let orelse scope_literals orelse not (HOLset.isEmpty collisions)
       then
         let
           val used = ref Term.empty_varset
@@ -1697,11 +1761,15 @@ local
           fun rename tm =
             if Term.is_abs tm then
               SmtPointerTable.memo rewritten tm (fn () =>
-                if has_let orelse is_parsed_bag_literal tm then
+                if scope_literals andalso
+                   (has_let orelse is_parsed_bag_literal tm) then
                   rename_abs rename tm
                 else
-                  let val (variable, body) = Term.dest_abs tm
-                  in Term.mk_abs (variable, rename body) end)
+                  let val (variable, body) = Term.dest_abs tm in
+                    if HOLset.member (collisions,variable) then
+                      rename_abs rename tm
+                    else Term.mk_abs (variable, rename body)
+                  end)
             else if Term.is_comb tm then
               let val (rator, rand) = Term.dest_comb tm
               in
@@ -2285,17 +2353,11 @@ local
 
   fun collection_symbol head =
     let
-      fun case_head () =
-        let val (domain,_) = Type.dom_rng (Term.type_of head)
-        in case TypeBase.fetch domain of
-            SOME info => same_const head (TypeBasePure.case_const_of info)
-          | NONE => false end
-        handle Feedback.HOL_ERR _ => false
       val builtin = Term.is_const head andalso
         let val {Thy,Name,...} = Term.dest_thy_const head
         in Redblackset.member (builtin_const_names,(Thy,Name)) end
     in (Term.is_var head orelse Term.is_const head) andalso
-      not (builtin orelse case_head () orelse
+      not (builtin orelse datatype_case_head head orelse
         List.exists (same_const head) (seq_length_tm :: native_sequence_heads)
         orelse same_const head boolSyntax.conditional orelse
         same_const head boolSyntax.equality orelse
@@ -2309,8 +2371,9 @@ local
   fun collection_closure_inventory dialect roots inventory =
     Susp.delay (fn () =>
       let val terms = Susp.force inventory in
-        if dialect = Standard27 andalso List.exists
-            (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm) terms
+        if List.exists (fn tm => boolSyntax.is_let tm orelse
+             (dialect = Standard27 andalso Term.is_abs tm andalso
+              is_parsed_bag_literal tm)) terms
         then
           let
             fun walk (tm, acc) =

@@ -1649,6 +1649,20 @@ struct
   (* the constant 'c' occurs somewhere in 'tm' *)
   fun contains_const c tm = SmtResource.exists_dag (same_const c) tm
 
+  (* SMT solvers inline lexical LETs and return datatype selectors for the
+     components. Compare echoes with the original assertions by theorem. *)
+  val lexical_let_conv =
+    let
+      val expand = Conv.TOP_DEPTH_CONV PairedLambda.GEN_LET_CONV
+      val project = simpLib.SIMP_CONV pureSimps.pure_ss
+        [pairTheory.pair_CASE_def, pairTheory.FST, pairTheory.SND]
+      val normalize = Conv.THENC (expand, project)
+    in
+      fn tm => if contains_const boolSyntax.let_tm tm orelse
+                  contains_const pairSyntax.pair_case_tm tm
+               then normalize tm else Thm.REFL tm
+    end
+
   (* every subterm of 'tm' (including 'tm' itself), in pre-order; threading an
      accumulator keeps the walk linear rather than quadratic in the size of
      the application spine *)

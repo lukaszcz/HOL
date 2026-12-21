@@ -5005,6 +5005,108 @@ fun replay_cvc_translation label input (translation, query) =
     | _ => die "expected checked cvc5 proof"
   end
 
+val _ = block (fn () =>
+  let
+    val paired = ([``let (a,v) = (x:int,1:int) in 0 < a``],
+      ``let (c,w) = (x:int,2:int) in 0 < c``)
+    val computed =
+      ([``case (p:int # (int # int)) of (a,q) =>
+           case q of (b,c) => a + b < c``],
+       ``let (a,(b,c)) = (p:int # (int # int)) in a + b < c``)
+    val parallel = ([``(a:int) < x``],
+      ``let (a,v) = (x:int,1:int) and c = a in c < a``)
+    val guard = ``(i:int) < j``
+    val goal = ``(i:int) <= j``
+    val member = ``BAG_IN (x:int) (b:int -> num)``
+    val native = [``FINITE_BAG (b:int -> num)``,member]
+    val lexical = ``(let (k,v) = (b:int -> num, 1:num)
+                     in if k = f then 3:num else 0) = n``
+    val independent =
+      [``let (a,v) = (b:int -> num, 1:num) in BAG_IN (x:int) a``,
+       ``let (a,v) = (f:int -> num, 2:num) in a = g``,
+       ``(g:int -> num) (y:int) = (n:num)``]
+    val case_context =
+      [guard, ``(P:(int -> int) -> bool) (\k. k + 1)``,
+       ``BAG_IN (x:int) ((h:int -> int -> num) i)``]
+    val bound = ``?h:int -> int -> num. case (u:int option) of NONE => T
+      | SOME y => h y (x:int) = h y z``
+    val renamed = ``?r:int -> int -> num. case (u:int option) of NONE => T
+      | SOME y => r y (x:int) = r y z``
+    fun check_sent input (translation,_) =
+      let val (sent, conclusion) = SmtLib.sent_goal translation input in
+        if ListPair.allEq (fn (a,b) => Term.identical a b)
+             (sent,#1 input) andalso conclusion ~~ #2 input then ()
+        else die "wrong sent sequent"
+      end
+    fun check_proof label th input hyps =
+      if Thm.concl th ~~ #2 input andalso HOLset.equal
+           (Thm.hypset th,HOLset.addList (Term.empty_tmset,hyps))
+      then (check_oracle_tags label th; testutils.OK ())
+      else die (Hol_pp.thm_to_string th)
+    fun in_both_modes solver translate check tests =
+      List.app (fn (mode,trans) =>
+        List.app (fn (name,input,hyps) => run_test (fn () =>
+          let
+            val label = solver ^ " " ^ name ^ " " ^ mode
+            val _ = testutils.tprint label
+            val result = trans input
+            val _ = check_sent input result
+          in check label input hyps result end)) tests)
+        [("strict",translate),("permissive",
+          Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+            (SOME true) translate)]
+    fun cvc_check label input hyps result =
+      check_proof label (replay_cvc_translation label input result) input hyps
+    fun z3_check label input hyps (translation,query) =
+      let
+        val solver = Z3.mk_Z3_fun label (fn _ => ((),query))
+          Z3.proof_cmd_stem
+          (fn () => fn path =>
+            let
+              val stream = TextIO.openIn path
+              fun replay () =
+                (case Z3.is_sat_stream stream of
+                   SolverSpec.UNSAT NONE =>
+                     let
+                       val dicts = SmtLib.parser_dicts_for_solver_translation
+                         "Z3" translation
+                       val proof = Z3_ProofParser.parse_stream_with_version
+                         dicts (Z3.version_string ()) stream
+                       val th = Z3_ProofReplay.check_proof_with_definitions
+                         (SmtLib.translation_definitions translation)
+                         (#1 input,#2 input,proof)
+                     in SolverSpec.UNSAT (SOME (Thm.CCONTR (#2 input) th)) end
+                 | result => result)
+            in SolverSpec.complete_owned
+                (fn () => TextIO.closeIn stream) replay () end)
+      in
+        case solver input of
+          SolverSpec.UNSAT (SOME th) => check_proof label th input hyps
+        | _ => die "expected checked Z3 proof"
+      end
+  in
+    if not (CVC.is_configured ()) then () else
+      in_both_modes "cvc5" CVC.goal_to_SmtLib_with_get_proof_translation
+        cvc_check
+        [("literal paired LET", paired, #1 paired),
+         ("computed nested paired LET", computed, #1 computed),
+         ("parallel paired LET", parallel, #1 parallel),
+         ("paired LET with a bag",
+          (native @ [lexical], ``let (k,v) = (b:int -> num, 1:num)
+                                  in BAG_IN (x:int) k``), [member]),
+         ("independent paired LET binders",
+          (guard :: independent, goal), [guard]),
+         ("independent quantified and free heads",
+          (case_context @ [bound], goal), [guard]),
+         ("renamed quantified head",
+          (case_context @ [renamed], goal), [guard])];
+    if not (Z3.is_configured ()) then () else
+      in_both_modes "Z3"
+        (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
+          (SOME (Z3.version_string ()))) z3_check
+        [("parallel paired LET", parallel, #1 parallel)]
+  end)
+
 val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)
 val _ = new_constant ("test_count_property", ``:int -> bool``)
 val _ = new_constant ("test_bag_indexed_set", ``:(int -> num) -> bool``)
@@ -5649,10 +5751,7 @@ val _ = block (fn () =>
         ["(Bag Int)"])];
     run_test ordinary_literal;
     List.app (fn input => run_test (fn () => constructor_check input))
-      [("paired-let", [constructor_finite_bag,constructor_bag],
-         ``(let (k,v) = (b:int -> num, 1:num)
-            in if k = f then 3:num else 0) = n``),
-       ("direct-array-bag", [constructor_finite_bag,constructor_bag,
+      [("direct-array-bag", [constructor_finite_bag,constructor_bag,
           ``BAG_IN (x:int) (a:int -> num)``], constructor_direct),
        ("direct-native-bag", [constructor_finite_bag,constructor_bag],
          constructor_direct),
