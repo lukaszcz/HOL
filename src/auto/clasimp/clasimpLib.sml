@@ -3662,15 +3662,25 @@ fun clasimp_simp_layer [] = Lib.I
         simpLib.++ (ss, simpLib.named_rewrites_with_names "clasimp_simp"
                           rewrites)
 
-(* A [clasimp_simp] rewrite yields to a supplied rewrite that undoes it:
-   one whose left side the declared rewrite's right side reaches and
-   whose right side reaches the declared rewrite's left side, so that the
-   two rewrite into each other -- the lookup definition passed beside the
-   domain reading is the standard pair.  The declaration is strength this
-   layer adds and the caller cannot see; the supplied rewrite is what
-   the caller asked for, and with both the traversal never ends.  The
-   test reads the theorems' equations: every conjunct of a statement,
-   its conclusion under any conditions and quantifiers. *)
+(* A [clasimp_simp] rewrite yields where the invocation's other rewrites
+   undo it: where they rewrite its right side back to a term that holds
+   an instance of its left side, so that with it the traversal never
+   ends -- the lookup definition beside the domain reading is the
+   standard case, in one rewrite or in a chain of them, supplied or in
+   the context's srw_ss.  The declaration is strength this layer adds
+   and the caller cannot see; the rewrites that undo it are what the
+   caller asked for or the context holds.  The right side is normalised
+   with the simpset less the declarations, under the allowance a rule's
+   view has (view_allowance); a normalisation that spends it does not
+   end, and the declaration yields to that too.  The test reads the
+   declaration's equations: every conjunct of its statement, its
+   conclusion under any conditions and quantifiers.
+
+   The simpset alone decides once for each simpset.  The supplied
+   rewrites are added to that normalisation only where one of them can
+   start on what it meets: its left side matches a subterm of the right
+   side or of the right side's normal form.  Otherwise the simpset's
+   answer stands. *)
 local
   fun equations tm =
     let val body = snd (boolSyntax.strip_forall tm)
@@ -3688,27 +3698,85 @@ local
     end
   fun reaches pattern tm =
     can (find_term (can (match_term pattern))) tm
-  fun undoes (left, right) (left', right') =
-    reaches left' right andalso reaches left right'
-in
-  fun withhold_undone_clasimp_simps ctxt arguments ss =
+  (* The normal form of [right] in [ss], or NONE where the normalisation
+     spends the allowance. *)
+  fun normal_form ss =
+    let
+      val allowance = view_allowance (fn () => ())
+      val normalize =
+        #normalize
+          (simpLib.prepare_child_first
+             {charge = #charge allowance, keep_abstraction = K false} ss) []
+    in
+      fn right =>
+        (#renew allowance ();
+         SOME (boolSyntax.rhs (concl (normalize right))
+               handle Conv.UNCHANGED => right))
+        handle e => if #exhausted allowance e then NONE else raise e
+    end
+  fun undoes (left, _) NONE = true
+    | undoes (left, _) (SOME normal) = reaches left normal
+  (* For each declaration, its equations with their normal forms in the
+     simpset less the declarations. *)
+  fun by_simpset (declared, ss) =
+    let
+      val others =
+        simpLib.remove_simps (map (fn ({Name, ...}, _) => Name) declared) ss
+      val normal = normal_form others
+    in
+      {others = others,
+       declared =
+         map (fn (name, theorem) =>
+                (name,
+                 map (fn equation => (equation, normal (#2 equation)))
+                   (equations (concl theorem))))
+           declared}
+    end
+  val simpset_decision =
+    memoUtil.bounded_memo 4
+      (fn (declared, ss) => fn (declared', ss') =>
+         Portable.pointer_eq (declared, declared') andalso
+         Portable.pointer_eq (ss, ss'))
+      by_simpset
+  fun starts_on met (left, _) =
+    List.exists
+      (can (find_term (can (ho_match_term [] empty_tmset left)))) met
+  fun withheld_names arguments {others, declared} =
     let
       val supplied = List.concat (map (equations o concl) arguments)
-      fun undone (_, theorem) =
-        List.exists
-          (fn own => List.exists (undoes own) supplied)
-          (equations (concl theorem))
-      val withheld =
-        if null supplied then []
-        else map #1 (List.filter undone (clasimp_simp_rewrites_of ctxt))
+      val with_supplied =
+        Susp.delay (fn () =>
+          normal_form (simpLib.++ (others, simpLib.rewrites arguments)))
+      fun undone_equation (equation as (_, right), normal) =
+        undoes equation normal orelse
+        let val met = right :: (case normal of SOME tm => [tm] | NONE => [])
+        in
+          List.exists (starts_on met) supplied andalso
+          undoes equation (Susp.force with_supplied right)
+        end
     in
-      if null withheld then ss
-      else
-        simpLib.filter_rewrites
-          (fn (SOME name, _) => not (List.exists (equal name) withheld)
-            | (NONE, _) => true)
-          ss
+      map #1
+        (List.filter (fn (_, equations) =>
+                        List.exists undone_equation equations)
+           declared)
     end
+  val filtered =
+    memoUtil.bounded_memo 4
+      (fn (names, ss) => fn (names', ss') =>
+         names = names' andalso Portable.pointer_eq (ss, ss'))
+      (fn (names, ss) =>
+         simpLib.filter_rewrites
+           (fn (SOME name, _) => not (List.exists (equal name) names)
+             | (NONE, _) => true)
+           ss)
+in
+  fun withhold_undone_clasimp_simps ctxt arguments ss =
+    case clasimp_simp_rewrites_of ctxt of
+        [] => ss
+      | declared =>
+          case withheld_names arguments (simpset_decision (declared, ss)) of
+              [] => ss
+            | names => filtered (names, ss)
 end
 
 fun same_rewrites (left, right) =

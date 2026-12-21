@@ -2790,6 +2790,61 @@ val _ =
                clasimpLib.CLARSIMP_TAC
                  [clasetLib.Simp clasimp_cs_lookup_member]]))
 
+(* The rewrites that undo a declaration need not be one supplied rewrite:
+   the lookup's definition may be in the context's srw_ss, or supplied as
+   a chain of two through a constant of its own. *)
+val clasimp_cs_chain_def =
+  new_definition
+    ("clasimp_cs_chain_def",
+     ``clasimp_cs_chain (s : num -> bool) n = clasimp_cs_lookup s n``)
+
+val clasimp_cs_lookup_chain =
+  Tactical.prove
+    (``!s n. clasimp_cs_lookup s n = clasimp_cs_chain s n``,
+     Rewrite.REWRITE_TAC [clasimp_cs_chain_def])
+
+val clasimp_cs_chain_member =
+  Tactical.prove
+    (``!s n. clasimp_cs_chain s n =
+             if clasimp_cs_member s n then SOME n else NONE``,
+     Rewrite.REWRITE_TAC [clasimp_cs_chain_def, clasimp_cs_lookup_member])
+
+fun clasimp_cs_closes tactic =
+  (case Timeout.apply (Time.fromSeconds 20)
+          (fn () => Tactical.VALID tactic clasimp_cs_goal) () of
+       ([], _) => true
+     | _ => false)
+  handle Timeout.TIMEOUT _ => false | HOL_ERR _ => false
+
+val _ =
+  check
+    ("a [clasimp_simp] rewrite yields to the context's rewrite that " ^
+     "undoes it",
+     fn () =>
+       with_clasimp_simp "clasimp_cs_ambient_test"
+         (fn () =>
+            BasicProvers.with_simpset_updates
+              (fn ss =>
+                 simpLib.++ (ss, simpLib.rewrites [clasimp_cs_lookup_member]))
+              (fn () =>
+                 clasimp_cs_closes (clasimpLib.AUTO_TAC []) andalso
+                 clasimp_cs_closes (clasimpLib.CLARSIMP_TAC []))
+              ()))
+
+val _ =
+  check
+    ("a [clasimp_simp] rewrite yields to a supplied chain that undoes it",
+     fn () =>
+       with_clasimp_simp "clasimp_cs_chain_test"
+         (fn () =>
+            List.all
+              (fn tactic =>
+                 clasimp_cs_closes
+                   (tactic
+                      [clasetLib.Simp clasimp_cs_lookup_chain,
+                       clasetLib.Simp clasimp_cs_chain_member]))
+              [clasimpLib.AUTO_TAC, clasimpLib.CLARSIMP_TAC]))
+
 (* The matcher the reducer uses.  A law stated as a higher-order pattern --
    Isabelle's miniscoping laws read a quantifier's body as [P x] -- fires
    on a body that is not literally a variable applied to the bound one only
