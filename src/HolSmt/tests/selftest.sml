@@ -4496,6 +4496,12 @@ val _ = block (fn () =>
                  (FINITE (s : int -> bool))))))
              (SmtStr []) =
              str_inj (h (FINITE_BAG (f (FINITE s))))``),
+         ("native bag and array-set insertion in one hypothesis", [finite_bag],
+          ``((j : int) INSERT s = u) \/
+            (smtstr_concat (str_inj ((h : bool -> string)
+               (FINITE_BAG (BAG_INSERT (i : int) (m : int -> num)))))
+             (SmtStr []) =
+             str_inj (h (FINITE_BAG (BAG_INSERT i m))))``),
          ("symbolic string condition", [],
           ``smtstr_concat (str_inj (if p then a else b)) (SmtStr []) =
             str_inj (if p then a else b)``)]

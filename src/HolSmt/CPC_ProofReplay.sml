@@ -24359,11 +24359,11 @@ local
       (* Try the original atom first, as the emitter does. Rewriting an
          operand first can hide the exact context fact that proves it. *)
     in
-      fn accepts => fn tm =>
+      fn accepts => fn after_atoms => fn tm =>
         (SmtResource.check_nodes "finite_image_canon"
            SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes tm;
-         Conv.THENC (Conv.TOP_SWEEP_CONV (proved_atom accepts),
-           SmtReplayCanon.cpc_canon_conv) tm)
+         Conv.EVERY_CONV [Conv.TOP_SWEEP_CONV (proved_atom accepts),
+           after_atoms, SmtReplayCanon.cpc_canon_conv] tm)
     end
 
   (* cvc5's preprocessing can expose canonical arithmetic spellings, record
@@ -24445,9 +24445,10 @@ local
       val finite_image_matches = Susp.delay (fn () =>
         let
           val canon = finite_image_canon asl
-          fun match accepts =
+          fun array_sets tm = (Susp.force array_set_echo_conv) tm
+          fun match accepts after_atoms =
             let
-              val conv = canon accepts
+              val conv = canon accepts after_atoms
               val lookup = index_context (fn assumption =>
                 if has_finite_image assumption then
                   Conv.CONV_RULE conv (Thm.ASSUME assumption)
@@ -24455,8 +24456,9 @@ local
                   "no finiteness in an opaque image")
             in fn hyp => lookup (conv hyp) end
         in
-          (match is_finiteness, match pred_setSyntax.is_finite,
-           match is_finite_bag)
+          (match is_finiteness Conv.ALL_CONV,
+           match pred_setSyntax.is_finite Conv.ALL_CONV,
+           match is_finite_bag array_sets)
         end)
       val context_has_finite_image = Susp.delay (fn () =>
         List.exists has_finite_image context)
