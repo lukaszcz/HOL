@@ -10756,10 +10756,27 @@ end
     | Z3SymbolicCons of Term.term * Term.term
     | Z3PartialRanked of Term.term * Term.term list * Type.hol_type list
 
+  fun paired_let_pattern pending tm =
+    pending > 0 andalso pairSyntax.is_uncurry tm andalso pairSyntax.is_pabs tm
+
+  (* Count patterns still bound by enclosing parallel LETs. An UNCURRY
+     in that spine introduces two patterns in place of one. *)
+  fun roundtrip_argument_patterns pending tm head arguments =
+    case arguments of
+      [] => []
+    | first :: rest =>
+        let val first_pending =
+          if paired_let_pattern pending tm then pending + 1
+          else if same_const head boolSyntax.let_tm andalso not (null rest)
+          then (case rest of [_] => pending + 1 | _ => 1)
+          else 0
+        in (first_pending,first) :: List.map (fn arg => (0,arg)) rest end
+
   (* Recognition is proof-free.  In particular, a malformed proof below is
      never permitted to turn an admitted expansion back into UNCHANGED. *)
-  fun recognize_z3_roundtrip_expansion tm =
-    if realSyntax.is_inv tm then
+  fun recognize_z3_roundtrip_expansion pending tm =
+    if paired_let_pattern pending tm then NONE
+    else if realSyntax.is_inv tm then
       SOME (Z3Inverse (realSyntax.dest_inv tm))
     else if intrealSyntax.is_INT_CEILING tm then
       SOME (Z3Ceiling (intrealSyntax.dest_INT_CEILING tm))
@@ -10793,19 +10810,22 @@ end
   (* The measure follows the emitter's maximal-application view.  Counting a
      rator prefix of a saturated application would incorrectly classify that
      prefix as an independently emitted partial symbol. *)
-  fun z3_roundtrip_measure tm =
+  fun z3_roundtrip_measure pending tm =
     let
       val contribution =
-        if Option.isSome (recognize_z3_roundtrip_expansion tm) then 1 else 0
+        if Option.isSome (recognize_z3_roundtrip_expansion pending tm)
+        then 1 else 0
     in
       if Term.is_abs tm then
         let val (_, body) = Term.dest_abs tm
-        in contribution + z3_roundtrip_measure body end
+        in contribution +
+           z3_roundtrip_measure (Int.max (0,pending-1)) body end
       else
-        let val (_, arguments) = boolSyntax.strip_comb tm
+        let val (head, arguments) = boolSyntax.strip_comb tm
         in contribution + List.foldl
-          (fn (argument, total) => z3_roundtrip_measure argument + total)
-          0 arguments
+          (fn ((patterns,argument), total) =>
+            z3_roundtrip_measure patterns argument + total)
+          0 (roundtrip_argument_patterns pending tm head arguments)
         end
     end
 
@@ -10863,23 +10883,26 @@ end
     fun changed theorem =
       let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
       in not (Term.aconv lhs rhs) end
-    fun normalize input =
+    fun normalize pending input =
       let
         val children =
           if Term.is_abs input then
             let val (variable, body) = Term.dest_abs input
-            in Option.map (Thm.ABS variable) (normalize body) end
+            in Option.map (Thm.ABS variable)
+                 (normalize (Int.max (0,pending-1)) body) end
           else
             let
               val (head, arguments) = boolSyntax.strip_comb input
-              fun combine (argument, application) =
+              val patterned =
+                roundtrip_argument_patterns pending input head arguments
+              fun combine ((patterns,argument), application) =
                 Thm.MK_COMB (application,
-                  case normalize argument of
+                  case normalize patterns argument of
                     SOME theorem => theorem
                   | NONE => Thm.REFL argument)
               fun first_change _ [] = NONE
-                | first_change prefix (argument :: rest) =
-                    case normalize argument of
+                | first_change prefix ((patterns,argument) :: rest) =
+                    case normalize patterns argument of
                       NONE => first_change (argument :: prefix) rest
                     | SOME theorem =>
                         let val function =
@@ -10888,23 +10911,23 @@ end
                           (Thm.MK_COMB (Thm.REFL function, theorem)) rest)
                         end
             in
-              first_change [] arguments
+              first_change [] patterned
             end
         val current = case children of
             NONE => input
           | SOME theorem => Lib.snd (boolSyntax.dest_eq (Thm.concl theorem))
         val root =
-          case recognize_z3_roundtrip_expansion current of
+          case recognize_z3_roundtrip_expansion pending current of
             NONE => normalize_leaf current
           | SOME admitted =>
               let
-                val old_measure = z3_roundtrip_measure current
+                val old_measure = z3_roundtrip_measure pending current
                 val step = prove (current, admitted)
                 val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl step)
                 val _ = Term.aconv lhs current orelse
                   raise ERR "z3_assertion_roundtrip_conv"
                     "admitted expansion theorem has the wrong left-hand side"
-                val new_measure = z3_roundtrip_measure rhs
+                val new_measure = z3_roundtrip_measure pending rhs
                 val _ = not (Term.aconv lhs rhs) orelse
                   raise ERR "z3_assertion_roundtrip_conv"
                     "admitted expansion theorem is alpha-unchanged"
@@ -10914,7 +10937,7 @@ end
                      Int.toString old_measure ^ " -> " ^
                      Int.toString new_measure)
               in
-                SOME (case normalize rhs of
+                SOME (case normalize pending rhs of
                         NONE => step
                       | SOME theorem => Thm.TRANS step theorem)
               end
@@ -10931,7 +10954,7 @@ end
                                | SOME expansion => expansion)
       end
   in
-    case normalize tm of NONE => Thm.REFL tm | SOME theorem => theorem
+    case normalize 0 tm of NONE => Thm.REFL tm | SOME theorem => theorem
   end
 
   local

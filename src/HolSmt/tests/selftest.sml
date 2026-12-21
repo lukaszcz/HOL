@@ -5533,6 +5533,16 @@ val _ = block (fn () =>
     fun z3_check label input hyps result =
       check_proof label (replay_z3_translation label input result) input hyps
   in
+    List.app (fn input => List.app (fn solver => proves solver input) [z3,cvc])
+      [([``let (a,b) = (x:int,y:int)
+           in (R:int -> int -> bool) a b``],
+        ``(R:int -> int -> bool) x y``),
+       ([``case (p:int#int) of (a,b) => (R:int -> int -> bool) a b``],
+        ``let (a,b) = (p:int#int) in (R:int -> int -> bool) a b``),
+       computed, parallel,
+       ([``let (a,b) = (x:int,y:int)
+           in !i:int. (R:int -> int -> bool) a i``],
+        ``(R:int -> int -> bool) x y``)];
     if not (CVC.is_configured ()) then () else
       in_both_modes "cvc5" CVC.goal_to_SmtLib_with_get_proof_translation
         cvc_check
