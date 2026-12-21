@@ -180,21 +180,10 @@ fun astar_driver step ctxt cs =
   clasetSearch.ASTAR (classical_level ctxt) solved
     (expand_at (step ctxt) cs 1)
 
-(* The steps a depth-first search takes alone before it races the one
-   closing against the newest premise first (see
-   [clasetSearch.RACING_DEPTH_SOLVE]).  The first proof of every goal the
-   benchmark corpus proves by a fast search comes within 94 steps. *)
-val race_patience = 128
-
-fun racing_driver step ctxt cs =
-  clasetSearch.RACING_DEPTH_SOLVE (classical_level ctxt) race_patience
-    (expand_settled_first (step clasetStep.OldestFirst ctxt) cs)
-    (expand_settled_first (step clasetStep.NewestFirst ctxt) cs)
-
 fun CS_FAST_TAC cs goal ctxt =
-  solve (racing_driver clasetStep.ordered_step_in ctxt cs) goal ctxt
+  solve (depth_driver clasetStep.step_in ctxt cs) goal ctxt
 fun CS_SLOW_TAC cs goal ctxt =
-  solve (racing_driver clasetStep.ordered_slow_step_in ctxt cs) goal ctxt
+  solve (depth_driver clasetStep.slow_step_in ctxt cs) goal ctxt
 fun CS_BEST_TAC cs goal ctxt =
   solve (best_driver clasetStep.step_in ctxt cs) goal ctxt
 fun CS_SLOW_BEST_TAC cs goal ctxt =

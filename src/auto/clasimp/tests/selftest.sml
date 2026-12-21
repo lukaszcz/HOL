@@ -7137,12 +7137,14 @@ val _ =
     ("AUTO_TAC keeps the binder of an Iff's derived introduction rule",
      nested_iff_keeps_binder)
 
-(* A fast search closes a subgoal against the oldest premise that fits,
-   as Isabelle's fast does.  In each goal below two premises fit and one
-   leads into an endless chain of the supplied [qq (ff x) ==> qq x]; which
-   one depends on the order of the premises, and both orders close.  Not
-   corpus entries; the review of 2026-12-20 found them. *)
-fun closes_in_either_premise_order () =
+(* In each goal below three premises close a subgoal [P ?x], and only
+   the instance [b] closes the other, [closing_order_qq ?x]; the others
+   lead into an endless chain of the supplied [qq (ff x) ==> qq x].  The
+   fast searches take the instance by what it makes of the other subgoal,
+   so they close with the right premise oldest, newest or in between.
+   Not corpus entries; the review of 2026-12-20 found the two-premise
+   goals. *)
+fun closes_in_every_premise_order () =
   let
     val saved = Context.snapshot ()
     fun run () =
@@ -7164,17 +7166,26 @@ fun closes_in_either_premise_order () =
              ()
            handle HOL_ERR _ => false)
           handle Timeout.TIMEOUT _ => false
-        fun chain first second : Abbrev.goal =
-          ([], ``P ^first ==> P ^second ==>
-                 (!x. P x ==> closing_order_qq x ==> R) ==>
-                 closing_order_qq b ==> R``)
-        val witness = [``P (a:num) : bool``, ``P (b:num) : bool``,
-                       ``closing_order_qq b``]
-        fun choice assumptions : Abbrev.goal =
-          (assumptions, ``?x:num. P x /\ closing_order_qq x``)
-        val goals =
-          [chain ``a:num`` ``b:num``, chain ``b:num`` ``a:num``,
-           choice witness, choice (rev witness)]
+        fun orders [] = [[]]
+          | orders values =
+              List.concat
+                (map
+                   (fn value =>
+                     map (fn rest => value :: rest)
+                       (orders (List.filter (not o aconv value) values)))
+                   values)
+        val members =
+          orders [``P (a:num) : bool``, ``P (b:num) : bool``,
+                  ``P (c:num) : bool``]
+        fun chain premises : Abbrev.goal =
+          ([], boolSyntax.list_mk_imp
+                 (premises,
+                  ``(!x. P x ==> closing_order_qq x ==> R) ==>
+                    closing_order_qq b ==> R``))
+        fun choice premises : Abbrev.goal =
+          (premises @ [``closing_order_qq b``],
+           ``?x:num. P x /\ closing_order_qq x``)
+        val goals = map chain members @ map choice members
       in
         List.all
           (fn tactic => List.all (closes tactic) goals)
@@ -7186,5 +7197,5 @@ fun closes_in_either_premise_order () =
 
 val _ =
   check
-    ("FAST_TAC and FASTFORCE_TAC close in either order of the premises",
-     closes_in_either_premise_order)
+    ("FAST_TAC and FASTFORCE_TAC close in every order of the premises",
+     closes_in_every_premise_order)

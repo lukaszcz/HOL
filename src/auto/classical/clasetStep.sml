@@ -116,16 +116,6 @@ fun map_numbered_results_oldest_first try values =
     seq.delay (fn () => next (List.rev (Lib.enumerate 1 values)))
   end
 
-(* The newest-first order is the one a fast search races against: see
-   [clasetSearch.RACING_DEPTH_SOLVE]. *)
-datatype closing_order = OldestFirst | NewestFirst
-
-fun map_numbered_results_in OldestFirst = map_numbered_results_oldest_first
-  | map_numbered_results_in NewestFirst = map_numbered_results
-
-fun numbered_in OldestFirst values = List.rev (Lib.enumerate 1 values)
-  | numbered_in NewestFirst values = Lib.enumerate 1 values
-
 datatype direct =
   Direct of
     {kind : step_kind,
@@ -1757,19 +1747,16 @@ fun unifying_assumption_in
          (asm_pos, assumption))
     (nth1_opt asl asm_pos)
 
-fun ordered_unifying_assumption_results order (node, pos) =
+fun unifying_assumption_results (node, pos) =
   seq.delay
     (fn () =>
       let
         val prepared = prepare_unifying_assumption node pos
       in
-        map_numbered_results_in order
+        map_numbered_results_oldest_first
           (unifying_assumption_candidate prepared)
           (#asl prepared)
       end)
-
-val unifying_assumption_results =
-  ordered_unifying_assumption_results OldestFirst
 
 fun unifying_assumption_results_at asm_pos (node, pos) =
   list_seq
@@ -1894,7 +1881,7 @@ fun unifying_contradiction_results_at positions (node, pos) =
           NONE => []
         | SOME direct => [direct])
 
-fun ordered_unifying_contradiction_results order (node, pos) =
+fun unifying_contradiction_results (node, pos) =
   seq.delay
     (fn () =>
       let
@@ -1916,11 +1903,12 @@ fun ordered_unifying_contradiction_results order (node, pos) =
                       aconv normalized_positive
                         (normalize_term major_store candidate)
                     val stores =
-                      case List.find exact (numbered_in order asl) of
+                      case List.find exact
+                             (List.rev (Lib.enumerate 1 asl)) of
                           SOME (positive_pos, candidate) =>
                             seq.result (positive_pos, candidate, major_store)
                         | NONE =>
-                            map_numbered_results_in order
+                            map_numbered_results_oldest_first
                               (fn (positive_pos, candidate) =>
                                 if positive_pos = major_pos then NONE
                                 else
@@ -1942,18 +1930,108 @@ fun ordered_unifying_contradiction_results order (node, pos) =
                   end
       in
         seq.flatten
-          (map_numbered_results_in order major_alternatives asl)
+          (map_numbered_results_oldest_first major_alternatives asl)
       end)
 
-val unifying_contradiction_results =
-  ordered_unifying_contradiction_results OldestFirst
+(* Several assumptions may close a goal by binding an unknown that other
+   open goals carry.  Every instance stays an alternative, but they are
+   offered by what each makes of those goals, so that the order follows
+   the goals rather than the place of an assumption in the list: first
+   those that leave fewer of them ground and refuted on sight -- [~p]
+   beside [p] -- then those that leave more of them ground and closed on
+   sight, by an assumption, by reflexivity or by a contradiction among
+   the assumptions, then those whose instance names a variable more of
+   those goals conclude about, and otherwise as offered.
+   A goal with one closing instance, or with no unknown another goal
+   carries, keeps the order offered. *)
+fun goal_driven results (node, pos) =
+  seq.delay
+    (fn () =>
+      let
+        val (asl, w) = clasetGoal.render node pos
+        val unknowns = clasetGoal.marked_terms (w :: asl)
+        fun carries (asl', w') =
+          List.exists
+            (fn unknown => List.exists (free_in unknown) (w' :: asl'))
+            unknowns
+        val others =
+          if List.null unknowns then []
+          else
+            List.filter carries
+              (List.mapPartial
+                 (fn other =>
+                   if other = pos then NONE
+                   else SOME (clasetGoal.render node other))
+                 (List.tabulate (clasetGoal.goal_count node, fn i => i + 1)))
+        val offered = results (node, pos)
+        fun all sequence =
+          case seq.cases sequence of
+              NONE => []
+            | SOME (direct, rest) => direct :: all rest
+        fun outlook direct =
+          let
+            val store = direct_store direct
+            val named =
+              List.filter (not o clasetMeta.is_meta)
+                (free_varsl (map (normalize_term store) unknowns))
+            fun look ((asl', w'), (refuted, closed, connected)) =
+              let
+                val asl'' = map (normalize_term store) asl'
+                val w'' = normalize_term store w'
+                val terms = w'' :: asl''
+                fun assumed term = List.exists (aconv term) asl''
+                val connected' =
+                  if List.exists (fn name => free_in name w'') named
+                  then connected + 1
+                  else connected
+              in
+                if not (List.null (clasetGoal.marked_terms terms)) orelse
+                   not (List.null (clasetGoal.marked_types terms))
+                then (refuted, closed, connected')
+                else if aconv w'' T orelse
+                        (is_eq w'' andalso aconv (lhs w'') (rhs w'')) orelse
+                        assumed w'' orelse assumed F orelse
+                        List.exists
+                          (fn asm => is_neg asm andalso assumed (dest_neg asm))
+                          asl''
+                then (refuted, closed + 1, connected')
+                else if (is_neg w'' andalso assumed (dest_neg w'')) orelse
+                        assumed (mk_neg w'')
+                then (refuted + 1, closed, connected')
+                else (refuted, closed, connected')
+              end
+          in
+            List.foldl look (0, 0, 0) others
+          end
+        fun earlier ((refuted, closed, connected), index, _)
+                    ((refuted', closed', connected'), index', _) =
+          refuted < refuted' orelse
+          (refuted = refuted' andalso
+           (closed > closed' orelse
+            (closed = closed' andalso
+             (connected > connected' orelse
+              (connected = connected' andalso index < index')))))
+      in
+        if List.null others then offered
+        else
+          case all offered of
+              (candidates as _ :: _ :: _) =>
+                seq.fromList
+                  (map #3
+                     (Lib.sort earlier
+                        (Lib.mapi
+                           (fn index => fn direct =>
+                             (outlook direct, index, direct))
+                           candidates)))
+            | candidates => seq.fromList candidates
+      end)
 
 (* Only safe0 carries the lazy constructor pairs, so only its lookup
    takes [derive]. *)
-fun ordered_inst0_cascade order derive cs input =
+fun inst0_cascade derive cs input =
   append_many
-    [ordered_unifying_assumption_results order,
-     ordered_unifying_contradiction_results order,
+    [goal_driven unifying_assumption_results,
+     goal_driven unifying_contradiction_results,
      rule_results_with derive no_note clasetUnify.Unify cs false
        (clasetLib.safe0_part cs) all_weights]
     input
@@ -1962,13 +2040,8 @@ fun instp_cascade cs =
   rule_results no_note clasetUnify.Unify cs false
     (clasetLib.safep_part cs) all_weights
 
-fun inst0_cascade derive = ordered_inst0_cascade OldestFirst derive
-
-fun ordered_inst_cascade order derive cs input =
-  append_results (ordered_inst0_cascade order derive cs) (instp_cascade cs)
-    input
-
-fun inst_cascade derive = ordered_inst_cascade OldestFirst derive
+fun inst_cascade derive cs input =
+  append_results (inst0_cascade derive cs) (instp_cascade cs) input
 
 fun unsafe_candidates cs =
   rule_candidates listUtil.no_checkpoint clasetUnify.Unify
@@ -2373,9 +2446,7 @@ fun lazy_append left right =
    step that guesses none.  So where the unifying steps guess without
    exception, the unsafe steps that guess nothing are offered first, then
    the unifying steps' guesses, then the unsafe steps' guesses. *)
-fun unsafe_rung order derive fast cs (input as (node, _)) =
-  let val inst_cascade = ordered_inst_cascade order
-  in
+fun unsafe_rung derive fast cs (input as (node, _)) =
   if not fast then
     guesses_last (undetermined_metas node)
       (append_results (inst_cascade derive cs) (unsafe_cascade cs) input)
@@ -2408,23 +2479,18 @@ fun unsafe_rung order derive fast cs (input as (node, _)) =
               | (SOME (first, rest), deferred) =>
                   seq.cons first (guesses_last_after metas deferred rest))
     end
-  end
 
-fun general_step_in order derive ctxt fast cs (input as (node, _)) =
+fun general_step_in derive ctxt fast cs (input as (node, _)) =
   case safe_saturate_all_in ctxt cs node of
       SOME result => seq.result result
     | NONE =>
         wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
-          (unsafe_rung order derive fast) cs input
+          (unsafe_rung derive fast) cs input
 
-fun step_in_with derive ctxt cs =
-  general_step_in OldestFirst derive ctxt true cs
-fun ordered_step_in order ctxt cs =
-  general_step_in order listUtil.no_checkpoint ctxt true cs
-fun ordered_slow_step_in order ctxt cs =
-  general_step_in order listUtil.no_checkpoint ctxt false cs
-val step_in = ordered_step_in OldestFirst
-val slow_step_in = ordered_slow_step_in OldestFirst
+fun step_in_with derive ctxt cs = general_step_in derive ctxt true cs
+fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs
+fun slow_step_in ctxt cs =
+  general_step_in listUtil.no_checkpoint ctxt false cs
 
 (* The children an inference leaves are solved one at a time, and the
    one taken first is the first whose conclusion does not stand on an

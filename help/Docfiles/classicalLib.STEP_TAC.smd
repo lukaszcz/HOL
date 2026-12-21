@@ -15,6 +15,10 @@ applies, it takes one step on the first goal: an instantiating step
 (unifying assumption or contradiction, or a safe rule applied by
 unification), or an unsafe rule only when no instantiating step applies
 or every one would guess an unknown. Unsafe wrappers apply to that step.
+Where several assumptions close the goal by instantiating an unknown that
+other goals carry, the instances come in order of what they make of those
+goals: fewest refuted on sight first, then most closed on sight, then most
+whose conclusion names the instance; otherwise the oldest assumption first.
 The call may solve the goal or leave goals; it does not search.
 
 Rule markers in `thms` change the claset for this call only; the other

@@ -5571,17 +5571,19 @@ val _ =
            clasetLib.add_unsafe_wrapper ("second", second)
              clasetLib.empty_cs
        in
+         (* [T] closes the other goal, so it comes first and the wrapper
+            takes [F]. *)
          case seq.cases
                 (clasetStep.step_in (Context.snapshot ()) cs (node, 1)) of
              NONE => false
            | SOME ((record, next), _) =>
                (case clasetStep.kind_of record of
-                    clasetStep.Assumption 1 => true
+                    clasetStep.Assumption 2 => true
                   | _ => false) andalso
                Term.aconv
                  (clasetMeta.norm (clasetGoal.store next) meta)
-                 boolSyntax.T andalso
-               same_goals (rendered_goals next) [([], boolSyntax.T)]
+                 boolSyntax.F andalso
+               same_goals (rendered_goals next) [([], boolSyntax.F)]
        end)
 
 val _ =

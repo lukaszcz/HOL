@@ -38,13 +38,6 @@ sig
   val step_in_with :
     (unit -> unit) -> Context.t -> clasetLib.claset -> step
   val slow_step_in : Context.t -> clasetLib.claset -> step
-  (* [step_in] and [slow_step_in] close a subgoal against the oldest
-     assumption that fits first; these take the order as an argument. *)
-  datatype closing_order = OldestFirst | NewestFirst
-  val ordered_step_in :
-    closing_order -> Context.t -> clasetLib.claset -> step
-  val ordered_slow_step_in :
-    closing_order -> Context.t -> clasetLib.claset -> step
 
   (* Fold each transition of a complete safe fixed point in replay order,
      charging each candidate safe step and each accepted transition.  A

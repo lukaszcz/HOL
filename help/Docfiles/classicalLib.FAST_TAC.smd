@@ -14,11 +14,7 @@ Solves a goal by depth-first classical search.
 that does not depend on an unresolved unknown (or the first goal, if all
 do). Once a goal is solved, its remaining alternatives are discarded if
 they cannot affect the other goals, and a state that repeats one of its
-ancestors is dropped. A subgoal is closed against the oldest assumption
-that fits first; a search still running after 128 steps takes turns, a
-step each, with the same search closing against the newest first, so the
-order of the assumptions decides how soon a proof is found, not whether.
-There is no depth or node bound,
+ancestors is dropped. There is no depth or node bound,
 so the search can diverge. The tactic succeeds only with a complete proof.
 
 Rule markers in `thms` change the claset for this call only; the other

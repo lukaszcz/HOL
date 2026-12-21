@@ -188,12 +188,6 @@ fun binding_clashes visible source child =
 type frame =
   {source : node option, states : node seq.seq, ancestors : node_set}
 
-datatype depth_state = DepthState of node list * frame list
-datatype depth_step =
-    Solution of node * depth_state
-  | Advanced of depth_state
-  | Exhausted
-
 (* Compare as paths, treating the active subtree as one interval. *)
 fun compare_active_path [] _ = EQUAL
   | compare_active_path _ [] = GREATER
@@ -248,7 +242,7 @@ fun discard_subtree child source frame rest =
    Without this an unsafe wrapper and the rule it undoes alternate for ever.
    Each frame keeps its source and the ancestors still on the stack beneath
    it. Pruning restores the set from the nearest surviving frame. *)
-fun depth_search level expand =
+fun DEPTH_SOLVE level expand initial =
   let
     val no_ancestors = empty_node_set
     fun ancestors_of [] = no_ancestors
@@ -258,10 +252,12 @@ fun depth_search level expand =
        states = seq.map (note_transition source) (expand source),
        ancestors = node_set_add source (ancestors_of frames)}
 
-    fun advance (DepthState (_, [])) = Exhausted
-      | advance (DepthState (used, (frame : frame) :: rest)) =
+    fun depth _ [] = seq.empty
+      | depth used ((frame : frame) :: rest) =
+          seq.delay
+            (fn () =>
               case seq.cases (#states frame) of
-                  NONE => Advanced (DepthState (used, rest))
+                  NONE => depth used rest
                 | SOME (current, siblings) =>
                     let
                       val next_frame =
@@ -292,102 +288,25 @@ fun depth_search level expand =
                       if List.null (clasetGoal.goals current) andalso
                          not (member_node current used)
                       then
-                        Solution (current, DepthState (current :: used, rest1))
+                        seq.cons current
+                          (depth (current :: used) rest1)
                       else if node_set_member current (#ancestors frame) then
                         (traceUtil.trace level 2
                            (fn () =>
                              "depth-solve dropped a state repeating an \
                              \ancestor");
-                         Advanced (DepthState (used, rest1)))
+                         depth used rest1)
                       else
                         (expansion_trace level "depth-solve"
                            (length used + 1) current;
-                         Advanced
-                           (DepthState
-                              (used, frame_for current rest1 :: rest1)))
-                    end
-    fun start initial =
-      DepthState
-        ([], [{source = NONE, states = seq.result initial,
-               ancestors = no_ancestors}])
+                         depth used (frame_for current rest1 :: rest1))
+                    end)
   in
-    (start, advance)
-  end
-
-fun DEPTH_SOLVE level expand initial =
-  let
-    val (start, advance) = depth_search level expand
-    fun run state =
-      seq.delay
-        (fn () =>
-          case advance state of
-              Exhausted => seq.empty
-            | Advanced state => run state
-            | Solution (node, state) => seq.cons node (run state))
-  in
-    run (start initial)
-  end
-
-(* Isabelle's assume_tac and contr_tac close a subgoal against the oldest
-   premise that fits (Thm.biresolution's [tryasms]), and fast_tac commits
-   depth first to the instance that gives (src/Provers/classical.ML:661 @
-   Isabelle2025-2).  Where the oldest fits the wrong element the search may
-   go on below it for ever, and where the newest does, the reverse order
-   would; which goal is lost then depends on the order of its premises.
-   A search that has not finished within [patience] steps therefore goes
-   on taking turns with one that closes against the newest premise first,
-   one step each, and the first proof either finds is the answer: the
-   order of the premises decides how soon a proof is found, not whether.
-   Once the oldest-first search has been through all its states, the other
-   has nothing left to find.  A search that ends within [patience] steps
-   is the oldest-first search alone. *)
-fun RACING_DEPTH_SOLVE level patience primary secondary initial =
-  let
-    val (start, advance_primary) = depth_search level primary
-    val (_, advance_secondary) = depth_search level secondary
-    fun offer node continue yielded =
-      if member_node node yielded then continue yielded
-      else seq.cons node (seq.delay (fn () => continue (node :: yielded)))
-    fun alone state yielded =
-      seq.delay
-        (fn () =>
-          case advance_primary state of
-              Exhausted => seq.empty
-            | Advanced state => alone state yielded
-            | Solution (node, state) => offer node (alone state) yielded)
-    fun first count state yielded =
-      seq.delay
-        (fn () =>
-          if count >= patience then
-            (traceUtil.trace level 1
-               (fn () =>
-                  "depth-solve takes turns with the newest-first search \
-                  \after " ^ Int.toString count ^ " steps");
-             primary_turn state (start initial) yielded)
-          else
-            case advance_primary state of
-                Exhausted => seq.empty
-              | Advanced state => first (count + 1) state yielded
-              | Solution (node, state) =>
-                  offer node (first (count + 1) state) yielded)
-    and primary_turn state other yielded =
-      seq.delay
-        (fn () =>
-          case advance_primary state of
-              Exhausted => seq.empty
-            | Advanced state => secondary_turn state other yielded
-            | Solution (node, state) =>
-                offer node (secondary_turn state other) yielded)
-    and secondary_turn state other yielded =
-      seq.delay
-        (fn () =>
-          case advance_secondary other of
-              Exhausted => alone state yielded
-            | Advanced other => primary_turn state other yielded
-            | Solution (node, other) =>
-                offer node (primary_turn state other) yielded)
-  in
-    first 0 (start initial) []
+    seq.delay
+      (fn () =>
+        depth []
+          [{source = NONE, states = seq.result initial,
+            ancestors = no_ancestors}])
   end
 
 val split_satisfied = Lib.partition
