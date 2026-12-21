@@ -231,6 +231,8 @@ local
     Term.prim_mk_const {Thy = "smtfloat", Name = "smtfp_intro"}
   val smtstr_char_tm = smtstring_const "smtstr_char"
   val smtstr_concat_tm = smtstring_const "smtstr_concat"
+  val smtstr_suffixof_tm = smtstring_const "smtstr_suffixof"
+  val smtstr_contains_tm = smtstring_const "smtstr_contains"
   val smtstr_prefixof_tm = smtstring_const "smtstr_prefixof"
   val smtstr_lt_tm = smtstring_const "smtstr_lt"
   val smtstr_le_tm = smtstring_const "smtstr_le"
@@ -564,6 +566,8 @@ local
     fun injected_string_operator tm =
       if term_same_const tm smtstr_concat_tm then "str.++"
       else if term_same_const tm smtstr_prefixof_tm then "str.prefixof"
+      else if term_same_const tm smtstr_suffixof_tm then "str.suffixof"
+      else if term_same_const tm smtstr_contains_tm then "str.contains"
       else if term_same_const tm smtstr_lt_tm then "str.<"
       else if term_same_const tm smtstr_le_tm then "str.<="
       else raise ERR "injected_string_operator" "not an injection operator"
@@ -3963,7 +3967,7 @@ local
         HOLTheoryEncoding {
           feature =
             "HOL strings: str_inj images of STRCAT, STRLEN, isPREFIX, " ^
-            "string_lt, string_le and string equality",
+            "IS_SUFFIX, IS_SUBLIST, ordering and equality",
           smt_theory = "UnicodeStrings",
           mode = NativeSMTLIB,
           parse = true,
@@ -3977,15 +3981,11 @@ local
             "function into String.  " ^
             "The HOL :string type itself is not the SMT String sort: a " ^
             "residual occurrence is emitted as an uninterpreted sort.  " ^
-            "Ground native smtstr goals do replay; the oracle tactics " ^
-            "cover the injected HOL-string surface.",
+            "Checked replay covers literals and selected symbolic goals.",
           proof_obligation =
-            "Translation is discharged by the str_inj injectivity and " ^
-            "operator-transfer theorems.  Checked replay of an injected " ^
-            "HOL-string goal is not implemented: Z3 answers such goals " ^
-            "with seq th-lemmas over the str_inj image, and cvc5 with the " ^
-            "trust and str-substr-full-eq CPC rules, none of which the " ^
-            "replay engines support."
+            "Translation uses str_inj injectivity and operator-transfer " ^
+            "theorems. Literal images are evaluated to SmtStr for replay. " ^
+            "Symbolic replay depends on the solver's string proof rules."
         }
       val datatype_record =
         HOLTheoryEncoding {
@@ -8746,12 +8746,32 @@ local
     Conv.GSYM smtstringTheory.str_inj_STRLEN,
     smtstringTheory.str_inj_STRCAT,
     smtstringTheory.str_inj_isPREFIX,
+    smtstringTheory.str_inj_IS_SUFFIX,
+    smtstringTheory.str_inj_IS_SUBLIST,
+    stringTheory.string_gt_def,
+    stringTheory.string_ge_def,
     smtstringTheory.str_inj_string_lt,
     smtstringTheory.str_inj_string_le
   ]
 
+  (* Replay sees SmtStr literals in solver proofs. Normalize the HOL side
+     to the same form, leaving symbolic injection images intact. *)
+  val hol_string_ss =
+    let
+      val inj = Drule.SPEC_ALL smtstringTheory.str_inj_def
+      fun literal tm =
+        if stringSyntax.is_string_literal (Term.rand tm) then
+          Conv.RIGHT_CONV_RULE computeLib.EVAL_CONV (Conv.REWR_CONV inj tm)
+        else raise Conv.UNCHANGED
+    in
+      simpLib.++ (pureSimps.pure_ss, simpLib.conv_ss {
+        name = "str_inj_literal", trace = 2,
+        key = SOME ([], boolSyntax.lhs (Thm.concl inj)),
+        conv = Lib.K (Lib.K literal)})
+    end
+
   fun HOL_STRING_TO_SMT_CONV tm =
-    simpLib.SIMP_CONV pureSimps.pure_ss hol_string_transfer_rewrites tm
+    simpLib.SIMP_CONV hol_string_ss hol_string_transfer_rewrites tm
     handle Conv.UNCHANGED => Thm.REFL tm
 
   (* Boolean cases are already SMT's native `ite`; treating COND as a

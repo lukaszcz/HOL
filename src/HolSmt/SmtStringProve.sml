@@ -118,9 +118,9 @@ struct
     end
 
   (* Z3 uses the seq rule for both String and its polymorphic Seq extension.
-     Phase 4 String has its own type.  Its constructor payload is an
-     implementation detail, while every other HOL list belongs to the
-     native SmtSeqProve replayer. *)
+     The lists inside SmtStr and str_inj represent a single SMT String.
+     Stop at these applications so their payloads do not trigger the
+     guard for genuine sequences. *)
   fun check_seq_type t =
     let
       (* Probe at depth intervals, and save a completed absence only when
@@ -140,6 +140,7 @@ struct
         Term.is_const head andalso
         (case Term.dest_thy_const head of
            {Thy = "smtstring", Name = "SmtStr", ...} => true
+         | {Thy = "smtstring", Name = "str_inj", ...} => true
          | _ => false)
       fun contains_sequence remaining tm =
         if remaining > 0 orelse
@@ -320,6 +321,8 @@ struct
   ]
 
   val symbolic_normalizations = [
+    smtstringTheory.smtstr_lt_irrefl,
+    smtstringTheory.smtstr_le_refl,
     smtstringTheory.smtstr_concat_assoc,
     smtstringTheory.smtstr_concat_nil_left,
     smtstringTheory.smtstr_concat_nil_right,
@@ -386,7 +389,8 @@ struct
     const_name_set
       (smtstring_consts "smtstring"
         ["smtstr_at", "smtstr_concat", "smtstr_len", "smtstr_update",
-         "smtstr_prefixof", "smtstr_suffixof", "smtstr_contains"] @
+         "smtstr_lt", "smtstr_le", "smtstr_prefixof", "smtstr_suffixof",
+         "smtstr_contains"] @
        smtstring_consts "smtstringz3" ["seq_nth_i", "seq_unit"])
 
   fun is_symbolic_string_goal t = mentions_any symbolic_string_names t
@@ -694,7 +698,7 @@ struct
            (const_name_set
              (smtstring_consts "smtstringz3" ["aut_accept"])) t then
         raise ERR "symbolic_string_prove"
-          "no exclusively symbolic concat/prefix/suffix/contains term"
+          "no supported symbolic string term"
       else
         (* E1(b): bounded constructor splitting is general for the literal
            concat-refutation shape and fails loudly outside that family. *)
