@@ -867,33 +867,33 @@ fun make_decl {name, spec, weight, info, orig} =
    whether or not the search ever uses it.  What a declaration derives
    is a function of the theorem, its kind and its safety, so it is
    derived once: kept under the statement, and reused for the very
-   theorem it was derived from. *)
+   theorem it was derived from.  The memo is bounded so that a long
+   session does not keep every rule it was ever given; the bound is
+   well above a working set: running the four benchmark families'
+   1049 goals, every scope's rows and every argument, puts fewer than
+   512 statements in any one of these memos. *)
+val rule_memo_size = 4096
+
 val rule_decl_memo :
-  ((string * bool) * term, thm * (int * info * thm)) Redblackmap.dict ref =
-  ref (Redblackmap.mkDict
-         (Portable.pair_compare
-            (Portable.pair_compare (String.compare, Portable.bool_compare),
-             Term.compare)))
+    (string * bool) * term -> thm -> (thm -> int * info * thm) ->
+    int * info * thm =
+  memoUtil.identity_memo rule_memo_size
+    (Portable.pair_compare
+       (Portable.pair_compare (String.compare, Portable.bool_compare),
+        Term.compare))
 
 fun make_rule_decl spec (name, th) =
   let
     val kind = #kind spec
-    val key = ((kind_name kind, #safe spec), concl th)
-    fun derive () =
+    fun derive th =
       let
         val orig = declared_rule_of spec th
         val info = ext_info_of_canonical spec orig
-        val derived = (subgoals_of (is_elim kind, #1 (#rl info)), info, orig)
       in
-        rule_decl_memo :=
-          Redblackmap.insert (!rule_decl_memo, key, (th, derived));
-        derived
+        (subgoals_of (is_elim kind, #1 (#rl info)), info, orig)
       end
     val (weight, info, orig) =
-      case Redblackmap.peek (!rule_decl_memo, key) of
-          SOME (known, derived) =>
-            if Portable.pointer_eq (known, th) then derived else derive ()
-        | NONE => derive ()
+      rule_decl_memo ((kind_name kind, #safe spec), concl th) th derive
   in
     assemble_decl name spec weight info orig
   end

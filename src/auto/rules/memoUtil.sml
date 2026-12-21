@@ -79,4 +79,29 @@ fun within_hypotheses context theorem =
      List.foldl (fn (premise, set) => HOLset.union (Thm.hypset premise, set))
        Term.empty_tmset context)
 
+fun identity_memo n compare =
+  let
+    val memo = ref (Redblackmap.mkDict compare)
+  in
+    fn key => fn object => fn derive =>
+      case Redblackmap.peek (!memo, key) of
+          SOME (known, derived) =>
+            if Portable.pointer_eq (known, object) then derived
+            else
+              let val derived = derive object
+              in memo := Redblackmap.insert (!memo, key, (object, derived));
+                 derived
+              end
+        | NONE =>
+            let
+              val derived = derive object
+              val current =
+                if Redblackmap.numItems (!memo) < n then !memo
+                else Redblackmap.mkDict compare
+            in
+              memo := Redblackmap.insert (current, key, (object, derived));
+              derived
+            end
+  end
+
 end

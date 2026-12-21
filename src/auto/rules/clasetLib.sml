@@ -1418,26 +1418,9 @@ val Del_t = mk_marker_const "Del"
    rule the search never uses then costs a call nothing. *)
 fun theorem_memo derive =
   let
-    val memo = ref (Redblackmap.mkDict Term.compare)
+    val memo = memoUtil.identity_memo clasetRules.rule_memo_size Term.compare
   in
-    fn theorem =>
-      case Redblackmap.peek (!memo, concl theorem) of
-          SOME (known, derived) =>
-            if Portable.pointer_eq (known, theorem) then derived
-            else
-              let val derived = derive theorem
-              in
-                memo := Redblackmap.insert (!memo, concl theorem,
-                                            (theorem, derived));
-                derived
-              end
-        | NONE =>
-            let val derived = derive theorem
-            in
-              memo := Redblackmap.insert (!memo, concl theorem,
-                                          (theorem, derived));
-              derived
-            end
+    fn theorem => memo (concl theorem) theorem derive
   end
 
 fun memo_marker def = theorem_memo (markerLib.genCong def)

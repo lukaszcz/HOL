@@ -38,4 +38,15 @@ sig
      among the context's, so it holds there.  A context assumed afresh
      states what an earlier one stated under hypotheses of its own. *)
   val within_hypotheses : Thm.thm list -> Thm.thm -> bool
+
+  (* identity_memo n compare is a memo for what is derived from an
+     object a caller hands in again as the very same object, as a
+     theorem it keeps: [memo key object derive] is [derive object],
+     kept under [key] with the object and reused while [key] is asked
+     with that same object (pointer equality).  Another object under
+     the key replaces it.  The key must determine what [derive] makes
+     of the object.  It keeps at most n keys, and the n+1st starts it
+     afresh. *)
+  val identity_memo :
+      int -> ('k * 'k -> order) -> 'k -> 'a -> ('a -> 'b) -> 'b
 end

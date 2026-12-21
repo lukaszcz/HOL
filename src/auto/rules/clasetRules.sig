@@ -90,6 +90,9 @@ sig
   val make_decl : {name : string, spec : rulespec, weight : int,
                    info : info, orig : thm} -> decl
   val make_rule_decl : rulespec -> string * thm -> decl
+  (* How many statements the memos of what is derived from a given rule
+     keep: make_rule_decl's, and those of clasetLib's markers. *)
+  val rule_memo_size : int
   val extend_decl : decl -> decls -> decl option * decls
   val extend_derived_decl : decl -> decls -> decl option * decls
   val remove_decl : string -> decls -> decl list * decls
