@@ -2468,7 +2468,9 @@ val _ =
          size_of ([], ``(\x : bool. x) p``) = 3 andalso
          (case #1 (hyp_subst_tac variable_goal (Context.snapshot())) of
              [(_, goal)] => Term.aconv goal p
-           | _ => false)
+           | _ => false) andalso
+         not (Lib.can (fn goal => hyp_subst_tac goal (Context.snapshot ()))
+                ([``x : bool ==> p``], ``x : bool``))
        end)
 
 

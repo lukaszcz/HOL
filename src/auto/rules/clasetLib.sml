@@ -1456,8 +1456,18 @@ fun default_goal_size (asl, w) =
   List.foldl (fn (asm, size) => default_term_size asm + size)
     (default_term_size w) asl
 
+(* VAR_EQ_TAC substitutes an assumption [Tactic.eliminable] accepts, so
+   it fails on a goal without one; such a goal is turned away before the
+   tactic takes each assumption out to find that.  The safe cascades try
+   the substitution on most goals they meet, and most have no equation to
+   substitute. *)
+fun var_eq_tac (goal as (assumptions, _)) =
+  if List.exists Tactic.eliminable assumptions then
+    BasicProvers.VAR_EQ_TAC goal
+  else Tactical.NO_TAC goal
+
 val claset_config =
-  {hyp_subst_tac = BasicProvers.VAR_EQ_TAC,
+  {hyp_subst_tac = var_eq_tac,
    size_of = default_goal_size}
 
 end
