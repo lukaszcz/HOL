@@ -339,10 +339,16 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
        when it restates a pending existential condition at other
        terms, the variables it applies as functions kept: [l1] may
        become [MAP f l1], and the witness [g] the next one [f].  That
-       is the chain's shape.  An opened condition of any other shape
-       is a rule's premise about a variable an earlier rule bound, and
-       is simplified, as Isabelle's simp proves [C] from [P1 x ==> C],
-       [Q1 x y ==> P1 x] and [MEM z [y] ==> Q1 x y], and, the
+       is the chain's shape.  As with a regrowth, the first
+       restatement is still simplified, since a rule may prove it:
+       from [P1 x ==> C], [Q1 x y ==> P1 x], [Q1 (g y) y' ==> Q1 x y]
+       and [MEM z [w] ==> Q1 (g v) w] Isabelle's simp proves [C], the
+       last rule proving [Q1 (g y) y'], which restates [Q1 x y].  A
+       restatement under one is cut.  An opened condition of any other
+       shape is a rule's premise about a variable an earlier rule
+       bound, and is simplified, as Isabelle's simp proves [C] from
+       [P1 x ==> C], [Q1 x y ==> P1 x] and [MEM z [y] ==> Q1 x y],
+       and, the
        predicates being variables, from [P1 x ==> C],
        [Q1 x y ==> P1 x], [Q2 y y' ==> Q1 x y] and
        [MEM z [w] ==> Q2 v w]: [Q2 y y'] restates no [Q1 x y]. *)
@@ -364,18 +370,23 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
               opened context_thms older condition orelse nested older
         fun applied subterm =
           is_comb subterm andalso is_var (fst (strip_comb subterm))
-        fun restates condition =
+        fun restates condition restatement =
           boolSyntax.is_exists condition andalso
           let
             val heads =
               HOLset.fromList Term.compare
                 (map (fst o strip_comb) (find_terms applied condition))
           in
-            Lib.can (Term.match_terml [] heads condition) term
+            Lib.can (Term.match_terml [] heads condition) restatement
           end
+        fun restated [] = false
+          | restated (condition :: older) =
+              List.exists (fn earlier => restates earlier condition) older
+              orelse restated older
       in
         opened context_thms pending term andalso nested pending andalso
-        List.exists restates pending
+        List.exists (fn condition => restates condition term) pending
+        andalso restated pending
       end
   in
     fn (prover_ctxt as {recurse, context_thms, stack}

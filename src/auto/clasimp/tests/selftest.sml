@@ -1216,6 +1216,36 @@ val _ =
        handle HOL_ERR _ => false)
 end
 
+(* A premise that restates the pending one at a larger term is
+   simplified once: [Q1 (g y) y'] is [Q1 x y] at [x := g y], and the
+   last rule proves it, as Isabelle's simp proves [C] here
+   (rev4 D3-mem).  The restatement of that one is what is cut. *)
+local
+  val rules =
+    [``!x:num. restate_p x ==> (restate_c:bool)``,
+     ``!x:num y:num. restate_q x y ==> restate_p x``,
+     ``!x:num y:num y':num.
+         restate_q (restate_g y) y' ==> restate_q x y``,
+     ``!v:num w:num z:num.
+         MEM z [w] ==> restate_q (restate_g v : num) w``]
+in
+val _ =
+  check
+    ("a premise restating a pending one is simplified once",
+     fn () =>
+       case clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+              (map ASSUME rules) ([], ``restate_c:bool``)
+              (Context.snapshot()) of
+           ([], validation) =>
+             let val theorem = validation []
+             in
+               aconv (concl theorem) ``restate_c:bool`` andalso
+               List.all (fn h => List.exists (aconv h) rules) (hyp theorem)
+             end
+         | _ => false
+       handle HOL_ERR _ => false)
+end
+
 (* A rule supplied with [simp] that no rewrite of can fire is a
    destruction rule, and how it is stated must not decide how dear it is
    to use: Isabelle's [inj_onD] states the equation [f x = f y] before
