@@ -52,6 +52,8 @@ type templates = {rules : template seq.seq, size : int}
 
 type offer = {rules : template seq.seq, copy : template -> tableau_rule}
 
+fun templatePattern (({pattern, ...} : tableau_rule, _) : template) = pattern
+
 type entry =
   {formula : pterm,
    safe : bool,

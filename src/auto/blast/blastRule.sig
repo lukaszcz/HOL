@@ -84,6 +84,9 @@ sig
      acquired the rules. *)
   type template
   type offer = {rules : template seq.seq, copy : template -> tableau_rule}
+  (* The pattern every copy of the template has, up to its own cells and
+     Skolems. *)
+  val templatePattern : template -> pterm
   val safeRules :
     cache -> clasetLib.claset -> var list -> pterm -> offer
   val unsafeRules :

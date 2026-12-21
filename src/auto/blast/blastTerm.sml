@@ -618,6 +618,46 @@ struct
                  if meets (set, left) then SOME (left, set $ item) else NONE
              | NONE => NONE)
 
+  (* Whether [unify] could succeed on the two terms, read without
+     assigning anything: an unassigned variable, or an application of
+     one, could become anything, and so could a membership whose set
+     has a variable head, which an assignment could give a head to cross
+     with.  Only rigid structure the two do not share is a no. *)
+  fun mightUnifyWith (poll, weak, same) =
+    let
+      fun flexible term = is_Var (head_of term)
+      fun flexible_set term =
+        case membership_parts term of
+            SOME (_, set) => flexible (weak set)
+          | NONE => false
+      fun might (t, u) =
+        Portable.pointer_eq (t, u) orelse
+        let
+          val _ = poll ()
+          val (nt, nu) = (weak t, weak u)
+        in
+          flexible nt orelse flexible nu orelse
+          (case (nt, nu) of
+               (Const (a, ats), Const (b, bts)) =>
+                 a = b andalso ListPair.allEq might (ats, bts)
+             | (Abs (_, t'), Abs (_, u')) => might (t', u')
+             | (f $ t', g $ u') =>
+                 (case crossing (nt, nu) of
+                      SOME crossed => might crossed
+                    | NONE =>
+                        flexible_set nt orelse flexible_set nu orelse
+                        (might (f, g) andalso might (t', u')))
+             | _ => same (nt, nu))
+        end
+    in
+      might
+    end
+
+  val mightUnify = mightUnifyWith (fn () => (), wkNorm, aconv)
+  fun mightUnifyMeasured checkpoint =
+    mightUnifyWith
+      (checkpoint, wkNormMeasured checkpoint, aconvMeasured checkpoint)
+
   fun noHook () = ()
 
   (* [poll] runs before each trail item is inspected, [note] after its

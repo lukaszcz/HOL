@@ -1107,6 +1107,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
          varsInVarsAt=fn _ => vars_in_vars,
          foldPremVarsAt=fn _ => foldPremVars,
          unifyAt=fn _ => unifyPlain,
+         mightUnifyAt=fn _ => mightUnify,
          chosenAt=guessedAtPlain state,
          tryCloseAt=fn _ => tryClose,
          pruneAt=fn _ => prunePlain,
@@ -1293,6 +1294,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                    foldPremVarsMeasured (at mark),
                  unifyAt=fn mark =>
                    unifyMeasuredWith cleanupException (at mark) state,
+                 mightUnifyAt=fn mark => mightUnifyMeasured (at mark),
                  (* Keep the polls for the whole prefix before examining
                     assignment shapes. *)
                  chosenAt=fn mark => guessedAt (at mark) state mark,
@@ -1354,7 +1356,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     val {checkpointAt,rollbackAt,noteSafeRuleAttempt,
          noteUnificationSuccess,noteEqualityAttempt,noteEqualitySuccess,
          noteLiteralAttempt,noteLiteralSuccess,addVarsAt,varsInVarsAt,
-         foldPremVarsAt,unifyAt,chosenAt,tryCloseAt,pruneAt,equalSubstAt,
+         foldPremVarsAt,unifyAt,mightUnifyAt,chosenAt,tryCloseAt,pruneAt,
+         equalSubstAt,
          joinMdAt,negGoalsAt,mapNegLitsAt,existsGoalAt,addTrackedLitAt,
          appendUnsafeAt,safeRulesFor,unsafeRulesFor,hasUnsafeRulesFor,
          noteUnsafeRuleAttempt,
@@ -1470,10 +1473,18 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
        rolls back and tries the remaining rules. *)
     fun tryRules {mark, formula, lim, rule_count, copy, noteAttempt, fire} =
       let
+        (* A copy is made only of a rule whose pattern could unify with
+           the formula: most candidates fail at once, and copying them
+           would be most of the search's work. *)
         fun deeper rules =
           case seq.cases rules of
               NONE => raise NEWBRANCHES
             | SOME (template, other) =>
+                if not (mightUnifyAt mark
+                          (blastRule.templatePattern template,
+                           trackedTerm formula))
+                then (noteAttempt (); deeper other)
+                else
                 let
                   val rule : tableau_rule = copy template
                   val _ = checkpointAt mark

@@ -76,6 +76,10 @@ sig
      assignments are deliberately off-trail; branch-variable assignments
      are trailed and are rolled back if unification fails. *)
   val unify : state -> var list * term * term -> bool
+  (* Whether [unify] could succeed on the two terms: false only where
+     their rigid structure differs, so a true can still fail. *)
+  val mightUnify : term * term -> bool
+  val mightUnifyMeasured : (unit -> unit) -> term * term -> bool
   val unifyMeasuredWith :
     (exn -> state -> int -> unit) ->
     (unit -> unit) -> state -> var list * term * term -> bool
