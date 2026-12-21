@@ -180,12 +180,17 @@ fun process_args_with consumer
               (* Aesop's normalizer rewrites assumptions as well as the
                  target.  Propositional facts must remain there for safe
                  and forward rules; only equational views belong in this
-                 phase. *)
+                 phase.  Like the rewrites supplied
+                 (clasimpLib.extend_invocation), the views withhold the
+                 [clasimp_simp] rewrites they undo. *)
               val views =
                 map #theorem
                   (clasetFacts.equational_views environment)
             in
-              body cs ss (controls @ views)
+              fn goal => fn ctxt =>
+                body cs
+                  (clasimpLib.withhold_undone_clasimp_simps ctxt views ss)
+                  (controls @ views) goal ctxt
             end
         | NONE =>
             raise ERR "process_args" "simpset was not installed")

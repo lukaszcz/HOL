@@ -31,21 +31,24 @@ fun aesop_base ss =
   |> (fn ss' => simpLib.++ (ss', boolSimps.ETA_ss))
   |> simpLib.set_safe_solvers [clasimpLib.safe_solver]
 
-(* The simpset is a function of srw_ss, the aesop_simp rewrites and the
-   [arith] facts.  The srw_ss state keys the stored value through the
-   derived-value mechanism, independently of clasimp's derivation, so
-   restoring a context that changes srw_ss restores the exact simpset.
-   The base is derived from srw_ss without its bottom-up declarations,
-   which go on top of it as a layer of their own
+(* The simpset is a function of srw_ss, the aesop_simp rewrites, the
+   [clasimp_simp] rewrites and the [arith] facts.  The [clasimp_simp]
+   rewrites are a layer on the base, as on clasimp_ss's core: srw_ss
+   never sees them, and aesop reaches them as clasimp's tactics do.  The
+   srw_ss state keys the stored value through the derived-value
+   mechanism, independently of clasimp's derivation, so restoring a
+   context that changes srw_ss restores the exact simpset.  The base is
+   derived from srw_ss without its bottom-up declarations, which go on
+   top of it as a layer of their own
    (clasimpLib.layered_srw_derivation), so a declaration does not derive
-   it again.  The rewrites, compared by identity (an immutable value a
-   context owns), and the facts, compared element-wise by identity, key a
-   single-entry memo on that: a window that changes only [arith] or
-   [aesop_simp] replaces the entry, and an equal but new simpset is built
-   after the restore.  Linarith is aesop's only unsafe solver, and
-   set_unsafe_solvers replaces rather than appends: a solver installed in
-   the base must not precede aesop's choice during safe normalisation's
-   side-condition traversal. *)
+   it again.  The two rewrite lists, compared by identity (immutable
+   values a context owns), and the facts, compared element-wise by
+   identity, key a single-entry memo on that: a window that changes only
+   [arith], [aesop_simp] or [clasimp_simp] replaces the entry, and an
+   equal but new simpset is built after the restore.  Linarith is
+   aesop's only unsafe solver, and set_unsafe_solvers replaces rather
+   than appends: a solver installed in the base must not precede aesop's
+   choice during safe normalisation's side-condition traversal. *)
 val aesop_value_of_srw =
   clasimpLib.layered_srw_derivation
     {base = aesop_base,
@@ -53,14 +56,19 @@ val aesop_value_of_srw =
        let val base = Susp.delay (fn () => add (Susp.force derived))
        in
          memoUtil.keyed_memo
-           (fn (rewrites, facts) => fn (rewrites', facts') =>
+           (fn (rewrites, layer, facts) => fn (rewrites', layer', facts') =>
               Portable.pointer_eq (rewrites, rewrites') andalso
+              Portable.pointer_eq (layer, layer') andalso
               Lib.list_eq (Lib.curry Portable.pointer_eq) facts facts')
-           (fn (rewrites, facts) =>
-              (case rewrites of
-                   [] => Susp.force base
-                 | _ => simpLib.++ (Susp.force base,
-                                       simpLib.rewrites rewrites))
+           (fn (rewrites, layer, facts) =>
+              let
+                val layered =
+                  clasimpLib.clasimp_simp_layer layer (Susp.force base)
+              in
+                case rewrites of
+                    [] => layered
+                  | _ => simpLib.++ (layered, simpLib.rewrites rewrites)
+              end
               |> simpLib.set_unsafe_solvers
                    [linarithLib.linarith_solver_with_facts facts])
        end}
@@ -73,7 +81,8 @@ val {get = _, get_of = aesop_derived_of} =
 
 fun aesop_ss_of ctxt =
   aesop_derived_of ctxt
-    (aesop_simp_rewrites_of ctxt, linarithData.arith_facts_of ctxt)
+    (aesop_simp_rewrites_of ctxt, clasimpLib.clasimp_simp_rewrites_of ctxt,
+     linarithData.arith_facts_of ctxt)
 
 fun aesop_ss () = aesop_ss_of (Context.snapshot ())
 

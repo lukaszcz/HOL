@@ -175,6 +175,22 @@ sig
      reading of a constant's own definition the other way round. *)
   val remove_clasimp_simp : string -> unit
 
+  (* The context's [clasimp_simp] rewrites, the same list for the same
+     declarations, and the layer they make on a simpset this layer
+     derives from srw_ss: clasimp_ss carries it, and so does aesop's. *)
+  val clasimp_simp_rewrites_of :
+    Context.t -> (KernelSig.kernelname * thm) list
+  val clasimp_simp_layer :
+    (KernelSig.kernelname * thm) list -> simpLib.simpset -> simpLib.simpset
+
+  (* [withhold_undone_clasimp_simps ctxt supplied ss] is [ss] without the
+     context's [clasimp_simp] rewrites that a supplied rewrite undoes, so
+     that the two do not rewrite into each other.  Every invocation of a
+     tactic on such a simpset applies it to what the caller supplies;
+     extend_invocation does so for the rewrites it adds. *)
+  val withhold_undone_clasimp_simps :
+    Context.t -> thm list -> simpLib.simpset -> simpLib.simpset
+
   (* The simpset half of that declaration, for a rewrite a caller
      installs for one invocation instead of declaring: a fragment whose
      rewrites the traversal reaches only once the rewrites and the

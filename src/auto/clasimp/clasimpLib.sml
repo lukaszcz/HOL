@@ -3628,16 +3628,22 @@ fun remove_clasimp_simp name =
 
 (* The rewrites in a fragment of their own, each under the kernel name its
    table key spells ("thy$name"), so that a rewrite exclusion by name
-   reaches them as it reaches srw_ss's. *)
+   reaches them as it reaches srw_ss's.  One table gives one list, so
+   the simpsets derived from it can be keyed on the list's identity. *)
+val rewrites_of_table =
+  memoUtil.bounded_memo 1 (Lib.curry Portable.pointer_eq)
+    (fn table =>
+       Symtab.fold_rev
+         (fn (key, theorem) => fn rewrites =>
+            case String.fields (equal #"$") key of
+                thy :: name =>
+                  ({Thy = thy, Name = String.concatWith "$" name}, theorem)
+                  :: rewrites
+              | [] => rewrites)
+         table [])
+
 fun clasimp_simp_rewrites_of ctxt =
-  Symtab.fold_rev
-    (fn (key, theorem) => fn rewrites =>
-       case String.fields (equal #"$") key of
-           thy :: name =>
-             ({Thy = thy, Name = String.concatWith "$" name}, theorem)
-             :: rewrites
-         | [] => rewrites)
-    (#get_global_value_of clasimp_simp_data ctxt) []
+  rewrites_of_table (#get_global_value_of clasimp_simp_data ctxt)
 
 fun clasimp_simp_layer [] = Lib.I
   | clasimp_simp_layer rewrites =
@@ -5450,6 +5456,9 @@ fun extend_invocation
     val (invocation_cs,rewritable,iff_rewrites) =
       invocation_declarations (traceUtil.level_of tracer context) iff_prefix
         simp_rules iff_rules claset
+    val simpset =
+      withhold_undone_clasimp_simps context (iff_rewrites @ rewritable)
+        simpset
     val simp_ss =
       if null rewritable then simpset
       else simpLib.++ (simpset, simpLib.rewrites rewritable)

@@ -271,6 +271,67 @@ val _ =
          aconv retracted subject
        end)
 
+(* A [clasimp_simp] rewrite reaches aesop as it reaches clasimp's
+   tactics: a membership read as a lookup, under a function where no rule
+   takes the membership apart.  Supplied beside the lookup's definition,
+   which reads the lookup back as the membership, it yields. *)
+val aesop_cs_member_def =
+  Definition.new_definition
+    ("aesop_cs_member_def",
+     ``aesop_cs_member n (s : num -> bool) = s n``)
+
+val aesop_cs_lookup_def =
+  Definition.new_definition
+    ("aesop_cs_lookup_def",
+     ``aesop_cs_lookup (s : num -> bool) n = if s n then SOME n else NONE``)
+
+val aesop_cs_reading =
+  SelfTestTactical.prove
+    (``!s n. aesop_cs_member n s <=> ?m. aesop_cs_lookup s n = SOME m``,
+     bossLib.simp [aesop_cs_member_def, aesop_cs_lookup_def])
+
+val aesop_cs_lookup_member =
+  SelfTestTactical.prove
+    (``!s n. aesop_cs_lookup s n =
+             if aesop_cs_member n s then SOME n else NONE``,
+     Rewrite.REWRITE_TAC [aesop_cs_member_def, aesop_cs_lookup_def])
+
+fun aesop_closes_within tactic goal =
+  (case Timeout.apply (Time.fromSeconds 20)
+          (fn () => Tactical.VALID tactic goal) () of
+       ([], _) => true
+     | _ => false)
+  handle Timeout.TIMEOUT _ => false | HOL_ERR _ => false
+
+val _ =
+  check
+    ("a [clasimp_simp] rewrite reaches AESOP and yields to a supplied " ^
+     "rewrite it would undo",
+     fn () =>
+       let
+         val name = "aesop_clasimp_simp_test"
+         val under_function =
+           ([], ``FILTER (\n. aesop_cs_member n s) l =
+                  FILTER (\n. ?m. aesop_cs_lookup s n = SOME m) l``)
+         val undone =
+           ([], ``aesop_cs_lookup s n = SOME m ==> aesop_cs_member n s``)
+         val _ = boolLib.save_thm (name ^ "[clasimp_simp]", aesop_cs_reading)
+         fun declared () =
+           aesop_closes_within (aesopLib.AESOP_TAC []) under_function andalso
+           List.all
+             (fn arguments =>
+                aesop_closes_within (aesopLib.AESOP_TAC arguments) undone)
+             [[clasetLib.Simp aesop_cs_lookup_member],
+              [aesop_cs_lookup_member]]
+         val result =
+           declared ()
+           handle e => (clasimpLib.remove_clasimp_simp name; raise e)
+         val _ = clasimpLib.remove_clasimp_simp name
+       in
+         result andalso
+         not (aesop_closes_within (aesopLib.AESOP_TAC []) under_function)
+       end)
+
 val _ =
   check
     ("aesop simpset leaves conditional splitting to safe rules",

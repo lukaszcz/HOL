@@ -13,8 +13,10 @@ The simpset is `srw_ss ()` with weakened conditional congruence,
 eta-reduction (`boolSimps.ETA_ss`), conditional depth 40, the safe solver
 `clasimpLib.safe_solver`, and the unsafe solver
 `linarith_solver_with_facts` over the context's
-[`[arith]`](#linarithData.arith) facts. The context's `[aesop_simp]`
-rewrites are added. It has no case splitter
+[`[arith]`](#linarithData.arith) facts. The context's `[clasimp_simp]`
+rewrites, which `srw_ss ()` never carries, and its `[aesop_simp]`
+rewrites are added; a `[clasimp_simp]` rewrite that a supplied rewrite
+would undo is withheld from that invocation, as in the clasimp tactics. It has no case splitter
 ([`simpLib.split_ss`](#simpLib.split_ss)); splitting is left to the
 search. Changes to `srw_ss ()` carry over; scope a temporary one with
 `BasicProvers.with_simpset_updates`.
