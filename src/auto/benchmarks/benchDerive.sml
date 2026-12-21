@@ -4,6 +4,7 @@ struct
 val resolver =
   {theorems = benchNames.theorems_at,
    normalised_subject = benchNames.normalised_subject,
+   parameter_rule = benchNames.parameter_rule,
    tactic = benchTactics.tactic,
    ambient = benchAmbient.arguments_at}
 
@@ -83,6 +84,7 @@ fun cited (entry : benchLib.corpus_goal) =
       (recipe_with
         {theorems = #theorems resolver,
          normalised_subject = #normalised_subject resolver,
+         parameter_rule = #parameter_rule resolver,
          tactic = #tactic resolver,
          ambient = fn _ => []}
         (source_of (#provenance entry)) (#goal entry)

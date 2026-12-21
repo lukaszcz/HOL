@@ -75,6 +75,9 @@ sig
        the same way wherever a citation becomes a rewrite -- [simp add:]
        and [unfolding] alike.  See [benchLib.RewriteAddBottomUp]. *)
     normalised_subject : string -> bool,
+    (* Whether a citation is a rule about the proof state's parameters;
+       see [benchLib.ParameterRewrite]. *)
+    parameter_rule : string -> bool,
     tactic : string -> benchLib.tactic_id,
     ambient : string -> benchLib.method_arg list
   }

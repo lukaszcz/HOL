@@ -75,13 +75,13 @@ val goals : benchLib.source_goal list =
  provenance = {file = "src/HOL/Product_Type.thy", line = 587, commit = "f7e02b7e"},
  representative = false},
 {id = "product_type_L596_case_prodI2",
- goal = ``(∀b_a b_b. v_p0 = (b_a,b_b) ⇒ v_c0 b_a b_b) ⇒ (λ(b_a,b_b). v_c0 b_a b_b) v_p0``,
+ goal = ``∀p. (∀b_a b_b. p = (b_a,b_b) ⇒ v_c0 b_a b_b) ⇒ (λ(b_a,b_b). v_c0 b_a b_b) p``,
  source_method = "by (simp add: split_tupled_all)",
  provenance = {file = "src/HOL/Product_Type.thy", line = 596, commit = "f7e02b7e"},
  representative = true},
 {id = "product_type_L600_case_prodI2_",
- goal = ``(∀b_a b_b. (b_a,b_b) = v_p0 ⇒ v_c0 b_a b_b v_x0) ⇒
-(λ(b_a,b_b). v_c0 b_a b_b) v_p0 v_x0``,
+ goal = ``∀p. (∀b_a b_b. (b_a,b_b) = p ⇒ v_c0 b_a b_b v_x0) ⇒
+(λ(b_a,b_b). v_c0 b_a b_b) p v_x0``,
  source_method = "by (simp add: split_tupled_all)",
  provenance = {file = "src/HOL/Product_Type.thy", line = 600, commit = "f7e02b7e"},
  representative = false},

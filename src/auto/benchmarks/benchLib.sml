@@ -33,6 +33,7 @@ datatype rule_strength = SafeRule | UnsafeRule
 datatype method_arg =
     RewriteAdd of named_thm
   | RewriteAddBottomUp of named_thm
+  | ParameterRewrite of named_thm
   | RewriteDelete of string
   | SplitAdd of named_thm
   | IntroAdd of rule_strength * named_thm
@@ -133,6 +134,8 @@ fun strength_arg constructor strength ({name, ...} : named_thm) =
 fun method_arg_name (RewriteAdd theorem) = named_arg "rewrite" theorem
   | method_arg_name (RewriteAddBottomUp theorem) =
       named_arg "rewrite-bottom-up" theorem
+  | method_arg_name (ParameterRewrite theorem) =
+      named_arg "parameter-rewrite" theorem
   | method_arg_name (RewriteDelete name) = "rewrite-delete(" ^ name ^ ")"
   | method_arg_name (SplitAdd theorem) = named_arg "split" theorem
   | method_arg_name (IntroAdd (strength, theorem)) =
@@ -842,6 +845,7 @@ fun simp_controls goal exclusions =
 
 fun named_theorem (RewriteAdd theorem) = SOME theorem
   | named_theorem (RewriteAddBottomUp theorem) = SOME theorem
+  | named_theorem (ParameterRewrite theorem) = SOME theorem
   | named_theorem (SplitAdd theorem) = SOME theorem
   | named_theorem (IntroAdd (_, theorem)) = SOME theorem
   | named_theorem (ElimAdd (_, theorem)) = SOME theorem
@@ -1335,6 +1339,8 @@ fun class_args (RewriteAdd {theorem, ...}) = [clasetLib.Simp theorem]
      low priority is the fragment's, and an invocation rewrite has
      none. *)
   | class_args (RewriteAddBottomUp _) = []
+  (* Applied to the parameters before the invocation ([run_goal]). *)
+  | class_args (ParameterRewrite _) = []
   | class_args (RewriteDelete name) =
       map clasetLib.Del (claset_names name) @ [rewrite_exclusion name]
   | class_args (SplitAdd {theorem, ...}) = [simpLib.Split theorem]
@@ -1461,6 +1467,7 @@ fun simp_arg (RewriteAdd {theorem, ...}) =
       else NONE
   (* Not a rewrite of the invocation: see [class_args] above. *)
   | simp_arg (RewriteAddBottomUp _) = NONE
+  | simp_arg (ParameterRewrite _) = NONE
   | simp_arg (RewriteDelete name) = SOME (rewrite_exclusion name)
   | simp_arg (SplitAdd {theorem, ...}) = SOME (simpLib.Split theorem)
   | simp_arg (CongruenceAdd {theorem, ...}) = SOME (simpLib.Cong theorem)
@@ -2492,36 +2499,18 @@ val fix_parameters =
 
 (* Isabelle's [split_tupled_all] is a rule about the proof state's
    parameters: [(!!x. PROP P x) == (!!a b. PROP P (a, b))], which a
-   method's simp applies to the [!!p] a lemma quantifies its goal over.
-   The translation renders that parameter as a free variable of the
-   goal, as it renders every variable of the statement, and HOL4's
-   counterpart FORALL_PROD rewrites a quantifier, so cited as a rewrite
-   it meets nothing.  A rule the method supplies whose left side
-   quantifies a variable applied to it -- [!p. P p] -- is applied to the
-   goal's variables of its type first, each generalised, rewritten and
-   fixed again, as often as the rule meets a new one. *)
-fun rule_left theorem =
-  boolSyntax.lhs (#2 (boolSyntax.strip_forall (Thm.concl theorem)))
-
-fun parameter_rule theorem =
-  case total rule_left theorem of
-      SOME left =>
-        (case total boolSyntax.dest_forall left of
-             SOME (bound, body) =>
-               (case total Term.dest_comb body of
-                    SOME (predicate, argument) =>
-                      Term.is_var predicate andalso aconv argument bound
-                  | NONE => false)
-           | NONE => false)
-    | NONE => false
-
-fun supplied_parameter_rules recipe =
+   method's simp applies to the [!!p] a lemma quantifies its goal over
+   and to nothing else.  A variable the statement fixes is not a
+   parameter, and an object-level rule such as [split_option_all] is
+   not about parameters at all.  The translation keeps the parameters
+   as the goal's outermost [!]; a [ParameterRewrite] citation is
+   applied to that prefix, and again to the parameters it makes, before
+   [fix_parameters] fixes them. *)
+fun parameter_rewrites recipe =
   let
     fun rules (Invoke (_, arguments)) =
           List.mapPartial
-            (fn RewriteAdd {theorem, ...} =>
-                  if parameter_rule theorem then SOME theorem else NONE
-              | _ => NONE)
+            (fn ParameterRewrite {theorem, ...} => SOME theorem | _ => NONE)
             arguments
       | rules (Then (left, right)) = rules left @ rules right
       | rules (AllGoals (left, right)) = rules left @ rules right
@@ -2533,27 +2522,14 @@ fun supplied_parameter_rules recipe =
 fun split_parameters [] = Tactical.ALL_TAC
   | split_parameters rules =
       let
-        fun bound_type theorem =
-          Term.type_of (#1 (boolSyntax.dest_forall (rule_left theorem)))
-        fun applicable variable theorem =
-          Lib.can (Type.match_type (bound_type theorem))
-            (Term.type_of variable)
-        fun split (goal as (_, conclusion)) =
-          case List.find
-                 (fn variable => List.exists (applicable variable) rules)
-                 (Term.free_vars conclusion) of
-              NONE => Tactical.ALL_TAC goal
-            | SOME variable =>
-                Tactical.EVERY
-                  [Tactic.SPEC_TAC (variable, variable),
-                   Tactic.CONV_TAC
-                     (Conv.FIRST_CONV
-                        (map Conv.HO_REWR_CONV
-                           (List.filter (applicable variable) rules))),
-                   Tactical.REPEAT Tactic.GEN_TAC,
-                   split] goal
+        val rewrite = Conv.FIRST_CONV (map Conv.HO_REWR_CONV rules)
+        fun prefix term =
+          if boolSyntax.is_forall term then
+            Conv.ORELSEC
+              (Conv.THENC (rewrite, prefix), Conv.QUANT_CONV prefix) term
+          else Conv.ALL_CONV term
       in
-        split
+        Tactic.CONV_TAC prefix
       end
 
 (* The class premises the goal's proof state assumes once
@@ -2656,7 +2632,7 @@ fun run_goal_with_timing {now, prepare} budget recipe
     fun run () =
       case Tactical.VALID
              (Tactical.EVERY
-                [split_parameters (supplied_parameter_rules recipe),
+                [split_parameters (parameter_rewrites recipe),
                  fix_parameters,
                  preserve_target (compile_recipe prepared entry recipe)])
              ([], #goal entry) ctxt of

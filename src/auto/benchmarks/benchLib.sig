@@ -36,6 +36,13 @@ sig
          is recorded in [benchNames], once per rule and never per goal;
          the argument is the same theorem under the same name. *)
     | RewriteAddBottomUp of named_thm
+      (* A rule about the proof state's parameters rather than about
+         terms: Isabelle's [split_tupled_all] rewrites the [!!x] a
+         lemma's goal is quantified over, which the translation keeps
+         as the goal's outermost [!].  It is applied to that prefix
+         before the parameters are fixed, and nowhere else.  Which
+         citations take this is recorded in [benchNames]. *)
+    | ParameterRewrite of named_thm
     | RewriteDelete of string
     | SplitAdd of named_thm
     | IntroAdd of rule_strength * named_thm

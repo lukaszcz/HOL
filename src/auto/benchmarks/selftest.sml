@@ -1837,29 +1837,60 @@ fun goal_named id goals =
     | _ => raise mk_HOL_ERR "selftest" "goal_named" id
 
 (* Product_Type.thy:596 @ f7e02b7e proves [case_prodI2] by [simp add:
-   split_tupled_all], which takes the lemma's [!!p] apart; the
-   translation renders that parameter as a free variable, and the cited
-   FORALL_PROD is applied to it.  The goal is the corpus entry's without
-   the seed that reads a paired abstraction as a statement about every
-   pair: with it the simp closes the goal whatever the citation does. *)
+   split_tupled_all], which takes the lemma's [!!p] apart.  The
+   citation becomes a rule about the parameters, applied to the goal's
+   outermost [!] and to no variable the statement fixes: Isabelle's
+   simp leaves a fixed pair alone (checked in Isabelle2025-2,
+   .agent-files/evidence/parity-2026-12-16/rev3-simp/probes/bench/isa/
+   R3P5.thy).  The seed that reads a paired abstraction as a statement
+   about every pair is withheld, as the corpus goal withholds it: with
+   it the simp closes either goal whatever the citation does. *)
 val _ =
   check
-    ("a cited split_tupled_all takes the goal's pair parameter apart",
+    ("a cited split_tupled_all splits the lemma's parameter only",
+     fn () =>
+       let
+         val fixed =
+           ``(!a b. p = (a,b) ==> c a b) ==>
+             UNCURRY (c : 'a -> 'b -> bool) p``
+         val parameter = boolSyntax.mk_forall (``p : 'a # 'b``, fixed)
+         val cited =
+           benchLib.recipe_arguments
+             (benchDerive.recipe_of "src/HOL/Product_Type.thy:9999"
+                parameter "by (simp add: split_tupled_all)")
+         val split =
+           List.filter
+             (fn benchLib.ParameterRewrite _ => true | _ => false) cited
+         fun simp arguments =
+           benchLib.Invoke
+             (benchLib.Simp,
+              benchLib.RewriteDelete "pairAutoSeed$UNCURRY_AUTO_IFF" ::
+              arguments)
+       in
+         length split = 1 andalso
+         recipe_solves (simp split) parameter andalso
+         not (recipe_solves (simp []) parameter) andalso
+         not (recipe_solves (simp split) fixed)
+       end)
+
+(* Option.thy's [split_option_all] is an object-level equation about a
+   quantifier, which simp applies where a quantifier stands; it makes
+   no variable a parameter.  Isabelle's [simp add: split_option_all]
+   fails on this goal (checked in Isabelle2025-2,
+   .agent-files/evidence/parity-2026-12-16/rev3-simp/probes/bench/isa/
+   R3P4.thy). *)
+val _ =
+  check
+    ("an object-level quantifier rule splits no variable",
      fn () =>
        let
          val goal =
-           ``(!a b. p = (a,b) ==> c a b) ==>
-             UNCURRY (c : 'a -> 'b -> bool) p``
-         val without_seed =
-           benchLib.RewriteDelete "pairAutoSeed$UNCURRY_AUTO_IFF"
-         fun simp arguments =
-           benchLib.Invoke (benchLib.Simp, without_seed :: arguments)
-         val split =
-           benchLib.RewriteAdd
-             {name = "pair$FORALL_PROD", theorem = pairTheory.FORALL_PROD}
+           ``(P : 'a option -> bool) NONE ==> (!y. P (SOME y)) ==> P x``
        in
-         recipe_solves (simp [split]) goal andalso
-         not (recipe_solves (simp []) goal)
+         not (recipe_solves
+                (benchDerive.recipe_of "src/HOL/Option.thy:9999" goal
+                   "by (simp add: split_option_all)")
+                goal)
        end)
 
 (* The seed states [case_prodI2] as a rule, UNCURRY_I_AUTO, and again as
@@ -3175,6 +3206,7 @@ val _ =
            {theorems = fn _ => fn "bench_iff" => [iff]
                                  | name => raise Fail name,
             normalised_subject = K false,
+            parameter_rule = K false,
             tactic = benchTactics.tactic,
             ambient =
               K [benchLib.IffAdd iff,
@@ -4017,6 +4049,8 @@ fun registered_definition theorem =
 fun argument_theorem (benchLib.RewriteAdd {theorem, ...}) = SOME theorem
   | argument_theorem (benchLib.RewriteAddBottomUp {theorem, ...}) =
       SOME theorem
+  | argument_theorem (benchLib.ParameterRewrite {theorem, ...}) =
+      SOME theorem
   | argument_theorem (benchLib.SplitAdd {theorem, ...}) = SOME theorem
   | argument_theorem (benchLib.IntroAdd (_, {theorem, ...})) = SOME theorem
   | argument_theorem (benchLib.ElimAdd (_, {theorem, ...})) = SOME theorem
@@ -4031,6 +4065,7 @@ fun argument_theorem (benchLib.RewriteAdd {theorem, ...}) = SOME theorem
 
 fun argument_name (benchLib.RewriteAdd {name, ...}) = SOME name
   | argument_name (benchLib.RewriteAddBottomUp {name, ...}) = SOME name
+  | argument_name (benchLib.ParameterRewrite {name, ...}) = SOME name
   | argument_name (benchLib.SplitAdd {name, ...}) = SOME name
   | argument_name (benchLib.IntroAdd (_, {name, ...})) = SOME name
   | argument_name (benchLib.ElimAdd (_, {name, ...})) = SOME name
@@ -4911,7 +4946,7 @@ val _ =
    an updated pin. *)
 val goal_term_pins =
   [("Classical", "DF9E4108"), ("Sets", "27113C9D"),
-   ("List/map", "5178FE5"), ("Linarith", "29B3F16A")]
+   ("List/map", "3851963D"), ("Linarith", "29B3F16A")]
 
 val _ =
   check

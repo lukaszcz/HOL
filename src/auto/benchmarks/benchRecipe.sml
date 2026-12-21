@@ -352,6 +352,7 @@ fun method_heads ({methods, ...} : parsed) = map #name methods
 type resolver = {
   theorems : term -> string -> benchLib.named_thm list,
   normalised_subject : string -> bool,
+  parameter_rule : string -> bool,
   tactic : string -> benchLib.tactic_id,
   ambient : string -> benchLib.method_arg list
 }
@@ -363,27 +364,28 @@ fun deletion_names resolve name =
         String.map (fn c => if c = #"$" then #"." else c) display)
     (resolve name)
 
-(* Which of the two rewrite constructors a citation takes is the
-   resolver's answer about the rule, so every goal naming that rule
-   installs it the same way, and every place a citation becomes a
-   rewrite asks the same question. *)
-fun rewritten resolve normalised_subject names =
+(* Which of the rewrite constructors a citation takes is the resolver's
+   answer about the rule, so every goal naming that rule installs it the
+   same way, and every place a citation becomes a rewrite asks the same
+   question. *)
+fun rewritten resolve (normalised_subject, parameter_rule) names =
   let
     fun constructor name =
-      if normalised_subject name then benchLib.RewriteAddBottomUp
+      if parameter_rule name then benchLib.ParameterRewrite
+      else if normalised_subject name then benchLib.RewriteAddBottomUp
       else benchLib.RewriteAdd
   in
     List.concat
       (map (fn name => map (constructor name) (resolve name)) names)
   end
 
-fun argument_of resolve normalised_subject modifier =
+fun argument_of resolve kinds modifier =
   let
     fun each build names =
       List.concat (map (fn name => map build (resolve name)) names)
   in
     case modifier of
-        SimpAdd names => rewritten resolve normalised_subject names
+        SimpAdd names => rewritten resolve kinds names
       | SimpDelete names =>
           map benchLib.RewriteDelete
             (List.concat (map (deletion_names resolve) names))
@@ -493,9 +495,11 @@ fun at_goal_types citation goal theorem =
               (citation, "its instance does not fit the goal's types")
         end
 
-fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
+fun to_recipe ({theorems, normalised_subject, parameter_rule, tactic,
+                ambient} : resolver)
               {goal, source} ({facts, unfolded, methods} : parsed) =
   let
+    val kinds = (normalised_subject, parameter_rule)
     (* A citation resolved against the goal's assumptions is answered by
        the same table entry as the fact it resolves, at the instance
        that resolution determines; every other citation is the entry as
@@ -519,7 +523,7 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
       List.concat (map (fn name => map build (cited name)) names)
     val common =
       resolved benchLib.FactAdd facts @
-      rewritten cited normalised_subject unfolded
+      rewritten cited kinds unfolded
     (* The ambient context stands in for the simpset and the claset an
        Isabelle method reads without naming them, and each half reaches
        only the methods that consult that half.  Giving the rewrites to
@@ -607,7 +611,7 @@ fun to_recipe ({theorems, normalised_subject, tactic, ambient} : resolver)
           (identifier,
            common @
            List.concat
-             (map (argument_of cited normalised_subject) modifiers) @
+             (map (argument_of cited kinds) modifiers) @
            context)
       end
     fun invoke ({name, modifiers, repeated} : method) =

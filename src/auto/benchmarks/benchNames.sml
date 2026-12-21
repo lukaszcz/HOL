@@ -1385,4 +1385,14 @@ val normalised_subjects = ["set_zip"]
 
 fun normalised_subject citation = Lib.mem citation normalised_subjects
 
+(* Product_Type.thy:490 @ f7e02b7e: [split_tupled_all] is
+   [split_paired_all] (:472, [(!!x. PROP P x) == (!!a b. PROP P (a,
+   b))]) with [unit_all_eq2], rules about the parameters of the proof
+   state and not about any term in it -- see
+   [benchLib.ParameterRewrite].  [split_paired_all] itself is cited by
+   no corpus goal, so the table has no entry for it to mark. *)
+val parameter_rules = ["split_tupled_all"]
+
+fun parameter_rule citation = Lib.mem citation parameter_rules
+
 end

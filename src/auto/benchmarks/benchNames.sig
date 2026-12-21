@@ -80,4 +80,9 @@ sig
      goal that cites it. *)
   val normalised_subjects : string list
   val normalised_subject : string -> bool
+
+  (* Whether a citation is a rule about the proof state's parameters --
+     see [benchLib.ParameterRewrite].  Recorded once beside the table. *)
+  val parameter_rules : string list
+  val parameter_rule : string -> bool
 end
