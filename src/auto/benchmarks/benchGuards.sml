@@ -327,7 +327,15 @@ fun claim_detector (Recognition _) = "A1"
    - a search method is closed without search where Isabelle closes
      it with the same facts by simp and safe steps only, in any order
      and with no search (clarsimp, or simp then safe), the goal lemma
-     deleted.
+     deleted;
+   - HOL4 is stronger here, by design: the goal is closed by a general
+     seeded or ambient rule, or by a safe or simp step stronger than
+     Isabelle's, the rule being an Isabelle declaration's HOL4
+     statement or instance or strength the owner kept, and neither the
+     rule nor either half of it stating the goal; Isabelle closes the
+     goal with the source method or the source's own facts, the goal
+     lemma deleted.  The layer proves at least what Isabelle proves,
+     and more.
    A waiver names the goal and the finding precisely and says when and
    why.  It is consumed twice.  The sweep reports the finding it covers
    as waived, and a waiver whose goal was swept without that finding as
@@ -336,6 +344,32 @@ fun claim_detector (Recognition _) = "A1"
    finding it was granted for. *)
 fun recognised theorem route origin =
   Recognition {theorem = theorem, route = route, origin = origin}
+
+(* Reasons several waivers of one goal share. *)
+val image_rules_reason =
+  "ruling 5: Set.thy:886 @ f7e02b7e declares [image_eqI] [simp, " ^
+  "intro], of which IMAGE_IN and IMAGE_EQ_I_AUTO are the HOL4 " ^
+  "statement, and IN_IMAGE, [image_iff] (:907), is strength the owner " ^
+  "kept; none states the goal.  List.thy:6363's [simp] closes the goal " ^
+  "with it deleted, through [image_ident] (:931), and metis with " ^
+  "[image_eqI] and the cited fact does too (checked in Isabelle2025-2, " ^
+  ".agent-files/evidence/parity-2026-12-16/W5c2/isa/W5c2H1.thy, H2)"
+
+val insert_iff_reason =
+  "ruling 5: IN_INSERT is the HOL4 statement of [insert_iff], [simp] " ^
+  "at Set.thy:769 @ f7e02b7e, and does not state the goal; the " ^
+  "source's [force simp: pairwise_def] closes it with [insert_iff] " ^
+  "deleted, and metis with [insert_iff] does too (checked in " ^
+  "Isabelle2025-2, .agent-files/evidence/parity-2026-12-16/W5c2/isa/" ^
+  "W5c2F1.thy, F2)"
+
+val subset_rules_reason =
+  "ruling 5: SUBSET_D_AUTO and SUBSET_CE_AUTO are the HOL4 statements " ^
+  "of [subsetD] [elim, intro?] and [subsetCE] [elim] (Set.thy:493, " ^
+  ":501 @ f7e02b7e) and do not state the goal; the source's [fastforce " ^
+  "simp: pairwise_def] closes it, and metis with either rule closes " ^
+  "the goal unfolded (checked in Isabelle2025-2, .agent-files/" ^
+  "evidence/parity-2026-12-16/W5c2/isa/W5c2E1.thy, E2, E5)"
 
 val waivers : waiver list =
   [{id = "option_L320_these_not_empty_eq",
@@ -826,7 +860,71 @@ val waivers : waiver list =
       "deleted (checked in Isabelle2025-2, " ^
       ".agent-files/evidence/parity-2026-12-16/main-r1-review/isa/" ^
       "MR1L976b.thy; [simp] alone and [clarsimp] fail there), as " ^
-      "HOL4's [auto] closes it without search"}]
+      "HOL4's [auto] closes it without search"},
+   {id = "list_L6363_insort_insert_triv",
+    claim = recognised "pred_setAutoSeed$IMAGE_EQ_I_AUTO" "METIS_TAC" Seeded,
+    date = "2026-12-21",
+    reason = image_rules_reason},
+   {id = "list_L6363_insort_insert_triv",
+    claim = recognised "pred_setAutoSeed$IN_IMAGE_AUTO" "METIS_TAC" Seeded,
+    date = "2026-12-21",
+    reason = image_rules_reason},
+   {id = "list_L6363_insort_insert_triv",
+    claim = recognised "pred_set$IMAGE_IN" "SIMP_TAC bool_ss" Seeded,
+    date = "2026-12-21",
+    reason = image_rules_reason},
+   {id = "list_L6363_insort_insert_triv",
+    claim = recognised "pred_set$IN_IMAGE" "METIS_TAC" Seeded,
+    date = "2026-12-21",
+    reason = image_rules_reason},
+   {id = "map_L565_dom_eq_empty_conv",
+    claim = recognised "pred_set$EMPTY_applied" "METIS_TAC" Seeded,
+    date = "2026-12-21",
+    reason =
+      "ruling 5: EMPTY_applied is the HOL4 statement of [empty_iff], " ^
+      "[simp] at Set.thy:566 @ f7e02b7e, and does not state the goal; " ^
+      "the source's [auto simp: dom_def] closes it with [empty_iff] and " ^
+      "the goal lemma deleted (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W5c2/isa/W5c2G3.thy)"},
+   {id = "set_L1952_pairwise_insert",
+    claim = recognised "pred_setAutoSeed$IN_INSERT_AUTO" "METIS_TAC" Seeded,
+    date = "2026-12-21",
+    reason = insert_iff_reason},
+   {id = "set_L1952_pairwise_insert",
+    claim = recognised "pred_set$IN_INSERT" "METIS_TAC" Seeded,
+    date = "2026-12-21",
+    reason = insert_iff_reason},
+   {id = "set_L1959_pairwise_mono",
+    claim = recognised "pred_setAutoSeed$SUBSET_D_AUTO" "METIS_TAC" Seeded,
+    date = "2026-12-21",
+    reason = subset_rules_reason},
+   {id = "set_L1959_pairwise_mono",
+    claim = recognised "pred_setAutoSeed$SUBSET_CE_AUTO" "METIS_TAC" Seeded,
+    date = "2026-12-21",
+    reason = subset_rules_reason},
+   {id = "option_L361_equal_None_code_unfold_2",
+    claim = NoSearchWork,
+    date = "2026-12-21",
+    reason =
+      "ruling 5: Option.thy:361 @ f7e02b7e is [by (auto simp add: equal " ^
+      "Option.is_none_def)], which needs the unsafe [intro] [ext] " ^
+      "(HOL.thy:898 in Isabelle2025-2): with [ext] withdrawn it leaves " ^
+      "[(=) None = is_none]; rule ext, then simp, then safe, closes it " ^
+      "(.agent-files/evidence/parity-2026-12-16/W5c2/isa/W5c2I1.thy, I3).  " ^
+      "HOL4's claset takes extensionality as a safe step, which is " ^
+      "invertible, so the search has nothing left to do"},
+   {id = "list_L6847_sorted_list_of_set_nonempty",
+    claim = NoSearchWork,
+    date = "2026-12-21",
+    reason =
+      "ruling 5: List.thy:6847 @ f7e02b7e is [auto] with [less_le], the " ^
+      "flipped [sorted_key_list_of_set_unique] and [intro: Min_in]; " ^
+      "Isabelle's simp with those facts, then safe with [Min_in] safe, " ^
+      "closes it with no search and the goal lemma deleted, while simp, " ^
+      "clarsimp, and simp then safe with [Min_in] unsafe leave " ^
+      "[insert (Min A) A = A] or [Min A : A] (checked in Isabelle2025-2, " ^
+      ".agent-files/evidence/parity-2026-12-16/W5c2/isa/W5c2J1.thy to " ^
+      "J4).  HOL4's simp closes the set equation from the [simp] [Min_in]"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of
