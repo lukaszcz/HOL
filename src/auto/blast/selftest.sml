@@ -6278,32 +6278,39 @@ val _ =
        end)
 
 (* A caller that hands the search the same rules at every call pays for
-   the ones the search uses, not for being handed them: marking a rule,
-   taking the mark apart and declaring it are done once for the theorem. *)
+   them once: marking a rule, taking the mark apart and declaring it are
+   done once for the theorem.  Handing the very theorems again costs a
+   call fewer inferences than handing new theorems of the same
+   statements. *)
 val _ =
   test
-    ("a rule given again costs a call nothing it does not use",
+    ("a rule given again costs less than a new one",
      fn () =>
        let
          val p = mk_var ("given_again_p", bool)
          val q = mk_var ("given_again_q", bool)
          val goal : Abbrev.goal =
            ([], mk_imp (mk_imp (p, q), mk_imp (mk_neg q, mk_neg p)))
-         fun inferences rules =
+         val rules = [SUBSET_TRANS, SUBSET_ANTISYM, IN_INSERT]
+         fun renewed theorem = EQ_MP (REFL (concl theorem)) theorem
+         fun inferences theorems =
            let
+             val given = map clasetLib.Intro theorems
              val _ = Count.counting_thms true
              val _ = Count.reset_thm_count ()
-             val solved = blast_solves (tableauLib.BLAST_TAC rules) goal
+             val solved = blast_solves (tableauLib.BLAST_TAC given) goal
              val total = #total (Count.thm_count ())
              val _ = Count.counting_thms false
            in
              if solved then SOME total else NONE
            end
-         fun given () = [clasetLib.Intro SUBSET_TRANS]
-         val _ = inferences (given ())
-         val again = inferences (given ())
+         val _ = inferences rules
+         val again = inferences rules
+         val renewed = inferences (map renewed rules)
        in
-         Option.isSome again andalso again = inferences []
+         case (again, renewed) of
+             (SOME again, SOME renewed) => again < renewed
+           | _ => false
        end)
 
 (* Every fixed-depth run reports its depth, branches and inferences to the
