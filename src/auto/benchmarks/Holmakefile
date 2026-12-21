@@ -121,11 +121,21 @@ focus.uo: parityLib.uo
 focus.exe: focus.uo parityLib.uo
 	$(HOLMOSMLC) -o $@ $<
 
+# The selftest runs under a 2G heap.  Its live data stays below 1G, and
+# the heap Poly/ML would otherwise grow to (above 6G) is memory a
+# parallel build cannot spare.  selftest.exe passes the runtime no heap
+# option, so the rule runs what it runs with one, in the same layout.
 ifdef HOLSELFTESTLEVEL
 all: benchmarks-selftest.log
 
+ifneq ($(HOLOBJROOT),)
+SELFTEST_LAYOUT = --objroot=$(HOLOBJROOT) --srcroot=$(HOLSRCROOT)
+endif
+SELFTEST_RUN = $(HOLDIR)/bin/hol --gcthreads=1 --maxheap 2G run \
+               $(SELFTEST_LAYOUT) --holstate=$(HOLDIR)/bin/hol.state selftest
+
 benchmarks-selftest.log: selftest.exe
-	$(tee ./selftest.exe 2>&1,$@)
+	$(tee $(SELFTEST_RUN) 2>&1,$@)
 endif
 
 EXTRA_CLEANS = selftest.exe focus.exe genparity.exe guards.exe \
