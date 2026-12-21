@@ -1899,8 +1899,19 @@ fun unifying_contradiction_results (node, pos) =
    contradiction among its assumptions -- is offered first: what remains
    after it is what every other instance leaves too, so taking it first
    loses no proof.  The others keep the order offered, oldest assumption
-   first.  A goal with one closing instance, or with no unknown another
-   goal carries, keeps the order offered. *)
+   first, except that an instance another one stands in for comes after
+   them.  A goal with one closing instance, or with no unknown another
+   goal carries, keeps the order offered.
+
+   Instance [t] stands in for instance [v] when the two bind the unknowns
+   alike but for [t] in place of the variable [v], [v] is named by no
+   conclusion of the goals left open, every assumption there that names
+   [v] holds of [t] too, as an assumption of the same goal, and every
+   unknown left may take [t]'s eigenvariables.  Putting [t] for [v] then
+   turns the goals [v] leaves into ones [t] leaves, with no more
+   assumptions, so a proof after [v] is one after [t] as far as these
+   goals show.  An unknown made later is not shown, so [v] is put after
+   [t] and not dropped. *)
 fun goal_driven results (node, pos) =
   seq.delay
     (fn () =>
@@ -1947,13 +1958,89 @@ fun goal_driven results (node, pos) =
           in
             List.all closed others
           end
+        (* The goals left open and their unknowns but the goal's, wanted
+           only once two instances differ in a variable. *)
+        val left =
+          Portable.HOLSusp.delay
+            (fn () =>
+              let
+                val store = clasetGoal.store node
+                val goals =
+                  List.mapPartial
+                    (fn other =>
+                      if other = pos then NONE
+                      else SOME (clasetGoal.render node other))
+                    (List.tabulate
+                       (clasetGoal.goal_count node, fn i => i + 1))
+                val waiting =
+                  List.filter
+                    (fn meta =>
+                      not (List.exists (clasetMeta.same_meta meta)
+                             unknowns))
+                    (clasetGoal.marked_terms
+                       (List.concat
+                          (map (fn (asl', w') => w' :: asl') goals)))
+              in
+                (store, goals, waiting)
+              end)
+        fun stands_for (v, t) =
+          let val (store, goals, waiting) = Portable.HOLSusp.force left
+          in
+            List.all
+              (fn (asl', w') =>
+                not (free_in v w') andalso
+                List.all
+                  (fn asm =>
+                    not (free_in v asm) orelse
+                    List.exists (aconv (subst [v |-> t] asm)) asl')
+                  asl')
+              goals andalso
+            List.all (fn meta => clasetMeta.admits store meta t) waiting
+          end
+        fun replaced (instances, instances') =
+          let
+            val (same, differing) =
+              List.partition (fn (a, b) => aconv a b)
+                (ListPair.zip (instances, instances'))
+          in
+            case differing of
+                [] => false
+              | (v, t) :: rest =>
+                  is_var v andalso not (clasetMeta.is_meta v) andalso
+                  type_of v = type_of t andalso not (free_in v t) andalso
+                  List.all (fn (v', t') => aconv v' v andalso aconv t' t)
+                    rest andalso
+                  not (List.exists (fn (a, _) => free_in v a) same) andalso
+                  stands_for (v, t)
+          end
+        fun stood_in_for candidates =
+          let
+            val numbered =
+              Lib.mapi
+                (fn index => fn direct =>
+                  (index,
+                   map (normalize_term (direct_store direct)) unknowns))
+                candidates
+            fun replaceable (index, instances) =
+              List.exists
+                (fn (index', instances') =>
+                  index <> index' andalso replaced (instances, instances'))
+                numbered
+          in
+            map replaceable numbered
+          end
       in
         if List.null others then offered
         else
           case all offered of
               (candidates as _ :: _ :: _) =>
-                let val (first, rest) = List.partition settles candidates
-                in seq.fromList (first @ rest) end
+                let
+                  val (first, rest) = List.partition settles candidates
+                  val (later, kept) =
+                    List.partition #1 (ListPair.zip (stood_in_for rest, rest))
+                in
+                  seq.fromList (first @ map #2 kept @ map #2 later)
+                end
             | candidates => seq.fromList candidates
       end)
 

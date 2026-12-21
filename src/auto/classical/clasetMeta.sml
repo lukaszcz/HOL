@@ -558,6 +558,14 @@ fun eigen_allowed store allow variable =
   let val normalized = inst_types store variable
   in List.exists (same_var normalized o inst_types store) allow end
 
+fun admits store meta term =
+  let
+    val allow =
+      valOf (Redblackmap.peek (#allows store, valOf (meta_name meta)))
+  in
+    List.all (eigen_allowed store allow) (free_vars (norm store term))
+  end
+
 fun binding_respects_allow store (name, residue) =
   let
     val allow = valOf (Redblackmap.peek (#allows store, name))

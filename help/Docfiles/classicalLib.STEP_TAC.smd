@@ -17,7 +17,10 @@ unification), or an unsafe rule only when no instantiating step applies
 or every one would guess an unknown. Unsafe wrappers apply to that step.
 Where several assumptions close the goal by instantiating an unknown that
 other goals carry, an instance that leaves all of those goals closed on
-sight comes first; otherwise the oldest assumption comes first.
+sight comes first; otherwise the oldest assumption comes first, except
+that an instance comes after another that stands in for it: a variable
+named by no conclusion of the goals left, all of whose assumptions there
+also hold of the other instance.
 The call may solve the goal or leave goals; it does not search.
 
 Rule markers in `thms` change the claset for this call only; the other

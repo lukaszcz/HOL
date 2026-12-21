@@ -7783,15 +7783,14 @@ val _ = new_constant ("gd_rr", ``:num -> bool``)
 val gd_K_def = new_definition ("gd_K_def", ``gd_K (x:num) <=> T``)
 val gd_S_def = new_definition ("gd_S_def", ``gd_S (x:num) (y:num) <=> T``)
 val gd_g2_def = new_definition ("gd_g2_def", ``gd_g2 (x:num) = x``)
-val naming_rules =
-  [clasetLib.Intro
-     (Tactical.prove
-        (``!u y z. gd_Z u ==> gd_K u ==> gd_S y z``,
-         Rewrite.REWRITE_TAC [gd_S_def])),
-   clasetLib.Intro
-     (Tactical.prove
-        (``!x. (gd_rr (gd_g2 x) ==> gd_K (gd_g2 x)) ==> gd_K x``,
-         Rewrite.REWRITE_TAC [gd_K_def]))]
+val naming_theorems =
+  [Tactical.prove
+     (``!u y z. gd_Z u ==> gd_K u ==> gd_S y z``,
+      Rewrite.REWRITE_TAC [gd_S_def]),
+   Tactical.prove
+     (``!x. (gd_rr (gd_g2 x) ==> gd_K (gd_g2 x)) ==> gd_K x``,
+      Rewrite.REWRITE_TAC [gd_K_def])]
+val naming_rules = map clasetLib.Intro naming_theorems
 
 fun closes_in_time tactic goal =
   (case Timeout.apply (Time.fromSeconds 20)
@@ -7971,4 +7970,28 @@ val _ =
               (add_intros [("fair-tt", tt)] base),
             add_intros [("fair-tt", tt)]
               (add_intros [("fair-membership", membership)] base)]
+       end)
+
+(* Two assumptions close [gd_P ?x]: [d], which no other fact names, and
+   [a], of which [gd_K a] holds too.  Every fact about [d] holds of [a],
+   so [a] stands in for [d] and comes first although [d] is older.  [d]
+   leaves [gd_K d] to the rule that assumes one more fact at every step,
+   which a depth search follows to its bound. *)
+val _ =
+  test
+    ("a closing instance another stands in for comes after it",
+     fn () =>
+       let
+         val cs =
+           add_intros
+             (Lib.mapi
+                (fn index => fn theorem =>
+                  ("stand-in-" ^ Int.toString index, theorem))
+                naming_theorems)
+             (clasetLib.the_claset ())
+       in
+         closes_in_time
+           (NTactical.DETERM
+              (classicalLib.CS_DEPTH_SOLVE_TAC {dup = false} 1000 cs))
+           (naming_goal [``gd_P d``, ``gd_P a``, ``gd_K a``])
        end)

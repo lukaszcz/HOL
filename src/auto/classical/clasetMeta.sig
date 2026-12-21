@@ -41,6 +41,9 @@ sig
   val is_tymeta : hol_type -> bool
   val same_tymeta : tymeta -> tymeta -> bool
   val is_eigen : store -> term -> bool
+  (* Whether every eigenvariable of the term is one the metavariable may
+     be bound to a term holding. *)
+  val admits : store -> meta -> term -> bool
   val ground : store -> store
 
   (* Persistent bindings support search-subtree diffs.  Each residue is
