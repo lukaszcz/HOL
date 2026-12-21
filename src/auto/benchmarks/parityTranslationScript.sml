@@ -1158,15 +1158,15 @@ Proof
 QED
 
 (* src/HOL/Fun.thy:143 @ f7e02b7e: [bij_betw_def].  Fun.thy:160
-   abbreviates [bij f] as [bij_betw f UNIV UNIV] and [surj f] as
-   [range f = UNIV], so those read [source_bij_betw f UNIV UNIV] and
-   [IMAGE f UNIV = UNIV]. *)
+   abbreviates [bij f] as [bij_betw f UNIV UNIV] and Fun.thy:154-155
+   [surj f] as [range f = UNIV], so those read
+   [source_bij_betw f UNIV UNIV] and [IMAGE f UNIV = UNIV]. *)
 Definition source_bij_betw_def:
   source_bij_betw function domain target <=>
     source_inj_on function domain /\ IMAGE function domain = target
 End
 
-(* src/HOL/Fun.thy:373 @ f7e02b7e: [bij_def]. *)
+(* src/HOL/Fun.thy:382 @ f7e02b7e: [bij_def]. *)
 Theorem source_bij_def:
   !function.
     source_bij_betw function UNIV UNIV <=>
@@ -2260,7 +2260,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/List.thy:3867 @ f7e02b7e: [inj_on_nth]. *)
+(* src/HOL/List.thy:3916 @ f7e02b7e: [inj_on_nth]. *)
 Theorem source_inj_on_nth:
   !xs indices.
     ALL_DISTINCT xs ==>
@@ -2530,7 +2530,7 @@ Proof
           GSYM listTheory.SNOC_APPEND]
 QED
 
-(* src/HOL/List.thy:5249 and 5255 @ f7e02b7e: [inj_rotate1] and
+(* src/HOL/List.thy:5305 and 5311 @ f7e02b7e: [inj_rotate1] and
    [surj_rotate1], of Isabelle's [inj] and [surj], which abbreviate
    [inj_on f UNIV] and [range f = UNIV].  A [blast] that is handed the
    two of them and [bijI] matches atoms, exactly as the source method's
@@ -2549,7 +2549,7 @@ Proof
   >> metis_tac[source_rotate1_inverse]
 QED
 
-(* src/HOL/Fun.thy:376 @ f7e02b7e: [bijI]. *)
+(* src/HOL/Fun.thy:385 @ f7e02b7e: [bijI]. *)
 Theorem source_bijI:
   !function.
     source_inj_on function UNIV ==>
@@ -6274,7 +6274,7 @@ Proof
   rw[source_Sigma_membership, boolTheory.IN_DEF]
 QED
 
-(* src/HOL/Product_Type.thy:978 and 984 @ f7e02b7e: [inj_swap] and
+(* src/HOL/Product_Type.thy:979 and 985 @ f7e02b7e: [inj_swap] and
    [surj_swap], both [simp], with [prod.swap] written out as the
    translation writes it. *)
 Theorem source_inj_swap:
@@ -6290,7 +6290,7 @@ Proof
      pairTheory.FORALL_PROD]
 QED
 
-(* src/HOL/Product_Type.thy:1060 @ f7e02b7e: [UNIV_Times_UNIV], [simp]. *)
+(* src/HOL/Product_Type.thy:1064 @ f7e02b7e: [UNIV_Times_UNIV], [simp]. *)
 Theorem source_UNIV_Times_UNIV:
   source_Sigma UNIV (\first. UNIV) = UNIV
 Proof
@@ -6528,7 +6528,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/List.thy:1156 and 1170 @ f7e02b7e: map_inj_on and
+(* src/HOL/List.thy:1183 and 1197 @ f7e02b7e: map_inj_on and
    map_injective. *)
 Theorem source_map_inj_on:
   !function xs ys.
@@ -6555,7 +6555,7 @@ Proof
   >> metis_tac[]
 QED
 
-(* src/HOL/List.thy:1177 and 1180 @ f7e02b7e: inj_mapI and inj_mapD. *)
+(* src/HOL/List.thy:1204 and 1207 @ f7e02b7e: inj_mapI and inj_mapD. *)
 Theorem source_inj_mapI:
   !function.
     source_inj_on function UNIV ==>
@@ -6597,9 +6597,9 @@ QED
 Theorem source_inj_onD:
   !function source left right.
     source_inj_on function source ==>
+    function left = function right ==>
     left IN source ==>
     right IN source ==>
-    function left = function right ==>
     left = right
 Proof
   metis_tac[source_inj_on_def]
