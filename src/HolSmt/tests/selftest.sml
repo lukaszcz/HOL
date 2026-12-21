@@ -5014,11 +5014,10 @@ val _ = block (fn () =>
         val _ = check_sent input expected translation
         val _ = parse_script SmtLib_Parser.default_typecheck_options
           (String.concat query)
-        (* Nested CPC lambda binders are a separate parser case. Check the
-           actual solver input here without requesting a certificate. *)
+        (* Exercise the actual solver input without requesting a certificate. *)
         val solver = CVC.mk_CVC_fun label
           (fn _ => (CVC.arrays_exp query, query))
-          (fn arrays => " --quiet --sets-exp " ^
+          (fn arrays => " --quiet --fp-exp --sets-exp " ^
             CVC.arrays_exp_option arrays ^ "--lang smt ")
           (Lib.K CVC.is_sat_file)
       in
@@ -5060,6 +5059,62 @@ val _ = block (fn () =>
         valid_query ("Finite-only native collection application", raw,
           (asms, goal), asms)
       end)
+    val _ = run_test (fn () =>
+      let
+        val asms = native @
+          [``LET (p:(int -> num) -> bool) b``,
+           ``LET (q:(int -> num) -> bool) (f:int -> num)``]
+        val reason = "native collection passed to an ambiguously typed HOL function"
+      in
+        reject ("Mixed nonlexical LET strict", reason, raw, (asms, goal));
+        reject ("Mixed nonlexical LET permissive", reason, drop, (asms, goal))
+      end)
+    val _ = run_test (fn () =>
+      let
+        val asms = [finite_set, guard,
+          ``!k:int. smtfp_is_nan
+            (smtfp_intro (if FINITE (k INSERT s) then a else b) : (4,3) smtfp)``]
+      in
+        checked "Finite-only float dependency strict" raw_proof
+          (asms, goal) asms [guard];
+        checked "Finite-only float dependency permissive" drop_proof
+          (asms, goal) asms [guard]
+      end)
+    val _ = List.app (fn (label, conclusion, key) => run_test (fn () =>
+      let
+        val input = ([finite_set], conclusion)
+        val (translation, _) = raw input
+        val _ = if Redblackmap.peek (#tmdict translation, (key, 0)) <> NONE
+          then () else die "missing folded atomic image"
+      in
+        (* The solver input is the same as with the earlier whole-goal
+           finiteness rewrite. Exercise its sort and shared image key. *)
+        valid_query (label, raw, input, [finite_set])
+      end))
+      [("Finite float image equality",
+        ``!k:int. smtfp_is_nan
+          (smtfp_intro (if FINITE (k INSERT s) then a else b) : (4,3) smtfp) =
+          smtfp_is_nan (smtfp_intro (if T then a else b) : (4,3) smtfp)``,
+        ``smtfp_intro (if T then a else b) : (4,3) smtfp``),
+       ("Finite string image equality",
+        ``!k:int. str_inj (if FINITE (k INSERT s) then a else b) =
+          str_inj (if T then a else b)``,
+        ``str_inj (if T then a else b)``)]
+    val _ = run_test (fn () =>
+      let
+        val asms = [finite_set, guard,
+          ``!k:int. str_inj (if FINITE (k INSERT s) then a else b) = u``]
+      in
+        checked "Finite-only string dependency strict" raw_proof
+          (asms, goal) asms [guard];
+        checked "Finite-only string dependency permissive" drop_proof
+          (asms, goal) asms [guard]
+      end)
+    val _ = run_test (fn () => check_drop
+      ("Genuinely bound-dependent float image",
+       "non-atomic injected term depends on a bound variable", [finite_set, guard],
+       ``!k:int. smtfp_is_nan
+          (smtfp_intro (if k = 0 then a else b) : (4,3) smtfp)``))
     val set_cond = ``if FINITE (s:int -> bool) then (i:int) < j else p``
     val bag_cond = ``if FINITE_BAG (b:int -> num) then (i:int) < j else p``
     val array_member =

@@ -5125,7 +5125,7 @@ local
       (seal : 'terms * 'doc -> 'doc)
       (operations : 'term term_translation_operations)
       (store : ('term, 'bounds, 'terms, 'key, 'doc) carrier_term_store_operations)
-      translate translate_body regime apply_operator
+      normalize_image translate translate_body regime apply_operator
       (acc as (tydict, tmdict), (bounds, tm)) =
   let
     val {text = output_text, concat = output_concat,
@@ -6172,20 +6172,21 @@ local
     fun mentions_bound_variable t =
       List.exists (fn v => Option.isSome (bound_peek (bounds, v)))
         (carrier_free_vars t)
-    fun translate_injected_string acc =
-      case term_peek (tmdict, (ordinary_key (tm, 0))) of
+    fun translate_injected_string acc image =
+      case term_peek (tmdict, (ordinary_key (image, 0))) of
         SOME name => (acc, ([], output_text name))
       | NONE =>
         let
           val name = tm_prefix ^ Int.toString (term_count tmdict)
-          val tmdict = term_insert (tmdict, (ordinary_key (tm, 0)), name)
+          val tmdict = term_insert (tmdict, (ordinary_key (image, 0)), name)
           val declaration = output_term_declaration regime name [] "String"
         in
           ((tydict, tmdict), ([declaration], output_text name))
         end
     fun translate_injected_float acc =
       let
-        val float = carrier_dest_injected_float tm
+        val image = normalize_image tm
+        val float = carrier_dest_injected_float image
         val sort = metadata_smtfp_sort (carrier_type_of tm)
       in
         case bound_peek (bounds, float) of
@@ -6194,24 +6195,20 @@ local
               "injected float binder was not transferred"
         | NONE =>
           let
-            val depends_on_bound =
-              List.exists
-                (fn v => Option.isSome (bound_peek (bounds, v)))
-                (carrier_free_vars float)
             val _ =
-              if depends_on_bound then
+              if mentions_bound_variable float then
                 raise ERR "translate_injected_float"
                   "non-atomic injected term depends on a bound variable"
               else
                 ()
           in
-            case term_peek (tmdict, (ordinary_key (tm, 0))) of
+            case term_peek (tmdict, (ordinary_key (image, 0))) of
               SOME name => (acc, ([], output_text name))
             | NONE =>
               let
                 val name =
                   tm_prefix ^ Int.toString (term_count tmdict)
-                val tmdict = term_insert (tmdict, (ordinary_key (tm, 0)), name)
+                val tmdict = term_insert (tmdict, (ordinary_key (image, 0)), name)
                 val declaration =
                   output_term_declaration regime name [] sort
               in
@@ -6570,12 +6567,14 @@ local
        direction.  An image whose argument mentions a bound variable is
        left to the application case below, which emits str_inj as an
        uninterpreted function from the argument's sort to String. *)
-    (if carrier_is_injected_string tm andalso
-        not (mentions_bound_variable (carrier_dest_injected_string tm)) then
-       translate_injected_string acc
-       handle DispatchFailure e => raise (#commit_error operations) e
-     else
-       raise ERR "translate_term" "not an injected string")
+    (if carrier_is_injected_string tm then
+       let val image = normalize_image tm in
+         if not (mentions_bound_variable (carrier_dest_injected_string image))
+         then translate_injected_string acc image
+              handle DispatchFailure e => raise (#commit_error operations) e
+         else raise ERR "translate_term" "not a closed injected string"
+       end
+     else raise ERR "translate_term" "not an injected string")
     handle e as NestedTranslation _ => raise e
          | DispatchFailure _ =>
 
@@ -7035,24 +7034,24 @@ local
      remain in the incoming lexical region. The legacy continuation is
      identical at both kinds of recursive call. *)
   fun translate_term_step_with_scoped_output output seal operations store
-      translate regime apply_operator input =
+      normalize_image translate regime apply_operator input =
     translate_term_step_with_lexical_output output seal operations store
-      translate translate regime apply_operator input
+      normalize_image translate translate regime apply_operator input
 
   (* Generated definitions are global commands. A graph instance closes
      their expression references INSIDE their own quantified dependencies;
      unrelated definitions or enclosing lexical names must not escape.
      The string instance has no local reference graph to close. *)
-  fun translate_term_step_with_output output operations store translate
-      regime apply_operator input =
+  fun translate_term_step_with_output output operations store normalize_image
+      translate regime apply_operator input =
     translate_term_step_with_scoped_output output
-      (fn (_,document) => document) operations store translate
+      (fn (_,document) => document) operations store normalize_image translate
       regime apply_operator input
 
-  fun translate_term_step translate regime apply_operator input =
+  fun translate_term_step normalize_image translate regime apply_operator input =
     translate_term_step_with_output fragment_output_operations
-      term_translation_operations legacy_term_store_operations translate
-      regime apply_operator input
+      term_translation_operations legacy_term_store_operations normalize_image
+      translate regime apply_operator input
 
   (* Translation failures of the current goal, keyed by subterm and lexical
      bounds.  When an operand fails, every later rung that admits its
@@ -7092,7 +7091,7 @@ local
      application again, and expanding it again would repeat the body with
      fresh variables forever.  Report the failing operand instead, or else
      the repetition. *)
-  fun translate_term known_finite regime apply_operator
+  fun translate_term known_finite normalize_image regime apply_operator
       (input as (acc, (bounds, tm))) =
   if known_finite tm then (acc, ([], (#text fragment_output_operations) "true"))
   else let
@@ -7116,21 +7115,22 @@ local
       let val enclosing = !(current_eta_expansions ()) in
         if List.exists (fn t => Term.identical t tm) enclosing then
           (List.app (fn operand =>
-             ignore (translate_term known_finite regime apply_operator
-               (acc, (bounds, operand))))
+             ignore (translate_term known_finite normalize_image
+               regime apply_operator (acc, (bounds, operand))))
              (Lib.snd (boolSyntax.strip_comb tm));
            raise ERR "translate_term"
              "eta expansion of a partial application repeats")
         else
           (current_eta_expansions () := tm :: enclosing;
            Portable.finally (fn () => current_eta_expansions () := enclosing)
-             (fn () => translate_term known_finite regime apply_operator child) ())
+             (fn () => translate_term known_finite normalize_image
+               regime apply_operator child) ())
       end
     fun translate (child as (_, (_, child_tm))) =
       if is_eta_expansion_of tm child_tm then expand child
-      else translate_term known_finite regime apply_operator child
+      else translate_term known_finite normalize_image regime apply_operator child
   in
-    translate_term_step translate regime apply_operator input
+    translate_term_step normalize_image translate regime apply_operator input
     handle e as Feedback.HOL_ERR _ => remember e
          | e as NestedTranslation _ => remember e
   end
@@ -7469,8 +7469,10 @@ local
       not (Redblackset.isEmpty marked) andalso
       SmtLib_CollectionApplicationAnalysis.has_mixed_argument_with
         collection_operations Term.compare Lib.I
-        (fn head => not (List.exists (fn binder => same_const binder head)
-          [boolSyntax.let_tm, boolSyntax.universal, boolSyntax.existential]))
+        (fn (tm, head) =>
+          not ((same_const boolSyntax.let_tm head andalso
+                Lib.can dest_carrier_let tm) orelse
+               boolSyntax.is_forall tm orelse boolSyntax.is_exists tm))
         member (subterms ())
     (* dropping, cvc5's refusal of a bound function over a collection is
        about the conclusion only; an assumption with one is left out *)
@@ -7544,6 +7546,45 @@ local
              finite_bag_term finite_bags collection)
           end
         end
+    (* Opaque injected strings and floats are declared by their whole image.
+       Fold proved FINITE leaves inside these atomic keys too, so an otherwise
+       independent image is not keyed by a quantified variable. Do not apply
+       this rewriting to terms translated as collections or applications. *)
+    val normalize_image =
+      if not native_finiteness then Lib.I
+      else
+        let
+          val images = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = 4093}
+          fun fold_image tm =
+            case SmtPointerTable.lookup images tm of
+              SOME result => result
+            | NONE =>
+                let val result = fold tm
+                    val _ = SmtPointerTable.insert images tm result
+                in result end
+          and fold tm =
+            if known_finite tm then boolSyntax.T
+            else if Term.is_comb tm then
+              let
+                val (rator, rand) = Term.dest_comb tm
+                val rator' = fold_image rator
+                val rand' = fold_image rand
+              in
+                if Portable.pointer_eq (rator,rator') andalso
+                   Portable.pointer_eq (rand,rand') then tm
+                else Term.mk_comb (rator',rand')
+              end
+            else if Term.is_abs tm then
+              let val (var, body) = Term.dest_abs tm
+                  val body' = fold_image body
+              in
+                if Portable.pointer_eq (body,body') then tm
+                else Term.mk_abs (var,body')
+              end
+            else tm
+        in fold_image end
     val pairs = List.filter (fn (_, tm) =>
       not (backend = CVC5NativeSet andalso
            Option.isSome (finite_set_hypothesis tm)) andalso
@@ -7603,9 +7644,8 @@ local
         other_applications (t :: sent_assumptions checked)
       else
         if native_finiteness then
-          List.concat (List.map (Library.subterms_pruned
-            known_finite (fn tm => [Term.body tm]))
-            (t :: sent_assumptions checked))
+          List.concat (List.map (Library.maximal_applications_pruned
+            known_finite) (t :: sent_assumptions checked))
         else if List.exists Lib.fst checked then
           query_subterms (t :: sent_assumptions checked)
         else subterms)
@@ -7624,7 +7664,8 @@ local
     fun translate (acc, tm) =
       let
         val (acc, (declarations, expression)) =
-          translate_term known_finite regime apply_operator (acc, (bounds, tm))
+          translate_term known_finite normalize_image regime apply_operator
+            (acc, (bounds, tm))
       in
         (* Keep each declaration and assertion in its original query chunk. *)
         (acc, (List.map render_output declarations, render_output expression))

@@ -19,7 +19,7 @@ sig
   val computed_applications_with : 'term operations -> ('term -> bool) ->
     'term list -> ('term * int * 'term) list
   val has_mixed_argument_with : 'term operations -> ('key * 'key -> order) ->
-    ('term -> 'key) -> ('term -> bool) -> ('term -> bool) ->
+    ('term -> 'key) -> ('term * 'term -> bool) -> ('term -> bool) ->
     'term list -> bool
   val has_bound_application_with : 'term operations ->
     {check_marked_results : bool} -> ('term -> bool) -> 'term list -> bool

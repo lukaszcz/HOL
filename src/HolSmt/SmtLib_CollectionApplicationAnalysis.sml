@@ -68,7 +68,8 @@ struct
               (_,[]) => scan_terms rest
             | (function,arguments) =>
                 if ((#is_variable operations) function orelse
-                    (#is_constant operations) function) andalso shares function then
+                    (#is_constant operations) function) andalso
+                   shares (subterm, function) then
                   scan_arguments (observe function) 0 arguments rest
                 else scan_terms rest
     in
