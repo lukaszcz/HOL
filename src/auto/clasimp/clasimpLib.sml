@@ -4231,11 +4231,13 @@ end
 datatype instance_use = ClosingInstances | CommutedInstances
 
 (* Whether commuting the instances' redexes makes a conclusion atom of
-   the goal meet an atom of one of its assumptions that it did not meet
-   as written: unify with it, the variables either one quantifies or the
-   search has yet to choose taken as unknowns.  Or whether it makes an
-   atom an equation of a term with itself, which settles it.  This reads
-   the terms only; it simplifies nothing. *)
+   the goal meet its context where it did not as written: unify with an
+   atom an assumption states, or with the conclusion of an implication an
+   assumption states whose premises, so instantiated, unify with atoms
+   assumptions state.  The variables an atom quantifies and those the
+   search has yet to choose are the unknowns.  Or whether it makes an atom
+   an equation of a term with itself, which settles it.  This reads the
+   terms only; it simplifies nothing. *)
 fun commuting_meets instances (assumptions, conclusion) =
   let
     (* Two facts can give the same instance. *)
@@ -4250,53 +4252,83 @@ fun commuting_meets instances (assumptions, conclusion) =
     fun connected tm =
       SOME (boolSyntax.dest_conj tm)
       handle HOL_ERR _ =>
-        (SOME (boolSyntax.dest_disj tm)
-         handle HOL_ERR _ =>
-           (SOME (boolSyntax.dest_imp_only tm) handle HOL_ERR _ => NONE))
-    fun atoms bound tm =
+        (SOME (boolSyntax.dest_disj tm) handle HOL_ERR _ => NONE)
+    (* The atoms of [tm] with the premises they are stated under. *)
+    fun atoms bound premises tm =
       case Lib.total boolSyntax.dest_forall tm of
-          SOME (v, body) => atoms (v :: bound) body
+          SOME (v, body) => atoms (v :: bound) premises body
         | NONE =>
           case Lib.total boolSyntax.dest_exists tm of
-              SOME (v, body) => atoms (v :: bound) body
+              SOME (v, body) => atoms (v :: bound) premises body
             | NONE =>
               case Lib.total boolSyntax.dest_neg tm of
-                  SOME body => atoms bound body
+                  SOME body => atoms bound premises body
                 | NONE =>
                   case connected tm of
                       SOME (left, right) =>
-                        atoms bound left @ atoms bound right
+                        atoms bound premises left @
+                        atoms bound premises right
                     | NONE =>
-                        let
-                          val fresh = map (genvar o type_of) bound
-                          val metas =
-                            List.filter clasetMeta.is_meta (free_vars tm)
-                        in
-                          [(fresh @ metas,
-                            Term.subst (ListPair.map op|-> (bound, fresh)) tm)]
-                        end
-    fun meet ((unknowns, left), (unknowns', right)) =
-      Lib.can
-        (Unify.simp_unify_terms
-           (op_set_diff aconv (free_varsl [left, right])
-              (unknowns @ unknowns'))
-           left)
-        right
-    val goal_atoms = atoms [] conclusion
-    val context_atoms = List.concat (map (atoms []) assumptions)
-    fun commuted (unknowns, atom) = (unknowns, commute atom)
-    fun settled (_, atom) =
+                      case Lib.total boolSyntax.dest_imp_only tm of
+                          SOME (antecedent, consequent) =>
+                            atoms bound
+                              (boolSyntax.strip_conj antecedent @ premises)
+                              consequent
+                        | NONE =>
+                            let
+                              val fresh = map (genvar o type_of) bound
+                              val rename =
+                                Term.subst (ListPair.map op|-> (bound, fresh))
+                              val metas =
+                                List.filter clasetMeta.is_meta
+                                  (free_varsl (tm :: premises))
+                            in
+                              [{unknowns = fresh @ metas, atom = rename tm,
+                                premises = map rename premises}]
+                            end
+    fun unifier unknowns left right =
+      SOME (Unify.simp_unify_terms
+              (op_set_diff aconv (free_varsl [left, right]) unknowns)
+              left right)
+      handle HOL_ERR _ => NONE
+    fun instantiate env tm =
+      let val tm' = Term.subst env tm
+      in if aconv tm tm' then tm else instantiate env tm' end
+    fun meet facts commute_all goal_atom {unknowns, atom, premises} =
+      let
+        val {unknowns = goal_unknowns, atom = goal_term, ...} = goal_atom
+        val all_unknowns = goal_unknowns @ unknowns
+      in
+        case unifier all_unknowns (commute_all goal_term)
+               (commute_all atom) of
+            NONE => false
+          | SOME env =>
+              List.all
+                (fn premise =>
+                   List.exists
+                     (fn {unknowns = fact_unknowns, atom = fact, ...} =>
+                        Option.isSome
+                          (unifier (all_unknowns @ fact_unknowns)
+                             (instantiate env (commute_all premise))
+                             (commute_all fact)))
+                     facts)
+                premises
+      end
+    val goal_atoms = atoms [] [] conclusion
+    val context_atoms = List.concat (map (atoms [] []) assumptions)
+    val facts = List.filter (null o #premises) context_atoms
+    fun settled {atom, ...} =
       case Lib.total boolSyntax.dest_eq (commute atom) of
           SOME (left, right) => aconv left right
         | NONE => false
   in
-    List.exists settled (goal_atoms @ context_atoms) orelse
+    List.exists settled (goal_atoms @ facts) orelse
     List.exists
       (fn goal_atom =>
          List.exists
            (fn context_atom =>
-              meet (commuted goal_atom, commuted context_atom) andalso
-              not (meet (goal_atom, context_atom)))
+              meet facts commute goal_atom context_atom andalso
+              not (meet facts I goal_atom context_atom))
            context_atoms)
       goal_atoms
   end
