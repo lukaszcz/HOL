@@ -561,10 +561,13 @@ fun compute_canonical_data checkpoint fixed is_elim theorem =
     {outer = outer, hol_conclusion = #concl form,
      premises = premises, conclusion = conclusion,
      cells =
-       Portable.HOLSusp.delay
-         (fn () =>
-            {terms = map cell outer,
-             types = Redblackmap.listItems (!type_map)})}
+       let
+         val cells =
+           {terms = map cell outer,
+            types = Redblackmap.listItems (!type_map)}
+       in
+         Portable.HOLSusp.delay (fn () => cells)
+       end}
   end
 
 (* The HOL side of a rule's conversion -- the canonical form, the
@@ -1585,19 +1588,18 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
                 else appendMeasured checkpoint early_rules late_rules
               end
           val _ = checkpoint ()
+          (* The converted rules are the templates, and the search gets a
+             copy, as on every later acquisition: the search assigns only
+             copies, so a template holds nothing of a branch alive.  This
+             first copy keeps the templates' Skolem names, which no other
+             rule holds yet. *)
           val templates =
             if not measured andalso null rules then empty_templates
             else
-              let
-                val copies =
-                  copyRulesWith checkpoint measured cache vars formula false
-                    CopyAll rules
-                val copy_plan =
-                  if measured then unshared_templates
-                  else Portable.HOLSusp.delay (fn () => plan_copies copies)
-              in
-                {rules = copies, copy_plan = copy_plan}
-              end
+              {rules = rules,
+               copy_plan =
+                 if measured then unshared_templates
+                 else Portable.HOLSusp.delay (fn () => plan_copies rules)}
           (* The primary key is stable across variable assignments.  A
              formula no rule applies to is kept apart, so the literals a
              branch accumulates do not fill the buckets every lookup
@@ -1609,7 +1611,8 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
               else ()
             else insert_entry cache primary safe vars formula templates
         in
-          rules
+          copyRulesWith checkpoint measured cache vars formula false CopyAll
+            rules
         end
 
 fun acquireRulesWith (monitor as {checkpoint, ...} : monitor) measured
