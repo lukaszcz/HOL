@@ -1990,6 +1990,49 @@ fun used_as_value reads_as_membership variable =
     walk
   end
 
+(* The left-hand sides, sets or functions other than a bare variable, of
+   the supplied rewrites' equations, conjunct by conjunct and under their
+   conditions.  Such a rewrite states a side of an equation it matches
+   once the side's beta-redexes are reduced: [ran_distinct] states
+   [ran (map_of xs) = set (map snd xs)] of the map, not of its members.
+   Isabelle's simp rewrites the side there, so the equation is left at
+   the function level for the method's own simplifier to meet. *)
+fun side_patterns rewrites =
+  let
+    fun pattern reading =
+      let
+        val (_, statement) = boolSyntax.strip_imp_only (Thm.concl reading)
+      in
+        if boolSyntax.is_eq statement then
+          let val pattern = boolSyntax.lhs statement
+          in
+            if not (Term.is_var pattern) andalso
+               Lib.can Type.dom_rng (Term.type_of pattern)
+            then SOME pattern
+            else NONE
+          end
+        else NONE
+      end
+  in
+    List.mapPartial pattern
+      (List.concat (map (Drule.CONJUNCTS o Drule.SPEC_ALL) rewrites))
+  end
+
+fun states_a_side [] _ = false
+  | states_a_side patterns term =
+      boolSyntax.is_eq term andalso
+      let
+        fun reduced side =
+          boolSyntax.rhs
+            (Thm.concl (Conv.QCONV (Conv.REDEPTH_CONV Thm.BETA_CONV) side))
+        val (left, right) = boolSyntax.dest_eq term
+        val sides = [reduced left, reduced right]
+      in
+        List.exists
+          (fn pattern => List.exists (Lib.can (Term.match_term pattern)) sides)
+          patterns
+      end
+
 fun set_equality_pass simpset rewrites =
   let
     (* What the invocation states on membership comes from both its
@@ -1999,6 +2042,7 @@ fun set_equality_pass simpset rewrites =
       if null rewrites then simpset
       else simpLib.++ (simpset, simpLib.rewrites rewrites)
     val reads_as_membership = clasimpLib.reads_as_membership stated
+    val patterns = side_patterns rewrites
     (* An emptiness claim is the simpset's to read: SET_EQ_EMPTY_AUTO
        reads it once the set is normal, as Isabelle's innermost-first
        simp offers Collect_empty_eq only a normal set.  Read here first,
@@ -2012,6 +2056,8 @@ fun set_equality_pass simpset rewrites =
     fun take_to_membership term =
       if clasimpLib.reads_as_supplied rewrites term then
         raise ERR "set_equality_pass" "a supplied rewrite reads the equation"
+      else if states_a_side patterns term then
+        raise ERR "set_equality_pass" "a supplied rewrite states a side"
       else if emptiness term then
         raise ERR "set_equality_pass" "the simpset reads an emptiness claim"
       else if reads_as_membership term then hurdUtils.SET_EQ_CONV term

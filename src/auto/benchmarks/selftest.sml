@@ -1914,6 +1914,25 @@ val _ =
            (benchLib.run_goal (Time.fromSeconds 10) (#recipe goal) goal)
        end)
 
+(* A supplied rewrite stating a side of a set equation leaves the
+   equation whole, for the method's simplifier to rewrite that side as
+   Isabelle's simp does.  map_L776's [ran_distinct] states the range of
+   a map; taken member by member, no rule settles the range's members.
+   Its [simp] proof, run as [auto], proves it as [clarsimp] does. *)
+val _ =
+  check
+    ("auto leaves a set equation whole when a rewrite states a side",
+     fn () =>
+       let
+         val goal = goal_named "map_L776_ran_map_of_zip" benchListMap.goals
+         val recipe =
+           benchLib.Invoke
+             (benchLib.Auto, benchLib.recipe_arguments (#recipe goal))
+       in
+         benchLib.outcome_solved
+           (benchLib.run_goal (Time.fromSeconds 10) recipe goal)
+       end)
+
 (* A class premise is the goal's sort: no simp rewrites it away from
    the rules after it.  list_L6029's [auto] simplifies, and then its
    classical steps need [WeakLinearOrder le] for the ambient ordering
