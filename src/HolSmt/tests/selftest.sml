@@ -3210,6 +3210,7 @@ val _ = List.app (fn (solvers, goal) =>
 val _ = new_constant ("smt_range_num", ``:num -> num``)
 val _ = new_constant ("smt_range_peer", ``:num -> num``)
 val _ = new_constant ("smt_range_int", ``:int -> num``)
+val _ = new_constant ("smt_range_cast_user", ``:(num -> int) -> int``)
 
 local
   fun introduce tac = Tactical.THEN
@@ -3218,8 +3219,10 @@ local
   fun introduced (name, configured, tac) =
     (name, configured, introduce tac)
   val opaque = ``!n:num. !k:int. k = 1 + &(smt_range_num n) ==> 0 < k``
+  val bare_cast = ``smt_range_cast_user integer$int_of_num =
+      &(smt_range_num 0) ==> 0 <= smt_range_cast_user integer$int_of_num``
   val goals =
-    [opaque,
+    [opaque, bare_cast,
      ``!n m:num. m <= m + smt_range_num n``,
      ``smt_range_num = smt_range_peer ==> !n:num.
        (0:int) < 1 + &(smt_range_num n)``,
@@ -3244,6 +3247,15 @@ in
   val _ = List.app (fn goal => block (fn () =>
     List.app (fn solver => proves (introduced solver) ([], goal)) [z3, cvc]))
     goals
+  val _ = block (fn () =>
+    let
+      val ((asms, _), _) = SolverSpec.simplify
+        (introduce (SmtLib.CVC_SIMP_TAC true)) ([], bare_cast)
+    in
+      if List.exists (Term.aconv (Thm.concl integerTheory.INT_POS)) asms
+      then testutils.OK ()
+      else die "Missing universal range fact for unapplied natural cast"
+    end)
   val _ = block (fn () => List.app run_oracle [z3o, cvco])
   val _ = block (fn () => List.app run_disabled [z3, cvc])
 end
