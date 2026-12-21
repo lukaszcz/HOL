@@ -589,12 +589,13 @@ struct
      engine's unifier meets the two by unfolding a membership that faces an
      application, and so does this one.  It does so only where the set and
      the application have the same rigid head, the one case where the
-     unfolded membership can unify with it, and comparing the terms as they
-     stand has to fail: every unifier found before is found the same way.
-     A set that is an unassigned variable has no head to meet: [?x IN ?S]
-     would meet any application, [?S] taking its function whatever its
-     type, as [~A] gives [?S := $~] whatever [?x] ranges over, and the
-     replay could only reject the proof. *)
+     unfolded membership can unify with it, and only once comparing the
+     terms as they stand has failed, so every unifier found before is found
+     the same way.  The terms as they stand can unify only where that head
+     is membership itself.  A set that is an unassigned variable has no
+     head to meet: [?x IN ?S] would meet any application, [?S] taking its
+     function whatever its type, as [~A] gives [?S := $~] whatever [?x]
+     ranges over, and the replay could only reject the proof. *)
   fun membership_parts ((head $ item) $ set) =
         if membership head then SOME (item, set) else NONE
     | membership_parts _ = NONE
@@ -643,7 +644,9 @@ struct
              | (Abs (_, t'), Abs (_, u')) => might (t', u')
              | (f $ t', g $ u') =>
                  (case crossing (nt, nu) of
-                      SOME crossed => might crossed
+                      SOME crossed =>
+                        (might (f, g) andalso might (t', u')) orelse
+                        might crossed
                     | NONE =>
                         flexible_set nt orelse flexible_set nu orelse
                         (might (f, g) andalso might (t', u')))
@@ -694,18 +697,35 @@ struct
          clearTo cleanup_state cleanup_mark)
       checkpoint state mark
 
+  (* Undo the assignments made since [mark] and since [locals]: those to
+     trailed variables and those to the local [vars], which the trail does
+     not record. *)
+  fun undoSince state (mark, locals) local_bound =
+    let
+      fun undo [] = []
+        | undo (bound as v :: vs) =
+            if Portable.pointer_eq (bound, locals) then bound
+            else (v := NONE; undo vs)
+    in
+      clearTo state mark;
+      local_bound := undo (!local_bound)
+    end
+
   fun unify state (vars, left, right) =
     let
       val State {ntrail, trail} = state
       val mark = !ntrail
+      val local_bound = ref []
+      fun bind_local v other =
+        (v := SOME other; local_bound := v :: !local_bound)
 
       fun update (term as Var v, other) =
             if aconv (term, other) then true
             else if varOccur v other then false
-            else if mem_var (v, vars) then (v := SOME other; true)
+            else if mem_var (v, vars) then (bind_local v other; true)
             else if is_Var other andalso
                     mem_var (dest_Var other, vars)
-            then (dest_Var other := SOME term; true)
+            then (bind_local (dest_Var other) term; true)
             else
               (v := SOME other;
                trail := v :: !trail;
@@ -725,8 +745,14 @@ struct
            | (Abs (_, t'), Abs (_, u')) => unifyAux (t', u')
            | (nt as f $ t', nu as g $ u') =>
                (case crossing (nt, nu) of
-                    SOME crossed => unifyAux crossed
-                  | NONE => unifyAux (f, g) andalso unifyAux (t', u'))
+                    NONE => unifyAux (f, g) andalso unifyAux (t', u')
+                  | SOME crossed =>
+                      let val saved = (!ntrail, !local_bound)
+                      in
+                        (unifyAux (f, g) andalso unifyAux (t', u')) orelse
+                        (undoSince state saved local_bound;
+                         unifyAux crossed)
+                      end)
            | (nt, nu) => aconv (nt, nu))
 
       and unifysAux ([], []) = true
@@ -741,6 +767,9 @@ struct
     let
       val State {ntrail, trail} = state
       val mark = !ntrail
+      val local_bound = ref []
+      fun bind_local v other =
+        (v := SOME other; local_bound := v :: !local_bound)
 
       val weak = wkNormMeasured checkpoint
 
@@ -753,10 +782,10 @@ struct
             (checkpoint ();
              if aconvMeasured checkpoint (term, other) then ()
              else if occurs v other then raise UNIFY
-             else if member_var v vars then v := SOME other
+             else if member_var v vars then bind_local v other
              else if is_Var other andalso
                      member_var (dest_Var other) vars
-             then dest_Var other := SOME term
+             then bind_local (dest_Var other) term
              else
                (v := SOME other;
                 trail := v :: !trail;
@@ -775,8 +804,15 @@ struct
             | (Abs (_, t'), Abs (_, u')) => unifyAux true (t', u')
             | (nt as f $ t', nu as g $ u') =>
                 (case crossing (nt, nu) of
-                     SOME crossed => unifyAux true crossed
-                   | NONE => (unifyAux true (f, g); unifyAux true (t', u')))
+                     NONE => (unifyAux true (f, g); unifyAux true (t', u'))
+                   | SOME crossed =>
+                       let val saved = (!ntrail, !local_bound)
+                       in
+                         (unifyAux true (f, g); unifyAux true (t', u'))
+                         handle UNIFY =>
+                           (undoSince state saved local_bound;
+                            unifyAux true crossed)
+                       end)
             | (nt, nu) =>
                 if aconvMeasured checkpoint (nt, nu) then ()
                 else raise UNIFY
