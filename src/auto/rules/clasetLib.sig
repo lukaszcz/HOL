@@ -72,6 +72,11 @@ sig
      Classical replay checks the hypotheses and chooses the matching variant
      among the plain, swapped, and duplicated forms. *)
   val rules_for_derived_concl : claset -> term -> aesop_rule list
+  (* A plain or swapped rule of the claset with its premises in the
+     order its declaration states them ([clasetRules.stated_rule]); any
+     other theorem as it is.  The tableau attempts a postponed premise where
+     it is stated, against the branch, before reflexivity. *)
+  val stated_rule : claset -> thm -> thm
   (* Every declaration of the claset, in canonical declaration order. *)
   val rules_of : claset -> (rulespec * (string * thm)) list
   (* The claset's Norm declarations: [rules_of] filtered by kind,

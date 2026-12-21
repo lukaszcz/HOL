@@ -585,6 +585,26 @@ fun rule_of_decl ({spec, name, orig, info, ...} : decl) : aesop_rule =
 fun rules_for_derived_concl (CS {decls, ...}) conclusion =
   map rule_of_decl (decls_for_derived_concl decls conclusion)
 
+fun stated_rule cs theorem =
+  let
+    fun plain ({info = {rl, ...}, ...} : aesop_rule) =
+      Portable.pointer_eq (#1 rl, theorem)
+    fun swapped ({info = {rl, ...}, ...} : aesop_rule) =
+      case #2 rl of
+          SOME form => Portable.pointer_eq (form, theorem)
+        | NONE => false
+    val rules = rules_for_derived_concl cs (concl theorem)
+    fun stated ({spec, thm, ...} : aesop_rule) =
+      clasetRules.stated_rule spec thm
+  in
+    case List.find (fn rule => plain rule orelse swapped rule) rules of
+        SOME (rule as {info = {postponed = _ :: _, ...}, ...}) =>
+          if plain rule then stated rule
+          else Option.getOpt (clasetRules.SWAP_INTRO_RULE (stated rule),
+                              theorem)
+      | _ => theorem
+  end
+
 (* The name/theorem view of a retrieved declaration: what a caller that has
    no use for the canonicalisation sees, in the [rules_of] shape. *)
 fun rules_of (CS {decls, ...}) =

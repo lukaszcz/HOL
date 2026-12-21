@@ -1304,7 +1304,12 @@ end
    premises closed by reflexivity: one assumption names [y], [z] and [w]
    here, and naming them from the three facts each for [peP], [peR] and
    [peS] first spends FORCE's budget.  Isabelle's force proves both
-   forms. *)
+   forms.  The tableau takes the premises in the stated order too, so
+   blast proves [peC a] in five rule applications, from three facts
+   each or twenty, and auto, which tries the tableau first, proves it
+   from twenty each in a fraction of a second; with the equation last
+   blast took 41 applications from three and 8,422 from twenty, and
+   auto 3 s of CPU time. *)
 local
   val _ = new_constant ("peP", ``:num -> bool``)
   val _ = new_constant ("peR", ``:num -> bool``)
@@ -1328,11 +1333,10 @@ local
   val dest = proved
     ``!x y z w. peM x ==> peK x x x = peK y z w ==> peP y ==> peR z ==>
                 peS w ==> peD x`` d
-  val n = 3
   fun fact name offset i =
     mk_comb (mk_const (name, ``:num -> bool``),
              numSyntax.term_of_int (i + offset))
-  val facts =
+  fun facts n =
     List.concat (List.tabulate (n, fn i =>
       [fact "peP" 0 i, fact "peR" 100 i, fact "peS" 200 i])) @
     [boolSyntax.mk_eq (``peK a a a``,
@@ -1341,13 +1345,46 @@ local
   fun proves rule goal =
     null (residual (clasimpLib.FORCE_TAC [rule]) goal)
     handle HOL_ERR _ => false
+  val cs =
+    clasetLib.add_rule {kind = clasetRules.Intro, safe = false, prio = NONE}
+      ("peC_intro", intro) clasetLib.empty_cs
+  fun blasts n =
+    let
+      val budget =
+        searchBudget.create
+          {candidates = NONE, applications = SOME 20, normalization = NONE}
+    in
+      case tableauLib.CS_BLAST_DEPTH_RESUMABLE budget cs 1
+             (facts n, ``peC a``) (Context.snapshot ()) of
+          blastSearch.BudgetFinished {result = SOME ([], _), ...} => true
+        | _ => false
+    end
+  fun auto_proves_quickly n =
+    let
+      val timer = Timer.startCPUTimer ()
+      val proved =
+        null (residual (clasimpLib.AUTO_TAC [clasetLib.Intro intro])
+                (facts n, ``peC a``))
+        handle HOL_ERR _ => false
+    in
+      proved andalso
+      Time.< (#usr (Timer.checkCPUTimer timer), Time.fromReal 1.0)
+    end
 in
 val _ =
   check
     ("an equation premise is first attempted against the assumptions",
      fn () =>
-       proves (clasetLib.Intro intro) (facts, ``peC a``) andalso
-       proves (clasetLib.Dest dest) (``peM a`` :: facts, ``peD a``))
+       proves (clasetLib.Intro intro) (facts 3, ``peC a``) andalso
+       proves (clasetLib.Dest dest) (``peM a`` :: facts 3, ``peD a``))
+val _ =
+  check
+    ("blast attempts an equation premise where it is stated",
+     fn () => blasts 3 andalso blasts 20)
+val _ =
+  check
+    ("auto attempts an equation premise where it is stated",
+     fn () => auto_proves_quickly 3 andalso auto_proves_quickly 20)
 end
 
 (* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes

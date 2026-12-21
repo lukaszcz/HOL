@@ -82,6 +82,10 @@ sig
   val PERMUTE_PREMISES_RULE : rulekind -> int list -> thm -> thm
 
   val ext_info : rulespec -> thm -> info
+  (* [stated_rule spec th] is the plain rule of [ext_info spec th] with
+     the premises in the order [th] states them, which a postponed
+     premise leaves. *)
+  val stated_rule : rulespec -> thm -> thm
 
   datatype safe_class = Safe0 | SafeP
   val subgoals_of_form : bool -> canonical -> int

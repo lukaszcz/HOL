@@ -644,6 +644,14 @@ fun bound_first kind th =
         (PERMUTE_PREMISES_RULE kind order th, moved)
     | _ => (th, [])
 
+(* The form a search applies a rule in: an elimination made classical,
+   a destruction made an elimination first. *)
+fun applied_form kind th =
+  case kind of
+      Intro => th
+    | Dest => CLASSICAL_RULE (MAKE_ELIM_RULE th)
+    | _ => CLASSICAL_RULE th
+
 fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
   let
     val (th', postponed) = bound_first kind stated
@@ -656,13 +664,7 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
       in
         if is_imp_only body then () else illformed_rule "ext_info" kind
       end
-    fun elim_rule () =
-      let
-        val _ = check_premises ()
-        val elim = if kind = Dest then MAKE_ELIM_RULE th' else th'
-      in
-        CLASSICAL_RULE elim
-      end
+    fun elim_rule () = (check_premises (); applied_form kind th')
     fun intro_info () =
       let
         val rl = (th', SWAP_INTRO_RULE th')
@@ -713,6 +715,9 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
 
 fun ext_info spec th =
   ext_info_of_canonical spec (declared_rule_of spec th)
+
+fun stated_rule (spec as {kind, ...} : rulespec) th =
+  applied_form kind (declared_rule_of spec th)
 
 datatype safe_class = Safe0 | SafeP
 

@@ -1657,8 +1657,13 @@ fun report_once (cache as Cache {reported, ...}) theorem fault =
         report_fault cache theorem fault)
 
 (* [taken] counts the templates a cache's acquisitions take, made or
-   found. *)
-fun ruleTemplate checkpoint cache
+   found.  A template is made of the rule with its premises in the order
+   its declaration states them ([clasetLib.stated_rule]): the claset
+   postpones an equation premise that reflexivity closes for the
+   classical search, which also attempts it in place, and the tableau
+   attempts it where stated, against the branch before reflexivity, as
+   Isabelle's blast does. *)
+fun ruleTemplate checkpoint cache claset
       ({weight, index} : clasetRules.tag, (is_elim, theorem)) =
   let
     val _ = countTaken cache
@@ -1668,16 +1673,17 @@ fun ruleTemplate checkpoint cache
           SOME known => known
         | NONE => []
     fun same (stated, _) = Portable.pointer_eq (stated, theorem)
+    fun convert () =
+      convertTemplate checkpoint cache is_elim
+        (clasetLib.stated_rule claset theorem)
     val converted =
-      if not (List.null (Thm.hyp theorem)) then
-        convertTemplate checkpoint cache is_elim theorem
+      if not (List.null (Thm.hyp theorem)) then convert ()
       else
         case List.find same known of
             SOME (_, converted) => converted
           | NONE =>
               let
-                val converted =
-                  convertTemplate checkpoint cache is_elim theorem
+                val converted = convert ()
               in
                 rule_templates :=
                   Redblackmap.insert
@@ -1709,7 +1715,8 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
               appMeasured checkpoint (fn _ => candidate ()) tagged
             else ()
           fun convert item =
-            (checkpoint (); conversion (); ruleTemplate checkpoint cache item)
+            (checkpoint (); conversion ();
+             ruleTemplate checkpoint cache claset item)
           fun pseudo () =
             if safe then
               map template (pseudoRulesMeasured checkpoint cache formula)
