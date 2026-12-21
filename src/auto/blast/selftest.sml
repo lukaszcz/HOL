@@ -70,6 +70,29 @@ fun reconstructed_search ctxt cs depth goal =
            SOME result => (proof, result)
          | NONE => raise blastSearch.PROOF_FAILED)
 
+(* Every rule an acquisition offers, each converted and copied. *)
+fun all_rules ({rules, copy} : blastRule.offer) =
+  let
+    fun walk items =
+      case seq.cases items of
+          NONE => []
+        | SOME (template, rest) => copy template :: walk rest
+  in
+    walk rules
+  end
+
+fun safe_rules cache claset vars formula =
+  all_rules (blastRule.safeRules cache claset vars formula)
+
+fun unsafe_rules cache claset vars formula =
+  all_rules (blastRule.unsafeRules cache claset vars formula)
+
+fun safe_rules_measured monitor cache claset vars formula =
+  all_rules (blastRule.safeRulesMeasured monitor cache claset vars formula)
+
+fun unsafe_rules_measured monitor cache claset vars formula =
+  all_rules (blastRule.unsafeRulesMeasured monitor cache claset vars formula)
+
 fun test (name, check) =
   (tprint name;
    if check () then OK () else die "failed")
@@ -936,8 +959,8 @@ val _ =
            mkGoal
              (blastRule.fromGoalTerm
                 (mk_forall (x, mk_comb (pred, x))))
-         val imp_rules = blastRule.safeRules cache claset [] imp_formula
-         val all_rules = blastRule.safeRules cache claset [] all_formula
+         val imp_rules = safe_rules cache claset [] imp_formula
+         val all_rules = safe_rules cache claset [] all_formula
        in
          case (imp_rules, all_rules) of
              ([imp_rule], [all_rule]) =>
@@ -993,9 +1016,9 @@ val _ =
          val negated = Const ({Thy = "bool", Name = "~"}, []) $ variable
          val claset = clasetLib.the_claset ()
        in
-         null (blastRule.safeRules cache claset [] variable) andalso
-         null (blastRule.unsafeRules cache claset [] variable) andalso
-         null (blastRule.safeRules cache claset [] negated) andalso
+         null (safe_rules cache claset [] variable) andalso
+         null (unsafe_rules cache claset [] variable) andalso
+         null (safe_rules cache claset [] negated) andalso
          blastRule.conversionCount cache = 0
        end)
 
@@ -1083,7 +1106,7 @@ val _ =
          val formula =
            mkGoal (blastRule.fromGoalTerm (mk_imp (p, p)))
          val rules =
-           blastRule.safeRules (blastRule.newCache traceUtil.silent) claset []
+           safe_rules (blastRule.newCache traceUtil.silent) claset []
              formula
        in
          case rules of
@@ -1108,7 +1131,7 @@ val _ =
                 (mk_conj (mk_var ("p", bool), mk_var ("q", bool))))
          val initial_count = blastRule.conversionCount cache
          val first =
-           blastRule.safeRules cache claset [] formula
+           safe_rules cache claset [] formula
          val after_first = blastRule.conversionCount cache
          val (first_rule, first_vars) =
            case first of
@@ -1120,7 +1143,7 @@ val _ =
          val contaminated =
            List.exists (fn variable => not (unassigned variable))
              first_vars
-         val second = blastRule.safeRules cache claset [] formula
+         val second = safe_rules cache claset [] formula
          val after_second = blastRule.conversionCount cache
          val second_vars =
            case second of
@@ -1187,11 +1210,11 @@ val _ =
            add_sintros [("cache_specializing", specializing)]
              clasetLib.empty_cs
          val first =
-           case blastRule.safeRules cache claset [branch] formula of
+           case safe_rules cache claset [branch] formula of
                [rule] => rule
              | _ => raise Fail "expected one specializing rule"
          val second =
-           case blastRule.safeRules cache claset [branch] formula of
+           case safe_rules cache claset [branch] formula of
                [rule] => rule
              | _ => raise Fail "expected cached specializing rule"
          val first_locals =
@@ -1244,7 +1267,7 @@ val _ =
                else raise Fail "cached Skolem lost its branch dependency"
            | skolem_name _ = raise Fail "expected a Skolem argument"
          fun names () =
-           case blastRule.safeRules cache cs [branch] formula of
+           case safe_rules cache cs [branch] formula of
                [{premises = [[goal]], ...}] =>
                  map skolem_name
                    (#2 (blastTerm.strip_comb (blastTerm.rand goal)))
@@ -1278,7 +1301,7 @@ val _ =
                 (mk_conj (mk_var ("p", bool), mk_var ("q", bool))))
          val claset = clasetLib.the_claset ()
          val first_rule =
-           case blastRule.safeRules first_cache claset [] formula of
+           case safe_rules first_cache claset [] formula of
                rule :: _ => rule
              | [] => raise Fail "no first-session conjunction rule"
          val first_vars = rule_vars first_rule
@@ -1286,7 +1309,7 @@ val _ =
            unify (newState ())
              (first_vars, #pattern first_rule, formula)
          val second_rule =
-           case blastRule.safeRules second_cache claset [] formula of
+           case safe_rules second_cache claset [] formula of
                rule :: _ => rule
              | [] => raise Fail "no second-session conjunction rule"
          val second_vars = rule_vars second_rule
@@ -1369,8 +1392,8 @@ val _ =
              val hits_before = blastRule.hitCount cache
              val rules =
                if safe then
-                 blastRule.safeRules cache claset vars formula
-               else blastRule.unsafeRules cache claset vars formula
+                 safe_rules cache claset vars formula
+               else unsafe_rules cache claset vars formula
              val after = blastRule.hitCount cache
              val actual_hit = after = hits_before + 1
              val expected_hit = Option.isSome expected
@@ -1439,12 +1462,12 @@ val _ =
          val first_formula = mkGoal ((head $ Var left) $ truth)
          val second_formula = mkGoal ((head $ Var right) $ truth)
          val first =
-           blastRule.safeRules cache first_cs vars first_formula
+           safe_rules cache first_cs vars first_formula
          val second =
-           blastRule.safeRules cache second_cs vars second_formula
+           safe_rules cache second_cs vars second_formula
          val joined = unify (newState ()) ([], Var left, Var right)
          val selected =
-           blastRule.safeRules cache clasetLib.empty_cs vars first_formula
+           safe_rules cache clasetLib.empty_cs vars first_formula
          fun is_reversed
                ({origin = blastRule.Stored {theorem, ...}, ...} :
                 blastRule.tableau_rule) =
@@ -1487,36 +1510,36 @@ val _ =
          val newest_cache = blastRule.newCache traceUtil.silent
          val newest_var = ref NONE
          val concrete_rules =
-           blastRule.safeRules newest_cache cs [newest_var] concrete
+           safe_rules newest_cache cs [newest_var] concrete
          val variable_rules =
-           blastRule.safeRules newest_cache truth_cs
+           safe_rules newest_cache truth_cs
              [newest_var] (mkGoal (Var newest_var))
          val newest_bound =
            unify (newState ()) ([], Var newest_var, body)
          val newest_selected =
-           blastRule.safeRules newest_cache cs [newest_var] concrete
+           safe_rules newest_cache cs [newest_var] concrete
 
          val concrete_cache = blastRule.newCache traceUtil.silent
          val concrete_var = ref NONE
          val earlier_variable =
-           blastRule.safeRules concrete_cache truth_cs
+           safe_rules concrete_cache truth_cs
              [concrete_var] (mkGoal (Var concrete_var))
          val later_concrete =
-           blastRule.safeRules concrete_cache cs [concrete_var] concrete
+           safe_rules concrete_cache cs [concrete_var] concrete
          val concrete_bound =
            unify (newState ()) ([], Var concrete_var, body)
          val concrete_selected =
-           blastRule.safeRules concrete_cache truth_cs
+           safe_rules concrete_cache truth_cs
              [concrete_var] (mkGoal (Var concrete_var))
 
          val resolved_cache = blastRule.newCache traceUtil.silent
          val resolved_var = ref NONE
          val resolved_stored =
-           blastRule.safeRules resolved_cache cs [resolved_var] concrete
+           safe_rules resolved_cache cs [resolved_var] concrete
          val resolved_bound =
            unify (newState ()) ([], Var resolved_var, body)
          val resolved_selected =
-           blastRule.safeRules resolved_cache truth_cs
+           safe_rules resolved_cache truth_cs
              [resolved_var] (mkGoal (Var resolved_var))
        in
          conjunction concrete_rules andalso truth_rule variable_rules andalso
@@ -2122,6 +2145,8 @@ fun same_proof_options
       #choices_pruned left = #choices_pruned right
   | same_proof_options _ = false
 
+(* Not the conversion counts: an ordinary search converts a rule when it
+   reaches it, and a measured one converts every candidate at once. *)
 fun same_old_statistics
       (left : blastSearch.statistics, right : blastSearch.statistics) =
   #configured_depth left = #configured_depth right andalso
@@ -2130,8 +2155,7 @@ fun same_old_statistics
   #branches_created left = #branches_created right andalso
   #branches_closed left = #branches_closed right andalso
   #choices_pruned left = #choices_pruned right andalso
-  #rule_cache_hits left = #rule_cache_hits right andalso
-  #rule_conversions left = #rule_conversions right
+  #rule_cache_hits left = #rule_cache_hits right
 
 fun same_phase_statistics
       (left : blastSearch.statistics, right : blastSearch.statistics) =
@@ -2280,9 +2304,9 @@ val _ =
          val monitor : blastRule.monitor =
            {candidate = fn () => (), conversion = fn () => (),
             checkpoint = fn () => ()}
-         fun plain cache = blastRule.safeRules cache cs [branch] formula
+         fun plain cache = safe_rules cache cs [branch] formula
          fun measured cache =
-           blastRule.safeRulesMeasured monitor cache cs [branch] formula
+           safe_rules_measured monitor cache cs [branch] formula
          fun locals rule = List.filter (fn cell => cell <> branch)
            (rule_cells rule)
          fun separate left right =
@@ -2470,6 +2494,33 @@ val _ =
          check 24 1
        end)
 
+(* A formula's first rule usually closes or splits it, so its others are
+   converted only if the search comes back for them. *)
+val _ =
+  test
+    ("a formula's rules are converted as the search reaches them",
+     fn () =>
+       let
+         val p = mk_var ("lazy_rule_p", bool)
+         val q = mk_var ("lazy_rule_q", bool)
+         val formula = mkGoal (blastRule.fromGoalTerm (mk_conj (p, q)))
+         val swapped_intro =
+           GENL [p, q]
+             (DISCH q (DISCH p (CONJ (ASSUME p) (ASSUME q))))
+         val cs =
+           add_sintros
+             [("lazy_andI", boolTheory.AND_INTRO_THM),
+              ("lazy_swapped_andI", swapped_intro)]
+             clasetLib.empty_cs
+         val cache = blastRule.newCache traceUtil.silent
+         val rules = blastRule.safeRules cache cs [] formula
+         val reached = blastRule.conversionCount cache
+         val count = length (all_rules rules)
+       in
+         reached = 1 andalso count = 2 andalso
+         blastRule.conversionCount cache = 2
+       end)
+
 val _ =
   test
     ("measured rule conversion and cache hits preserve ordinary outputs",
@@ -2492,13 +2543,13 @@ val _ =
             candidate = fn () => candidates := !candidates + 1,
             conversion = fn () => conversions := !conversions + 1}
          val ordinary =
-           blastRule.safeRules ordinary_cache cs [] formula
+           safe_rules ordinary_cache cs [] formula
          val ordinary_hit =
-           blastRule.safeRules ordinary_cache cs [] (mkGoal (rand formula))
+           safe_rules ordinary_cache cs [] (mkGoal (rand formula))
          val measured =
-           blastRule.safeRulesMeasured monitor measured_cache cs [] formula
+           safe_rules_measured monitor measured_cache cs [] formula
          val measured_hit =
-           blastRule.safeRulesMeasured monitor measured_cache cs [] formula
+           safe_rules_measured monitor measured_cache cs [] formula
 
        in
          same_rule_lists_alpha (ordinary, measured) andalso
@@ -2572,8 +2623,8 @@ val _ =
        in
          List.all
            (fn order =>
-             check blastRule.safeRules order andalso
-             check (blastRule.safeRulesMeasured monitor) order)
+             check safe_rules order andalso
+             check (safe_rules_measured monitor) order)
            orders
        end)
 
@@ -2661,13 +2712,13 @@ val _ =
            {checkpoint = fn () => (), candidate = fn () => (),
             conversion = fn () => ()}
          val ordinary =
-           blastRule.safeRules ordinary_cache cs [] formula
+           safe_rules ordinary_cache cs [] formula
          val ordinary_hit =
-           blastRule.safeRules ordinary_cache cs [] formula
+           safe_rules ordinary_cache cs [] formula
          val measured =
-           blastRule.safeRulesMeasured monitor measured_cache cs [] formula
+           safe_rules_measured monitor measured_cache cs [] formula
          val measured_hit =
-           blastRule.safeRulesMeasured monitor measured_cache cs [] formula
+           safe_rules_measured monitor measured_cache cs [] formula
          fun hidden (rules : blastRule.tableau_rule list) =
            map #hidden_assumptions rules
        in
@@ -2781,14 +2832,14 @@ val _ =
                   fn () => seen_conversions := !seen_conversions + 1}
              fun ordinary () =
                if safe then
-                 blastRule.safeRules ordinary_cache cs [] formula
-               else blastRule.unsafeRules ordinary_cache cs [] formula
+                 safe_rules ordinary_cache cs [] formula
+               else unsafe_rules ordinary_cache cs [] formula
              fun measured () =
                if safe then
-                 blastRule.safeRulesMeasured monitor measured_cache cs []
+                 safe_rules_measured monitor measured_cache cs []
                    formula
                else
-                 blastRule.unsafeRulesMeasured monitor measured_cache cs []
+                 unsafe_rules_measured monitor measured_cache cs []
                    formula
              val ordinary_miss = ordinary ()
              val ordinary_hit = ordinary ()
@@ -2859,7 +2910,7 @@ val _ =
              clasetLib.empty_cs
          val cache = blastRule.newCache traceUtil.silent
          val formula = mkGoal (blastRule.fromGoalTerm T)
-         fun fetch () = blastRule.unsafeRules cache cs [] formula
+         fun fetch () = unsafe_rules cache cs [] formula
          fun mutable_cells rules =
            case List.partition (null o rule_cells) rules of
                ([_], [rule]) => rule_cells rule
@@ -2875,7 +2926,7 @@ val _ =
             checkpoint = fn () => ()}
          val measured_cache = blastRule.newCache traceUtil.silent
          val measured =
-           blastRule.unsafeRulesMeasured monitor measured_cache cs [] formula
+           unsafe_rules_measured monitor measured_cache cs [] formula
        in
          List.all (fn cell => !cell = NONE) cells andalso
          not (List.exists (fn cell => mem_var (cell, assigned)) cells) andalso
@@ -4772,7 +4823,7 @@ val _ =
          val head = ref (SOME equality)
          fun count head vars rhs =
            length
-             (blastRule.safeRules (blastRule.newCache traceUtil.silent) cs
+             (safe_rules (blastRule.newCache traceUtil.silent) cs
                 vars (blastTerm.list_comb (head, [left, rhs])))
          val direct = count equality [f, g]
          val bound_head = count (Var head) [head, f, g]
@@ -5966,7 +6017,7 @@ val _ =
                  List.app
                    (fn formula =>
                       ignore
-                        (blastRule.unsafeRules cache
+                        (unsafe_rules cache
                            clasetLib.empty_cs [] formula))
                    formulas
                val polls = ref 0
@@ -5983,7 +6034,7 @@ val _ =
                  List.app
                    (fn formula =>
                       ignore
-                        (blastRule.unsafeRulesMeasured monitor cache
+                        (unsafe_rules_measured monitor cache
                            clasetLib.empty_cs [] formula))
                    formulas
                val actual = !polls

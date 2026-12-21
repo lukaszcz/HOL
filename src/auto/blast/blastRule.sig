@@ -78,10 +78,16 @@ sig
   val convertIntro : cache -> var list -> thm -> tableau_rule
   val convertElim : cache -> var list -> thm -> tableau_rule option
 
+  (* A formula's rules in the order the search tries them, as templates
+     converted when the sequence reaches them.  The search tries a rule by
+     its [copy], which it makes with the variables as they were when it
+     acquired the rules. *)
+  type template
+  type offer = {rules : template seq.seq, copy : template -> tableau_rule}
   val safeRules :
-    cache -> clasetLib.claset -> var list -> pterm -> tableau_rule list
+    cache -> clasetLib.claset -> var list -> pterm -> offer
   val unsafeRules :
-    cache -> clasetLib.claset -> var list -> pterm -> tableau_rule list
+    cache -> clasetLib.claset -> var list -> pterm -> offer
   val hasUnsafeRules :
     cache -> clasetLib.claset -> var list -> pterm -> bool
 
@@ -98,11 +104,9 @@ sig
      conversion : unit -> unit,
      checkpoint : unit -> unit}
   val safeRulesMeasured :
-    monitor -> cache -> clasetLib.claset -> var list -> pterm ->
-    tableau_rule list
+    monitor -> cache -> clasetLib.claset -> var list -> pterm -> offer
   val unsafeRulesMeasured :
-    monitor -> cache -> clasetLib.claset -> var list -> pterm ->
-    tableau_rule list
+    monitor -> cache -> clasetLib.claset -> var list -> pterm -> offer
 
   (* Premises that share an unbound variable are not independent for a
      search that attempts their branches in order: the branch attempted

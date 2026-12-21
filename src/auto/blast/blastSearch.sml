@@ -1322,8 +1322,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                  unsafeRulesFor=blastRule.unsafeRulesMeasured
                    rule_monitor rule_cache claset,
                  hasUnsafeRulesFor=fn vars => fn formula =>
-                   not (null (blastRule.unsafeRulesMeasured
-                     rule_monitor rule_cache claset vars formula)),
+                   not (seq.null (#rules (blastRule.unsafeRulesMeasured
+                     rule_monitor rule_cache claset vars formula))),
                  noteUnsafeRuleAttempt=ruleAttempt unsafe_attempts,
                  mapPairAt=fn mark =>
                    mapMeasured (at mark) (fn item => (item, false)),
@@ -1368,6 +1368,24 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
       if measured then
         lengthMeasured (fn () => checkpointAt mark) values
       else List.length values
+
+    (* The instantiation penalty counts a formula's rules, which converts
+       them all; an ordinary search counts them only when a rule binds a
+       variable.  Measured search counts at once, polling at each. *)
+    fun ruleCountAt mark rules =
+      if measured then
+        let
+          fun count items total =
+            case seq.cases items of
+                NONE => total
+              | SOME (_, rest) => (checkpointAt mark; count rest (total + 1))
+          val total = count rules 0
+        in
+          fn () => total
+        end
+      else
+        let val count = Portable.HOLSusp.delay (fn () => seq.length rules)
+        in fn () => Portable.HOLSusp.force count end
 
     (* Measured search polls at each pending branch while counting them. *)
     val branchCountAt =
@@ -1450,45 +1468,48 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
        that unified with [formula]; [limAfter unchanged] is the child's
        depth bound, [unchanged] when the unifier bound nothing, and [next]
        rolls back and tries the remaining rules. *)
-    fun tryRules {mark, formula, lim, rule_count, noteAttempt, fire} =
+    fun tryRules {mark, formula, lim, rule_count, copy, noteAttempt, fire} =
       let
-        fun deeper [] = raise NEWBRANCHES
-          | deeper ((rule : tableau_rule) :: other) =
-              let
-                val _ = checkpointAt mark
-                val pattern = #pattern rule
-                val compatible = ruleHasCompatibleMajor rule formula
-                (* Measured attempts collect the pattern's variables,
-                   polling, even when the major cannot match. *)
-                val rule_vars =
-                  if compatible orelse measured then
-                    addVarsAt mark (pattern, [])
-                  else []
-                val _ = checkpointAt mark
-                val _ = noteAttempt ()
-              in
-                if not compatible then
-                  deeper other
-                else if not
-                     (unifyAt mark
-                       (rule_vars, pattern, trackedTerm formula)) then
-                  deeper other
-                else
-                  let
-                    val _ = noteUnificationSuccess ()
-                    val _ = checkpointAt mark
-                    val updated = mark < trailSize state
-                    fun limAfter unchanged =
-                      if updated then
-                        lim - instantiationPenalty rule_count -
-                        (if chosenAt mark rule_vars then 1 else 0)
-                      else unchanged
-                  in
-                    fire {rule = rule, other = other, updated = updated,
-                          limAfter = limAfter,
-                          next = fn () => (rollbackAt mark; deeper other)}
-                  end
-              end
+        fun deeper rules =
+          case seq.cases rules of
+              NONE => raise NEWBRANCHES
+            | SOME (template, other) =>
+                let
+                  val rule : tableau_rule = copy template
+                  val _ = checkpointAt mark
+                  val pattern = #pattern rule
+                  val compatible = ruleHasCompatibleMajor rule formula
+                  (* Measured attempts collect the pattern's variables,
+                     polling, even when the major cannot match. *)
+                  val rule_vars =
+                    if compatible orelse measured then
+                      addVarsAt mark (pattern, [])
+                    else []
+                  val _ = checkpointAt mark
+                  val _ = noteAttempt ()
+                in
+                  if not compatible then
+                    deeper other
+                  else if not
+                       (unifyAt mark
+                         (rule_vars, pattern, trackedTerm formula)) then
+                    deeper other
+                  else
+                    let
+                      val _ = noteUnificationSuccess ()
+                      val _ = checkpointAt mark
+                      val updated = mark < trailSize state
+                      fun limAfter unchanged =
+                        if updated then
+                          lim - instantiationPenalty (rule_count ()) -
+                          (if chosenAt mark rule_vars then 1 else 0)
+                        else unchanged
+                    in
+                      fire {rule = rule, other = other, updated = updated,
+                            limAfter = limAfter,
+                            next = fn () => (rollbackAt mark; deeper other)}
+                    end
+                end
       in
         deeper
       end
@@ -1562,8 +1583,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               val next_vars = remainingVars brs
               val formula =
                 withTrackedTerm (normAt mark (trackedTerm formula)) formula
-              val rules = safeRulesFor vars (trackedTerm formula)
-              val rule_count = lengthAt mark rules
+              val {rules, copy} = safeRulesFor vars (trackedTerm formula)
+              val rule_count = ruleCountAt mark rules
 
               fun child assumptionsFor negated (vars', lim')
                     (premise, hidden) =
@@ -1701,7 +1722,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                      depth, at the same price as an instantiating safe
                      rule. *)
                   fun retry_split () =
-                    let val retry_lim = lim' - instantiationPenalty rule_count
+                    let
+                      val retry_lim =
+                        lim' - instantiationPenalty (rule_count ())
                     in
                       if retry_lim < 0 then exhausted ()
                       else retry retry_lim (sharedLeads prems)
@@ -1725,7 +1748,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               val deeper =
                 tryRules
                   {mark = mark, formula = formula, lim = lim,
-                   rule_count = rule_count,
+                   rule_count = rule_count, copy = copy,
                    noteAttempt = noteSafeRuleAttempt, fire = fire}
 
               fun closeF _ [] = raise CLOSEF
@@ -1869,8 +1892,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               val mark = trailSize state
               val formula =
                 withTrackedTerm (normAt mark (trackedTerm formula)) formula
-              val rules = unsafeRulesFor vars (trackedTerm formula)
-              val rule_count = lengthAt mark rules
+              val {rules, copy} = unsafeRulesFor vars (trackedTerm formula)
+              val rule_count = ruleCountAt mark rules
               val branches = branchCountAt mark open_count brs0
 
               fun child (assumptionsFor, vars', pattern, requeued, negated,
@@ -1907,7 +1930,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   val lim' = limAfter (lim - 1)
                   val undo =
                     mayUndoAt mark
-                      {other_rules = not (null other),
+                      {other_rules = not (seq.null other),
                        updated = updated,
                        old_vars = old_vars,
                        new_vars = new_vars}
@@ -1977,7 +2000,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               val deeper =
                 tryRules
                   {mark = mark, formula = formula, lim = lim,
-                   rule_count = rule_count,
+                   rule_count = rule_count, copy = copy,
                    noteAttempt = noteUnsafeRuleAttempt, fire = fire}
 
             in
