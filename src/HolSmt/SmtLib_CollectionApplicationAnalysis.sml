@@ -154,13 +154,13 @@ struct
                 List.exists (fn variable =>
                   (#same operations) (function,variable)) bound
               val has_collection_argument = List.exists is_marked arguments
-              fun computed_applies_bound () =
+              fun computed_applies_bound prefix =
                 List.exists (fn (variable,_,_) =>
                   member operations variable bound)
-                  (computed_pairs_with operations is_marked term)
+                  (computed_pairs_with operations is_marked prefix)
             in
               (applies_bound andalso has_collection_argument) orelse
-              computed_applies_bound () orelse
+              marked_application_prefix computed_applies_bound term orelse
               (check_marked_results andalso
                (if applies_bound then marked_application_prefix is_marked term
                 else marked_application_prefix

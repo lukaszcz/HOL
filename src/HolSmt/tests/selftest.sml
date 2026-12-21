@@ -5246,6 +5246,9 @@ val _ = block (fn () =>
       ``BAG_IN (x:int) ((q:int -> int -> num) j)``]
     val argument_context = [guard, member,
       ``(p:(int -> num) -> bool) b``, ``(q:(int -> num) -> bool) b``]
+    val prefix_context = [guard, member,
+      ``0i <= (p:(int -> num) -> int -> int) b (x:int)``,
+      ``0i <= (q:(int -> num) -> int -> int) b (x:int)``]
     val _ = List.app (fn (label, context, premise) =>
       List.app (fn (mode, trans) => run_test (fn () =>
         let val asms = context @ [premise]
@@ -5276,7 +5279,16 @@ val _ = block (fn () =>
        ("Bound collection argument branch", argument_context,
         ``!h:(int -> num) -> bool. (if r then h else p) (b:int -> num)``),
        ("Bound collection argument inside guard", argument_context,
-        ``!h:(int -> num) -> bool. (if h (b:int -> num) then p else q) b``)]
+        ``!h:(int -> num) -> bool. (if h (b:int -> num) then p else q) b``),
+       ("Bound bag argument before final argument", prefix_context,
+        ``let h = (p:(int -> num) -> int -> int) in
+            0i <= (if r then h else q) b x``),
+       ("Bound bag argument prefix inside guard", prefix_context,
+        ``let h = (p:(int -> num) -> int -> int) in
+            (if (if r then h else q) b x = 0i then p else q) b = p b``),
+       ("Bound set argument prefix inside guard", [guard, set_member],
+        ``let h = (p:(int -> bool) -> int -> int) in
+            (if (if r then h else q) s x = 0i then p else q) s = p s``)]
     val _ = run_test (fn () =>
       let
         val context = [guard, member]
@@ -5710,6 +5722,7 @@ val _ = block (fn () =>
     val native_set = [``(x:bool) IN (s:bool -> bool)``, guard]
     val array_set = [``(x:int) IN (s:int -> bool)``, guard]
     val ordinary = ``(f:int -> num) = g``
+    val sequence_context = [guard, ``BAG_IN (x:int) (a:int -> num)``]
     val raw = CVC.goal_to_SmtLib_with_get_proof_translation
     val drop = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
       (SOME true) raw
@@ -5747,6 +5760,23 @@ val _ = block (fn () =>
           ``let a = (f:int -> num) and c = (g:int -> num) in a = c``]),
        ("Native bag and ordinary function equality",
         native @ [``FINITE_BAG (c:int -> num)``, ``(b:int -> num) = c``,ordinary]),
+       ("Captured bag sequence in generated definition",
+        sequence_context @
+          [``let xs = [BAG_INSERT (x:int) EMPTY_BAG;
+                       BAG_INSERT y EMPTY_BAG] in
+              !b:int -> num. BAG_IN (z:int)
+                (BAG_UNION b (BAG_UNION (smt_seq_nth xs 0)
+                                        (smt_seq_nth xs 1)))``]),
+       ("Captured nested bag sequence in generated definition",
+        sequence_context @
+          [``let xs = [[BAG_INSERT (x:int) EMPTY_BAG;
+                        BAG_INSERT y EMPTY_BAG]] in
+              !b:int -> num. BAG_IN (z:int)
+                (BAG_UNION b
+                  (BAG_UNION (smt_seq_nth (smt_seq_nth xs 0) 0)
+                             (smt_seq_nth (smt_seq_nth xs 0) 1)))``]),
+       ("Ordinary free bag-typed sequence", sequence_context @
+          [``0i <= &(LENGTH (xs:(int -> num) list))``]),
        ("Singleton bag sequences", [guard,
           ``[BAG_INSERT (x:int) EMPTY_BAG] =
              [BAG_INSERT (y:int) EMPTY_BAG]``]),
@@ -5783,7 +5813,12 @@ val _ = block (fn () =>
            ``(Q:(int -> bool) -> bool)
                ((collection_function:(int -> num) -> int -> bool) b)``])];
     List.app (fn input => run_test (fn () => mismatch input))
-      [("Mixed bag and ordinary sequence elements", [guard],
+      [("Free sequence with incompatible bag count sort", sequence_context,
+        ``!b:int -> num. BAG_IN (z:int)
+            (BAG_UNION b (BAG_UNION
+              (smt_seq_nth (xs:(int -> num) list) 0)
+              (smt_seq_nth xs 1)))``),
+       ("Mixed bag and ordinary sequence elements", [guard],
         ``[BAG_INSERT (1:int) EMPTY_BAG; (f:int -> num)] =
            [BAG_INSERT 2 EMPTY_BAG; g]``),
        ("Mixed bag and ordinary sequence append", [guard],

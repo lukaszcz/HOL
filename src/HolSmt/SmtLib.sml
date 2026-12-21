@@ -5761,6 +5761,14 @@ local
           (fn (var, _) => List.exists (carrier_aconv var) free_vars)
           (bound_items bounds)
       end
+    (* Captured values may contain signed bag arrays inside sequences. *)
+    fun contains_count_array (Sort ("Array", [_, Sort ("Int", [])])) = true
+      | contains_count_array (Sort (_, args)) =
+          List.exists contains_count_array args
+    fun signed_bag_dependency (var, (_, sort)) =
+      carrier_is_marked_bag_term var orelse
+      (type_contains bagSyntax.is_bag_ty (carrier_type_of var) andalso
+       contains_count_array (checked_sort sort))
     fun fallback_application (name,sorts) dependencies =
       ranked (symbol (name,sorts)) name
         (List.map (fn (_, (name,sort)) => atom sort name) dependencies)
@@ -5819,12 +5827,11 @@ local
                     val rhs = body (atom element_sort binder)
                     val _ = require "incompatible array definition sort"
                       (checked_sort range_sort) (sort_of rhs)
-                    (* The dependency is a signed Int array inside this
-                       definition. Derive its replay lambda from the same RHS. *)
+                    (* Dependencies may contain signed Int arrays. Derive
+                       the replay lambda from the same RHS. *)
                     val _ = if !(current_bag_backend ()) = CVC5ArrayBag andalso
-                               List.exists
-                                 (carrier_is_marked_bag_term o Lib.fst)
-                                 dependencies then
+                               List.exists signed_bag_dependency dependencies
+                    then
                         record_array_definition
                           {name=name, arity=List.length dependencies,
                            binders=quantified_decls,
