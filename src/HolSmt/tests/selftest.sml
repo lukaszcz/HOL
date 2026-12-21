@@ -5309,7 +5309,7 @@ val _ = block (fn () =>
        ``(P:int -> int -> bool) (FST (x:int,y:int)) (SND (x,y))``)
     val computed_projection =
       ([``(P:int -> int -> bool) (FST (p:int#int)) (SND p)``],
-       ``let (a,b) = (p:int#int) in P a b``)
+       ``let (a,b) = (p:int#int) in (P:int -> int -> bool) a b``)
     val guard = ``(i:int) < j``
     val goal = ``(i:int) <= j``
     val member = ``BAG_IN (x:int) (b:int -> num)``
