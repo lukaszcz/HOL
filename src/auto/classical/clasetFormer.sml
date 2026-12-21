@@ -49,14 +49,19 @@ fun head_constant theorem =
          " has no constant head")
   end
 
-(* Every former is read, wherever it stands: a former a search would
-   meet only once a rule is instantiated -- the [{y | P y}] of
-   [x IN IMAGE f {y | P y}], which an image's elimination turns into a
-   membership -- reaches it already read.  A reading's own formers are
-   read in turn, since a tupled former reads as a membership in another
-   former.  Instantiation leaves beta redexes, and the memberships in a
-   reading are too; [clasetNorm.goal_reduce_conv] is the reduction the
-   engines give a goal anyway. *)
+datatype scope = Everywhere | AtMemberships
+
+(* Read Everywhere, a former a search would meet only once a rule is
+   instantiated -- the [{y | P y}] of [x IN IMAGE f {y | P y}], which an
+   image's elimination turns into a membership -- reaches it already
+   read.  Read AtMemberships, only the set of a membership [x IN former],
+   or the former applied as [former x], is read, and the membership is
+   reduced where it stands, so the rest of the term stays as written.  A
+   reading's own formers are read in turn, since a tupled former reads
+   as a membership in another former.  Instantiation leaves beta
+   redexes, and the memberships in a reading are too;
+   [clasetNorm.goal_reduce_conv] is the reduction the engines give a goal
+   anyway. *)
 fun reading_conv theorems =
   let
     val heads = Lib.op_mk_set same_const (map head_constant theorems)
@@ -68,27 +73,47 @@ fun reading_conv theorems =
                     (left_side theorem, Conv.HO_REWR_CONV theorem))
                  theorems)))
     fun registered tm = is_const tm andalso List.exists (same_const tm) heads
-    fun walk tm =
-      if registered (#1 (strip_comb tm)) then
-        case Lib.total rewrite tm of
-            SOME equation =>
-              Thm.TRANS equation (Conv.QCONV walk (rhs (concl equation)))
-          | NONE => descend tm
-      else descend tm
-    and descend tm =
-      if is_comb tm then Conv.COMB_CONV walk tm
-      else if is_abs tm then Conv.ABS_CONV walk tm
+    fun former tm = registered (#1 (strip_comb tm))
+    fun membership set_conv =
+      SOME (Conv.THENC (set_conv rewrite, clasetNorm.goal_reduce_conv))
+    fun site Everywhere tm = if former tm then SOME rewrite else NONE
+      | site AtMemberships tm =
+          if is_comb tm then
+            let val (operator, set) = dest_comb tm
+            in
+              if is_comb operator andalso same_const (rator operator) IN_tm
+                 andalso former set
+              then membership Conv.RAND_CONV
+              else if former operator andalso type_of tm = Type.bool then
+                membership Conv.RATOR_CONV
+              else NONE
+            end
+          else NONE
+    fun walk scope tm =
+      case Option.mapPartial (fn conv => Lib.total conv tm) (site scope tm)
+      of
+          SOME equation =>
+            Thm.TRANS equation
+              (Conv.QCONV (walk scope) (rhs (concl equation)))
+        | NONE => descend scope tm
+    and descend scope tm =
+      if is_comb tm then Conv.COMB_CONV (walk scope) tm
+      else if is_abs tm then Conv.ABS_CONV (walk scope) tm
       else raise Conv.UNCHANGED
     fun mentions tm = can (find_term registered) tm
-  in
-    fn tm =>
+    fun everywhere tm =
       if mentions tm then
-        let val equation = walk tm
+        let val equation = walk Everywhere tm
         in
           Thm.TRANS equation
             (clasetNorm.goal_reduce_conv (rhs (concl equation)))
         end
       else raise Conv.UNCHANGED
+    fun at_memberships tm =
+      if mentions tm then walk AtMemberships tm else raise Conv.UNCHANGED
+  in
+    fn Everywhere => everywhere
+     | AtMemberships => at_memberships
   end
 
 val reading_of =
@@ -145,10 +170,12 @@ val read_claset =
 (* The one invocation the classical engines share with the tableau: the
    place where the goal, its assumptions, the facts the user supplies and
    the context's claset all arrive together with the context that holds
-   the [set_former] table.  The clasimp and aesop tactics have their own
-   invocations, whose simpset reads memberships in formers already and
-   whose rules meet the formers as the user wrote them. *)
-fun with_context_claset consumer body theorems goal ctxt =
+   the [set_former] table.  Read AtMemberships, the claset is left as
+   stated: a rule about a former meets the former as the goal keeps it.
+   The clasimp and aesop tactics have their own invocations, whose
+   simpset reads memberships in formers already and whose rules meet the
+   formers as the user wrote them. *)
+fun with_context_claset scope consumer body theorems goal ctxt =
   let
     fun invoke cs =
       clasetLib.with_invocation_fact_env
@@ -160,9 +187,13 @@ fun with_context_claset consumer body theorems goal ctxt =
   in
     case reading_of (thmTable.thms_of set_former_data ctxt) of
         NONE => invoke cs theorems goal ctxt
-      | SOME conversion =>
+      | SOME reading =>
           let
-            val read_cs = invoke (read_claset (cs, conversion))
+            val conversion = reading scope
+            val read_cs =
+              case scope of
+                  Everywhere => invoke (read_claset (cs, conversion))
+                | AtMemberships => invoke cs
             val facts = map (Conv.CONV_RULE conversion) theorems
           in
             case read_goal conversion goal of

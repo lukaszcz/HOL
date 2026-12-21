@@ -14,11 +14,18 @@ The argument-free `[set_former]` theorem attribute declares an equation
 and tableau tactics ([`classicalLib.FAST_TAC`](#classicalLib.FAST_TAC),
 [`classicalLib.SAFE_TAC`](#classicalLib.SAFE_TAC),
 [`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC) and the rest of their
-families) have no simpset; before they start, they rewrite every former
-in the goal, its assumptions, the supplied theorems and the statements
-of the context's rules to its reading, and the reading's own formers in
-turn, beta-reduced. A membership in a former, including one a rule's
-instantiation produces, thus reaches them as the reading's condition.
+families) have no simpset, so they read formers before they start.
+The tactics that close the goal or fail (`BLAST_TAC`, `FAST_TAC`,
+`BEST_TAC`, `ASTAR_TAC`, `DEEPEN_TAC` and their variants) rewrite every
+former in the goal, its assumptions, the supplied theorems and the
+statements of the context's rules to its reading, and the reading's own
+formers in turn, beta-reduced; a membership in a former, including one a
+rule's instantiation produces, thus reaches them as the reading's
+condition.
+The tactics that can return goals (`SAFE_TAC`, `CLARIFY_TAC` and the step
+tactics) read only a membership `x IN former`, or an application
+`former x`, in the goal, its assumptions and the supplied theorems, so
+that the goals they return keep every other former as written.
 Left sides are matched higher-order. An equation whose left side another
 declared equation also rewrites is tried first, so a specific reading
 wins over a general one. `pred_setAutoSeed` declares the readings of the

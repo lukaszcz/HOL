@@ -7,9 +7,8 @@ sig
      has a constant head.  The classical engines and the tableau have no
      simpset, so a membership in a set former is an atom to them unless a
      rule names the former; a theory gives them the former's reading
-     instead, once for every engine.  Every former in the goal, its
-     assumptions, the facts supplied and the statements of the context's
-     rules is read, wherever it stands, so that a former a rule's
+     instead, once for every engine.  Where a former is read depends on
+     the tactic ([scope] below); read everywhere, a former a rule's
      instantiation would carry into a membership arrives read, and a rule
      stated about a former meets the goal's reading of it.  Left sides are
      matched higher-order, and an equation whose left side another one
@@ -18,12 +17,23 @@ sig
      is an error. *)
   val remove_set_former : string -> unit
 
-  (* with_context_claset consumer body facts runs body on the claset of
-     the context the tactic is applied in, with the facts installed for
-     consumer and no simpset half.  The goal, its assumptions, the facts
-     and the claset are read through the context's [set_former]
-     equations first. *)
+  (* Where a reading is taken.  Everywhere: every former in the goal, its
+     assumptions, the facts and the statements of the context's rules,
+     for a tactic that closes the goal or fails.  AtMemberships: only the
+     set of a membership [x IN former] or the former applied as
+     [former x], in the goal, its assumptions and the facts, the rules
+     left as stated, for a tactic that returns goals: a former elsewhere
+     comes back as the user wrote it, and a membership in one as the
+     condition the reading gives, the step Isabelle's [mem_Collect_eq]
+     [iff] takes in clarify. *)
+  datatype scope = Everywhere | AtMemberships
+
+  (* with_context_claset scope consumer body facts runs body on the
+     claset of the context the tactic is applied in, with the facts
+     installed for consumer and no simpset half.  The goal, its
+     assumptions, the facts and, Everywhere, the claset are read through
+     the context's [set_former] equations first. *)
   val with_context_claset :
-    clasetLib.fact_consumer -> (clasetLib.claset -> tactic) ->
+    scope -> clasetLib.fact_consumer -> (clasetLib.claset -> tactic) ->
     thm list -> tactic
 end

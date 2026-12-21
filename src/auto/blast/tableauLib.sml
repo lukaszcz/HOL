@@ -36,7 +36,11 @@ fun tableau_claset ctxt cs =
     (#get_global_value_of notableau_data ctxt)
     (clasetLib.merge_cs (cs, blast_selims))
 
-val invoke = clasetFormer.with_context_claset clasetLib.TableauFacts
+(* Every tactic here closes the goal or fails, so it reads every set
+   former. *)
+val invoke =
+  clasetFormer.with_context_claset clasetFormer.Everywhere
+    clasetLib.TableauFacts
 
 fun add_time elapsed accumulated =
   accumulated := Time.+ (!accumulated, elapsed)

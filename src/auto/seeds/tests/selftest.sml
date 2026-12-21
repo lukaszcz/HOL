@@ -1083,6 +1083,52 @@ val _ =
                assumptions
          | _ => false)
 
+(* The tactics that return goals keep the formers the user wrote: only a
+   membership in a former is read, the step Isabelle's clarify takes
+   through [mem_Collect_eq] [iff], so [x IN {y | y < n}] comes back as
+   [x < n] while [FINITE {x | x < n}] comes back as it was given, for a
+   later step stated about the former to meet. *)
+val seed_former_residues : (Abbrev.goal * Abbrev.goal list) list =
+  [(([], ``FINITE {x | x < (seed_former_n : num)} /\ seed_former_b ==>
+           seed_former_c``),
+    [([``FINITE {x | x < (seed_former_n : num)}``],
+      ``seed_former_c : bool``)]),
+   (([], ``(seed_former_m : num) IN {y | y < seed_former_n} ==>
+           seed_former_s seed_former_m``),
+    [([``(seed_former_m : num) < seed_former_n``],
+      ``(seed_former_s : num -> bool) seed_former_m``)]),
+   (([], ``(seed_former_m : num) IN {y | y < seed_former_n} /\
+           FINITE {y | y < seed_former_n} ==>
+           seed_former_s seed_former_m``),
+    [([``FINITE {y | y < (seed_former_n : num)}``,
+       ``(seed_former_m : num) < seed_former_n``],
+      ``(seed_former_s : num -> bool) seed_former_m``)])]
+
+fun same_goals left right =
+  Lib.list_eq
+    (fn (assumptions, conclusion) => fn (assumptions', conclusion') =>
+       Lib.list_eq aconv assumptions assumptions' andalso
+       aconv conclusion conclusion')
+    left right
+
+val _ =
+  check
+    ("SAFE and CLARIFY keep a former outside a membership as written",
+     fn () =>
+       List.all
+         (fn tactic =>
+            List.all
+              (fn (goal, residue) =>
+                 case total
+                        (fn goal =>
+                           Tactical.VALID tactic goal (Context.snapshot ()))
+                        goal
+                 of
+                     SOME (goals, _) => same_goals goals residue
+                   | NONE => false)
+              seed_former_residues)
+         [classicalLib.SAFE_TAC [], classicalLib.CLARIFY_TAC []])
+
 (* A set former reached in the middle of a search is read the way the
    goal's own atoms are: [P x] among the hypotheses is the membership
    [x IN P], and so is the [P b] of the former once [x] is put for [b]. *)

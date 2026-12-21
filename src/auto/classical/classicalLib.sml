@@ -400,12 +400,18 @@ fun CS_DEEPEN_TAC cs {start} goal ctxt =
     (clasetSearch.DEEPEN (classical_level ctxt) (2, 10)
       (bounded_depth_in ctxt {dup = true} cs) start) goal ctxt
 
-fun invocation body =
-  clasetFormer.with_context_claset clasetLib.SearchFacts body
-fun safe_invocation body =
-  clasetFormer.with_context_claset clasetLib.SafeFacts body
+(* A tactic that closes the goal or fails reads every set former; one
+   that can return goals reads only memberships in formers, so the goals
+   it returns keep the formers the user wrote (see clasetFormer.scope). *)
+fun residue_invocation consumer body =
+  clasetFormer.with_context_claset clasetFormer.AtMemberships consumer body
+fun safe_invocation body = residue_invocation clasetLib.SafeFacts body
 
-fun public tactic = invocation (NTactical.DETERM o tactic)
+fun closing tactic =
+  clasetFormer.with_context_claset clasetFormer.Everywhere
+    clasetLib.SearchFacts (NTactical.DETERM o tactic)
+fun stepping tactic =
+  residue_invocation clasetLib.SearchFacts (NTactical.DETERM o tactic)
 fun public_safe tactic = safe_invocation (NTactical.DETERM o tactic)
 
 (* The saturating tactics report a no-op as failure, and inserting a fact is
@@ -424,18 +430,18 @@ fun SAFE_TAC theorems = progress CS_SAFE_TAC theorems
 fun CLARIFY_TAC theorems = progress CS_CLARIFY_TAC theorems
 fun SAFE_STEP_TAC theorems = public_safe CS_SAFE_STEP_TAC theorems
 fun CLARIFY_STEP_TAC theorems = public_safe CS_CLARIFY_STEP_TAC theorems
-fun STEP_TAC theorems = public CS_STEP_TAC theorems
-fun SLOW_STEP_TAC theorems = public CS_SLOW_STEP_TAC theorems
-fun INST_STEP_TAC theorems = public CS_INST_STEP_TAC theorems
+fun STEP_TAC theorems = stepping CS_STEP_TAC theorems
+fun SLOW_STEP_TAC theorems = stepping CS_SLOW_STEP_TAC theorems
+fun INST_STEP_TAC theorems = stepping CS_INST_STEP_TAC theorems
 
-fun FAST_TAC theorems = public CS_FAST_TAC theorems
-fun SLOW_TAC theorems = public CS_SLOW_TAC theorems
-fun BEST_TAC theorems = public CS_BEST_TAC theorems
-fun SLOW_BEST_TAC theorems = public CS_SLOW_BEST_TAC theorems
-fun FIRST_BEST_TAC theorems = public CS_FIRST_BEST_TAC theorems
-fun ASTAR_TAC theorems = public CS_ASTAR_TAC theorems
-fun SLOW_ASTAR_TAC theorems = public CS_SLOW_ASTAR_TAC theorems
+fun FAST_TAC theorems = closing CS_FAST_TAC theorems
+fun SLOW_TAC theorems = closing CS_SLOW_TAC theorems
+fun BEST_TAC theorems = closing CS_BEST_TAC theorems
+fun SLOW_BEST_TAC theorems = closing CS_SLOW_BEST_TAC theorems
+fun FIRST_BEST_TAC theorems = closing CS_FIRST_BEST_TAC theorems
+fun ASTAR_TAC theorems = closing CS_ASTAR_TAC theorems
+fun SLOW_ASTAR_TAC theorems = closing CS_SLOW_ASTAR_TAC theorems
 fun DEEPEN_TAC theorems =
-  public (fn cs => CS_DEEPEN_TAC cs {start = 4}) theorems
+  closing (fn cs => CS_DEEPEN_TAC cs {start = 4}) theorems
 
 end
