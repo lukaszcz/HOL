@@ -94,8 +94,6 @@ fun parse_script options text =
   SmtLib_Parser.typecheck_script_with_options options
     (SmtLib_Parser.parse_script_string text)
 
-local
-
 (* provable terms: theorem expected *)
 fun expect_thm check_oracles name smt_tac t =
   let
@@ -154,6 +152,8 @@ fun expect_sat name smt_tac t =
         top_function_of holerr ^
         " " ^ locn.toString (top_location_of holerr) ^
         ", message: " ^ message_of holerr ^ ")")
+
+local
 
 fun mk_test_fun is_configured expect_fun name smt_tac =
   if is_configured then
