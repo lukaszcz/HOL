@@ -563,8 +563,96 @@ fun PERMUTE_PREMISES_RULE kind order th =
       (apply_assumed core prems)
   end
 
-fun ext_info_of_canonical ({kind, safe, ...} : rulespec) th' =
+(* A search attempts a rule's subgoals one after another, and the order
+   decides what the earlier ones name for the later ones.  An equation
+   whose sides an instance of its open variables makes equal, neither
+   side being such a variable, closes by reflexivity and names nothing
+   useful: stating [inj_onD]'s [f x = f y] before the memberships that
+   name [x] and [y] sends the search through every way of naming them
+   afterwards.  [y = f x] with [y] named, or [x = t], names [x] as well
+   as anything does.  So an introduction's premises, and a
+   destruction's after its major one, are attempted in this order,
+   given what is matched before them -- the introduction's conclusion,
+   the destruction's major premise -- and the premises already placed:
+   those with no variable open, then the others but the equations
+   reflexivity closes, then those, each by how many variables it leaves
+   open.  Ties keep the stated order.  An elimination's minor premises
+   are its cases, and a destruction made into one ends in the case that
+   continues with its conclusion: they keep their order.  The engines
+   read a rule through its [info], so the order is fixed once, where
+   that is made. *)
+fun bound_first_order kind th =
   let
+    val (vars, body) = strip_forall (concl th)
+    val (prems, cncl) = strip_imp_only body
+    val pattern = HOLset.fromList Term.compare vars
+    fun named term = HOLset.intersection (pattern, FVL [term] empty_tmset)
+    fun reflexive bound premise =
+      is_eq premise andalso
+      let
+        val (left, right) = dest_eq premise
+        fun opened v =
+          HOLset.member (pattern, v) andalso not (HOLset.member (bound, v))
+        fun instance_of pattern_side side =
+          not (is_var pattern_side andalso opened pattern_side) andalso
+          not (is_var side andalso opened side) andalso
+          Lib.can
+            (match_terml (type_vars_in_term pattern_side)
+               (HOLset.filter (not o opened)
+                  (FVL [pattern_side] empty_tmset))
+               pattern_side)
+            side
+      in
+        instance_of left right orelse instance_of right left
+      end
+    fun rank bound (_, premise, variables) =
+      let
+        val open_count =
+          HOLset.numItems (HOLset.difference (variables, bound))
+      in
+        if open_count = 0 then (0, 0)
+        else if reflexive bound premise then (2, open_count)
+        else (1, open_count)
+      end
+    fun ranks_before ((class, count), (class', count')) =
+      class < class' orelse (class = class' andalso count < count')
+    fun place _ [] = []
+      | place bound (first :: others) =
+          let
+            val (index, _, variables) =
+              List.foldl
+                (fn (candidate, best) =>
+                   if ranks_before (rank bound candidate, rank bound best)
+                   then candidate
+                   else best)
+                first others
+          in
+            index ::
+            place (HOLset.union (bound, variables))
+              (List.filter (fn (other, _, _) => other <> index)
+                 (first :: others))
+          end
+    fun indexed offset premises =
+      ListPair.map (fn (index, premise) => (index, premise, named premise))
+        (List.tabulate (length premises, fn i => i + offset), premises)
+  in
+    case (kind, prems) of
+        (Intro, _ :: _ :: _) => SOME (place (named cncl) (indexed 0 prems))
+      | (Dest, major :: (minors as _ :: _ :: _)) =>
+          SOME (0 :: place (named major) (indexed 1 minors))
+      | _ => NONE
+  end
+
+fun bound_first kind th =
+  case bound_first_order kind th of
+      NONE => th
+    | SOME order =>
+        if order = List.tabulate (length order, fn i => i) then th
+        else PERMUTE_PREMISES_RULE kind order th
+
+fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
+  let
+    val th' = bound_first kind stated
     fun check_premises () =
       let
         val conclusion = concl th'

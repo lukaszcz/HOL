@@ -1177,6 +1177,51 @@ val _ =
          [``x:num``, ``z:num``])
 end
 
+(* A rule supplied with [simp] that no rewrite of can fire is a
+   destruction rule, and how it is stated must not decide how dear it is
+   to use: Isabelle's [inj_onD] states the equation [f x = f y] before
+   the memberships that name [x] and [y], and the search is to cost the
+   same as with the equation stated last. *)
+local
+  val injective =
+    pred_setTheory.INJ_DEF |> Drule.SPEC_ALL |> Thm.EQ_IMP_RULE |> fst
+      |> Drule.UNDISCH |> Thm.CONJUNCT2 |> Drule.SPEC_ALL
+  val (left_in, right_in) =
+    boolSyntax.dest_conj (fst (boolSyntax.dest_imp (concl injective)))
+  val equation =
+    fst (boolSyntax.dest_imp (snd (boolSyntax.dest_imp (concl injective))))
+  val conclusion =
+    MP (MP injective (Thm.CONJ (ASSUME left_in) (ASSUME right_in)))
+      (ASSUME equation)
+  fun stated premises =
+    Drule.GEN_ALL
+      (List.foldr (fn (premise, th) => DISCH premise th) conclusion
+         (hd (hyp injective) :: premises))
+  fun closes rule =
+    let
+      val budget =
+        searchBudget.create
+          {candidates = SOME 6000, applications = SOME 6000,
+           normalization = SOME 6000}
+    in
+      null (residual
+        (clasimpLib.FORCE_TAC_BUDGETED budget [clasetLib.Simp rule])
+        ([``INJ (m:'a -> 'b option) s UNIV``, ``~((a:'a) = b)``,
+          ``(a:'a) IN s``, ``(b:'a) IN s``,
+          ``(m:'a -> 'b option) a = SOME c``,
+          ``(m:'a -> 'b option) b = SOME c``],
+         ``F``))
+      handle searchBudget.LimitReached _ => false
+    end
+in
+val _ =
+  check
+    ("a destruction rule costs the same in either premise order",
+     fn () =>
+       closes (stated [equation, left_in, right_in]) andalso
+       closes (stated [left_in, right_in, equation]))
+end
+
 (* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes
    [?z. z = regrow_f c /\ z = regrow_f d], whose [z = regrow_f c] is an
    instance of [x = y] again, with the condition
