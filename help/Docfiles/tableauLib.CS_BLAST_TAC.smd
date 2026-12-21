@@ -1,0 +1,39 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `CS_BLAST_TAC`
+
+``` hol4
+tableauLib.CS_BLAST_TAC :
+  clasetLib.claset -> thm list -> tactic
+```
+
+------------------------------------------------------------------------
+
+Claset-explicit form of `BLAST_TAC`.
+
+`CS_BLAST_TAC cs ths` runs the search of
+[`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC) with the claset `cs` in
+place of the context's, and the theorems `ths` handled as `BLAST_TAC`
+handles them. A caller that searches with the same rules at every call
+can add them to `cs` once, rather than handing them to each call.
+
+### Failure
+
+Fails as [`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC) does.
+
+### Example
+
+``` hol4
+val blast =
+  tableauLib.CS_BLAST_TAC
+    (clasetLib.add_rule
+       {kind = clasetRules.Intro, safe = false, prio = NONE}
+       ("LESS_TRANS", arithmeticTheory.LESS_TRANS)
+       (clasetLib.the_claset ()))
+    [];
+```
+
+### See also
+
+[`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC),
+[`tableauLib.CS_BLAST_DEPTH_TAC`](#tableauLib.CS_BLAST_DEPTH_TAC),
+[`clasimpLib.CS_FORCE_TAC`](#clasimpLib.CS_FORCE_TAC)

@@ -50,6 +50,9 @@ fun tableau_claset ctxt cs =
 val invoke =
   clasetFormer.with_context_claset clasetFormer.Everywhere
     clasetLib.TableauFacts
+val invoke_with =
+  clasetFormer.with_given_claset clasetFormer.Everywhere
+    clasetLib.TableauFacts
 
 fun add_time elapsed accumulated =
   accumulated := Time.+ (!accumulated, elapsed)
@@ -229,15 +232,17 @@ fun next_through limit depth =
 fun BLAST_DEPTH_TAC depth theorems goal ctxt =
   invoke (fn cs => CS_BLAST_DEPTH_TAC cs depth) theorems goal ctxt
 
-fun BLAST_TAC theorems goal ctxt =
+fun deepening cs goal ctxt =
   let
     val limit = !depth_limit
     val initial = if limit < 0 then NONE else SOME 0
   in
-    invoke
-      (fn cs => run_depths cs initial (next_through limit))
-      theorems goal ctxt
+    run_depths cs initial (next_through limit) goal ctxt
   end
+
+fun BLAST_TAC theorems = invoke deepening theorems
+
+fun CS_BLAST_TAC cs = invoke_with deepening cs
 
 fun tryIt depth theorems goal =
   let

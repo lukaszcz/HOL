@@ -1457,17 +1457,21 @@ val claset_with_rules =
          (fn ((spec, named), claset) => clasetLib.add_rule spec named claset)
          claset rules)
 
+(* The claset an invocation starts from, with the ambient rules among
+   [handed] added, and the arguments the invocation is handed itself. *)
+fun invocation_start handed =
+  (claset_with_rules
+     (clasetLib.the_claset (), List.mapPartial ambient_rule handed),
+   map #2 (List.filter (not o Option.isSome o ambient_rule) handed))
+
 fun processed_clasimp simpset body handed controls =
   let
-    val ambient = List.mapPartial ambient_rule handed
-    val own =
-      map #2 (List.filter (not o Option.isSome o ambient_rule) handed)
+    val (claset, own) = invocation_start handed
   in
     clasimpLib.process_clasimp_args
       (fn claset => fn processed_simpset => fn _ =>
         preserve_target (body claset processed_simpset))
-      (claset_with_rules (clasetLib.the_claset (), ambient)) simpset
-      (all_class_args own @ controls)
+      claset simpset (all_class_args own @ controls)
   end
 
 fun classical_arg (RewriteDelete name) =
@@ -1508,6 +1512,18 @@ fun blast_arg (IntroAdd (SafeRule, {theorem, ...})) =
   | blast_arg _ = []
 
 fun all_blast_args args = List.concat (map blast_arg args)
+
+(* The search the [blast] method runs, on the claset the invocation
+   starts from ([invocation_start]): the ambient rules are added to it
+   once per claset and scope, as for the clasimp tactics, rather than
+   inserted at every call, and only the method's own rules are handed
+   to the call. *)
+fun blast_with_ambient handed controls =
+  let
+    val (claset, own) = invocation_start handed
+  in
+    tableauLib.CS_BLAST_TAC claset (all_blast_args own @ controls)
+  end
 
 (* A [simp add:] argument the simplifier can make no firing rewrite of is
    not passed to one: such a rewrite matches every equation and calls the
@@ -2144,7 +2160,7 @@ fun tactic_for simpset goal Simp _ args exclusions =
               processed_clasimp simpset
                 (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})
                 handed (simp_controls goal exclusions))))
-  | tactic_for _ goal Blast _ args exclusions =
+  | tactic_for _ goal Blast handed args exclusions =
       (fn state as (assumptions, _) =>
       let
         (* Neither the pass nor the normaliser of the facts reads an
@@ -2272,8 +2288,8 @@ fun tactic_for simpset goal Simp _ args exclusions =
             (preprocess,
              Tactical.THEN
                (trace_residual,
-                tableauLib.BLAST_TAC
-                  (all_blast_args args @ classical_controls exclusions))))
+                blast_with_ambient handed
+                  (classical_controls exclusions))))
           state
       end)
   (* Isabelle's [force] clarifies before it simplifies. *)

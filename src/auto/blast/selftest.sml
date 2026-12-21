@@ -6456,6 +6456,69 @@ val _ =
            | _ => false
        end)
 
+(* A caller that searches with the same rules at every call can put
+   them in the claset it hands the search instead, where they are
+   inserted once and not at every call: a rule there costs a call
+   nothing the search does not use. *)
+val _ =
+  test
+    ("a rule of a given claset costs a call nothing it does not use",
+     fn () =>
+       let
+         val p = mk_var ("given_claset_p", bool)
+         val q = mk_var ("given_claset_q", bool)
+         val goal : Abbrev.goal =
+           ([], mk_imp (mk_imp (p, q), mk_imp (mk_neg q, mk_neg p)))
+         val named =
+           [("SUBSET_TRANS", SUBSET_TRANS), ("SUBSET_ANTISYM", SUBSET_ANTISYM),
+            ("IN_INSERT", IN_INSERT)]
+         fun inferences tactic =
+           let
+             val _ = Count.counting_thms true
+             val _ = Count.reset_thm_count ()
+             val solved = blast_solves tactic goal
+             val total = #total (Count.thm_count ())
+             val _ = Count.counting_thms false
+           in
+             if solved then SOME total else NONE
+           end
+         val plain = clasetLib.the_claset ()
+         val extended = add_intros named plain
+         val _ = inferences (tableauLib.CS_BLAST_TAC extended [])
+       in
+         case (inferences (tableauLib.CS_BLAST_TAC extended []),
+               inferences (tableauLib.CS_BLAST_TAC plain [])) of
+             (SOME given, SOME none) => given = none
+           | _ => false
+       end)
+
+(* CS_BLAST_TAC searches with the claset it is given, in place of the
+   context's: a goal the given rule proves, and the context's claset
+   does not, is proved, and the facts the call hands it are used. *)
+val _ =
+  test
+    ("blast searches the claset it is given",
+     fn () =>
+       let
+         val (a, b, c) =
+           (mk_var ("a", numSyntax.num), mk_var ("b", numSyntax.num),
+            mk_var ("c", numSyntax.num))
+         val chain = mk_conj (numSyntax.mk_less (a, b),
+                              numSyntax.mk_less (b, c))
+         val goal : Abbrev.goal =
+           ([], mk_imp (chain, numSyntax.mk_less (a, c)))
+         val plain = clasetLib.the_claset ()
+         val extended =
+           add_intros [("LESS_TRANS", arithmeticTheory.LESS_TRANS)] plain
+       in
+         blast_solves (tableauLib.CS_BLAST_TAC extended []) goal andalso
+         blast_fails (tableauLib.CS_BLAST_TAC plain []) goal andalso
+         blast_solves
+           (tableauLib.CS_BLAST_TAC plain
+              [clasetLib.Intro arithmeticTheory.LESS_TRANS])
+           goal
+       end)
+
 (* Every fixed-depth run reports its depth, branches and inferences to the
    shared meter, so a caller can tell a searched proof from a rewritten
    one without reading blast's own statistics record. *)

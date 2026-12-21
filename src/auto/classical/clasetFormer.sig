@@ -37,4 +37,8 @@ sig
   val with_context_claset :
     scope -> clasetLib.fact_consumer -> (clasetLib.claset -> tactic) ->
     thm list -> tactic
+  (* The same on the given claset in place of the context's. *)
+  val with_given_claset :
+    scope -> clasetLib.fact_consumer -> (clasetLib.claset -> tactic) ->
+    clasetLib.claset -> thm list -> tactic
 end

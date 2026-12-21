@@ -54,6 +54,7 @@ QED
 
 ### See also
 
+[`tableauLib.CS_BLAST_TAC`](#tableauLib.CS_BLAST_TAC),
 [`tableauLib.CS_BLAST_DEPTH_TAC`](#tableauLib.CS_BLAST_DEPTH_TAC),
 [`tableauLib.BLAST_DEPTH_TAC`](#tableauLib.BLAST_DEPTH_TAC),
 [`blastLib.BBLAST_TAC`](#blastLib.BBLAST_TAC),

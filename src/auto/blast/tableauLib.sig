@@ -13,6 +13,9 @@ sig
      type variables is also a safe introduction rule, so a type exposed
      during tableau search can still use it. *)
   val BLAST_TAC : thm list -> tactic
+  (* BLAST_TAC on the given claset in place of the context's: the
+     facts are installed and the set formers read as BLAST_TAC does. *)
+  val CS_BLAST_TAC : clasetLib.claset -> thm list -> tactic
   val BLAST_DEPTH_TAC : int -> thm list -> tactic
   (* Fixed-depth search with the given claset extended by the safe
      elimination rules the tableau engine needs to decompose a negated
