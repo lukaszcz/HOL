@@ -1224,38 +1224,90 @@ fun preserve_target tactic (original as (_, target)) ctxt =
     (goals, restore)
   end
 
-(* A seed rewrite that restates a seed rule, each annotated here by
-   name: the rewrite goes wherever the measurement withholds its rule.
-   src/auto/seeds/pairAutoSeedScript.sml states [case_prodI2]
-   (Product_Type.thy:596 @ f7e02b7e) as UNCURRY_I_AUTO and again as the
-   reverse of UNCURRY_AUTO_IFF, and [case_prodI2'] (:600) as
-   UNCURRY_APPLIED_I_AUTO and the reverse of UNCURRY_APPLIED_AUTO_IFF.
-   Isabelle declares neither equivalence, so a goal that is the rule
-   has nothing left that states it.  A rewrite that is Isabelle's own
-   declaration -- IN_BIGINTER, its [Inter_iff] [simp], beside
-   BIGINTER_I_AUTO, its [InterI] -- is not a restatement, and stays as
-   Isabelle keeps it. *)
-val restating_rewrites =
-  [("pairAutoSeed$UNCURRY_AUTO_IFF", "pairAutoSeed$UNCURRY_I_AUTO"),
-   ("pairAutoSeed$UNCURRY_APPLIED_AUTO_IFF",
-    "pairAutoSeed$UNCURRY_APPLIED_I_AUTO")]
+(* A seed rewrite restates a seed rule when the rewrite's reverse
+   direction is the rule's statement: src/auto/seeds/pairAutoSeedScript.sml
+   states [case_prodI2] (Product_Type.thy:596 @ f7e02b7e) as
+   UNCURRY_I_AUTO and again as the reverse of UNCURRY_AUTO_IFF.  Isabelle
+   declares no such equivalence, so where the measurement withholds the
+   rule the rewrite goes with it: a goal that is the rule has nothing
+   left that states it.  Only the seeds' own rewrites are read.  A
+   rewrite that is Isabelle's own declaration -- IN_BIGINTER, its
+   [Inter_iff] [simp], whose reverse is BIGINTER_I_AUTO, its [InterI] --
+   is not a restatement, and stays as Isabelle keeps it. *)
+fun is_seed name =
+  case String.fields (equal #"$") name of
+      [theory, _] => String.isSuffix "AutoSeed" theory
+    | _ => false
+
+fun same_statement left right =
+  let
+    val (_, left_body) = boolSyntax.strip_forall left
+    val (_, right_body) = boolSyntax.strip_forall right
+  in
+    Lib.can (Term.match_term left_body) right_body andalso
+    Lib.can (Term.match_term right_body) left_body
+  end
+
+fun reverse_statement theorem =
+  case Lib.total boolSyntax.dest_eq
+         (#2 (boolSyntax.strip_forall (concl theorem))) of
+      SOME (left, right) =>
+        if type_of left = bool then
+          SOME (boolSyntax.mk_imp (right, left))
+        else NONE
+    | NONE => NONE
+
+val seed_restatements =
+  memoUtil.keyed_memo
+    (fn (claset, simpset) => fn (claset', simpset') =>
+       Portable.pointer_eq (claset, claset') andalso
+       Portable.pointer_eq (simpset, simpset'))
+    (fn (claset, simpset) =>
+       let
+         val rules =
+           List.filter (is_seed o #1) (map #2 (clasetLib.rules_of claset))
+         fun restatements theorem name =
+           case reverse_statement theorem of
+               NONE => []
+             | SOME reverse =>
+                 List.mapPartial
+                   (fn (rule, statement) =>
+                     if same_statement reverse (concl statement) then
+                       SOME {rule = rule,
+                             rewrite = {name = name, theorem = theorem}}
+                     else NONE)
+                   rules
+         fun of_rewrite theorem =
+           List.concat
+             (map
+               (fn location =>
+                 let val name = location_name location
+                 in
+                   if is_seed name then restatements theorem name else []
+                 end)
+               (DB.revlookup theorem))
+       in
+         List.concat
+           (map of_rewrite
+             (List.concat
+               (map simpLib.frag_rewrites (simpLib.ssfrags_of simpset))))
+       end)
+
+fun restating_rewrites () =
+  seed_restatements (clasetLib.the_claset (), clasimpLib.clasimp_ss ())
 
 fun restates withheld name =
   List.exists
-    (fn (rewrite, rule) =>
-       rewrite = name andalso List.exists (equal rule) withheld)
-    restating_rewrites
+    (fn {rule, rewrite} =>
+       #name rewrite = name andalso List.exists (equal rule) withheld)
+    (restating_rewrites ())
 
 fun restatements withheld =
-  List.mapPartial
-    (fn (rewrite, _) =>
-       if restates withheld rewrite then
-         case String.fields (equal #"$") rewrite of
-             [theory, name] =>
-               SOME {name = rewrite, theorem = DB.fetch theory name}
-           | _ => raise ERR "restatements" rewrite
-       else NONE)
-    restating_rewrites
+  listUtil.distinct_by String.compare #name
+    (List.mapPartial
+      (fn {rule, rewrite} =>
+        if List.exists (equal rule) withheld then SOME rewrite else NONE)
+      (restating_rewrites ()))
 
 (* Preparation derives only the clean invocation-local context.  Raw recipe
    validation happens before any ambient declarations are inspected, so a

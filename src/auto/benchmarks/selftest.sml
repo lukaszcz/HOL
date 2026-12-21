@@ -1862,8 +1862,8 @@ val _ =
        end)
 
 (* The seed states [case_prodI2] as a rule, UNCURRY_I_AUTO, and again as
-   the reverse of the rewrite UNCURRY_AUTO_IFF, which is annotated as
-   its restatement and goes with it.  A rewrite that is Isabelle's own
+   the reverse of the rewrite UNCURRY_AUTO_IFF, which is found to restate
+   it and goes with it.  A rewrite that is Isabelle's own
    declaration stays when the rule its reverse states is withheld:
    IN_BIGINTER, Isabelle's [Inter_iff] [simp], at a goal stating
    [InterI] (Complete_Lattices.thy @ f7e02b7e), and IN_ABS,
