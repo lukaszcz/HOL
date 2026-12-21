@@ -150,15 +150,39 @@ fun absorb {base, extensions} =
   end
 
 (* The names are counted here rather than taken from genvar, whose
-   counter is shared with every other library and synchronised, and
-   whose names carry a second prefix.  The prefix keeps them apart from
-   every name a goal can hold, and the count from one another. *)
+   names carry a second prefix and whose counter is synchronised on
+   every name.  The prefix keeps them apart from every name a goal can
+   hold, and the count from one another.  Searches run on several
+   threads at once, so each thread counts within a block of numbers of
+   its own, and only taking a new block is synchronised. *)
 local
-  val made = ref 0
+  val block_size = 4096
+  val next_block = Portable.make_counter {init = 1, inc = block_size}
+  val block : {next : int ref, last : int} ThreadLocal.t =
+    ThreadLocal.new ()
+  fun new_block () =
+    let
+      val first = next_block ()
+      val made = {next = ref first, last = first + block_size}
+    in
+      ThreadLocal.set (block, made);
+      made
+    end
+  fun next_number () =
+    let
+      val {next, last} =
+        case ThreadLocal.get block of
+            SOME (made as {next, last}) =>
+              if !next < last then made else new_block ()
+          | NONE => new_block ()
+      val number = !next
+    in
+      next := number + 1;
+      number
+    end
 in
   fun fresh_meta ty =
-    (made := !made + 1;
-     mk_var (meta_prefix ^ Int.toString (!made), ty))
+    mk_var (meta_prefix ^ Int.toString (next_number ()), ty)
 end
 
 fun fresh_tymeta () =
