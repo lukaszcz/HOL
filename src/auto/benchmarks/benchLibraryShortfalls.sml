@@ -29,8 +29,7 @@ val translation : benchLib.shortfall list =
    encoding_gap "list_L8273_anon_L8273" 8273]
 
 val over_budget =
-  ["list_L6138_map_sorted_distinct_set_unique",
-   "list_L8999_set_Cons_transfer"]
+  ["list_L8999_set_Cons_transfer"]
 
 fun record date note id : benchLib.shortfall =
   {id = id, cause = benchLib.EngineLimitation, date = date,
@@ -66,17 +65,6 @@ val transpose_column_lengths =
      ^ "HOL4's SUB_RIGHT_LESS and the [iff] reading of [0 < LENGTH T] "
      ^ "have turned into [T <> []]")
     ["list_L6453_sorted_transpose"]
-
-(* src/HOL/List.thy:6138 @ f7e02b7e.  Since 2026-12-19 the cited
-   [sorted_distinct_set_unique] carries its linorder premise, which the
-   goal's sort discharges. *)
-val over_budget_with_no_residual =
-  classified_on "2026-12-19" "over budget with no residual"
-    ("the recipe runs a live search with both of the method's "
-     ^ "citations in front of it, as Isabelle states them, and spends "
-     ^ "the normalisation budget after some 6,600 rule applications "
-     ^ "without leaving a residual (LimitReached Normalization)")
-    ["list_L6138_map_sorted_distinct_set_unique"]
 
 (* src/HOL/List.thy:6669 @ f7e02b7e.  The method's one fact,
    [fold_insort_key.remove], is translated and the locale's simp facts
@@ -194,7 +182,6 @@ val restatements =
 
 val execution : benchLib.shortfall list =
   transpose_column_lengths @
-  over_budget_with_no_residual @
   emptiness_as_a_membership @
   the_minimums_simp_facts @
   a_search_per_forall_exists_hypothesis @

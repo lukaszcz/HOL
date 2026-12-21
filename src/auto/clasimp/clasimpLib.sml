@@ -57,11 +57,27 @@ val safe_solver =
 
 (* Conditions arrive as an existential closure of the rule premises.
    A simpset can move that closure into the conjunction. Pull it back
-   out before matching so the same assumptions still name the witnesses. *)
-val pull_existentials =
-  Conv.QCONV (Conv.TOP_DEPTH_CONV (Conv.FIRST_CONV
-    (map (Conv.HO_REWR_CONV o Drule.SPEC_ALL o Conv.GSYM)
-      [boolTheory.LEFT_EXISTS_AND_THM, boolTheory.RIGHT_EXISTS_AND_THM])))
+   out before matching so the same assumptions still name the witnesses.
+   The rewrites apply only at a conjunction with a quantified operand, so
+   a condition without one is left as it is rather than offered them at
+   every subterm. *)
+local
+  val pull =
+    Conv.QCONV (Conv.TOP_DEPTH_CONV (Conv.FIRST_CONV
+      (map (Conv.HO_REWR_CONV o Drule.SPEC_ALL o Conv.GSYM)
+        [boolTheory.LEFT_EXISTS_AND_THM, boolTheory.RIGHT_EXISTS_AND_THM])))
+  fun quantified term =
+    Term.is_comb term andalso
+    Term.same_const (Term.rator term) boolSyntax.existential
+  fun pullable term =
+    boolSyntax.is_conj term andalso
+    (quantified (boolSyntax.lhand term) orelse
+     quantified (Term.rand term))
+in
+  fun pull_existentials term =
+    if Lib.can (HolKernel.find_term pullable) term then pull term
+    else Thm.REFL term
+end
 
 fun has_witness_quantifier root =
   let
@@ -96,31 +112,42 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
        under what the earlier matches have already named: the rewrite's
        premises share the variables the traversal left open, which is how
        they determine one another in Isabelle's unifier too. *)
-    fun witnesses assumptions fixed fixed_types conditions =
+    fun witnesses assumptions fixed fixed_types conditions deferring finish =
       let
-        fun search [] instance = SOME instance
-          | search (condition :: rest) instance =
+        fun search [] instance deferred = finish instance (rev deferred)
+          | search (condition :: rest) instance deferred =
               let
                 val _ = charge searchBudget.Normalization
                 val pattern = Term.subst instance condition
-                fun attempt [] = NONE
-                  | attempt (assumption :: others) =
+                fun attempt [] matched =
+                      if matched orelse not deferring then NONE
+                      else search rest instance (condition :: deferred)
+                  | attempt (assumption :: others) matched =
                       (charge searchBudget.Candidate;
                        case Lib.total
                              (Term.match_terml fixed_types fixed pattern)
                              assumption of
-                          NONE => attempt others
+                          NONE => attempt others matched
                         | SOME (extra, _) =>
-                            (case search rest (extra @ instance) of
-                                 NONE => attempt others
+                            (case search rest (extra @ instance) deferred of
+                                 NONE => attempt others true
                                | found => found))
               in
-                attempt assumptions
+                attempt assumptions false
               end
       in
-        search conditions []
+        search conditions [] []
       end
-    fun prove_witness context_thms term =
+    (* [prove] is the traversal, given only when a condition no context
+       theorem names may be proved by simplification once the others have
+       named its witnesses: map_inj_on's [?f. MAP f xs = MAP f ys /\
+       inj_on f (set xs UNION set ys)] meets its injectivity in the
+       context, and the list equation it then states at that [f] is
+       sorted_distinct_set_unique's to prove.  Isabelle's solver gets there
+       from the other end, instantiating [?f] by unification while it
+       proves the first condition; either way each condition is proved
+       at the instance the others agree on. *)
+    fun prove_witness prove context_thms term =
       let
         val pulled_thm = pull_existentials term
         val pulled = boolSyntax.rhs (Thm.concl pulled_thm)
@@ -147,18 +174,46 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
                theorem :: Drule.CONJUNCTS theorem
              else [theorem]) context_thms)
         val assumptions = map Thm.concl context_thms
-        fun attempt conditions =
-          witnesses assumptions fixed fixed_types conditions
+        fun closed condition =
+          not (List.exists (fn v => Term.free_in v condition) vars)
+        fun matched_only instance _ = SOME (instance, [])
+        fun proved simplify instance deferred =
+          let
+            val conditions = map (Term.subst instance) deferred
+            fun establish [] done = SOME (instance, rev done)
+              | establish (condition :: rest) done =
+                  case simplify condition of
+                      SOME theorem => establish rest (theorem :: done)
+                    | NONE => NONE
+          in
+            (* A conjunct about no witness was simplified with the rest of
+               the condition already, and is not true there *)
+            if List.exists closed deferred orelse
+               not (List.all closed conditions)
+            then NONE
+            else establish conditions []
+          end
+        fun attempt deferring finish conditions =
+          witnesses assumptions fixed fixed_types conditions deferring finish
         (* Prefer one context theorem for the whole condition.
            Otherwise reconstruct its conjuncts from their own
-           supporting theorems. *)
+           supporting theorems, and then from what simplification
+           proves of those the context does not name. *)
+        val conjuncts_of_body = boolSyntax.strip_conj body
         val matched =
-          case attempt [body] of
-              NONE => attempt (boolSyntax.strip_conj body)
+          case attempt false matched_only [body] of
+              NONE =>
+                (case attempt false matched_only conjuncts_of_body of
+                     NONE =>
+                       (case prove of
+                            SOME simplify =>
+                              attempt true (proved simplify) conjuncts_of_body
+                          | NONE => NONE)
+                   | found => found)
             | found => found
-        val instance =
+        val (instance, established) =
           case matched of
-              SOME instance => instance
+              SOME found => found
             | NONE => raise ERR "witness_proof" "no contextual witness"
         fun find_context proposition =
           let
@@ -168,7 +223,7 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
                    if Term.aconv (Thm.concl theorem) proposition then
                      SOME theorem
                    else scan rest)
-          in scan context_thms end
+          in scan (context_thms @ established) end
         fun contextual proposition =
           case find_context proposition of
               SOME theorem => theorem
@@ -204,10 +259,10 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
       in
         Thm.EQ_MP (Thm.SYM pulled_thm) introduced
       end
-    fun witness_proof context_thms term =
+    fun witness_proof prove context_thms term =
       (charge searchBudget.Normalization;
        if has_witness_quantifier term then
-         SOME (prove_witness context_thms term)
+         SOME (prove_witness prove context_thms term)
        else NONE)
       handle Portable.Interrupt => raise Portable.Interrupt
            | e as searchBudget.LimitReached _ => raise e
@@ -246,24 +301,66 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
         List.exists (fn earlier => larger earlier term) pending andalso
         regrown pending
       end
+    (* Simplifying an existential condition simplifies its conjuncts at
+       the variable it binds, and a rule firing there brings a condition
+       of its own about that variable: INJ_MAP_EQ's
+       [?f. INJ f .. /\ MAP f l1 = MAP f l2] at an assumption's list
+       equation fires again at [MAP f l1 = MAP f l2], with
+       [?f'. .. MAP f' (MAP f l1) ..], and so on, none of them an
+       instance of the one before, whose terms the assumption fixes.
+       Isabelle never simplifies such a condition: its solver answers a
+       rule's premises in turn, and a premise about a schematic no
+       earlier premise instantiated waits for that answer.  So an
+       existential condition about a variable an existential pending on
+       the stack binds is only discharged from the context. *)
+    fun speculative stack term =
+      boolSyntax.is_exists term andalso
+      let
+        val bound =
+          List.concat
+            (map (fn pending =>
+                    List.concat
+                      (map (fn quantified =>
+                              fst (boolSyntax.strip_exists quantified))
+                         (HolKernel.find_terms boolSyntax.is_exists pending)))
+               (List.filter (fn p => not (Term.aconv p term)) stack))
+      in
+        not (null bound) andalso
+        List.exists (fn variable => List.exists (Term.aconv variable) bound)
+          (Term.free_vars term)
+      end
   in
     fn (prover_ctxt as {recurse, context_thms, stack}
           : Traverse.simp_prover_ctxt) =>
       fn term =>
-        if regrows context_thms stack term then
-          case witness_proof context_thms term of
+        if regrows context_thms stack term orelse speculative stack term
+        then
+          case witness_proof NONE context_thms term of
               SOME theorem => Drule.EQT_INTRO theorem
             | NONE =>
                 raise ERR "witness_subgoaler"
-                  "condition regrows a pending one"
+                  "condition regrows or awaits a pending one"
         else
         let
           val reduction = recurse term
           val reduced = boolSyntax.rhs (Thm.concl reduction)
+          fun simplify condition =
+            let
+              val _ = charge searchBudget.Normalization
+              val theorem = recurse condition
+            in
+              if Term.aconv (boolSyntax.rhs (Thm.concl theorem))
+                   boolSyntax.T
+              then SOME (Drule.EQT_ELIM theorem)
+              else NONE
+            end
+            handle Portable.Interrupt => raise Portable.Interrupt
+                 | e as searchBudget.LimitReached _ => raise e
+                 | HOL_ERR _ => NONE
         in
           if Term.aconv reduced boolSyntax.T then reduction
           else
-            case witness_proof context_thms reduced of
+            case witness_proof (SOME simplify) context_thms reduced of
                 SOME theorem =>
                   Thm.TRANS reduction (Drule.EQT_INTRO theorem)
               | NONE =>

@@ -1075,6 +1075,35 @@ val _ =
          ([``P:bool``], ``(xs:'a list) = ys``)))
        handle searchBudget.LimitReached _ => false)
 
+(* Beside a list equation in the context, INJ_MAP_EQ fires at that
+   equation too, and its condition holds [MAP f l1 = MAP f l2] at its
+   own witness [f], where it fires again about [MAP f' (MAP f l1)], and
+   so on, with nothing to stop it: the context fixes [l1], so no
+   condition is an instance of the one before. *)
+val _ =
+  check
+    ("a condition about a pending condition's witness is not simplified",
+     fn () =>
+       null (residual
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+            [listTheory.INJ_MAP_EQ])
+         ([``INJ (g:'a -> 'b) (set xs UNION set ys) UNIV``,
+           ``MAP (g:'a -> 'b) xs = MAP g ys``], ``(xs:'a list) = ys``)))
+
+(* The context names INJ_MAP_EQ's witness [g] through the injectivity,
+   and the list equation the condition then states at [g] holds by the
+   context's rewrites, not as an assumption. *)
+val _ =
+  check
+    ("a conjunct the context does not state is proved at the witness",
+     fn () =>
+       null (residual
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+            [listTheory.INJ_MAP_EQ])
+         ([``INJ (g:'a -> 'b) (set xs UNION set ys) UNIV``,
+           ``MAP (g:'a -> 'b) xs = zs``, ``MAP (g:'a -> 'b) ys = zs``],
+          ``(xs:'a list) = ys``)))
+
 (* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes
    [?z. z = regrow_f c /\ z = regrow_f d], whose [z = regrow_f c] is an
    instance of [x = y] again, with the condition
