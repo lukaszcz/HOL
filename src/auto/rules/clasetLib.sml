@@ -2103,12 +2103,21 @@ fun polymorphic_instances_with budgeted charge
             | variables =>
                 let val free = Portable.HOLSusp.force schematic
                 in List.all (fn v => HOLset.member (free, v)) variables end
-        (* An abstraction whose body has no constant matches any function
-           of its type, and so names no type: [\x. f x] would take the
-           type of every abstraction of the goal. *)
+        (* An abstraction that matches every function of its type names
+           no type: [\x. f x] would take the type of every abstraction of
+           the goal.  [\x. h (g x)] matches compositions only, and does
+           name the types of the one it meets. *)
         fun informative (key, pattern) =
           key <> abstraction_key orelse
-          Lib.can (find_term is_const) (Term.body pattern)
+          let
+            val (bound, body) = dest_abs pattern
+            val generic =
+              mk_abs (bound,
+                      mk_comb (genvar (type_of bound --> type_of body),
+                               bound))
+          in
+            not (Lib.can (Term.match_term pattern) generic)
+          end
         val patterns =
           List.filter informative
             (matchable_subterms_with (fn () => charge searchBudget.Candidate)

@@ -4191,6 +4191,33 @@ val _ =
            | _ => false
        end)
 
+(* A constant-free abstraction that is no generic function still names
+   a type: [\x. h (g x)] meets [\n. SUC (SUC n)] only as a
+   composition, so the fact goes in with [g] and [h] at [num -> num]. *)
+val composition =
+  Drule.GEN_ALL (Thm.SYM (Drule.SPEC_ALL combinTheory.o_DEF))
+
+val _ =
+  test
+    ("a fact goes in at the types a composition names",
+     fn () =>
+       let
+         val instance =
+           Thm.INST_TYPE
+             [alpha |-> ``:num``, beta |-> ``:num``,
+              gamma |-> ``:num``] composition
+       in
+         case #1
+                (Tactical.VALID
+                   (INSERT_FACTS_TAC [composition])
+                   ([], ``(P : (num -> num) -> bool)
+                            (\n. SUC (SUC n)) ==> T``)
+                   (Context.snapshot())) of
+             [(assumptions, _)] =>
+               List.exists (Term.aconv (concl instance)) assumptions
+           | _ => false
+       end)
+
 (* A quantifier's operand is an abstraction like any other: a fact
    about [\x. ~ ~ s x] goes in at the type of [x] in [?x. ~ ~ t x] and
    in [!x. ~ ~ t x]. *)
