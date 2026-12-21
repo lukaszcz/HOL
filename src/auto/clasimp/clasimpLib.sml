@@ -4135,12 +4135,12 @@ end
 datatype instance_use = ClosingInstances | CommutedInstances
 
 (* [primary]'s result, unless it leaves open a goal [alternative] closes.
-   An alternative that fails, or spends the budget, closes nothing. *)
+   An alternative that fails closes nothing.  A spent budget is the
+   caller's to see. *)
 fun unless_closed_by alternative primary goal ctxt =
   let
     fun closing otherwise =
-      case (SOME (alternative goal ctxt)
-            handle HOL_ERR _ => NONE | searchBudget.LimitReached _ => NONE) of
+      case (SOME (alternative goal ctxt) handle HOL_ERR _ => NONE) of
           SOME (closed as ([], _)) => closed
         | _ => otherwise ()
   in
@@ -5830,6 +5830,13 @@ fun bound_simplification_driver viewed state : simplification_driver =
    add_simp=add_simp_wrapper_bound viewed state,
    add_safe_simp=add_safe_simp_wrapper_bound viewed state}
 
+(* A commuted attempt that spends the budget closes nothing: the plain
+   run's result stands, and its validation charges nothing. *)
+fun spent_closes_nothing tactic goal ctxt =
+  tactic goal ctxt
+  handle searchBudget.LimitReached _ =>
+    raise ERR "AUTO_TAC" "the commuted attempt spent the budget"
+
 fun auto_driver {blast, depth}
       ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,...} :
         simplification_driver) cs =
@@ -5863,7 +5870,7 @@ fun auto_driver {blast, depth}
        closes the goal with it, as a one-shot simplification takes it
        where the simplification closes the goal: see
        [with_permutation_instances_controlled]. *)
-    unless_closed_by (script commuted_simplify)
+    unless_closed_by (spent_closes_nothing (script commuted_simplify))
       (script
          (with_extensionality_with (#charge policy) (#heads inventory)
             simplify))
@@ -6233,14 +6240,13 @@ val bestsimp_bound = search_bound "BESTSIMP_TAC" best_search
 fun clarsimp_bound viewed state =
   clarsimp_driver (bound_simplification_driver viewed state)
 
-fun restore_normalized_target budget target validation theorems =
+fun restore_normalized_target target validation theorems =
   let
     val theorem = validation theorems
   in
     if aconv (concl theorem) target then theorem
     else
       let
-        val _ = searchBudget.charge budget searchBudget.Normalization
         val normalization =
           Conv.QCONV
             (Conv.REDEPTH_CONV
@@ -6269,7 +6275,7 @@ fun public_bound_using_budgeted budget consumer body theorems
         (clasetLib.the_claset_of ctxt)
         (clasimp_ss_of ctxt)
         theorems goal ctxt
-  in (goals,restore_normalized_target budget target validation) end
+  in (goals,restore_normalized_target target validation) end
 
 fun public_bound_using_with name allocate consumer make_body arguments =
   failing_when_spent name

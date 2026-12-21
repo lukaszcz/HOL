@@ -4269,24 +4269,80 @@ val _ =
          force_negative_goal)
 
 (* Symmetry never reaches [force_spent_R b a] from [force_spent_R a c],
-   and instantiating the symmetry rule has no end, so the search runs
-   until the tactic's own work budget is spent. *)
+   and instantiating the symmetry rule has no end, so FORCE's search runs
+   until its own work budget is spent.  A depth-first search proves
+   [spent_qq a] from [spent_qq (spent_ff a)], and that from
+   [spent_qq (spent_ff (spent_ff a))], without end, so it too runs until
+   the tactic's own budget is spent. *)
+val _ = new_constant ("spent_qq", ``:num -> bool``)
+val spent_ff_def =
+  new_definition ("spent_ff_def", ``spent_ff (x:num) = x``)
+val spent_rule =
+  Tactical.prove
+    (``!x. spent_qq (spent_ff x) ==> spent_qq x``,
+     Rewrite.REWRITE_TAC [spent_ff_def])
+
 val _ =
   check
-    ("FORCE_TAC and FASTFORCE_TAC fail when their work budget is spent",
+    ("clasimp tactics fail when their work budget is spent",
      fn () =>
        let
-         val goal : Abbrev.goal =
+         val symmetric : Abbrev.goal =
            ([],
             ``(!x y : num. force_spent_R x y ==> force_spent_R y x) /\
               force_spent_R a c ==> force_spent_R (b : num) a``)
-         val cs = clasetLib.the_claset ()
+         val growing : Abbrev.goal = ([], ``spent_qq a``)
+         val rules = [clasetLib.Intro spent_rule]
+         val cs =
+           clasetLib.add_rule
+             {kind = clasetRules.Intro, safe = false, prio = NONE}
+             ("spent_rule", spent_rule) (clasetLib.the_claset ())
          val ss = clasimpLib.clasimp_ss ()
        in
-         tactic_fails (clasimpLib.FORCE_TAC []) goal andalso
-         tactic_fails (clasimpLib.CS_FORCE_TAC cs ss) goal andalso
-         tactic_fails (clasimpLib.FASTFORCE_TAC []) goal andalso
-         tactic_fails (clasimpLib.CS_FASTFORCE_TAC cs ss) goal
+         tactic_fails (clasimpLib.FORCE_TAC []) symmetric andalso
+         tactic_fails
+           (clasimpLib.CS_FORCE_TAC (clasetLib.the_claset ()) ss)
+           symmetric andalso
+         tactic_fails (clasimpLib.FASTFORCE_TAC rules) growing andalso
+         tactic_fails (clasimpLib.CS_FASTFORCE_TAC cs ss) growing andalso
+         tactic_fails (clasimpLib.SLOWSIMP_TAC rules) growing
+       end)
+
+(* A _BUDGETED tactic charges its caller's budget, and a budget that
+   runs out is the caller's to see, wherever in the tactic it runs out:
+   in the simplification that takes a goal's commuting instance too, and
+   at the last charge.  The review of 2026-12-21 found that one swallowed
+   there, and that a later charge raised it again (R5). *)
+val _ =
+  check
+    ("a _BUDGETED tactic raises LimitReached wherever its budget runs out",
+     fn () =>
+       let
+         val goal : Abbrev.goal =
+           ([permutation_rule, permutation_condition],
+            ``(clasimp_perm_Q : num -> bool)
+                ((clasimp_perm_a : num) - (clasimp_perm_b : num))``)
+         fun run budget tactic =
+           ignore (Tactical.VALID (tactic budget []) goal)
+           handle Feedback.HOL_ERR _ => ()
+         fun normalization limit =
+           searchBudget.create
+             {candidates = NONE, applications = NONE,
+              normalization = SOME limit}
+         fun spent tactic limit =
+           (run (normalization limit) tactic; false)
+           handle searchBudget.LimitReached _ => true
+         fun short tactic =
+           let
+             val funded = searchBudget.unbounded ()
+             val _ = run funded tactic
+             val needed = #normalization (searchBudget.usage funded)
+           in
+             List.all (spent tactic) [0, needed div 2, needed - 1]
+           end
+       in
+         short clasimpLib.CLARSIMP_TAC_BUDGETED andalso
+         short clasimpLib.FORCE_TAC_BUDGETED
        end)
 
 val force_witness_goals : (string * tactic * Abbrev.goal) list =
