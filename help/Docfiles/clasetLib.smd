@@ -26,6 +26,7 @@ applying it is safe for proof search:
 | `[norm]` or `[norm=k]` | `Norm th` | Aesop normalisation |
 | `[aesop_simp]` | `Simp th` | Aesop simplification |
 | `[iff]` | `Iff th` | rewrite plus derived rules (`clasimpLib.iff`) |
+| `[notableau]` | none | keep a stored rule from the tableau |
 | none | `Del "name"` | remove a rule for one invocation |
 
 Introduction rules match their conclusion against a goal and turn their
@@ -66,6 +67,12 @@ The safe attributes `[sintro]`, `[selim]`, `[sdest]`, and `[sforward]`
 take no argument. `[norm]` has penalty 0; `[norm=k]` supplies an integer
 penalty. Lower penalties run first, with negative penalties before the
 built-in normalisation rules and positive penalties after them.
+
+The argument-free `[notableau]` attribute keeps a theorem's stored rules
+out of every tableau search, whether a `tableauLib` tactic or a clasimp
+tactic runs it; the classical and Aesop tactics use them as declared. It
+goes beside the rule's own attribute,
+as in `[sintro,notableau]`.
 
 The argument-free `[aesop_simp]` attribute adds a theorem to Aesop's
 persistent rewrite set. This set extends `srw_ss()` for Aesop

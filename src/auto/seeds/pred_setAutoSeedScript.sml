@@ -299,13 +299,16 @@ QED
    Isabelle's innermost-first order offers Collect_empty_eq only a set
    already normal.  [simp_bottom_up] is that order.
 
-   The claset reads an emptiness hypothesis the same way, but proves an
-   emptiness goal through SUBSET_ANTISYM, Isabelle's equalityI.  A safe
-   introduction stated on [collection = {}] would add no goal that
-   route does not reach, and the tableau tries it on every equation
-   whose right side is still unknown, binding that side to the empty
-   set: with it, set_theory_L44 took 0.34 s instead of 0.05 s
-   (2026-12-20). *)
+   The claset reads an emptiness the same way in both positions: an
+   emptiness hypothesis through the eliminations below, and an emptiness
+   goal through the introductions, which CLARIFY_TAC needs to take the
+   goal to the membership it refutes.  They are [notableau]: the tableau
+   proves an emptiness goal through SUBSET_ANTISYM, Isabelle's equalityI,
+   and would try them on every equation whose right side is still an
+   unknown, binding it to the empty set; ordered first by their single
+   premise, they then hide SUBSET_ANTISYM wherever the binding exceeds
+   the bound, and set_theory_L44 took 0.21 s instead of 0.14 s
+   (2026-12-21). *)
 Theorem SET_EQ_EMPTY_AUTO[simp_bottom_up]:
   !collection. (collection = {}) <=> !item. item NOTIN collection
 Proof
@@ -327,6 +330,18 @@ QED
 
 Theorem EMPTY_EQ_SET_D_AUTO[sdest]:
   !collection. {} = collection ==> !item. item NOTIN collection
+Proof
+  REWRITE_TAC [EMPTY_EQ_SET_AUTO]
+QED
+
+Theorem SET_EQ_EMPTY_I_AUTO[sintro,notableau]:
+  !collection. (!item. item NOTIN collection) ==> collection = {}
+Proof
+  REWRITE_TAC [SET_EQ_EMPTY_AUTO]
+QED
+
+Theorem EMPTY_EQ_SET_I_AUTO[sintro,notableau]:
+  !collection. (!item. item NOTIN collection) ==> {} = collection
 Proof
   REWRITE_TAC [EMPTY_EQ_SET_AUTO]
 QED

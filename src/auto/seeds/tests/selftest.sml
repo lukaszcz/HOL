@@ -816,6 +816,53 @@ val _ =
        closes_within 20 (clasimpLib.CLARSIMP_TAC [])
          ([], ``FINITE (seed_characters : char set)``))
 
+(* src/HOL/Set.thy:1192-1195 @ f7e02b7e.  CLARIFY takes an emptiness
+   goal to the membership it refutes. *)
+fun refutes_membership_in sets goal =
+  case #1 (Tactical.VALID (classicalLib.CLARIFY_TAC []) goal
+             (Context.snapshot ())) of
+      [(assumptions, conclusion)] =>
+        aconv conclusion boolSyntax.F andalso
+        length assumptions = length sets andalso
+        List.all
+          (fn set =>
+             List.exists
+               (fn assumption =>
+                  case Lib.total pred_setSyntax.dest_in assumption of
+                      SOME (_, member) => aconv member set
+                    | NONE => false)
+               assumptions)
+          sets
+    | _ => false
+  handle HOL_ERR _ => false
+
+val _ =
+  check
+    ("CLARIFY reads an emptiness goal as a refuted membership",
+     fn () =>
+       refutes_membership_in [``seed_empty_s : 'a set``]
+         ([], ``(seed_empty_s : 'a set) = {}``) andalso
+       refutes_membership_in [``seed_empty_s : 'a set``]
+         ([], ``{} = (seed_empty_s : 'a set)``) andalso
+       refutes_membership_in
+         [``seed_empty_s : 'a set``, ``seed_empty_t : 'a set``]
+         ([], ``(seed_empty_s : 'a set) INTER seed_empty_t = {}``))
+
+(* The introductions are [notableau]; the tableau proves an emptiness
+   goal through SUBSET_ANTISYM, Isabelle's equalityI. *)
+val _ =
+  check
+    ("the tableau proves an emptiness goal without its introductions",
+     fn () =>
+       List.all (closes_within 20 (tableauLib.BLAST_TAC []))
+         [([], ``(!x. x NOTIN (seed_empty_s : 'a set)) ==>
+                 seed_empty_s = {}``),
+          ([], ``(!x. x NOTIN (seed_empty_s : 'a set)) ==>
+                 {} = seed_empty_s``),
+          ([], ``(!x. x IN (seed_empty_s : 'a set) ==>
+                      x NOTIN seed_empty_t) ==>
+                 seed_empty_s INTER seed_empty_t = {}``)])
+
 (* src/HOL/Set.thy:1640 @ f7e02b7e.  Isabelle's [all_not_in_conv] keeps
    an emptiness an equation, which then substitutes; SET_EQ_EMPTY_AUTO
    turns it into membership form, and the assumption still rewrites the

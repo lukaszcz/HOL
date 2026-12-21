@@ -21,7 +21,20 @@ val blast_selims =
      ("blast_not_forall", clasetSeedTheory.NOT_FORALL_CELIM_THM)]
     clasetLib.empty_cs
 
-fun add_blast_selims cs = clasetLib.merge_cs (cs, blast_selims)
+(* The rules declared [notableau]: they stay in the claset, for the
+   classical tactics, but are not offered to the tableau. *)
+val notableau_data =
+  thmTable.register
+    {settype = "notableau", initial_value = Symtab.empty,
+     apply_delta = thmTable.apply_delta,
+     apply_to_global = thmTable.apply_delta}
+
+(* The claset the tableau searches: the given one with the elimination
+   rules above, and without the rules declared [notableau]. *)
+fun tableau_claset ctxt cs =
+  Symtab.fold (fn (name, _) => clasetLib.remove_rule name)
+    (#get_global_value_of notableau_data ctxt)
+    (clasetLib.merge_cs (cs, blast_selims))
 
 val invoke = clasetLib.with_context_claset clasetLib.TableauFacts
 
@@ -113,7 +126,7 @@ fun failed_stats summary search_time reconstruction_time =
 
 fun run_depths base_cs initial_depth next_depth goal ctxt =
   let
-    val cs = add_blast_selims base_cs
+    val cs = tableau_claset ctxt base_cs
     (* Counters and timing are collected and reported only at blast.trace
        level 2 or above. *)
     val summary =
@@ -186,7 +199,7 @@ fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
 
 fun CS_BLAST_DEPTH_RESUMABLE budget base_cs depth goal ctxt =
   let
-    val cs = add_blast_selims base_cs
+    val cs = tableau_claset ctxt base_cs
     fun accept proof =
       case blastReconstruct.reconstructWith ctxt goal proof of
           SOME tactic_result => tactic_result
@@ -218,7 +231,7 @@ fun tryIt depth theorems goal =
     val answer = ref (NONE : try_result option)
     fun inspect cs prepared_goal ctxt =
       (answer := SOME
-         (blastSearch.debugGoal ctxt (add_blast_selims cs) depth
+         (blastSearch.debugGoal ctxt (tableau_claset ctxt cs) depth
             prepared_goal);
        Tactical.ALL_TAC prepared_goal ctxt)
     val _ = invoke inspect theorems goal (Context.snapshot())

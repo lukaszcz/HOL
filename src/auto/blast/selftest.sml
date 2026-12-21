@@ -4882,6 +4882,32 @@ val _ =
            ([], ``?s. screen_holds (screen_pair s ((a:'a) IN s))``)
        end)
 
+(* A rule declared [notableau] stays in the claset, for the classical
+   tactics, but the tableau searches without it. *)
+val _ = Theory.new_constant ("notableau_q", ``:'a -> bool``)
+val notableau_p_def =
+  Definition.new_definition
+    ("notableau_p_def", ``notableau_p (x:'a) <=> notableau_q x``)
+val _ =
+  boolLib.save_thm
+    ("notableau_rule[sintro,notableau]",
+     prove (``!x:'a. notableau_q x ==> notableau_p x``,
+            REWRITE_TAC [notableau_p_def]))
+
+val _ =
+  test
+    ("a rule declared notableau is not offered to the tableau",
+     fn () =>
+       let
+         val cs = clasetLib.the_claset ()
+         val goal = ([], ``notableau_q (a:'a) ==> notableau_p a``)
+       in
+         List.exists
+           (fn (_, (name, _)) => name = "blastSelftest$notableau_rule")
+           (clasetLib.rules_of cs) andalso
+         blast_fails (tableauLib.CS_BLAST_DEPTH_TAC cs 2) goal
+       end)
+
 val _ = Datatype.Datatype
   `blast_clash_narrow =
    BlastClashN0 | BlastClashN1 | BlastClashN2 | BlastClashN3 |

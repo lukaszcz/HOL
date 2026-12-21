@@ -16,8 +16,8 @@ sig
   val BLAST_DEPTH_TAC : int -> thm list -> tactic
   (* Fixed-depth search with the given claset extended by the safe
      elimination rules the tableau engine needs to decompose a negated
-     implication or a negated universal; a caller supplies only its own
-     rules. *)
+     implication or a negated universal, a caller supplying only its own
+     rules, and without the rules declared [notableau]. *)
   val CS_BLAST_DEPTH_TAC : clasetLib.claset -> int -> tactic
   (* Fixed-depth search with an invocation-owned budget.  The successful
      result has completed kernel replay in the supplied context.  A
