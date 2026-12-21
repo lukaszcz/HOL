@@ -3027,8 +3027,12 @@ val _ =
            if safe then #safe_rule_attempts (#phase statistics)
            else #unsafe_rule_attempts (#phase statistics)
 
+         (* Rules are converted once and then reused, so a first run
+            polls more often than the runs after it; the boundary is
+            sought on the reused rules. *)
          fun boundary safe cs depth goal =
            let
+             val _ = run (valOf Int.maxInt) cs depth goal
              fun seek cutoff =
                if cutoff > 1000 then NONE
                else
@@ -3094,6 +3098,12 @@ val _ =
              (add_intros
                 [("owned-exists", EXISTS_INTRO_THM)]
                 clasetLib.empty_cs)
+         (* A first run converts the rules, so it polls more often
+            than the runs after it: the runs measured reuse them. *)
+         val _ =
+           blastSearch.searchGoalMeasured (Context.snapshot ())
+             {debug = false, stop = fn () => false}
+             cs trail_length goal (fn proof => proof)
          val completed_polls = ref 0
          val completed_continuations = ref 0
          val completed =
@@ -3178,6 +3188,12 @@ val _ =
              (add_intros
                 [("owned-debug-exists", EXISTS_INTRO_THM)]
                 clasetLib.empty_cs)
+         (* A first run converts the rules, so it polls more often
+            than the runs after it: the runs measured reuse them. *)
+         val _ =
+           blastSearch.searchGoalMeasured (Context.snapshot ())
+             {debug = false, stop = fn () => false}
+             cs 1 goal (fn proof => proof)
          val completed_polls = ref 0
          val completed =
            blastSearch.searchGoalMeasured (Context.snapshot ())
@@ -3270,6 +3286,12 @@ val _ =
              (add_intros
                 [("owned-stop-exists", EXISTS_INTRO_THM)]
                 clasetLib.empty_cs)
+         (* A first run converts the rules, so it polls more often
+            than the runs after it: the runs measured reuse them. *)
+         val _ =
+           blastSearch.searchGoalMeasured (Context.snapshot ())
+             {debug = false, stop = fn () => false}
+             cs 1 goal (fn proof => proof)
          val calibration_polls = ref 0
          val calibration =
            blastSearch.searchGoalMeasured (Context.snapshot ())

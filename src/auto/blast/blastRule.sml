@@ -151,8 +151,7 @@ fun containsZeroMeasured checkpoint =
 
 (* [goal_terms] is how the search's goal translated its free
    variables, which a rule carrying hypotheses shares: see
-   [canonical_dataMeasured].  [goal_skolems] names the Skolems they
-   became, which no copy of a rule renames: see [rule_copier].
+   [canonical_dataMeasured].
    The contents are two generations, [entries] and [older]: see
    [cache_capacity].  [absent] keeps the formulas no rule applies to
    apart from them: see [remember_absent]. *)
@@ -166,7 +165,6 @@ datatype cache = Cache of
      {buckets : (cache_key, (pterm * bool * var list) list) Redblackmap.dict,
       count : int} ref,
    goal_terms : (hol_term, pterm) Redblackmap.dict ref,
-   goal_skolems : string Redblackset.set ref,
    conversions : int ref,
    hits : int ref,
    level : traceUtil.level}
@@ -179,7 +177,6 @@ fun newCache level =
         templates = 0},
      absent = ref {buckets = Redblackmap.mkDict cache_key_compare, count = 0},
      goal_terms = ref (Redblackmap.mkDict Term.compare),
-     goal_skolems = ref (Redblackset.empty String.compare),
      conversions = ref 0, hits = ref 0,
      level = level}
 
@@ -440,7 +437,7 @@ fun fromGoalTerm tm =
      type_map = ref (Redblackmap.mkDict Type.compare), fixed = no_fixed} tm
 
 fun initialBranchMeasured checkpoint
-      (Cache {goal_terms, goal_skolems, ...})
+      (Cache {goal_terms, ...})
       (assumptions, conclusion) =
   let
     val from =
@@ -459,11 +456,6 @@ fun initialBranchMeasured checkpoint
           (mapMeasured checkpoint (fn formula => from (crossed formula))
              assumptions)
   in
-    goal_skolems :=
-      Redblackmap.foldl
-        (fn (_, Skolem (name, []), names) => Redblackset.add (names, name)
-          | (_, _, names) => names)
-        (!goal_skolems) (!goal_terms);
     formulas
   end
 
@@ -482,6 +474,12 @@ fun apply_predicate_measured checkpoint predicate argument =
    case predicate of
        Abs (_, body) => subst_bound_measured checkpoint (argument, body)
      | _ => predicate $ argument)
+
+(* A Skolem depends on the unknowns of the branch it is made on.  A rule
+   template is converted once, for every branch, so its Skolems depend on
+   [template_vars], which no branch has; each copy of the template puts
+   the branch's unknowns there (see [rule_copier]). *)
+val template_vars : var list = [ref NONE]
 
 (* The premise's body and the Skolems standing for its binders, the
    outermost first. *)
@@ -684,7 +682,6 @@ fun countConversion (Cache {conversions, ...}) =
 
 fun convertIntroMeasured checkpoint cache vars theorem =
   let
-    val _ = countConversion cache
     val {premises, conclusion, outer, cells, ...} =
       canonical_dataMeasured checkpoint cache false theorem
     val skolemised =
@@ -757,7 +754,6 @@ fun delete_concl_measured checkpoint formulas =
 
 fun convertElimMeasured checkpoint cache vars theorem =
   let
-    val _ = countConversion cache
     val data = canonical_dataMeasured checkpoint cache true theorem
     val outer = #outer data
     val hol_conclusion = #hol_conclusion data
@@ -1171,7 +1167,7 @@ fun query_skeleton_measured checkpoint measured normalize need_distinct_query
     end
   end
 
-fun pseudoRulesMeasured checkpoint cache vars formula =
+fun pseudoRulesMeasured checkpoint cache formula =
   if not (isGoal formula) then []
   else
     let
@@ -1189,7 +1185,7 @@ fun pseudoRulesMeasured checkpoint cache vars formula =
              case dest_forall_body body of
                  SOME predicate =>
                    let
-                     val skolem = Skolem (freshName cache "S", vars)
+                     val skolem = Skolem (freshName cache "S", template_vars)
                      val _ = checkpoint ()
                      val applied =
                        apply_predicate_measured checkpoint predicate skolem
@@ -1313,18 +1309,19 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       else initial
     end
 
-(* Rule variables are assigned destructively and off-trail by unify.  A
-   search cache keeps pristine templates, and every acquisition gets fresh
-   rule variables and fresh rule-local Skolems.  Variables and Skolems from
-   the branch formula remain shared with the branch, and so do the goal's
-   Skolems, wherever in the rule they occur: a rule whose hypotheses fix
-   a goal variable is about that variable in every copy. *)
+(* Rule variables are assigned destructively and off-trail by unify.
+   Templates stay pristine ([ruleTemplate]), and every acquisition gets
+   fresh rule variables and fresh rule-local Skolems: the Skolems a
+   template's conversion made, which depend on [template_vars] and get
+   the branch's unknowns.  Every other Skolem in a template is the goal's
+   or the formula's, met by a rule carrying hypotheses or by a
+   pseudo-rule, and stays shared with the branch, as do the branch's
+   variables. *)
 datatype 'a skolem_names =
     NameList of (string * 'a) list
   | NameTable of (string, 'a) Redblackmap.dict
 
-fun rule_copier checkpoint measured
-      (cache as Cache {goal_skolems, ...}) vars formula fresh_skolems =
+fun rule_copier checkpoint measured cache vars =
   let
     val variable_copies = ref ([] : (var * var) list)
     val skolem_copies = ref (NameList [])
@@ -1359,61 +1356,6 @@ fun rule_copier checkpoint measured
                 (Redblackmap.insertList
                    (Redblackmap.mkDict String.compare, entry :: entries))
 
-    fun external_member name names = Option.isSome (lookup name names)
-
-    fun insert_external name names =
-      if external_member name names then names else insert (name, ()) names
-
-    fun add_skolems term names =
-      let
-        val _ = checkpoint ()
-      in
-        case term of
-            Const (_, args) =>
-              fold_terms args names
-          | Skolem (name, arguments) =>
-              fold_vars arguments (insert_external name names)
-          | Var variable =>
-              (case !variable of
-                   NONE => names
-                 | SOME item => add_skolems item names)
-          | Abs (_, body) => add_skolems body names
-          | left $ right => add_skolems left (add_skolems right names)
-          | _ => names
-      end
-
-    and fold_terms items names =
-      List.foldl
-        (fn (item, result) =>
-           (checkpoint (); add_skolems item result)) names items
-
-    and fold_vars variables names =
-      List.foldl
-        (fn (variable, result) =>
-           (checkpoint ();
-            case !variable of
-                NONE => result
-              | SOME item => add_skolems item result)) names variables
-
-    fun collect_external_skolems () =
-      List.foldl
-        (fn (variable, names) =>
-           (checkpoint ();
-            case !variable of
-                NONE => names
-              | SOME term => add_skolems term names))
-        (add_skolems formula (NameList [])) vars
-
-    (* Only freshening a Skolem needs this information.  A measured
-       acquisition collects it up front; an ordinary one when the search
-       first tries a rule that needs it, which it does with the variables
-       as they were at the acquisition (see [offer]). *)
-    val external_skolems =
-      Portable.HOLSusp.delay collect_external_skolems
-    val _ =
-      if measured then ignore (Portable.HOLSusp.force external_skolems)
-      else ()
-
     fun copy_variable variable =
       (checkpoint ();
        if variable_member variable vars then variable
@@ -1436,27 +1378,24 @@ fun rule_copier checkpoint measured
 
     and copy_skolem name =
       (checkpoint ();
-       if not fresh_skolems orelse
-          Redblackset.member (!goal_skolems, name) orelse
-          external_member name (Portable.HOLSusp.force external_skolems)
-       then name
-       else
-         case lookup name (!skolem_copies) of
-             SOME copy => copy
-           | NONE =>
-               let
-                 val copy = freshName cache "S"
-               in
-                 skolem_copies := insert (name, copy) (!skolem_copies);
-                 copy
-               end)
+       case lookup name (!skolem_copies) of
+           SOME copy => copy
+         | NONE =>
+             let
+               val copy = freshName cache "S"
+             in
+               skolem_copies := insert (name, copy) (!skolem_copies);
+               copy
+             end)
 
     and copy_term term =
       (checkpoint ();
        case term of
            Const (name, args) => Const (name, copy_terms args)
          | Skolem (name, arguments) =>
-             Skolem (copy_skolem name, copy_variables arguments)
+             if Portable.pointer_eq (arguments, template_vars) then
+               Skolem (copy_skolem name, vars)
+             else Skolem (name, copy_variables arguments)
          | Fvar name => Fvar name
          | Goal => Goal
          | False => False
@@ -1475,11 +1414,7 @@ fun rule_copier checkpoint measured
     fun copy_premises premises =
       mapMeasured checkpoint copy_premise premises
 
-    (* Each stored conversion has its own local cells, including when it
-       copies cached canonical data. Its only borrowed cells are in vars,
-       which are kept directly. The sole pseudo-rule may also borrow from
-       the formula, which cannot contain these newly converted locals.
-       Template storage and freshening preserve that separation.  A
+    (* A template's own cells are copied; the branch's are kept.  A
        measured copy keeps one lookup history across all rules. *)
   in
     fn ({origin, pattern, premises, hidden_assumptions, provenance}
@@ -1525,10 +1460,74 @@ fun copied rules : offer =
    copy = #1}
 
 
-(* An ordinary acquisition converts a candidate only when the search
-   reaches it: a formula's first rule usually closes or splits it, and
-   the rest are never tried.  A measured acquisition converts them all at
-   once, polling as it goes. *)
+fun template rule : template =
+  (rule, Portable.HOLSusp.delay (fn () => shareable_rule rule))
+
+(* A rule's conversion is a function of the rule alone: its Skolems
+   depend on [template_vars], which each copy replaces with the branch's
+   unknowns.  So a rule is converted once, and every search, at every
+   depth and on every branch, copies that one template, which no search
+   assigns.  Templates are found by the rule's claset tag, and are the
+   rule's while it is the same theorem.  A rule carrying hypotheses is
+   converted in its own search's goal ([canonical_dataMeasured]), afresh
+   for every acquisition, and is not kept here. *)
+val rule_templates :
+  (int * int * bool, (thm * template option) list) Redblackmap.dict ref =
+  ref (Redblackmap.mkDict
+         (fn ((w1, i1, e1), (w2, i2, e2)) =>
+            case Int.compare (w1, w2) of
+                EQUAL =>
+                  (case Int.compare (i1, i2) of
+                       EQUAL => bool_compare (e1, e2)
+                     | order => order)
+              | order => order))
+
+(* Clasets built apart can give one tag to different theorems; the
+   newest few are kept. *)
+val templates_per_tag = 4
+
+fun convertTemplate checkpoint cache is_elim theorem =
+  Option.map template
+    (if is_elim then
+       convertElimMeasured checkpoint cache template_vars theorem
+     else SOME (convertIntroMeasured checkpoint cache template_vars theorem))
+
+(* [conversions] counts the templates a cache's acquisitions take, made
+   or found. *)
+fun ruleTemplate checkpoint cache
+      ({weight, index} : clasetRules.tag, (is_elim, theorem)) =
+  let
+    val _ = countConversion cache
+    val key = (weight, index, is_elim)
+    val known =
+      case Redblackmap.peek (!rule_templates, key) of
+          SOME known => known
+        | NONE => []
+    fun same (stated, _) = Portable.pointer_eq (stated, theorem)
+  in
+    if not (List.null (Thm.hyp theorem)) then
+      convertTemplate checkpoint cache is_elim theorem
+    else
+      case List.find same known of
+          SOME (_, converted) => converted
+        | NONE =>
+            let
+              val converted = convertTemplate checkpoint cache is_elim theorem
+            in
+              rule_templates :=
+                Redblackmap.insert
+                  (!rule_templates, key,
+                   (theorem, converted)
+                     :: take_at_most (templates_per_tag - 1) known);
+              converted
+            end
+  end
+
+(* An ordinary acquisition looks a candidate's template up only when the
+   search reaches it: a formula's first rule usually closes or splits it,
+   and the rest are never tried.  A measured acquisition looks them all
+   up at once, polling as it goes.  Either way the search gets copies
+   ([acquireRulesWith]), so a template holds nothing of a branch alive. *)
 fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
       cache claset safe vars formula use_templates =
   case cachedWith measured checkpoint cache safe vars formula of
@@ -1540,32 +1539,13 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
             if measured then
               appMeasured checkpoint (fn _ => candidate ()) tagged
             else ()
-          fun convert (_, (is_elim, theorem)) =
-            let
-              val _ = checkpoint ()
-              val _ = conversion ()
-              val result =
-                if is_elim then
-                  convertElimMeasured checkpoint cache vars theorem
-                else
-                  SOME
-                    (convertIntroMeasured checkpoint cache vars theorem)
-            in
-              result
-            end
+          fun convert item =
+            (checkpoint (); conversion (); ruleTemplate checkpoint cache item)
           fun pseudo () =
-            if safe then pseudoRulesMeasured checkpoint cache vars formula
+            if safe then
+              map template (pseudoRulesMeasured checkpoint cache formula)
             else []
-          (* Each converted rule is a template, and the search gets a copy,
-             as on every later acquisition: the search assigns only
-             copies, so a template holds nothing of a branch alive.  This
-             first copy keeps the template's Skolem names, which no other
-             rule holds yet. *)
-          fun template rule =
-            (rule, Portable.HOLSusp.delay (fn () => shareable_rule rule))
-          val first_copy =
-            rule_copier checkpoint measured cache vars formula false
-          val (templates, offer) =
+          val templates =
             if measured then
               let
                 fun weight_at_most_one ({weight, ...} : clasetRules.tag, _) =
@@ -1574,26 +1554,22 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
                   partitionMeasured checkpoint weight_at_most_one tagged
                 val early_rules = mapPartialMeasured checkpoint convert early
                 val late_rules = mapPartialMeasured checkpoint convert late
-                val converted =
-                  appendMeasured checkpoint early_rules
-                    (appendMeasured checkpoint (pseudo ()) late_rules)
                 val _ = checkpoint ()
               in
-                (seq.fromList (map template converted),
-                 copied (mapMeasured checkpoint first_copy converted))
+                seq.fromList
+                  (appendMeasured checkpoint early_rules
+                     (appendMeasured checkpoint (pseudo ()) late_rules))
               end
             else
               let
                 (* Candidates are sorted by weight, and the pseudo-rules go
-                   between weight classes.  The templates are converted
-                   one at a time, and refer to nothing of the search. *)
+                   between weight classes. *)
                 fun stream [] tail = tail
                   | stream (item :: rest) tail =
                       seq.delay
                         (fn () =>
                            case convert item of
-                               SOME rule =>
-                                 seq.cons (template rule) (stream rest tail)
+                               SOME rule => seq.cons rule (stream rest tail)
                              | NONE => stream rest tail)
                 fun split [] = ([], [])
                   | split (items as (item as (tag, _)) :: rest) =
@@ -1602,17 +1578,14 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
                         in (item :: early, late) end
                       else ([], items)
                 val (early, late) = split tagged
-                val templates =
-                  stream early
-                    (seq.delay
-                       (fn () =>
-                          List.foldr
-                            (fn (rule, rest) => seq.cons (template rule) rest)
-                            (stream late seq.empty) (pseudo ())))
               in
-                (templates,
-                 {rules = templates, copy = fn (rule, _) => first_copy rule})
+                stream early
+                  (seq.delay
+                     (fn () =>
+                        List.foldr (fn (rule, rest) => seq.cons rule rest)
+                          (stream late seq.empty) (pseudo ())))
               end
+          val acquired = {rules = templates, size = length tagged}
           (* The primary key is stable across variable assignments.  A
              formula no rule applies to is kept apart, so the literals a
              branch accumulates do not fill the buckets every lookup
@@ -1622,11 +1595,9 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
               if unknown_free formula then
                 remember_absent cache primary safe vars formula
               else ()
-            else
-              insert_entry cache primary safe vars formula
-                {rules = templates, size = length tagged}
+            else insert_entry cache primary safe vars formula acquired
         in
-          offer
+          use_templates acquired
         end
 
 fun acquireRulesWith (monitor as {checkpoint, ...} : monitor) measured
@@ -1634,7 +1605,7 @@ fun acquireRulesWith (monitor as {checkpoint, ...} : monitor) measured
   acquireWith monitor measured cache claset safe vars formula
     (fn {rules, ...} =>
       let
-        val copy = rule_copier checkpoint measured cache vars formula true
+        val copy = rule_copier checkpoint measured cache vars
         fun acquired (template, shareable) =
           if not measured andalso Portable.HOLSusp.force shareable then
             template
@@ -1662,8 +1633,8 @@ fun unsafeRules cache claset vars formula =
 (* Deferring a formula needs only the presence of rules.  A cache miss
    populates the same templates as an ordinary acquisition. *)
 fun hasUnsafeRules cache claset vars formula =
-  not (seq.null (#rules (acquireWith plain_monitor false cache claset false
-    vars formula (fn {rules, ...} => {rules = rules, copy = #1}))))
+  acquireWith plain_monitor false cache claset false vars formula
+    (fn ({rules, ...} : templates) => not (seq.null rules))
 
 fun safeRulesMeasured monitor cache claset vars formula =
   acquireRulesWith monitor true cache claset true vars formula
