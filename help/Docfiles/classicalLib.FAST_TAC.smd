@@ -14,11 +14,16 @@ Solves a goal by depth-first classical search.
 that does not depend on an unresolved unknown (or the first goal, if all
 do). Once a goal is solved, its remaining alternatives are discarded if
 they cannot affect the other goals, and a state that repeats one of its
-ancestors is dropped. A state that poses an ancestor's goals again about
-larger terms, or that closes an equation with an unknown side by binding
-the unknown to something other than the other side, is put back until
-the rest of the search is exhausted. There is no depth or node bound, so
-the search can diverge. The tactic succeeds only with a complete proof.
+ancestors is dropped. A state that closes an equation with an unknown
+side by binding the unknown to something other than the other side is put
+back beneath the rest of its line of search; a state that poses an
+ancestor's goals again about larger terms is put back and taken up after
+a doubling amount of other work. The search is fair: it runs in rounds
+under a work bound that doubles each round, and a line of search that
+spends the bound is set aside for the alternatives beside it, so the order
+of the rules does not decide whether a proof is found. There is no depth
+or node bound, so the search can diverge. The tactic succeeds only with a
+complete proof.
 
 Rule markers in `thms` change the claset for this call only; the other
 theorems are facts, inserted as assumptions or, if implications, used as

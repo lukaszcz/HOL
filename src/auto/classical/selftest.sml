@@ -7870,3 +7870,105 @@ val _ =
        in
          Portable.finally (fn () => Context.restore saved) run ()
        end)
+
+(* A depth-first search follows its first alternative wherever it leads.
+   Each goal below has an alternative that never ends without growing --
+   every step assumes one more fact -- and a short proof beside it; the
+   search must reach the proof in each declaration order of the rules, and
+   with the instance the other goal names oldest.  Isabelle's fast and
+   slow prove each goal in one order.  Not corpus
+   entries; the review of 2026-12-21 found them. *)
+val _ = new_constant ("fair_rr", ``:num -> bool``)
+val _ = new_constant ("fair_kk", ``:num -> bool``)
+val _ = new_constant ("fair_pp", ``:num -> bool``)
+val fair_g2_def = new_definition ("fair_g2_def", ``fair_g2 (x:num) = x``)
+val fair_gg_def = new_definition ("fair_gg_def", ``fair_gg (x:num) = x``)
+val fair_hf_def = new_definition ("fair_hf_def", ``fair_hf (x:num) = x``)
+val fair_top_def =
+  new_definition ("fair_top_def", ``fair_top (x:num) <=> T``)
+val fair_gR_def = new_definition ("fair_gR_def", ``fair_gR (x:num) <=> T``)
+val fair_tt_def = new_definition ("fair_tt_def", ``fair_tt (x:num) <=> T``)
+val fair_member_def =
+  new_definition ("fair_member_def", ``fair_member (x:num) <=> T``)
+fun fair_rule (statement, definitions) =
+  clasetLib.Intro
+    (Tactical.prove (statement, Rewrite.REWRITE_TAC definitions))
+val fair_grow =
+  fair_rule
+    (``!x. fair_gR (fair_gg (fair_gg x)) ==> fair_gR (fair_gg x)``,
+     [fair_gg_def])
+val fair_assume_R =
+  fair_rule
+    (``!x. (fair_rr (fair_g2 x) ==> fair_gR (fair_g2 x)) ==> fair_gR x``,
+     [fair_gR_def])
+val fair_unfold =
+  fair_rule (``!y. fair_kk y ==> fair_hf y = y``, [fair_hf_def])
+val fair_witness =
+  fair_rule
+    (``!x. (?w. w = x /\ fair_pp w) ==> fair_top x``, [fair_top_def])
+val fair_assume_top =
+  fair_rule
+    (``!x. (fair_rr (fair_g2 x) ==> fair_top (fair_g2 x)) ==> fair_top x``,
+     [fair_top_def])
+
+fun fair_chain premises conclusion : Abbrev.goal =
+  ([], boolSyntax.list_mk_imp (premises, conclusion))
+
+fun both_orders rules = [rules, rev rules]
+
+val _ =
+  test
+    ("a depth-first search reaches a proof beside an endless branch",
+     fn () =>
+       let
+         val growing =
+           fair_chain [``fair_gR (fair_gg (fair_gg c))``]
+             ``fair_gR (fair_gg c)``
+         val witnessed =
+           fair_chain [``fair_kk l``, ``fair_pp (fair_hf l)``]
+             ``fair_top l``
+         val newest_named =
+           naming_goal [``gd_P c``, ``gd_P a``, ``gd_K a``]
+         fun proves tactics goal rules =
+           List.all
+             (fn tactic => closes_in_time (tactic rules) goal) tactics
+         val fast_slow = [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]
+       in
+         List.all (proves fast_slow growing)
+           (both_orders [fair_grow, fair_assume_R]) andalso
+         List.all (proves [classicalLib.SLOW_TAC] witnessed)
+           (both_orders [fair_unfold, fair_witness, fair_assume_top]) andalso
+         proves fast_slow newest_named naming_rules
+       end)
+
+(* The same for a rule an unknown set meets only applied: [?s y] meets
+   [fair_tt 0] with the set [\y. fair_tt 0], and the membership rule,
+   offered before it, assumes one more fact at every step. *)
+val _ =
+  test
+    ("a depth-first search reaches an applied set beside an endless branch",
+     fn () =>
+       let
+         val membership =
+           Tactical.prove
+             (``!x (s:num->bool).
+                  (fair_member x ==> fair_g2 x IN s) ==> x IN s``,
+              Rewrite.REWRITE_TAC [fair_member_def, fair_g2_def])
+         val tt =
+           Tactical.prove (``fair_tt 0``, Rewrite.REWRITE_TAC [fair_tt_def])
+         val base =
+           add_intros [("fair-exists", clasetSeedTheory.EXISTS_INTRO_THM)]
+             clasetLib.empty_cs
+         val goal = ([], ``?s:num->bool. !y. y IN s``)
+         fun proves cs =
+           List.all
+             (fn tactic =>
+               closes_in_time (NTactical.DETERM (tactic cs)) goal)
+             [classicalLib.CS_FAST_TAC, classicalLib.CS_SLOW_TAC]
+       in
+         List.all proves
+           [add_intros [("fair-membership", membership)]
+              (add_intros [("fair-tt", tt)] base),
+            add_intros [("fair-tt", tt)]
+              (add_intros [("fair-membership", membership)] base)]
+       end)

@@ -191,10 +191,11 @@ fun binding_clashes visible source child =
 
 (* [rebound] tells a child of a checked search that bound the unknown side
    of the equation its source expanded to something other than the other
-   side. *)
+   side; [resumed] marks a state a checked search put back and now takes
+   up. *)
 type frame =
   {source : node option, states : node seq.seq, ancestors : node_set,
-   rebound : node -> bool}
+   rebound : node -> bool, resumed : bool}
 
 (* Compare as paths, treating the active subtree as one interval. *)
 fun compare_active_path [] _ = EQUAL
@@ -261,9 +262,33 @@ fun discard_subtree child source frame rest =
    unknown becomes the other side.  A step that binds it to anything else
    -- [?w = l] through [takeWhile ?P l = l] -- names a term its own
    premises make equal to that side, and guesses the parts they leave
-   open.  An unbounded search puts such states back until the rest of the
-   search is exhausted, and takes the states put back up oldest first, so
-   a proof below one is still found. *)
+   open.  A checked search puts such states back.  One put back for
+   binding goes beneath the rest of its stack.  One put back for growing
+   is taken up once the rest of the stack has spent [first_allowance]
+   expansions, the next after twice as many, and so on: a line that grows
+   for ever advances a step at a time, ever more slowly, beside the rest.
+   An allowance of sixteen leaves the searches the put-back was made for
+   as cheap as when the states waited for the rest to be exhausted; one
+   of four does not.
+
+   A checked search is also fair.  A depth-first search follows its first
+   alternative wherever it leads, and one that goes on for ever without
+   growing hides every alternative after it, and every state put back:
+   reordering alternatives only moves the divergence.  So the search runs
+   in rounds under a bound on its work, the sizes of the states it
+   expands, which is what each expansion costs.  A task -- at first the
+   whole search -- that spends the bound is split into its frames, each
+   holding alternatives independent of the others' (a state carries all
+   its goals), and these become the next round's tasks, nearest the root
+   first, under twice the bound.  A proof is then found whatever the
+   order of the alternatives, and a search that finds its proof within
+   the first bound is the depth-first search it was.  The goals of the
+   corpus whose FAST, SLOW or FASTFORCE search reaches a proof spend at
+   most 23161 before the first (list_L8999; the next most, 2581), and
+   [first_bound] is above that. *)
+val first_bound = 32768
+val first_allowance = 16
+
 fun depth_search level {checked, select, expand} initial =
   let
     val no_ancestors = empty_node_set
@@ -277,35 +302,72 @@ fun depth_search level {checked, select, expand} initial =
          ancestors = node_set_add source ancestors,
          rebound =
            if checked then clasetGoal.rebinds_equation_side source pos
-           else fn _ => false}
+           else fn _ => false,
+         resumed = false}
       end
     fun frame_for source frames = expansion_frame source (ancestors_of frames)
-    fun grown current ancestors =
+    fun grows current ancestors =
       node_set_exists
         (fn ancestor => clasetGoal.grows_over (ancestor, current)) ancestors
 
-    (* [waiting] holds the states put back oldest first, [later] newest
-       first. *)
-    fun depth used ([], []) [] = seq.empty
-      | depth used ([], later) [] = depth used (List.rev later, []) []
-      | depth used ((current, ancestors) :: waiting, later) [] =
-          seq.delay
-            (fn () =>
-              (expansion_trace level "depth-solve"
-                 (length used + 1) current;
-               depth used (waiting, later)
-                 [expansion_frame current ancestors]))
-      | depth used put_back ((frame : frame) :: rest) =
+    fun resumption current ancestors =
+      {source = NONE, states = seq.result current, ancestors = ancestors,
+       rebound = fn _ => false, resumed = true}
+
+    (* [queue] holds this round's frames in order, [next] the next
+       round's newest first.  Of the current task, [spent] is the work
+       done, [grown] holds the states put back for growing, oldest first,
+       and the oldest is taken up once [since] expansions reach
+       [allowance]. *)
+    type rounds =
+      {bound : int, spent : int, queue : frame list, next : frame list,
+       grown : frame list, allowance : int, since : int}
+    fun task bound queue next : rounds =
+      {bound = bound, spent = 0, queue = queue, next = next, grown = [],
+       allowance = first_allowance, since = 0}
+    fun with_grown ({bound, spent, queue, next, ...} : rounds) grown
+          allowance since =
+      {bound = bound, spent = spent, queue = queue, next = next,
+       grown = grown, allowance = allowance, since = since}
+    fun expanded node ({bound, spent, queue, next, grown, allowance, since}
+                    : rounds) =
+      {bound = bound,
+       spent = if checked then spent + clasetGoal.size node else spent,
+       queue = queue, next = next,
+       grown = grown, allowance = allowance, since = since + 1}
+    fun put_back_grown (rounds : rounds) frame =
+      with_grown rounds (#grown rounds @ [frame]) (#allowance rounds)
+        (#since rounds)
+    fun set_aside ({bound, queue, next, grown, ...} : rounds) frames =
+      task bound queue (List.revAppend (frames @ grown, next))
+
+    fun start used ({queue = [], next = [], ...} : rounds) = seq.empty
+      | start used {bound, queue = [], next, ...} =
+          start used (task (2 * bound) (List.rev next) [])
+      | start used {bound, queue = frame :: queue, next, ...} =
+          depth used (task bound queue next) [frame]
+    and depth used (rounds as {grown = oldest :: grown, ...} : rounds) [] =
+          depth used (with_grown rounds grown (#allowance rounds) 0) [oldest]
+      | depth used rounds [] = start used rounds
+      | depth used (rounds as {grown = oldest :: grown, allowance, since,
+                               ...} : rounds) stack =
+          if since >= allowance then
+            depth used (with_grown rounds grown (2 * allowance) 0)
+              (oldest :: stack)
+          else step used rounds stack
+      | depth used rounds stack = step used rounds stack
+    and step used rounds [] = depth used rounds []
+      | step used rounds ((frame : frame) :: rest) =
           seq.delay
             (fn () =>
               case seq.cases (#states frame) of
-                  NONE => depth used put_back rest
+                  NONE => depth used rounds rest
                 | SOME (current, siblings) =>
                     let
                       val next_frame =
                         {source = #source frame, states = siblings,
                          ancestors = #ancestors frame,
-                         rebound = #rebound frame}
+                         rebound = #rebound frame, resumed = #resumed frame}
                       fun prune source =
                         if active_completed source current then
                           let
@@ -327,41 +389,67 @@ fun depth_search level {checked, select, expand} initial =
                         case #source frame of
                             NONE => next_frame :: rest
                           | SOME source => prune source
+                      (* A state taken up again passed these checks when it
+                         was put back. *)
+                      val fresh = not (#resumed frame)
                     in
-                      if List.null (clasetGoal.goals current) then
+                      if fresh andalso List.null (clasetGoal.goals current)
+                      then
                         if member_node current used then
-                          depth used put_back rest1
+                          depth used rounds rest1
                         else
                           seq.cons current
-                            (depth (current :: used) put_back rest1)
-                      else if node_set_member current (#ancestors frame) then
+                            (depth (current :: used) rounds rest1)
+                      else if fresh andalso
+                              node_set_member current (#ancestors frame)
+                      then
                         (traceUtil.trace level 2
                            (fn () =>
                              "depth-solve dropped a state repeating an \
                              \ancestor");
-                         depth used put_back rest1)
-                      else if checked andalso
-                              (#rebound frame current orelse
-                               grown current (#ancestors frame))
+                         depth used rounds rest1)
+                      else if checked andalso fresh andalso
+                              #rebound frame current
                       then
                         (traceUtil.trace level 2
                            (fn () => "depth-solve put back a state");
+                         depth used rounds
+                           (rest1 @
+                            [resumption current (#ancestors frame)]))
+                      else if checked andalso fresh andalso
+                              grows current (#ancestors frame)
+                      then
+                        (traceUtil.trace level 2
+                           (fn () => "depth-solve put back a grown state");
                          depth used
-                           (#1 put_back,
-                            (current, #ancestors frame) :: #2 put_back)
+                           (put_back_grown rounds
+                              (resumption current (#ancestors frame)))
                            rest1)
+                      else if checked andalso #spent rounds >= #bound rounds
+                      then
+                        (traceUtil.trace level 2
+                           (fn () => "depth-solve set a task aside");
+                         start used
+                           (set_aside rounds
+                              (List.rev
+                                 ({source = #source frame,
+                                   states = seq.result current,
+                                   ancestors = #ancestors frame,
+                                   rebound = #rebound frame,
+                                   resumed = #resumed frame} :: rest1))))
                       else
                         (expansion_trace level "depth-solve"
                            (length used + 1) current;
-                         depth used put_back
+                         depth used (expanded current rounds)
                            (frame_for current rest1 :: rest1))
                     end)
   in
     seq.delay
       (fn () =>
-        depth [] ([], [])
+        depth [] (task first_bound [] [])
           [{source = NONE, states = seq.result initial,
-            ancestors = no_ancestors, rebound = fn _ => false}])
+            ancestors = no_ancestors, rebound = fn _ => false,
+            resumed = false}])
   end
 
 fun DEPTH_SOLVE level expand =
