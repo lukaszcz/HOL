@@ -651,7 +651,7 @@ struct
           flexible nt orelse flexible nu orelse
           (case (nt, nu) of
                (Const (a, ats), Const (b, bts)) =>
-                 a = b andalso ListPair.allEq (might true) (ats, bts)
+                 a = b andalso mights (ats, bts)
              | (Abs (_, t'), Abs (_, u')) => might true (t', u')
              | (f $ t', g $ u') =>
                  (case crossing (nt, nu) of
@@ -665,6 +665,12 @@ struct
                  same (nt, nu) orelse
                  nested andalso (flexible_set nt orelse flexible_set nu))
         end
+      (* Spelled out, not [ListPair.allEq (might true)], which would build
+         a closure at every constant the two share. *)
+      and mights (t :: ts, u :: us) =
+            might true (t, u) andalso mights (ts, us)
+        | mights ([], []) = true
+        | mights _ = false
     in
       might false
     end
