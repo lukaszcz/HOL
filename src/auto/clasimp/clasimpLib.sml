@@ -1506,48 +1506,56 @@ fun rule_abstraction_positions theorem positions =
     statement (concl theorem) positions
   end
 
-(* Supplied rule sources share tails with cached ambient metadata. *)
-val position_cache =
-  ref ([] : ((simpLib.thname option * thm) list *
-              abstraction_position HOLset.set) list)
-
-fun cache_positions_of_sources sources =
+(* A fold of each source's theorem into a summary of a simpset's rewrites,
+   kept for the most recent source lists.  Supplied rule sources share
+   tails with the ambient ones, so a list met for the first time is folded
+   only as far as the first tail already summarized. *)
+fun memoized_source_fold (step : thm * 'a -> 'a) initial
+      : (simpLib.thname option * thm) list -> 'a =
   let
+    val cache = ref []
     fun cached rules =
       List.find
         (fn (previous, _) => Portable.pointer_eq (previous, rules))
-        (!position_cache)
-    fun suffix rules pending =
-      case cached rules of
-          SOME entry => (entry, pending)
-        | NONE =>
-            case rules of
-                [] => (([], no_positions), pending)
-              | (_, theorem) :: rest => suffix rest (theorem :: pending)
-    val (entry as (_, initial), added) = suffix sources []
-    val result = List.foldl
-      (fn (theorem, found) => rule_abstraction_positions theorem found)
-      initial added
-    val previous =
-      List.filter
-        (fn (key, _) => not (Portable.pointer_eq (key, sources)) andalso
-                       not (Portable.pointer_eq (key, #1 entry)))
-        (!position_cache)
-    val anchor =
-      if Portable.pointer_eq (sources, #1 entry) then [] else [entry]
-    val count = 31 - length anchor
-    val retained = List.take (previous, Int.min (count, length previous))
+        (!cache)
+    fun summarize sources =
+      let
+        fun suffix rules pending =
+          case cached rules of
+              SOME entry => (entry, pending)
+            | NONE =>
+                case rules of
+                    [] => (([], initial), pending)
+                  | (_, theorem) :: rest => suffix rest (theorem :: pending)
+        val (entry as (_, found), added) = suffix sources []
+        val result = List.foldl step found added
+        val previous =
+          List.filter
+            (fn (key, _) => not (Portable.pointer_eq (key, sources)) andalso
+                           not (Portable.pointer_eq (key, #1 entry)))
+            (!cache)
+        val anchor =
+          if Portable.pointer_eq (sources, #1 entry) then [] else [entry]
+        val count = 31 - length anchor
+        val retained = List.take (previous, Int.min (count, length previous))
+      in
+        cache := (sources, result) :: (anchor @ retained);
+        result
+      end
   in
-    position_cache := (sources, result) :: (anchor @ retained);
-    result
+    fn sources =>
+      case !cache of
+          (previous, result) :: _ =>
+            if Portable.pointer_eq (previous, sources) then result
+            else summarize sources
+        | [] => summarize sources
   end
 
-fun positions_of_sources sources =
-  case !position_cache of
-      (previous, result) :: _ =>
-        if Portable.pointer_eq (previous, sources) then result
-        else cache_positions_of_sources sources
-    | [] => cache_positions_of_sources sources
+val positions_of_sources : (simpLib.thname option * thm) list ->
+                           abstraction_position HOLset.set =
+  memoized_source_fold
+    (fn (theorem, found) => rule_abstraction_positions theorem found)
+    no_positions
 
 fun position_policy charge positions : Traverse.child_first_policy =
   let
@@ -3820,7 +3828,7 @@ fun effective_rewrites ss = map #2 (#1 (simpLib.rewrite_sources ss []))
    [x IN set l], [IN_IMAGE] and [IN_INTER] are the same shape, and
    [NOT_IN_EMPTY] is that shape negated.  The heads so collected are what
    the invocation states on the membership and nothing else is. *)
-fun membership_heads_of rewrites =
+val membership_heads_of_sources =
   let
     (* Opening a binder can rename its variables but cannot change
        whether the inspected head is a constant. *)
@@ -3861,15 +3869,15 @@ fun membership_heads_of rewrites =
           | NONE => List.foldl record_reading heads (readings term)
       end
   in
-    List.foldl scan
+    memoized_source_fold scan
       (Binaryset.empty (Lib.pair_compare (String.compare, String.compare)))
-      rewrites
   end
 
 fun extensional_inventory ss =
   let
     val rewrites = Susp.delay (fn () => effective_rewrites ss)
-    val heads = Susp.delay (fn () => membership_heads_of (Susp.force rewrites))
+    val heads = Susp.delay (fn () =>
+      membership_heads_of_sources (#1 (simpLib.rewrite_sources ss [])))
   in
     {rewrites=rewrites,heads=heads}
   end
