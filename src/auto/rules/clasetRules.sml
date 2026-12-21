@@ -12,7 +12,7 @@ type rulespec = {kind : rulekind, safe : bool, prio : int option}
 type tag = {weight : int, index : int}
 type brl = bool * thm
 type rl = thm * thm option
-type info = {rl : rl, dup_rl : rl}
+type info = {rl : rl, dup_rl : rl, postponed : int list}
 type decl =
   {name : string, spec : rulespec, tag : tag, info : info, orig : thm}
 
@@ -576,11 +576,14 @@ fun PERMUTE_PREMISES_RULE kind order th =
    introduction's conclusion, the destruction's major premise, the
    premises placed so far -- is attempted after the others.  The
    stated order is otherwise the user's: a selective premise stated
-   first names what the others need.  An elimination's minor premises
-   are its cases, and a destruction made into one ends in the case that
-   continues with its conclusion: they keep their order.  The engines
-   read a rule through its [info], so the order is fixed once, where
-   that is made. *)
+   first names what the others need, and an equation an assumption
+   states is such a premise.  So an equation moved behind a premise
+   stated after it is also attempted where it was stated, against the
+   assumptions alone: the rule's [info] lists the positions it was
+   moved to.  An elimination's minor premises are its cases, and a
+   destruction made into one ends in the case that continues with its
+   conclusion: they keep their order.  The engines read a rule through
+   its [info], so the order is fixed once, where that is made. *)
 fun bound_first_order kind th =
   let
     val (vars, body) = strip_forall (concl th)
@@ -605,34 +608,45 @@ fun bound_first_order kind th =
       in
         instance_of left right orelse instance_of right left
       end
-    fun place _ [] deferred = rev deferred
-      | place bound ((index, premise) :: rest) deferred =
+    fun place _ [] kept deferred = (rev kept, rev deferred)
+      | place bound ((index, premise) :: rest) kept deferred =
           if reflexive bound premise then
-            place bound rest (index :: deferred)
+            place bound rest kept (index :: deferred)
           else
-            index ::
-            place (HOLset.union (bound, named premise)) rest deferred
+            place (HOLset.union (bound, named premise)) rest
+              (index :: kept) deferred
     fun indexed offset premises =
       ListPair.zip (List.tabulate (length premises, fn i => i + offset),
                     premises)
+    fun ordered prefix (kept, deferred) =
+      let
+        val last_kept = List.foldl Int.max ~1 kept
+        val start = length prefix + length kept
+        val positions = List.tabulate (length deferred, fn i => start + i)
+      in
+        {order = prefix @ kept @ deferred,
+         moved =
+           map #2 (List.filter (fn (index, _) => index < last_kept)
+                     (ListPair.zip (deferred, positions)))}
+      end
   in
     case (kind, prems) of
-        (Intro, _ :: _ :: _) => SOME (place (named cncl) (indexed 0 prems) [])
+        (Intro, _ :: _ :: _) =>
+          SOME (ordered [] (place (named cncl) (indexed 0 prems) [] []))
       | (Dest, major :: (minors as _ :: _ :: _)) =>
-          SOME (0 :: place (named major) (indexed 1 minors) [])
+          SOME (ordered [0] (place (named major) (indexed 1 minors) [] []))
       | _ => NONE
   end
 
 fun bound_first kind th =
   case bound_first_order kind th of
-      NONE => th
-    | SOME order =>
-        if order = List.tabulate (length order, fn i => i) then th
-        else PERMUTE_PREMISES_RULE kind order th
+      SOME {order, moved = moved as _ :: _} =>
+        (PERMUTE_PREMISES_RULE kind order th, moved)
+    | _ => (th, [])
 
 fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
   let
-    val th' = bound_first kind stated
+    val (th', postponed) = bound_first kind stated
     fun check_premises () =
       let
         val conclusion = concl th'
@@ -653,13 +667,14 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
       let
         val rl = (th', SWAP_INTRO_RULE th')
       in
-        if safe then {rl = rl, dup_rl = rl}
+        if safe then {rl = rl, dup_rl = rl, postponed = postponed}
         else
           let
             val dup = DUP_INTRO_RULE th'
               handle HOL_ERR _ => illformed_rule "ext_info" Intro
           in
-            {rl = rl, dup_rl = (dup, SWAP_INTRO_RULE dup)}
+            {rl = rl, dup_rl = (dup, SWAP_INTRO_RULE dup),
+             postponed = postponed}
           end
       end
     fun elim_info () =
@@ -667,13 +682,13 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
         val elim = elim_rule ()
         val rl = (elim, NONE)
       in
-        if safe then {rl = rl, dup_rl = rl}
+        if safe then {rl = rl, dup_rl = rl, postponed = postponed}
         else
           let
             val dup = DUP_ELIM_RULE elim
               handle HOL_ERR _ => illformed_rule "ext_info" kind
           in
-            {rl = rl, dup_rl = (dup, NONE)}
+            {rl = rl, dup_rl = (dup, NONE), postponed = postponed}
           end
       end
     fun forward_info () =
@@ -682,11 +697,11 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
         val forward = MAKE_ELIM_RULE th'
         val rl = (forward, NONE)
       in
-        {rl = rl, dup_rl = rl}
+        {rl = rl, dup_rl = rl, postponed = []}
       end
     fun norm_info () =
       let val rl = (th', NONE)
-      in {rl = rl, dup_rl = rl} end
+      in {rl = rl, dup_rl = rl, postponed = []} end
   in
     case kind of
         Intro => intro_info ()
@@ -787,7 +802,7 @@ fun ordered_decls byconcl = Listsort.sort decl_order (collect_decls byconcl)
 (* The conclusions a declaration's rule views derive. *)
 fun derived_keys (decl : decl) =
   let
-    val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped)} =
+    val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped), ...} =
       #info decl
   in
     Lib.op_mk_set aconv

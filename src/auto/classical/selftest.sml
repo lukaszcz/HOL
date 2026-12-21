@@ -2049,17 +2049,17 @@ val _ =
            end
          fun reports cs duplicated theorem (origin, expected) =
            let
-             val (reported, variant) = rule_origin cs duplicated theorem
+             val (reported, variant, _) = rule_origin cs duplicated theorem
            in
              Term.aconv (concl reported) (concl origin) andalso
              variant = expected
            end
          val (unsafe_cs, unsafe_orig,
-              {rl = (plain, swapped), dup_rl = (dup, dup_swapped)}) =
+              {rl = (plain, swapped), dup_rl = (dup, dup_swapped), ...}) =
            declared unsafe_intro ("origin_unsafe", intro_thm)
-         val (safe_cs, safe_orig, {rl = (safe_plain, _), dup_rl = _}) =
+         val (safe_cs, safe_orig, {rl = (safe_plain, _), ...}) =
            declared safe_intro ("origin_safe", intro_thm)
-         val (dest_cs, dest_orig, {rl = (dest_plain, _), dup_rl = _}) =
+         val (dest_cs, dest_orig, {rl = (dest_plain, _), ...}) =
            declared safe_dest ("origin_dest", dest_thm)
          (* A claset the scan has to look past its first declaration in. *)
          val both_cs =

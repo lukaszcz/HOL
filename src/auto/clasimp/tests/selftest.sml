@@ -1299,6 +1299,57 @@ val _ =
        handle searchBudget.LimitReached _ => false)
 end
 
+(* An equation premise stated first, as [inj_onD] states its own, is
+   attempted there against the assumptions, and only after the other
+   premises closed by reflexivity: one assumption names [y], [z] and [w]
+   here, and naming them from the three facts each for [peP], [peR] and
+   [peS] first spends FORCE's budget.  Isabelle's force proves both
+   forms. *)
+local
+  val _ = new_constant ("peP", ``:num -> bool``)
+  val _ = new_constant ("peR", ``:num -> bool``)
+  val _ = new_constant ("peS", ``:num -> bool``)
+  val _ = new_constant ("peM", ``:num -> bool``)
+  val _ = new_constant ("peK", ``:num -> num -> num -> num``)
+  val named =
+    ``?y z w. peK x x x = peK y z w /\ peP y /\ peR z /\ peS w``
+  val c = new_definition ("peC_def", ``peC x <=> ^named``)
+  val d = new_definition ("peD_def", ``peD x <=> peM x /\ ^named``)
+  fun proved goal definition =
+    Tactical.prove (goal,
+      Tactical.EVERY
+        ([Rewrite.REWRITE_TAC [definition], Tactical.REPEAT Tactic.STRIP_TAC,
+          Rewrite.ASM_REWRITE_TAC []] @
+         map Tactic.EXISTS_TAC [``y:num``, ``z:num``, ``w:num``] @
+         [Rewrite.ASM_REWRITE_TAC []]))
+  val intro = proved
+    ``!x y z w. peK x x x = peK y z w ==> peP y ==> peR z ==> peS w ==>
+                peC x`` c
+  val dest = proved
+    ``!x y z w. peM x ==> peK x x x = peK y z w ==> peP y ==> peR z ==>
+                peS w ==> peD x`` d
+  val n = 3
+  fun fact name offset i =
+    mk_comb (mk_const (name, ``:num -> bool``),
+             numSyntax.term_of_int (i + offset))
+  val facts =
+    List.concat (List.tabulate (n, fn i =>
+      [fact "peP" 0 i, fact "peR" 100 i, fact "peS" 200 i])) @
+    [boolSyntax.mk_eq (``peK a a a``,
+            list_mk_comb (``peK``,
+              map numSyntax.term_of_int [n - 1, n + 99, n + 199]))]
+  fun proves rule goal =
+    null (residual (clasimpLib.FORCE_TAC [rule]) goal)
+    handle HOL_ERR _ => false
+in
+val _ =
+  check
+    ("an equation premise is first attempted against the assumptions",
+     fn () =>
+       proves (clasetLib.Intro intro) (facts, ``peC a``) andalso
+       proves (clasetLib.Dest dest) (``peM a`` :: facts, ``peD a``))
+end
+
 (* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes
    [?z. z = regrow_f c /\ z = regrow_f d], whose [z = regrow_f c] is an
    instance of [x = y] again, with the condition

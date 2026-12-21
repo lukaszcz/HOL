@@ -14,7 +14,12 @@ sig
   type tag = {weight : int, index : int}
   type brl = bool * thm
   type rl = thm * thm option
-  type info = {rl : rl, dup_rl : rl}
+  (* [postponed] lists the positions, in the rules of [rl] and [dup_rl]
+     but not in their swapped forms, of the equation premises that
+     reflexivity closes and that were moved behind a premise stated after
+     them.  Where it was stated, such a premise is attempted against the
+     assumptions alone. *)
+  type info = {rl : rl, dup_rl : rl, postponed : int list}
   type decl =
     {name : string, spec : rulespec, tag : tag, info : info, orig : thm}
 

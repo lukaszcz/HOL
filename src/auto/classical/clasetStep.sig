@@ -22,9 +22,10 @@ sig
      RuleApplication record reports.  The boolean says the application came
      from a duplicating net, which is what tells a rule's duplicated form
      from its plain one where the two coincide.  A theorem no declaration
-     derived is its own origin. *)
+     derived is its own origin.  The list is the premises the declaration
+     postponed ([clasetRules.info]), by position in the theorem. *)
   val rule_origin :
-    clasetLib.claset -> bool -> thm -> thm * rule_variant
+    clasetLib.claset -> bool -> thm -> thm * rule_variant * int list
 
   (* [_in] carries the tactic's proof context through lazy wrapper and
      built-in tactic calls.  A step without it snapshots the context at

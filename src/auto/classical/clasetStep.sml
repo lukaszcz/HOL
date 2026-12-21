@@ -625,29 +625,32 @@ fun theorem_equal left right =
    HOLset.equal (hypset left, hypset right))
 
 (* The derived-conclusion index supplies declarations in claset order.
-   Replay needs the first matching hypotheses and variant. *)
+   Replay needs the first matching hypotheses and variant; the search
+   needs the premises the declaration postponed, which a swapped form
+   does not keep in place. *)
 fun rule_origin cs duplicated theorem =
   let
     fun matches NONE = false
       | matches (SOME variant) = theorem_equal theorem variant
     fun inspect ({spec, thm = original, info, ...} : clasetLib.aesop_rule) =
       let
-        val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped)} = info
+        val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped),
+             postponed} = info
         val made =
           case #kind spec of clasetRules.Dest => MakeElim | _ => Plain
       in
         if not duplicated andalso theorem_equal theorem plain then
-          SOME (original, made)
+          SOME (original, made, postponed)
         else if not duplicated andalso matches swapped then
-          SOME (original, Swapped)
+          SOME (original, Swapped, [])
         else if theorem_equal theorem duplicate then
-          SOME (original, Duplicate)
-        else if matches dup_swapped then SOME (original, Duplicate)
+          SOME (original, Duplicate, postponed)
+        else if matches dup_swapped then SOME (original, Duplicate, [])
         else if duplicated andalso theorem_equal theorem plain then
-          SOME (original, made)
+          SOME (original, made, postponed)
         else NONE
       end
-    fun search [] = (theorem, if duplicated then Duplicate else Plain)
+    fun search [] = (theorem, if duplicated then Duplicate else Plain, [])
       | search (rule :: rest) =
           (case inspect rule of
                SOME result => result
@@ -750,7 +753,7 @@ fun try_rule_admitting admit note_skip mode origin node pos
       else map (fst o dest_var) (List.drop (params, length old_params))
     val new_eigens = map child_eigens children
     val created = #metas fresh
-    val (original, variant) = origin ()
+    val (original, variant, postponed) = origin ()
 
     fun replay_instance store =
       {theorem = replay_theorem normalized_rule store, elim = is_elim,
@@ -758,21 +761,118 @@ fun try_rule_admitting admit note_skip mode origin node pos
        eigenvariables = new_eigens}
     val action = clasetReplay.rule_action replay_instance
   in
-    Direct
-      {kind =
-         RuleApplication
-           {original = original, theorem = theorem,
-            variant = variant, elim = is_elim},
-       created = created,
-       result = (child_goals, validation), children = SOME children,
-       action = action,
-       closed = map (fn _ => NONE) children, store = child_store}
+    (Direct
+       {kind =
+          RuleApplication
+            {original = original, theorem = theorem,
+             variant = variant, elim = is_elim},
+        created = created,
+        result = (child_goals, validation), children = SOME children,
+        action = action,
+        closed = map (fn _ => NONE) children, store = child_store},
+     (* The major premise is consumed, and so is not a child. *)
+     if is_elim then map (fn position => position - 1) postponed
+     else postponed)
   end
   handle Match => raise Match
        | HOL_ERR _ => raise Match
        | Empty => raise Match
 
 fun try_rule note_skip = try_rule_admitting (fn _ => true) note_skip
+
+val empty_rule_metas : clasetUnify.rule_metas = {terms = [], types = []}
+val unify_config =
+  {mode = clasetUnify.Unify, rule_metas = empty_rule_metas}
+
+type unifying_assumption_context =
+  {asl : term list, w : term, store : clasetMeta.store}
+
+fun prepare_unifying_assumption node pos : unifying_assumption_context =
+  let
+    val (asl, w) = clasetGoal.render node pos
+  in
+    {asl = asl, w = w, store = clasetGoal.store node}
+  end
+
+fun unifying_assumption_candidate
+      ({w, store = initial_store, ...} : unifying_assumption_context)
+      (asm_pos, asm) =
+  case clasetUnify.unify initial_store unify_config (w, asm) of
+          NONE => NONE
+        | SOME store =>
+            let
+              fun validation [] =
+                    assumption_thm (normalize_term store asm)
+                      (normalize_term store w)
+                | validation _ =
+                    raise mk_HOL_ERR "clasetStep"
+                      "unifying_assumption_results"
+                      "assumption validation has children"
+            in
+              SOME
+                (Direct
+                  {kind = Assumption asm_pos, created = no_created,
+                   result = ([], validation),
+                   children = SOME [],
+                   action = clasetReplay.assumption_action asm_pos,
+                   closed = [], store = store})
+            end
+
+(* [clasetRules.bound_first_order] moves an equation premise that
+   reflexivity closes behind a premise stated after it.  Where it was
+   stated, an assumption may state it, and name what the later premises
+   need: [inj_onD]'s [f x = f y] against [f a = f b].  So the
+   applications that close it there by an assumption, oldest assumption
+   first, come before the one that leaves it for last.  An equation the
+   goal has already settled is closed on sight wherever it stands. *)
+fun postponed_first (direct, []) = seq.result direct
+  | postponed_first
+      (direct as
+         Direct
+           (fields as
+              {result = (goals, validation), children, closed, store,
+               ...}),
+       postponed) =
+      let
+        val origin = ("clasetStep", "postponed_first")
+        fun close_at index closing =
+          let
+            fun combined theorems =
+              validation
+                (List.take (theorems, index) @
+                 #2 (direct_result closing) [] ::
+                 List.drop (theorems, index))
+          in
+            Direct
+              (upd_direct fields
+                 (Fld #result
+                    (clasetNorm.delete_nth origin goals (index + 1),
+                     combined))
+                 (Fld #children
+                    (Option.map
+                       (fn values =>
+                         clasetNorm.delete_nth origin values (index + 1))
+                       children))
+                 (Fld #closed
+                    (clasetNorm.splice_nth origin closed (index + 1)
+                       [SOME closing]))
+                 (Fld #store (direct_store closing)) $$)
+          end
+        fun closings index =
+          let val (asl, w) = List.nth (goals, index)
+          in
+            if null (clasetGoal.marked_terms [w]) then seq.empty
+            else
+              seq.map (close_at index)
+                (map_numbered_results_oldest_first
+                   (unifying_assumption_candidate
+                      {asl = asl, w = w, store = store})
+                   asl)
+          end
+      in
+        seq.append (seq.flatten (seq.fromList (map closings postponed)))
+          (seq.result direct)
+      end
 
 (* The major premise is the last immediate one and comes fixed from the
    caller; the earlier premises are resolved against the assumptions here.
@@ -1122,12 +1222,14 @@ fun rule_applications_admitting admit note_skip mode cs duplicated
                  node pos entry prepared)
           in
             if is_elim then
-              map_numbered_results (attempt o SOME) asl
+              seq.flatten
+                (seq.map postponed_first
+                   (map_numbered_results (attempt o SOME) asl))
             else
               seq.delay
                 (fn () =>
                   case attempt NONE of
-                      SOME result => seq.result result
+                      SOME result => postponed_first result
                     | NONE => seq.empty)
           end
 
@@ -1248,7 +1350,7 @@ fun supplied_rule_results_with charge note_skip mode cs
               try_rule note_skip mode origin node pos entry prepared
                 assumption) ()
           of
-              SOME direct => seq.result direct
+              SOME result => postponed_first result
             | NONE => seq.empty))
 
   in
@@ -1661,44 +1763,6 @@ fun append_many [] _ = seq.empty
   | append_many (operation :: rest) input =
       seq.append (operation input)
         (seq.delay (fn () => append_many rest input))
-
-val empty_rule_metas : clasetUnify.rule_metas = {terms = [], types = []}
-val unify_config =
-  {mode = clasetUnify.Unify, rule_metas = empty_rule_metas}
-
-type unifying_assumption_context =
-  {asl : term list, w : term, store : clasetMeta.store}
-
-fun prepare_unifying_assumption node pos : unifying_assumption_context =
-  let
-    val (asl, w) = clasetGoal.render node pos
-  in
-    {asl = asl, w = w, store = clasetGoal.store node}
-  end
-
-fun unifying_assumption_candidate
-      ({w, store = initial_store, ...} : unifying_assumption_context)
-      (asm_pos, asm) =
-  case clasetUnify.unify initial_store unify_config (w, asm) of
-          NONE => NONE
-        | SOME store =>
-            let
-              fun validation [] =
-                    assumption_thm (normalize_term store asm)
-                      (normalize_term store w)
-                | validation _ =
-                    raise mk_HOL_ERR "clasetStep"
-                      "unifying_assumption_results"
-                      "assumption validation has children"
-            in
-              SOME
-                (Direct
-                  {kind = Assumption asm_pos, created = no_created,
-                   result = ([], validation),
-                   children = SOME [],
-                   action = clasetReplay.assumption_action asm_pos,
-                   closed = [], store = store})
-            end
 
 fun unifying_assumption_results (node, pos) =
   seq.delay
