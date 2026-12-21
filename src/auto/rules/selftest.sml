@@ -2109,7 +2109,7 @@ val _ =
          val ordinary = unify_intro_candidates (unsafe_part cs) query
          val measured =
            unify_intro_candidates_measured (fn () => ())
-             (unsafe_part cs) query
+             (unsafe_part cs) tableau_view (query, [])
          fun agrees found =
            not (has_thm rigid found) andalso
            List.exists
