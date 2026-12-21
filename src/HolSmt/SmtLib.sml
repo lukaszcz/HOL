@@ -1423,6 +1423,9 @@ local
 
   val same_const = Library.same_const
 
+  fun pair_projection_head matches head =
+    matches head pairSyntax.fst_tm orelse matches head pairSyntax.snd_tm
+
   (* Simple, paired and parallel lets.  A function binding keeps its
      abstraction as the bound value: `let f x = e` binds f to a lambda.
      Only HOL_ERR triggers a fallback; any other exception propagates. *)
@@ -2352,6 +2355,7 @@ local
         in Redblackset.member (builtin_const_names,(Thy,Name)) end
     in (Term.is_var head orelse Term.is_const head) andalso
       not (builtin orelse datatype_case_head head orelse
+        pair_projection_head same_const head orelse
         List.exists (same_const head) (seq_length_tm :: native_sequence_heads)
         orelse same_const head boolSyntax.conditional orelse
         same_const head boolSyntax.equality orelse
@@ -4376,8 +4380,7 @@ local
      installed in the parser dictionary. *)
   fun parser_datatype_case tm =
     if Term.is_comb tm andalso
-       (same_const pairSyntax.fst_tm (Term.rator tm) orelse
-        same_const pairSyntax.snd_tm (Term.rator tm))
+       pair_projection_head same_const (Term.rator tm)
     then SOME (ParserSelector {constructor = pairSyntax.comma_tm,
       selector_index = if pairSyntax.is_fst tm then 0 else 1,
       scrutinee = Term.rand tm})
@@ -5269,10 +5272,12 @@ local
       | NONE => NONE),
     datatype_selector_term = (datatype_selector_term),
     has_ranked_semantics = (fn c => TypeBase.is_constructor c orelse
+      pair_projection_head same_const c orelse
       (Term.is_const c andalso
         let val {Thy, Name, ...} = Term.dest_thy_const c
         in Redblackset.member (builtin_const_names, (Thy, Name)) end)),
-    is_case = (Lib.can TypeBase.dest_case),
+    is_case = (fn t => pairSyntax.is_fst t orelse pairSyntax.is_snd t orelse
+      Lib.can TypeBase.dest_case t),
     is_update_comb = (combinSyntax.is_update_comb),
     dest_update_comb = (combinSyntax.dest_update_comb),
     reject_unsupported_smtfloat_constant =
@@ -7727,6 +7732,12 @@ local
             same_const head smt_seq_mapi_tm orelse
             same_const head smt_seq_foldli_tm
         | NONE => false
+      fun function_projection head arguments =
+        pair_projection_head same_const head andalso
+        (case arguments of
+           [] => true
+         | argument :: _ =>
+             is_function_type (type_of (list_mk_comb (head,[argument]))))
       fun partial_ranked head arguments = is_const head andalso
         let val (theory,name) = constant_name head in
           length arguments < declared_const_arity head andalso
@@ -7759,6 +7770,8 @@ local
                            if List.exists (aconv head) inherited then
                              SOME
                                "automatic:non-constant/non-variable-rator"
+                           else if function_projection head arguments then
+                             SOME "automatic:function-valued-selector"
                            else if partial_ranked head arguments then
                              SOME "automatic:partial-ranked-builtin"
                            else if is_const head orelse is_var head then

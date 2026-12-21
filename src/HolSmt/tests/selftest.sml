@@ -5310,6 +5310,12 @@ val _ = block (fn () =>
     val computed_projection =
       ([``(P:int -> int -> bool) (FST (p:int#int)) (SND p)``],
        ``let (a,b) = (p:int#int) in (P:int -> int -> bool) a b``)
+    val function_projection =
+      ([``(P:int -> bool) (FST (p:(int -> int)#int) (x:int))``],
+       ``let (a,b) = (p:(int -> int)#int) in (P:int -> bool) (a (x:int))``)
+    val first_class_projection =
+      ([``(Q:((int#int) -> int) -> bool) FST``],
+       ``(Q:((int#int) -> int) -> bool) (\p. FST p)``)
     val guard = ``(i:int) < j``
     val goal = ``(i:int) <= j``
     val member = ``BAG_IN (x:int) (b:int -> num)``
@@ -5542,6 +5548,10 @@ val _ = block (fn () =>
          ("paired LET with tuple projections", projected, #1 projected),
          ("computed paired LET with explicit projections",
           computed_projection, #1 computed_projection),
+         ("computed paired LET with applied function projection",
+          function_projection, #1 function_projection),
+         ("first-class pair projection",
+          first_class_projection, #1 first_class_projection),
          ("paired LET with a bag",
           (native @ [lexical], ``let (k,v) = (b:int -> num, 1:num)
                                   in BAG_IN (x:int) k``), [member]),
@@ -5558,7 +5568,11 @@ val _ = block (fn () =>
         [("parallel paired LET", parallel, #1 parallel),
          ("paired LET with tuple projections", projected, #1 projected),
          ("computed paired LET with explicit projections",
-          computed_projection, #1 computed_projection)];
+          computed_projection, #1 computed_projection),
+         ("computed paired LET with applied function projection",
+          function_projection, #1 function_projection),
+         ("first-class pair projection",
+          first_class_projection, #1 first_class_projection)];
     if not (CVC.is_configured ()) then () else
       check_prefixes "cvc5" CVC.goal_to_SmtLib_with_get_proof_translation
         cvc_check;
