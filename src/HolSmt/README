@@ -113,8 +113,8 @@ leave out each assumption they cannot take (a missing solver operator, a
 refused term, a cvc5 `card` (set or bag cardinality) the array encoding
 lacks, a bound function over a cvc5 collection, or incompatible emitted
 collection sorts) instead of failing the goal. Collection backend selection
-uses the whole goal, while the translation regime is selected after
-preflight removal of unsupported premises. The conclusion is never
+uses the whole goal. The cvc5 Standard27 translation regime is selected
+after preflight removal of unsupported premises. The conclusion is never
 dropped. The translation records dropped assumption occurrence indices.
 Replay receives only the retained assumptions, including the native
 `FINITE` and `FINITE_BAG` evidence consumed by translation.
