@@ -1742,16 +1742,13 @@ fun unifying_contradiction_results (node, pos) =
       end)
 
 (* Several assumptions may close a goal by binding an unknown that other
-   open goals carry.  Every instance stays an alternative, but they are
-   offered by what each makes of those goals, so that the order follows
-   the goals rather than the place of an assumption in the list: first
-   those that leave fewer of them ground and refuted on sight -- [~p]
-   beside [p] -- then those that leave more of them ground and closed on
-   sight, by an assumption, by reflexivity or by a contradiction among
-   the assumptions, then those whose instance names a variable more of
-   those goals conclude about, and otherwise as offered.
-   A goal with one closing instance, or with no unknown another goal
-   carries, keeps the order offered. *)
+   open goals carry.  An instance that leaves every one of those goals
+   ground and closed on sight -- by an assumption, by reflexivity or by a
+   contradiction among its assumptions -- is offered first: what remains
+   after it is what every other instance leaves too, so taking it first
+   loses no proof.  The others keep the order offered, oldest assumption
+   first.  A goal with one closing instance, or with no unknown another
+   goal carries, keeps the order offered. *)
 fun goal_driven results (node, pos) =
   seq.delay
     (fn () =>
@@ -1776,61 +1773,35 @@ fun goal_driven results (node, pos) =
           case seq.cases sequence of
               NONE => []
             | SOME (direct, rest) => direct :: all rest
-        fun outlook direct =
+        fun settles direct =
           let
             val store = direct_store direct
-            val named =
-              List.filter (not o clasetMeta.is_meta)
-                (free_varsl (map (normalize_term store) unknowns))
-            fun look ((asl', w'), (refuted, closed, connected)) =
+            fun closed (asl', w') =
               let
                 val asl'' = map (normalize_term store) asl'
                 val w'' = normalize_term store w'
                 val terms = w'' :: asl''
                 fun assumed term = List.exists (aconv term) asl''
-                val connected' =
-                  if List.exists (fn name => free_in name w'') named
-                  then connected + 1
-                  else connected
               in
-                if not (List.null (clasetGoal.marked_terms terms)) orelse
-                   not (List.null (clasetGoal.marked_types terms))
-                then (refuted, closed, connected')
-                else if aconv w'' T orelse
-                        (is_eq w'' andalso aconv (lhs w'') (rhs w'')) orelse
-                        assumed w'' orelse assumed F orelse
-                        List.exists
-                          (fn asm => is_neg asm andalso assumed (dest_neg asm))
-                          asl''
-                then (refuted, closed + 1, connected')
-                else if (is_neg w'' andalso assumed (dest_neg w'')) orelse
-                        assumed (mk_neg w'')
-                then (refuted + 1, closed, connected')
-                else (refuted, closed, connected')
+                List.null (clasetGoal.marked_terms terms) andalso
+                List.null (clasetGoal.marked_types terms) andalso
+                (aconv w'' T orelse
+                 (is_eq w'' andalso aconv (lhs w'') (rhs w'')) orelse
+                 assumed w'' orelse assumed F orelse
+                 List.exists
+                   (fn asm => is_neg asm andalso assumed (dest_neg asm))
+                   asl'')
               end
           in
-            List.foldl look (0, 0, 0) others
+            List.all closed others
           end
-        fun earlier ((refuted, closed, connected), index, _)
-                    ((refuted', closed', connected'), index', _) =
-          refuted < refuted' orelse
-          (refuted = refuted' andalso
-           (closed > closed' orelse
-            (closed = closed' andalso
-             (connected > connected' orelse
-              (connected = connected' andalso index < index')))))
       in
         if List.null others then offered
         else
           case all offered of
               (candidates as _ :: _ :: _) =>
-                seq.fromList
-                  (map #3
-                     (Lib.sort earlier
-                        (Lib.mapi
-                           (fn index => fn direct =>
-                             (outlook direct, index, direct))
-                           candidates)))
+                let val (first, rest) = List.partition settles candidates
+                in seq.fromList (first @ rest) end
             | candidates => seq.fromList candidates
       end)
 

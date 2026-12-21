@@ -76,6 +76,17 @@ sig
   (* Equality and ordering ignore replay/search bookkeeping.  Parameters are
      canonically rebound, so both operations respect alpha-conversion. *)
   val canonical_rendering : node -> term
+  (* [grows_over (ancestor, child)]: the child is larger and poses the
+     ancestor's goals again, in order among its own, each under the same
+     assumptions and with a conclusion in which the ancestor's embeds
+     homeomorphically: bound variables meet bound variables, unknowns
+     meet unknowns, and constants meet the same constant at any type. *)
+  val grows_over : node * node -> bool
+  (* [rebinds_equation_side parent pos child]: the goal at the position is
+     an equation one side of which is an unknown the other does not carry,
+     and the child binds that unknown to something other than the other
+     side. *)
+  val rebinds_equation_side : node -> int -> node -> bool
   val equal : node * node -> bool
   val compare : node * node -> order
 

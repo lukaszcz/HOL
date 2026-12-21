@@ -500,6 +500,86 @@ fun render_goals (node as Node {renders, ...}) =
     Lib.mapi render (goals node)
   end
 
+(* [small] is [large] with some of its subterms replaced by one of their
+   own subterms: a homeomorphic embedding.  A variable bound in [small]
+   meets any bound in [large], and an unknown any unknown, so a goal
+   posed afresh about a new unknown, or about the parts of a bound
+   variable split apart, embeds the goal it came from.  A constant meets
+   the same constant at any type, as a type unknown may have been
+   settled in between. *)
+fun embeds small large =
+  let
+    fun bound vars tm = List.exists (fn v => term_eq v tm) vars
+    fun couple (small_bound, large_bound) (s, t) =
+      case (dest_term s, dest_term t) of
+          (COMB (f, x), COMB (g, y)) =>
+            embed (small_bound, large_bound) (f, g) andalso
+            embed (small_bound, large_bound) (x, y)
+        | (LAMB (v, b), LAMB (u, c)) =>
+            embed (v :: small_bound, u :: large_bound) (b, c)
+        | (CONST {Name, Thy, ...}, CONST {Name = name, Thy = thy, ...}) =>
+            Name = name andalso Thy = thy
+        | (VAR _, VAR _) =>
+            if bound small_bound s then bound large_bound t
+            else if clasetMeta.is_meta s then clasetMeta.is_meta t
+            else not (bound large_bound t) andalso aconv s t
+        | _ => false
+    and embed bounds (s, t) =
+      term_size s <= term_size t andalso
+      (couple bounds (s, t) orelse
+       (case dest_term t of
+            COMB (g, y) => embed bounds (s, g) orelse embed bounds (s, y)
+          | LAMB (u, c) => embed (#1 bounds, u :: #2 bounds) (s, c)
+          | _ => false))
+  in
+    embed ([], []) (small, large)
+  end
+
+fun rebinds_equation_side parent pos =
+  let
+    fun unknown_side side other =
+      clasetMeta.is_meta side andalso not (free_in side other)
+    fun rebinds child_store side other =
+      let val side' = norm_term child_store side
+      in
+        not (aconv side' side) andalso
+        not (aconv side' (norm_term child_store other))
+      end
+  in
+    case Lib.total dest_eq (#2 (render parent pos)) of
+        NONE => (fn _ => false)
+      | SOME (left, right) =>
+          case (unknown_side left right, unknown_side right left) of
+              (false, false) => (fn _ => false)
+            | (on_left, on_right) =>
+                fn child =>
+                  let val child_store = store child
+                  in
+                    (on_left andalso rebinds child_store left right) orelse
+                    (on_right andalso rebinds child_store right left)
+                  end
+  end
+
+(* Each ancestor goal is matched to the first child goal after the
+   previous match that it fits: taking the earliest fit leaves the most
+   room for the rest. *)
+fun grows_over (ancestor, child) =
+  goal_count ancestor <= goal_count child andalso
+  size ancestor < size child andalso
+  let
+    fun fits ((ancestor_asl, ancestor_w), (child_asl, child_w)) =
+      length ancestor_asl = length child_asl andalso
+      ListPair.allEq (uncurry aconv) (ancestor_asl, child_asl) andalso
+      embeds ancestor_w child_w
+    fun place [] _ = true
+      | place _ [] = false
+      | place (goal :: goals) (candidate :: candidates) =
+          if fits (goal, candidate) then place goals candidates
+          else place (goal :: goals) candidates
+  in
+    place (render_goals ancestor) (render_goals child)
+  end
+
 fun lookup_spellings (node as Node {spellings, ...}) pos =
   case Inttab.lookup (!spellings) pos of
       SOME forms => forms

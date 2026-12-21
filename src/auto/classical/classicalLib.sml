@@ -121,21 +121,13 @@ fun project_steps steps =
 fun expand_at step cs pos node =
   project_steps (step cs (node, pos))
 
-(* Expand the first goal that does not stand on an unknown, or the first
-   goal when they all do.  A goal whose conclusion still carries an
-   unknown is closed only by a step that guesses it, while a sibling's
-   proof may settle it outright; see [clasetStep.depth_step_in_with].
-   Exactly one goal is expanded either way. *)
-fun expand_settled_first step cs node =
-  let
-    val count = clasetGoal.goal_count node
-  in
-    if count = 0 then seq.empty
-    else
-      expand_at step cs
-        (clasetGoal.first_settled_position node {start = 1, count = count})
-        node
-  end
+(* The first goal that does not stand on an unknown, or the first goal
+   when they all do.  A goal whose conclusion still carries an unknown is
+   closed only by a step that guesses it, while a sibling's proof may
+   settle it outright; see [clasetStep.depth_step_in_with]. *)
+fun settled_position node =
+  clasetGoal.first_settled_position node
+    {start = 1, count = clasetGoal.goal_count node}
 
 fun expand_first step cs node =
   let
@@ -169,8 +161,9 @@ fun solve search goal ctxt =
   end
 
 fun depth_driver step ctxt cs =
-  clasetSearch.DEPTH_SOLVE (classical_level ctxt)
-    (expand_settled_first (step ctxt) cs)
+  clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
+    {select = settled_position,
+     expand = fn pos => expand_at (step ctxt) cs pos}
 
 fun best_driver step ctxt cs =
   clasetSearch.BEST_FIRST (classical_level ctxt) solved

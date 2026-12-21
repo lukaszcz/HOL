@@ -11,6 +11,15 @@ sig
      at; a tactic reads it from its context with traceUtil.level_of
      clasetReplay.tracer. *)
   val DEPTH_SOLVE : traceUtil.level -> expansion -> expansion
+  (* As DEPTH_SOLVE, expanding the goal at the position [select] picks.  A
+     state grown over one of its ancestors ([clasetGoal.grows_over]), or
+     one that bound the unknown side of the equation it expanded to
+     something other than the other side
+     ([clasetGoal.rebinds_equation_side]), is put back until the rest of
+     the search is exhausted. *)
+  val CHECKED_DEPTH_SOLVE :
+    traceUtil.level ->
+    {select : node -> int, expand : int -> expansion} -> expansion
   val BEST_FIRST : traceUtil.level -> (node -> bool) -> expansion -> expansion
   val ASTAR : traceUtil.level -> (node -> bool) -> expansion -> expansion
 

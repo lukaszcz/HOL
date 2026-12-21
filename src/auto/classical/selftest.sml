@@ -7642,3 +7642,61 @@ val _ =
          closes (classicalLib.FAST_TAC rules) andalso
          closes (classicalLib.BEST_TAC rules) andalso no_false_residue
        end)
+
+(* Two instances close [gd_P ?x]; one of them closes the next goal on
+   sight but leaves [gd_R ?x] to a rule whose premise is its conclusion
+   about a larger term, so its branch never ends.  The search must reach
+   the other instance whichever premise comes first.  Isabelle's fast
+   proves each goal in one order of the premises.  Not corpus entries;
+   the review of 2026-12-21 found them. *)
+val _ = new_constant ("gd_P", ``:num -> bool``)
+val _ = new_constant ("gd_Q1", ``:num -> bool``)
+val _ = new_constant ("gd_R1", ``:num -> bool``)
+val gd_Q_def = new_definition ("gd_Q_def", ``gd_Q (x:num) = gd_Q1 x``)
+val gd_R_def = new_definition ("gd_R_def", ``gd_R (x:num) = gd_R1 x``)
+val gd_gg_def = new_definition ("gd_gg_def", ``gd_gg (x:num) = x``)
+val growing_rules =
+  [clasetLib.Intro
+     (Tactical.prove
+        (``!x. gd_Q1 x ==> gd_Q x``, Rewrite.REWRITE_TAC [gd_Q_def])),
+   clasetLib.Intro
+     (Tactical.prove
+        (``!x. gd_R1 x ==> gd_R x``, Rewrite.REWRITE_TAC [gd_R_def])),
+   clasetLib.Intro
+     (Tactical.prove
+        (``!x. gd_R (gd_gg (gd_gg x)) ==> gd_R (gd_gg x)``,
+         Rewrite.REWRITE_TAC [gd_gg_def]))]
+
+val growing_goals : Abbrev.goal list =
+  let
+    val first = ``?x. (gd_P x /\ gd_Q x) /\ gd_R x``
+    val second = ``?x. gd_P x /\ gd_R x``
+    val premises_first =
+      [``gd_P b``, ``gd_P (gd_gg c)``, ``gd_Q (gd_gg c)``, ``gd_Q1 b``,
+       ``gd_R1 b``]
+    val premises_second = [``gd_P 0``, ``gd_P (gd_gg c)``, ``gd_R1 0``]
+    fun chain premises conclusion =
+      ([], boolSyntax.list_mk_imp (premises, conclusion))
+  in
+    [chain premises_first first, chain (rev premises_first) first,
+     chain premises_second second, chain (rev premises_second) second]
+  end
+
+val _ =
+  test
+    ("a depth-first search leaves a branch that keeps growing",
+     fn () =>
+       let
+         fun closes tactic goal =
+           (case Timeout.apply (Time.fromSeconds 20)
+                   (total (Tactical.VALID tactic)) goal of
+                SOME ([], _) => true
+              | _ => false)
+           handle Timeout.TIMEOUT _ => false
+       in
+         List.all
+           (fn tactic => List.all (closes tactic) growing_goals)
+           [classicalLib.FAST_TAC growing_rules,
+            classicalLib.SLOW_TAC growing_rules,
+            classicalLib.BEST_TAC growing_rules]
+       end)

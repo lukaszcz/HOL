@@ -75,6 +75,10 @@ fun node_set_member current (NodeList (_, nodes)) = member_node current nodes
   | node_set_member current (NodeSet nodes) =
       Binaryset.member (nodes, current)
 
+fun node_set_exists test (NodeList (_, nodes)) = List.exists test nodes
+  | node_set_exists test (NodeSet nodes) =
+      Option.isSome (Binaryset.find test nodes)
+
 (* Keep the first few entries on a list to avoid computing ordering keys. *)
 fun node_set_add node (NodeList (count, nodes)) =
       if count < 8 then NodeList (count + 1, node :: nodes)
@@ -185,8 +189,12 @@ fun binding_clashes visible source child =
       (clasetGoal.store source) (clasetGoal.store child)
   end
 
+(* [rebound] tells a child of a checked search that bound the unknown side
+   of the equation its source expanded to something other than the other
+   side. *)
 type frame =
-  {source : node option, states : node seq.seq, ancestors : node_set}
+  {source : node option, states : node seq.seq, ancestors : node_set,
+   rebound : node -> bool}
 
 (* Compare as paths, treating the active subtree as one interval. *)
 fun compare_active_path [] _ = EQUAL
@@ -241,28 +249,63 @@ fun discard_subtree child source frame rest =
    below the ancestor, which the same search reaches there by a shorter path.
    Without this an unsafe wrapper and the rule it undoes alternate for ever.
    Each frame keeps its source and the ancestors still on the stack beneath
-   it. Pruning restores the set from the nearest surviving frame. *)
-fun DEPTH_SOLVE level expand initial =
+   it. Pruning restores the set from the nearest surviving frame.
+
+   A state that has grown over one of its ancestors -- the same goals
+   under the same assumptions, each conclusion the ancestor's with terms
+   wrapped round some of its parts -- is where a depth-first search can
+   go on for ever, as a rule whose premise is its conclusion about a
+   larger term, or a rewrite that wraps a term in an operation it leaves
+   alone, keeps applying.  An equation one side of which is an unknown is
+   closed by reflexivity, tried first, with the most general instance: the
+   unknown becomes the other side.  A step that binds it to anything else
+   -- [?w = l] through [takeWhile ?P l = l] -- names a term its own
+   premises make equal to that side, and guesses the parts they leave
+   open.  An unbounded search puts such states back until the rest of the
+   search is exhausted, and takes the states put back up oldest first, so
+   a proof below one is still found. *)
+fun depth_search level {checked, select, expand} initial =
   let
     val no_ancestors = empty_node_set
     fun ancestors_of [] = no_ancestors
       | ancestors_of ((frame : frame) :: _) = #ancestors frame
-    fun frame_for source frames =
-      {source = SOME source,
-       states = seq.map (note_transition source) (expand source),
-       ancestors = node_set_add source (ancestors_of frames)}
+    fun expansion_frame source ancestors =
+      let val pos = select source
+      in
+        {source = SOME source,
+         states = seq.map (note_transition source) (expand pos source),
+         ancestors = node_set_add source ancestors,
+         rebound =
+           if checked then clasetGoal.rebinds_equation_side source pos
+           else fn _ => false}
+      end
+    fun frame_for source frames = expansion_frame source (ancestors_of frames)
+    fun grown current ancestors =
+      node_set_exists
+        (fn ancestor => clasetGoal.grows_over (ancestor, current)) ancestors
 
-    fun depth _ [] = seq.empty
-      | depth used ((frame : frame) :: rest) =
+    (* [waiting] holds the states put back oldest first, [later] newest
+       first. *)
+    fun depth used ([], []) [] = seq.empty
+      | depth used ([], later) [] = depth used (List.rev later, []) []
+      | depth used ((current, ancestors) :: waiting, later) [] =
+          seq.delay
+            (fn () =>
+              (expansion_trace level "depth-solve"
+                 (length used + 1) current;
+               depth used (waiting, later)
+                 [expansion_frame current ancestors]))
+      | depth used put_back ((frame : frame) :: rest) =
           seq.delay
             (fn () =>
               case seq.cases (#states frame) of
-                  NONE => depth used rest
+                  NONE => depth used put_back rest
                 | SOME (current, siblings) =>
                     let
                       val next_frame =
                         {source = #source frame, states = siblings,
-                         ancestors = #ancestors frame}
+                         ancestors = #ancestors frame,
+                         rebound = #rebound frame}
                       fun prune source =
                         if active_completed source current then
                           let
@@ -285,29 +328,47 @@ fun DEPTH_SOLVE level expand initial =
                             NONE => next_frame :: rest
                           | SOME source => prune source
                     in
-                      if List.null (clasetGoal.goals current) andalso
-                         not (member_node current used)
-                      then
-                        seq.cons current
-                          (depth (current :: used) rest1)
+                      if List.null (clasetGoal.goals current) then
+                        if member_node current used then
+                          depth used put_back rest1
+                        else
+                          seq.cons current
+                            (depth (current :: used) put_back rest1)
                       else if node_set_member current (#ancestors frame) then
                         (traceUtil.trace level 2
                            (fn () =>
                              "depth-solve dropped a state repeating an \
                              \ancestor");
-                         depth used rest1)
+                         depth used put_back rest1)
+                      else if checked andalso
+                              (#rebound frame current orelse
+                               grown current (#ancestors frame))
+                      then
+                        (traceUtil.trace level 2
+                           (fn () => "depth-solve put back a state");
+                         depth used
+                           (#1 put_back,
+                            (current, #ancestors frame) :: #2 put_back)
+                           rest1)
                       else
                         (expansion_trace level "depth-solve"
                            (length used + 1) current;
-                         depth used (frame_for current rest1 :: rest1))
+                         depth used put_back
+                           (frame_for current rest1 :: rest1))
                     end)
   in
     seq.delay
       (fn () =>
-        depth []
+        depth [] ([], [])
           [{source = NONE, states = seq.result initial,
-            ancestors = no_ancestors}])
+            ancestors = no_ancestors, rebound = fn _ => false}])
   end
+
+fun DEPTH_SOLVE level expand =
+  depth_search level
+    {checked = false, select = fn _ => 1, expand = fn _ => expand}
+fun CHECKED_DEPTH_SOLVE level {select, expand} =
+  depth_search level {checked = true, select = select, expand = expand}
 
 val split_satisfied = Lib.partition
 
