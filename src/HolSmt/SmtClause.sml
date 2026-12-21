@@ -327,10 +327,8 @@ struct
           in SOME (from_literals literals result) end
     end
 
-  fun new_normalizer_using {reuse, capacity, conversion} =
+  fun new_normalizer conversion =
     let
-      val _ = capacity >= 0 orelse raise ERR "new_normalizer_using"
-        "negative normalization cache capacity"
       val saved = ref (Redblackmap.mkDict Int.compare)
       val size = ref 0
       fun literal_bridge literal =
@@ -353,18 +351,11 @@ struct
                     "literal normalization has invalid endpoints/hypotheses"
                 val _ = Library.check_oracle_tags
                   "SmtClause" "literal normalization" bridge
-                val _ = if not reuse orelse capacity = 0 then ()
-                  else
-                    let
-                      val _ = if !size < capacity then () else
-                        (saved := Redblackmap.mkDict Int.compare; size := 0)
-                      val bucket = Option.getOpt
-                        (Redblackmap.peek (!saved, key), [])
-                    in
-                      saved := Redblackmap.insert (!saved, key,
-                        (literal, bridge) :: bucket);
-                      size := !size + 1
-                    end
+                val bucket = if !size < bucket_count then bucket else
+                  (saved := Redblackmap.mkDict Int.compare; size := 0; [])
+                val _ = saved := Redblackmap.insert (!saved, key,
+                  (literal, bridge) :: bucket)
+                val _ = size := !size + 1
               in bridge end
         end
       val disjunction = Term.rator (Term.rator
@@ -384,6 +375,5 @@ struct
                   tail_bridge)
             in (boolSyntax.rhs (Thm.concl bridge) :: tail, whole) end
     in normalize end
-  fun new_normalizer conversion = new_normalizer_using
-    {reuse = true, capacity = bucket_count, conversion = conversion}
+
 end
