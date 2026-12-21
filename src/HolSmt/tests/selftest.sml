@@ -5041,11 +5041,28 @@ val _ = block (fn () =>
       | SOME y => h y (x:int) = h y z``
     val renamed = ``?r:int -> int -> num. case (u:int option) of NONE => T
       | SOME y => r y (x:int) = r y z``
+    val index = Term.mk_var ("a", ``:int``)
+    val function = Term.mk_var ("h", ``:int -> num``)
+    val same_named_index = Term.mk_var ("h", ``:int``)
+    val prefix_body = ``case (u:int option) of NONE => (a:int) < a + 1
+      | SOME y => (h:int -> num) (x:int) = h y``
+    val prefix_context =
+      [guard, ``(P:(int -> int) -> bool) (\k. k + 1)``,
+       ``BAG_IN (x:int) (h':int -> num)``]
     fun check_sent input (translation,_) =
       let val (sent, conclusion) = SmtLib.sent_goal translation input in
         if ListPair.allEq (fn (a,b) => Term.identical a b)
              (sent,#1 input) andalso conclusion ~~ #2 input then ()
         else die "wrong sent sequent"
+      end
+    fun compare_prefix translate control input =
+      let
+        val result as (_,query) = translate input
+        val expected as (_,control_query) = translate control
+        val _ = check_sent control expected
+      in
+        if String.concat query = String.concat control_query then result
+        else die "primed binder changed the representation of the count"
       end
     fun check_proof label th input hyps =
       if Thm.concl th ~~ #2 input andalso HOLset.equal
@@ -5064,6 +5081,20 @@ val _ = block (fn () =>
         [("strict",translate),("permissive",
           Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
             (SOME true) translate)]
+    fun check_prefixes solver translate check =
+      List.app (fn (quantifier,bind) =>
+        let
+          val actual = bind ([function,same_named_index],
+            Term.subst [index |-> same_named_index] prefix_body)
+          val expected = bind ([function,index],prefix_body)
+          fun with_prefix body = (prefix_context @ [body], goal)
+        in
+          in_both_modes solver
+            (compare_prefix translate (with_prefix expected)) check
+            [(quantifier ^ " primed quantified and free heads",
+              with_prefix actual, [guard])]
+        end)
+        [("forall",boolSyntax.list_mk_forall),("exists",boolSyntax.list_mk_exists)]
     fun cvc_check label input hyps result =
       check_proof label (replay_cvc_translation label input result) input hyps
     fun z3_check label input hyps (translation,query) =
@@ -5117,7 +5148,14 @@ val _ = block (fn () =>
         (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
           (SOME (Z3.version_string ()))) z3_check
         [("parallel paired LET", parallel, #1 parallel),
-         ("paired LET with tuple projections", projected, #1 projected)]
+         ("paired LET with tuple projections", projected, #1 projected)];
+    if not (CVC.is_configured ()) then () else
+      check_prefixes "cvc5" CVC.goal_to_SmtLib_with_get_proof_translation
+        cvc_check;
+    if not (Z3.is_configured ()) then () else
+      check_prefixes "Z3"
+        (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
+          (SOME (Z3.version_string ()))) z3_check
   end)
 
 val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)

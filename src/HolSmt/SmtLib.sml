@@ -5172,6 +5172,25 @@ local
     commit_error : exn -> exn
   }
 
+  (* Collection inference opens abstractions individually. Open quantifiers
+     over functions the same way so that both paths use the same head keys. *)
+  fun strip_collection_binder is_binder strip tm =
+    let
+      val prefix as (variables,_) = strip tm
+      fun gather used bound current =
+        if is_binder current then
+          let val (variable,body) = Term.dest_abs (Term.rand current) in
+            (* An unused outer binder can have the same key as an inner one. *)
+            if HOLset.member (used,variable) then (List.rev bound,current)
+            else gather (HOLset.add (used,variable)) (variable::bound) body
+          end
+        else (List.rev bound,current)
+    in
+      if List.exists (is_function_type o Term.type_of) variables
+      then gather Term.empty_varset [] tm
+      else prefix
+    end
+
   val term_translation_operations : Term.term term_translation_operations = {
     type_of = (Term.type_of),
     is_var = (Term.is_var),
@@ -5193,8 +5212,10 @@ local
     term_to_string = (Hol_pp.term_to_string),
     is_forall = (boolSyntax.is_forall),
     is_exists = (boolSyntax.is_exists),
-    strip_forall = (boolSyntax.strip_forall),
-    strip_exists = (boolSyntax.strip_exists),
+    strip_forall = strip_collection_binder
+      boolSyntax.is_forall boolSyntax.strip_forall,
+    strip_exists = strip_collection_binder
+      boolSyntax.is_exists boolSyntax.strip_exists,
     dest_let = (dest_carrier_let),
     beta_reduce = (fn t => boolSyntax.rhs (Thm.concl (Drule.LIST_BETA_CONV t))
       handle Feedback.HOL_ERR _ => t),
