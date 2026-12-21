@@ -5561,6 +5561,62 @@ val _ = (tprint "incremental LHS view tables equal fresh derivations";
          if lhs_cache_fixture () then OK ()
          else die "LHS view cache invalidation or reuse is incomplete");
 
+(* ORDER_DP decides the source's literal [RSUBSET order_r order_t] once
+   the rewrites give it an order and a chain of facts, and so gives the
+   source a view.  Each simpset is built on the one before it: the view
+   comes with the fact that completes the chain, and stays when an
+   unrelated rewrite is added. *)
+fun order_reads_fixture () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = new_theory "viewOrderFixture"
+        val relation = ``:num -> num -> bool``
+        val everywhere = ``\(x:num) (y:num). T``
+        val relations = map
+          (fn name => new_definition (name ^ "_def",
+             boolSyntax.mk_eq (mk_var (name,relation),everywhere)))
+          ["order_r","order_s","order_t"]
+        val o_def = new_definition ("order_o_def", ``order_o (x:bool) = T``)
+        val k_def = new_definition ("order_k_def", ``order_k = T``)
+        val unrelated = new_definition ("order_u_def", ``order_u = T``)
+        val _ = new_constant ("order_p", bool --> bool)
+        fun proof tm = Tactical.prove (tm,Rewrite.REWRITE_TAC
+          (relationTheory.RSUBSET :: o_def :: k_def :: relations))
+        val source =
+          proof ``order_o (relation$RSUBSET order_r order_t) = order_k``
+        val first = proof ``relation$RSUBSET order_r order_s``
+        val second = proof ``relation$RSUBSET order_s order_t``
+        val axiom = Thm.INST_TYPE
+          (map (fn variable => {redex = variable,residue = ``:num``})
+            (type_vars_in_term (concl relationTheory.RSUBSET_WeakOrder)))
+          relationTheory.RSUBSET_WeakOrder
+        val named = named_rewrite
+        fun ordered () =
+          named "order_axiom" axiom
+            (named "order_source" source
+              (simpLib.++ (boolSimps.bool_ss,orderLib.ORDER_ss)))
+        fun also name theorem make () = named name theorem (make ())
+        val ordered_ss = ordered ()
+        val first_ss = named "order_first" first ordered_ss
+        val chained_ss = named "order_second" second first_ss
+        val chained = also "order_second" second
+                        (also "order_first" first ordered)
+      in
+        follows_views ``order_p (order_o T)`` ``order_p order_k``
+          [(ordered_ss,ordered,false),
+           (first_ss,also "order_first" first ordered,false),
+           (chained_ss,chained,true),
+           (named "order_unrelated" unrelated chained_ss,
+            also "order_unrelated" unrelated chained,true)]
+      end
+  in Portable.finally (fn () => Context.restore saved) run () end;
+
+val _ = (tprint "incremental LHS views follow the order facts ORDER_DP reads";
+         if order_reads_fixture () then OK ()
+         else die "an order fact left a stale LHS view");
+
 (* Views over random scope changes: rules added, removed, reordered,
    swapped and toggled to bounded rewrites, procedures and keyed
    conversions added, and scopes withdrawn, from a fixed seed.  A bound

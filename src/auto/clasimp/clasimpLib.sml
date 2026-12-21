@@ -1589,6 +1589,95 @@ fun declare_context_reads (name, reads) =
 val _ = declare_context_reads (bottom_up_fragment_name, K [])
 val _ = declare_context_reads ("patternMatchesSimp", K [])
 
+(* orderLib's ORDER_DP decides a literal of an order from the contexts
+   the order axioms among its context theorems give, and from the facts
+   the top-level conjuncts of the others state.  A theorem with an
+   order axiom can give a context for any relation, as can one whose
+   relation is loose, and an equation or its negation joins the chains
+   of every relation on its type: each of those reaches every term.  A
+   fact [R a b] reaches the literals of the contexts it can be a fact
+   of -- [R] itself, its strict part, its reflexive closure, the strict
+   part of that, and the relation a strict or reflexive spelling is
+   of -- and the equations of [R]'s domain, which antisymmetry decides.
+   A conjunct that is no binary application states no fact. *)
+local
+  val strord = prim_mk_const {Thy = "relation", Name = "STRORD"}
+  val reflexive_closure = prim_mk_const {Thy = "relation", Name = "RC"}
+  val every = ([], mk_var ("x", bool))
+  val mk_icomb = boolSyntax.mk_icomb
+  fun binary atom =
+    let val (operator, right) = dest_comb atom
+    in (rator operator, rand operator, right) end
+  fun spelt_of relation =
+    relation ::
+    (case Lib.total dest_comb relation of
+         SOME (wrapper, inner) =>
+           if same_const wrapper strord orelse
+              same_const wrapper reflexive_closure
+           then spelt_of inner
+           else []
+       | NONE => [])
+  fun spellings relation =
+    relation ::
+    List.mapPartial
+      (fn wrap => Lib.total wrap relation)
+      [fn r => mk_icomb (strord, r),
+       fn r => mk_icomb (reflexive_closure, r),
+       fn r => mk_icomb (strord, mk_icomb (reflexive_closure, r))]
+in
+  fun order_reads theorem =
+    if orderData.has_order_axiom [theorem] then [every]
+    else
+      let
+        val fixed = free_varsl (hyp theorem)
+        fun loose term =
+          List.exists (fn variable => not (boolSyntax.tmem variable fixed))
+            (free_vars term) orelse
+          not (null (type_vars_in_term term))
+        fun atom_keys atom =
+          case Lib.total binary atom of
+              NONE => SOME []
+            | SOME (relation, left, right) =>
+                if is_const relation andalso
+                   same_const relation boolSyntax.equality
+                then NONE
+                else if not (is_const relation) andalso loose relation
+                then NONE
+                else if type_of left <> type_of right then
+                  if null (type_vars_in_term relation) then SOME []
+                  else NONE
+                else
+                  let
+                    val domain = type_of left
+                    val x = genvar domain
+                    val y = genvar domain
+                    val relations =
+                      List.concat (map spellings (spelt_of relation))
+                  in
+                    SOME
+                      ((fixed, boolSyntax.mk_eq (x, y)) ::
+                       map (fn r => (fixed, list_mk_comb (r, [x, y])))
+                         relations)
+                  end
+        fun conjunct_keys term =
+          if boolSyntax.is_conj term then
+            case conjunct_keys (rand (rator term)) of
+                NONE => NONE
+              | SOME left =>
+                  Option.map (fn right => left @ right)
+                    (conjunct_keys (rand term))
+          else
+            atom_keys
+              (Option.getOpt (Lib.total boolSyntax.dest_neg term, term))
+      in
+        case conjunct_keys (concl theorem) of
+            NONE => [every]
+          | SOME keys => keys
+      end
+end
+
+val _ = declare_context_reads ("ORDER", order_reads)
+
 (* As simpLib's relational reducer files a context theorem
    ([simpLib.mk_reducer]'s munger): conjuncts and the conclusions of
    implications, at the relation or, through a subset theorem, at the
