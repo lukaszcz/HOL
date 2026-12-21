@@ -4799,6 +4799,39 @@ val _ =
          blast_solves (tableauLib.CS_BLAST_DEPTH_TAC cs 1) goal
        end)
 
+(* A rule's [?P v] instantiated with the goal's predicate [p] builds
+   [p v], where blast holds the goal's own [p v] as [v IN p].  The two
+   are one proposition and close the branch, as in Isabelle, where both
+   are [p v].  The rules are a destruction about [OPTION_ALL] and an
+   elimination about [EVERY]; the goal's [p] is a free variable, a bound
+   one, and a set written as one. *)
+val _ =
+  test
+    ("a rule's instance of a goal's bare predicate meets its membership",
+     fn () =>
+       let
+         val option_all_d =
+           prove (``!P x v. OPTION_ALL P x ==> x = SOME (v : 'a) ==> P v``,
+                  PROVE_TAC [optionTheory.OPTION_ALL_def])
+         val every_cons_e =
+           prove (``!P h t R. EVERY P (h :: t) ==>
+                              (P (h : 'a) ==> EVERY P t ==> R) ==> R``,
+                  REWRITE_TAC [listTheory.EVERY_DEF] THEN PROVE_TAC [])
+         val rules =
+           [clasetLib.Dest option_all_d, clasetLib.Elim every_cons_e]
+       in
+         List.all
+           (fn goal =>
+              blast_solves (tableauLib.BLAST_DEPTH_TAC 4 rules) ([], goal))
+           [``OPTION_ALL p x ==> x = SOME (v : 'a) ==> p v``,
+            ``OPTION_ALL p x ==> x = SOME (v : 'a) ==> v IN p``,
+            ``!p. OPTION_ALL p x ==> x = SOME (v : 'a) ==> p v``,
+            ``EVERY (p : 'a -> bool) (h :: t) ==>
+              (p h ==> EVERY p t ==> r) ==> r``,
+            ``!p. EVERY (p : 'a -> bool) (h :: t) ==>
+                  (p h ==> EVERY p t ==> r) ==> r``]
+       end)
+
 val _ =
   test
     ("budgeted blast entry returns a validated proof or a typed yield",
