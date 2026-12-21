@@ -24247,6 +24247,108 @@ local
       pred_setSyntax.is_univ tm orelse pred_setSyntax.is_subset tm orelse
       pred_setSyntax.is_diff tm)) term
 
+  val finite_bag_tm = Term.prim_mk_const {Thy = "bag", Name = "FINITE_BAG"}
+  val fp_intro_tm = Term.prim_mk_const {Thy = "smtfloat", Name = "smtfp_intro"}
+  val str_inj_tm = Term.prim_mk_const {Thy = "smtstring", Name = "str_inj"}
+
+  fun is_finite_bag tm =
+    Term.is_comb tm andalso
+    Library.same_const finite_bag_tm (Term.rator tm)
+
+  fun is_finiteness tm = pred_setSyntax.is_finite tm orelse is_finite_bag tm
+
+  fun has_finite_image tm =
+    SmtResource.exists_dag (fn image =>
+      Term.is_comb image andalso
+      (Library.same_const fp_intro_tm (Term.rator image) orelse
+       Library.same_const str_inj_tm (Term.rator image)) andalso
+      SmtResource.exists_dag is_finiteness (Term.rand image)) tm
+
+  (* On finite element types every set is finite. A parsed bag literal's
+     support is contained in the singleton of its key. *)
+  fun finite_collection_leaf tm =
+    let
+      fun finite_subset bound subset included =
+        Thm.MP (Drule.ISPECL [pred_setSyntax.dest_finite (Thm.concl bound),
+          subset] pred_setTheory.SUBSET_FINITE_I) (Thm.CONJ bound included)
+      fun finite_univ set =
+        let val ty = pred_setSyntax.dest_set_type (Term.type_of set)
+        in
+          if Type.compare (ty, Type.bool) = EQUAL then
+            finite_subset cardinalityCoreTheory.FINITE_BOOL set
+              (Drule.ISPEC set pred_setTheory.SUBSET_UNIV)
+          else if Library.finite_element_type ty then
+            Drule.ISPEC set wordsTheory.WORD_FINITE
+          else raise Conv.UNCHANGED
+        end
+      fun bag_support bag set =
+        if Library.finite_element_type (bagSyntax.base_type bag) then
+          finite_univ set
+        else
+          let
+            val (variable, body) = Term.dest_abs bag
+            val (test, _, _) = boolSyntax.dest_cond body
+            val (left, key) = boolSyntax.dest_eq test
+            val _ = Term.aconv variable left andalso
+              not (Term.free_in variable key) orelse raise Conv.UNCHANGED
+            val singleton = pred_setSyntax.mk_set [key]
+            val rule = finite_subset
+              (Drule.ISPEC key pred_setTheory.FINITE_SING) set
+            val subset = pred_setSyntax.mk_subset (set, singleton)
+            val checked = simpLib.SIMP_PROVE
+              (simpLib.++ (boolSimps.bool_ss, numSimps.ARITH_ss))
+              [pred_setTheory.SUBSET_DEF, pred_setTheory.IN_SING,
+               bagTheory.IN_SET_OF_BAG, bagTheory.BAG_IN, bagTheory.BAG_INN,
+               boolTheory.COND_RAND, boolTheory.COND_RATOR,
+               boolTheory.COND_EXPAND] subset
+          in rule checked end
+    in
+      Drule.EQT_INTRO
+        (if is_finite_bag tm then
+           let
+             val conversion = Conv.REWR_CONV
+               (Conv.GSYM bagTheory.FINITE_SET_OF_BAG) tm
+             val set = pred_setSyntax.dest_finite
+               (boolSyntax.rhs (Thm.concl conversion))
+           in
+             Thm.EQ_MP (Thm.SYM conversion) (bag_support (Term.rand tm) set)
+           end
+         else finite_univ (pred_setSyntax.dest_finite tm))
+    end
+
+  fun finite_image_canon asms =
+    let
+      val set_pat = pred_setSyntax.mk_finite
+        (Term.mk_var ("s", pred_setSyntax.mk_set_type Type.alpha))
+      val bag_pat = Term.mk_comb (finite_bag_tm,
+        Term.mk_var ("b", bagSyntax.bag_ty))
+      val ss = simpLib.++ (boolSimps.bool_ss, simpLib.std_conv_ss
+        {name = "finite_collection_leaf", pats = [set_pat, bag_pat],
+         conv = finite_collection_leaf})
+      val facts = List.map Thm.ASSUME (List.filter is_finiteness asms)
+      val finite_conv = simpLib.SIMP_CONV ss
+        (facts @ [pred_setTheory.FINITE_EMPTY, pred_setTheory.FINITE_INSERT,
+         pred_setTheory.FINITE_DELETE, pred_setTheory.FINITE_UNION,
+         pred_setTheory.FINITE_INTER, pred_setTheory.FINITE_DIFF,
+         bagTheory.FINITE_BAG_THM, bagTheory.FINITE_BAG_UNION,
+         bagTheory.FINITE_BAG_DIFF, bagTheory.FINITE_BAG_MERGE,
+         bagTheory.BAG_INTER_FINITE])
+      fun proved_atom tm =
+        if is_finiteness tm then
+          let val eq = finite_conv tm in
+            if Term.aconv boolSyntax.T (boolSyntax.rhs (Thm.concl eq)) then eq
+            else raise Conv.UNCHANGED
+          end
+        else raise Conv.UNCHANGED
+      val canon =
+        Conv.THENC (Conv.DEPTH_CONV proved_atom, SmtReplayCanon.cpc_canon_conv)
+    in
+      fn tm =>
+        (SmtResource.check_nodes "finite_image_canon"
+           SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes tm;
+         canon tm)
+    end
+
   (* cvc5's preprocessing can expose canonical arithmetic spellings, record
      and datatype eliminators, and FP bit representations in a proof
      assumption while the HOL goal retains its surface form.  Discharge only
@@ -24321,6 +24423,26 @@ local
           profile_event "CPC(canon:assumption-interface)";
           theorem
         end
+      (* The solver can echo an opaque image with a proved finiteness atom
+         replaced by T. Rewrite only proved atoms, including any copies
+         outside the image in the same assumption. *)
+      val finite_canon = Susp.delay (fn () => finite_image_canon asl)
+      val finite_image_context = index_context (fn assumption =>
+        if has_finite_image assumption then
+          Conv.CONV_RULE (Susp.force finite_canon) (Thm.ASSUME assumption)
+        else raise ERR "remove_extra_hyps" "no finiteness in an opaque image")
+      val context_has_finite_image = Susp.delay (fn () =>
+        List.exists has_finite_image context)
+      fun prove_finite_image hyp =
+        SmtResource.within_cpu_time SmtResource.max_hypothesis_entailment_time
+          (fn () =>
+            if Susp.force context_has_finite_image then
+              finite_image_context ((Susp.force finite_canon) hyp)
+            else raise ERR "remove_extra_hyps" "no finiteness in an opaque image")
+          ()
+        handle Timeout.TIMEOUT _ =>
+          SmtResource.raise_limit "prove_finite_image"
+            "opaque image hypothesis entailment timeout"
       val array_set_context = index_context (fn assumption =>
         Thm.EQ_MP ((Susp.force array_set_echo_conv) assumption)
           (Thm.ASSUME assumption))
@@ -24356,6 +24478,10 @@ local
           (fn () =>
             profile "CPC(remove_extra_hyps:canonical_assumption)"
               prove_canonical_hyp hyp)
+          (fn () =>
+        SmtResource.or_else
+          (fn () =>
+            profile "CPC(remove_extra_hyps:finite_image)" prove_finite_image hyp)
           (fn () =>
         SmtResource.or_else
           (fn () =>
@@ -24403,7 +24529,7 @@ local
                 prove_from_context hyp
             else raise ERR "remove_extra_hyps"
               ("extra hypothesis is not a conditional " ^
-               "arithmetic consequence"))))))
+               "arithmetic consequence")))))))
       fun remove_hyp (hyp, result) =
         Drule.PROVE_HYP (prove_hyp hyp) result
         handle Feedback.HOL_ERR holerr =>
@@ -24412,7 +24538,8 @@ local
            | NONE => raise ERR "remove_extra_hyps"
             ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
              "bridges; hypothesis=" ^ Library.term_to_string hyp ^
-             "; attempted=[canonical assumption, array-set echo, " ^
+             "; attempted=[canonical assumption, opaque image finiteness, " ^
+             "array-set echo, " ^
              "FP special values, " ^
              "floor/ceiling negation, datatype normalization, conditional " ^
              "arithmetic]; " ^

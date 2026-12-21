@@ -4414,6 +4414,46 @@ val _ = block (fn () =>
     proves cvc ([], ``a <= 5 ==> a * b <= 5 * (b:num)``)
   end)
 
+val _ = block (fn () =>
+  if not (CVC.is_configured ()) then ()
+  else
+    let
+      val finite = ``FINITE (s : int -> bool)``
+      val finite_bag = ``FINITE_BAG (m : int -> num)``
+      fun check (label, asms, goal) =
+        let
+          val _ = testutils.tprint ("CPC opaque image: " ^ label)
+          val th = Tactical.TAC_PROOF ((asms, goal), HolSmtLib.CVC_TAC)
+          val _ = check_oracle_tags label th
+        in
+          if Term.aconv (Thm.concl th) goal andalso
+             HOLset.equal
+               (Thm.hypset th, HOLset.addList (Term.empty_tmset, asms))
+          then testutils.OK () else die "unexpected sequent"
+        end
+      val cases =
+        [("finite set in a float image", [finite],
+          ``!k : int.
+             smtfp_is_nan
+               (smtfp_intro (if FINITE (k INSERT s) then a else b) :
+                (4,3) smtfp)
+             ==>
+             ~smtfp_is_infinite
+               (smtfp_intro (if FINITE (k INSERT s) then a else b) :
+                (4,3) smtfp)``),
+         ("finite set inside and outside a string image", [finite],
+          ``!k : int. FINITE (k INSERT s) /\
+             (smtstr_concat (str_inj (if FINITE (k INSERT s) then a else b))
+               (SmtStr []) = str_inj (if FINITE (k INSERT s) then a else b))``),
+         ("finite bag in a string image", [finite_bag],
+          ``!k j : int.
+             str_inj (if FINITE_BAG (BAG_INSERT k m) then a else b) = z ==>
+             str_inj (if FINITE_BAG (BAG_INSERT j m) then a else b) = z``),
+         ("symbolic string condition", [],
+          ``smtstr_concat (str_inj (if p then a else b)) (SmtStr []) =
+            str_inj (if p then a else b)``)]
+    in List.app (fn test => run_test (fn () => check test)) cases end)
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"
