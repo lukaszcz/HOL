@@ -733,21 +733,8 @@ local
      another solver's dialect).  This covers the current 23 entries,
      including duplicate overloaded entries, and makes a future applicable
      registry addition available without another CPC list. *)
-  fun same_metadata
-      ({theory = theory1, kind = kind1, name = name1, source = source1,
-        attributes = attributes1, declarations = declarations1}
-        : SmtLib_Theories.symbol_metadata)
-      ({theory = theory2, kind = kind2, name = name2, source = source2,
-        attributes = attributes2, declarations = declarations2}
-        : SmtLib_Theories.symbol_metadata) =
-    theory1 = theory2 andalso kind1 = kind2 andalso name1 = name2 andalso
-    source1 = source2 andalso attributes1 = attributes2 andalso
-    declarations1 = declarations2
-
-  fun distinct_metadata metadata = List.foldl
-    (fn (entry, result) =>
-      if List.exists (same_metadata entry) result then result
-      else result @ [entry]) [] metadata
+  fun distinct_metadata (metadata : SmtLib_Theories.symbol_metadata list) =
+    List.rev (List.foldl (fn (entry, acc) => Lib.insert entry acc) [] metadata)
 
   val cpc_indexed_term_registry = distinct_metadata (List.filter
     (fn ({kind, source, attributes, ...}

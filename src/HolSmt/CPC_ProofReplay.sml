@@ -19532,23 +19532,13 @@ local
         profile "CPC(rung:string/unsupported)" fail ()
     end
 
-  fun apply_native_const const args =
-    let
-      fun apply_one (arg, rator) =
-        let
-          val (domain, _) = Type.dom_rng (Term.type_of rator)
-        in
-          Term.mk_comb (Term.inst
-            (Type.match_type domain (Term.type_of arg)) rator, arg)
-        end
-    in
-      List.foldl apply_one const args
-    end
+  fun rare_string_app thy constant arguments =
+    SmtLib_Theories.apply_native_const
+      (Term.prim_mk_const {Thy = thy, Name = constant}) arguments
 
   fun rare_string_expected_target name args =
     let
-      fun app thy constant arguments = apply_native_const
-        (Term.prim_mk_const {Thy = thy, Name = constant}) arguments
+      val app = rare_string_app
       fun is_empty_string tm =
         case boolSyntax.strip_comb tm of
           (head, [chars]) =>
@@ -19735,8 +19725,7 @@ local
 
   fun rare_string_expected_premises name args =
     let
-      fun app thy constant arguments = apply_native_const
-        (Term.prim_mk_const {Thy = thy, Name = constant}) arguments
+      val app = rare_string_app
       fun is_string tm = is_smtstr_type (Term.type_of tm)
       fun length sequence =
         if is_string sequence then app "smtstring" "smtstr_len" [sequence]

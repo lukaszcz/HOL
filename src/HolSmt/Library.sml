@@ -1643,6 +1643,28 @@ struct
       ty
   end
 
+  fun same_term left right =
+    Portable.pointer_eq (left, right) orelse Term.aconv left right
+
+  (* Stop at abstractions so alpha-equivalent terms share a bucket. *)
+  fun term_hash bucket_count =
+    let
+      fun string_hash text = CharVector.foldl
+        (fn (character, hash) =>
+          (hash * 33 + Char.ord character) mod bucket_count) 17 text
+      fun hash depth tm =
+        if depth <> 0 andalso Term.is_comb tm then
+          (hash (depth - 1) (Term.rator tm) * 41 +
+           hash (depth - 1) (Term.rand tm) * 67 + 11) mod bucket_count
+        else if Term.is_const tm then
+          let val {Thy, Name, ...} = Term.dest_thy_const tm
+          in (string_hash Thy * 37 + string_hash Name) mod bucket_count end
+        else if Term.is_var tm then string_hash (#1 (Term.dest_var tm))
+        else if Term.is_abs tm then 5 else 7
+    in
+      hash
+    end
+
   (* 'tm' is exactly the constant 'c' (same name and theory) *)
   fun same_const c tm = Term.is_const tm andalso Term.same_const tm c
 
