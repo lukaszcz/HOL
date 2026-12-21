@@ -5416,6 +5416,22 @@ local
       carrier_is_marked_set_term term andalso not (contextual_zero_prefix term)
     fun effective_bag term =
       carrier_is_marked_bag_term term andalso not (contextual_zero_prefix term)
+    val cvc_array_bags = !(current_bag_backend ()) = CVC5ArrayBag
+    fun reject_bag_count backend =
+      let
+        fun reject message = raise (#commit_error operations)
+          ((#syntax_error operations) "translate_term" message)
+      in
+        case backend of
+          CVC5ArrayBag => reject "cvc5 array bag count requires an Int coercion"
+        | CVC5NativeBag =>
+            reject "native cvc5 bag.count requires an Int coercion"
+        | Z3ArrayBag => ()
+      end
+    fun reject_raw_bag_count () =
+      if carrier_is_raw_number tm then
+        reject_bag_count (!(current_bag_backend ()))
+      else ()
     fun reject_collection_index index =
       if (!(current_bag_backend ()) <> Z3ArrayBag andalso
           effective_bag index) orelse
@@ -5631,6 +5647,37 @@ local
       in
         ((tydict,terms), (List.concat declss, expression))
       end
+    fun empty_sequence sort =
+      typed sort (output_text ("(as seq.empty " ^ emitted_sort_text sort ^ ")"))
+
+    (* NIL has no element from which to learn a collection encoding. *)
+    fun translate_sequence_pair translate_arg (left, right) =
+      let
+        fun ordinary () = Lib.foldl_map translate_arg (acc, [left, right])
+        fun with_empty (empty, peer, empty_first) =
+          if not (is_native_sequence_type (carrier_type_of empty)) then
+            ordinary ()
+          else let
+            val (acc, peer_output as (_, expression)) =
+              translate_arg (acc, peer)
+            val (acc, empty_output) =
+              case sort_of expression of
+                sort as Sort ("Seq", [_]) => (acc, ([], empty_sequence sort))
+              | _ => translate_arg (acc, empty)
+          in
+            (acc, if empty_first then [empty_output, peer_output]
+                  else [peer_output, empty_output])
+          end
+      in
+        if cvc5_collections () andalso !(current_native_sequence_emission ())
+        then
+          case (carrier_is_nil left, carrier_is_nil right) of
+            (true, false) => with_empty (left, right, true)
+          | (false, true) => with_empty (right, left, false)
+          | _ => ordinary ()
+        else ordinary ()
+      end
+
     (* Equality is a fully ranked Core operator at every HOL instantiation.
        Once its exact head and arity have been admitted, an operand failure
        must escape: falling through would eventually invent a function for
@@ -5646,7 +5693,7 @@ local
                 handle DispatchFailure e =>
                   raise (#commit_error operations) e
               val (acc, declnames) =
-                Lib.foldl_map translate_argument (acc, [left, right])
+                translate_sequence_pair translate_argument (left, right)
               val (declss, names) = Lib.split declnames
             in
               (acc, (List.concat declss, sexpr "=" names))
@@ -5874,6 +5921,13 @@ local
             (acc, (List.concat declss, names))
           end
         fun translate_args args = translate_args_from acc args
+        fun translate_concat [left, right] =
+              let
+                val (acc, operands) = translate_sequence_pair
+                  (fn (a, arg) => translate (a, (bounds, arg))) (left, right)
+                val (decls, names) = Lib.split operands
+              in (acc, (List.concat decls, names)) end
+          | translate_concat args = translate_args args
         (* A function-valued fold callback must keep its own binders
            separate from the accumulator it returns, so the two callback
            arguments cannot be left to the single-binder lowering.  Unlike
@@ -5944,11 +5998,44 @@ local
           end
         fun emit name args =
           let
-            val (acc, (decls, names)) = translate_args args
+            val (acc, (decls, names)) =
+              if name = "seq.++" then translate_concat args
+              else translate_args args
             val result = if cvc5_collections () then
                 shared_sequence name names
               else z3_sequence name names
           in (acc, (decls, result)) end
+        fun emit_nth args =
+          (case args of
+             [sequence, index] => emit "seq.nth" [sequence, index]
+           | sequence :: index :: rest =>
+               let
+                 val (acc, (decls, prefix)) = emit "seq.nth" [sequence, index]
+                 val element_type = carrier_sequence_element_type sequence
+                 fun apply (argument, (acc, decls, function, function_type)) =
+                   let
+                     val (_, result_type) = metadata_dom_rng function_type
+                     val (acc, (arg_decls, arg)) =
+                       translate (acc, (bounds, argument))
+                     val applied =
+                       case sort_of function of
+                         Sort ("Array", [_, range]) =>
+                           (reject_collection_index argument;
+                            if cvc_array_bags andalso range = int_sort andalso
+                               Type.compare (result_type, numSyntax.num) = EQUAL
+                            then reject_bag_count CVC5ArrayBag else ();
+                            sexpr "select" [function, arg])
+                       | Sort ("->", _) =>
+                           if regime = HigherOrder Standard27 then
+                             explicit_apply function arg
+                           else sort_error "application of non-function sort"
+                       | _ => sort_error "application of non-function sort"
+                   in (acc, arg_decls :: decls, applied, result_type) end
+                 val (acc, decls, result, _) =
+                   List.foldl apply (acc, [decls], prefix, element_type) rest
+               in (acc, (List.concat (List.rev decls), result)) end
+           | _ => sort_error "incompatible application arity")
+          handle DispatchFailure e => raise (#commit_error operations) e
         (* Z3's indexed operators expect a multi-domain array. HOL callbacks
            can be curried values, so eta-expand whichever arguments do not
            already have an explicit binder. *)
@@ -6026,10 +6113,9 @@ local
                  val (tydict, (decls, element_sort)) =
                    metadata_translate_type regime
                      (Lib.fst acc, carrier_sequence_element_type tm)
+                 val sort = checked_sort ("(Seq " ^ element_sort ^ ")")
                in
-                 ((tydict, Lib.snd acc), (decls,
-                   atom ("(Seq " ^ element_sort ^ ")")
-                     ("(as seq.empty (Seq " ^ element_sort ^ "))")))
+                 ((tydict, Lib.snd acc), (decls, empty_sequence sort))
                end
              else if carrier_same_const rator seq_append_tm then emit
                "seq.++" rands
@@ -6086,8 +6172,8 @@ local
                emit_indexed "seq.foldli" 3 rands
              else if carrier_same_const rator seq_contains_tm then
                emit "seq.contains" rands
-             else if carrier_same_const rator smt_seq_nth_tm then emit
-               "seq.nth" rands
+             else if carrier_same_const rator smt_seq_nth_tm then emit_nth
+               rands
              else if carrier_same_const rator smt_seq_extract_tm then
                emit "seq.extract" rands
              else if carrier_same_const rator smt_seq_at_tm then emit
@@ -6782,21 +6868,6 @@ local
         (acc, (typedecls @ elemdecls @ List.concat branchdeclss,
           cascaded infos branchnames))
       end
-    val cvc_array_bags = !(current_bag_backend ()) = CVC5ArrayBag
-    fun reject_raw_bag_count () =
-      let
-        fun reject message = raise (#commit_error operations)
-          ((#syntax_error operations) "translate_term" message)
-      in
-        if carrier_is_raw_number tm then
-          case !(current_bag_backend ()) of
-            CVC5ArrayBag =>
-              reject "cvc5 array bag count requires an Int coercion"
-          | CVC5NativeBag =>
-              reject "native cvc5 bag.count requires an Int coercion"
-          | Z3ArrayBag => ()
-        else ()
-      end
     fun emit_native_candidate candidate =
       case candidate of
         NativeSequence input => native_sequence_builtin input
@@ -6967,6 +7038,14 @@ local
             if effective_bag function then reject_raw_bag_count ()
             else ()
         | NONE => ()
+      (* Selector substitution can rebuild a conditional of known bags. *)
+      fun castable_bag bag =
+        effective_bag bag orelse
+        (case carrier_strip_comb bag of
+           (head, [_, left, right]) =>
+             carrier_same_const head boolSyntax.conditional andalso
+             effective_bag left andalso effective_bag right
+         | _ => false)
       (* The count already has the Int representation used by the cast. *)
       fun cast_bag_count () =
         case rands of
@@ -6976,7 +7055,7 @@ local
                carrier_same_const rator int_of_num_tm) then
               (case optional carrier_dest_comb count of
                  SOME (bag, element) =>
-                   if effective_bag bag then
+                   if castable_bag bag then
                      SOME (emit_bag_count (bag, element)
                        handle DispatchFailure e =>
                          raise (#commit_error operations) e)
