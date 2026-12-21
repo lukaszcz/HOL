@@ -753,149 +753,82 @@ val _ =
          | _ => false)
 
 (* The simplifier proves a rewrite's side condition by simplifying it,
-   and a search simplifies its goal afresh at each step.  A condition
-   already answered under the same assumptions is not simplified again,
-   so a search that finds nothing but simplification to do asks about a
-   condition as often as one CLARSIMP does.  remembered_c remembered_a
-   stays open. *)
-val remembered_c_def =
-  new_definition ("remembered_c_def", ``remembered_c (x:'a) = (x = x)``)
-val remembered_f_def =
-  new_definition
-    ("remembered_f_def",
-     ``remembered_f (x:'a) (y:'a) = if remembered_c x then x else y``)
-
-(* How often CLARSIMP asks about the conditions [key] matches, given
-   [rules], and whether every search asks as often. *)
-fun searches_ask_as_often_as_clarsimp rules key goal =
+   and that asks about the conditions of the rewrites inside it, a level
+   deeper each time, as deep as the simpset's condition depth.  Below,
+   two rules rewrite each level's atom and both have the next level's
+   atom as their condition, so every level asks about the next one
+   twice; and none of the conditions is provable, so each is answered in
+   full.  Answered afresh each time the chain costs twice as much per
+   level; a condition already answered under the same assumptions and
+   side conditions is answered once, and the chain costs its depth.  In
+   the second goal the two rules state their condition the two ways
+   round, which is one question.  Both goals stay open, and CLARSIMP
+   comes back within a normalization budget that answering afresh
+   exceeds more than twice over. *)
+fun comes_back_unproved rules goal =
   let
-    val asked = ref 0
-    fun count _ _ _ = (asked := !asked + 1; raise Conv.UNCHANGED)
-    val counting =
-      simpLib.SSFRAG
-        {name = SOME "condition_count",
-         convs = [{name = "condition_count", trace = 2, key = SOME ([], key),
-                   conv = count}],
-         rewrs = [], congs = [], filter = NONE, ac = [], dprocs = []}
-    val ss =
-      simpLib.++
-        (simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites rules),
-         counting)
-    fun asked_by tactic =
-      (asked := 0;
-       (ignore (Tactical.VALID (tactic (clasetLib.the_claset ()) ss) goal)
-        handle HOL_ERR _ => ());
-       !asked)
-    val once = asked_by clasimpLib.CS_CLARSIMP_TAC
+    val budget =
+      searchBudget.create
+        {candidates = NONE, applications = NONE,
+         normalization = SOME 1000000}
   in
-    once > 0 andalso
-    List.all (fn tactic => asked_by tactic = once)
-      [clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2},
-       clasimpLib.CS_FORCE_TAC, clasimpLib.CS_FASTFORCE_TAC]
+    case Tactical.VALID (clasimpLib.CLARSIMP_TAC_BUDGETED budget rules) goal
+     of ([], _) => false
+      | _ => true
   end
+  handle searchBudget.LimitReached _ => false
 
-val _ =
-  check
-    ("a search asks about a side condition as often as one CLARSIMP",
-     fn () =>
-       searches_ask_as_often_as_clarsimp
-         [Tactical.prove
-            (``!x y. remembered_c x ==> (remembered_f x y = x)``,
-             Tactical.EVERY
-               [Tactic.GEN_TAC, Tactic.GEN_TAC, Tactic.DISCH_TAC,
-                Rewrite.ASM_REWRITE_TAC [remembered_f_def]])]
-         ``remembered_c (x:'a)``
-         ([``remembered_p (remembered_a:'a) : bool``],
-          ``remembered_q (remembered_f remembered_a (remembered_b:'a))
-            : bool``))
-
-(* A condition that is an equation is one question whichever way round
-   it comes.  The second conjunct meets the rule with its arguments the
-   other way round, so asks its condition the other way round; a search
-   answers it from the first conjunct's, and asks about the condition no
-   more often than for the first conjunct alone.  mirrored_c mirrored_a
-   = mirrored_c mirrored_b stays open. *)
-val mirrored_c_def =
-  new_definition ("mirrored_c_def", ``mirrored_c (x:'a) = x``)
-val mirrored_f_def =
+val repeated_c_def =
+  new_definition ("repeated_c_def",
+                  ``repeated_c (n:num) (x:'a) = T``)
+val repeated_f_def =
   new_definition
-    ("mirrored_f_def",
-     ``mirrored_f (x:'a) (y:'a) = if mirrored_c x = mirrored_c y then x
-                                  else y``)
-
-val _ =
-  check
-    ("an equation asked both ways round is answered once",
-     fn () =>
-       let
-         val rule =
-           Tactical.prove
-             (``!x y. mirrored_c x = mirrored_c y ==>
-                      (mirrored_f x y = (x:'a))``,
-              Tactical.EVERY
-                [Tactic.GEN_TAC, Tactic.GEN_TAC, Tactic.DISCH_TAC,
-                 Rewrite.ASM_REWRITE_TAC [mirrored_f_def]])
-         val asked = ref 0
-         fun count _ _ _ = (asked := !asked + 1; raise Conv.UNCHANGED)
-         val counting =
-           simpLib.SSFRAG
-             {name = SOME "condition_count",
-              convs = [{name = "condition_count", trace = 2,
-                        key = SOME ([], ``mirrored_c (x:'a) = mirrored_c y``),
-                        conv = count}],
-              rewrs = [], congs = [], filter = NONE, ac = [], dprocs = []}
-         val ss =
-           simpLib.++
-             (simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites [rule]),
-              counting)
-         fun asked_about conclusion =
-           (asked := 0;
-            (ignore
-               (Tactical.VALID
-                  (clasimpLib.CS_FORCE_TAC (clasetLib.the_claset ()) ss)
-                  ([``mirrored_p (mirrored_a:'a) : bool``], conclusion))
-             handle HOL_ERR _ => ());
-            !asked)
-         val one_way =
-           asked_about
-             ``mirrored_q (mirrored_f mirrored_a (mirrored_b:'a)) : bool``
-         val both_ways =
-           asked_about
-             ``mirrored_q (mirrored_f mirrored_a (mirrored_b:'a)) /\
-               mirrored_q (mirrored_f mirrored_b mirrored_a)``
-       in
-         one_way > 0 andalso both_ways = one_way
-       end)
-
-(* Simplifying a condition asks about the conditions of the rewrites
-   inside it, each a level deeper.  Those answers do not displace the
-   outer condition's: nested_c 0 nested_a is answered through a chain of
-   conditions as deep as the simpset's depth allows, which stays open,
-   and a search asks about the chain as often as one CLARSIMP. *)
-val nested_c_def =
-  new_definition ("nested_c_def",
-                  ``nested_c (n:num) (x:'a) = (x = x)``)
-val nested_f_def =
+    ("repeated_f_def",
+     ``repeated_f (x:'a) (y:'a) = if repeated_c 0 x then x else y``)
+val repeated_g_def =
+  new_definition ("repeated_g_def", ``repeated_g (n:num) (x:'a) = x``)
+val repeated_h_def =
   new_definition
-    ("nested_f_def",
-     ``nested_f (x:'a) (y:'a) = if nested_c 0 x then x else y``)
+    ("repeated_h_def",
+     ``repeated_h (x:'a) (y:'a) =
+         if repeated_g 0 x = repeated_g 0 y then x else y``)
+
+fun repeated_rule statement =
+  Tactical.prove
+    (statement,
+     Tactical.THEN
+       (Rewrite.REWRITE_TAC
+          [repeated_c_def, repeated_f_def, repeated_g_def, repeated_h_def],
+        Tactical.THEN
+          (Tactical.REPEAT Tactic.STRIP_TAC, Rewrite.ASM_REWRITE_TAC [])))
 
 val _ =
   check
-    ("a nested condition leaves the outer condition's answer in place",
+    ("a condition every level asks twice is answered once",
      fn () =>
-       searches_ask_as_often_as_clarsimp
-         [Tactical.prove
-            (``!x y. nested_c 0 x ==> (nested_f x y = x)``,
-             Tactical.EVERY
-               [Tactic.GEN_TAC, Tactic.GEN_TAC, Tactic.DISCH_TAC,
-                Rewrite.ASM_REWRITE_TAC [nested_f_def]]),
-          Tactical.prove
-            (``!n (x:'a). nested_c (SUC n) x ==> (nested_c n x <=> T)``,
-             Rewrite.REWRITE_TAC [nested_c_def])]
-         ``nested_c n (x:'a)``
-         ([``nested_p (nested_a:'a) : bool``],
-          ``nested_q (nested_f nested_a (nested_b:'a)) : bool``))
+       comes_back_unproved
+         (map repeated_rule
+          [``!x y. repeated_c 0 x ==> (repeated_f x y = (x:'a))``,
+           ``!n (x:'a). repeated_c (SUC n) x ==> (repeated_c n x <=> T)``,
+           ``!n (x:'a).
+               repeated_c (SUC n) x ==> (repeated_c n x <=> x = x)``])
+         ([], ``repeated_q (repeated_f repeated_a (repeated_b:'a)) : bool``))
+
+val _ =
+  check
+    ("an equation condition asked both ways round is answered once",
+     fn () =>
+       comes_back_unproved
+         (map repeated_rule
+          [``!x y. repeated_g 0 x = repeated_g 0 y ==>
+                   (repeated_h x y = (x:'a))``,
+           ``!n (x:'a) y.
+               repeated_g (SUC n) x = repeated_g (SUC n) y ==>
+               (repeated_g n x = repeated_g n y <=> T)``,
+           ``!n (x:'a) y.
+               repeated_g (SUC n) y = repeated_g (SUC n) x ==>
+               (repeated_g n x = repeated_g n y <=> T)``])
+         ([], ``repeated_q (repeated_h repeated_a (repeated_b:'a)) : bool``))
 
 val _ =
   check
