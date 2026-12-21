@@ -1226,6 +1226,46 @@ Proof
   simp[source_inj_on_def]
 QED
 
+(* src/HOL/Fun.thy:196 and :199 @ f7e02b7e: [inj_on_id] and
+   [inj_on_id2], both [simp].  Isabelle's [id] is HOL4's [I]. *)
+Theorem source_inj_on_id:
+  !domain. source_inj_on I domain
+Proof
+  simp[source_inj_on_def]
+QED
+
+Theorem source_inj_on_id2:
+  !domain. source_inj_on (\x. x) domain
+Proof
+  simp[source_inj_on_def]
+QED
+
+(* src/HOL/Fun.thy:248 @ f7e02b7e: [inj_singleton], declared [simp]. *)
+Theorem source_inj_singleton:
+  !domain. source_inj_on (\x. {x}) domain
+Proof
+  simp[source_inj_on_def]
+QED
+
+(* src/HOL/Fun.thy:251 and :257 @ f7e02b7e: [inj_on_empty] and
+   [inj_on_insert], both [iff].  [f ` (A - {a})] is the image of the
+   difference, as the translation writes it. *)
+Theorem source_inj_on_empty:
+  !function. source_inj_on function {}
+Proof
+  simp[source_inj_on_def]
+QED
+
+Theorem source_inj_on_insert:
+  !function item set.
+    source_inj_on function (item INSERT set) <=>
+    source_inj_on function set /\
+    function item NOTIN IMAGE function (set DIFF {item})
+Proof
+  rw[source_inj_on_def]
+  >> metis_tac[]
+QED
+
 (* src/HOL/Fun.thy:190 @ f7e02b7e: [inj_eq], whose [inj f] abbreviates
    [inj_on f UNIV]. *)
 Theorem source_inj_eq:
@@ -6460,6 +6500,26 @@ Theorem source_inj_on_apsnd:
     source_inj_on function domain
 Proof
   rw[source_inj_on_def, pairTheory.FORALL_PROD, source_mem_Sigma_iff]
+  >> metis_tac[]
+QED
+
+(* src/HOL/Product_Type.thy:1226 and :1232 @ f7e02b7e: [inj_apfst] and
+   [inj_apsnd], both [simp]; [inj f] abbreviates [inj_on f UNIV]. *)
+Theorem source_inj_apfst:
+  !function.
+    source_inj_on (\pair. (function (FST pair), SND pair)) UNIV <=>
+    source_inj_on function UNIV
+Proof
+  rw[source_inj_on_def, pairTheory.FORALL_PROD]
+  >> metis_tac[]
+QED
+
+Theorem source_inj_apsnd:
+  !function.
+    source_inj_on (\pair. (FST pair, function (SND pair))) UNIV <=>
+    source_inj_on function UNIV
+Proof
+  rw[source_inj_on_def, pairTheory.FORALL_PROD]
   >> metis_tac[]
 QED
 

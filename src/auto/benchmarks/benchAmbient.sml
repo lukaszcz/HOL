@@ -110,9 +110,13 @@ val sorted_wrt_correspondence =
 
    The facts about [inj_on] that Isabelle declares simp or iff reach a
    source proof about an injective function without being named:
-   Product_Type.thy:1223 [inj_on_apfst] and :1229 [inj_on_apsnd],
-   List.thy:852 [inj_on_Cons1] and :1201 [inj_map_eq_map] simp,
-   List.thy:1210 [inj_map] and :1292 [inj_on_rev] iff, and Map.thy:394
+   Fun.thy:196 [inj_on_id], :199 [inj_on_id2] and :248
+   [inj_singleton] simp and :251 [inj_on_empty] and :257
+   [inj_on_insert] iff, Option.thy:46 [inj_Some] simp,
+   Product_Type.thy:1223 [inj_on_apfst], :1226 [inj_apfst], :1229
+   [inj_on_apsnd] and :1232 [inj_apsnd] simp, List.thy:852
+   [inj_on_Cons1] and :1201 [inj_map_eq_map] simp, List.thy:1210
+   [inj_map] and :1292 [inj_on_rev] iff, and Map.thy:394
    [inj_on_map_add_dom] iff.
 
    List.thy introduces [lists] as an inductive set (:6913) and leaves
@@ -268,8 +272,16 @@ val declared_results =
        "source_inj_swap",
        "source_surj_swap",
        "source_UNIV_Times_UNIV",
+       "source_inj_on_id",
+       "source_inj_on_id2",
+       "source_inj_singleton",
+       "source_inj_on_empty",
+       "source_inj_on_insert",
+       "source_inj_Some",
        "source_inj_on_apfst",
+       "source_inj_apfst",
        "source_inj_on_apsnd",
+       "source_inj_apsnd",
        "source_inj_on_Cons1",
        "source_inj_map_eq_map",
        "source_inj_map",
@@ -601,6 +613,10 @@ val iff_declarations =
    "parityTranslation$source_not_Nil_listrel1",
    "parityTranslation$source_not_listrel1_Nil",
    "parityTranslation$source_Cons_listrel1_Cons",
+   (* src/HOL/Fun.thy:251 [inj_on_empty] and :257 [inj_on_insert],
+      both declared [iff]. *)
+   "parityTranslation$source_inj_on_empty",
+   "parityTranslation$source_inj_on_insert",
    (* src/HOL/List.thy:1210 [inj_map], :1292 [inj_on_rev] and
       src/HOL/Map.thy:394 [inj_on_map_add_dom], all three declared
       [iff]. *)
@@ -712,10 +728,20 @@ val declaration_sites =
     "src/HOL/Product_Type.thy:985"),
    ("parityTranslation$source_UNIV_Times_UNIV",
     "src/HOL/Product_Type.thy:1064"),
+   ("parityTranslation$source_inj_on_id", "src/HOL/Fun.thy:196"),
+   ("parityTranslation$source_inj_on_id2", "src/HOL/Fun.thy:199"),
+   ("parityTranslation$source_inj_singleton", "src/HOL/Fun.thy:248"),
+   ("parityTranslation$source_inj_on_empty", "src/HOL/Fun.thy:251"),
+   ("parityTranslation$source_inj_on_insert", "src/HOL/Fun.thy:257"),
+   ("parityTranslation$source_inj_Some", "src/HOL/Option.thy:46"),
    ("parityTranslation$source_inj_on_apfst",
     "src/HOL/Product_Type.thy:1223"),
+   ("parityTranslation$source_inj_apfst",
+    "src/HOL/Product_Type.thy:1226"),
    ("parityTranslation$source_inj_on_apsnd",
     "src/HOL/Product_Type.thy:1229"),
+   ("parityTranslation$source_inj_apsnd",
+    "src/HOL/Product_Type.thy:1232"),
    ("parityTranslation$source_inj_on_Cons1", "src/HOL/List.thy:852"),
    ("parityTranslation$source_inj_map_eq_map", "src/HOL/List.thy:1201"),
    ("parityTranslation$source_inj_map", "src/HOL/List.thy:1210"),
