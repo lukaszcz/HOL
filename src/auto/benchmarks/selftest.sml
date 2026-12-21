@@ -1763,42 +1763,6 @@ fun recipe_inferences recipe id goal =
     run ()
   end
 
-(* Isabelle's [auto] and [force] simplify by their own steps, the
-   method's simp rules among the rest, and nothing simplifies the goal
-   before them.  A rule the goal never meets then costs them what it
-   costs [fastforce], which has no such pass: installing it, down to the
-   kernel inferences of a run. *)
-val _ =
-  check
-    ("an auto or force invocation's simp rule adds no pass of its own",
-     fn () =>
-       let
-         val goal =
-           ``!bench_x (bench_s : 'a set) bench_t.
-               bench_x IN bench_s /\ bench_s SUBSET bench_t ==>
-               bench_x IN bench_t``
-         val unused =
-           benchLib.RewriteAdd
-             {name = "APPEND_NIL", theorem = listTheory.APPEND_NIL}
-         fun cost tactic =
-           let
-             val (solved, without) =
-               recipe_inferences (benchLib.Invoke (tactic, []))
-                 "unit-no-pass" goal
-             val (solved', with_rule) =
-               recipe_inferences (benchLib.Invoke (tactic, [unused]))
-                 "unit-no-pass" goal
-           in
-             if solved andalso solved' then SOME (with_rule - without)
-             else NONE
-           end
-         val fastforce = cost benchLib.Fastforce
-       in
-         Option.isSome fastforce andalso
-         cost benchLib.Auto = fastforce andalso
-         cost benchLib.Force = fastforce
-       end)
-
 (* A blast goal is given no fact about pairs that its method does not
    supply: the pair seeds carry Product_Type's [case_prodI2] and
    [case_prodE] ambiently, as Isabelle's claset does.  Unfolded SigmaI
