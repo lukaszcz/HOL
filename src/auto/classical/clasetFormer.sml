@@ -117,13 +117,35 @@ fun reading_conv theorems =
     fun at_memberships tm =
       if mentions tm then walk AtMemberships tm else raise Conv.UNCHANGED
   in
-    fn Everywhere => everywhere
-     | AtMemberships => at_memberships
+    {conversion = fn Everywhere => everywhere
+                   | AtMemberships => at_memberships,
+     mentions = mentions}
   end
 
+(* The [set_former] table is an immutable value the context owns, so its
+   identity keys its reading. *)
 val reading_of =
-  memoUtil.bounded_memo 4 memoUtil.same_statements
-    (fn [] => NONE | theorems => SOME (reading_conv theorems))
+  memoUtil.bounded_memo 4 (Lib.curry Portable.pointer_eq)
+    (fn table =>
+       case Symtab.fold_rev (fn (_, theorem) => fn theorems =>
+                               theorem :: theorems)
+              table []
+       of
+           [] => NONE
+         | theorems => SOME (reading_conv theorems))
+
+(* Which of the facts mention a former, or NONE where none does.  An
+   invocation's facts are mostly the same statements call after call,
+   rebuilt or not, so the answer is kept for the few most recent lists;
+   it depends on the statements alone. *)
+val facts_mentioning =
+  memoUtil.bounded_memo 4
+    (fn (mentions, facts) => fn (mentions', facts') =>
+       Portable.pointer_eq (mentions, mentions') andalso
+       memoUtil.same_statements facts facts')
+    (fn (mentions, facts) =>
+       let val flags = map (mentions o concl) facts
+       in if List.exists Lib.I flags then SOME flags else NONE end)
 
 (* The goal in its reading, with the step back: the conclusion read
    backwards, each assumption read forwards where the proof uses it. *)
@@ -180,33 +202,46 @@ val read_claset =
    The clasimp and aesop tactics have their own invocations, whose
    simpset reads memberships in formers already and whose rules meet the
    formers as the user wrote them. *)
-fun with_context_claset scope consumer body theorems goal ctxt =
+fun with_context_claset scope consumer =
   let
-    fun invoke cs =
-      clasetLib.with_invocation_fact_env
-        {iff_prefix = "", extra_markers = clasetLib.no_extra_markers,
-         consumer = consumer}
-        (fn invocation_cs => fn _ => fn _ => fn _ => body invocation_cs)
-        cs (NONE : unit clasetLib.invocation_simpset option)
-    val cs = clasetLib.the_claset_of ctxt
+    val options =
+      {iff_prefix = "", extra_markers = clasetLib.no_extra_markers,
+       consumer = consumer}
   in
-    case reading_of (thmTable.thms_of set_former_data ctxt) of
-        NONE => invoke cs theorems goal ctxt
-      | SOME reading =>
-          let
-            val conversion = reading scope
-            val read_cs =
-              case scope of
-                  Everywhere => invoke (read_claset (cs, conversion))
-                | AtMemberships => invoke cs
-            val facts = map (Conv.CONV_RULE conversion) theorems
-          in
-            case read_goal conversion goal of
-                NONE => read_cs facts goal ctxt
-              | SOME (read, justify) =>
-                  let val (goals, validation) = read_cs facts read ctxt
-                  in (goals, justify o validation) end
-          end
+    fn body => fn theorems => fn goal => fn ctxt =>
+      let
+        fun invoke cs =
+          clasetLib.with_invocation_fact_env options
+            (fn invocation_cs => fn _ => fn _ => fn _ => body invocation_cs)
+            cs (NONE : unit clasetLib.invocation_simpset option)
+        val cs = clasetLib.the_claset_of ctxt
+      in
+        case reading_of (#get_global_value_of set_former_data ctxt) of
+            NONE => invoke cs theorems goal ctxt
+          | SOME {conversion = by_scope, mentions} =>
+              let
+                val conversion = by_scope scope
+                val read_cs =
+                  case scope of
+                      Everywhere => invoke (read_claset (cs, conversion))
+                    | AtMemberships => invoke cs
+                val facts =
+                  case facts_mentioning (mentions, theorems) of
+                      NONE => theorems
+                    | SOME flags =>
+                        ListPair.map
+                          (fn (true, theorem) =>
+                                Conv.CONV_RULE conversion theorem
+                            | (false, theorem) => theorem)
+                          (flags, theorems)
+              in
+                case read_goal conversion goal of
+                    NONE => read_cs facts goal ctxt
+                  | SOME (read, justify) =>
+                      let val (goals, validation) = read_cs facts read ctxt
+                      in (goals, justify o validation) end
+              end
+      end
   end
 
 end

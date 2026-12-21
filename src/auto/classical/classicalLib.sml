@@ -403,15 +403,18 @@ fun CS_DEEPEN_TAC cs {start} goal ctxt =
 (* A tactic that closes the goal or fails reads every set former; one
    that can return goals reads only memberships in formers, so the goals
    it returns keep the formers the user wrote (see clasetFormer.scope). *)
-fun residue_invocation consumer body =
-  clasetFormer.with_context_claset clasetFormer.AtMemberships consumer body
-fun safe_invocation body = residue_invocation clasetLib.SafeFacts body
-
-fun closing tactic =
+val safe_invocation =
+  clasetFormer.with_context_claset clasetFormer.AtMemberships
+    clasetLib.SafeFacts
+val closing_invocation =
   clasetFormer.with_context_claset clasetFormer.Everywhere
-    clasetLib.SearchFacts (NTactical.DETERM o tactic)
-fun stepping tactic =
-  residue_invocation clasetLib.SearchFacts (NTactical.DETERM o tactic)
+    clasetLib.SearchFacts
+val stepping_invocation =
+  clasetFormer.with_context_claset clasetFormer.AtMemberships
+    clasetLib.SearchFacts
+
+fun closing tactic = closing_invocation (NTactical.DETERM o tactic)
+fun stepping tactic = stepping_invocation (NTactical.DETERM o tactic)
 fun public_safe tactic = safe_invocation (NTactical.DETERM o tactic)
 
 (* The saturating tactics report a no-op as failure, and inserting a fact is
