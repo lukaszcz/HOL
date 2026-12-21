@@ -140,13 +140,17 @@ fun containsZeroMeasured checkpoint =
    [canonical_dataMeasured].  [goal_skolems] names the Skolems they
    became, which no copy of a rule renames: see [copyRulesWith].
    The contents are two generations, [entries] and [older]: see
-   [cache_capacity]. *)
+   [cache_capacity].  [absent] keeps the formulas no rule applies to
+   apart from them: see [remember_absent]. *)
 datatype cache = Cache of
   {contents :
      {entries : (cache_key, entry list) Redblackmap.dict,
       older : (cache_key, entry list) Redblackmap.dict,
       newest : entry option,
       templates : int} ref,
+   absent :
+     {buckets : (cache_key, (pterm * bool * var list) list) Redblackmap.dict,
+      count : int} ref,
    goal_terms : (hol_term, pterm) Redblackmap.dict ref,
    goal_skolems : string Redblackset.set ref,
    conversions : int ref,
@@ -159,6 +163,7 @@ fun newCache level =
        {entries = Redblackmap.mkDict cache_key_compare,
         older = Redblackmap.mkDict cache_key_compare, newest = NONE,
         templates = 0},
+     absent = ref {buckets = Redblackmap.mkDict cache_key_compare, count = 0},
      goal_terms = ref (Redblackmap.mkDict Term.compare),
      goal_skolems = ref (Redblackset.empty String.compare),
      conversions = ref 0, hits = ref 0,
@@ -830,8 +835,58 @@ fun insert_entry (Cache {contents, ...}) key safe vars formula rules =
        older = older, newest = SOME entry, templates = templates + size}
   end
 
-fun cachedWith measured checkpoint (cache as Cache {contents, hits, ...})
-      safe vars formula =
+(* A literal a branch keeps is looked up again at every step, and when no
+   rule applies to it the net would be asked again each time.  Such
+   formulas are kept apart from the entries a lookup scans for rules, at
+   most [absent_per_key] of the newest under each key and [cache_capacity]
+   in all.  A lookup asks them first, before it scans for rules: one that
+   is there is answered without the scan, which would have to go to the end
+   of its buckets to miss.  Only a formula without unknowns is kept, since
+   the answer for one with them changes as they are assigned. *)
+val absent_per_key = 16
+
+fun unknown_free (Var _) = false
+  | unknown_free (Const (_, args)) = List.all unknown_free args
+  | unknown_free (left $ right) = unknown_free left andalso unknown_free right
+  | unknown_free (Abs (_, body)) = unknown_free body
+  | unknown_free _ = true
+
+fun take_at_most count items =
+  List.take (items, count) handle Subscript => items
+
+fun remember_absent (Cache {absent, ...}) key safe vars formula =
+  let
+    val {buckets, count} = !absent
+    val (buckets, count) =
+      if count >= cache_capacity then
+        (Redblackmap.mkDict cache_key_compare, 0)
+      else (buckets, count)
+    val item = (formula, safe, vars)
+  in
+    absent :=
+      {buckets =
+         Redblackmap.insert
+           (buckets, key,
+            item :: take_at_most (absent_per_key - 1) (bucket buckets key)),
+       count = count + 1}
+  end
+
+fun known_absent measured checkpoint (Cache {absent, ...}) key safe vars
+      formula =
+  let
+    val equal = if measured then aconvMeasured checkpoint else aconv
+    fun matches (formula', safe', vars') =
+      (if measured then checkpoint () else ();
+       safe' = safe andalso
+       (Portable.pointer_eq (vars', vars) orelse
+        ListPair.allEq (op =) (vars', vars)) andalso
+       equal (formula', formula))
+  in
+    List.exists matches (bucket (#buckets (!absent)) key)
+  end
+
+fun cachedWith measured checkpoint
+      (cache as Cache {contents, hits, ...}) safe vars formula =
   let
     fun same_measured ([], []) = true
       | same_measured (left :: lefts, right :: rights) =
@@ -862,6 +917,9 @@ fun cachedWith measured checkpoint (cache as Cache {contents, hits, ...})
             find_cached (findMeasured checkpoint matches) generation keys
           else find_newest_cached matches generation keys
       in
+        if known_absent measured checkpoint cache primary safe vars formula
+        then Cached empty_templates
+        else
         case search entries of
             SOME entry => hit entry
           | NONE =>
@@ -1101,10 +1159,13 @@ fun union_candidates [] right = right
    ([clasetGoal.lookup_spellings]).  The unifier then meets the two.  A
    query is only a key, so the spelling is made on the term, not proved. *)
 fun compound_membership tm =
-  case boolSyntax.strip_comb tm of
-      (head, [_, set]) =>
-        Term.same_const head boolSyntax.IN_tm andalso not (Term.is_var set)
-    | _ => false
+  Term.is_comb tm andalso
+  let val (operator, set) = Term.dest_comb tm
+  in
+    Term.is_comb operator andalso
+    Term.same_const (Term.rator operator) boolSyntax.IN_tm andalso
+    not (Term.is_var set)
+  end
 
 fun applied tm =
   if Term.is_comb tm then
@@ -1124,10 +1185,10 @@ fun applied tm =
     in Term.mk_abs (variable, applied body) end
   else tm
 
+(* A literal is the formula the search holds, so a membership is looked
+   for at its top, and a query that is none costs one test. *)
 fun applied_spelling query =
-  if can (HolKernel.find_term compound_membership) query then
-    SOME (applied query)
-  else NONE
+  if compound_membership query then SOME (applied query) else NONE
 
 fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       claset safe formula =
@@ -1460,11 +1521,14 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
                 {rules = copies, copy_plan = copy_plan}
               end
           (* The primary key is stable across variable assignments.  A
-             formula no rule applies to is not kept: the net answers for
-             it at once, and the literals a branch accumulates would
-             otherwise fill the buckets every lookup scans. *)
+             formula no rule applies to is kept apart, so the literals a
+             branch accumulates do not fill the buckets every lookup
+             scans. *)
           val _ =
-            if null rules then ()
+            if null rules then
+              if unknown_free formula then
+                remember_absent cache primary safe vars formula
+              else ()
             else insert_entry cache primary safe vars formula templates
         in
           rules

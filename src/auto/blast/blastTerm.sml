@@ -584,31 +584,35 @@ struct
   (* A set is a predicate, so [item IN set] and [set item] are one
      proposition.  Blast holds membership as the spelling of an application
      of a variable to one argument, but [Q x y] stays applied, and a rule
-     about [Sigma] states [y IN Q x]; the classical engine's unifier meets
-     the two by unfolding a membership that faces an application, and so
-     does this one.  It does so only where the heads are distinct and rigid,
-     where comparing the terms as they stand has to fail, so every unifier
-     found before is found the same way. *)
+     about [Sigma] states [y IN Q x]; a rule about a compound set states
+     [UNCURRY c p] where blast holds [p IN UNCURRY f].  The classical
+     engine's unifier meets the two by unfolding a membership that faces an
+     application, and so does this one.  It does so only where the set and
+     the application have the same rigid head, the one case where the
+     unfolded membership can unify with it, and comparing the terms as they
+     stand has to fail: every unifier found before is found the same way. *)
+  fun membership_parts ((head $ item) $ set) =
+        if membership head then SOME (item, set) else NONE
+    | membership_parts _ = NONE
+
+  fun same_rigid_head (Const (left, _), Const (right, _)) = left = right
+    | same_rigid_head (Fvar left, Fvar right) = left = right
+    | same_rigid_head (Skolem (left, _), Skolem (right, _)) = left = right
+    | same_rigid_head _ = false
+
+  fun meets (set, other as _ $ _) =
+        same_rigid_head (head_of set, head_of other)
+    | meets _ = false
+
   fun crossing (left, right) =
-    let
-      fun rigid_application (term as _ $ _) =
-            (case head_of term of
-                 Var _ => false
-               | head => not (membership head))
-        | rigid_application _ = false
-      fun unfolded ((head $ item) $ set, other) =
-            if membership head andalso rigid_application other
-            then SOME (set $ item)
-            else NONE
-        | unfolded _ = NONE
-    in
-      case unfolded (left, right) of
-          SOME left' => SOME (left', right)
-        | NONE =>
-            (case unfolded (right, left) of
-                 SOME right' => SOME (left, right')
-               | NONE => NONE)
-    end
+    case membership_parts left of
+        SOME (item, set) =>
+          if meets (set, right) then SOME (set $ item, right) else NONE
+      | NONE =>
+          (case membership_parts right of
+               SOME (item, set) =>
+                 if meets (set, left) then SOME (left, set $ item) else NONE
+             | NONE => NONE)
 
   fun noHook () = ()
 
