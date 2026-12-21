@@ -1611,6 +1611,53 @@ val _ =
          #choices_pruned statistics = 0
        end)
 
+(* src/HOL/Set.thy:1752 @ f7e02b7e.  [vimageE] hands the branch a
+   parameter [x] with [f a = x], which the search would substitute at
+   once.  The rule is used with the substitution made: the search takes
+   the steps [vimageE] stated as [f a IN B ==> P] takes, and substitutes
+   nothing. *)
+val _ =
+  test
+    ("an elimination's parameter equation costs the search no step",
+     fn () =>
+       let
+         val add_selims =
+           clasetLib.add_rules
+             {kind = clasetRules.Elim, safe = true, prio = NONE}
+         val vimageE =
+           prove
+             (``!a f B P. a IN PREIMAGE f B ==>
+                          (!x. f a = x ==> x IN B ==> P) ==> P``,
+              REWRITE_TAC [IN_PREIMAGE] THEN PROVE_TAC [])
+         val substituted =
+           prove
+             (``!a f B P. a IN PREIMAGE f B ==> (f a IN B ==> P) ==> P``,
+              REWRITE_TAC [IN_PREIMAGE] THEN PROVE_TAC [])
+         val goal =
+           ([``(parameter_a:'a) IN PREIMAGE (parameter_f:'a -> 'b)
+                                     parameter_B``],
+            ``(parameter_f:'a -> 'b) parameter_a IN parameter_B``)
+         fun run rule =
+           blastSearch.searchGoalForReplay (Context.snapshot ())
+             (add_selims [("vimageE", rule)] clasetLib.empty_cs) 0 goal
+             (fn proof => proof)
+         val stated = run vimageE
+         val expected = #statistics (run substituted)
+       in
+         (case #result stated of
+              SOME proof =>
+                not (List.exists
+                       (fn blastSearch.HypSubst _ => true | _ => false)
+                       (#script proof))
+            | NONE => false) andalso
+         #inferences_performed (#statistics stated) =
+           #inferences_performed expected andalso
+         #branches_created (#statistics stated) =
+           #branches_created expected andalso
+         blast_solves
+           (tableauLib.BLAST_TAC [clasetLib.SElim vimageE]) goal
+       end)
+
 val _ =
   test
     ("admitted pseudo-safe rule has exact inference statistics",

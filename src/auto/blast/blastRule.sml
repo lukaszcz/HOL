@@ -1511,10 +1511,129 @@ val rule_templates :
    newest few are kept. *)
 val templates_per_tag = 4
 
+(* A minor premise [!xs. ... ==> t = x ==> ... ==> P] of an elimination,
+   with [x] one of [xs] and not free in [t], hands the branch a parameter
+   [x] and an equation the search substitutes away at once, [x] by [t]:
+   Isabelle's blast substitutes such a hypothesis as it meets it
+   (blast.ML:692--790), and so does [blastSearch]'s [HypSubst].  The
+   premise is taken with the substitution made, [!xs'. ... ==> P[t/x]],
+   so the branch gets the substituted formulas directly, with no
+   parameter, equation or substitution step.  [vimageE] is one such rule:
+   its [f a = x] leaves [f a IN B]. *)
+fun parameter_equation parameters hypothesis =
+  let
+    fun parameter (side, other) =
+      boolSyntax.tmem side parameters andalso
+      not (Term.free_in side other)
+  in
+    (* The left side first, as [HypSubst] orients. *)
+    case total boolSyntax.dest_eq hypothesis of
+        SOME (left, right) =>
+          if parameter (left, right) then
+            SOME (left, Thm.SYM (Thm.ASSUME hypothesis))
+          else if parameter (right, left) then
+            SOME (right, Thm.ASSUME hypothesis)
+          else NONE
+      | NONE => NONE
+  end
+
+(* The minor premise with one parameter equation substituted, and a
+   proof of the premise from it. *)
+fun substitute_parameter minor =
+  let
+    val (parameters, body) = boolSyntax.strip_forall minor
+    val (hypotheses, conclusion) = boolSyntax.strip_imp body
+    fun split _ [] = NONE
+      | split earlier (hypothesis :: later) =
+          case parameter_equation parameters hypothesis of
+              SOME (parameter, equation) =>
+                SOME (parameter, equation, rev earlier, later)
+            | NONE => split (hypothesis :: earlier) later
+  in
+    case split [] hypotheses of
+        NONE => NONE
+      | SOME (parameter, equation, earlier, later) =>
+          let
+            (* [equation] proves [t = x]. *)
+            val value = boolSyntax.lhs (Thm.concl equation)
+            val instantiate = Term.subst [parameter |-> value]
+            val kept = earlier @ later
+            val remaining =
+              List.filter (not o Term.aconv parameter) parameters
+            val substituted =
+              boolSyntax.list_mk_forall
+                (remaining,
+                 boolSyntax.list_mk_imp
+                   (map instantiate kept, instantiate conclusion))
+            val template = boolSyntax.list_mk_imp (kept, conclusion)
+            val restated =
+              Thm.SUBST [parameter |-> equation] template
+                (Drule.SPECL remaining (Thm.ASSUME substituted))
+            val undischarged =
+              Lib.funpow (length kept) Drule.UNDISCH restated
+          in
+            SOME
+              (substituted,
+               Thm.GENL parameters
+                 (List.foldr (Lib.uncurry Thm.DISCH) undischarged
+                    hypotheses))
+          end
+  end
+
+(* All of a minor premise's parameter equations substituted, with a
+   proof of the premise from the result. *)
+fun substitute_parameters minor =
+  case substitute_parameter minor of
+      NONE => NONE
+    | SOME (substituted, proof) =>
+        case substitute_parameters substituted of
+            NONE => SOME (substituted, proof)
+          | SOME (further, further_proof) =>
+              SOME (further, Drule.PROVE_HYP further_proof proof)
+
+(* An elimination with its minor premises' parameter equations
+   substituted; the theorem itself where it has none, or where a
+   hypothesis shares a name with one of its outer variables. *)
+fun elim_with_parameters_substituted theorem =
+  let
+    val (outer, body) = boolSyntax.strip_forall (Thm.concl theorem)
+    val premises = #1 (boolSyntax.strip_imp body)
+    val minors = case premises of _ :: minors => minors | [] => []
+    val changes = map substitute_parameters minors
+    fun in_hypotheses variable =
+      List.exists (Term.free_in variable) (Thm.hyp theorem)
+  in
+    if not (List.exists Option.isSome changes) orelse
+       List.exists in_hypotheses outer
+    then theorem
+    else
+      let
+        val undischarged =
+          Lib.funpow (length premises) Drule.UNDISCH
+            (Drule.SPECL outer theorem)
+        val restated =
+          ListPair.foldl
+            (fn (SOME (_, proof), _, theorem) =>
+                  Drule.PROVE_HYP proof theorem
+              | (NONE, _, theorem) => theorem)
+            undischarged (changes, minors)
+        val minors' =
+          ListPair.map
+            (fn (SOME (substituted, _), _) => substituted
+              | (NONE, minor) => minor)
+            (changes, minors)
+      in
+        Thm.GENL outer
+          (List.foldr (Lib.uncurry Thm.DISCH) restated
+             (hd premises :: minors'))
+      end
+  end
+
 fun convertTemplate checkpoint cache is_elim theorem =
   Option.map template
     (if is_elim then
-       convertElimMeasured checkpoint cache template_vars theorem
+       convertElimMeasured checkpoint cache template_vars
+         (elim_with_parameters_substituted theorem)
      else SOME (convertIntroMeasured checkpoint cache template_vars theorem))
 
 (* [conversions] counts the templates a cache's acquisitions take, made
