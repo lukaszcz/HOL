@@ -925,10 +925,10 @@ val waivers : waiver list =
       "clarsimp, and simp then safe with [Min_in] unsafe leave " ^
       "[insert (Min A) A = A] or [Min A : A] (checked in Isabelle2025-2, " ^
       ".agent-files/evidence/parity-2026-12-16/W5c2/isa/W5c2J1.thy to " ^
-      "J4).  HOL4's simpset has no [insert_absorb]: its [auto] takes " ^
-      "the set equation left after simplification pointwise, by " ^
-      "clasimp's membership extensionality, and closes it from IN_INSERT " ^
-      "and the [simp] [Min_in]"}]
+      "J4).  HOL4's simp meets that set before it is absorbed, as " ^
+      "[Min A INSERT (A DELETE Min A)], and pred_set's [simp] " ^
+      "INSERT_DELETE, its side condition [Min A IN A] discharged by the " ^
+      "[simp] [Min_in], rewrites it to [A]"}]
 
 fun claim_detail (Recognition {theorem, route, origin}) =
       (case origin of
