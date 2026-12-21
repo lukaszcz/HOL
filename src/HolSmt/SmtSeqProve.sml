@@ -301,6 +301,11 @@ struct
       SmtReplayArithmetic.propagate_admission_error primary
     fun theorem th =
       (admit (Thm.concl th);List.app admit (Thm.hyp th);th)
+    fun admit_conversion th =
+      let
+        val (left, right) = boolSyntax.dest_eq (Thm.concl th)
+        val _ = List.app admit (left :: right :: Thm.hyp th)
+      in th end
     fun checked_tactic tactic (assumptions,goal) =
       (List.app admit (goal::assumptions);tactic (assumptions,goal))
     (* The ordinary simplifier cannot match SUC fuel against a literal
@@ -664,10 +669,7 @@ struct
       in result end
     fun simplify_raw facts tm =
       (admit tm;with_rewrites facts (fn ss =>
-        let val result = simpLib.SIMP_CONV ss [] tm
-            val (left,right) = boolSyntax.dest_eq (Thm.concl result)
-            val _ = List.app admit (left::right::Thm.hyp result)
-        in result end))
+        admit_conversion (simpLib.SIMP_CONV ss [] tm)))
 
     (* Keep elements opaque while retaining the checked list relationships.
        The caller selects the non-computational or full demanded procedure. *)
@@ -1148,8 +1150,9 @@ struct
         else Thm.REFL equation
       fun normalize equation =
         let
-          val guard = theorem (normalize_guard equation)
-          val rest = Conv.QCONV (simplify []) (boolSyntax.rhs (Thm.concl guard))
+          val guard = admit_conversion (normalize_guard equation)
+          val guarded = boolSyntax.rhs (Thm.concl guard)
+          val rest = Conv.QCONV (simplify []) guarded
         in Thm.TRANS guard rest end
       fun normal_theorem th = Thm.EQ_MP (normalize (Thm.concl th)) th
       val direct = normal_theorem instantiated
