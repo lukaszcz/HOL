@@ -164,6 +164,14 @@ val sorted_wrt_correspondence =
    carry the linorder premise and are class facts, declared at the
    goal's sort; the others are stated without it.
 
+   Lattices_Big.thy interprets [Min] at :460 and declares simp what a
+   source proof about the least element of a finite set never names:
+   the locale's [singleton] (:41), [Min_in] (:530), [Min_const]
+   (:571), [Min_le] (:574), [Min_ge_iff] (:629) and [Min_gr_iff]
+   (:637), the last three class facts in the same way.  The locale's
+   [insert] (:67) is simp too, and is not carried: its right side is
+   [min], which the translation does not render over a premise.
+
    Set_Interval.thy:1467 declares [card_atLeastLessThan] simp at nat.
    The interval's own simp rule at :198 unfolds it to its membership
    condition, so the fact reaches only a proof that takes that rule
@@ -318,6 +326,12 @@ val declared_results =
        "source_all_distinct_sorted_list_of_set",
        "source_length_sorted_list_of_set",
        "source_strict_sorted_list_of_set",
+       "source_Min_singleton",
+       "source_Min_in",
+       "source_Min_const",
+       "source_Min_le",
+       "source_Min_ge_iff",
+       "source_Min_gr_iff",
        "source_card_lessThan",
        "source_card_atMost",
        "source_card_atLeastLessThan",
@@ -335,7 +349,10 @@ val class_results =
    "parityTranslation$source_sorted_list_of_set_insert",
    "parityTranslation$source_sorted_list_of_set_insert_remove",
    "parityTranslation$source_sorted_sorted_list_of_set",
-   "parityTranslation$source_strict_sorted_list_of_set"]
+   "parityTranslation$source_strict_sorted_list_of_set",
+   "parityTranslation$source_Min_le",
+   "parityTranslation$source_Min_ge_iff",
+   "parityTranslation$source_Min_gr_iff"]
 
 (* Class facts.  The translation renders an Isabelle type class as an
    explicit HOL4 structure, and a goal about a class operator as a goal
@@ -806,7 +823,17 @@ val declaration_sites =
    ("parityTranslation$source_length_sorted_list_of_set",
     "src/HOL/List.thy:6788"),
    ("parityTranslation$source_strict_sorted_list_of_set",
-    "src/HOL/List.thy:6788")]
+    "src/HOL/List.thy:6788"),
+   ("parityTranslation$source_Min_singleton",
+    "src/HOL/Lattices_Big.thy:460"),
+   ("parityTranslation$source_Min_in", "src/HOL/Lattices_Big.thy:530"),
+   ("parityTranslation$source_Min_const",
+    "src/HOL/Lattices_Big.thy:571"),
+   ("parityTranslation$source_Min_le", "src/HOL/Lattices_Big.thy:574"),
+   ("parityTranslation$source_Min_ge_iff",
+    "src/HOL/Lattices_Big.thy:629"),
+   ("parityTranslation$source_Min_gr_iff",
+    "src/HOL/Lattices_Big.thy:637")]
 
 (* What the folding_insort_key locale declares, in its own context. *)
 val folding_insort_key_rows =

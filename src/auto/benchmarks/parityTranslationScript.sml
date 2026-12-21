@@ -899,6 +899,86 @@ Proof
   >> gvs[]
 QED
 
+(* The rest of what Isabelle declares simp about [Min] in
+   src/HOL/Lattices_Big.thy @ f7e02b7e: the locale's [singleton] (:41),
+   which the [Min] interpretation at :460 instantiates, [Min_const]
+   (:571), [Min_le] (:574), [Min_ge_iff] (:629) and [Min_gr_iff]
+   (:637).  The first two hold whatever the order, as [Min_in] does;
+   the others are stated on the linorder premise, with Isabelle's [<]
+   as STRORD of it. *)
+Theorem source_Min_singleton:
+  !le (item : 'a). source_minimum le {item} = item
+Proof
+  rpt gen_tac
+  >> `LIST_TO_SET (source_sorted_list_of_set le {item}) = {item}`
+       by simp[source_set_sorted_list_of_set]
+  >> `LENGTH (source_sorted_list_of_set le {item}) = 1`
+       by simp[source_length_sorted_list_of_set]
+  >> simp[source_minimum_def]
+  >> Cases_on `source_sorted_list_of_set le {item}`
+  >> gvs[listTheory.LENGTH_NIL]
+  >> fs[pred_setTheory.EXTENSION]
+QED
+
+Theorem source_Min_const:
+  !le (items : 'b set) (value : 'a).
+    FINITE items ==> items <> EMPTY ==>
+    source_minimum le (IMAGE (\item. value) items) = value
+Proof
+  simp[pred_setTheory.IMAGE_CONST, source_Min_singleton]
+QED
+
+Theorem source_Min_le:
+  !le : 'a -> 'a -> bool.
+    relation$WeakLinearOrder le ==>
+    !items item.
+      FINITE items ==> item IN items ==>
+      le (source_minimum le items) item
+Proof
+  rpt strip_tac
+  >> `source_sorted le (source_sorted_list_of_set le items)`
+       by simp[source_sorted_sorted_list_of_set]
+  >> `LIST_TO_SET (source_sorted_list_of_set le items) = items`
+       by simp[source_set_sorted_list_of_set]
+  >> simp[source_minimum_def]
+  >> Cases_on `source_sorted_list_of_set le items`
+  >> gvs[source_sorted_def, source_sorted_wrt_def]
+  >> metis_tac[source_weak_linear_refl]
+QED
+
+Theorem source_Min_ge_iff:
+  !le : 'a -> 'a -> bool.
+    relation$WeakLinearOrder le ==>
+    !items bound.
+      FINITE items ==> items <> EMPTY ==>
+      (le bound (source_minimum le items) <=>
+       !item. item IN items ==> le bound item)
+Proof
+  rpt strip_tac
+  >> eq_tac
+  >- metis_tac[source_Min_le, source_weak_linear_transitive,
+               relationTheory.transitive_def]
+  >> metis_tac[source_Min_in]
+QED
+
+Theorem source_Min_gr_iff:
+  !le : 'a -> 'a -> bool.
+    relation$WeakLinearOrder le ==>
+    !items bound.
+      FINITE items ==> items <> EMPTY ==>
+      (relation$STRORD le bound (source_minimum le items) <=>
+       !item. item IN items ==> relation$STRORD le bound item)
+Proof
+  rpt strip_tac
+  >> eq_tac
+  >- (rw[relationTheory.STRORD]
+      >- metis_tac[source_Min_le, source_weak_linear_transitive,
+                   relationTheory.transitive_def]
+      >> metis_tac[source_Min_le, source_weak_linear_antisymmetric,
+                   relationTheory.antisymmetric_def])
+  >> metis_tac[source_Min_in]
+QED
+
 (* src/HOL/List.thy:6770 [sorted_key_list_of_set_unique] at the
    [sorted_list_of_set] interpretation (:6817), whose key is the
    identity and whose carrier is the whole type, so its inclusion

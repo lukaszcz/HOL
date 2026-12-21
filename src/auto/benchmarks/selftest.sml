@@ -1509,6 +1509,28 @@ val _ =
                 class_goal_solves "src/HOL/HOL.thy:100" method goal)
               class_goals))
 
+(* Lattices_Big.thy:574 declares [Min_le] simp, with the rest of
+   [Min]'s facts, so below it a simp bounds the least element of a
+   finite set by each of its members without naming anything; above
+   Lattices_Big.thy, at a Set.thy line, it does not.  The goal is not a
+   corpus entry and is not the rule, which a goal stating it would have
+   withheld: it bounds the minimum by two members at once. *)
+val _ =
+  check
+    ("the ambient set bounds a minimum by every member",
+     fn () =>
+       let
+         val goal =
+           ``!le items (item : 'a) other.
+               relation$WeakLinearOrder le ==> FINITE items ==>
+               item IN items ==> other IN items ==>
+               le (parityTranslation$source_minimum le items) item /\
+               le (parityTranslation$source_minimum le items) other``
+       in
+         class_goal_solves "src/HOL/List.thy:6800" "by simp" goal andalso
+         not (class_goal_solves "src/HOL/Set.thy:100" "by simp" goal)
+       end)
+
 (* Isabelle's [strict_sorted] is its parser's abbreviation of
    [sorted_wrt (<)], so [strict_sorted_list_of_set] (List.thy:6788) is
    a [sorted_wrt] statement, and the ambient set reads it through the

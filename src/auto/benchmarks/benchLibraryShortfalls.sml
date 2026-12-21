@@ -45,22 +45,6 @@ fun classified_on date classification note ids =
 
 val classified = classified_on "2026-08-28"
 
-(* src/HOL/List.thy:6847 @ f7e02b7e.  Checked 2026-12-19 by taking the
-   method's facts out one at a time: only without LT_LE did the run end
-   in a residual.  Rechecked 2026-12-20: the normalisation budget went
-   on claset rule transport, whose views of rules about [0 < n] loop
-   under LT_LE; a looping rule now keeps no view, and the run ends in
-   the same residual with LT_LE as without it. *)
-val the_minimums_simp_facts =
-  classified_on "2026-12-20" "the minimum's simp facts"
-    ("the residual is [le (Min A) item] at a member [item] other than "
-     ^ "the minimum: Lattices_Big.thy:574 [Min_le], declared simp with "
-     ^ "the rest of Min's facts, which the ambient set does not carry "
-     ^ "for the translation's minimum.  Beside it remain the sortedness "
-     ^ "of the list of the rest, [A DELETE Min A], and the arithmetic "
-     ^ "[SUC (CARD A - 1) = CARD A] at a nonempty finite [A]")
-    ["list_L6847_sorted_list_of_set_nonempty"]
-
 (* Goals whose Isabelle proof is a fact it cites, or reads from its
    simpset, that states the goal -- directly or once a cited definition
    is unfolded -- and that Isabelle2025-2 fails the same way once the
@@ -110,7 +94,6 @@ val restatements =
       ^ "as unrepresented, so nothing is withheld")]
 
 val execution : benchLib.shortfall list =
-  the_minimums_simp_facts @
   restatements
 
 end
