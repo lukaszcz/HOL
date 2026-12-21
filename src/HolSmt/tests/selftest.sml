@@ -4825,6 +4825,7 @@ fun replay_cvc_translation label input (translation, query) =
 val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)
 val _ = new_constant ("test_count_property", ``:int -> bool``)
 val _ = new_constant ("test_bag_indexed_set", ``:(int -> num) -> bool``)
+val _ = new_constant ("test_constructor_bag_at", ``:int -> int -> num``)
 
 val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
@@ -5288,6 +5289,29 @@ val _ = block (fn () =>
       check_with (label, index_error, context, premise, [], context)
     fun check_declaration (label, context, premise, retained) =
       check_with (label, "cvc5", context, premise, [], retained)
+    val constructor_bag = ``BAG_IN (x:int) (b:int -> num)``
+    val constructor_finite_bag = ``FINITE_BAG (b:int -> num)``
+    val constructor_finite_set = ``FINITE (s:int set)``
+    val constructor_direct = ``SOME (b:int -> num) = q``
+    fun constructor_check (label, witnesses, premise) =
+      let val context = witnesses @ [guard] in
+        check_with ("Datatype field " ^ label, contextual_error,
+                    context, premise, [], context)
+      end
+    fun constructor_control (label, premises) =
+      let
+        val _ = testutils.tprint ("Datatype field " ^ label)
+        val assumptions = premises @ [guard]
+        val thm = Tactical.TAC_PROOF
+          ((assumptions, goal), HolSmtLib.CVC_TAC)
+        val _ = check_oracle_tags label thm
+      in
+        if Thm.concl thm ~~ goal andalso
+           HOLset.equal (Thm.hypset thm, HOLset.addList
+             (Term.empty_tmset, assumptions))
+        then testutils.OK ()
+        else die (Hol_pp.thm_to_string thm)
+      end
     val bag_read = ``(s:(int -> num) -> bool) (a:int -> num)``
     val bag_update = ``((a =+ T) (s:(int -> num) -> bool)) = t``
     val set_update = ``((p =+ T) (s:(int -> bool) -> bool)) = t``
@@ -5380,6 +5404,59 @@ val _ = block (fn () =>
         ``0i < &((\k:int -> num. if k = q then 3:num else 0) b)``,
         ["(Bag Int)"])];
     run_test ordinary_literal;
+    List.app (fn input => run_test (fn () => constructor_check input))
+      [("paired-let", [constructor_finite_bag,constructor_bag],
+         ``(let (k,v) = (b:int -> num, 1:num)
+            in if k = f then 3:num else 0) = n``),
+       ("direct-array-bag", [constructor_finite_bag,constructor_bag,
+          ``BAG_IN (x:int) (a:int -> num)``], constructor_direct),
+       ("direct-native-bag", [constructor_finite_bag,constructor_bag],
+         constructor_direct),
+       ("bag-case", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (BAG_INSERT x (b:int -> num))) = q``),
+       ("set-finite", [constructor_finite_set],
+         ``SOME ((if FINITE (s:int set) then (x:int) else y) INSERT s) = q``),
+       ("bag-finite", [constructor_finite_bag,constructor_bag],
+         ``SOME (BAG_INSERT (if FINITE_BAG (b:int -> num)
+            then (x:int) else y) b) = q``),
+       ("set-nested", [constructor_finite_set,``(z:int) IN (s:int set)``],
+         ``SOME (if FINITE (s:int set) then (x:int) INSERT s else s) = q``),
+       ("bag-case-conditional", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (if x = 0 then BAG_INSERT x (b:int -> num)
+                           else BAG_INSERT (x+1) b)) = q``),
+       ("bag-case-let", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME
+              (let z = x + 1 in BAG_INSERT z (b:int -> num))) = q``),
+       ("bag-case-branch", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (case (r:int option) of
+              NONE => BAG_INSERT x (b:int -> num)
+            | SOME z => BAG_INSERT z b)) = q``),
+       ("bag-case-alias", [constructor_bag],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (let f = BAG_INSERT x (b:int -> num) in f)) = q``),
+       ("case-shared-head", [``BAG_IN (y:int) (test_constructor_bag_at 0)``],
+         ``(case (p:int option) of NONE => NONE |
+            SOME x => SOME (test_constructor_bag_at x)) = q``),
+       ("finite-shared-head", [constructor_finite_set,
+          ``BAG_IN (y:int) (test_constructor_bag_at 0)``],
+         ``SOME (test_constructor_bag_at
+           (if FINITE (s:int set) then (x:int) else y)) = q``),
+       ("let-native-alias", [constructor_finite_bag,constructor_bag],
+         ``SOME (let f = (\z:int. if z = x then 1:num else 0) in f) = q``)];
+    List.app (fn input => run_test (fn () => constructor_control input))
+      [("ordinary-tuple", [``(f:int -> num, 1:num) = p``]),
+       ("first-order-array-set",
+         [``(x:int) IN (s:int set)``, ``SOME (s:int set) = q``]),
+       ("pair-selector", [``BAG_IN (x:int)
+          (case (p:(int -> num) # num) of (k,v) => k)``]),
+       ("option-selector", [``FINITE_BAG
+          (case (p:(int -> num) option) of NONE => ARB | SOME k => k)``,
+          ``BAG_IN (x:int)
+          (case (p:(int -> num) option) of NONE => ARB | SOME k => k)``])];
     if not (Z3.is_configured ()) then () else
       let
         val _ = testutils.tprint "Z3 permits collection index"
