@@ -112,5 +112,3 @@ val _ =
   clasetLib.export_rule
     {kind = clasetRules.Forward, safe = false, prio = SOME 10}
     "finite_map.SUBMAP_TRANS"
-
-

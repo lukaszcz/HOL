@@ -52,4 +52,3 @@ val _ =
     (clasetLib.export_rule
       {kind = clasetRules.Intro, safe = true, prio = NONE})
     ["string.FINITE_UNIV_char", "string.WF_char_lt"]
-
