@@ -2,12 +2,8 @@ structure benchLibraryShortfalls =
 struct
 
 (* Records for the list, map, option, string and product-type goals
-   the assigned tactic does not close.  The classification names the
-   root cause and the note says what stands in the way.  A goal listed
-   in [over_budget] is cut off by the budget rather than reporting no
-   proof, so its classification is the family it belongs to rather than
-   an observed residual; a goal whose own note already says it runs out
-   the budget is not listed there. *)
+   the assigned tactic does not close.  The note says what stands in
+   the way. *)
 
 (* Isabelle's [code_unfold] lemmas at List.thy:8259 and 8273 state that
    a set-encoded relation and its predicate encoding agree:
@@ -27,23 +23,6 @@ fun encoding_gap id line : benchLib.shortfall =
 val translation : benchLib.shortfall list =
   [encoding_gap "list_L8259_anon_L8259" 8259,
    encoding_gap "list_L8273_anon_L8273" 8273]
-
-val over_budget : string list = []
-
-fun record date note id : benchLib.shortfall =
-  {id = id, cause = benchLib.EngineLimitation, date = date,
-   note =
-     if List.exists (fn other => other = id) over_budget then
-       note ^ " (the search did not return within the budget rather " ^
-       "than reporting no proof)"
-     else
-       note}
-
-(* A record classified on [date]. *)
-fun classified_on date classification note ids =
-  map (record date (classification ^ ": " ^ note)) ids
-
-val classified = classified_on "2026-08-28"
 
 (* Goals whose Isabelle proof is a fact it cites, or reads from its
    simpset, that states the goal -- directly or once a cited definition
