@@ -2671,7 +2671,7 @@ val _ =
          check false andalso check true
        end)
 
-(* A set the search has yet to choose is looked up as a membership only:
+(* A set the search has yet to choose is looked up first as a membership:
    applied, the unknown would meet every rule about anything of one
    argument. *)
 val _ =
@@ -5473,6 +5473,38 @@ val _ =
 fun tactic_solves tactic goal =
   let val (residues, _) = Tactical.VALID tactic goal
   in List.null residues end
+
+(* A membership in an unknown set is looked up applied too, after the
+   rest: a rule about an application of one argument chooses the set,
+   here [$~]. *)
+val _ =
+  test
+    ("a rule stated applied chooses an unknown set",
+     fn () =>
+       let
+         val r = Term.mk_var ("applied_r", Type.bool)
+         val negated_truth = boolSyntax.mk_neg boolSyntax.T
+         val contradiction =
+           MP (Thm.NOT_ELIM (ASSUME negated_truth)) boolTheory.TRUTH
+         val not_true =
+           Thm.GEN r (DISCH negated_truth (Drule.CONTR r contradiction))
+         val not_false = Drule.EQF_ELIM (REFL boolSyntax.F)
+         val exists =
+           [("applied-exists", clasetSeedTheory.EXISTS_INTRO_THM)]
+         val elim_cs =
+           add_elims [("applied-elim", not_true)]
+             (add_intros exists clasetLib.empty_cs)
+         val intro_cs =
+           add_intros (("applied-intro", not_false) :: exists)
+             clasetLib.empty_cs
+         fun solves cs goal =
+           tactic_solves (NTactical.DETERM (classicalLib.CS_BEST_TAC cs))
+             ([], goal)
+           handle HOL_ERR _ => false
+       in
+         solves elim_cs ``?s. T IN s ==> F`` andalso
+         solves intro_cs ``?s. F IN s``
+       end)
 
 val driver_witness = Term.mk_var ("driver_witness", Type.ind)
 val driver_constant = Term.mk_var ("driver_constant", Type.ind)

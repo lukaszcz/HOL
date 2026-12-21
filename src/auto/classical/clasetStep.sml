@@ -425,9 +425,10 @@ fun dedup_tagged [] = []
    against [f p x] -- it leaves both forms alone and neither of them
    reaches the other.  [crossed_conv] and [applied_conv] are the two
    total spellings; asking for both is what makes "both spellings" true
-   there.  A membership in an unknown set is asked for only as one
-   ([clasetNorm.lookup_applied_conv]).  [clasetGoal.lookup_spellings]
-   supplies the forms. *)
+   there.  A membership in an unknown set is asked for as one
+   ([clasetNorm.lookup_applied_conv]); see [held_back_rung] for its
+   applied spelling.  [clasetGoal.lookup_spellings] supplies the
+   forms. *)
 fun candidates derive store mode part forms =
   dedup_tagged
     (clasetLib.prepared_classical_candidates
@@ -1075,6 +1076,22 @@ fun forward_rule_results charge mode rule immediate (node, pos) =
 fun rule_candidates derive mode part (node, pos) =
   candidates derive (clasetGoal.store node) mode part
     (clasetGoal.lookup_spellings node pos)
+
+(* The rules only the applied spelling of a membership in an unknown set
+   reaches ([clasetGoal.held_back_spellings]); see [held_back_rung]. *)
+fun held_back_candidates mode part (input as (node, pos)) =
+  case clasetGoal.held_back_spellings node pos of
+      NONE => []
+    | SOME held =>
+        let
+          val first = rule_candidates listUtil.no_checkpoint mode part input
+          fun offered ((tag, _), _) =
+            List.exists (fn ((tag', _), _) => tag_equal (tag, tag')) first
+        in
+          List.filter (not o offered)
+            (candidates listUtil.no_checkpoint (clasetGoal.store node) mode
+               part held)
+        end
 
 fun rule_applications note_skip mode cs duplicated weight_filter get_tagged
       (node, pos) =
@@ -2271,12 +2288,30 @@ fun unsafe_rung derive fast cs (input as (node, _)) =
                   seq.cons first (guesses_last_after metas deferred rest))
     end
 
+(* A membership in an unknown set, applied, is an application of an
+   unknown: it meets every rule about anything of one argument, and each
+   would choose the set its own way -- a contradictory fact, say, makes
+   it one more spelling of the empty set.  So the rules only that spelling
+   reaches are the last rung: a node is offered them only when no other
+   unifying or unsafe step applies to it. *)
+fun held_back_rung cs input =
+  append_many
+    (map
+       (fn part =>
+          rule_applications no_note clasetUnify.Unify cs false all_weights
+            (fn () => held_back_candidates clasetUnify.Unify part input))
+       [clasetLib.safe0_part cs, clasetLib.safep_part cs,
+        clasetLib.unsafe_part cs])
+    input
+
 fun general_step_in derive ctxt fast cs (input as (node, _)) =
   case safe_saturate_all_in ctxt cs node of
       SOME result => seq.result result
     | NONE =>
         wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
-          (unsafe_rung derive fast) cs input
+          (fn cs =>
+             first_nonempty [unsafe_rung derive fast cs, held_back_rung cs])
+          cs input
 
 fun step_in_with derive ctxt cs = general_step_in derive ctxt true cs
 fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs

@@ -614,6 +614,24 @@ fun lookup_spellings (node as Node {spellings, ...}) pos =
           computed
         end
 
+fun held_back_spellings node pos =
+  let
+    val (asl, w) = render node pos
+    val {conclusion, assumptions} = lookup_spellings node pos
+    fun held_back (tm, formed) =
+      if clasetNorm.has_unknown_membership tm then
+        let val full = rhs (concl (clasetNorm.applied_conv tm))
+        in
+          if Lib.op_mem aconv full formed then [] else [full]
+        end
+      else []
+    val held_conclusion = held_back (w, conclusion)
+    val held_assumptions = ListPair.map held_back (asl, assumptions)
+  in
+    if null held_conclusion andalso List.all null held_assumptions then NONE
+    else SOME {conclusion = held_conclusion, assumptions = held_assumptions}
+  end
+
 fun marked_terms terms =
   List.filter clasetMeta.is_meta (free_varsl terms)
 

@@ -162,16 +162,16 @@ fun applied_step tm =
 
 val applied_conv = Conv.QCONV (Conv.REDEPTH_CONV applied_step)
 
-(* The applied spelling a lookup asks for.  A membership in a set the
-   search has yet to choose stays one: applied, it is an application of an
-   unknown, which meets every rule about anything of one argument, and
-   each would choose the set its own way -- a contradictory fact, say,
-   makes it one more spelling of the empty set.  A set that is an unknown
-   has no head to meet, as in blast's unifier ([blastTerm.crossing]);
-   Isabelle's [x : ?A] keeps its constant head likewise. *)
+(* The applied spelling a lookup asks for first.  A membership in a set
+   the search has yet to choose stays one, as in blast's unifier
+   ([blastTerm.crossing]); Isabelle's [x : ?A] keeps its constant head
+   likewise.  [clasetStep.held_back_rung] asks for its applied spelling
+   last. *)
 fun unknown_membership tm =
   is_comb tm andalso membership_operator (rator tm) andalso
   clasetMeta.is_meta (rand tm)
+
+fun has_unknown_membership tm = Lib.can (find_term unknown_membership) tm
 
 val lookup_applied_conv =
   Conv.QCONV
