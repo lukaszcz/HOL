@@ -4494,8 +4494,16 @@ in
                           redexes
                       end
                       handle HOL_ERR _ => []))
+      (* Two facts can give the same instance; it is offered once. *)
+      fun distinct [] = []
+        | distinct (instance :: rest) =
+            instance ::
+            distinct
+              (List.filter
+                 (fn other => not (aconv (concl other) (concl instance)))
+                 rest)
     in
-      List.concat (map instances theorems)
+      distinct (List.concat (map instances theorems))
     end
 end
 
@@ -4511,19 +4519,25 @@ datatype instance_use = ClosingInstances | CommutedInstances
    assumption states whose premises, so instantiated, unify with atoms
    assumptions state.  The variables an atom quantifies and those the
    search has yet to choose are the unknowns.  Or whether it makes an atom
-   an equation of a term with itself, which settles it.  This reads the
-   terms only; it simplifies nothing. *)
+   an equation of a term with itself, which settles it.  A redex two
+   instances commute differently is commuted each way in turn.  This
+   reads the terms only; it simplifies nothing. *)
 fun commuting_meets instances (assumptions, conclusion) =
   let
-    (* Two facts can give the same instance. *)
-    val commute =
-      Term.subst
-        (op_mk_set (fn {redex, ...} => fn {redex = other, ...} =>
-                      aconv redex other)
-           (map (fn instance =>
-                   let val (redex, commuted) = dest_eq (concl instance)
-                   in redex |-> commuted end)
-                instances))
+    fun add (redex, commuted) [] = [(redex, [commuted])]
+      | add (redex, commuted) ((group as (other, forms)) :: groups) =
+          if aconv redex other then (other, commuted :: forms) :: groups
+          else group :: add (redex, commuted) groups
+    val commutations =
+      List.foldr
+        (fn (instance, groups) => add (dest_eq (concl instance)) groups)
+        [] instances
+    fun exists_commutation holds chosen [] = holds (Term.subst chosen)
+      | exists_commutation holds chosen ((redex, forms) :: groups) =
+          List.exists
+            (fn form =>
+               exists_commutation holds ((redex |-> form) :: chosen) groups)
+            forms
     fun connected tm =
       SOME (boolSyntax.dest_conj tm)
       handle HOL_ERR _ =>
@@ -4592,20 +4606,22 @@ fun commuting_meets instances (assumptions, conclusion) =
     val goal_atoms = atoms [] [] conclusion
     val context_atoms = List.concat (map (atoms [] []) assumptions)
     val facts = List.filter (null o #premises) context_atoms
-    fun settled {atom, ...} =
+    fun settled commute {atom, ...} =
       case Lib.total boolSyntax.dest_eq (commute atom) of
           SOME (left, right) => aconv left right
         | NONE => false
+    fun meets commute =
+      List.exists (settled commute) (goal_atoms @ facts) orelse
+      List.exists
+        (fn goal_atom =>
+           List.exists
+             (fn context_atom =>
+                meet facts commute goal_atom context_atom andalso
+                not (meet facts I goal_atom context_atom))
+             context_atoms)
+        goal_atoms
   in
-    List.exists settled (goal_atoms @ facts) orelse
-    List.exists
-      (fn goal_atom =>
-         List.exists
-           (fn context_atom =>
-              meet facts commute goal_atom context_atom andalso
-              not (meet facts I goal_atom context_atom))
-           context_atoms)
-      goal_atoms
+    exists_commutation meets [] commutations
   end
 
 (* [primary]'s result, unless it leaves open a goal [alternative] closes.
