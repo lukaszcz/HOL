@@ -571,12 +571,12 @@ fun PERMUTE_PREMISES_RULE kind order th =
    name [x] and [y] sends the search through every way of naming them
    afterwards.  [y = f x] with [y] named, or [x = t], names [x] as well
    as anything does.  So an introduction's premises, and a
-   destruction's after its major one, are attempted in this order,
-   given what is matched before them -- the introduction's conclusion,
-   the destruction's major premise -- and the premises already placed:
-   those with no variable open, then the others but the equations
-   reflexivity closes, then those, each by how many variables it leaves
-   open.  Ties keep the stated order.  An elimination's minor premises
+   destruction's after its major one, keep their stated order, except
+   that such an equation, given what is matched before it -- the
+   introduction's conclusion, the destruction's major premise, the
+   premises placed so far -- is attempted after the others.  The
+   stated order is otherwise the user's: a selective premise stated
+   first names what the others need.  An elimination's minor premises
    are its cases, and a destruction made into one ends in the case that
    continues with its conclusion: they keep their order.  The engines
    read a rule through its [info], so the order is fixed once, where
@@ -605,41 +605,21 @@ fun bound_first_order kind th =
       in
         instance_of left right orelse instance_of right left
       end
-    fun rank bound (_, premise, variables) =
-      let
-        val open_count =
-          HOLset.numItems (HOLset.difference (variables, bound))
-      in
-        if open_count = 0 then (0, 0)
-        else if reflexive bound premise then (2, open_count)
-        else (1, open_count)
-      end
-    fun ranks_before ((class, count), (class', count')) =
-      class < class' orelse (class = class' andalso count < count')
-    fun place _ [] = []
-      | place bound (first :: others) =
-          let
-            val (index, _, variables) =
-              List.foldl
-                (fn (candidate, best) =>
-                   if ranks_before (rank bound candidate, rank bound best)
-                   then candidate
-                   else best)
-                first others
-          in
+    fun place _ [] deferred = rev deferred
+      | place bound ((index, premise) :: rest) deferred =
+          if reflexive bound premise then
+            place bound rest (index :: deferred)
+          else
             index ::
-            place (HOLset.union (bound, variables))
-              (List.filter (fn (other, _, _) => other <> index)
-                 (first :: others))
-          end
+            place (HOLset.union (bound, named premise)) rest deferred
     fun indexed offset premises =
-      ListPair.map (fn (index, premise) => (index, premise, named premise))
-        (List.tabulate (length premises, fn i => i + offset), premises)
+      ListPair.zip (List.tabulate (length premises, fn i => i + offset),
+                    premises)
   in
     case (kind, prems) of
-        (Intro, _ :: _ :: _) => SOME (place (named cncl) (indexed 0 prems))
+        (Intro, _ :: _ :: _) => SOME (place (named cncl) (indexed 0 prems) [])
       | (Dest, major :: (minors as _ :: _ :: _)) =>
-          SOME (0 :: place (named major) (indexed 1 minors))
+          SOME (0 :: place (named major) (indexed 1 minors) [])
       | _ => NONE
   end
 

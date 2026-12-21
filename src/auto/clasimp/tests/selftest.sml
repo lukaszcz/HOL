@@ -1167,6 +1167,44 @@ val _ =
        closes (stated [left_in, right_in, equation]))
 end
 
+(* Otherwise a rule's premises are attempted as stated: a selective
+   premise stated first names what the others need.  With six facts
+   for each of [prP], [prR] and [prS] and one [prQ] fact, FORCE under
+   its default budget proves [prC] by naming [x], [y] and [z] from the
+   [prQ] fact, as Isabelle's force does. *)
+local
+  val _ = new_constant ("prP", ``:num -> bool``)
+  val _ = new_constant ("prR", ``:num -> bool``)
+  val _ = new_constant ("prS", ``:num -> bool``)
+  val _ = new_constant ("prQ", ``:num -> num -> num -> num -> bool``)
+  val c = new_definition ("prC_def",
+    ``prC <=> ?x y z w. prQ x y z w /\ prP x /\ prR y /\ prS z``)
+  val rule = Tactical.prove
+    (``!x y z w. prQ x y z w ==> prP x ==> prR y ==> prS z ==> prC``,
+     Tactical.EVERY
+       ([Rewrite.REWRITE_TAC [c], Tactical.REPEAT Tactic.STRIP_TAC] @
+        map Tactic.EXISTS_TAC [``x:num``, ``y:num``, ``z:num``, ``w:num``] @
+        [Rewrite.ASM_REWRITE_TAC []]))
+  val n = 6
+  fun fact name offset i =
+    mk_comb (mk_const (name, ``:num -> bool``),
+             numSyntax.term_of_int (i + offset))
+  val facts =
+    List.concat (List.tabulate (n, fn i =>
+      [fact "prP" 0 i, fact "prR" 100 i, fact "prS" 200 i])) @
+    [list_mk_comb (``prQ``,
+       [numSyntax.term_of_int (n - 1), numSyntax.term_of_int (n + 99),
+        numSyntax.term_of_int (n + 199), ``w0:num``])]
+in
+val _ =
+  check
+    ("a rule's premises are attempted as stated",
+     fn () =>
+       null (residual (clasimpLib.FORCE_TAC [clasetLib.Intro rule])
+               (facts, ``prC``))
+       handle searchBudget.LimitReached _ => false)
+end
+
 (* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes
    [?z. z = regrow_f c /\ z = regrow_f d], whose [z = regrow_f c] is an
    instance of [x = y] again, with the condition
