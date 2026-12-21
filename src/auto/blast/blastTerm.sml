@@ -732,7 +732,8 @@ struct
         if membership head then SOME (item, set) else NONE
     | membership_parts _ = NONE
 
-  fun is_membership term = Option.isSome (membership_parts term)
+  fun is_membership ((head $ _) $ _) = membership head
+    | is_membership _ = false
 
   fun same_rigid_head (Const (left, _), Const (right, _)) = left = right
     | same_rigid_head (Fvar (left, _), Fvar (right, _)) = left = right
@@ -787,22 +788,16 @@ struct
       else Unfolded
     end
 
-  fun meeting (left, right) =
-    let
-      fun right_membership () =
-        case right of
-            (head $ _) $ set =>
-              if membership head then meet (right, set, left, false)
-              else Positional
-          | _ => Positional
-    in
-      case left of
-          (head $ _) $ set =>
-            if membership head then
-              meet (left, set, right, is_membership right)
-            else right_membership ()
-        | _ => right_membership ()
-    end
+  fun meeting_right (left, right as (head $ _) $ set) =
+        if membership head then meet (right, set, left, false)
+        else Positional
+    | meeting_right _ = Positional
+
+  fun meeting (terms as (left as (head $ _) $ set, right)) =
+        if membership head then
+          meet (left, set, right, is_membership right)
+        else meeting_right terms
+    | meeting terms = meeting_right terms
 
   fun unfold (left, right) =
     case left of
