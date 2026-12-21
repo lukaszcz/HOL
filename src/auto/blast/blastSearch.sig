@@ -67,7 +67,7 @@ sig
      branches_closed : int,
      choices_pruned : int,
      rule_cache_hits : int,
-     rule_conversions : int,
+     rule_templates_taken : int,
      remaining_trail_assignments : int,
      phase : phase_statistics}
 

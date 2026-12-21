@@ -88,7 +88,7 @@ type statistics =
    branches_closed : int,
    choices_pruned : int,
    rule_cache_hits : int,
-   rule_conversions : int,
+   rule_templates_taken : int,
    remaining_trail_assignments : int,
    phase : phase_statistics}
 
@@ -2055,7 +2055,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
            branches_closed = !closed,
            choices_pruned = !pruned,
            rule_cache_hits = blastRule.hitCount rule_cache,
-           rule_conversions = blastRule.conversionCount rule_cache,
+           rule_templates_taken = blastRule.templatesTaken rule_cache,
            remaining_trail_assignments = trailSize state,
            phase = phase}
         val _ =

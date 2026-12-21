@@ -50,10 +50,13 @@ sig
   (* A cache belongs to one tableau search.  Cached rule templates that
      hold variables or Skolems are copied on retrieval because their
      variables are mutable.  It is made with the search's blast.trace
-     level, at which conversion reports the elimination rules it drops. *)
+     level, at which the search is told of the elimination rules it
+     cannot use.  [templatesTaken] counts the rule templates its
+     acquisitions take, converted for it or kept from an earlier
+     search. *)
   type cache
   val newCache : traceUtil.level -> cache
-  val conversionCount : cache -> int
+  val templatesTaken : cache -> int
   val hitCount : cache -> int
 
   (* HOL4 goals have no schematic term variables.  Thus the four TRANS

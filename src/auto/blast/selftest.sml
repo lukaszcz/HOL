@@ -1019,7 +1019,7 @@ val _ =
          null (safe_rules cache claset [] variable) andalso
          null (unsafe_rules cache claset [] variable) andalso
          null (safe_rules cache claset [] negated) andalso
-         blastRule.conversionCount cache = 0
+         blastRule.templatesTaken cache = 0
        end)
 
 val _ =
@@ -1129,10 +1129,10 @@ val _ =
            mkGoal
              (blastRule.fromGoalTerm
                 (mk_conj (mk_var ("p", bool), mk_var ("q", bool))))
-         val initial_count = blastRule.conversionCount cache
+         val initial_count = blastRule.templatesTaken cache
          val first =
            safe_rules cache claset [] formula
-         val after_first = blastRule.conversionCount cache
+         val after_first = blastRule.templatesTaken cache
          val (first_rule, first_vars) =
            case first of
                rule :: _ => (rule, rule_vars rule)
@@ -1144,7 +1144,7 @@ val _ =
            List.exists (fn variable => not (unassigned variable))
              first_vars
          val second = safe_rules cache claset [] formula
-         val after_second = blastRule.conversionCount cache
+         val after_second = blastRule.templatesTaken cache
          val second_vars =
            case second of
                rule :: _ => rule_vars rule
@@ -1290,7 +1290,7 @@ val _ =
 
 val _ =
   test
-    ("separate rule caches neither reuse conversions nor templates",
+    ("separate rule caches share no entries and no copies",
      fn () =>
        let
          val first_cache = blastRule.newCache traceUtil.silent
@@ -1315,8 +1315,8 @@ val _ =
          val second_vars = rule_vars second_rule
        in
          instantiated andalso
-         blastRule.conversionCount first_cache > 0 andalso
-         blastRule.conversionCount second_cache > 0 andalso
+         blastRule.templatesTaken first_cache > 0 andalso
+         blastRule.templatesTaken second_cache > 0 andalso
          blastRule.hitCount first_cache = 0 andalso
          blastRule.hitCount second_cache = 0 andalso
          List.exists
@@ -1574,10 +1574,10 @@ val _ =
        in
          #rule_cache_hits first > 0 andalso
          #rule_cache_hits second > 0 andalso
-         #rule_conversions first > 0 andalso
-         #rule_conversions second > 0 andalso
+         #rule_templates_taken first > 0 andalso
+         #rule_templates_taken second > 0 andalso
          #rule_cache_hits first = #rule_cache_hits second andalso
-         #rule_conversions first = #rule_conversions second
+         #rule_templates_taken first = #rule_templates_taken second
        end)
 
 val _ =
@@ -1933,7 +1933,7 @@ fun zero_measured_work depth (statistics : blastSearch.statistics) =
   #branches_closed statistics = 0 andalso
   #choices_pruned statistics = 0 andalso
   #rule_cache_hits statistics = 0 andalso
-  #rule_conversions statistics = 0 andalso
+  #rule_templates_taken statistics = 0 andalso
   #emergency_cleanup_assignments (#phase statistics) = 0 andalso
   #remaining_trail_assignments statistics = 0 andalso
   #cooperative_checkpoints (#phase statistics) > 0 andalso
@@ -2009,7 +2009,7 @@ val _ =
              #branches_closed statistics = 1 andalso
              #choices_pruned statistics = 0 andalso
              #rule_cache_hits statistics = 0 andalso
-             #rule_conversions statistics = 1 andalso
+             #rule_templates_taken statistics = 1 andalso
              #cooperative_checkpoints (#phase statistics) > 0 andalso
              #candidate_rules_enumerated (#phase statistics) = 1 andalso
              #candidate_conversions_attempted (#phase statistics) = 1 andalso
@@ -2561,11 +2561,11 @@ val _ =
              clasetLib.empty_cs
          val cache = blastRule.newCache traceUtil.silent
          val rules = blastRule.safeRules cache cs [] formula
-         val reached = blastRule.conversionCount cache
+         val reached = blastRule.templatesTaken cache
          val count = length (all_rules rules)
        in
          reached = 1 andalso count = 2 andalso
-         blastRule.conversionCount cache = 2
+         blastRule.templatesTaken cache = 2
        end)
 
 val _ =
@@ -2603,8 +2603,8 @@ val _ =
          same_rule_lists_alpha (ordinary, ordinary_hit) andalso
          same_rule_lists_alpha (measured, measured_hit) andalso
          !polls > 0 andalso !candidates = 1 andalso !conversions = 1 andalso
-         blastRule.conversionCount ordinary_cache =
-           blastRule.conversionCount measured_cache andalso
+         blastRule.templatesTaken ordinary_cache =
+           blastRule.templatesTaken measured_cache andalso
          blastRule.hitCount ordinary_cache = 1 andalso
          blastRule.hitCount measured_cache = 1
        end)
@@ -2905,8 +2905,8 @@ val _ =
              same_rule_lists_alpha (measured_miss, measured_hit) andalso
              !polls > 0 andalso !seen_candidates = candidates andalso
              !seen_conversions = candidates andalso
-             blastRule.conversionCount ordinary_cache = candidates andalso
-             blastRule.conversionCount measured_cache = candidates andalso
+             blastRule.templatesTaken ordinary_cache = candidates andalso
+             blastRule.templatesTaken measured_cache = candidates andalso
              blastRule.hitCount ordinary_cache = 1 andalso
              blastRule.hitCount measured_cache = 1
            end

@@ -168,7 +168,7 @@ datatype cache = Cache of
      {buckets : (cache_key, (pterm * bool * var list) list) Redblackmap.dict,
       count : int} ref,
    goal_terms : (hol_term, pterm) Redblackmap.dict ref,
-   conversions : int ref,
+   taken : int ref,
    reported : thm list ref,
    hits : int ref,
    level : traceUtil.level}
@@ -181,12 +181,12 @@ fun newCache level =
         templates = 0},
      absent = ref {buckets = Redblackmap.mkDict cache_key_compare, count = 0},
      goal_terms = ref (Redblackmap.mkDict Term.compare),
-     conversions = ref 0, reported = ref [], hits = ref 0,
+     taken = ref 0, reported = ref [], hits = ref 0,
      level = level}
 
 fun cache_level (Cache {level, ...}) = level
 
-fun conversionCount (Cache {conversions, ...}) = !conversions
+fun templatesTaken (Cache {taken, ...}) = !taken
 fun hitCount (Cache {hits, ...}) = !hits
 
 (* Skolem identity is name identity in blastTerm.  A session-global supply
@@ -681,8 +681,7 @@ fun canonical_dataMeasured checkpoint (Cache {goal_terms, ...}) is_elim
             end
     end
 
-fun countConversion (Cache {conversions, ...}) =
-  conversions := !conversions + 1
+fun countTaken (Cache {taken, ...}) = taken := !taken + 1
 
 fun convertIntroMeasured checkpoint cache vars theorem =
   let
@@ -1657,12 +1656,12 @@ fun report_once (cache as Cache {reported, ...}) theorem fault =
   else (reported := theorem :: !reported;
         report_fault cache theorem fault)
 
-(* [conversions] counts the templates a cache's acquisitions take, made
-   or found. *)
+(* [taken] counts the templates a cache's acquisitions take, made or
+   found. *)
 fun ruleTemplate checkpoint cache
       ({weight, index} : clasetRules.tag, (is_elim, theorem)) =
   let
-    val _ = countConversion cache
+    val _ = countTaken cache
     val key = (weight, index, is_elim)
     val known =
       case Redblackmap.peek (!rule_templates, key) of
