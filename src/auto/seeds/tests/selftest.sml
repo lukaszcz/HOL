@@ -2089,3 +2089,77 @@ val _ =
               (seed_mini_s ==> seed_mini_q)``,
           ``(?b. seed_mini_r (b:'a) /\ seed_mini_q) <=>
               (seed_mini_s /\ seed_mini_q)``])
+
+(* The W5e audit of Set.thy, Fun.thy, Product_Type.thy and Option.thy
+   @ f7e02b7e: a declaration each seed above carries.  A classical one
+   reaches all three methods, a simp one AUTO's simplifier. *)
+val seed_audit_classical_goals : Abbrev.goal list =
+  [([], ``SING {seed_audit_x : 'a}``),
+   ([], ``INJ (seed_audit_f : 'a -> 'b) {} seed_audit_t``),
+   ([], ``(seed_audit_x =+ seed_audit_f seed_audit_x) seed_audit_f =
+          (seed_audit_f : 'a -> 'b)``),
+   ([], ``BIJ I (seed_audit_s : 'a set) seed_audit_s``),
+   ([], ``(seed_audit_f : 'a -> 'b) seed_audit_x = seed_audit_y ==>
+          BIJ seed_audit_f {seed_audit_x} {seed_audit_y}``),
+   ([], ``((seed_audit_a : 'a), (seed_audit_b : 'b)) IN seed_audit_r ==>
+          (seed_audit_g : 'a -> 'b -> 'c) seed_audit_a seed_audit_b IN
+            IMAGE (UNCURRY seed_audit_g) seed_audit_r``),
+   ([], ``((seed_audit_a : 'a), (seed_audit_b : 'b)) IN seed_audit_r ==>
+          ((seed_audit_f : 'a -> 'c) seed_audit_a,
+           (seed_audit_g : 'b -> 'd) seed_audit_b) IN
+            IMAGE (seed_audit_f ## seed_audit_g) seed_audit_r``),
+   ([], ``(seed_audit_c : 'c # 'd) IN
+            IMAGE ((seed_audit_f : 'a -> 'c) ## (seed_audit_g : 'b -> 'd))
+              seed_audit_r ==>
+          ?x y. seed_audit_c = (seed_audit_f x, seed_audit_g y) /\
+                (x, y) IN seed_audit_r``),
+   ([], ``OPTION_ALL seed_audit_p seed_audit_o ==>
+          seed_audit_o = SOME (seed_audit_x : 'a) ==>
+          seed_audit_p seed_audit_x``)]
+
+val seed_audit_simp_goals : Abbrev.goal list =
+  [([], ``POW (seed_audit_s : 'a set) = {seed_audit_t} <=>
+          seed_audit_s = {} /\ seed_audit_t = {}``),
+   ([], ``DISJOINT (seed_audit_c : 'a set) (seed_audit_a UNION seed_audit_b)
+          <=> DISJOINT seed_audit_c seed_audit_a /\
+              DISJOINT seed_audit_c seed_audit_b``),
+   ([], ``BIJ (seed_audit_f : 'a -> 'b) {seed_audit_x} {seed_audit_y} <=>
+          seed_audit_f seed_audit_x = seed_audit_y``),
+   ([], ``SWAP ((seed_audit_x : 'a), (seed_audit_y : 'b)) =
+          (seed_audit_y, seed_audit_x)``),
+   ([], ``((seed_audit_y : 'b), (seed_audit_x : 'a)) IN
+            IMAGE SWAP seed_audit_r <=> (seed_audit_x, seed_audit_y) IN
+            seed_audit_r``),
+   ([], ``INJ (SWAP : 'a # 'b -> 'b # 'a) seed_audit_s UNIV``),
+   ([], ``BIJ (SWAP : 'a # 'b -> 'b # 'a) UNIV UNIV``),
+   ([], ``DISJOINT ((seed_audit_c : 'a set) CROSS (seed_audit_a : 'b set))
+            (seed_audit_c CROSS seed_audit_b) <=>
+          seed_audit_c = {} \/ DISJOINT seed_audit_a seed_audit_b``),
+   ([], ``DISJOINT ((seed_audit_a : 'a set) CROSS (seed_audit_c : 'b set))
+            (seed_audit_b CROSS seed_audit_c) <=>
+          seed_audit_c = {} \/ DISJOINT seed_audit_a seed_audit_b``),
+   ([], ``OPTION_BIND (seed_audit_o : 'a option) SOME = seed_audit_o``),
+   ([], ``OPTION_BIND (OPTION_BIND (seed_audit_o : 'a option)
+            (seed_audit_f : 'a -> 'b option)) (seed_audit_g : 'b -> 'c option)
+          = OPTION_BIND seed_audit_o
+              (\y. OPTION_BIND (seed_audit_f y) seed_audit_g)``),
+   ([], ``FINITE univ(:'a option) <=> FINITE univ(:'a)``)]
+
+val _ =
+  check
+    ("each classical method uses the audited Set, Fun, Product_Type and \
+     \Option rules",
+     fn () =>
+       List.all
+         (fn tactic =>
+            List.all (closes_within 20 tactic) seed_audit_classical_goals)
+         [tableauLib.BLAST_TAC [], classicalLib.FAST_TAC [],
+          clasimpLib.AUTO_TAC []])
+
+val _ =
+  check
+    ("AUTO rewrites with the audited Set, Fun, Product_Type and Option \
+     \simp rules",
+     fn () =>
+       List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
+         seed_audit_simp_goals)

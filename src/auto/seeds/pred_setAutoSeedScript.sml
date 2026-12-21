@@ -583,3 +583,151 @@ Theorem RRANGE_E_AUTO[selim]:
 Proof
   REWRITE_TAC [relationTheory.IN_RRANGE] THEN METIS_TAC []
 QED
+
+(* src/HOL/Set.thy:1604 @ f7e02b7e.  [Pow_singleton_iff] is simp. *)
+Theorem POW_EQ_SING_AUTO[simp]:
+  !set item. POW set = {item} <=> set = {} /\ item = {}
+Proof
+  rw [pred_setTheory.EXTENSION, pred_setTheory.IN_POW, EQ_IMP_THM] >>
+  metis_tac [pred_setTheory.EMPTY_SUBSET, pred_setTheory.SUBSET_REFL,
+             pred_setTheory.SUBSET_EMPTY, pred_setTheory.MEMBER_NOT_EMPTY]
+QED
+
+(* src/HOL/Set.thy:1825 @ f7e02b7e.  [is_singletonI] is simp and
+   intro!; srw_ss's SING reads it already, the claset did not. *)
+Theorem SING_I_AUTO[sintro]:
+  !item. SING {item}
+Proof
+  REWRITE_TAC [pred_setTheory.SING]
+QED
+
+(* src/HOL/Set.thy:2003 @ f7e02b7e.  [disjnt_Un2] is simp. *)
+Theorem DISJOINT_UNION_RIGHT_AUTO[simp]:
+  !set left right.
+    DISJOINT set (left UNION right) <=>
+    DISJOINT set left /\ DISJOINT set right
+Proof
+  metis_tac [pred_setTheory.DISJOINT_UNION_BOTH]
+QED
+
+(* src/HOL/Fun.thy:208,485 @ f7e02b7e.  [bij_id] is simp and
+   [bij_betw_id] intro and simp; the identity on a set is a bijection of
+   it, which covers both. *)
+Theorem BIJ_I_AUTO[simp,intro]:
+  !set. BIJ I set set
+Proof
+  REWRITE_TAC [pred_setTheory.BIJ_I_SAME]
+QED
+
+(* src/HOL/Fun.thy:251 @ f7e02b7e.  [inj_on_empty] is iff. *)
+Theorem INJ_EMPTY_I_AUTO[sintro]:
+  !function target. INJ function {} target
+Proof
+  REWRITE_TAC [pred_setTheory.INJ_EMPTY]
+QED
+
+(* src/HOL/Fun.thy:364,367 @ f7e02b7e. *)
+Theorem BIJ_SING_AUTO[simp]:
+  !function item image. BIJ function {item} {image} <=> function item = image
+Proof
+  rw [pred_setTheory.BIJ_DEF, pred_setTheory.INJ_DEF,
+      pred_setTheory.SURJ_DEF] >> metis_tac []
+QED
+
+Theorem BIJ_SING_I_AUTO[intro]:
+  !function item image. function item = image ==>
+                        BIJ function {item} {image}
+Proof
+  rw [pred_setTheory.BIJ_DEF, pred_setTheory.INJ_DEF,
+      pred_setTheory.SURJ_DEF]
+QED
+
+(* src/HOL/Fun.thy:878 @ f7e02b7e.  [fun_upd_triv] is iff. *)
+Theorem UPDATE_TRIV_I_AUTO[sintro] = combinTheory.APPLY_UPDATE_ID
+
+(* src/HOL/Product_Type.thy:682 @ f7e02b7e.  [pair_imageI] is intro. *)
+Theorem IMAGE_UNCURRY_I_AUTO[intro]:
+  !function first second set.
+    (first, second) IN set ==>
+    function first second IN IMAGE (UNCURRY function) set
+Proof
+  rw [pred_setTheory.IN_IMAGE] >> qexists_tac `(first, second)` >>
+  rw [pairTheory.UNCURRY_DEF]
+QED
+
+(* src/HOL/Product_Type.thy:880,883 @ f7e02b7e.  [map_prod_imageI]
+   intro, [prod_fun_imageE] elim!. *)
+Theorem IMAGE_PAIR_MAP_I_AUTO[intro]:
+  !f g first second set.
+    (first, second) IN set ==> (f first, g second) IN IMAGE (f ## g) set
+Proof
+  rw [pred_setTheory.IN_IMAGE] >> qexists_tac `(first, second)` >>
+  rw [pairTheory.PAIR_MAP_THM]
+QED
+
+Theorem IMAGE_PAIR_MAP_E_AUTO[selim]:
+  !f g item set conclusion.
+    item IN IMAGE (f ## g) set ==>
+    (!first second. item = (f first, g second) ==>
+                    (first, second) IN set ==> conclusion) ==>
+    conclusion
+Proof
+  rw [pred_setTheory.IN_IMAGE, pairTheory.EXISTS_PROD] >>
+  metis_tac [pairTheory.PAIR_MAP_THM, pairTheory.pair_CASES]
+QED
+
+(* src/HOL/Product_Type.thy:976-988 @ f7e02b7e. *)
+Theorem PAIR_IN_IMAGE_SWAP_AUTO[simp]:
+  !first second set.
+    (first, second) IN IMAGE SWAP set <=> (second, first) IN set
+Proof
+  rw [pred_setTheory.IN_IMAGE, pairTheory.EXISTS_PROD,
+      pairTheory.SWAP_def] >> metis_tac []
+QED
+
+Theorem INJ_SWAP_AUTO[simp]:
+  !set. INJ SWAP set UNIV
+Proof
+  rw [pred_setTheory.INJ_DEF, pairTheory.SWAP_def, pairTheory.PAIR_FST_SND_EQ]
+  >> metis_tac []
+QED
+
+Theorem SURJ_SWAP_AUTO[simp]:
+  SURJ SWAP UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> metis_tac [pairTheory.SWAP_SWAP]
+QED
+
+Theorem BIJ_SWAP_AUTO[simp]:
+  BIJ SWAP UNIV UNIV
+Proof
+  rw [pred_setTheory.BIJ_DEF, INJ_SWAP_AUTO, SURJ_SWAP_AUTO]
+QED
+
+(* src/HOL/Product_Type.thy:1364,1367 @ f7e02b7e. *)
+Theorem DISJOINT_CROSS_LEFT_AUTO[simp]:
+  !common left right.
+    DISJOINT (common CROSS left) (common CROSS right) <=>
+    common = {} \/ DISJOINT left right
+Proof
+  rw [pred_setTheory.IN_DISJOINT, pred_setTheory.EXTENSION,
+      pairTheory.FORALL_PROD] >> metis_tac []
+QED
+
+Theorem DISJOINT_CROSS_RIGHT_AUTO[simp]:
+  !common left right.
+    DISJOINT (left CROSS common) (right CROSS common) <=>
+    common = {} \/ DISJOINT left right
+Proof
+  rw [pred_setTheory.IN_DISJOINT, pred_setTheory.EXTENSION,
+      pairTheory.FORALL_PROD] >> metis_tac []
+QED
+
+(* src/HOL/Option.thy:351 @ f7e02b7e.  [finite_option_UNIV] is simp. *)
+Theorem FINITE_UNIV_OPTION_AUTO[simp]:
+  FINITE univ(:'a option) <=> FINITE univ(:'a)
+Proof
+  `univ(:'a option) = NONE INSERT IMAGE SOME univ(:'a)`
+    by (rw [pred_setTheory.EXTENSION] >> Cases_on `x` >> rw []) >>
+  rw [pred_setTheory.INJECTIVE_IMAGE_FINITE]
+QED
