@@ -8,7 +8,9 @@ sig
       SkipCast | OrdinaryCast | RetainSpecializedCast
   val residual_int_of_num_range_thms :
     {classify : Term.term * Term.term * bool -> residual_cast_range,
-     has_universal : bool} -> (Term.term * Term.term) list -> Thm.thm list
+     opaque_image : Term.term * Term.term * (Term.term -> bool) -> bool,
+     has_universal : bool} -> (Term.term * Term.term) list ->
+    {facts : Thm.thm list, covers : Term.term * Term.term -> bool}
   val bag_count_rewrites : Thm.thm list
   val residual_image_rewrites : Thm.thm list
   (* Shared old helper values; initialization occurs once, not per producer. *)

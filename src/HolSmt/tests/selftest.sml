@@ -3315,6 +3315,112 @@ in
     end)
   val _ = block (fn () =>
     let
+      val arithmetic : goal =
+        (#1 mixed,
+         ``0i <= (g:int -> int) j +
+             &(smt_range_num (smt_range_int k + smt_range_int l))``)
+      val k_range = range_of ``smt_range_int (k:int)``
+      val l_range = range_of ``smt_range_int (l:int)``
+      val image =
+        ``smt_range_int k + smt_range_int l =
+            Num (&(smt_range_int k) + &(smt_range_int l))``
+      fun check simp_tac =
+        let
+          val ((asms,_),_) = SolverSpec.simplify simp_tac arithmetic
+          val ((original,_),_) = SolverSpec.simplify simp_tac
+            (k_range :: #1 arithmetic, #2 arithmetic)
+          val () =
+            if has asms universal andalso
+               not (has asms k_range orelse has asms l_range) andalso
+               has asms image andalso
+               has original (hd (#1 arithmetic)) andalso
+               not (has original l_range)
+            then ()
+            else die "Incorrect range facts from residual arithmetic"
+        in () end
+      val quantified : goal =
+        ([``!i:int. (g:int -> int) i =
+              &(smt_range_num (smt_range_int i + 1))``],
+         ``0i <= (g:int -> int) j``)
+      val ((asms,_),_) = SolverSpec.simplify
+        (SmtLib.SIMP_TAC true) quantified
+    in
+      check (SmtLib.SIMP_TAC true);
+      check (SmtLib.CVC_SIMP_TAC true);
+      if has asms universal andalso
+         not (has asms ``!i:int. 0i <= &(smt_range_int i)``)
+      then ()
+      else die "Quantified arithmetic range duplicated universal fact";
+      List.app (fn solver =>
+        (proves solver arithmetic;
+         proves solver (k_range :: #1 arithmetic, #2 arithmetic))) [z3, cvc];
+      proves z3 quantified
+    end)
+  val _ = block (fn () =>
+    if not (CVC.is_configured ()) then () else
+    let
+      val bag = ``BAG_IN (x:int) smt_range_bag_array``
+      val hidden = ``smt_range_num (smt_range_bag_array (x:int))``
+      val string_image = ``str_inj (if (i:int) < &^hidden then a else b)``
+      val float_image =
+        ``smtfp_intro (if (i:int) < &^hidden then a else b) : (4,3) smtfp``
+      val string_identity =
+        ``smtstr_concat ^string_image (SmtStr []) = ^string_image``
+      val float_identity =
+        ``smtfp_is_nan ^float_image ==> ~smtfp_is_infinite ^float_image``
+      fun prepare input = #1 (SolverSpec.simplify
+        (SmtLib.CVC_SIMP_TAC true) input)
+      fun hidden_range_absent asms =
+        not (has asms (range_of hidden) orelse has asms universal)
+      fun check_image goal =
+        let val prepared as (asms,_) = prepare ([bag], goal) in
+          if hidden_range_absent asms then
+            (ignore (CVC.goal_to_SmtLib_translation prepared))
+          else die "Range fact leaked from an opaque solver image"
+        end
+      val bound_string =
+        ``!i:int. str_inj (if i < &(smt_range_int i) then a else b) =
+                  (u:smtstr)``
+      val (string_asms,_) =
+        prepare ([bound_string], ``(y:int) < z``)
+      val (outside_asms,_) = prepare
+        ([bag], ``(j:int) < &(smt_range_int k) /\ ^string_identity``)
+      val finite_string =
+        ``!i:int. str_inj
+          (if FINITE (i INSERT s) /\
+              (j:int) < &(smt_range_int k) then a else b) = (u:smtstr)``
+      val finite_prepared as (finite_asms,_) = prepare
+        ([``FINITE (s:int -> bool)``, finite_string], ``(y:int) < z``)
+      val bound_float =
+        boolSyntax.mk_forall (``i:int``, ``smtfp_is_nan ^float_image``)
+      val float_prepared as (float_asms,_) =
+        prepare ([bag, bound_float], ``(y:int) < z``)
+      val strict = CVC.goal_to_SmtLib_translation
+      val dropping = Thread_Data.setmp
+        SmtLib.drop_untranslatable_assumptions (SOME true) strict
+    in
+      List.app check_image [string_identity, float_identity];
+      proves cvc ([bag], string_identity);
+      if has string_asms universal andalso
+         has outside_asms (range_of ``smt_range_int (k:int)``) andalso
+         hidden_range_absent outside_asms andalso
+         not (has finite_asms (range_of ``smt_range_int (k:int)``) orelse
+              has finite_asms universal)
+      then ignore (strict finite_prepared)
+      else die "Incorrect range across a string image boundary";
+      if hidden_range_absent float_asms then ()
+      else die "Range fact leaked from a bound float image";
+      ((ignore (strict float_prepared);
+        die "Expected strict bound float refusal")
+       handle HOL_ERR e =>
+         if String.isSubstring "non-atomic injected term depends on a bound"
+              (message_of e) then ()
+         else raise HOL_ERR e);
+      ignore (dropping float_prepared);
+      testutils.OK ()
+    end)
+  val _ = block (fn () =>
+    let
       open SmtLib_NumericStock
       val original = ``integer$int_of_num (smt_range_lambda (\i:int. i + 1))``
       val (cast, operand) = Term.dest_comb original
@@ -3322,11 +3428,11 @@ in
       val scoped = Term.mk_comb (cast, Term.mk_comb
         (head, Term.rename_bvar "range_scoped_binder" lambda))
       val ordinary = ``integer$int_of_num (smt_range_num n)``
-      val facts = residual_int_of_num_range_thms
+      val {facts,...} = residual_int_of_num_range_thms
         {classify=fn (_, tm, _) =>
            if Term.aconv tm operand then RetainSpecializedCast
            else OrdinaryCast,
-         has_universal=true}
+         opaque_image=fn _ => false, has_universal=true}
         [(original, scoped), (ordinary, ordinary)]
     in
       case facts of

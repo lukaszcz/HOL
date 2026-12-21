@@ -89,7 +89,8 @@ struct
   datatype residual_cast_range =
       SkipCast | OrdinaryCast | RetainSpecializedCast
 
-  fun residual_int_of_num_range_thms {classify,has_universal} roots =
+  fun residual_int_of_num_range_thms
+        {classify,opaque_image,has_universal} roots =
     let
       val ordinary = ref Term.empty_tmset
       val retained = ref Term.empty_tmset
@@ -133,6 +134,8 @@ struct
                     if numSyntax.is_numeral operand then ()
                     else (record_cast tm operand orig_operand;
                           visit (orig_operand, operand))
+                  else if opaque_image (operator, operand, captures_bound)
+                  then ()
                   else (visit (orig_operator, operator);
                         visit (orig_operand, operand))
                 end)
@@ -154,9 +157,43 @@ struct
         else HOLset.union (!ordinary, !retained)
       val ground = List.map (fn tm => Thm.SPEC tm range)
         (HOLset.listItems selected)
+      val facts =
+        if !needs_universal andalso not has_universal then range :: ground
+        else ground
+
+      (* Only the arithmetic pass's generated positivity theorems may be
+         omitted. It can generalize an instance over its enclosing binders. *)
+      fun covers (original, scoped) =
+        (has_universal orelse !needs_universal) andalso
+        let
+          val (bound, body) = boolSyntax.strip_forall scoped
+        in
+          intSyntax.is_leq body andalso
+          let val (left, cast) = intSyntax.dest_leq body in
+            Term.aconv left intSyntax.zero_tm andalso
+            intSyntax.is_injected cast andalso
+            let
+              val operand = intSyntax.dest_injected cast
+              val free = SmtReplayImport.free_variables_dag operand
+              val captured = List.exists
+                (fn v => HOLset.member (free, v)) bound
+            in
+              not (numSyntax.is_numeral operand) andalso
+              classify (cast, operand, captured) = OrdinaryCast andalso
+              (captured orelse
+               let
+                 val (_, orig_body) = boolSyntax.strip_forall original
+                 val orig_cast = #2 (intSyntax.dest_leq orig_body)
+                 val orig_operand = intSyntax.dest_injected orig_cast
+               in
+                 HOLset.member (!ordinary, orig_operand) andalso
+                 not (HOLset.member (!retained, orig_operand))
+               end)
+            end
+          end
+        end
     in
-      if !needs_universal andalso not has_universal then range :: ground
-      else ground
+      {facts=facts, covers=covers}
     end
 
   local
