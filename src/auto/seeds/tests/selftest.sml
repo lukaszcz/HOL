@@ -1003,6 +1003,86 @@ val _ =
        List.all (closes_within 20 (classicalLib.FAST_TAC []))
          paired_abstraction_goals)
 
+(* src/HOL/Set.thy:19 @ f7e02b7e.  None is a corpus entry.
+   [mem_Collect_eq] is [iff], so every method reads a membership in a
+   set former both ways: the plain former, the former of an expression
+   (under an image too) and the tupled former.  The tableau and the
+   classical engines have no simpset, and without the formers'
+   [set_former] readings each membership was an atom to them. *)
+val seed_former_goals : Abbrev.goal list =
+  [([], ``(seed_former_x : 'a) IN {y | seed_former_p y} ==>
+          seed_former_p seed_former_x``),
+   ([], ``seed_former_p seed_former_x ==>
+          (seed_former_x : 'a) IN {y | seed_former_p y}``),
+   ([], ``(seed_former_x : 'b) IN
+            IMAGE (seed_former_f : 'a -> 'b) {y | seed_former_p y} ==>
+          ?z. seed_former_p z /\ seed_former_x = seed_former_f z``),
+   ([], ``(?z. seed_former_p z /\ seed_former_x = seed_former_f z) ==>
+          (seed_former_x : 'b) IN
+            IMAGE (seed_former_f : 'a -> 'b) {y | seed_former_p y}``),
+   ([], ``(seed_former_x : 'b) IN
+            {(seed_former_f : 'a -> 'b) y | seed_former_p y} ==>
+          ?z. seed_former_p z /\ seed_former_x = seed_former_f z``),
+   ([], ``seed_former_p seed_former_z ==>
+          (seed_former_f : 'a -> 'b) seed_former_z IN
+            {seed_former_f y | seed_former_p y}``),
+   ([], ``(a, b) IN {(x, y) | (seed_former_q : 'a -> 'b -> bool) x y} ==>
+          seed_former_q a b``),
+   ([], ``(seed_former_q : 'a -> 'b -> bool) a b ==>
+          (a, b) IN {(x, y) | seed_former_q x y}``),
+   ([], ``(seed_former_v : 'c) IN
+            {(seed_former_g : 'a -> 'b -> 'c) x y | seed_former_q x y} ==>
+          ?a b. seed_former_q a b /\ seed_former_v = seed_former_g a b``),
+   ([], ``(?a b. seed_former_q a b /\
+                 (seed_former_v : 'c) = seed_former_g a b) ==>
+          seed_former_v IN
+            {(seed_former_g : 'a -> 'b -> 'c) x y | seed_former_q x y}``)]
+
+val _ =
+  check
+    ("each classical method reads a set former's membership",
+     fn () =>
+       List.all
+         (fn tactic => List.all (closes_within 20 tactic) seed_former_goals)
+         [tableauLib.BLAST_TAC [], classicalLib.FAST_TAC [],
+          clasimpLib.AUTO_TAC []])
+
+(* A supplied rule is read as the goal is: its premise below is the
+   membership the goal's hypothesis reads as. *)
+val seed_former_rule =
+  Tactical.prove
+    (``!n : num. n IN {m | m < 3} ==> n < 4``,
+     Tactical.THEN (bossLib.simp [], bossLib.DECIDE_TAC))
+
+val _ =
+  check
+    ("a supplied rule's premise in a set former meets the goal",
+     fn () =>
+       List.all
+         (fn tactic =>
+            closes_within 20 (tactic [seed_former_rule])
+              ([], ``(seed_former_n : num) < 3 ==> seed_former_n < 4``))
+         [tableauLib.BLAST_TAC, classicalLib.FAST_TAC])
+
+(* The safe methods read a membership in a former too: CLARIFY leaves
+   the predicate itself as the assumption. *)
+val _ =
+  check
+    ("CLARIFY reads a membership in a plain former",
+     fn () =>
+       case total
+              (fn goal =>
+                 Tactical.VALID (classicalLib.CLARIFY_TAC []) goal
+                   (Context.snapshot ()))
+              ([], ``(seed_former_x : 'a) IN {y | seed_former_p y} ==>
+                     seed_former_r seed_former_x``)
+       of
+           SOME ([(assumptions, _)], _) =>
+             List.exists
+               (aconv ``seed_former_p (seed_former_x : 'a) : bool``)
+               assumptions
+         | _ => false)
+
 (* A set former reached in the middle of a search is read the way the
    goal's own atoms are: [P x] among the hypotheses is the membership
    [x IN P], and so is the [P b] of the former once [x] is put for [b]. *)

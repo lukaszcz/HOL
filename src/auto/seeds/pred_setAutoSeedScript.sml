@@ -2,7 +2,7 @@ Theory pred_setAutoSeed
 Ancestors
   pred_set relation
 Libs
-  clasetLib clasimpLib
+  clasetLib clasimpLib clasetFormer
 
 val sintro_spec =
   {kind = clasetRules.Intro, safe = true, prio = NONE}
@@ -31,6 +31,44 @@ Theorem INJ_DEF_AUTO[simp]:
        function left = function right ==> left = right)
 Proof
   MATCH_ACCEPT_TAC pred_setTheory.INJ_DEF
+QED
+
+(* src/HOL/Set.thy:19 @ f7e02b7e.  [mem_Collect_eq] is [iff]: every
+   method reads a membership in a set former.  Isabelle has one former,
+   Collect, and writes [{f x | x. P x}] as [{y. EX x. y = f x & P x}];
+   HOL4's GSPEC carries the element and the condition as a pair, so the
+   one reading is three here, one per shape the parser builds: the
+   plain former [{x | P x}] reads as its predicate, the former of an
+   expression [{f x | P x}] as the existential Isabelle's spelling
+   states, and the tupled former [{f x y | P x y}], whose body is a
+   paired abstraction, as a former whose first component is fixed -- one
+   equation for every number of components.  The simplifier reads these
+   memberships through pred_set's SET_SPEC_CONV in srw_ss; the
+   [set_former] readings are for the classical engines and the tableau,
+   which have no simpset.  Declared as rules instead, the plain former's
+   introduction is one more safe [x IN ?V] introduction in every blast
+   step, which pushed set_theory_L18 past an instantiation-penalty
+   threshold. *)
+Theorem GSPEC_PREDICATE_AUTO[set_former]:
+  !predicate. {x | predicate x} = (\x. predicate x)
+Proof
+  SRW_TAC [] [pred_setTheory.EXTENSION]
+QED
+
+Theorem GSPEC_IMAGE_AUTO[set_former]:
+  !function predicate.
+    {function x | predicate x} =
+    (\value. ?x. value = function x /\ predicate x)
+Proof
+  SRW_TAC [] [pred_setTheory.EXTENSION] THEN METIS_TAC []
+QED
+
+Theorem GSPEC_UNCURRY_AUTO[set_former]:
+  !former. GSPEC (UNCURRY former) = (\value. ?x. value IN GSPEC (former x))
+Proof
+  SIMP_TAC bool_ss
+    [pred_setTheory.EXTENSION, pred_setTheory.GSPECIFICATION,
+     pred_setTheory.IN_ABS, pairTheory.EXISTS_PROD, pairTheory.UNCURRY_DEF]
 QED
 
 (* src/HOL/Set.thy:566-1088 @ f7e02b7e *)

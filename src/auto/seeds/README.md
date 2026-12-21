@@ -26,7 +26,9 @@ in which their theorem was first proved:
   and gives it to the `src/auto` tactics alone: for a reading Isabelle
   declares `simp del` that would loop in a plain `simp` against the
   definition it reads, such as a finite map's domain against
-  `FLOOKUP_DEF`.
+  `FLOOKUP_DEF`.  `[set_former]` gives the classical and tableau
+  tactics, which have no simpset, the reading of a set former, such
+  as the `GSPEC` formers' predicate and existential readings.
 - Contextual simplification uses `[simp]` rules with premises and the
   explicit `algebra_simps` and `field_simps` collections.  Assumptions
   discharge rewrite conditions; algebraic expansion and field rewrites
