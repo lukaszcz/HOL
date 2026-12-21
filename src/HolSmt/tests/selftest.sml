@@ -5540,6 +5540,14 @@ val _ = block (fn () =>
        ([``case (p:int#int) of (a,b) => (R:int -> int -> bool) a b``],
         ``let (a,b) = (p:int#int) in (R:int -> int -> bool) a b``),
        computed, parallel,
+       ([``let (a,b) = (p:int#int) and c = (x:int) in a+c < b``],
+        ``let (s,t) = (p:int#int) and u = (x:int) in s+u <= t``),
+       ([``let (a,b) = (p:int#int) and c = (x:int) in a+c < b``],
+        ``let u = (x:int) and (s,t) = (p:int#int) in s+u <= t``),
+       ([``let (a,b) = (p:int#int) in !i:int. (R:int -> int -> bool) a i``],
+        ``let (a,b) = (p:int#int) in (R:int -> int -> bool) a b``),
+       ([``let (a,(b,c)) = (x:int,q:int#int) in a+b < c``],
+        ``let (a,(b,c)) = (x:int,q:int#int) in a+b <= c``),
        ([``let (a,b) = (x:int,y:int)
            in !i:int. (R:int -> int -> bool) a i``],
         ``(R:int -> int -> bool) x y``)];
