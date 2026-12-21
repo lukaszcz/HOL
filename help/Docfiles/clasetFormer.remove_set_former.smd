@@ -10,7 +10,8 @@ clasetFormer.remove_set_former : string -> unit
 Removes a persistent `[set_former]` declaration by theorem name.
 
 The argument-free `[set_former]` theorem attribute declares an equation
-`former = reading` whose left side has a constant head. The classical
+`former = reading` whose left side has a constant head; any other
+theorem is dropped with a warning when declared. The classical
 and tableau tactics ([`classicalLib.FAST_TAC`](#classicalLib.FAST_TAC),
 [`classicalLib.SAFE_TAC`](#classicalLib.SAFE_TAC),
 [`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC) and the rest of their
@@ -40,9 +41,7 @@ nothing.
 
 ### Failure
 
-Fails if `name` contains more than one `.` and no `$`. A tactic of the
-families above fails when a declared equation's left side has no
-constant head.
+Fails if `name` contains more than one `.` and no `$`.
 
 ### Example
 

@@ -5,18 +5,36 @@ open Abbrev HolKernel boolSyntax
 
 val ERR = mk_HOL_ERR "clasetFormer"
 
+fun left_side theorem = lhs (snd (strip_forall (concl theorem)))
+
+fun head_constant theorem = #1 (strip_comb (left_side theorem))
+
+(* A declaration that is not an equation whose left side has a constant
+   head names no former the intake could look for.  It is dropped with a
+   warning where it is applied, at the declaration and at each reload of
+   the theory, as clasetLib drops an ill-formed persistent rule, so the
+   table holds only equations with a head. *)
+fun apply_former_delta (delta as ThmSetData.ADD (name, theorem)) table =
+      if (is_const (head_constant theorem) handle HOL_ERR _ => false)
+      then thmTable.apply_delta delta table
+      else
+        (HOL_WARNING "clasetFormer" "set_former"
+           ("Dropping ill-formed set_former declaration " ^
+            KernelSig.name_toString name ^
+            ": not an equation whose left side has a constant head");
+         table)
+  | apply_former_delta delta table = thmTable.apply_delta delta table
+
 val set_former_data =
   thmTable.register
     {settype = "set_former", initial_value = Symtab.empty,
-     apply_delta = thmTable.apply_delta,
-     apply_to_global = thmTable.apply_delta}
+     apply_delta = apply_former_delta,
+     apply_to_global = apply_former_delta}
 
 fun remove_set_former name =
   thmTable.remove
-    {data = set_former_data, apply_to_global = thmTable.apply_delta,
+    {data = set_former_data, apply_to_global = apply_former_delta,
      error = ERR "remove_set_former"} name
-
-fun left_side theorem = lhs (snd (strip_forall (concl theorem)))
 
 (* An equation is more specific than another when the other rewrites its
    left side and it does not rewrite the other's: the plain former
@@ -38,16 +56,6 @@ fun specific_first [] = []
       in
         first :: specific_first rest
       end
-
-fun head_constant theorem =
-  let val head = #1 (strip_comb (left_side theorem))
-  in
-    if is_const head then head
-    else
-      raise ERR "set_former"
-        ("the left side of " ^ Parse.thm_to_string theorem ^
-         " has no constant head")
-  end
 
 datatype scope = Everywhere | AtMemberships
 

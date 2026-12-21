@@ -4,7 +4,8 @@ sig
   include Abbrev
 
   (* [set_former] declares an equation [former = reading] whose left side
-     has a constant head.  The classical engines and the tableau have no
+     has a constant head; any other theorem is dropped with a warning
+     when declared.  The classical engines and the tableau have no
      simpset, so a membership in a set former is an atom to them unless a
      rule names the former; a theory gives them the former's reading
      instead, once for every engine.  Where a former is read depends on

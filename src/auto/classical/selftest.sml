@@ -7902,6 +7902,38 @@ val _ =
          Portable.finally (fn () => Context.restore saved) run ()
        end)
 
+(* A [set_former] equation whose left side has no constant head names no
+   former the intake could look for; the declaration is dropped with a
+   warning, and the engines go on with the readings they have. *)
+val cf_variable_head =
+  Tactical.prove
+    (``!p : 'a -> bool. p = \x. p x``,
+     Rewrite.REWRITE_TAC [boolTheory.ETA_AX])
+
+val _ =
+  test
+    ("an ill-formed set former declaration is dropped when declared",
+     fn () =>
+       let
+         val saved = Context.snapshot ()
+         fun run () =
+           let
+             val _ = boolLib.save_thm ("cf_general[set_former]", cf_former_def)
+             val _ =
+               boolLib.save_thm
+                 ("cf_variable_head[set_former]", cf_variable_head)
+           in
+             (case total
+                     (Tactical.VALID (classicalLib.FAST_TAC []))
+                     ([], ``(x : 'a) IN cf_former p q ==> p x``)
+              of
+                  SOME ([], _) => true
+                | _ => false)
+           end
+       in
+         Portable.finally (fn () => Context.restore saved) run ()
+       end)
+
 (* A depth-first search follows its first alternative wherever it leads.
    Each goal below has an alternative that never ends without growing --
    every step assumes one more fact -- and a short proof beside it; the
