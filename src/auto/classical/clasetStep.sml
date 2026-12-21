@@ -1746,9 +1746,12 @@ fun unifying_contradiction_results (node, pos) =
    ground and closed on sight -- by an assumption, by reflexivity or by a
    contradiction among its assumptions -- is offered first: what remains
    after it is what every other instance leaves too, so taking it first
-   loses no proof.  The others keep the order offered, oldest assumption
-   first.  A goal with one closing instance, or with no unknown another
-   goal carries, keeps the order offered. *)
+   loses no proof.  The others come by how many of those goals'
+   conclusions name the instance -- an instance no conclusion names, a
+   term only an assumption of its own speaks of, last -- and otherwise in
+   the order offered, oldest assumption first.  A goal with one closing
+   instance, or with no unknown another goal carries, keeps the order
+   offered. *)
 fun goal_driven results (node, pos) =
   seq.delay
     (fn () =>
@@ -1773,35 +1776,56 @@ fun goal_driven results (node, pos) =
           case seq.cases sequence of
               NONE => []
             | SOME (direct, rest) => direct :: all rest
-        fun settles direct =
+        (* Whether the instance settles every other goal, and how many of
+           their conclusions name it. *)
+        fun outlook direct =
           let
             val store = direct_store direct
-            fun closed (asl', w') =
+            val instances =
+              List.filter (not o clasetMeta.is_meta)
+                (map (normalize_term store) unknowns)
+            fun look ((asl', w'), (settles, naming)) =
               let
                 val asl'' = map (normalize_term store) asl'
                 val w'' = normalize_term store w'
                 val terms = w'' :: asl''
                 fun assumed term = List.exists (aconv term) asl''
+                val closed =
+                  List.null (clasetGoal.marked_terms terms) andalso
+                  List.null (clasetGoal.marked_types terms) andalso
+                  (aconv w'' T orelse
+                   (is_eq w'' andalso aconv (lhs w'') (rhs w'')) orelse
+                   assumed w'' orelse assumed F orelse
+                   List.exists
+                     (fn asm => is_neg asm andalso assumed (dest_neg asm))
+                     asl'')
               in
-                List.null (clasetGoal.marked_terms terms) andalso
-                List.null (clasetGoal.marked_types terms) andalso
-                (aconv w'' T orelse
-                 (is_eq w'' andalso aconv (lhs w'') (rhs w'')) orelse
-                 assumed w'' orelse assumed F orelse
-                 List.exists
-                   (fn asm => is_neg asm andalso assumed (dest_neg asm))
-                   asl'')
+                (settles andalso closed,
+                 if List.exists (fn instance => free_in instance w'')
+                      instances
+                 then naming + 1
+                 else naming)
               end
           in
-            List.all closed others
+            List.foldl look (true, 0) others
           end
+        fun earlier (((settles, naming), index), _)
+                    (((settles', naming'), index'), _) =
+          (settles andalso not settles') orelse
+          (settles = settles' andalso
+           (naming > naming' orelse (naming = naming' andalso index < index')))
       in
         if List.null others then offered
         else
           case all offered of
               (candidates as _ :: _ :: _) =>
-                let val (first, rest) = List.partition settles candidates
-                in seq.fromList (first @ rest) end
+                seq.fromList
+                  (map #2
+                     (Lib.sort earlier
+                        (Lib.mapi
+                           (fn index => fn direct =>
+                             ((outlook direct, index), direct))
+                           candidates)))
             | candidates => seq.fromList candidates
       end)
 
