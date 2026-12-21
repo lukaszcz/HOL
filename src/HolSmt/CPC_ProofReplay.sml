@@ -24351,20 +24351,19 @@ local
           val instance = select tm
           val (premises, _) = boolSyntax.strip_imp (Thm.concl instance)
         in Drule.LIST_MP (List.map prove_finite premises) instance end
-      fun proved_atom tm =
-        if is_finiteness tm then
+      fun proved_atom accepts tm =
+        if accepts tm then
           Drule.EQT_INTRO (prove_finite tm)
           handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
         else raise Conv.UNCHANGED
       (* Try the original atom first, as the emitter does. Rewriting an
          operand first can hide the exact context fact that proves it. *)
-      val canon = Conv.THENC
-        (Conv.TOP_SWEEP_CONV proved_atom, SmtReplayCanon.cpc_canon_conv)
     in
-      fn tm =>
+      fn accepts => fn tm =>
         (SmtResource.check_nodes "finite_image_canon"
            SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes tm;
-         canon tm)
+         Conv.THENC (Conv.TOP_SWEEP_CONV (proved_atom accepts),
+           SmtReplayCanon.cpc_canon_conv) tm)
     end
 
   (* cvc5's preprocessing can expose canonical arithmetic spellings, record
@@ -24441,21 +24440,36 @@ local
           profile_event "CPC(canon:assumption-interface)";
           theorem
         end
-      (* The solver can echo an opaque image with a proved finiteness atom
-         replaced by T. Rewrite only proved atoms, including any copies
-         outside the image in the same assumption. *)
-      val finite_canon = Susp.delay (fn () => finite_image_canon asl)
-      val finite_image_context = index_context (fn assumption =>
-        if has_finite_image assumption then
-          Conv.CONV_RULE (Susp.force finite_canon) (Thm.ASSUME assumption)
-        else raise ERR "remove_extra_hyps" "no finiteness in an opaque image")
+      (* cvc5 chooses native set and bag encodings independently. Try each
+         possible choice that can replace a finiteness atom. *)
+      val finite_image_matches = Susp.delay (fn () =>
+        let
+          val canon = finite_image_canon asl
+          fun match accepts =
+            let
+              val conv = canon accepts
+              val lookup = index_context (fn assumption =>
+                if has_finite_image assumption then
+                  Conv.CONV_RULE conv (Thm.ASSUME assumption)
+                else raise ERR "remove_extra_hyps"
+                  "no finiteness in an opaque image")
+            in fn hyp => lookup (conv hyp) end
+        in
+          (match is_finiteness, match pred_setSyntax.is_finite,
+           match is_finite_bag)
+        end)
       val context_has_finite_image = Susp.delay (fn () =>
         List.exists has_finite_image context)
       fun prove_finite_image hyp =
         SmtResource.within_cpu_time SmtResource.max_hypothesis_entailment_time
           (fn () =>
             if Susp.force context_has_finite_image then
-              finite_image_context ((Susp.force finite_canon) hyp)
+              let val (both, sets, bags) = Susp.force finite_image_matches
+              in
+                SmtResource.or_else (fn () => both hyp)
+                  (fn () => SmtResource.or_else
+                    (fn () => sets hyp) (fn () => bags hyp))
+              end
             else raise ERR "remove_extra_hyps" "no finiteness in an opaque image")
           ()
         handle Timeout.TIMEOUT _ =>

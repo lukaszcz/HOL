@@ -4478,6 +4478,24 @@ val _ = block (fn () =>
              str_inj (if FINITE (k INSERT
                                     (if FINITE (r : int -> bool) then s else t))
                       then a else b)``),
+         ("native bag inside an array-set finiteness test",
+          [``FINITE ((f : bool -> int -> bool) (FINITE_BAG (m : int -> num)))``,
+           finite_bag],
+          ``smtstr_concat
+             (str_inj ((h : bool -> string)
+               (FINITE ((f : bool -> int -> bool)
+                 (FINITE_BAG (m : int -> num))))))
+             (SmtStr []) =
+             str_inj (h (FINITE (f (FINITE_BAG m))))``),
+         ("native set inside an array-bag finiteness test",
+          [``FINITE_BAG ((f : bool -> int -> num) (FINITE (s : int -> bool)))``,
+           finite],
+          ``smtstr_concat
+             (str_inj ((h : bool -> string)
+               (FINITE_BAG ((f : bool -> int -> num)
+                 (FINITE (s : int -> bool))))))
+             (SmtStr []) =
+             str_inj (h (FINITE_BAG (f (FINITE s))))``),
          ("symbolic string condition", [],
           ``smtstr_concat (str_inj (if p then a else b)) (SmtStr []) =
             str_inj (if p then a else b)``)]
