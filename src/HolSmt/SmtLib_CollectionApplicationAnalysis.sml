@@ -11,10 +11,31 @@ struct
      dest_comb : 'term -> 'term * 'term,
      is_abstraction : 'term -> bool,
      dest_abs : 'term -> 'term * 'term,
-     free_variables : 'term -> 'term list}
+     dest_cond : 'term -> ('term * 'term * 'term) option}
 
   fun member (operations : 'term operations) term terms =
     List.exists (fn saved => (#same operations) (term,saved)) terms
+
+  (* A conditional's guard selects a producer but cannot supply its value.
+     Keep other dependencies, including those in applied arguments and
+     abstraction bodies, with their lexical scopes. *)
+  fun producer_variables (operations : 'term operations) term =
+    let
+      fun visit bound current variables =
+        if (#is_variable operations) current then
+          if member operations current bound orelse
+             member operations current variables then variables
+          else current :: variables
+        else if (#is_abstraction operations) current then
+          let val (variable,body) = (#dest_abs operations) current
+          in visit (variable :: bound) body variables end
+        else case Lib.total (#dest_comb operations) current of
+          SOME (function, argument) =>
+            (case (#dest_cond operations) current of
+               SOME (_,yes,no) => visit bound no (visit bound yes variables)
+             | NONE => visit bound argument (visit bound function variables))
+        | NONE => variables
+    in visit [] term [] end
 
   fun ordinary_symbol_application (operations : 'term operations) function =
     let val (head,applied) = (#strip_comb operations) function
@@ -49,7 +70,7 @@ struct
           List.mapPartial (fn variable =>
             Option.map (fn index => (variable,index,argument))
               (collection_parameter_index operations function argument
-                variable)) ((#free_variables operations) function)
+                variable)) (producer_variables operations function)
         else []
     | NONE => []
 
@@ -114,7 +135,7 @@ struct
               member operations variable bound andalso
               strict_result_type ((#type_of operations) term)
                 ((#type_of operations) variable))
-              ((#free_variables operations) function)
+              (producer_variables operations function)
         | NONE => false
       fun marked_application_prefix marked term =
         case Lib.total (#dest_comb operations) term of

@@ -15,7 +15,7 @@ sig
      dest_comb : 'term -> 'term * 'term,
      is_abstraction : 'term -> bool,
      dest_abs : 'term -> 'term * 'term,
-     free_variables : 'term -> 'term list}
+     dest_cond : 'term -> ('term * 'term * 'term) option}
   val computed_applications_with : 'term operations -> ('term -> bool) ->
     'term list -> ('term * int * 'term) list
   val has_mixed_argument_with : 'term operations -> ('key * 'key -> order) ->

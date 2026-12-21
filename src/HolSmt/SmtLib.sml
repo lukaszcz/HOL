@@ -5880,7 +5880,7 @@ local
                 [element, accumulator] (carrier_list_mk_abs (rest, body))
           | _ =>
               translate (acc, (bounds, function))
-        fun cvc5_sequence name names =
+        fun shared_sequence name names =
           case names of
             first :: _ =>
               let
@@ -5906,14 +5906,41 @@ local
                 | _ => sort_error ("unsupported sequence operator " ^ name)
               end
           | [] => sort_error "missing sequence operand"
+        (* Z3 sequence operators can return sorts (such as the Unicode
+           element of String) which have no standalone HOL type declaration. *)
+        fun z3_sequence name names =
+          let
+            fun result sort = rendered sort name names
+            fun callback_range (Sort ("Array",[_,range])) = range
+              | callback_range (Sort ("->",[_,range])) = range
+              | callback_range sort = sort
+          in
+            case (name,names) of
+              ("seq.nth",first :: _) =>
+                if sort_of first = Sort ("String",[]) then
+                  result (Sort ("Unicode",[]))
+                else shared_sequence name names
+            | ("seq.map",function :: _) =>
+                result (Sort ("Seq",[callback_range (sort_of function)]))
+            | ("seq.mapi",function :: _) =>
+                result (Sort ("Seq",[callback_range (callback_range
+                  (sort_of function))]))
+            | ("seq.foldl",_ :: initial :: _) => result (sort_of initial)
+            | ("seq.foldli",_ :: _ :: initial :: _) => result (sort_of initial)
+            | ("seq.last_indexof",_) => result int_sort
+            | ("seq.to.re",first :: _) => result (Sort ("RegEx",[sort_of first]))
+            | ("seq.in.re",_) => result bool_sort
+            | ("str.replace_all",first :: _) => result (sort_of first)
+            | ("str.replace_re",first :: _) => result (sort_of first)
+            | ("str.replace_re_all",first :: _) => result (sort_of first)
+            | _ => shared_sequence name names
+          end
         fun emit name args =
           let
             val (acc, (decls, names)) = translate_args args
             val result = if cvc5_collections () then
-                cvc5_sequence name names
-              else rendered
-                (if name = "seq.len" then int_sort else static_result acc tm)
-                name names
+                shared_sequence name names
+              else z3_sequence name names
           in (acc, (decls, result)) end
         (* Z3's indexed operators expect a multi-domain array. HOL callbacks
            can be curried values, so eta-expand whichever arguments do not
@@ -5942,7 +5969,9 @@ local
                   translate_args_from acc rest
               in
                 (acc, (function_decls @ rest_decls,
-                  rendered (static_result acc tm) name (function_name :: rest_names)))
+                  (if cvc5_collections () then
+                    rendered (static_result acc tm) name (function_name :: rest_names)
+                  else z3_sequence name (function_name :: rest_names))))
               end
           | [] => raise ERR "native_sequence_builtin" "missing callback"
         fun emit_foldl args =
@@ -5956,7 +5985,9 @@ local
                 val _ = check_static_arguments acc args (function_name :: rest_names)
               in
                 (acc, (function_decls @ rest_decls,
-                  rendered (static_result acc tm) "seq.foldl" (function_name :: rest_names)))
+                  (if cvc5_collections () then
+                    rendered (static_result acc tm) "seq.foldl" (function_name :: rest_names)
+                  else z3_sequence "seq.foldl" (function_name :: rest_names))))
               end
           | [] => raise ERR "native_sequence_builtin" "wrong FOLDL arity"
         fun emit_extract (sequence, index, size) =
@@ -7726,7 +7757,7 @@ local
        dest_comb = Term.dest_comb,
        is_abstraction = Term.is_abs,
        dest_abs = Term.dest_abs,
-       free_variables = Term.free_vars}
+       dest_cond = Lib.total boolSyntax.dest_cond}
     fun computed_applications marked =
       if Redblackset.isEmpty marked then []
       else SmtLib_CollectionApplicationAnalysis.computed_applications_with

@@ -5058,6 +5058,55 @@ val _ = block (fn () =>
           SolverSpec.UNSAT NONE => testutils.OK ()
         | _ => die "expected unsat cvc5 query"
       end
+    val result_context = [guard,
+      ``BAG_IN (x:int) ((p:int -> int -> num) j)``,
+      ``BAG_IN (x:int) ((q:int -> int -> num) j)``]
+    val argument_context = [guard, member,
+      ``(p:(int -> num) -> bool) b``, ``(q:(int -> num) -> bool) b``]
+    val _ = List.app (fn (label, context, premise) =>
+      List.app (fn (mode, trans) => run_test (fn () =>
+        let val asms = context @ [premise]
+        in checked (label ^ mode) trans (asms, goal) asms [guard] end))
+        [(" strict", raw_proof), (" permissive", drop_proof)])
+      [("Bound variable only in collection-result guard", result_context,
+        ``!h:int -> int -> num.
+           BAG_IN (x:int) ((if h i y = n then p else q) (j:int))``),
+       ("Nested conditional collection-result guard", result_context,
+        ``!h:int -> int -> num.
+           BAG_IN (x:int) ((if h i y = n then (if r then p else q)
+                            else p) (j:int))``),
+       ("Bound variable only in collection-argument guard", argument_context,
+        ``!h:(int -> num) -> bool. (if h u then p else q) (b:int -> num)``),
+       ("Bound variable only in lambda bag-insertion guard", [guard, member],
+        ``!h:int -> int -> num. BAG_IN (x:int)
+           ((\i:int. BAG_INSERT (if h i i = n then i else 0) b) (j:int))``)]
+    val _ = List.app (fn (label, context, premise) => run_test (fn () =>
+      let
+        val reason = "higher-order cvc5 functions over Sets or Bags"
+        val input = (context @ [premise], goal)
+        val _ = reject (label ^ " strict", reason, raw, input)
+        val _ = reject (label ^ " conclusion", reason, drop, (context, premise))
+      in checked (label ^ " dropped") drop_proof input context [guard] end))
+      [("Bound collection result branch", result_context,
+        ``!h:int -> int -> num. BAG_IN (x:int)
+           ((if r then h else p) (j:int))``),
+       ("Bound collection argument branch", argument_context,
+        ``!h:(int -> num) -> bool. (if r then h else p) (b:int -> num)``),
+       ("Bound collection argument inside guard", argument_context,
+        ``!h:(int -> num) -> bool. (if h (b:int -> num) then p else q) b``)]
+    val _ = run_test (fn () =>
+      let
+        val context = [guard, member]
+        val premise = ``!h:(int -> num) -> num.
+          ((\a:int -> num. if h a = 0 then 1:num else 0) b) = n``
+        val input = (context @ [premise], goal)
+        val reason = "SMT sort mismatch"
+        val _ = reject ("Marked argument through lambda guard strict",
+          reason, raw, input)
+        val _ = reject ("Marked argument through lambda guard conclusion",
+          reason, drop, (context, premise))
+      in checked "Marked argument through lambda guard dropped"
+        drop_proof input context [guard] end)
     val array_context = [finite_set, ``FINITE (t:int -> bool)``,
       ``BAG_IN (x:int) (\k:int. if FINITE (s:int -> bool) then 1:num else 0)``,
       guard]
@@ -5575,6 +5624,49 @@ val _ = block (fn () =>
        ("Native bag literal in constructor field", native,
         ``(P:((int -> num) # int) -> bool)
           ((\k:int. if k = 1 then 2:num else 0),1i)``)]
+  end)
+
+val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  let
+    val guard = ``(i:int) < j``
+    val goal = ``(i:int) <= j``
+    fun check (label, premises, fragments) =
+      let
+        val _ = testutils.tprint label
+        val asms = premises @ [guard]
+        val input = (asms, goal)
+        val (translation, query) = Z3.goal_to_SmtLib_translation_for_version
+          (SOME "4.15.3") input
+        val (sent, conclusion) = SmtLib.sent_goal translation input
+        val solver = Z3.mk_Z3_fun label (fn _ => ((), query))
+          " -smt2 -file:" (Lib.K Z3.is_sat_file)
+        val _ = if ListPair.allEq (fn (a,b) => Term.identical a b) (sent, asms) andalso
+          conclusion ~~ goal andalso List.all (fn fragment =>
+            String.isSubstring fragment (String.concat query)) fragments
+          then () else die (String.concat query)
+        val _ = case solver input of SolverSpec.UNSAT NONE => ()
+          | _ => die "expected unsat Z3 query"
+        val thm = Tactical.TAC_PROOF (input, HolSmtLib.Z3_TAC)
+      in
+        if Thm.concl thm ~~ goal andalso HOLset.equal
+          (Thm.hypset thm, HOLset.addList (Term.empty_tmset, asms))
+        then (check_oracle_tags label thm; testutils.OK ())
+        else die (Hol_pp.thm_to_string thm)
+      end
+    val {assertions,...} = parse_script
+      {dict_logic=NONE,solver=SOME "Z3",elaborate_datatypes=false}
+      "(set-logic ALL)(declare-const s String)(declare-const t String)\
+      \(assert (= (seq.nth s 0) (seq.nth t 0)))"
+    val _ = run_test (fn () => check ("Z3 String nth with native sequence",
+      ``APPEND (a:int list) b = c`` :: assertions, ["seq.nth","seq.++"]))
+  in
+    check ("Z3 mapping and folding sequence sorts",
+      [``MAP (\v:int. v+1) (a:int list) = m``,
+       ``FOLDL (\k:int. \v:int. k+v) (0:int) a = z``,
+       ``smt_seq_mapi (\i:int. \v:int. i+v) 0 a = m``,
+       ``smt_seq_foldli (\i:int. \k:int. \v:int. k+v+i) 0 0 a = z``],
+      ["seq.map","seq.foldl","seq.mapi","seq.foldli"])
   end)
 
 val () =
