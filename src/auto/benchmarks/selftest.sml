@@ -1531,6 +1531,50 @@ val _ =
          not (class_goal_solves "src/HOL/Set.thy:100" "by simp" goal)
        end)
 
+(* A class fact is handed to a goal as its instance at the goal's sort,
+   and the instance, not the fact as stated, is what can state the
+   goal: stated as [Min_le] at a linorder, a goal is measured without
+   the instance, while the goal above, which is not the rule, keeps
+   it.  Neither goal is a corpus entry. *)
+val _ =
+  check
+    ("a class fact's instance that states the goal is withheld there",
+     fn () =>
+       let
+         val fact =
+           valOf
+             (List.find
+                (fn {name, ...} : benchLib.named_thm =>
+                   name = "parityTranslation$source_Min_le")
+                (List.mapPartial
+                   (fn benchLib.RewriteAdd named => SOME named
+                     | _ => NONE)
+                   benchAmbient.arguments))
+         fun offered goal =
+           let val instances = benchLib.class_instances goal fact
+           in
+             not (null instances) andalso
+             List.all
+               (fn instance =>
+                  benchLib.permitted_for goal (benchLib.RewriteAdd instance))
+               instances
+           end
+       in
+         not
+           (offered
+              ``!le items (item : 'a).
+                  relation$WeakLinearOrder le ==> FINITE items ==>
+                  item IN items ==>
+                  le (parityTranslation$source_minimum le items) item``)
+         andalso
+         offered
+           ``!le items (item : 'a) other.
+               relation$WeakLinearOrder le ==> FINITE items ==>
+               item IN items ==> other IN items ==>
+               le (parityTranslation$source_minimum le items) item /\
+               le (parityTranslation$source_minimum le items) other``
+       end)
+
 (* Isabelle's [strict_sorted] is its parser's abbreviation of
    [sorted_wrt (<)], so [strict_sorted_list_of_set] (List.thy:6788) is
    a [sorted_wrt] statement, and the ambient set reads it through the

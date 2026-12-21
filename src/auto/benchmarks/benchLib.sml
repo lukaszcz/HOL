@@ -866,6 +866,13 @@ val ambient_citations :
 val crossing_citations :
     (term * comparison_statement) Symtab.table ref = ref Symtab.empty
 
+(* And for a class fact's instances at a goal's sort, which the goal's
+   every run hands the guard again: each is registered when
+   [class_instances] makes it, beside the other instances of the same
+   fact. *)
+val class_instance_citations :
+    (term * comparison_statement) list Symtab.table ref = ref Symtab.empty
+
 (* What is derived from the ambient rows, one table for each kind of
    derivation; see [derived_once]. *)
 val rewrite_firings : (thm * method_arg list) list Symtab.table ref =
@@ -895,13 +902,22 @@ fun argument_is_goal goal ({name, theorem} : named_thm) =
             then SOME citation
             else NONE
         | NONE => NONE
+    val statement = Thm.concl theorem
+    fun instance () =
+      Option.map #2
+        (List.find
+           (fn (made, _) => Portable.pointer_eq (made, statement))
+           (Symtab.lookup_list (!class_instance_citations) name))
   in
     case registered ambient_citations of
         SOME citation => compare_with_goal goal citation
       | NONE =>
           (case registered crossing_citations of
                SOME citation => compare_with_goal goal citation
-             | NONE => theorem_is_goal goal theorem)
+             | NONE =>
+                 (case instance () of
+                      SOME citation => compare_with_goal goal citation
+                    | NONE => theorem_is_goal goal theorem))
   end
 
 (* A direct analogue is excluded by theorem shape as well as by its
@@ -2451,11 +2467,18 @@ fun class_instances goal (entry as {name, theorem} : named_thm) =
         if Term.same_const (class_of theorem)
              (#1 (boolSyntax.strip_comb premise))
         then
-          SOME {name = name,
-                theorem =
-                  Conv.BETA_RULE
-                    (Drule.UNDISCH
-                       (Drule.ISPEC (Term.rand premise) theorem))}
+          let
+            val instance =
+              Conv.BETA_RULE
+                (Drule.UNDISCH (Drule.ISPEC (Term.rand premise) theorem))
+            val statement = Thm.concl instance
+          in
+            class_instance_citations :=
+              Symtab.cons_list
+                (name, (statement, memoized_citation statement))
+                (!class_instance_citations);
+            SOME {name = name, theorem = instance}
+          end
         else NONE)
       (fixed_class_premises goal)
   else [entry]
