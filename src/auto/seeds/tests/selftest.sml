@@ -2252,3 +2252,139 @@ val _ =
      fn () =>
        List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
          seed_audit_list_simp_goals)
+
+(* The same audit of Map.thy's declarations, read as finite maps. *)
+val seed_audit_map_classical_goals : Abbrev.goal list =
+  [([], ``INJ (FLOOKUP (FUNION (seed_audit_n : 'a |-> 'b) seed_audit_m))
+            (FDOM seed_audit_n) UNIV <=>
+          INJ (FLOOKUP seed_audit_n) (FDOM seed_audit_n) UNIV``)]
+
+val seed_audit_map_simp_goals : Abbrev.goal list =
+  [([], ``(seed_audit_x : 'a) NOTIN seed_audit_s ==>
+          IMAGE ((seed_audit_x =+ SOME (seed_audit_y : 'b)) seed_audit_f)
+            seed_audit_s = IMAGE seed_audit_f seed_audit_s``),
+   ([], ``(alist_to_fmap (seed_audit_l : ('a # 'b) list) = FEMPTY) <=>
+          (seed_audit_l = [])``),
+   ([], ``(FEMPTY = alist_to_fmap (seed_audit_l : ('a # 'b) list)) <=>
+          (seed_audit_l = [])``),
+   ([], ``LENGTH (seed_audit_l : 'a list) = LENGTH (seed_audit_r : 'b list)
+          ==> (ALOOKUP (ZIP (seed_audit_l, seed_audit_r)) seed_audit_x = NONE
+               <=> ~MEM seed_audit_x seed_audit_l)``),
+   ([], ``FLOOKUP (seed_audit_n : 'a |-> 'b) seed_audit_x = NONE ==>
+          FLOOKUP ((seed_audit_m : 'b |-> 'c) f_o_f seed_audit_n)
+            seed_audit_x = NONE``),
+   ([], ``FLOOKUP (seed_audit_n : 'a |-> 'b) seed_audit_x =
+            SOME seed_audit_y ==>
+          FLOOKUP ((seed_audit_m : 'b |-> 'c) f_o_f seed_audit_n)
+            seed_audit_x = FLOOKUP seed_audit_m seed_audit_y``),
+   ([], ``FUNION (FUNION (seed_audit_m : 'a |-> 'b) seed_audit_n) seed_audit_p
+          = FUNION seed_audit_m (FUNION seed_audit_n seed_audit_p)``),
+   ([], ``FUNION ((seed_audit_n : 'a |-> 'b) |+ (seed_audit_x, seed_audit_y))
+            seed_audit_m =
+          FUNION seed_audit_n seed_audit_m |+ (seed_audit_x, seed_audit_y)``),
+   ([], ``FUNION ((seed_audit_n : 'a |-> 'b) |++ seed_audit_l) seed_audit_m =
+          FUNION seed_audit_n seed_audit_m |++ seed_audit_l``),
+   ([], ``DRESTRICT (seed_audit_m : 'a |-> 'b) {} = FEMPTY``),
+   ([], ``(seed_audit_x : 'a) IN seed_audit_s ==>
+          FLOOKUP (DRESTRICT (seed_audit_m : 'a |-> 'b) seed_audit_s)
+            seed_audit_x = FLOOKUP seed_audit_m seed_audit_x``),
+   ([], ``(seed_audit_x : 'a) NOTIN seed_audit_s ==>
+          FLOOKUP (DRESTRICT (seed_audit_m : 'a |-> 'b) seed_audit_s)
+            seed_audit_x = NONE``),
+   ([], ``FDOM (DRESTRICT (seed_audit_m : 'a |-> 'b) seed_audit_s) =
+          FDOM seed_audit_m INTER seed_audit_s``),
+   ([], ``DRESTRICT (seed_audit_m : 'a |-> 'b) seed_audit_s \\ seed_audit_x =
+          if seed_audit_x IN seed_audit_s
+          then DRESTRICT seed_audit_m (seed_audit_s DIFF {seed_audit_x})
+          else DRESTRICT seed_audit_m seed_audit_s``),
+   ([], ``(seed_audit_m : 'a |-> 'b) |++ ZIP ([], seed_audit_r) =
+          seed_audit_m``),
+   ([], ``(seed_audit_m : 'a |-> 'b) |++ ZIP (seed_audit_l, []) =
+          seed_audit_m``),
+   ([], ``(seed_audit_m : 'a |-> 'b) |++
+            ZIP (seed_audit_x :: seed_audit_l, seed_audit_y :: seed_audit_r) =
+          (seed_audit_m |+ (seed_audit_x, seed_audit_y)) |++
+            ZIP (seed_audit_l, seed_audit_r)``),
+   ([], ``LENGTH (seed_audit_l : 'a list) < LENGTH (seed_audit_r : 'b list)
+          ==> seed_audit_m |++ ZIP (seed_audit_l ++ [seed_audit_x],
+                                     seed_audit_r) =
+              (seed_audit_m |++ ZIP (seed_audit_l, seed_audit_r)) |+
+                (seed_audit_x, EL (LENGTH seed_audit_l) seed_audit_r)``),
+   ([], ``LENGTH (seed_audit_l : 'a list) <= seed_audit_i ==>
+          (seed_audit_m : 'a |-> 'b) |++
+            ZIP (seed_audit_l, LUPDATE seed_audit_y seed_audit_i
+                                 seed_audit_r) =
+          seed_audit_m |++ ZIP (seed_audit_l, seed_audit_r)``),
+   ([], ``~MEM (seed_audit_x : 'a) seed_audit_l ==>
+          ((seed_audit_m : 'a |-> 'b) |+ (seed_audit_x, seed_audit_y)) |++
+            ZIP (seed_audit_l, seed_audit_r) =
+          (seed_audit_m |++ ZIP (seed_audit_l, seed_audit_r)) |+
+            (seed_audit_x, seed_audit_y)``),
+   ([], ``~MEM (seed_audit_x : 'a) seed_audit_l ==>
+          FLOOKUP ((seed_audit_m : 'a |-> 'b) |++
+                     ZIP (seed_audit_l, seed_audit_r)) seed_audit_x =
+          FLOOKUP seed_audit_m seed_audit_x``),
+   ([], ``LENGTH (seed_audit_l : 'a list) = LENGTH (seed_audit_r : 'b list)
+          ==> seed_audit_m |++ ZIP (seed_audit_l ++ seed_audit_k,
+                                     seed_audit_r) =
+              seed_audit_m |++ ZIP (seed_audit_l, seed_audit_r)``),
+   ([], ``LENGTH (seed_audit_l : 'a list) = LENGTH (seed_audit_r : 'b list)
+          ==> seed_audit_m |++ ZIP (seed_audit_l,
+                                     seed_audit_r ++ seed_audit_q) =
+              seed_audit_m |++ ZIP (seed_audit_l, seed_audit_r)``),
+   ([], ``LENGTH (seed_audit_l : 'a list) = LENGTH (seed_audit_r : 'b list) /\
+          set seed_audit_l SUBSET seed_audit_s ==>
+          DRESTRICT (seed_audit_m |++ ZIP (seed_audit_l, seed_audit_r))
+            seed_audit_s =
+          DRESTRICT seed_audit_m (seed_audit_s DIFF set seed_audit_l) |++
+            ZIP (seed_audit_l, seed_audit_r)``),
+   ([], ``FDOM ((seed_audit_m : 'a |-> 'b) |++
+                  ZIP (seed_audit_l, seed_audit_r)) =
+          set (TAKE (LENGTH seed_audit_r) seed_audit_l) UNION
+            FDOM seed_audit_m``),
+   ([], ``FLOOKUP (seed_audit_m : 'a |-> 'b) seed_audit_x = NONE ==>
+          FRANGE (seed_audit_m |+ (seed_audit_x, seed_audit_y)) =
+          seed_audit_y INSERT FRANGE seed_audit_m``),
+   ([], ``(seed_audit_x : 'a) NOTIN FDOM (seed_audit_m : 'a |-> 'b) ==>
+          seed_audit_m \\ seed_audit_x = seed_audit_m``),
+   ([], ``(seed_audit_m : 'a |-> 'b) SUBMAP seed_audit_n ==>
+          (seed_audit_m \\ seed_audit_x) SUBMAP
+            (seed_audit_n |+ (seed_audit_x, seed_audit_y))``),
+   ([], ``(seed_audit_m : 'a |-> 'b) SUBMAP seed_audit_n ==>
+          (seed_audit_m |++ ZIP (seed_audit_l, seed_audit_r)) SUBMAP
+            (seed_audit_n |++ ZIP (seed_audit_l, seed_audit_r))``),
+   ([], ``(seed_audit_m : 'a |-> 'b) SUBMAP FUNION seed_audit_m seed_audit_n``),
+   ([], ``(FUNION (seed_audit_n : 'a |-> 'b) seed_audit_m = FEMPTY) <=>
+          seed_audit_m = FEMPTY /\ seed_audit_n = FEMPTY``),
+   ([], ``(FEMPTY = FUNION (seed_audit_n : 'a |-> 'b) seed_audit_m) <=>
+          seed_audit_m = FEMPTY /\ seed_audit_n = FEMPTY``)]
+
+val _ =
+  check
+    ("each classical method uses the audited Map rules",
+     fn () =>
+       List.all
+         (fn tactic =>
+            List.all (closes_within 20 tactic) seed_audit_map_classical_goals)
+         [tableauLib.BLAST_TAC [], classicalLib.FAST_TAC [],
+          clasimpLib.AUTO_TAC []])
+
+val _ =
+  check
+    ("AUTO rewrites with the audited Map simp rules",
+     fn () =>
+       List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
+         seed_audit_map_simp_goals)
+
+(* Map.thy:581's [dom_fun_upd], with dom inlined as the option function's
+   former.  AUTO does not reach it yet (W5e AUDIT.md, engine gaps). *)
+val _ =
+  check
+    ("CLARSIMP rewrites the domain of an updated option function",
+     fn () =>
+       closes_within 20 (clasimpLib.CLARSIMP_TAC [])
+         ([], ``{a | (seed_audit_x =+ seed_audit_y) seed_audit_f a <> NONE} =
+                if seed_audit_y = NONE
+                then {a | (seed_audit_f : 'a -> 'b option) a <> NONE} DIFF
+                       {seed_audit_x}
+                else seed_audit_x INSERT {a | seed_audit_f a <> NONE}``))
