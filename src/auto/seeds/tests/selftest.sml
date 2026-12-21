@@ -2172,3 +2172,83 @@ val _ =
      fn () =>
        List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
          seed_audit_simp_goals)
+
+(* The same audit of List.thy's declarations about sets of lists. *)
+val seed_audit_list_classical_goals : Abbrev.goal list =
+  [([], ``INJ (REVERSE : 'a list -> 'a list) seed_audit_s UNIV``),
+   ([], ``FINITE (set (seed_audit_l : 'a list))``),
+   ([], ``EVERY (\y. y IN seed_audit_s) ([] : 'a list)``),
+   ([], ``EVERY (seed_audit_p : 'a -> bool) (seed_audit_x :: seed_audit_l) ==>
+          (seed_audit_p seed_audit_x ==> EVERY seed_audit_p seed_audit_l ==>
+           seed_audit_q) ==> seed_audit_q``),
+   ([], ``WF (seed_audit_r : 'a -> 'a -> bool) ==>
+          WF (SHORTLEX seed_audit_r)``),
+   ([], ``LIST_REL (RTC (seed_audit_r : 'a -> 'a -> bool)) seed_audit_l
+            seed_audit_l``)]
+
+val seed_audit_list_simp_goals : Abbrev.goal list =
+  [([], ``~MEM (seed_audit_x : 'a) seed_audit_l ==>
+          MAP ((seed_audit_x =+ (seed_audit_y : 'b)) seed_audit_f)
+            seed_audit_l = MAP seed_audit_f seed_audit_l``),
+   ([], ``(FLAT (seed_audit_ls : 'a list list) = []) <=>
+          !l. MEM l seed_audit_ls ==> l = []``),
+   ([], ``([] = FLAT (seed_audit_ls : 'a list list)) <=>
+          !l. MEM l seed_audit_ls ==> l = []``),
+   ([], ``(seed_audit_l : 'a list) <> [] ==>
+          MEM (LAST seed_audit_l) seed_audit_l``),
+   ([], ``MEM (seed_audit_x : 'a) seed_audit_l /\ ~seed_audit_p seed_audit_x
+          ==> takeWhile seed_audit_p (seed_audit_l ++ seed_audit_m) =
+              takeWhile seed_audit_p seed_audit_l``),
+   ([], ``(!x. MEM x seed_audit_l ==> (seed_audit_p : 'a -> bool) x) ==>
+          takeWhile seed_audit_p (seed_audit_l ++ seed_audit_m) =
+          seed_audit_l ++ takeWhile seed_audit_p seed_audit_m``),
+   ([], ``MEM (seed_audit_x : 'a) seed_audit_l /\ ~seed_audit_p seed_audit_x
+          ==> dropWhile seed_audit_p (seed_audit_l ++ seed_audit_m) =
+              dropWhile seed_audit_p seed_audit_l ++ seed_audit_m``),
+   ([], ``(!x. MEM x seed_audit_l ==> ~(seed_audit_p : 'a -> bool) x) ==>
+          dropWhile seed_audit_p seed_audit_l = seed_audit_l``),
+   ([], ``ALL_DISTINCT ((seed_audit_l : 'a list) ++ seed_audit_m) <=>
+          ALL_DISTINCT seed_audit_l /\ ALL_DISTINCT seed_audit_m /\
+          set seed_audit_l INTER set seed_audit_m = {}``),
+   ([], ``seed_audit_i < LENGTH (seed_audit_l : 'a list) /\
+          seed_audit_j < LENGTH seed_audit_l ==>
+          set (LUPDATE (EL seed_audit_i seed_audit_l) seed_audit_j
+                 (LUPDATE (EL seed_audit_j seed_audit_l) seed_audit_i
+                    seed_audit_l)) = set seed_audit_l``),
+   ([], ``~MEM (seed_audit_x : 'a) seed_audit_l ==>
+          LIST_ELEM_COUNT seed_audit_x seed_audit_l = 0``),
+   ([], ``set (DELETE_ELEMENT (seed_audit_x : 'a) seed_audit_l) =
+          set seed_audit_l DIFF {seed_audit_x}``),
+   ([], ``~MEM (seed_audit_x : 'a) seed_audit_l ==>
+          DELETE_ELEMENT seed_audit_x seed_audit_l = seed_audit_l``),
+   ([], ``set (QSORT (seed_audit_r : 'a -> 'a -> bool) seed_audit_l) =
+          set seed_audit_l``),
+   ([], ``SHORTLEX (seed_audit_r : 'a -> 'a -> bool) [] seed_audit_l <=>
+          seed_audit_l <> []``),
+   ([], ``LLEX (seed_audit_r : 'a -> 'a -> bool) [] seed_audit_l <=>
+          ?y rest. seed_audit_l = y :: rest``),
+   ([], ``irreflexive (seed_audit_r : 'a -> 'a -> bool) ==>
+          (LLEX seed_audit_r (seed_audit_l ++ seed_audit_m)
+             (seed_audit_l ++ seed_audit_n) <=>
+           LLEX seed_audit_r seed_audit_m seed_audit_n)``),
+   ([], ``irreflexive (seed_audit_r : 'a -> 'a -> bool) ==>
+          (SHORTLEX seed_audit_r (seed_audit_l ++ seed_audit_m)
+             (seed_audit_l ++ seed_audit_n) <=>
+           SHORTLEX seed_audit_r seed_audit_m seed_audit_n)``)]
+
+val _ =
+  check
+    ("each classical method uses the audited List rules",
+     fn () =>
+       List.all
+         (fn tactic =>
+            List.all (closes_within 20 tactic) seed_audit_list_classical_goals)
+         [tableauLib.BLAST_TAC [], classicalLib.FAST_TAC [],
+          clasimpLib.AUTO_TAC []])
+
+val _ =
+  check
+    ("AUTO rewrites with the audited List simp rules",
+     fn () =>
+       List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
+         seed_audit_list_simp_goals)

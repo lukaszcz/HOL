@@ -109,3 +109,11 @@ Theorem SORTED_DROP_AUTO[simp]:
 Proof
   metis_tac[sortingTheory.SORTED_APPEND_GEN, listTheory.TAKE_DROP]
 QED
+
+(* src/HOL/List.thy:6276 @ f7e02b7e.  [set_sort] is
+   simp; HOL4's sorts are QSORT, QSORT3 and the merge sorts. *)
+Theorem SET_QSORT_AUTO[simp]:
+  !R xs. set (QSORT R xs) = set xs
+Proof
+  rw [pred_setTheory.EXTENSION, sortingTheory.QSORT_MEM]
+QED

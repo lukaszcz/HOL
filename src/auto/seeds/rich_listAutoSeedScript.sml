@@ -127,3 +127,24 @@ val _ =
   List.app (clasetLib.export_rule forward_spec)
     ["rich_list.IS_PREFIX_ANTISYM", "rich_list.IS_PREFIX_TRANS",
      "rich_list.IS_SUFFIX_TRANS"]
+
+(* src/HOL/List.thy:4553,4728,4731 @ f7e02b7e. *)
+Theorem LIST_ELEM_COUNT_NOT_MEM_AUTO[simp]:
+  !x xs. ~MEM x xs ==> LIST_ELEM_COUNT x xs = 0
+Proof
+  Induct_on `xs` >> rw [rich_listTheory.LIST_ELEM_COUNT_THM]
+QED
+
+Theorem SET_DELETE_ELEMENT_AUTO[simp]:
+  !x xs. set (DELETE_ELEMENT x xs) = set xs DIFF {x}
+Proof
+  Induct_on `xs` >>
+  rw [rich_listTheory.DELETE_ELEMENT, pred_setTheory.EXTENSION] >>
+  metis_tac []
+QED
+
+Theorem DELETE_ELEMENT_NOT_MEM_AUTO[simp]:
+  !x xs. ~MEM x xs ==> DELETE_ELEMENT x xs = xs
+Proof
+  Induct_on `xs` >> rw [rich_listTheory.DELETE_ELEMENT]
+QED

@@ -453,19 +453,11 @@ QED
 (* src/HOL/List.thy:7279 @ f7e02b7e.  Isabelle gives lexicographic
    transitivity to the classical reasoner as [intro], where HOL4 states it
    but declares it to no claset.  SHORTLEX carries it because HOL4's
-   SHORTLEX R and Isabelle's lenlex r are the same order.  The rest of
-   the lexicographic block needs nothing: [simp] already covers
-   lexord_Nil_left, lexord_Nil_right and lexord_cons_cons through
-   LLEX_THM and LLEX_NIL2, and lexord_transI carries no attribute, so
-   LLEX_transitive gets none.
-
-   wf_lenlex is [intro!] at 7253 and is not seeded here.  HOL4 carries
-   WF_SHORTLEX as a [simp] rule, which already closes WF (SHORTLEX R)
-   from WF R, and declaring it a *safe* intro rule instead owes
-   seedAudit the invertibility obligation WF (SHORTLEX R) ==> WF R.
-   That obligation is true but the audit's fixed prover stack does not
-   close it, and an unproven safety claim is not worth the little the
-   declaration would add. *)
+   SHORTLEX R and Isabelle's lenlex r are the same order.  [simp]
+   already covers lexord_Nil_right and lexord_cons_cons through LLEX_THM
+   and LLEX_NIL2, and lexord_transI carries no attribute, so
+   LLEX_transitive gets none.  lexord_Nil_left at a list variable and
+   wf_lenlex (7253) are seeded below. *)
 Theorem SHORTLEX_TRANSITIVE_AUTO[intro] = listTheory.SHORTLEX_transitive
 
 (* src/HOL/List.thy:254-257 @ f7e02b7e.  [successively] is a fun there,
@@ -536,3 +528,165 @@ Proof
 QED
 
 Theorem APPEND_FRONT_LAST_AUTO[simp] = listTheory.APPEND_FRONT_LAST
+
+(* src/HOL/List.thy:1219 @ f7e02b7e.  [map_fun_upd] is simp. *)
+Theorem MAP_UPDATE_NOT_MEM_AUTO[simp]:
+  !f key value xs.
+    ~MEM key xs ==> MAP ((key =+ value) f) xs = MAP f xs
+Proof
+  rw [listTheory.MAP_EQ_f, combinTheory.APPLY_UPDATE_THM] >> metis_tac []
+QED
+
+(* src/HOL/List.thy:1543,1546 @ f7e02b7e. *)
+Theorem FLAT_EQ_NIL_AUTO[simp]:
+  !xss. FLAT xss = [] <=> !xs. MEM xs xss ==> xs = []
+Proof
+  rw [listTheory.FLAT_EQ_NIL, listTheory.EVERY_MEM]
+QED
+
+Theorem NIL_EQ_FLAT_AUTO[simp]:
+  !xss. [] = FLAT xss <=> !xs. MEM xs xss ==> xs = []
+Proof
+  metis_tac [FLAT_EQ_NIL_AUTO]
+QED
+
+(* src/HOL/List.thy:2124 @ f7e02b7e.  [last_in_set] is simp. *)
+Theorem LAST_MEM_AUTO[simp]:
+  !xs. xs <> [] ==> MEM (LAST xs) xs
+Proof
+  metis_tac [rich_listTheory.MEM_LAST_NOT_NIL]
+QED
+
+(* src/HOL/List.thy:2537-2576 @ f7e02b7e. *)
+Theorem TAKEWHILE_APPEND_NOT_AUTO[simp]:
+  !P x xs ys.
+    MEM x xs /\ ~P x ==> takeWhile P (xs ++ ys) = takeWhile P xs
+Proof
+  Induct_on `xs` >> rw [listTheory.takeWhile_def] >> fs [] >> metis_tac []
+QED
+
+Theorem TAKEWHILE_APPEND_ALL_AUTO[simp]:
+  !P xs ys.
+    (!x. MEM x xs ==> P x) ==> takeWhile P (xs ++ ys) = xs ++ takeWhile P ys
+Proof
+  Induct_on `xs` >> rw [listTheory.takeWhile_def]
+QED
+
+Theorem DROPWHILE_APPEND_NOT_AUTO[simp]:
+  !P x xs ys.
+    MEM x xs /\ ~P x ==> dropWhile P (xs ++ ys) = dropWhile P xs ++ ys
+Proof
+  Induct_on `xs` >> rw [] >> metis_tac []
+QED
+
+Theorem DROPWHILE_ID_AUTO[simp]:
+  !P xs. (!x. MEM x xs ==> ~P x) ==> dropWhile P xs = xs
+Proof
+  Induct_on `xs` >> rw []
+QED
+
+(* src/HOL/List.thy:3785 @ f7e02b7e.  [distinct_append] is simp. *)
+Theorem ALL_DISTINCT_APPEND_AUTO[simp]:
+  !xs ys.
+    ALL_DISTINCT (xs ++ ys) <=>
+    ALL_DISTINCT xs /\ ALL_DISTINCT ys /\ set xs INTER set ys = {}
+Proof
+  rw [listTheory.ALL_DISTINCT_APPEND, pred_setTheory.EXTENSION] >>
+  metis_tac []
+QED
+
+(* src/HOL/List.thy:3933 @ f7e02b7e.  [set_swap] is simp. *)
+Theorem SET_LUPDATE_SWAP_AUTO[simp]:
+  !i j xs.
+    i < LENGTH xs /\ j < LENGTH xs ==>
+    set (LUPDATE (EL i xs) j (LUPDATE (EL j xs) i xs)) = set xs
+Proof
+  rw [pred_setTheory.EXTENSION, listTheory.MEM_EL, listTheory.EL_LUPDATE] >>
+  eq_tac >> rw []
+  >- (Cases_on `n = j` >> Cases_on `n = i` >> fs [] >> metis_tac [])
+  >> Cases_on `n = i` >- (qexists_tac `j` >> rw [] >> fs []) >>
+  Cases_on `n = j` >- (qexists_tac `i` >> rw []) >>
+  qexists_tac `n` >> rw []
+QED
+
+(* src/HOL/List.thy:7300,7365 @ f7e02b7e.  [Nil_lenlex_iff1] and
+   [lexord_Nil_left] are simp; HOL4 states the two at a nil or a cons
+   only. *)
+Theorem SHORTLEX_NIL_LEFT_AUTO[simp]:
+  !R ys. SHORTLEX R [] ys <=> ys <> []
+Proof
+  rw [listTheory.SHORTLEX_def]
+QED
+
+Theorem LLEX_NIL_LEFT_AUTO[simp]:
+  !R ys. LLEX R [] ys <=> ?y rest. ys = y :: rest
+Proof
+  Cases_on `ys` >> rw [listTheory.LLEX_def]
+QED
+
+(* src/HOL/List.thy:7387,7587 @ f7e02b7e. *)
+Theorem LLEX_SAME_PREFIX_AUTO[simp]:
+  !R xs ys zs.
+    irreflexive R ==> (LLEX R (xs ++ ys) (xs ++ zs) <=> LLEX R ys zs)
+Proof
+  Induct_on `xs` >> rw [listTheory.LLEX_def] >>
+  fs [relationTheory.irreflexive_def]
+QED
+
+Theorem SHORTLEX_SAME_PREFIX_AUTO[simp]:
+  !R us xs ys.
+    irreflexive R ==> (SHORTLEX R (us ++ xs) (us ++ ys) <=> SHORTLEX R xs ys)
+Proof
+  rpt strip_tac >>
+  `!l1 l2. LENGTH l1 < LENGTH l2 ==> SHORTLEX R l1 l2`
+    by (Cases >> Cases >> rw []) >>
+  `!l1 l2. SHORTLEX R l1 l2 ==> LENGTH l1 <= LENGTH l2`
+    by metis_tac [listTheory.SHORTLEX_LENGTH_LE] >>
+  Induct_on `us` >> rw [] >> fs [relationTheory.irreflexive_def] >>
+  metis_tac [arithmeticTheory.LESS_EQ_LESS_EQ_MONO, arithmeticTheory.NOT_LESS,
+             arithmeticTheory.LESS_EQUAL_ANTISYM, arithmeticTheory.LESS_OR_EQ]
+QED
+
+(* src/HOL/List.thy:1292 @ f7e02b7e.  [inj_on_rev] is iff. *)
+Theorem INJ_REVERSE_AUTO[iff]:
+  !A. INJ (REVERSE : 'a list -> 'a list) A UNIV
+Proof
+  rw [pred_setTheory.INJ_DEF]
+QED
+
+(* src/HOL/List.thy:1347 @ f7e02b7e. *)
+Theorem FINITE_LIST_TO_SET_AUTO[iff] = listTheory.FINITE_LIST_TO_SET
+
+(* src/HOL/List.thy:6917-6921 @ f7e02b7e.  [lists.Nil] and [lists.Cons]
+   are intro!, [listsE] and [listspE] elim!: the classical views of the
+   two equations below, which [iff] supplies. *)
+Theorem EVERY_NIL_AUTO[iff]:
+  !P. EVERY P []
+Proof
+  rw []
+QED
+
+Theorem EVERY_CONS_AUTO[iff]:
+  !P h t. EVERY P (h :: t) <=> P h /\ EVERY P t
+Proof
+  rw []
+QED
+
+(* src/HOL/List.thy:7253 @ f7e02b7e.  [wf_lenlex] is intro!.  Stated as
+   the equivalence, whose safe introduction view is wf_lenlex: the
+   converse is what makes that view safe. *)
+Theorem WF_SHORTLEX_AUTO[iff]:
+  !R. WF (SHORTLEX R) <=> WF R
+Proof
+  rw [EQ_IMP_THM, listTheory.WF_SHORTLEX] >>
+  `R = inv_image (SHORTLEX R) (\x. [x])`
+    by rw [FUN_EQ_THM, relationTheory.inv_image_def] >>
+  pop_assum SUBST1_TAC >> irule relationTheory.WF_inv_image >> rw []
+QED
+
+(* src/HOL/List.thy:7998 @ f7e02b7e.  [listrel_rtrancl_refl] is iff. *)
+Theorem LIST_REL_RTC_REFL_AUTO[iff]:
+  !r xs. LIST_REL (RTC r) xs xs
+Proof
+  rw [listTheory.LIST_REL_refl, relationTheory.RTC_REFL]
+QED
