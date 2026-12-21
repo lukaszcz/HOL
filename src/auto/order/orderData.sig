@@ -55,6 +55,13 @@ sig
      conclusions rather than a rewrite of each. *)
   val has_order_axiom : thm list -> bool
 
+  (* The theorems a procedure takes into its context, and whether one of
+     them names an order predicate.  A theorem that names order
+     predicates only of relations [decided] holds of is left out: another
+     procedure decides those relations' literals, and a context opened
+     for one would only have this procedure decide them again. *)
+  val read_context : (term -> bool) -> thm list -> thm list * bool
+
   (* The literal a term states, read positively.  A negated equation
      yields Distinct.  A negated relational atom has no positive reading
      and yields NONE: turning one round is

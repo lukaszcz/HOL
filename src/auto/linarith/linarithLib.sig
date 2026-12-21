@@ -68,4 +68,8 @@ sig
   val linarith_solver_budgeted :
     Context.t -> searchBudget.budget -> Traverse.ssolver
   val clear_linarith_caches : unit -> unit
+  (* Whether the relation is the order or the strict order of a
+     registered carrier: every literal of it is decided here, so a
+     procedure that also reasons about orders can leave it alone. *)
+  val decides_relation : term -> bool
 end

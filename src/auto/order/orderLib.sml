@@ -207,7 +207,7 @@ fun ORDER_CONV tm = EQT_INTRO (ORDER_PROVE tm)
    the whole atom (the 128 most recent atoms) and discarded when the
    context changes; an assumed theorem cannot escape its fixed support
    types. *)
-fun make_order_reducer budget =
+fun make_order_reducer decided budget =
   let
     val contexts_of =
       case budget of
@@ -300,12 +300,11 @@ fun make_order_reducer budget =
     fun addcontext (context, newtheorems) =
       let
         val {theorems, contexts, ...} = get_context context
-        val added = List.concat (List.map CONJUNCTS newtheorems)
+        val (added, axioms) =
+          orderData.read_context decided
+            (List.concat (List.map CONJUNCTS newtheorems))
         val theorems = added @ theorems
-        val contexts =
-          if orderData.has_order_axiom added then
-            contexts_of theorems
-          else contexts
+        val contexts = if axioms then contexts_of theorems else contexts
       in
         (* A context is derived from order axioms alone, so the
            derivation is repeated only when one arrives.  The
@@ -426,10 +425,12 @@ fun order_ss reducer =
         convs = [], rewrs = [], congs = [], filter = NONE,
         ac = [], dprocs = [reducer]}]
 
-val ORDER_REDUCER = make_order_reducer NONE
+val ORDER_REDUCER = make_order_reducer (K false) NONE
 val ORDER_ss = order_ss ORDER_REDUCER
 
-fun ORDER_ss_budgeted budget =
-  order_ss (make_order_reducer (SOME budget))
+fun ORDER_ss_leaving decided = order_ss (make_order_reducer decided NONE)
+
+fun ORDER_ss_budgeted decided budget =
+  order_ss (make_order_reducer decided (SOME budget))
 
 end

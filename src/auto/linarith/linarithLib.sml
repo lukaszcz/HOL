@@ -66,6 +66,24 @@ fun no_instance_for ty =
       SOME _ => NONE
     | NONE => SOME ty
 
+(* The relation is the order or the strict order of a registered
+   carrier, whose every literal the procedure decides. *)
+fun decides_relation relation =
+  case Lib.total (Type.dom_rng o Term.type_of) relation of
+      NONE => false
+    | SOME (carrier, _) =>
+        case linarithData.instance_for carrier of
+            NONE => false
+          | SOME ({dest = {dest_less, dest_leq, ...}, ...}
+                    : linarithData.linarith_instance) =>
+              let val x = Term.mk_var ("x", carrier)
+              in
+                case Lib.total Term.list_mk_comb (relation, [x, x]) of
+                    NONE => false
+                  | SOME atom => Lib.can dest_less atom orelse
+                                 Lib.can dest_leq atom
+              end
+
 fun registered_carriers () =
   String.concatWith ", "
     (map (Parse.type_to_string o #ty) (linarithData.all_instances ()))

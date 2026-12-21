@@ -328,6 +328,33 @@ fun has_order_axiom theorems =
   List.exists (fn theorem => names_order all_order_names (concl theorem))
     theorems
 
+fun order_predicate tm =
+  is_const tm andalso
+  (case dest_thy_const tm of
+       {Thy = "relation", Name, ...} => Lib.mem Name all_order_names
+     | _ => false)
+
+(* Every order predicate the statement names is applied, and to a
+   relation [decided] holds of. *)
+fun about_decided decided statement =
+  let
+    val applied =
+      find_terms (fn tm => is_comb tm andalso order_predicate (rator tm))
+        statement
+  in
+    List.all (decided o rand) applied andalso
+    length applied = length (find_terms order_predicate statement)
+  end
+
+fun read_context decided theorems =
+  List.foldr
+    (fn (theorem, (kept, axioms)) =>
+      if not (names_order all_order_names (concl theorem)) then
+        (theorem :: kept, axioms)
+      else if about_decided decided (concl theorem) then (kept, axioms)
+      else (theorem :: kept, true))
+    ([], false) theorems
+
 (* ------------------------------------------------------------------ *)
 (* Reading a fact                                                      *)
 (* ------------------------------------------------------------------ *)

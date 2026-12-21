@@ -23,5 +23,10 @@ sig
      second position would decide nothing the first does not. *)
   val ORDER_REDUCER : Traverse.reducer  (* the reducer of ORDER_ss *)
   val ORDER_ss : simpLib.ssfrag
-  val ORDER_ss_budgeted : searchBudget.budget -> simpLib.ssfrag
+  (* ORDER_ss leaving to another procedure the relations [decided] holds
+     of: a theorem that names an order only of such relations opens no
+     context, so their literals are not decided twice. *)
+  val ORDER_ss_leaving : (term -> bool) -> simpLib.ssfrag
+  val ORDER_ss_budgeted :
+    (term -> bool) -> searchBudget.budget -> simpLib.ssfrag
 end

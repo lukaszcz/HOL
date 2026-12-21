@@ -1037,6 +1037,36 @@ val _ =
          direct_at (guard :: #1 goal, #2 goal) guarded
        end)
 
+(* A procedure that decides a relation's literals itself can have
+   ORDER_ss leave the relation alone: an order axiom about it opens no
+   context, so a chain through it stays where ORDER_ss would close it.
+   Here every relation that is a variable is left. *)
+val _ =
+  check
+    ("ORDER_ss_leaving reads no order of a relation it leaves",
+     fn () =>
+       let
+         val goal =
+           ([],
+            ``!le (a:'a) b c.
+                relation$WeakLinearOrder le ==> le a b ==> le b c ==>
+                le a c``)
+         fun closes fragment =
+           case Lib.total
+                  (fn () =>
+                    Tactical.VALID
+                      (simpLib.SIMP_TAC
+                         (simpLib.++ (boolSimps.bool_ss, fragment)) [])
+                      goal (Context.snapshot ())) () of
+               SOME ([], validation) =>
+                 (ignore (validation []); true)
+             | _ => false
+       in
+         closes ORDER_ss andalso
+         closes (ORDER_ss_leaving (K false)) andalso
+         not (closes (ORDER_ss_leaving is_var))
+       end)
+
 val _ =
   check
     ("ORDER_ss uses a schematic order for antisymmetry",
@@ -1185,7 +1215,7 @@ val _ =
                  simpLib.ASM_SIMP_TAC
                    (simpLib.++
                      (boolSimps.bool_ss,
-                      ORDER_ss_budgeted budget)) []))
+                      ORDER_ss_budgeted (K false) budget)) []))
              ([], goal) ctxt
          val funded = searchBudget.unbounded ()
          val (remaining, validation) = run funded
@@ -1275,7 +1305,7 @@ val _ =
          val {addcontext, apply, initial, ...} =
            Traverse.dest_reducer
              (hd (#dprocs (simpLib.dest_ssfrag
-                             (ORDER_ss_budgeted budget))))
+                             (ORDER_ss_budgeted (K false) budget))))
          val order = Drule.SPEC_ALL relationTheory.TC_TRANSITIVE
          val citation = Drule.SPEC_ALL arithmeticTheory.LESS_EQ_ADD
          val atom = ``TC (lt:num->num->bool) x y``

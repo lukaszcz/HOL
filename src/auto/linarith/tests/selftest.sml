@@ -3153,7 +3153,8 @@ val _ =
                let
                  val ss =
                    simpLib.++
-                     (simpLib.empty_ss, orderLib.ORDER_ss_budgeted budget)
+                     (simpLib.empty_ss,
+                      orderLib.ORDER_ss_budgeted (Lib.K false) budget)
                  val {initial, addcontext, apply, ...} =
                    Traverse.dest_reducer
                      (hd (#dprocs (simpLib.traversedata_for_ss ss)))
@@ -4813,3 +4814,17 @@ val _ =
          linarithLib.linarith_solver_name andalso
        #name (linarithLib.linarith_solver_with_facts []) =
          linarithLib.linarith_solver_name)
+
+(* The relations the procedure decides are the orders of the registered
+   carriers: num's <= and < here, and no relation of an unregistered type
+   or no other relation at num. *)
+val _ =
+  check
+    ("the procedure decides the orders of its carriers",
+     fn () =>
+       linarithLib.decides_relation ``$<= : num -> num -> bool`` andalso
+       linarithLib.decides_relation ``$< : num -> num -> bool`` andalso
+       not (linarithLib.decides_relation ``$= : num -> num -> bool``) andalso
+       not (linarithLib.decides_relation
+              ``decided_r : num -> num -> bool``) andalso
+       not (linarithLib.decides_relation ``$==> : bool -> bool -> bool``))

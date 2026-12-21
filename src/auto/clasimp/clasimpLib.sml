@@ -1407,8 +1407,14 @@ fun clasimp_core ss =
      procedure covers both places a chain is wanted, since it is asked
      about an atom wherever the traversal meets one: the atom the
      rewriting has left standing, and the side condition of a conditional
-     rewrite, which is simplified with this same simpset. *)
-  |> (fn ss' => simpLib.++ (ss', orderLib.ORDER_ss))
+     rewrite, which is simplified with this same simpset.  It leaves alone
+     the orders of linarith's carriers, the num and int <= and < among
+     them: the arithmetic layer below decides every literal of those, and
+     a [WeakLinearOrder] instance at num the rewrites settle a premise
+     with is no chain to read. *)
+  |> (fn ss' =>
+        simpLib.++
+          (ss', orderLib.ORDER_ss_leaving linarithLib.decides_relation))
   (* The other half of the arithmetic layer.  HOL4's own arithmetic
      simproc fragment normalises a linear term as well as deciding an
      atom -- [std_ss ++ numSimps.ARITH_DP_ss] answers [LENGTH l - 1 - n]
@@ -1711,7 +1717,9 @@ val _ = declare_context_reads ("patternMatchesSimp", K [])
    of -- [R] itself, its strict part, its reflexive closure, the strict
    part of that, and the relation a strict or reflexive spelling is
    of -- and the equations of [R]'s domain, which antisymmetry decides.
-   A conjunct that is no binary application states no fact. *)
+   A conjunct that is no binary application states no fact.  The
+   procedure leaves linarith's relations to it (see clasimp_core), so a
+   conjunct naming orders only of those is not read at all. *)
 local
   val strord = prim_mk_const {Thy = "relation", Name = "STRORD"}
   val reflexive_closure = prim_mk_const {Thy = "relation", Name = "RC"}
@@ -1736,56 +1744,61 @@ local
       [fn r => mk_icomb (strord, r),
        fn r => mk_icomb (reflexive_closure, r),
        fn r => mk_icomb (strord, mk_icomb (reflexive_closure, r))]
+  fun fact_reads theorem =
+    let
+      val fixed = free_varsl (hyp theorem)
+      fun loose term =
+        List.exists (fn variable => not (boolSyntax.tmem variable fixed))
+          (free_vars term) orelse
+        not (null (type_vars_in_term term))
+      fun atom_keys atom =
+        case Lib.total binary atom of
+            NONE => SOME []
+          | SOME (relation, left, right) =>
+              if is_const relation andalso
+                 same_const relation boolSyntax.equality
+              then NONE
+              else if not (is_const relation) andalso loose relation
+              then NONE
+              else if type_of left <> type_of right then
+                if null (type_vars_in_term relation) then SOME []
+                else NONE
+              else
+                let
+                  val domain = type_of left
+                  val x = genvar domain
+                  val y = genvar domain
+                  val relations =
+                    List.concat (map spellings (spelt_of relation))
+                in
+                  SOME
+                    ((fixed, boolSyntax.mk_eq (x, y)) ::
+                     map (fn r => (fixed, list_mk_comb (r, [x, y])))
+                       relations)
+                end
+      fun conjunct_keys term =
+        if boolSyntax.is_conj term then
+          case conjunct_keys (rand (rator term)) of
+              NONE => NONE
+            | SOME left =>
+                Option.map (fn right => left @ right)
+                  (conjunct_keys (rand term))
+        else
+          atom_keys
+            (Option.getOpt (Lib.total boolSyntax.dest_neg term, term))
+    in
+      case conjunct_keys (concl theorem) of
+          NONE => [every]
+        | SOME keys => keys
+    end
 in
   fun order_reads theorem =
-    if orderData.has_order_axiom [theorem] then [every]
-    else
-      let
-        val fixed = free_varsl (hyp theorem)
-        fun loose term =
-          List.exists (fn variable => not (boolSyntax.tmem variable fixed))
-            (free_vars term) orelse
-          not (null (type_vars_in_term term))
-        fun atom_keys atom =
-          case Lib.total binary atom of
-              NONE => SOME []
-            | SOME (relation, left, right) =>
-                if is_const relation andalso
-                   same_const relation boolSyntax.equality
-                then NONE
-                else if not (is_const relation) andalso loose relation
-                then NONE
-                else if type_of left <> type_of right then
-                  if null (type_vars_in_term relation) then SOME []
-                  else NONE
-                else
-                  let
-                    val domain = type_of left
-                    val x = genvar domain
-                    val y = genvar domain
-                    val relations =
-                      List.concat (map spellings (spelt_of relation))
-                  in
-                    SOME
-                      ((fixed, boolSyntax.mk_eq (x, y)) ::
-                       map (fn r => (fixed, list_mk_comb (r, [x, y])))
-                         relations)
-                  end
-        fun conjunct_keys term =
-          if boolSyntax.is_conj term then
-            case conjunct_keys (rand (rator term)) of
-                NONE => NONE
-              | SOME left =>
-                  Option.map (fn right => left @ right)
-                    (conjunct_keys (rand term))
-          else
-            atom_keys
-              (Option.getOpt (Lib.total boolSyntax.dest_neg term, term))
-      in
-        case conjunct_keys (concl theorem) of
-            NONE => [every]
-          | SOME keys => keys
-      end
+    if orderData.has_order_axiom [theorem] then
+      case orderData.read_context linarithLib.decides_relation
+             (Drule.CONJUNCTS theorem) of
+          (_, true) => [every]
+        | (facts, false) => List.concat (map fact_reads facts)
+    else fact_reads theorem
 end
 
 val _ = declare_context_reads ("ORDER", order_reads)
@@ -3680,7 +3693,9 @@ fun budgeted_decisions_of ctxt budget
   let
     val with_order =
       if order then
-        simpLib.++ (stripped, orderLib.ORDER_ss_budgeted budget)
+        simpLib.++
+          (stripped,
+           orderLib.ORDER_ss_budgeted linarithLib.decides_relation budget)
       else stripped
     val with_linarith =
       if linarith then
