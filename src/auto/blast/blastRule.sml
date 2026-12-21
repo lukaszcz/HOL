@@ -1236,11 +1236,11 @@ fun union_candidates [] right = right
    query is only a key, so the spelling is made on the term, not proved. *)
 fun compound_membership tm =
   Term.is_comb tm andalso
-  let val (operator, set) = Term.dest_comb tm
+  let val operator = Term.rator tm
   in
     Term.is_comb operator andalso
     Term.same_const (Term.rator operator) boolSyntax.IN_tm andalso
-    not (Term.is_var set)
+    not (Term.is_var (Term.rand tm))
   end
 
 fun applied tm =
