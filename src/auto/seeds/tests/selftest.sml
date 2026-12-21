@@ -2388,3 +2388,63 @@ val _ =
                 then {a | (seed_audit_f : 'a -> 'b option) a <> NONE} DIFF
                        {seed_audit_x}
                 else seed_audit_x INSERT {a | seed_audit_f a <> NONE}``))
+
+(* The same audit's remaining Fun.thy and Product_Type.thy declarations:
+   the group_add facts for num, int and real, inj_on_insert, fun_upd_apply,
+   the_inv_into_onto and The_split_eq. *)
+val seed_audit_fun_classical_goals : Abbrev.goal list =
+  [([], ``INJ (int_neg) seed_audit_s UNIV``),
+   ([], ``INJ (real_neg) seed_audit_s UNIV``),
+   ([], ``INJ (seed_audit_f : 'a -> 'b) (seed_audit_x INSERT seed_audit_s)
+            seed_audit_t <=>
+          INJ seed_audit_f seed_audit_s seed_audit_t /\
+          seed_audit_f seed_audit_x IN seed_audit_t /\
+          seed_audit_f seed_audit_x NOTIN
+            IMAGE seed_audit_f (seed_audit_s DIFF {seed_audit_x})``)]
+
+val seed_audit_fun_simp_goals : Abbrev.goal list =
+  [([], ``BIJ ($+ (seed_audit_n : num)) seed_audit_s seed_audit_t <=>
+          IMAGE ($+ seed_audit_n) seed_audit_s = seed_audit_t``),
+   ([], ``BIJ ($+ (seed_audit_i : int)) seed_audit_s seed_audit_t <=>
+          IMAGE ($+ seed_audit_i) seed_audit_s = seed_audit_t``),
+   ([], ``BIJ ($+ (seed_audit_r : real)) seed_audit_s seed_audit_t <=>
+          IMAGE ($+ seed_audit_r) seed_audit_s = seed_audit_t``),
+   ([], ``SURJ int_neg UNIV UNIV``),
+   ([], ``SURJ real_neg UNIV UNIV``),
+   ([], ``SURJ ($+ (seed_audit_i : int)) UNIV UNIV``),
+   ([], ``SURJ ($+ (seed_audit_r : real)) UNIV UNIV``),
+   ([], ``SURJ (\b : int. b + seed_audit_i) UNIV UNIV``),
+   ([], ``SURJ (\b : real. b + seed_audit_r) UNIV UNIV``),
+   ([], ``INJ ($- (seed_audit_i : int)) seed_audit_s UNIV``),
+   ([], ``INJ ($- (seed_audit_r : real)) seed_audit_s UNIV``),
+   ([], ``INJ (\b : int. b - seed_audit_i) seed_audit_s UNIV``),
+   ([], ``INJ (\b : real. b - seed_audit_r) seed_audit_s UNIV``),
+   ([], ``SURJ ($- (seed_audit_i : int)) UNIV UNIV``),
+   ([], ``SURJ ($- (seed_audit_r : real)) UNIV UNIV``),
+   ([], ``SURJ (\b : int. b - seed_audit_i) UNIV UNIV``),
+   ([], ``SURJ (\b : real. b - seed_audit_r) UNIV UNIV``),
+   ([], ``(seed_audit_x =+ seed_audit_y) seed_audit_f seed_audit_z =
+          if seed_audit_z = seed_audit_x then (seed_audit_y : 'b)
+          else seed_audit_f (seed_audit_z : 'a)``),
+   ([], ``INJ (seed_audit_f : 'a -> 'b) seed_audit_s UNIV ==>
+          IMAGE (LINV seed_audit_f seed_audit_s)
+            (IMAGE seed_audit_f seed_audit_s) = seed_audit_s``),
+   ([], ``(@(x', y'). (seed_audit_x : 'a) = x' /\ (seed_audit_y : 'b) = y')
+          = (seed_audit_x, seed_audit_y)``)]
+
+val _ =
+  check
+    ("each classical method uses the audited Fun rules",
+     fn () =>
+       List.all
+         (fn tactic =>
+            List.all (closes_within 20 tactic) seed_audit_fun_classical_goals)
+         [tableauLib.BLAST_TAC [], classicalLib.FAST_TAC [],
+          clasimpLib.AUTO_TAC []])
+
+val _ =
+  check
+    ("AUTO rewrites with the audited Fun and Product_Type simp rules",
+     fn () =>
+       List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
+         seed_audit_fun_simp_goals)

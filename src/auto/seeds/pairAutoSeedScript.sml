@@ -94,3 +94,11 @@ Theorem SWAP_PAIR_AUTO[simp]:
 Proof
   REWRITE_TAC [pairTheory.SWAP_def, pairTheory.FST, pairTheory.SND]
 QED
+
+(* src/HOL/Product_Type.thy:688 @ f7e02b7e. *)
+Theorem SELECT_PAIR_EQ_AUTO[simp]:
+  !x y. (@(x', y'). x = x' /\ y = y') = (x, y)
+Proof
+  rpt gen_tac >> irule SELECT_UNIQUE >> simp [pairTheory.FORALL_PROD] >>
+  metis_tac []
+QED

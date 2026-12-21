@@ -731,3 +731,39 @@ Proof
     by (rw [pred_setTheory.EXTENSION] >> Cases_on `x` >> rw []) >>
   rw [pred_setTheory.INJECTIVE_IMAGE_FINITE]
 QED
+
+(* src/HOL/Fun.thy:743 @ f7e02b7e.  [bij_betw_add] is simp for group_add;
+   the statement holds for num as well. *)
+Theorem BIJ_ADD_NUM_AUTO[simp]:
+  !a A B. BIJ ($+ (a : num)) A B <=> IMAGE ($+ a) A = B
+Proof
+  rw [pred_setTheory.BIJ_DEF, pred_setTheory.INJ_DEF, pred_setTheory.SURJ_DEF,
+      pred_setTheory.EXTENSION] >> metis_tac []
+QED
+
+(* src/HOL/Fun.thy:952 @ f7e02b7e.  [the_inv_into_onto] is simp; HOL4's
+   inverse on a set is LINV. *)
+Theorem IMAGE_LINV_IMAGE_AUTO[simp]:
+  !f A. INJ f A UNIV ==> IMAGE (LINV f A) (IMAGE f A) = A
+Proof
+  REPEAT STRIP_TAC >>
+  REWRITE_TAC [pred_setTheory.EXTENSION, pred_setTheory.IN_IMAGE] >>
+  metis_tac [pred_setTheory.LINV_DEF, pred_setTheory.IN_UNIV]
+QED
+
+(* src/HOL/Fun.thy:257 @ f7e02b7e.  [inj_on_insert] is iff; stated for
+   any codomain. *)
+Theorem INJ_INSERT_AUTO[iff]:
+  !f a A t.
+    INJ f (a INSERT A) t <=>
+    INJ f A t /\ f a IN t /\ f a NOTIN IMAGE f (A DIFF {a})
+Proof
+  rw [pred_setTheory.INJ_INSERT] >> metis_tac []
+QED
+
+(* src/HOL/Fun.thy:881 @ f7e02b7e.  [fun_upd_apply] is simp. *)
+Theorem APPLY_UPDATE_AUTO[simp]:
+  !f x y z. (x =+ y) f z = if z = x then y else f z
+Proof
+  rw [combinTheory.APPLY_UPDATE_THM] >> metis_tac []
+QED

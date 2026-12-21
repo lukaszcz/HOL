@@ -539,3 +539,59 @@ Proof
              ratTheory.RAT_LDIV_LEQ_NEG,
              ratTheory.RAT_MUL_COMM]
 QED
+
+(* src/HOL/Fun.thy:743-793 @ f7e02b7e. *)
+Theorem BIJ_ADD_REAL_AUTO[simp]:
+  !a A B. BIJ ($+ (a : real)) A B <=> IMAGE ($+ a) A = B
+Proof
+  rw [pred_setTheory.BIJ_DEF, pred_setTheory.INJ_DEF, pred_setTheory.SURJ_DEF,
+      pred_setTheory.EXTENSION] >> metis_tac []
+QED
+
+Theorem INJ_REAL_NEG_AUTO[simp, intro]:
+  !A. INJ real_neg A UNIV
+Proof
+  rw [pred_setTheory.INJ_DEF]
+QED
+
+Theorem SURJ_REAL_NEG_AUTO[simp]:
+  SURJ real_neg UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `-x` >> rw []
+QED
+
+Theorem SURJ_REAL_ADD_LEFT_AUTO[simp]:
+  !a. SURJ ($+ (a : real)) UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `x - a` >> REAL_ARITH_TAC
+QED
+
+Theorem SURJ_REAL_ADD_RIGHT_AUTO[simp]:
+  !a. SURJ (\b : real. b + a) UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `x - a` >> REAL_ARITH_TAC
+QED
+
+Theorem INJ_REAL_SUB_LEFT_AUTO[simp]:
+  !a A. INJ ($- (a : real)) A UNIV
+Proof
+  rw [pred_setTheory.INJ_DEF] >> pop_assum mp_tac >> REAL_ARITH_TAC
+QED
+
+Theorem INJ_REAL_SUB_RIGHT_AUTO[simp]:
+  !a A. INJ (\b : real. b - a) A UNIV
+Proof
+  rw [pred_setTheory.INJ_DEF] >> pop_assum mp_tac >> REAL_ARITH_TAC
+QED
+
+Theorem SURJ_REAL_SUB_LEFT_AUTO[simp]:
+  !a. SURJ ($- (a : real)) UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `a - x` >> REAL_ARITH_TAC
+QED
+
+Theorem SURJ_REAL_SUB_RIGHT_AUTO[simp]:
+  !a. SURJ (\b : real. b - a) UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `x + a` >> REAL_ARITH_TAC
+QED

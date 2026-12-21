@@ -91,3 +91,59 @@ Theorem ALG_INT_DIFF_ADD_EQ[algebra_simps, field_simps]:
 Proof
   intLib.INT_RING_TAC
 QED
+
+(* src/HOL/Fun.thy:743-793 @ f7e02b7e. *)
+Theorem BIJ_ADD_INT_AUTO[simp]:
+  !a A B. BIJ ($+ (a : int)) A B <=> IMAGE ($+ a) A = B
+Proof
+  rw [pred_setTheory.BIJ_DEF, pred_setTheory.INJ_DEF, pred_setTheory.SURJ_DEF,
+      pred_setTheory.EXTENSION] >> metis_tac []
+QED
+
+Theorem INJ_INT_NEG_AUTO[simp, intro]:
+  !A. INJ int_neg A UNIV
+Proof
+  rw [pred_setTheory.INJ_DEF]
+QED
+
+Theorem SURJ_INT_NEG_AUTO[simp]:
+  SURJ int_neg UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `-x` >> rw []
+QED
+
+Theorem SURJ_INT_ADD_LEFT_AUTO[simp]:
+  !a. SURJ ($+ (a : int)) UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `x - a` >> intLib.ARITH_TAC
+QED
+
+Theorem SURJ_INT_ADD_RIGHT_AUTO[simp]:
+  !a. SURJ (\b : int. b + a) UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `x - a` >> intLib.ARITH_TAC
+QED
+
+Theorem INJ_INT_SUB_LEFT_AUTO[simp]:
+  !a A. INJ ($- (a : int)) A UNIV
+Proof
+  rw [pred_setTheory.INJ_DEF] >> intLib.ARITH_TAC
+QED
+
+Theorem INJ_INT_SUB_RIGHT_AUTO[simp]:
+  !a A. INJ (\b : int. b - a) A UNIV
+Proof
+  rw [pred_setTheory.INJ_DEF] >> intLib.ARITH_TAC
+QED
+
+Theorem SURJ_INT_SUB_LEFT_AUTO[simp]:
+  !a. SURJ ($- (a : int)) UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `a - x` >> intLib.ARITH_TAC
+QED
+
+Theorem SURJ_INT_SUB_RIGHT_AUTO[simp]:
+  !a. SURJ (\b : int. b - a) UNIV UNIV
+Proof
+  rw [pred_setTheory.SURJ_DEF] >> qexists_tac `x + a` >> intLib.ARITH_TAC
+QED
