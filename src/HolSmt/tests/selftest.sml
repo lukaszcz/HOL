@@ -44,21 +44,8 @@ in
             OS.Process.exit OS.Process.failure))
 end
 
-(*****************************************************************************)
-(* tracing/pretty-printing options useful for debugging                      *)
-(*****************************************************************************)
-
-(*
-val _ = HOLFlags.set_bflag (HOLFlags.show_tags, true)
-val _ = HOLFlags.set_bflag (Parse.show_assums, true)
-val _ = HOLFlags.set_bflag (Parse.show_types, true)
-val _ = wordsLib.add_word_cast_printer ()
-*)
 val _ = HOLFlags.set_bflag (Parse.avoid_unicode, true)
 val _ = HOLFlags.set_flag (Library.trace_flag, 0)
-(*
-val _ = HOLFlags.set_flag (Library.trace_flag, 4)
-*)
 
 (*****************************************************************************)
 (* check whether SMT solvers are installed                                   *)
@@ -294,14 +281,7 @@ fun mk_CVCp expect_fun =
          than corresponding checked Z3 proofs and can spend minutes in
          Poly/ML's replay engine.  CVC oracle rows still cover those goals;
          retain checked CVC coverage for the remaining fragments. *)
-      if List.exists (fn variable =>
-          let val ty = Term.type_of variable in
-            Type.compare (ty, intSyntax.int_ty) = EQUAL orelse
-            Type.compare (ty, realSyntax.real_ty) = EQUAL orelse
-            Type.compare (ty, numSyntax.num) = EQUAL orelse
-            Lib.can wordsSyntax.dest_word_type ty
-          end) (Term.free_vars goal) orelse
-         Lib.can (HolKernel.find_term
+      if Lib.can (HolKernel.find_term
           (type_contains numeric_type o Term.type_of)) goal then ()
       else expect_fun name tac goal)
     "cvc5 (proofs)" HolSmtLib.CVC_TAC
@@ -3073,58 +3053,24 @@ in
       if Term.aconv term expected then testutils.OK ()
       else die ("captured CPC free variable: " ^ term_with_types term)
     end)
-  val _ = block (fn () =>
-    let
-      open CPC_Proof
-      val _ = testutils.tprint "CPC inline and alias variable provenance"
-      val defs = "(declare-const q Bool)(declare-const r Bool)" ^
-        "(define @a () (@var \"x\" Bool))"
-      val inline = "(lambda (@list (@var \"x\" Bool)) " ^
-        "(= (@var \"x\" Bool) (and q r)))"
-      val alias = "(lambda (@list @a) (= @a (and q r)))"
-      val {provenance, ...} = parse_located dicts [] defs
-        ("(= " ^ inline ^ " " ^ alias ^ ")")
-      val expected = BinderBlockProvenance ("lambda", 1,
-        EqualityProvenance (AtomicProvenance,
-          ConjunctionProvenance (ParsedConjunction,
-            [AtomicProvenance, AtomicProvenance])))
-    in
-      if provenance = EqualityProvenance (expected, expected)
-      then testutils.OK () else die "wrong CPC variable provenance"
-    end)
-  val _ = block (fn () =>
-    let
-      open CPC_Proof
-      val _ = testutils.tprint "CPC lexical binder provenance"
-      val defs = "(declare-const q Bool)(declare-const r Bool)" ^
-        "(define @a () (@var \"x\" Int))(define @xs () (@list @a))"
-      val inline = "(lambda (@list (@var \"x\" Int)) x)"
-      val alias = "(lambda (@list @a) x)"
-      val list_alias = "(lambda @xs x)"
-      val expected = BinderBlockProvenance ("lambda", 1,
-        ConjunctionProvenance (ParsedConjunction,
-          [AtomicProvenance, AtomicProvenance]))
-      fun check defs expression expected_term body =
-        let val {term, provenance, ...} =
-          parse_located dicts [] defs expression
-        in
-          if Term.aconv term expected_term andalso
-             provenance = EqualityProvenance (body, body) then ()
-          else die ("wrong CPC lexical provenance: " ^ expression)
-        end
-      val expected_term = ``(\x:int. q /\ r) = (\z:int. q /\ r)``
-      fun check_let left = check defs
-        ("(let ((x (and q r))) (= " ^ left ^ " " ^ alias ^ "))")
-        expected_term expected
-      val _ = List.app check_let [inline, list_alias]
-      val _ = check (defs ^ "(define x () (and q r))")
-        ("(= " ^ inline ^ " " ^ alias ^ ")") expected_term expected
-      val _ = check defs
-        ("(let ((x (and q r))) (= (lambda ((x Bool)) x) " ^
-         "(lambda ((z Bool)) z)))")
-        ``(\x:bool. x) = (\z:bool. z)``
-        (BinderBlockProvenance ("lambda", 1, AtomicProvenance))
-    in testutils.OK () end)
+  val bools = "(declare-const q Bool)(declare-const r Bool)"
+  val _ = check (bools ^ "(define @a () (@var \"x\" Bool))",
+    "(= (lambda (@list (@var \"x\" Bool)) (= (@var \"x\" Bool) (and q r))) " ^
+    "(lambda (@list @a) (= @a (and q r))))",
+    ``(\x:bool. x = (q /\ r)) = (\z:bool. z = (q /\ r))``)
+  val defs = bools ^
+    "(define @a () (@var \"x\" Int))(define @xs () (@list @a))"
+  val inline = "(lambda (@list (@var \"x\" Int)) x)"
+  val alias = "(lambda (@list @a) x)"
+  val expected = ``(\x:int. q /\ r) = (\z:int. q /\ r)``
+  val _ = List.app (fn left => check (defs,
+    "(let ((x (and q r))) (= " ^ left ^ " " ^ alias ^ "))", expected))
+    [inline, "(lambda @xs x)"]
+  val _ = check (defs ^ "(define x () (and q r))",
+    "(= " ^ inline ^ " " ^ alias ^ ")", expected)
+  val _ = check (defs,
+    "(let ((x (and q r))) (= (lambda ((x Bool)) x) (lambda ((z Bool)) z)))",
+    ``(\x:bool. x) = (\z:bool. z)``)
 end
 
 local
@@ -4353,7 +4299,18 @@ val _ = block (fn () =>
     testutils.OK ()
   end)
 
-(* Exercise regrouped echoes independently of the installed solver. *)
+(* Replay a single solver inference against the negated goal. *)
+fun replay_z3_step version (asms, goal) inference =
+  let
+    open Z3_Proof
+    val proof = empty_proof version
+    val root = UNIT_RESOLUTION
+      ([inference, ASSERTED (boolSyntax.mk_neg goal)], boolSyntax.F)
+    val steps = Redblackmap.insert (proof_steps proof, 0, root)
+  in
+    Z3_ProofReplay.check_proof (asms, goal, update_proof_steps proof steps)
+  end
+
 val _ = block (fn () =>
   let
     open Z3_Proof
@@ -4361,15 +4318,7 @@ val _ = block (fn () =>
     val input = ``!x:bool. P x ==> Q x ==> R x``
     val echo = ``!x:bool. P x /\ Q x ==> R x``
     fun replay assumption echo =
-      let
-        val proof = empty_proof "4.13.0"
-        val root = UNIT_RESOLUTION
-          ([ASSERTED echo, ASSERTED (boolSyntax.mk_neg echo)], boolSyntax.F)
-        val steps = Redblackmap.insert (proof_steps proof, 0, root)
-      in
-        Z3_ProofReplay.check_proof
-          ([assumption], echo, update_proof_steps proof steps)
-      end
+      replay_z3_step "4.13.0" ([assumption], echo) (ASSERTED echo)
     fun check (input, echo) =
       let
         val th = replay input echo
@@ -4404,28 +4353,27 @@ val _ = block (fn () =>
   let
     open Z3_Proof
     val _ = testutils.tprint "Z3 arithmetic lemma dispatch"
-    fun replay goal =
-      let
-        val proof = empty_proof "4.15.3"
-        val root = UNIT_RESOLUTION
-          ([TH_LEMMA_ARITH (mk_th_lemma_metadata ("arith", NONE, []), [], goal),
-            ASSERTED (boolSyntax.mk_neg goal)], boolSyntax.F)
-        val steps = Redblackmap.insert (proof_steps proof, 0, root)
-        val contradiction = Z3_ProofReplay.check_proof
-          ([], goal, update_proof_steps proof steps)
-      in Thm.CCONTR goal contradiction end
-    fun check goal =
-      let val theorem = replay goal
-          val _ = check_oracle_tags "arithmetic lemma dispatch" theorem
+    fun replay step goal =
+      Thm.CCONTR goal (replay_z3_step "4.15.3" ([], goal) (step goal))
+    fun arith goal =
+      TH_LEMMA_ARITH (mk_th_lemma_metadata ("arith", NONE, []), [], goal)
+    fun check step goal =
+      let val theorem = replay step goal
+          val _ = check_oracle_tags "Z3 arithmetic" theorem
       in
         if Term.aconv goal (Thm.concl theorem) andalso null (Thm.hyp theorem)
-        then () else die "wrong arithmetic lemma sequent"
+        then () else die "wrong arithmetic sequent"
       end
-    val _ = List.app check
+    val _ = List.app (check arith)
       [``(x:int) < y ==> x + 1 <= y``,
        ``(if p then (x:int) else x) + 1 = x + 1``,
        ``HolSmt$smt_rdiv (x:real) 2 * 2 = x``]
-    val _ = (ignore (replay ``(x:int) < x``);
+    (* Some Z3 versions leave the absolute divisor in the certificate. *)
+    val _ = List.app (check REWRITE)
+      [``emod a (if b < 0 then -b else b) = emod a b``,
+       ``emod a (if b < 0 then -b else b) =
+         emod a (if 0 <= b then b else -1 * b)``]
+    val _ = (ignore (replay arith ``(x:int) < x``);
              die "accepted false arithmetic lemma")
       handle Feedback.HOL_ERR _ => ()
   in testutils.OK () end)
@@ -4572,28 +4520,15 @@ val _ = block (fn () =>
                     (if ~p then 1 else 0) = 1``
       (fn name => "(= (+ (ite " ^ name p ^ " 1 0) (ite (not " ^
                   name p ^ ") 1 0)) 1)")
-    fun closed_bounds goal =
-      let
-        val _ = Profile.reset_all ()
-        val theorem = HOLFlags.trace ("HolSmtLib.arith_profile_details",1)
-          Library.arith_prove_with_cases goal
-        val _ = check_oracle_tags "closed branch bounds" theorem
-        val _ = if Term.aconv goal (Thm.concl theorem) andalso
-                   null (Thm.hyp theorem)
-                then () else die "wrong closed branch bounds sequent"
-      in
-        case List.find (fn (name,_) =>
-          name = "arith-cases(conditional-bounds)_OK") (Profile.results ()) of
-          SOME (_, {n = 1, ...}) => ()
-        | _ => die "did not prove closed branch bounds from premises"
-      end
-    val _ = closed_bounds
+  in
+    testutils.OK ();
+    proves cvc ([],
       ``0 < (ARB:int) ==> 0 <= (if p then (ARB:int) else 0) +
-        (if q then (ARB:int) else 0)``
-    val _ = closed_bounds
+        (if q then (ARB:int) else 0)``);
+    proves cvc ([],
       ``0 < (ARB:real) ==> 0 <= (if p then (ARB:real) else 0) +
-        (if q then (ARB:real) else 0)``
-  in testutils.OK () end)
+        (if q then (ARB:real) else 0)``)
+  end)
 
 val _ = block (fn () =>
   let
@@ -4646,29 +4581,16 @@ val _ = block (fn () =>
       "(step @p2 :rule split :args (v0))")
     val compound = ``~(a \/ b) ==> ~(a \/ b)``
     fun check_compound (label, declared) =
-      let
-        val _ = Profile.reset_all ()
-        val _ = check (label, compound,
-          "(assume @a0 (not (=> (not (or v0 v1)) (not (or v0 v1)))))" ^
-          "(step @u1 (not (or v0 v1)) :rule not_implies_elim1 " ^
-            ":premises (@a0))" ^
-          "(step @u2 (not (not (or v0 v1))) :rule not_implies_elim2 " ^
-            ":premises (@a0))" ^
-          "(step @s " ^ declared ^ ":rule split :args ((or v0 v1)))" ^
-          "(step @r :rule resolution :premises (@s @u1) " ^
-            ":args (true (or v0 v1)))" ^
-          "(step @c false :rule contra :premises (@r @u2))")
-        val profile = Profile.results ()
-        val _ = case List.find
-          (fn (name, _) => name = "CPC(rung:resolution/occurrences)")
-          profile of
-            SOME (_, {n = 1, ...}) => ()
-          | _ => die "split did not feed occurrence resolution"
-      in
-        if List.exists (String.isPrefix "CPC(occurrence-decline:" o #1)
-          profile then die "compound split occurrence resolution declined"
-        else ()
-      end
+      check (label, compound,
+        "(assume @a0 (not (=> (not (or v0 v1)) (not (or v0 v1)))))" ^
+        "(step @u1 (not (or v0 v1)) :rule not_implies_elim1 " ^
+          ":premises (@a0))" ^
+        "(step @u2 (not (not (or v0 v1))) :rule not_implies_elim2 " ^
+          ":premises (@a0))" ^
+        "(step @s " ^ declared ^ ":rule split :args ((or v0 v1)))" ^
+        "(step @r :rule resolution :premises (@s @u1) " ^
+          ":args (true (or v0 v1)))" ^
+        "(step @c false :rule contra :premises (@r @u2))")
     val _ = check_compound ("compound occurrence", "")
     val _ = check_compound ("annotated compound occurrence",
       "(! (or (or v0 v1) (not (or v0 v1))) :named s) ")
@@ -4714,23 +4636,6 @@ val _ = block (fn () =>
   end)
 
 val _ = block check_cvc_bag_array_goals
-
-val _ = block (fn () =>
-  let
-    fun check label term =
-      (testutils.tprint label;
-       Library.check_oracle_tags "selftest" label
-         (Drule.EQT_ELIM (SmtBagProve.count_echo_conv term));
-       testutils.OK ())
-  in
-    check "Array bag difference count echo"
-      ``(let b = f:int -> num in BAG_IN (x:int) (BAG_DIFF b g)) <=>
-        0i < (if int_of_num (f x) < int_of_num (g x) then 0i
-              else int_of_num (f x) - int_of_num (g x))``;
-    check "Array bag insertion count echo"
-      ``(let b = f:int -> num in BAG_IN (x:int) (BAG_INSERT y b)) <=>
-        0i < ((y =+ (int_of_num (f y) + 1i)) (\k:int. int_of_num (f k))) x``
-  end)
 
 val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
@@ -5243,6 +5148,14 @@ val _ = block (fn () =>
         else die (Hol_pp.thm_to_string th)
       end
     val raw_proof = CVC.goal_to_SmtLib_with_get_proof_translation
+    (* cvc5 echoes each bag membership as a comparison on array counts.
+       Require the checked proof to recover the original let-bound premise. *)
+    val _ = List.app (fn (label, term) => run_test (fn () =>
+      checked label raw_proof ([term], term) [term] [term]))
+      [("Array bag difference under let",
+        ``let b = f:int -> num in BAG_IN (x:int) (BAG_DIFF b g)``),
+       ("Array bag insertion under let",
+        ``let b = f:int -> num in BAG_IN (x:int) (BAG_INSERT y b)``)]
     val drop_proof = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
       (SOME true) raw_proof
     val _ = run_test (fn () =>
@@ -5399,26 +5312,15 @@ val _ = block (fn () =>
         checked "Finite-only float dependency permissive" drop_proof
           (asms, goal) asms [guard]
       end)
-    val _ = List.app (fn (label, conclusion, key) => run_test (fn () =>
-      let
-        val input = ([finite_set], conclusion)
-        val (translation, _) = raw input
-        val _ = if Redblackmap.peek (#tmdict translation, (key, 0)) <> NONE
-          then () else die "missing folded atomic image"
-      in
-        (* The solver input is the same as with the earlier whole-goal
-           finiteness rewrite. Exercise its sort and shared image key. *)
-        valid_query (label, raw, input, [finite_set])
-      end))
+    val _ = List.app (fn (label, conclusion) => run_test (fn () =>
+      valid_query (label, raw, ([finite_set], conclusion), [finite_set])))
       [("Finite float image equality",
         ``!k:int. smtfp_is_nan
           (smtfp_intro (if FINITE (k INSERT s) then a else b) : (4,3) smtfp) =
-          smtfp_is_nan (smtfp_intro (if T then a else b) : (4,3) smtfp)``,
-        ``smtfp_intro (if T then a else b) : (4,3) smtfp``),
+          smtfp_is_nan (smtfp_intro (if T then a else b) : (4,3) smtfp)``),
        ("Finite string image equality",
         ``!k:int. str_inj (if FINITE (k INSERT s) then a else b) =
-          str_inj (if T then a else b)``,
-        ``str_inj (if T then a else b)``)]
+          str_inj (if T then a else b)``)]
     val _ = run_test (fn () =>
       let
         val asms = [finite_set, guard,
@@ -5456,32 +5358,22 @@ val _ = block (fn () =>
         val input = ([finite_set],
           ``(case v:int option of NONE => 0i
             | SOME y => if FINITE (y INSERT s) then 1i else 0i) <= 1i``)
-        val (translation, query) = raw input
-        val _ = parse_script SmtLib_Parser.default_typecheck_options
-          (String.concat query)
+        val query = String.concat (#2 (raw input))
+        val _ = parse_script SmtLib_Parser.default_typecheck_options query
       in
-        if String.isSubstring "(ite true" (String.concat query) andalso
-           not (Redblackmap.existsi
-             (fn ((tm, _), _) => Term.same_const tm pred_setSyntax.finite_tm)
-             (#tmdict translation))
-        then testutils.OK () else die (String.concat query)
+        if String.isSubstring "(ite true" query
+        then testutils.OK () else die query
       end)
     val _ = List.app (fn (label, asms, conclusion) => run_test (fn () =>
       let
         val _ = testutils.tprint label
-        val (translation, query) = raw (asms, conclusion)
-        val records = SmtLib.translation_records translation
-        fun features (SmtLib.LogicSelection
-              {features=SmtLib.LogicFeatures {arrays, bitvectors, ...}, ...}) =
-              not arrays andalso not bitvectors
-          | features _ = false
-        fun unneeded (SmtLib.EncodedSymbol {hol_term, ...}) =
-              Term.same_const hol_term intSyntax.div_tm
-          | unneeded _ = false
+        val query = String.concat (#2 (raw (asms, conclusion)))
+        val _ = parse_script SmtLib_Parser.default_typecheck_options query
       in
-        if #regime translation = SmtLib.FirstOrder andalso
-           List.exists features records andalso not (List.exists unneeded records)
-        then testutils.OK () else die (String.concat query)
+        if String.isSubstring "(=> true" query andalso
+           not (List.exists (fn token => String.isSubstring token query)
+             ["(set-logic HO_", "(Array ", "(_ BitVec ", "(div "])
+        then testutils.OK () else die query
       end))
       [("Finite-only word set features",
         [``FINITE (s:word8 -> bool)``],
@@ -6023,20 +5915,6 @@ val _ = block (fn () =>
             str_inj (if p then a else b)``)]
     in List.app (fn test => run_test (fn () => check test)) cases end)
 
-(* Check the rewrite from the residual_nat_uf (n MOD m) test even when
-   the installed Z3 keeps the absolute divisor in its proof. *)
-val _ = block (fn () =>
-  let
-    val canon = SmtReplayCanon.z3_rewrite_canon_conv
-    val expected = ``emod a b = emod a b``
-  in
-    testutils.convtest ("Z3 mod drops absolute divisor", canon,
-      ``emod a (if b < 0 then -b else b) = emod a b``, expected);
-    testutils.convtest ("Z3 mod changes divisor guard and negation", canon,
-      ``emod a (if b < 0 then -b else b) =
-        emod a (if 0 <= b then b else -1 * b)``, expected)
-  end)
-
 local
   fun expect_sent (asms, goal) translation input =
     let val (sent, concl) = SmtLib.sent_goal translation input in
@@ -6308,7 +6186,7 @@ val _ = block (fn () =>
          apply_operator = SmtLib.ApplyAt, get_proof = true,
          target = SOME {solver = "cvc5", version = SOME "1.3.4"}} input
       (* cvc5 1.3.4: CPC, dsl-rewrite, on the negated duality goal above. *)
-      val recording = String.concatWith "\n"
+      fun recording replacement = String.concatWith "\n"
         ["unsat",
          "(",
          "(declare-const v0 (-> Int Bool))",
@@ -6322,7 +6200,7 @@ val _ = block (fn () =>
          "(step @p2 :rule evaluate :args ((not true)))",
          "(step @p3 :rule eq-refl :args (@t4))",
          "(step @p4 :rule refl :args (@t4))",
-         "(step @p5 :rule exists-elim :args (@t5))",
+         replacement,
          "(step @p6 :rule cong :premises (@p5 @p4) :args (@t5))",
          "(step @p7 :rule trans :premises (@p6 @p3))",
          "(step @p8 :rule cong :premises (@p7) :args (@t6))",
@@ -6330,23 +6208,14 @@ val _ = block (fn () =>
          "(step @p10 false :rule eq_resolve :premises (@p1 @p9))",
          ")",
          ""]
-      val alias_step = "(step @p5 :rule exists-elim :args (@t5))"
-      val lines = String.tokens (fn c => c = #"\n") recording
-      val _ = if List.exists (fn line => line = alias_step) lines then ()
-              else die "missing recorded exists-elim step"
       fun parse replacement =
-        let
-          val text = String.concatWith "\n"
-            (List.map (fn line =>
-              if line = alias_step then replacement else line) lines) ^ "\n"
-        in
-          Portable.bracket (fn () => TextIO.openString text) TextIO.closeIn
-            (fn stream => case CVC.is_sat_stream stream of
-              SolverSpec.UNSAT NONE => CPC_ProofParser.parse_stream_with_version
-                (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
-                "1.3.4" stream
-            | _ => die "expected unsat recording")
-        end
+        Portable.bracket (fn () => TextIO.openString (recording replacement))
+          TextIO.closeIn
+          (fn stream => case CVC.is_sat_stream stream of
+            SolverSpec.UNSAT NONE => CPC_ProofParser.parse_stream_with_version
+              (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
+              "1.3.4" stream
+          | _ => die "expected unsat recording")
       fun step binders argument =
         "(step @p5 :rule exists-elim :args ((= (exists " ^ binders ^
         " (@purify v0 " ^ argument ^

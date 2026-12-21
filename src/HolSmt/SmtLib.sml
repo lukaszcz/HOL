@@ -1495,10 +1495,9 @@ local
       SOME positions => Redblackmap.peek (positions, index)
     | NONE => NONE
 
-  structure CollectionApplications = SmtLib_CollectionApplicationAnalysis
-
   val empty_contextual_signatures =
-    CollectionApplications.empty_contextual_signatures Term.compare
+    SmtLib_CollectionApplicationAnalysis.empty_contextual_signatures
+  structure CollectionApplications = SmtLib_CollectionApplicationAnalysis
   val current_contextual_signatures =
     ThreadCell.new (fn () => empty_contextual_signatures)
 
@@ -1526,16 +1525,8 @@ local
   fun is_native_set_head tm =
     List.exists (fn head => same_const head tm) native_set_heads
 
-  fun is_set_result_type ty =
-    let
-      val (_, result_ty) = Type.dom_rng ty
-    in
-      Type.compare (result_ty, Type.bool) = EQUAL
-    end
-    handle Feedback.HOL_ERR _ => false
-
   fun is_set_type tm =
-    is_set_result_type (Term.type_of tm)
+    pred_setSyntax.is_set_type (Term.type_of tm)
     handle Feedback.HOL_ERR _ => false
 
   fun set_element_type tm =
@@ -1544,41 +1535,35 @@ local
 
   fun mem_aconv tm = List.exists (Term.aconv tm)
 
-  fun add_set_term tm terms =
-    if is_set_type tm andalso not (mem_aconv tm terms) then tm :: terms
-    else terms
-
   (* Record only terms at set-typed positions.  Recording all arguments of
      INSERT, for example, incorrectly declares its element as a Set. *)
-  fun classify_set_marker_with same_head is_empty is_univ tm =
-    if same_head pred_setSyntax.in_tm then
-      SmtLib_CollectionMarkers.Membership
-    else if same_head pred_setSyntax.card_tm orelse
-            same_head pred_setSyntax.finite_tm then
-      SmtLib_CollectionMarkers.UnaryObservation
-    else if same_head pred_setSyntax.insert_tm then
-      SmtLib_CollectionMarkers.Insert
-    else if same_head pred_setSyntax.delete_tm then
-      SmtLib_CollectionMarkers.Delete
-    else if same_head pred_setSyntax.union_tm orelse
-            same_head pred_setSyntax.inter_tm orelse
-            same_head pred_setSyntax.diff_tm then
-      SmtLib_CollectionMarkers.BinaryConstruction
-    else if same_head pred_setSyntax.compl_tm then
-      SmtLib_CollectionMarkers.UnaryConstruction
-    else if same_head pred_setSyntax.subset_tm then
-      SmtLib_CollectionMarkers.Inclusion
-    else if is_empty tm orelse is_univ tm then
-      SmtLib_CollectionMarkers.Literal
-    else if same_head boolSyntax.equality then
-      SmtLib_CollectionMarkers.Equality {seed = true}
-    else if same_head combinSyntax.update_tm then
-      SmtLib_CollectionMarkers.Update
-    else SmtLib_CollectionMarkers.Other
-
   fun classify_set_marker (tm, rator) =
-    classify_set_marker_with (same_const rator)
-      pred_setSyntax.is_empty pred_setSyntax.is_univ tm
+    let val same_head = same_const rator in
+      if same_head pred_setSyntax.in_tm then
+        SmtLib_CollectionMarkers.Membership
+      else if same_head pred_setSyntax.card_tm orelse
+              same_head pred_setSyntax.finite_tm then
+        SmtLib_CollectionMarkers.UnaryObservation
+      else if same_head pred_setSyntax.insert_tm then
+        SmtLib_CollectionMarkers.Insert
+      else if same_head pred_setSyntax.delete_tm then
+        SmtLib_CollectionMarkers.Delete
+      else if same_head pred_setSyntax.union_tm orelse
+              same_head pred_setSyntax.inter_tm orelse
+              same_head pred_setSyntax.diff_tm then
+        SmtLib_CollectionMarkers.BinaryConstruction
+      else if same_head pred_setSyntax.compl_tm then
+        SmtLib_CollectionMarkers.UnaryConstruction
+      else if same_head pred_setSyntax.subset_tm then
+        SmtLib_CollectionMarkers.Inclusion
+      else if pred_setSyntax.is_empty tm orelse pred_setSyntax.is_univ tm then
+        SmtLib_CollectionMarkers.Literal
+      else if same_head boolSyntax.equality then
+        SmtLib_CollectionMarkers.Equality {seed = true}
+      else if same_head combinSyntax.update_tm then
+        SmtLib_CollectionMarkers.Update
+      else SmtLib_CollectionMarkers.Other
+    end
 
   (* The synthetic element test is part of the parsed literal encoding. *)
   val dest_parsed_bag_literal = #dest_parsed_bag_literal
@@ -1609,17 +1594,12 @@ local
       SOME children => children
     | NONE => collection_abstraction_children dialect tm
 
-  fun set_marker_operations dialect :
-      Term.term SmtLib_CollectionMarkers.operations =
-    {strip_comb = boolSyntax.strip_comb,
-     special_children = collection_special_children dialect,
-     dest_comb = Term.dest_comb,
-     condition = Lib.total boolSyntax.dest_cond,
-     bindings = fn tm => #1 (dest_carrier_let tm),
-     add = add_set_term,
-     member = mem_aconv,
+  fun set_marker_operations dialect : SmtLib_CollectionMarkers.operations =
+    {special_children = collection_special_children dialect,
+     dest_let = dest_carrier_let,
      is_collection_type = is_set_type,
      classify = classify_set_marker}
+
   fun collect_native_set_terms operations =
     SmtLib_CollectionMarkers.collect operations
       {propagate_bindings = true, visit_prefix = false}
@@ -1630,11 +1610,6 @@ local
     Redblackset.member (!(current_raw_num_terms ()), tm)
 
   val finite_element_type = Library.finite_element_type
-
-  fun is_set_hol_type ty =
-    case Lib.total Type.dom_rng ty of
-      SOME (_, range) => Type.compare (range, Type.bool) = EQUAL
-    | NONE => false
 
   (* Bags are likewise functions in HOL, but their integer-valued array
      representation must remain distinct from arbitrary functions. *)
@@ -1665,10 +1640,6 @@ local
   fun bag_element_type tm =
     if is_bag_type tm then bagSyntax.base_type tm
     else raise ERR "bag_element_type" "not a bag-valued term"
-
-  fun add_bag_term tm terms =
-    if is_bag_type tm andalso not (mem_aconv tm terms) then tm :: terms
-    else terms
 
   (* The collection inventory opens LET bodies and literal abstractions.
      Keep their binders distinct from unrelated marked variables. *)
@@ -1809,16 +1780,12 @@ local
     end
 
   fun bag_marker_operations dialect literal_result :
-      Term.term SmtLib_CollectionMarkers.operations =
-    {strip_comb = boolSyntax.strip_comb,
-     special_children = collection_special_children dialect,
-     dest_comb = Term.dest_comb,
-     condition = Lib.total boolSyntax.dest_cond,
-     bindings = fn tm => #1 (dest_carrier_let tm),
-     add = add_bag_term,
-     member = mem_aconv,
+      SmtLib_CollectionMarkers.operations =
+    {special_children = collection_special_children dialect,
+     dest_let = dest_carrier_let,
      is_collection_type = is_bag_type,
      classify = classify_bag_marker dialect literal_result}
+
   fun collect_bag_markers operations =
     SmtLib_CollectionMarkers.collect operations
       {propagate_bindings = false, visit_prefix = true}
@@ -1828,159 +1795,99 @@ local
     (!(current_bag_backend ()) = CVC5NativeBag andalso
      is_parsed_bag_literal tm)
 
-  datatype 'term backend_view =
-      BackendVariable | BackendConstant
-    | BackendApplication of 'term * 'term
-    | BackendAbstraction of 'term * 'term
-  type 'term backend_selection_operations =
-    {view:'term -> 'term backend_view,type_of:'term -> Type.hol_type,
-     strip_comb:'term -> 'term * 'term list,
-     shadow_same:'term * 'term -> bool,
-     free_variables:'term -> 'term list,
-     same_const:'term -> Term.term -> bool,
-     is_empty_set:'term -> bool,is_univ_set:'term -> bool,
-     is_empty_bag:'term -> bool,is_parsed_bag_literal:'term -> bool,
-     set_element_type:'term -> Type.hol_type,
-     bag_element_type:'term -> Type.hol_type,
-     memoize:string -> 'term list list -> 'term ->
-       (unit -> bool) -> bool}
+  fun unary_argument head tm =
+    if Term.is_comb tm andalso same_const head (Term.rator tm) then
+      SOME (Term.rand tm)
+    else NONE
 
-  fun check_mixed_collection_arguments
-      (target:{solver:string,version:string option} option)
-      {set_backend,bag_backend} {mixed_set,mixed_bag} =
-    case target of
-      SOME {solver="cvc5",...} =>
-        if (set_backend <> CVC5ArraySet andalso mixed_set ()) orelse
-           (bag_backend = CVC5NativeBag andalso mixed_bag ()) then
-          raise ERR "goal_to_SmtLib_aux_inner"
-            "native collection passed to an ambiguously typed HOL function"
-        else ()
-    | _ => ()
+  val finite_set_hypothesis = unary_argument pred_setSyntax.finite_tm
+  val finite_bag_hypothesis = unary_argument finite_bag_tm
 
-  fun finite_evidence_from same current index evidence =
-    let fun seek _ [] = NONE
-          | seek index (saved::rest) =
-              if same (current,saved) then SOME {saved=saved,index=index}
-              else seek (index+1) rest
-    in seek (index:IntInf.int) evidence end
+  (* Inspect only the last two arguments, even on long application spines. *)
+  fun binary_application tm =
+    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) then
+      let val (operator,right) = Term.dest_comb tm
+          val (head,left) = Term.dest_comb operator
+      in SOME (head,left,right) end
+    else NONE
 
-  (* One registry and one decision programme serve native and graph syntax.
-     shadow_same is restricted to the old lexical evidence-shadow check;
-     all actual finite-evidence membership uses first_evidence.
-     Memo contexts include every evidence list and lexical bound stack. *)
-  fun backend_selection_parts
-      (operations:'term backend_selection_operations) first_evidence =
+  fun backend_selection_parts memoize has_evidence =
     let
-      val {view,type_of,strip_comb,shadow_same,free_variables,
-           same_const,is_empty_set,is_univ_set,is_empty_bag,
-           is_parsed_bag_literal,set_element_type,bag_element_type,
-           memoize} = operations
-      fun member equal current =
-        List.exists (fn saved => equal (current,saved))
-      fun dest head count current =
-        let fun peel 0 current arguments =
-                  if same_const current head then SOME arguments else NONE
-              | peel count current arguments = case view current of
-                  BackendApplication (function,argument) =>
-                    peel (count-1) function (argument::arguments)
-                | _ => NONE
-        in peel count current [] end
-      fun unary head current = case dest head 1 current of
-          SOME [argument] => SOME argument | _ => NONE
-      fun binary head current = case dest head 2 current of
-          SOME [left,right] => SOME (left,right) | _ => NONE
-      fun is_variable current = case view current of
-          BackendVariable => true | _ => false
-      fun native_set current = memoize "native-set" [] current (fn () =>
-        is_variable current orelse is_empty_set current orelse
-        is_univ_set current orelse
-        (case dest boolSyntax.conditional 3 current of
-           SOME [_,left,right] => native_set left andalso native_set right
-         | _ =>
-        (case binary pred_setSyntax.insert_tm current of
-           SOME (_,set) => native_set set
-         | NONE => (case binary pred_setSyntax.delete_tm current of
-             SOME (set,_) => native_set set
-           | NONE => (case binary pred_setSyntax.union_tm current of
-               SOME (left,right) => native_set left andalso native_set right
-             | NONE => (case binary pred_setSyntax.inter_tm current of
-                 SOME (left,right) => native_set left andalso native_set right
-               | NONE => (case binary pred_setSyntax.diff_tm current of
-                   SOME (left,right) =>
-                     native_set left andalso native_set right
-                 | NONE => (case unary pred_setSyntax.compl_tm current of
-                     SOME set => native_set set | NONE => false))))))))
-      fun finite_set evidence current =
-        memoize "finite-set" [evidence] current (fn () =>
-          finite_element_type (set_element_type current) orelse
-          Option.isSome (first_evidence current evidence) orelse
-          is_empty_set current orelse
-          (case binary pred_setSyntax.insert_tm current of
-             SOME (_,set) => finite_set evidence set
-           | NONE => (case binary pred_setSyntax.delete_tm current of
-               SOME (set,_) => finite_set evidence set
-             | NONE => (case binary pred_setSyntax.union_tm current of
-                 SOME (left,right) => finite_set evidence left andalso
-                   finite_set evidence right
-               | NONE => (case binary pred_setSyntax.inter_tm current of
-                   SOME (left,right) => finite_set evidence left orelse
-                     finite_set evidence right
-                 | NONE => (case binary pred_setSyntax.diff_tm current of
-                     SOME (left,_) => finite_set evidence left
-                   | NONE => false))))))
-      fun native_bag current = memoize "native-bag" [] current (fn () =>
-        is_variable current orelse is_empty_bag current orelse
-        is_parsed_bag_literal current orelse
-        (case binary bagSyntax.BAG_INSERT_tm current of
-           SOME (_,bag) => native_bag bag
-         | NONE => (case binary bagSyntax.BAG_UNION_tm current of
-             SOME (left,right) => native_bag left andalso native_bag right
-           | NONE => (case binary bagSyntax.BAG_DIFF_tm current of
-               SOME (left,right) => native_bag left andalso native_bag right
-             | NONE => (case binary bag_merge_tm current of
-                 SOME (left,right) => native_bag left andalso native_bag right
-               | NONE => (case binary bag_inter_tm current of
-                   SOME (left,right) =>
-                     native_bag left andalso native_bag right
-                 | NONE => false))))))
-      fun finite_bag evidence current =
-        memoize "finite-bag" [evidence] current (fn () =>
-          Option.isSome (first_evidence current evidence) orelse
-          is_empty_bag current orelse
-          is_parsed_bag_literal current orelse
-          finite_element_type (bag_element_type current) orelse
-          (case binary bagSyntax.BAG_INSERT_tm current of
-             SOME (_,bag) => finite_bag evidence bag
-           | NONE => (case binary bagSyntax.BAG_UNION_tm current of
-               SOME (left,right) => finite_bag evidence left andalso
+      fun native_set tm = memoize "native-set" [] tm (fn () =>
+        Term.is_var tm orelse pred_setSyntax.is_empty tm orelse
+        pred_setSyntax.is_univ tm orelse
+        (case binary_application tm of
+           SOME (head,left,right) =>
+             if same_const head pred_setSyntax.insert_tm then native_set right
+             else if same_const head pred_setSyntax.delete_tm then
+               native_set left
+             else (same_const head pred_setSyntax.union_tm orelse
+                   same_const head pred_setSyntax.inter_tm orelse
+                   same_const head pred_setSyntax.diff_tm orelse
+                   Option.isSome (unary_argument boolSyntax.conditional head))
+                  andalso native_set left andalso native_set right
+         | NONE => (case unary_argument pred_setSyntax.compl_tm tm of
+             SOME set => native_set set | NONE => false)))
+      fun finite_set evidence tm =
+        memoize "finite-set" [evidence] tm (fn () =>
+          finite_element_type (set_element_type tm) orelse
+          has_evidence tm evidence orelse pred_setSyntax.is_empty tm orelse
+          (case binary_application tm of
+             SOME (head,left,right) =>
+               if same_const head pred_setSyntax.insert_tm then
+                 finite_set evidence right
+               else if same_const head pred_setSyntax.delete_tm orelse
+                       same_const head pred_setSyntax.diff_tm then
+                 finite_set evidence left
+               else if same_const head pred_setSyntax.union_tm then
+                 finite_set evidence left andalso finite_set evidence right
+               else if same_const head pred_setSyntax.inter_tm then
+                 finite_set evidence left orelse finite_set evidence right
+               else false
+           | NONE => false))
+      fun native_bag tm = memoize "native-bag" [] tm (fn () =>
+        Term.is_var tm orelse bagSyntax.is_empty tm orelse
+        is_parsed_bag_literal tm orelse
+        (case binary_application tm of
+           SOME (head,left,right) =>
+             if same_const head bagSyntax.BAG_INSERT_tm then native_bag right
+             else (same_const head bagSyntax.BAG_UNION_tm orelse
+                   same_const head bagSyntax.BAG_DIFF_tm orelse
+                   same_const head bag_merge_tm orelse
+                   same_const head bag_inter_tm) andalso
+                  native_bag left andalso native_bag right
+         | NONE => false))
+      fun finite_bag evidence tm =
+        memoize "finite-bag" [evidence] tm (fn () =>
+          has_evidence tm evidence orelse bagSyntax.is_empty tm orelse
+          is_parsed_bag_literal tm orelse
+          finite_element_type (bag_element_type tm) orelse
+          (case binary_application tm of
+             SOME (head,left,right) =>
+               if same_const head bagSyntax.BAG_INSERT_tm then
                  finite_bag evidence right
-             | NONE => (case binary bagSyntax.BAG_DIFF_tm current of
-                 SOME (left,_) => finite_bag evidence left
-               | NONE =>
-                   let val (head,arguments) = strip_comb current in
-                     if same_const head bag_merge_tm then
-                       (case arguments of [left,right] =>
-                          finite_bag evidence left andalso
-                          finite_bag evidence right | _ => false)
-                     else if same_const head bag_inter_tm then
-                       (case arguments of [left,right] =>
-                          finite_bag evidence left orelse
-                          finite_bag evidence right | _ => false)
-                     else false end))))
+               else if same_const head bagSyntax.BAG_DIFF_tm then
+                 finite_bag evidence left
+               else if same_const head bagSyntax.BAG_UNION_tm orelse
+                       same_const head bag_merge_tm then
+                 finite_bag evidence left andalso finite_bag evidence right
+               else if same_const head bag_inter_tm then
+                 finite_bag evidence left orelse finite_bag evidence right
+               else false
+           | NONE => false))
       fun shadowed tag is_collection native evidence roots =
         let
-          fun uses_bound bound item = List.exists (fn free =>
-            List.exists (fn variable => shadow_same (free,variable)) bound)
-            (free_variables item)
+          fun uses_bound bound item =
+            List.exists (fn free => mem_aconv free bound) (Term.free_vars item)
           fun visit bound current =
             memoize tag [evidence,bound] current (fn () =>
-              (not (null bound) andalso is_collection (type_of current)
+              (not (null bound) andalso is_collection (Term.type_of current)
                andalso native current
-               andalso member shadow_same current evidence
+               andalso mem_aconv current evidence
                andalso List.exists (uses_bound bound) evidence) orelse
-              (case view current of
-                 BackendAbstraction (binder,body) => visit (binder::bound) body
-               | BackendApplication (left,right) =>
+              (case Term.dest_term current of
+                 Term.LAMB (binder,body) => visit (binder::bound) body
+               | Term.COMB (left,right) =>
                    visit bound left orelse visit bound right
                | _ => false))
         in List.exists (visit []) roots end
@@ -2002,45 +1909,36 @@ local
         end
       (* The elements of ALL_DISTINCT over a list literal, which is emitted
          as SMT-LIB [distinct] rather than as a list. *)
-      fun list_literal current =
-        if same_const current listSyntax.nil_tm then SOME []
-        else case binary listSyntax.cons_tm current of
-            SOME (head,tail) => Option.map (Lib.cons head) (list_literal tail)
-          | NONE => NONE
       fun distinct_literal_elements current =
-        Option.mapPartial list_literal
-          (unary listSyntax.all_distinct_tm current)
+        Option.mapPartial (Lib.total (Lib.fst o listSyntax.dest_list))
+          (unary_argument listSyntax.all_distinct_tm current)
       fun nested_container tag is_collection roots =
         let fun visit current = memoize tag [] current (fn () =>
               case distinct_literal_elements current of
                 SOME elements => List.exists visit elements
               | NONE =>
-                  nested_type is_collection (type_of current) orelse
-                  (case view current of
-                     BackendApplication (left,right) =>
+                  nested_type is_collection (Term.type_of current) orelse
+                  (case Term.dest_term current of
+                     Term.COMB (left,right) =>
                        visit left orelse visit right
-                   | BackendAbstraction (_,body) => visit body
+                   | Term.LAMB (_,body) => visit body
                    | _ => false))
         in List.exists visit roots end
-      fun finite_sets assumptions =
-        List.mapPartial (unary pred_setSyntax.finite_tm) assumptions
-      fun finite_bags assumptions =
-        List.mapPartial (unary finite_bag_tm) assumptions
       fun native_sets (assumptions,goal) sets =
-        let val evidence = finite_sets assumptions
+        let val evidence = List.mapPartial finite_set_hypothesis assumptions
             val roots = assumptions @ [goal]
         in not (null sets) andalso
-          not (nested_container "nested-set" is_set_hol_type roots) andalso
-          not (List.exists
-            (Option.isSome o unary pred_setSyntax.compl_tm) sets)
-          andalso not (shadowed "shadow-set" is_set_hol_type native_set
-            evidence roots) andalso
+          not (nested_container "nested-set" pred_setSyntax.is_set_type roots)
+          andalso not (List.exists
+            (Option.isSome o unary_argument pred_setSyntax.compl_tm) sets)
+          andalso not (shadowed "shadow-set" pred_setSyntax.is_set_type
+            native_set evidence roots) andalso
           not (List.exists
             (pred_setSyntax.is_set_type o set_element_type) sets)
           andalso List.all (fn set => native_set set andalso
             finite_set evidence set) sets end
       fun native_bags (assumptions,goal) bags =
-        let val evidence = finite_bags assumptions
+        let val evidence = List.mapPartial finite_bag_hypothesis assumptions
             val roots = assumptions @ [goal]
         in not (null bags) andalso
           not (nested_container "nested-bag" bagSyntax.is_bag_ty roots) andalso
@@ -2051,138 +1949,76 @@ local
           List.all (fn bag => native_bag bag andalso
             finite_bag evidence bag) bags end
       fun nested_collections sets bags =
-        List.exists (fn set => let val ty = set_element_type set in
-          is_set_hol_type ty orelse bagSyntax.is_bag_ty ty end) sets orelse
-        List.exists (fn bag => let val ty = bag_element_type bag in
-          is_set_hol_type ty orelse bagSyntax.is_bag_ty ty end) bags
+        let fun collection ty =
+              pred_setSyntax.is_set_type ty orelse bagSyntax.is_bag_ty ty
+        in List.exists (collection o set_element_type) sets orelse
+           List.exists (collection o bag_element_type) bags
+        end
       fun contains tag head current = memoize tag [] current (fn () =>
-        Option.isSome (unary head current) orelse
-        (case view current of
-           BackendApplication (left,right) =>
+        Option.isSome (unary_argument head current) orelse
+        (case Term.dest_term current of
+           Term.COMB (left,right) =>
              contains tag head left orelse contains tag head right
-         | BackendAbstraction (_,body) => contains tag head body | _ => false))
-      fun choose_backends
-          (target:{solver:string,version:string option} option)
-          {goal,sets,bags,computed_set,computed_bag,bound_set,bound_bag,
-           mixed_set=_,mixed_bag=_} =
-        let
-          val cvc5 = case target of
-              SOME {solver="cvc5",...} => true | _ => false
-          val _ = if cvc5 andalso (bound_set () orelse bound_bag ()) then
-              raise ERR "goal_to_SmtLib_aux_inner"
-                "higher-order cvc5 functions over Sets or Bags are unsupported"
-            else ()
-          val initial_set = if cvc5 then
-              (if native_sets goal sets then CVC5NativeSet else CVC5ArraySet)
-            else Z3Set
-          val initial_bag = if cvc5 then
-              (if native_bags goal bags then CVC5NativeBag else CVC5ArrayBag)
-            else Z3ArrayBag
-          val (set,bag) = if cvc5 then
-              if nested_collections sets bags then (CVC5ArraySet,CVC5ArrayBag)
-              else (if computed_set then CVC5ArraySet else initial_set,
-                    if computed_bag then CVC5ArrayBag else initial_bag)
-            else (initial_set,initial_bag)
-        in {set_backend=set,bag_backend=bag} end
-      fun select_backends target (selection as {mixed_set,mixed_bag,...}) =
-        let val backends = choose_backends target selection
-        in check_mixed_collection_arguments target backends
-             {mixed_set=mixed_set,mixed_bag=mixed_bag};
-           backends
-        end
-      (* why cvc5 refuses roots with a card the selected array encoding of
-         the collection lacks *)
-      fun card_refusal (target:{solver:string,version:string option} option)
-          {set_backend,bag_backend} roots =
-        case target of
-          SOME {solver="cvc5",...} =>
-            if set_backend = CVC5ArraySet andalso
-               List.exists (contains "set-card" pred_setSyntax.card_tm) roots
-            then SOME "set.card requires a finiteness-entailing cvc5 goal"
-            else if bag_backend = CVC5ArrayBag andalso
-               List.exists (contains "bag-card" bagSyntax.BAG_CARD_tm) roots
-            then SOME "bag.card requires a finiteness-entailing cvc5 goal"
-            else NONE
-        | _ => NONE
-      fun select target (selection as {goal,...}) =
-        let val backends = select_backends target selection
-        in
-          case card_refusal target backends (#2 goal :: #1 goal) of
-            SOME message => raise ERR "goal_to_SmtLib_aux_inner" message
-          | NONE => backends
-        end
+         | Term.LAMB (_,body) => contains tag head body | _ => false))
+      fun choose_backends cvc5 {goal,sets,bags,computed_set,computed_bag} =
+        if not cvc5 then {set_backend=Z3Set,bag_backend=Z3ArrayBag}
+        else
+          let
+            val sets_native = native_sets goal sets
+            val bags_native = native_bags goal bags
+            val nested = nested_collections sets bags
+          in
+            {set_backend =
+               if sets_native andalso not (computed_set orelse nested)
+               then CVC5NativeSet else CVC5ArraySet,
+             bag_backend =
+               if bags_native andalso not (computed_bag orelse nested)
+               then CVC5NativeBag else CVC5ArrayBag}
+          end
+      fun card_refusal {set_backend,bag_backend} roots =
+        if set_backend = CVC5ArraySet andalso
+           List.exists (contains "set-card" pred_setSyntax.card_tm) roots
+        then SOME "set.card requires a finiteness-entailing cvc5 goal"
+        else if bag_backend = CVC5ArrayBag andalso
+           List.exists (contains "bag-card" bagSyntax.BAG_CARD_tm) roots
+        then SOME "bag.card requires a finiteness-entailing cvc5 goal"
+        else NONE
     in
-      (choose_backends,{select=select,select_backends=select_backends,
-       card_refusal=card_refusal,native_set_term=native_set,
-       cvc5_native_bags=native_bags,
-       finite_sets=finite_sets,finite_bags=finite_bags,
-       finite_set_term=finite_set,finite_bag_term=finite_bag})
+      {choose_backends=choose_backends,card_refusal=card_refusal,
+       native_set_term=native_set,cvc5_native_bags=native_bags,
+       finite_set_term=finite_set,finite_bag_term=finite_bag}
     end
 
-  fun term_backend_selection_operations_with memoize :
-      Term.term backend_selection_operations =
-    {view=fn current => case Term.dest_term current of
-         Term.VAR _ => BackendVariable | Term.CONST _ => BackendConstant
-       | Term.COMB pair => BackendApplication pair
-       | Term.LAMB pair => BackendAbstraction pair,
-     type_of=Term.type_of,strip_comb=boolSyntax.strip_comb,
-     shadow_same=fn (left,right) => Term.aconv left right,
-     free_variables=Term.free_vars,same_const=same_const,
-     is_empty_set=pred_setSyntax.is_empty,is_univ_set=pred_setSyntax.is_univ,
-     is_empty_bag=bagSyntax.is_empty,
-     is_parsed_bag_literal=is_parsed_bag_literal,
-     set_element_type=set_element_type,bag_element_type=bag_element_type,
-     memoize=memoize}
-  val term_backend_selection_operations =
-    term_backend_selection_operations_with
-      (fn _ => fn _ => fn _ => fn compute => compute ())
-  (* Only cvc5 consults finite evidence, through
-     new_term_backend_selection; this selection serves the other targets
-     and the finite hypothesis matchers. *)
-  val uncached_term_backend_selection as (_,term_backend_selection) =
-    backend_selection_parts term_backend_selection_operations
-      (fn _ => fn _ => NONE)
+  (* Only cvc5 consults finite evidence. *)
+  val uncached_term_backend_selection =
+    backend_selection_parts (fn _ => fn _ => fn _ => fn compute => compute ())
+      (fn _ => fn _ => false)
 
-  (* Within one native selection, recursive checks reuse the evidence list.
-     Keep its first entry for each alpha-equivalence class. *)
+  (* For long evidence lists, index the tail only when a second lookup
+     passes the short prefix. Membership is up to alpha equivalence. *)
   fun new_term_finite_evidence () =
     let
       val indexes = ref []
-      val prefix_length = 16
-      fun build index evidence =
-        let
-          fun collect _ table [] = table
-            | collect index table (saved::rest) =
-                collect (index+1)
-                  (Redblackmap.insertWith (fn (original,_) => original)
-                    (table,saved,{saved=saved,index=index})) rest
-        in
-          collect (index:IntInf.int) (Redblackmap.mkDict Term.compare) evidence
-        end
       fun lookup current evidence =
         let
-          (* Build only after a second lookup passes the short prefix. *)
-          fun tail index rest =
+          fun tail rest =
             case List.find (fn (saved,_) =>
                 Portable.pointer_eq (saved,evidence)) (!indexes) of
               SOME (_,table) =>
-                Redblackmap.peek (Portable.HOLSusp.force table,current)
+                Redblackset.member (Portable.HOLSusp.force table,current)
             | NONE =>
-                (indexes := (evidence,Portable.HOLSusp.delay
-                   (fn () => build index rest)) :: !indexes;
-                 finite_evidence_from
-                   (fn (left,right) => Term.aconv left right)
-                   current index rest)
-          fun scan _ [] = NONE
-            | scan index (entries as saved::rest) =
-                if index = prefix_length then
-                  tail (IntInf.fromInt index) entries
-                else if Term.aconv current saved then
-                  SOME {saved=saved,index=IntInf.fromInt index}
-                else scan (index+1) rest
-        in scan 0 evidence end
-    in lookup
-    end
+                let val table = Portable.HOLSusp.delay
+                      (fn () => Redblackset.fromList Term.compare rest)
+                in
+                  indexes := (evidence,table) :: !indexes;
+                  mem_aconv current rest
+                end
+          fun scan _ [] = false
+            | scan 0 rest = tail rest
+            | scan n (saved::rest) =
+                Term.aconv current saved orelse scan (n-1) rest
+        in scan 16 evidence end
+    in lookup end
 
   fun application_fork compound (operator,operand) =
     compound operand andalso Term.is_comb operator andalso
@@ -2227,17 +2063,7 @@ local
                     result
                   end
           end
-    in backend_selection_parts
-         (term_backend_selection_operations_with memoize)
-         (new_term_finite_evidence ())
-    end
-
-  fun finite_set_hypothesis current =
-    case (#finite_sets term_backend_selection) [current] of
-      [term] => SOME term | _ => NONE
-  fun finite_bag_hypothesis current =
-    case (#finite_bags term_backend_selection) [current] of
-      [term] => SOME term | _ => NONE
+    in backend_selection_parts memoize (new_term_finite_evidence ()) end
 
   (* The shared first-order Seq surface is represented directly by stock list
      terms.  MAP and FOLDL below are the Z3-only higher-order extension. *)
@@ -2336,17 +2162,10 @@ local
       end)
 
   fun close_query_collection roots inventory operations collect =
-    let
-      val closure : Term.term SmtLib_CollectionMarkers.closure_operations =
-        {compare=Term.compare,share_symbol=collection_symbol,
-         let_body=fn term => #2 (dest_carrier_let term)}
-    in
-      case List.foldl (fn (term,acc) => collect term acc) [] roots of
-        [] => ([],[])
-      | seeds => SmtLib_CollectionMarkers.close_indexed
-          operations closure (fn Feedback.HOL_ERR _ => true | _ => false)
-          (Susp.force inventory) seeds
-    end
+    case List.foldl (fn (term,acc) => collect term acc) [] roots of
+      [] => ([],[])
+    | seeds => SmtLib_CollectionMarkers.close_indexed
+        operations collection_symbol (Susp.force inventory) seeds
 
   fun query_bag_closure dialect scoped roots inventory closure_inventory =
     let val operations = bag_marker_operations dialect
@@ -2758,22 +2577,15 @@ local
 
   val smt_rdiv_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_rdiv"}
 
-  val raw_num_operations :
-      Term.term SmtLib_RawNumAnalysis.operations =
-    {same = fn (left, right) => Term.aconv left right,
-     type_of = Term.type_of,
-     is_abstraction = Term.is_abs,
-     dest_abs = Term.dest_abs,
-     is_combination = Term.is_comb,
-     dest_comb = Term.dest_comb,
-     strip_comb = boolSyntax.strip_comb,
-     is_integer_coercion = fn rator =>
-       same_const rator intSyntax.int_injection orelse
-       same_const rator int_of_num_tm,
-     is_num_head = fn rator => same_const rator intSyntax.Num_tm,
-     is_bag_card_head = fn rator =>
-       same_const rator bagSyntax.BAG_CARD_tm,
-     number_type = numSyntax.num}
+  fun raw_num_terms is_bag =
+    SmtLib_RawNumAnalysis.collect_terms
+      {is_bag=is_bag,
+       is_integer_coercion=fn head =>
+         same_const head intSyntax.int_injection orelse
+         same_const head int_of_num_tm,
+       is_num_head=fn head => same_const head intSyntax.Num_tm,
+       is_bag_card_head=fn head => same_const head bagSyntax.BAG_CARD_tm}
+
   val int_ediv_tm = Term.prim_mk_const {Thy="integer", Name="ediv"}
   val int_emod_tm = Term.prim_mk_const {Thy="integer", Name="emod"}
 
@@ -7843,40 +7655,23 @@ local
     val marked_sets = Redblackset.addList (empty_marked_terms, set_terms)
     val marked_bags = Redblackset.addList (empty_marked_terms, bag_terms)
     val subterms = Susp.force inventory
-    val collection_operations :
-        Term.term SmtLib_CollectionApplicationAnalysis.operations =
-      {same = fn (left, right) => Term.aconv left right,
-       type_of = Term.type_of,
-       is_variable = Term.is_var,
-       is_constant = Term.is_const,
-       declared_const_arity = declared_const_arity,
-       strip_comb = boolSyntax.strip_comb,
-       dest_comb = Term.dest_comb,
-       is_abstraction = Term.is_abs,
-       dest_abs = Term.dest_abs,
-       dest_cond = Lib.total boolSyntax.dest_cond}
     fun computed_applications marked =
       if Redblackset.isEmpty marked then []
-      else SmtLib_CollectionApplicationAnalysis.computed_applications_with
-        collection_operations
+      else CollectionApplications.computed_applications declared_const_arity
         (fn term => Redblackset.member (marked, term)) subterms
     val computed_set_applications = computed_applications marked_sets
     val computed_bag_applications = computed_applications marked_bags
     (* Keep lexical binder context separate from the supplied inventory. *)
-    fun bound_collection_application check_marked_results roots marked
-        member =
+    fun bound_collection_application check_marked_results marked roots =
       not (Redblackset.isEmpty marked) andalso
-      SmtLib_CollectionApplicationAnalysis.has_bound_application_with
-        collection_operations {check_marked_results=check_marked_results}
-        member roots
-    fun set_member tm = Redblackset.member (marked_sets, tm)
-    fun bound_set roots =
-      bound_collection_application false roots marked_sets set_member
+      CollectionApplications.has_bound_application declared_const_arity
+        {check_marked_results=check_marked_results}
+        (fn tm => Redblackset.member (marked, tm)) roots
+    val bound_set = bound_collection_application false marked_sets
     val cvc5 = case target of SOME {solver="cvc5",...} => true | _ => false
-    val (choose_term_backends, term_backend_selection) =
+    val {choose_backends,card_refusal,finite_set_term,finite_bag_term,...} =
       if cvc5 then new_term_backend_selection ()
       else uncached_term_backend_selection
-    val {finite_set_term,finite_bag_term,...} = term_backend_selection
     val refused_indices = Redblackset.addList
       (Redblackset.empty Int.compare, refused)
     val dropping = dropping_untranslatable ()
@@ -7884,50 +7679,42 @@ local
     (* dropping, cvc5's refusal of a bound function over a collection is
        about the conclusion only; an assumption with one is left out *)
     val bound_roots = if dropping then [t] else roots
-    val selection =
-        {goal=goal,sets=set_terms,bags=bag_terms,
-         computed_set=not (List.null computed_set_applications),
-         computed_bag=not (List.null computed_bag_applications),
-         bound_set=fn () => bound_set bound_roots,
-         bound_bag=Lib.K false,
-         mixed_set=Lib.K false,mixed_bag=Lib.K false}
-    val backends as {set_backend=backend,bag_backend} =
-      choose_term_backends target selection
-    (* A native literal's representation also flows to its lexical aliases.
-       Do not propagate this evidence through shared symbol positions. *)
-    val raw_bags =
-      if bag_backend = CVC5NativeBag then
-        let val literal_result = bag_literal_results true scoped inventory in
-          bag_terms @ List.filter
-            (fn tm => is_bag_type tm andalso literal_result tm) subterms
-        end
-      else bag_terms
-    val marked_bags = Redblackset.addList (marked_bags, raw_bags)
-    fun effective_bag tm = Redblackset.member (marked_bags, tm)
-    fun bound_bag roots =
-      bound_collection_application true roots marked_bags effective_bag
-    val _ =
-      if cvc5 andalso bound_bag bound_roots then
+    fun reject_bound check =
+      if cvc5 andalso check bound_roots then
         raise ERR "goal_to_SmtLib_aux_inner"
           "higher-order cvc5 functions over Sets or Bags are unsupported"
       else ()
-    val raw_num_terms =
-      SmtLib_RawNumAnalysis.collect_terms raw_num_operations raw_bags roots
+    val _ = reject_bound bound_set
+    val backends as {set_backend=backend,bag_backend} =
+      choose_backends cvc5
+        {goal=goal,sets=set_terms,bags=bag_terms,
+         computed_set=not (null computed_set_applications),
+         computed_bag=not (null computed_bag_applications)}
+    (* A native literal's representation also flows to its lexical aliases.
+       Do not propagate this evidence through shared symbol positions. *)
+    val marked_bags =
+      if bag_backend = CVC5NativeBag then
+        let val literal_result = bag_literal_results true scoped inventory in
+          Redblackset.addList (marked_bags, List.filter
+            (fn tm => is_bag_type tm andalso literal_result tm) subterms)
+        end
+      else marked_bags
+    val bound_bag = bound_collection_application true marked_bags
+    val _ = reject_bound bound_bag
+    val raw_numbers =
+      raw_num_terms (fn tm => Redblackset.member (marked_bags, tm)) roots
     val _ =
-      case (#card_refusal term_backend_selection) target backends
-             bound_roots of
+      case card_refusal backends bound_roots of
         SOME message => raise ERR "goal_to_SmtLib_aux_inner" message
       | NONE => ()
     fun left_out (index, tm) =
       Redblackset.member (refused_indices, index) orelse
       (dropping andalso cvc5 andalso
        (bound_set [tm] orelse bound_bag [tm] orelse
-        Option.isSome ((#card_refusal term_backend_selection) target backends
-          [tm])))
+        Option.isSome (card_refusal backends [tm])))
     val _ = current_set_backend () := backend
     val _ = current_set_terms () := marked_sets
-    val _ = current_raw_num_terms () := Redblackset.addList (empty_marked_terms,
-      raw_num_terms)
+    val _ = current_raw_num_terms () := raw_numbers
     val _ = current_bag_backend () := bag_backend
     val _ = current_bag_terms () := marked_bags
     val _ = current_bag_helpers () := []
@@ -8012,22 +7799,16 @@ local
       Term.is_var head orelse
       (Term.is_const head andalso declared_const_arity head = 0 andalso
        collection_symbol head)
-    fun collection tm =
-      if is_marked_set_term tm then SOME CollectionApplications.Set
-      else if is_marked_bag_term tm then SOME CollectionApplications.Bag
-      else NONE
-    val {signatures,...} =
+    fun is_collection tm = is_marked_set_term tm orelse is_marked_bag_term tm
+    val signatures =
       if higher_standard andalso
          (not (null set_terms andalso null bag_terms) orelse
           bag_backend = CVC5NativeBag) then
-        CollectionApplications.contextual_signatures_with
-          collection_operations Term.compare
-          {is_head=contextual_head, collection=collection,
+        CollectionApplications.contextual_signatures
+          {is_head=contextual_head, is_collection=is_collection,
            abstraction_children=parsed_bag_literal_children dialect,
            skip_term=known_finite} (t :: ts)
-      else
-        {signatures=empty_contextual_signatures, rejects=Lib.K false,
-         other_applications=query_subterms}
+      else empty_contextual_signatures
     val _ = current_contextual_signatures () := signatures
     val parameters = set_parameters @ bag_parameters @
       computed_set_applications @ computed_bag_applications
@@ -8036,7 +7817,6 @@ local
         (if higher_standard then
            List.filter (not o contextual_head o #1) parameters
          else parameters)
-    val checked = preflight
     val tydict = Redblackmap.mkDict Type.compare
     val tmdict = Redblackmap.mkDict
       (Lib.pair_compare (Term.compare, Int.compare))
@@ -8087,7 +7867,7 @@ local
                             state as (acc, kept, dropped)) =>
                 if excluded then (acc, kept, index :: dropped)
                 else translate_assumption (state, pair))
-              ((tydict, tmdict), [], []) checked
+              ((tydict, tmdict), [], []) preflight
           val (ts, smtlibs) = ListPair.unzip (List.rev kept)
         in (acc, ts, smtlibs, List.rev dropped) end
       else
@@ -10262,7 +10042,7 @@ local
   end
 
   fun new_set_expansion_test () =
-    let val (_, {native_set_term,finite_set_term,...}) =
+    let val {native_set_term,finite_set_term,...} =
           new_term_backend_selection ()
     in needs_set_expansion (native_set_term,finite_set_term) end
 
@@ -10349,7 +10129,7 @@ end
       scope_bag_variables Standard27 input
     val roots = conclusion :: assumptions
     val inventory = Susp.delay (fn () => query_subterms roots)
-    val (_, {cvc5_native_bags,...}) = new_term_backend_selection ()
+    val {cvc5_native_bags,...} = new_term_backend_selection ()
     val operations = bag_marker_operations Standard27
       (bag_literal_results false scoped inventory)
     val bag_terms = List.foldl

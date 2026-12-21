@@ -1,15 +1,7 @@
-(* Dependency-free policy algebra only. No ledger, ownership or default. *)
+(* Replay resource limits. *)
 structure SmtReplayResourcePolicy :> SmtReplayResourcePolicy =
 struct
   datatype limit = Uncapped | AtMost of IntInf.int
-  type semantic_policy =
-    {input_limit : limit, output_limit : limit, template_limit : limit}
-  type recipe_policy =
-    {template_limit : limit, index_limit : limit,
-     operand_limit : limit, token_limit : limit}
-  type graph_policy =
-    {import_limit : limit, literal_limit : limit, binder_limit : limit,
-     recipe_limits : recipe_policy}
 
   fun from_int n = AtMost (IntInf.fromInt n)
   fun to_int_limit Uncapped = NONE

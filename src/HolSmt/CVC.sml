@@ -97,7 +97,8 @@ structure CVC = struct
   fun mk_CVC_fun name pre command_stem post goal =
     case configured_executable () of
       SOME file =>
-        SolverSpec.make_solver_with_capture_and_command NONE pre
+        SolverSpec.invoke
+          {capture = NONE, validate = SOME SolverSpec.validate_goal} pre
           (fn data => file ^ with_timeout_option (command_stem data)) post
           goal
     | NONE =>
@@ -243,8 +244,7 @@ structure CVC = struct
   fun mk_CVC_CPC_fun name pre command_stem post goal =
     case configured_executable () of
       SOME file =>
-        SolverSpec.make_solver_with_capture_command_using false NONE
-          (SOME cpc_capture) pre
+        SolverSpec.invoke {capture = SOME cpc_capture, validate = NONE} pre
           (fn data => file ^ with_timeout_option (command_stem data)) post goal
     | NONE =>
       raise Feedback.mk_HOL_ERR "CVC" name error_msg

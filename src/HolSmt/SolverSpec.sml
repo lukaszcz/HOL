@@ -110,16 +110,6 @@ structure SolverSpec = struct
         wall_timeout_command := SOME found; found
       end
 
-  (* Run all independent cleanup actions, retaining the first failure. *)
-  fun cleanup_all actions =
-    let
-      fun loop [] outcome = Exn.release outcome
-        | loop (action::rest) outcome =
-            let val next = Exn.capture action ()
-            in loop rest (case outcome of Exn.Exn _ => outcome
-                           | Exn.Res () => next) end
-    in loop actions (Exn.Res ()) end
-
   (* Cleanup may fail, but never replaces the protected action's exception. *)
   val complete_owned = dimacsTools.with_cleanup
 
@@ -177,41 +167,22 @@ structure SolverSpec = struct
         val _ = Library.check_oracle_tags "HolSmtLib" name theorem
       in UNSAT (SOME theorem) end) ()
 
-  fun check_goal {extra_hypotheses,wrong_conclusion} (As,g) thm =
+  fun validate_goal (assumptions, goal) theorem =
     let
-      val allowed = HOLset.fromList Term.compare As
-      val extra = HOLset.difference (Thm.hypset thm,allowed)
-      val _ = if HOLset.isEmpty extra then ()
-              else extra_hypotheses (allowed,extra)
-      val actual = Thm.concl thm
+      val ERR = Feedback.mk_HOL_ERR "SolverSpec" "make_solver"
+      val allowed = HOLset.fromList Term.compare assumptions
     in
-      if Term.aconv actual g then () else wrong_conclusion (actual,g)
+      if not (HOLset.isSubset (Thm.hypset theorem, allowed)) then
+        raise ERR "solver proof theorem contains additional hyp(s)"
+      else if not (Term.aconv (Thm.concl theorem) goal) then
+        raise ERR "solver proof theorem conclusion does not match goal"
+      else ()
     end
-
-  fun ordinary_validation _ goal thm =
-    let val ERR = Feedback.mk_HOL_ERR "SolverSpec" "make_solver"
-    in check_goal
-      {extra_hypotheses = fn _ =>
-         raise ERR "solver proof theorem contains additional hyp(s)",
-       wrong_conclusion = fn _ =>
-         raise ERR "solver proof theorem conclusion does not match goal"}
-      goal thm
-    end
-
-  type input_writer = (string -> unit) -> unit
-
-  fun write_input path (write : input_writer) =
-    with_output_file path (fn stream =>
-      write (fn fragment => TextIO.output (stream, fragment)))
 
   (* Capture observes the input before invocation and the output before
-     parsing. Validation receives this invocation's preprocessing artifact
-     and the original goal so graph callers can check the retained source. *)
-  fun make_solver_with_capture_command_and_validation_writer_internal
-      strict_capture
-      (validate : ('a -> Abbrev.goal -> Thm.thm -> unit) option)
-      (capture : (string -> string -> string -> string -> unit) option)
-      (pre : Abbrev.goal -> 'a * input_writer)
+     parsing. Checked replay validates its own preprocessed goal. *)
+  fun invoke {capture, validate}
+      (pre : Abbrev.goal -> 'a * string list)
       (command_stem : 'a -> string)
       (post : 'a -> string -> result) : Abbrev.goal -> result =
   fn goal =>
@@ -222,14 +193,11 @@ structure SolverSpec = struct
     val outfile = FileSys.tmpName () handle primary =>
       (ignore (Exn.capture remove_temp infile);raise primary)
     fun observe stage source =
-      (Option.app
-        (fn record => record cmd_stem infile stage source) capture
-       handle exn =>
-         if strict_capture andalso terminal_capture_exception exn then
-           raise exn
-         else ())
-    fun work() = let
-      val _ = write_input infile inputs
+      Option.app (fn record => record cmd_stem infile stage source) capture
+      handle _ => ()
+    fun work () = let
+      val _ = with_output_file infile (fn stream =>
+        List.app (fn fragment => TextIO.output (stream, fragment)) inputs)
       val _ = observe "input" infile
       val cmd = with_wall_timeout (cmd_stem ^ infile ^ " > " ^ outfile)
       val _ = if Library.trace() > 1 then
@@ -244,7 +212,7 @@ structure SolverSpec = struct
       val _ =
         case result of
           UNSAT (SOME thm) =>
-            Option.app (fn check => check x goal thm) validate
+            Option.app (fn check => check goal thm) validate
         | _ => ()
       val _ =
           if Library.trace() > 1 then
@@ -266,43 +234,16 @@ structure SolverSpec = struct
       result
     end
     fun finish () =
-        if Library.trace () < 4 then
-          cleanup_all (List.map (fn path => fn () => remove_temp path)
-                               [infile, outfile])
-        else ()
+      if Library.trace () < 4 then
+        complete_owned (fn () => remove_temp outfile) remove_temp infile
+      else ()
   in
     complete_owned finish work ()
   end
 
-  (* Retain the list API and its exact fragment order. Both forms use the
-     same external invocation, capture, timeout and validation boundary. *)
-  fun make_solver_with_capture_command_using
-      strict_capture validate capture pre command_stem post =
-    let
-      fun writer_pre goal =
-        let val (artifact,fragments) = pre goal
-        in (artifact,fn output => List.app output fragments) end
-    in make_solver_with_capture_command_and_validation_writer_internal
-      strict_capture validate capture writer_pre command_stem post end
-
-  fun make_solver_with_capture_command_and_validation
-      validate capture pre command_stem post =
-    make_solver_with_capture_command_using false
-      (SOME validate) capture pre command_stem post
-
-  fun make_solver_with_capture_and_command capture pre command_stem post =
-    make_solver_with_capture_command_and_validation ordinary_validation
-      capture pre command_stem post
-
-  (* Preserve the original capture hook: it observes only the stable key,
-     stage, and temporary path.  The command-aware API above is opt-in. *)
-  fun make_solver_with_capture capture pre cmd_stem post =
-    make_solver_with_capture_and_command
-      (Option.map (fn record => fn _ => record) capture)
-      pre (Lib.K cmd_stem) post
-
   fun make_solver pre cmd_stem post =
-    make_solver_with_capture NONE pre cmd_stem post
+    invoke {capture = NONE, validate = SOME validate_goal}
+      pre (Lib.K cmd_stem) post
 
   (* simplifies the goal to eliminate (some) terms that are not supported by
      the respective SMT solver; simp_tac must produce at most one subgoal *)

@@ -15858,7 +15858,6 @@ local
               not (structural_literal_equal first_pivot literal))
             (first_lits @ second_lits)
           val _ = recent_semantic_aliases := semantic_aliases
-          val _ = ()
           fun prove_member literal target =
             if equal literal target then
               convert_literal (Thm.ASSUME literal) target

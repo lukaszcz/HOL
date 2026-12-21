@@ -147,8 +147,8 @@ structure Z3 = struct
   fun mk_Z3_fun name pre cmd_stem post goal =
     case configured_executable () of
       SOME file =>
-        SolverSpec.make_solver_with_capture_command_using false NONE
-          (z3_capture_for_invocation ()) pre
+        SolverSpec.invoke
+          {capture = z3_capture_for_invocation (), validate = NONE} pre
           (fn _ => file ^ with_timeout_option cmd_stem) post goal
     | NONE =>
         raise Feedback.mk_HOL_ERR "Z3" name error_msg
