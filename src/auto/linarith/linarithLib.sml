@@ -1200,14 +1200,25 @@ fun attempt prove tm =
 
 (* The ladder a conversion has to climb: a decision procedure must
    answer T or F, so a term it cannot prove is offered negated before
-   the failure is reported. *)
-fun decide function prove tm =
+   [failure] reports the failure. *)
+fun ladder failure prove tm =
   case attempt prove tm of
       SOME theorem => EQT_INTRO theorem
     | NONE =>
         (case attempt prove (boolSyntax.mk_neg tm) of
              SOME theorem => EQF_INTRO theorem
-           | NONE => no_proof function (unregistered_hint tm))
+           | NONE => failure tm)
+
+(* A conversion's failure names its term's carrier where no instance
+   covers it. *)
+fun hinted_failure function tm = no_proof function (unregistered_hint tm)
+
+(* The simplifier discards a reducer's failure unread, and the hint costs
+   a printing of types for every equation it declines, so a reducer
+   fails without one. *)
+fun reducer_failure (_ : term) : thm = no_proof "LINARITH_DP" ""
+
+fun decide function prove tm = ladder (hinted_failure function) prove tm
 
 fun LINARITH_CONV tm = decide "LINARITH_CONV" linarith_prove tm
 
@@ -1598,7 +1609,7 @@ fun cached_with_source source context tm =
    ~F is a term cache_check declines, so the rung is refused before any
    search is spent on it.  The failure reported is the first rung's, so
    that the hint names the term the caller asked about. *)
-fun cached_decide_from source context tm =
+fun cached_decide_with failure source context tm =
   let
     (* Screen each query before collecting its [arith] context. *)
     fun ask query =
@@ -1610,13 +1621,13 @@ fun cached_decide_from source context tm =
       | NONE =>
           (case attempt ask (boolSyntax.mk_neg tm) of
                SOME equation => EQF_INTRO (EQT_ELIM equation)
-             | NONE => no_proof "CACHED_LINARITH" (unregistered_hint tm))
+             | NONE => failure tm)
   end
-  handle Declined _ =>
-    no_proof "CACHED_LINARITH" (unregistered_hint tm)
+  handle Declined _ => failure tm
 
 fun CACHED_LINARITH context tm =
-  cached_decide_from global_envelope context tm
+  cached_decide_with (hinted_failure "CACHED_LINARITH") global_envelope
+    context tm
 
 (* An invocation's simplifier cannot use the process-wide result cache as
    its work meter: a cache miss would run an unbudgeted proof.  This
@@ -1756,17 +1767,20 @@ fun linarith_ss reducer =
 
 fun LINARITH_REDUCER_BUDGETED ctxt budget =
   linarith_reducer
-    (decide "CACHED_LINARITH" o memo_budgeted_with_arith ctxt budget)
+    (ladder reducer_failure o memo_budgeted_with_arith ctxt budget)
 
 fun LINARITH_ss_budgeted ctxt budget =
   linarith_ss (LINARITH_REDUCER_BUDGETED ctxt budget)
 
-val LINARITH_REDUCER = linarith_reducer CACHED_LINARITH
+val LINARITH_REDUCER =
+  linarith_reducer (cached_decide_with reducer_failure global_envelope)
 
 val LINARITH_ss = linarith_ss LINARITH_REDUCER
 
 fun LINARITH_ss_with facts =
-  linarith_ss (linarith_reducer (cached_decide_from (fixed_envelope facts)))
+  linarith_ss
+    (linarith_reducer
+       (cached_decide_with reducer_failure (fixed_envelope facts)))
 
 (* The context the solver searches, and whether it could refute F at
    all.
