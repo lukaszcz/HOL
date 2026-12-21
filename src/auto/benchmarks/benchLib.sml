@@ -1399,12 +1399,9 @@ fun blast_arg (IntroAdd (SafeRule, {theorem, ...})) =
 fun all_blast_args args = List.concat (map blast_arg args)
 
 (* A [simp add:] argument the simplifier can make no firing rewrite of is
-   not passed to one.  The invocations below reach their simpsets twice --
-   once through a front end that routes such an argument to its claset, and
-   once through a [FULL_SIMP_TAC] of their own that would install the
-   rewrite the front end refused -- and that rewrite is what the front end
-   refuses it for: it matches every equation and calls the solver on an
-   existential at each. *)
+   not passed to one: such a rewrite matches every equation and calls the
+   solver on an existential at each.  The front ends route it to their
+   claset. *)
 fun simp_arg (RewriteAdd {theorem, ...}) =
       if clasimpLib.simp_argument_can_fire theorem then SOME theorem
       else NONE
@@ -1722,9 +1719,9 @@ fun scope_split entry identifier args =
    reaches the conclusion only -- the antecedents of a goal are its
    premises, which the engines simplify as assumptions with their own
    reading -- and of each equation it reaches it asks two questions,
-   both of them the engines' own: the pass runs before [FULL_SIMP_TAC]
-   and so before the engine ever sees the equation, and run first it
-   puts the equation out of the other reading's reach for good.
+   both of them the engines' own: the pass runs before the engine ever
+   sees the equation, and run first it puts the equation out of the
+   other reading's reach for good.
 
    The first is the method's own rewrite: where it named one that states
    a reading of the equation, that is the one meant, and [fun_eq_iff]
@@ -1959,27 +1956,6 @@ fun is_class_premise term =
 fun sort_rewrites assumptions =
   map Thm.ASSUME (List.filter is_class_premise assumptions)
 
-(* [FULL_SIMP_TAC] simplifies every assumption, processing its rewrite
-   list again for each, and a sort has nothing to simplify: the pass
-   runs beside the class premises, which stay in each subgoal, and
-   reads them through [sort_rewrites]. *)
-fun full_simp_beside_sorts simpset theorems (assumptions, conclusion) =
-  case List.partition is_class_premise assumptions of
-      ([], _) => simpLib.FULL_SIMP_TAC simpset theorems
-                   (assumptions, conclusion)
-    | (sorts, others) =>
-        fn context =>
-          let
-            val (goals, validation) =
-              simpLib.FULL_SIMP_TAC simpset
-                (sort_rewrites sorts @ theorems) (others, conclusion)
-                context
-          in
-            (map (fn (subgoal_assumptions, subgoal) =>
-                    (sorts @ subgoal_assumptions, subgoal)) goals,
-             validation)
-          end
-
 fun linarith_tac args =
   with_facts args (linarithLib.LINARITH_TAC (all_class_args args))
 
@@ -2031,7 +2007,7 @@ fun arith_tac args =
           (method_arg_name argument ^ " has no counterpart in arith")
     | NONE => Tactical.ORELSE (linarith_tac args, presburger_tac args)
 
-fun tactic_for simpset goal Simp _ args _ exclusions =
+fun tactic_for simpset goal Simp _ args exclusions =
       let
         val facts = List.mapPartial fact_arg args
         val simps = List.mapPartial simp_arg args
@@ -2043,30 +2019,18 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
         Tactical.THEN
           (insert_facts facts, simplify)
       end
-  | tactic_for simpset goal Auto handed args scoped exclusions =
-      let
-        val controls_for_simp = simp_controls goal exclusions
-        val automatic =
-          processed_clasimp simpset
-            (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})
-            handed controls_for_simp
-        val simps = List.mapPartial simp_arg args
-        val set_equality = set_equality_pass simpset simps
-      in
-        with_facts args
-          (Tactical.ORELSE
-            (predicate_abstraction_tac,
-             if null args andalso not scoped then
-               Tactical.THEN (set_equality, automatic)
-             else
-               Tactical.THEN
-                 (Tactical.THEN
-                    (set_equality,
-                     full_simp_beside_sorts simpset
-                       (simps @ controls_for_simp)),
-                  Tactical.ORELSE (predicate_abstraction_tac, automatic))))
-      end
-  | tactic_for _ goal Blast _ args _ exclusions =
+  (* Isabelle's [auto] simplifies first itself, so the method's simp
+     rules reach the engine and no simp runs before it. *)
+  | tactic_for simpset goal Auto handed args exclusions =
+      with_facts args
+        (Tactical.ORELSE
+          (predicate_abstraction_tac,
+           Tactical.THEN
+             (set_equality_pass simpset (List.mapPartial simp_arg args),
+              processed_clasimp simpset
+                (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})
+                handed (simp_controls goal exclusions))))
+  | tactic_for _ goal Blast _ args exclusions =
       (fn state as (assumptions, _) =>
       let
         (* Neither the pass nor the normaliser of the facts reads an
@@ -2198,41 +2162,32 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
                   (all_blast_args args @ classical_controls exclusions))))
           state
       end)
-  | tactic_for simpset goal Force handed args _ exclusions =
-      let
-        val simps = List.mapPartial simp_arg args
-        val controls_for_simp = simp_controls goal exclusions
-        val prepare =
-          Tactical.THEN
-            (set_equality_pass simpset simps,
-             full_simp_beside_sorts simpset
-               (simps @ controls_for_simp))
-      in
-        with_facts args
-          (Tactical.THEN
-            (prepare,
-             processed_clasimp simpset clasimpLib.CS_FORCE_TAC
-               handed controls_for_simp))
-      end
-  | tactic_for simpset goal Fastforce handed args _ exclusions =
+  (* Isabelle's [force] clarifies before it simplifies. *)
+  | tactic_for simpset goal Force handed args exclusions =
+      with_facts args
+        (Tactical.THEN
+          (set_equality_pass simpset (List.mapPartial simp_arg args),
+           processed_clasimp simpset clasimpLib.CS_FORCE_TAC
+             handed (simp_controls goal exclusions)))
+  | tactic_for simpset goal Fastforce handed args exclusions =
       with_facts args
         (Tactical.THEN
           (set_equality_pass simpset (List.mapPartial simp_arg args),
            processed_clasimp simpset clasimpLib.CS_FASTFORCE_TAC
              handed (simp_controls goal exclusions)))
-  | tactic_for _ _ Safe _ args _ exclusions =
+  | tactic_for _ _ Safe _ args exclusions =
       with_facts args
         (classicalLib.SAFE_TAC
           (all_classical_args args @ classical_controls exclusions))
-  | tactic_for _ _ Clarify _ args _ exclusions =
+  | tactic_for _ _ Clarify _ args exclusions =
       with_facts args
         (classicalLib.CLARIFY_TAC
           (all_classical_args args @ classical_controls exclusions))
-  | tactic_for simpset goal Clarsimp handed args _ exclusions =
+  | tactic_for simpset goal Clarsimp handed args exclusions =
       with_facts args
         (processed_clasimp simpset clasimpLib.CS_CLARSIMP_TAC
           handed (simp_controls goal exclusions))
-  | tactic_for simpset goal Aesop handed args _ exclusions =
+  | tactic_for simpset goal Aesop handed args exclusions =
       with_facts args
         (processed_clasimp simpset
           (aesopLib.CS_AESOP_TAC aesopLib.default_config)
@@ -2240,11 +2195,11 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
   (* Isabelle's metis reads its facts in the normal form its simp leaves
      goals in; the ambient simpset here imposes normal forms the library
      does not state its lemmas in, so the facts enter in both. *)
-  | tactic_for _ _ Metis _ args _ _ =
+  | tactic_for _ _ Metis _ args _ =
       benchMetis.AMBIENT_METIS_TAC (List.mapPartial fact_arg args)
-  | tactic_for _ _ Linarith _ args _ _ = linarith_tac args
-  | tactic_for _ _ Arith _ args _ _ = arith_tac args
-  | tactic_for _ _ Presburger _ args _ _ = presburger_tac args
+  | tactic_for _ _ Linarith _ args _ = linarith_tac args
+  | tactic_for _ _ Arith _ args _ = arith_tac args
+  | tactic_for _ _ Presburger _ args _ = presburger_tac args
 
 (* Each invocation's simpset is prepared before the goal runs and handed
    to the tactic its invocation compiles to: the goal's context with the
@@ -2255,8 +2210,7 @@ fun tactic_for simpset goal Simp _ args _ exclusions =
    the recipe's invocations are met left to right, which is the order
    [compile_recipe] takes them in. *)
 type prepared_invocation =
-  {rewrites : thm list, handed : (origin * method_arg) list,
-   simpset : simpLib.simpset}
+  {handed : (origin * method_arg) list, simpset : simpLib.simpset}
 
 fun prepared_invocations simpset_for entry recipe =
   let
@@ -2265,8 +2219,7 @@ fun prepared_invocations simpset_for entry recipe =
             val (rewrites, handed) =
               scope_split entry tactic_id (recipe_args entry args)
           in
-            {rewrites = rewrites, handed = handed,
-             simpset = simpset_for rewrites} :: tail
+            {handed = handed, simpset = simpset_for rewrites} :: tail
           end
       | collect (Then (left, right)) tail = collect left (collect right tail)
       | collect (AllGoals (left, right)) tail =
@@ -2279,10 +2232,9 @@ fun prepared_invocations simpset_for entry recipe =
 fun compile_recipe (prepared : prepared_invocation list) entry recipe =
   let
     fun compile (Invoke (tactic_id, _))
-                (({rewrites, handed, simpset} : prepared_invocation) :: rest) =
+                (({handed, simpset} : prepared_invocation) :: rest) =
           (tactic_for (with_normalised_subjects simpset (map #2 handed))
-             (#goal entry) tactic_id handed (map #2 handed)
-             (not (null rewrites)) (#excl entry),
+             (#goal entry) tactic_id handed (map #2 handed) (#excl entry),
            rest)
       | compile (Invoke _) [] =
           raise ERR "compile_recipe" "an invocation was not prepared"
