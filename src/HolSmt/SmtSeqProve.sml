@@ -16,7 +16,9 @@ struct
     let val (head, _) = Term.dest_comb tm in
         Term.is_const head andalso
         let val {Thy, Name, ...} = Term.dest_thy_const head
-        in Thy = "smtstring" andalso Name = "SmtStr" end
+        in
+          Thy = "smtstring" andalso (Name = "SmtStr" orelse Name = "str_inj")
+        end
     end
 
   fun list_element_type tm =

@@ -19821,6 +19821,8 @@ local
              (fn () =>
                SmtSeqProve.seq_contextual_prove_with_admission
                  admit context target))
+        else if name = "str-prefixof-elim" then
+          Drule.PART_MATCH Lib.I smtstringTheory.smtstr_prefixof_substr target
         else
           SmtResource.budget_ladder
             (SmtStringProve.string_rewrite_rung target)
@@ -21477,7 +21479,7 @@ local
               prove_implication (metisLib.METIS_TAC
                 [boolTheory.EQ_CLAUSES, integerTheory.int_ge,
                  smtstringTheory.smtstr_concat_assoc,
-                 smtstringTheory.smtstr_substr_drop_concat_prefix])
+                 smtstringTheory.smtstr_substr_drop_prefix])
             else if name = "str-substr-full" then
               prove_implication (bossLib.SIMP_TAC (bossLib.srw_ss())
                 [boolTheory.EQ_CLAUSES, integerTheory.int_ge,
@@ -21842,8 +21844,15 @@ local
          | RareStringRecipe _ =>
              replay_inventory_string_rule admit name prems conclusion args
          | RareContainsRefl =>
-             validate_rare_inventory_contract name prems conclusion
-               (replay_str_contains_refl admit args)
+             (* cvc5 may omit this conclusion. Its sole argument determines
+                the theorem, and neither form permits premises. *)
+             let val theorem = replay_str_contains_refl admit args in
+               case conclusion of
+                 NONE => discharge_rare_inventory_contract name prems theorem
+               | SOME _ =>
+                   validate_rare_inventory_contract name prems conclusion
+                     theorem
+             end
          | RareContainsSplitChar =>
              replay_contains_split_char prems conclusion args
          | RareUnsupported diagnostic => raise ERR name diagnostic

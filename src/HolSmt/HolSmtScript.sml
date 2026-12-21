@@ -2592,6 +2592,14 @@ Proof
   rpt gen_tac >> Cases_on `b = 0` >> simp [smt_emod_total_def]
 QED
 
+(* Euclidean remainder depends only on the magnitude of the divisor.
+   At zero both branches still denote the same unspecified remainder. *)
+Theorem smt_emod_cond_neg:
+  emod a (if p then -b else b) = emod a b
+Proof
+  Cases_on `p` >> simp [integerTheory.EMOD_DEF]
+QED
+
 Theorem smt_rdiv_reduction:
   !a b. smt_rdiv a b = if b = 0 then smt_rdiv a 0 else a / b
 Proof

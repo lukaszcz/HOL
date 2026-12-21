@@ -4,14 +4,14 @@ Ancestors
 Libs
   HolSmtLib
 
-(* A quote-free fragment contains no Unicode quotation-mark code point. *)
+(* A quote-free fragment contains no double quote. *)
 Definition quote_free_def:
-  quote_free s <=> ~smtstr_contains s (SmtStr [34])
+  quote_free s <=> ~IS_SUBLIST s "\""
 End
 
 (* Sanitized fragments are assembled without changing their contents. *)
 Definition sanitized_concat_def:
-  sanitized_concat left right = smtstr_concat left right
+  sanitized_concat left right = STRCAT (left:string) right
 End
 
 (* A quotation mark cannot straddle a concatenation boundary, so assembling

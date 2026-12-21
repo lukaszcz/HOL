@@ -993,16 +993,36 @@ Proof
         stringTheory.IMPLODE_EXPLODE_I]
 QED
 
+Theorem isPREFIX_MAP_ORD[local]:
+  isPREFIX (MAP ORD s) (MAP ORD t) <=> isPREFIX s t
+Proof
+  qid_spec_tac `t` >>
+  Induct_on `s` >> Cases_on `t` >> simp [stringTheory.ORD_11]
+QED
+
 Theorem str_inj_isPREFIX:
   isPREFIX s t <=>
     smtstr_prefixof (str_inj s) (str_inj t)
 Proof
-  qid_spec_tac `t` >>
-  Induct_on `s` >>
-  Cases_on `t` >>
-  simp [str_inj_compute, smtstr_prefixof_def,
-        smtstr_rep_def,
-        rich_listTheory.IS_PREFIX, stringTheory.ORD_11]
+  simp [stringTheory.IMPLODE_EXPLODE_I, smtstr_prefixof_def,
+        isPREFIX_MAP_ORD]
+QED
+
+Theorem str_inj_IS_SUFFIX:
+  IS_SUFFIX s t <=> smtstr_suffixof (str_inj t) (str_inj s)
+Proof
+  simp [stringTheory.IMPLODE_EXPLODE_I, smtstr_suffixof_def,
+        GSYM rich_listTheory.IS_PREFIX_REVERSE,
+        GSYM listTheory.MAP_REVERSE, isPREFIX_MAP_ORD]
+QED
+
+Theorem str_inj_IS_SUBLIST:
+  IS_SUBLIST s t <=> smtstr_contains (str_inj s) (str_inj t)
+Proof
+  Cases_on `t` >> Induct_on `s` >>
+  simp [stringTheory.IMPLODE_EXPLODE_I, smtstr_contains_def,
+        rich_listTheory.IS_SUBLIST,
+        isPREFIX_MAP_ORD, stringTheory.ORD_11]
 QED
 
 Theorem LLEX_MAP_ORD:
@@ -4890,6 +4910,11 @@ Proof
   metis_tac []
 QED
 
+(* The final group of a variadic concatenation can be empty. *)
+Theorem smtstr_substr_drop_prefix =
+  REWRITE_RULE [smtstr_concat_nil_right]
+    (Q.INST [`s3` |-> `SmtStr []`] smtstr_substr_drop_concat_prefix)
+
 Theorem smtstr_substr_concat_left_bound:
   n + m <= smtstr_len s1 ==>
   smtstr_substr (smtstr_concat s1 s2) n m =
@@ -5240,6 +5265,17 @@ Proof
   `1 <= n` by intLib.ARITH_TAC >>
   `smtstr_len x <= n` by intLib.ARITH_TAC >>
   metis_tac [smtstr_substr_empty_start]
+QED
+
+Theorem smtstr_prefixof_substr:
+  smtstr_prefixof s t <=> (s = smtstr_substr t 0 (smtstr_len s))
+Proof
+  simp [smtstr_prefixof_def, smtstr_substr_prefix, smtstr_len_nonnegative,
+        smtstr_eq_SmtStr, rich_listTheory.EVERY_TAKE] >>
+  simp [smtstr_len_def] >>
+  eq_tac
+  >- metis_tac [rich_listTheory.IS_PREFIX_IMP_TAKE]
+  >- metis_tac [rich_listTheory.IS_PREFIX_EQ_TAKE']
 QED
 
 Theorem smtstr_suffixof_substr:

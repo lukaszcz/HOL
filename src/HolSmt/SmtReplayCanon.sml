@@ -802,10 +802,20 @@ struct
      deliberately separate from the primary canonicalizer: their broader
      normalization is accepted only when it closes the concrete difference
      between the two sides of the rewrite. *)
-  val z3_cond_polarity_conv = compact_conversion_with_patterns
-    (schema_patterns HolSmtTheory.COND_NEG) true false
-    (fn term => if boolSyntax.is_cond term then
-      SOME (Conv.REWR_CONV HolSmtTheory.COND_NEG) else NONE)
+  (* Z3 4.15.8 can drop an absolute value in the divisor of mod.
+     Match both spellings of negation after orienting the guard, so
+     proofs that retain the absolute value on both sides still agree. *)
+  val z3_cond_polarity_conv =
+    let
+      val sign = HolSmtTheory.smt_emod_cond_neg
+      val laws = [HolSmtTheory.COND_NEG, sign,
+        Rewrite.PURE_ONCE_REWRITE_RULE [integerTheory.INT_NEG_MINUS1] sign]
+      val patterns = List.concat (List.map schema_patterns laws)
+      val convert = Conv.FIRST_CONV (List.map Conv.REWR_CONV laws)
+    in
+      compact_conversion_with_patterns patterns true false
+        (at_law_heads laws convert)
+    end
 
   val relation_dual_schema_conv =
     Conv.FIRST_CONV (List.map Conv.REWR_CONV
