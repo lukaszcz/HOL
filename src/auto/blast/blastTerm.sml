@@ -592,10 +592,16 @@ struct
      unfolded membership can unify with it, and only once comparing the
      terms as they stand has failed, so every unifier found before is found
      the same way.  The terms as they stand can unify only where that head
-     is membership itself.  A set that is an unassigned variable has no
-     head to meet: [?x IN ?S] would meet any application, [?S] taking its
-     function whatever its type, as [~A] gives [?S := $~] whatever [?x]
-     ranges over, and the replay could only reject the proof. *)
+     is membership itself.  The set has to be an application itself, as
+     [Q x] and [UNCURRY f] are.  A set that is a constant alone is how
+     blast spells a predicate on the way in, so it faces an application of
+     itself only where an instantiation has built one: a set rule then
+     reaches a predicate the search introduced, which Isabelle, whose sets
+     and predicates have distinct types, never applies to it.  A set that
+     is an unassigned variable has no head to meet: [?x IN ?S] would meet
+     any application, [?S] taking its function whatever its type, as [~A]
+     gives [?S := $~] whatever [?x] ranges over, and the replay could only
+     reject the proof. *)
   fun membership_parts ((head $ item) $ set) =
         if membership head then SOME (item, set) else NONE
     | membership_parts _ = NONE
@@ -606,7 +612,9 @@ struct
     | same_rigid_head _ = false
 
   fun meets (set, other as _ $ _) =
-        same_rigid_head (head_of (wkNorm set), head_of other)
+        (case wkNorm set of
+             set as _ $ _ => same_rigid_head (head_of set, head_of other)
+           | _ => false)
     | meets _ = false
 
   fun crossing (left, right) =
