@@ -19,7 +19,8 @@ sig
   val computed_applications_with : 'term operations -> ('term -> bool) ->
     'term list -> ('term * int * 'term) list
   val has_mixed_argument_with : 'term operations -> ('key * 'key -> order) ->
-    ('term -> 'key) -> ('term -> bool) -> 'term list -> bool
+    ('term -> 'key) -> ('term -> bool) -> ('term -> bool) ->
+    'term list -> bool
   val has_bound_application_with : 'term operations ->
     {check_marked_results : bool} -> ('term -> bool) -> 'term list -> bool
 
@@ -36,7 +37,8 @@ sig
   val contextual_signatures_with :
     'term operations -> ('term * 'term -> order) ->
     {is_head : 'term -> bool, collection : 'term -> collection_kind option,
-     abstraction_children : 'term -> 'term list option} ->
+     abstraction_children : 'term -> 'term list option,
+     skip_term : 'term -> bool} ->
     'term list ->
     {signatures : 'term contextual_signatures, rejects : 'term -> bool,
      other_applications : 'term list -> 'term list}

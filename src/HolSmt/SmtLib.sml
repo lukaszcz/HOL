@@ -3877,7 +3877,8 @@ local
       end
     end
 
-  fun infer_features_with_state state regime terms tydict tmdict =
+  fun infer_features_with_state known_finite
+      state regime terms tydict tmdict =
     let
       (* Memoize only forks where both paths can have descendants. Keep
          recent completed siblings without hashing each ordinary node. *)
@@ -3885,7 +3886,8 @@ local
       fun new_memo () =
         let val remember = remember_recent_compounds false in
           fn term => fn compute =>
-            if Term.is_comb term andalso branches (Term.dest_comb term)
+            if known_finite term then false
+            else if Term.is_comb term andalso branches (Term.dest_comb term)
             then remember term compute else compute ()
         end
       val head_of = ordered_application_head ()
@@ -3903,7 +3905,8 @@ local
       (* Retain the first visit in encoding order. Distinct list literals
          still select the shared dispatcher's special children. *)
       fun visit term =
-        if Term.is_comb term then
+        if known_finite term then inventory := boolSyntax.T :: !inventory
+        else if Term.is_comb term then
           let
             val (operator,operand) = Term.dest_comb term
             fun descend () =
@@ -3925,9 +3928,6 @@ local
       (fn predicate => Redblackmap.existsi (predicate o Lib.fst) tydict)
       (fn predicate => Redblackmap.existsi (predicate o Lib.fst) tmdict)
     end
-
-  fun infer_features regime terms tydict tmdict =
-    infer_features_with_state current_feature_state regime terms tydict tmdict
 
   (* This presence flag retains the legacy string type/operator scan,
      including str_inj and native string operators. LogicFeatures.strings
@@ -4091,7 +4091,7 @@ local
 
   (* Metadata needs first occurrences in raw preorder. A repeated subtree
      contributes no new symbol or string presence in this emission context. *)
-  fun record_encodings terms =
+  fun record_encodings known_finite terms =
     let
       val recent = ref boolSyntax.T
       val previous = ref boolSyntax.T
@@ -4149,7 +4149,8 @@ local
               end
           end
       fun walk root depth tm =
-        if Term.is_comb tm then
+        if known_finite tm then observe boolSyntax.T
+        else if Term.is_comb tm then
           let
             val (rator,rand) = Term.dest_comb tm
             val branch = root orelse branching (rator,rand)
@@ -4205,7 +4206,8 @@ local
             | SOME candidates => List.find matches candidates
         in List.mapPartial record (declarations ()) end
 
-  fun build_translation_records regime regime_reason terms logic reason
+  fun build_translation_records known_finite
+      regime regime_reason terms logic reason
       features tydict tmdict datatype_records recorded_sorts =
     let
       val regime_record =
@@ -4218,7 +4220,8 @@ local
       val term_records = Redblackmap.foldl (fn (key, name, acc) =>
         term_decl_for_tmdict operations regime (key, name) :: acc)
         [] tmdict
-      val (builtin_records,has_hol_strings) = record_encodings terms
+      val (builtin_records,has_hol_strings) =
+        record_encodings known_finite terms
       val advanced_records = advanced_encoding_records_with_presence regime
         {has_hol_strings = has_hol_strings} features
     in
@@ -7089,8 +7092,10 @@ local
      application again, and expanding it again would repeat the body with
      fresh variables forever.  Report the failing operand instead, or else
      the repetition. *)
-  fun translate_term regime apply_operator (input as (_, (bounds, tm))) =
-  let
+  fun translate_term known_finite regime apply_operator
+      (input as (acc, (bounds, tm))) =
+  if known_finite tm then (acc, ([], (#text fragment_output_operations) "true"))
+  else let
     fun key () = (tm, Redblackmap.listItems bounds)
     val failures = !(current_translation_failures ())
     (* Term.compare is alpha-equivalence, but a let's function binders are
@@ -7111,7 +7116,7 @@ local
       let val enclosing = !(current_eta_expansions ()) in
         if List.exists (fn t => Term.identical t tm) enclosing then
           (List.app (fn operand =>
-             ignore (translate_term regime apply_operator
+             ignore (translate_term known_finite regime apply_operator
                (acc, (bounds, operand))))
              (Lib.snd (boolSyntax.strip_comb tm));
            raise ERR "translate_term"
@@ -7119,11 +7124,11 @@ local
         else
           (current_eta_expansions () := tm :: enclosing;
            Portable.finally (fn () => current_eta_expansions () := enclosing)
-             (fn () => translate_term regime apply_operator child) ())
+             (fn () => translate_term known_finite regime apply_operator child) ())
       end
     fun translate (child as (_, (_, child_tm))) =
       if is_eta_expansion_of tm child_tm then expand child
-      else translate_term regime apply_operator child
+      else translate_term known_finite regime apply_operator child
   in
     translate_term_step translate regime apply_operator input
     handle e as Feedback.HOL_ERR _ => remember e
@@ -7282,7 +7287,7 @@ local
      is_optional_error=fn Portable.Interrupt => false | _ => true,
      memoize=memoize}
 
-  fun native_regime_operations () =
+  fun native_regime_operations known_finite =
     let
       val recent = Array.array (4,NONE)
       val next = ref 0
@@ -7293,7 +7298,8 @@ local
       (* Retain likely expensive branches across intervening scans. Both
          caches use exact term identity and the inherited selector scope. *)
       fun memoize inherited current compute =
-        let
+        if known_finite current then NONE
+        else let
           fun matches (term,scope,_) =
             Portable.pointer_eq (term,current) andalso
             same_scope (scope,inherited)
@@ -7345,10 +7351,6 @@ local
         (case goal_ho_reason_with algebra goal of
            NONE => (FirstOrder, "automatic:no-ho-trigger")
          | SOME reason => (HigherOrder dialect, reason))
-  fun select_regime request goal =
-    case request of
-      AutomaticRegime _ =>
-        select_regime_with (native_regime_operations ()) request goal
 
   (* Returns the selected translation and SMT-LIB text for the input goal;
      the conclusion is negated before emission.  A term-dictionary integer is
@@ -7466,7 +7468,10 @@ local
     fun has_mixed_collection_argument subterms marked member =
       not (Redblackset.isEmpty marked) andalso
       SmtLib_CollectionApplicationAnalysis.has_mixed_argument_with
-        collection_operations Term.compare Lib.I member (subterms ())
+        collection_operations Term.compare Lib.I
+        (fn head => not (List.exists (fn binder => same_const binder head)
+          [boolSyntax.let_tm, boolSyntax.universal, boolSyntax.existential]))
+        member (subterms ())
     (* dropping, cvc5's refusal of a bound function over a collection is
        about the conclusion only; an assumption with one is left out *)
     val bound_roots = if dropping then [t] else roots
@@ -7518,86 +7523,42 @@ local
     val _ = current_bag_terms () := marked_bags
     val _ = current_bag_helpers () := []
     (* Finiteness is a semantic fact of cvc5's native finite collection
-       models, including beneath Boolean connectives. *)
-    (* Each indexed source assumption beside its rewriting. *)
-    val (pairs, t) =
-      if backend = CVC5NativeSet orelse bag_backend = CVC5NativeBag then
+       models, including beneath Boolean connectives. Fold it at emission
+       without changing the source terms used as collection keys. *)
+    val native_finiteness =
+      backend = CVC5NativeSet orelse bag_backend = CVC5NativeBag
+    val known_finite =
+      if not native_finiteness then Lib.K false
+      else
         let
           val finite_sets = List.mapPartial finite_set_hypothesis original_ts
           val finite_bags = List.mapPartial finite_bag_hypothesis original_ts
-          (* The selected backends and evidence are fixed for this traversal.
-             Cache only exact input subterms, including opened binder bodies. *)
-          val rewritten = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_code 4, initial = 31,
-             plateau = 4093}
-          fun replace_finite tm =
-            case SmtPointerTable.lookup rewritten tm of
-              SOME result => result
-            | NONE =>
-                let
-                  val result = rewrite tm
-                  val _ = SmtPointerTable.insert rewritten tm result
-                in result end
-          and rewrite tm =
-            case finite_set_hypothesis tm of
-              SOME set =>
-                if backend = CVC5NativeSet andalso
-                  finite_set_term finite_sets set then boolSyntax.T
-                else descend tm
-            | NONE =>
-                (case finite_bag_hypothesis tm of
-                   SOME bag =>
-                     if bag_backend = CVC5NativeBag andalso
-                       finite_bag_term finite_bags bag then boolSyntax.T
-                     else descend tm
-                 | NONE => descend tm)
-          and descend tm =
-            if Term.is_comb tm then
-              let
-                val (rator, rand) = Term.dest_comb tm
-                val rator' = replace_finite rator
-                val rand' = replace_finite rand
-              in
-                if Portable.pointer_eq (rator,rator') andalso
-                   Portable.pointer_eq (rand,rand') then tm
-                else Term.mk_comb (rator',rand')
-              end
-            else if Term.is_abs tm then
-              let
-                val (var, body) = Term.dest_abs tm
-                val body' = replace_finite body
-              in
-                if Portable.pointer_eq (body,body') then tm
-                else Term.mk_abs (var,body')
-              end
-            else tm
-          (* The emitter looks up the rewritten terms, including the
-             rewritten operands of raw count applications. *)
-          fun rewrite_keys cell terms =
-            cell := Redblackset.addList (!cell, List.map replace_finite terms)
-          val _ = rewrite_keys (current_set_terms ()) set_terms
-          val _ = rewrite_keys (current_bag_terms ()) raw_bags
-          val _ = rewrite_keys (current_raw_num_terms ()) raw_num_terms
-          val assumptions = List.filter (fn (_, tm) =>
-            not (backend = CVC5NativeSet andalso
-                 Option.isSome (finite_set_hypothesis tm)) andalso
-            not (bag_backend = CVC5NativeBag andalso
-                 Option.isSome (finite_bag_hypothesis tm))) indexed_assumptions
-        in
-          (List.map (fn (index, tm) => (index, tm, replace_finite tm))
-             assumptions, replace_finite t)
+        in fn tm =>
+          Term.is_comb tm andalso
+          let val (head, collection) = Term.dest_comb tm in
+            (backend = CVC5NativeSet andalso
+             same_const pred_setSyntax.finite_tm head andalso
+             finite_set_term finite_sets collection) orelse
+            (bag_backend = CVC5NativeBag andalso
+             same_const finite_bag_tm head andalso
+             finite_bag_term finite_bags collection)
+          end
         end
-      else (List.map (fn (index, tm) => (index, tm, tm))
-              indexed_assumptions, t)
-    val preflight = List.map (fn (index, original, tm) =>
-      (dropping andalso left_out (index, original), (index, tm))) pairs
+    val pairs = List.filter (fn (_, tm) =>
+      not (backend = CVC5NativeSet andalso
+           Option.isSome (finite_set_hypothesis tm)) andalso
+      not (bag_backend = CVC5NativeBag andalso
+           Option.isSome (finite_bag_hypothesis tm))) indexed_assumptions
+    val preflight = List.map (fn pair =>
+      (dropping andalso left_out pair, pair)) pairs
     fun sent_assumptions pairs =
       List.mapPartial (fn (excluded, (_, tm)) =>
         if excluded then NONE else SOME tm) pairs
     val ts =
       if dialect = Standard27 andalso dropping then sent_assumptions preflight
-      else List.map (fn (_, _, tm) => tm) pairs
-    val (regime, regime_reason) = select_regime request (ts, t)
+      else List.map #2 pairs
+    val (regime, regime_reason) = select_regime_with
+      (native_regime_operations known_finite) request (ts, t)
     val higher_standard = regime = HigherOrder Standard27
     fun contextual_head head =
       Term.is_var head orelse
@@ -7614,7 +7575,8 @@ local
         CollectionApplications.contextual_signatures_with
           collection_operations Term.compare
           {is_head=contextual_head, collection=collection,
-           abstraction_children=parsed_bag_literal_children dialect} (t :: ts)
+           abstraction_children=parsed_bag_literal_children dialect,
+           skip_term=known_finite} (t :: ts)
       else
         {signatures=empty_contextual_signatures, rejects=Lib.K false,
          other_applications=query_subterms}
@@ -7640,7 +7602,11 @@ local
       if higher_standard then
         other_applications (t :: sent_assumptions checked)
       else
-        if List.exists Lib.fst checked then
+        if native_finiteness then
+          List.concat (List.map (Library.subterms_pruned
+            known_finite (fn tm => [Term.body tm]))
+            (t :: sent_assumptions checked))
+        else if List.exists Lib.fst checked then
           query_subterms (t :: sent_assumptions checked)
         else subterms)
     fun mixed marked member =
@@ -7658,7 +7624,7 @@ local
     fun translate (acc, tm) =
       let
         val (acc, (declarations, expression)) =
-          translate_term regime apply_operator (acc, (bounds, tm))
+          translate_term known_finite regime apply_operator (acc, (bounds, tm))
       in
         (* Keep each declaration and assertion in its original query chunk. *)
         (acc, (List.map render_output declarations, render_output expression))
@@ -7706,7 +7672,8 @@ local
     val smtlibs = smtlibs @ [negated]
     val (tydict, tmdict) = acc
     val features =
-      infer_features regime terms tydict tmdict
+      infer_features_with_state known_finite
+        current_feature_state regime terms tydict tmdict
     (* QF_AX allows constants and free sorts, but no non-nullary UF. *)
     val has_nonnullary_uf = Redblackmap.existsi
       (fn ((_,arity),_) => arity > 0) tmdict
@@ -7737,8 +7704,9 @@ local
              record_generated_forall_emissions;
            current_set_backend () := record_set_backend;
            current_bag_backend () := record_bag_backend;
-           build_translation_records regime regime_reason terms
-             selected_logic reason features tydict tmdict datatype_records
+           build_translation_records known_finite
+             regime regime_reason terms selected_logic reason
+             features tydict tmdict datatype_records
              recorded_sorts)
         fun restore () = restore_cells restorers
       in

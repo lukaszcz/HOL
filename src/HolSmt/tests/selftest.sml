@@ -4771,6 +4771,23 @@ val _ = block (fn () =>
         "(@purify " ^ f ^ " " ^ x ^ " " ^ x ^ ")", "not a function type")]
   end)
 
+fun replay_cvc_translation label input (translation, query) =
+  let
+    fun prepare _ =
+      (((SmtLib.sent_goal translation input, hd, []),
+        (translation, CVC.arrays_exp query)), query)
+    val solver = CVC.mk_CVC_CPC_fun label prepare CVC.cpc_command
+      (fn data => CPC_ProofParser.with_cpc_checked_post_scope
+        (CVC.checked_post label CVC.cpc_command
+          (fn dicts => CPC_ProofParser.parse_stream_with_version dicts
+            (CVC.version_string ()))
+          CPC_ProofReplay.check_proof_for_translation data))
+  in
+    case solver input of
+      SolverSpec.UNSAT (SOME th) => th
+    | _ => die "expected checked cvc5 proof"
+  end
+
 val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)
 val _ = new_constant ("test_count_property", ``:int -> bool``)
 val _ = new_constant ("test_bag_indexed_set", ``:(int -> num) -> bool``)
@@ -4794,24 +4811,13 @@ val _ = block (fn () =>
         val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
             (sent, [ho, bag, kept]) andalso Term.aconv conclusion goal
           then () else die "wrong assumption occurrence retained"
-        fun prepare _ =
-          (((SmtLib.sent_goal translation input, hd, []),
-            (translation, CVC.arrays_exp query)), query)
-        val solver = CVC.mk_CVC_CPC_fun label prepare CVC.cpc_command
-          (fn data => CPC_ProofParser.with_cpc_checked_post_scope
-            (CVC.checked_post label CVC.cpc_command
-              (fn dicts => CPC_ProofParser.parse_stream_with_version dicts
-                (CVC.version_string ()))
-              CPC_ProofReplay.check_proof_for_translation data))
+        val th = replay_cvc_translation label input (translation, query)
       in
-        case solver input of
-          SolverSpec.UNSAT (SOME th) =>
-            if Thm.concl th ~~ goal andalso
-               ListPair.allEq (fn (a,b) => Term.aconv a b)
-                 (Thm.hyp th, [kept]) then
-              (check_oracle_tags label th; testutils.OK ())
-            else die (Hol_pp.thm_to_string th)
-        | _ => die "expected checked cvc5 proof"
+        if Thm.concl th ~~ goal andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b)
+             (Thm.hyp th, [kept]) then
+          (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
       end
   in
     List.app (fn input => run_test (fn () => check input))
@@ -4953,25 +4959,163 @@ val _ = block (fn () =>
         val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
             (sent, asms) andalso conclusion ~~ goal
           then () else die "wrong assumptions retained"
-        fun prepare _ =
-          (((SmtLib.sent_goal translation input, hd, []),
-            (translation, CVC.arrays_exp query)), query)
-        val solver = CVC.mk_CVC_CPC_fun label prepare CVC.cpc_command
-          (fn data => CPC_ProofParser.with_cpc_checked_post_scope
-            (CVC.checked_post label CVC.cpc_command
-              (fn dicts => CPC_ProofParser.parse_stream_with_version dicts
-                (CVC.version_string ()))
-              CPC_ProofReplay.check_proof_for_translation data))
+        val th = replay_cvc_translation label input (translation, query)
+      in
+        if Thm.concl th ~~ goal andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b)
+             (Thm.hyp th, [guard])
+        then (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end)
+    fun check_sent input expected translation =
+      let val (sent, conclusion) = SmtLib.sent_goal translation input in
+        if ListPair.allEq (fn (a,b) => Term.identical a b) (sent, expected)
+           andalso conclusion ~~ #2 input then () else die "wrong sent goal"
+      end
+    fun checked label trans input expected hyps =
+      let
+        val _ = testutils.tprint label
+        val result as (translation, _) = trans input
+        val _ = check_sent input expected translation
+        val th = replay_cvc_translation label input result
+      in
+        if Thm.concl th ~~ #2 input andalso
+           length (Thm.hyp th) = length hyps andalso
+           List.all (fn h => List.exists (Term.aconv h) hyps) (Thm.hyp th)
+        then (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end
+    val raw_proof = CVC.goal_to_SmtLib_with_get_proof_translation
+    val drop_proof = Thread_Data.setmp SmtLib.drop_untranslatable_assumptions
+      (SOME true) raw_proof
+    val _ = run_test (fn () =>
+      let
+        val donor = ``!h:int -> int -> num.
+          BAG_IN (x:int) ((if p then h else g)
+            (if FINITE (s:int -> bool) then i else j))``
+        val consumer = ``!h:int -> int -> num.
+          0i <= &((if p then h else g)
+            (if FINITE (t:int -> bool) then i else j) x)``
+        val context = [finite_set, ``FINITE (t:int -> bool)``, guard]
+        val reason = "higher-order cvc5 functions over Sets or Bags"
+        val _ = reject ("Finite distinct bound prefixes strict", reason, raw,
+          (context @ [donor, consumer], goal))
+        val expected = context @ [consumer]
+      in
+        checked "Finite distinct bound prefixes dropping" drop_proof
+          (context @ [donor, consumer], goal) expected [guard];
+        checked "Finite distinct bound prefixes reverse order" drop_proof
+          (context @ [consumer, donor], goal) expected [guard]
+      end)
+    fun valid_query (label, trans, input, expected) =
+      let
+        val _ = testutils.tprint label
+        val (translation, query) = trans input
+        val _ = check_sent input expected translation
+        val _ = parse_script SmtLib_Parser.default_typecheck_options
+          (String.concat query)
+        (* Nested CPC lambda binders are a separate parser case. Check the
+           actual solver input here without requesting a certificate. *)
+        val solver = CVC.mk_CVC_fun label
+          (fn _ => (CVC.arrays_exp query, query))
+          (fn arrays => " --quiet --sets-exp " ^
+            CVC.arrays_exp_option arrays ^ "--lang smt ")
+          (Lib.K CVC.is_sat_file)
       in
         case solver input of
-          SolverSpec.UNSAT (SOME th) =>
-            if Thm.concl th ~~ goal andalso
-               ListPair.allEq (fn (a,b) => Term.aconv a b)
-                 (Thm.hyp th, [guard])
-            then (check_oracle_tags label th; testutils.OK ())
-            else die (Hol_pp.thm_to_string th)
-        | _ => die "expected checked cvc5 proof"
+          SolverSpec.UNSAT NONE => testutils.OK ()
+        | _ => die "expected unsat cvc5 query"
+      end
+    val array_context = [finite_set, ``FINITE (t:int -> bool)``,
+      ``BAG_IN (x:int) (\k:int. if FINITE (s:int -> bool) then 1:num else 0)``,
+      guard]
+    val _ = List.app (fn (label, premise) => run_test (fn () =>
+      let val asms = array_context @ [premise] in
+        valid_query (label ^ " strict", raw, (asms, goal), asms);
+        valid_query (label ^ " permissive", drop, (asms, goal), asms)
+      end))
+      [("Raw count with distinct finite test",
+        ``(\k:int. if FINITE (t:int -> bool) then 1:num else 0) x = n``),
+       ("Ordinary LET alias with distinct finite test",
+        ``let a = (\k:int. if FINITE (t:int -> bool) then 1:num else 0)
+           in 0i < &(a x)``)]
+    val _ = List.app (fn (label, premise) => run_test (fn () =>
+      let val asms = native @ [premise] in
+        checked (label ^ " strict") raw_proof (asms, goal) asms [guard];
+        checked (label ^ " permissive") drop_proof (asms, goal) asms [guard]
+      end))
+      [("Native literal and ordinary LET bindings",
+        ``(let c = (\k:int. if k = 1 then 2:num else 0) in (&(c 1):int)) <
+           (let d = f:int -> num in &(d 1))``),
+       ("Native literal alias and ordinary LET bindings",
+        ``let a = (\k:int. if k = 1 then 2:num else 0) in
+           (let c = a in (&(c 1):int)) < (let d = f:int -> num in &(d 1))``)]
+    val _ = run_test (fn () =>
+      let val asms = native @
+        [``FINITE (s:bool -> bool)``,
+         ``FINITE (test_collection_predicate
+           (\k:int. if k = 1 then 2:num else 0) INSERT s) ==> (i:int) < j``,
+         unmarked]
+      in
+        valid_query ("Finite-only native collection application", raw,
+          (asms, goal), asms)
       end)
+    val set_cond = ``if FINITE (s:int -> bool) then (i:int) < j else p``
+    val bag_cond = ``if FINITE_BAG (b:int -> num) then (i:int) < j else p``
+    val array_member =
+      ``BAG_IN (x:int) (\k:int. if FINITE (s:int -> bool) then 1:num else 0)``
+    val _ = List.app (fn (label, asms, conclusion, hyps) => run_test (fn () =>
+      checked label raw_proof (asms, conclusion) asms hyps))
+      [("Finite insert proof", [finite_set],
+        ``FINITE ((x:int) INSERT s)``, [finite_set]),
+       ("Finite set under conditional proof", [finite_set, set_cond],
+        goal, [finite_set, set_cond]),
+       ("Finite bag under conditional proof", [finite_bag, member, bag_cond],
+        goal, [finite_bag, member, bag_cond]),
+       ("Finite guarded fallback count proof", [finite_set, array_member],
+        ``0i < &((\k:int. if FINITE (s:int -> bool) then 1:num else 0) x)``,
+        [finite_set])]
+    val _ = run_test (fn () =>
+      let
+        val label = "Finite guard in generated case body"
+        val _ = testutils.tprint label
+        val input = ([finite_set],
+          ``(case v:int option of NONE => 0i
+            | SOME y => if FINITE (y INSERT s) then 1i else 0i) <= 1i``)
+        val (translation, query) = raw input
+        val _ = parse_script SmtLib_Parser.default_typecheck_options
+          (String.concat query)
+      in
+        if String.isSubstring "(ite true" (String.concat query) andalso
+           not (Redblackmap.existsi
+             (fn ((tm, _), _) => Term.same_const tm pred_setSyntax.finite_tm)
+             (#tmdict translation))
+        then testutils.OK () else die (String.concat query)
+      end)
+    val _ = List.app (fn (label, asms, conclusion) => run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val (translation, query) = raw (asms, conclusion)
+        val records = SmtLib.translation_records translation
+        fun features (SmtLib.LogicSelection
+              {features=SmtLib.LogicFeatures {arrays, bitvectors, ...}, ...}) =
+              not arrays andalso not bitvectors
+          | features _ = false
+        fun unneeded (SmtLib.EncodedSymbol {hol_term, ...}) =
+              Term.same_const hol_term intSyntax.div_tm
+          | unneeded _ = false
+      in
+        if #regime translation = SmtLib.FirstOrder andalso
+           List.exists features records andalso not (List.exists unneeded records)
+        then testutils.OK () else die (String.concat query)
+      end))
+      [("Finite-only word set features",
+        [``FINITE (s:word8 -> bool)``],
+        ``FINITE (s:word8 -> bool) ==> (i:int) <= j``),
+       ("Finite-only bag literal regime", [finite_bag],
+        ``FINITE_BAG (\k:int. if k = 1 then 2:num else 0) ==> (i:int) <= j``),
+       ("Finite-only division encoding", [finite_set],
+        ``FINITE (((a:int) / b) INSERT s) ==> (i:int) <= j``)]
     val _ = testutils.tprint "Native finiteness hypotheses retained for replay"
     val native_assumptions = finite_set :: set_member :: native
     val (translation, _) = raw (native_assumptions, goal)

@@ -1652,10 +1652,11 @@ struct
   (* every subterm of 'tm' (including 'tm' itself), in pre-order; threading an
      accumulator keeps the walk linear rather than quadratic in the size of
      the application spine *)
-  fun subterms_with abstraction_children tm =
+  fun subterms_pruned stop abstraction_children tm =
     let
       fun walk (tm, acc) =
-        tm ::
+        if stop tm then acc
+        else tm ::
         (if Term.is_comb tm then
            let val (rator, rand) = Term.dest_comb tm
            in walk (rator, walk (rand, acc)) end
@@ -1665,6 +1666,9 @@ struct
     in
       walk (tm, [])
     end
+
+  fun subterms_with abstraction_children tm =
+    subterms_pruned (Lib.K false) abstraction_children tm
 
   fun subterms tm = subterms_with (fn tm => [Term.body tm]) tm
 

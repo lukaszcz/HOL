@@ -56,7 +56,7 @@ struct
   fun computed_applications_with operations is_marked subterms =
     List.concat (List.map (computed_pairs_with operations is_marked) subterms)
 
-  fun scan_mixed_argument (operations : 'term operations) observe subterms =
+  fun scan_mixed_argument (operations : 'term operations) shares observe subterms =
     let
       fun scan_arguments _ _ [] rest = scan_terms rest
         | scan_arguments record index (argument :: arguments) rest =
@@ -67,15 +67,15 @@ struct
             case (#strip_comb operations) subterm of
               (_,[]) => scan_terms rest
             | (function,arguments) =>
-                if (#is_variable operations) function orelse
-                   (#is_constant operations) function then
+                if ((#is_variable operations) function orelse
+                    (#is_constant operations) function) andalso shares function then
                   scan_arguments (observe function) 0 arguments rest
                 else scan_terms rest
     in
       scan_terms subterms
     end
 
-  fun has_mixed_argument_with operations compare key is_marked subterms =
+  fun has_mixed_argument_with operations compare key shares is_marked subterms =
     let
       val positions = ref (Redblackmap.mkDict (Lib.pair_compare
         (compare,Int.compare)))
@@ -94,7 +94,7 @@ struct
             end
         end
     in
-      scan_mixed_argument operations observe subterms
+      scan_mixed_argument operations shares observe subterms
     end
 
   fun scan_bound_application (operations : 'term operations)
@@ -188,12 +188,13 @@ struct
       (last_argument, last_result)) (Redblackmap.peek (signatures, head))
 
   fun contextual_signatures_with (operations : 'term operations) compare
-      {is_head, collection, abstraction_children} roots =
+      {is_head, collection, abstraction_children, skip_term} roots =
     let
       fun scan check term =
         let
           fun visit bound term =
-            if (#is_abstraction operations) term then
+            if skip_term term then false
+            else if (#is_abstraction operations) term then
               (case abstraction_children term of
                  SOME children => List.exists (visit bound) children
                | NONE =>
