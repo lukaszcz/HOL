@@ -1679,10 +1679,17 @@ fun invocation_facts theorems =
 (* Matching uses applications with a constant head, and abstractions,
    which matching takes apart with their bound variables in scope: the
    pair map [\p. (f (FST p), SND p)] says what its pair's second
-   component is when no constant-headed term of a fact does.  After
-   crossing an abstraction on the fact's side, check that the site's
-   variables also occur free in the whole fact. *)
+   component is when no constant-headed term of a fact does.  The body
+   of a quantifier or a choice is no such function: it is where the
+   bound variable is used, and only the terms in it say anything about
+   its type, so an abstraction that is a binder's operand is not a site.
+   After crossing an abstraction on the fact's side, check that the
+   site's variables also occur free in the whole fact. *)
 val abstraction_key = ""
+
+fun binder_application term =
+  boolSyntax.is_forall term orelse boolSyntax.is_exists term orelse
+  boolSyntax.is_exists1 term orelse boolSyntax.is_select term
 
 fun matchable_subterms_with checkpoint under_abstraction term =
   let
@@ -1712,9 +1719,12 @@ fun matchable_subterms_with checkpoint under_abstraction term =
                     if eligible under_binder sub
                     then (key, sub) :: sites else sites
                 | NONE => sites
+            val operand_sites =
+              visit (SOME name) under_binder operator sites'
           in
-            visit NONE under_binder operand
-              (visit (SOME name) under_binder operator sites')
+            if binder_application sub then
+              visit NONE true (body operand) operand_sites
+            else visit NONE under_binder operand operand_sites
           end
         else if is_abs sub then
           visit NONE true (body sub)
@@ -2096,9 +2106,16 @@ fun polymorphic_instances_with budgeted charge
             | variables =>
                 let val free = Portable.HOLSusp.force schematic
                 in List.all (fn v => HOLset.member (free, v)) variables end
+        (* An abstraction whose body has no constant matches any function
+           of its type, and so names no type: [\x. f x] would take the
+           type of every abstraction of the goal. *)
+        fun informative (key, pattern) =
+          key <> abstraction_key orelse
+          Lib.can (find_term is_const) (Term.body pattern)
         val patterns =
-          matchable_subterms_with (fn () => charge searchBudget.Candidate)
-            eligible match_body
+          List.filter informative
+            (matchable_subterms_with (fn () => charge searchBudget.Candidate)
+               eligible match_body)
         fun instance_of (pattern, site) =
           (charge searchBudget.Candidate;
            case Lib.total (Term.match_term pattern) site of

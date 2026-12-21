@@ -4165,6 +4165,31 @@ val _ =
            | _ => false
        end)
 
+(* A quantifier's body and an abstraction with no constant in its body
+   say nothing about a type: the fact's [\x. f x] would otherwise take
+   the type of every bound variable of a goal that has no [I], and the
+   fact would go in at each of them instead of as it is written. *)
+val generic_function = Thm.REFL ``I (\x : 'a. (f : 'a -> 'b) x)``
+
+val _ =
+  test
+    ("a fact is not inserted at a type only a binder names",
+     fn () =>
+       let
+         val goal =
+           ([] : term list,
+            ``(?n : num. P n) /\ (?b : bool. Q b) /\ (!s : num list. R s)
+              ==> T``)
+       in
+         case #1
+                (Tactical.VALID
+                   (INSERT_FACTS_TAC [generic_function]) goal
+                   (Context.snapshot())) of
+             [([assumption], _)] =>
+               Term.aconv assumption (concl generic_function)
+           | _ => false
+       end)
+
 (* A free variable the fact shares with the goal ties the fact to it:
    instantiating that variable's type would leave the fact speaking of
    a different variable, so such a match contributes nothing and the
