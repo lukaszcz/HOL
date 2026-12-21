@@ -2186,8 +2186,13 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
       end
   in one end
 
+(* The decision bases [derive_simpset] made with the simpsets it derived,
+   the most recent first. *)
+val derived_decision_bases =
+  ref ([] : (simpLib.simpset * decision_base) list)
+
 (* Decision-fragment replay must retain consumed native rewrite controls. *)
-fun strip_decisions ss =
+fun replayed_decision_base ss =
   let
     val present = frag_present ss
     val removed =
@@ -2202,6 +2207,12 @@ fun strip_decisions ss =
      linarith = present linarithLib.linarith_fragment_name,
      solver = not (Portable.pointer_eq (stripped, removed))}
   end
+
+fun strip_decisions ss =
+  case List.find (fn (derived, _) => Portable.pointer_eq (derived, ss))
+         (!derived_decision_bases) of
+      SOME (_, base) => base
+    | NONE => replayed_decision_base ss
 
 fun supplied_view_associations entries = List.mapPartial
   (fn ({origin,view,...} : lhs_view_entry) =>
@@ -3748,6 +3759,40 @@ fun working_simpset_of ss =
         if Portable.pointer_eq (ss,working_original state) then state
         else cached_working_simpset (stripped_view_base ss) ss
     | NONE => cached_working_simpset (stripped_view_base ss) ss
+
+(* [derive_simpset derive ss] is [derive ss].  Where [derive] adds no
+   decision procedure, it is applied to the decision base of [ss] as well,
+   so an invocation over the derived simpset finds its base made, with no
+   replay of the simpset's history: the base is stripped once for [ss]
+   and every simpset derived from it shares that work. *)
+fun derive_simpset derive ss =
+  let
+    val derived = derive ss
+    val {stripped, ...} = working_plain_decision_base (working_simpset_of ss)
+    val derived_base = derive stripped
+    val present = frag_present derived
+    val linarith = linarithLib.linarith_fragment_name
+  in
+    if frag_present derived_base "ORDER" orelse
+       frag_present derived_base linarith
+    then derived
+    else
+      let
+        val without_solver =
+          simpLib.remove_solver linarithLib.linarith_solver_name derived
+        val base =
+          {stripped =
+             simpLib.remove_solver linarithLib.linarith_solver_name
+               derived_base,
+           order = present "ORDER", linarith = present linarith,
+           solver = not (Portable.pointer_eq (without_solver, derived))}
+        val kept = List.take (!derived_decision_bases,
+                              Int.min (31, length (!derived_decision_bases)))
+      in
+        derived_decision_bases := (derived, base) :: kept;
+        derived
+      end
+  end
 
 (* Isabelle's asm_full_simp_tac simplifies premises mutually and turns the
    mksimps_pairs decomposition of premises into usable rewrites.

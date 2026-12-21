@@ -714,6 +714,40 @@ val _ =
          closed andalso #candidates used > 0 andalso cutoff
        end)
 
+(* A simpset derived through derive_simpset is the simpset the
+   derivation makes, and an invocation over it decides with the
+   procedures and the rows it carries: the order of a chain, the
+   arithmetic of its rows. *)
+val _ =
+  check
+    ("an invocation over a derived simpset decides as over the derivation",
+     fn () =>
+       let
+         val base =
+           simpLib.++
+             (simpLib.++ (boolSimps.bool_ss,
+                          orderLib.ORDER_ss_leaving
+                            linarithLib.decides_relation),
+              linarithLib.LINARITH_ss)
+         fun derive ss =
+           simpLib.++ (ss, simpLib.rewrites [arithmeticTheory.SUC_SUB1])
+         val derived = clasimpLib.derive_simpset derive base
+         val arithmetic =
+           ([] : term list,
+            ``(m:num) < n /\ n < p ==> m + 1 < SUC p - 1``)
+         val order =
+           ([] : term list,
+            ``relation$WeakLinearOrder le ==> le a b /\ le b c ==>
+              le (a:'a) c``)
+       in
+         List.all
+           (valid_closes (clasimpLib.asm_full_simp derived []))
+           [arithmetic, order] andalso
+         List.all
+           (valid_closes (clasimpLib.asm_full_simp (derive base) []))
+           [arithmetic, order]
+       end)
+
 (* The rules an invocation is given reach the arithmetic solver's
    context as well as its simpset.  A rule is no fact the solver can
    search, so one that never fires costs the same whether or not it is

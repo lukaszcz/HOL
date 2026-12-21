@@ -1,0 +1,32 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `derive_simpset`
+
+``` hol4
+clasimpLib.derive_simpset :
+  (simpLib.simpset -> simpLib.simpset) -> simpLib.simpset ->
+  simpLib.simpset
+```
+
+------------------------------------------------------------------------
+
+Derives a simpset so that the clasimp tactics share their preparation.
+
+`derive_simpset derive ss` is `derive ss`. A budgeted clasimp tactic
+runs over a simpset without its static `ORDER` and `LINARITH`
+procedures, putting copies charged to its budget in their place, and
+taking them out replays the simpset's whole history. `derive_simpset`
+applies `derive` to that simpset of `ss` as well, which is made once for
+`ss`, so the tactics find it ready for the derived simpset. `derive`
+must not add an `ORDER` or `LINARITH` fragment, and must depend on the
+simpset only through its rewrites and settings; if it adds such a
+fragment, the derived simpset is prepared as any other.
+
+### Failure
+
+Fails as `derive ss` does.
+
+### See also
+
+[`clasimpLib.clasimp_ss_of`](#clasimpLib.clasimp_ss_of),
+[`orderLib.ORDER_ss`](#orderLib.ORDER_ss),
+[`linarithLib.LINARITH_ss`](#linarithLib.LINARITH_ss)

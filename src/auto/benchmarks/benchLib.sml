@@ -1138,23 +1138,31 @@ val filtered_simpset =
        andalso names = names')
     (fn (simpset, goal, names) =>
        let
-         val statements = ref (ambient_simpset_statements simpset)
+         val prepared = ambient_simpset_statements simpset
          val compare = compare_with_goal goal
-         (* The cache and the filter walk the same fragment history.
-            Confirm each theorem's identity before reusing its prepared
-            statement. *)
-         fun keep (_, theorem) =
-           case !statements of
-               (expected, statement) :: rest =>
-                 if Portable.pointer_eq (theorem, expected) then
-                   (statements := rest; not (compare statement))
-                 else
-                   (statements := []; not (theorem_is_goal goal theorem))
-             | [] => not (theorem_is_goal goal theorem)
+         (* The cache and the filter walk the same fragment history, which
+            the simpset without its decision procedures shares: they hold
+            no rewrites.  Confirm each theorem's identity before reusing
+            its prepared statement. *)
+         fun filtered simpset =
+           let
+             val statements = ref prepared
+             fun keep (_, theorem) =
+               case !statements of
+                   (expected, statement) :: rest =>
+                     if Portable.pointer_eq (theorem, expected) then
+                       (statements := rest; not (compare statement))
+                     else
+                       (statements := [];
+                        not (theorem_is_goal goal theorem))
+                 | [] => not (theorem_is_goal goal theorem)
+           in
+             #1 (simpLib.prepare_rewrite_arguments
+                   (simpLib.filter_rewrites keep simpset)
+                   (map rewrite_exclusion names))
+           end
        in
-         #1 (simpLib.prepare_rewrite_arguments
-               (simpLib.filter_rewrites keep simpset)
-               (map rewrite_exclusion names))
+         clasimpLib.derive_simpset filtered simpset
        end)
 
 fun clean_simpset ctxt ({goal, excl, ...} : corpus_goal) =
@@ -1186,18 +1194,21 @@ val scope_simpset =
          Lib.list_eq (Lib.curry same) facts facts' andalso
          Lib.list_eq (Lib.curry same) rewrites rewrites')
       (fn (simpset, facts, rewrites) =>
-         let
-           val translated = simpLib.++ (simpset, translation_frag)
-         in
-           finished_simpset facts
-             (case rewrites of
-                  [] => translated
-                | _ =>
-                    simpLib.++
-                      (translated,
-                       simpLib.name_ss "BENCHMARK_AMBIENT"
-                         (simpLib.rewrites rewrites)))
-         end)
+         clasimpLib.derive_simpset
+           (fn simpset =>
+              let
+                val translated = simpLib.++ (simpset, translation_frag)
+              in
+                finished_simpset facts
+                  (case rewrites of
+                       [] => translated
+                     | _ =>
+                         simpLib.++
+                           (translated,
+                            simpLib.name_ss "BENCHMARK_AMBIENT"
+                              (simpLib.rewrites rewrites)))
+              end)
+           simpset)
   end
 
 fun preserve_target tactic (original as (_, target)) ctxt =

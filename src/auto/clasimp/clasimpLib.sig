@@ -56,6 +56,15 @@ sig
      is it at the ambient context. *)
   val clasimp_ss_of : Context.t -> simpLib.simpset
 
+  (* [derive_simpset derive ss] is [derive ss], made so that the tactics
+     here find what they prepare of it from what they prepared of [ss]:
+     [derive] is applied to the simpset without its decision procedures
+     as well, which is stripped once for [ss].  [derive] must not depend
+     on the simpset beyond its rewrites and settings. *)
+  val derive_simpset :
+    (simpLib.simpset -> simpLib.simpset) -> simpLib.simpset ->
+    simpLib.simpset
+
   (* What a decision procedure reads of the rewrites simpLib gives it as
      context.  [declare_context_reads (name, reads)] declares it for the
      procedures of the simpset fragment called [name]: [reads th] is the
