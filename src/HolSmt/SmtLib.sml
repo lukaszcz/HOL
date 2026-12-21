@@ -1422,10 +1422,12 @@ local
     let
       fun not_a_let () = Feedback.mk_HOL_ERR "pairSyntax" "dest_anylet"
         "not a \"let\"-term"
-      fun zip [] [] = []
-        | zip (left :: lefts) (right :: rights) =
-            (left,right) :: zip lefts rights
-        | zip _ _ = raise not_a_let ()
+      fun peel [] body = ([],body)
+        | peel (value :: values) function =
+            let
+              val (pattern,rest) = pairSyntax.dest_pabs function
+              val (bindings,body) = peel values rest
+            in ((pattern,value) :: bindings,body) end
       fun split_pair value =
         case Lib.total pairSyntax.dest_pair value of
           SOME components => components
@@ -1450,17 +1452,11 @@ local
         let val (function,value) = boolSyntax.dest_let current
         in if boolSyntax.is_let function then
             parallel function (value :: values)
-          else
-            let val (variables,body) = pairSyntax.strip_pabs function
-            in (zip variables (value :: values),body) end
+          else peel (value :: values) function
         end
     in
       let
-        val (function,value) = boolSyntax.dest_let term
-        val (bindings,body) =
-          case Lib.total pairSyntax.dest_pabs function of
-            SOME (pattern,body) => ([(pattern,value)],body)
-          | NONE => parallel term []
+        val (bindings,body) = parallel term []
       in (List.foldr flatten [] bindings,body) end
       handle Feedback.HOL_ERR _ => raise not_a_let ()
     end

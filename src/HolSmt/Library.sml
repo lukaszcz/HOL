@@ -1657,9 +1657,12 @@ struct
       val project = simpLib.SIMP_CONV pureSimps.pure_ss
         [pairTheory.pair_CASE_def, pairTheory.FST, pairTheory.SND]
       val normalize = Conv.THENC (expand, project)
+      val operators = [boolSyntax.let_tm, pairSyntax.pair_case_tm,
+                       pairSyntax.fst_tm, pairSyntax.snd_tm]
+      fun reducible tm =
+        Term.is_const tm andalso List.exists (Term.same_const tm) operators
     in
-      fn tm => if contains_const boolSyntax.let_tm tm orelse
-                  contains_const pairSyntax.pair_case_tm tm
+      fn tm => if SmtResource.exists_dag reducible tm
                then normalize tm else Thm.REFL tm
     end
 

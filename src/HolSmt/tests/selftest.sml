@@ -5015,6 +5015,15 @@ val _ = block (fn () =>
        ``let (a,(b,c)) = (p:int # (int # int)) in a + b < c``)
     val parallel = ([``(a:int) < x``],
       ``let (a,v) = (x:int,1:int) and c = a in c < a``)
+    val parallel_lambda =
+      ([``(P:(int -> int) -> bool)
+          (let (a,b) = (x:int,y:int) and c = 1:int
+           in \z:int. a + b + c + z)``],
+       ``(P:(int -> int) -> bool) (\z:int. x + y + 1 + z)``)
+    val projected =
+      ([``let (a,b) = (x:int,y:int)
+          in (P:int -> int -> bool) (FST (a,b)) (SND (a,b))``],
+       ``(P:int -> int -> bool) (FST (x:int,y:int)) (SND (x,y))``)
     val guard = ``(i:int) < j``
     val goal = ``(i:int) <= j``
     val member = ``BAG_IN (x:int) (b:int -> num)``
@@ -5091,6 +5100,9 @@ val _ = block (fn () =>
         [("literal paired LET", paired, #1 paired),
          ("computed nested paired LET", computed, #1 computed),
          ("parallel paired LET", parallel, #1 parallel),
+         ("parallel paired LET returning a lambda",
+          parallel_lambda, #1 parallel_lambda),
+         ("paired LET with tuple projections", projected, #1 projected),
          ("paired LET with a bag",
           (native @ [lexical], ``let (k,v) = (b:int -> num, 1:num)
                                   in BAG_IN (x:int) k``), [member]),
@@ -5104,7 +5116,8 @@ val _ = block (fn () =>
       in_both_modes "Z3"
         (Z3.goal_to_SmtLib_with_get_proof_translation_for_version
           (SOME (Z3.version_string ()))) z3_check
-        [("parallel paired LET", parallel, #1 parallel)]
+        [("parallel paired LET", parallel, #1 parallel),
+         ("paired LET with tuple projections", projected, #1 projected)]
   end)
 
 val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)
