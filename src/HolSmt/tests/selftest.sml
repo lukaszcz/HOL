@@ -6023,6 +6023,20 @@ val _ = block (fn () =>
             str_inj (if p then a else b)``)]
     in List.app (fn test => run_test (fn () => check test)) cases end)
 
+(* Check the rewrite from the residual_nat_uf (n MOD m) test even when
+   the installed Z3 keeps the absolute divisor in its proof. *)
+val _ = block (fn () =>
+  let
+    val canon = SmtReplayCanon.z3_rewrite_canon_conv
+    val expected = ``emod a b = emod a b``
+  in
+    testutils.convtest ("Z3 mod drops absolute divisor", canon,
+      ``emod a (if b < 0 then -b else b) = emod a b``, expected);
+    testutils.convtest ("Z3 mod changes divisor guard and negation", canon,
+      ``emod a (if b < 0 then -b else b) =
+        emod a (if 0 <= b then b else -1 * b)``, expected)
+  end)
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"
