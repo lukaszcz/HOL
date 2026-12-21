@@ -2883,14 +2883,16 @@ val proves = prove_with Tactical.TAC_PROOF
 
 local
   val dicts = SmtLib_Logics.parsedicts_of_logic "ALL"
+  fun parse_proof dicts sources commands =
+    Portable.bracket
+      (fn () => TextIO.openString ("(" ^ commands ^ ")"))
+      TextIO.closeIn
+      (CPC_ProofParser.with_cpc_fp_private_source_terms sources
+        (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"))
   fun parse_located dicts sources definitions expression =
     let
-      val proof = Portable.bracket
-        (fn () => TextIO.openString
-          ("(" ^ definitions ^ "(assume @p " ^ expression ^ "))"))
-        TextIO.closeIn
-        (CPC_ProofParser.with_cpc_fp_private_source_terms sources
-          (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"))
+      val proof = parse_proof dicts sources
+        (definitions ^ "(assume @p " ^ expression ^ ")")
     in
       case CPC_Proof.proof_commands proof of
         [CPC_Proof.ASSUME (_, located)] => located
@@ -2937,6 +2939,14 @@ in
        ("", "(= (lambda (@list 1) 0) (lambda ((x Int)) 0))"),
        ("", "(= (lambda (@list) 0) 0)"),
        ("(define @empty () (@list))", "(= (lambda @empty 0) 0)")];
+     ignore (parse_proof dicts []
+       ("(define @a () (@var \"a\" Bool))(define @one () (@list @a))" ^
+        "(step @p :rule exists-elim :args ((= (exists @one @a) true)))"));
+     ((ignore (parse_proof dicts []
+         ("(define @empty () (@list))" ^
+          "(step @p :rule exists-elim :args ((= (exists @empty true) true)))"));
+       die "accepted empty exists-elim binder list")
+      handle Feedback.HOL_ERR _ => ());
      testutils.OK ()))
   val _ = block (fn () =>
     let

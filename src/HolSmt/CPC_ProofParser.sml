@@ -582,13 +582,15 @@ local
               val variables = cpc_fp_private_source_vars terms @ saved ()
               val _ = cached := SOME variables
             in variables end
-      val _ = cpc_fp_private_source_avoid () := avoid
-      val _ = cpc_source_free_variables () := Susp.delay (fn () =>
-        SmtReplayImport.FVL_dag terms (Susp.force saved_free))
+      fun run input =
+        (cpc_fp_private_source_avoid () := avoid;
+         cpc_source_free_variables () := Susp.delay (fn () =>
+           SmtReplayImport.FVL_dag terms (Susp.force saved_free));
+         action input)
     in
       Portable.finally
         (fn () => (cpc_fp_private_source_avoid () := saved;
-                   cpc_source_free_variables () := saved_free)) action input
+                   cpc_source_free_variables () := saved_free)) run input
     end
 
   fun fresh_cpc_fp_private_marker ty =
@@ -3839,7 +3841,9 @@ local
                       val binder_name = get_token ()
                       val binders =
                         case lookup_cpc_list binder_name of
-                          SOME vars => vars
+                          SOME [] => raise ERR "parse_step"
+                            "CPC binder list must be nonempty"
+                        | SOME vars => vars
                         | NONE => raise ERR "parse_step"
                             ("undefined CPC @list alias " ^ binder_name)
                       val body = parse_term dicts_ref get_token
