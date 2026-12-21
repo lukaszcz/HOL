@@ -32,7 +32,12 @@ datatype node =
               expansion asks for both, so each is computed once per
               position. *)
            renders : (goal * wrapper_input option) Inttab.table ref,
-           spellings : spellings Inttab.table ref}
+           spellings : spellings Inttab.table ref,
+           (* The spellings of each formula, shared by every node a search
+              derives from one root.  A step replaces one goal and keeps
+              the rest, and a goal keeps most of its assumptions, so most
+              formulas of a new node have been spelt before. *)
+           forms : (term * term list) Termtab.table ref}
 
 fun norm_term store tm =
   let
@@ -179,12 +184,12 @@ fun check_marks aligned =
     raise mk_HOL_ERR "clasetGoal" "make_node"
       "search bookkeeping does not correspond to the open goals"
 
-fun make_node goals goal_count store replay level paths marks avoids =
+fun make_node forms goals goal_count store replay level paths marks avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = ref NONE, level = level, paths = paths, marks = marks,
         marks_aligned = true,
         avoids = avoids, rendering = ref NONE, renders = ref Inttab.empty,
-        spellings = ref Inttab.empty}
+        spellings = ref Inttab.empty, forms = forms}
 
 fun root_paths goals =
   let
@@ -205,7 +210,7 @@ fun reduced term = rhs (concl (clasetNorm.goal_reduce_conv term))
 fun create {goals, store, level} =
   let val count = length goals
   in
-    make_node goals count (register_params goals store)
+    make_node (ref Termtab.empty) goals count (register_params goals store)
       (clasetReplay.empty count) level (root_paths goals) (fresh_marks goals)
       (avoid_goals goals Term.empty_tmset)
   end
@@ -242,27 +247,27 @@ fun fresh_eigen node bound =
 
 fun set_store store'
   (node as Node {goals, goal_count, store, replay, level, paths, marks,
-                 marks_aligned, avoids, ...}) =
+                 marks_aligned, avoids, forms, ...}) =
   (check_marks marks_aligned;
    if Portable.pointer_eq (store, store') then node
    else
-     make_node goals goal_count (register_params goals store')
+     make_node forms goals goal_count (register_params goals store')
        replay level paths marks avoids)
 
 fun set_level level'
   (Node {goals, goal_count, store, replay, size, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, ...}) =
+         marks_aligned, avoids, rendering, renders, spellings, forms, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = size, level = level', paths = paths, marks = marks,
         marks_aligned = marks_aligned,
         avoids = avoids, rendering = rendering, renders = renders,
-        spellings = spellings}
+        spellings = spellings, forms = forms}
 
 fun set_binding_marks marks'
   (Node {goals, goal_count, store, replay, size, level, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings}) =
+         marks_aligned, avoids, rendering, renders, spellings, forms}) =
   let
     (* Search transitions only change a short prefix of an aligned list. *)
     fun same_length (left, right) =
@@ -278,18 +283,20 @@ fun set_binding_marks marks'
     Node {goals = goals, goal_count = goal_count, store = store,
           replay = replay, size = size, level = level, paths = paths,
           marks = marks', marks_aligned = aligned, avoids = avoids,
-          rendering = rendering, renders = renders, spellings = spellings}
+          rendering = rendering, renders = renders, spellings = spellings,
+          forms = forms}
   end
 
 fun record_step record
   (Node {goals, goal_count, store, replay, size, level, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings}) =
+         marks_aligned, avoids, rendering, renders, spellings, forms}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
      level = level, paths = paths, marks = marks,
      marks_aligned = marks_aligned, avoids = avoids,
-     rendering = rendering, renders = renders, spellings = spellings}
+     rendering = rendering, renders = renders, spellings = spellings,
+     forms = forms}
 
 fun nth1 function_name =
   clasetNorm.nth1 ("clasetGoal", function_name)
@@ -324,7 +331,7 @@ fun child_paths parent count =
       enumerate 0
     end
 
-fun replace_goal (node as Node {marks_aligned, ...})
+fun replace_goal (node as Node {marks_aligned, forms, ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
@@ -358,7 +365,7 @@ fun replace_goal (node as Node {marks_aligned, ...})
               List.foldl add (avoids node) children
             end
   in
-    make_node goals' count' (register_params register store')
+    make_node forms goals' count' (register_params register store')
       (replay node) (level node) paths' marks'
       (child_avoids ())
   end
@@ -580,7 +587,7 @@ fun grows_over (ancestor, child) =
     place (render_goals ancestor) (render_goals child)
   end
 
-fun lookup_spellings (node as Node {spellings, ...}) pos =
+fun lookup_spellings (node as Node {spellings, forms = known, ...}) pos =
   case Inttab.lookup (!spellings) pos of
       SOME forms => forms
     | NONE =>
@@ -600,14 +607,28 @@ fun lookup_spellings (node as Node {spellings, ...}) pos =
             if has_membership tm then
               spelling clasetNorm.lookup_applied_conv tm
             else tm
+          fun spell tm =
+            let
+              val spelt =
+                Lib.op_mk_set aconv
+                  [tm, spelling clasetNorm.membership_conv tm,
+                   spelling clasetNorm.crossed_conv tm, applied tm]
+            in
+              known := Termtab.update (tm, (tm, spelt)) (!known);
+              spelt
+            end
+          (* An alpha-variant is spelt afresh: its spellings name their
+             bound variables as it does. *)
           fun forms tm =
             case dest_term tm of
                 VAR _ => [tm]
               | CONST _ => [tm]
               | _ =>
-                  Lib.op_mk_set aconv
-                    [tm, spelling clasetNorm.membership_conv tm,
-                     spelling clasetNorm.crossed_conv tm, applied tm]
+                  case Termtab.lookup (!known) tm of
+                      SOME (spelt_from, spelt) =>
+                        if Term.identical spelt_from tm then spelt
+                        else spell tm
+                    | NONE => spell tm
           val computed = {conclusion = forms w, assumptions = map forms asl}
           val _ = spellings := Inttab.update (pos, computed) (!spellings)
         in

@@ -2671,6 +2671,38 @@ val _ =
          check false andalso check true
        end)
 
+val _ =
+  test
+    ("alpha-variant formulas are spelt with their own bound variables",
+     fn () =>
+       let
+         val set = mk_var ("s", Type.ind --> Type.bool)
+         fun everything name =
+           let val bound = mk_var (name, Type.ind)
+           in
+             boolSyntax.mk_forall (bound,
+               Term.list_mk_comb
+                 (Term.inst [Type.alpha |-> Type.ind] boolSyntax.IN_tm,
+                  [bound, set]))
+           end
+         fun goal name =
+           {params = [], asl = [everything name], w = boolSyntax.T}
+         val node =
+           clasetGoal.create
+             {goals = [goal "x", goal "y"], store = clasetMeta.empty,
+              level = 0}
+         fun spelt pos =
+           case #assumptions (clasetGoal.lookup_spellings node pos) of
+               [forms] => forms
+             | _ => []
+         fun applied tm =
+           boolSyntax.rhs (concl (clasetNorm.lookup_applied_conv tm))
+         fun spells name forms =
+           List.exists (Term.identical (applied (everything name))) forms
+       in
+         spells "x" (spelt 1) andalso spells "y" (spelt 2)
+       end)
+
 (* A set the search has yet to choose is looked up first as a membership:
    applied, the unknown would meet every rule about anything of one
    argument. *)
