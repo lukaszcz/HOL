@@ -3233,6 +3233,38 @@ val _ =
          closed andalso #candidates used > 0 andalso cutoff
        end)
 
+(* A search the budget stopped has not answered its question: the
+   budgeted procedures share their answers across invocations, and a
+   later invocation with the budget to finish still decides the atom. *)
+val _ =
+  check
+    ("a budget-stopped search leaves the question to a later invocation",
+     fn () =>
+       let
+         val question = num_leq public_x public_z
+         fun solve budget =
+           #solve (linarithLib.linarith_solver_budgeted
+                     (Context.snapshot ()) budget)
+             {stack = [],
+              context_thms =
+                [Thm.ASSUME public_x_le_y, Thm.ASSUME public_y_le_z],
+              recurse = Conv.NO_CONV} question
+         val _ = linarithLib.clear_linarith_caches ()
+         val stopped =
+           searchBudget.create
+             {candidates = NONE, applications = SOME 0,
+              normalization = NONE}
+         val cutoff =
+           ((ignore (solve stopped); false)
+            handle searchBudget.LimitReached _ => true
+                 | _ => false)
+       in
+         cutoff andalso
+         (Term.aconv (Thm.concl (solve (searchBudget.unbounded ())))
+            question
+          handle Feedback.HOL_ERR _ => false)
+       end)
+
 val _ =
   check
     ("lin_arith solver uses its supplied arithmetic context",
