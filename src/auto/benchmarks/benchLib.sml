@@ -200,11 +200,14 @@ fun diagnostic_output text =
 fun diagnostics_enabled () =
   Option.isSome (OS.Process.getEnv "HOLBENCHDIAGNOSTICS")
 
+val iff_half_suffixes =
+  [".__clasimp_iff_intro", ".__clasimp_iff_dest", ".__clasimp_iff_elim"]
+
 fun claset_names name =
-  [name,
-   name ^ ".__clasimp_iff_intro",
-   name ^ ".__clasimp_iff_dest",
-   name ^ ".__clasimp_iff_elim"]
+  name :: map (fn suffix => name ^ suffix) iff_half_suffixes
+
+fun is_iff_half name =
+  List.exists (fn suffix => String.isSuffix suffix name) iff_half_suffixes
 
 (* The view of the product type the translation needs: [prod.case],
    [prod.collapse], [split_paired_All] and [split_paired_Ex] are [simp]
@@ -810,15 +813,89 @@ fun compare_with_goal goal =
       | NONE => fresh ()
   end
 
-fun theorem_statement theorem : comparison_statement =
-  let val citation = prepare_citation (Thm.concl theorem)
+(* A rewrite [l = r] states its two directions, but only the rewrite
+   is read against the goal: [r ==> l] is how the simplifier proves [l],
+   and Isabelle's [simp] proves a goal that way from a rule it keeps --
+   [CollectI] from [mem_Collect_eq], which the goal lemma's deletion
+   leaves.  A direction the claset declares as a rule of its own is a
+   statement made twice, though.  When the goal is that rule, which the
+   measurement withholds, the rewrite still states it, and is read in
+   that direction too: [UNCURRY_AUTO_IFF] after [UNCURRY_I_AUTO], the
+   seed's [case_prodI2].  A claset half derived from an [iff] row is the
+   same declaration as its rewrite, not a second one. *)
+val declared_directions =
+  memoUtil.keyed_memo (curry Portable.pointer_eq)
+    (fn claset =>
+       let
+         fun head conclusion =
+           case Lib.total (Term.dest_thy_const o #1 o boolSyntax.strip_comb)
+                  conclusion of
+               SOME {Thy, Name, ...} => SOME (Thy ^ "$" ^ Name)
+             | NONE => NONE
+         fun key body = head (#2 (boolSyntax.strip_imp body))
+         val bodies =
+           List.foldl
+             (fn ((_, (name, theorem)), table) =>
+                if is_iff_half name then table
+                else
+                  let
+                    val body =
+                      #2 (boolSyntax.strip_forall (Thm.concl theorem))
+                  in
+                    case key body of
+                        SOME k => Symtab.cons_list (k, body) table
+                      | NONE => table
+                  end)
+             Symtab.empty (clasetLib.rules_of claset)
+         fun instance pattern term = Lib.can (Term.match_term pattern) term
+         fun declared direction =
+           case key direction of
+               SOME k =>
+                 List.exists
+                   (fn body =>
+                      instance body direction andalso instance direction body)
+                   (Symtab.lookup_list bodies k)
+             | NONE => false
+       in
+         fn theorem =>
+           let
+             val (variables, body) =
+               boolSyntax.strip_forall (Thm.concl theorem)
+           in
+             case Lib.total boolSyntax.dest_eq body of
+                 SOME (left, right) =>
+                   if Term.type_of left = Type.bool then
+                     map (curry boolSyntax.list_mk_forall variables)
+                       (List.filter declared
+                          [boolSyntax.mk_imp (right, left),
+                           boolSyntax.mk_imp (left, right)])
+                   else []
+               | NONE => []
+           end
+       end)
+
+fun stated_in claset theorem =
+  case declared_directions claset theorem of
+      [] => Thm.concl theorem
+    | directions => boolSyntax.list_mk_conj (Thm.concl theorem :: directions)
+
+fun statement_of term : comparison_statement =
+  let val citation = prepare_citation term
   in
     (citation,
      fn () => expanded_citation citation (unfolded (#statement citation)))
   end
 
+fun theorem_statement theorem = statement_of (Thm.concl theorem)
+
 fun theorem_is_goal goal theorem =
   compare_with_goal goal (theorem_statement theorem)
+
+(* Whether a row of the context states the goal, read with what the
+   claset declares of it; a fact the method cites is read as itself. *)
+fun ambient_is_goal goal theorem =
+  compare_with_goal goal
+    (statement_of (stated_in (clasetLib.the_claset ()) theorem))
 
 val primitive_citations =
   map (fn (definition, rewrite) =>
@@ -1069,11 +1146,15 @@ fun ambient_claset_statements claset =
         end
 
 val ambient_simpset_statements =
-  memoUtil.keyed_memo (curry Portable.pointer_eq)
-    (fn simpset =>
+  memoUtil.keyed_memo
+    (fn (simpset, claset) => fn (simpset', claset') =>
+       Portable.pointer_eq (simpset, simpset') andalso
+       Portable.pointer_eq (claset, claset'))
+    (fn (simpset, claset) =>
       List.concat
         (map
-          (map (fn theorem => (theorem, ambient_statement theorem)) o
+          (map (fn theorem =>
+                  (theorem, memoized_citation (stated_in claset theorem))) o
            simpLib.frag_rewrites)
           (simpLib.ssfrags_of simpset)))
 
@@ -1087,7 +1168,8 @@ fun select_analogues goal statements =
   end
 
 fun current_simpset_statements () =
-  ambient_simpset_statements (clasimpLib.clasimp_ss ())
+  ambient_simpset_statements
+    (clasimpLib.clasimp_ss (), clasetLib.the_claset ())
 
 fun simpset_analogues goal =
   select_analogues goal (current_simpset_statements ())
@@ -1134,7 +1216,9 @@ val filtered_simpset =
        andalso names = names')
     (fn (simpset, goal, names) =>
        let
-         val statements = ref (ambient_simpset_statements simpset)
+         val statements =
+           ref (ambient_simpset_statements
+                  (simpset, clasetLib.the_claset ()))
          val compare = compare_with_goal goal
          (* The cache and the filter walk the same fragment history.
             Confirm each theorem's identity before reusing its prepared
@@ -1145,8 +1229,8 @@ val filtered_simpset =
                  if Portable.pointer_eq (theorem, expected) then
                    (statements := rest; not (compare statement))
                  else
-                   (statements := []; not (theorem_is_goal goal theorem))
-             | [] => not (theorem_is_goal goal theorem)
+                   (statements := []; not (ambient_is_goal goal theorem))
+             | [] => not (ambient_is_goal goal theorem)
        in
          #1 (simpLib.prepare_rewrite_arguments
                (simpLib.filter_rewrites keep simpset)
@@ -2316,7 +2400,7 @@ fun exclusions_effective claset ({goal, excl, ...} : corpus_goal) =
   let
     val base_names = map #name excl
     fun supplied_is_analogue ({theorem, ...} : exclusion) =
-      theorem_is_goal goal theorem
+      ambient_is_goal goal theorem
     fun has_remaining_rewrite () =
       let
         val statements = current_simpset_statements ()
@@ -2345,7 +2429,7 @@ fun exclusion_diagnostic claset ({goal, excl, ...} : corpus_goal) =
           name ^ ": " ^ Parse.term_to_string (Thm.concl theorem))
         (List.filter
           (fn ({theorem, ...} : exclusion) =>
-            not (theorem_is_goal goal theorem)) excl)
+            not (ambient_is_goal goal theorem)) excl)
     val (retained, compare) = remaining_claset_comparison goal excl
     val remaining =
       List.mapPartial
@@ -2455,6 +2539,72 @@ fun fix_class_premises (assumptions, conclusion) =
 val fix_parameters =
   Tactical.THEN (Tactical.REPEAT Tactic.GEN_TAC, fix_class_premises)
 
+(* Isabelle's [split_tupled_all] is a rule about the proof state's
+   parameters: [(!!x. PROP P x) == (!!a b. PROP P (a, b))], which a
+   method's simp applies to the [!!p] a lemma quantifies its goal over.
+   The translation renders that parameter as a free variable of the
+   goal, as it renders every variable of the statement, and HOL4's
+   counterpart FORALL_PROD rewrites a quantifier, so cited as a rewrite
+   it meets nothing.  A rule the method supplies whose left side
+   quantifies a variable applied to it -- [!p. P p] -- is applied to the
+   goal's variables of its type first, each generalised, rewritten and
+   fixed again, as often as the rule meets a new one. *)
+fun rule_left theorem =
+  boolSyntax.lhs (#2 (boolSyntax.strip_forall (Thm.concl theorem)))
+
+fun parameter_rule theorem =
+  case total rule_left theorem of
+      SOME left =>
+        (case total boolSyntax.dest_forall left of
+             SOME (bound, body) =>
+               (case total Term.dest_comb body of
+                    SOME (predicate, argument) =>
+                      Term.is_var predicate andalso aconv argument bound
+                  | NONE => false)
+           | NONE => false)
+    | NONE => false
+
+fun supplied_parameter_rules recipe =
+  let
+    fun rules (Invoke (_, arguments)) =
+          List.mapPartial
+            (fn RewriteAdd {theorem, ...} =>
+                  if parameter_rule theorem then SOME theorem else NONE
+              | _ => NONE)
+            arguments
+      | rules (Then (left, right)) = rules left @ rules right
+      | rules (AllGoals (left, right)) = rules left @ rules right
+      | rules (Repeat inner) = rules inner
+  in
+    rules recipe
+  end
+
+fun split_parameters [] = Tactical.ALL_TAC
+  | split_parameters rules =
+      let
+        fun bound_type theorem =
+          Term.type_of (#1 (boolSyntax.dest_forall (rule_left theorem)))
+        fun applicable variable theorem =
+          Lib.can (Type.match_type (bound_type theorem))
+            (Term.type_of variable)
+        fun split (goal as (_, conclusion)) =
+          case List.find
+                 (fn variable => List.exists (applicable variable) rules)
+                 (Term.free_vars conclusion) of
+              NONE => Tactical.ALL_TAC goal
+            | SOME variable =>
+                Tactical.EVERY
+                  [Tactic.SPEC_TAC (variable, variable),
+                   Tactic.CONV_TAC
+                     (Conv.FIRST_CONV
+                        (map Conv.HO_REWR_CONV
+                           (List.filter (applicable variable) rules))),
+                   Tactical.REPEAT Tactic.GEN_TAC,
+                   split] goal
+      in
+        split
+      end
+
 (* The class premises the goal's proof state assumes once
    [fix_parameters] has run: the relations a class fact is declared
    at. *)
@@ -2554,9 +2704,10 @@ fun run_goal_with_timing {now, prepare} budget recipe
       Parse.term_to_string conclusion
     fun run () =
       case Tactical.VALID
-             (Tactical.THEN
-                (fix_parameters,
-                 preserve_target (compile_recipe prepared entry recipe)))
+             (Tactical.EVERY
+                [split_parameters (supplied_parameter_rules recipe),
+                 fix_parameters,
+                 preserve_target (compile_recipe prepared entry recipe)])
              ([], #goal entry) ctxt of
           ([], _) => true
         | (goals, _) =>

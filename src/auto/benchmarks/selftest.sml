@@ -1836,6 +1836,57 @@ fun goal_named id goals =
       [goal] => goal
     | _ => raise mk_HOL_ERR "selftest" "goal_named" id
 
+(* Product_Type.thy:596 @ f7e02b7e proves [case_prodI2] by [simp add:
+   split_tupled_all], which takes the lemma's [!!p] apart; the
+   translation renders that parameter as a free variable, and the cited
+   FORALL_PROD is applied to it.  The goal is the corpus entry's without
+   the seed that reads a paired abstraction as a statement about every
+   pair: with it the simp closes the goal whatever the citation does. *)
+val _ =
+  check
+    ("a cited split_tupled_all takes the goal's pair parameter apart",
+     fn () =>
+       let
+         val goal =
+           ``(!a b. p = (a,b) ==> c a b) ==>
+             UNCURRY (c : 'a -> 'b -> bool) p``
+         val without_seed =
+           benchLib.RewriteDelete "pairAutoSeed$UNCURRY_AUTO_IFF"
+         fun simp arguments =
+           benchLib.Invoke (benchLib.Simp, without_seed :: arguments)
+         val split =
+           benchLib.RewriteAdd
+             {name = "pair$FORALL_PROD", theorem = pairTheory.FORALL_PROD}
+       in
+         recipe_solves (simp [split]) goal andalso
+         not (recipe_solves (simp []) goal)
+       end)
+
+(* The seed states [case_prodI2] as a rule, UNCURRY_I_AUTO, which the
+   goal's measurement withholds, and again as the reverse of the
+   rewrite UNCURRY_AUTO_IFF, which goes with it.  [CollectI]'s rewrite
+   IN_ABS states it in reverse as well, but Isabelle's [simp] keeps
+   [mem_Collect_eq] and declares no second statement of the goal, so
+   it stays. *)
+val _ =
+  check
+    ("a rewrite restating a withheld rule is withheld with it",
+     fn () =>
+       let
+         fun withholds id name =
+           List.exists (equal name o #name)
+             (#excl (prepared (goal_named id benchListMap.goals)))
+       in
+         withholds "product_type_L596_case_prodI2"
+           "pairAutoSeed$UNCURRY_AUTO_IFF" andalso
+         withholds "product_type_L600_case_prodI2_"
+           "pairAutoSeed$UNCURRY_APPLIED_AUTO_IFF" andalso
+         not (List.exists (equal "pred_set$IN_ABS" o #name)
+                (#excl (prepared
+                          (goal_named "set_L70_CollectI"
+                             benchSets.goals))))
+       end)
+
 (* The pass above rewrites the goal out of the vocabulary the method's
    facts are stated in, so it rewrites the facts with the goal.  The
    goal below closes only with its [finite_dom_map_of] fact rewritten
