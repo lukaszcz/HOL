@@ -1,0 +1,27 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `ORDER_ss_leaving`
+
+``` hol4
+orderLib.ORDER_ss_leaving : (term -> bool) -> simpLib.ssfrag
+```
+
+------------------------------------------------------------------------
+
+Provides `ORDER_ss` leaving some relations to another procedure.
+
+`ORDER_ss_leaving decided` is [`orderLib.ORDER_ss`](#orderLib.ORDER_ss)
+except that a context theorem naming an order only of relations that
+`decided` holds of opens no order context, so the reducer does not decide
+their literals. `clasimpLib` passes
+[`linarithLib.decides_relation`](#linarithLib.decides_relation), leaving
+the orders of linarith's carriers to `LINARITH_ss`.
+
+### Failure
+
+Never fails.
+
+### See also
+
+[`orderLib.ORDER_ss`](#orderLib.ORDER_ss),
+[`orderLib.ORDER_ss_budgeted`](#orderLib.ORDER_ss_budgeted),
+[`linarithLib.decides_relation`](#linarithLib.decides_relation)

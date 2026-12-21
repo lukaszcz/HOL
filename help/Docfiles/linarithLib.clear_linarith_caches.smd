@@ -7,7 +7,7 @@ linarithLib.clear_linarith_caches : unit -> unit
 
 ------------------------------------------------------------------------
 
-Empties the result cache of the unbudgeted linear-arithmetic decisions.
+Empties the process-wide result caches of the linear-arithmetic decisions.
 
 `clear_linarith_caches ()` discards the cached proofs and failures of
 [`linarithLib.CACHED_LINARITH`](#linarithLib.CACHED_LINARITH), which
@@ -15,8 +15,10 @@ Empties the result cache of the unbudgeted linear-arithmetic decisions.
 [`LINARITH_ss_with`](#linarithLib.LINARITH_ss_with),
 [`linarith_solver`](#linarithLib.linarith_solver) and
 [`linarith_solver_with_facts`](#linarithLib.linarith_solver_with_facts)
-share. The budgeted fragment and solver keep caches of their own, which
-this does not affect.
+share, and the answers that
+[`LINARITH_ss_budgeted`](#linarithLib.LINARITH_ss_budgeted) and
+[`linarith_solver_budgeted`](#linarithLib.linarith_solver_budgeted)
+share across invocations.
 
 ### Failure
 

@@ -13,8 +13,9 @@ Provides `LINARITH_ss` charging the arithmetic work to a budget.
 `LINARITH_ss_budgeted ctxt budget` is the fragment of
 [`LINARITH_ss`](#linarithLib.LINARITH_ss) whose facts are the
 [`[arith]`](#linarithData.arith) facts of `ctxt` and whose arithmetic
-search and replay are charged to `budget`. Its result cache belongs to
-the fragment, not to the process.
+search and replay are charged to `budget`. Its proofs and refutations
+are kept in a process-wide cache, keyed by the facts, and shared with
+later invocations; a search the budget stopped is not kept.
 
 ### Failure
 

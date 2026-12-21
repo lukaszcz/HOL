@@ -1,0 +1,32 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `decides_relation`
+
+``` hol4
+linarithLib.decides_relation : term -> bool
+```
+
+------------------------------------------------------------------------
+
+Tests whether linear arithmetic decides every literal of a relation.
+
+`decides_relation r` holds when `r` is the order or the strict order of a
+carrier registered with `linarithData`, such as `<=` and `<` at `:num`. A
+procedure that also reasons about orders, such as
+[`orderLib.ORDER_ss_leaving`](#orderLib.ORDER_ss_leaving), can leave such
+a relation to [`LINARITH_ss`](#linarithLib.LINARITH_ss).
+
+### Failure
+
+Never fails.
+
+### Example
+
+``` hol4
+> linarithLib.decides_relation ``($<= : num -> num -> bool)``;
+val it = true: bool
+```
+
+### See also
+
+[`linarithLib.LINARITH_ss`](#linarithLib.LINARITH_ss),
+[`orderLib.ORDER_ss_leaving`](#orderLib.ORDER_ss_leaving)

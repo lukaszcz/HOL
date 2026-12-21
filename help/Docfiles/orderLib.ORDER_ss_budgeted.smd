@@ -2,17 +2,18 @@
 ## `ORDER_ss_budgeted`
 
 ``` hol4
-orderLib.ORDER_ss_budgeted : searchBudget.budget -> simpLib.ssfrag
+orderLib.ORDER_ss_budgeted :
+  (term -> bool) -> searchBudget.budget -> simpLib.ssfrag
 ```
 
 ------------------------------------------------------------------------
 
 Provides `ORDER_ss` charging its search to a budget.
 
-`ORDER_ss_budgeted budget` is the fragment of
-[`orderLib.ORDER_ss`](#orderLib.ORDER_ss), whose entry documents it, with
-its order search charged to `budget` instead of being bounded by
-`orderSolve.node_limit`.
+`ORDER_ss_budgeted decided budget` is the fragment of
+[`orderLib.ORDER_ss_leaving`](#orderLib.ORDER_ss_leaving) `decided`,
+whose entry documents it, with its order search charged to `budget`
+instead of being bounded by `orderSolve.node_limit`.
 
 ### Failure
 
@@ -22,4 +23,5 @@ Applying the fragment's reducer raises `searchBudget.LimitReached` when
 ### See also
 
 [`orderLib.ORDER_ss`](#orderLib.ORDER_ss),
+[`orderLib.ORDER_ss_leaving`](#orderLib.ORDER_ss_leaving),
 [`searchBudget`](#searchBudget)

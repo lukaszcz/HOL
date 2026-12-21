@@ -13,8 +13,10 @@ Provides `linarith_solver` charging its work to a budget.
 `linarith_solver_budgeted ctxt budget` is the solver `"lin_arith"` of
 [`linarithLib.linarith_solver`](#linarithLib.linarith_solver) whose facts
 are the [`[arith]`](#linarithData.arith) facts of `ctxt`, read when it is
-built, and whose search and replay are charged to `budget`. Its result
-cache belongs to the solver, not to the process.
+built, and whose search and replay are charged to `budget`. Its proofs
+and refutations are kept in a process-wide cache, keyed by the facts, and
+shared with later invocations; a search the budget stopped is not
+kept.
 
 ### Failure
 
