@@ -1104,6 +1104,79 @@ val _ =
            ``MAP (g:'a -> 'b) xs = zs``, ``MAP (g:'a -> 'b) ys = zs``],
           ``(xs:'a list) = ys``)))
 
+(* The same, with the goal's function named [f] as INJ_MAP_EQ names its
+   witness: the context names the witness by a goal variable spelled
+   like the rule's bound one. *)
+val _ =
+  check
+    ("a witness spelled like the rule's bound variable is still named",
+     fn () =>
+       null (residual
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+            [listTheory.INJ_MAP_EQ])
+         ([``INJ (f:'a -> 'b) (set xs UNION set ys) UNIV``,
+           ``MAP (f:'a -> 'b) xs = zs``, ``MAP (f:'a -> 'b) ys = zs``],
+          ``(xs:'a list) = ys``)))
+
+(* [pending_c] needs [?x. pending_p x], and [pending_p x] needs
+   [?y. MEM y [x]]: a condition about the pending condition's witness,
+   which MEM and one-point prove, as Isabelle's solver closes [?y = ?x]
+   by unification. *)
+local
+  val pending_p_def =
+    new_definition ("pending_p_def", ``pending_p (x:num) <=> ?y. MEM y [x]``)
+  val pending_c_def =
+    new_definition ("pending_c_def", ``pending_c <=> ?x:num. pending_p x``)
+  val rules =
+    map (fn statement =>
+           Tactical.prove (statement,
+             metisLib.METIS_TAC [pending_p_def, pending_c_def]))
+      [``!x:num y. MEM y [x] ==> pending_p x``,
+       ``!x:num. pending_p x ==> pending_c``]
+in
+val _ =
+  check
+    ("a condition about a pending condition's witness is simplified",
+     fn () =>
+       null (residual
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) rules)
+         ([], ``pending_c``)))
+end
+
+(* Whether a condition is about a pending condition's witness does not
+   depend on names: the goal variable [x] in [clash_p]'s rule, held by
+   its hypothesis [r x], is spelled like [clash_c]'s bound [x] but is
+   not that witness, and renaming it changes nothing. *)
+local
+  val clash_p_def = new_definition ("clash_p_def", ``clash_p (u:num) = T``)
+  val clash_c_def =
+    new_definition ("clash_c_def",
+      ``clash_c (q:num -> bool) <=> ?x. clash_p x /\ q x``)
+  val conclusion =
+    Tactical.prove
+      (``!q (x:num). clash_p x /\ q x ==> clash_c q``,
+       metisLib.METIS_TAC [clash_c_def])
+  val premise =
+    Drule.UNDISCH
+      (Tactical.prove
+         (``(r:num -> bool) x ==> !u:num w:num. MEM w [x] ==> clash_p u``,
+          Rewrite.REWRITE_TAC [clash_p_def]))
+in
+val _ =
+  check
+    ("a goal variable spelled like a pending witness is not one",
+     fn () =>
+       List.all
+         (fn goal_variable =>
+            null (residual
+              (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+                 [conclusion, Thm.INST [``x:num`` |-> goal_variable] premise])
+              ([``(q:num -> bool) 3``,
+                mk_comb (``r:num -> bool``, goal_variable)],
+               ``clash_c q``)))
+         [``x:num``, ``z:num``])
+end
+
 (* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes
    [?z. z = regrow_f c /\ z = regrow_f d], whose [z = regrow_f c] is an
    instance of [x = y] again, with the condition

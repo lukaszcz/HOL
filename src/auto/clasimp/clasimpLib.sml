@@ -151,7 +151,23 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
       let
         val pulled_thm = pull_existentials term
         val pulled = boolSyntax.rhs (Thm.concl pulled_thm)
-        val (vars, body) = boolSyntax.strip_exists pulled
+        (* The rule's own names for its witnesses are renamed apart from
+           the goal's variables: a witness the context names by a goal
+           variable of the same name would otherwise match as itself and
+           stay a witness still to be named. *)
+        val (bound, bound_body) = boolSyntax.strip_exists pulled
+        val (vars, _) =
+          List.foldl
+            (fn (variable, (renamed, avoid)) =>
+               let val fresh = Term.variant avoid variable
+               in (renamed @ [fresh], fresh :: avoid) end)
+            ([], Term.free_varsl
+                   (pulled :: map Thm.concl context_thms @
+                    List.concat (map Thm.hyp context_thms)))
+            bound
+        val body =
+          Term.subst (ListPair.map (fn (old, new) => old |-> new) (bound, vars))
+            bound_body
         val _ =
           if null vars then
             raise ERR "witness_proof" "no contextual witness"
@@ -310,30 +326,41 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
        instance of the one before, whose terms the assumption fixes.
        Isabelle never simplifies such a condition: its solver answers a
        rule's premises in turn, and a premise about a schematic no
-       earlier premise instantiated waits for that answer.  So an
-       existential condition about a variable an existential pending on
-       the stack binds is only discharged from the context. *)
-    fun speculative stack term =
-      boolSyntax.is_exists term andalso
+       earlier premise instantiated waits for that answer.
+
+       A condition is about an opened variable when it has a free
+       variable that neither the outermost pending condition nor the
+       context's hypotheses have: one the traversal opened from a
+       binder on the way down, whatever its name.  The first such
+       condition is still simplified, as simplification may well prove
+       it ([?y. MEM y [x]] by MEM and one-point).  The descent is cut at
+       such a condition under another one, as the loop above produces;
+       that condition is only discharged from the context. *)
+    fun opened context_thms entries term =
+      boolSyntax.is_exists term andalso not (null entries) andalso
       let
-        val bound =
-          List.concat
-            (map (fn pending =>
-                    List.concat
-                      (map (fn quantified =>
-                              fst (boolSyntax.strip_exists quantified))
-                         (HolKernel.find_terms boolSyntax.is_exists pending)))
-               (List.filter (fn p => not (Term.aconv p term)) stack))
+        val outer =
+          Term.FVL (List.last entries :: List.concat (map Thm.hyp context_thms))
+            Term.empty_tmset
       in
-        not (null bound) andalso
-        List.exists (fn variable => List.exists (Term.aconv variable) bound)
+        List.exists (fn variable => not (HOLset.member (outer, variable)))
           (Term.free_vars term)
+      end
+    fun speculative context_thms stack term =
+      let
+        val pending = List.filter (fn p => not (Term.aconv p term)) stack
+        fun nested [] = false
+          | nested (condition :: older) =
+              opened context_thms older condition orelse nested older
+      in
+        opened context_thms pending term andalso nested pending
       end
   in
     fn (prover_ctxt as {recurse, context_thms, stack}
           : Traverse.simp_prover_ctxt) =>
       fn term =>
-        if regrows context_thms stack term orelse speculative stack term
+        if regrows context_thms stack term orelse
+           speculative context_thms stack term
         then
           case witness_proof NONE context_thms term of
               SOME theorem => Drule.EQT_INTRO theorem
