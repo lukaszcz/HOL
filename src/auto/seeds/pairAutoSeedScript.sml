@@ -86,11 +86,3 @@ QED
 Theorem LEX_APPLIED_AUTO[simp] = pairTheory.LEX_DEF_THM
 
 Theorem WF_LEX_AUTO[intro] = pairTheory.WF_LEX
-
-(* src/HOL/Product_Type.thy:967 @ f7e02b7e.  [swap_simp] is simp; HOL4
-   defines SWAP through FST and SND and declares only their readings. *)
-Theorem SWAP_PAIR_AUTO[simp]:
-  !first second. SWAP (first, second) = (second, first)
-Proof
-  REWRITE_TAC [pairTheory.SWAP_def, pairTheory.FST, pairTheory.SND]
-QED

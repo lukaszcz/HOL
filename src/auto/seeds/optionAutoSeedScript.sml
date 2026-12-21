@@ -40,25 +40,3 @@ Proof
   >> simp[]
   >> metis_tac[]
 QED
-
-(* src/HOL/Option.thy:91 @ f7e02b7e.  [ospec] is dest. *)
-Theorem OPTION_ALL_SOME_D_AUTO[dest]:
-  !P option value. OPTION_ALL P option ==> option = SOME value ==> P value
-Proof
-  rw [] >> fs []
-QED
-
-(* src/HOL/Option.thy:220,223 @ f7e02b7e. *)
-Theorem OPTION_BIND_SOME_RIGHT_AUTO[simp]:
-  !option. OPTION_BIND option SOME = option
-Proof
-  Cases >> rw []
-QED
-
-Theorem OPTION_BIND_ASSOC_AUTO[simp]:
-  !option f g.
-    OPTION_BIND (OPTION_BIND option f) g =
-    OPTION_BIND option (\value. OPTION_BIND (f value) g)
-Proof
-  Cases >> rw []
-QED
