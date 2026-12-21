@@ -773,6 +773,31 @@ val _ =
            ([], ``(m:num) < n /\ n < p ==> m + 1 < SUC p - 1``)
        end)
 
+(* An invocation's directives build its simpset from the ambient one,
+   and from the second such simpset on its decision procedures are found
+   by the same derivation from the ambient simpset without them.  Each
+   invocation below has a split of its own, and each still decides the
+   arithmetic and the order of a chain. *)
+val _ =
+  check
+    ("invocations with their own Split arguments decide as the ambient set",
+     fn () =>
+       let
+         val splits =
+           map (markerLib.Split o TypeBase.case_pred_disj_of)
+             [``:bool``, ``:num``, ``:'a option``, ``:'a list``]
+         val goals =
+           [([] : term list, ``(m:num) < n /\ n < p ==> m + 1 < p``),
+            ([] : term list,
+             ``relation$WeakLinearOrder le ==> le a b /\ le b c ==>
+               le (a:'a) c``)]
+       in
+         List.all
+           (fn split =>
+              List.all (valid_closes (clasimpLib.AUTO_TAC [split])) goals)
+           splits
+       end)
+
 (* The rules an invocation is given reach the arithmetic solver's
    context as well as its simpset.  A rule is no fact the solver can
    search, so one that never fires costs the same whether or not it is

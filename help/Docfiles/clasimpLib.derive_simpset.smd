@@ -18,7 +18,9 @@ taking them out replays the simpset's whole history. From the second
 simpset derived from `ss` on, `derive_simpset` applies `derive` to that
 simpset of `ss` as well, which is made once for `ss`, so the tactics
 find it for the derived simpset with no replay. The first keeps the
-replay, which costs less than making both.
+replay, which costs less than making both. The clasimp tactics derive
+so the simpset an invocation's directives (`Split`, `SF`, `Excl`, ...)
+build from the ambient one.
 
 `derive` must be pure: it is applied to the stripped simpset only when
 a tactic first asks for the derived simpset's preparation, so its

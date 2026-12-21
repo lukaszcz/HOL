@@ -3857,20 +3857,19 @@ fun working_simpset_of ss =
         else cached_working_simpset (stripped_view_base ss) ss
     | NONE => cached_working_simpset (stripped_view_base ss) ss
 
-(* [derive_simpset derive ss] is [derive ss].  Once a second simpset is
-   derived from [ss], [ss] is stripped of its decision procedures once and
-   [derive] is applied to that as well, so an invocation over a derived
-   simpset finds its base by that, with no replay of its history.  The
-   first derivation keeps the replay: stripping [ss] and deriving from it
-   costs a single simpset more than replaying it.  [derive] reaches the
-   stripped simpset only when an invocation first forces the base, so
-   one that fails there falls back to the replay rather than failing
-   the invocation. *)
+(* [record_derivation derive ss derived] records that [derived] is
+   [derive ss].  Once a second simpset is derived from [ss], [ss] is
+   stripped of its decision procedures once and [derive] is applied to
+   that as well, so an invocation over a derived simpset finds its base
+   by that, with no replay of its history.  The first derivation keeps
+   the replay: stripping [ss] and deriving from it costs a single simpset
+   more than replaying it.  [derive] reaches the stripped simpset only
+   when an invocation first forces the base, so one that fails there
+   falls back to the replay rather than failing the invocation. *)
 val derivations = ref ([] : (simpLib.simpset * int ref) list)
 
-fun derive_simpset derive ss =
+fun record_derivation derive ss derived =
   let
-    val derived = derive ss
     val count =
       case List.find (fn (source, _) => Portable.pointer_eq (source, ss))
              (!derivations) of
@@ -3912,14 +3911,17 @@ fun derive_simpset derive ss =
               end
       end
   in
-    if !count < 2 then derived
+    if !count < 2 then ()
     else
-      (derived_decision_bases :=
-         (derived, Susp.delay base) ::
-         List.take (!derived_decision_bases,
-                    Int.min (31, length (!derived_decision_bases)));
-       derived)
+      derived_decision_bases :=
+        (derived, Susp.delay base) ::
+        List.take (!derived_decision_bases,
+                   Int.min (31, length (!derived_decision_bases)))
   end
+
+fun derive_simpset derive ss =
+  let val derived = derive ss
+  in record_derivation derive ss derived; derived end
 
 (* Isabelle's asm_full_simp_tac simplifies premises mutually and turns the
    mksimps_pairs decomposition of premises into usable rewrites.
@@ -4020,7 +4022,9 @@ fun is_assumption_control theorem =
    build its simpset, a new one for each call, and the engines' caches
    are keyed by the simpset: a call that repeats the last few with the
    same simpset and the same statements gets the simpset they got, and
-   with it their LHS views, instead of preparing a new one in full. *)
+   with it their LHS views, instead of preparing a new one in full.  A
+   call with other directives records its simpset as derived from the
+   invocation's, so that its decision base is derived too. *)
 val prepare_rewrite_arguments =
   let
     fun same_statement (left, right) =
@@ -4031,10 +4035,20 @@ val prepare_rewrite_arguments =
     fun same (ss, theorems) (ss', theorems') =
       Portable.pointer_eq (ss, ss') andalso
       ListPair.allEq same_statement (theorems, theorems')
+    fun prepare (ss, theorems) =
+      let
+        val prepared as (ambient, _) =
+          simpLib.prepare_rewrite_arguments ss theorems
+      in
+        if Portable.pointer_eq (ambient, ss) then ()
+        else
+          record_derivation
+            (fn ss => #1 (simpLib.prepare_rewrite_arguments ss theorems))
+            ss ambient;
+        prepared
+      end
   in
-    Lib.curry
-      (memoUtil.bounded_memo 4 same
-         (Lib.uncurry simpLib.prepare_rewrite_arguments))
+    Lib.curry (memoUtil.bounded_memo 4 same prepare)
   end
 
 fun prepare_invocation_rules ss arguments =
