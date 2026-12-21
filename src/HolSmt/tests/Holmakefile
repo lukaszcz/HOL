@@ -57,3 +57,28 @@ holsmt-selftest-%.log: selftest.exe
 	$(tee HOL4_SELFTEST_SHARD=$(subst -,/,$*) ./selftest.exe 2>&1,$@)
 endif
 endif
+
+ifdef POLY
+SOLVER_SELECTION_SELFTEST = $(HOLDIR)/bin/hol --gcthreads=1 --maxheap 2800 \
+  run --holstate=$(HOLHEAP) selftest
+solver-selection-test: $(HOLHEAP)
+else
+SOLVER_SELECTION_SELFTEST = ./selftest.exe
+endif
+
+.PHONY: solver-selection-test
+solver-selection-test: selftest.exe
+	set -eu; z3=$$(command -v z3); cvc=$$(command -v cvc5); \
+	export Z3="$$z3" CVC5="$$cvc"; \
+	export HOL4_SELFTEST_SHARD=0/8; \
+	HOL4_Z3_EXECUTABLE= HOL4_CVC_EXECUTABLE= \
+	  HOL4_SELFTEST_EXPECT_Z3= HOL4_SELFTEST_EXPECT_CVC= \
+	  $(SOLVER_SELECTION_SELFTEST); \
+	Z3=z3 CVC5=cvc5 HOL4_Z3_EXECUTABLE="$$z3" HOL4_CVC_EXECUTABLE="$$cvc" \
+	  HOL4_SELFTEST_EXPECT_Z3="$$z3" HOL4_SELFTEST_EXPECT_CVC="$$cvc" \
+	  $(SOLVER_SELECTION_SELFTEST); \
+	unset HOL4_Z3_EXECUTABLE HOL4_CVC_EXECUTABLE; \
+	HOL4_SELFTEST_EXPECT_Z3="$$z3" HOL4_SELFTEST_EXPECT_CVC="$$cvc" \
+	  $(SOLVER_SELECTION_SELFTEST); \
+	Z3= CVC5= HOL4_SELFTEST_EXPECT_Z3=z3 HOL4_SELFTEST_EXPECT_CVC=cvc5 \
+	  $(SOLVER_SELECTION_SELFTEST)

@@ -34,8 +34,9 @@ structure CVC = struct
     SolverSpec.with_input_file path is_sat_stream
 
   fun configured_executable () =
-    case SolverSpec.get_nonempty_env "HOL4_CVC_EXECUTABLE" of
-      SOME file => SOME file
+    case OS.Process.getEnv "HOL4_CVC_EXECUTABLE" of
+      SOME "" => NONE
+    | SOME file => SOME file
     | NONE =>
         (case SolverSpec.get_nonempty_env "CVC5" of
           SOME file => SOME file
