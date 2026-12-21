@@ -6191,6 +6191,47 @@ val _ =
                  blast_regression_budget)
        end)
 
+(* An elimination whose conclusion is no variable cannot be used; every
+   search of a claset that holds it says so, once, though its conversion
+   is kept from the first. *)
+val _ =
+  test
+    ("every search of a claset reports an ill-formed elimination once",
+     fn () =>
+       let
+         val n = mk_var ("reported_bad_n", numSyntax.num)
+         val even = mk_comb (mk_const ("EVEN", numSyntax.num --> bool), n)
+         val odd = mk_comb (mk_const ("ODD", numSyntax.num --> bool), n)
+         val bad = GEN n (DISCH even (DISJ1 (ASSUME even) odd))
+         val claset = add_elims [("ill-formed", bad)] clasetLib.empty_cs
+         val goal =
+           ([mk_comb (mk_const ("EVEN", numSyntax.num --> bool),
+                      numSyntax.term_of_int 2)],
+            mk_var ("reported_bad_goal", bool))
+         fun reports () =
+           let
+             val output = ref ([] : string list)
+             fun collect text = output := text :: !output
+             val _ =
+               Lib.with_flag (Feedback.MESG_outstream, collect)
+                 (fn () =>
+                    blastSearch.searchGoalForReplay
+                      (HOLFlags.set_flagC
+                         (traceUtil.flag blastRule.tracer, 1)
+                         (Context.snapshot ()))
+                      claset 1 goal (fn proof => proof)) ()
+           in
+             length
+               (List.filter
+                  (String.isSubstring "Ignoring ill-formed elimination rule")
+                  (!output))
+           end
+         val first = reports ()
+         val second = reports ()
+       in
+         first = 1 andalso second = 1
+       end)
+
 val _ =
   test
     ("weak [elim] marker warns and is skipped without aborting",

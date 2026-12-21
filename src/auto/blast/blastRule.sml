@@ -156,7 +156,8 @@ fun containsZeroMeasured checkpoint =
    [canonical_dataMeasured].
    The contents are two generations, [entries] and [older]: see
    [cache_capacity].  [absent] keeps the formulas no rule applies to
-   apart from them: see [remember_absent]. *)
+   apart from them: see [remember_absent].  [reported] holds the rules
+   the search was told it cannot use: see [report_once]. *)
 datatype cache = Cache of
   {contents :
      {entries : (cache_key, entry list) Redblackmap.dict,
@@ -168,6 +169,7 @@ datatype cache = Cache of
       count : int} ref,
    goal_terms : (hol_term, pterm) Redblackmap.dict ref,
    conversions : int ref,
+   reported : thm list ref,
    hits : int ref,
    level : traceUtil.level}
 
@@ -179,7 +181,7 @@ fun newCache level =
         templates = 0},
      absent = ref {buckets = Redblackmap.mkDict cache_key_compare, count = 0},
      goal_terms = ref (Redblackmap.mkDict Term.compare),
-     conversions = ref 0, hits = ref 0,
+     conversions = ref 0, reported = ref [], hits = ref 0,
      level = level}
 
 fun cache_level (Cache {level, ...}) = level
@@ -705,15 +707,22 @@ fun convertIntroMeasured checkpoint cache vars theorem =
 fun convertIntro cache vars theorem =
   convertIntroMeasured (fn () => ()) cache vars theorem
 
-fun weak_warning cache theorem =
-  if traceUtil.enabled (cache_level cache) 1 then
-    HOL_WARNING "blastRule" "convertElim"
-      ("Ignoring weak elimination rule\n" ^ Parse.thm_to_string theorem)
-  else ()
+(* Why an elimination rule is not used. *)
+datatype elim_fault = Weak | IllFormed
 
-fun bad_conclusion_message theorem =
-  "Ignoring ill-formed elimination rule:\n" ^
-  "conclusion should be a variable\n" ^ Parse.thm_to_string theorem
+(* A conversion: the rule, or why there is none. *)
+datatype 'a conversion = Rule of 'a | Fault of elim_fault
+
+fun report_fault cache theorem Weak =
+      if traceUtil.enabled (cache_level cache) 1 then
+        HOL_WARNING "blastRule" "convertElim"
+          ("Ignoring weak elimination rule\n" ^ Parse.thm_to_string theorem)
+      else ()
+  | report_fault cache theorem IllFormed =
+      traceUtil.trace (cache_level cache) 1
+        (fn () =>
+           "Ignoring ill-formed elimination rule:\n" ^
+           "conclusion should be a variable\n" ^ Parse.thm_to_string theorem)
 
 fun delete_concl_measured_from checkpoint _ [] =
       (checkpoint (); raise ElimBadPrem)
@@ -754,7 +763,7 @@ fun delete_concl_measured_from checkpoint _ [] =
 fun delete_concl_measured checkpoint formulas =
   delete_concl_measured_from checkpoint 0 formulas
 
-fun convertElimMeasured checkpoint cache vars theorem =
+fun elimConversionMeasured checkpoint cache vars theorem =
   let
     val data = canonical_dataMeasured checkpoint cache true theorem
     val outer = #outer data
@@ -787,7 +796,7 @@ fun convertElimMeasured checkpoint cache vars theorem =
       end
   in
     let val converted = mapMeasured checkpoint convert minors
-    in SOME
+    in Rule
       {origin = Stored {is_elim = true, theorem = theorem},
        pattern = major,
        premises = mapMeasured checkpoint #1 converted,
@@ -800,14 +809,13 @@ fun convertElimMeasured checkpoint cache vars theorem =
             eigens = map #3 converted}}
     end
   end
-  handle ElimBadPrem => (weak_warning cache theorem; NONE)
-       | ElimBadConcl =>
-           (traceUtil.trace (cache_level cache) 1
-              (fn () => bad_conclusion_message theorem);
-            NONE)
+  handle ElimBadPrem => Fault Weak
+       | ElimBadConcl => Fault IllFormed
 
 fun convertElim cache vars theorem =
-  convertElimMeasured (fn () => ()) cache vars theorem
+  case elimConversionMeasured (fn () => ()) cache vars theorem of
+      Rule rule => SOME rule
+    | Fault fault => (report_fault cache theorem fault; NONE)
 
 fun bucket entries key =
   case Redblackmap.peek (entries, key) of
@@ -1497,7 +1505,8 @@ fun template rule : template =
    converted in its own search's goal ([canonical_dataMeasured]), afresh
    for every acquisition, and is not kept here. *)
 val rule_templates :
-  (int * int * bool, (thm * template option) list) Redblackmap.dict ref =
+  (int * int * bool, (thm * template conversion) list) Redblackmap.dict ref
+  =
   ref (Redblackmap.mkDict
          (fn ((w1, i1, e1), (w2, i2, e2)) =>
             case Int.compare (w1, w2) of
@@ -1630,11 +1639,23 @@ fun elim_with_parameters_substituted theorem =
   end
 
 fun convertTemplate checkpoint cache is_elim theorem =
-  Option.map template
-    (if is_elim then
-       convertElimMeasured checkpoint cache template_vars
-         (elim_with_parameters_substituted theorem)
-     else SOME (convertIntroMeasured checkpoint cache template_vars theorem))
+  if is_elim then
+    case elimConversionMeasured checkpoint cache template_vars
+           (elim_with_parameters_substituted theorem) of
+        Rule rule => Rule (template rule)
+      | Fault fault => Fault fault
+  else
+    Rule (template
+            (convertIntroMeasured checkpoint cache template_vars theorem))
+
+(* A rule that cannot be used is reported to every search that takes it,
+   once, whether its conversion was made for that search or kept. *)
+fun report_once (cache as Cache {reported, ...}) theorem fault =
+  if List.exists (fn seen => Portable.pointer_eq (seen, theorem))
+       (!reported)
+  then ()
+  else (reported := theorem :: !reported;
+        report_fault cache theorem fault)
 
 (* [conversions] counts the templates a cache's acquisitions take, made
    or found. *)
@@ -1648,23 +1669,28 @@ fun ruleTemplate checkpoint cache
           SOME known => known
         | NONE => []
     fun same (stated, _) = Portable.pointer_eq (stated, theorem)
+    val converted =
+      if not (List.null (Thm.hyp theorem)) then
+        convertTemplate checkpoint cache is_elim theorem
+      else
+        case List.find same known of
+            SOME (_, converted) => converted
+          | NONE =>
+              let
+                val converted =
+                  convertTemplate checkpoint cache is_elim theorem
+              in
+                rule_templates :=
+                  Redblackmap.insert
+                    (!rule_templates, key,
+                     (theorem, converted)
+                       :: take_at_most (templates_per_tag - 1) known);
+                converted
+              end
   in
-    if not (List.null (Thm.hyp theorem)) then
-      convertTemplate checkpoint cache is_elim theorem
-    else
-      case List.find same known of
-          SOME (_, converted) => converted
-        | NONE =>
-            let
-              val converted = convertTemplate checkpoint cache is_elim theorem
-            in
-              rule_templates :=
-                Redblackmap.insert
-                  (!rule_templates, key,
-                   (theorem, converted)
-                     :: take_at_most (templates_per_tag - 1) known);
-              converted
-            end
+    case converted of
+        Rule template => SOME template
+      | Fault fault => (report_once cache theorem fault; NONE)
   end
 
 (* An ordinary acquisition looks a candidate's template up only when the
