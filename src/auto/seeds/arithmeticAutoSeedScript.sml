@@ -51,6 +51,17 @@ Theorem SUB_SUB_LEFT_AUTO[simp] = GSYM arithmeticTheory.SUB_PLUS
    atom to it. *)
 Theorem PRE_SUB1_AUTO[simp] = arithmeticTheory.PRE_SUB1
 
+(* src/HOL/Nat.thy:755,758 @ f7e02b7e.  [Suc_pred] and [Suc_diff_1]
+   are simp: the successor of a positive number's predecessor is the
+   number.  HOL4 states it only as SUC_PRE's equivalence, about PRE,
+   which the rule above takes the goal away from, so a successor of
+   [n - 1] whose [n] the context makes positive stays unreduced. *)
+Theorem SUC_SUB1_POS_AUTO[simp]:
+  !n. 0 < n ==> SUC (n - 1) = n
+Proof
+  DECIDE_TAC
+QED
+
 (* src/HOL/Lattices.thy:556-557 @ f7e02b7e.  Isabelle declares
    [min.absorb1] and [min.absorb2] simp with their [max] counterparts:
    a MIN whose comparison the context settles is one of its arguments.

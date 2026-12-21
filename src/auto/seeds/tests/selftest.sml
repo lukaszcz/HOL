@@ -1340,6 +1340,19 @@ val _ =
          ([], ``!n l. TAKE (LENGTH (l : 'a list) - n - 1) l =
                         TAKE (LENGTH l - 1 - n) l``))
 
+(* src/HOL/Nat.thy:758 @ f7e02b7e, [Suc_diff_1].  The goal is not a
+   corpus entry and is not the rule: the successor of the predecessor
+   sits under a predicate no arithmetic decision procedure sees into,
+   so only a rewrite whose condition the context settles meets the
+   conclusion. *)
+val _ =
+  check
+    ("a positive number's predecessor has the number as successor",
+     fn () =>
+       closes_within 20 (clasimpLib.CLARSIMP_TAC [])
+         ([], ``!(predicate : num -> bool) n.
+                  0 < n ==> predicate (SUC (n - 1)) ==> predicate n``))
+
 (* src/HOL/List.thy:2258 @ f7e02b7e, [length_take], with
    [min_less_iff_conj] of src/HOL/Lattices.thy:573.  The goal is not a
    corpus entry and is not a rule: an index known only to be inside a
