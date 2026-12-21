@@ -2501,6 +2501,86 @@ val _ =
                 (clasimpLib.clasimp_ss ()))
        end)
 
+(* [clasimp_simp] is a rewrite of this layer's simpset alone.  The pair
+   below is the shape it is for: a membership read as a lookup, and a
+   lookup defined by the membership, each the other's reverse. *)
+val clasimp_cs_member_def =
+  new_definition
+    ("clasimp_cs_member_def",
+     ``clasimp_cs_member (s : num -> bool) n = s n``)
+
+val clasimp_cs_lookup_def =
+  new_definition
+    ("clasimp_cs_lookup_def",
+     ``clasimp_cs_lookup (s : num -> bool) n =
+         if s n then SOME n else NONE``)
+
+val clasimp_cs_reading =
+  Tactical.prove
+    (``!s n. clasimp_cs_member s n <=> ?m. clasimp_cs_lookup s n = SOME m``,
+     bossLib.simp [clasimp_cs_member_def, clasimp_cs_lookup_def])
+
+val clasimp_cs_lookup_member =
+  Tactical.prove
+    (``!s n. clasimp_cs_lookup s n =
+             if clasimp_cs_member s n then SOME n else NONE``,
+     Rewrite.REWRITE_TAC [clasimp_cs_member_def, clasimp_cs_lookup_def])
+
+fun with_clasimp_simp name body =
+  let
+    val _ = boolLib.save_thm (name ^ "[clasimp_simp]", clasimp_cs_reading)
+    val result = body () handle e => (clasimpLib.remove_clasimp_simp name;
+                                      raise e)
+    val _ = clasimpLib.remove_clasimp_simp name
+  in
+    result
+  end
+
+fun clasimp_cs_reads ss =
+  aconv
+    (boolSyntax.rhs (concl (Conv.QCONV (simpLib.SIMP_CONV ss [])
+                   ``clasimp_cs_member s n``)))
+    ``?m. clasimp_cs_lookup s n = SOME m``
+
+val _ =
+  check
+    ("Theorem [clasimp_simp] reaches clasimp_ss and not srw_ss, and " ^
+     "remove_clasimp_simp retracts it",
+     fn () =>
+       let
+         val declared =
+           with_clasimp_simp "clasimp_cs_attribute_test"
+             (fn () =>
+                clasimp_cs_reads (clasimpLib.clasimp_ss ()) andalso
+                not (clasimp_cs_reads (BasicProvers.srw_ss ())))
+       in
+         declared andalso
+         not (clasimp_cs_reads (clasimpLib.clasimp_ss ()))
+       end)
+
+(* A plain simp given the lookup's definition never meets the reading,
+   and AUTO given it sets the reading aside, which would undo it. *)
+val clasimp_cs_goal : term list * term =
+  ([], ``clasimp_cs_lookup s n = SOME m ==> clasimp_cs_member s n``)
+
+val _ =
+  check
+    ("a [clasimp_simp] rewrite yields to a supplied rewrite it would undo",
+     fn () =>
+       with_clasimp_simp "clasimp_cs_yields_test"
+         (fn () =>
+            List.all
+              (fn tactic =>
+                 (case Timeout.apply (Time.fromSeconds 20)
+                         (fn () => Tactical.VALID tactic clasimp_cs_goal) ()
+                  of ([], _) => true
+                   | _ => false)
+                 handle Timeout.TIMEOUT _ => false | HOL_ERR _ => false)
+              [bossLib.simp [clasimp_cs_lookup_member],
+               clasimpLib.AUTO_TAC [clasetLib.Simp clasimp_cs_lookup_member],
+               clasimpLib.CLARSIMP_TAC
+                 [clasetLib.Simp clasimp_cs_lookup_member]]))
+
 (* The matcher the reducer uses.  A law stated as a higher-order pattern --
    Isabelle's miniscoping laws read a quantifier's body as [P x] -- fires
    on a body that is not literally a variable applied to the bound one only

@@ -784,6 +784,28 @@ val _ =
              ((seed_key : 'a) IN FDOM (seed_map : 'a |-> 'c)) =
            seed_view (FLOOKUP seed_map seed_key <> NONE)``)
 
+(* Map.thy:575 @ f7e02b7e.  The domain rewrite reads a membership as a
+   lookup and FLOOKUP_DEF a lookup as a membership, so the rewrite stays
+   out of srw_ss ([domIff] is simp del there): a plain simp of a theory
+   descending from the seeds, given the definition, closes these at
+   once, as AUTO given it does. *)
+val seed_lookup_goals : Abbrev.goal list =
+  [([], ``FLOOKUP (seed_map : 'a |-> 'c) seed_key = SOME seed_value ==>
+          seed_key IN FDOM seed_map``),
+   ([], ``(seed_key : 'a) IN FDOM (seed_map : 'a |-> 'c) ==>
+          FLOOKUP seed_map seed_key = SOME (seed_map ' seed_key)``)]
+
+val _ =
+  check
+    ("a plain simp given FLOOKUP_DEF reads a domain membership",
+     fn () =>
+       List.all
+         (fn tactic => List.all (closes_within 20 tactic) seed_lookup_goals)
+         [bossLib.simp [finite_mapTheory.FLOOKUP_DEF],
+          Tactical.THEN (Tactical.REPEAT Tactic.STRIP_TAC,
+                         bossLib.fs [finite_mapTheory.FLOOKUP_DEF]),
+          clasimpLib.AUTO_TAC [clasetLib.Simp finite_mapTheory.FLOOKUP_DEF]])
+
 (* src/HOL/String.thy:231 and src/HOL/Finite_Set.thy:730 @ f7e02b7e.
    Not a corpus entry.  Every set of characters is finite, not only
    the universe. *)

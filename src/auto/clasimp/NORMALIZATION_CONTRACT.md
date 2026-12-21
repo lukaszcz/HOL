@@ -80,6 +80,13 @@ described in `../RESOURCE_BUDGETS.md`.
   fragment is replaced when the declarations change.
   `normalised_subject_fragment` is the same reducer for rules supplied
   to one invocation (used by the parity benchmark recipes).
+- **Layer-only rewrites** (`[clasimp_simp]`).  The declarations are
+  installed in `clasimp_ss` as the `clasimp_simp` fragment, on top of
+  the bottom-up layer, and never in `srw_ss`, so a plain `simp` of a
+  descendant theory does not meet them.  A declaration is withheld from
+  an invocation one of whose supplied rewrites undoes it: the supplied
+  rewrite's left side occurs in the declaration's right side and the
+  declaration's left side in the supplied rewrite's right side.
 - **Extensionality** (`extensional_normalize`, `with_extensionality`,
   `reads_as_membership`).  A function equation at the goal boundary,
   under leading universal quantifiers and implications, is read

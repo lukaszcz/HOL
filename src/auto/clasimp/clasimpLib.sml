@@ -3584,17 +3584,113 @@ fun layered_srw_derivation {base, layered} =
     fn srw => let val (derive, layer) = by_srw srw in derive layer end
   end
 
-(* The derived value is a function of the srw_ss and of the context's
-   [arith] facts.  The core is derived once for srw_ss without its
-   bottom-up layer, when first needed; the layer goes on top of it, and
-   each fact list builds only the facts layer on that.  The lists,
-   compared element-wise by identity, key a memo of the four most recent,
-   so going back to an earlier fact list answers the value it had,
-   working state and LHS views included.  The bound is small because
-   each entry keeps a full simpset with its working state and view
-   tables alive.  The views
-   derive from the strip of the core with the bottom-up layer, so they
-   follow the declarations and do not depend on arithmetic. *)
+(* [clasimp_simp]: a rewrite for this layer's simpset alone.  A theory's
+   [simp] declarations join srw_ss, so every plain simp of a descendant
+   theory uses them too, and a rewrite that is sound strength here can
+   loop there against the definition a user passes beside it -- a
+   reading of a constant's own definition the other way round is the
+   usual case.  Declared [clasimp_simp], the rewrite reaches AUTO,
+   FORCE, CLARSIMP and every other tactic that runs on clasimp_ss, and
+   srw_ss never sees it. *)
+val clasimp_simp_data =
+  thmTable.register
+    {settype = "clasimp_simp", initial_value = Symtab.empty,
+     apply_delta = thmTable.apply_delta,
+     apply_to_global = thmTable.apply_delta}
+
+fun remove_clasimp_simp name =
+  thmTable.remove
+    {data = clasimp_simp_data, apply_to_global = thmTable.apply_delta,
+     error = ERR "remove_clasimp_simp"} name
+
+(* The rewrites in a fragment of their own, each under the kernel name its
+   table key spells ("thy$name"), so that a rewrite exclusion by name
+   reaches them as it reaches srw_ss's. *)
+fun clasimp_simp_rewrites_of ctxt =
+  Symtab.fold_rev
+    (fn (key, theorem) => fn rewrites =>
+       case String.fields (equal #"$") key of
+           thy :: name =>
+             ({Thy = thy, Name = String.concatWith "$" name}, theorem)
+             :: rewrites
+         | [] => rewrites)
+    (#get_global_value_of clasimp_simp_data ctxt) []
+
+fun clasimp_simp_layer [] = Lib.I
+  | clasimp_simp_layer rewrites =
+      fn ss =>
+        simpLib.++ (ss, simpLib.named_rewrites_with_names "clasimp_simp"
+                          rewrites)
+
+(* A [clasimp_simp] rewrite yields to a supplied rewrite that undoes it:
+   one whose left side the declared rewrite's right side reaches and
+   whose right side reaches the declared rewrite's left side, so that the
+   two rewrite into each other -- the lookup definition passed beside the
+   domain reading is the standard pair.  The declaration is strength this
+   layer adds and the caller cannot see; the supplied rewrite is what
+   the caller asked for, and with both the traversal never ends.  The
+   test reads the theorems' equations: every conjunct of a statement,
+   its conclusion under any conditions and quantifiers. *)
+local
+  fun equations tm =
+    let val body = snd (boolSyntax.strip_forall tm)
+    in
+      if boolSyntax.is_conj body then
+        let val (left, right) = boolSyntax.dest_conj body
+        in equations left @ equations right end
+      else
+        let val conclusion = snd (boolSyntax.strip_imp body)
+        in
+          if boolSyntax.is_eq conclusion
+          then [boolSyntax.dest_eq conclusion]
+          else []
+        end
+    end
+  fun reaches pattern tm =
+    can (find_term (can (match_term pattern))) tm
+  fun undoes (left, right) (left', right') =
+    reaches left' right andalso reaches left right'
+in
+  fun withhold_undone_clasimp_simps ctxt arguments ss =
+    let
+      val supplied = List.concat (map (equations o concl) arguments)
+      fun undone (_, theorem) =
+        List.exists
+          (fn own => List.exists (undoes own) supplied)
+          (equations (concl theorem))
+      val withheld =
+        if null supplied then []
+        else map #1 (List.filter undone (clasimp_simp_rewrites_of ctxt))
+    in
+      if null withheld then ss
+      else
+        simpLib.filter_rewrites
+          (fn (SOME name, _) => not (List.exists (equal name) withheld)
+            | (NONE, _) => true)
+          ss
+    end
+end
+
+fun same_rewrites (left, right) =
+  Lib.list_eq
+    (fn (left_name, left_thm) => fn (right_name, right_thm) =>
+       left_name = right_name andalso
+       Portable.pointer_eq (left_thm, right_thm))
+    left right
+
+(* The derived value is a function of the srw_ss, of the context's
+   [clasimp_simp] rewrites and of its [arith] facts.  The core is derived
+   once for srw_ss without its bottom-up layer, when first needed; the
+   layer and the [clasimp_simp] rewrites go on top of it, and each fact
+   list builds only the facts layer on that.  The rewrites, compared
+   element-wise by name and identity, key a memo of the two most recent,
+   and within each the fact lists, compared element-wise by identity, key
+   a memo of the four most recent, so going back to an earlier fact list
+   answers the value it had, working state and LHS views included.  The
+   bounds are small because each entry keeps a full simpset with its
+   working state and view tables alive.  The views derive from the strip
+   of the core with the bottom-up layer and the [clasimp_simp] rewrites,
+   so they follow the declarations and do not depend on arithmetic. *)
 fun derive_clasimp_value core base facts =
   let val full = clasimp_with_facts (Susp.force core) facts
   in {full = full,
@@ -3608,34 +3704,39 @@ val clasimp_value_of_srw =
     {base = fn srw =>
        let val core = clasimp_core srw
        in (core, Susp.delay (fn () => strip_view_procedures core)) end,
-     layered = fn derived => fn add =>
-       let
-         val core = Susp.delay (fn () => add (#1 (Susp.force derived)))
-         val base = Susp.delay (fn () =>
-           layered_view_base add (Susp.force (#2 (Susp.force derived))))
-       in
-         memoUtil.bounded_memo 4 (Lib.list_eq (Lib.curry Portable.pointer_eq))
-           (derive_clasimp_value core base)
-       end}
+     layered = fn derived => fn add_layer =>
+       memoUtil.bounded_memo 2 (Lib.curry same_rewrites)
+         (fn rewrites =>
+            let
+              val add = clasimp_simp_layer rewrites o add_layer
+              val core = Susp.delay (fn () => add (#1 (Susp.force derived)))
+              val base = Susp.delay (fn () =>
+                layered_view_base add (Susp.force (#2 (Susp.force derived))))
+            in
+              memoUtil.bounded_memo 4
+                (Lib.list_eq (Lib.curry Portable.pointer_eq))
+                (derive_clasimp_value core base)
+            end)}
 
 val {get = _, get_of = clasimp_derived_of} =
   BasicProvers.make_simpset_derived_value "clasimpLib.clasimp_ss"
     (fn ss => fn _ => clasimp_value_of_srw ss)
-    (fn _ => {full = simpLib.empty_ss, positions = no_positions,
-              working = owned_working_simpset
-                          (Susp.delay (fn () =>
-                             {core = Susp.delay (fn () => simpLib.empty_ss),
-                              derivation =
-                                Susp.delay (fn () => simpLib.empty_ss),
-                              procedures = Susp.delay (fn () => []),
-                              reads = SOME (K [])}))
-                          simpLib.empty_ss})
+    (fn _ => fn _ =>
+       {full = simpLib.empty_ss, positions = no_positions,
+        working = owned_working_simpset
+                    (Susp.delay (fn () =>
+                       {core = Susp.delay (fn () => simpLib.empty_ss),
+                        derivation = Susp.delay (fn () => simpLib.empty_ss),
+                        procedures = Susp.delay (fn () => []),
+                        reads = SOME (K [])}))
+                    simpLib.empty_ss})
 
 val selected_default = ref (NONE : working_simpset option)
 
 fun clasimp_value_of ctxt =
   let val value =
-        clasimp_derived_of ctxt (linarithData.arith_facts_of ctxt)
+        clasimp_derived_of ctxt (clasimp_simp_rewrites_of ctxt)
+          (linarithData.arith_facts_of ctxt)
   in selected_default := SOME (#working value); value end
 
 fun clasimp_ss_of ctxt = #full (clasimp_value_of ctxt)
@@ -5686,7 +5787,9 @@ fun process_clasimp_args body base_cs base_ss =
               (fn arguments => fn goal => fn ctxt =>
                 let
                   val (ambient,rules) =
-                    prepare_invocation_rules ambient arguments
+                    prepare_invocation_rules
+                      (withhold_undone_clasimp_simps ctxt arguments ambient)
+                      arguments
                   val ss = install_supplied_rules rules ambient
                   val binding =
                     {simpset=ss,ambient=ambient,rules=rules,
@@ -5715,7 +5818,9 @@ fun process_clasimp_bound_args consumer budget runtime body base_cs base_ss =
                   val bound =
                     prepare_bound_simplification
                       (traceUtil.level_of tracer ctxt) runtime
-                      (charge_normalization budget) ambient arguments
+                      (charge_normalization budget)
+                      (withhold_undone_clasimp_simps ctxt arguments ambient)
+                      arguments
                 in body bound cs environment goal ctxt end)
               (controls @ map #theorem
                 (clasetFacts.schematic_views environment) @ supplied)

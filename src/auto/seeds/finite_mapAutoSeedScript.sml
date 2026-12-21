@@ -31,14 +31,20 @@ QED
 
 (* src/HOL/Map.thy:575 @ f7e02b7e.  [domIff] is [iff, simp del]: the
    claset reads a domain membership as a defined lookup, safely in both
-   directions, and the simpset leaves it a membership.  Here the simpset
-   reads it as well, so a membership under a function or a filter is
-   read where the claset cannot take it apart.  It is stated in the form
-   srw_ss leaves a defined lookup in, an existential value: stated as a
-   lookup other than NONE it costs the simplifier a second rewrite at
-   each use, and every search that meets a NONE a candidate rewrite to
-   rule out.  The rewrite comes after the rules, whose proofs unfold
-   FLOOKUP to the membership it reads. *)
+   directions, and the simpset leaves it a membership.  Here clasimp's
+   simpset reads it as well, so a membership under a function or a
+   filter is read where the claset cannot take it apart.  It is stated
+   in the form srw_ss leaves a defined lookup in, an existential value:
+   stated as a lookup other than NONE it costs the simplifier a second
+   rewrite at each use, and every search that meets a NONE a candidate
+   rewrite to rule out.
+
+   The rewrite is [clasimp_simp], not [simp]: FLOOKUP_DEF reads a lookup
+   as a domain membership, the rewrite reads that membership back as a
+   lookup, and in srw_ss the two loop in every plain simp a descendant
+   theory passes FLOOKUP_DEF to -- the simp del Isabelle gives it.  For
+   the same reason it comes after the rules, whose proofs unfold FLOOKUP
+   to the membership it reads. *)
 Theorem FMAP_AUTO_FLOOKUP_DOM_I[sintro]:
   !f k. FLOOKUP f k <> NONE ==> k IN FDOM f
 Proof
@@ -51,7 +57,7 @@ Proof
   simp [finite_mapTheory.FLOOKUP_DEF]
 QED
 
-Theorem FMAP_AUTO_FLOOKUP_DOM[simp]:
+Theorem FMAP_AUTO_FLOOKUP_DOM[clasimp_simp]:
   k IN FDOM f <=> ?v. FLOOKUP f k = SOME v
 Proof
   simp [finite_mapTheory.FLOOKUP_DEF]

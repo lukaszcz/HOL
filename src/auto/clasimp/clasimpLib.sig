@@ -158,6 +158,13 @@ sig
      the body had not yet been read with. *)
   val remove_simp_bottom_up : string -> unit
 
+  (* Retracts a [clasimp_simp] declaration: a rewrite clasimp_ss carries
+     and srw_ss does not, so that the tactics of this layer use it and
+     a plain simp never meets it.  It is for a rewrite that would loop
+     in srw_ss against a definition a user passes beside it, such as a
+     reading of a constant's own definition the other way round. *)
+  val remove_clasimp_simp : string -> unit
+
   (* The simpset half of that declaration, for a rewrite a caller
      installs for one invocation instead of declaring: a fragment whose
      rewrites the traversal reaches only once the rewrites and the

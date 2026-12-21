@@ -22,7 +22,11 @@ in which their theorem was first proved:
   constructors, membership, list operators and quantifier bodies into
   forms other rules can match.  The bottom-up views are for rules such
   as option non-`NONE` and miniscoping laws whose subject must be
-  simplified first.
+  simplified first.  `[clasimp_simp]` keeps a rewrite out of `srw_ss`
+  and gives it to the `src/auto` tactics alone: for a reading Isabelle
+  declares `simp del` that would loop in a plain `simp` against the
+  definition it reads, such as a finite map's domain against
+  `FLOOKUP_DEF`.
 - Contextual simplification uses `[simp]` rules with premises and the
   explicit `algebra_simps` and `field_simps` collections.  Assumptions
   discharge rewrite conditions; algebraic expansion and field rewrites
