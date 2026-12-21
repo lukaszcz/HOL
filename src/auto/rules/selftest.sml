@@ -4165,15 +4165,16 @@ val _ =
            | _ => false
        end)
 
-(* A quantifier's body and an abstraction with no constant in its body
-   say nothing about a type: the fact's [\x. f x] would otherwise take
-   the type of every bound variable of a goal that has no [I], and the
-   fact would go in at each of them instead of as it is written. *)
+(* An abstraction with no constant in its body says nothing about a
+   type: the fact's [\x. f x] would otherwise take the type of every
+   abstraction of a goal that has no [I], here every quantifier's
+   operand, and the fact would go in at each of those types instead of
+   as it is written. *)
 val generic_function = Thm.REFL ``I (\x : 'a. (f : 'a -> 'b) x)``
 
 val _ =
   test
-    ("a fact is not inserted at a type only a binder names",
+    ("a fact is not inserted at a type only its own lambda names",
      fn () =>
        let
          val goal =
@@ -4188,6 +4189,33 @@ val _ =
              [([assumption], _)] =>
                Term.aconv assumption (concl generic_function)
            | _ => false
+       end)
+
+(* A quantifier's operand is an abstraction like any other: a fact
+   about [\x. ~ ~ s x] goes in at the type of [x] in [?x. ~ ~ t x] and
+   in [!x. ~ ~ t x]. *)
+val double_negation =
+  Tactical.prove (``!s : 'a -> bool. (\x. ~ ~ s x) = s``,
+    Rewrite.REWRITE_TAC [boolTheory.NOT_CLAUSES, boolTheory.ETA_AX])
+
+val _ =
+  test
+    ("a fact goes in at the type a quantifier's operand names",
+     fn () =>
+       let
+         val at_num =
+           Thm.INST_TYPE [alpha |-> ``:num``] double_negation
+         fun inserted goal =
+           case #1
+                  (Tactical.VALID
+                     (INSERT_FACTS_TAC [double_negation]) ([], goal)
+                     (Context.snapshot())) of
+               [(assumptions, _)] =>
+                 List.exists (Term.aconv (concl at_num)) assumptions
+             | _ => false
+       in
+         inserted ``(?x : num. ~ ~ (t : num -> bool) x) ==> T`` andalso
+         inserted ``(!x : num. ~ ~ (t : num -> bool) x) ==> T``
        end)
 
 (* A free variable the fact shares with the goal ties the fact to it:
