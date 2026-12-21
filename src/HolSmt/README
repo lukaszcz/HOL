@@ -387,13 +387,16 @@ literal logical shifts (`bv-shl-by-const-1`, `bv-lshr-by-const-1`) and
 conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
 contain `x`.
 
-Unicode-string and regular-expression replay covers goals stated over the
-native `smtstr` carrier.  A goal stated over HOL's `:string` reaches the
-solver only as a `str_inj` image, and Z3 then answers it with seq th-lemmas
-over that image while cvc5 uses the `trust` and `str-substr-full-eq` CPC
-rules; those proof steps do not replay on the injected images (although the
-rules themselves replay on native `smtstr` shapes), so such goals are
-supported on the oracle tactics only.
+Use ordinary HOL strings for equality, ordering, `STRCAT`, `STRLEN`,
+`isPREFIX`, `IS_SUFFIX` and `IS_SUBLIST`.  Both `Z3_TAC` and `CVC_TAC` can
+prove `IS_SUFFIX (STRCAT (s:string) t) t` and `IS_SUBLIST "abc" "b"`.
+The two rich_list predicates take the whole string first.  Use `:smtstr`
+for the full SMT-LIB alphabet and regular-language operations.
+
+The transfer rewrites literal images to `SmtStr` values for checked replay.
+CPC replay uses substring identities for symbolic prefixes and suffixes.
+When cvc5 omits the result of `str-contains-refl`, replay derives it
+from the argument and checks any explicit result against that theorem.
 
 FloatingPoint replay covers goals stated over the canonical-NaN `smtfp`
 carrier.  Native `binary_ieee` goals reach the SMT FloatingPoint sort only

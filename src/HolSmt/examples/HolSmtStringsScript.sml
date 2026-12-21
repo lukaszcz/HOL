@@ -4,30 +4,34 @@ Ancestors
 Libs
   HolSmtLib
 
-(* smtstr is HolSmt's native SMT-LIB Unicode-string carrier.  Code points are
-   represented by natural numbers; 97 and 98 are "a" and "b". *)
 Theorem concatenation_length:
-  smtstr_len (smtstr_concat (SmtStr [97]) (SmtStr [98])) =
-  smtstr_len (SmtStr [97]) + smtstr_len (SmtStr [98])
+  STRLEN (STRCAT (s:string) t) = STRLEN s + STRLEN t
 Proof
   Z3_TAC
 QED
 
 Theorem prefix_example:
-  smtstr_prefixof (SmtStr [97])
-    (smtstr_concat (SmtStr [97]) (SmtStr [98]))
+  isPREFIX (s:string) (STRCAT s t)
 Proof
   Z3_TAC
 QED
 
+Theorem suffix_example:
+  IS_SUFFIX (STRCAT (s:string) t) t
+Proof
+  CVC_TAC
+QED
+
+(* For operations specific to SMT-LIB, str_inj embeds an ordinary HOL
+   string into the Unicode string type. *)
 Theorem regular_language_example:
-  smt_in_re (SmtStr [97]) (reglan_to_re (SmtStr [97]))
+  smt_in_re (str_inj "a") (reglan_to_re (str_inj "a"))
 Proof
   Z3_TAC
 QED
 
 Theorem string_to_integer:
-  smtstr_to_int (SmtStr [49; 50]) = 12
+  smtstr_to_int (str_inj "12") = 12
 Proof
   Z3_TAC
 QED

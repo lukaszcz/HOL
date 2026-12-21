@@ -603,34 +603,47 @@ in
     (``case p of T => (q ==> p) | F => (p ==> q)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
 
-    (* Native HOL strings are proved through the smtstring injection.  The
-       oracle path only: Z3 discharges the injected goals with seq
-       th-lemmas over the str_inj image and cvc5 with the trust and
-       str-substr-full-eq CPC rules, none of which replay.  The checked
-       tactics are covered by the ground smtstr goals below. *)
+    (* Native HOL strings use the proved injection. Use the unfiltered
+       cvc5 check even for STRLEN and literals containing CHR numerals. *)
     (``STRCAT (STRCAT (s:string) t) u = STRCAT s (STRCAT t u)``,
-      [thm_Z3]),
-    (``isPREFIX (s:string) s``, [thm_Z3]),
-    (``~((s:string) < s)``, [thm_Z3]),
-    (``(s:string) <= s``, [thm_Z3]),
+      [thm_Z3, thm_Z3p, thm_CVCp_all]),
+    (``isPREFIX (s:string) s``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
+    (``IS_SUFFIX (STRCAT (s:string) t) t``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``IS_SUBLIST (STRCAT (STRCAT (s:string) t) u) t``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``IS_SUFFIX (STRCAT (s:string) (STRCAT t u)) (STRCAT t u)``,
+      [thm_CVCp_all]),
+    (``~IS_SUFFIX "abc" "ab"``, [thm_Z3p, thm_CVCp_all]),
+    (``~IS_SUBLIST "abc" "ac"``, [thm_Z3p, thm_CVCp_all]),
+    (``IS_SUBLIST "abc" "b"``, [thm_Z3p, thm_CVCp_all]),
+    (``isPREFIX "a" (STRCAT "a" "b")``, [thm_Z3p, thm_CVCp_all]),
+    (``(s:string) > t <=> t < s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``(s:string) >= t <=> t <= s``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``~((s:string) < s)``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
+    (``(s:string) <= s``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
     (* A str_inj image of a bound string, or of a term mentioning one, is an
        application of str_inj as an uninterpreted function, so the bound
        string may also occur outside the injection. *)
-    (``!s:string. isPREFIX s s``, [thm_Z3, thm_CVC]),
+    (``!s:string. isPREFIX s s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
     (``(!s:string t. P s /\ isPREFIX s t ==> P t) ==>
        !s t u. P s /\ isPREFIX s t /\ isPREFIX t u ==> P u``,
-      [thm_Z3, thm_CVC]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
     (``!s:string. P s ==> isPREFIX (f s) (STRCAT (f s) (g s))``,
-      [thm_Z3, thm_CVC]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
 
     (``(s:string) = STRCAT t u ==> STRLEN s = STRLEN t + STRLEN u``,
-      [thm_Z3, thm_CVC]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
     (``STRLEN (STRCAT (s:string) t) = STRLEN s + STRLEN t``,
-      [thm_Z3, thm_CVC]),
-    (``(s:string) = "abc" ==> STRLEN s = 3``, [thm_Z3, thm_CVC]),
-    (``0 <= (&(STRLEN (s:string)) : int)``, [thm_Z3, thm_CVC]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``(s:string) = "abc" ==> STRLEN s = 3``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``0 <= (&(STRLEN (s:string)) : int)``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
     (``(s:string) = STRCAT t u /\ P u ==>
-        STRLEN s = STRLEN t + STRLEN u``, [thm_Z3, thm_CVC]),
+        STRLEN s = STRLEN t + STRLEN u``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
 
     (* Native SMT-LIB Unicode strings exercise checked Z3 replay end to end. *)
     (``~((smtstring$smtstr_concat x y = smtstring$SmtStr [97; 98; 99] /\
@@ -4612,6 +4625,34 @@ val _ = block (fn () =>
         (if q then (ARB:real) else 0)``
   in testutils.OK () end)
 
+val _ = block (fn () =>
+  let
+    val _ = testutils.tprint "CPC str-contains-refl conclusion and premises"
+    val goal = ``smtstring$smtstr_contains s s <=> T``
+    val result = "(= (str.contains v0 v0) true)"
+    fun replay declared premises =
+      replay_cpc_fixture ([], goal) (Lib.K
+        ("(assume @p1 (not " ^ result ^ "))" ^
+         "(step @p2 " ^ declared ^ " :rule str-contains-refl " ^
+           premises ^ " :args (v0))" ^
+         "(step @p3 false :rule contra :premises (@p2 @p1))"))
+    fun check declared =
+      let val th = replay declared "" in
+        check_oracle_tags "str-contains-refl" th;
+        if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
+        then () else die "unexpected str-contains-refl theorem"
+      end
+    fun reject declared premises expected =
+      (ignore (replay declared premises); die "accepted bad str-contains-refl")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring expected (Feedback.message_of e) then ()
+        else die (Feedback.message_of e)
+    val _ = check ""
+    val _ = check result
+    val _ = reject "false" "" "conclusion does not match"
+    val _ = reject "" ":premises (@p1)" "premises do not match"
+  in testutils.OK () end)
+
 (* A split preserves the compound pivot as one clause literal. *)
 val _ = block (fn () =>
   let
@@ -6011,6 +6052,20 @@ val _ = block (fn () =>
           ``smtstr_concat (str_inj (if p then a else b)) (SmtStr []) =
             str_inj (if p then a else b)``)]
     in List.app (fn test => run_test (fn () => check test)) cases end)
+
+(* Check the rewrite from the residual_nat_uf (n MOD m) test even when
+   the installed Z3 keeps the absolute divisor in its proof. *)
+val _ = block (fn () =>
+  let
+    val canon = SmtReplayCanon.z3_rewrite_canon_conv
+    val expected = ``emod a b = emod a b``
+  in
+    testutils.convtest ("Z3 mod drops absolute divisor", canon,
+      ``emod a (if b < 0 then -b else b) = emod a b``, expected);
+    testutils.convtest ("Z3 mod changes divisor guard and negation", canon,
+      ``emod a (if b < 0 then -b else b) =
+        emod a (if 0 <= b then b else -1 * b)``, expected)
+  end)
 
 local
   fun expect_sent (asms, goal) translation input =
