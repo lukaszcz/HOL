@@ -97,7 +97,9 @@ it is outside the checked `Z3_TAC` trusted-code-base boundary.
 with `--proof-granularity=dsl-rewrite`; the CPC parser version-gates every
 rule and the replay engine reconstructs a HOL theorem before `CVC.sml` checks
 its hypotheses, conclusion, and oracle tags.  Set `HOL4_CVC_EXECUTABLE` to
-select cvc5.  CPC is the sole checked cvc5 replay format.
+select cvc5, or set it to the empty string to disable cvc5.  If unset,
+HolSmt tries `CVC5` and then `cvc5` on `PATH`.  CPC is the sole checked
+cvc5 replay format.
 CPC bit-vector extraction rewrites include distributing complement through
 a bounded slice (`bv-extract-not`), re-proved by HOL word decision.
 Array-encoded set assumptions are matched to their source context through
@@ -109,12 +111,13 @@ form.
 `Thread_Data.setmp` (off by default), makes the Z3 and cvc5 translations
 leave out each assumption they cannot take (a missing solver operator, a
 refused term, a cvc5 `card` (set or bag cardinality) the array encoding
-lacks, or a bound function over a cvc5 collection) instead of failing the
-goal.  Encoding choices are still made from the whole goal, and the
-conclusion is never dropped.  The translation records the assumptions it
-left out, and replay is given only the translated assumptions the solver
-was sent (cvc5 replay also keeps the goal's `FINITE` assumptions, which
-preprocessing removes before translation, as context).
+lacks, a bound function over a cvc5 collection, or incompatible emitted
+collection sorts) instead of failing the goal. Collection backend selection
+uses the whole goal. The cvc5 Standard27 translation regime is selected
+after preflight removal of unsupported premises. The conclusion is never
+dropped. The translation records dropped assumption occurrence indices.
+Replay receives only the retained assumptions, including the native
+`FINITE` and `FINITE_BAG` evidence consumed by translation.
 
 HolSmt calls may run on several threads at once.  Each thread keeps its own
 per-call state (HolSat's `ThreadCell`), and the feedback, Metis limit,
@@ -212,8 +215,9 @@ Supported Z3 proof dialect and tested anchors:
   Z3 4.x quantified          (check-sat-using smt)           v4 proof path
 
 Both checked rows use `proof=true pp.simplify_implies=false`.  The configured
-executable comes from `HOL4_Z3_EXECUTABLE` when set, then
-`Z3`, and otherwise `z3` on `PATH`.  Proof parse and replay diagnostics
+executable comes from `HOL4_Z3_EXECUTABLE` when set.  An empty value
+disables Z3.  If unset, HolSmt tries `Z3` and then `z3` on `PATH`.
+Proof parse and replay diagnostics
 include the discovered Z3 version and command stem.
 The checked-in proof corpus, local contract, and version verifier use the
 exact tested anchors 4.11.2, 4.12.4, 4.13.0, 4.14.1, and 4.15.3.  On all five,
@@ -347,7 +351,8 @@ SMT-LIB support matrix:
   Bags (Bag)                   yes    yes        native HOL bags    Z3 Array Int +
                                                                        `(_ map ...)` checked;
                                                                        cvc5 finite `bag.*`
-                                                                       guard; checked
+                                                                       guard and Int-array
+                                                                       fallback; checked
 
 Coverage within these rows is mechanism-based rather than a list of
 recorded proof shapes.  Core CPC terms cross one proved canonical-form
@@ -744,6 +749,22 @@ lowers maps and application to nested Array/select.  Both dialects
 eta-expand partially applied ranked constants whose omission would lose a
 built-in's semantics.
 
+On the natural-to-integer preprocessing path, saturated opaque constant
+applications can still take natural-valued arguments. For residual
+addition, subtraction, multiplication, division and modulus in those
+positions, preprocessing supplies a proved equality to `Num` of the
+corresponding integer expression. The original arguments remain available
+for congruence with other occurrences. The image facts link `Num`
+operands to their absolute-value images and give any remaining casts
+the nonnegative range of naturals. Bag counts keep the solver's integer
+representation without a round trip through the opaque natural sort.
+The same transfer covers squares
+and cubes exposed by simplification, arithmetic in natural conditional
+arguments, and literals at those positions in an active goal. It preserves
+saturated subtraction and the HOL zero-divisor cases. The cvc5 path retains
+the original encoding when such arithmetic depends on a bound variable
+and can affect quantifier instantiation.
+
 The Z3 lowering is part of the trusted translation surface.  SMT-LIB 2.7
 section 3.9 interprets map sorts as total maps, so a map `A -> B` and an
 extensional Z3 `Array A B` have the same application and equality behavior:
@@ -788,6 +809,8 @@ Z3 replay records overall and ladder timings in Profile. To also time
 every proof rule and conclusion check, enable the per-step timers with
 `HOLFlags.set_trace "HolSmtLib.z3_profile_steps" 1`. They are off by
 default because the timer calls can dominate short inferences.
+For detailed shared arithmetic and linear-tactic validation timings, enable
+`HOLFlags.set_trace "HolSmtLib.arith_profile_details" 1`.
 
 The Z3 rewrite and th-lemma ladders use integer-sequential profile rungs.
 Each classified rung is recorded in the replay source as an E1(a) complete

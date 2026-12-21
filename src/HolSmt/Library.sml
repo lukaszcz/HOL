@@ -38,6 +38,14 @@ struct
       HOLFlags.create_trace ({group = "HolSmtLib", name = "trace"},
                              {initial = 2, max = 4})
 
+  val {get = arith_profile_details, ...} = HOLFlags.create_btrace
+    ({group = "HolSmtLib", name = "arith_profile_details"}, false)
+
+  fun arith_profile name f x =
+    if arith_profile_details () then
+      Profile.profile_with_exn_name ("arith-cases(" ^ name ^ ")") f x
+    else f x
+
   (* HolSmt's replay support contains a handful of precomputed theorems.
      They are built while the library is loaded, which can happen before a
      client has opened a theory (notably when running the HolSmt selftests).
@@ -618,6 +626,25 @@ struct
           {redex = Term.inst types variable, residue = operand})
         (variables, operands))
         (Thm.INST_TYPE types law)
+    end
+
+  val conditional_clauses_law = specialised_law boolTheory.COND_CLAUSES
+
+  (* g |- (if g then x else y) = x, or ~g |- (if g then x else y) = y *)
+  fun guarded_conditional_branch positive conditional =
+    let
+      val (guard, x, y) = boolSyntax.dest_cond conditional
+      val operator = Term.rator (Term.rator (Term.rator conditional))
+      val (truth, clause) =
+        if positive then
+          (Drule.EQT_INTRO (Thm.ASSUME guard), Thm.CONJUNCT1)
+        else
+          (Drule.EQF_INTRO (Thm.ASSUME (boolSyntax.mk_neg guard)),
+           Thm.CONJUNCT2)
+    in
+      Thm.TRANS
+        (Thm.AP_THM (Thm.AP_THM (Thm.AP_TERM operator truth) x) y)
+        (clause (law_specl conditional_clauses_law [x, y]))
     end
 
   (* `is_def_oriented` must return false when:
@@ -1625,7 +1652,7 @@ struct
   (* every subterm of 'tm' (including 'tm' itself), in pre-order; threading an
      accumulator keeps the walk linear rather than quadratic in the size of
      the application spine *)
-  fun subterms tm =
+  fun subterms_with abstraction_children tm =
     let
       fun walk (tm, acc) =
         tm ::
@@ -1633,12 +1660,26 @@ struct
            let val (rator, rand) = Term.dest_comb tm
            in walk (rator, walk (rand, acc)) end
          else if Term.is_abs tm then
-           let val (_, body) = Term.dest_abs tm
-           in walk (body, acc) end
+           List.foldr walk acc (abstraction_children tm)
          else acc)
     in
       walk (tm, [])
     end
+
+  (* A lexical binder's application spine is not a collection of
+     separately emitted function calls. Keep the maximal application. *)
+  fun maximal_applications_pruned stop tm =
+    let
+      fun walk (tm, acc) =
+        if stop tm then acc
+        else if Term.is_abs tm then walk (Term.body tm, acc)
+        else if Term.is_comb tm then
+          let val (head, args) = boolSyntax.strip_comb tm
+          in tm :: walk (head, List.foldr walk acc args) end
+        else acc
+    in walk (tm, []) end
+
+  fun subterms tm = subterms_with (fn tm => [Term.body tm]) tm
 
   local
   fun exists_subterm_pruned
@@ -2237,29 +2278,171 @@ struct
       !atoms
     end
 
+  (* Bound each conditional by its branches when their order follows from
+     the premises.  Arithmetic over the abstracted atoms can use these
+     facts without enumerating all combinations of guards. *)
+  fun arith_prove_conditional_bounds atoms tm =
+    let
+      val (ants, body) = boolSyntax.strip_imp_only tm
+      val assumptions = HOLset.fromList Term.compare ants
+      val clean = List.filter (not o contains_conditional) ants
+      val clean_facts = List.map Thm.ASSUME clean
+      val clean_variables = List.foldl
+        (fn (ant, vars) =>
+          HOLset.union (SmtReplayImport.free_variables_dag ant, vars))
+        Term.empty_tmset clean
+      val orders = ref (Redblackmap.mkDict
+        (Lib.pair_compare (Term.compare, Term.compare)))
+      fun order_syntax ty =
+        if ty = intSyntax.int_ty then
+          (intSyntax.leq_tm, integerTheory.INT_LE_REFL, intLib.ARITH_PROVE)
+        else if ty = numSyntax.num then
+          (numSyntax.leq_tm, arithmeticTheory.LESS_EQ_REFL, intLib.ARITH_PROVE)
+        else (realSyntax.leq_tm, realTheory.REAL_LE_REFL, RealField.REAL_ARITH)
+      fun find_order (a,b) =
+        let
+          val ty = Term.type_of a
+          val (leq, refl, prove) = order_syntax ty
+          fun comparison (x,y) = Term.list_mk_comb (leq, [x,y])
+          val ab = comparison (a,b)
+          val ba = comparison (b,a)
+          fun known order =
+            if HOLset.member (assumptions, order)
+            then SOME (Thm.ASSUME order) else NONE
+          fun decide () =
+            if contains_conditional a orelse contains_conditional b then NONE
+            else
+              let
+                val variables = HOLset.union
+                  (SmtReplayImport.free_variables_dag a,
+                   SmtReplayImport.free_variables_dag b)
+                val use_assumptions = not (HOLset.isEmpty
+                  (HOLset.intersection (variables, clean_variables)))
+                fun prove_order with_assumptions order =
+                  if with_assumptions then
+                    Drule.LIST_MP clean_facts
+                      (arith_profile "branch-order" prove
+                        (boolSyntax.list_mk_imp (clean, order)))
+                  else arith_profile "branch-order" prove order
+                fun try_order with_assumptions =
+                  Lib.get_first (Lib.total (prove_order with_assumptions))
+                    [ab, ba]
+              in
+                case try_order use_assumptions of
+                  NONE => if HOLset.isEmpty variables andalso not (null clean)
+                          then try_order true else NONE
+                | result => result
+              end
+        in
+          if Term.aconv a b then SOME (Thm.SPEC a refl)
+          else if ty = numSyntax.num andalso Term.aconv a numSyntax.zero_tm
+          then SOME (Thm.SPEC b arithmeticTheory.ZERO_LESS_EQ)
+          else if ty = numSyntax.num andalso Term.aconv b numSyntax.zero_tm
+          then SOME (Thm.SPEC a arithmeticTheory.ZERO_LESS_EQ)
+          else case Lib.get_first known [ab,ba] of
+            SOME theorem => SOME theorem
+          | NONE => decide ()
+        end
+      fun ordered a b =
+        let val key = if Term.compare (a,b) = GREATER then (b,a) else (a,b)
+        in
+          case Redblackmap.peek (!orders, key) of
+            SOME result => result
+          | NONE =>
+              let val result = find_order key
+                  val _ = orders := Redblackmap.insert (!orders, key, result)
+              in result end
+        end
+      fun bounds atom =
+        let val (guard,a,b) = boolSyntax.dest_cond atom
+        in
+          case ordered a b of
+            NONE => []
+          | SOME order =>
+              let
+                val (leq,refl,_) = order_syntax (Term.type_of atom)
+                val conclusion = Thm.concl order
+                val lo = Term.rand (Term.rator conclusion)
+                val hi = Term.rand conclusion
+                val excluded = Thm.SPEC guard boolTheory.EXCLUDED_MIDDLE
+                val yes = guarded_conditional_branch true atom
+                val no = guarded_conditional_branch false atom
+                fun lower branch =
+                  let val value = boolSyntax.rhs (Thm.concl branch)
+                      val fact = if Term.aconv value lo
+                                 then Thm.SPEC lo refl else order
+                  in Thm.EQ_MP (Thm.SYM
+                       (Thm.AP_TERM (Term.mk_comb (leq,lo)) branch)) fact end
+                fun upper branch =
+                  let val value = boolSyntax.rhs (Thm.concl branch)
+                      val fact = if Term.aconv value hi
+                                 then Thm.SPEC hi refl else order
+                  in Thm.EQ_MP (Thm.SYM
+                       (Thm.AP_THM (Thm.AP_TERM leq branch) hi)) fact end
+              in
+                [Thm.DISJ_CASES excluded (lower yes) (lower no),
+                 Thm.DISJ_CASES excluded (upper yes) (upper no)]
+              end
+        end
+      val facts = List.concat (List.map bounds
+        (HOLset.listItems (HOLset.fromList Term.compare atoms)))
+      val _ = if null facts then
+        raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional_bounds"
+          "no proved branch bounds"
+        else ()
+      val extended = boolSyntax.list_mk_imp (ants @ List.map Thm.concl facts,
+                                          body)
+      fun prove target =
+        (if term_contains_real_ty target
+         then arith_profile "real-arith" RealField.REAL_ARITH target
+         else arith_profile "int-arith" intLib.ARITH_PROVE target)
+        handle Feedback.HOL_ERR error =>
+          if is_nonlinear target andalso
+             not (contains_nonpolynomial_arithmetic target)
+          then arith_profile "nonlinear" nla_prove target
+          else raise Feedback.HOL_ERR error
+      val theorem = prove_abstracting_atoms prove
+        (arith_conditional_atoms extended) extended
+      val result = List.foldr (fn (ant,thm) => Thm.DISCH ant thm)
+        (Drule.LIST_MP (List.map Thm.ASSUME ants @ facts) theorem) ants
+    in
+      if null (Thm.hyp result) andalso Term.aconv tm (Thm.concl result)
+      then result
+      else raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional_bounds"
+        "unexpected sequent"
+    end
+
   (* Polynomial arithmetic should treat conditional branches as opaque atoms;
      splitting them first is both unnecessary and potentially exponential. *)
   fun arith_prove_raw tm =
     let
       fun raw target =
-        Tactical.TAC_PROOF (([], target), intLib.INT_RING_TAC)
-        handle Feedback.HOL_ERR _ => intLib.ARITH_PROVE target
-        handle Feedback.HOL_ERR _ => RealField.REAL_ARITH target
+        arith_profile "int-ring" Tactical.TAC_PROOF
+          (([], target), intLib.INT_RING_TAC)
+        handle Feedback.HOL_ERR _ =>
+          arith_profile "int-arith" intLib.ARITH_PROVE target
+        handle Feedback.HOL_ERR _ =>
+          arith_profile "real-arith" RealField.REAL_ARITH target
       val atoms = arith_conditional_atoms tm
       fun abstract_proof () = prove_abstracting_atoms
         (fn abstract => raw abstract
           handle Feedback.HOL_ERR error =>
             if is_nonlinear abstract andalso
                not (contains_nonpolynomial_arithmetic abstract)
-            then nla_prove abstract
+            then arith_profile "nonlinear" nla_prove abstract
             else raise Feedback.HOL_ERR error) atoms tm
     in
       if List.null atoms then raw tm
       else
         (abstract_proof ()
+         handle Feedback.HOL_ERR _ =>
+           arith_profile "conditional-bounds"
+             (SmtResource.with_resource_step_time "Arithmetic"
+               "arith-conditional-bounds"
+               (arith_prove_conditional_bounds atoms)) tm
          handle Feedback.HOL_ERR error =>
-           if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm) then raw tm
-           else raise Feedback.HOL_ERR error)
+           if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm)
+           then raw tm else raise Feedback.HOL_ERR error)
     end
 
   (* cvc5 and Z3 may lower MIN/MAX or natural subtraction to conditionals.
@@ -2272,11 +2455,13 @@ struct
     else
       let
         val tm_eq_tm' =
-          simpLib.SIMP_CONV (bossLib.srw_ss())
-            [boolTheory.COND_EXPAND, boolTheory.COND_RAND,
-             boolTheory.COND_RATOR, arithmeticTheory.MIN_DEF,
-             arithmeticTheory.MAX_DEF, integerTheory.INT_MIN,
-             integerTheory.INT_MAX, realTheory.min_def, realTheory.max_def] tm
+          arith_profile "conditional-normalize"
+            (simpLib.SIMP_CONV (bossLib.srw_ss())
+              [boolTheory.COND_EXPAND, boolTheory.COND_RAND,
+               boolTheory.COND_RATOR, arithmeticTheory.MIN_DEF,
+               arithmeticTheory.MAX_DEF, integerTheory.INT_MIN,
+               integerTheory.INT_MAX, realTheory.min_def,
+               realTheory.max_def]) tm
           handle Conv.UNCHANGED => Thm.REFL tm
         val tm' = boolSyntax.rhs (Thm.concl tm_eq_tm')
       in
@@ -2293,7 +2478,7 @@ struct
     arith_prove_conditional tm
     handle Feedback.HOL_ERR _ =>
     if is_nonlinear tm andalso not (contains_nonpolynomial_arithmetic tm) then
-      nla_prove tm
+      arith_profile "nonlinear" nla_prove tm
     else raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
       ("failed: " ^ term_to_string tm)
 

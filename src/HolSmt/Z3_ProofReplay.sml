@@ -1896,8 +1896,12 @@ local
     (* E1(a): exact instantiation decides the rdiv cancel clause. *)
     profile "arith(2)(rdiv-cancel)" (exact_inst SMT_RDIV_CANCEL_CLAUSE) t
     handle Feedback.HOL_ERR _ =>
-    (* E1(a): proved rdiv normalization ends in linear real arithmetic. *)
-    profile "arith(3)(rdiv-normalize)" arith_prove_smt_rdiv t
+    (* E1(a): proved normalization followed by linear arithmetic.
+       A failed diagnostic classification must not skip this rung. *)
+    profile (if (Library.contains_const SmtReplayCanon.smt_rdiv_tm t
+                 handle Feedback.HOL_ERR _ => false)
+             then "arith(3)(rdiv-normalize)"
+             else "arith(3)(srw-normalize)") arith_prove_after_simp t
     handle Feedback.HOL_ERR _ =>
     (* E1(a): the nested procedure decides linear int/real arithmetic. *)
     profile "arith(4)(linear)" arith_prove_linear t
@@ -1919,14 +1923,14 @@ local
         profile "arith(8)(nla)" Library.nla_prove t
       else raise ERR "arith_prove" (Hol_pp.term_to_string t)
 
-  and arith_prove_smt_rdiv t =
-    (* srw_ss normalization is costly on large targets; without reals
-       there is no division for it to normalize. *)
+  and arith_prove_after_simp t =
+    (* Preserve the generic simplifier fallback for small non-real goals;
+       real division itself benefits from normalization before arithmetic. *)
     if not (SmtResource.contains
         (fn tm => Term.type_of tm = realSyntax.real_ty) t) andalso
        SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
          arith_split_max_target_nodes then
-      raise ERR "arith_prove_smt_rdiv" "large target without reals"
+      raise ERR "arith_prove_after_simp" "large target without reals"
     else
     let
       val t_eq_t' =
@@ -1936,7 +1940,7 @@ local
       val t' = boolSyntax.rhs (Thm.concl t_eq_t')
     in
       if Term.aconv t t' then
-        raise ERR "arith_prove_smt_rdiv" "no concrete division normalization"
+        raise ERR "arith_prove_after_simp" "simplification made no progress"
       else
         Thm.EQ_MP (Thm.SYM t_eq_t') (arith_prove_linear t')
     end
@@ -2014,12 +2018,20 @@ local
 
   and arith_prove_linear t =
     let
+      fun profile_tactic name tac goal ctxt =
+        let
+          val (goals, validate) = profile name (fn () => tac goal ctxt) ()
+        in
+          (goals, if Library.arith_profile_details () then
+             profile (name ^ "/validation") validate else validate)
+        end
       fun arith_tactic rung (goal as (_, term)) =
         if Library.term_contains_real_ty term then
-          profile ("arith-linear(" ^ rung ^ ")(real)")
+          profile_tactic ("arith-linear(" ^ rung ^ ")(real)")
             RealField.REAL_ARITH_TAC goal
         else
-          profile ("arith-linear(" ^ rung ^ ")(int)") intLib.ARITH_TAC goal
+          profile_tactic ("arith-linear(" ^ rung ^ ")(int)")
+            intLib.ARITH_TAC goal
       fun arith_opaque_conditionals (goal as (_, term)) ctxt =
         let
           fun prove abstract =
@@ -2239,12 +2251,12 @@ local
         (* E1(a): proved unfolding normalizes the integer div/mod syntax. *)
         (* rewrite the `ediv` and `emod` symbols so that the arithmetic
            decision procedures can solve terms containing these functions *)
-        profile "arith-linear(1)(unfold-div-mod)"
+        profile_tactic "arith-linear(1)(unfold-div-mod)"
           (PURE_REWRITE_TAC[integerTheory.EDIV_DEF, integerTheory.EMOD_DEF])
         (* the next rewrites are a workaround for this issue:
            https://github.com/HOL-Theorem-Prover/HOL/issues/1207 *)
         (* E1(a): proved alias rewriting preserves the linear fragment. *)
-        >> profile "arith-linear(2)(normalize-aliases)"
+        >> profile_tactic "arith-linear(2)(normalize-aliases)"
           (PURE_REWRITE_TAC
             [integerTheory.INT_ABS, integerTheory.NUM_OF_INT])
         >> TRY arith_opaque_conditionals
@@ -2252,7 +2264,7 @@ local
         >> TRY (arith_tactic "3")
         (* E1(a): the arithmetic simpsets decide polynomial normalization,
            case-splitting small targets only. *)
-        >> profile "arith-linear(4)(polynomial-normalize)"
+        >> profile_tactic "arith-linear(4)(polynomial-normalize)"
           (normalize_tac
             (bossLib.arith_ss ++ intSimps.INT_RWTS_ss ++
              int_arith ++ realSimps.REAL_ARITH_ss)
@@ -4620,30 +4632,14 @@ local
     Term.is_comb term andalso binary_const boolSyntax.conditional
       (Term.rator term)
 
-  val cond_clauses_law = Library.specialised_law boolTheory.COND_CLAUSES
+  val cond_clauses_law = Library.conditional_clauses_law
+  val guarded_branch = Library.guarded_conditional_branch
   val cond_id_law = Library.specialised_law boolTheory.COND_ID
   val imp_disj_law = Library.specialised_law boolTheory.IMP_DISJ_THM
   val disj_eq_imp_law = Library.specialised_law boolTheory.DISJ_EQ_IMP
   val disj_comm_law = Library.specialised_law boolTheory.DISJ_COMM
   val int_ge_law = Library.specialised_law integerTheory.int_ge
   val real_ge_law = Library.specialised_law realTheory.real_ge
-
-  (* g |- (if g then x else y) = x, or ~g |- (if g then x else y) = y *)
-  fun guarded_branch positive conditional =
-    let
-      val (guard, x, y) = boolSyntax.dest_cond conditional
-      val operator = Term.rator (Term.rator (Term.rator conditional))
-      val (truth, clause) =
-        if positive then
-          (Drule.EQT_INTRO (Thm.ASSUME guard), Thm.CONJUNCT1)
-        else
-          (Drule.EQF_INTRO (Thm.ASSUME (boolSyntax.mk_neg guard)),
-           Thm.CONJUNCT2)
-    in
-      Thm.TRANS
-        (Thm.AP_THM (Thm.AP_THM (Thm.AP_TERM operator truth) x) y)
-        (clause (Library.law_specl cond_clauses_law [x, y]))
-    end
 
   (* For an equation I = v or v = I where I is a conditional: whether I is
      the left side, I, and v.  The left side wins when both are. *)

@@ -13,6 +13,15 @@ struct
   val INT_EXP_2 = HolSmtTheory.INT_EXP_2
   val INT_EXP_3 = HolSmtTheory.INT_EXP_3
 
+  val int_add = Conv.GSYM integerTheory.INT_ADD
+  val int_mul = Conv.GSYM integerTheory.INT_MUL
+  val int_num_sub = int_arithTheory.INT_NUM_SUB
+  val int_num_ediv = HolSmtTheory.INT_NUM_EDIV
+  val int_num_emod = HolSmtTheory.INT_NUM_EMOD
+
+  val residual_image_rewrites =
+    [int_add, int_mul, int_num_sub, int_num_ediv, int_num_emod]
+
   val num_transfer_rewrites = [
     HolSmtTheory.int_num_floor_total,
     HolSmtTheory.int_num_ceiling_total,
@@ -44,8 +53,8 @@ struct
     Conv.GSYM integerTheory.INT_INJ,
     Conv.GSYM integerTheory.INT_LE,
     Conv.GSYM integerTheory.INT_LT,
-    Conv.GSYM integerTheory.INT_ADD,
-    Conv.GSYM integerTheory.INT_MUL
+    int_add,
+    int_mul
   ] @ exp_one_rewrites @
     (* These equations only match syntactic numerals.  Keeping both base and
        step equations lets SIMP unfold every literal exponent, rather than
@@ -61,9 +70,9 @@ struct
     INT_EXP_2,
     INT_EXP_3,
     integerTheory.INT,
-    int_arithTheory.INT_NUM_SUB,
-    HolSmtTheory.INT_NUM_EDIV,
-    HolSmtTheory.INT_NUM_EMOD,
+    int_num_sub,
+    int_num_ediv,
+    int_num_emod,
     Conv.GSYM int_arithTheory.INT_NUM_DIVIDES,
     int_arithTheory.INT_NUM_COND,
     arithmeticTheory.GREATER_DEF,
@@ -203,6 +212,10 @@ struct
       | _ => []
     end
   end
+
+  val bag_count_rewrites =
+    [integerTheory.Num_EQ_ABS, int_arithTheory.INT_NUM_SUB,
+     int_arithTheory.INT_NUM_COND]
 
   val rewrites = num_transfer_rewrites
   val for_head_preserving_num = thms_per_const

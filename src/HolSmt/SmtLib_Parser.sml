@@ -154,6 +154,9 @@ struct
     mk_bound_var: string * Type.hol_type -> Term.term,
     lookup_binder_list: string -> Term.term list option,
     record_binder_block: string * int * Term.term -> unit,
+    (* A declining dialect parser must leave the token stream untouched. *)
+    parse_term_head: string -> (unit -> string) -> Type.hol_type dict ->
+      Term.term option,
     symbol_key: string -> string,
     type_symbol_key: string -> string,
     parse_choice: bool,
@@ -1944,9 +1947,8 @@ local
   let
     (* CVC's CPC printer represents a binder list as ``(@list @t1 ...)``.
        This is deliberately accepted only for the explicit marker; ordinary
-       SMT-LIB binders continue through [parse_sorted_vars].  The referenced
-       entries must already be terms in the current dictionary and, crucially,
-       must be HOL variables. *)
+       SMT-LIB binders continue through [parse_sorted_vars].  Each entry
+       must elaborate to a HOL variable, including inline dialect terms. *)
     val binder_open = get_token ()
     val binder_head = get_token ()
     val (vars, cpc_binders, get_token) =
@@ -1989,16 +1991,12 @@ local
                    (key, (#mk_bound_var cfg) (name, typ))) sorted_vars,
                false, get_token)
             end
-    (* variables don't take arguments *)
-    fun parsefn var token indices args =
-      if List.null indices andalso List.null args then
-        var
-      else
-        SmtLib_Theories.decline ("<" ^ Hol_pp.term_to_string var ^ ">")
-          "wrong number of arguments"
+    val _ = if cpc_binders andalso List.null vars then
+      raise ERR "parse_binder_term" "CPC binder list must be nonempty"
+      else ()
     val tmdict = if cpc_binders then tmdict else
-      List.foldl Library.extend_dict tmdict
-        (List.map (Lib.apsnd parsefn) vars)
+      (#mk_let_bindings cfg) ((tydict, tmdict),
+        List.map (fn (name, var) => (name, var, var)) vars)
     val body = parse_term_with_cfg cfg get_token (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
     val term = mk_binder (List.map Lib.snd vars, body)
@@ -2235,7 +2233,9 @@ local
           else if token = "!" then
             parse_annotated_term cfg get_token (tydict, tmdict)
           else
-            parse_compound_term cfg get_token (tydict, tmdict) token
+            (case #parse_term_head cfg token get_token tydict of
+               SOME tm => tm
+             | NONE => parse_compound_term cfg get_token (tydict, tmdict) token)
       in
         (* compounds don't take arguments *)
         fn [] => t
@@ -2280,12 +2280,58 @@ local
     mk_bound_var = Term.mk_var,
     lookup_binder_list = fn _ => NONE,
     record_binder_block = fn _ => (),
+    parse_term_head = fn _ => fn _ => fn _ => NONE,
     symbol_key = proof_symbol_text,
     type_symbol_key = Lib.I,
     parse_choice = false,
     parse_lambda = false,
     parse_cpc_const = false
   }
+
+  (* These lambdas come from the outgoing translator. Use fresh HOL
+     binders and allow the emitter's direct applications of bound functions. *)
+  fun parse_generated_lambda (tydict, tmdict) binders body =
+    let
+      fun string_literal token =
+        case proof_string_token token of
+          SOME value => SmtLib_Theories.K_zero_zero
+            (SmtLib_String_Literal.mk_string_term value
+             handle SmtLib_String_Literal.InvalidStringLiteral detail =>
+               raise ERR "parse_generated_lambda" detail) token
+        | NONE => SmtLib_Theories.decline "parse_generated_lambda"
+            "expected a string literal"
+      val tmdict = Library.extend_dict (("_", string_literal), tmdict)
+      fun extend ((_, dict), bindings) =
+        let
+          fun add ((key, var, _), dict) = Library.extend_dict
+            ((key, Lib.K (SmtLib_Theories.zero_args
+              (fn args => Term.list_mk_comb (var, args)))), dict)
+        in List.foldl add dict bindings end
+      val cfg : parser_cfg = {
+        mk_let_bindings = extend,
+        mk_let = smtlib_mk_let,
+        mk_bound_var = Term.genvar o Lib.snd,
+        lookup_binder_list = fn _ => NONE,
+        record_binder_block = fn _ => (),
+        parse_term_head = fn _ => fn _ => fn _ => NONE,
+        symbol_key = proof_symbol_text,
+        type_symbol_key = Lib.I,
+        parse_choice = false,
+        parse_lambda = true,
+        parse_cpc_const = false
+      }
+      val text = "(lambda (" ^ String.concatWith " " binders ^ ") " ^ body ^ ")"
+      val next = make_located_tokenizer text
+      fun get () =
+        case next () of
+          SOME tok => if token_kind tok = StringToken then
+              proof_string_token_prefix ^ token_text tok
+            else token_text tok
+        | NONE => raise ERR "parse_generated_lambda" "incomplete definition"
+      val term = parse_term_with_cfg cfg get (tydict, tmdict)
+      val _ = not (Option.isSome (next ())) orelse
+        raise ERR "parse_generated_lambda" "trailing tokens in definition"
+    in term end
 
   val parse_term = parse_term_with_cfg smtlib_cfg
 
@@ -6862,6 +6908,17 @@ in
   val parse_type_with_key = parse_type_with_key
   val parse_type_list = parse_type_list
 
+  fun parse_located_sort tydict source sort =
+    let
+      val SourceSpan {start, stop} = loc_of sort
+      val next = make_located_tokenizer (String.substring
+        (source, #offset start, #offset stop - #offset start))
+      fun token () =
+        case next () of
+          SOME tok => token_text tok
+        | NONE => raise ERR "parse_located_sort" "incomplete sort"
+    in parse_type token tydict end
+
   (* Apply a dictionary symbol when a client parser has already separated
      its indices and term arguments according to its own concrete syntax. *)
   val apply_term = t_with_term_args
@@ -6872,6 +6929,7 @@ in
 
   val parse_term_with_cfg = parse_term_with_cfg
   val parse_term = parse_term
+  val parse_generated_lambda = parse_generated_lambda
   val parse_term_list = parse_term_list
   val make_proof_stream_tokenizer = make_proof_stream_tokenizer
   val make_cpc_proof_stream_tokenizer = make_cpc_proof_stream_tokenizer

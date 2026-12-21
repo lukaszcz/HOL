@@ -9,10 +9,13 @@ built independently.
 Install an official supported Z3 4.x release, and an official supported cvc5
 release as well to build the examples that use cvc5.  If `z3` and `cvc5` are on
 `$PATH`, no further configuration is needed.  HolSmt looks for each solver in
-this order, ignoring empty variables:
+this order:
 
   - Z3: `$HOL4_Z3_EXECUTABLE`, then `$Z3`, then `z3` on `$PATH`
   - cvc5: `$HOL4_CVC_EXECUTABLE`, then `$CVC5`, then `cvc5` on `$PATH`
+
+An empty primary variable disables its solver.  If the primary variable is
+unset, HolSmt skips an empty legacy variable and looks on `$PATH`.
 
 The exact tested solver versions and feature coverage are documented in the
 parent [`README`](../README).

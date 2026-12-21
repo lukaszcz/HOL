@@ -1,6 +1,6 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Solver-neutral checked replay support for Z3's Int-array bag encoding. *)
+(* Checked replay support for Int-array bag encodings. *)
 
 structure SmtBagProve :> SmtBagProve =
 struct
@@ -138,6 +138,53 @@ struct
      (* srw's set-membership conversion, expressed as its checked equation. *)
      boolTheory.IN_DEF,
      boolTheory.FUN_EQ_THM]
+
+  val count_echo_rewrites = Susp.delay (fn () =>
+    let
+      val n = Term.mk_var ("n", numSyntax.num)
+      val one = numSyntax.mk_numeral Arbnum.one
+      val positive = Tactical.TAC_PROOF
+        (([], boolSyntax.mk_eq (numSyntax.mk_leq (one, n),
+            numSyntax.mk_less (numSyntax.zero_tm, n))),
+         Rewrite.REWRITE_TAC [arithmeticTheory.LESS_EQ, arithmeticTheory.ONE])
+      val zero_eq_num = Drule.GEN_ALL (Conv.CONV_RULE
+        (Conv.BINOP_CONV Conv.SYM_CONV) (Drule.SPEC_ALL integerTheory.NUM_EQ0))
+    in
+      [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_INSERT,
+       bagTheory.BAG_UNION, bagTheory.BAG_DIFF, bagTheory.BAG_MERGE,
+       bagTheory.BAG_INTER, bagTheory.EMPTY_BAG, bagTheory.SUB_BAG_LEQ,
+       combinTheory.APPLY_UPDATE_THM, boolTheory.FUN_EQ_THM, boolTheory.LET_THM,
+       boolTheory.COND_RAND, boolTheory.COND_RATOR, boolTheory.EQ_SYM_EQ,
+       pred_setTheory.SPECIFICATION, pred_setTheory.SUBSET_applied,
+       arithmeticTheory.GREATER_EQ, arithmeticTheory.NOT_LESS_EQUAL, positive,
+       Thm.SYM (Drule.SPEC_ALL arithmeticTheory.NOT_ZERO_LT_ZERO),
+       integerTheory.INT_OF_NUM_EQ, integerTheory.INT_OF_NUM_LE,
+       integerTheory.INT_OF_NUM_LT, integerTheory.INT_OF_NUM_ADD,
+       integerTheory.INT_SUB_LT,
+       integerTheory.NUM_OF_INT, integerTheory.NUM_EQ0, zero_eq_num] @
+      SmtLib_NumericStock.bag_count_rewrites @
+      List.map (Rewrite.PURE_REWRITE_RULE [pred_setTheory.SPECIFICATION])
+        [pred_setTheory.NOT_IN_EMPTY, pred_setTheory.IN_UNIV,
+         pred_setTheory.IN_UNION, pred_setTheory.IN_INTER,
+         pred_setTheory.IN_DIFF, pred_setTheory.IN_COMPL,
+         pred_setTheory.IN_INSERT, pred_setTheory.IN_DELETE]
+    end)
+
+  fun count_echo_conv tm =
+    let
+      val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
+      val limit = SmtResource.max_bv_replay_term_nodes
+      val _ =
+        case SmtReplayImport.bounded_raw_size_with_type_check
+               check_type limit tm of
+          SOME _ => ()
+        | NONE => SmtResource.raise_limit "count_echo_conv"
+            ("bag echo exceeds " ^ Int.toString limit ^ " raw term nodes")
+    in
+      Conv.QCONV (Conv.EVERY_CONV
+        [simpLib.SIMP_CONV intLib.int_ss (Susp.force count_echo_rewrites),
+         Conv.DEPTH_CONV Drule.ETA_CONV]) tm
+    end
 
   (* Preserve the bag portfolio and its constructor/count equations. Only
      free graph variables may be named by the caller: counts, elements and

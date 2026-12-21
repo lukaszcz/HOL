@@ -7,6 +7,8 @@ sig
   val residual_int_of_num_range_thms :
     {skip_cast : Term.term * Term.term -> bool} -> Term.term list ->
     Thm.thm list
+  val bag_count_rewrites : Thm.thm list
+  val residual_image_rewrites : Thm.thm list
   (* Shared old helper values; initialization occurs once, not per producer. *)
   val exp_one_rewrites : Thm.thm list
   val INT_EXP_1 : Thm.thm

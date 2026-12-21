@@ -34,8 +34,9 @@ structure CVC = struct
     SolverSpec.with_input_file path is_sat_stream
 
   fun configured_executable () =
-    case SolverSpec.get_nonempty_env "HOL4_CVC_EXECUTABLE" of
-      SOME file => SOME file
+    case OS.Process.getEnv "HOL4_CVC_EXECUTABLE" of
+      SOME "" => NONE
+    | SOME file => SOME file
     | NONE =>
         (case SolverSpec.get_nonempty_env "CVC5" of
           SOME file => SOME file
@@ -316,9 +317,7 @@ structure CVC = struct
               Feedback.HOL_MESG "HolSmtLib: checking CVC proof"
             else ()
           val replay_checked = fn () =>
-            (quiet_replay
-                (replay (SmtLib.translation_definitions translation)))
-              (finite_hyps @ As, g, proof)
+            quiet_replay (replay translation) (finite_hyps @ As, g, proof)
           val trace_replay = CPC_ProofReplay.cpc_trace_on ()
           val thm =
             if trace_replay then replay_checked ()
@@ -348,7 +347,7 @@ structure CVC = struct
         (checked_post "CVC_SMT_CPC_Prover" cpc_command
           (fn dicts => CPC_ProofParser.parse_stream_with_version dicts
             (version_string ()))
-          CPC_ProofReplay.check_proof_with_definitions data))
+          CPC_ProofReplay.check_proof_for_translation data))
 
   (* cvc5, SMT-LIB file format, checked proofs. *)
   val CVC_SMT_Prover = CVC_SMT_CPC_Prover

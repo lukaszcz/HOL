@@ -30,7 +30,8 @@ struct
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
       | HQuantRewrite | HQuantUnusedVars | HRareInventory | HRefl
       | HReordering | HResolution | HRewrite | HScope | HSeqRewrite | HSets
-      | HSetsExt | HSetsRewrite | HSkolemize | HString | HSymm | HTrans
+      | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HString | HSymm
+      | HTrans
       | HTrueElim | HTrueIntro | HTrust
 
   fun handler_name h =
@@ -126,6 +127,7 @@ struct
     | HSetsExt => "sets_ext"
     | HSetsRewrite => "sets_rewrite"
     | HSkolemize => "skolemize"
+    | HSplit => "split"
     | HString => "string"
     | HSymm => "symm"
     | HTrans => "trans"
@@ -1928,6 +1930,7 @@ struct
     mk_rule ProofRule ("arith-eq-elim-int", HArithRule),
     mk_rule ProofRule ("skolem_intro", HRefl),
     mk_rule ProofRule ("skolemize", HSkolemize),
+    mk_rule ProofRule ("split", HSplit),
     mk_rule ProofRule ("true_elim", HTrueElim),
     mk_rule ProofRule ("true_intro", HTrueIntro),
     mk_rule ProofRule ("ite_eq", HIteEq),
