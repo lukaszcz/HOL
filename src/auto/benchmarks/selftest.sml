@@ -1862,29 +1862,41 @@ val _ =
          not (recipe_solves (simp []) goal)
        end)
 
-(* The seed states [case_prodI2] as a rule, UNCURRY_I_AUTO, which the
-   goal's measurement withholds, and again as the reverse of the
-   rewrite UNCURRY_AUTO_IFF, which goes with it.  [CollectI]'s rewrite
-   IN_ABS states it in reverse as well, but Isabelle's [simp] keeps
-   [mem_Collect_eq] and declares no second statement of the goal, so
-   it stays. *)
+(* The seed states [case_prodI2] as a rule, UNCURRY_I_AUTO, and again as
+   the reverse of the rewrite UNCURRY_AUTO_IFF, which is annotated as
+   its restatement and goes with it.  A rewrite that is Isabelle's own
+   declaration stays when the rule its reverse states is withheld:
+   IN_BIGINTER, Isabelle's [Inter_iff] [simp], at a goal stating
+   [InterI] (Complete_Lattices.thy @ f7e02b7e), and IN_ABS,
+   [mem_Collect_eq], at [CollectI]. *)
 val _ =
   check
     ("a rewrite restating a withheld rule is withheld with it",
      fn () =>
        let
+         fun withheld entry = map #name (#excl (prepared entry))
          fun withholds id name =
-           List.exists (equal name o #name)
-             (#excl (prepared (goal_named id benchListMap.goals)))
+           List.exists (equal name)
+             (withheld (goal_named id benchListMap.goals))
+         val inter_i : benchLib.corpus_goal =
+           {id = "unit-InterI",
+            goal = ``!(item : 'a) sets.
+                       (!set. set IN sets ==> item IN set) ==>
+                       item IN BIGINTER sets``,
+            source_method = "by blast", recipe = #recipe solved_goal,
+            excl = [], provenance = provenance, representative = true}
+         val inter_i_withheld = withheld inter_i
        in
          withholds "product_type_L596_case_prodI2"
            "pairAutoSeed$UNCURRY_AUTO_IFF" andalso
          withholds "product_type_L600_case_prodI2_"
            "pairAutoSeed$UNCURRY_APPLIED_AUTO_IFF" andalso
-         not (List.exists (equal "pred_set$IN_ABS" o #name)
-                (#excl (prepared
-                          (goal_named "set_L70_CollectI"
-                             benchSets.goals))))
+         List.exists (equal "pred_setAutoSeed$BIGINTER_I_AUTO")
+           inter_i_withheld andalso
+         not (List.exists (equal "pred_set$IN_BIGINTER") inter_i_withheld)
+         andalso
+         not (List.exists (equal "pred_set$IN_ABS")
+                (withheld (goal_named "set_L70_CollectI" benchSets.goals)))
        end)
 
 (* The pass above rewrites the goal out of the vocabulary the method's
