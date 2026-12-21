@@ -6055,6 +6055,11 @@ local
      (solver ^ " applies a sequence element returning a string",
       [``smt_seq_nth [f:int -> string] 0 x = s``],
       ``(f:int -> string) x = s``, "(select (seq.nth ")]
+  val recursive_nth =
+    ([``smt_seq_nth (xs:(smt_tree list -> int) list) 0 =
+        smt_seq_nth ys 0``],
+     ``smt_seq_nth (xs:(smt_tree list -> int) list) 0 ts =
+       smt_seq_nth ys 0 ts``)
   val empty_bag_seq = "(as seq.empty (Seq (Array Int Int)))"
 in
   val _ = block (fn () =>
@@ -6076,6 +6081,24 @@ in
          ("Z3 selects from a sequence of sets",
           [``(x:int) IN s ==> p``, ``smt_seq_nth [s:int -> bool] 0 x``],
           ``p:bool``, "(select (seq.nth ")] @ string_cases "Z3");
+      run_test (fn () =>
+        let
+          val label = "Z3 emits an indexed function on a recursive list"
+          val translate = Z3.goal_to_SmtLib_translation_for_version
+            (Z3.configured_version ())
+          fun check (_, query) =
+            let
+              val solve = Z3.mk_Z3_fun label (fn _ => ((), query))
+                " -smt2 -file:" (Lib.K Z3.is_sat_file)
+            in
+              case solve recursive_nth of
+                SolverSpec.UNSAT NONE => ()
+              | _ => die "expected unsat Z3 query"
+            end
+        in
+          check_queries translate label recursive_nth
+            ["(Seq (Array List_Smt_tree Int))", "(select (seq.nth "] check
+        end);
       run_test (fn () =>
         let
           val label = "Z3 refuses a seq.nth residual index of the wrong sort"
@@ -6132,6 +6155,8 @@ in
           [higher_order, ordinary_nth],
           ``(y = smt_seq_nth (xs:(int -> int) list) 0 x) /\ ^higher_order``,
           "(@ (seq.nth ")] @ string_cases "cvc5");
+      check ("cvc5 applies an indexed function to a recursive list",
+        #1 recursive_nth, #2 recursive_nth, "(select (seq.nth ");
       List.app check_premise
         [("cvc5 casts a conditional count under an option case",
           [], conditional, ["(select (ite "]),
@@ -6190,6 +6215,12 @@ in
           [``BAG_IN (x:int) b``],
           ``smt_seq_nth (xs:((int -> num) -> int) list) 0 b = y``,
           "array-valued array indices"),
+         ("cvc5 refuses a bare seq.nth in FirstOrder", [],
+          ``f = (smt_seq_nth : int list -> int -> int)``,
+          "incompatible application arity"),
+         ("cvc5 refuses a bare seq.nth in Standard27", [higher_order],
+          ``(Q:(int list -> int -> int) -> bool) smt_seq_nth``,
+          "incompatible application arity"),
          ("cvc5 refuses a short seq.nth prefix", [higher_order],
           ``(P:(int -> int) -> bool) (smt_seq_nth (xs:int list))``,
           "incompatible application arity"),

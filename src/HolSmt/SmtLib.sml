@@ -1289,6 +1289,10 @@ local
         is_recursive_list_type ty) (rng :: doms)
     end
 
+  fun native_sequence_signature nth ty =
+    if nth then is_native_sequence_type (Lib.fst (Type.dom_rng ty))
+    else not (has_recursive_list_signature ty)
+
   (* Checked Seq replay is introduced by TASK_18.  Until then, proof
      requests retain the old datatype encoding while oracle emission uses the
      native surface. *)
@@ -2476,9 +2480,7 @@ local
         fun native_sequence_symbol tm rator rands =
           sequence_emission () andalso
           (if same_const rator smt_seq_nth_tm then
-             case rands of
-               sequence :: _ => is_native_sequence_type (type_of sequence)
-             | [] => false
+             native_sequence_signature true (type_of rator)
            else
              List.all (fn part =>
                not (listSyntax.is_list_type (type_of part)) orelse
@@ -2688,7 +2690,8 @@ local
         ((named "list" direct_list_heads tm orelse
           named "rich_list" rich_list_heads tm orelse
           named "HolSmt" holsmt_heads tm) andalso native_parts tm andalso
-         not (has_recursive_list_signature (type_of tm))) orelse
+         native_sequence_signature
+           (named "HolSmt" ["smt_seq_nth"] tm) (type_of tm)) orelse
         is_totalized_whole tm
     in
       {totalized=totalized, supported=supported, native_part=native_part,
@@ -3706,7 +3709,9 @@ local
               List.exists (fn tm =>
                 let val head = head_of tm in
                   is_native_sequence_const head andalso
-                  not (has_recursive_list_signature (type_of head))
+                  native_sequence_signature
+                    (thy_const_named "HolSmt" ["smt_seq_nth"] head)
+                    (type_of head)
                 end) all_subterms)) orelse
             emitted_types (type_contains (Option.isSome o seq_reglan_element))
           (* Finite-set hypotheses select cvc5's native Set sort and are
@@ -9721,10 +9726,10 @@ in
         [smt_seq_update_tm,smt_seq_replace_all_tm,seq_lupdate_tm,
          seq_reverse_tm,seq_map_tm,seq_foldl_tm]
   in
-    (* An operator typed at a recursive list is emitted algebraically, never
-       as a Seq operator, so it is no occurrence of one. *)
+    (* Operators on recursive lists are emitted algebraically. *)
     fun counts_for_operator_availability head =
-      not (has_recursive_list_signature (Term.type_of head))
+      native_sequence_signature (same_const head smt_seq_nth_tm)
+        (Term.type_of head)
     (* The fixed Seq decision belongs to the caller's emission context.
        The registry, version matching and diagnostic order remain shared. *)
     fun outbound_check_operator_availability {sequence_emission} target
