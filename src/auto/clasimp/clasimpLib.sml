@@ -4345,18 +4345,64 @@ fun with_permutation_instances_controlled use controls step simp_args =
                      "no commuting instance meets the context")
   end
 
+(* Isabelle's simplifier reduces a redex before it goes inside it
+   (Raw_Simplifier's subc), where the child-first traversal reaches the
+   abstraction's body first: in [(\f k. f k <> NONE) (m ++ n)] it would
+   read [f k <> NONE] while [f] is bound, and no rule about [m ++ n]
+   would meet the body after.  Where the simpset reduces redexes at all
+   -- [bool_ss]'s BETA_CONV -- a goal reaches the traversal with its
+   redexes reduced.  The fold reads the term as it is stored: whether it
+   is an abstraction, and whether it holds a redex. *)
+val holds_redex =
+  #2 o
+  raw_fold
+    {atom = fn _ => fn _ => (false, false),
+     bv = fn _ => fn _ => (false, false),
+     comb = fn _ => fn (operator_abstraction, in_operator) =>
+              fn (_, in_operand) =>
+                (false, operator_abstraction orelse in_operator orelse
+                        in_operand),
+     abs = fn _ => fn _ => fn (_, in_body) => (true, in_body)} 0
+
+fun reduces_redexes ss =
+  List.exists
+    (List.exists (fn {cd, ...} => #name cd = "BETA_CONV") o #convs o
+     simpLib.dest_ssfrag)
+    (simpLib.ssfrags_of ss)
+
+val reduce_redexes = Conv.QCONV (Conv.REDEPTH_CONV Thm.BETA_CONV)
+
+fun redexes_reduced ss (goal as (assumptions, conclusion)) =
+  let
+    val in_assumptions = List.exists holds_redex assumptions
+    val in_conclusion = holds_redex conclusion
+  in
+    if (in_assumptions orelse in_conclusion) andalso reduces_redexes ss
+    then
+      Tactical.THEN
+        (if in_assumptions then
+           Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE reduce_redexes)
+         else Tactical.ALL_TAC,
+         if in_conclusion then Tactic.CONV_TAC reduce_redexes
+         else Tactical.ALL_TAC) goal
+    else Tactical.ALL_TAC goal
+  end
+
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,
                                     policy,...}) extras =
   let
     val (required,controls) = List.partition is_requirement (#controls data)
+    val ss = bound_simplification_simpset viewed state
     val step = simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
-      policy {safe=safe} config
-      (remembering_simpset (bound_simplification_simpset viewed state))
+      policy {safe=safe} config (remembering_simpset ss)
       (#bundle data) (controls @ extras)
     (* Their payloads already belong to the bundle. Only the requirement
        checks recur here; recompiling the payload would grant fresh quotas. *)
-  in markerLib.mk_require_tac (fn _ => step) required end
+  in
+    Tactical.THEN
+      (redexes_reduced ss, markerLib.mk_require_tac (fn _ => step) required)
+  end
 
 fun instance_simp_bound use viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,...}) =

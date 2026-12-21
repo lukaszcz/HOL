@@ -7478,3 +7478,28 @@ val _ =
   check
     ("FAST_TAC and FASTFORCE_TAC close in every order of the premises",
      closes_in_every_premise_order)
+
+(* Isabelle's simplifier reduces a redex before it goes inside it
+   (Raw_Simplifier's subc), so a rule about the argument meets the
+   argument where the abstraction's body uses it.  Body first, the
+   [iff_bottom_up] rule would read [clasimp_bu_wrap (f k)] while [f] is
+   bound, and no rule about [clasimp_bu_step] would meet it again. *)
+val _ =
+  check
+    ("a simp reduces a redex before it rewrites inside the abstraction",
+     fn () =>
+       with_bottom_up "clasimp_bottom_up_redex"
+         (fn () =>
+            let
+              val ss =
+                simpLib.++
+                  (clasimpLib.clasimp_ss (),
+                   simpLib.rewrites [clasimp_bu_head])
+              val goal =
+                ([], ``(\f k. ~clasimp_bu_wrap (f k)) clasimp_bu_step m``)
+            in
+              closes
+                (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}
+                   clasetLib.empty_cs ss) goal andalso
+              closes (clasimpLib.CS_CLARSIMP_TAC clasetLib.empty_cs ss) goal
+            end))
