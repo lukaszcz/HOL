@@ -1189,6 +1189,33 @@ val _ =
      fn () => List.all closes_with [``u:num``, ``w:num``])
 end
 
+(* The same chain a level deeper, its rules assumed, over predicate
+   variables: [Q2 y y'] is not [Q1 x y] at larger terms, so it is
+   simplified, and simp proves [C] from the rules, as Isabelle's does. *)
+local
+  val rules =
+    [``!x:num. chain_p x ==> (chain_c:bool)``,
+     ``!x:num y:num. chain_q x y ==> chain_p x``,
+     ``!x:num y:num y':num. chain_r y y' ==> chain_q x y``,
+     ``!v:num w:num z:num. MEM z [w] ==> chain_r v w``]
+in
+val _ =
+  check
+    ("a premise over predicate variables is simplified",
+     fn () =>
+       case clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+              (map ASSUME rules) ([], ``chain_c:bool``)
+              (Context.snapshot()) of
+           ([], validation) =>
+             let val theorem = validation []
+             in
+               aconv (concl theorem) ``chain_c:bool`` andalso
+               List.all (fn h => List.exists (aconv h) rules) (hyp theorem)
+             end
+         | _ => false
+       handle HOL_ERR _ => false)
+end
+
 (* A rule supplied with [simp] that no rewrite of can fire is a
    destruction rule, and how it is stated must not decide how dear it is
    to use: Isabelle's [inj_onD] states the equation [f x = f y] before

@@ -337,11 +337,15 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
        such a condition under another one, as the loop above produces;
        that condition is only discharged from the context, and only
        when it restates a pending existential condition at other
-       terms, its variables taken as schematic: that is the chain's
-       shape.  An opened condition of any other shape is a rule's
-       premise about a variable an earlier rule bound, and is
-       simplified, as Isabelle's simp proves [C] from [P1 x ==> C],
-       [Q1 x y ==> P1 x] and [MEM z [y] ==> Q1 x y]. *)
+       terms, the variables it applies as functions kept: [l1] may
+       become [MAP f l1], and the witness [g] the next one [f].  That
+       is the chain's shape.  An opened condition of any other shape
+       is a rule's premise about a variable an earlier rule bound, and
+       is simplified, as Isabelle's simp proves [C] from [P1 x ==> C],
+       [Q1 x y ==> P1 x] and [MEM z [y] ==> Q1 x y], and, the
+       predicates being variables, from [P1 x ==> C],
+       [Q1 x y ==> P1 x], [Q2 y y' ==> Q1 x y] and
+       [MEM z [w] ==> Q2 v w]: [Q2 y y'] restates no [Q1 x y]. *)
     fun opened context_thms entries term =
       boolSyntax.is_exists term andalso not (null entries) andalso
       let
@@ -358,12 +362,20 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
         fun nested [] = false
           | nested (condition :: older) =
               opened context_thms older condition orelse nested older
+        fun applied subterm =
+          is_comb subterm andalso is_var (fst (strip_comb subterm))
+        fun restates condition =
+          boolSyntax.is_exists condition andalso
+          let
+            val heads =
+              HOLset.fromList Term.compare
+                (map (fst o strip_comb) (find_terms applied condition))
+          in
+            Lib.can (Term.match_terml [] heads condition) term
+          end
       in
         opened context_thms pending term andalso nested pending andalso
-        List.exists
-          (fn condition => boolSyntax.is_exists condition andalso
-                           Lib.can (Term.match_term condition) term)
-          pending
+        List.exists restates pending
       end
   in
     fn (prover_ctxt as {recurse, context_thms, stack}
