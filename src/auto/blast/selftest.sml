@@ -4950,6 +4950,26 @@ val _ =
            blast_solves (tableauLib.CS_BLAST_DEPTH_TAC (claset weight) 4) goal
        in
          not (solves NONE) andalso solves (SOME 3)
+        end)
+
+(* [allI] applies the unknown predicate of a rule's premise [!x. ?Q x],
+   read [$! ?Q], to an eigenvariable [S]; at its type, [?Q S] meets no
+   rule of the claset, so the search finds no closure for the kernel to
+   reject. *)
+val _ =
+  test
+    ("a rule's unknown predicate keeps its type once applied",
+     fn () =>
+       let
+         val q = mk_var ("Q", ``:num -> bool``)
+         val x = mk_var ("x", ``:num``)
+         val r = mk_var ("applied_predicate_r", bool)
+         val rule =
+           ASSUME (mk_forall (q, mk_imp (mk_forall (x, mk_comb (q, x)), r)))
+         val cs =
+           add_intros [("applied_predicate", rule)] (clasetLib.the_claset ())
+       in
+         not (isSome (try_goal (Context.snapshot ()) cs 4 ([], r)))
        end)
 
 val _ =

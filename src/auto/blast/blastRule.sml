@@ -1713,7 +1713,9 @@ fun elim_with_parameters_substituted theorem =
    an application ([blastTerm.unify]).  An unknown of a rule that heads
    none of the rule's applications, nor stands for a set a membership
    unfolds into one, meets no head through the rule, so its template
-   leaves its type out, and no copy carries one. *)
+   leaves its type out, and no copy carries one.  An unknown of a
+   function type keeps it: the branch can apply it later, as [allI]
+   applies the predicate of [!x. ?Q x], read [$! ?Q]. *)
 fun heading_unknowns ({pattern, premises, ...} : tableau_rule) =
   let
     fun add (Var (variable, _)) heads =
@@ -1744,6 +1746,9 @@ fun heading_unknowns ({pattern, premises, ...} : tableau_rule) =
       (walk pattern []) premises
   end
 
+fun function_type ((Const ({Thy = "min", Name = "fun"}, _) $ _) $ _) = true
+  | function_type _ = false
+
 (* Every copy of a template copies the types it holds ([rule_copier]),
    once for each distinct type object, so the template holds one object
    for each type: a constant's instantiation, or an atom's type. *)
@@ -1770,8 +1775,9 @@ fun leave_types_out (rule as {origin, pattern, premises, hidden_assumptions,
       case term of
           Var (variable, ty) =>
             if Portable.pointer_eq (ty, untyped) then term
-            else if List.exists (fn head => head = variable) heads then
-              Var (variable, share ty)
+            else if function_type ty orelse
+                    List.exists (fn head => head = variable) heads
+            then Var (variable, share ty)
             else Var (variable, untyped)
         | Const (name, args as _ :: _) => Const (name, share_all args)
         | Fvar (name, ty) =>
