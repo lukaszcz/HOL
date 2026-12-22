@@ -2195,24 +2195,6 @@ val _ =
                            unwound_p x``)))
          ``?y:'a. unwound_q y /\ unwound_p (unwound_f y : 'b)``)
 
-(* A set builder [{y | P y}] is [\y. P y] here, and an abstraction in a
-   rule's argument is contracted to [P] unless the argument is kept.
-   [IN_IMAGE] and [IN_INTER] carry the set at [IMAGE f _] and [s INTER _]
-   into a membership, where [IN_ABS] reads the builder as Isabelle's
-   [mem_Collect_eq] reads [Collect P]: contracted on the way, it would
-   stay [y IN P] beside [P y]. *)
-val _ =
-  check
-    ("a set builder carried into a membership is read there",
-     fn () =>
-       List.all
-         (fn goal =>
-            null (residual
-              (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [])
-              ([], goal)))
-         [``x IN IMAGE (f:'a -> 'b) (\y. P y) <=> ?y. x = f y /\ P y``,
-          ``(x:'a) IN s INTER (\y. P y) <=> x IN s /\ P x``])
-
 (* A variable the goal applies is a predicate, whose set is Isabelle's
    [Collect P]: a membership in it is its application, as
    [mem_Collect_eq] reads it, so a set written [\y. P y] on one side
@@ -2223,14 +2205,21 @@ val _ =
      fn () =>
        let
          fun proved tactic goal = null (residual tactic ([], goal))
-         val goals =
+         val memberships =
            [``x IN IMAGE (f:'a -> 'b) (\y. P y) ==> x IN IMAGE f P``,
             ``x IN IMAGE (f:'a -> 'b) P ==> x IN IMAGE f (\y. P y)``]
        in
          List.all
            (proved (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) []))
-           goals andalso
-         List.all (proved (clasimpLib.CLARSIMP_TAC [])) goals
+           ([``x IN IMAGE (f:'a -> 'b) (\y. P y) <=> ?y. x = f y /\ P y``,
+             ``(x:'a) IN s INTER (\y. P y) <=> x IN s /\ P x``,
+             ``IMAGE (f:'a -> 'b) (\y. P y) = IMAGE f P``,
+             ``(s:'a set) INTER (\y. P y) = s INTER P``,
+             ``FINITE (IMAGE (f:'a -> 'b) (\y. P y)) ==>
+               FINITE (IMAGE f P)``,
+             ``CARD ((s:'a set) INTER (\y. P y)) = CARD (s INTER P)``] @
+            memberships) andalso
+         List.all (proved (clasimpLib.CLARSIMP_TAC [])) memberships
        end)
 
 fun local_clasimp body base_cs base_ss controls =

@@ -1572,84 +1572,11 @@ fun clasimp_with_facts core facts =
   |> simpLib.add_unsafe_solver
        (linarithLib.linarith_solver_with_facts facts)
 
-(* Generic abstraction arguments are keyed by constant identity and arity.
-   A rule's left-hand side keeps an abstraction at a position ([Kept]),
-   or a rule carries a set at one position, of its variable's type, to
-   another ([Carried]): [IN_IMAGE] takes the set at [IMAGE f _] to
-   [_ IN s], where [IN_ABS] reads an abstraction.  A position is kept
-   when a rule keeps it, and for an argument of a carried type when a
-   rule carries it to a kept one.  Isabelle's set builder [{x. P x}] is
-   [Collect P] at any position, and its membership reads [P x]; an
-   abstraction contracted to [P] on its way there would leave [x IN P],
-   which no rule reads.  Only sets are carried: any other abstraction is
-   eta-equal to its contraction, as Isabelle's terms always are. *)
-type argument_position = int * int
-val argument_compare = Lib.pair_compare (Int.compare, Int.compare)
-
-(* A position names its constant by a number, so that comparing
-   positions -- the work of every operation on a set of them -- compares
-   integers. *)
-local
-  val numbers = ref (Redblackmap.mkDict KernelSig.id_compare)
-in
-  fun constant_number id =
-    case Redblackmap.peek (!numbers, id) of
-        SOME number => number
-      | NONE =>
-          let val number = Redblackmap.numItems (!numbers)
-          in numbers := Redblackmap.insert (!numbers, id, number); number end
-  fun numbered_constant id = Redblackmap.peek (!numbers, id)
-end
-datatype abstraction_position =
-    Kept of argument_position
-  | Carried of argument_position * argument_position * hol_type
-fun position_compare (Kept p, Kept q) = argument_compare (p, q)
-  | position_compare (Kept _, Carried _) = LESS
-  | position_compare (Carried _, Kept _) = GREATER
-  | position_compare (Carried (f, t, a), Carried (f', t', a')) =
-      Lib.pair_compare
-        (Lib.pair_compare (argument_compare, argument_compare),
-         Type.compare)
-        (((f, t), a), ((f', t'), a'))
+(* Generic abstraction arguments are keyed by constant identity and arity. *)
+type abstraction_position = KernelSig.kernelid * int
+val position_compare =
+  Lib.pair_compare (KernelSig.id_compare, Int.compare)
 val no_positions = HOLset.empty position_compare
-
-(* The variables a term holds as arguments of constants, each with its
-   position, other than those [bound] or [fixed]. *)
-fun argument_variables fixed term =
-  let
-    fun collect bound tm found =
-      if is_abs tm then
-        let val (v, body) = dest_abs tm
-        in collect (v :: bound) body found end
-      else if is_comb tm then
-        let
-          val (head, args) = strip_comb tm
-          val name =
-            if is_const head then
-              SOME (constant_number (#Name (Term.dest_thy_constid head)))
-            else NONE
-          fun walk [] _ found = collect bound head found
-            | walk (argument :: rest) arity found =
-                let
-                  val next =
-                    case name of
-                        SOME name =>
-                          if is_var argument andalso
-                             not (boolSyntax.tmem argument bound) andalso
-                             not (boolSyntax.tmem argument fixed)
-                          then (argument, (name, arity)) :: found
-                          else found
-                      | NONE => found
-                in
-                  walk rest (arity - 1) (collect bound argument next)
-                end
-        in
-          walk (List.rev args) (length args) found
-        end
-      else found
-  in
-    collect [] term []
-  end
 
 fun rule_abstraction_positions theorem positions =
   let
@@ -1682,9 +1609,7 @@ fun rule_abstraction_positions theorem positions =
                   val next =
                     if constant andalso selected argument then
                       let val {Name, ...} = Term.dest_thy_constid head
-                      in
-                        HOLset.add (found, Kept (constant_number Name, arity))
-                      end
+                      in HOLset.add (found, (Name, arity)) end
                     else found
                 in
                   walk rest (arity - 1) (collect bound argument next)
@@ -1702,26 +1627,7 @@ fun rule_abstraction_positions theorem positions =
           let val (left, right) = boolSyntax.dest_conj result
           in statement right (statement left found) end
         else
-          case Lib.total boolSyntax.dest_eq result of
-              NONE => collect [] result found
-            | SOME (left, right) =>
-                let
-                  val targets = argument_variables fixed right
-                  fun carry ((variable, from), found) =
-                    List.foldl
-                      (fn ((target, to), found) =>
-                         if aconv variable target andalso
-                            argument_compare (from, to) <> EQUAL andalso
-                            pred_setSyntax.is_set_type (type_of variable)
-                         then
-                           HOLset.add (found,
-                             Carried (from, to, type_of variable))
-                         else found)
-                      found targets
-                in
-                  List.foldl carry (collect [] left found)
-                    (argument_variables fixed left)
-                end
+          collect [] (boolSyntax.lhs result handle HOL_ERR _ => result) found
       end
   in
     statement (concl theorem) positions
@@ -1835,53 +1741,6 @@ val positions_of_sources : (simpLib.thname option * thm) list ->
     (fn (theorem, found) => rule_abstraction_positions theorem found)
     no_positions
 
-(* The positions kept: those a rule keeps, for any argument, and those a
-   rule carries to a kept one, for an argument of the types carried. *)
-val kept_positions_of_content =
-  memoUtil.bounded_memo 8 (Lib.curry HOLset.equal)
-    (fn positions =>
-       let
-         val (kept, carried) =
-           HOLset.foldl
-             (fn (Kept position, (kept, carried)) =>
-                   (position :: kept, carried)
-               | (Carried edge, (kept, carried)) =>
-                   (kept, edge :: carried))
-             ([], []) positions
-         val any = HOLset.addList (HOLset.empty argument_compare, kept)
-         fun lookup map key = Option.getOpt (Binarymap.peek (map, key), [])
-         val into =
-           List.foldl
-             (fn ((from, to, ty), sources) =>
-                Binarymap.insert (sources, to,
-                  (from, ty) :: lookup sources to))
-             (Binarymap.mkDict argument_compare) carried
-         fun reach (position, (reached, typed)) =
-           List.foldl
-             (fn ((from, ty), (reached, typed)) =>
-                if HOLset.member (any, from) then (reached, typed)
-                else
-                  let
-                    val typed =
-                      Binarymap.insert (typed, from, ty :: lookup typed from)
-                  in
-                    if HOLset.member (reached, from) then (reached, typed)
-                    else reach (from, (HOLset.add (reached, from), typed))
-                  end)
-             (reached, typed) (lookup into position)
-         val (_, typed) =
-           List.foldl reach (any, Binarymap.mkDict argument_compare) kept
-       in
-         (any, typed)
-       end)
-
-(* Most invocations pass a set an earlier one passed, and comparing two
-   sets by content walks both; one built afresh is still the union of
-   the same positions, found by content. *)
-val kept_positions =
-  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    kept_positions_of_content
-
 (* A binding's few positions joined to its simpset's many: the same two
    meet at every invocation, and in every application of a tactic given
    the same rules, so the join is kept and is the same set each time.
@@ -1892,30 +1751,25 @@ val joined_positions =
        Portable.pointer_eq (many, many') andalso HOLset.equal (few, few'))
     HOLset.union
 
+(* The traversal contracts an abstraction argument with ETA_CONV, which
+   instantiates ETA_AX before it finds that a body is not an eta-redex;
+   keeping such an argument is the same walk, without the instances. *)
+fun is_eta_redex abstraction =
+  let val (variable, body) = dest_abs abstraction
+  in
+    is_comb body andalso aconv (rand body) variable andalso
+    not (free_in variable (rator body))
+  end
+
 fun position_policy charge positions : Traverse.child_first_policy =
   let
-    val (any, typed) = kept_positions positions
     fun keep tm =
+      not (is_eta_redex (rand tm)) orelse
       let
         val (head, args) = strip_comb tm
         val {Name, ...} = Term.dest_thy_constid head
       in
-        case numbered_constant Name of
-            NONE => false
-          | SOME number =>
-              let val position = (number, length args)
-              in
-                HOLset.member (any, position) orelse
-                (case Binarymap.peek (typed, position) of
-                     NONE => false
-                   | SOME types =>
-                       let val argument = type_of (rand tm)
-                       in
-                         List.exists
-                           (fn ty => Lib.can (Type.match_type ty) argument)
-                           types
-                       end)
-              end
+        HOLset.member (positions, (Name, length args))
       end
       handle HOL_ERR _ => false
   in
