@@ -84,7 +84,8 @@ sig
   val ASSUMPTION_TAC : clasetMeta.store -> int -> tactic
   val RULE_TAC :
     {theorem : thm, elim : bool, consumed : int option,
-     parameters : term list, eigenvariables : string list list} -> tactic
+     parameters : term list, eigenvariables : string list list,
+     prefixes : exact_prefix_descriptor list} -> tactic
   val exact_prefix_descriptor : term -> exact_prefix_descriptor
   val exact_prefix_bounds : exact_prefix_descriptor -> term -> term list
   val rebuild_exact_prefix : exact_prefix_rebuild -> thm -> thm
@@ -115,17 +116,12 @@ sig
   val rule_action :
     (clasetMeta.store ->
       {theorem : thm, elim : bool, consumed : int option,
-       parameters : term list,
-       eigenvariables : string list list}) -> replay_action
+       parameters : term list, eigenvariables : string list list,
+       prefixes : exact_prefix_descriptor list}) -> replay_action
   val forward_rule_action :
     (clasetMeta.store ->
       {theorem : thm, immediate : int,
        assumptions : int list}) -> replay_action
-  val blast_rule_action :
-    (clasetMeta.store ->
-      {theorem : thm, elim : bool, consumed : int option,
-       parameters : term list, eigenvariables : string list list,
-       prefixes : exact_prefix_descriptor list}) -> replay_action
   val claset_hyp_subst_action_at :
     hyp_subst_elimination list -> replay_action
   val blast_hyp_subst_action_at :

@@ -249,7 +249,7 @@ fun perform ctxt goal
                 ListPair.mapEq names
                   (minors, ListPair.zipEq (prefixes, binders))
               val (children, validation) =
-                clasetReplay.blast_rule_action
+                clasetReplay.rule_action
                   (fn _ =>
                      {theorem = instantiated, elim = is_elim,
                       consumed = major, parameters = [],

@@ -3918,7 +3918,8 @@ val _ =
          fun apply parameters =
            clasetReplay.RULE_TAC
              {theorem = theorem, elim = false, consumed = NONE,
-              parameters = parameters, eigenvariables = [[]]}
+              parameters = parameters, eigenvariables = [[]],
+              prefixes = [{foralls = 0, implications = 0}]}
              ([], target) (Context.snapshot())
          val accepted =
            case total apply [rule_variable] of
@@ -8112,3 +8113,35 @@ val _ =
               (classicalLib.CS_DEPTH_SOLVE_TAC {dup = false} 1000 cs))
            (naming_goal [``gd_P d``, ``gd_P a``, ``gd_K a``])
        end)
+
+(* An unknown under a premise's binder: [!Q. (!x. Q x) ==> ar_kA] applied
+   to [ar_kA] leaves [!x. ?Q x] spelt [$! ?Q], which a later step takes
+   apart, and [ar_kB 0] or [!y. ar_kB y] closes [?Q x].  Replay meets the
+   premise grounded, [!x. ar_kB 0], and takes apart at the rule step only
+   what the search took there.  Isabelle's fast, slow and best prove
+   both; the review of 2026-12-22 found them. *)
+val ar_kA_def = new_definition ("ar_kA_def", ``ar_kA = T``)
+val ar_kB_def = new_definition ("ar_kB_def", ``ar_kB (n:num) = T``)
+val unknown_binder_rule =
+  clasetLib.Intro
+    (Tactical.prove
+       (``!Q. (!x:num. Q x) ==> ar_kA``, Rewrite.REWRITE_TAC [ar_kA_def]))
+
+val _ =
+  test
+    ("a rule step replays the prefix the search took of its premise",
+     fn () =>
+       List.all
+         (fn closing =>
+            List.all
+              (fn tactic =>
+                 closes_in_time (tactic [unknown_binder_rule, closing])
+                   ([], ``ar_kA``))
+              [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+               classicalLib.BEST_TAC])
+         (map
+            (fn statement =>
+               clasetLib.Intro
+                 (Tactical.prove
+                    (statement, Rewrite.REWRITE_TAC [ar_kB_def])))
+            [``ar_kB 0``, ``!y. ar_kB y``]))

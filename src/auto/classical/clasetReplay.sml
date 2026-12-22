@@ -418,16 +418,31 @@ fun rule_tac_with function_name make_children
     raise mk_HOL_ERR "clasetReplay" function_name
       "an elimination rule has no major premise"
 
-(* The whole forall-then-implication prefix of each premise. *)
-fun ordinary_rule_children parent_asl premises eigenvariables =
-  ListPair.map
-    (fn (premise, names) =>
-      rule_child "RULE_TAC" parent_asl premise names
-        (exact_prefix_descriptor premise))
-    (premises, eigenvariables)
-
-fun RULE_TAC fields goal _ =
-  rule_tac_with "RULE_TAC" ordinary_rule_children fields goal
+(* Each premise's child takes the prefix its descriptor records: the
+   binders and antecedents the search took apart when it applied the
+   rule.  The grounded premise can hold more of them than the search
+   saw, where an unknown the search left in it stands for an abstraction
+   or an implication, and the steps recorded below the child take those
+   apart themselves. *)
+fun RULE_TAC
+    {theorem, elim, consumed, parameters, eigenvariables, prefixes} =
+  let
+    fun make_children parent_asl premises names =
+      if length premises = length prefixes then
+        ListPair.map
+          (fn ((premise, child_names), descriptor) =>
+            rule_child "RULE_TAC" parent_asl premise child_names
+              descriptor)
+          (ListPair.zip (premises, names), prefixes)
+      else
+        raise mk_HOL_ERR "clasetReplay" "RULE_TAC"
+          "recorded prefix-descriptor arity is corrupt"
+  in
+    fn goal => fn _ =>
+      rule_tac_with "RULE_TAC" make_children
+        {theorem = theorem, elim = elim, consumed = consumed,
+         parameters = parameters, eigenvariables = eigenvariables} goal
+  end
 
 (* Apply the first [immediate] premises using the recorded assumptions,
    retain those assumptions, and add the residual theorem as a new head
@@ -469,26 +484,6 @@ fun FORWARD_RULE_TAC {theorem, immediate, assumptions} (asl, w) _ =
             "validation received the wrong number of theorems"
   in
     ([child], validation)
-  end
-
-fun BLAST_RULE_TAC
-    {theorem, elim, consumed, parameters, eigenvariables, prefixes} =
-  let
-    fun make_children parent_asl premises names =
-      if length premises = length prefixes then
-        ListPair.map
-          (fn ((premise, child_names), descriptor) =>
-            rule_child "BLAST_RULE_TAC" parent_asl premise child_names
-              descriptor)
-          (ListPair.zip (premises, names), prefixes)
-      else
-        raise mk_HOL_ERR "clasetReplay" "BLAST_RULE_TAC"
-          "recorded prefix-descriptor arity is corrupt"
-  in
-    fn goal => fn _ =>
-      rule_tac_with "BLAST_RULE_TAC" make_children
-        {theorem = theorem, elim = elim, consumed = consumed,
-         parameters = parameters, eigenvariables = eigenvariables} goal
   end
 
 (* The classical hyp-subst step saturates, and stops where the equality it
@@ -940,7 +935,6 @@ fun mp_action positions store = MP_TAC store positions
 fun rule_action make store = RULE_TAC (make store)
 fun forward_rule_action make store =
   FORWARD_RULE_TAC (make store)
-fun blast_rule_action make store = BLAST_RULE_TAC (make store)
 fun claset_hyp_subst_action_at eliminations _ =
   CLASET_HYP_SUBST_TAC_AT eliminations
 fun blast_hyp_subst_action_at fields _ =

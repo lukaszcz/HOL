@@ -756,10 +756,16 @@ fun try_rule_admitting admit note_skip mode origin node pos
     val created = #metas fresh
     val (original, variant, postponed) = origin ()
 
+    (* The prefixes the children took, read as [clasetGoal.children] read
+       them, against the store the search had then. *)
     fun replay_instance store =
       {theorem = replay_theorem normalized_rule store, elim = is_elim,
        consumed = consumed, parameters = old_params,
-       eigenvariables = new_eigens}
+       eigenvariables = new_eigens,
+       prefixes =
+         map (clasetReplay.exact_prefix_descriptor o
+              normalize_term final_store)
+           normalized_premises}
     val action = clasetReplay.rule_action replay_instance
   in
     (Direct
