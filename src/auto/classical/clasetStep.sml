@@ -1186,23 +1186,23 @@ fun rule_candidates derive mode part (node, pos) =
     (clasetGoal.lookup_spellings node pos)
 
 (* The rules only the applied spelling of a membership in an unknown set
-   reaches ([clasetGoal.held_back_spellings]); see [held_back_results]. *)
-fun held_back_candidates mode part (input as (node, pos)) =
-  case clasetGoal.held_back_spellings node pos of
-      NONE => []
-    | SOME held =>
-        let
-          val first = rule_candidates listUtil.no_checkpoint mode part input
-          fun offered ((tag, _), _) =
-            List.exists (fn ((tag', _), _) => tag_equal (tag, tag')) first
-        in
-          List.filter (not o offered)
-            (candidates listUtil.no_checkpoint (clasetGoal.store node) mode
-               part held)
-        end
+   reaches, [held] ([clasetGoal.held_back_spellings]); see
+   [held_back_results]. *)
+fun held_back_candidates mode part (input as (node, _)) held =
+  let
+    val first = rule_candidates listUtil.no_checkpoint mode part input
+    fun offered ((tag, _), _) =
+      List.exists (fn ((tag', _), _) => tag_equal (tag, tag')) first
+  in
+    List.filter (not o offered)
+      (candidates listUtil.no_checkpoint (clasetGoal.store node) mode part
+         held)
+  end
 
-fun rule_applications_admitting admit note_skip mode cs duplicated
-      weight_filter get_tagged (node, pos) =
+(* [major_admitted] says which assumptions, numbered from 1, an
+   elimination may take as its major premise. *)
+fun rule_applications_admitting admit major_admitted note_skip mode cs
+      duplicated weight_filter get_tagged (node, pos) =
   seq.delay
     (fn () =>
       let
@@ -1225,7 +1225,11 @@ fun rule_applications_admitting admit note_skip mode cs duplicated
             if is_elim then
               seq.flatten
                 (seq.map postponed_first
-                   (map_numbered_results (attempt o SOME) asl))
+                   (map_numbered_results
+                      (fn major as (major_pos, _) =>
+                         if major_admitted major_pos then attempt (SOME major)
+                         else NONE)
+                      asl))
             else
               seq.delay
                 (fn () =>
@@ -1248,7 +1252,7 @@ fun rule_applications_admitting admit note_skip mode cs duplicated
       end)
 
 fun rule_applications note_skip =
-  rule_applications_admitting (fn _ => true) note_skip
+  rule_applications_admitting (fn _ => true) (fn _ => true) note_skip
 
 fun all_weights _ = true
 
@@ -1280,26 +1284,39 @@ fun chooses_empty_sets node store created =
    reaches are offered after all the others.  Among them, every
    contradictory fact makes the set one more spelling of the empty set
    and closes the goal; those are one choice, and once one is offered the
-   rest are not tried. *)
-fun held_back_results cs part (input as (node, _)) =
-  let
-    val offered = ref false
-    fun admit {store, created, residual} =
-      not (!offered andalso null residual andalso
-           chooses_empty_sets node store created)
-    fun note direct =
-      (if null (#1 (direct_result direct)) andalso
-          chooses_empty_sets node (direct_store direct)
-            (#terms (direct_created direct))
-       then offered := true
-       else ();
-       direct)
-  in
-    seq.map note
-      (rule_applications_admitting admit no_note clasetUnify.Unify cs false
-         all_weights
-         (fn () => held_back_candidates clasetUnify.Unify part input) input)
-  end
+   rest are not tried.
+
+   An elimination only a held-back spelling reaches takes as its major
+   premise only an assumption that has one: every spelling of any other
+   assumption was looked up for the rules before them, and a rule found
+   there is not held back. *)
+fun held_back_results cs part (input as (node, pos)) =
+  case clasetGoal.held_back_spellings node pos of
+      NONE => seq.empty
+    | SOME held =>
+        let
+          val offered = ref false
+          fun admit {store, created, residual} =
+            not (!offered andalso null residual andalso
+                 chooses_empty_sets node store created)
+          fun note direct =
+            (if null (#1 (direct_result direct)) andalso
+                chooses_empty_sets node (direct_store direct)
+                  (#terms (direct_created direct))
+             then offered := true
+             else ();
+             direct)
+          val held_majors = Vector.fromList (#assumptions held)
+          fun held_major major_pos =
+            not (null (Vector.sub (held_majors, major_pos - 1)))
+        in
+          seq.map note
+            (rule_applications_admitting admit held_major no_note
+               clasetUnify.Unify cs false all_weights
+               (fn () =>
+                  held_back_candidates clasetUnify.Unify part input held)
+               input)
+        end
 
 fun rule_results_with derive note_skip mode cs duplicated part weight_filter
       input =
