@@ -90,7 +90,7 @@ fun restore_target function_name target normalized_target theorem =
     val conclusion = concl theorem
     val aligned =
       if aconv conclusion normalized_target then
-        EQ_MP (ALPHA conclusion normalized_target) theorem
+        clasetNorm.restate_as normalized_target theorem
       else
         raise mk_HOL_ERR "clasetReplay" function_name
           "the produced theorem misses the normalized target"
@@ -272,7 +272,7 @@ fun rebuild_exact_prefix
         child_thm assumptions
     val generalized = GENL fresh discharged
   in
-    EQ_MP (ALPHA (concl generalized) premise) generalized
+    clasetNorm.restate_as premise generalized
   end
 
 fun rule_child function_name parent_asl premise names descriptor =

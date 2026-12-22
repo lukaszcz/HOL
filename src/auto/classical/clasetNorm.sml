@@ -339,6 +339,12 @@ val normalize_conv =
 (* A rule application proves a goal in the normal form; the goal is the
    user's, as written.  This carries the proof back to the statement the
    caller has to produce. *)
+(* A conclusion already spelt as the target, bound names included, is
+   the target, and needs no inference to become it. *)
+fun restate_as target theorem =
+  if Term.identical (concl theorem) target then theorem
+  else EQ_MP (ALPHA (concl theorem) target) theorem
+
 fun align_conclusion target theorem =
   let
     val conclusion = concl theorem
@@ -353,13 +359,13 @@ fun align_conclusion target theorem =
         if aconv conclusion' target' then
           SOME
             (EQ_MP (Thm.SYM target_equality)
-              (EQ_MP (ALPHA conclusion' target')
+              (restate_as target'
                 (EQ_MP conclusion_equality theorem)))
         else NONE
       end
   in
     if aconv conclusion target then
-      EQ_MP (ALPHA conclusion target) theorem
+      restate_as target theorem
     else
       case carry normalize_conv of
           SOME result => result

@@ -330,8 +330,7 @@ fun mp_results
                                   Drule.PROVE_HYP
                                     consequent_thm child_thm
                               in
-                                EQ_MP
-                                  (ALPHA (concl result) normalized_w)
+                                clasetNorm.restate_as normalized_w
                                   result
                               end
                           | validation _ =

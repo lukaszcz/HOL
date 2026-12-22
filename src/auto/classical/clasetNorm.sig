@@ -38,6 +38,9 @@ sig
      is compound, where neither is a normal form. *)
   val crossed_conv : conv
 
+  (* The theorem restated as a target its conclusion is alpha-equivalent
+     to. *)
+  val restate_as : term -> thm -> thm
   (* Carry a proof of a target's normal form back to the target. *)
   val align_conclusion : term -> thm -> thm
   (* The same for a whole goal: the engine renders a goal reduced, so a
