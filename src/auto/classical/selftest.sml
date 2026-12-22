@@ -3632,18 +3632,16 @@ local
        store = store, level = 0}
 in
 
-(* An equality carrying a metavariable is no substitution the search may
-   make: eliminating the rigid side restates this branch over an unknown
-   the search has not chosen, and the sibling branches keep the variable.
-   src/Provers/hypsubst.ML:83 @ Isabelle2025-2 refuses it for the same
-   reason. *)
+(* An unknown that may come to hold the variable is an occurrence of it:
+   src/Provers/hypsubst.ML:200 @ Isabelle2025-2 sees the variable in the
+   schematic variable lifted over it, and refuses the equality. *)
 val _ =
   test
-    ("metavariable hyp-subst refuses an equality carrying a metavariable",
+    ("metavariable hyp-subst refuses an unknown admitting the variable",
      fn () =>
        let
          val (meta, store) =
-           clasetMeta.new_meta {allow = [], ty = Type.ind}
+           clasetMeta.new_meta {allow = [subst_variable], ty = Type.ind}
              clasetMeta.empty
          val node =
            subst_node [boolSyntax.mk_eq (subst_variable, meta)] store
@@ -3740,8 +3738,8 @@ val _ =
            | _ => false
        end)
 
-(* The step saturates, and stops where the equality it reached carries a
-   metavariable.  Replay runs against a grounded goal, and the binding the
+(* The step saturates, and stops at an equality whose metavariable admits
+   its variable.  Replay runs against a grounded goal, and the binding the
    search chose later can make that equality substitutable after all: a
    replay that saturates afresh then eliminates what the recorded step
    left standing, and the step recorded against it finds nothing to do.
@@ -3753,7 +3751,7 @@ val _ =
      fn () =>
        let
          val (meta, store) =
-           clasetMeta.new_meta {allow = [], ty = Type.ind}
+           clasetMeta.new_meta {allow = [subst_constant], ty = Type.ind}
              clasetMeta.empty
          val reflexive = boolSyntax.mk_eq (subst_constant, subst_constant)
          val deferred = boolSyntax.mk_eq (meta, subst_constant)
