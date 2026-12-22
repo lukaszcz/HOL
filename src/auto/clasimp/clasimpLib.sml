@@ -1421,23 +1421,39 @@ in
        dprocs = [], filter = SOME filter, rewrs = []}
 end
 
+(* [x IN P <=> P x], instantiated at a term in one inference. *)
 val predicate_membership_ss =
-  simpLib.SSFRAG
-    {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [], dprocs = [],
-     filter = NONE, rewrs = [],
-     convs =
-       [{name = "mem_Collect_eq", trace = 2,
-         key = SOME ([],
-           pred_setSyntax.mk_in
-             (mk_var ("element", Type.alpha),
-              mk_var ("set", Type.alpha --> Type.bool))),
-         conv = K (K (fn term =>
-           let val (element, set) = pred_setSyntax.dest_in term
-           in
-             if is_var set andalso boolSyntax.tmem set (goal_predicates ()) then
-               Drule.ISPECL [set, element] pred_setTheory.SPECIFICATION
-             else raise Conv.UNCHANGED
-           end))}]}
+  let
+    val reading = Drule.SPEC_ALL pred_setTheory.SPECIFICATION
+    val (element_variable, set_variable) =
+      pred_setSyntax.dest_in (boolSyntax.lhs (concl reading))
+    fun read element set =
+      let
+        val typed =
+          case Type.match_type (type_of element_variable) (type_of element) of
+              [] => reading
+            | instance => Thm.INST_TYPE instance reading
+        val (element_variable, set_variable) =
+          pred_setSyntax.dest_in (boolSyntax.lhs (concl typed))
+      in
+        Thm.INST [element_variable |-> element, set_variable |-> set] typed
+      end
+  in
+    simpLib.SSFRAG
+      {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [], dprocs = [],
+       filter = NONE, rewrs = [],
+       convs =
+         [{name = "mem_Collect_eq", trace = 2,
+           key = SOME ([], boolSyntax.lhs (concl reading)),
+           conv = K (K (fn term =>
+             let val (element, set) = pred_setSyntax.dest_in term
+             in
+               if is_var set andalso
+                  boolSyntax.tmem set (goal_predicates ())
+               then read element set
+               else raise Conv.UNCHANGED
+             end))}]}
+  end
 
 (* The clasimp simpset in two layers.  [clasimp_core] is everything that
    does not depend on the [arith] facts of a context, and is derived once
