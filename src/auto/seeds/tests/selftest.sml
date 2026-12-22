@@ -2512,3 +2512,20 @@ val _ =
      fn () =>
        List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
          seed_audit_fun_simp_goals)
+
+(* src/HOL/Option.thy:36 @ f7e02b7e.  Isabelle's blast proves [kA] from
+   the introductions [(!x. Q x) ==> kA] and [kB c0] through [not_Some_eq]
+   alone: the goal [!x. ?Q x] meets its introduction
+   [x = NONE ==> !y. x <> SOME y], and reflexivity closes [?x = NONE]. *)
+val _ =
+  check
+    ("BLAST proves a predicate's universal through the option seed",
+     fn () =>
+       let
+         val premise =
+           ``!(Q : num -> bool). (!x. Q x) ==> seed_option_r``
+       in
+         closes_within 20
+           (tableauLib.BLAST_TAC [clasetLib.Intro (ASSUME premise)])
+           ([premise], ``seed_option_r : bool``)
+       end)
