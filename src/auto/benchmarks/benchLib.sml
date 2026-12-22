@@ -1580,12 +1580,17 @@ fun with_facts args tactic =
    (predicate) [predicate].  The quantified variable is instantiated only
    by a well-typed term already present at the target head; SPEC performs the
    kernel type/scope checks and no non-pattern term is guessed. *)
+(* The tracing switches below are read once, when this module is
+   loaded: a process's environment is fixed when it starts. *)
+val pattern_tracing = OS.Process.getEnv "HOLBENCHPATTERNTRACE" = SOME "1"
+val blast_residual_tracing =
+  OS.Process.getEnv "HOLBENCHBLASTRESIDUAL" = SOME "1"
+
 fun predicate_abstraction_core
       (goal as (_, target)) =
   let
-    val tracing = OS.Process.getEnv "HOLBENCHPATTERNTRACE" = SOME "1"
     fun trace prefix term =
-      if tracing then
+      if pattern_tracing then
         TextIO.print (prefix ^ Parse.term_to_string term ^ "\n")
       else
         ()
@@ -2287,7 +2292,7 @@ fun tactic_for simpset goal Simp _ args exclusions =
            then List.concat (map carried_fact args)
            else [])
         fun trace_residual (goal as (_, target)) =
-          (if OS.Process.getEnv "HOLBENCHBLASTRESIDUAL" = SOME "1" then
+          (if blast_residual_tracing then
              TextIO.print
                ("blast residual: " ^ Parse.term_to_string target ^ "\n")
            else
