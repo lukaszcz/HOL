@@ -1822,21 +1822,16 @@ fun scope_split entry identifier args =
             (if reads_simpset then [theorem] else [],
              map (fn rule => (Declared, rule)) (ambient_iff_rules named))
         | _ => ([], [(Declared, argument)])
-    fun own (argument, (rewrites, kept)) =
+    fun own argument =
       case row argument of
-          SOME scope_row =>
-            let val (more, rules) = scoped scope_row
-            in (rewrites @ more, kept @ rules)
-            end
-        | NONE => (rewrites, kept @ [(Supplied, unmarked argument)])
-    fun crossing ((argument, crossed), (rewrites, kept)) =
-      if Option.isSome (row argument) then
-        let val (more, rules) = scoped crossed
-        in (rewrites @ more, kept @ rules)
-        end
-      else (rewrites, kept @ [(Supplied, crossed)])
+          SOME scope_row => scoped scope_row
+        | NONE => ([], [(Supplied, unmarked argument)])
+    fun crossing (argument, crossed) =
+      if Option.isSome (row argument) then scoped crossed
+      else ([], [(Supplied, crossed)])
+    val parts = map own args @ map crossing (crossings entry args)
   in
-    List.foldl crossing (List.foldl own ([], []) args) (crossings entry args)
+    (List.concat (map #1 parts), List.concat (map #2 parts))
   end
 
 (* The layer's own [asm_full_simp] is the analogue of the method being
