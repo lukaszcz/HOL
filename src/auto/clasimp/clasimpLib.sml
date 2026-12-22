@@ -1764,13 +1764,9 @@ val positions_of_sources : (simpLib.thname option * thm) list ->
     no_positions
 
 (* The positions kept: those a rule keeps, for any argument, and those a
-   rule carries to a kept one, for an argument of the types carried.  An
-   invocation's positions are a new union of the same ones each time. *)
-val kept_positions =
-  memoUtil.bounded_memo 8
-    (fn positions => fn positions' =>
-       Portable.pointer_eq (positions, positions') orelse
-       HOLset.equal (positions, positions'))
+   rule carries to a kept one, for an argument of the types carried. *)
+val kept_positions_of_content =
+  memoUtil.bounded_memo 8 (Lib.curry HOLset.equal)
     (fn positions =>
        let
          val (kept, carried) =
@@ -1806,6 +1802,23 @@ val kept_positions =
        in
          (any, typed)
        end)
+
+(* Most invocations pass a set an earlier one passed, and comparing two
+   sets by content walks both; one built afresh is still the union of
+   the same positions, found by content. *)
+val kept_positions =
+  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    kept_positions_of_content
+
+(* A binding's few positions joined to its simpset's many: the same two
+   meet at every invocation, and in every application of a tactic given
+   the same rules, so the join is kept and is the same set each time.
+   The simpset's positions are kept summaries, compared by identity. *)
+val joined_positions =
+  memoUtil.bounded_memo 8
+    (fn (few, many) => fn (few', many') =>
+       Portable.pointer_eq (many, many') andalso HOLset.equal (few, few'))
+    HOLset.union
 
 fun position_policy charge positions : Traverse.child_first_policy =
   let
@@ -3498,7 +3511,7 @@ fun make_supplied_converse_cache () =
         val rules = simpLib.rewrite_bundle_rules bundle
         val has_sources = List.exists (not o null o #2) rules
         val input = if has_sources then SOME (inventory ambient) else NONE
-        val initial_positions = HOLset.union (positions,
+        val initial_positions = joined_positions (positions,
           case input of SOME data => #positions data
             | NONE => positions_of_sources
                 (#1 (simpLib.rewrite_sources ambient [])))
@@ -3510,7 +3523,9 @@ fun make_supplied_converse_cache () =
                   (entry : (simpLib.rewrite_source list * int) supplied_memo) =
               #generation entry = #index data andalso
               Portable.pointer_eq (#theorem entry,theorem) andalso
-              HOLset.equal (#positions entry,initial_positions) andalso
+              (Portable.pointer_eq (#positions entry,initial_positions)
+               orelse HOLset.equal (#positions entry,initial_positions))
+              andalso
               ListPair.allEq compatible_supplied_source
                 (sources,#sources entry)
             val scanned = !memo
@@ -3540,7 +3555,7 @@ fun make_supplied_converse_cache () =
           | SOME data => working data suspended
         val effective_positions =
           if HOLset.isEmpty suspended then initial_positions
-          else HOLset.union (positions,positions_of_sources
+          else joined_positions (positions,positions_of_sources
             (#1 (simpLib.rewrite_sources working [])))
       in SuppliedConverseBinding
            {rules=binding,working=working,
