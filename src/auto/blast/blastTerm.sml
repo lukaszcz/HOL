@@ -799,13 +799,39 @@ struct
         else meeting_right terms
     | meeting terms = meeting_right terms
 
+  (* A membership unfolded.  A rule's template leaves out the type of an
+     unknown that heads none of its applications ([blastRule]'s
+     [leave_types_out]), as the unknown of an instance of [!s. P s] does,
+     and such an unknown can be the set of a membership another rule
+     states.  Unfolded, it heads an application, where its type is
+     compared, so it takes the one the membership's type instantiation
+     gives it: a predicate on the item's type. *)
+  fun applied (Const (_, [item_type]), item, set) =
+        let
+          fun reached (Var (variable, ty)) =
+                (case !variable of
+                     SOME assigned => reached assigned
+                   | NONE =>
+                       case ty of
+                           Goal =>
+                             Var (variable,
+                                  (Const (fun_name, []) $ item_type) $
+                                  Const ({Thy = "min", Name = "bool"}, []))
+                         | _ => set)
+            | reached _ = set
+        in
+          reached set $ item
+        end
+    | applied (_, item, set) = set $ item
+
   fun unfold (left, right) =
     case left of
         (head $ item) $ set =>
-          if membership head then (set $ item, right)
+          if membership head then (applied (head, item, set), right)
           else unfold_right (left, right)
       | _ => unfold_right (left, right)
-  and unfold_right (left, (_ $ item) $ set) = (left, set $ item)
+  and unfold_right (left, (head $ item) $ set) =
+        (left, applied (head, item, set))
     | unfold_right _ = raise Fail "blastTerm.unfold: no membership"
 
   (* Whether [unify] could succeed on the two terms, read without

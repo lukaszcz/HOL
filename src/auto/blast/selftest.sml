@@ -4832,6 +4832,34 @@ val _ =
                   (p h ==> EVERY p t ==> r) ==> r``]
        end)
 
+(* An instance of [!s x. x IN s ==> r] holds [?x IN ?s], whose unknowns
+   head nothing in the elimination that made them and carry no type.
+   Unfolded, the membership is [?s ?x], which as an untyped head meets
+   [a SUBSET b] as [?s := $SUBSET a] and [?x := b], an instance the
+   kernel cannot replay; at the membership's item type it meets only a
+   predicate on that type, such as [f a]. *)
+val _ =
+  test
+    ("an instance's unknown set meets an application at its type",
+     fn () =>
+       let
+         val cs =
+           clasetLib.add_rules
+             {kind = clasetRules.Elim, safe = true, prio = NONE}
+             [("impE", IMP_CELIM_THM)]
+             (add_elims [("allE", FORALL_ELIM_THM)] clasetLib.empty_cs)
+         val members = ``!(s:'a set) (x:'a). x IN s ==> typed_set_r``
+         fun goal fact = ([members, fact], ``typed_set_r:bool``)
+         val ctxt = Context.snapshot ()
+         val subset = goal ``(typed_set_a:'a set) SUBSET typed_set_b``
+         val applied = goal ``(typed_set_f:'a -> bool) typed_set_c``
+       in
+         not (isSome (try_goal ctxt cs 4 subset)) andalso
+         (case try_goal ctxt cs 4 applied of
+              SOME proof => isSome (reconstruct ctxt applied proof)
+            | NONE => false)
+       end)
+
 val _ =
   test
     ("budgeted blast entry returns a validated proof or a typed yield",
