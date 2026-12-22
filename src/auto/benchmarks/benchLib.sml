@@ -2098,6 +2098,25 @@ fun is_class_premise term =
 fun sort_rewrites assumptions =
   map Thm.ASSUME (List.filter is_class_premise assumptions)
 
+(* The blast pass's simpset: [bool_ss] with the pass's rewrites installed
+   in it, made once for each list of them rather than at every run.  The
+   lists are compared by statement, since a run makes its controls
+   afresh. *)
+val pass_simpset =
+  memoUtil.bounded_memo 16
+    (Lib.list_eq
+       (fn left => fn right =>
+          Portable.pointer_eq (left, right) orelse
+          (aconv (concl left) (concl right) andalso
+           HOLset.equal (Thm.hypset left, Thm.hypset right))))
+    (fn theorems =>
+       let
+         val (simpset, rewrites) =
+           simpLib.prepare_rewrite_arguments boolSimps.bool_ss theorems
+       in
+         simpLib.++ (simpset, simpLib.rewrites rewrites)
+       end)
+
 fun linarith_tac args =
   with_facts args (linarithLib.LINARITH_TAC (all_class_args args))
 
@@ -2218,7 +2237,8 @@ fun tactic_for simpset goal Simp _ args exclusions =
           pred_setTheory.GSPEC_ETA :: pred_setTheory.IN_ABS ::
           sorts @ rewrites @ controls_for_simp
         val simplify =
-          simpLib.SIMP_TAC boolSimps.bool_ss (form_rewrites simps)
+          Tactic.CONV_TAC
+            (simpLib.SIMP_CONV (pass_simpset (form_rewrites simps)) [])
         (* Isabelle's [blast] never simplifies, so the pass below is
            the [unfolding] the method asked for and nothing else: it
            runs unconditionally exactly where there is a rewrite to run
