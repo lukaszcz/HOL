@@ -54,99 +54,173 @@ type offer = {rules : template seq.seq, copy : template -> tableau_rule}
 
 fun templatePattern (({pattern, ...} : tableau_rule, _) : template) = pattern
 
+(* [shape] is the formula's shape when the entry was made
+   ([freeze_shape]).  An entry with pseudo-rules also keeps the formula
+   and unknowns they were made from, which those rules hold. *)
 type entry =
-  {formula : pterm,
-   safe : bool,
-   vars : var list,
-   rules : templates,
-   stamp : int}
+  {safe : bool,
+   shape : pterm,
+   pseudo : {formula : pterm, vars : var list} option,
+   rules : templates}
 
-datatype head_tag =
-    HAbs
-  | HBound of int
-  | HConst of KernelSig.kernelname
-  | HFvar of string
-  | HGoal
-  | HGoalBody of head_tag
-  | HFalse
-  | HSkolem of string
-  | HVar
-
-type cache_key = bool * int * head_tag
-
-fun head_tag_rank HAbs = 0
-  | head_tag_rank (HBound _) = 1
-  | head_tag_rank (HConst _) = 2
-  | head_tag_rank (HFvar _) = 3
-  | head_tag_rank HGoal = 4
-  | head_tag_rank (HGoalBody _) = 5
-  | head_tag_rank HFalse = 6
-  | head_tag_rank (HSkolem _) = 7
-  | head_tag_rank HVar = 8
-
-fun head_tag_compare (left, right) =
-  case Int.compare (head_tag_rank left, head_tag_rank right) of
-      EQUAL =>
-        (case (left, right) of
-             (HBound i, HBound j) => Int.compare (i, j)
-           | (HConst a, HConst b) => KernelSig.name_compare (a, b)
-           | (HFvar a, HFvar b) => String.compare (a, b)
-           | (HGoalBody a, HGoalBody b) => head_tag_compare (a, b)
-           | (HSkolem a, HSkolem b) => String.compare (a, b)
-           | _ => EQUAL)
-    | order => order
+(* A formula's rules depend on its shape alone: the claset is asked
+   about the formula with its assigned unknowns followed and its
+   unassigned ones as schematic, and a template takes the branch's
+   unknowns only when it is copied ([rule_copier]).  Two formulas that
+   differ only in which unassigned unknowns they hold, consistently, so
+   get the same rules.  The cache keys a formula by a hash of its shape
+   and keeps, for each entry, the shape it was converted at:
+   assignments made since then do not move it to another shape. *)
+type cache_key = int
 
 fun bool_compare (false, true) = LESS
   | bool_compare (true, false) = GREATER
   | bool_compare _ = EQUAL
 
-fun cache_key_compare
-      ((safe_left, vars_left, head_left),
-       (safe_right, vars_right, head_right)) =
-  case bool_compare (safe_left, safe_right) of
-      EQUAL =>
-        (case Int.compare (vars_left, vars_right) of
-             EQUAL => head_tag_compare (head_left, head_right)
-           | order => order)
-    | order => order
+val cache_key_compare = Int.compare
 
-fun stable_head_tag formula =
-  case head_of formula of
-      Const (name, _) => HConst name
-    | Skolem (name, _, _) => HSkolem name
-    | Fvar (name, _) => HFvar name
-    | Goal => HGoal
-    | False => HFalse
-    | Var _ => HVar
-    | Bound index => HBound index
-    | Abs _ => HAbs
-    | _ $ _ => raise Fail "blastRule.stable_head_tag"
+(* The shape hash of a formula looked up [safe] or not reads every
+   unassigned unknown alike, a name by its length and ends, and only the
+   first [shape_hash_nodes] nodes of the formula; [same_shape] tells
+   such formulas apart.  It also tells whether those nodes hold an
+   unknown, and a formula it does not read to the end may hold one.
+   Measured, the walks below poll at each node they visit. *)
+val shape_hash_nodes = 8
 
-(* A syntactic variable head is the only head whose [aconv] class can
-   change after insertion.  Its stable key remains [HVar], while this
-   helper identifies the additional concrete bucket that a lookup may
-   have to inspect after the variable is assigned. *)
-fun resolved_head_tag formula =
-  case head_of formula of
-      Var (variable, _) =>
-        (case !variable of
-             NONE => HVar
-           | SOME assigned => resolved_head_tag assigned)
-    | head => stable_head_tag head
+fun shape_hash measured checkpoint safe formula =
+  let
+    val unknown = ref false
+    val budget = ref shape_hash_nodes
+    fun string_hash (text, hash) =
+      let
+        val size = String.size text
+        fun character index =
+          Word.fromInt (Char.ord (String.sub (text, index)))
+      in
+        if size = 0 then hash * 0w31
+        else
+          ((hash * 0w31 + Word.fromInt size) * 0w31 + character 0) * 0w31 +
+          character (size - 1)
+      end
+    fun walk (term, hash) =
+      if !budget = 0 then (unknown := true; hash)
+      else
+        ((if measured then checkpoint () else ());
+         budget := !budget - 1;
+         case term of
+             Var (variable, _) =>
+               (unknown := true;
+                case !variable of
+                    SOME assigned => walk (assigned, hash)
+                  | NONE => hash * 0w31 + 0w1)
+           | Const ({Name, ...}, args) =>
+               walks (args, string_hash (Name, hash * 0w31 + 0w2))
+           | Skolem (name, _, _) => string_hash (name, hash * 0w31 + 0w3)
+           | Fvar (name, _) => string_hash (name, hash * 0w31 + 0w4)
+           | Goal => hash * 0w31 + 0w5
+           | False => hash * 0w31 + 0w6
+           | Bound index => (hash * 0w31 + 0w7) * 0w31 + Word.fromInt index
+           | Abs (_, body) => walk (body, hash * 0w31 + 0w8)
+           | left $ right => walk (right, walk (left, hash * 0w31 + 0w9)))
+    and walks ([], hash) = hash
+      | walks (term :: terms, hash) = walks (terms, walk (term, hash))
+    val hash = Word.toIntX (walk (formula, if safe then 0w1 else 0w0))
+  in
+    (hash, !unknown)
+  end
 
-fun dereference (term as Var (variable, _)) =
-      (case !variable of
-           NONE => term
-         | SOME assigned => dereference assigned)
-  | dereference term = term
+(* The formula as it stands, with a private unknown for each of its
+   unassigned ones: no search can reach those, so the copy keeps the
+   shape the formula had when it was made.  The parts without unknowns
+   are shared. *)
+fun freeze_shape measured checkpoint formula =
+  let
+    val renamed = ref ([] : (var * var) list)
+    fun private variable =
+      case List.find (fn (source, _) => source = variable) (!renamed) of
+          SOME (_, copy) => copy
+        | NONE =>
+            let val copy = ref NONE
+            in renamed := (variable, copy) :: !renamed; copy end
+    fun unchanged (old, new) = Portable.pointer_eq (old, new)
+    fun copy term =
+      ((if measured then checkpoint () else ());
+       case term of
+           Var (variable, ty) =>
+             (case !variable of
+                  SOME assigned => copy assigned
+                | NONE => Var (private variable, ty))
+         | Const (name, args) =>
+             let val args' = copies args
+             in if unchanged (args, args') then term else Const (name, args')
+             end
+         | Abs (name, body) =>
+             let val body' = copy body
+             in if unchanged (body, body') then term else Abs (name, body')
+             end
+         | left $ right =>
+             let
+               val left' = copy left
+               val right' = copy right
+             in
+               if unchanged (left, left') andalso unchanged (right, right')
+               then term
+               else left' $ right'
+             end
+         | _ => term)
+    and copies [] = []
+      | copies (terms as term :: rest) =
+          let
+            val term' = copy term
+            val rest' = copies rest
+          in
+            if unchanged (term, term') andalso unchanged (rest, rest')
+            then terms
+            else term' :: rest'
+          end
+  in
+    copy formula
+  end
 
-fun formula_tag view head_tag formula =
-  case view formula of
-      left $ body =>
-        (case view left of
-             Goal => HGoalBody (head_tag body)
-           | _ => head_tag formula)
-    | _ => head_tag formula
+(* Whether [formula] is [shape] with its unknowns renamed one to one.
+   [shape] holds no assigned unknown ([freeze_shape]).  Skolems compare
+   by name, as [aconv] compares them. *)
+fun same_shape measured checkpoint (shape, formula) =
+  let
+    val renaming = ref ([] : (var * var) list)
+    fun rename (private, variable) =
+      case List.find (fn (source, _) => source = private) (!renaming) of
+          SOME (_, target) => target = variable
+        | NONE =>
+            not (List.exists (fn (_, target) => target = variable)
+                   (!renaming)) andalso
+            (renaming := (private, variable) :: !renaming; true)
+    fun same (left, right) =
+      Portable.pointer_eq (left, right) orelse
+      ((if measured then checkpoint () else ());
+       case (left, right) of
+           (_, Var (variable, _)) =>
+             (case !variable of
+                  SOME assigned => same (left, assigned)
+                | NONE =>
+                    (case left of
+                         Var (private, _) => rename (private, variable)
+                       | _ => false))
+         | (Const (a, ts), Const (b, us)) => a = b andalso sames (ts, us)
+         | (Skolem (a, _, _), Skolem (b, _, _)) => a = b
+         | (Fvar (a, _), Fvar (b, _)) => a = b
+         | (Goal, Goal) => true
+         | (False, False) => true
+         | (Bound i, Bound j) => i = j
+         | (Abs (_, t), Abs (_, u)) => same (t, u)
+         | (f $ t, g $ u) => same (f, g) andalso same (t, u)
+         | _ => false)
+    and sames ([], []) = true
+      | sames (t :: ts, u :: us) = same (t, u) andalso sames (ts, us)
+      | sames _ = false
+  in
+    same (shape, formula)
+  end
 
 fun containsZeroMeasured checkpoint =
   existsMeasured checkpoint (fn i => i = 0)
@@ -162,11 +236,11 @@ datatype cache = Cache of
   {contents :
      {entries : (cache_key, entry list) Redblackmap.dict,
       older : (cache_key, entry list) Redblackmap.dict,
-      newest : entry option,
       templates : int} ref,
    absent :
-     {buckets : (cache_key, (pterm * bool * var list) list) Redblackmap.dict,
+     {buckets : (cache_key, (bool * pterm) list) Redblackmap.dict,
       count : int} ref,
+   recent : entry option ref,
    goal_terms : (hol_term, pterm) Redblackmap.dict ref,
    taken : int ref,
    reported : thm list ref,
@@ -177,9 +251,9 @@ fun newCache level =
   Cache
     {contents = ref
        {entries = Redblackmap.mkDict cache_key_compare,
-        older = Redblackmap.mkDict cache_key_compare, newest = NONE,
-        templates = 0},
+        older = Redblackmap.mkDict cache_key_compare, templates = 0},
      absent = ref {buckets = Redblackmap.mkDict cache_key_compare, count = 0},
+     recent = ref NONE,
      goal_terms = ref (Redblackmap.mkDict Term.compare),
      taken = ref 0, reported = ref [], hits = ref 0,
      level = level}
@@ -806,69 +880,11 @@ fun bucket entries key =
       NONE => []
     | SOME values => values
 
-fun lookup_keys safe vars formula =
-  let
-    val count = length vars
-    val stable = formula_tag Lib.I stable_head_tag formula
-    fun resolved () = formula_tag dereference resolved_head_tag formula
-    fun key tag = (safe, count, tag)
-    (* A variable at the root or under the goal marker can become equal
-       to a more specific entry without changing its insertion key. *)
-    val compatible =
-      case stable of
-          HVar =>
-            (case resolved () of
-                 HVar => []
-               | HGoalBody HVar => [key (HGoalBody HVar)]
-               | goal as HGoalBody _ => [key goal, key (HGoalBody HVar)]
-               | tag => [key tag])
-        | HGoalBody HVar =>
-            (case resolved () of
-                 HGoalBody HVar => [key HVar]
-               | goal => [key goal, key HVar])
-        | HGoalBody _ => [key (HGoalBody HVar), key HVar]
-        | _ => [key HVar]
-  in
-    (key stable, compatible)
-  end
-
-fun newest (NONE, right) = right
-  | newest (left, NONE) = left
-  | newest (left as SOME first, right as SOME second) =
-      if #stamp first > #stamp second then left else right
-
-fun find_cached find entries keys =
-  List.foldl
-    (fn (key, found) => newest (found, find (bucket entries key)))
-    NONE keys
-
-(* Each bucket is newest first.  Visit the buckets in stamp order so
-   an ordinary lookup can stop as soon as it finds a matching entry. *)
-fun find_newest_cached matches entries keys =
-  let
-    fun find [] right [] = List.find matches right
-      | find left [] [] = List.find matches left
-      | find [] right third = find right third []
-      | find left [] third = find left third []
-      | find (left as (x : entry) :: xs) (right as (y : entry) :: ys) [] =
-          if #stamp x > #stamp y then
-            if matches x then SOME x else find xs right []
-          else if matches y then SOME y else find left ys []
-      | find (left as x :: xs) (right as y :: ys) (third as z :: zs) =
-          if #stamp x > #stamp y andalso #stamp x > #stamp z then
-            if matches x then SOME x else find xs right third
-          else if #stamp y > #stamp z then
-            if matches y then SOME y else find left ys third
-          else if matches z then SOME z else find left right zs
-  in
-    case map (bucket entries) keys of
-        [first] => List.find matches first
-      | [first, second] => find first second []
-      | [first, second, third] => find first second third
-      | _ => raise Fail "blastRule.find_newest_cached"
-  end
-
-datatype lookup_result = Cached of templates | Uncached of cache_key
+(* A formula a lookup misses, with its key and whether it holds an
+   unknown: a formula without any is its own shape. *)
+datatype lookup_result =
+    Cached of templates
+  | Uncached of {key : cache_key, unknown : bool}
 
 (* The cache keeps two generations of at most [cache_capacity] entries
    and rule templates each.  When the newer fills, it becomes the older
@@ -879,14 +895,11 @@ datatype lookup_result = Cached of templates | Uncached of cache_key
    that would interrupt it. *)
 val cache_capacity = 4096
 
-fun insert_entry (Cache {contents, ...}) key safe vars formula rules =
+fun insert_entry (Cache {contents, recent, ...}) key entry =
   let
-    val {entries, older, newest, templates} = !contents
-    val stamp = case newest of NONE => 0 | SOME entry => #stamp entry + 1
-    val entry =
-      {formula = formula, safe = safe, vars = vars, rules = rules,
-       stamp = stamp}
-    val size = 1 + #size rules
+    val _ = recent := SOME entry
+    val {entries, older, templates} = !contents
+    val size = 1 + #size (#rules (entry : entry))
     val (entries, older, templates) =
       if templates + size > cache_capacity then
         (Redblackmap.mkDict cache_key_compare, entries, 0)
@@ -895,36 +908,26 @@ fun insert_entry (Cache {contents, ...}) key safe vars formula rules =
     contents :=
       {entries =
          Redblackmap.insert (entries, key, entry :: bucket entries key),
-       older = older, newest = SOME entry, templates = templates + size}
+       older = older, templates = templates + size}
   end
 
 (* A literal a branch keeps is looked up again at every step, and when no
    rule applies to it the net would be asked again each time.  Such
-   formulas are kept apart from the entries a lookup scans for rules, at
-   most [absent_per_key] of the newest under each key and [cache_capacity]
-   in all.  A lookup asks them first, before it scans for rules: one that
-   is there is answered without the scan, which would have to go to the end
-   of its buckets to miss.  Only a formula without unknowns is kept, since
-   the answer for one with them changes as they are assigned. *)
+   formulas are kept apart from the entries, at most [absent_per_key] of
+   the newest under each key and [cache_capacity] in all, and a lookup
+   asks them first. *)
 val absent_per_key = 16
-
-fun unknown_free (Var _) = false
-  | unknown_free (Const (_, args)) = List.all unknown_free args
-  | unknown_free (left $ right) = unknown_free left andalso unknown_free right
-  | unknown_free (Abs (_, body)) = unknown_free body
-  | unknown_free _ = true
 
 fun take_at_most count items =
   List.take (items, count) handle Subscript => items
 
-fun remember_absent (Cache {absent, ...}) key safe vars formula =
+fun remember_absent (Cache {absent, ...}) key item =
   let
     val {buckets, count} = !absent
     val (buckets, count) =
       if count >= cache_capacity then
         (Redblackmap.mkDict cache_key_compare, 0)
       else (buckets, count)
-    val item = (formula, safe, vars)
   in
     absent :=
       {buckets =
@@ -934,72 +937,63 @@ fun remember_absent (Cache {absent, ...}) key safe vars formula =
        count = count + 1}
   end
 
-fun known_absent measured checkpoint (Cache {absent, ...}) key safe vars
+(* Whether a formula has pseudo-rules ([pseudoRulesMeasured]). *)
+fun has_pseudo_rules safe formula =
+  safe andalso isGoal formula andalso
+  (isSome (proto_imp (rand formula)) orelse
+   isSome (dest_forall_body (rand formula)))
+
+(* A hit is an entry made at the formula's shape.  Pseudo-rules hold
+   the formula they were made from, so an entry with them is the
+   formula's only while the formula and unknowns are the ones it was
+   made from.  A formula without unknowns is its own shape, so the entry
+   last made or hit is the formula's if its shape is the formula itself.
+   Measured lookup polls once for every visited member of the bucket,
+   and as it reads the formula. *)
+fun cachedWith measured checkpoint
+      (cache as Cache {contents, absent, recent, hits, ...}) safe vars
       formula =
   let
+    fun poll () = if measured then checkpoint () else ()
     val equal = if measured then aconvMeasured checkpoint else aconv
-    fun matches (formula', safe', vars') =
-      (if measured then checkpoint () else ();
-       safe' = safe andalso
-       (Portable.pointer_eq (vars', vars) orelse
-        ListPair.allEq (op =) (vars', vars)) andalso
-       equal (formula', formula))
-  in
-    List.exists matches (bucket (#buckets (!absent)) key)
-  end
-
-fun cachedWith measured checkpoint
-      (cache as Cache {contents, hits, ...}) safe vars formula =
-  let
-    fun same_measured ([], []) = true
-      | same_measured (left :: lefts, right :: rights) =
-          (checkpoint ();
-           left = right andalso same_measured (lefts, rights))
-      | same_measured _ = false
-    val same =
-      if measured then same_measured
-      else fn pair =>
-        Portable.pointer_eq pair orelse ListPair.allEq (op =) pair
-    val equal = if measured then aconvMeasured checkpoint else aconv
-    fun matches entry =
-      #safe entry = safe andalso
-      same (#vars entry, vars) andalso
-      equal (#formula entry, formula)
-    val {entries, older, newest, ...} = !contents
-    fun hit entry =
-      (hits := !hits + 1; Cached (#rules (entry : entry)))
-
-    (* Red-black lookup itself is indivisible. Measured lookup polls
-       once for every visited member of a compatible head bucket. *)
+    fun same_vars (left, right) =
+      Portable.pointer_eq (left, right) orelse
+      ListPair.allEq (fn pair => (poll (); op = pair)) (left, right)
+    fun same_formula (safe', shape) =
+      safe' = safe andalso same_shape measured checkpoint (shape, formula)
+    fun matches ({safe = safe', shape, pseudo, ...} : entry) =
+      (poll ();
+       same_formula (safe', shape) andalso
+       (case pseudo of
+            NONE => true
+          | SOME {formula = made_from, vars = made_with} =>
+              same_vars (made_with, vars) andalso equal (made_from, formula)))
+    fun hit (entry : entry) =
+      (hits := !hits + 1; recent := SOME entry; Cached (#rules entry))
     fun lookup () =
       let
-        val (primary, fallback) = lookup_keys safe vars formula
-        val keys = primary :: fallback
-        fun search generation =
-          if measured then
-            find_cached (findMeasured checkpoint matches) generation keys
-          else find_newest_cached matches generation keys
+        val (key, unknown) = shape_hash measured checkpoint safe formula
+        val {entries, older, ...} = !contents
       in
-        if known_absent measured checkpoint cache primary safe vars formula
+        if List.exists (fn item => (poll (); same_formula item))
+             (bucket (#buckets (!absent)) key)
         then Cached {rules = seq.empty, size = 0}
         else
-        case search entries of
-            SOME entry => hit entry
-          | NONE =>
-              case search older of
-                  NONE => Uncached primary
-                | SOME (entry as {formula, rules, ...}) =>
-                    (insert_entry cache primary safe vars formula rules;
-                     hit entry)
+          case List.find matches (bucket entries key) of
+              SOME entry => hit entry
+            | NONE =>
+                case List.find matches (bucket older key) of
+                    NONE => Uncached {key = key, unknown = unknown}
+                  | SOME entry => (insert_entry cache key entry; hit entry)
       end
   in
-    (* An identical newest formula wins regardless of its insertion key. *)
-    case (measured, newest) of
-        (false, SOME entry) =>
-          if Portable.pointer_eq (#formula entry, formula) andalso
-             #safe entry = safe andalso same (#vars entry, vars)
-          then hit entry else lookup ()
-      | _ => lookup ()
+    case !recent of
+        SOME (entry as {safe = safe', shape, ...}) =>
+          if safe' = safe andalso Portable.pointer_eq (shape, formula) andalso
+             matches entry
+          then hit entry
+          else lookup ()
+      | NONE => lookup ()
   end
 
 (* A rigid type variable of the goal may be one [Type.gen_tyvar] made,
@@ -1866,7 +1860,7 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
       cache claset safe vars formula use_templates =
   case cachedWith measured checkpoint cache safe vars formula of
       Cached templates => use_templates templates
-    | Uncached primary =>
+    | Uncached {key, unknown} =>
         let
           val tagged = candidatesMeasured monitor measured claset safe formula
           val _ =
@@ -1921,16 +1915,20 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
                           (stream late seq.empty) (pseudo ())))
               end
           val acquired = {rules = templates, size = length tagged}
-          (* The primary key is stable across variable assignments.  A
-             formula no rule applies to is kept apart, so the literals a
-             branch accumulates do not fill the buckets every lookup
-             scans. *)
+          val shape =
+            if unknown then freeze_shape measured checkpoint formula
+            else formula
           val _ =
             if seq.null templates then
-              if unknown_free formula then
-                remember_absent cache primary safe vars formula
-              else ()
-            else insert_entry cache primary safe vars formula acquired
+              remember_absent cache key (safe, shape)
+            else
+              insert_entry cache key
+                {safe = safe, shape = shape,
+                 pseudo =
+                   if has_pseudo_rules safe formula then
+                     SOME {formula = formula, vars = vars}
+                   else NONE,
+                 rules = acquired}
         in
           use_templates acquired
         end

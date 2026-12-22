@@ -1333,28 +1333,49 @@ val _ =
            first_vars
        end)
 
-type reference_cache_entry =
-  {formula : blastTerm.term,
-   safe : bool,
-   vars : blastTerm.var list,
-   marker : int}
+(* A formula's shape: its unassigned unknowns numbered as they first
+   occur, so formulas differing only in which unknowns they hold,
+   consistently, have one shape. *)
+fun reference_shape term =
+  let
+    val seen = ref ([] : blastTerm.var list)
+    fun number variable =
+      let
+        fun find (_, []) =
+              (seen := !seen @ [variable]; length (!seen) - 1)
+          | find (index, other :: rest) =
+              if other = variable then index else find (index + 1, rest)
+      in
+        find (0, !seen)
+      end
+    fun walk (Var (variable, _)) =
+          (case !variable of
+               SOME assigned => walk assigned
+             | NONE => "?" ^ Int.toString (number variable))
+      | walk (Const ({Thy, Name}, args)) =
+          "C(" ^ Thy ^ "$" ^ Name ^ String.concat (map walk args) ^ ")"
+      | walk (Skolem (name, _, _)) = "S(" ^ name ^ ")"
+      | walk (Fvar (name, _)) = "F(" ^ name ^ ")"
+      | walk Goal = "G"
+      | walk False = "False"
+      | walk (Bound index) = "B" ^ Int.toString index
+      | walk (Abs (_, body)) = "L(" ^ walk body ^ ")"
+      | walk (left $ right) = "A(" ^ walk left ^ "," ^ walk right ^ ")"
+  in
+    walk term
+  end
 
-fun reference_same_vars ([], []) = true
-  | reference_same_vars (left :: lefts, right :: rights) =
-      left = right andalso reference_same_vars (lefts, rights)
-  | reference_same_vars _ = false
+type reference_cache_entry = {shape : string, safe : bool, marker : int}
 
-fun reference_cached entries safe vars formula =
+fun reference_cached entries safe formula =
   List.find
     (fn (entry : reference_cache_entry) =>
-       #safe entry = safe andalso
-       reference_same_vars (#vars entry, vars) andalso
-       aconv (#formula entry, formula))
+       #safe entry = safe andalso #shape entry = reference_shape formula)
     entries
 
 val _ =
   test
-    ("bucketed rule cache agrees with the linear cache oracle",
+    ("rule cache hits agree with a cache keyed by formula shape",
      fn () =>
        let
          val cache = blastRule.newCache traceUtil.silent
@@ -1393,8 +1414,7 @@ val _ =
 
          fun query safe vars formula =
            let
-             val expected =
-               reference_cached (!oracle) safe vars formula
+             val expected = reference_cached (!oracle) safe formula
              val hits_before = blastRule.hitCount cache
              val rules =
                if safe then
@@ -1409,7 +1429,7 @@ val _ =
                else
                  (next_marker := marker + 1;
                   oracle :=
-                    {formula = formula, safe = safe, vars = vars,
+                    {shape = reference_shape formula, safe = safe,
                      marker = marker} :: !oracle)
            in
              actual_hit = expected_hit
@@ -1444,7 +1464,7 @@ val _ =
 
 val _ =
   test
-    ("cache keeps the newest alpha-equivalent entry",
+    ("formulas that differ only in their unknowns share a cache entry",
      fn () =>
        let
          val cache = blastRule.newCache traceUtil.silent
@@ -1474,20 +1494,19 @@ val _ =
          val joined = unify (newState ()) ([], var left, var right)
          val selected =
            safe_rules cache clasetLib.empty_cs vars first_formula
-         fun is_reversed
-               ({origin = blastRule.Stored {theorem, ...}, ...} :
-                blastRule.tableau_rule) =
-               Term.aconv (concl theorem) (concl reversed)
-           | is_reversed _ = false
+         fun is_first
+               [{origin = blastRule.Stored {theorem, ...}, ...} :
+                blastRule.tableau_rule] =
+               Term.aconv (concl theorem) (concl boolTheory.AND_INTRO_THM)
+           | is_first _ = false
        in
-         length first = 1 andalso length second = 1 andalso joined andalso
-         blastRule.hitCount cache = 1 andalso
-         case selected of [rule] => is_reversed rule | _ => false
+         is_first first andalso is_first second andalso joined andalso
+         is_first selected andalso blastRule.hitCount cache = 2
        end)
 
 val _ =
   test
-    ("variable-head fallback preserves mutation and newest order",
+    ("a lookup reaches the entry made at the formula's current shape",
      fn () =>
        let
          val head = Const ({Thy = "bool", Name = "/\\"}, [])
@@ -1549,7 +1568,7 @@ val _ =
              [resolved_var] (mkGoal (var resolved_var))
        in
          conjunction concrete_rules andalso truth_rule variable_rules andalso
-         newest_bound andalso truth_rule newest_selected andalso
+         newest_bound andalso conjunction newest_selected andalso
          blastRule.hitCount newest_cache = 1 andalso
          truth_rule earlier_variable andalso conjunction later_concrete andalso
          concrete_bound andalso conjunction concrete_selected andalso
@@ -2617,7 +2636,7 @@ val _ =
 
 val _ =
   test
-    ("rule cache finds the newest goal across variable-head buckets",
+    ("an assigned variable-head goal reaches the entry made at its shape",
      fn () =>
        let
          val monitor : blastRule.monitor =
@@ -2649,17 +2668,11 @@ val _ =
              fun lookup formula = acquire cache truth_cs [] formula
              val inputs = order (rigid, variable_head, variable_root)
              val _ = List.app (ignore o lookup) inputs
-             val rigid_newest =
-               aconv
-                 (hd (List.filter
-                        (fn f => not (aconv (f, variable_root)))
-                        (rev inputs)),
-                  rigid)
              val _ = head := SOME body
              val _ = root := SOME rigid
              val agrees =
                List.all
-                 (fn formula => reached (lookup formula) = SOME rigid_newest)
+                 (fn formula => reached (lookup formula) = SOME true)
                  [rigid, variable_head, variable_root]
              val _ = root := NONE
              val _ = head := NONE
@@ -3039,12 +3052,15 @@ val _ =
          #literal_close_attempts (#phase equality) = 3 andalso
          #literal_close_successes (#phase equality) = 1 andalso
          #cooperative_checkpoints (#phase unsafe) > 0 andalso
-         (* Three: the witness goal is [x IN phase_exact_ep], whose IN
-            head the index discriminates on, so the existential
-            introduction, whose conclusion could never unify with it, is
-            not offered to it. *)
-         #candidate_rules_enumerated (#phase unsafe) = 3 andalso
-         #candidate_conversions_attempted (#phase unsafe) = 3 andalso
+         (* Two: the existential introduction is offered to the goal
+            and to the negated goal the search defers, whose rules the
+            unknown the branch then gains leaves as they were.  The
+            witness goal is [x IN phase_exact_ep], whose IN head the
+            index discriminates on, so the introduction, whose
+            conclusion could never unify with it, is not offered to
+            it. *)
+         #candidate_rules_enumerated (#phase unsafe) = 2 andalso
+         #candidate_conversions_attempted (#phase unsafe) = 2 andalso
          #safe_rule_attempts (#phase unsafe) = 0 andalso
          #unsafe_rule_attempts (#phase unsafe) = 1 andalso
          #rule_unification_attempts (#phase unsafe) = 1 andalso
