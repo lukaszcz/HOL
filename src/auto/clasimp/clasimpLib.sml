@@ -2659,10 +2659,13 @@ fun update_lhs_view_table previous base ss =
   update_lhs_view_table_with_positions previous base ss
     (positions_of_sources (#1 (simpLib.rewrite_sources ss [])))
 
-(* The eight most recent tables, keyed by simpset identity.  A new
+(* The three most recent tables, keyed by simpset identity.  A new
    table's predecessor is a kept table whose source list is a suffix of
    the new one's, else the one with most reusable entries; ties go to
-   the fewest context changes. *)
+   the fewest context changes.  A table holds views of every rewrite of
+   its simpset, several megabytes; the predecessor chosen has been among
+   the three most recent, and a hit has come from the two most recent,
+   in the corpus and in runs of one goal's rules on other goals. *)
 fun make_lhs_view_cache_of_base () =
   let
     val tables = ref ([] : lhs_view_table list)
@@ -2726,7 +2729,7 @@ fun make_lhs_view_cache_of_base () =
               val table = update_lhs_view_table
                 (previous (!tables) base (simpLib.rewrite_source_handles ss))
                 base ss
-              val kept = List.take (!tables,Int.min (7,length (!tables)))
+              val kept = List.take (!tables,Int.min (2,length (!tables)))
             in tables := table::kept; table end
   in get end
 
@@ -3225,6 +3228,10 @@ fun make_supplied_converse_cache () =
     val generation = ref 0
     val memo =
       ref ([] : (simpLib.rewrite_source list * int) supplied_memo list)
+    (* The five most recent suspensions.  Each holds a simpset rebuilt
+       without the suspended rewrites, megabytes of nets; a run of one
+       goal's rules on other goals has found its suspension up to fourth
+       from the front. *)
     val masked = ref ([] : (int * source_set * simpLib.simpset) list)
     (* The last index built and the rewrites it indexes, which the
        next simpset's index starts from. *)
@@ -3272,7 +3279,7 @@ fun make_supplied_converse_cache () =
             let
               val ss = simpLib.suspend_rewrite_sources
                 (HOLset.listItems suspended) (#simpset data)
-              val kept = List.take (!masked,Int.min (7,length (!masked)))
+              val kept = List.take (!masked,Int.min (4,length (!masked)))
             in masked := (#generation data,suspended,ss)::kept; ss end
     fun bind caller_charge ambient
           (binding as SuppliedRuleBinding {bundle,positions,...}) =
@@ -3341,6 +3348,10 @@ fun supplied_converse_suspended (SuppliedConverseBinding data) =
 fun make_supplied_view_cache_after () =
   let
     val memo = ref ([] : lhs_view_entry list supplied_memo list)
+    (* The two most recent adjusted tables.  Each is a view table of its
+       own over a suspended simpset, the largest entry of these caches; a
+       repeated call with the same rules finds its table first or
+       second. *)
     val adjusted = ref
       ([] : (int * source_set * abstraction_position HOLset.set *
              lhs_view_table) list)
@@ -3389,7 +3400,7 @@ fun make_supplied_view_cache_after () =
                   (SOME ambient) base ss
                   (HOLset.union (positions,supplied))
                 val kept = List.take
-                  (!adjusted,Int.min (7,length (!adjusted)))
+                  (!adjusted,Int.min (1,length (!adjusted)))
               in
                 adjusted := (#generation table,suspended,supplied,next)::kept;
                 next
