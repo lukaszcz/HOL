@@ -44,6 +44,16 @@ Theorem MAP_EQ_NIL_RIGHT_AUTO[iff] =
   GEN_ALL (CONJUNCT2 (SPEC_ALL listTheory.MAP_EQ_NIL))
 
 Theorem MAP_EQ_CONS_AUTO[iff] = listTheory.MAP_EQ_CONS
+
+(* src/HOL/List.thy:1132,1138 @ f7e02b7e.  [Cons_eq_map_D] is dest!
+   beside [map_eq_Cons_D], the view MAP_EQ_CONS_AUTO's [iff] derives: a
+   cons equal to a mapped list names the list's head and tail. *)
+Theorem CONS_EQ_MAP_D_AUTO[sdest]:
+  !f l h t.
+    h :: t = MAP f l ==> ?x0 t0. l = x0 :: t0 /\ h = f x0 /\ t = MAP f t0
+Proof
+  metis_tac [listTheory.MAP_EQ_CONS]
+QED
 Theorem REVERSE_EQ_NIL_AUTO[iff] = listTheory.REVERSE_EQ_NIL
 Theorem REVERSE_11_AUTO[iff] = listTheory.REVERSE_11
 
@@ -75,13 +85,15 @@ Theorem EVERY_APPEND_AUTO[iff] = listTheory.EVERY_APPEND
    the source has the quantifier. *)
 Theorem EVERY_MEM_AUTO[simp] = listTheory.EVERY_MEM
 
-(* Its classical views, both safe, as the equation is invertible.
-   Isabelle has no classical rule for the reading.  The introduction's
-   one premise would put it ahead of the two of EVERY_CONS_AUTO's and
-   EVERY_APPEND_AUTO's views on every EVERY goal, and it would leave
-   [MEM e (x :: l)] or [MEM e (l ++ m)] where lists.Cons and
-   append_in_lists(p)_conv (src/HOL/List.thy:6918,6951,6954 @ f7e02b7e)
-   close at once; its weight 3 puts it after them. *)
+(* Its classical views, both safe, as the equation is invertible:
+   Isabelle's [in_listspI] [intro!] and [in_listspD] [dest!]
+   (src/HOL/List.thy:6962,6967 @ f7e02b7e) at [listsp], which is EVERY.
+   The introduction's one premise would put it ahead of
+   EVERY_CONS_I_AUTO's two and of EVERY_APPEND_AUTO's view on every
+   EVERY goal, and it would leave [MEM e (x :: l)] or [MEM e (l ++ m)]
+   where lists.Cons and append_in_lists(p)_conv
+   (src/HOL/List.thy:6918,6951,6954 @ f7e02b7e) close at once; its
+   weight 3 puts it after them. *)
 Theorem EVERY_MEM_D_AUTO[sdest]:
   !P l. EVERY P l ==> !e. MEM e l ==> P e
 Proof
@@ -254,14 +266,23 @@ Proof
   metis_tac [listTheory.MEM]
 QED
 
+(* src/HOL/Set.thy:886,896 @ f7e02b7e.  [image_eqI] [intro] and
+   [imageE] [elim!] at the image [set_map] reads a mapped list's set as,
+   in Isabelle's curried form: the introduction asks for the equation
+   and the membership as two subgoals, and the elimination hands the
+   branch the element, its equation and its membership in one step,
+   where an existential of a conjunction would take three. *)
 Theorem MEM_MAP_IMAGE_AUTO[intro]:
-  !f y x (xs : 'a list). y = f x /\ MEM x xs ==> MEM y (MAP f xs)
+  !f y x (xs : 'a list). y = f x ==> MEM x xs ==> MEM y (MAP f xs)
 Proof
   metis_tac [listTheory.MEM_MAP]
 QED
 
-Theorem MEM_MAP_CASES_AUTO[sdest]:
-  !f y (xs : 'a list). MEM y (MAP f xs) ==> ?x. y = f x /\ MEM x xs
+Theorem MEM_MAP_CASES_AUTO[selim]:
+  !f y (xs : 'a list) conclusion.
+    MEM y (MAP f xs) ==>
+    (!x. y = f x ==> MEM x xs ==> conclusion) ==>
+    conclusion
 Proof
   metis_tac [listTheory.MEM_MAP]
 QED
@@ -706,18 +727,35 @@ Proof
 QED
 
 (* src/HOL/List.thy:6917-6921 @ f7e02b7e.  [lists.Nil] and [lists.Cons]
-   are intro!, [listsE] and [listspE] elim!: the classical views of the
-   two equations below, which [iff] supplies. *)
+   are intro!, [listsE] and [listspE] elim!.  The empty list's rule is
+   the view [iff] derives from the statement below.  The cons equation
+   is [Cons_in_lists_iff] [simp] (:6948), and its classical rules are
+   stated curried as Isabelle states them: [iff] would derive an
+   introduction from the conjunction and an elimination leaving one,
+   each a step longer. *)
 Theorem EVERY_NIL_AUTO[iff]:
   !P. EVERY P []
 Proof
   rw []
 QED
 
-Theorem EVERY_CONS_AUTO[iff]:
+Theorem EVERY_CONS_AUTO[simp]:
   !P h t. EVERY P (h :: t) <=> P h /\ EVERY P t
 Proof
   rw []
+QED
+
+Theorem EVERY_CONS_I_AUTO[sintro]:
+  !P h t. P h ==> EVERY P t ==> EVERY P (h :: t)
+Proof
+  rw []
+QED
+
+Theorem EVERY_CONS_E_AUTO[selim]:
+  !P h t conclusion.
+    EVERY P (h :: t) ==> (P h ==> EVERY P t ==> conclusion) ==> conclusion
+Proof
+  metis_tac [listTheory.EVERY_DEF]
 QED
 
 (* src/HOL/List.thy:7253 @ f7e02b7e.  [wf_lenlex] is intro!.  Stated as

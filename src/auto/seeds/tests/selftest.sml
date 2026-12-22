@@ -2529,3 +2529,17 @@ val _ =
            (tableauLib.BLAST_TAC [clasetLib.Intro (ASSUME premise)])
            ([premise], ``seed_option_r : bool``)
        end)
+
+(* src/HOL/List.thy:1132,1138 @ f7e02b7e.  Not a corpus entry.  The
+   tableau leg reads no simpset, so a cons equal to a mapped list is
+   inert there unless a rule takes it apart: [Cons_eq_map_D] [dest!]
+   names the mapped list's head and tail, after which the list is a cons
+   and cannot be empty. *)
+val _ =
+  check
+    ("BLAST takes apart a cons equal to a mapped list",
+     fn () =>
+       closes_within 20 (tableauLib.BLAST_TAC [])
+         ([], ``(seed_map_h : 'b) :: seed_map_t =
+                MAP (seed_map_f : 'a -> 'b) seed_map_l ==>
+                seed_map_l <> []``))
