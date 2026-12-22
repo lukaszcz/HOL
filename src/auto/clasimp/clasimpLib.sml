@@ -6965,7 +6965,7 @@ fun restore_normalized_target target validation theorems =
 fun deferred_bound_driver make state cs =
   deferred_view_tactic state (fn viewed => make viewed state cs)
 
-fun public_bound_using_budgeted budget consumer body theorems
+fun public_bound_using_unchecked budget consumer body theorems
       (goal as (_,target)) ctxt =
   let
     fun runtime ss = simpLib.set_subgoaler
@@ -6978,6 +6978,13 @@ fun public_bound_using_budgeted budget consumer body theorems
         (clasimp_ss_of ctxt)
         theorems goal ctxt
   in (goals,restore_normalized_target target validation) end
+
+(* The call's plain theorems enter the goal as assumptions, so a driver
+   that spends them and leaves the caller's goal as it was has changed
+   the goal it was given: the call is held to the caller's goal. *)
+fun public_bound_using_budgeted budget consumer body theorems =
+  Tactical.CHANGED_TAC
+    (public_bound_using_unchecked budget consumer body theorems)
 
 fun public_bound_using_with name allocate consumer make_body arguments =
   failing_when_spent name

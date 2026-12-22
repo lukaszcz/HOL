@@ -859,8 +859,9 @@ val _ =
    side conditions is answered once, and the chain costs its depth.  In
    the second goal the two rules state their condition the two ways
    round, which is one question.  Both goals stay open, and CLARSIMP
-   comes back within a normalization budget that answering afresh
-   exceeds more than twice over. *)
+   comes back, failing on a goal it leaves as it was, within a
+   normalization budget that answering afresh exceeds more than twice
+   over. *)
 fun comes_back_unproved rules goal =
   let
     val budget =
@@ -873,6 +874,8 @@ fun comes_back_unproved rules goal =
       | _ => true
   end
   handle searchBudget.LimitReached _ => false
+       | Feedback.HOL_ERR error =>
+           Feedback.top_function_of error = "CHANGED_TAC"
 
 val repeated_c_def =
   new_definition ("repeated_c_def",
@@ -1723,7 +1726,8 @@ end
 
 (* Naming three variables from ten members, under a further condition
    nothing discharges, is a search over the members, not a proof
-   attempt for each of the thousand namings. *)
+   attempt for each of the thousand namings: the call comes back within
+   its budget, failing on the goal it leaves as it was. *)
 local
   val witnessed_h_def =
     new_definition ("witnessed_h_def", ``witnessed_h (A : num set) = 0n``)
@@ -1745,11 +1749,12 @@ local
 in
 val _ =
   check
-    ("naming several witnesses leaves a residual within budget",
+    ("naming several witnesses comes back within budget",
      fn () =>
-       not (null (residual (clasimpLib.CLARSIMP_TAC [witnessed_rule])
-                    (members, ``(P : num -> bool) (witnessed_h B)``)))
-       handle searchBudget.LimitReached _ => false)
+       case outcome (clasimpLib.CLARSIMP_TAC [witnessed_rule])
+              (members, ``(P : num -> bool) (witnessed_h B)``) of
+           Fails (_, "CHANGED_TAC", _) => true
+         | _ => false)
 end
 
 (* The witness search on side conditions, through CLARSIMP_TAC: a rule
@@ -1834,9 +1839,11 @@ val _ =
      fn () =>
        let val goal = ([``witness_sp 3``], target)
        in
-         leaves [goal]
-           (clasimpLib.CLARSIMP_TAC
-              [rule ``witness_sp 4``]) goal
+         (* The goal stays as it was, which CLARSIMP reports. *)
+         case outcome (clasimpLib.CLARSIMP_TAC [rule ``witness_sp 4``]) goal
+         of
+             Fails (_, "CHANGED_TAC", _) => true
+           | _ => false
        end)
 end
 
@@ -1869,20 +1876,11 @@ val _ =
   check
     ("the conditional citation does not add unsafe CLARSIMP search",
      fn () =>
-       let
-         val target = ``invocation_q (a:'a)``
-         val result =
-           SOME
-             (residual
-               (clasimpLib.CLARSIMP_TAC [invocation_implication])
-               ([], target))
-           handle HOL_ERR _ => NONE
-       in
-         case result of
-             SOME [(assumptions, remaining)] =>
-               null assumptions andalso aconv remaining target
-           | _ => false
-       end)
+       (* The goal stays as it was, which CLARSIMP reports. *)
+       case outcome (clasimpLib.CLARSIMP_TAC [invocation_implication])
+              ([], ``invocation_q (a:'a)``) of
+           Fails (_, "CHANGED_TAC", _) => true
+         | _ => false)
 
 val _ =
   check
@@ -8130,3 +8128,22 @@ val _ =
            [([], ``(s:num set) INTER t = t INTER s``),
             ([], ``(s:num set) = t /\ Q t ==> Q s``)]
        end)
+
+(* A plain theorem enters the goal as an assumption; the call is still
+   one that leaves the caller's goal as it was when it spends the theorem
+   and changes nothing else, and fails as the call without it does. *)
+val _ =
+  check
+    ("CLARSIMP fails on a goal it leaves as it was, given a theorem",
+     fn () =>
+       List.all
+         (fn goal =>
+            same_outcome
+              (outcome (clasimpLib.CLARSIMP_TAC [boolTheory.TRUTH]) goal,
+               outcome (clasimpLib.CLARSIMP_TAC []) goal) andalso
+            same_outcome
+              (outcome (clasimpLib.CLARSIMP_TAC [clasimp_pairs_with_reverse])
+                 goal,
+               outcome (clasimpLib.CLARSIMP_TAC []) goal))
+         [([], ``(s:num set) INTER t = s``),
+          ([], ``(f:num -> num) = g``)])
