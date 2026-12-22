@@ -873,9 +873,22 @@ fun normalise_rule_name s =
 
 (* Remove a user-named rule under both its key and its source spelling:
    claset-local names (markers, TypeBase handles, with_claset rules) are
-   stored as written. *)
-fun remove_named_rule name =
-    remove_rule name o remove_rule (normalise_rule_name name)
+   stored as written.  A [Del] repeated on one claset, as a tactic with
+   a [del:] argument applied to many goals makes it, gets back the
+   claset the first one made, so that what is computed per claset, the
+   tableau's claset among it, is computed once.  The key spelling is
+   part of the memo's key: a bare name is read in the current theory. *)
+local
+  val remove_spellings =
+    memoUtil.bounded_memo 8
+      (fn (cs, name, key) => fn (cs', name', key') =>
+         Portable.pointer_eq (cs, cs') andalso name = name' andalso
+         key = key')
+      (fn (cs, name, key) => remove_rule name (remove_rule key cs))
+in
+fun remove_named_rule name cs =
+  remove_spellings (cs, name, normalise_rule_name name)
+end
 
 (* Reconstruction replays deltas recorded by ancestor theories.  A rule that
    is ill-formed for its declared kind makes add_rule/make_rule_decl raise, so
