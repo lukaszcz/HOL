@@ -2246,7 +2246,7 @@ fun tactic_for simpset goal Simp _ args exclusions =
            it runs on the goal -- which is what the test below decides,
            exactly as the tactic does -- and both forms reach the
            search. *)
-        val preprocess_fires =
+        fun preprocess_fires () =
           not (null simps) orelse
           Lib.can
             (Conv.CHANGED_CONV (Conv.ONCE_DEPTH_CONV set_eq_conv))
@@ -2278,9 +2278,13 @@ fun tactic_for simpset goal Simp _ args exclusions =
                 else [FactAdd {name = name, theorem = rewritten}]
               end
           | carried_fact _ = []
+        (* Only a fact is carried, so without one there is nothing to
+           ask the pass about. *)
         val fact_args =
           args @
-          (if preprocess_fires then List.concat (map carried_fact args)
+          (if List.exists (Option.isSome o fact_arg) args andalso
+              preprocess_fires ()
+           then List.concat (map carried_fact args)
            else [])
         fun trace_residual (goal as (_, target)) =
           (if OS.Process.getEnv "HOLBENCHBLASTRESIDUAL" = SOME "1" then
