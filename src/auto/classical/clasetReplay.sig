@@ -89,13 +89,13 @@ sig
   val exact_prefix_descriptor : term -> exact_prefix_descriptor
   val exact_prefix_bounds : exact_prefix_descriptor -> term -> term list
   val rebuild_exact_prefix : exact_prefix_rebuild -> thm -> thm
-  (* The terms of the other open goals come before the goal.  Whether a
-     substituted variable can come back in the bindings of the goal's
-     unknowns, where Isabelle's substitution does not reach and a replay
-     by position would, so that the step replays its own result
-     instead. *)
+  (* A function giving the terms of the other open goals comes before
+     the goal.  Whether a substituted variable can come back in the
+     bindings of the goal's unknowns, where Isabelle's substitution does
+     not reach and a replay by position would, so that the step replays
+     its own result instead. *)
   val COMPUTE_CLASET_HYP_SUBST_TAC_IN :
-    Context.t -> clasetMeta.store -> term list -> goal ->
+    Context.t -> clasetMeta.store -> (unit -> term list) -> goal ->
     {eliminations : hyp_subst_elimination list, unknowns_reach : bool} *
     (goal list * validation)
   val BLAST_HYP_SUBST_TAC_AT :
