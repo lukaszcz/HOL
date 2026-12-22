@@ -1074,8 +1074,65 @@ fun ambient_claset_statements claset =
    quantifiers stripped, which no persistent name resolves: neither the
    claset rules nor the named rewrites show the declaration that states
    the goal.  Its own statement does, and its name withholds both halves.
-   Each statement is prepared once for the theorem declared under its
-   name. *)
+
+   The declarations are read off the claset: a derived rule is named
+   below its declaration's name ([clasetLib.iff_stem]), the declaration
+   counts where it is installed and derived that rule, and its theorem
+   is the one stored under the name.  Each statement is prepared once
+   for the theorem under its name. *)
+val iff_marker = clasetLib.iff_stem ""
+
+fun iff_declaration_name rule =
+  let
+    val (prefix, rest) =
+      Substring.position iff_marker (Substring.full rule)
+  in
+    if Substring.isEmpty rest then NONE else SOME (Substring.string prefix)
+  end
+
+fun stored_theorem name =
+  case String.fields (equal #"$") name of
+      [theory, theorem] => Lib.total (DB.fetch theory) theorem
+    | _ => NONE
+
+fun claset_iff_declarations claset =
+  let
+    fun add ((_, (rule, _)), found) =
+      case iff_declaration_name rule of
+          NONE => found
+        | SOME name =>
+            if Symtab.defined found name orelse
+               not (List.exists (equal rule)
+                      (clasimpLib.installed_iff_rule_names name))
+            then found
+            else
+              case stored_theorem name of
+                  SOME theorem => Symtab.update (name, theorem) found
+                | NONE => found
+  in
+    Symtab.dest (List.foldl add Symtab.empty (clasetLib.rules_of claset))
+  end
+
+val iff_declarations_cache :
+    (clasetLib.claset * (string * thm) list) option ref = ref NONE
+
+fun installed_iffs () =
+  let
+    val claset = clasetLib.the_claset ()
+    fun read () =
+      let val declarations = claset_iff_declarations claset
+      in
+        iff_declarations_cache := SOME (claset, declarations);
+        declarations
+      end
+  in
+    case !iff_declarations_cache of
+        SOME (previous, declarations) =>
+          if Portable.pointer_eq (previous, claset) then declarations
+          else read ()
+      | NONE => read ()
+  end
+
 val iff_citations : (thm * comparison_statement) Symtab.table ref =
   ref Symtab.empty
 
@@ -1099,7 +1156,7 @@ fun ambient_iff_statements () =
       in
         ({name = name, theorem = theorem} : exclusion, statement)
       end)
-    (clasimpLib.installed_iffs ())
+    (installed_iffs ())
 
 val ambient_simpset_statements =
   memoUtil.keyed_memo (curry Portable.pointer_eq)

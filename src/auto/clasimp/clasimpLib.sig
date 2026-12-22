@@ -171,11 +171,6 @@ sig
      declaration of the named theorem derived; none if it has none. *)
   val installed_iff_rule_names : string -> string list
 
-  (* The installed [iff] and [iff_bottom_up] declarations: each source
-     theorem, as declared, under the kernel name that
-     [installed_iff_rule_names] and [remove_iff] take. *)
-  val installed_iffs : unit -> (string * thm) list
-
   (* Retracts an [iff_bottom_up] declaration: an [iff] whose simpset half
      is installed as a low-priority reducer, so that the traversal offers
      it a subject the rewrites and the descent have already left alone.

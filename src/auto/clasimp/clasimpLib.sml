@@ -5820,10 +5820,6 @@ fun installed_iff_rule_names name =
     derived iff_data @ derived bottom_up_data
   end
 
-fun installed_iffs () =
-  Symtab.dest (#get_global_value iff_data ()) @
-  Symtab.dest (#get_global_value bottom_up_data ())
-
 (* A conditional rule whose conclusion is an equation between variables --
    [inj_onD] is the standard one -- is a rewrite in Isabelle:
    [Simplifier.mksimps] keeps the schematic left-hand side, and the
