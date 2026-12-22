@@ -8275,3 +8275,30 @@ val _ =
        in
          inferences unmet = inferences clasetLib.empty_cs
        end)
+
+(* src/Provers/hypsubst.ML:200 @ Isabelle2025-2 substitutes a variable
+   through an equality with an unknown on the other side: here [x] by the
+   witness still to be chosen, which the assumption about [x] then meets.
+   The unknown is made before [x] is, so it cannot become [x].  Where [x]
+   occurs on the unknown's side, the substitution would not remove it, so
+   the equality stays, and closes the disjunct. *)
+local
+  val witness_cs =
+    add_sintros [("subst-unknown-disj", clasetSeedTheory.DISJ_CINTRO_THM)]
+      (add_intros [("subst-unknown-exists", clasetSeedTheory.EXISTS_INTRO_THM)]
+         clasetLib.empty_cs)
+  fun solves goal =
+    tactic_solves (NTactical.DETERM (classicalLib.CS_FAST_TAC witness_cs))
+      ([], goal)
+    handle HOL_ERR _ => false
+in
+val _ =
+  test
+    ("CS_FAST_TAC substitutes a variable by an unknown",
+     fn () => solves “?y:'a. !x. x = y ==> P x ==> P y”)
+
+val _ =
+  test
+    ("CS_FAST_TAC keeps an equality whose variable occurs on both sides",
+     fn () => solves “?y:'a. !x. x = f x y ==> x = f x y \/ R”)
+end

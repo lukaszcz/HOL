@@ -503,43 +503,81 @@ fun carries_meta tm =
   List.exists clasetMeta.is_meta (free_vars tm) orelse
   List.exists clasetMeta.is_tymeta (type_vars_in_term tm)
 
-(* src/Provers/hypsubst.ML:83 @ Isabelle2025-2 refuses an equality with a
-   schematic variable on either side.  Engine metavariables are the
-   analogue, and the eliminated side is not the only one that matters:
-   replacing a goal variable by a metavariable restates the branch over
-   an unknown the search has not chosen yet, and drops the assumptions
-   the sibling branches are stated over. *)
+(* src/Provers/hypsubst.ML:218 @ Isabelle2025-2 tries gen_hyp_subst_tac
+   before vars_gen_hyp_subst_tac (:200).  The first refuses an equality
+   with a schematic variable on either side (novars, :83); the second
+   takes one, and still refuses a parameter that occurs on the other side.
+   Engine metavariables are the analogue of schematic variables, so the
+   first pass below takes equalities without them and the second those
+   with them.  A schematic variable made after a parameter is lifted over
+   it, so the parameter occurs in it: an engine metavariable that
+   [clasetMeta.admits] the variable is such an occurrence.  Isabelle's
+   substitution also reaches the lifted occurrences in the goal's other
+   unknowns, which the engine's cannot see, so the second pass leaves a
+   variable that any unknown of the goal admits in place: a later binding
+   of that unknown would restate the goal over the variable the
+   substitution removed. *)
+fun orientation eliminable equality =
+  case total dest_eq equality of
+      NONE => NONE
+    | SOME (left, right) =>
+        if eliminable left right then SOME EliminateLeft
+        else if eliminable right left then SOME EliminateRight
+        else NONE
+
+fun substitutable variable other =
+  is_var variable andalso not (free_in variable other)
+
 fun subst_orientation equality =
   if carries_meta equality then NONE
-  else
-    case total dest_eq equality of
-        NONE => NONE
-      | SOME (left, right) =>
-          if is_var left andalso not (free_in left right)
-          then SOME (EliminateLeft, left, right, ASSUME equality)
-          else if is_var right andalso not (free_in right left)
-          then SOME (EliminateRight, right, left, SYM (ASSUME equality))
-          else NONE
+  else orientation substitutable equality
+
+fun meta_subst_orientation store metas equality =
+  let
+    fun eliminable variable other =
+      substitutable variable other andalso
+      not (clasetMeta.is_meta variable) andalso
+      not (List.exists
+             (fn meta => clasetMeta.admits store meta variable)
+             (Portable.HOLSusp.force metas))
+  in
+    orientation eliminable equality
+  end
+
+fun substitution_at position =
+  Option.map (fn side => SubstituteAt {position = position, side = side})
 
 fun hyp_subst_elimination position equality =
   case reflexive_equality equality of
       SOME _ => SOME (DeleteReflexive position)
-    | NONE =>
-        (case subst_orientation equality of
-             SOME (side, _, _, _) =>
-               SOME (SubstituteAt {position = position, side = side})
-           | NONE => NONE)
+    | NONE => substitution_at position (subst_orientation equality)
 
-fun first_hyp_subst_elimination asl =
+fun first_position choose asl =
   let
     fun search _ [] = NONE
-      | search position (equality :: rest) =
-          (case hyp_subst_elimination position equality of
-               SOME elimination => SOME elimination
-             | NONE => search (position + 1) rest)
+      | search position (tm :: rest) =
+          (case choose position tm of
+               NONE => search (position + 1) rest
+             | found => found)
   in
     search 1 asl
   end
+
+fun first_hyp_subst_elimination store (asl, w) =
+  case first_position hyp_subst_elimination asl of
+      NONE =>
+        let
+          val metas =
+            Portable.HOLSusp.delay
+              (fn () =>
+                 List.concat (map (clasetMeta.metas_of store) (w :: asl)))
+          fun substitution position equality =
+            substitution_at position
+              (meta_subst_orientation store metas equality)
+        in
+          first_position substitution asl
+        end
+    | found => found
 
 fun single_child function_name [child] = child
   | single_child function_name _ =
@@ -571,16 +609,20 @@ fun claset_hyp_subst_once (DeleteReflexive position) (asl, w) _ =
   | claset_hyp_subst_once (SubstituteAt {position, side}) (asl, w) ctxt =
       let
         val equality = nth1 "CLASET_HYP_SUBST_TAC_AT" asl position
+        fun unsubstitutable () =
+          raise mk_HOL_ERR "clasetReplay" "CLASET_HYP_SUBST_TAC_AT"
+            "recorded assumption is not a substitutable equality"
+        (* The search chose the side by a test its unknowns decide, so the
+           grounded goal can admit the other side as well. *)
         val equality_thm =
-          case subst_orientation equality of
-              SOME (oriented, _, _, theorem) =>
-                if oriented = side then theorem
-                else
-                  raise mk_HOL_ERR "clasetReplay" "CLASET_HYP_SUBST_TAC_AT"
-                    "recorded assumption substitutes the other side"
-            | NONE =>
-                raise mk_HOL_ERR "clasetReplay" "CLASET_HYP_SUBST_TAC_AT"
-                  "recorded assumption is not a substitutable equality"
+          case (side, total dest_eq equality) of
+              (EliminateLeft, SOME (left, right)) =>
+                if substitutable left right then ASSUME equality
+                else unsubstitutable ()
+            | (EliminateRight, SOME (left, right)) =>
+                if substitutable right left then SYM (ASSUME equality)
+                else unsubstitutable ()
+            | (_, NONE) => unsubstitutable ()
       in
         Tactic.SUBST_ALL_TAC equality_thm
           (delete_nth "CLASET_HYP_SUBST_TAC_AT" asl position, w) ctxt
@@ -606,10 +648,10 @@ fun CLASET_HYP_SUBST_TAC_AT eliminations goal ctxt =
   else
     claset_hyp_subst_along "CLASET_HYP_SUBST_TAC_AT" eliminations goal ctxt
 
-fun COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt goal =
+fun COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt store goal =
   let
-    fun saturate (goal as (asl, _)) =
-      case first_hyp_subst_elimination asl of
+    fun saturate goal =
+      case first_hyp_subst_elimination store goal of
           NONE =>
             ([],
              ([goal], single_theorem "COMPUTE_CLASET_HYP_SUBST_TAC"))

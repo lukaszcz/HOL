@@ -90,7 +90,7 @@ sig
   val exact_prefix_bounds : exact_prefix_descriptor -> term -> term list
   val rebuild_exact_prefix : exact_prefix_rebuild -> thm -> thm
   val COMPUTE_CLASET_HYP_SUBST_TAC_IN :
-    Context.t -> goal ->
+    Context.t -> clasetMeta.store -> goal ->
     hyp_subst_elimination list * (goal list * validation)
   val BLAST_HYP_SUBST_TAC_AT :
     {position : int, changed : bool list, side : hyp_subst_side} -> tactic

@@ -1628,7 +1628,8 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
     val initial_params = #params (clasetGoal.goal_at node pos)
   in
     case total
-           (clasetReplay.COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt)
+           (clasetReplay.COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt
+              (clasetGoal.store node))
            rendered of
         NONE => seq.empty
       | SOME (eliminations, computed) =>
