@@ -115,13 +115,14 @@ sig
      rewrites it at the root. *)
   val reads_as_supplied : thm list -> term -> bool
 
-  (* The left-hand sides of the rules' equations that are abstractions,
-     sets or functions written out, conjunct by conjunct and under their
-     conditions.  A supplied rule with such a side meets an equation of
-     its type at the function level and in the simpset's normal form, so
-     the clasimp tactics take its view from the start and do not take the
-     equation apart first; a set-equality pass of a caller's own can
-     stand down the same way. *)
+  (* The clasimp tactics' reading of supplied rules: the left-hand sides
+     of the rules' equations that are abstractions, sets or functions
+     written out, conjunct by conjunct and under their conditions.  The
+     tactics run with rule views from the start on a goal stating an
+     equation of such a side's type, and leave that equation whole.
+     Exported so that a method built from HOL4's simplifier directly --
+     the parity corpus builds its recipes that way -- can make the same
+     decision about its own set-equality pass. *)
   val abstraction_sides : thm list -> term list
 
   (* [conclusion_conv conv] applies [conv] to the conclusion under the
