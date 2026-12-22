@@ -107,10 +107,12 @@ sig
     (unit -> unit) -> claset_part -> ('a -> 'a clasetNet.view) -> 'a ->
     (tag * brl) list
   (* A rule prepared for freshening: the theorem, its type variables and
-     the variables of its universal prefix.  An entry carries one only
-     for an indexed theorem that canonicalisation left unchanged. *)
+     the variables of its universal prefix, with the body under it.  An
+     entry carries one only for an indexed theorem that canonicalisation
+     left unchanged. *)
   type prepared_form =
-    {theorem : thm, types : hol_type list, variables : term list}
+    {theorem : thm, types : hol_type list, variables : term list,
+     body : term}
   val prepare_form : thm -> prepared_form
   type prepared_rule = prepared_form Portable.HOLSusp.susp
   type classical_entry = (tag * brl) * prepared_rule option

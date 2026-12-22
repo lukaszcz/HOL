@@ -441,7 +441,7 @@ fun candidates derive store mode part forms =
    kernel's [INST_TYPE] and [SPEC] would state it, and the theorem is made
    only for an attempt that [settle_rule] finishes. *)
 fun freshen_prepared node pos
-      ({theorem, types, variables} : clasetLib.prepared_form) =
+      ({theorem, types, variables, ...} : clasetLib.prepared_form) =
   let
     val store0 = clasetGoal.store node
     val params = #params (clasetGoal.goal_at node pos)
@@ -1215,8 +1215,21 @@ fun held_back_candidates mode part (input as (node, _)) held =
          held)
   end
 
+(* The heads an elimination's major premise reads under
+   ([clasetUnify.head_readings]), none where one of them is a variable of
+   the rule's. *)
+fun major_premise_heads ({variables, body, ...} : clasetLib.prepared_form) =
+  let
+    val heads = clasetUnify.head_readings (hd (#1 (strip_imp_only body)))
+    fun variable head = List.exists (aconv head) variables
+  in
+    if List.exists variable heads then NONE else SOME heads
+  end
+
 (* [major_admitted] says which assumptions, numbered from 1, an
-   elimination may take as its major premise. *)
+   elimination may take as its major premise.  An assumption whose every
+   reading is [clasetUnify.rigid_apart] from every reading of the major
+   premise is passed over unfreshened: the attempt could only fail. *)
 fun rule_applications_admitting admit major_admitted note_skip mode imitate
       cs duplicated tag_filter get_tagged (node, pos) =
   seq.delay
@@ -1237,13 +1250,32 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
             val attempt = total
               (try_rule_admitting admit note_skip mode imitate origin
                  node pos entry prepared)
+            val rule_heads =
+              Portable.HOLSusp.delay
+                (fn () =>
+                  major_premise_heads (Portable.HOLSusp.force prepared))
+            fun meets major =
+              case Portable.HOLSusp.force rule_heads of
+                  NONE => true
+                | SOME heads =>
+                    let
+                      val readings = clasetUnify.head_readings major
+                      fun apart head =
+                        List.all
+                          (fn reading =>
+                            clasetUnify.rigid_apart (head, reading))
+                          readings
+                    in
+                      not (List.all apart heads)
+                    end
           in
             if is_elim then
               seq.flatten
                 (seq.map postponed_first
                    (map_numbered_results
-                      (fn major as (major_pos, _) =>
-                         if major_admitted major_pos then attempt (SOME major)
+                      (fn major as (major_pos, major_term) =>
+                         if major_admitted major_pos andalso meets major_term
+                         then attempt (SOME major)
                          else NONE)
                       asl))
             else

@@ -10,19 +10,20 @@ type brl = clasetRules.brl
 type info = clasetRules.info
 
 type prepared_form =
-  {theorem : thm, types : hol_type list, variables : term list}
+  {theorem : thm, types : hol_type list, variables : term list,
+   body : term}
 type prepared_rule = prepared_form Portable.HOLSusp.susp
 type classical_entry = (tag * brl) * prepared_rule option
 
 fun prepare_form th =
   let
-    val (variables, _) = strip_forall (concl th)
+    val (variables, body) = strip_forall (concl th)
   in
     {theorem = th,
      types =
        HOLset.listItems
          (HOLset.addList (hyp_tyvars th, type_vars_in_term (concl th))),
-     variables = variables}
+     variables = variables, body = body}
   end
 
 local

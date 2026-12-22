@@ -117,6 +117,33 @@ fun uncross application =
         else NONE
     | _ => NONE
 
+(* The heads [unify] compares a term under: its own and, for a
+   membership, those of the application crossing unfolds it to. *)
+fun head_readings tm =
+  let
+    val application as (head, _) = strip_comb tm
+  in
+    head ::
+    (case uncross application of
+         SOME crossed => head_readings crossed
+       | NONE => [])
+  end
+
+(* Two heads no binding brings together: constants apart, a constant and
+   a variable that is no unknown, or two such variables of other names. *)
+fun rigid_apart (left, right) =
+  let
+    fun rigid tm =
+      is_const tm orelse (is_var tm andalso not (clasetMeta.is_meta tm))
+  in
+    rigid left andalso rigid right andalso
+    (if is_const left andalso is_const right then
+       not (same_const left right)
+     else if is_var left andalso is_var right then
+       fst (dest_var left) <> fst (dest_var right)
+     else true)
+  end
+
 fun unify store config pair =
   let
     fun bind_term current (left, right) =
