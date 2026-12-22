@@ -749,6 +749,36 @@ fun prepared_classical_candidates
       (intros @ elims)
   end
 
+(* The rules with no subgoals that a formula reaches when each unknown
+   applied to arguments in it, [?P ?x], is read as the application it is:
+   a position that meets any stored subterm, as Isabelle's net keys an
+   applied unknown.  The query views of [clasetNet.termView] read it as an
+   application of the unknown instead, which meets only an application of
+   a pattern variable.  [schematic] says which free variables are unknowns;
+   the formulas are given as [prepared_classical_candidates] takes them. *)
+fun closing_classical_candidates schematic
+      (((inet, enet), _) : claset_part) {conclusion, assumptions} =
+  let
+    val checkpoint = listUtil.no_checkpoint
+    val term_view = clasetNet.termView checkpoint schematic true
+    fun view (task as (tm, bvars)) =
+      let val (head, args) = strip_comb tm
+      in
+        if not (null args) andalso is_var head andalso
+           not (List.exists (aconv head) bvars) andalso schematic head
+        then clasetNet.Schematic
+        else term_view task
+      end
+    fun lookup net q = clasetNet.unifyViewMeasured checkpoint view (q, []) net
+    fun closing ((tag : tag, _), _) = #subgoals tag = 0
+    val intros = List.concat (map (lookup inet) conclusion)
+    val elims = List.concat (map (List.concat o map (lookup enet)) assumptions)
+  in
+    Listsort.sort
+      (fn (((left, _), _), ((right, _), _)) => compare_tag (left, right))
+      (List.filter closing (intros @ elims))
+  end
+
 fun unsafe_percent ({prio, ...} : rulespec) =
   Option.getOpt (prio, 50)
 

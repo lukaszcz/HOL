@@ -790,7 +790,8 @@ val _ =
        end)
 
 fun unify_with store mode rule_metas pair =
-  clasetUnify.unify store {mode = mode, rule_metas = rule_metas} pair
+  clasetUnify.unify store
+    {mode = mode, rule_metas = rule_metas, imitate = false} pair
 
 val no_rule_metas = {terms = [], types = []}
 
@@ -851,13 +852,13 @@ val _ =
              Option.isSome
                (clasetUnify.unify_types store0
                  {mode = clasetUnify.Unify,
-                  rule_metas = no_rule_metas}
+                  rule_metas = no_rule_metas, imitate = false}
                  (a, bool_ty))
              andalso
              not (Option.isSome
                (clasetUnify.unify_types store0
                  {mode = clasetUnify.Unify,
-                  rule_metas = no_rule_metas}
+                  rule_metas = no_rule_metas, imitate = false}
                  (a, a --> bool_ty)))
        end)
 
@@ -1080,12 +1081,14 @@ val _ =
          andalso
          not (Option.isSome
            (clasetUnify.unify_types store5
-             {mode = clasetUnify.Match, rule_metas = match_metas}
+             {mode = clasetUnify.Match, rule_metas = match_metas,
+              imitate = false}
              (old_ty, bool_ty)))
          andalso
          Option.isSome
            (clasetUnify.unify_types store5
-             {mode = clasetUnify.Match, rule_metas = match_metas}
+             {mode = clasetUnify.Match, rule_metas = match_metas,
+              imitate = false}
              (rule_ty, bool_ty))
        end)
 
@@ -1096,7 +1099,8 @@ val _ =
      fn () =>
        let
          val unify_config =
-           {mode = clasetUnify.Unify, rule_metas = no_rule_metas}
+           {mode = clasetUnify.Unify, rule_metas = no_rule_metas,
+            imitate = false}
 
          fun type_meta_terms () =
            let
@@ -1145,7 +1149,8 @@ val _ =
                if rule_on_left then (rule, old) else (old, boolSyntax.T)
            in
              (store1,
-              {mode = clasetUnify.Match, rule_metas = metas}, pair)
+              {mode = clasetUnify.Match, rule_metas = metas,
+               imitate = false}, pair)
            end
 
          fun match_type include_type () =
@@ -1156,7 +1161,8 @@ val _ =
              val metas =
                {terms = [m], types = if include_type then [a] else []}
            in
-             (store1, {mode = clasetUnify.Match, rule_metas = metas},
+             (store1,
+              {mode = clasetUnify.Match, rule_metas = metas, imitate = false},
               (m, boolSyntax.T))
            end
 
@@ -1218,7 +1224,7 @@ val _ =
              val metas = {terms = [argument], types = []}
            in
              (store1,
-              {mode = clasetUnify.Match, rule_metas = metas},
+              {mode = clasetUnify.Match, rule_metas = metas, imitate = false},
               (Term.mk_comb (head, argument),
                Term.mk_comb (head, boolSyntax.T)))
            end
@@ -1231,7 +1237,7 @@ val _ =
              val metas = {terms = [argument], types = []}
            in
              (store1,
-              {mode = clasetUnify.Match, rule_metas = metas},
+              {mode = clasetUnify.Match, rule_metas = metas, imitate = false},
               (Term.mk_comb (head, argument), boolSyntax.mk_neg x))
            end
 
@@ -8167,6 +8173,20 @@ val _ =
            [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
             classicalLib.BEST_TAC]
        end)
+
+(* With no rule supplied, [~(?P ?x)] is closed by the truth swapped,
+   [~T ==> r]: [?P ?x] stands for [T] with [?P] the constant function
+   [\x. T].  Isabelle's fast, slow and best prove it so. *)
+val _ =
+  test
+    ("an applied unknown is closed by a constant rule",
+     fn () =>
+       List.all
+         (fn tactic =>
+            closes_in_time (tactic [])
+              ([``!P (x:num). P x ==> ar_kA``], ``ar_kA``))
+         [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+          classicalLib.BEST_TAC])
 
 (* A proof the depth-first search finds on its first alternative, past the
    first work bound, while every frame on its path holds an alternative

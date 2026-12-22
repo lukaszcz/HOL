@@ -9,7 +9,7 @@ type store = clasetMeta.store
 
 datatype mode = Match | Unify
 type rule_metas = {terms : meta list, types : tymeta list}
-type config = {mode : mode, rule_metas : rule_metas}
+type config = {mode : mode, rule_metas : rule_metas, imitate : bool}
 
 val same_meta = clasetMeta.same_meta
 val same_tymeta = clasetMeta.same_tymeta
@@ -20,13 +20,13 @@ fun term_is_rule ({terms, ...} : rule_metas) tm =
 fun type_is_rule ({types, ...} : rule_metas) ty =
   List.exists (same_tymeta ty) types
 
-fun flexible_term ({mode, rule_metas} : config) tm =
+fun flexible_term ({mode, rule_metas, ...} : config) tm =
   clasetMeta.is_meta tm andalso
   (case mode of
      Unify => true
    | Match => term_is_rule rule_metas tm)
 
-fun flexible_type ({mode, rule_metas} : config) ty =
+fun flexible_type ({mode, rule_metas, ...} : config) ty =
   clasetMeta.is_tymeta ty andalso
   (case mode of
      Unify => true
@@ -153,7 +153,7 @@ fun unify store config pair =
            A previous component can bind a metavariable or a type. *)
         fun descend current =
           recurse (Portable.pointer_eq (current, typed_store)) current
-        fun approximate () =
+        fun paired () =
           if length left_args <> length right_args then NONE
           else if flexible_term config left_head orelse
                   flexible_term config right_head
@@ -166,6 +166,27 @@ fun unify store config pair =
           else if aconv left_head right_head then
             fold_pairs descend typed_store (left_args, right_args)
           else NONE
+        (* Imitation by a constant function, where the configuration
+           asks for it: an unknown applied to arguments meets a closed
+           term as that term whatever its arguments, [?P ?x] meeting [T]
+           as [\x. T]. *)
+        fun constant ((head, args), other) =
+          if #imitate config andalso flexible_term config head andalso
+             not (null args) andalso null (free_vars other)
+          then
+            clasetMeta.bind
+              (head, list_mk_abs (map (genvar o type_of) args, other))
+              typed_store
+          else NONE
+        (* The pairing of heads and arguments comes first, imitation
+           only where it fails. *)
+        fun approximate () =
+          case paired () of
+              NONE =>
+                (case constant (left_application, right) of
+                     NONE => constant (right_application, left)
+                   | success => success)
+            | success => success
 
         fun structural () =
           case (dest_term left, dest_term right) of

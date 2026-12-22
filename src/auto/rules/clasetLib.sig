@@ -123,6 +123,14 @@ sig
     {conclusion : term list, assumptions : term list list} ->
     classical_entry list
 
+  (* The rules with no subgoals that the formulas reach where an unknown
+     applied to arguments, as [schematic] names the unknowns, meets any
+     stored subterm.  In the order of [prepared_classical_candidates]. *)
+  val closing_classical_candidates :
+    (term -> bool) -> claset_part ->
+    {conclusion : term list, assumptions : term list list} ->
+    classical_entry list
+
   (* Aesop retrieval is unification-based and retains each declaration's
      complete rulespec.  Target candidates comprise Intro rules;
      hypothesis candidates comprise Elim, Dest, and Forward rules.  Safe

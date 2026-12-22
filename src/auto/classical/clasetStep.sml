@@ -687,12 +687,12 @@ fun skip_note ctxt () =
 
 fun no_note () = ()
 
-fun try_rule_admitting admit note_skip mode origin node pos
+fun try_rule_admitting admit note_skip mode imitate origin node pos
     (tag, (is_elim, theorem)) prepared assumption =
   let
     val (asl, w) = clasetGoal.render node pos
     val fresh = freshen_prepared node pos (Portable.HOLSusp.force prepared)
-    val config = {mode = mode, rule_metas = #metas fresh}
+    val config = {mode = mode, rule_metas = #metas fresh, imitate = imitate}
     val store1 =
       case clasetUnify.unify (#store fresh) config
         (#conclusion fresh, w)
@@ -785,11 +785,13 @@ fun try_rule_admitting admit note_skip mode origin node pos
        | HOL_ERR _ => raise Match
        | Empty => raise Match
 
-fun try_rule note_skip = try_rule_admitting (fn _ => true) note_skip
+fun try_rule note_skip mode =
+  try_rule_admitting (fn _ => true) note_skip mode false
 
 val empty_rule_metas : clasetUnify.rule_metas = {terms = [], types = []}
 val unify_config =
-  {mode = clasetUnify.Unify, rule_metas = empty_rule_metas}
+  {mode = clasetUnify.Unify, rule_metas = empty_rule_metas,
+   imitate = false}
 
 type unifying_assumption_context =
   {asl : term list, w : term, store : clasetMeta.store}
@@ -900,7 +902,7 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
       else raise Match
     val immediate_premises = List.take (all_premises, immediate)
     val major_premise = List.last immediate_premises
-    val config = {mode = mode, rule_metas = #metas fresh}
+    val config = {mode = mode, rule_metas = #metas fresh, imitate = false}
     val _ = charge ()
     val major_store =
       case clasetUnify.unify (#store fresh) config
@@ -1207,8 +1209,8 @@ fun held_back_candidates mode part (input as (node, _)) held =
 
 (* [major_admitted] says which assumptions, numbered from 1, an
    elimination may take as its major premise. *)
-fun rule_applications_admitting admit major_admitted note_skip mode cs
-      duplicated tag_filter get_tagged (node, pos) =
+fun rule_applications_admitting admit major_admitted note_skip mode imitate
+      cs duplicated tag_filter get_tagged (node, pos) =
   seq.delay
     (fn () =>
       let
@@ -1225,7 +1227,7 @@ fun rule_applications_admitting admit major_admitted note_skip mode cs
               (case asl of _ :: _ :: _ => true | _ => false)
             val origin = replay_origin many_majors cs duplicated theorem
             val attempt = total
-              (try_rule_admitting admit note_skip mode origin
+              (try_rule_admitting admit note_skip mode imitate origin
                  node pos entry prepared)
           in
             if is_elim then
@@ -1257,8 +1259,9 @@ fun rule_applications_admitting admit major_admitted note_skip mode cs
         entries tagged
       end)
 
-fun rule_applications note_skip =
-  rule_applications_admitting (fn _ => true) (fn _ => true) note_skip
+fun rule_applications note_skip mode =
+  rule_applications_admitting (fn _ => true) (fn _ => true) note_skip mode
+    false
 
 fun all_tags _ = true
 
@@ -1318,11 +1321,56 @@ fun held_back_results cs part (input as (node, pos)) =
         in
           seq.map note
             (rule_applications_admitting admit held_major no_note
-               clasetUnify.Unify cs false all_tags
+               clasetUnify.Unify false cs false all_tags
                (fn () =>
                   held_back_candidates clasetUnify.Unify part input held)
                input)
         end
+
+(* A formula that is an unknown applied to arguments, [?P ?x], or the
+   negation of one. *)
+fun applied_unknown tm =
+  let
+    val body = if is_neg tm then dest_neg tm else tm
+    val (head, args) = strip_comb body
+  in
+    not (null args) andalso clasetMeta.is_meta head
+  end
+
+(* Isabelle's [?P ?x] meets every rule, and the truth, swapped, closes
+   [~(?P ?x)] with [?P] the constant function [\x. T].  Here the index
+   reads an applied unknown as an application, and the unifier is first
+   order, so neither reaches that rule.  Offered after every other step,
+   and only at a formula that is an applied unknown or its negation, the
+   rules with no subgoals ([clasetLib.closing_classical_candidates]) are
+   tried with imitation of a closed term, from the safe and then the
+   unsafe rules; an elimination takes only such an assumption as its
+   major premise. *)
+fun closing_results cs (input as (node, pos)) =
+  let
+    val (asl, w) = clasetGoal.render node pos
+    fun formulas tm = if applied_unknown tm then [tm] else []
+    val conclusion = formulas w
+    val assumptions = map formulas asl
+  in
+    if null conclusion andalso List.all null assumptions then seq.empty
+    else
+      let
+        val majors = Vector.fromList assumptions
+        fun major_admitted major_pos =
+          not (null (Vector.sub (majors, major_pos - 1)))
+        fun results part =
+          rule_applications_admitting (fn _ => true) major_admitted no_note
+            clasetUnify.Unify true cs false all_tags
+            (fn () =>
+               clasetLib.closing_classical_candidates clasetMeta.is_meta part
+                 {conclusion = conclusion, assumptions = assumptions})
+            input
+      in
+        seq.append (results (clasetLib.safe0_part cs))
+          (seq.delay (fn () => results (clasetLib.unsafe_part cs)))
+      end
+  end
 
 fun rule_results_with derive note_skip mode cs duplicated part tag_filter
       input =
@@ -1855,7 +1903,8 @@ fun prepare_contradiction_major
     val (result, fresh_store) =
       clasetMeta.new_meta {allow = params, ty = Type.bool} store1
     val created = {terms = [positive, result], types = []}
-    val config = {mode = clasetUnify.Unify, rule_metas = created}
+    val config =
+      {mode = clasetUnify.Unify, rule_metas = created, imitate = false}
   in
     case clasetUnify.unify fresh_store config (result, w) of
         NONE => NONE
@@ -2518,7 +2567,10 @@ fun general_step_in derive ctxt fast cs (input as (node, _)) =
       SOME result => seq.result result
     | NONE =>
         wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
-          (unsafe_rung derive fast) cs input
+          (fn cs => fn input =>
+             lazy_append (unsafe_rung derive fast cs input)
+               (fn () => closing_results cs input))
+          cs input
 
 fun step_in_with derive ctxt cs = general_step_in derive ctxt true cs
 fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs
