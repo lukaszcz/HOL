@@ -1990,32 +1990,15 @@ fun used_as_value reads_as_membership variable =
     walk
   end
 
-(* The left-hand sides that are abstractions, sets or functions written
-   out, of the supplied rewrites' equations, conjunct by conjunct and
-   under their conditions.  Such a rewrite states a side of an equation
-   it matches once the side's head beta-redexes are reduced, and the
-   membership reading would reduce that side away: [ran_distinct] states
-   [ran (map_of xs) = set (map snd xs)] of the map, with [ran] written
-   out, and read member by member the range becomes an existential over
-   the map's keys that no rule settles.  Isabelle's simp rewrites the
-   side, so the equation is left at the function level for the method's
-   own simplifier to meet.  A side a constant heads, as in [Pow_def],
-   stays a subterm of its membership, where the rewrite still meets it. *)
-fun side_patterns rewrites =
-  let
-    fun readings statement =
-      map (#2 o boolSyntax.strip_imp_only o #2 o boolSyntax.strip_forall)
-        (boolSyntax.strip_conj (#2 (boolSyntax.strip_forall statement)))
-    fun pattern reading =
-      if boolSyntax.is_eq reading andalso
-         Term.is_abs (boolSyntax.lhs reading)
-      then SOME (boolSyntax.lhs reading)
-      else NONE
-  in
-    List.mapPartial pattern
-      (List.concat (map (readings o Thm.concl) rewrites))
-  end
-
+(* A supplied rewrite whose left-hand side is an abstraction
+   ([clasimpLib.abstraction_sides]) states a side of an equation it
+   matches once the side's head beta-redexes are reduced, and the
+   membership reading would reduce that side away: read member by member,
+   [ran_distinct]'s range becomes an existential over the map's keys that
+   no rule settles.  Isabelle's simp rewrites the side, so the equation is
+   left at the function level for the method's own simplifier to meet.  A
+   side a constant heads, as in [Pow_def], stays a subterm of its
+   membership, where the rewrite still meets it. *)
 fun states_a_side [] _ = false
   | states_a_side patterns term =
       boolSyntax.is_eq term andalso
@@ -2041,7 +2024,7 @@ fun set_equality_pass simpset rewrites =
       if null rewrites then simpset
       else simpLib.++ (simpset, simpLib.rewrites rewrites)
     val reads_as_membership = clasimpLib.reads_as_membership stated
-    val patterns = side_patterns rewrites
+    val patterns = clasimpLib.abstraction_sides rewrites
     (* An emptiness claim is the simpset's to read: SET_EQ_EMPTY_AUTO
        reads it once the set is normal, as Isabelle's innermost-first
        simp offers Collect_empty_eq only a normal set.  Read here first,

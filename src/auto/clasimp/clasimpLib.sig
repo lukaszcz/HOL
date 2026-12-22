@@ -115,6 +115,15 @@ sig
      rewrites it at the root. *)
   val reads_as_supplied : thm list -> term -> bool
 
+  (* The left-hand sides of the rules' equations that are abstractions,
+     sets or functions written out, conjunct by conjunct and under their
+     conditions.  A supplied rule with such a side meets an equation of
+     its type at the function level and in the simpset's normal form, so
+     the clasimp tactics take its view from the start and do not take the
+     equation apart first; a set-equality pass of a caller's own can
+     stand down the same way. *)
+  val abstraction_sides : thm list -> term list
+
   (* [conclusion_conv conv] applies [conv] to the conclusion under the
      term's leading universal quantifiers and implications, and leaves
      the antecedents alone: where [with_extensionality] looks for the
