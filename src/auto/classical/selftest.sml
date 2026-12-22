@@ -8232,3 +8232,46 @@ val _ =
            (fn tactic => closes_in_time (tactic rules) goal)
            [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]
        end)
+
+(* A rule attempt that fails to unify proves nothing, so it makes no
+   theorem: FAST spends the same kernel inferences on a failing goal with
+   or without elimination rules whose major premise [lz_q x x] the
+   assumption [lz_q a b] retrieves and does not meet. *)
+val lz_q_def =
+  new_definition ("lz_q_def", ``lz_q (x:num) (y:num) <=> x <> y``)
+val _ = new_constant ("lz_P", ``:num -> bool``)
+val _ = new_constant ("lz_C", ``:bool``)
+
+val _ =
+  test
+    ("a rule that does not unify costs no inference",
+     fn () =>
+       let
+         fun rule i =
+           Tactical.prove
+             (``!x r. lz_q x x ==> (lz_P ^(numSyntax.term_of_int i) ==> r)
+                      ==> r``,
+              Rewrite.REWRITE_TAC [lz_q_def])
+         val unmet =
+           add_elims
+             (List.tabulate (16, fn i => ("lz_unmet" ^ Int.toString i,
+                                         rule i)))
+             clasetLib.empty_cs
+         val goal = ([``lz_q a b``], ``lz_C``)
+         fun inferences cs =
+           let
+             val _ = Count.counting_thms true
+             val _ = Count.reset_thm_count ()
+             val outcome =
+               total
+                 (Tactical.VALID
+                    (NTactical.DETERM (classicalLib.CS_FAST_TAC cs)))
+                 goal
+             val count = #total (Count.thm_count ())
+             val _ = Count.counting_thms false
+           in
+             (Option.isSome outcome, count)
+           end
+       in
+         inferences unmet = inferences clasetLib.empty_cs
+       end)

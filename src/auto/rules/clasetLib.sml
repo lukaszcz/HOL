@@ -9,8 +9,21 @@ type tag = clasetRules.tag
 type brl = clasetRules.brl
 type info = clasetRules.info
 
-type prepared_rule = (thm * hol_type list) Portable.HOLSusp.susp
+type prepared_form =
+  {theorem : thm, types : hol_type list, variables : term list}
+type prepared_rule = prepared_form Portable.HOLSusp.susp
 type classical_entry = (tag * brl) * prepared_rule option
+
+fun prepare_form th =
+  let
+    val (variables, _) = strip_forall (concl th)
+  in
+    {theorem = th,
+     types =
+       HOLset.listItems
+         (HOLset.addList (hyp_tyvars th, type_vars_in_term (concl th))),
+     variables = variables}
+  end
 
 local
   open clasetRules
@@ -86,9 +99,7 @@ fun indexed_brl spec is_elim index th =
        current signature. Only share preparation for the original theorem. *)
     val prepared =
       if Portable.pointer_eq (th, #thm form) then
-        SOME (Portable.HOLSusp.delay (fn () =>
-          (th, HOLset.listItems
-            (HOLset.addList (hyp_tyvars th, type_vars_in_term (concl th))))))
+        SOME (Portable.HOLSusp.delay (fn () => prepare_form th))
       else NONE
   in
     (rule_pattern kind form, ((tag, (is_elim, th)), prepared))

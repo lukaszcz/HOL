@@ -106,9 +106,13 @@ sig
   val unify_intro_candidates_measured :
     (unit -> unit) -> claset_part -> ('a -> 'a clasetNet.view) -> 'a ->
     (tag * brl) list
-  (* A prepared rule (the theorem and its type variables) is present only
+  (* A rule prepared for freshening: the theorem, its type variables and
+     the variables of its universal prefix.  An entry carries one only
      for an indexed theorem that canonicalisation left unchanged. *)
-  type prepared_rule = (thm * hol_type list) Portable.HOLSusp.susp
+  type prepared_form =
+    {theorem : thm, types : hol_type list, variables : term list}
+  val prepare_form : thm -> prepared_form
+  type prepared_rule = prepared_form Portable.HOLSusp.susp
   type classical_entry = (tag * brl) * prepared_rule option
   (* Intro candidates for every conclusion term and elim candidates for
      every assumption term, sorted together by tag.  [query_metas],

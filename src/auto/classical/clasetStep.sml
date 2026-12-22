@@ -437,11 +437,11 @@ fun candidates derive store mode part forms =
        schematic = clasetMeta.is_meta,
        flexible_type = clasetMeta.is_tymeta} part forms)
 
-fun type_variables th =
-  HOLset.listItems
-    (HOLset.addList (hyp_tyvars th, type_vars_in_term (concl th)))
-
-fun freshen_prepared node pos (canonical, types) =
+(* Most attempts fail to unify, so the rule is freshened as terms, as the
+   kernel's [INST_TYPE] and [SPEC] would state it, and the theorem is made
+   only for an attempt that [settle_rule] finishes. *)
+fun freshen_prepared node pos
+      ({theorem, types, variables} : clasetLib.prepared_form) =
   let
     val store0 = clasetGoal.store node
     val params = #params (clasetGoal.goal_at node pos)
@@ -455,25 +455,33 @@ fun freshen_prepared node pos (canonical, types) =
 
     val (type_substitution, rev_types, store1) =
       List.foldl add_type ([], [], store0) types
-    val typed = INST_TYPE type_substitution canonical
-    val (variables, _) = strip_forall (concl typed)
 
     fun add_term (variable, (metas, store)) =
       let
         val (meta, store') =
           clasetMeta.new_meta
-            {allow = params, ty = type_of variable} store
+            {allow = params,
+             ty = type_subst type_substitution (type_of variable)}
+            store
       in
         (meta :: metas, store')
       end
 
-    val (rev_terms, store2) =
-      List.foldl add_term ([], store1) variables
+    val (rev_terms, store2) = List.foldl add_term ([], store1) variables
     val terms = List.rev rev_terms
-    val core = Drule.SPECL terms typed
-    val (premises, conclusion) = strip_imp_only (concl core)
+    fun specialize (term, quantified) =
+      beta_conv (mk_comb (rand quantified, term))
+    val (premises, conclusion) =
+      strip_imp_only
+        (List.foldl specialize
+           (Term.inst type_substitution (concl theorem)) terms)
   in
-    {core = core, premises = premises, conclusion = conclusion,
+    {core =
+       Portable.HOLSusp.delay
+         (fn () =>
+           Drule.SPECL terms (INST_TYPE type_substitution theorem)),
+     hyps = map (Term.inst type_substitution) (hyp theorem),
+     premises = premises, conclusion = conclusion,
      metas = {terms = terms, types = List.rev rev_types},
      store = store2}
   end
@@ -485,9 +493,8 @@ fun prepare_rule is_elim theorem =
     (fn () =>
       let
         val kind = if is_elim then clasetRules.Elim else clasetRules.Intro
-        val canonical = clasetRules.canonical_rule_of kind theorem
       in
-        (canonical, type_variables canonical)
+        clasetLib.prepare_form (clasetRules.canonical_rule_of kind theorem)
       end)
 
 fun same_term_meta left right =
@@ -552,7 +559,7 @@ fun ground_created store
    carries against the goal's assumptions.  Keeping it here is what stops
    the two grounding policies from drifting apart.  [note_skip] is their
    only difference -- only the backward path traces the refusal. *)
-fun settle_rule mode (core : thm) metas asl note_skip residual_terms store =
+fun settle_rule mode core metas asl note_skip residual_terms store =
   let
     val _ =
       case mode of
@@ -565,7 +572,8 @@ fun settle_rule mode (core : thm) metas asl note_skip residual_terms store =
       case mode of
           clasetUnify.Match => ground_created store metas
         | clasetUnify.Unify => store
-    val instantiated = clasetMeta.instantiate_thm final_store core
+    val instantiated =
+      clasetMeta.instantiate_thm final_store (Portable.HOLSusp.force core)
     val normalized_rule0 = normalize_rule_thm instantiated
 
     fun matching_assumption _ [] = NONE
@@ -712,7 +720,7 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
           (SOME assumption_pos, [major], tl (#premises fresh), store)
         end
       else (NONE, [], #premises fresh, store1)
-    val residual_terms = remaining @ hyp (#core fresh)
+    val residual_terms = remaining @ #hyps fresh
     val _ =
       if admit {store = store2, created = #terms (#metas fresh),
                 residual = residual_terms}
@@ -913,7 +921,7 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
     val earlier = List.take (immediate_premises, immediate - 1)
     val residual_terms =
       List.drop (all_premises, immediate) @
-      [#conclusion fresh] @ hyp (#core fresh)
+      [#conclusion fresh] @ #hyps fresh
 
     fun build (positions, matched_store) =
       let
@@ -2218,8 +2226,8 @@ fun forward_rule_step {theorem, immediate, mode} =
     (* Canonicalizing here serves both the range check and every later
        application, so the rule is put in canonical form exactly once. *)
     val form = clasetRules.canonical_form_of clasetRules.Forward theorem
-    val prepared = Portable.HOLSusp.delay
-      (fn () => (#thm form, type_variables (#thm form)))
+    val prepared =
+      Portable.HOLSusp.delay (fn () => clasetLib.prepare_form (#thm form))
     val premise_count = length (#prems form)
     val count = Option.getOpt (immediate, premise_count)
     val _ =
