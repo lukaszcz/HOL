@@ -4989,6 +4989,17 @@ val _ =
          isSome (reconstructed cs 4 goal)
        end)
 
+(* Review rev5's U3: Isabelle's blast proves [kA] from [!P x. P x ==> kA]
+   and the introduction [kB c0], closing [~(?P ?x)] by the introduction,
+   swapped. *)
+val _ =
+  test
+    ("BLAST closes an unknown predicate's application by an introduction",
+     fn () =>
+       blast_solves (tableauLib.BLAST_TAC [clasetLib.Intro FINITE_EMPTY])
+         ([``!(P:'a set -> bool) x. P x ==> unknown_set_r``],
+          ``unknown_set_r:bool``))
+
 (* [allI] applies the unknown predicate of a rule's premise [!x. ?Q x],
    read [$! ?Q], to an eigenvariable [S]; at its type, [?Q S] meets no
    rule of the claset, so the search finds no closure for the kernel to
