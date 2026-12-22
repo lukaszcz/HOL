@@ -68,6 +68,24 @@ Proof
   Cases_on `p` >> simp [UNCURRY_DEF]
 QED
 
+(* src/HOL/Product_Type.thy:445,625,632,635 @ f7e02b7e.  [case_prodI]
+   and [mem_case_prodI] are intro! as well: a paired abstraction at a
+   pair the goal spells is its body at the pair's components, one step
+   where the rules above first take the pair apart through an equation.
+   Declared after them, as Isabelle postpones the two declarations, so
+   that at equal weight they are tried first. *)
+Theorem UNCURRY_PAIR_I_AUTO[sintro]:
+  !c a b. c a b ==> UNCURRY c (a,b)
+Proof
+  REWRITE_TAC [UNCURRY_DEF]
+QED
+
+Theorem UNCURRY_PAIR_APPLIED_I_AUTO[sintro]:
+  !c a b z. c a b z ==> UNCURRY c (a,b) z
+Proof
+  REWRITE_TAC [UNCURRY_DEF]
+QED
+
 (* src/HOL/Product_Type.thy:788-791 @ f7e02b7e *)
 Theorem CURRY_AUTO_IFF[iff]:
   !f x y. CURRY f x y <=> f (x,y)
