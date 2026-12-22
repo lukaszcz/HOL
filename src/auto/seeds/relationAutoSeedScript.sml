@@ -147,3 +147,21 @@ Theorem RSUBSET_CE_AUTO[elim]:
 Proof
   REWRITE_TAC [relationTheory.RSUBSET] THEN METIS_TAC []
 QED
+
+(* src/HOL/Transitive_Closure.thy:32,38,172 @ f7e02b7e.  [rtrancl_refl]
+   is intro!, and [r_into_rtranclp] and [r_into_trancl] are intro; the
+   inductive package gives the curried closures, which are HOL4's RTC
+   and TC, the same declarations (print_claset at Main lists all
+   three).  relation states the three and declares them to no claset,
+   so a closure literal has no step in the tableau leg, which reads no
+   simpset. *)
+val _ =
+  clasetLib.export_rule
+    {kind = clasetRules.Intro, safe = true, prio = NONE}
+    "relation.RTC_REFL"
+
+val _ =
+  List.app
+    (clasetLib.export_rule
+      {kind = clasetRules.Intro, safe = false, prio = NONE})
+    ["relation.RTC_SINGLE", "relation.TC_SUBSET"]

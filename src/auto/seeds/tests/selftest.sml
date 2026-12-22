@@ -2543,3 +2543,18 @@ val _ =
          ([], ``(seed_map_h : 'b) :: seed_map_t =
                 MAP (seed_map_f : 'a -> 'b) seed_map_l ==>
                 seed_map_l <> []``))
+
+(* src/HOL/Transitive_Closure.thy:32,38,172 @ f7e02b7e.  Not corpus
+   entries.  Isabelle's claset carries [rtrancl_refl] [intro!],
+   [r_into_rtranclp] [intro] and the curried [r_into_trancl] [intro];
+   without them the tableau has no step at an RTC or TC literal. *)
+val _ =
+  check
+    ("BLAST builds a curried closure from reflexivity or an edge",
+     fn () =>
+       List.all (closes_within 20 (tableauLib.BLAST_TAC []))
+         [([], ``RTC (seed_rtc_r : 'a -> 'a -> bool) seed_rtc_x seed_rtc_x``),
+          ([], ``(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_x seed_rtc_y ==>
+                 RTC seed_rtc_r seed_rtc_x seed_rtc_y``),
+          ([], ``(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_x seed_rtc_y ==>
+                 TC seed_rtc_r seed_rtc_x seed_rtc_y``)])
