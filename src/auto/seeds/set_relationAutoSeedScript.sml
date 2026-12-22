@@ -21,7 +21,13 @@ Libs
    the join has to guess its midpoint, which is what an unsafe rule is
    for.  With listAutoSeed's safe mapped-membership elimination they
    build a closure such as [(x,y) IN transitive_closure (set pairs)]
-   from the two edges [MEM (z,y) pairs] and [MEM (x,z) pairs]. *)
+   from the two edges [MEM (z,y) pairs] and [MEM (x,z) pairs].
+
+   The join is stated curried, as Isabelle states [trancl_trans]
+   (src/HOL/Transitive_Closure.thy:533 @ f7e02b7e): its midpoint is an
+   unknown the two premises share.  tc_rules states it with an
+   existential of a conjunction, which costs the search an existential
+   introduction and a conjunction split beyond the rule itself. *)
 
 Theorem TC_STEP_AUTO[intro]:
   !r x y. (x,y) IN r ==> (x,y) IN transitive_closure r
@@ -30,9 +36,9 @@ Proof
 QED
 
 Theorem TC_JOIN_AUTO[intro]:
-  !r x y.
-    (?z. (x,z) IN transitive_closure r /\ (z,y) IN transitive_closure r) ==>
+  !r x y z.
+    (x,z) IN transitive_closure r ==> (z,y) IN transitive_closure r ==>
     (x,y) IN transitive_closure r
 Proof
-  MATCH_ACCEPT_TAC (CONJUNCT2 (SPEC_ALL set_relationTheory.tc_rules))
+  METIS_TAC [set_relationTheory.tc_rules]
 QED
