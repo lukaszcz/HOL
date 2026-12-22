@@ -81,8 +81,6 @@ fun parse_script options text =
   SmtLib_Parser.typecheck_script_with_options options
     (SmtLib_Parser.parse_script_string text)
 
-local
-
 (* provable terms: theorem expected *)
 fun expect_thm check_oracles name smt_tac t =
   let
@@ -141,6 +139,8 @@ fun expect_sat name smt_tac t =
         top_function_of holerr ^
         " " ^ locn.toString (top_location_of holerr) ^
         ", message: " ^ message_of holerr ^ ")")
+
+local
 
 fun mk_test_fun is_configured expect_fun name smt_tac =
   if is_configured then
@@ -2759,6 +2759,216 @@ val _ = List.app (fn (solvers, goal) =>
     block (fn () => List.app (fn solver => proves solver goal) solvers))
   proved_goals
 
+(* Natural-valued constants may remain opaque after semantic transfer. *)
+val _ = new_constant ("smt_range_num", ``:num -> num``)
+val _ = new_constant ("smt_range_peer", ``:num -> num``)
+val _ = new_constant ("smt_range_int", ``:int -> num``)
+val _ = new_constant ("smt_range_cast_user", ``:(num -> int) -> int``)
+val _ = new_constant ("smt_range_bag_array", ``:int -> num``)
+val _ = bossLib.Hol_datatype `smt_range_string_box = SmtRangeString of smtstr`
+val _ = bossLib.Hol_datatype
+  `smt_range_float_box = SmtRangeFloat of (4,3) smtfp`
+val _ = bossLib.Hol_datatype
+  `smt_range_outer_box = SmtRangeOuter of smt_range_string_box`
+
+local
+  fun introduce tac = Tactical.THEN
+    (Tactical.REPEAT (Tactical.ORELSE (Tactic.GEN_TAC, Tactic.DISCH_TAC)),
+     tac)
+  fun introduced (name, configured, tac) =
+    (name, configured, introduce tac)
+  val opaque = ``!n:num. !k:int. k = 1 + &(smt_range_num n) ==> 0 < k``
+  val bare_cast = ``smt_range_cast_user integer$int_of_num =
+      &(smt_range_num 0) ==> 0 <= smt_range_cast_user integer$int_of_num``
+  val mixed : goal =
+    ([``!i:int. (g:int -> int) i = &(smt_range_int i)``],
+     ``(0:int) <= (g:int -> int) j + &(smt_range_num n) + &(smt_range_num m)``)
+  fun range_of term = Thm.concl (Thm.SPEC term integerTheory.INT_POS)
+  fun has terms term = List.exists (Term.aconv term) terms
+  val universal = Thm.concl integerTheory.INT_POS
+  val goals =
+    [opaque, bare_cast,
+     ``!n m:num. m <= m + smt_range_num n``,
+     ``smt_range_num = smt_range_peer ==> !n:num.
+       (0:int) < 1 + &(smt_range_num n)``,
+     ``~(?i:int. (1:int) + &(smt_range_int i) < 1)``,
+     ``~(?i:int. i = 1 + &(smt_range_num n) /\ i < 1)``,
+     ``!(g:int->int) j n.
+       (!i:int. g i = &(smt_range_int i)) ==>
+       0 <= g j + &(smt_range_num n)``,
+     ``!n:num. !x:int option.
+       0 < (case x of NONE => 1 + &(smt_range_num n)
+             | SOME j => 1 + &(smt_range_num n) + j * j)``,
+     ``!n:num. !j:int.
+       0 < (let x = j * j in x + 1 + &(smt_range_num n))``,
+     ``!n:num. (0:int) < 1 + &(smt_range_num (Num (&(smt_range_num n))))``]
+  fun run_oracle (name, configured, tac) =
+    if not configured then () else
+      expect_thm false name (introduce tac) opaque
+  fun run_disabled (name, configured, tac) =
+    if not configured then () else
+      expect_sat name (introduce tac) opaque
+in
+  val _ = List.app (fn goal => block (fn () =>
+    List.app (fn solver => proves (introduced solver) ([], goal)) [z3, cvc]))
+    goals
+  val _ = block (fn () =>
+    let
+      val ((asms, _), _) = SolverSpec.simplify
+        (introduce (SmtLib.CVC_SIMP_TAC true)) ([], bare_cast)
+    in
+      if List.exists (Term.aconv (Thm.concl integerTheory.INT_POS)) asms
+      then testutils.OK ()
+      else die "Missing universal range fact for unapplied natural cast"
+    end)
+  val _ = block (fn () =>
+    let
+      val goal : goal =
+        ([], ``(j:int) < &(smt_range_int k) + &(smt_range_int l) +
+                         &(smt_range_int k)``)
+      val k_range = range_of ``smt_range_int (k:int)``
+      val l_range = range_of ``smt_range_int (l:int)``
+      fun check simp_tac =
+        let
+          val ((asms,_),_) = SolverSpec.simplify simp_tac goal
+          val ((with_range,_),_) = SolverSpec.simplify simp_tac
+            ([k_range], #2 goal)
+          fun exact ranges =
+            not (has ranges universal) andalso
+            length (List.filter (Term.aconv k_range) ranges) = 1 andalso
+            length (List.filter (Term.aconv l_range) ranges) = 1
+        in
+          if exact asms andalso exact with_range then ()
+          else die "Free range facts should be specialized without duplicates"
+        end
+    in
+      check (SmtLib.SIMP_TAC true);
+      check (SmtLib.CVC_SIMP_TAC true);
+      testutils.OK ()
+    end)
+  val _ = block (fn () =>
+    let
+      fun check simp_tac =
+        let val ((asms, _), _) = SolverSpec.simplify simp_tac mixed
+        in
+          if has asms universal andalso
+             not (has asms (range_of ``smt_range_num (n:num)``) orelse
+                  has asms (range_of ``smt_range_num (m:num)``))
+          then ()
+          else die "Ordinary range instances duplicated a universal fact"
+        end
+    in
+      check (SmtLib.SIMP_TAC true);
+      check (SmtLib.CVC_SIMP_TAC true);
+      List.app (fn solver => proves solver mixed) [z3, cvc]
+    end)
+  val _ = block (fn () =>
+    let
+      val arithmetic : goal =
+        (#1 mixed,
+         ``0i <= (g:int -> int) j +
+             &(smt_range_num (smt_range_int k + smt_range_int l))``)
+      val k_range = range_of ``smt_range_int (k:int)``
+      val l_range = range_of ``smt_range_int (l:int)``
+      val image =
+        ``smt_range_int k + smt_range_int l =
+            Num (&(smt_range_int k) + &(smt_range_int l))``
+      fun check simp_tac =
+        let
+          val ((asms,_),_) = SolverSpec.simplify simp_tac arithmetic
+          val ((original,_),_) = SolverSpec.simplify simp_tac
+            (k_range :: #1 arithmetic, #2 arithmetic)
+          val () =
+            if has asms universal andalso
+               not (has asms k_range orelse has asms l_range) andalso
+               has asms image andalso
+               has original (hd (#1 arithmetic)) andalso
+               not (has original l_range)
+            then ()
+            else die "Incorrect range facts from residual arithmetic"
+        in () end
+      val quantified : goal =
+        ([``!i:int. (g:int -> int) i =
+              &(smt_range_num (smt_range_int i + 1))``],
+         ``0i <= (g:int -> int) j``)
+      val ((asms,_),_) = SolverSpec.simplify
+        (SmtLib.SIMP_TAC true) quantified
+    in
+      check (SmtLib.SIMP_TAC true);
+      check (SmtLib.CVC_SIMP_TAC true);
+      if has asms universal andalso
+         not (has asms ``!i:int. 0i <= &(smt_range_int i)``)
+      then ()
+      else die "Quantified arithmetic range duplicated universal fact";
+      List.app (fn solver =>
+        (proves solver arithmetic;
+         proves solver (k_range :: #1 arithmetic, #2 arithmetic))) [z3, cvc];
+      proves z3 quantified
+    end)
+  val _ = block (fn () =>
+    let
+      val cmp = ``(j:int) < &(smt_range_int k)``
+      val finite = ``FINITE (s:int -> bool)``
+      val complement = ``(x:int) IN COMPL (s:int -> bool)``
+      val bag = ``BAG_IN (x:int) smt_range_bag_array``
+      val hidden = ``smt_range_num (smt_range_bag_array (x:int))``
+      val string_image = ``str_inj (if (i:int) < &^hidden then a else b)``
+      val float_image =
+        ``smtfp_intro (if (i:int) < &^hidden then a else b) : (4,3) smtfp``
+      val folded = ``!i:int. str_inj
+        (if i < j /\ FINITE ((&^hidden:int) INSERT s) then a else b) =
+        (u:smtstr)``
+      val string_box = ``(x:smt_range_string_box) = y``
+      val float_box = ``(x:smt_range_float_box) = y``
+      val outer_box = ``(x:smt_range_outer_box) = y``
+      val controls =
+        [([string_box], [string_box]),
+         ([float_box], [float_box]),
+         ([outer_box], [outer_box]),
+         ([finite], [finite]),
+         ([bag], [bag]),
+         ([``(xs:int list) = ys``], [``(xs:int list) = ys``]),
+         ([``^string_image = (u:smtstr)``], [``^string_image = (u:smtstr)``]),
+         ([``smtfp_is_nan ^float_image``], [``smtfp_is_nan ^float_image``]),
+         ([bag, finite, folded], [folded, bag, finite])]
+      fun check (configured, simp, translate, expected_membership) =
+        if not configured then () else
+        let
+          fun excluded (assumptions, expected) =
+            let val (prepared as (asms, concl), _) =
+              SolverSpec.simplify simp (assumptions, cmp)
+            in
+              if Term.aconv concl cmp andalso
+                 ListPair.allEq (fn (a,b) => Term.aconv a b) (asms, expected)
+              then ignore (translate prepared)
+              else die "Range stage changed excluded goal"
+            end
+          val word = ``(j:int) < &(w2n (w:word8))``
+          val (prepared as (asms, concl), _) =
+            SolverSpec.simplify simp ([], word)
+          val () = List.app excluded
+            (([complement], [expected_membership]) :: controls)
+        in
+          if Term.aconv concl word andalso
+             Library.term_entangles_num_and_word concl andalso
+             length (List.filter (Term.aconv universal) asms) = 1
+          then ignore (translate prepared)
+          else die "Range stage changed mixed-word goal"
+        end
+    in
+      check (Z3.is_configured (), SmtLib.SIMP_TAC true,
+             Z3.goal_to_SmtLib_translation_for_version
+               (Z3.configured_version ()), complement);
+      check (CVC.is_configured (), SmtLib.CVC_SIMP_TAC true,
+             CVC.goal_to_SmtLib_translation,
+             ``~((x:int) IN (s:int -> bool))``);
+      testutils.OK ()
+    end)
+  val _ = block (fn () => List.app run_oracle [z3o, cvco])
+  val _ = block (fn () => List.app run_disabled [z3, cvc])
+end
+
+
 val _ = block (fn () =>
   List.app (fn goal => List.app (fn solver => satisfiable solver goal)
       [z3o, cvco])
@@ -3905,6 +4115,32 @@ fun replay_z3_step version (asms, goal) inference =
     Z3_ProofReplay.check_proof (asms, goal, update_proof_steps proof steps)
   end
 
+(* Replay each polarity even if the installed Z3 selects only one. *)
+val _ = block (fn () =>
+  let
+    fun check (label, goal) = run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val th = Thm.CCONTR goal
+          (replay_z3_step "4.15.3" ([], goal) (Z3_Proof.REWRITE goal))
+      in
+        if Thm.concl th ~~ goal andalso null (Thm.hyp th) then
+          (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end)
+  in
+    List.app check
+      [("Z3 nth boundary with out-of-range guard",
+        ``smt_seq_nth (xs:int list) i =
+          if i < 0 \/ &LENGTH xs <= i then smt_seq_nth xs i
+          else EL (Num i) xs``),
+       ("Z3 nth boundary with in-range guard",
+        ``smt_seq_nth (xs:int list) i =
+          if 0 <= i /\ ~(&LENGTH xs <= i) then EL (Num i) xs
+          else smt_seq_nth xs i``)]
+  end)
+
+(* Exercise regrouped echoes independently of the installed solver. *)
 val _ = block (fn () =>
   let
     open Z3_Proof
@@ -5608,24 +5844,24 @@ in
          ("Z3 selects from a sequence of sets",
           [``(x:int) IN s ==> p``, ``smt_seq_nth [s:int -> bool] 0 x``],
           ``p:bool``, "(select (seq.nth ")] @ string_cases "Z3");
-      run_test (fn () =>
-        let
-          val label = "Z3 emits an indexed function on a recursive list"
-          val translate = Z3.goal_to_SmtLib_translation_for_version
-            (Z3.configured_version ())
-          fun check (_, query) =
-            let
-              val solve = Z3.mk_Z3_fun label (fn _ => ((), query))
-                " -smt2 -file:" (Lib.K Z3.is_sat_file)
-            in
-              case solve recursive_nth of
-                SolverSpec.UNSAT NONE => ()
-              | _ => die "expected unsat Z3 query"
-            end
-        in
-          check_queries translate label recursive_nth
-            ["(Seq (Array List_Smt_tree Int))", "(select (seq.nth "] check
-        end);
+      run_test (fn () => check_replay translate replay_z3_translation
+        "Z3 applies an indexed function to a recursive list" recursive_nth
+        (#1 recursive_nth) ["(Seq (Array List_Smt_tree Int))",
+                            "(select (seq.nth "]);
+      List.app check
+        [("Z3 rewrites an argument of a curried indexed function",
+          [``smt_seq_nth (xs:(int -> int -> int) list) 0 =
+             smt_seq_nth ys 0``],
+          ``smt_seq_nth (xs:(int -> int -> int) list) 0 (x+x) y =
+            smt_seq_nth ys 0 (2*x) y``, "(select (select (seq.nth "),
+         ("Z3 rewrites symbolic list indices",
+          [``smt_seq_nth (xs:int list) i = a``],
+          ``(f:int -> int) (smt_seq_nth (xs:int list) i) = f a``,
+          "(seq.nth "),
+         ("Z3 rewrites concrete list indices",
+          [``smt_seq_nth (xs:int list) 0 = a``],
+          ``(f:int -> int) (smt_seq_nth (xs:int list) 0) = f a``,
+          "(seq.nth ")];
       run_test (fn () =>
         let
           val label = "Z3 refuses a seq.nth residual index of the wrong sort"

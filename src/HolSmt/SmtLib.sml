@@ -2690,6 +2690,15 @@ local
       else
         NONE
 
+  fun constructor_field_types ty =
+    case TypeBase.fetch ty of
+      SOME tyinfo =>
+        List.concat (List.map (fn constructor =>
+          Lib.fst (boolSyntax.strip_fun
+            (Term.type_of (TypeBasePure.cinst ty constructor))))
+          (TypeBasePure.constructors_of tyinfo))
+    | NONE => []
+
   val unsupported_smtfloat_constant_diagnostic =
     "HOLSMT_TRANSLATION_UNSUPPORTED_SMTFLOAT_CONSTANT"
 
@@ -3026,14 +3035,6 @@ local
          constructor field, so a theory sort can reach the query through
          a field alone.  Field datatypes are type dictionary entries
          themselves. *)
-      fun constructor_field_types ty =
-        case TypeBase.fetch ty of
-          SOME tyinfo =>
-            List.concat (List.map (fn constructor =>
-              Lib.fst (boolSyntax.strip_fun
-                (Term.type_of (TypeBasePure.cinst ty constructor))))
-              (TypeBasePure.constructors_of tyinfo))
-        | NONE => []
       fun field_types_have predicate =
         type_exists (fn ty =>
           case datatype_family ty of
@@ -9010,8 +9011,8 @@ end
            List.exists (same_const head) indexed_or_coercion_heads) andalso
       collection_symbol head
   in
-    fun RESIDUAL_NUM_TAC preserve_bound_arith dialect (g as (asms, concl)) =
-      if goal_entangles_num_and_word g then Tactical.ALL_TAC g
+    fun residual_num_thms preserve_bound_arith dialect (g as (asms, concl)) =
+      if goal_entangles_num_and_word g then []
       else
         let
           val roots = concl :: asms
@@ -9038,14 +9039,122 @@ end
               end
             else false
         in
-          Tactical.MAP_EVERY
-            (Tactic.ASSUME_TAC o Conv.CONV_RULE HOL_STRING_TO_SMT_CONV)
+          List.map (Conv.CONV_RULE HOL_STRING_TO_SMT_CONV)
             (SmtLib_ResidualNum.for_goal
                {preserve_bound_arith = preserve_bound_arith,
                 opaque = opaque_application, bag_count = bag_count,
-                string_to_smt = HOL_STRING_TO_SMT_CONV} g) g
+                string_to_smt = HOL_STRING_TO_SMT_CONV} g)
         end
   end
+
+  (* Only add range facts in the ordinary natural-number encoding.
+     Collection and image translation can use a different representation. *)
+  fun residual_num_range_plan arithmetic (asl, concl) =
+    let
+      val range = integerTheory.INT_POS
+      val universal = Thm.concl range
+      val prior = List.revAppend (List.map Thm.concl arithmetic, asl)
+      val roots = concl :: prior
+      fun special_type ty =
+        listSyntax.is_list_type ty orelse ty = smtstr_ty orelse
+        ty = reglan_ty orelse type_is_smtfp ty orelse
+        type_is_binary_ieee_float ty orelse
+        Option.isSome (seq_reglan_element ty)
+      val seen_types = ref (HOLset.empty Type.compare)
+      fun special_type_reachable ty =
+        if special_type ty then true
+        else if HOLset.member (!seen_types, ty) then false
+        else
+          (seen_types := HOLset.add (!seen_types, ty);
+           List.exists special_type_reachable
+             (#2 (Type.dest_type ty) handle Feedback.HOL_ERR _ => []) orelse
+           case datatype_family ty of
+             SOME family => List.exists
+               (List.exists special_type_reachable o constructor_field_types)
+               family
+           | NONE => false)
+      fun special_atom tm =
+        same_const pred_setSyntax.in_tm tm orelse
+        (case Lib.total Term.dest_thy_const tm of
+           SOME {Thy,...} => List.exists (fn name => Thy = name)
+             ["pred_set", "bag", "list", "string",
+              "smtstring", "smtstringz3",
+              "smtfloat", "binary_ieee"]
+         | NONE => false) orelse
+        special_type_reachable (Term.type_of tm)
+      fun special_term tm =
+        if Term.is_comb tm then
+          boolSyntax.is_eq tm andalso is_set_type (boolSyntax.lhs tm)
+        else if Term.is_abs tm then
+          is_parsed_bag_literal tm orelse special_atom (Term.bvar tm)
+        else special_atom tm
+      fun has_cast tm =
+        Library.exists_shared_atom intSyntax.is_int_literal
+          (same_const int_of_num_tm) tm
+      (* A cast in a binder body needs the universal fact only when its
+         operand depends on that binder. Visit shared terms once per scope. *)
+      fun free_operands () =
+        let
+          exception Universal
+          val operands = ref Term.empty_tmset
+          fun collect bound =
+            let
+              val seen = SmtPointerTable.new
+                {hint = SmtReplayImport.pointer_code 4,
+                 initial = 31, plateau = Array.maxLen}
+              fun visit tm =
+                if not (SmtPointerTable.mark seen tm) then ()
+                else if Term.is_comb tm then
+                  let val (operator, operand) = Term.dest_comb tm in
+                    if same_const operator int_of_num_tm then
+                      if numSyntax.is_numeral operand then ()
+                      else
+                        let
+                          val captured = not (null bound) andalso
+                            let val free = SmtReplayImport.free_variables_dag operand
+                            in List.exists (fn v => HOLset.member (free, v)) bound
+                            end
+                        in
+                          if captured then raise Universal
+                          else (operands := HOLset.add (!operands, operand);
+                                visit operand)
+                        end
+                    else (visit operator; visit operand)
+                  end
+                else if Term.is_abs tm then
+                  let val (v, body) = Term.dest_abs tm
+                  in collect (v :: bound) body end
+                else if same_const tm int_of_num_tm then raise Universal
+                else ()
+            in visit end
+        in
+          (List.app (collect []) roots;
+           SOME (HOLset.listItems (!operands))) handle Universal => NONE
+        end
+    in
+      if !include_theorems andalso
+         not (List.exists (Term.aconv universal) prior) andalso
+         List.exists has_cast roots andalso
+         not (goal_entangles_num_and_word (prior, concl)) andalso
+         not (List.exists (Library.exists_shared_subterm special_term) roots)
+      then
+        case free_operands () of
+          SOME operands =>
+            let
+              val present = HOLset.addList (Term.empty_tmset, prior)
+              val facts = List.map (fn tm => Thm.SPEC tm range) operands
+            in
+              (arithmetic, List.filter
+                (fn th => not (HOLset.member (present, Thm.concl th))) facts)
+            end
+        | NONE =>
+            let
+              val body = #2 (boolSyntax.strip_forall universal)
+              fun covered th = Lib.can (Term.match_term body)
+                (#2 (boolSyntax.strip_forall (Thm.concl th)))
+            in (List.filter (not o covered) arithmetic, [range]) end
+      else (arithmetic, [])
+    end
 
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
@@ -9057,6 +9166,14 @@ end
       if preserve_native_bags andalso cvc_native_bag_goal g then
         NUM_TO_INT_TAC_EXCEPT is_bag_type g
       else NUM_TO_INT_TAC g
+    fun residual_ranges g =
+      let
+        val arithmetic = residual_num_thms preserve_bound_arith
+          (if preserve_native_bags then Standard27 else Z3LambdaArray) g
+        val (kept, facts) = residual_num_range_plan arithmetic g
+      in
+        MAP_EVERY Tactic.ASSUME_TAC (kept @ facts) g
+      end
   in
     HOL_STRING_TO_SMT_TAC THEN
     NATIVE_FLOAT_TO_SMT_TAC THEN
@@ -9134,8 +9251,7 @@ end
     CLEANUP_ASSUMPTIONS_TAC THEN
     HOL_STRING_TO_SMT_TAC THEN
     DATATYPE_TO_SMT_TAC THEN
-    RESIDUAL_NUM_TAC preserve_bound_arith
-      (if preserve_native_bags then Standard27 else Z3LambdaArray)
+    residual_ranges
   end
 
   fun SIMP_TAC simp_let =
