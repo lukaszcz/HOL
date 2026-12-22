@@ -5106,3 +5106,45 @@ val _ =
        end)
 
 val _ = clasimpLib.remove_iff "bench_iff_conjunction"
+
+(* A goal stating an [iff] declaration's equivalence withholds the
+   declaration, whatever theorem it was declared from.  This one is
+   quantified, so its rewrite is installed with the quantifiers stripped,
+   a statement no stored theorem has, and the rules it derives into the
+   claset state the equivalence only together. *)
+val bench_iff_goal_def =
+  Definition.new_definition
+    ("bench_iff_goal_def",
+     ``bench_iff_goal (p : bool) (q : bool) = (p /\ q)``)
+
+val _ = boolLib.save_thm ("bench_iff_goal_iff[iff]", bench_iff_goal_def)
+
+val _ =
+  check
+    ("a goal stating an [iff] declaration's equivalence withholds it",
+     fn () =>
+       let
+         val name = Theory.current_theory () ^ "$bench_iff_goal_iff"
+         fun fixture tactic : benchLib.corpus_goal =
+           {id = "unit-iff-goal",
+            goal = ``bench_iff_goal a b <=> a /\ b``,
+            source_method = "blast",
+            recipe = benchLib.Invoke (tactic, []), excl = [],
+            provenance = provenance, representative = true}
+         fun solves (goal : benchLib.corpus_goal) =
+           benchLib.outcome_solved
+             (benchLib.run_goal (Time.fromSeconds 5) (#recipe goal) goal)
+         fun withheld tactic =
+           let val goal = prepared (fixture tactic)
+           in
+             List.exists (equal name o #name) (#excl goal) andalso
+             benchLib.exclusions_effective (clasetLib.the_claset ()) goal
+             andalso solves (fixture tactic) andalso not (solves goal)
+           end
+       in
+         not (benchLib.exclusions_effective (clasetLib.the_claset ())
+                (fixture benchLib.Blast)) andalso
+         withheld benchLib.Blast andalso withheld benchLib.Auto
+       end)
+
+val _ = clasimpLib.remove_iff "bench_iff_goal_iff"

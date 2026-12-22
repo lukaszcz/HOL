@@ -1068,6 +1068,39 @@ fun ambient_claset_statements claset =
           statements
         end
 
+(* The [iff] declarations in force, with their source theorems.  An
+   [iff] reaches the claset only as the rules it derives, none of which
+   states the equivalence, and the simpset as the theorem with its
+   quantifiers stripped, which no persistent name resolves: neither the
+   claset rules nor the named rewrites show the declaration that states
+   the goal.  Its own statement does, and its name withholds both halves.
+   Each statement is prepared once for the theorem declared under its
+   name. *)
+val iff_citations : (thm * comparison_statement) Symtab.table ref =
+  ref Symtab.empty
+
+fun ambient_iff_statements () =
+  map
+    (fn (name, theorem) =>
+      let
+        fun prepare () =
+          let val statement = ambient_statement theorem
+          in
+            iff_citations :=
+              Symtab.update (name, (theorem, statement)) (!iff_citations);
+            statement
+          end
+        val statement =
+          case Symtab.lookup (!iff_citations) name of
+              SOME (previous, statement) =>
+                if Portable.pointer_eq (previous, theorem) then statement
+                else prepare ()
+            | NONE => prepare ()
+      in
+        ({name = name, theorem = theorem} : exclusion, statement)
+      end)
+    (clasimpLib.installed_iffs ())
+
 val ambient_simpset_statements =
   memoUtil.keyed_memo (curry Portable.pointer_eq)
     (fn simpset =>
@@ -1324,7 +1357,8 @@ fun prepare_goal recipe
       select_analogues goal
         (ambient_claset_statements (clasetLib.the_claset ()))
     val candidates =
-      ambient @ List.concat (map named_rewrite (simpset_analogues goal))
+      ambient @ List.concat (map named_rewrite (simpset_analogues goal)) @
+      select_analogues goal (ambient_iff_statements ())
     val analogues = listUtil.distinct_by String.compare #name candidates
     val exclusions = analogues @ restatements (map #name analogues)
   in
@@ -2483,6 +2517,19 @@ fun has_remaining_claset_analogue claset goal excl =
             (clasetLib.rules_of claset)
   end
 
+fun remaining_iff_analogues goal (excl : exclusion list) =
+  let
+    val compare = compare_with_goal goal
+  in
+    List.mapPartial
+      (fn ({name, ...} : exclusion, statement) =>
+        if not (List.exists (equal name o #name) excl) andalso
+           compare statement
+        then SOME name
+        else NONE)
+      (ambient_iff_statements ())
+  end
+
 fun exclusions_effective claset ({goal, excl, ...} : corpus_goal) =
   let
     val base_names = map #name excl
@@ -2505,7 +2552,8 @@ fun exclusions_effective claset ({goal, excl, ...} : corpus_goal) =
     List.all supplied_is_analogue excl andalso
     not (has_remaining_claset_analogue claset goal excl)
     andalso
-    not (has_remaining_rewrite ())
+    not (has_remaining_rewrite ()) andalso
+    null (remaining_iff_analogues goal excl)
   end
 
 fun exclusion_diagnostic claset ({goal, excl, ...} : corpus_goal) =
@@ -2549,7 +2597,9 @@ fun exclusion_diagnostic claset ({goal, excl, ...} : corpus_goal) =
     ", remaining rules = [" ^
     String.concatWith ", " remaining ^
     "], remaining rewrites = [" ^
-    String.concatWith ", " remaining_rewrites ^ "]"
+    String.concatWith ", " remaining_rewrites ^
+    "], remaining iff declarations = [" ^
+    String.concatWith ", " (remaining_iff_analogues goal excl) ^ "]"
   end
 
 (* Runs [work] under [budget], NONE if the budget expired.
@@ -3040,7 +3090,14 @@ fun run_family {family, goals, shortfalls, budget, battery, level} =
                       (fn (_, (name, thm)) =>
                         is_excluded name andalso
                         theorem_is_goal (#goal goal) thm)
-                      (clasetLib.rules_of (clasetLib.the_claset ())))
+                      (clasetLib.rules_of (clasetLib.the_claset ()))) @
+                  List.mapPartial
+                    (fn ({name, theorem}, _) =>
+                      if is_excluded name andalso
+                         theorem_is_goal (#goal goal) theorem
+                      then SOME name
+                      else NONE)
+                    (ambient_iff_statements ())
                 val excluded_simpset =
                   map #name
                     (List.filter (is_excluded o #name)
