@@ -280,8 +280,11 @@ fun discard_subtree child source frame rest =
    the depth-first search left -- that spends the bound is split into its
    frames, each holding alternatives independent of the others' (a state
    carries all its goals), and these become the next round's tasks,
-   nearest the root first, under twice the bound.  A proof is then found
-   whatever the order of the alternatives.  The fair search alone
+   nearest the root first, under twice the bound.  Given the work, it
+   reaches every state of the search tree, so a proof there is found
+   whatever the order of the alternatives; which states the tree holds is
+   the step's choice, and FAST's, like Isabelle's step_tac, offers no
+   unsafe rule where an instantiating one applies.  The fair search alone
    can lose a proof the depth-first one finds at once: the frames beneath
    its path run first, under ever larger bounds, and their tasks multiply.
    So the depth-first search runs alone up to [first_bound], and past it
