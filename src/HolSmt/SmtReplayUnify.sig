@@ -16,18 +16,11 @@ sig
   (* Only explicitly listed SolverFlexible nodes visible in this scope solve.
      Other variables remain rigid. Failure produces no theorem. Caller
      admission owns bounded binder/type work; an unknown opaque dependency
-     requests admission rather than claiming absence. Foreign nodes/scopes
-     and invalid flexibility permissions are programming errors (HOL_ERR). *)
-  val unify : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope, flexible : SmtReplayGraph.node list,
-     equations : (SmtReplayGraph.node * SmtReplayGraph.node) list} -> outcome
-  (* Deferred local binder equalities are explicit obligations. Supplying
-     them does not certify them; the caller must provide bounded witnesses. *)
-  val unify_using : SmtReplayGraph.graph ->
-    {scope : SmtReplayGraph.scope, flexible : SmtReplayGraph.node list,
-     equations : (SmtReplayGraph.node * SmtReplayGraph.node) list,
-     binders : (SmtReplayGraph.node * SmtReplayGraph.node) list} -> outcome
-  (* Demand local binder discovery after assignment dereferencing. Returned
+     requests admission rather than claiming absence. Invalid flexibility
+     permissions are programming errors (HOL_ERR).
+     Deferred local binder equalities are explicit obligations. Supplying
+     them does not certify them; the caller must provide bounded witnesses.
+     Demand local binder discovery after assignment dereferencing. Returned
      assignments undergo the same permission/type/occurs/scope checks as input
      equations. The relation is only an obligation: assembly still requires
      an independent checked witness, never this callback's metadata. *)
@@ -36,8 +29,6 @@ sig
     {scope : SmtReplayGraph.scope, flexible : SmtReplayGraph.node list,
      equations : (SmtReplayGraph.node * SmtReplayGraph.node) list,
      binders : (SmtReplayGraph.node * SmtReplayGraph.node) list} -> outcome
-  val validate_result : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
-    result -> unit
 
   (* Retain the acyclic dependency order; residues may mention earlier/later
      assignments. These assumptions are solver obligations, never syntax
@@ -48,11 +39,8 @@ sig
      including variables discovered only by demanded binder callbacks. *)
   val roots : result -> SmtReplayGraph.node list
   val context : result -> Term.term
-  (* Executable context/proof access rejects a closed result scope. *)
   val proofs : result ->
     ((SmtReplayGraph.node * SmtReplayGraph.node) * Thm.thm) list
-  (* Exact dependency leaf projection from the recorded split tree. *)
-  val projection : result -> int -> Thm.thm
 
   (* Results contain only compact theorems. The caller must independently
      discharge solver assignment obligations and close constructor facts

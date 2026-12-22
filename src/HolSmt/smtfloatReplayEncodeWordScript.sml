@@ -1,8 +1,8 @@
-open HolKernel Parse boolLib bossLib;
-open arithmeticTheory bitTheory wordsTheory;
-open smtfloatTheory smtfloatReplayTheory smtfloatReplayWordTheory;
-
-val _ = new_theory "smtfloatReplayEncodeWord";
+Theory smtfloatReplayEncodeWord
+Ancestors
+  arithmetic bit words smtfloat smtfloatReplay smtfloatReplayWord
+Libs
+  wordsLib
 
 Definition smtfp_word_encode_exponent_def:
   smtfp_word_encode_exponent (format : ('t,'e) smtfp)
@@ -333,45 +333,6 @@ Proof
       simp_tac pure_ss [smtfp_word_encode_qrd_def, LET_THM] >>
       asm_rewrite_tac [smtfp_word_lsl_bv_exact] >>
       simp [smtfp_word_lsl_value])
-QED
-
-Theorem smtfp_word_encode_exponent_bounds:
-  2 <= dimindex (:'e) /\
-  dimindex (:'t) + 2 <= dimindex (:'d) /\
-  dimword (:'e) - 2 + dimindex (:'d) <= dimword (:'c) /\
-  0 < w2n (word_scale : 'c word) /\
-  w2n word_scale <= dimword (:'e) - 2 /\ data <> (0w : 'd word) ==>
-  1 <= w2n (smtfp_word_encode_exponent
-    (format : ('t,'e) smtfp) word_scale data) /\
-  w2n (smtfp_word_encode_exponent format word_scale data) <=
-    dimword (:'e) - 2 /\
-  w2n (smtfp_word_encode_exponent format word_scale data) -
-    w2n word_scale <=
-    dimindex (:'d) - 1 - dimindex (:'t)
-Proof
-  strip_tac >>
-  `w2n data <> 0` by metis_tac [w2n_eq_0] >>
-  `0 < w2n data /\ w2n data < 2 ** dimindex (:'d)` by
-    (conj_tac >- Omega.OMEGA_TAC >>
-     mp_tac (INST_TYPE [alpha |-> ``:'d``] w2n_lt) >>
-     simp [dimword_def]) >>
-  `1 <= dimword (:'e) - 2` by
-    metis_tac [smtfp_word_encode_maximum_positive] >>
-  `w2n (smtfp_word_encode_exponent
-      (format : ('t,'e) smtfp) word_scale data) =
-   smtfp_circuit_encoded_exponent (dimword (:'e) - 2)
-     (dimindex (:'t)) (w2n word_scale) (w2n data)` by
-    (irule smtfp_word_encode_exponent_exact >> simp []) >>
-  mp_tac (Q.INST
-    [`(maximum_exponent : num)` |-> `dimword (:'e) - 2`,
-     `(fraction_width : num)` |-> `dimindex (:'t)`,
-     `scale` |-> `w2n (word_scale : 'c word)`,
-     `(magnitude : num)` |-> `w2n (data : 'd word)`]
-    smtfp_circuit_effective_encoded) >> impl_tac >- simp [] >> strip_tac >>
-  asm_rewrite_tac [] >>
-  simp_tac pure_ss [smtfp_circuit_encoded_exponent_def,
-    smtfp_circuit_wanted_exponent_def] >>
-  MATCH_MP_TAC smtfp_word_encode_shift_bound >> simp []
 QED
 
 Theorem smtfp_word_encode_storage_bounds[local]:
@@ -958,5 +919,3 @@ Proof
   simp [smtfp_word_encode_fields_def,smtfp_word_encode_qrd_def,
         smtfp_word_round_def,smtfp_word_round_up_def]
 QED
-
-val _ = export_theory ();

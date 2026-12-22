@@ -106,15 +106,6 @@ in
       {theory = theory, kind = kind, name = name, source = source,
        attributes = attributes, declarations = declarations}) entries
 
-  fun symbol_source_name Official = "SMT-LIB 2.7"
-    | symbol_source_name (Extension solver) = solver ^ " extension"
-
-  fun is_official_metadata ({source = Official, ...}: symbol_metadata) = true
-    | is_official_metadata _ = false
-
-  fun is_extension_metadata ({source = Extension _, ...}: symbol_metadata) = true
-    | is_extension_metadata _ = false
-
   val left_assoc_attributes = mk_attributes {
     overloaded = false,
     indexed = false,
@@ -1041,6 +1032,11 @@ in
          " (RegLan String) (RegLan String) (RegLan String))"]
         (K_zero_two (fn (x, y) => smtstring_app hol_name [x, y]))
 
+    (* In combined dictionaries the Z3 versions also have Seq ranks. *)
+    fun str_replacement name (s, pattern, replacement) =
+      smtstring_app name [s, pattern, replacement]
+      handle error as Feedback.HOL_ERR _ => raise ParseDecline error
+
     val tmentries = [
       official_entry "str.++" left_assoc_attributes
         ["(str.++ String String String :left-assoc)"]
@@ -1073,8 +1069,7 @@ in
           smtstring_app "smtstr_replace" [s, src, dst])),
       official_entry "str.replace_all" no_attributes
         ["(str.replace_all String String String String)"]
-        (K_zero_three (fn (s, src, dst) =>
-          smtstring_app "smtstr_replace_all" [s, src, dst])),
+        (K_zero_three (str_replacement "smtstr_replace_all")),
       official_entry "str.is_digit" no_attributes ["(str.is_digit String Bool)"]
         (K_zero_one (fn s => smtstring_app "smtstr_is_digit" [s])),
       official_entry "str.to_code" no_attributes ["(str.to_code String Int)"]
@@ -1094,12 +1089,10 @@ in
         (K_zero_two (fn (s, re) => smtstring_app "smt_in_re" [s, re])),
       official_entry "str.replace_re" no_attributes
         ["(str.replace_re String (RegLan String) String String)"]
-        (K_zero_three (fn (s, re, dst) =>
-          smtstring_app "smtstr_replace_re" [s, re, dst])),
+        (K_zero_three (str_replacement "smtstr_replace_re")),
       official_entry "str.replace_re_all" no_attributes
         ["(str.replace_re_all String (RegLan String) String String)"]
-        (K_zero_three (fn (s, re, dst) =>
-          smtstring_app "smtstr_replace_re_all" [s, re, dst])),
+        (K_zero_three (str_replacement "smtstr_replace_re_all")),
       official_entry "char" (indexed_attributes ["H"])
         ["((_ char H) String)"]
         (K_one_zero
@@ -1209,10 +1202,10 @@ in
        below, whose result is known to be Unicode despite HOL representing
        both Unicode and Int as [num]. *)
     fun is_z3_string_nth tm =
-      Lib.can (HolKernel.find_term (fn subterm =>
+      SmtResource.exists_subterm (fn subterm =>
         Term.is_const subterm andalso
         let val {Thy, Name, ...} = Term.dest_thy_const subterm
-        in Thy = "smtstringz3" andalso Name = "seq_nth_i" end)) tm
+        in Thy = "smtstringz3" andalso Name = "seq_nth_i" end) tm
 
     fun mk_seq_unit x =
       if is_z3_string_nth x then smtstring_app "smtstr_char" [x]
@@ -1374,7 +1367,36 @@ in
     fun z3_term name attrs decl parse =
       extension_entry "Z3" name attrs decl parse
 
+    fun regex_sort ty =
+      if ty = UnicodeStrings.string_ty then reglan_ty
+      else if listSyntax.is_list_type ty then
+        Type.mk_thy_type {Thy = "HolSmt", Tyop = "smtseq_reglan",
+          Args = [listSyntax.dest_list_type ty]}
+      else decline "RegEx" "expected a Seq or String sort"
+
+    fun app name args =
+      Seq_Extensions.holsmt_app name args
+      handle Feedback.HOL_ERR _ =>
+        decline name "incompatible sequence or callback types"
+
+    fun last_indexof (sequence, needle) =
+      let
+        fun elements term =
+          if Seq_Extensions.is_string term then
+            smtstring_app "smtstr_rep" [term]
+          else term
+      in
+        app "smt_seq_last_indexof" [elements sequence, elements needle]
+      end
+
+    val foldli = K_zero_list (fn args =>
+      case args of
+        [f, i, a, s] => app "smt_seq_foldli" [f, i, a, s]
+      | _ => decline "seq.foldli" "expected four arguments")
+
     val tyentries = [
+      z3_term "RegEx" (parametric_attributes ["Sequence"])
+        ["(RegEx (Seq A))"] (K_zero_one regex_sort),
       z3_term "Unicode" no_attributes ["(Unicode 0)"]
         (K_zero_zero numSyntax.num)
     ]
@@ -1393,7 +1415,39 @@ in
         (K_zero_three listSyntax.mk_foldl),
       z3_term "seq.fold_left" no_attributes
         ["(seq.fold_left (-> B A B) B (Seq A) B)"]
-        (K_zero_three listSyntax.mk_foldl)
+        (K_zero_three listSyntax.mk_foldl),
+      z3_term "seq.mapi" no_attributes
+        ["(seq.mapi (-> Int A B) Int (Seq A) (Seq B))"]
+        (K_zero_three (fn (f, i, s) => app "smt_seq_mapi" [f, i, s])),
+      z3_term "seq.foldli" no_attributes
+        ["(seq.foldli (-> Int B A B) Int B (Seq A) B)"]
+        foldli,
+      z3_term "seq.fold_lefti" no_attributes
+        ["(seq.fold_lefti (-> Int B A B) Int B (Seq A) B)"]
+        foldli,
+      z3_term "seq.last_indexof" no_attributes
+        ["(seq.last_indexof (Seq A) (Seq A) Int)"]
+        (K_zero_two last_indexof),
+      z3_term "seq.to.re" no_attributes
+        ["(seq.to.re (Seq A) (RegEx (Seq A)))"]
+        (K_zero_one (Seq_Extensions.string_or_seq_one "reglan_to_re"
+          (fn s => app "smt_seq_to_re" [s]))),
+      z3_term "seq.in.re" no_attributes
+        ["(seq.in.re (Seq A) (RegEx (Seq A)) Bool)"]
+        (K_zero_two (Seq_Extensions.string_or_seq_two "smt_in_re"
+          (fn (s, r) => app "smt_seq_in_re" [s, r]))),
+      (* The UnicodeStrings callbacks already handle the String ranks.
+         Keep the extension overloads specific to sequences. *)
+      z3_term "str.replace_all" no_attributes
+        ["(str.replace_all (Seq A) (Seq A) (Seq A) (Seq A))"]
+        (K_zero_three (fn (s, t, u) =>
+          app "smt_seq_z3_replace_all" [s, t, u])),
+      z3_term "str.replace_re" no_attributes
+        ["(str.replace_re (Seq A) (RegEx (Seq A)) (Seq A) (Seq A))"]
+        (K_zero_three (fn (s, r, u) => app "smt_seq_replace_re" [s, r, u])),
+      z3_term "str.replace_re_all" no_attributes
+        ["(str.replace_re_all (Seq A) (RegEx (Seq A)) (Seq A) (Seq A))"]
+        (K_zero_three (fn (s, r, u) => app "smt_seq_replace_re_all" [s, r, u]))
     ]
 
     val tydict = dictionary_of_entries tyentries
@@ -1456,7 +1510,7 @@ in
         strip tm ([], tm)
       end
 
-    fun mk_set_comprehension (predicate, value) =
+    fun mk_set_comprehension allow_infinite (predicate, value) =
       let
         val (predicate_vars, predicate_body) = strip_abs predicate
         val (value_vars, value_body) = strip_abs value
@@ -1470,7 +1524,10 @@ in
           (Term.mk_var ("set_comprehension_x", Term.type_of value_body))
         fun finite_guard var =
           let val ty = Term.type_of var in
-            if pred_setSyntax.is_set_type ty then SOME (pred_setSyntax.mk_finite var)
+            if pred_setSyntax.is_set_type ty andalso
+               (not allow_infinite orelse
+                Library.finite_element_type (pred_setSyntax.eltype var))
+            then SOME (pred_setSyntax.mk_finite var)
             else if bagSyntax.is_bag_ty ty then
               SOME (Term.mk_comb
                 (Term.mk_thy_const {Thy = "bag", Name = "FINITE_BAG",
@@ -1561,8 +1618,11 @@ in
         (K_zero_one mk_set_is_singleton),
       cvc_term "set.comprehension" no_attributes
         ["(set.comprehension ((x A)) Bool A (Set A))"]
-        (K_zero_two mk_set_comprehension)
+        (K_zero_two (mk_set_comprehension false))
     ]
+
+    fun script_comprehension dict =
+      K_zero_two (mk_set_comprehension true) dict
 
     val tydict = dictionary_of_entries tyentries
     val tmdict = dictionary_of_entries tmentries
@@ -1632,9 +1692,16 @@ in
       let
         val z = Term.variant (Term.all_varsl [x, n])
           (Term.mk_var ("bag_literal_x", Term.type_of x))
-        val count = boolSyntax.mk_cond
-          (intSyntax.mk_leq (intSyntax.zero_tm, n), intSyntax.mk_Num n,
-           numSyntax.zero_tm)
+        (* A literal multiplicity is clamped here, so that the bag keeps
+           its numeral shape through num-to-int preprocessing. *)
+        val count =
+          if intSyntax.is_int_literal n then
+            numSyntax.mk_numeral (Arbint.toNat (Arbint.max
+              (Arbint.zero, intSyntax.int_of_term n)))
+          else
+            boolSyntax.mk_cond
+              (intSyntax.mk_leq (intSyntax.zero_tm, n), intSyntax.mk_Num n,
+               numSyntax.zero_tm)
       in
         Term.mk_abs (z, boolSyntax.mk_cond
           (boolSyntax.mk_eq (z, x), count, numSyntax.zero_tm))

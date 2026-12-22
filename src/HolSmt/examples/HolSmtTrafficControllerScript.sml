@@ -50,5 +50,3 @@ Theorem controller_invariant_cvc5:
 Proof
   PURE_REWRITE_TAC [controller_invariant_def, traffic_step_def] >> CVC_TAC
 QED
-
-val _ = export_theory ();

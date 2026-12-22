@@ -6,7 +6,6 @@ sig
   val procedures : (Term.term -> unit) ->
     {equality: Conv.conv, normalise: Conv.conv,
      closed_equality: Conv.conv}
-  val conversion : (Term.term -> unit) -> Conv.conv
 end =
 struct
 
@@ -497,7 +496,5 @@ in
   {equality=protect main,normalise=protect normalise,
    closed_equality=protect closed_equality}
 end
-
-fun conversion check = #equality (procedures check)
 
 end

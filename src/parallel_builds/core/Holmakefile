@@ -67,6 +67,7 @@ EXDIRS = algebra/aat algebra/elliptic \
 QUOTDIRS = examples examples/lambda examples/sigma choice
 
 SRCTESTDIRS = \
+  HolSmt/tests \
   integer/testing \
   string/theorytesting \
   TeX/theory_tests TeX/theory_tests/proj1paper \

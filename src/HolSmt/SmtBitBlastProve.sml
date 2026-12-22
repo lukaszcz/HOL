@@ -3,13 +3,8 @@ structure SmtBitBlastProve :> SmtBitBlastProve =
 struct
 open HolKernel;
 exception Terminal of exn;
-fun protect worker input = worker input
-  handle error as Feedback.HOL_ERR detail =>
-    if SmtResource.is_resource_gate detail then raise Terminal error
-    else raise error;
 type context = {convert:Conv.conv,atomic:Conv.conv,boolean:Conv.conv,
-  prove:Conv.conv,
-  stats:unit -> {hits:int,misses:int,evictions:int,retained_dag_nodes:int}};
+  prove:Conv.conv};
 fun build bit_override prover_override : context =
  let
 datatype result = Taut of thm | NotTaut | Unknown;
@@ -17,23 +12,9 @@ fun boolean_eligible source =
  let
   fun boolean term =
     if Term.is_var term then Term.type_of term=Type.bool
-    else if Term.term_eq term boolSyntax.T orelse
-      Term.term_eq term boolSyntax.F then true
-    else if boolSyntax.is_neg term then boolean (boolSyntax.dest_neg term)
-    else if boolSyntax.is_cond term then
-      let val (a,b,c)=boolSyntax.dest_cond term
-      in boolean a andalso boolean b andalso boolean c end
-    else
-      let val pair=if boolSyntax.is_conj term then
-              SOME (boolSyntax.dest_conj term)
-            else if boolSyntax.is_disj term then
-              SOME (boolSyntax.dest_disj term)
-            else if boolSyntax.is_imp term then
-              SOME (boolSyntax.dest_imp term)
-            else if boolSyntax.is_eq term then
-              SOME (boolSyntax.dest_eq term) else NONE
-      in case pair of NONE=>false | SOME (a,b)=>
-           boolean a andalso boolean b end
+    else case SmtSkeletonProve.skeleton_children term of
+        NONE => false
+      | SOME children => List.all boolean children
  in SmtResource.term_nodes_up_to 8193 source<=8192 andalso boolean source end;
 fun prove source =
  if not (boolean_eligible source) then Unknown else
@@ -55,9 +36,6 @@ fun with_fallback worker source =
  | NotTaut=>raise Feedback.mk_HOL_ERR "blastLib" "SAT_CONV" "";
 val entries=ref ([] : ((int * int) * thm * int) list);
 val retained=ref 0;
-val cache_hits=ref 0;
-val cache_misses=ref 0;
-val cache_evictions=ref 0;
 val signature_witness=ref (SmtSkeletonProve.cache_signature ());
 val index=ref (SmtSkeletonProve.new_cache_index
  SmtResource.max_bv_replay_term_nodes);
@@ -94,13 +72,11 @@ fun cached_conversion kind allowed worker source =
       else find wanted (skipped+1) rest
   val cached=case key of NONE=>NONE | SOME id=>find id 0 current
  in case cached of SOME theorem=>
-    (cache_hits:= !cache_hits+1;
-     SmtSkeletonProve.nodewise_exact_left source theorem)
+    SmtSkeletonProve.nodewise_exact_left source theorem
   | NONE=>
     let
      val witness=SmtSkeletonProve.cache_signature ()
      val theorem=worker source
-     val _=cache_misses:= !cache_misses+1
      val _=assert null (Thm.hyp theorem)
      val _=Library.check_oracle_tags "SmtBitBlastProve" "bit" theorem
      val theorem=SmtSkeletonProve.nodewise_exact_left source theorem
@@ -108,8 +84,7 @@ fun cached_conversion kind allowed worker source =
      fun fit [] nodes=([],nodes)
        | fit (older as (_,_,old_cost)::rest) nodes =
          if nodes+cost<=8192 then (older,nodes)
-         else (cache_evictions:= !cache_evictions+1;
-               fit rest (nodes-old_cost))
+         else fit rest (nodes-old_cost)
      val _=refresh ()
      val _=case key of NONE=>() | SOME id=>
       if cost>8192 orelse
@@ -168,12 +143,12 @@ fun exact_rewrite laws source =
         then raise Terminal error
         else (complete:=false;NONE)) inputs
    fun rewrite laws input =
-    if !complete then protect (exact_rewrite laws) input
-    else protect (Conv.QCONV (Rewrite.ONCE_REWRITE_CONV laws)) input
+    if !complete then exact_rewrite laws input
+    else Conv.QCONV (Rewrite.ONCE_REWRITE_CONV laws) input
   in blastLib.BBLAST_CONV_WITH_STAGES
     {word_simp=WordCancelLiteral.WORD_SIMP_CONV,bit_blast=bit,rewrite=rewrite,
      prover=fn worker=>if boolean then
-       protect (prover_override (with_fallback worker))
+       prover_override (with_fallback worker)
        else fn _=>raise Conv.UNCHANGED}
     source
   end handle Terminal error=>raise error
@@ -181,15 +156,10 @@ fun exact_rewrite laws source =
  in {prove=blastLib.BBLAST_PROVE_WITH_CONVERSION convert,
      convert=convert,atomic=(fn source=>cached_conversion 1
        (bit_eligible source) (convert_with false) source),
-     boolean=with_fallback SmtSkeletonProve.checked_sat_prove,stats=fn ()=>
-       {hits= !cache_hits,misses= !cache_misses,evictions= !cache_evictions,
-        retained_dag_nodes= !retained}} end;
-fun new_context () = build Lib.I Lib.I;
+     boolean=with_fallback SmtSkeletonProve.checked_sat_prove} end;
 fun new_context_with_bit_conversion bit = build bit Lib.I;
-fun new_context_with_for_test {bit,boolean} = build bit boolean;
 fun convert (context:context) = #convert context;
 fun convert_atomic (context:context) = #atomic context;
 fun prove_boolean (context:context) = #boolean context;
 fun prove (context:context) = #prove context;
-fun stats_for_test (context:context) = #stats context ();
 end;

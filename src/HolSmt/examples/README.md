@@ -6,10 +6,17 @@ built independently.
 
 ## Prerequisites
 
-Install an official supported Z3 4.x release and set
-`$HOL4_Z3_EXECUTABLE` to its path. Install an official supported cvc5 release
-as well to build the cvc5 example. HolSmt checks
-`$HOL4_CVC_EXECUTABLE`, then `$CVC5`, then looks for `cvc5` on `$PATH`.
+Install an official supported Z3 4.x release, and an official supported cvc5
+release as well to build the examples that use cvc5.  If `z3` and `cvc5` are on
+`$PATH`, no further configuration is needed.  HolSmt looks for each solver in
+this order:
+
+  - Z3: `$HOL4_Z3_EXECUTABLE`, then `$Z3`, then `z3` on `$PATH`
+  - cvc5: `$HOL4_CVC_EXECUTABLE`, then `$CVC5`, then `cvc5` on `$PATH`
+
+An empty primary variable disables its solver.  If the primary variable is
+unset, HolSmt skips an empty legacy variable and looks on `$PATH`.
+
 The exact tested solver versions and feature coverage are documented in the
 parent [`README`](../README).
 
@@ -25,7 +32,8 @@ To build one example while experimenting, name its theory:
 Holmake HolSmtArithmeticTheory
 ```
 
-For example, a shell session using explicit solver paths might start with:
+To use solvers that are not on `$PATH`, or to select a particular version, set
+the paths explicitly:
 
 ```sh
 export HOL4_Z3_EXECUTABLE=/path/to/z3
@@ -44,8 +52,8 @@ Holmake
 | `HolSmtDataScript.sml` | User datatypes, records, options, and case expressions |
 | `HolSmtCollectionsScript.sml` | Lists/sequences and sets |
 | `HolSmtWordsScript.sml` | Fixed-width bit-vector operations |
-| `HolSmtStringsScript.sml` | Native SMT Unicode strings and regular languages |
-| `HolSmtFloatingPointScript.sml` | Native SMT floating-point terms |
+| `HolSmtStringsScript.sml` | HOL strings and SMT regular languages |
+| `HolSmtFloatingPointScript.sml` | HOL float comparisons and SMT floating-point terms |
 | `HolSmtCvc5Script.sml` | Checked cvc5 tactics, bags, floating point, and `CVC_PROVE` |
 
 The files above tour the supported theories one feature at a time.  The
@@ -59,6 +67,7 @@ discharge them with the checked tactics:
 | `HolSmtArraySwapScript.sml` | Array reasoning: swapping the same two entries twice restores the original array |
 | `HolSmtBitTricksScript.sml` | Bit-level programming tricks over `word32`: the XOR swap and an alignment round trip |
 | `HolSmtWordMidpointScript.sml` | Hacker's Delight midpoint and average identities over `word32`, plus the carry decomposition of `word8` addition |
+| `HolSmtSterbenzScript.sml` | Exact subtraction across all five SMT rounding modes, checked by Z3 and cvc5 |
 | `HolSmtVerificationScript.sml` | Verifier-style proof obligations: binary-search midpoint bounds, a clamp routine, and array swap via the theory of arrays |
 | `HolSmtStringSanitizerScript.sml` | Quote-free string sanitization and concatenation, checked with Z3 and cvc5 |
 | `HolSmtRegexValidationScript.sml` | Natural `[0-9]{2}` validation, with checked Z3/cvc5 arithmetic rows and a reusable HOL regex reduction |

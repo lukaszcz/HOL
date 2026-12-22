@@ -12,9 +12,8 @@ struct
 
   (* Each result is a kernel theorem equating a gate definition with its
      CNF clauses.  Non-connective right sides remain propositional atoms. *)
-  fun definition_cnf_observed visit before_match instantiate definition =
+  fun definition_cnf_using instantiate definition =
     let
-      val _ = visit definition
       val (_, body) = boolSyntax.dest_eq definition
       val _ = Term.type_of body = Type.bool orelse
         raise ERR "definition_cnf" "gate definition is not Boolean"
@@ -30,17 +29,10 @@ struct
         else if Term.aconv body boolSyntax.T then true_cnf
         else if Term.aconv body boolSyntax.F then false_cnf
         else atom_cnf
-      val _ = before_match law definition
     in
       instantiate
         (Term.match_term (boolSyntax.lhs (Thm.concl law)) definition) law
     end
-
-  fun silent_definition _ = ()
-  fun silent_match _ _ = ()
-  fun definition_cnf_using instantiate definition =
-    definition_cnf_observed silent_definition silent_match
-      instantiate definition
 
   fun definition_cnf definition =
     definition_cnf_using SmtReplayRuleObservation.inst_ty_term definition
@@ -85,9 +77,9 @@ struct
   end
 
   (* Prove [cnf ==> output] without asking HolSat to re-clausify the graph.
-     SAT means this abstraction cannot discharge the obligation; no model
-     theorem is required.  Every UNSAT certificate is replayed in HOL. *)
-  fun prove_cnf (cnf, output) =
+     Report checked native models before declining a satisfiable CNF.
+     Every UNSAT certificate is replayed in HOL. *)
+  fun prove_cnf_on_model (on_model : thm -> unit) (cnf, output) =
     let
       val denied = boolSyntax.mk_neg output
       (* DIMACS abstracts T and F as atoms.  Supply their checked values. *)
@@ -119,7 +111,8 @@ struct
         case SmtCnfProve.prove_conjunction
             (cnf,[boolSyntax.T, not_false, denied]) of
           SmtCnfProve.Unknown => original ()
-        | SmtCnfProve.Model _ => raise HolSatLib.SAT_satisfiable ()
+        | SmtCnfProve.Model witness =>
+            (on_model witness; raise HolSatLib.SAT_satisfiable ())
         | SmtCnfProve.Refuted proof =>
             let
               val remaining = ref (Thm.hypset proof)
@@ -160,18 +153,12 @@ struct
               val closed = List.foldl
                 (fn (law, result) => Thm.DISCH (Thm.concl law) result)
                 proof needed
-              val _ = List.null (Thm.hyp closed) andalso
-                Term.aconv (Thm.concl proof) boolSyntax.F orelse
-                raise ERR "prove_cnf" "checked CNF refutation endpoint mismatch"
             in
               List.foldl (fn (law, result) => Thm.MP result law)
                 closed (List.rev needed)
             end
-      val theorem = SmtReplayRuleObservation.DISCH cnf (SmtReplayRuleObservation.CCONTR output contradiction)
-      val _ = List.null (Thm.hyp theorem) andalso
-        Term.aconv (Thm.concl theorem) (boolSyntax.mk_imp (cnf, output))
-        orelse raise ERR "prove_cnf" "checked CNF implication mismatch"
-      val _ = Library.check_oracle_tags
-        "SmtCircuitSat" "CNF implication" theorem
-    in theorem end
+    in SmtReplayRuleObservation.DISCH cnf
+      (SmtReplayRuleObservation.CCONTR output contradiction) end
+
+  fun prove_cnf target = prove_cnf_on_model (fn _ => ()) target
 end

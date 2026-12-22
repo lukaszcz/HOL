@@ -18,7 +18,7 @@ struct
         let
           (* The pure fold has no callback or native mutation. Pay each
              byte's six metadata operations together, before traversing it.
-             IntInf prevents machine overflow; Work admits before narrowing. *)
+             IntInf prevents machine overflow. *)
           val _ = observe 3
           val _ = observe (6*IntInf.fromInt (String.size name))
         in CharVector.foldl
@@ -74,11 +74,8 @@ struct
      without constructing observer calls at every metadata instruction.
      Keep the paid programme above literal: its debits and first refusals
      are part of the resource contract. Neither route establishes equality. *)
-  fun pointer_bucket depth modulus root =
+  fun pointer_code depth root =
     let
-      val _ = if modulus > 0 then () else
-        raise Feedback.mk_HOL_ERR "SmtReplayImport" "pointer_bucket"
-          "nonpositive bucket count"
       fun head term =
         if Term.is_var term then
           CharVector.foldl
@@ -118,30 +115,79 @@ struct
                 fun mix code = Word.+ (prefix,Word.* (0w17,code))
               in (mix left,mix right) end
       val (left,right) = samples (Int.max (0,depth)) root
-      val hash = Word.+ (Word.* (0w37,left),right)
-    in Word.toInt (Word.mod (hash,Word.fromInt modulus)) end
+    in Word.+ (Word.* (0w37,left),right) end
+  fun pointer_bucket depth modulus root =
+    if modulus > 0 then
+      Word.toInt (Word.mod (pointer_code depth root,Word.fromInt modulus))
+    else
+      raise Feedback.mk_HOL_ERR "SmtReplayImport" "pointer_bucket"
+        "nonpositive bucket count"
+
+  datatype traversal = Dag | Tree
+  datatype free_variable_query = Collect
+    | CollectShared of (traversal -> Term.term * Term.term HOLset.set ->
+        Term.term HOLset.set)
+    | Witness of {dag : Term.term list ref, tree : Term.term list ref}
+  exception ExposedFreeVariable
+
+  fun binder_cache new_entry =
+    let
+      fun compare (left, right) = if Portable.pointer_eq (left, right)
+        then EQUAL else Term.compare (left, right)
+      val known = ref (Redblackmap.mkDict compare)
+      fun collect binder = case Redblackmap.peek (!known, binder) of
+          SOME entry => entry
+        | NONE =>
+            let val entry = new_entry (Term.FVL [binder] Term.empty_tmset)
+            in known := Redblackmap.insert (!known, binder, entry); entry end
+    in collect end
+
+  (* Either traversal can supply the answer. Share the kernel result while
+     adding it once to each traversal's own accumulator. *)
+  fun new_binder_union () =
+    let
+      val inspect = binder_cache (fn variables =>
+        {variables = variables, dag = ref false, tree = ref false})
+      fun add traversal (term, free) =
+        let
+          val {variables, dag, tree} = inspect term
+          val added = case traversal of Dag => dag | Tree => tree
+        in
+          if !added then free
+          else (added := true; HOLset.union (free, variables))
+        end
+    in add end
 
   (* Application sharing is context independent. Leave binders to the
      kernel's free-variable traversal rather than opening them with names.
      Advance an ordinary traversal at each cache comparison so collisions
      cannot make the identity cache slower than that traversal. *)
-  fun FVL_dag roots initial =
+  fun free_variables query roots initial =
     let
-      exception TreeComplete of Term.term HOLset.set
+      exception TreeComplete
+      fun variable (term, free) = case query of
+          Witness _ => raise ExposedFreeVariable
+        | _ => HOLset.add (free, term)
+      fun abstraction traversal (term, free) = case query of
+          Collect => Term.FVL [term] free
+        | CollectShared add => add traversal (term, free)
+        | Witness {dag, tree} =>
+            let val binders = case traversal of Dag => dag | Tree => tree
+            in binders := term :: !binders; free end
       val tree_pending = ref roots
       val tree_free = ref initial
       fun tree_step () = case !tree_pending of
-          [] => raise TreeComplete (!tree_free)
+          [] => raise TreeComplete
         | term :: rest =>
             if Term.is_var term then
               (tree_pending := rest;
-               tree_free := HOLset.add (!tree_free, term))
+               tree_free := variable (term, !tree_free))
             else if Term.is_comb term then
               let val (operator, operand) = Term.dest_comb term
               in tree_pending := operator :: operand :: rest end
             else (tree_pending := rest;
               if Term.is_abs term then
-                tree_free := Term.FVL [term] (!tree_free) else ())
+                tree_free := abstraction Tree (term, !tree_free) else ())
       val bucket_count = 4093
       (* Keep short traversals allocation-light. Use the same slot and
          newest-first bucket order before and after allocating the array. *)
@@ -174,14 +220,39 @@ struct
         end
       fun walk [] free = free
         | walk (term :: rest) free =
-            if Term.is_var term then walk rest (HOLset.add (free, term))
+            if Term.is_var term then walk rest (variable (term, free))
             else if Term.is_comb term then
               if seen term then walk rest free
               else let val (operator, operand) = Term.dest_comb term
                    in walk (operator :: operand :: rest) free end
-            else if Term.is_abs term then walk rest (Term.FVL [term] free)
+            else if Term.is_abs term then
+              walk rest (abstraction Dag (term, free))
             else walk rest free
-    in walk roots initial handle TreeComplete free => free end
+    in
+      walk roots initial handle TreeComplete =>
+        (case query of Witness {dag, tree} => dag := !tree | _ => ();
+         !tree_free)
+    end
+
+  val FVL_dag = free_variables Collect
+
+  fun free_variables_dag root = free_variables
+    (CollectShared (new_binder_union ())) [root] Term.empty_tmset
+
+  (* An exposed variable is already a witness. Defer the kernel's binder
+     walk until the application traversal finds no such variable. *)
+  fun has_free_variables_dag root =
+    let
+      val binders = ref []
+      val query = Witness {dag = binders, tree = ref []}
+      fun any_binder binders =
+        let val collect = binder_cache Lib.I
+        in List.exists (not o HOLset.isEmpty o collect) binders end
+    in
+      (ignore (free_variables query [root] Term.empty_tmset);
+       any_binder (!binders))
+      handle ExposedFreeVariable => true
+    end
 
   (* Stock standard dest_abs rebuilds its body. Beta on an atomic argument
      exposes the same syntax lazily, including when the input is a closure.
@@ -272,112 +343,5 @@ struct
       {check_type,observe,limit} root =
     bounded_size_observed_program (check_type o Term.type_of)
       observe false (fn () => ()) limit root
-  val bounded_binder_size = bounded_size true
-  fun bounded_binder_size_with_type_check_observed
-      {check_type,observe,limit} root =
-    bounded_size_observed_program (check_type o Term.type_of)
-      observe true (fn () => ()) limit root
-  datatype raw_bound = RawBound of
-    {original:Term.term,raw_upper:IntInf.int,inc_upper:IntInf.int,
-     epoch:int,symbols:int}
-  fun bounded_raw_size_bound_program observed {limit,observe} original =
-    let val epoch = Type.type_epoch ()
-        val symbols = Term.term_epoch ()
-        fun valid () =
-          if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then
-            ()
-          else raise Feedback.mk_HOL_ERR "SmtReplayImport" "raw_bound"
-            "Type or Term epoch changed"
-        fun note () = (valid ();observe ();valid ())
-        val _ = note ()
-        val binders = ref 0
-        fun binder_seen () =
-          (note ();binders := !binders+1)
-        fun visit_seen () = if observed then note () else ()
-    in case bounded_size_observed_program (fn _ => ()) visit_seen false
-        binder_seen limit original of
-        NONE => NONE
-      | SOME count =>
-          let val _ = note ()
-              val raw = IntInf.fromInt count
-              val inclusive = raw+IntInf.fromInt (!binders)
-              val _ = note ()
-          in SOME (RawBound {original=original,
-            raw_upper=raw,inc_upper=inclusive,
-            epoch=epoch,symbols=symbols}) end
-    end
-  fun bounded_raw_size_with_bound request original =
-    bounded_raw_size_bound_program false request original
-  (* Same bounded native visitor and sealed result; additionally observes
-     every actual App/leaf visit and exposed worklist operation. *)
-  fun bounded_raw_size_with_bound_observed request original =
-    bounded_raw_size_bound_program true request original
-  fun raw_bound_data (RawBound
-      {original,raw_upper,inc_upper,epoch,symbols}) expected =
-    if not (Portable.pointer_eq (original,expected)) then
-      raise Feedback.mk_HOL_ERR "SmtReplayImport" "raw_bound"
-        "different actual native pointer"
-    else if Type.type_epoch ()=epoch andalso Term.term_epoch ()=symbols then
-      {raw_upper=raw_upper,inc_upper=inc_upper}
-    else raise Feedback.mk_HOL_ERR "SmtReplayImport" "raw_bound"
-      "Type or Term epoch changed"
-  fun raw_bound_subterm (saved as RawBound
-      {original,raw_upper,inc_upper,epoch,symbols}) {target,observe} =
-    let
-      val _ = ignore (raw_bound_data saved original)
-      fun step () =
-        (ignore (raw_bound_data saved original);observe ();
-         ignore (raw_bound_data saved original))
-      fun visit [] = (step ();NONE)
-        | visit (current::rest) =
-          (step ();
-           if Portable.pointer_eq (current,target) then
-             (step ();SOME (RawBound {original=target,
-               raw_upper=raw_upper,inc_upper=inc_upper,
-               epoch=epoch,symbols=symbols}))
-           else (step ();
-             if Term.is_comb current then
-               let val _ = step ()
-                   val (left,right) = Term.dest_comb current
-                   val _ = step () val _ = step ()
-               in visit (left::right::rest) end
-             else visit rest))
-    in visit [original] end
-  val recipe_policy_int_limit = SmtReplayResourcePolicy.to_int_limit
-  (* Same unfolded public-constructor metric, with exact IntInf result.
-     Keep opening lazy so a finite ceiling rejects before expanding an
-     unadmitted body. Neither marker identity nor this count grants FV or
-     Source authority. *)
-  fun exact_size_program open_body binder_slot limit root =
-    if not (SmtReplayResourcePolicy.allows limit 0) then NONE
-    else
-      let
-        fun walk ([], count) = SOME count
-          | walk (term :: rest, count : IntInf.int) =
-              if not (SmtReplayResourcePolicy.allows limit (count+1)) then NONE
-              else if Term.is_comb term then
-                let val (operator, operand) = Term.dest_comb term in
-                  walk (operator :: operand :: rest, count + 1)
-                end
-              else if Term.is_abs term then
-                if binder_slot andalso
-                    not (SmtReplayResourcePolicy.allows limit (count+2))
-                then NONE
-                else walk (open_body term :: rest,
-                  count + (if binder_slot then 2 else 1))
-              else walk (rest, count + 1)
-      in walk ([root], 0) end
-  val exact_size_with_policy = exact_size_program count_body
-  fun size_with_policy binder_slot limit root =
-    case recipe_policy_int_limit limit of
-        SOME finite => Option.map IntInf.fromInt
-          (bounded_size binder_slot finite root)
-      | NONE => exact_size_with_policy binder_slot limit root
-  (* A genuinely cold binder must retain the lazy bounded visitor.
-     Standard dest_abs rebuilds even a rejected, shared body in full.
-     Completed admissions can supply raw DATA through Graph's observed
-     getter; a miss here still uses the original count-only programme. *)
-  val raw_size_with_policy = size_with_policy false
-  val binder_size_with_policy = size_with_policy true
 
 end

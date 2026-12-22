@@ -64,7 +64,160 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtReplayCanon"
 
   fun new_pointer_table () = SmtPointerTable.new
-    {hint = SmtResource.pointer_bucket, initial = 31, ceiling = 4093}
+    {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
+
+  local
+    val word_add = wordsLib.WORD_ADD_CANON_CONV
+
+    (* Use shared coefficients for at least 1,024 occurrences of one
+       variable when their total fits the concrete word width. *)
+    fun no_wrap_depth root =
+      let
+        fun descend depth term =
+          if wordsSyntax.is_word_add term then
+            let val (left,right) = wordsSyntax.dest_word_add term in
+              if Portable.pointer_eq (left,right) then descend (depth+1) right
+              else NONE
+            end
+          else
+            if depth >= 10 andalso Term.is_var term then
+              let val width = fcpSyntax.dest_numeric_type
+                (wordsSyntax.dim_of term)
+              in
+                if Arbnum.> (width,Arbnum.fromInt depth) then SOME depth
+                else NONE
+              end
+            else NONE
+      in
+        descend 0 root handle Feedback.HOL_ERR _ => NONE
+      end
+
+    fun add_congruence source left right =
+      let
+        val operator = Term.rator (Term.rator source)
+        val rebuilt = Thm.MK_COMB
+          (Thm.MK_COMB (Thm.REFL operator,left),right)
+      in
+        Thm.TRANS rebuilt (word_add (boolSyntax.rhs (Thm.concl rebuilt)))
+      end
+
+    fun shared_add term depth =
+      let
+        (* Use the standard reduction on four original occurrences.
+           Subsequent additions combine the checked coefficients. *)
+        fun repeat term depth =
+          if depth <= 2 then word_add term
+          else
+            let
+              val child = #2 (wordsSyntax.dest_word_add term)
+              val proof = repeat child (depth-1)
+            in add_congruence term proof proof end
+        val first = Conv.REWR_CONV wordsTheory.WORD_ADD_ASSOC term
+        val rotated = boolSyntax.rhs (Thm.concl first)
+        val (left,child) = wordsSyntax.dest_word_add rotated
+        val double = #1 (wordsSyntax.dest_word_add left)
+        val proof = repeat child (depth-2)
+        val double_proof = add_congruence double proof proof
+        val left_proof = add_congruence left double_proof proof
+      in Thm.TRANS first (add_congruence rotated left_proof proof) end
+
+    fun contains_shared_add root =
+      let
+        val seen = new_pointer_table ()
+        fun visit term =
+          SmtPointerTable.mark seen term andalso
+          (Option.isSome (no_wrap_depth term) orelse
+           (Term.is_comb term andalso
+            let val (operator,operand) = Term.dest_comb term
+            in visit operator orelse visit operand end))
+      in visit root end
+
+    fun eligible goal =
+      case Lib.total boolSyntax.dest_eq goal of
+          SOME (left,right) =>
+            wordsSyntax.is_word_type (Term.type_of left) andalso
+            (contains_shared_add left orelse contains_shared_add right)
+        | NONE => false
+
+    val stock_add = List.map (#conv o #cd) (List.filter
+      (fn {cd,...} => #name cd = "WORD_ADD_CANON_CONV")
+      (#convs (simpLib.dest_ssfrag wordsLib.WORD_ARITH_ss)))
+
+    fun replay_simpset original =
+      let
+        val {history,limit,excluded} = simpLib.dest_simpset original
+        val pure_fragments =
+          map simpLib.dest_ssfrag (simpLib.ssfrags_of bossLib.pure_ss)
+        val pure_filters = List.mapPartial #filter pure_fragments
+        val pattern_procedures =
+          #dprocs (simpLib.dest_ssfrag patternMatchesLib.PMATCH_SIMP_ss)
+        fun bounded_rewrite (_,thm) =
+          Option.isSome (HOLset.find (fn hyp =>
+            Term.is_comb hyp andalso
+            Term.same_const (Term.rator hyp) boolSyntax.bounded_tm)
+            (Thm.hypset thm))
+        (* Keep simpsets with bounded rewrites or unknown stateful hooks
+           intact when replacing the stock conversion in its original slot. *)
+        fun replayable (simpLib.FRAGMENT {fragment,has_prepared_rules}) =
+              let
+                val {filter,dprocs,rewrs,has_extensions,...} =
+                  simpLib.dest_ssfrag fragment
+              in not has_prepared_rules andalso not has_extensions andalso
+                 (case filter of NONE => true | SOME f =>
+                    List.exists (fn known => Portable.pointer_eq (f,known))
+                      pure_filters) andalso
+                 List.all (fn dp =>
+                   List.exists (fn known => Portable.pointer_eq (dp,known))
+                     pattern_procedures)
+                     dprocs andalso
+                 not (List.exists bounded_rewrite rewrs)
+              end
+          | replayable (simpLib.RULE_EXCLUSIONS removed) =
+              List.all #strict removed
+          | replayable _ = false
+        fun stock ({cd,...}: {thypart : string option, cd : simpLib.convdata}) =
+          #name cd = "WORD_ADD_CANON_CONV" andalso
+          List.exists (fn known => Portable.pointer_eq (#conv cd,known))
+            stock_add
+        fun rewrite {name,key,trace,conv} =
+          {name=name,key=key,trace=trace,conv=fn solver => fn stack => fn term =>
+             case no_wrap_depth term of
+                 NONE => conv solver stack term
+               | SOME depth =>
+                   (Conv.CHANGED_CONV (fn tm => shared_add tm depth) term
+                    handle Feedback.HOL_ERR _ => conv solver stack term)}
+        fun prepare fragment =
+          let
+            val {name,convs,rewrs,ac,filter,dprocs,congs,threaded_congs,
+                 relsimps,...} =
+              simpLib.dest_ssfrag fragment
+          in
+            if List.exists stock convs andalso null congs andalso
+               null threaded_congs andalso null relsimps andalso
+               List.all (not o Option.isSome o #thypart) convs
+            then simpLib.SSFRAG
+              {name=name,rewrs=rewrs,ac=ac,filter=filter,dprocs=dprocs,congs=[],
+               convs=List.map (fn entry => if stock entry
+                 then rewrite (#cd entry) else #cd entry) convs}
+            else fragment
+          end
+        fun replay (simpLib.FRAGMENT {fragment,...},ss) =
+              simpLib.++ (ss,prepare fragment)
+          | replay (simpLib.RULE_EXCLUSIONS removed,ss) =
+              simpLib.remove_simps (map #original removed) ss
+          | replay (_,ss) = ss
+      in
+        if Option.isSome limit orelse not (null excluded) orelse
+           not (List.all replayable history) then original
+        else List.foldl replay simpLib.empty_ss history
+      end
+  in
+    fun smt_rdiv_simp_prove goal =
+      let val ss = bossLib.srw_ss () in
+        simpLib.SIMP_PROVE (if eligible goal then replay_simpset ss else ss)
+          [HolSmtTheory.smt_rdiv_eq_div] goal
+      end
+  end
 
   (* Whether tm applies ediv or emod to two arguments: the trigger of the
      ground-total pass, which reduces children before their parent, so a
@@ -103,7 +256,7 @@ struct
     Option.isSome (SmtReplayImport.bounded_raw_size_with_type_check
         admit_count_type limit term)
     handle Feedback.HOL_ERR holerr =>
-      if SmtResource.is_resource_gate holerr then false
+      if SmtResource.is_limit holerr then false
       else raise Feedback.HOL_ERR holerr
 
   (* Whether [trigger] holds at some subterm of [root], binder bodies
@@ -227,16 +380,27 @@ struct
      there can align two application trees with a whole-term ALPHA. Retain
      physical occurrences and prove each constructor/leaf bridge locally.
      Only opaque or admitted bounded binder islands use the import adapter.
-     Required conversion has no new application-DAG admission allowance. *)
-  fun import_nodewise graph scope allowance binder root =
+     Required conversion has no new application-DAG admission allowance.
+     Also answers whether every physically distinct subterm got a node of
+     its own: nodes are numbered in creation order, so a visit that finds
+     an older node has met a copy of a subterm already seen. *)
+  fun import_nodewise graph scope allowance reuse_atoms binder root =
     let
       val types = new_type_order ()
       val memo = new_pointer_table ()
       val observed = ref 0
+      val newest = ref ~1
+      val distinct = ref true
+      val recent_atoms = Susp.delay new_pointer_table
       fun visit term =
-          case SmtPointerTable.lookup memo term of
+        if not reuse_atoms andalso
+            (Term.is_var term orelse Term.is_const term)
+        then SmtPointerTable.remember (Susp.force recent_atoms)
+          (fn atom => create atom false) term
+        else case SmtPointerTable.lookup memo term of
             SOME source => source
-          | NONE =>
+          | NONE => create term true
+      and create term remember =
               let
                 val _ = case allowance of NONE => ()
                   | SOME maximum =>
@@ -265,9 +429,13 @@ struct
                           then checked_refl term
                         else leaf_equality types term target
                     in {node = node,original = term,bridge = theorem} end
-                val _ = SmtPointerTable.insert memo term source
+                val id = G.node_id (#node source)
+                val _ = if id > !newest then newest := id
+                  else distinct := false
+                val _ = if remember then
+                    SmtPointerTable.insert memo term source else ()
               in source end
-    in visit root end
+    in (visit root,!distinct) end
 
   (* Binder interning is optional here. Keep the opaque fallback when its
      native island cannot be admitted, without opening an unadmitted body.
@@ -277,25 +445,64 @@ struct
     (admit_native operation term;
      G.admit_binder graph scope maximum term)
     handle Feedback.HOL_ERR detail =>
-      if SmtResource.is_resource_gate detail andalso
-          (String.isSubstring operation (Feedback.message_of detail) orelse
-           String.isSubstring "canon-type-work"
-             (Feedback.message_of detail)) then
+      if SmtResource.is_limit detail andalso
+          (Feedback.top_function_of detail = operation orelse
+           Feedback.top_function_of detail = "canon-type-work") then
         (admit_type (Term.type_of term);G.import graph scope 1 term)
       else raise Feedback.HOL_ERR detail
 
   (* Optional sharing retains the old DAG allowance and opaque-binder
      fallback. Exhaustion is still identity, never a new replay refusal. *)
-  fun share_conv root =
+  (* An evicted atom can be counted again. This establishes only an
+     upper bound for this optional conversion's private import. *)
+  fun conservative_admission maximum root =
     let
-      val graph = G.new ()
-      val scope = G.root_scope graph
-      val maximum = SmtResource.max_bv_replay_term_nodes
-      (* Preserve the old metadata-only refusal before any source proof. *)
-      val _ = G.plan_import graph scope maximum root
-      val binder = import_binder_island graph scope maximum
-        "canon-binder-sharing"
-    in #bridge (import_nodewise graph scope (SOME maximum) binder root) end
+      val compounds = new_pointer_table ()
+      val atoms = new_pointer_table ()
+      fun first_atom term =
+        case SmtPointerTable.lookup atoms term of
+          SOME () => false
+        | NONE =>
+            (SmtPointerTable.remember atoms (fn _ => ()) term; true)
+      fun visit [] _ = true
+        | visit (term :: pending) count =
+            if Term.is_comb term then
+              if not (SmtPointerTable.mark compounds term) then
+                visit pending count
+              else if count = maximum then false
+              else
+                let val (operator, operand) = Term.dest_comb term in
+                  visit (operator :: operand :: pending) (count + 1)
+                end
+            else if Term.is_var term orelse Term.is_const term then
+              if first_atom term then
+                count < maximum andalso visit pending (count + 1)
+              else visit pending count
+            else if Term.is_abs term then
+              if SmtPointerTable.mark compounds term then
+                count < maximum andalso visit pending (count + 1)
+              else visit pending count
+            else false
+    in visit [root] 0 end
+
+  fun share_with_limit maximum root =
+    let
+      fun prove reuse_atoms =
+        let
+          val graph = G.new ()
+          val scope = G.root_scope graph
+          val _ = if reuse_atoms then ignore (G.plan_import graph scope
+              maximum root) else ()
+          val binder = import_binder_island graph scope maximum
+            "canon-binder-sharing"
+        in #bridge (#1 (import_nodewise graph scope (SOME maximum)
+          reuse_atoms binder root))
+        end
+    in
+      if conservative_admission maximum root
+      then prove false handle SHARE_LIMIT => prove true
+      else prove true
+    end
     handle SHARE_LIMIT => checked_refl root
       | Feedback.HOL_ERR error =>
           if Feedback.top_structure_of error = "SmtReplayGraph" andalso
@@ -303,6 +510,9 @@ struct
              Feedback.message_of error =
                "application import DAG budget exhausted"
           then checked_refl root else raise Feedback.HOL_ERR error
+
+  fun share_conv root =
+    share_with_limit SmtResource.max_bv_replay_term_nodes root
 
   (* Expose exactly a declaration's constructor shape, not an arbitrary
      depth of the source DAG. Pattern variables are opaque typed holes;
@@ -466,7 +676,7 @@ struct
               in {node = #node imported,original = term,
                   bridge = Thm.TRANS theorem (#bridge imported)} end
           end
-      val source = import_nodewise graph scope NONE binder root
+      val (source,distinct) = import_nodewise graph scope NONE true binder root
       fun schema node =
         if not descend andalso node <> #node source then NONE
         else case propose (G.representative graph node) of NONE => NONE
@@ -476,8 +686,12 @@ struct
         (#node source)
       val changed = !binder_changed orelse
         graph_source converted <> graph_result converted
+      (* An unchanged term that the copy would not share more of is
+         returned as it came: a copy compares with other copies of the
+         same input only as a tree. *)
       val theorem =
-      if graph_source converted = graph_result converted then
+      if not changed andalso distinct then checked_refl root
+      else if graph_source converted = graph_result converted then
         #bridge source
       else
         let
@@ -588,10 +802,20 @@ struct
      deliberately separate from the primary canonicalizer: their broader
      normalization is accepted only when it closes the concrete difference
      between the two sides of the rewrite. *)
-  val z3_cond_polarity_conv = compact_conversion_with_patterns
-    (schema_patterns HolSmtTheory.COND_NEG) true false
-    (fn term => if boolSyntax.is_cond term then
-      SOME (Conv.REWR_CONV HolSmtTheory.COND_NEG) else NONE)
+  (* Z3 4.15.8 can drop an absolute value in the divisor of mod.
+     Match both spellings of negation after orienting the guard, so
+     proofs that retain the absolute value on both sides still agree. *)
+  val z3_cond_polarity_conv =
+    let
+      val sign = HolSmtTheory.smt_emod_cond_neg
+      val laws = [HolSmtTheory.COND_NEG, sign,
+        Rewrite.PURE_ONCE_REWRITE_RULE [integerTheory.INT_NEG_MINUS1] sign]
+      val patterns = List.concat (List.map schema_patterns laws)
+      val convert = Conv.FIRST_CONV (List.map Conv.REWR_CONV laws)
+    in
+      compact_conversion_with_patterns patterns true false
+        (at_law_heads laws convert)
+    end
 
   val relation_dual_schema_conv =
     Conv.FIRST_CONV (List.map Conv.REWR_CONV
@@ -933,13 +1157,13 @@ struct
     then SOME (Thm.EQ_MP (Thm.SYM hyp_conv) assumption_thm)
     else NONE
 
+  val negation_conv =
+    dag_rewrite_conv (Conv.FIRST_CONV (List.map Conv.REWR_CONV
+      [integerTheory.INT_NEG_0, integerTheory.INT_NEGNEG,
+       realTheory.REAL_NEG_0, realTheory.REAL_NEGNEG]))
+
   fun normalize_polynomial conv tm =
-    compose
-      [cpc_term_canon_conv,
-       dag_rewrite_conv (Conv.FIRST_CONV (List.map Conv.REWR_CONV
-         [integerTheory.INT_NEG_0, integerTheory.INT_NEGNEG,
-          realTheory.REAL_NEG_0, realTheory.REAL_NEGNEG])),
-       conv] tm
+    compose [cpc_term_canon_conv, negation_conv, conv] tm
 
   fun normalize_polynomial_function tm =
     let
@@ -992,25 +1216,8 @@ struct
       Thm.TRANS left_norm (Thm.SYM right_norm)
     end
 
-  (* CPC and Z3 use "polynomial normalization" for both expression
-     equalities and equivalent arithmetic atoms (including negated order
-     relations).  Canonicalize aliases once, use the direct polynomial
-     conversion when the target has that shape, and otherwise invoke the
-     common proof-producing arithmetic normalizer.  This is intentionally
-     one general path: its cost and coverage depend on the input polynomial,
-     not on a catalogue of recorded proof shapes. *)
-  fun arith_poly_norm_prove target =
-    let val ty = Term.type_of target in
-    if is_arith_type ty then
-      polynomial_conv ty target
-    else case Lib.total Type.dom_rng ty of
-      SOME (_, range) =>
-        if is_arith_type range then
-          normalize_polynomial_function target
-        else
-          raise ERR "arith_poly_norm_prove"
-            "polynomial function has a non-arithmetic result type"
-    | NONE => let
+  fun prove_polynomial_proposition target =
+    let
       (* CPC's polynomial normalizer treats total real division by a
          demonstrably nonzero denominator as ordinary field division.  The
          simplifier discharges only proved nonzero side conditions (notably
@@ -1030,6 +1237,178 @@ struct
     in
       Thm.EQ_MP (Thm.SYM target_norm) proof
     end
+
+  (* The polynomial skeleton of a proposition: its integer and real sums,
+     products, differences and negations below its connectives, equations
+     and orders.  Other terms are atoms, which polynomial normalization
+     does not open.  The tests read a fixed number of nodes and raise
+     nothing. *)
+  local
+    fun headed operators term =
+      Term.is_const term andalso
+      List.exists (fn operator => Term.same_const operator term) operators
+    fun unary operators term =
+      Term.is_comb term andalso headed operators (Term.rator term)
+    fun binary operators term =
+      Term.is_comb term andalso unary operators (Term.rator term)
+  in
+    fun polynomial term =
+      binary [intSyntax.plus_tm, intSyntax.mult_tm, intSyntax.minus_tm,
+              realSyntax.plus_tm, realSyntax.mult_tm, realSyntax.minus_tm]
+        term orelse
+      unary [intSyntax.negate_tm, realSyntax.negate_tm] term
+    fun proposition term =
+      binary [boolSyntax.equality, boolSyntax.conjunction,
+              boolSyntax.disjunction, boolSyntax.implication,
+              intSyntax.leq_tm, intSyntax.less_tm, intSyntax.geq_tm,
+              intSyntax.greater_tm, realSyntax.leq_tm, realSyntax.less_tm,
+              realSyntax.geq_tm, realSyntax.greater_tm] term orelse
+      unary [boolSyntax.negation] term
+  end
+
+  local
+    fun combine operator operand (NONE, NONE) = NONE
+      | combine _ operand (SOME theorem, NONE) =
+          SOME (Thm.AP_THM theorem operand)
+      | combine operator _ (NONE, SOME theorem) =
+          SOME (Thm.AP_TERM operator theorem)
+      | combine _ _ (SOME left, SOME right) =
+          SOME (Thm.MK_COMB (left, right))
+  in
+    (* |- term = term' by congruence over [normal] of the operands along
+       the application spine of [term], or NONE when [normal] changes
+       none. *)
+    fun operand_congruence normal term =
+      let
+        val (operator, operand) = Term.dest_comb term
+        val spine =
+          if Term.is_comb operator then operand_congruence normal operator
+          else NONE
+      in
+        combine operator operand (spine, normal operand)
+      end
+  end
+
+  (* |- target = target' with each application node of [target] handled
+     through [memo node compute], which returns the node's stored result
+     or stores and returns [compute node].  A node where [skeleton] holds is
+     rebuilt by congruence over its normalized operands and then rewritten
+     by QCONV [conv]; any other gets [other normal node], [normal] being
+     this memoised recursion.  Each node's theorem is restated on the node
+     itself, so that its users compare only their own outer nodes.  NONE
+     when [target] stays unchanged. *)
+  fun shared_form {skeleton, conv, other, memo} target =
+    let
+      (* [theorem] with [term] as its left side, which congruence rebuilt
+         over operands already restated: ALPHA compares outer nodes only *)
+      fun restated term theorem =
+        let val left = boolSyntax.lhs (Thm.concl theorem) in
+          if Portable.pointer_eq (left, term) then theorem
+          else Thm.TRANS (Thm.ALPHA term left) theorem
+        end
+      fun form term =
+        if skeleton term then
+          let
+            val operands = operand_congruence normal term
+            val current = case operands of
+                NONE => term
+              | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
+            val normalized = Conv.QCONV conv current
+          in
+            SOME (case operands of
+                NONE => normalized
+              | SOME theorem => Thm.TRANS theorem normalized)
+          end
+        else other normal term
+      and normal term = if Term.is_comb term then memo term node else NONE
+      and node term = Option.map (restated term) (form term)
+    in
+      normal target
+    end
+
+  (* A proposition [target] with each distinct node of its polynomial
+     skeleton normalized by polynomial_conv from its normalized operands,
+     so that s + s over a node already known to be c * x costs one small
+     normalization; atoms stay whole.  The result is the normalized
+     proposition and the map back from a theorem about it to one about
+     [target] itself. *)
+  local
+    fun conv term = polynomial_conv (Term.type_of term) term
+    fun other normal term =
+      if proposition term then operand_congruence normal term else NONE
+  in
+    fun shared_polynomial_form target =
+      let
+        val table = new_pointer_table ()
+        fun memo term compute =
+          case SmtPointerTable.lookup table term of
+            SOME result => result
+          | NONE =>
+              let val result = compute term in
+                SmtPointerTable.insert table term result; result
+              end
+      in
+        case shared_form
+               {skeleton = polynomial, conv = conv, other = other,
+                memo = memo} target of
+          NONE =>
+            raise ERR "shared_polynomial_form" "no polynomial to normalize"
+        | SOME theorem =>
+            (boolSyntax.rhs (Thm.concl theorem),
+             Thm.EQ_MP (Thm.SYM theorem))
+      end
+  end
+
+  (* Whether the tree of the polynomial skeleton of [term] is far larger
+     than its DAG: a tree of more than B * B nodes over at most B distinct
+     ones, for B = 128, 256, ... *)
+  fun shared term =
+    let
+      fun operands term =
+        if polynomial term orelse proposition term then
+          #2 (boolSyntax.strip_comb term)
+        else []
+    in
+      SmtPointerTable.shared_enough 128 operands
+        {hint = SmtReplayImport.pointer_code 16, same = Portable.pointer_eq}
+        [term]
+    end
+
+  (* CPC and Z3 use "polynomial normalization" for both expression
+     equalities and equivalent arithmetic atoms (including negated order
+     relations).  Canonicalize aliases once, use the direct polynomial
+     conversion when the target has that shape, and otherwise invoke the
+     common proof-producing arithmetic normalizer.  This is intentionally
+     one general path: its cost and coverage depend on the input polynomial,
+     not on a catalogue of recorded proof shapes. *)
+  fun arith_poly_norm_prove target =
+    let val ty = Term.type_of target in
+    if is_arith_type ty then
+      polynomial_conv ty target
+    else case Lib.total Type.dom_rng ty of
+      SOME (_, range) =>
+        if is_arith_type range then
+          normalize_polynomial_function target
+        else
+          raise ERR "arith_poly_norm_prove"
+            "polynomial function has a non-arithmetic result type"
+    | NONE =>
+      (* prove_polynomial_proposition normalizes the polynomial skeleton
+         of the proposition as a tree.  On a shared skeleton, the small
+         proposition of shared_polynomial_form, which handles each shared
+         node once, is proved instead; if that form or proof fails, or the
+         small proposition is as shared, the target itself is proved, as
+         any other. *)
+      if not (shared target) then prove_polynomial_proposition target
+      else
+        case SOME (shared_polynomial_form target)
+             handle Feedback.HOL_ERR _ => NONE of
+          NONE => prove_polynomial_proposition target
+        | SOME (small, back) =>
+            if shared small then prove_polynomial_proposition target
+            else
+              back (prove_polynomial_proposition small)
+              handle Feedback.HOL_ERR _ => prove_polynomial_proposition target
     end
 
 end

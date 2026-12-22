@@ -28,13 +28,16 @@ cvc5, Yices) with checked proof reconstruction.
 ```sh
 cd src/HolSmt
 Holmake <module>.uo    # compile one changed module, e.g. Z3_ProofReplay.uo
-Holmake                # library, both heaps, selftest.exe and drivers
+Holmake                # library, both heaps and drivers
+cd tests && Holmake    # test suite: selftest.exe and the test units
 ```
 
-Plain `Holmake` works here (no `--holstate` needed).  `Holmake` also builds
-the `smtheap` HOL heap and the conformance driver objects.  The external
-validation repository invokes those drivers directly with `bin/hol run`; no
-generated shell wrappers are kept in this source tree.  Style:
+Plain `Holmake` works here (no `--holstate` needed).  `tests/` holds the
+whole test suite and every module only tests reach; nothing in this
+directory may depend on it.  `Holmake` also builds the `smtheap` HOL heap
+and the conformance driver objects.  The external validation repository
+invokes those drivers directly with `bin/hol run`; no generated shell
+wrappers are kept in this source tree.  Style:
 `tools/h4pedant` from the repo root (no tabs, no trailing whitespace,
 < 80 columns).
 
@@ -53,9 +56,11 @@ Validation assets (corpora, coverage, runner scripts) live in the separate
 - **G1** any runtime-behaviour change (translation, preprocessing, replay):
   `$HOLSMT_VALIDATION_DIR/tools/run_selftest.sh --keep-going` — the sharded
   functional selftest.  **Never run `selftest.exe` directly/unsharded**: a
-  single process exceeds 200 GB RSS and gets OOM-killed.  Deterministic
-  no-solver regressions go in `Unittest.sml`; solver-backed goals in
-  `selftest.sml` (testutils conventions).
+  single process can exhaust memory.  Tests go in `tests/selftest.sml` and
+  check only user-visible behaviour: goals through the public tactics and
+  provers, their theorems, oracle tags and failure messages, and SMT-LIB
+  scripts through the parser entry points the drivers use.  No tests of
+  internal functions.
 - **G2** when the *emitted SMT-LIB* changes:
   `run_conformance_suite.py` with the relevant `--mode` flags.
 - **G3** closing a large piece of work: full selftest with both solvers +
@@ -99,7 +104,8 @@ solver timeout.  `Z3_TAC` = `GENERIC_SMT_TAC Z3.Z3_SMT_Prover`; `CVC_TAC` =
   definitions is behind `elaborate_datatypes` (default **false** for library
   users; drivers enable it).  `SmtLib_Datatypes.sml` does the elaboration.
   `define-fun-rec` elaborates to a fresh uninterpreted function plus its
-  defining equation as a quantified hypothesis (no termination proofs).
+  universally quantified defining equation, recorded as a local definition
+  of the query, not an assertion (no termination proofs).
 
 **Z3 checked replay:** `Z3.sml` (invoke, parse only `unsat`, check oracle
 tags) → `Z3_ProofParser.sml` (untrusted proof text through the version-gated
@@ -114,10 +120,11 @@ reconstructed theorem against the original goal) → `CPC_ProofParser.sml` →
 `CPC_Proof.sml` (version-gated CPC rule registry, `resolve_version`) →
 `CPC_ProofReplay.sml`.
 
-**Typed-graph replay layer:** both engines replay over HolSmt-owned typed
-semantic graphs (`SmtCheckedGraph`, `SmtReplay*`, `SmtLib_Graph*`,
-`Z3_Graph*`, `CPC_Graph*`): distinct HOL variables name nodes, compact
-proofs are assembled over them and realized once on the source terms.
+**Typed-graph replay layer:** both engines use sharing-aware sub-term
+replay over HolSmt-owned typed semantic graphs (`SmtReplay*`, applied by
+`SmtWordGraph`, `SmtBooleanGraph`, `SmtFpGraph`) for large or shared terms:
+distinct HOL variables name nodes, compact proofs are assembled over them
+and realized once on the source terms.
 Only the public interface of the unchanged stock kernels is used — never
 add kernel operations, private kernel access, axioms or global graph
 constants, and never treat graph IDs/hashes/pointer equality as proof.
@@ -131,15 +138,19 @@ distinctness/injectivity/exhaustiveness facts from `TypeBase` at replay
 time); bit-vectors through `blastLib` bit-blasting; strings/regex through
 the string prover over the code-point theory; FP th-lemmas rewrite through
 proved `binary_ieee`↔word-circuit correspondence lemmas and discharge with
-the bit-vector machinery — FP steps exceeding the fixed time/term-size
-budget fail with a structured resource-gated diagnostic.  `Library.sml`
+the bit-vector machinery. An ordered replay ladder tries its original methods
+with their ordinary bounds first. When all decline, a method with a
+checked retry is revisited only if it reached its own bound. Optional
+procedures keep their bounds (see the limits paragraph of `README`).
+`Library.sml`
 holds tracing and `check_oracle_tags`; `HolSmtScript.sml` the supporting
 theorems.
 
 Adding a Z3 proof rule touches, in order: corpus evidence
 (`record_z3_proof_corpus.py`), `Z3_Proof.sml` registry, `Z3_ProofParser.sml`
-(only for new premise shapes), `Z3_ProofReplay.sml` handler, `Unittest.sml`
-coverage, then the coverage manifest — the full checklist is in `README`.
+(only for new premise shapes), `Z3_ProofReplay.sml` handler, a goal in
+`tests/selftest.sml`, then the coverage manifest — the full
+checklist is in `README`.
 
 ## Support contract
 

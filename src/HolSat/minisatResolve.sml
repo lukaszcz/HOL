@@ -3,9 +3,8 @@ structure minisatResolve = struct
 
 local
 
-open Globals Parse HolKernel
-open Array boolSyntax boolTheory Drule Conv Rewrite
-open satCommonTools dimacsTools satTheory
+open HolKernel boolSyntax boolTheory Drule
+open satCommonTools
 
 
 in
@@ -24,16 +23,6 @@ fun sat_tracer () =
       (fn message => (Feedback.HOL_MESG ("HOL SAT: " ^ message ());
                       TextIO.flushOut TextIO.stdOut))
     else (fn _ => ())
-val replay_counts = ThreadCell.new (fn () => ([] : (string * int) list))
-fun count name amount =
-    if not (sat_profile ()) then () else
-      let val prior = case List.find (fn (saved, _) => saved = name)
-          (!(replay_counts ())) of SOME (_, value) => value | NONE => 0 in
-        replay_counts () := (name, prior + amount) ::
-          List.filter (fn (saved, _) => saved <> name) (!(replay_counts ()))
-      end
-fun reset_replay_counts () = replay_counts () := []
-fun get_replay_counts () = !(replay_counts ())
 
 fun l2hh (h0::h1::t) = (h0,h1,t)
   | l2hh _ = raise Match
@@ -115,12 +104,6 @@ fun root_projection ({projections,assumption,...} : root_context) index =
         in Array.update (projections,index,th); th end
     end
 
-val A = mk_var("A",bool)
-val B = mk_var("B",bool)
-val AND_INV_IMP2 = SPEC_ALL AND_INV_IMP
-(* The dual clause always concludes an implication to F. *)
-val NEGATED_LAST_LITERAL =
-    LAND_CONV NOT_NOT_CONV (mk_imp (mk_neg (mk_neg A), F))
 in
 fun root_context clauseth = make_root_context true clauseth
 fun sparse_root_context clauseth = make_root_context false clauseth
@@ -137,40 +120,26 @@ fun root_entry clauseth orc ci =
     Array.sub (clauseth,orc)
     handle Subscript => failwith("dualise"^(int_to_string (ci))^"\n")
 
-fun dualise_entry lfn roots orc (t1,th1) =
+(* Refute a clause under the complements of its literals. Positive
+   literals use [~p], exactly the hypothesis discharged by CCONTR.
+   Only follow the right spine, as in the original OR_DUAL rules. *)
+fun dualise_entry lfn roots orc (clause,th) =
     let
-      fun dualise' th =
-          let
-            val c = rand (land (concl th))
-          in
-            if is_disj c then
-              let val (d0,d1) = dest_disj c
-                  val th1 =
-                      if is_neg d0
-                      then EQ_MP (INST [A |-> dest_neg d0,B |-> d1] OR_DUAL3) th
-                      else EQ_MP (INST [A|->d0,B |-> d1] OR_DUAL2) th
-              in dualise' (UNDISCH th1) end
-            else
-              UNDISCH (if is_neg c
-                       then EQ_MP (INST [A |-> dest_neg c]
-                                       NEGATED_LAST_LITERAL) th
-                       else MP (INST [A |-> c] AND_INV2) th)
-            end
-        val res =
-            if RBM.numItems lfn = 0 then
-              (* original problem in CNF, so th1 is [tm] |- t *)
-              let val th2 = MP (INST [A|->t1] AND_INV_IMP2) th1
-                               (*[tm] |- ~t ==> F*)
-              in dualise' th2 end
-            else
-              let
-                  val root = root_projection roots orc
-                  val th2 = MP (INST [A|->t1] AND_INV_IMP2) root
-                  (* All compact clauses are projections of one balanced CNF
-                     assumption.  Resolution therefore carries one shared
-                     hypothesis instead of accumulating one per root. *)
-              in dualise' th2 end
-     in res end
+      (* Compact clauses share a single balanced CNF hypothesis. *)
+      val root = if RBM.numItems lfn = 0 then th else root_projection roots orc
+      val _ = aconv clause (concl root) orelse
+              failwith "dualise: clause/theorem mismatch"
+      fun literal term proof =
+          case dest_negation term of
+              SOME atom => MP proof (ASSUME atom)
+            | NONE => MP (ASSUME (mk_neg term)) proof
+      fun refute term proof =
+          case dest_disjunction term of
+              NONE => literal term proof
+            | SOME (left,right) =>
+                DISJ_CASES proof (literal left (ASSUME left))
+                  (refute right (ASSUME right))
+    in refute clause root end
 in
 fun dualise lfn roots orc clauseth ci =
     dualise_entry lfn roots orc (root_entry clauseth orc ci)
@@ -247,10 +216,8 @@ fun getClause cl ci = Dynarray.sub(cl,ci)
 (* if n0 then v negated in c0 (but remember we are working with dualised
    clauses)*)
 fun resolve v n0 rth0 rth1 =
-    let
-        val th' = if n0 then DISCH v rth0 else DISCH v rth1
-        val th = PROVE_HYP th' (if n0 then rth1 else rth0)
-     in th end
+    if n0 then MP (DISCH v rth0) (CCONTR v rth1)
+    else MP (DISCH v rth1) (CCONTR v rth0)
 
 val counter = ThreadCell.new (fn () => 0)
 
@@ -273,20 +240,18 @@ fun resolve_clause steps lfn sva cl piv rth0 c1i =
     in rth end
 in
 
+fun clause_resolver lfn sva cl = resolve_clause (counter ()) lfn sva cl
+
 fun resolveClause lfn sva cl piv rth0 c1i =
-    resolve_clause (counter ()) lfn sva cl piv rth0 c1i
+    clause_resolver lfn sva cl piv rth0 c1i
 
 fun resolveChain lfn sva cl (nl,lnl) rci =
     let val ((_,c0i),(vi,c1i),nlt) = l2hh nl
         val r0 = getClause cl c0i
-        val resolve_step = resolve_clause (counter ()) lfn sva cl
+        val resolve_step = clause_resolver lfn sva cl
         val r1 = resolve_step vi r0 c1i
         val res = List.foldl (fn ((vi,ci),th) =>
                                  resolve_step vi th ci) r1 nlt
-        (* This diagnostic counts surviving literals and the root context
-           together because dual clauses carry both as hypotheses. *)
-        val _ = if not (sat_profile ()) then () else
-          count "derived-dual-hypotheses" (HOLset.numItems (hypset res))
         val _ = Dynarray.update(cl,rci,res)
     in () end
 end

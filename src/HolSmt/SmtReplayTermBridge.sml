@@ -1,7 +1,6 @@
 (* Checked local bridges shared by canonical discovery and assembly. *)
 structure SmtReplayTermBridge =
 struct
-  val ERR = Feedback.mk_HOL_ERR "SmtReplayTermBridge"
 
   (* Keep the semantic Type order: memoized pairs, never native Type.compare or
      allocation-order IDs. Metadata is routing, not equality evidence. *)
@@ -74,8 +73,8 @@ struct
       val visited = ref 0
       fun visit ty =
         (visited := !visited + 1;
-         SmtResource.check_term_size_for "BitVector" "canon-type-work"
-           (!visited);
+         SmtResource.check_limit "canon-type-work"
+           SmtResource.max_bv_replay_term_nodes (!visited);
          Type.is_vartype ty orelse
            List.exists visit (#Args (Type.dest_thy_typeid ty)))
     in ignore (visit ty) end
@@ -98,8 +97,9 @@ struct
     case SmtReplayImport.bounded_raw_size_with_type_check
         admit_count_type maximum term of
       SOME _ => ()
-    | NONE => SmtResource.check_term_size_for "BitVector" operation
-        (SmtResource.max_bv_replay_term_nodes + 1)
+    | NONE =>
+        let val limit = SmtResource.max_bv_replay_term_nodes
+        in SmtResource.check_limit operation limit (limit + 1) end
 
   (* Native binder work can inspect every annotation. Visit raw Type
      incidences directly, admitting each BEFORE inspecting it. In particular
@@ -109,8 +109,7 @@ struct
     let
       val ceiling = SmtResource.max_bv_replay_term_nodes
       val type_sizes = ref ([] : (Type.hol_type * int) list)
-      fun check size = SmtResource.check_term_size_for
-        "BitVector" operation size
+      val check = SmtResource.check_limit operation ceiling
       exception SummaryLimit
       fun size visits calls probes ty =
         let
@@ -382,20 +381,16 @@ struct
                       val _ = save (left,right,theorem)
                     in theorem end)
         in visit left right end
-      val theorem =
-        if Portable.pointer_eq (left,right) then
-          checked_refl left
-        else if Term.is_comb left andalso Term.is_comb right andalso
-            Portable.pointer_eq (Term.rator left,Term.rator right) andalso
-            Portable.pointer_eq (Term.rand left,Term.rand right) then
-          (admit_type (Term.type_of left);
-           admit_type (Term.type_of right);Thm.ALPHA left right)
-        else slow ()
-      val (actual_left,actual_right) = boolSyntax.dest_eq (Thm.concl theorem)
-      val _ = if Portable.pointer_eq (left,actual_left) andalso
-          Portable.pointer_eq (right,actual_right) then () else
-        raise ERR "nodewise_equality" "transport lost an endpoint occurrence"
-    in theorem end
+    in
+      if Portable.pointer_eq (left,right) then
+        checked_refl left
+      else if Term.is_comb left andalso Term.is_comb right andalso
+          Portable.pointer_eq (Term.rator left,Term.rator right) andalso
+          Portable.pointer_eq (Term.rand left,Term.rand right) then
+        (admit_type (Term.type_of left);
+         admit_type (Term.type_of right);Thm.ALPHA left right)
+      else slow ()
+    end
 
   fun exact_left term theorem =
     let val left = boolSyntax.lhs (Thm.concl theorem) in

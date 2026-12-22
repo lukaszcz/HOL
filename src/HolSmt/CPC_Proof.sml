@@ -5,9 +5,7 @@ struct
 
   datatype rule_namespace = ProofRule | RareRewrite
 
-  datatype proof_version_support = AllCVCVersions
-                                 | CVCVersionPrefixes of string list
-                                 | CVCVersions of string list
+  datatype proof_version_support = CVCVersions of string list
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -32,7 +30,8 @@ struct
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
       | HQuantRewrite | HQuantUnusedVars | HRareInventory | HRefl
       | HReordering | HResolution | HRewrite | HScope | HSeqRewrite | HSets
-      | HSetsExt | HSetsRewrite | HSkolemize | HString | HSymm | HTrans
+      | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HString | HSymm
+      | HTrans
       | HTrueElim | HTrueIntro | HTrust
 
   fun handler_name h =
@@ -128,6 +127,7 @@ struct
     | HSetsExt => "sets_ext"
     | HSetsRewrite => "sets_rewrite"
     | HSkolemize => "skolemize"
+    | HSplit => "split"
     | HString => "string"
     | HSymm => "symm"
     | HTrans => "trans"
@@ -300,10 +300,6 @@ struct
 
   fun rare_entry family replay_kind name : rare_inventory_entry =
     {name = name, family = family, replay_kind = replay_kind}
-
-  fun unsupported name reason =
-    RareUnsupported
-      ("unsupported cvc5-1.3.4 RARE rule " ^ name ^ ": " ^ reason)
 
   fun unsupported_source_entry family recipe name reason =
     rare_entry family (RareSourceUnsupported (recipe, reason)) name
@@ -1934,6 +1930,7 @@ struct
     mk_rule ProofRule ("arith-eq-elim-int", HArithRule),
     mk_rule ProofRule ("skolem_intro", HRefl),
     mk_rule ProofRule ("skolemize", HSkolemize),
+    mk_rule ProofRule ("split", HSplit),
     mk_rule ProofRule ("true_elim", HTrueElim),
     mk_rule ProofRule ("true_intro", HTrueIntro),
     mk_rule ProofRule ("ite_eq", HIteEq),
@@ -2015,10 +2012,7 @@ struct
 
   fun version_supported version (rule : proof_rule) =
     case #version_support rule of
-      AllCVCVersions => true
-    | CVCVersions versions => List.exists (Lib.equal version) versions
-    | CVCVersionPrefixes prefixes =>
-        List.exists (fn prefix => String.isPrefix prefix version) prefixes
+      CVCVersions versions => List.exists (Lib.equal version) versions
 
   local
     (* Most congruence and transitivity steps match near the head. Keep
@@ -2118,6 +2112,5 @@ struct
   }
 
   fun proof_commands (proof : proof) = #commands proof
-  fun proof_version (proof : proof) = #cvc_version proof
 
 end

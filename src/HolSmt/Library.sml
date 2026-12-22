@@ -38,6 +38,14 @@ struct
       HOLFlags.create_trace ({group = "HolSmtLib", name = "trace"},
                              {initial = 2, max = 4})
 
+  val {get = arith_profile_details, ...} = HOLFlags.create_btrace
+    ({group = "HolSmtLib", name = "arith_profile_details"}, false)
+
+  fun arith_profile name f x =
+    if arith_profile_details () then
+      Profile.profile_with_exn_name ("arith-cases(" ^ name ^ ")") f x
+    else f x
+
   (* HolSmt's replay support contains a handful of precomputed theorems.
      They are built while the library is loaded, which can happen before a
      client has opened a theory (notably when running the HolSmt selftests).
@@ -144,26 +152,31 @@ struct
      the complete checked-replay rung behind it.  Use that rung's existing
      tree-node and step-time measures rather than a width/corpus threshold.
      Refusal is deliberately an ordinary HOL_ERR: the enclosing ladder must
-     continue to its complete procedure.  Exceptions raised by [fastpath]
-     itself are not caught or relabelled. *)
+     continue to its complete procedure.  Both measures steer the rung
+     (SmtResource.budget_breached): its [Unbudgeted] run, where the
+     complete procedure has no bound either, takes the fast route without
+     them.  Exceptions raised by [fastpath] itself are not caught or
+     relabelled. *)
   local
     datatype 'a fastpath_result =
         FastpathSuccess of 'a
       | FastpathWorkerTimeout of exn
-  in
-  fun require_fastpath component target fastpath input =
-    if no_fastpath () then
-      fastpath_refusal component
-        "disabled by HOL4_HOLSMT_NO_FASTPATH=1"
-    else
+    fun disabled component =
+      fastpath_refusal component "disabled by HOL4_HOLSMT_NO_FASTPATH=1"
+    (* today's bounded fast route; [past] runs before a refusal past a
+       bound *)
+    fun bounded past component target fastpath input =
+      if no_fastpath () then disabled component
+      else
       let
         val limit = SmtResource.max_bitblast_term_nodes
         val observed = SmtResource.term_nodes_up_to limit target
         val () =
           if observed <= limit then ()
-          else fastpath_refusal component
-            ("term-size observed=" ^ Int.toString observed ^
-             " maximum=" ^ Int.toString limit)
+          else (past ();
+                fastpath_refusal component
+                  ("term-size observed=" ^ Int.toString observed ^
+                   " maximum=" ^ Int.toString limit))
       in
         case (SmtResource.within_cpu_time
             SmtResource.max_bitblast_step_time
@@ -173,14 +186,32 @@ struct
                  FastpathWorkerTimeout timeout)
             input
           handle Timeout.TIMEOUT _ =>
-            fastpath_refusal component
-              ("step-time maximum=" ^
-               LargeInt.toString
-                 (Time.toSeconds SmtResource.max_bitblast_step_time) ^
-               " s")) of
+            (past ();
+             fastpath_refusal component
+               ("step-time maximum=" ^
+                LargeInt.toString
+                  (Time.toSeconds SmtResource.max_bitblast_step_time) ^
+                " s"))) of
           FastpathSuccess result => result
         | FastpathWorkerTimeout timeout => raise timeout
       end
+  in
+  fun require_fastpath component target fastpath input =
+    case SmtResource.current_budget () of
+      SmtResource.Budgeted =>
+        bounded SmtResource.budget_breached component target fastpath input
+    | SmtResource.Unbudgeted =>
+        if no_fastpath () then disabled component else fastpath input
+
+  (* A fast route that is optional at its site: the caller does the step
+     without it.  Its bounds choose between two ways of doing the step, so
+     they hold in both passes and are never a breach: NONE where the
+     bounded route refuses. *)
+  fun optional_fastpath component target fastpath input =
+    SOME (bounded (fn () => ()) component target fastpath input)
+    handle Feedback.HOL_ERR holerr =>
+      if is_fastpath_refusal holerr then NONE
+      else raise Feedback.HOL_ERR holerr
   end
 
   (***************************************************************************)
@@ -574,6 +605,48 @@ struct
            tags_to_string axioms ^ "; theorem: " ^ thm_to_string thm)
     end
 
+  (* A universal law, specialised once to fresh variables, for
+     [law_specl]. *)
+  fun specialised_law law =
+    let
+      val variables = List.map (Term.genvar o Term.type_of)
+        (#1 (boolSyntax.strip_forall (Thm.concl law)))
+    in (variables, Drule.SPECL variables law) end
+
+  (* Drule.ISPECL operands law, as one INST: each SPEC rebuilds the body,
+     copying the operands earlier SPECs put there. *)
+  fun law_specl (variables, law) operands =
+    let
+      val (types, _) = ListPair.foldl
+        (fn (variable, operand, theta) => Type.raw_match_type
+          (Term.type_of variable) (Term.type_of operand) theta)
+        ([], []) (variables, operands)
+    in
+      Thm.INST (ListPair.map (fn (variable, operand) =>
+          {redex = Term.inst types variable, residue = operand})
+        (variables, operands))
+        (Thm.INST_TYPE types law)
+    end
+
+  val conditional_clauses_law = specialised_law boolTheory.COND_CLAUSES
+
+  (* g |- (if g then x else y) = x, or ~g |- (if g then x else y) = y *)
+  fun guarded_conditional_branch positive conditional =
+    let
+      val (guard, x, y) = boolSyntax.dest_cond conditional
+      val operator = Term.rator (Term.rator (Term.rator conditional))
+      val (truth, clause) =
+        if positive then
+          (Drule.EQT_INTRO (Thm.ASSUME guard), Thm.CONJUNCT1)
+        else
+          (Drule.EQF_INTRO (Thm.ASSUME (boolSyntax.mk_neg guard)),
+           Thm.CONJUNCT2)
+    in
+      Thm.TRANS
+        (Thm.AP_THM (Thm.AP_THM (Thm.AP_TERM operator truth) x) y)
+        (clause (law_specl conditional_clauses_law [x, y]))
+    end
+
   (* `is_def_oriented` must return false when:
      1. `lhs` is not a variable in `var_set` but `rhs` is, or
      2. `lhs` and `rhs` are both variables in `var_set` but `rhs` is smaller
@@ -795,7 +868,7 @@ struct
                   ReplayB.right relation = #right needed) relations of
                     SOME relation => relation
                   | NONE => raise Fail "missing bounded binder relation"
-              val proof = ReplayB.prove graph scope relation definitions
+              val proof = ReplayB.prove graph relation definitions
               val target = ReplayG.representative graph (#equation needed)
             in Thm.EQ_MP (Thm.ALPHA (Thm.concl proof) target) proof end
           fun general () =
@@ -834,14 +907,6 @@ struct
             else general ()
         in Thm.TRANS left (Thm.TRANS theorem (Thm.SYM right)) end
       val binder_limit = SmtResource.max_bv_replay_term_nodes
-      fun binder_admission action = action ()
-        handle Feedback.HOL_ERR error =>
-          if Feedback.top_structure_of error = "SmtReplayUnifyBinder" andalso
-             Feedback.top_function_of error = "admission" then
-            (SmtResource.check_term_size_for
-              "BitVector" "binder-opening" (binder_limit+1);
-             raise Feedback.HOL_ERR error)
-          else raise Feedback.HOL_ERR error
       fun graph_attempt (left : ReplayG.source) (right : ReplayG.source) =
         let
           val relations = ref []
@@ -871,33 +936,13 @@ struct
                 val _ = visit (#node left) (#node right)
                 val _ = aligned := SOME (!visited)
               in !visited end
-          (* Preserve the old fallback's call-site Type policy. Aligned
-             binders retain their existing stricter internal-Type admission;
-             newly demanded pairs had only whole-input result-Type admission.
-             Both paths bound every native binder operand/residue/output. *)
-          fun result_types () =
-            let
-              fun visit [] _ = ()
-                | visit (ty::rest) count =
-                    if count >= binder_limit then
-                      SmtResource.check_term_size_for "BitVector"
-                        "binder-opening" (binder_limit+1)
-                    else visit ((if Type.is_vartype ty then [] else
-                      #2 (Type.dest_type ty)) @ rest) (count+1)
-            in List.app (fn term => visit [Term.type_of term] 0) [lhs,rhs] end
-          fun legacy_decline () =
-            (List.app (fn term =>
-               case SmtReplayImport.bounded_raw_size binder_limit term of
-                   SOME _ => ()
-                 | NONE => SmtResource.check_term_size_for "BitVector"
-                     "binder-opening" (binder_limit+1)) [lhs,rhs];
-             result_types ();
-             instantiation_declined "bounded binder mismatch")
-          fun discover (left,right) = binder_admission (fn () =>
+          (* Aligned binders retain their stricter internal-Type
+             admission; a newly demanded pair makes the plan raw. Both
+             paths bound every native binder operand/residue/output. *)
+          fun discover (left,right) =
             let
               val strict = Redblackset.member (aligned_pairs (),pair left right)
-              val _ = if strict then ()
-                else (result_types ();raw_needed := true)
+              val _ = if strict then () else raw_needed := true
               val discover = if strict then ReplayB.discover
                 else ReplayB.discover_raw
             in case discover graph scope
@@ -906,17 +951,15 @@ struct
                 SOME relation =>
                   (relations := relation :: !relations;
                    SOME (ReplayB.assignments relation))
-              | NONE => if strict then
-                  instantiation_declined "bounded binder mismatch"
-                else legacy_decline ()
-            end)
-          fun normalize {node,resolve} = binder_admission (fn () =>
+              | NONE => instantiation_declined "bounded binder mismatch"
+            end
+          fun normalize {node,resolve} =
             let val normalize = if !raw_needed then ReplayB.normalize_raw
                   else ReplayB.normalize
                 val (result,relation) = normalize graph scope
                   {node = node,resolve = resolve,limit = binder_limit}
                 val _ = normalized := relation :: !normalized
-            in SOME result end)
+            in SOME result end
           fun extra_binders () = List.map (fn relation =>
             (ReplayB.left relation,ReplayB.right relation))
             (!relations @ !normalized)
@@ -928,14 +971,13 @@ struct
                (assemble plan (!relations @ !normalized) (!raw_needed)
                  (#bridge left) (#bridge right))
            | InstantiationDeclined (reason,false) =>
-               if !raw_needed then legacy_decline ()
-               else instantiation_declined reason
+               instantiation_declined
+                 (if !raw_needed then "bounded binder mismatch" else reason)
            | InstantiationDeclined (_,true) => NONE
         end
       fun admit_nodes (left : ReplayG.source) (right : ReplayG.source) =
-        binder_admission (fn () =>
-          (ReplayB.admit graph binder_limit left,
-           ReplayB.admit graph binder_limit right))
+        (ReplayB.admit graph binder_limit left,
+         ReplayB.admit graph binder_limit right)
     in case graph_attempt left right of SOME theorem => theorem
       | NONE => let val (left,right) = admit_nodes left right in
           case graph_attempt left right of SOME theorem => theorem
@@ -943,9 +985,7 @@ struct
                 (* Only an opaque binder beyond local admission can remain.
                    Never retry native discovery/substitution over the input
                    application DAG, even when the DAG itself is small. *)
-                (SmtResource.check_term_size_for "BitVector" "binder-opening"
-                   (binder_limit+1);
-                 instantiation_declined "binder admission")
+                instantiation_declined "binder admission"
           end end
   end
 
@@ -995,8 +1035,8 @@ struct
                   SmtReplayImport.bounded_raw_size limit rhs of
                     SOME size => size | NONE => limit + 1
             in cached := SOME size;size end
-      fun binder_refusal () = SmtResource.check_term_size_for
-        "BitVector" "binder-opening" (limit + 1)
+      fun binder_refusal () = SmtResource.raise_limit "binder-opening"
+        ("binder exceeds " ^ Int.toString limit ^ " raw term nodes")
       fun prospective_refusal remaining =
         (* An excessive output necessarily changes this admitted input.
            At exhausted depth, the old worker reports the cycle BEFORE its
@@ -1095,8 +1135,7 @@ struct
         let
           val _ = case SmtReplayImport.bounded_raw_size limit term of
               SOME _ => ()
-            | NONE => SmtResource.check_term_size_for
-                "BitVector" "binder-opening" (limit + 1)
+            | NONE => binder_refusal ()
           val _ = if prospective_size term > limit then
                     prospective_refusal remaining else ()
           val step = Drule.SUBST_CONV theta term term
@@ -1299,7 +1338,78 @@ struct
             in Thm.TRANS (#bridge original) restored end
         end
 
-      fun normalize remaining term =
+      (* SUBST_CONV's binder-free substitution, proved by congruence over
+         the input's sharing: the result keeps that sharing, where kernel
+         substitution returns a tree.  Applications are remembered where
+         they are operands, except a leaf applied to one or two leaves,
+         which costs less to prove again than to look up; an operator is
+         reached only through its application.  A forgotten entry costs a
+         walk that the bounded tree size of the input already admits.  The
+         last definition of a variable wins, as in SUBST_CONV.  Unchanged
+         input gives its reflexivity, as SUBST_CONV followed by the
+         identity check below does.  Most inputs need few entries, which a
+         table of one bucket holds without hashing.  Each definition
+         records whether its residue was inserted and, once asked, whether
+         that residue mentions a defined variable. *)
+      val defined = Susp.delay (fn () =>
+        HOLset.addList (Term.empty_tmset, List.map #redex theta))
+      val residues = Susp.delay (fn () => List.foldl
+        (fn ({redex, residue}, map) =>
+          Redblackmap.insert (map, redex, (residue, ref false,
+            Susp.delay (fn () => HOLset.isEmpty (HOLset.intersection
+              (Susp.force defined, SmtReplayImport.FVL_dag
+                [boolSyntax.rhs (Thm.concl residue)] Term.empty_tmset))))))
+        (Redblackmap.mkDict Term.compare) theta)
+      (* The output of a binder-free substitution has no defined variable
+         left when no residue it inserted mentions one. *)
+      fun settled () =
+        Redblackmap.all (fn (_, inserted, closed) =>
+          not (!inserted) orelse Susp.force closed) (Susp.force residues)
+      fun substitution root =
+        let
+          val memo = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 2, initial = 1,
+             plateau = 4093}
+          fun leaf term =
+            if Term.is_var term then
+              case Redblackmap.peek (Susp.force residues, term) of
+                SOME (residue, inserted, _) =>
+                  (inserted := true; SOME residue)
+              | NONE => NONE
+            else NONE
+          fun leaves term =
+            not (Term.is_comb (Term.rand term)) andalso
+            let val function = Term.rator term in
+              not (Term.is_comb function) orelse
+              not (Term.is_comb (Term.rand function) orelse
+                   Term.is_comb (Term.rator function))
+            end
+          fun operand term =
+            if Term.is_comb term then
+              if leaves term then application term
+              else SmtPointerTable.remember memo application term
+            else leaf term
+          and operator term =
+            if Term.is_comb term then application term else leaf term
+          and application term =
+            let val (function, argument) = Term.dest_comb term in
+              case (operator function, operand argument) of
+                (NONE, NONE) => NONE
+              | (SOME function, NONE) => SOME (Thm.AP_THM function argument)
+              | (NONE, SOME argument) => SOME (Thm.AP_TERM function argument)
+              | (SOME function, SOME argument) =>
+                  SOME (Thm.MK_COMB (function, argument))
+            end
+        in
+          case operand root of
+            NONE => Thm.REFL root
+          | SOME theorem => Thm.TRANS
+              (Thm.ALPHA root (boolSyntax.lhs (Thm.concl theorem))) theorem
+        end
+
+      (* [closed]: [term] is such an output, so its substitution is
+         reflexive. *)
+      fun normalize remaining closed term =
         let
           val has_binder = ref false
           (* Observe the existing raw-size pass, without a second scan of
@@ -1319,18 +1429,22 @@ struct
                   raise error "cyclic definition expansion"
                 else graph_conversion true term
               else let
-                val step = Drule.SUBST_CONV theta term term
+                val step = if !has_binder then
+                    Drule.SUBST_CONV theta term term
+                  else if closed then Thm.REFL term
+                  else substitution term
                 val right = boolSyntax.rhs (Thm.concl step)
               in
                 if Term.aconv term right then Thm.REFL term
                 else if remaining = 0 then
                   raise error "cyclic definition expansion"
-                else Thm.TRANS step (normalize (remaining - 1) right)
+                else Thm.TRANS step (normalize (remaining - 1)
+                  (not (!has_binder) andalso settled ()) right)
               end
         end
     in
       if List.null definitions then Thm.REFL target
-      else normalize definition_count target
+      else normalize definition_count false target
     end
   end
 
@@ -1504,6 +1618,13 @@ struct
   fun type_contains_word ty =
     type_contains_pure wordsSyntax.is_word_type ty
 
+  (* Bool and fixed-width word types have finite SMT-LIB domains.  A
+     polymorphic word remains unsupported until its width is instantiated. *)
+  fun finite_element_type ty =
+    Type.compare (ty, Type.bool) = EQUAL orelse
+    (Lib.can wordsSyntax.dest_word_type ty andalso
+     Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty))
+
   (* HOL's own :string, i.e. a char list.  Used by the logic-fragment checker
      to keep a parsed char-list string out of the datatype classification; the
      SMT String sort is 'type_contains_string' below. *)
@@ -1526,12 +1647,12 @@ struct
   fun same_const c tm = Term.is_const tm andalso Term.same_const tm c
 
   (* the constant 'c' occurs somewhere in 'tm' *)
-  fun contains_const c tm = SmtResource.contains (same_const c) tm
+  fun contains_const c tm = SmtResource.exists_dag (same_const c) tm
 
   (* every subterm of 'tm' (including 'tm' itself), in pre-order; threading an
      accumulator keeps the walk linear rather than quadratic in the size of
      the application spine *)
-  fun subterms tm =
+  fun subterms_with abstraction_children tm =
     let
       fun walk (tm, acc) =
         tm ::
@@ -1539,16 +1660,26 @@ struct
            let val (rator, rand) = Term.dest_comb tm
            in walk (rator, walk (rand, acc)) end
          else if Term.is_abs tm then
-           let val (_, body) = Term.dest_abs tm
-           in walk (body, acc) end
+           List.foldr walk acc (abstraction_children tm)
          else acc)
     in
       walk (tm, [])
     end
 
-  fun exists_subterm predicate tm =
-    Option.isSome (HolKernel.gen_find_term
-      (fn (_, subterm) => if predicate subterm then SOME () else NONE) tm)
+  (* A lexical binder's application spine is not a collection of
+     separately emitted function calls. Keep the maximal application. *)
+  fun maximal_applications_pruned stop tm =
+    let
+      fun walk (tm, acc) =
+        if stop tm then acc
+        else if Term.is_abs tm then walk (Term.body tm, acc)
+        else if Term.is_comb tm then
+          let val (head, args) = boolSyntax.strip_comb tm
+          in tm :: walk (head, List.foldr walk acc args) end
+        else acc
+    in walk (tm, []) end
+
+  fun subterms tm = subterms_with (fn tm => [Term.body tm]) tm
 
   local
   fun exists_subterm_pruned
@@ -1606,7 +1737,8 @@ struct
         let
           val frontier = ref pending
           val completed = SmtPointerTable.new
-            {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093}
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = 4093}
           fun advance fuel =
             (raise QuickResult (quick fuel (!frontier)))
             handle PauseQuick rest => frontier := rest
@@ -1694,7 +1826,8 @@ struct
     let
       exception Entangled
       val memo = Portable.HOLSusp.delay (fn () => SmtPointerTable.new
-        {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093})
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = 4093})
       fun compound t = Term.is_comb t orelse Term.is_abs t
       (* An application's prefix supplies the head and the accumulated
          argument properties. The LENGTH barrier applies to the entire
@@ -1979,7 +2112,7 @@ struct
             | _ => ()) reachable
           val initial = List.map (fn atom =>
             let
-              val source = ReplayG.import graph root maximum atom
+              val _ = ReplayG.import graph root maximum atom
               val variable = ReplayG.fresh_flexible_variable graph root
                 (Term.genvar (Term.type_of atom))
             in (atom,variable) end) atoms
@@ -2094,12 +2227,194 @@ struct
       graph_proof ()
       handle BinderObligation => native ()
            | Feedback.HOL_ERR error =>
-               if SmtResource.is_resource_gate error andalso
-                  String.isSuffix
-                    "feature=resource-gate:BitVector:canon-type-work"
-                    (Feedback.message_of error)
+               if SmtResource.is_limit error andalso
+                  Feedback.top_function_of error = "canon-type-work"
                then native ()
                else raise Feedback.HOL_ERR error
+    end
+
+  fun arith_conditional_atoms tm =
+    let
+      val atoms = ref ([] : Term.term list)
+      fun arithmetic term = List.exists
+        (fn ty => Type.compare (Term.type_of term, ty) = EQUAL)
+        [numSyntax.num, intSyntax.int_ty, realSyntax.real_ty]
+      fun collect bound =
+        let
+          val seen = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 2039,
+             plateau = Array.maxLen}
+          fun captures_bound term =
+            if List.null bound then false
+            else
+              let
+                val free = SmtReplayImport.free_variables_dag term
+              in
+                List.exists (fn variable => HOLset.member (free, variable))
+                  bound
+              end
+          fun compound term = Term.is_comb term orelse Term.is_abs term
+          fun conditional operator =
+            Term.is_comb operator andalso
+            let val first = Term.rator operator in
+              Term.is_comb first andalso
+              Term.same_const (Term.rator first) boolSyntax.conditional
+            end
+          fun visit term =
+            if Term.is_comb term then
+              let val (operator,operand) = Term.dest_comb term in
+                (* An application of two atoms cannot be a conditional. *)
+                if compound operator orelse compound operand then
+                  SmtPointerTable.memo seen term (fn () =>
+                    if conditional operator andalso arithmetic term andalso
+                       not (captures_bound term)
+                    then atoms := term :: !atoms
+                    else (visit operator; visit operand))
+                else ()
+              end
+            else if Term.is_abs term then
+              SmtPointerTable.memo seen term (fn () =>
+                let val (variable,body) = Term.dest_abs term
+                in collect (variable :: bound) body end)
+            else ()
+        in visit end
+    in
+      collect [] tm;
+      !atoms
+    end
+
+  (* Bound each conditional by its branches when their order follows from
+     the premises.  Arithmetic over the abstracted atoms can use these
+     facts without enumerating all combinations of guards. *)
+  fun arith_prove_conditional_bounds atoms tm =
+    let
+      val (ants, body) = boolSyntax.strip_imp_only tm
+      val assumptions = HOLset.fromList Term.compare ants
+      val clean = List.filter (not o contains_conditional) ants
+      val clean_facts = List.map Thm.ASSUME clean
+      val clean_variables = List.foldl
+        (fn (ant, vars) =>
+          HOLset.union (SmtReplayImport.free_variables_dag ant, vars))
+        Term.empty_tmset clean
+      val orders = ref (Redblackmap.mkDict
+        (Lib.pair_compare (Term.compare, Term.compare)))
+      fun order_syntax ty =
+        if ty = intSyntax.int_ty then
+          (intSyntax.leq_tm, integerTheory.INT_LE_REFL, intLib.ARITH_PROVE)
+        else if ty = numSyntax.num then
+          (numSyntax.leq_tm, arithmeticTheory.LESS_EQ_REFL, intLib.ARITH_PROVE)
+        else (realSyntax.leq_tm, realTheory.REAL_LE_REFL, RealField.REAL_ARITH)
+      fun find_order (a,b) =
+        let
+          val ty = Term.type_of a
+          val (leq, refl, prove) = order_syntax ty
+          fun comparison (x,y) = Term.list_mk_comb (leq, [x,y])
+          val ab = comparison (a,b)
+          val ba = comparison (b,a)
+          fun known order =
+            if HOLset.member (assumptions, order)
+            then SOME (Thm.ASSUME order) else NONE
+          fun decide () =
+            if contains_conditional a orelse contains_conditional b then NONE
+            else
+              let
+                val variables = HOLset.union
+                  (SmtReplayImport.free_variables_dag a,
+                   SmtReplayImport.free_variables_dag b)
+                val use_assumptions = not (HOLset.isEmpty
+                  (HOLset.intersection (variables, clean_variables)))
+                fun prove_order with_assumptions order =
+                  if with_assumptions then
+                    Drule.LIST_MP clean_facts
+                      (arith_profile "branch-order" prove
+                        (boolSyntax.list_mk_imp (clean, order)))
+                  else arith_profile "branch-order" prove order
+                fun try_order with_assumptions =
+                  Lib.get_first (Lib.total (prove_order with_assumptions))
+                    [ab, ba]
+              in
+                case try_order use_assumptions of
+                  NONE => if HOLset.isEmpty variables andalso not (null clean)
+                          then try_order true else NONE
+                | result => result
+              end
+        in
+          if Term.aconv a b then SOME (Thm.SPEC a refl)
+          else if ty = numSyntax.num andalso Term.aconv a numSyntax.zero_tm
+          then SOME (Thm.SPEC b arithmeticTheory.ZERO_LESS_EQ)
+          else if ty = numSyntax.num andalso Term.aconv b numSyntax.zero_tm
+          then SOME (Thm.SPEC a arithmeticTheory.ZERO_LESS_EQ)
+          else case Lib.get_first known [ab,ba] of
+            SOME theorem => SOME theorem
+          | NONE => decide ()
+        end
+      fun ordered a b =
+        let val key = if Term.compare (a,b) = GREATER then (b,a) else (a,b)
+        in
+          case Redblackmap.peek (!orders, key) of
+            SOME result => result
+          | NONE =>
+              let val result = find_order key
+                  val _ = orders := Redblackmap.insert (!orders, key, result)
+              in result end
+        end
+      fun bounds atom =
+        let val (guard,a,b) = boolSyntax.dest_cond atom
+        in
+          case ordered a b of
+            NONE => []
+          | SOME order =>
+              let
+                val (leq,refl,_) = order_syntax (Term.type_of atom)
+                val conclusion = Thm.concl order
+                val lo = Term.rand (Term.rator conclusion)
+                val hi = Term.rand conclusion
+                val excluded = Thm.SPEC guard boolTheory.EXCLUDED_MIDDLE
+                val yes = guarded_conditional_branch true atom
+                val no = guarded_conditional_branch false atom
+                fun lower branch =
+                  let val value = boolSyntax.rhs (Thm.concl branch)
+                      val fact = if Term.aconv value lo
+                                 then Thm.SPEC lo refl else order
+                  in Thm.EQ_MP (Thm.SYM
+                       (Thm.AP_TERM (Term.mk_comb (leq,lo)) branch)) fact end
+                fun upper branch =
+                  let val value = boolSyntax.rhs (Thm.concl branch)
+                      val fact = if Term.aconv value hi
+                                 then Thm.SPEC hi refl else order
+                  in Thm.EQ_MP (Thm.SYM
+                       (Thm.AP_THM (Thm.AP_TERM leq branch) hi)) fact end
+              in
+                [Thm.DISJ_CASES excluded (lower yes) (lower no),
+                 Thm.DISJ_CASES excluded (upper yes) (upper no)]
+              end
+        end
+      val facts = List.concat (List.map bounds
+        (HOLset.listItems (HOLset.fromList Term.compare atoms)))
+      val _ = if null facts then
+        raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional_bounds"
+          "no proved branch bounds"
+        else ()
+      val extended = boolSyntax.list_mk_imp (ants @ List.map Thm.concl facts,
+                                          body)
+      fun prove target =
+        (if term_contains_real_ty target
+         then arith_profile "real-arith" RealField.REAL_ARITH target
+         else arith_profile "int-arith" intLib.ARITH_PROVE target)
+        handle Feedback.HOL_ERR error =>
+          if is_nonlinear target andalso
+             not (contains_nonpolynomial_arithmetic target)
+          then arith_profile "nonlinear" nla_prove target
+          else raise Feedback.HOL_ERR error
+      val theorem = prove_abstracting_atoms prove
+        (arith_conditional_atoms extended) extended
+      val result = List.foldr (fn (ant,thm) => Thm.DISCH ant thm)
+        (Drule.LIST_MP (List.map Thm.ASSUME ants @ facts) theorem) ants
+    in
+      if null (Thm.hyp result) andalso Term.aconv tm (Thm.concl result)
+      then result
+      else raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional_bounds"
+        "unexpected sequent"
     end
 
   (* Polynomial arithmetic should treat conditional branches as opaque atoms;
@@ -2107,69 +2422,32 @@ struct
   fun arith_prove_raw tm =
     let
       fun raw target =
-        Tactical.TAC_PROOF (([], target), intLib.INT_RING_TAC)
-        handle Feedback.HOL_ERR _ => intLib.ARITH_PROVE target
-        handle Feedback.HOL_ERR _ => RealField.REAL_ARITH target
-      val atoms = ref ([] : Term.term list)
-      fun arithmetic term = List.exists
-        (fn ty => Type.compare (Term.type_of term, ty) = EQUAL)
-        [numSyntax.num, intSyntax.int_ty, realSyntax.real_ty]
-      fun collect bound =
-        let
-          val seen = Array.array (2039, [] : Term.term list)
-          fun captures_bound term =
-            if List.null bound then false
-            else
-              case SmtReplayDependencies.source_summary
-                  {dag_limit = Option.valOf Int.maxInt,
-                   admit_binder = fn binder =>
-                     (ignore (SmtResource.term_children binder);
-                      SOME SmtResource.max_bv_replay_term_nodes)} term of
-                SmtReplayGraph.Known variables =>
-                  List.exists (fn variable =>
-                    List.exists (Term.aconv variable) variables) bound
-              | SmtReplayGraph.Unknown =>
-                  raise Feedback.mk_HOL_ERR "Library" "arith_prove_raw"
-                    "conditional dependency admission is incomplete"
-          fun visit term =
-            let
-              val bucket = SmtReplayImport.pointer_bucket 4 2039 term
-              val prior = Array.sub (seen, bucket)
-              val fresh = not (List.exists
-                (fn old => Portable.pointer_eq (term, old)) prior)
-            in
-              if not fresh then ()
-              else
-                (Array.update (seen, bucket, term :: prior);
-                 if arithmetic term andalso boolSyntax.is_cond term andalso
-                    not (captures_bound term)
-                 then
-                   atoms := term :: !atoms
-                 else
-                   case Lib.total Term.dest_abs term of
-                     SOME (variable, body) => collect (variable :: bound) body
-                   | NONE =>
-                       (case Lib.total Term.dest_comb term of
-                          SOME (operator, operand) =>
-                            (visit operator; visit operand)
-                        | NONE => ()))
-            end
-        in visit end
-      val _ = collect [] tm
+        arith_profile "int-ring" Tactical.TAC_PROOF
+          (([], target), intLib.INT_RING_TAC)
+        handle Feedback.HOL_ERR _ =>
+          arith_profile "int-arith" intLib.ARITH_PROVE target
+        handle Feedback.HOL_ERR _ =>
+          arith_profile "real-arith" RealField.REAL_ARITH target
+      val atoms = arith_conditional_atoms tm
       fun abstract_proof () = prove_abstracting_atoms
         (fn abstract => raw abstract
           handle Feedback.HOL_ERR error =>
             if is_nonlinear abstract andalso
                not (contains_nonpolynomial_arithmetic abstract)
-            then nla_prove abstract
-            else raise Feedback.HOL_ERR error) (!atoms) tm
+            then arith_profile "nonlinear" nla_prove abstract
+            else raise Feedback.HOL_ERR error) atoms tm
     in
-      if List.null (!atoms) then raw tm
+      if List.null atoms then raw tm
       else
         (abstract_proof ()
+         handle Feedback.HOL_ERR _ =>
+           arith_profile "conditional-bounds"
+             (SmtResource.with_resource_step_time "Arithmetic"
+               "arith-conditional-bounds"
+               (arith_prove_conditional_bounds atoms)) tm
          handle Feedback.HOL_ERR error =>
-           if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm) then raw tm
-           else raise Feedback.HOL_ERR error)
+           if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm)
+           then raw tm else raise Feedback.HOL_ERR error)
     end
 
   (* cvc5 and Z3 may lower MIN/MAX or natural subtraction to conditionals.
@@ -2182,11 +2460,13 @@ struct
     else
       let
         val tm_eq_tm' =
-          simpLib.SIMP_CONV (bossLib.srw_ss())
-            [boolTheory.COND_EXPAND, boolTheory.COND_RAND,
-             boolTheory.COND_RATOR, arithmeticTheory.MIN_DEF,
-             arithmeticTheory.MAX_DEF, integerTheory.INT_MIN,
-             integerTheory.INT_MAX, realTheory.min_def, realTheory.max_def] tm
+          arith_profile "conditional-normalize"
+            (simpLib.SIMP_CONV (bossLib.srw_ss())
+              [boolTheory.COND_EXPAND, boolTheory.COND_RAND,
+               boolTheory.COND_RATOR, arithmeticTheory.MIN_DEF,
+               arithmeticTheory.MAX_DEF, integerTheory.INT_MIN,
+               integerTheory.INT_MAX, realTheory.min_def,
+               realTheory.max_def]) tm
           handle Conv.UNCHANGED => Thm.REFL tm
         val tm' = boolSyntax.rhs (Thm.concl tm_eq_tm')
       in
@@ -2203,7 +2483,7 @@ struct
     arith_prove_conditional tm
     handle Feedback.HOL_ERR _ =>
     if is_nonlinear tm andalso not (contains_nonpolynomial_arithmetic tm) then
-      nla_prove tm
+      arith_profile "nonlinear" nla_prove tm
     else raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
       ("failed: " ^ term_to_string tm)
 

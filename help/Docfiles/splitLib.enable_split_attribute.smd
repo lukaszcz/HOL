@@ -11,10 +11,10 @@ Enables the persistent `[split]` theorem attribute.
 
 After `enable_split_attribute ()`, a theorem declared with the `split`
 attribute (`Theorem name[split]: ...`) is recorded as a split rule. The
-rules are exported with the theory, used by `simpExtLib.split_ss`, and
+rules are exported with the theory, used by `simpLib.split_ss`, and
 returned by `splitLib.split_thms` and `splitLib.named_split_thms`. Before
 the attribute is enabled, these return no rules. Split rules passed
-directly (`splitLib.SPLIT_TAC`, `simpExtLib.Split`, `simpExtLib.add_split`)
+directly (`splitLib.SPLIT_TAC`, `simpLib.Split`, `simpLib.add_split`)
 and datatype case splitting do not need the attribute.
 
 Calling the function again has no effect.
@@ -22,15 +22,14 @@ Calling the function again has no effect.
 ### Failure
 
 Fails if a `split` attribute or theorem set has already been registered by
-other code.
+other code, or in a pinned context.
 
 ### Comments
 
-A theory's `[split]` rules are only loaded when the attribute is already
-enabled when the theory is loaded. A script declaring `[split]` rules
-should therefore use the library `splitPersistLib`, which enables the
-attribute when it is loaded, and make it a dependency of the exported
-theory:
+A script declaring `[split]` rules should use the library
+`splitPersistLib`, which enables the attribute when it is loaded, and
+make it a dependency of the exported theory, so that the attribute is
+enabled wherever the theory is loaded:
 
 ``` hol4
 Theory mySplits
@@ -48,6 +47,6 @@ attribute was enabled, call `enable_split_attribute ()` again.
 ### See also
 
 [`splitLib.exclude_split`](#splitLib.exclude_split),
-[`simpExtLib.split_ss`](#simpExtLib.split_ss),
+[`simpLib.split_ss`](#simpLib.split_ss),
 [`splitLib.SPLIT_TAC`](#splitLib.SPLIT_TAC),
-[`simpExtLib.Split`](#simpExtLib.Split).
+[`simpLib.Split`](#simpLib.Split).

@@ -1,9 +1,9 @@
-open HolKernel Parse boolLib bossLib;
-open arithmeticTheory bitTheory wordsTheory;
-open smtfloatTheory smtfloatReplayTheory smtfloatReplayWordTheory;
-open smtfloatReplayEncodeWordTheory;
-
-val _ = new_theory "smtfloatReplayAddSubWord";
+Theory smtfloatReplayAddSubWord
+Ancestors
+  arithmetic bit words smtfloat smtfloatReplay smtfloatReplayWord
+  smtfloatReplayEncodeWord
+Libs
+  wordsLib
 
 Definition smtfp_word_addsub_exp_def:
   smtfp_word_addsub_exp (exponent : 'e word) : 'c word =
@@ -1485,5 +1485,3 @@ Proof
       boolSyntax.mk_eq (``f:word4``,wordsSyntax.mk_wordii (i,4)))))) >>
   ASM_REWRITE_TAC [] >> EVAL_TAC
 QED
-
-val _ = export_theory ();

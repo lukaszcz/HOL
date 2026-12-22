@@ -6,7 +6,6 @@ structure SmtLib_Parser =
 struct
 
   exception CPCProofEOF
-  exception ProofEOF
 
   type 'a parse_fn = string -> Term.term list -> 'a list -> 'a
 
@@ -128,26 +127,14 @@ struct
 
   type datatype_constructor_entry = {
     smt_name : string,
-    hol_name : string,
-    term : Term.term
-  }
-
-  type datatype_selector_entry = {
-    smt_name : string,
-    constructor : string,
-    domain : Type.hol_type,
-    range : Type.hol_type
+    term : Term.term,
+    params : Type.hol_type list,
+    fields : (string * sort_ast located) list
   }
 
   type datatype_elaboration_result = {
     types : datatype_type_entry list,
     constructors : datatype_constructor_entry list,
-    selectors : datatype_selector_entry list,
-    mk_selector_case : {
-      selector : string,
-      constructor : string,
-      scrutinee : Term.term
-    } -> Term.term,
     mk_tester_case : {
       constructor : string,
       scrutinee : Term.term
@@ -167,89 +154,15 @@ struct
     mk_bound_var: string * Type.hol_type -> Term.term,
     lookup_binder_list: string -> Term.term list option,
     record_binder_block: string * int * Term.term -> unit,
+    (* A declining dialect parser must leave the token stream untouched. *)
+    parse_term_head: string -> (unit -> string) -> Type.hol_type dict ->
+      Term.term option,
     symbol_key: string -> string,
     type_symbol_key: string -> string,
     parse_choice: bool,
     parse_lambda: bool,
     parse_cpc_const: bool
   }
-
-  (* Construction is selected before elaborating let bodies or binders.
-     Proof dialects may use semantic terms as indices (notably CPC skolems),
-     so retain those as backend values instead of forcing a HOL expansion.
-     Lexical indices additionally preserve the legacy pre-LET variable role;
-     ordinary recipes must not confuse them with external literal aliases. *)
-  type 'a index_source =
-    {tokens : unit -> string list,
-     binding_type : string -> Type.hol_type option,
-     heads : unit -> (string * 'a * int) list, sorts : Type.hol_type dict,
-     callbacks : unit -> SmtLib_GraphBackend.index_callback list,
-     symbol_key : string -> string, type_symbol_key : string -> string,
-     parse_choice : bool, parse_lambda : bool, parse_cpc_const : bool,
-     binder_lists : unit -> (string * Term.term list) list,
-     fixed : Term.term option, literal : Term.term option ref,
-     diagnostic : (unit -> Term.term option) option ref}
-  datatype 'a construction_index =
-      LiteralIndex of Term.term
-    | ValueIndex of 'a * string
-    | LexicalIndex of 'a * string
-    | SourceIndex of 'a * 'a index_source
-    | SymbolIndex of string
-  type 'a construction_parse_fn =
-    'a SmtLib_GraphBackend.frame -> string ->
-    'a construction_index list -> 'a list -> 'a
-  type 'a construction_dict =
-    (string, 'a construction_parse_fn list) Redblackmap.dict
-  (* Binder-list lookup distinguishes a missing alias (outer NONE) from
-     retained non-variable operands (inner NONE). Recursive CPC grammar
-     validates those operands only after the body and closing token. *)
-  type ('a, 'limit) generic_construction_cfg = {
-    backend : 'a SmtLib_GraphBackend.backend,
-    frame : 'a SmtLib_GraphBackend.frame,
-    symbol_key : string -> string,
-    type_symbol_key : string -> string,
-    index_limit : 'limit,
-    parse_choice : bool,
-    parse_lambda : bool,
-    parse_cpc_const : bool,
-    lookup_binder_list : string ->
-      'a SmtLib_GraphBackend.binder option list option,
-    binder_reference : 'a SmtLib_GraphBackend.frame -> string ->
-      'a SmtLib_GraphBackend.binder,
-    record_binder_block : string * int * 'a -> unit,
-    ascribed_symbol : 'a SmtLib_GraphBackend.frame ->
-      {name : string, constructor : string option, sort : Type.hol_type,
-       arguments : 'a list} -> 'a,
-    coerce_arguments : 'a SmtLib_GraphBackend.frame -> 'a list ->
-      'a list * bool
-  }
-  (* The int entry points count index literals in int; the policy entry
-     points use a resource-policy limit. *)
-  type 'a construction_cfg = ('a, int) generic_construction_cfg
-  type 'a policy_construction_cfg =
-    ('a, SmtReplayResourcePolicy.limit) generic_construction_cfg
-  datatype recipe_index =
-      RecipeLiteral of Term.term
-    | RecipeSymbol of string
-    | RecipeOperand of {position : int, hol_type : Type.hol_type}
-
-  datatype construction_role =
-      ConstructionAtom
-    | ConstructionApplication
-    | ConstructionIndexed of string list
-    | ConstructionAscribed of
-        {constructor : string option, sort : Type.hol_type}
-    | ConstructionLet of (string * string) list
-    | ConstructionBinder of
-        {kind : string, variables : (string * string * Type.hol_type) list}
-    | ConstructionAnnotation
-    (* CPC occurrence aliases retain a shared boundary, not a copied tree.
-       The stamp is parse-local metadata, never semantic identity. *)
-    | ConstructionReference of int
-  datatype 'a construction_occurrence = ConstructionOccurrence of
-    {value : 'a, role : construction_role, token : string,
-     children : 'a construction_occurrence list}
-  fun construction_value (ConstructionOccurrence {value, ...}) = value
 
   datatype query_command =
       QueryCheckSat of {
@@ -366,29 +279,15 @@ local
   val open_paren = Token {text = "(", kind = AtomToken, loc = unlocated_span}
   val close_paren = Token {text = ")", kind = AtomToken, loc = unlocated_span}
 
-  fun make_tokenizer_from_input track_locations cpc_lexical_policy
-      z3_quoted_escapes token_byte_gate
-      (input: unit -> char option) : unit -> located_token option =
+  fun make_tokenizer track_locations cpc_lexical_policy
+      (input: unit -> string) : unit -> located_token option =
   let
-    datatype lookahead = NeedChar | NextChar of char | EndOfInput
-
-    val lookahead = ref NeedChar
+    val block = ref ""
+    val cursor = ref 0
+    val eof = ref false
     val index = ref 0
     val line = ref 1
     val column = ref 1
-    val (begin_token, add_token_char) =
-      case token_byte_gate of
-        NONE => (fn _ => (), fn c => fn chars => c :: chars)
-      | SOME gate =>
-          let
-            val token_bytes = ref 0
-            fun begin bytes = token_bytes := bytes
-            fun add c chars =
-              let val bytes = !token_bytes + 1
-              in token_bytes := bytes; gate bytes; c :: chars end
-          in
-            (begin, add)
-          end
 
     fun pos () = {line = !line, column = !column, offset = !index}
 
@@ -401,19 +300,17 @@ local
       if track_locations then SourceSpan {start = start, stop = pos ()}
       else unlocated_span
 
-    fun peek () =
-      case !lookahead of
-        NextChar c => SOME c
-      | EndOfInput => NONE
-      | NeedChar =>
-          (case input () of
-             SOME c => (lookahead := NextChar c; SOME c)
-           | NONE => (lookahead := EndOfInput; NONE))
+    fun available () =
+      !cursor < String.size (!block) orelse
+      (not (!eof) andalso
+       (block := input (); cursor := 0;
+        eof := String.size (!block) = 0; not (!eof)))
 
-    (* Consume the byte already returned by peek without looking it up
-       again. EOF stays cached and never advances the source position. *)
+    fun peek () =
+      if available () then SOME (String.sub (!block,!cursor)) else NONE
+
     fun consume c =
-      (lookahead := NeedChar;
+      (cursor := !cursor + 1;
        index := !index + 1;
        if c = #"\n" then (line := !line + 1; column := 1)
        else column := !column + 1)
@@ -459,34 +356,42 @@ local
         Token {text = text, kind = kind, loc = token_span start}
       end
 
-    fun atom start chars =
-      case peek () of
-        NONE => token AtomToken start chars
-      | SOME c =>
-          if c = #" " orelse c = #"\t" orelse c = #"\n" orelse
-             c = #"\r" orelse c = #"(" orelse c = #")" orelse c = #";"
-          then token AtomToken start chars
-          else (consume c; atom start (add_token_char c chars))
+    (* Plain atoms have neither escapes nor newlines. Copy a contiguous
+       atom once, and join slices only for tokens spanning input blocks.
+       Leave the delimiter for the next token, even in a fresh block. *)
+    fun atom start =
+      let
+        fun delimiter c =
+          c = #" " orelse c = #"\t" orelse c = #"\n" orelse
+          c = #"\r" orelse c = #"(" orelse c = #")" orelse c = #";"
+        fun scan parts =
+          let
+            val data = !block
+            val first = !cursor
+            val limit = String.size data
+            fun stop i =
+              if i = limit orelse delimiter (String.sub (data,i)) then i
+              else stop (i+1)
+            val last = stop first
+            val length = last - first
+            val _ = cursor := last
+            val _ = index := !index + length
+            val _ = column := !column + length
+            val piece = String.substring (data,first,length)
+          in
+            if last = limit andalso available () then scan (piece :: parts)
+            else case parts of [] => piece
+              | _ => String.concat (List.rev (piece :: parts))
+          end
+        val text = scan []
+      in Token {text = text, kind = AtomToken, loc = token_span start} end
 
     fun quoted_symbol start chars =
       case advance () of
         NONE => syntax_error "get_token" (mk_point_span (pos ()))
           "unterminated quoted symbol"
       | SOME #"|" => token QuotedSymbolToken start chars
-      | SOME #"\\" =>
-          if not z3_quoted_escapes then
-            quoted_symbol start (add_token_char #"\\" chars)
-          else
-            (case advance () of
-               SOME #"\\" => quoted_symbol start (add_token_char #"\\" chars)
-             | SOME #"|" => quoted_symbol start (add_token_char #"|" chars)
-             | SOME escaped =>
-                 syntax_error "get_token" (mk_point_span (pos ()))
-                   ("unsupported Z3 quoted-symbol escape '\\" ^
-                    String.str escaped ^ "'")
-             | NONE => syntax_error "get_token" (mk_point_span (pos ()))
-                 "truncated Z3 quoted-symbol escape")
-      | SOME c => quoted_symbol start (add_token_char c chars)
+      | SOME c => quoted_symbol start (c :: chars)
 
     fun string_lit start chars =
       case advance () of
@@ -496,12 +401,12 @@ local
           (case peek () of
              SOME #"\"" =>
                (consume #"\"";
-                string_lit start (add_token_char #"\"" chars))
+                string_lit start (#"\"" :: chars))
            | _ => token StringToken start chars)
       (* SMT-LIB 2.6 string literals have no backslash escapes; the only
          in-string escape is a doubled quote ("") handled above, so every
          other character (backslash included) is taken literally. *)
-      | SOME c => string_lit start (add_token_char c chars)
+      | SOME c => string_lit start (c :: chars)
 
     fun punctuation c (tok as Token {text, ...}) =
       if track_locations then
@@ -522,35 +427,24 @@ local
        | SOME #"|" =>
            let val start = token_start ()
                val _ = consume #"|"
-               val _ = begin_token 0
            in SOME (quoted_symbol start []) end
        | SOME #"\"" =>
            let val start = token_start ()
                val _ = consume #"\""
-               val _ = begin_token 0
            in SOME (string_lit start []) end
-       | SOME c =>
-           (* Plain atoms only need a start position for a located token. *)
-           let val start = if track_locations then token_start ()
-                           else unlocated_pos
-               val _ = consume c
-               val _ = begin_token 1
-           in SOME (atom start [c]) end)
+       | SOME _ =>
+           SOME (atom (if track_locations then token_start ()
+                       else unlocated_pos)))
   end
 
-  fun make_located_tokenizer (text: string) : unit -> located_token option =
-  let
-    val len = String.size text
-    val index = ref 0
+  fun make_located_tokenizer text =
+    let val pending = ref text
+    in make_tokenizer true false
+         (fn () => let val data = !pending in pending := ""; data end)
+    end
 
-    fun input () =
-      if !index >= len then NONE
-      else
-        let val c = String.sub (text, !index)
-        in index := !index + 1; SOME c end
-  in
-    make_tokenizer_from_input true false false NONE input
-  end
+  fun make_stream_tokenizer located cpc instream =
+    make_tokenizer located cpc (fn () => TextIO.inputN (instream,65536))
 
   (* Proof tokens reach the legacy proof dictionaries as plain strings.
      Mark token kinds with prefixes no SMT-LIB symbol can carry: control
@@ -559,22 +453,14 @@ local
      raw terms; the Z3 proof tokenizer deliberately retains its old policy. *)
   val proof_string_token_prefix = "\001HolSmtString:"
   val proof_quoted_symbol_token_prefix = "\001HolSmtQuoted:"
-  (* Adapter-only: raw marker prefixes are rejected below, and the quoted
-     symbol grammar cannot produce a NUL in its decoded payload. *)
-  val cpc_recursive_binders =
-    proof_quoted_symbol_token_prefix ^ "\000cpc-recursive-binders"
-  val cpc_recursive_named_binders =
-    proof_quoted_symbol_token_prefix ^ "\000cpc-recursive-named-binders"
 
   fun proof_marker_collision text =
     String.isPrefix proof_string_token_prefix text orelse
     String.isPrefix proof_quoted_symbol_token_prefix text
 
-  fun make_proof_tokenizer_with_eof preserve_quoted cpc_lexical_policy
-      z3_quoted_escapes token_byte_gate eof input =
+  fun proof_tokenizer cpc instream =
     let
-      val next_token = make_tokenizer_from_input false cpc_lexical_policy
-        z3_quoted_escapes token_byte_gate input
+      val next_token = make_stream_tokenizer false cpc instream
     in
       fn () =>
         case next_token () of
@@ -585,72 +471,17 @@ local
               raise ERR "make_proof_tokenizer_from_input"
                 ("symbol '" ^ token_text tok ^
                  "' collides with a proof token marker")
-            else if token_kind tok = QuotedSymbolToken andalso
-                    preserve_quoted then
+            else if token_kind tok = QuotedSymbolToken andalso cpc then
               proof_quoted_symbol_token_prefix ^ token_text tok
             else
               token_text tok
-        | NONE => eof ()
+        | NONE =>
+            if cpc then raise CPCProofEOF
+            else raise ERR "make_proof_tokenizer_from_input" "end of stream"
     end
 
-  fun make_proof_tokenizer_from_input preserve_quoted cpc_eof
-      z3_quoted_escapes token_byte_gate =
-    make_proof_tokenizer_with_eof preserve_quoted cpc_eof
-      z3_quoted_escapes token_byte_gate
-      (fn () => if cpc_eof then raise CPCProofEOF
-        else raise ERR "make_proof_tokenizer_from_input" "end of stream")
-
-  fun make_stream_input instream =
-  let
-    val chunk = ref ""
-    val index = ref 0
-
-    fun input () =
-      if !index < String.size (!chunk) then
-        let val c = String.sub (!chunk, !index)
-        in index := !index + 1; SOME c end
-      else
-        let val next = TextIO.inputN (instream, 65536)
-        in
-          if String.size next = 0 then NONE
-          else
-            (chunk := next;
-             index := 1;
-             SOME (String.sub (next, 0)))
-        end
-  in input end
-
-  fun make_proof_stream_tokenizer_with_policy preserve_quoted cpc_eof
-      z3_quoted_escapes token_byte_gate instream =
-    make_proof_tokenizer_from_input preserve_quoted cpc_eof
-      z3_quoted_escapes token_byte_gate (make_stream_input instream)
-
-  val make_proof_stream_tokenizer =
-    make_proof_stream_tokenizer_with_policy false false false NONE
-  val make_cpc_proof_stream_tokenizer =
-    make_proof_stream_tokenizer_with_policy true true false NONE
-  fun make_cpc_proof_tokenizer_from_input input =
-    let fun checked_input () =
-          input () handle CPCProofEOF =>
-            raise ERR "make_cpc_proof_tokenizer_from_input"
-              "supplier raised parser EOF"
-    in make_proof_tokenizer_from_input true true false NONE
-      checked_input end
-
-  (* The generic graph grammar uses the same lexical policy as the
-     generic stream tokenizer.  Only its EOF signal differs, so a caller
-     can check completion without mistaking malformed input for EOF. *)
-  fun make_proof_input_tokenizer input =
-    let fun checked_input () =
-          input () handle ProofEOF =>
-            raise ERR "make_proof_input_tokenizer"
-              "supplier raised parser EOF"
-    in make_proof_tokenizer_with_eof false false false NONE
-      (fn () => raise ProofEOF) checked_input end
-  val make_z3_proof_stream_tokenizer =
-    make_proof_stream_tokenizer_with_policy true false true NONE
-  fun make_bounded_z3_proof_stream_tokenizer gate =
-    make_proof_stream_tokenizer_with_policy true false true (SOME gate)
+  val make_proof_stream_tokenizer = proof_tokenizer false
+  val make_cpc_proof_stream_tokenizer = proof_tokenizer true
 
   fun decoded_proof_token prefix token =
     if String.isPrefix prefix token then
@@ -671,6 +502,7 @@ local
       ref (mk_point_span {line = 1, column = 1, offset = 0})
 
     val pending_tokens = ref ([] : located_token list)
+    val map_rank_apps = ref (NONE : source_span list ref option)
 
     fun get_next_token () =
       case !pending_tokens of
@@ -864,8 +696,11 @@ local
           in
             if symbol_first then
               let
+                val parse_index =
+                  if first_text = "map" then parse_map_index
+                  else parse_term_from_first
                 val (indices, close_tok) =
-                  parse_until_rparen "parse_term" parse_term_from_first []
+                  parse_until_rparen "parse_term" parse_index []
                 val loc = combine_span
                   (token_loc open_tok) (token_loc close_tok)
               in
@@ -1114,13 +949,41 @@ local
               parse_until_rparen "parse_term" parse_term_from_first []
             val loc = combine_span (token_loc open_tok) (token_loc close_tok)
             val _ =
-              if List.null args then
-                syntax_error "parse_term" loc
-                  "function application requires at least one argument"
-              else ()
+              if not (List.null args) then ()
+              else
+                case !map_rank_apps of
+                  SOME apps => apps := loc :: !apps
+                | NONE => syntax_error "parse_term" loc
+                    "function application requires at least one argument"
           in
             located loc (TermApply (head, args))
           end
+      end
+
+    (* A singleton rank domain uses [(S)], which is only a list here.
+       Recognize it structurally and keep ordinary term parsing unchanged. *)
+    and parse_map_index tok =
+      let
+        val apps = ref []
+        val index = Portable.with_flag (map_rank_apps, SOME apps)
+          parse_term_from_first tok
+        fun reject span =
+          syntax_error "parse_term" span
+            "function application requires at least one argument"
+      in
+        case !apps of
+          [] => index
+        | [span] =>
+            (case node_of index of
+               TermApply (f, [domain, _]) =>
+                 if span = loc_of domain andalso
+                    (case node_of f of
+                       TermIdentifier _ => true
+                     | TermIndexed _ => true
+                     | _ => false)
+                 then index else reject span
+             | _ => reject span)
+        | spans => reject (List.last spans)
       end
 
     fun parse_sort_list () =
@@ -1542,11 +1405,22 @@ local
             parse_empty_command "parse_command" open_tok CmdGetAssertions
         | "echo" =>
             let
-              val msg = command_atom "echo string"
+              val () =
+                if token_kind open_tok = AtomToken andalso
+                   token_kind cmd_tok <> StringToken then ()
+                else command_error (token_loc cmd_tok) "expected echo command"
+              val msg = command_need "echo string"
+              val () =
+                if token_kind msg = StringToken then ()
+                else command_error (token_loc msg) "expected string literal"
               val close_tok = command_need "')'"
-              val _ = command_expect ")" close_tok
+              val () =
+                if token_kind close_tok = AtomToken then
+                  command_expect ")" close_tok
+                else command_error (token_loc close_tok) "expected ')'"
             in
-              finish (CmdEcho msg) close_tok
+              finish (CmdEcho (located (token_loc msg) (token_text msg)))
+                close_tok
             end
         | "exit" => parse_empty_command "parse_command" open_tok CmdExit
         | _ =>
@@ -1577,8 +1451,7 @@ local
   fun parse_script_file path =
     Portable.bracket (fn () => TextIO.openIn path) TextIO.closeIn
       (fn instream => parse_script_tokens
-        (make_tokenizer_from_input true false false NONE
-          (make_stream_input instream)))
+        (make_stream_tokenizer true false instream))
 
   (***************************************************************************)
   (* parsing of types/terms                                                  *)
@@ -2074,9 +1947,8 @@ local
   let
     (* CVC's CPC printer represents a binder list as ``(@list @t1 ...)``.
        This is deliberately accepted only for the explicit marker; ordinary
-       SMT-LIB binders continue through [parse_sorted_vars].  The referenced
-       entries must already be terms in the current dictionary and, crucially,
-       must be HOL variables. *)
+       SMT-LIB binders continue through [parse_sorted_vars].  Each entry
+       must elaborate to a HOL variable, including inline dialect terms. *)
     val binder_open = get_token ()
     val binder_head = get_token ()
     val (vars, cpc_binders, get_token) =
@@ -2119,16 +1991,12 @@ local
                    (key, (#mk_bound_var cfg) (name, typ))) sorted_vars,
                false, get_token)
             end
-    (* variables don't take arguments *)
-    fun parsefn var token indices args =
-      if List.null indices andalso List.null args then
-        var
-      else
-        SmtLib_Theories.decline ("<" ^ Hol_pp.term_to_string var ^ ">")
-          "wrong number of arguments"
+    val _ = if cpc_binders andalso List.null vars then
+      raise ERR "parse_binder_term" "CPC binder list must be nonempty"
+      else ()
     val tmdict = if cpc_binders then tmdict else
-      List.foldl Library.extend_dict tmdict
-        (List.map (Lib.apsnd parsefn) vars)
+      (#mk_let_bindings cfg) ((tydict, tmdict),
+        List.map (fn (name, var) => (name, var, var)) vars)
     val body = parse_term_with_cfg cfg get_token (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
     val term = mk_binder (List.map Lib.snd vars, body)
@@ -2365,7 +2233,9 @@ local
           else if token = "!" then
             parse_annotated_term cfg get_token (tydict, tmdict)
           else
-            parse_compound_term cfg get_token (tydict, tmdict) token
+            (case #parse_term_head cfg token get_token tydict of
+               SOME tm => tm
+             | NONE => parse_compound_term cfg get_token (tydict, tmdict) token)
       in
         (* compounds don't take arguments *)
         fn [] => t
@@ -2410,12 +2280,58 @@ local
     mk_bound_var = Term.mk_var,
     lookup_binder_list = fn _ => NONE,
     record_binder_block = fn _ => (),
+    parse_term_head = fn _ => fn _ => fn _ => NONE,
     symbol_key = proof_symbol_text,
     type_symbol_key = Lib.I,
     parse_choice = false,
     parse_lambda = false,
     parse_cpc_const = false
   }
+
+  (* These lambdas come from the outgoing translator. Use fresh HOL
+     binders and allow the emitter's direct applications of bound functions. *)
+  fun parse_generated_lambda (tydict, tmdict) binders body =
+    let
+      fun string_literal token =
+        case proof_string_token token of
+          SOME value => SmtLib_Theories.K_zero_zero
+            (SmtLib_String_Literal.mk_string_term value
+             handle SmtLib_String_Literal.InvalidStringLiteral detail =>
+               raise ERR "parse_generated_lambda" detail) token
+        | NONE => SmtLib_Theories.decline "parse_generated_lambda"
+            "expected a string literal"
+      val tmdict = Library.extend_dict (("_", string_literal), tmdict)
+      fun extend ((_, dict), bindings) =
+        let
+          fun add ((key, var, _), dict) = Library.extend_dict
+            ((key, Lib.K (SmtLib_Theories.zero_args
+              (fn args => Term.list_mk_comb (var, args)))), dict)
+        in List.foldl add dict bindings end
+      val cfg : parser_cfg = {
+        mk_let_bindings = extend,
+        mk_let = smtlib_mk_let,
+        mk_bound_var = Term.genvar o Lib.snd,
+        lookup_binder_list = fn _ => NONE,
+        record_binder_block = fn _ => (),
+        parse_term_head = fn _ => fn _ => fn _ => NONE,
+        symbol_key = proof_symbol_text,
+        type_symbol_key = Lib.I,
+        parse_choice = false,
+        parse_lambda = true,
+        parse_cpc_const = false
+      }
+      val text = "(lambda (" ^ String.concatWith " " binders ^ ") " ^ body ^ ")"
+      val next = make_located_tokenizer text
+      fun get () =
+        case next () of
+          SOME tok => if token_kind tok = StringToken then
+              proof_string_token_prefix ^ token_text tok
+            else token_text tok
+        | NONE => raise ERR "parse_generated_lambda" "incomplete definition"
+      val term = parse_term_with_cfg cfg get (tydict, tmdict)
+      val _ = not (Option.isSome (next ())) orelse
+        raise ERR "parse_generated_lambda" "trailing tokens in definition"
+    in term end
 
   val parse_term = parse_term_with_cfg smtlib_cfg
 
@@ -2425,997 +2341,9 @@ local
     parse_term_operands smtlib_cfg get_token (tydict, tmdict) []
   )
 
-  (***************************************************************************)
-  (* Backend construction for proof-term parsers. The lexical/type grammar  *)
-  (* is shared; graph dictionaries supply recipes or ID-based constructors. *)
-  (***************************************************************************)
-
-  local
-    open SmtLib_GraphBackend
-    structure B = SmtLib_GraphBackend
-    structure C = SmtLib_ConstructorSyntax
-  in
-
-  fun construction_index_text (LiteralIndex term) = Hol_pp.term_to_string term
-    | construction_index_text (SymbolIndex name) = Hol_pp.term_to_string
-        (Term.mk_var (name,Type.mk_vartype "'smtlib_index"))
-    | construction_index_text (ValueIndex (_, token)) =
-        "<term index " ^ SmtResource.bounded_text 240 token ^ ">"
-    | construction_index_text (LexicalIndex (_, token)) =
-        construction_index_text (SymbolIndex (proof_symbol_text token))
-    | construction_index_text (SourceIndex (_, {literal,diagnostic,...})) =
-        (case !literal of SOME term => Hol_pp.term_to_string term
-         | NONE => case !diagnostic of
-             SOME describe => (case describe () of
-                 SOME term => Hol_pp.term_to_string term
-               | NONE => "<term index (>")
-           | NONE => "<term index (>")
-
-  fun apply_construction_symbol
-      (cfg : ('a, 'limit) generic_construction_cfg) dictionary frame
-      token indices arguments =
-    let
-      fun apply arguments = select_dictionary_entry
-        (fn parse => parse frame) construction_index_text dictionary token
-        ((#symbol_key cfg) token) indices arguments
-      val result = apply arguments
-        handle decline as SmtLib_Theories.ParseDecline _ =>
-          let val (coerced, changed) = (#coerce_arguments cfg) frame arguments
-          in if changed then
-            (apply coerced handle SmtLib_Theories.ParseDecline _ =>
-              raise decline)
-          else raise decline end
-    in result end
-    handle SmtLib_Theories.ParseDecline exn => raise exn
-
-  (* A recipe builder receives only types and admitted literal/symbol data.
-     Semantic indices are extra typed operand holes, never expanded terms. *)
-  fun construction_recipe_parsefn backend build frame token indices arguments =
-    let
-      fun index (SourceIndex (value,_), state) =
-            index (ValueIndex (value,"("),state)
-        | index (LexicalIndex pair, state) = index (ValueIndex pair,state)
-        | index (LiteralIndex term, (descriptions, values, next)) =
-            (RecipeLiteral term :: descriptions, values, next)
-        | index (SymbolIndex name, (descriptions, values, next)) =
-            (RecipeSymbol name :: descriptions, values, next)
-        | index (ValueIndex (value, _), (descriptions, values, next)) =
-            (RecipeOperand {position = next,
-                            hol_type = B.type_of backend value}
-               :: descriptions,
-             value :: values, next + 1)
-      val (descriptions, values, offset) = List.foldl index ([], [], 0) indices
-      val operands = List.rev values @ arguments
-      val recipe = build token
-        {indices = List.rev descriptions,
-         operand_types = List.map (B.type_of backend) operands,
-         argument_offset = offset}
-    in B.construct backend frame recipe operands end
-
-  fun construction_value_parsefn backend value frame token indices arguments =
-    if List.null indices then
-      List.foldl (fn (argument, function) =>
-        B.application backend frame (function, argument)) value arguments
-    else SmtLib_Theories.decline token "source value does not take indices"
-
-  (* Existing ordinary clients can select the new grammar with their actual
-     term dictionary; this adapter is never used for graph dictionaries. *)
-  fun construction_term_dictionary (dictionary : Term.term dict)
-      : Term.term construction_dict =
-    let
-      fun term_index (LiteralIndex term) = term
-        | term_index (ValueIndex (term, _)) = term
-        | term_index (LexicalIndex (term, _)) = term
-        | term_index (SourceIndex (term, _)) = term
-        | term_index (SymbolIndex name) =
-            Term.mk_var (name, Type.mk_vartype "'smtlib_index")
-      fun adapt parse _ token indices arguments =
-        parse token (List.map term_index indices) arguments
-    in Redblackmap.map (fn (_, parses) => List.map adapt parses) dictionary end
-
-  (* Lexical bindings are nullary dictionary entries, not a separate
-     rejection path. On applied/indexed uses they decline so older entries
-     (including builtins and the literal catch-all) can still be tried.
-     Record the successful lexical callback, including `_` fallback, rather
-     than guessing its origin from the requested name. Keep values as backend
-     operands; no native projection is needed. *)
-  fun construction_scope_dictionary backend frame dictionary key value
-      selected =
-    let
-      fun extend (key, value, dictionary) =
-        Library.extend_dict
-          ((key, fn _ => fn token => fn indices => fn arguments =>
-            if List.null indices andalso List.null arguments then
-              (selected := SOME (if key = "_" then "_" else token); value)
-            else SmtLib_Theories.decline token "wrong number of arguments"),
-           dictionary)
-      val dictionary = case value of
-          SOME value => extend (key, value, dictionary)
-        | NONE => dictionary
-    in
-      if key = "_" then dictionary else
-        if B.is_blocked backend frame "_" then
-          (* Like a native nullary proof alias, block atomic fallback but
-             let applied/indexed uses try the original dictionary parsers. *)
-          case Redblackmap.peek (dictionary, "_") of NONE => dictionary
-          | SOME callbacks => Redblackmap.insert (dictionary, "_",
-              List.map (fn parse => fn frame => fn token => fn indices =>
-                fn arguments =>
-                  if null indices andalso null arguments then
-                    raise ERR "parse_term" "proof binding is not a term"
-                  else parse frame token indices arguments) callbacks)
-        else case B.lookup backend frame "_" of
-          SOME value => extend ("_", value, dictionary)
-        | NONE => dictionary
-    end
-
-  (* Record source tokens, not substituted backend syntax. Only compound
-     indices need this side channel. Lookahead is recorded on its first
-     read, never when it is replayed from the local pending-token queue.
-     Persistent tails let nested captures share the token/head histories. *)
-  fun construction_binder_lookup lookup
-      {backend,frame,symbol_key,type_symbol_key,index_limit,parse_choice,
-       parse_lambda,parse_cpc_const,lookup_binder_list,record_binder_block,
-       binder_reference,ascribed_symbol,coerce_arguments} =
-    {backend=backend,frame=frame,symbol_key=symbol_key,
-     type_symbol_key=type_symbol_key,index_limit=index_limit,
-     parse_choice=parse_choice,parse_lambda=parse_lambda,
-     parse_cpc_const=parse_cpc_const,
-     lookup_binder_list=lookup,record_binder_block=record_binder_block,
-     binder_reference=binder_reference,ascribed_symbol=ascribed_symbol,
-     coerce_arguments=coerce_arguments}
-
-  fun index_source_reader backend symbol_key type_symbol_key sorts
-      parse_choice parse_lambda parse_cpc_const
-      lookup_binder_list original_token =
-    let
-      val depth = ref 0
-      val history = ref []
-      val heads = ref []
-      val binder_lists = ref []
-      val lexical = ref NONE
-      fun reversed_prefix tail pending =
-        let
-          fun collect pending reversed =
-            if Portable.pointer_eq (tail,pending) then reversed
-            else case pending of x::xs => collect xs (x::reversed)
-              | [] => raise Fail "index source history"
-        in collect pending [] end
-      fun prefix [] pending = pending
-        | prefix tail pending =
-            let
-              fun copy pending =
-                if Portable.pointer_eq (tail,pending) then []
-                else case pending of x::xs => x :: copy xs
-                  | [] => raise Fail "index source history"
-            in copy pending end
-      fun get_token () =
-        let val token = original_token ()
-        in if !depth = 0 then () else history := token :: !history;
-           token
-        end
-      fun record token indices arguments value selected =
-        (lexical := selected;
-         if !depth = 0 orelse not (null indices) orelse
-            Option.isSome selected then ()
-         else heads := (token,value,List.length arguments) :: !heads)
-      fun lookup token =
-        let val result = lookup_binder_list token in
-          if !depth = 0 then () else
-            Option.app (fn entries =>
-              (* Invalid lists cannot yield a captured index source. *)
-              if List.all Option.isSome entries then
-                binder_lists := (token,List.map
-                  (fn entry => let val ((_,name,ty),_) = valOf entry
-                    in Term.mk_var (name,ty) end) entries) :: !binder_lists
-              else ()) result;
-          result
-        end
-      fun source frame token parse =
-        let
-          (* Capture backend kind while live. Recovery must never validate
-             a context already retired by the primary parse failure. *)
-          val native = not (Option.isSome (B.frame_scope backend frame))
-        in let
-          val binding_type = B.binding_type_lookup backend frame
-          val before_tokens = !history
-          val before_heads = !heads
-          val before_lists = !binder_lists
-          val _ = depth := !depth + 1
-          val result = Exn.capture
-            (fn () => B.capture_index_callbacks backend parse) ()
-          val after_tokens = !history
-          val after_heads = !heads
-          val after_lists = !binder_lists
-          fun tokens () = token :: reversed_prefix before_tokens after_tokens
-          val _ = depth := !depth - 1
-          val _ = if !depth = 0 then
-            (history := []; heads := []; binder_lists := []) else ()
-          val (parsed,{last,callbacks}) = Exn.release result
-          fun root (ConstructionOccurrence {role,token,children,...}) =
-            case (role,children) of
-              (ConstructionAnnotation,[child]) => root child
-            | (ConstructionBinder {variables=[],...},[child]) => root child
-            | _ => (case role of ConstructionLet _ => NONE
-               | ConstructionBinder _ => NONE
-               | ConstructionAscribed _ => NONE
-               | _ => case last of
-                   SOME (name,_,fixed) => if token=name then fixed else NONE
-                 | NONE => NONE)
-          val fixed = root parsed
-          val source =
-            {tokens=tokens,binding_type=binding_type,
-             heads=fn () => prefix before_heads after_heads,
-             callbacks=callbacks,sorts=sorts,
-             symbol_key=symbol_key,
-             type_symbol_key=type_symbol_key,parse_choice=parse_choice,
-             parse_lambda=parse_lambda,parse_cpc_const=parse_cpc_const,
-             binder_lists=fn () => prefix before_lists after_lists,
-             fixed=fixed,literal=ref fixed,diagnostic=ref NONE}
-        in (SourceIndex (construction_value parsed,source),SOME parsed,token)
-        end handle B.IndexBinderError primary =>
-          if B.failure_requires_propagation backend then raise primary
-          else
-            (* Native binders read their close before checking body type. *)
-            (ignore (get_token ());
-             (SymbolIndex (proof_symbol_text token),NONE,token))
-        | B.IndexSyntaxError primary =>
-          if B.failure_requires_propagation backend then raise primary
-          else (SymbolIndex (proof_symbol_text token),NONE,token)
-        | Feedback.HOL_ERR error =>
-          if B.failure_requires_propagation backend then
-            raise Feedback.HOL_ERR error
-          else if Feedback.top_function_of error = "parse_indexed_term" andalso
-             Feedback.message_of error =
-               "index literal exceeds its bounded import contract" then
-            raise Feedback.HOL_ERR error
-          else if native orelse
-             (Feedback.top_structure_of error = "Type" andalso
-              Feedback.top_function_of error = "dom_rng") orelse
-             List.exists (fn name => name=Feedback.top_structure_of error)
-               ["SmtLib_Parser","SmtLib_Theories","Library"] then
-            (SymbolIndex (proof_symbol_text token),NONE,token)
-          else raise Feedback.HOL_ERR error
-        end
-      fun occurrence value role token children =
-        let
-          (* Reject at the same cursor as native mk_anylet: AFTER the LET's
-             closing token, not inside the backend's alias construction. *)
-          val _ = case role of ConstructionLet [] =>
-              if !depth>0 andalso Option.isSome
-                  (B.frame_scope backend (B.root backend)) then
-                B.index_callback backend
-                  (fn () => ignore (pairSyntax.mk_anylet ([],boolSyntax.T)))
-              else ()
-            | _ => ()
-        in ConstructionOccurrence
-          {value=value,role=role,token=token,children=children} end
-    in {get_token=get_token,source=source,record=record,
-        lexical=fn () => !lexical,
-        lookup_binder_list=lookup,occurrence=occurrence} end
-
-  (* Qualified builtins check the source constructor before looking up its
-     arguments, just as parse_ascribed_term does for ordinary clients. *)
-  fun construction_symbolic_index backend frame symbol_key symbolic head
-      token =
-    if Option.isSome (B.lookup backend frame (symbol_key token)) orelse
-       (not (B.is_blocked backend frame "_") andalso
-        Option.isSome (B.lookup backend frame "_")) then NONE
-    else symbolic head token
-
-  fun construction_lookup backend frame key indices arguments =
-    if (not (null indices) orelse not (null arguments)) andalso
-        B.is_blocked backend frame key then NONE
-    else B.lookup backend frame key
-
-  fun construction_qualified_constructor name = case name of
-      "const" => SOME ("Array","Z3 const")
-    | "union" => SOME ("Array","Z3 union")
-    | "seq.empty" => SOME ("Seq",name)
-    | "set.empty" => SOME ("Set",name)
-    | "set.universe" => SOME ("Set",name)
-    | "bag.empty" => SOME ("Bag",name)
-    | _ => NONE
-
-  fun construction_qualified_sort get_token name constructor =
-    case construction_qualified_constructor name of NONE => ()
-      | SOME (head,label) => if constructor = SOME head then () else
-          (* parse_qualified_type reads both the opening token and head,
-             even when the opening token is not "(". Preserve that cursor
-             before index recovery resumes after this rejection. *)
-          (if Option.isSome constructor then () else ignore (get_token ());
-           raise ERR "parse_ascribed_term"
-             (label ^ " expects a " ^ head ^ " sort"))
-
-  (* Native qualification applies an abstraction by substitution, otherwise
-     by mk_comb. Validate on typed atoms before applying shared backend values
-     so malformed applications keep that first native error on either route. *)
-  fun construction_apply_qualified backend frame occurrence function [] =
-        function
-    | construction_apply_qualified backend frame occurrence function arguments =
-    let
-      val spend = B.syntax_spend backend
-      val single = case arguments of [_] => true | _ => false
-      fun apply (argument,function) =
-        let
-          val _ = spend 4
-          val hole = Term.genvar
-            (B.type_of backend (construction_value (#1 argument)))
-          val function_type =
-            B.type_of backend (construction_value (#1 function))
-          val abstraction = C.dest_abs spend (#2 function)
-          val _ = B.index_callback backend (fn () =>
-            case abstraction of SOME (variable,_) =>
-              ignore (Term.subst [{redex=variable,residue=hole}] variable)
-            | NONE => ignore (Term.mk_comb (Term.genvar function_type,hole)))
-          (* The ordinary parser recognizes constant arrays by their exposed
-             binder shape, even when a dictionary supplied the function. *)
-          val literal = case abstraction of SOME (variable,body) =>
-              if single andalso #1 (Term.dest_var variable) =
-                  "array_const_value" andalso Term.type_of variable = Type.bool
-              then (case C.dest_abs spend body of NONE => NONE
-                | SOME (index,_) =>
-                  if C.is_constant spend boolSyntax.F (#2 argument) then
-                    SOME (pred_setSyntax.mk_empty (Term.type_of index))
-                  else if C.is_constant spend boolSyntax.T (#2 argument) then
-                    SOME (pred_setSyntax.mk_univ (Term.type_of index))
-                  else NONE)
-              else NONE
-            | NONE => NONE
-          val (value,source) = case literal of SOME term =>
-              (B.literal backend frame term,C.native term)
-            | NONE =>
-              (B.application backend frame
-                (construction_value (#1 function),
-                 construction_value (#1 argument)),
-               case abstraction of SOME (variable,body) =>
-                   C.substitute spend [(variable,#2 argument)] body
-                 | NONE => C.application (#2 function,#2 argument))
-        in occurrence frame (SOME source) value
-          ConstructionApplication "as" [function,argument] end
-    in List.foldl apply function arguments end
-
-  (* These checks precede the head's closing token and operand lookup, as
-     in parse_ascribed_term. Construction callbacks run after the operands
-     and therefore cannot own qualified-sort validation. *)
-  fun construction_qualified_type name sort =
-    let
-      fun invalid head = raise ERR "parse_ascribed_term"
-        (name ^ " expects a " ^ head ^ " sort")
-    in
-      if name = "const" then ignore (Type.dom_rng sort)
-      else if name = "union" then
-        let val (_,range) = Type.dom_rng sort
-        in if range = Type.bool then () else
-          raise ERR "parse_ascribed_term"
-            "Z3 union expects an Array with Bool range" end
-      else if name = "seq.empty" then
-        if listSyntax.is_list_type sort orelse
-           sort = Type.mk_thy_type
-             {Thy="smtstring",Tyop="smtstr",Args=[]} then ()
-        else invalid "Seq"
-      else if name = "set.empty" orelse name = "set.universe" then
-        if pred_setSyntax.is_set_type sort then () else invalid "Set"
-      else if name = "bag.empty" then
-        if bagSyntax.is_bag_ty sort then () else invalid "Bag"
-      else ()
-    end
-
-  (* Recursive CPC binders validate only after all operands and the body.
-     Defer exactly this identity failure, never parsing or resource errors. *)
-  fun cpc_binder_option operand =
-    SOME (operand ())
-    handle error as Feedback.HOL_ERR detail =>
-      if Feedback.top_structure_of detail = "SmtLib_Parser" andalso
-         Feedback.top_function_of detail = "parse_binder_term" andalso
-         Feedback.message_of detail =
-           "CPC @list binder contains a non-variable term" then NONE
-      else raise error
-
-  (* A bounded native probe preserves kernel-specific validation order.
-     A valid suffix needs only its rightmost type to expose body-type errors;
-     no actual operand or body is realized. *)
-  fun cpc_invalid_binder name rightmost_type body_type =
-    let
-      val variables = case rightmost_type of
-          NONE => [boolSyntax.T]
-        | SOME ty => [boolSyntax.T, Term.genvar ty]
-      val body = Term.genvar body_type
-      val _ = if name = "forall" then
-          boolSyntax.list_mk_forall (variables, body)
-        else if name = "exists" then
-          boolSyntax.list_mk_exists (variables, body)
-        else Term.list_mk_abs (variables, body)
-    in raise ERR "parse_binder_term"
-      "CPC @list binder contains a non-variable term" end
-
-  (* Private binder identities close only private source atoms, never an
-     ordinary lexical variable with the same printed name and type. *)
-  fun construction_binder_source backend kind binders body =
-    let
-      fun binder (((_, name, ty), original), body) =
-        let
-          val _ = B.syntax_spend backend 1
-          val variable = Term.mk_var (name, ty)
-          val abstraction = case original of
-              SOME _ => C.private_abstraction (B.syntax_spend backend)
-                (variable, body)
-            | NONE => C.abstraction (variable, body)
-        in if kind = "lambda" then abstraction else
-          let
-            val _ = B.syntax_spend backend 2
-            val operator = if kind = "forall" then boolSyntax.universal
-              else if kind = "exists" then boolSyntax.existential
-              else boolSyntax.select
-            val operator = Term.inst
-              [{redex = Type.alpha, residue = ty}] operator
-          in C.application (C.native operator, abstraction) end
-        end
-    in List.foldr binder body binders end
-
-  (* Source syntax belongs to a parse occurrence, not to its backend value:
-     in particular two lexical aliases of one value remain two variables.
-     Only the public tree is handed to the index callback machinery. *)
-  fun construction_source_occurrence backend make frame supplied value role
-      token (children : ('a construction_occurrence * C.syntax) list) =
-    let
-      val public = make value role token (List.map #1 children)
-      val _ = B.syntax_spend backend 1
-      val source = case supplied of
-          SOME source => source
-        | NONE => case (role, children) of
-            (* Native mk_anylet rejects this before reaching metadata, and
-               the index reader retains its own rejection cursor. Outside
-               indices the graph backend accepts it as a body alias; there
-               is no ordinary LET source to reconstruct in that case. *)
-            (ConstructionLet [], [(_, body)]) => body
-          | (ConstructionLet bindings, _) =>
-              let
-                val body = #2 (List.last children)
-                val rhs = List.take (children, List.length bindings)
-                val bindings = ListPair.map
-                  (fn ((_, name), (_, source)) =>
-                    (B.syntax_spend backend 4;
-                     (Term.mk_var (name, C.type_of source), source)))
-                  (bindings, rhs)
-              in C.let_expression (bindings, body) end
-          | (ConstructionBinder {kind, variables}, [(_, body)]) =>
-              construction_binder_source backend kind
-                (List.map (fn variable => (variable, NONE)) variables) body
-          | (ConstructionAnnotation, [(_, source)]) => source
-          | _ => B.source_syntax backend frame value
-      val _ = case role of ConstructionBinder {kind,variables} =>
-          B.record_source_binder backend (kind,List.length variables,source)
-        | _ => ()
-    in (public, source) end
-
-  (* #source consumes/returns public occurrences. Keep the paired source
-     across that call without changing its callback or recovery protocol. *)
-  fun construction_source_index backend source frame token parse =
-    let
-      val parsed_source = ref NONE
-      val (index, parsed, token) = source frame token (fn () =>
-        let val (public, syntax) = parse ()
-        in parsed_source := SOME syntax; public end)
-    in case parsed of
-        SOME public =>
-          let val syntax = valOf (!parsed_source)
-          in (index, SOME (public, syntax), token, syntax) end
-      | NONE =>
-          (B.syntax_spend backend 1;
-           (index, NONE, token, C.variable (Term.mk_var
-             (proof_symbol_text token, Type.mk_vartype "'smtlib_index"))))
-    end
-
-  (* One parser body for both index-limit contracts: admits decides whether
-     a numeral index literal is within the caller's limit. *)
-  fun parse_term_sourced_with_index_admission admits
-      (cfg : ('a, 'limit) generic_construction_cfg) symbolic_index get_token
-      (tydict, dictionary : 'a construction_dict) =
-    let
-      val backend = #backend cfg
-      val reader = index_source_reader backend (#symbol_key cfg)
-        (#type_symbol_key cfg) tydict (#parse_choice cfg)
-        (#parse_lambda cfg) (#parse_cpc_const cfg)
-        (#lookup_binder_list cfg) get_token
-      val cfg = construction_binder_lookup (#lookup_binder_list reader) cfg
-      val original_token = #get_token reader
-      val pending_tokens = ref ([] : string list)
-      fun get_token () = case !pending_tokens of
-          token :: rest => (pending_tokens := rest; token)
-        | [] => original_token ()
-      fun unread tokens = pending_tokens := tokens @ !pending_tokens
-      fun expect token = Library.expect_token token (get_token ())
-      val construction_value = fn (public, _ : C.syntax) =>
-        construction_value public
-      val occurrence = construction_source_occurrence backend
-        (#occurrence reader)
-      fun apply frame token indices arguments role children =
-        let
-          val key = (#symbol_key cfg) token
-          val sources =
-            {indices = List.map (fn (_,_,_,source) => source) indices,
-             arguments = List.map #2 arguments}
-          val indices = List.map #1 indices
-          val arguments = List.map construction_value arguments
-          val selected = ref NONE
-          val (value, source) = B.with_constructor_sources backend sources
-            (fn () => case
-                construction_lookup backend frame key indices arguments of
-              SOME value =>
-                if List.null indices andalso List.null arguments then
-                  (selected := SOME token; value)
-                else apply_construction_symbol cfg
-                  (construction_scope_dictionary backend frame dictionary key
-                    (SOME value) selected) frame token indices arguments
-            | NONE => apply_construction_symbol cfg
-                (construction_scope_dictionary backend frame dictionary key
-                  NONE selected) frame token indices arguments)
-          val _ = (#record reader) token indices arguments value (!selected)
-          val source = case !selected of
-              SOME name =>
-                (B.syntax_spend backend 1;
-                 SOME (C.variable (Term.mk_var
-                   (proof_symbol_text name, B.type_of backend value))))
-            | NONE => source
-        in occurrence frame source value role token children end
-        handle SmtLib_Theories.ParseDecline error => raise error
-      fun resolved_index value token =
-        case (#lexical reader) () of
-          SOME name => LexicalIndex (value,name)
-        | NONE => ValueIndex (value,token)
-      fun bounded_index term =
-        if admits term then LiteralIndex term
-        else raise ERR "parse_indexed_term"
-          "index literal exceeds its bounded import contract"
-      fun symbolic_source name =
-        (B.syntax_spend backend 1;
-         C.variable (Term.mk_var (name, Type.mk_vartype "'smtlib_index")))
-      fun index frame head "(" =
-            construction_source_index backend (#source reader) frame "("
-              (fn () => term_aux frame "(" [])
-        | index frame head token =
-        (* Native indices recognize numerals before consulting any lexical
-           binding, including proof blockers with the same decoded name.
-           Policy and Value carriers keep the same numeral-first rule. *)
-        case Lib.total index_numeral_term token of
-          SOME term =>
-            let val index = bounded_index term
-                val _ = B.syntax_spend backend 1
-            in (index, NONE, token, C.native term) end
-        | NONE => case construction_symbolic_index backend frame
-            (#symbol_key cfg) symbolic_index head token of
-          SOME name => (SymbolIndex name, NONE, token, symbolic_source name)
-        | NONE =>
-            (let val parsed = term_aux frame token []
-                 val index = resolved_index (construction_value parsed) token
-             in (index,SOME parsed,token,#2 parsed)
-             end handle Feedback.HOL_ERR error =>
-               if Feedback.top_structure_of error = "SmtLib_Parser" andalso
-                  Feedback.top_function_of error = unknown_symbol_origin then
-                 let val name = proof_symbol_text token
-                 in (SymbolIndex name, NONE, token, symbolic_source name) end
-               else raise Feedback.HOL_ERR error)
-      and indices frame head accumulated =
-        let val token = get_token () in
-          if token = ")" then List.rev accumulated
-          else indices frame head (index frame head token :: accumulated)
-        end
-      and operands frame accumulated =
-        let val token = get_token () in
-          if token = ")" then List.rev accumulated
-          else operands frame (term_aux frame token [] :: accumulated)
-        end
-      and term frame = term_aux frame (get_token ()) []
-      and term_aux frame token arguments =
-        if token = "(" then (compound frame) arguments
-        else apply frame token [] arguments ConstructionAtom arguments
-      and compound frame =
-        let val head = get_token () in
-          if head = "_" then
-            let val name = get_token ()
-                val indices = indices frame name []
-            in fn arguments => apply frame name indices arguments
-              (ConstructionIndexed (List.map #3 indices))
-              (List.mapPartial #2 indices @ arguments) end
-          else if head = "as" then
-            let
-              val name = get_token ()
-            in if Option.isSome (construction_qualified_constructor name) then
-              let
-                val first = get_token ()
-                val (constructor, prefix) = if first = "(" then
-                    let val constructor = get_token ()
-                    in (SOME constructor, [first, constructor]) end
-                  else (NONE, [first])
-                val _ = construction_qualified_sort get_token name constructor
-                val sort = parse_type_with_key (#type_symbol_key cfg)
-                  (Library.undo_look_ahead prefix get_token) tydict
-                val _ = construction_qualified_type name sort
-                val _ = expect ")"
-              in fn arguments =>
-                let
-                  val (value, source) = B.with_constructor_sources backend
-                    {indices = [], arguments = List.map #2 arguments}
-                    (fn () => (#ascribed_symbol cfg) frame
-                      {name = name, constructor = constructor, sort = sort,
-                       arguments = List.map construction_value arguments})
-                in occurrence frame source value
-                  (ConstructionAscribed {constructor = constructor, sort = sort})
-                  name arguments end
-              end
-            else
-              let
-                (* Generic qualification follows ordinary compound parsing:
-                   the identifier and sort spelling are TERM operands of the
-                   dictionary's "as" entry, in that order. *)
-                val _ = unread [name]
-                val children = operands frame []
-                val function = apply frame "as" [] children
-                  ConstructionApplication children
-              in construction_apply_qualified backend frame occurrence function
-              end
-            end
-          else if #parse_cpc_const cfg andalso head = "@const" andalso
-              Redblackmap.inDomain (dictionary,(#symbol_key cfg) head) then
-            let
-              val (number,typed,tokens) = cpc_const_sort_operand
-                (#type_symbol_key cfg) tydict
-                (fn first => term_aux frame first []) get_token
-              val _ = unread tokens
-              val value = if typed then
-                let
-                  val ty = parse_type_with_key (#type_symbol_key cfg)
-                    get_token tydict
-                  val _ = expect ")"
-                  val marker = B.variable backend frame
-                    SmtReplayGraph.Generated ("@cpc.sort",ty)
-                  val metadata = occurrence frame
-                    (SOME (C.variable (Term.mk_var ("@cpc.sort",ty))))
-                    marker ConstructionAtom "@cpc.sort" []
-                in apply frame head [] [valOf number,metadata]
-                  ConstructionApplication [valOf number] end
-              else
-                let val children = operands frame
-                      (case number of NONE => [] | SOME value => [value])
-                in apply frame head [] children
-                  ConstructionApplication children end
-            in fn arguments => no_arguments arguments value end
-          else if head = "@var" then
-            let
-              val token = get_token ()
-              val name = case proof_string_token token of
-                  SOME name => name | NONE => proof_symbol_text token
-              val ty = parse_type_with_key (#type_symbol_key cfg)
-                get_token tydict
-              val _ = expect ")"
-              val value = B.variable backend frame
-                SmtReplayGraph.SolverFlexible (name, ty)
-            in fn arguments => no_arguments arguments
-              (occurrence frame (SOME (C.variable (Term.mk_var (name, ty))))
-                value ConstructionAtom "@var" []) end
-          else if head = "let" then
-            let val value = let_term frame
-            in fn arguments => no_arguments arguments value end
-          else if head = "forall" orelse head = "exists" orelse
-                  (head = "choice" andalso #parse_choice cfg) orelse
-                  (head = "lambda" andalso #parse_lambda cfg) then
-            let val value = binder_term frame head
-            in fn arguments => no_arguments arguments value end
-          else if head = "!" then
-            let val value = annotated_term frame
-            in fn arguments => no_arguments arguments value end
-          else
-            let
-              (* Higher-order qualified heads remain constructors/functions
-                 until their actual arguments have been parsed as IDs. *)
-              val head_function = if head = "(" then compound frame
-                else fn args => apply frame head [] args
-                  ConstructionApplication args
-              val arguments = operands frame []
-              val value = head_function arguments
-            in fn arguments => no_arguments arguments value end
-        end
-      and no_arguments [] value = value
-        | no_arguments _ _ = raise ERR "parse_indexed_or_compound_term"
-            "compound: no arguments expected"
-      and let_term frame =
-        let
-          val _ = expect "("
-          fun bindings accumulated =
-            let val token = get_token () in
-              if token = ")" then List.rev accumulated
-              else
-                let
-                  val _ = Library.expect_token "(" token
-                  val name = get_token ()
-                  val _ = if Option.isSome (proof_string_token name) then
-                    raise ERR "parse_var_bindings"
-                      "string literal used as a let binding name" else ()
-                  val value = term frame
-                  val _ = expect ")"
-                in bindings (((#symbol_key cfg) name, proof_symbol_text name,
-                  value) :: accumulated) end
-            end
-          val entries = bindings []
-          val parsed_body = ref
-            (NONE : ('a construction_occurrence * C.syntax) option)
-          val result = B.let_expression backend frame
-            (List.map (fn (key, name, parsed) =>
-              (key, name, fn _ => construction_value parsed)) entries)
-            (fn child => let val parsed = term child in
-              parsed_body := SOME parsed; construction_value parsed end)
-          val _ = expect ")"
-        in occurrence frame NONE result
-          (ConstructionLet
-            (List.map (fn (key, name, _) => (key, name)) entries))
-          "let" (List.map #3 entries @ [valOf (!parsed_body)]) end
-      and sorted_variables () =
-        let
-          val _ = expect "("
-          fun variables accumulated =
-            let val token = get_token () in
-              if token = ")" then List.rev accumulated
-              else
-                let
-                  val _ = Library.expect_token "(" token
-                  val name = get_token ()
-                  val _ = if Option.isSome (proof_string_token name) then
-                    raise ERR "parse_sorted_vars"
-                      "string literal used as a bound-variable name" else ()
-                  val ty = parse_type_with_key (#type_symbol_key cfg)
-                    get_token tydict
-                  val _ = expect ")"
-                in variables ((((#symbol_key cfg) name,
-                  proof_symbol_text name, ty), NONE) :: accumulated) end
-            end
-        in variables [] end
-      and binder_variables frame =
-        let val first = get_token ()
-            val second = get_token ()
-        in
-          if first = "(" andalso
-             (second = "@list" orelse second = cpc_recursive_binders) then
-            let
-              val recursive = second = cpc_recursive_binders
-              fun variables accumulated =
-              let val token = get_token () in
-                if token = ")" then List.rev accumulated
-                else if not recursive andalso token <> "(" then variables
-                  (SOME ((#binder_reference cfg) frame token) :: accumulated)
-                else
-                  let
-                    (* Elaborate compound operands before checking identity.
-                       Atomic names retain lexical LET binder semantics. *)
-                    val parsed = term_aux frame token []
-                    fun operand () = B.binder_operand backend frame
-                      (#2 parsed) (construction_value parsed)
-                    val variable = if recursive then cpc_binder_option operand
-                      else SOME (operand ())
-                  in variables (variable :: accumulated) end
-              end
-            in (variables [], true, recursive) end
-          else if first = cpc_recursive_named_binders then
-            (* The adapter resolves the alias before reading any body token.
-               Invalid operands remain deferred until after body/close. *)
-            (case (#lookup_binder_list cfg) second of
-               SOME variables => (variables, true, true)
-             | NONE => raise ERR "parse_binder_term"
-                 "unresolved recursive CPC binder-list alias")
-          else case (#lookup_binder_list cfg) first of
-            SOME variables =>
-              let val _ = List.all Option.isSome variables orelse
-                    raise ERR "parse_binder_term"
-                      "binder list contains a non-variable term"
-              in (unread [second]; (variables, true, false)) end
-          | NONE =>
-              (unread [first, second];
-               (List.map SOME (sorted_variables ()), false, false))
-        end
-      and binder_term frame name =
-        let
-          val (variables, cpc_names, recursive) = binder_variables frame
-          val _ = if List.exists (not o Option.isSome) variables then
-              let
-                (* Native recursive parsing has not bound any operand yet. *)
-                val body = term frame
-                val _ = expect ")"
-                val rightmost_type = Option.map
-                  (fn ((_, _, ty), _) => ty) (List.last variables)
-              in cpc_invalid_binder name rightmost_type
-                (B.type_of backend (construction_value body)) end
-            else ()
-          val variables = List.map valOf variables
-          val parsed_body = ref
-            (NONE : ('a construction_occurrence * C.syntax) option)
-          fun bind [] frame =
-                let
-                  val parsed = term frame
-                  (* Recursive CPC checks the close before constructing
-                     any abstraction or typed quantifier. Other readers
-                     retain their existing staged/index error ordering. *)
-                  val _ = if recursive then expect ")" else ()
-                in parsed_body := SOME parsed; construction_value parsed end
-            | bind (((key, printed, ty), original) :: rest) frame =
-                let
-                  (* CPC binder-list aliases bind the original lexical
-                     variable name, while source metadata retains its proof
-                     dictionary key. Sorted quoted binders keep marked keys. *)
-                  val binding_key = if cpc_names then
-                    (#symbol_key cfg) printed else key
-                  val abstraction = B.abstraction_with_identity backend frame
-                    {dictionary_binding = not cpc_names,
-                     binder = ((binding_key, printed, ty), original)} (bind rest)
-                in if name = "lambda" then abstraction else
-                  let
-                    val operator = if name = "forall" then boolSyntax.universal
-                      else if name = "exists" then boolSyntax.existential
-                      else boolSyntax.select
-                    val operator = Term.inst
-                      [{redex = Type.alpha, residue = ty}] operator
-                  in B.application backend frame
-                    (B.literal backend frame operator, abstraction) end
-                end
-          val result = bind variables frame
-          val _ = if recursive then () else expect ")"
-          val _ = (#record_binder_block cfg)
-            (name, List.length variables, result)
-          val body = valOf (!parsed_body)
-          val source = construction_binder_source backend name variables
-            (#2 body)
-        in occurrence frame (SOME source) result
-          (ConstructionBinder {kind = name, variables = List.map #1 variables})
-          name [body] end
-      and annotated_term frame =
-        let
-          val value = term frame
-          fun skip depth =
-            let val token = get_token () in
-              if token = ")" then if depth = 0 then () else skip (depth - 1)
-              else if token = "(" then skip (depth + 1)
-              else skip depth
-            end
-          val _ = skip 0
-        in occurrence frame NONE (construction_value value)
-          ConstructionAnnotation "!" [value] end
-    in term (#frame cfg) end
-
-  fun parse_term_sourced_with_backend_and_indices
-      (cfg : 'a construction_cfg) symbolic_index get_token dictionaries =
-    parse_term_sourced_with_index_admission
-      (Option.isSome o SmtReplayImport.bounded_raw_size (#index_limit cfg))
-      cfg symbolic_index get_token dictionaries
-
-  fun parse_term_recorded_with_backend_and_indices cfg symbolic_index
-      get_token dictionaries =
-    #1 (parse_term_sourced_with_backend_and_indices cfg symbolic_index
-      get_token dictionaries)
-
-  fun parse_term_sourced_with_backend cfg get_token dictionaries =
-    parse_term_sourced_with_backend_and_indices cfg
-      (fn _ => fn _ => NONE) get_token dictionaries
-
-  fun parse_term_recorded_with_backend cfg get_token dictionaries =
-    parse_term_recorded_with_backend_and_indices cfg
-      (fn _ => fn _ => NONE) get_token dictionaries
-
-  fun parse_term_with_backend cfg get_token dictionaries =
-    construction_value
-      (parse_term_recorded_with_backend cfg get_token dictionaries)
-
-  fun parse_term_sourced_with_policy_and_indices
-      (cfg : 'a policy_construction_cfg) symbolic_index get_token
-      dictionaries =
-    parse_term_sourced_with_index_admission
-      (Option.isSome o SmtReplayImport.raw_size_with_policy (#index_limit cfg))
-      cfg symbolic_index get_token dictionaries
-
-  fun parse_term_recorded_with_policy_and_indices cfg symbolic_index
-      get_token dictionaries =
-    #1 (parse_term_sourced_with_policy_and_indices cfg symbolic_index
-      get_token dictionaries)
-
-  fun parse_term_sourced_with_policy cfg get_token dictionaries =
-    parse_term_sourced_with_policy_and_indices cfg
-      (fn _ => fn _ => NONE) get_token dictionaries
-
-  fun parse_term_recorded_with_policy cfg get_token dictionaries =
-    parse_term_recorded_with_policy_and_indices cfg
-      (fn _ => fn _ => NONE) get_token dictionaries
-
-  fun parse_term_with_policy cfg get_token dictionaries =
-    construction_value
-      (parse_term_recorded_with_policy cfg get_token dictionaries)
-
-  end
-
-  (***************************************************************************)
-  (* parsing of benchmarks                                                   *)
-  (***************************************************************************)
-
-  (* we simply ignore all following tokens up to the next ")" *)
-  fun parse_set_info get_token =
-    if get_token () = ")" then
-      ()
-    else
-      parse_set_info get_token
-
-  val parse_set_option = parse_set_info
-
-  fun parse_get_info get_token =
-    let
-      val keyword = get_token ()
-      val _ = Library.expect_token ")" (get_token ())
-    in
-      keyword
-    end
-
-  val parse_get_option = parse_get_info
-
-  (* returns the SMT-LIB logic name and its type/term dictionaries *)
-  fun parse_set_logic get_token =
-  let
-    val logic = get_token ()
-    val (tydict, tmdict) = SmtLib_Logics.parsedicts_of_logic logic
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (logic, tydict, tmdict)
-  end
-
-  (* returns an extended 'tydict' *)
-  fun parse_declare_sort_with_names key_of name_of get_token tydict =
-  let
-    val source_name = get_token ()
-    val key = key_of source_name
-    val name = name_of source_name
-    val arity_text = get_token ()
-    val arity =
-      case Int.fromString arity_text of
-        SOME n =>
-          if n < 0 then raise ERR "parse_declare_sort"
-            ("declare-sort arity for '" ^ name ^ "' must be non-negative")
-          else n
-      | NONE => raise ERR "parse_declare_sort"
-          ("declare-sort arity for '" ^ name ^
-           "' must be a numeral, got '" ^ arity_text ^ "'")
-    val _ = Library.expect_token ")" (get_token ())
-    val parsefn = declared_sort_parsefn name arity
-  in
-    Library.extend_dict ((key, parsefn), tydict)
-  end
-
-
-  fun parse_declare_sort get_token tydict =
-    parse_declare_sort_with_names Lib.I Lib.I get_token tydict
-
-  fun parse_define_sort get_token tydict =
-  let
-    val _ = get_token ()
-    val _ = Library.expect_token "(" (get_token ())
-    fun skip_params () =
-      if get_token () = ")" then ()
-      else skip_params ()
-    fun skip_balanced 0 = ()
-      | skip_balanced depth =
-          (case get_token () of
-             "(" => skip_balanced (depth + 1)
-           | ")" => skip_balanced (depth - 1)
-           | _ => skip_balanced depth)
-    fun skip_sort () =
-      case get_token () of
-        "(" => skip_balanced 1
-      | ")" => raise ERR "parse_define_sort" "missing sort body"
-      | _ => ()
-    val _ = skip_params ()
-    val _ = skip_sort ()
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    tydict
-  end
-
   (* returns an extended 'tmdict' *)
   fun parse_declare_const_fun_with_type_key symbol_key parse_types get_token
-      (tydict, tmdict) =
+      (tydict, tmdict : Term.term dict) =
   let
     val name = get_token ()
     val domain_types =
@@ -3439,359 +2367,7 @@ local
   end
 
   val parse_declare_const_fun = parse_declare_const_fun_with_type_key Lib.I
-  val parse_declare_const = parse_declare_const_fun false
   val parse_declare_fun = parse_declare_const_fun true
-
-  fun legacy_datatype_type name =
-    Type.mk_vartype ("'smtlib_dt_" ^ name)
-
-  fun legacy_extend_datatype_sort command name arity_text tydict =
-  let
-    val arity =
-      case Int.fromString arity_text of
-        SOME n => n
-      | NONE => raise ERR command
-          ("declare-datatypes arity for '" ^ name ^
-           "' must be a numeral, got '" ^ arity_text ^ "'")
-    val _ =
-      if arity = 0 then ()
-      else raise ERR command
-        ("declare-datatypes arity for '" ^ name ^
-         "': unsupported legacy parser arity " ^ arity_text)
-    val datatype_ty = legacy_datatype_type name
-    fun parse_ty token indices args =
-      if List.null indices andalso List.null args then
-        datatype_ty
-      else
-        SmtLib_Theories.decline ("<" ^ name ^ ">") "wrong number of arguments"
-  in
-    Library.extend_dict ((name, parse_ty), tydict)
-  end
-
-  fun parse_datatype_decl_body get_token command name datatype_ty tydict tmdict =
-  let
-    fun add_constructor (ctor_name, selectors, tmdict) =
-      let
-        val arg_tys = List.map Lib.snd selectors
-        val ctor_tm = Term.mk_var (ctor_name,
-          boolSyntax.list_mk_fun (arg_tys, datatype_ty))
-        val args_count = List.length arg_tys
-        fun ctor_parse token indices args =
-          if List.null indices andalso List.length args = args_count then
-            list_mk_comb_coerce_int_to_real ctor_tm arg_tys args
-          else
-            SmtLib_Theories.decline ("<" ^ ctor_name ^ ">") "wrong number of arguments"
-        fun selector_entry ((selector_name, selector_ty), tmdict) =
-          let
-            val selector_tm = Term.mk_var (selector_name,
-              Type.--> (datatype_ty, selector_ty))
-            fun selector_parse token indices args =
-              if List.null indices andalso List.length args = 1 then
-                list_mk_comb_coerce_int_to_real selector_tm [datatype_ty] args
-              else
-                SmtLib_Theories.decline ("<" ^ selector_name ^ ">")
-                  "wrong number of arguments"
-          in
-            Library.extend_dict ((selector_name, selector_parse), tmdict)
-          end
-        fun tester_parse token indices args =
-          case (indices, args) of
-            ([index], [arg]) =>
-              let
-                val index_name = Lib.fst (Term.dest_var index)
-              in
-                if index_name = ctor_name then
-                  Term.list_mk_comb
-                    (Term.mk_var ("is_" ^ ctor_name,
-                       Type.--> (datatype_ty, Type.bool)),
-                     [arg])
-                else
-                  SmtLib_Theories.decline ("<is " ^ ctor_name ^ ">")
-                    "tester constructor mismatch"
-              end
-          | _ => SmtLib_Theories.decline ("<is " ^ ctor_name ^ ">")
-              "one constructor index and one argument expected"
-        val tmdict = Library.extend_dict ((ctor_name, ctor_parse), tmdict)
-        val tmdict = Library.extend_dict (("is", tester_parse), tmdict)
-      in
-        List.foldl selector_entry tmdict selectors
-      end
-
-    fun parse_selector selectors =
-      let
-        val selector_name = get_token ()
-        val selector_ty = parse_type get_token tydict
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        (selector_name, selector_ty) :: selectors
-      end
-
-    fun parse_constructor_open tmdict =
-      let
-        val ctor_name = get_token ()
-        fun selectors acc =
-          let val token = get_token ()
-          in
-            if token = ")" then List.rev acc
-            else (
-              Library.expect_token "(" token;
-              selectors (parse_selector acc)
-            )
-          end
-        val selectors = selectors []
-      in
-        add_constructor (ctor_name, selectors, tmdict)
-      end
-
-    val _ = Library.expect_token "(" (get_token ())
-    val first = get_token ()
-    val _ =
-      if first = "par" then
-        raise ERR command
-          "parametric datatype declarations are parsed by the script AST but not installed in the HOL dictionary"
-      else
-        Library.expect_token "(" first
-
-    fun constructors tmdict =
-      let
-        val tmdict = parse_constructor_open tmdict
-        val token = get_token ()
-      in
-        if token = ")" then tmdict
-        else (
-          Library.expect_token "(" token;
-          constructors tmdict
-        )
-      end
-
-    val tmdict = constructors tmdict
-  in
-    tmdict
-  end
-
-  fun parse_declare_datatype get_token (tydict, tmdict) =
-  let
-    val name = get_token ()
-    val datatype_ty = legacy_datatype_type name
-    val tydict = legacy_extend_datatype_sort "declare-datatype" name "0" tydict
-    val tmdict = parse_datatype_decl_body get_token "declare-datatype"
-      name datatype_ty tydict tmdict
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (tydict, tmdict)
-  end
-
-  fun parse_declare_datatypes get_token (tydict, tmdict) =
-  let
-    fun parse_binding acc =
-      let
-        val token = get_token ()
-      in
-        if token = ")" then
-          List.rev acc
-        else
-          let
-            val _ = Library.expect_token "(" token
-            val name = get_token ()
-            val arity = get_token ()
-            val _ = Library.expect_token ")" (get_token ())
-          in
-            parse_binding ((name, arity) :: acc)
-          end
-      end
-
-    val _ = Library.expect_token "(" (get_token ())
-    val bindings = parse_binding []
-    val _ =
-      if List.null bindings then
-        raise ERR "declare-datatypes" "empty declare-datatypes command"
-      else ()
-    val tydict =
-      List.foldl
-        (fn ((name, arity), tydict) =>
-          legacy_extend_datatype_sort "declare-datatypes" name arity tydict)
-        tydict bindings
-
-    fun parse_decls [] tmdict =
-      let val token = get_token ()
-      in
-        Library.expect_token ")" token;
-        tmdict
-      end
-      | parse_decls ((name, _) :: rest) tmdict =
-        let
-          val datatype_ty = legacy_datatype_type name
-          val tmdict = parse_datatype_decl_body get_token "declare-datatypes"
-            name datatype_ty tydict tmdict
-        in
-          parse_decls rest tmdict
-        end
-
-    val _ = Library.expect_token "(" (get_token ())
-    val tmdict = parse_decls bindings tmdict
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (tydict, tmdict)
-  end
-
-  fun define_fun_signature name vars range_type tmdict =
-  let
-    val domain_types = List.map (Term.type_of o Lib.snd) vars
-    val tm = Term.mk_var (name,
-      boolSyntax.list_mk_fun (domain_types, range_type))
-    val args_count = List.length domain_types
-    fun parsefn token indices args =
-      if List.null indices andalso List.length args = args_count then
-        list_mk_comb_coerce_int_to_real tm domain_types args
-      else
-        SmtLib_Theories.decline ("<" ^ name ^ ">") "wrong number of arguments"
-    val tmdict = Library.extend_dict ((name, parsefn), tmdict)
-  in
-    (tm, tmdict)
-  end
-
-  fun define_fun_equation tm vars definiens =
-  let
-    val vars = List.map Lib.snd vars
-  in
-    boolSyntax.list_mk_forall (vars,
-      boolSyntax.mk_eq (Term.list_mk_comb (tm, vars), definiens))
-  end
-
-  fun define_fun_term name vars range_type definiens tmdict =
-  let
-    val (tm, tmdict) = define_fun_signature name vars range_type tmdict
-    val definition = define_fun_equation tm vars definiens
-  in
-    (tmdict, definition)
-  end
-
-  fun parse_define_const get_token (tydict, tmdict) =
-  let
-    val name = get_token ()
-    val range_type = parse_type get_token tydict
-    val definiens = parse_term get_token (tydict, tmdict)
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    define_fun_term name [] range_type definiens tmdict
-  end
-
-  (* returns an extended 'tmdict', and the definition (as a formula) *)
-  fun parse_define_fun get_token (tydict, tmdict) =
-  let
-    val name = get_token ()
-    val vars = parse_sorted_vars smtlib_cfg get_token tydict
-    val range_type = parse_type get_token tydict
-    val vars = List.map
-      (fn (key, name, typ) => (key, Term.mk_var (name, typ))) vars
-    (* variables don't take arguments *)
-    fun var_parsefn var token indices args =
-      if List.null indices andalso List.null args then
-        var
-      else
-        SmtLib_Theories.decline ("<" ^ Hol_pp.term_to_string var ^ ">")
-          "wrong number of arguments"
-    val definiens_tmdict = List.foldl Library.extend_dict tmdict
-      (List.map (Lib.apsnd var_parsefn) vars)
-    val definiens = parse_term get_token (tydict, definiens_tmdict)
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    define_fun_term name vars range_type definiens tmdict
-  end
-
-  fun add_sorted_vars_to_legacy_tmdict vars tmdict =
-  let
-    fun var_parsefn var token indices args =
-      if List.null indices andalso List.null args then
-        var
-      else
-        SmtLib_Theories.decline ("<" ^ Hol_pp.term_to_string var ^ ">")
-          "wrong number of arguments"
-  in
-    List.foldl Library.extend_dict tmdict
-      (List.map (Lib.apsnd var_parsefn) vars)
-  end
-
-  fun parse_legacy_fun_signature get_token tydict =
-  let
-    val _ = Library.expect_token "(" (get_token ())
-    val name = get_token ()
-    val vars = parse_sorted_vars smtlib_cfg get_token tydict
-    val range_type = parse_type get_token tydict
-    val _ = Library.expect_token ")" (get_token ())
-    val vars = List.map
-      (fn (key, name, typ) => (key, Term.mk_var (name, typ))) vars
-  in
-    (name, vars, range_type)
-  end
-
-  fun parse_define_fun_rec get_token (tydict, tmdict) =
-  let
-    val name = get_token ()
-    val vars = parse_sorted_vars smtlib_cfg get_token tydict
-    val range_type = parse_type get_token tydict
-    val vars = List.map
-      (fn (key, name, typ) => (key, Term.mk_var (name, typ))) vars
-    val (tm, tmdict) = define_fun_signature name vars range_type tmdict
-    val definiens_tmdict = add_sorted_vars_to_legacy_tmdict vars tmdict
-    val definiens = parse_term get_token (tydict, definiens_tmdict)
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (tmdict, define_fun_equation tm vars definiens)
-  end
-
-  fun parse_define_funs_rec get_token (tydict, tmdict) =
-  let
-    fun parse_signatures tmdict specs =
-      let val token = get_token ()
-      in
-        if token = ")" then
-          (tmdict, List.rev specs)
-        else
-          let
-            val get_token' = Library.undo_look_ahead [token] get_token
-            val (name, vars, range_type) =
-              parse_legacy_fun_signature get_token' tydict
-            val (tm, tmdict) =
-              define_fun_signature name vars range_type tmdict
-          in
-            parse_signatures tmdict ((tm, vars) :: specs)
-          end
-      end
-
-    fun malformed_count () =
-      raise ERR "define-funs-rec"
-        "malformed recursive definition block: function signature count does not match body count"
-
-    fun parse_bodies tmdict [] definitions =
-      let val token = get_token ()
-      in
-        if token = ")" then List.rev definitions else malformed_count ()
-      end
-      | parse_bodies tmdict ((tm, vars) :: specs) definitions =
-        let val token = get_token ()
-        in
-          if token = ")" then
-            malformed_count ()
-          else
-            let
-              val get_token' = Library.undo_look_ahead [token] get_token
-              val body_tmdict = add_sorted_vars_to_legacy_tmdict vars tmdict
-              val definiens = parse_term get_token' (tydict, body_tmdict)
-              val definition = define_fun_equation tm vars definiens
-            in
-              parse_bodies tmdict specs (definition :: definitions)
-            end
-        end
-
-    val _ = Library.expect_token "(" (get_token ())
-    val (tmdict, specs) = parse_signatures tmdict []
-    val _ = Library.expect_token "(" (get_token ())
-    val definitions = parse_bodies tmdict specs []
-    val _ = Library.expect_token ")" (get_token ())
-  in
-    (tmdict, definitions)
-  end
 
   type assertion_frame = {
     tydict: Type.hol_type dict,
@@ -3807,103 +2383,6 @@ local
     queries: query_command list
   }
 
-  fun frame_tydict ({tydict, ...}: assertion_frame) = tydict
-  fun frame_tmdict ({tmdict, ...}: assertion_frame) = tmdict
-  fun frame_assertions ({assertions, ...}: assertion_frame) = assertions
-  fun frame_named_assertions ({named_assertions, ...}: assertion_frame) =
-    named_assertions
-  fun frame_local_definitions ({local_definitions, ...}: assertion_frame) =
-    local_definitions
-
-  fun mk_frame tydict tmdict = {
-    tydict = tydict,
-    tmdict = tmdict,
-    assertions = [],
-    named_assertions = [],
-    local_definitions = []
-  }
-
-  fun current_frame ({frames, ...}: command_state) =
-    case frames of
-      frame :: _ => frame
-    | [] => raise ERR "current_frame" "empty assertion stack"
-
-  fun current_dicts state =
-    let val frame = current_frame state
-    in (frame_tydict frame, frame_tmdict frame) end
-
-  fun update_current_frame f ({logic, frames, queries}: command_state) =
-    case frames of
-      frame :: rest => {logic = logic, frames = f frame :: rest, queries = queries}
-    | [] => raise ERR "update_current_frame" "empty assertion stack"
-
-  fun update_current_dicts (tydict, tmdict) state =
-    update_current_frame
-      (fn frame => {
-        tydict = tydict,
-        tmdict = tmdict,
-        assertions = frame_assertions frame,
-        named_assertions = frame_named_assertions frame,
-        local_definitions = frame_local_definitions frame
-      }) state
-
-  fun add_assertion assertion name state =
-    update_current_frame
-      (fn frame => {
-        tydict = frame_tydict frame,
-        tmdict = frame_tmdict frame,
-        assertions = assertion :: frame_assertions frame,
-        named_assertions =
-          (case name of
-             NONE => frame_named_assertions frame
-           | SOME n => (n, assertion) :: frame_named_assertions frame),
-        local_definitions = frame_local_definitions frame
-      }) state
-
-  fun add_definition assertion state =
-    update_current_frame
-      (fn frame => {
-        tydict = frame_tydict frame,
-        tmdict = frame_tmdict frame,
-        assertions = frame_assertions frame,
-        named_assertions = frame_named_assertions frame,
-        local_definitions = assertion :: frame_local_definitions frame
-      }) state
-
-  fun add_assertions assertions state =
-    List.foldl
-      (fn (assertion, state) => add_assertion assertion NONE state)
-      state assertions
-
-  fun add_query query ({logic, frames, queries}: command_state) =
-    {logic = logic, frames = frames, queries = query :: queries}
-
-  fun active_assertions ({frames, ...}: command_state) =
-    List.concat (List.map (List.rev o frame_assertions) (List.rev frames))
-
-  fun active_named_assertions ({frames, ...}: command_state) =
-    List.concat
-      (List.map (List.rev o frame_named_assertions) (List.rev frames))
-
-  fun active_local_definitions ({frames, ...}: command_state) =
-    List.concat
-      (List.map (List.rev o frame_local_definitions) (List.rev frames))
-
-  fun check_sat_query state assumptions =
-    QueryCheckSat {
-      assumptions = assumptions,
-      assertions = active_assertions state,
-      local_definitions = active_local_definitions state,
-      transfer_hypotheses = []
-    }
-
-  fun new_state logic tydict tmdict =
-    {logic = logic, frames = [mk_frame tydict tmdict], queries = []}
-
-  fun dest_state cmd (SOME x) = x
-    | dest_state cmd NONE     =
-        raise ERR "dest_state" ("received " ^ cmd ^ " before set-logic")
-
   fun parse_stack_count cmd NONE = 1
     | parse_stack_count cmd (SOME token) =
         (case Int.fromString token of
@@ -3914,397 +2393,15 @@ local
          | NONE => raise ERR cmd ("expected non-negative integer, got '" ^
              token ^ "'"))
 
-  fun push_frames 0 state = state
-    | push_frames n ({logic, frames, queries}: command_state) =
-        let
-          val top = current_frame {logic = logic, frames = frames, queries = queries}
-          val frame = mk_frame (frame_tydict top) (frame_tmdict top)
-        in
-          push_frames (n - 1)
-            {logic = logic, frames = frame :: frames, queries = queries}
-        end
-
-  fun pop_frames 0 state = state
-    | pop_frames n ({logic, frames, queries}: command_state) =
-        (case frames of
-           _ :: rest =>
-             if List.null rest then
-               raise ERR "pop" "pop scope underflow: cannot pop the base assertion scope"
-             else
-               pop_frames (n - 1)
-                 {logic = logic, frames = rest, queries = queries}
-         | [] => raise ERR "pop" "empty assertion stack")
-
-  fun reset_assertions ({logic, frames, queries}: command_state) =
-    let
-      fun reset_frame frame = {
-        tydict = frame_tydict frame,
-        tmdict = frame_tmdict frame,
-        assertions = [],
-        named_assertions = [],
-        local_definitions = frame_local_definitions frame
-      }
-    in
-      {logic = logic, frames = List.map reset_frame frames, queries = queries}
-    end
-
-  fun parse_top_level_assertion get_token (tydict, tmdict) =
-  let
-    fun parse_attributes depth named =
-      let
-        val token = get_token ()
-      in
-        if token = ")" then
-          if depth = 0 then named else parse_attributes (depth - 1) named
-        else if token = "(" then
-          parse_attributes (depth + 1) named
-        else if token = ":named" andalso depth = 0 then
-          parse_attributes depth (SOME (get_token ()))
-        else
-          parse_attributes depth named
-      end
-
-    val first = get_token ()
-  in
-    if first = "(" then
-      let
-        val second = get_token ()
-      in
-        if second = "!" then
-          let
-            val term = parse_term get_token (tydict, tmdict)
-            val name = parse_attributes 0 NONE
-          in
-            (term, name)
-          end
-        else
-          let
-            val get_token' = Library.undo_look_ahead [first, second] get_token
-          in
-            (parse_term get_token' (tydict, tmdict), NONE)
-          end
-      end
-    else
-      (parse_term_aux smtlib_cfg get_token (tydict, tmdict) first [], NONE)
-  end
-
   fun query_warning cmd msg =
     WARNING cmd ("parsed command is not meaningful in proof reconstruction " ^
       "mode: " ^ msg)
 
   fun empty_surface_flags () = SmtLib_Logics.empty_surface_flags
 
-  fun finalize_state cmd state : command_state_snapshot =
-  let
-    val command_state as {logic, queries, ...} = dest_state cmd state
-    val (tydict, tmdict) = current_dicts command_state
-  in
-    {logic = logic,
-     tydict = tydict,
-     tmdict = tmdict,
-     assertions = active_assertions command_state,
-     named_assertions = active_named_assertions command_state,
-     local_definitions = active_local_definitions command_state,
-     queries = List.rev queries,
-     surface_flags = empty_surface_flags ()}
-  end
-
-  (* returns the logic's name, its 'tydict', its 'tmdict' extended with
-     declared function symbols, and a list of asserted formulas *)
-  and parse_command command get_token state =
-    case command of "set-info" =>
-      let
-        val _ = parse_set_info get_token
-      in
-        parse_commands get_token state
-      end
-    | "set-option" =>
-      let
-        val _ = parse_set_option get_token
-      in
-        parse_commands get_token state
-      end
-    | "set-logic" =>
-      let
-        val _ = not (Option.isSome state) orelse
-          raise ERR "parse_commands" "set-logic issued more than once"
-        val (logic, tydict, tmdict) = parse_set_logic get_token
-      in
-        parse_commands get_token (SOME (new_state logic tydict tmdict))
-      end
-    | "get-info" =>
-      let
-        val option = parse_get_info get_token
-        val command_state = dest_state "get-info" state
-      in
-        parse_commands get_token
-          (SOME (add_query (QueryGetInfo option) command_state))
-      end
-    | "get-option" =>
-      let
-        val option = parse_get_option get_token
-        val command_state = dest_state "get-option" state
-      in
-        parse_commands get_token
-          (SOME (add_query (QueryGetOption option) command_state))
-      end
-    | "declare-sort" =>
-      let
-        val command_state = dest_state "declare-sort" state
-        val (tydict, tmdict) = current_dicts command_state
-        val tydict = parse_declare_sort get_token tydict
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "define-sort" =>
-      let
-        val command_state = dest_state "define-sort" state
-        val (tydict, tmdict) = current_dicts command_state
-        val tydict = parse_define_sort get_token tydict
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "declare-const" =>
-      let
-        val command_state = dest_state "declare-const" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (_, tmdict) = parse_declare_const get_token (tydict, tmdict)
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "declare-fun" =>
-      let
-        val command_state = dest_state "declare-fun" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (_, tmdict) = parse_declare_fun get_token (tydict, tmdict)
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "define-const" =>
-      let
-        val command_state = dest_state "define-const" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tmdict, def) = parse_define_const get_token (tydict, tmdict)
-        val command_state = update_current_dicts (tydict, tmdict) command_state
-      in
-        parse_commands get_token (SOME (add_definition def command_state))
-      end
-    | "define-fun" =>
-      let
-        val command_state = dest_state "define-fun" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tmdict, def) = parse_define_fun get_token (tydict, tmdict)
-        val command_state = update_current_dicts (tydict, tmdict) command_state
-      in
-        parse_commands get_token (SOME (add_definition def command_state))
-      end
-    | "define-fun-rec" =>
-      let
-        val command_state = dest_state "define-fun-rec" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tmdict, def) = parse_define_fun_rec get_token (tydict, tmdict)
-        val command_state = update_current_dicts (tydict, tmdict) command_state
-      in
-        parse_commands get_token (SOME (add_assertion def NONE command_state))
-      end
-    | "define-funs-rec" =>
-      let
-        val command_state = dest_state "define-funs-rec" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tmdict, defs) = parse_define_funs_rec get_token (tydict, tmdict)
-        val command_state = update_current_dicts (tydict, tmdict) command_state
-      in
-        parse_commands get_token (SOME (add_assertions defs command_state))
-      end
-    | "declare-datatype" =>
-      let
-        val command_state = dest_state "declare-datatype" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tydict, tmdict) = parse_declare_datatype get_token
-          (tydict, tmdict)
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "declare-datatypes" =>
-      let
-        val command_state = dest_state "declare-datatypes" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (tydict, tmdict) = parse_declare_datatypes get_token
-          (tydict, tmdict)
-      in
-        parse_commands get_token
-          (SOME (update_current_dicts (tydict, tmdict) command_state))
-      end
-    | "assert" =>
-      let
-        val command_state = dest_state "assert" state
-        val (tydict, tmdict) = current_dicts command_state
-        val (assertion, name) =
-          parse_top_level_assertion get_token (tydict, tmdict)
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_assertion assertion name command_state))
-      end
-    | "push" =>
-      let
-        val command_state = dest_state "push" state
-        val next = get_token ()
-        val count =
-          if next = ")" then 1
-          else parse_stack_count "push" (SOME next)
-        val _ = if next = ")" then () else Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token (SOME (push_frames count command_state))
-      end
-    | "pop" =>
-      let
-        val command_state = dest_state "pop" state
-        val next = get_token ()
-        val count =
-          if next = ")" then 1
-          else parse_stack_count "pop" (SOME next)
-        val _ = if next = ")" then () else Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token (SOME (pop_frames count command_state))
-      end
-    | "reset" =>
-      let
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token NONE
-      end
-    | "reset-assertions" =>
-      let
-        val command_state = dest_state "reset-assertions" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token (SOME (reset_assertions command_state))
-      end
-    | "check-sat" =>
-      let
-        val command_state = dest_state "check-sat" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_query (check_sat_query command_state []) command_state))
-      end
-    | "check-sat-assuming" =>
-      let
-        val command_state = dest_state "check-sat-assuming" state
-        val assumptions = parse_term_list get_token (current_dicts command_state)
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_query (check_sat_query command_state assumptions)
-            command_state))
-      end
-    | "get-proof" =>
-      let
-        val command_state = dest_state "get-proof" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token (SOME (add_query QueryGetProof command_state))
-      end
-    | "get-unsat-assumptions" =>
-      let
-        val command_state = dest_state "get-unsat-assumptions" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_query QueryGetUnsatAssumptions command_state))
-      end
-    | "get-unsat-core" =>
-      let
-        val command_state = dest_state "get-unsat-core" state
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token
-          (SOME (add_query QueryGetUnsatCore command_state))
-      end
-    | "get-model" =>
-      let
-        val command_state = dest_state "get-model" state
-        val _ = Library.expect_token ")" (get_token ())
-        val _ = query_warning "get-model" "models are not produced by Z3_TAC"
-      in
-        parse_commands get_token (SOME (add_query QueryGetModel command_state))
-      end
-    | "get-value" =>
-      let
-        val command_state = dest_state "get-value" state
-        val terms = parse_term_list get_token (current_dicts command_state)
-        val _ = Library.expect_token ")" (get_token ())
-        val _ = query_warning "get-value"
-          "term values are not produced by Z3_TAC"
-      in
-        parse_commands get_token
-          (SOME (add_query (QueryGetValue terms) command_state))
-      end
-    | "get-assignment" =>
-      let
-        val command_state = dest_state "get-assignment" state
-        val _ = Library.expect_token ")" (get_token ())
-        val _ = query_warning "get-assignment"
-          "assignments are not produced by Z3_TAC"
-      in
-        parse_commands get_token
-          (SOME (add_query QueryGetAssignment command_state))
-      end
-    | "get-assertions" =>
-      let
-        val command_state = dest_state "get-assertions" state
-        val _ = Library.expect_token ")" (get_token ())
-        val _ = query_warning "get-assertions"
-          "assertion output is not produced by Z3_TAC"
-      in
-        parse_commands get_token
-          (SOME (add_query QueryGetAssertions command_state))
-      end
-    | "echo" =>
-      let
-        val _ = get_token ()
-        val _ = Library.expect_token ")" (get_token ())
-      in
-        parse_commands get_token state
-      end
-    | "exit" =>
-      finalize_state "exit" state
-        before Library.expect_token ")" (get_token ())
-    | _ =>
-      raise ERR "parse_commands" ("unknown command '" ^ command ^ "'")
-
-  (* returns the logic's name, its 'tydict', its 'tmdict' extended with
-     declared function symbols, and a list of asserted formulas *)
-  and parse_commands get_token state =
-  let
-    val tok = SOME (get_token ())
-      (* assume an error to be end-of-stream *)
-      handle _ => NONE
-  in
-    case tok of
-      NONE => finalize_state "(end-of-stream)" state
-    | SOME t => (
-        Library.expect_token "(" t;
-        parse_command (get_token ()) get_token state
-      )
-  end
-
   fun legacy_result_of_state
     ({logic, tydict, tmdict, assertions, ...}: command_state_snapshot) =
     (logic, tydict, tmdict, assertions)
-
-  (* entry point into the parser (i.e., the grammar's start symbol) *)
-  fun parse_benchmark_state get_token =
-    parse_commands get_token NONE
-
-  fun parse_benchmark get_token =
-    legacy_result_of_state (parse_benchmark_state get_token)
 
   (***************************************************************************)
   (* source-located typechecking and HOL term construction                    *)
@@ -4315,7 +2412,12 @@ local
     | PolySort of Type.hol_type
     | ConstructorSort of Type.hol_type * surface_sort list
     | ArraySort of surface_sort * surface_sort
-    | MapSort of surface_sort * surface_sort
+    | MapSort of int * surface_sort * surface_sort
+
+  (* Store the number of domains left in this binder group. *)
+  fun map_surface domains range =
+    #2 (List.foldr (fn (domain, (rank, range)) =>
+      (rank + 1, MapSort (rank, domain, range))) (1, range) domains)
 
   type surface_alias_table =
     (string, (string * Type.hol_type) list * surface_sort) Redblackmap.dict
@@ -4342,6 +2444,35 @@ local
       ConstructorSort (ty, _) => pred_setSyntax.is_set_type ty
     | _ => false
 
+  (* Z3 reads (Array I1 ... In E) with n > 1 like a lambda binding n
+     variables. *)
+  fun array_surface [index] element = ArraySort (index, element)
+    | array_surface indices element = map_surface indices element
+
+  (* Distinct variables named after [name], one for each type, avoiding
+     [avoid]. *)
+  fun fresh_binders name avoid tys =
+    List.rev (#1 (List.foldl (fn (ty, (vars, avoid)) =>
+      let val var = Term.variant avoid (Term.mk_var (name, ty))
+      in (var :: vars, var :: avoid) end) ([], avoid) tys))
+
+  (* The domains of one binder group and the sort its application yields. *)
+  fun binder_group surface =
+    case surface of
+      MapSort (1, domain, range) => ([domain], range)
+    | MapSort (_, domain, range) =>
+        let val (domains, element) = binder_group range
+        in (domain :: domains, element) end
+    | _ => ([], surface)
+
+  fun z3_array_surface true (ArraySort (domain, range)) =
+        MapSort (1, domain, range)
+    | z3_array_surface true (surface as ConstructorSort (ty, [domain])) =
+        if pred_setSyntax.is_set_type ty then
+          MapSort (1, domain, RigidSort Type.bool)
+        else surface
+    | z3_array_surface _ surface = surface
+
   fun is_bag_surface surface =
     case surface of
       ConstructorSort (ty, _) => bagSyntax.is_bag_ty ty
@@ -4350,18 +2481,14 @@ local
   (* The HOL Set bridge represents cvc5 sets by finite HOL predicates. *)
   fun nested_collection_surface surface =
     let
-      fun contains surface =
-        is_set_surface surface orelse is_bag_surface surface orelse
-        (case surface of
-           ConstructorSort (_, args) => List.exists contains args
-         | ArraySort (index, element) => contains index orelse contains element
-         | MapSort (domain, range) => contains domain orelse contains range
-         | _ => false)
+      fun contains child =
+        is_set_surface child orelse is_bag_surface child orelse
+        nested_collection_surface child
     in
       case surface of
         ConstructorSort (_, args) => List.exists contains args
       | ArraySort (index, element) => contains index orelse contains element
-      | MapSort (domain, range) => contains domain orelse contains range
+      | MapSort (_, domain, range) => contains domain orelse contains range
       | _ => false
     end
 
@@ -4371,50 +2498,42 @@ local
       "nested cvc5 Set/Bag sorts are unsupported"
     else ()
 
-  fun finite_cvc5_set_element_type ty =
-    Type.compare (ty, Type.bool) = EQUAL orelse
-    (Lib.can wordsSyntax.dest_word_type ty andalso
-     Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty))
+  datatype signature_origin =
+    DeclaredSymbol | LocalBinding | PlaceholderConstructor
+    | ElaboratedSelector
 
-  fun finite_cvc5_set_surface surface =
-    case surface of
-      ConstructorSort (ty, _) =>
-        pred_setSyntax.is_set_type ty andalso
-        finite_cvc5_set_element_type (pred_setSyntax.dest_set_type ty)
-    | RigidSort ty =>
-        pred_setSyntax.is_set_type ty andalso
-        finite_cvc5_set_element_type (pred_setSyntax.dest_set_type ty)
-    | _ => false
-
-  fun finite_cvc5_binder_surface surface =
-    let
-      fun finite ty =
-        finite_cvc5_set_element_type ty orelse
-        (pred_setSyntax.is_set_type ty andalso
-         finite_cvc5_set_element_type (pred_setSyntax.dest_set_type ty))
-    in
-      case surface of
-        ConstructorSort (ty, _) => finite ty
-      | RigidSort ty => finite ty
-      | _ => false
-    end
+  datatype application_form =
+    MapApplication | LocalApplication | GroupedSelect
 
   type function_signature = {
     tm: Term.term,
     domain: Type.hol_type list,
     domain_surface: surface_sort list,
     range: Type.hol_type,
-    range_surface: surface_sort
+    range_surface: surface_sort,
+    origin: signature_origin
   }
 
   type function_signature_dict =
     (string, function_signature list) Redblackmap.dict
 
+  type collection_constraint = {
+    finite: Term.term,
+    declared_set: (surface_sort * Term.term list * Term.term) option
+  }
+
+  type cvc5_sets = {
+    universes: (surface_sort * Term.term) list ref,
+    quantifier_guards: (Term.term * surface_sort * bool) list ref,
+    deferred_lambda_guards: bool ref
+  }
+
   type typecheck_frame = {
     tydict: Type.hol_type dict,
     tmdict: Term.term dict,
     sigdict: function_signature_dict,
-    finite_sets: Term.term list,
+    finite_sets: collection_constraint list,
+    open_set_lambdas: bool,
     assertions: Term.term list,
     named_assertions: (string * Term.term) list,
     local_definitions: Term.term list
@@ -4434,7 +2553,10 @@ local
     description: string,
     solver: string option,
     surface_flags: surface_flags ref,
-    metadata_index: metadata_index
+    metadata_index: metadata_index,
+    cvc5_sets: cvc5_sets,
+    open_set_lambdas: bool ref,
+    record_underscore_apply: source_span -> unit
   }
 
   datatype surface_event =
@@ -4479,35 +2601,10 @@ local
       RigidSort ty => ty
     | PolySort ty => ty
     | ConstructorSort (ty, _) => ty
-    | MapSort (domain, range) =>
+    | MapSort (_, domain, range) =>
         Type.--> (surface_sort_type domain, surface_sort_type range)
     | ArraySort (index, element) =>
         Type.--> (surface_sort_type index, surface_sort_type element)
-
-  fun surface_sort_compatible expected actual =
-    case (expected, actual) of
-      (PolySort _, _) => true
-    | (RigidSort expected_ty, RigidSort actual_ty) =>
-        same_sort expected_ty actual_ty orelse
-        int_to_real_expected expected_ty actual_ty
-    | (RigidSort _, _) => false
-    | (_, RigidSort _) => false
-    | (ConstructorSort (expected_ty, expected_args),
-       ConstructorSort (actual_ty, actual_args)) =>
-        Lib.can (Type.match_type expected_ty) actual_ty andalso
-        ListPair.allEq
-          (fn (expected_arg, actual_arg) =>
-            surface_sort_compatible expected_arg actual_arg)
-          (expected_args, actual_args)
-    | (MapSort (expected_domain, expected_range),
-       MapSort (actual_domain, actual_range)) =>
-        surface_sort_compatible expected_domain actual_domain andalso
-        surface_sort_compatible expected_range actual_range
-    | (ArraySort (expected_index, expected_element),
-       ArraySort (actual_index, actual_element)) =>
-        surface_sort_compatible expected_index actual_index andalso
-        surface_sort_compatible expected_element actual_element
-    | _ => false
 
   (* Z3 identifies String with (Seq Unicode).  Their HOL encodings differ
      (:smtstr versus :num list), so retain that surface alias explicitly
@@ -4528,55 +2625,80 @@ local
         Type.compare (right_ty, smtstr_ty) = EQUAL
     | _ => false
 
-  fun surface_sorts_equivalent left right =
-    string_seq_unicode_alias left right orelse
-    surface_sort_compatible left right orelse
-    surface_sort_compatible right left
+  fun surface_sort_matches {ranked, array_alias, string_alias} left right =
+    let
+      fun pairs (d, r) (d', r') =
+        matches (d, d') andalso matches (r, r')
+      and matches (expected, actual) =
+        (string_alias andalso string_seq_unicode_alias expected actual) orelse
+        (case (z3_array_surface array_alias expected,
+               z3_array_surface array_alias actual) of
+           (PolySort _, _) => true
+         | (RigidSort expected_ty, RigidSort actual_ty) =>
+             same_sort expected_ty actual_ty orelse
+             int_to_real_expected expected_ty actual_ty
+         | (ConstructorSort (expected_ty, expected_args),
+            ConstructorSort (actual_ty, actual_args)) =>
+             Lib.can (Type.match_type expected_ty) actual_ty andalso
+             ListPair.allEq matches (expected_args, actual_args)
+         | (MapSort (k, d, r), MapSort (k', d', r')) =>
+             (not ranked orelse k = k') andalso pairs (d, r) (d', r')
+         | (ArraySort left, ArraySort right) => pairs left right
+         | _ => false)
+    in
+      matches (left, right)
+    end
 
-  (* Z3 identifies [(Array D R)] with the lambda sort [D -> R]. *)
-  fun function_components (ArraySort (domain, range)) = SOME (domain, range)
-    | function_components (MapSort (domain, range)) = SOME (domain, range)
-    | function_components _ = NONE
+  fun surface_sort_compatible (context : typecheck_context) =
+    let val z3 = #solver context = SOME "Z3" in
+      surface_sort_matches
+        {ranked = z3, array_alias = z3, string_alias = false}
+    end
 
-  fun z3_array_map_equivalent left right =
-    case (function_components left, function_components right) of
-      (SOME (left_domain, left_range), SOME (right_domain, right_range)) =>
-        surface_sorts_equivalent left_domain right_domain andalso
-        surface_sorts_equivalent left_range right_range
-    | _ => false
-
-  (* Surface equality as the target dialect sees it.  In Z3 a lambda *is* an
-     array, so the alias holds wherever two surfaces must agree, not only at
-     [=] and [select]. *)
   fun dialect_sorts_equivalent (context : typecheck_context) left right =
-    surface_sorts_equivalent left right orelse
-    (#solver context = SOME "Z3" andalso z3_array_map_equivalent left right)
+    let
+      val z3 = #solver context = SOME "Z3"
+      val matches = surface_sort_matches
+        {ranked = z3, array_alias = z3, string_alias = z3}
+    in
+      (not z3 andalso string_seq_unicode_alias left right) orelse
+      matches left right orelse matches right left
+    end
 
-  (* The index/element pair of anything the target dialect treats as an
+  (* The indices and element of anything the target dialect treats as an
      array. *)
-  fun array_index_element (context : typecheck_context) surface =
-    case surface of
-      ArraySort (index, element) => SOME (index, element)
-    | MapSort (domain, range) =>
-        if #solver context = SOME "Z3" then SOME (domain, range) else NONE
+  fun array_indices_element (context : typecheck_context) surface =
+    let val z3 = #solver context = SOME "Z3" in
+      case z3_array_surface z3 surface of
+        ArraySort (index, element) => SOME ([index], element)
+      | group as MapSort _ => if z3 then SOME (binder_group group) else NONE
+      | _ => NONE
+    end
+
+  fun array_index_element context surface =
+    case array_indices_element context surface of
+      SOME ([index], element) => SOME (index, element)
     | _ => NONE
 
-  fun surface_bindings (expected, actual) =
-    case (expected, actual) of
-      (PolySort ty, _) => [(ty, actual)]
-    | (ConstructorSort (_, expected_args),
-       ConstructorSort (_, actual_args)) =>
-        List.concat
-          (ListPair.map surface_bindings (expected_args, actual_args))
-    | (MapSort (expected_domain, expected_range),
-       MapSort (actual_domain, actual_range)) =>
-        surface_bindings (expected_domain, actual_domain) @
-        surface_bindings (expected_range, actual_range)
-    | (ArraySort (expected_index, expected_element),
-       ArraySort (actual_index, actual_element)) =>
-        surface_bindings (expected_index, actual_index) @
-        surface_bindings (expected_element, actual_element)
-    | _ => []
+  fun surface_bindings z3 (expected, actual) =
+    let
+      val bindings = surface_bindings z3
+      fun pair_bindings (domain, range) (actual_domain, actual_range) =
+        bindings (domain, actual_domain) @ bindings (range, actual_range)
+    in
+      case (z3_array_surface z3 expected, z3_array_surface z3 actual) of
+        (PolySort ty, _) => [(ty, actual)]
+      | (ConstructorSort (_, expected_args),
+         ConstructorSort (_, actual_args)) =>
+          List.concat
+            (ListPair.map bindings (expected_args, actual_args))
+      | (MapSort (_, d, r), MapSort (_, d', r')) =>
+          pair_bindings (d, r) (d', r')
+      | (ArraySort left, ArraySort right) => pair_bindings left right
+      | (ArraySort left, MapSort (1, d, r)) => pair_bindings left (d, r)
+      | (MapSort (1, d, r), ArraySort right) => pair_bindings (d, r) right
+      | _ => []
+    end
 
   fun instantiate_surface_sort_with bindings subst surface_sort =
     case surface_sort of
@@ -4591,8 +2713,8 @@ local
     | ConstructorSort (ty, args) =>
         ConstructorSort (Type.type_subst subst ty,
           List.map (instantiate_surface_sort_with bindings subst) args)
-    | MapSort (domain, range) =>
-        MapSort (instantiate_surface_sort_with bindings subst domain,
+    | MapSort (rank, domain, range) =>
+        MapSort (rank, instantiate_surface_sort_with bindings subst domain,
           instantiate_surface_sort_with bindings subst range)
     | ArraySort (index, element) =>
         ArraySort (instantiate_surface_sort_with bindings subst index,
@@ -4608,7 +2730,7 @@ local
       case surface_sort of
         ConstructorSort (_, args) =>
           Lib.get_first (surface_component_of_type ty) args
-      | MapSort (domain, range) =>
+      | MapSort (_, domain, range) =>
           Lib.get_first (surface_component_of_type ty) [domain, range]
       | ArraySort (index, element) =>
           Lib.get_first (surface_component_of_type ty) [index, element]
@@ -4634,12 +2756,16 @@ local
       (Redblackmap.mkDict String.compare)
       dictionary_metadata
 
-  fun command_context solver surface_flags metadata_index command =
+  fun command_context solver surface_flags metadata_index cvc5_sets
+      open_set_lambdas record_underscore_apply command =
     {
       description = "command '" ^ command ^ "'",
       solver = solver,
       surface_flags = surface_flags,
-      metadata_index = metadata_index
+      metadata_index = metadata_index,
+      cvc5_sets = cvc5_sets,
+      open_set_lambdas = open_set_lambdas,
+      record_underscore_apply = record_underscore_apply
     } : typecheck_context
 
   fun metadata_has_term
@@ -4654,7 +2780,7 @@ local
 
   fun apply_operator_available
       ({solver, metadata_index, ...}: typecheck_context) operator =
-    if operator = "@" andalso solver = SOME "Z3" then false
+    if solver = SOME "Z3" then false
     else
       case Redblackmap.peek (metadata_index, operator) of
         NONE => false
@@ -4708,7 +2834,7 @@ local
   fun expect_checked_surface_sort fn_name context loc expected_ty
       expected_surface checked =
     if checked_sort checked = expected_ty andalso
-       surface_sort_compatible expected_surface
+       surface_sort_compatible context expected_surface
          (checked_surface_sort checked) then
       checked_term checked
     else
@@ -4722,6 +2848,8 @@ local
   fun typecheck_frame_sigdict ({sigdict, ...}: typecheck_frame) = sigdict
   fun typecheck_frame_finite_sets ({finite_sets, ...}: typecheck_frame) =
     finite_sets
+  fun typecheck_frame_open_set_lambdas
+      ({open_set_lambdas, ...}: typecheck_frame) = open_set_lambdas
   fun typecheck_frame_assertions ({assertions, ...}: typecheck_frame) = assertions
   fun typecheck_frame_named_assertions ({named_assertions, ...}: typecheck_frame) =
     named_assertions
@@ -4736,6 +2864,7 @@ local
     tmdict = tmdict,
     sigdict = sigdict,
     finite_sets = [],
+    open_set_lambdas = false,
     assertions = [],
     named_assertions = [],
     local_definitions = []
@@ -4768,18 +2897,21 @@ local
         tmdict = tmdict,
         sigdict = sigdict,
         finite_sets = typecheck_frame_finite_sets frame,
+        open_set_lambdas = typecheck_frame_open_set_lambdas frame,
         assertions = typecheck_frame_assertions frame,
         named_assertions = typecheck_frame_named_assertions frame,
         local_definitions = typecheck_frame_local_definitions frame
       }) state
 
-  fun add_typechecked_assertion assertion name state =
+  fun add_typechecked_assertion assertion name open_set_lambdas state =
     update_current_typecheck_frame
       (fn frame => {
         tydict = typecheck_frame_tydict frame,
         tmdict = typecheck_frame_tmdict frame,
         sigdict = typecheck_frame_sigdict frame,
         finite_sets = typecheck_frame_finite_sets frame,
+        open_set_lambdas =
+          open_set_lambdas orelse typecheck_frame_open_set_lambdas frame,
         assertions = assertion :: typecheck_frame_assertions frame,
         named_assertions =
           (case name of
@@ -4788,13 +2920,15 @@ local
         local_definitions = typecheck_frame_local_definitions frame
       }) state
 
-  fun add_typechecked_definition assertion state =
+  fun add_typechecked_definition assertion open_set_lambdas state =
     update_current_typecheck_frame
       (fn frame => {
         tydict = typecheck_frame_tydict frame,
         tmdict = typecheck_frame_tmdict frame,
         sigdict = typecheck_frame_sigdict frame,
         finite_sets = typecheck_frame_finite_sets frame,
+        open_set_lambdas =
+          open_set_lambdas orelse typecheck_frame_open_set_lambdas frame,
         assertions = typecheck_frame_assertions frame,
         named_assertions = typecheck_frame_named_assertions frame,
         local_definitions = assertion :: typecheck_frame_local_definitions frame
@@ -4810,66 +2944,161 @@ local
       (Term.mk_thy_const {Thy = "bag", Name = "FINITE_BAG",
         Ty = Type.--> (Term.type_of bag_tm, Type.bool)}, bag_tm)
 
-  (* A cvc5 collection result is finite only for finite collection arguments.
-     The native Set/Bag sorts otherwise collapse HOL's arbitrary predicates
-     and multiplicity functions to a stronger problem. *)
-  fun add_typechecked_finite_set set_tm domain domain_surface state =
+  (* Array and function sorts can have the same HOL type. *)
+  fun same_universe_sort left right =
+    same_sort (surface_sort_type left) (surface_sort_type right) andalso
+    surface_sort_matches
+      {ranked = false, array_alias = false, string_alias = false} left right
+
+  (* The leading | cannot occur at the start of a script identifier. *)
+  fun cvc5_set_universe ({universes, ...}: cvc5_sets) surface =
+    case List.find (same_universe_sort surface o #1) (!universes) of
+      SOME (_, universe) => universe
+    | NONE =>
+        let
+          val ty = surface_sort_type surface
+          val (name, _) = Term.dest_var (Term.genvar ty)
+          val universe = Term.mk_var ("|set_universe" ^ name, ty)
+        in
+          universes := (surface, universe) :: !universes;
+          universe
+        end
+
+  fun active_set_universes ({universes, ...}: cvc5_sets) used =
+    List.filter (fn (_, universe) => HOLset.member (used, universe))
+      (List.rev (!universes))
+
+  fun set_universes_in_terms (sets as {universes, ...}: cvc5_sets) terms =
+    if null (!universes) then []
+    else active_set_universes sets (Term.FVL terms Term.empty_varset)
+
+  fun relativize_set_guard true = boolSyntax.mk_imp
+    | relativize_set_guard false = boolSyntax.mk_conj
+
+  (* The marker carries the surface sort without using its universe. *)
+  fun guard_set_binder ({quantifier_guards, ...}: cvc5_sets)
+      universal (var, surface) body =
+    if not (is_set_surface surface) then body
+    else
+      let
+        val marker =
+          case List.find (fn (_, sort, all) =>
+                  all = universal andalso same_universe_sort surface sort)
+                 (!quantifier_guards) of
+            SOME (marker, _, _) => marker
+          | NONE =>
+              let
+                val ty = Type.--> (Term.type_of var,
+                  Type.--> (Type.bool, Type.bool))
+                val (name, _) = Term.dest_var (Term.genvar ty)
+                val marker = Term.mk_var ("|set_quant_guard" ^ name, ty)
+              in
+                quantifier_guards :=
+                  (marker, surface, universal) :: !quantifier_guards;
+                marker
+              end
+      in Term.list_mk_comb (marker, [var, body]) end
+
+  val set_lambda_guard_name = "|set_lambda_guard"
+
+  fun guarded_lambda_body ({deferred_lambda_guards, ...}: cvc5_sets) body =
     let
-      fun mk_vars _ [] = []
-        | mk_vars index (ty :: tys) =
-            Term.mk_var ("finite_set_arg" ^ Int.toString index, ty) ::
-            mk_vars (index + 1) tys
-      val vars = mk_vars 0 domain
+      val ty = Term.type_of body
+      val marker = Term.mk_var (set_lambda_guard_name, Type.--> (ty, ty))
+    in
+      deferred_lambda_guards := true;
+      Term.mk_comb (marker, body)
+    end
+
+  fun lower_set_guards ({deferred_lambda_guards, quantifier_guards, ...}
+      : cvc5_sets) open_set_lambdas used_universes =
+    if not (!deferred_lambda_guards) andalso null (!quantifier_guards) then
+      Lib.I
+    else
+      let
+        val guards = !quantifier_guards
+        fun bound_set f =
+          if Term.is_comb f andalso Term.is_var (Term.rator f) then
+            let val (marker, var) = Term.dest_comb f in
+              case List.find (fn (key, _, _) => Term.aconv key marker) guards of
+                SOME (_, surface, universal) =>
+                  SOME (var, universal,
+                    List.find (same_universe_sort surface o #1) used_universes)
+              | NONE => NONE
+            end
+          else NONE
+        val lowered = SmtPointerTable.new
+          {hint = SmtResource.pointer_code, initial = 1, plateau = Array.maxLen}
+        fun lower tm = SmtPointerTable.remember lowered rewrite tm
+        and rewrite tm =
+          if Term.is_comb tm then
+            let val (f, x) = Term.dest_comb tm in
+              if Term.is_var f andalso #1 (Term.dest_var f) =
+                 set_lambda_guard_name then
+                lower (if open_set_lambdas
+                       then #2 (boolSyntax.dest_cond x) else x)
+              else
+                case bound_set f of
+                  SOME (var, universal, SOME (_, universe)) =>
+                    relativize_set_guard universal
+                      (pred_setSyntax.mk_subset (var, universe), lower x)
+                | SOME (_, _, NONE) => lower x
+                | NONE =>
+                    let val f' = lower f and x' = lower x in
+                      if Portable.pointer_eq (f, f') andalso
+                         Portable.pointer_eq (x, x') then tm
+                      else Term.mk_comb (f', x')
+                    end
+            end
+          else if Term.is_abs tm then
+            let
+              val (var, body) = Term.dest_abs tm
+              val body' = lower body
+            in
+              if Portable.pointer_eq (body, body') then tm
+              else Term.mk_abs (var, body')
+            end
+          else tm
+      in lower end
+
+  (* A finite result only needs to be required on finite Set/Bag inputs. *)
+  fun add_typechecked_collection_finiteness mk_finite declared_sort
+      collection domain domain_surface state =
+    let
+      val vars = fresh_binders "collection_arg" [collection] domain
       fun guard (var, surface) =
         if is_set_surface surface then SOME (pred_setSyntax.mk_finite var)
         else if is_bag_surface surface then SOME (finite_bag_term var)
         else NONE
       val guards = List.mapPartial guard (ListPair.zip (vars, domain_surface))
-      val result = pred_setSyntax.mk_finite (Term.list_mk_comb (set_tm, vars))
+      val value = Term.list_mk_comb (collection, vars)
+      val result = mk_finite value
       val finite = boolSyntax.list_mk_forall
         (vars, case guards of [] => result
          | _ => boolSyntax.mk_imp (boolSyntax.list_mk_conj guards, result))
+      val constraint = {finite = finite,
+        declared_set = Option.map (fn sort => (sort, vars, value)) declared_sort}
     in
       update_current_typecheck_frame
         (fn frame => {
           tydict = typecheck_frame_tydict frame,
           tmdict = typecheck_frame_tmdict frame,
           sigdict = typecheck_frame_sigdict frame,
-          finite_sets = finite :: typecheck_frame_finite_sets frame,
+          finite_sets = constraint :: typecheck_frame_finite_sets frame,
+          open_set_lambdas = typecheck_frame_open_set_lambdas frame,
           assertions = typecheck_frame_assertions frame,
           named_assertions = typecheck_frame_named_assertions frame,
           local_definitions = typecheck_frame_local_definitions frame
         }) state
     end
 
-  fun add_typechecked_finite_bag bag_tm domain domain_surface state =
-    let
-      fun mk_vars _ [] = []
-        | mk_vars index (ty :: tys) =
-            Term.mk_var ("finite_bag_arg" ^ Int.toString index, ty) ::
-            mk_vars (index + 1) tys
-      val vars = mk_vars 0 domain
-      fun guard (var, surface) =
-        if is_set_surface surface then SOME (pred_setSyntax.mk_finite var)
-        else if is_bag_surface surface then SOME (finite_bag_term var)
-        else NONE
-      val guards = List.mapPartial guard (ListPair.zip (vars, domain_surface))
-      val result = finite_bag_term (Term.list_mk_comb (bag_tm, vars))
-      val finite = boolSyntax.list_mk_forall
-        (vars, case guards of [] => result
-         | _ => boolSyntax.mk_imp (boolSyntax.list_mk_conj guards, result))
-    in
-      update_current_typecheck_frame
-        (fn frame => {
-          tydict = typecheck_frame_tydict frame,
-          tmdict = typecheck_frame_tmdict frame,
-          sigdict = typecheck_frame_sigdict frame,
-          finite_sets = finite :: typecheck_frame_finite_sets frame,
-          assertions = typecheck_frame_assertions frame,
-          named_assertions = typecheck_frame_named_assertions frame,
-          local_definitions = typecheck_frame_local_definitions frame
-        }) state
-    end
+  val add_typechecked_finite_set =
+    add_typechecked_collection_finiteness pred_setSyntax.mk_finite
+  val add_typechecked_finite_bag =
+    add_typechecked_collection_finiteness finite_bag_term NONE
+
+  fun active_open_set_lambdas ({frames, ...}: typecheck_state) =
+    List.exists typecheck_frame_open_set_lambdas frames
 
   fun active_typechecked_assertions ({frames, ...}: typecheck_state) =
     List.concat
@@ -4889,7 +3118,7 @@ local
     List.concat
       (List.map (List.rev o typecheck_frame_local_definitions) (List.rev frames))
 
-  fun typechecked_query_snapshots () =
+  fun typechecked_query_snapshots cvc5_sets =
     let
       (* Share the flattened lists between checks. Dictionary changes can
          replace the top frame without changing any snapshot payload. *)
@@ -4899,20 +3128,61 @@ local
           SOME active => active
         | NONE =>
             let
-              val active = (active_typechecked_assertions state,
-                active_typechecked_local_definitions state,
-                active_typechecked_finite_sets state)
+              val assertions = active_typechecked_assertions state
+              val local_definitions =
+                active_typechecked_local_definitions state
+              val active = (assertions, local_definitions,
+                active_typechecked_finite_sets state,
+                active_open_set_lambdas state,
+                Term.FVL (assertions @ local_definitions) Term.empty_varset)
             in previous := SOME active; active end
-      fun check_sat state assumptions =
+      (* A finiteness hypothesis constrains only its own declared symbol,
+         so one about a symbol the query does not mention cannot change
+         its satisfiability.  Leave those out: their transfer would
+         otherwise burden the solver with quantified side conditions. *)
+      fun check_sat state open_set_lambdas assumptions =
         let
-          val (assertions, local_definitions, transfer_hypotheses) =
+          val (assertions, local_definitions, constraints, scope_open, used) =
             snapshot state
+          val unbounded_sets = open_set_lambdas orelse scope_open
+          val used = Term.FVL assumptions used
+          val used_universes = active_set_universes cvc5_sets used
+          fun universe_subsets (surface, universe) =
+            List.mapPartial
+              (fn ({declared_set = SOME (declared, vars, value), ...}
+                     : collection_constraint) =>
+                    if same_universe_sort surface declared then
+                      SOME (boolSyntax.list_mk_forall
+                         (vars, pred_setSyntax.mk_subset (value, universe)))
+                    else NONE
+                | _ => NONE) constraints
+          val subsets = List.concat (List.map universe_subsets used_universes)
+          val used = Term.FVL subsets used
+          fun mentioned hypothesis = List.exists
+            (fn var => HOLset.member (used, var)) (Term.free_vars hypothesis)
+          val mentioned_hypotheses =
+            List.filter mentioned (List.map #finite constraints) @
+            List.map (pred_setSyntax.mk_finite o #2) used_universes
+          val lower = lower_set_guards cvc5_sets unbounded_sets used_universes
+          fun keep_finite hypothesis =
+            let
+              val (_, body) = boolSyntax.strip_forall hypothesis
+              val result = if boolSyntax.is_imp body
+                           then #2 (boolSyntax.dest_imp body) else body
+            in
+              not (pred_setSyntax.is_finite result) orelse
+              Library.finite_element_type
+                (pred_setSyntax.eltype (pred_setSyntax.dest_finite result))
+            end
+          val transfer_hypotheses =
+            if unbounded_sets then List.filter keep_finite mentioned_hypotheses
+            else mentioned_hypotheses
         in
           QueryCheckSat {
-            assumptions = assumptions,
-            assertions = assertions,
-            local_definitions = local_definitions,
-            transfer_hypotheses = transfer_hypotheses
+            assumptions = List.map lower assumptions,
+            assertions = List.map lower assertions,
+            local_definitions = List.map lower local_definitions,
+            transfer_hypotheses = transfer_hypotheses @ subsets
           }
         end
       fun same_payloads (old_frame :: old_rest, new_frame :: new_rest) =
@@ -4922,7 +3192,9 @@ local
             Portable.pointer_eq (typecheck_frame_local_definitions old_frame,
               typecheck_frame_local_definitions new_frame) andalso
             Portable.pointer_eq (typecheck_frame_finite_sets old_frame,
-              typecheck_frame_finite_sets new_frame)
+              typecheck_frame_finite_sets new_frame) andalso
+            typecheck_frame_open_set_lambdas old_frame =
+              typecheck_frame_open_set_lambdas new_frame
         | same_payloads _ = false
       (* Empty scopes do not contribute to the assertion snapshot. Follow
          only the changed side of a push or pop to the shared stack tail. *)
@@ -4933,6 +3205,7 @@ local
             List.null (typecheck_frame_assertions frame) andalso
             List.null (typecheck_frame_local_definitions frame) andalso
             List.null (typecheck_frame_finite_sets frame) andalso
+            not (typecheck_frame_open_set_lambdas frame) andalso
             added_empty_frames original rest
         | [] => false
       fun discard_retired command (old: typecheck_state option,
@@ -4983,7 +3256,7 @@ local
     | dest_typecheck_state cmd NONE =
         raise ERR "typecheck_script" ("received " ^ cmd ^ " before set-logic")
 
-  fun finalize_typecheck_state cmd state : command_state_snapshot =
+  fun finalize_typecheck_state cvc5_sets cmd state : command_state_snapshot =
   let
     val command_state as {logic, queries, surface_flags, ...} =
       (case state of
@@ -4992,13 +3265,19 @@ local
            raise ERR "typecheck_script"
              ("received " ^ cmd ^ " before set-logic"))
     val (tydict, tmdict, _) = current_typecheck_dicts command_state
+    val assertions = active_typechecked_assertions command_state
+    val definitions = active_typechecked_local_definitions command_state
+    val lower = lower_set_guards cvc5_sets
+      (active_open_set_lambdas command_state)
+      (set_universes_in_terms cvc5_sets (assertions @ definitions))
   in
     {logic = visible_logic logic,
      tydict = tydict,
      tmdict = tmdict,
-     assertions = active_typechecked_assertions command_state,
-     named_assertions = active_typechecked_named_assertions command_state,
-     local_definitions = active_typechecked_local_definitions command_state,
+     assertions = List.map lower assertions,
+     named_assertions = List.map (fn (name, tm) => (name, lower tm))
+       (active_typechecked_named_assertions command_state),
+     local_definitions = List.map lower definitions,
      queries = List.rev queries,
      surface_flags = !surface_flags}
   end
@@ -5052,6 +3331,7 @@ local
         tmdict = typecheck_frame_tmdict frame,
         sigdict = typecheck_frame_sigdict frame,
         finite_sets = typecheck_frame_finite_sets frame,
+        open_set_lambdas = typecheck_frame_open_set_lambdas frame,
         assertions = [],
         named_assertions = [],
         local_definitions = typecheck_frame_local_definitions frame
@@ -5063,6 +3343,25 @@ local
        surface_flags = surface_flags}
     end
 
+  fun require_z3_select fn_name context loc =
+    if #solver context = SOME "Z3" andalso
+       not (metadata_has_term context (fn _ => true) "select") then
+      type_error fn_name context loc NONE NONE
+        "ArraysEx select is unavailable in the selected logic"
+    else ()
+
+  fun set_index (context : typecheck_context) set index =
+    if #solver context = SOME "Z3" then
+      coerce_arg_to_expected
+        (pred_setSyntax.dest_set_type (Term.type_of set)) index
+    else index
+
+  fun select_term (context : typecheck_context) surface (array, index)
+      array_select =
+    if #solver context <> SOME "cvc5" andalso is_set_surface surface then
+      pred_setSyntax.mk_in (set_index context array index, array)
+    else array_select (array, index)
+
   fun add_signature name sig_entry sigdict =
     Library.extend_dict ((name, sig_entry), sigdict)
 
@@ -5070,20 +3369,44 @@ local
     SOME (Redblackmap.find (sigdict, name))
     handle Redblackmap.NotFound => NONE
 
-  fun reject_duplicate_signature context loc name domain range sigdict =
-    case peek_signatures (sigdict, name) of
-      NONE => ()
-    | SOME _ =>
-        type_error "reject_duplicate_signature" context loc NONE NONE
-          ("duplicate declaration for symbol '" ^ name ^ "'")
+  fun signatures_shadowing_builtin matches signatures =
+    case signatures of
+      NONE => NONE
+    | SOME entries =>
+        if List.exists (fn (entry : function_signature) =>
+            #origin entry <> ElaboratedSelector orelse matches entry) entries
+        then signatures else NONE
 
-  fun reject_duplicate_definition context loc name sigdict =
-    case peek_signatures (sigdict, name) of
-      NONE => ()
-    | SOME _ =>
-        type_error "reject_duplicate_definition" context loc NONE NONE
-          ("duplicate define-const/define-fun declaration for symbol '" ^
-           name ^ "'")
+  fun signatures_at_arity arity =
+    signatures_shadowing_builtin
+      (fn {domain, ...} => List.length domain = arity)
+
+  fun has_duplicate_signature name domain sigdict =
+    let
+      fun conflicts ({origin, domain = previous, ...}: function_signature) =
+        case (origin, previous, domain) of
+          (ElaboratedSelector, [selector_ty], SOME [arg_ty]) =>
+            ((ignore (Type.match_type selector_ty arg_ty); true)
+             handle Feedback.HOL_ERR _ => false)
+        | (ElaboratedSelector, _, _) => false
+        | _ => true
+    in
+      List.exists conflicts
+        (Option.getOpt (peek_signatures (sigdict, name), []))
+    end
+
+  fun reject_duplicate_signature context loc name domain sigdict =
+    if has_duplicate_signature name (SOME domain) sigdict then
+      type_error "reject_duplicate_signature" context loc NONE NONE
+        ("duplicate declaration for symbol '" ^ name ^ "'")
+    else ()
+
+  fun reject_duplicate_definition context loc name domain sigdict =
+    if has_duplicate_signature name domain sigdict then
+      type_error "reject_duplicate_definition" context loc NONE NONE
+        ("duplicate define-const/define-fun declaration for symbol '" ^
+         name ^ "'")
+    else ()
 
   fun make_decl_parsefn name tm args_count token indices args =
     if List.null indices andalso List.length args = args_count then
@@ -5091,30 +3414,42 @@ local
     else
       SmtLib_Theories.decline ("<" ^ name ^ ">") "wrong number of arguments"
 
-  fun add_value_signature_with_surface name domain domain_surface range
+  fun instantiate_application origin tm domain args =
+    let val app = list_mk_comb_coerce_int_to_real tm domain args
+    in
+      case origin of
+        ElaboratedSelector => Term.beta_conv app
+      | _ => app
+    end
+
+  fun add_term_signature origin name tm domain domain_surface range
       range_surface (tmdict, sigdict) =
     let
-      val tm = Term.mk_var (name, boolSyntax.list_mk_fun (domain, range))
       val parsefn = make_decl_parsefn name tm (List.length domain)
       val tmdict = Library.extend_dict ((name, parsefn), tmdict)
       val sigdict = add_signature name
         {tm = tm, domain = domain, domain_surface = domain_surface,
-         range = range, range_surface = range_surface} sigdict
+         range = range, range_surface = range_surface,
+         origin = origin} sigdict
+    in
+      (tmdict, sigdict)
+    end
+
+  val add_value_term_signature_with_surface = add_term_signature DeclaredSymbol
+
+  fun add_value_signature_with_surface name domain domain_surface range
+      range_surface env =
+    let
+      val tm = Term.mk_var (name, boolSyntax.list_mk_fun (domain, range))
+      val (tmdict, sigdict) = add_value_term_signature_with_surface
+        name tm domain domain_surface range range_surface env
     in
       (tm, tmdict, sigdict)
     end
 
-  fun add_value_term_signature_with_surface name tm domain domain_surface range
-      range_surface (tmdict, sigdict) =
-    let
-      val parsefn = make_decl_parsefn name tm (List.length domain)
-      val tmdict = Library.extend_dict ((name, parsefn), tmdict)
-      val sigdict = add_signature name
-        {tm = tm, domain = domain, domain_surface = domain_surface,
-         range = range, range_surface = range_surface} sigdict
-    in
-      (tmdict, sigdict)
-    end
+  fun add_local_signature ((name, var, surface), env) =
+    add_term_signature LocalBinding name var [] [] (Term.type_of var)
+      surface env
 
   datatype checked_sort_tree =
     CheckedSort of Type.hol_type * checked_sort_tree list
@@ -5185,6 +3520,20 @@ local
           if located_string_node head = "->" then
             function_sort (loc_of sort_ast) args
           else if located_string_node head = "Array" andalso
+                  List.length args > 2 andalso #solver context = SOME "Z3"
+          then
+            (* Z3's (Array I1 ... In E) is the curried I1 -> ... -> In -> E,
+               i.e. (Array I1 (... (Array In E))) as a HOL type. *)
+            let val (indices, element) = Lib.front_last (arg_sorts args)
+            in
+              List.foldr (fn (index, element) =>
+                t_with_args tydict "Array" [] [index, element])
+                element indices
+              handle Feedback.HOL_ERR holerr =>
+                type_error "typecheck_sort" context (loc_of sort_ast) NONE
+                  NONE (Feedback.message_of holerr)
+            end
+          else if located_string_node head = "Array" andalso
                   List.length args <> 2 then
             array_sort_arity (loc_of sort_ast) (List.length args)
           else
@@ -5216,7 +3565,8 @@ local
                   List.map subst children)
             | ArraySort (index, element) =>
                 ArraySort (subst index, subst element)
-            | MapSort (domain, range) => MapSort (subst domain, subst range)
+            | MapSort (rank, domain, range) =>
+                MapSort (rank, subst domain, subst range)
         in
           subst surface
         end
@@ -5264,12 +3614,11 @@ local
                 if name = "->" andalso List.length args >= 2 then
                   let val (domains, range) =
                     Lib.front_last (surfaces checked args)
-                  in List.foldr MapSort range domains end
-                else if name = "Array" andalso List.length args = 2 then
-                  (case surfaces checked args of
-                     [index, element] => ArraySort (index, element)
-                   | _ => raise ERR "surface_sort_of_ast"
-                       "impossible Array arity")
+                  in map_surface domains range end
+                else if name = "Array" andalso List.length args >= 2 then
+                  let val (indices, element) =
+                    Lib.front_last (surfaces checked args)
+                  in array_surface indices element end
                 else
                   case Redblackmap.peek (!(surface_aliases ()), name) of
                     SOME (params, body) =>
@@ -5281,7 +3630,11 @@ local
                           case checked of
                             NONE => typecheck_sort_tree context tydict ast
                           | SOME tree => tree
-                      in ConstructorSort (ty, surfaces (SOME tree) args) end
+                      in
+                        if (name = "RegEx" orelse name = "RegLan") andalso
+                           ty = SmtLib_Theories.reglan_ty then RigidSort ty
+                        else ConstructorSort (ty, surfaces (SOME tree) args)
+                      end
               end
           | _ => RigidSort (checked_type checked ast)
         end
@@ -5318,7 +3671,7 @@ local
     end
 
   and instantiate_signature context arg_sorts arg_surface
-      ({tm, domain, domain_surface, range, range_surface}
+      ({tm, domain, domain_surface, range, range_surface, origin}
          : function_signature) =
     let
       val _ = ListPair.allEq
@@ -5326,7 +3679,8 @@ local
           dialect_sorts_equivalent context expected actual)
         (domain_surface, arg_surface) orelse raise Match
       val surface_subst = List.concat
-        (ListPair.map surface_bindings (domain_surface, arg_surface))
+        (ListPair.map (surface_bindings (#solver context = SOME "Z3"))
+          (domain_surface, arg_surface))
       val _ =
         List.all
           (fn (template, actual) =>
@@ -5348,7 +3702,7 @@ local
         end
       val subst = List.foldl match_one [] (ListPair.zip (domain, arg_sorts))
     in
-      SOME {tm = Term.inst subst tm,
+      SOME {tm = Term.inst subst tm, origin = origin,
         domain = List.map (Type.type_subst subst) domain,
         domain_surface = List.map
           (instantiate_surface_sort_with surface_subst subst) domain_surface,
@@ -5359,18 +3713,37 @@ local
     handle Feedback.HOL_ERR _ => NONE
          | Match => NONE
 
-  and apply_checked_args fn_name context loc detail head args =
+  and apply_checked_args form fn_name context loc detail head args =
     let
-      fun apply_one position rator arg =
+      val z3 = #solver context = SOME "Z3"
+      val _ =
+        if not z3 then ()
+        else
+          case form of
+            LocalApplication => require_z3_select fn_name context loc
+          | GroupedSelect => ()
+          | MapApplication =>
+              type_error fn_name context loc NONE NONE
+                "higher-order application is unavailable in Z3"
+      fun apply_one position remaining rator arg =
         let
           val rator_sort = checked_sort rator
+          val rator_surface = checked_surface_sort rator
+          fun not_callable () =
+            type_error fn_name context loc NONE (SOME rator_sort)
+              (detail ^ " expected a map-sorted term before argument " ^
+               Int.toString position)
           val (domain_surface, range_surface) =
-            case checked_surface_sort rator of
-              MapSort pair => pair
-            | _ =>
-                type_error fn_name context loc NONE (SOME rator_sort)
-                  (detail ^ " expected a map-sorted term before argument " ^
-                   Int.toString position)
+            case z3_array_surface z3 rator_surface of
+              MapSort (rank, domain, range) =>
+                if z3 andalso remaining < rank then
+                  type_error fn_name context loc NONE (SOME rator_sort)
+                    (detail ^ " cannot partially apply a Z3 binder group")
+                else if z3 andalso rank > 1 andalso form <> GroupedSelect then
+                  type_error fn_name context loc NONE (SOME rator_sort)
+                    (detail ^ " requires select for a multi-binder Z3 group")
+                else (domain, range)
+            | _ => not_callable ()
           val (domain, _) = Type.dom_rng rator_sort
           val arg_sort = checked_sort arg
           val match_sort =
@@ -5382,7 +3755,7 @@ local
                 (detail ^ " argument " ^ Int.toString position ^
                  " sort mismatch")
           val _ =
-            if surface_sort_compatible domain_surface
+            if surface_sort_compatible context domain_surface
                 (checked_surface_sort arg) then ()
             else
               type_error fn_name context loc (SOME domain) (SOME arg_sort)
@@ -5394,14 +3767,16 @@ local
         in
           checked_term_with_surface_sort
             (instantiate_surface_sort subst range_surface)
-            (Term.mk_comb (rator_term, arg_term))
+            (select_term context rator_surface (rator_term, arg_term)
+              Term.mk_comb)
         end
-      fun loop _ rator [] = rator
-        | loop position rator (arg :: rest) =
-            loop (position + 1) (apply_one position rator arg) rest
-      val result = loop 1 head args
+      fun loop _ _ rator [] = rator
+        | loop position remaining rator (arg :: rest) =
+            loop (position + 1) (remaining - 1)
+              (apply_one position remaining rator arg) rest
+      val result = loop 1 (List.length args) head args
       val _ =
-        if not (List.null args) andalso
+        if not z3 andalso not (List.null args) andalso
            (case checked_surface_sort result of MapSort _ => true | _ => false)
         then note_surface_event context PartialApplicationUsed
         else ()
@@ -5429,12 +3804,19 @@ local
           sort_list_to_string arg_sorts
     end
 
-  and apply_user_signature fn_name context loc name args signatures =
+  and apply_user_signature fn_name context loc name args
+      (signatures: function_signature list) =
     let
       val arg_terms = List.map checked_term args
       val arg_sorts = List.map checked_sort args
       val arg_surface = List.map checked_surface_sort args
       val arity = List.length args
+      val z3 = #solver context = SOME "Z3"
+      val signatures =
+        case signatures of
+          (binding as {origin = LocalBinding, ...}) :: _ =>
+            if z3 then [binding] else signatures
+        | _ => signatures
       fun search [] matching_arity = (NONE, matching_arity)
         | search ((candidate : function_signature) :: rest) matching_arity =
             if List.length (#domain candidate) <> arity then
@@ -5445,9 +3827,6 @@ local
                 NONE => search rest true
               | some => (some, true)
       val (exact, matching_arity) = search signatures false
-      fun map_signature ({domain, range_surface, ...}: function_signature) =
-        List.null domain andalso
-        (case range_surface of MapSort _ => true | _ => false)
       fun ranked_underapplication ({domain, ...}: function_signature) =
         arity < List.length domain
       fun mismatch () =
@@ -5465,19 +3844,22 @@ local
         end
     in
       case exact of
-        SOME {tm, domain, range, range_surface, ...} =>
+        SOME {tm, domain, range, range_surface, origin, ...} =>
           CheckedTerm {
-            term = list_mk_comb_coerce_int_to_real tm domain arg_terms,
+            term = instantiate_application origin tm domain arg_terms,
             sort = range,
             surface_sort = range_surface
           }
       | NONE =>
           if matching_arity then mismatch ()
           else
-            (case List.find map_signature signatures of
+            (case if z3 then NONE
+                  else List.find
+                    (fn {domain = [], range_surface = MapSort _, ...} => true
+                      | _ => false) signatures of
                SOME {tm, range, range_surface, ...} =>
-                 apply_checked_args fn_name context loc
-                   ("map-sorted symbol '" ^ name ^ "'")
+                 apply_checked_args MapApplication fn_name context loc
+                   ("application of '" ^ name ^ "'")
                    (CheckedTerm {
                      term = tm,
                      sort = range,
@@ -5494,18 +3876,83 @@ local
                   | NONE => mismatch ()))
     end
 
-  and apply_symbol fn_name context loc (tydict, tmdict, sigdict)
+  and apply_symbol fn_name context loc (_, tmdict, sigdict)
       name indices args =
+    apply_symbol_using t_with_term_args_raw fn_name context loc
+      (tmdict, peek_signatures (sigdict, name)) name indices args
+
+  and apply_symbol_using read_builtin fn_name context loc
+      (tmdict, signatures) name indices args =
     let
+      val signatures = signatures_at_arity (List.length args) signatures
       val builtin =
         if #solver context = NONE then
           SmtLib_Logics.neutral_term_spelling tmdict name
         else name
+      val _ =
+        if builtin = "select" andalso List.null indices andalso
+           not (Option.isSome signatures) then
+          require_z3_select fn_name context loc
+        else ()
       fun arity_mismatch symbol expected actual =
         type_error fn_name context loc NONE NONE
           ("ArraysEx " ^ symbol ^ " arity mismatch: expected " ^
            Int.toString expected ^ " arguments, actual argument count " ^
            Int.toString actual)
+      fun unresolved holerr =
+        type_error fn_name context loc NONE NONE
+          ("could not resolve symbol '" ^ name ^ "' for actual sorts " ^
+           sort_list_to_string (List.map checked_sort args) ^ ": " ^
+           Feedback.message_of holerr)
+      (* Z3 updates a multi-index array one curried index at a time:
+         (store a i j v) is (store a i (store (select a i) j v)). *)
+      fun grouped_store array supplied =
+        let
+          val surface = checked_surface_sort array
+          val (index_surfaces, element) = binder_group surface
+          val expected = index_surfaces @ [element]
+          val _ =
+            if ListPair.allEq (fn (expected, actual) =>
+                 surface_sort_compatible context expected
+                   (checked_surface_sort actual)) (expected, supplied)
+            then ()
+            else type_error fn_name context loc NONE NONE
+              "ArraysEx store surface sort mismatch"
+          val (indices, value) = Lib.front_last
+            (coerce_args_to_expected (List.map surface_sort_type expected)
+               (List.map checked_term supplied))
+          fun update _ [] = value
+            | update selected (index :: rest) =
+                read_builtin tmdict name [] [selected, index,
+                  update (Term.mk_comb (selected, index)) rest]
+        in
+          checked_term_with_surface_sort surface
+            (update (checked_term array) indices)
+          handle SmtLib_Theories.ParseDecline (Feedback.HOL_ERR holerr) =>
+            unresolved holerr
+        end
+      (* A Z3 binder group of rank n takes all n indices at once. *)
+      fun grouped_access () =
+        case args of
+          array :: supplied =>
+            let val value_count = if builtin = "store" then 1 else 0 in
+              if builtin <> "select" andalso builtin <> "store" then NONE
+              else
+                case z3_array_surface (#solver context = SOME "Z3")
+                    (checked_surface_sort array) of
+                  MapSort (rank, _, _) =>
+                    if #solver context <> SOME "Z3" orelse rank = 1 then NONE
+                    else if List.length supplied <> rank + value_count then
+                      arity_mismatch builtin (rank + value_count + 1)
+                        (List.length args)
+                    else if builtin = "store" then
+                      SOME (grouped_store array supplied)
+                    else
+                      SOME (apply_checked_args GroupedSelect fn_name
+                        context loc "ArraysEx select" array supplied)
+                | _ => NONE
+            end
+        | [] => NONE
       fun array_dom_rng symbol array_sort =
         SOME (Type.dom_rng array_sort)
         handle Feedback.HOL_ERR _ =>
@@ -5548,9 +3995,82 @@ local
           | ("store", _) =>
               arity_mismatch "store" 3 (List.length arg_sorts)
           | _ => ()
+      fun sequence_element sequence =
+        case checked_surface_sort sequence of
+          ConstructorSort (ty, [element]) =>
+            if listSyntax.is_list_type ty then SOME element else NONE
+        | _ => NONE
+      fun sequence_callback_result () =
+        let
+          val z3 = #solver context = SOME "Z3"
+          val equivalent = dialect_sorts_equivalent context
+          val index = SOME (RigidSort intSyntax.int_ty)
+          fun matches _ NONE = true
+            | matches actual (SOME expected) = equivalent actual expected
+          fun callback_sort surface =
+            case z3_array_surface z3 surface of
+              MapSort (rank, domain, range) => SOME (rank, domain, range)
+            | ArraySort (domain, range) => SOME (1, domain, range)
+            | _ => NONE
+          fun check callback domains result =
+            let
+              fun mismatch () =
+                type_error fn_name context loc NONE NONE
+                  (builtin ^ " callback sort mismatch")
+              fun consume range [] =
+                    if matches range result then range else mismatch ()
+                | consume sort (expected :: rest) =
+                    (case callback_sort sort of
+                       SOME (_, domain, range) =>
+                         if matches domain expected then consume range rest
+                         else mismatch ()
+                     | NONE => mismatch ())
+              val surface = checked_surface_sort callback
+              val _ =
+                if not z3 orelse
+                   (case callback_sort surface of
+                      SOME (rank, _, _) => rank = List.length domains
+                    | NONE => false)
+                then () else mismatch ()
+            in
+              consume surface domains
+            end
+          fun mapped element =
+            SOME (fn sort => ConstructorSort (sort, [element]))
+          fun folded prefix callback acc sequence =
+            let
+              val surface = checked_surface_sort acc
+              val _ = check callback
+                (prefix @ [SOME surface, sequence_element sequence])
+                (SOME surface)
+            in
+              SOME (fn _ => surface)
+            end
+        in
+          case (builtin, args) of
+            ("seq.map", [callback, sequence]) =>
+              if z3 then
+                mapped (check callback [sequence_element sequence] NONE)
+              else NONE
+          | ("seq.nth", [sequence, _]) =>
+              if z3 then Option.map (fn surface => fn _ => surface)
+                (sequence_element sequence)
+              else NONE
+          | ("seq.mapi", [callback, _, sequence]) =>
+              mapped (check callback [index, sequence_element sequence] NONE)
+          | (operator, [callback, acc, sequence]) =>
+              if z3 andalso
+                 (operator = "seq.foldl" orelse operator = "seq.fold_left")
+              then folded [] callback acc sequence else NONE
+          | (operator, [callback, _, acc, sequence]) =>
+              if operator = "seq.foldli" orelse operator = "seq.fold_lefti"
+              then folded [index] callback acc sequence else NONE
+          | _ => NONE
+        end
       fun check_surface_builtin () =
         let
           val dialect_sorts_equivalent = dialect_sorts_equivalent context
+          val surface_sort_compatible = surface_sort_compatible context
           val array_index_element = array_index_element context
           fun require_set operator surface =
             if is_set_surface surface then ()
@@ -5569,6 +4089,11 @@ local
                 if List.all (dialect_sorts_equivalent surface) rest then ()
                 else type_error fn_name context loc NONE NONE
                   (operator ^ " arguments must have the same surface sort")
+          fun require_regex_for operator sequence regex =
+            case regex of
+              ConstructorSort (_, [pattern_sort]) =>
+                require_same_surfaces operator [sequence, pattern_sort]
+            | _ => ()
           fun require_set_args surfaces =
             (List.app (require_set name) surfaces;
              require_same_surfaces name surfaces)
@@ -5618,15 +4143,27 @@ local
                (case surfaces of first :: _ :: third :: _ =>
                   require_same_surfaces "seq.update" [first, third]
                 | _ => ())
-           | "seq.replace_all" => require_same_surfaces "seq.replace_all"
-               surfaces
+           | "seq.replace_all" => require_same_surfaces builtin surfaces
+           | "str.replace_all" => require_same_surfaces builtin surfaces
+           | "seq.last_indexof" => require_same_surfaces builtin surfaces
+           | _ => ());
+          (case (builtin, surfaces) of
+             ("seq.in.re", [sequence, regex]) =>
+               require_regex_for builtin sequence regex
+           | (operator, [sequence, regex, replacement]) =>
+               if operator = "str.replace_re" orelse
+                  operator = "str.replace_re_all" then
+                 (require_same_surfaces operator [sequence, replacement];
+                  require_regex_for operator sequence regex)
+               else ()
            | _ => ());
           case (builtin, surfaces) of
             ("select", [set_surface, actual_index]) =>
               if is_bag_surface set_surface then
                 type_error fn_name context loc NONE NONE
                   "ArraysEx select requires an Array sort, not a Bag"
-              else if is_set_surface set_surface then
+              else if is_set_surface set_surface andalso
+                      #solver context <> SOME "Z3" then
                 if #solver context = SOME "cvc5" then
                   type_error fn_name context loc NONE NONE
                     "Z3 Set select is unavailable in the cvc5 dialect"
@@ -5653,8 +4190,6 @@ local
                    else type_error fn_name context loc NONE NONE
                      "ArraysEx store surface sort mismatch"
                | NONE =>
-                 (* A Set or Bag surface is a ConstructorSort, so it can
-                    never be the array surface matched above. *)
                  if is_bag_surface set_surface then
                    type_error fn_name context loc NONE NONE
                      "ArraysEx store requires an Array sort, not a Bag"
@@ -5669,12 +4204,6 @@ local
               if dialect_sorts_equivalent then_sort else_sort then ()
               else type_error fn_name context loc NONE NONE
                 "ite branch surface sort mismatch"
-          | ("set.complement", [set_surface]) =>
-              if #solver context = SOME "cvc5" andalso
-                 not (finite_cvc5_set_surface set_surface) then
-                type_error fn_name context loc NONE NONE
-                  "cvc5 set.complement requires a finite element sort"
-              else ()
           | _ => ())
         end
       fun collection_result_surface element_surface sort =
@@ -5695,7 +4224,7 @@ local
         else RigidSort sort
       fun terminal_map_surface surface =
         case surface of
-          MapSort (_, range) => terminal_map_surface range
+          MapSort (_, _, range) => terminal_map_surface range
         | _ => surface
       fun result_surface_sort sort =
         case (builtin, args) of
@@ -5710,6 +4239,9 @@ local
         | ("seq.map", map :: _) =>
             ConstructorSort (sort, [terminal_map_surface
               (checked_surface_sort map)])
+        | ("seq.to.re", [sequence]) =>
+            if sort = SmtLib_Theories.reglan_ty then RigidSort sort
+            else ConstructorSort (sort, [checked_surface_sort sequence])
         | ("set.singleton", element :: _) =>
             collection_result_surface (checked_surface_sort element) sort
         | ("set.comprehension", _ :: value :: _) =>
@@ -5724,7 +4256,7 @@ local
         | ("select", array :: _) =>
             (case checked_surface_sort array of
                ArraySort (_, element) => element
-             | MapSort (_, range) => range
+             | MapSort (_, _, range) => range
              | _ => RigidSort sort)
         | ("store", array :: _) => checked_surface_sort array
         | ("ite", _ :: then_term :: else_term :: _) =>
@@ -5732,7 +4264,7 @@ local
               val then_surface = checked_surface_sort then_term
               val else_surface = checked_surface_sort else_term
             in
-              if surface_sort_compatible then_surface else_surface then
+              if surface_sort_compatible context then_surface else_surface then
                 else_surface
               else then_surface
             end
@@ -5756,76 +4288,119 @@ local
       if List.null indices andalso name = "@bbterm" then
         let
           val arg_terms = List.map checked_term args
-          val arg_sorts = List.map checked_sort args
           val t =
-            t_with_term_args_raw tmdict name [] arg_terms
+            read_builtin tmdict name [] arg_terms
             handle SmtLib_Theories.ParseDecline
-                (Feedback.HOL_ERR holerr) =>
-              type_error fn_name context loc NONE NONE
-                ("could not resolve symbol '" ^ name ^ "' for actual sorts " ^
-                 sort_list_to_string arg_sorts ^ ": " ^
-                 Feedback.message_of holerr)
+                (Feedback.HOL_ERR holerr) => unresolved holerr
         in
           checked_term_of t
         end
       else if List.null indices then
-        (case peek_signatures (sigdict, name) of
+        (case signatures of
            SOME signatures =>
              apply_user_signature fn_name context loc name args signatures
          | NONE =>
+             case grouped_access () of
+               SOME result => result
+             | NONE =>
              let
                val arg_terms = List.map checked_term args
                val arg_sorts = List.map checked_sort args
                val _ = check_array_builtin arg_sorts
                val _ = check_surface_builtin ()
+               val sequence_result = sequence_callback_result ()
+               (* Z3 and cvc5 also lex a leading minus as part of a numeric
+                  atom.  Use the logic's ordinary numeral and unary-minus
+                  overloads so signed literals have the same sort as their
+                  magnitudes. *)
+               fun parse_builtin () =
+                 if List.null arg_terms andalso String.size name > 1 andalso
+                    String.sub (name, 0) = #"-" andalso
+                    Char.isDigit (String.sub (name, 1)) then
+                   let val magnitude = String.extract (name, 1, NONE) in
+                     (read_builtin tmdict "-" []
+                        [read_builtin tmdict magnitude [] []]
+                      handle SmtLib_Theories.ParseDecline _ =>
+                        read_builtin tmdict name [] [])
+                   end
+                 else read_builtin tmdict name [] arg_terms
                val t =
                  (case (builtin, args) of
-                    ("select", [set_tm, element]) =>
-                      if is_set_surface (checked_surface_sort set_tm) andalso
+                    ("select", [array, index]) =>
+                      select_term context (checked_surface_sort array)
+                        (checked_term array, checked_term index)
+                        (fn _ => read_builtin tmdict name [] arg_terms)
+                  | ("store", [set_arg, index_arg, value_arg]) =>
+                      if is_set_surface (checked_surface_sort set_arg) andalso
                          #solver context <> SOME "cvc5" then
-                        pred_setSyntax.mk_in
-                          (checked_term element, checked_term set_tm)
+                        let
+                          val set = checked_term set_arg
+                          val index = set_index context set
+                            (checked_term index_arg)
+                          val value = checked_term value_arg
+                        in
+                          if Term.aconv value boolSyntax.T then
+                            pred_setSyntax.mk_insert (index, set)
+                          else if Term.aconv value boolSyntax.F then
+                            pred_setSyntax.mk_delete (set, index)
+                          else
+                            read_builtin tmdict name [] [set, index, value]
+                        end
+                      else if #solver context = SOME "Z3" then
+                        let
+                          val (index_ty, value_ty) =
+                            Type.dom_rng (checked_sort set_arg)
+                        in
+                          read_builtin tmdict name []
+                            (checked_term set_arg ::
+                             coerce_args_to_expected [index_ty, value_ty]
+                               [checked_term index_arg, checked_term value_arg])
+                        end
                       else
-                        t_with_term_args_raw tmdict name [] arg_terms
-                  | ("store", [set_tm, element, value]) =>
-                      if is_set_surface (checked_surface_sort set_tm) andalso
-                         #solver context <> SOME "cvc5" andalso
-                         Term.aconv (checked_term value) boolSyntax.T then
-                        pred_setSyntax.mk_insert
-                          (checked_term element, checked_term set_tm)
-                      else if is_set_surface (checked_surface_sort set_tm) andalso
-                              #solver context <> SOME "cvc5" andalso
-                              Term.aconv (checked_term value) boolSyntax.F then
-                        pred_setSyntax.mk_delete
-                          (checked_term set_tm, checked_term element)
-                      else
-                        t_with_term_args_raw tmdict name [] arg_terms
-                  | _ => t_with_term_args_raw tmdict name [] arg_terms)
+                        read_builtin tmdict name [] arg_terms
+                  | ("set.comprehension", [predicate, value]) =>
+                      if #solver context = SOME "cvc5" then
+                        let
+                          val (domains, _) =
+                            binder_group (checked_surface_sort predicate)
+                          val (vars, body) =
+                            boolSyntax.strip_abs (checked_term predicate)
+                          val guarded = ListPair.foldr
+                            (fn (var, surface, body) =>
+                              guard_set_binder (#cvc5_sets context) false
+                                (var, surface) body)
+                            body (vars, domains)
+                        in
+                          read_builtin tmdict name []
+                            [Term.list_mk_abs (vars, guarded),
+                             checked_term value]
+                        end
+                      else parse_builtin ()
+                  | _ => parse_builtin ())
                  handle SmtLib_Theories.ParseDecline
-                     (Feedback.HOL_ERR holerr) =>
-                   type_error fn_name context loc NONE NONE
-                     ("could not resolve symbol '" ^ name ^
-                      "' for actual sorts " ^ sort_list_to_string arg_sorts ^
-                      ": " ^ Feedback.message_of holerr)
+                     (Feedback.HOL_ERR holerr) => unresolved holerr
              in
                let
                  val result_sort = Term.type_of t
-                 val result_surface = result_surface_sort result_sort
-                 fun finite_binder surface =
-                   case surface of
-                     MapSort (domain, range) =>
-                       finite_cvc5_binder_surface domain andalso
-                       (case range of
-                          MapSort _ => finite_binder range
-                        | _ => true)
-                   | _ => false
+                 val result_surface =
+                   case sequence_result of
+                     SOME surface => surface result_sort
+                   | NONE => result_surface_sort result_sort
+                 val t =
+                   if #solver context <> SOME "cvc5" then t
+                   else
+                     case (builtin, arg_terms) of
+                       ("set.universe", []) =>
+                         cvc5_set_universe (#cvc5_sets context) result_surface
+                     | ("set.complement", [s]) =>
+                         pred_setSyntax.mk_diff
+                           (cvc5_set_universe (#cvc5_sets context) result_surface,
+                            s)
+                     | ("set.comprehension", _) =>
+                         (#open_set_lambdas context := true; t)
+                     | _ => t
                in
-                 if builtin = "set.comprehension" andalso
-                    #solver context = SOME "cvc5" andalso
-                    not (List.all (finite_binder o checked_surface_sort) args)
-                 then type_error fn_name context loc NONE NONE
-                   "cvc5 set.comprehension requires finite binder sorts"
-                 else CheckedTerm {term = t, sort = result_sort,
+                 CheckedTerm {term = t, sort = result_sort,
                    surface_sort = result_surface}
                end
              end)
@@ -5834,7 +4409,7 @@ local
           val arg_terms = List.map checked_term args
           val arg_sorts = List.map checked_sort args
           val t =
-            t_with_term_args_raw tmdict name indices arg_terms
+            read_builtin tmdict name indices arg_terms
             handle SmtLib_Theories.ParseDecline
                 (Feedback.HOL_ERR holerr) =>
               type_error fn_name context loc NONE NONE
@@ -5852,8 +4427,30 @@ local
     | SOME (domain, range) => domain :: constructor_arg_types range
 
   and const_name tm =
-    #Name (Term.dest_thy_const tm)
-    handle Feedback.HOL_ERR _ => Lib.fst (Term.dest_const tm)
+    if Term.is_var tm then Lib.fst (Term.dest_var tm)
+    else (#Name (Term.dest_thy_const tm)
+          handle Feedback.HOL_ERR _ => Lib.fst (Term.dest_const tm))
+
+  and placeholder_match_constructors sigdict scrutinee_sort =
+    let
+      (* Placeholder datatypes carry a rigid family tag in the leftmost
+         component of their type. Only the parameters may be instantiated. *)
+      fun family ty =
+        case Lib.total pairSyntax.dest_prod ty of
+          SOME (left, _) => family left
+        | NONE => ty
+      val scrutinee_family = family scrutinee_sort
+      fun constructor ({tm, range, origin, ...}:
+          function_signature) =
+        if origin = PlaceholderConstructor andalso
+           family range = scrutinee_family
+        then Option.map (fn subst => Term.inst subst tm)
+          (Lib.total (Type.match_type range) scrutinee_sort)
+        else NONE
+    in
+      List.mapPartial constructor
+        (List.concat (List.map #2 (Redblackmap.listItems sigdict)))
+    end
 
   and constructors_for_match context loc scrutinee_sort =
     let
@@ -5892,21 +4489,29 @@ local
       constructor_pattern_with_names ctor names
     end
 
-  and constructor_for_pattern context loc sigdict scrutinee_sort constructors
+  and constructor_for_pattern context loc sigdict scrutinee constructors
       smt_name =
     let
+      val scrutinee_sort = checked_sort scrutinee
       fun instantiate
-          ({tm, domain, domain_surface, range, ...}: function_signature) =
+          ({tm, domain, domain_surface, range, range_surface, origin}:
+            function_signature) =
         let
           val subst = Type.match_type range scrutinee_sort
           val tm = Term.inst subst tm
           val domain = List.map (Type.type_subst subst) domain
-          val domain_surface =
-            List.map (instantiate_surface_sort subst) domain_surface
+          val z3 = #solver context = SOME "Z3"
+          val bindings =
+            if not z3 then []
+            else surface_bindings z3
+              (range_surface, checked_surface_sort scrutinee)
+          val domain_surface = List.map
+            (instantiate_surface_sort_with bindings subst) domain_surface
           val hol_name = const_name tm
         in
           case Redblackmap.peek (constructors, hol_name) of
-            SOME ctor =>
+            SOME ctor => if Term.is_var ctor andalso
+                            origin <> PlaceholderConstructor then NONE else
               SOME {smt_name = smt_name, hol_name = hol_name,
                 constructor = ctor, domain = domain,
                 domain_surface = domain_surface}
@@ -5937,8 +4542,7 @@ local
       (fn ((var, surface_sort), (tmdict, sigdict)) =>
         let val name = Lib.fst (Term.dest_var var)
         in
-          add_value_term_signature_with_surface name var [] []
-            (Term.type_of var) surface_sort (tmdict, sigdict)
+          add_local_signature ((name, var, surface_sort), (tmdict, sigdict))
         end)
       (tmdict, sigdict) bindings
 
@@ -5963,12 +4567,6 @@ local
       (env as (tydict, tmdict, sigdict)) loc scrutinee branches =
     let
       val _ =
-        if elaborate_datatypes then ()
-        else
-          type_error "typecheck_match" context loc NONE NONE
-            ("SMT-LIB match requires datatype elaboration; placeholder " ^
-             "datatype mode cannot support binding patterns soundly")
-      val _ =
         if List.null branches then
           type_error "typecheck_match" context loc NONE NONE
             "match expression must have at least one branch"
@@ -5978,7 +4576,14 @@ local
       val scrutinee_term = checked_term scrutinee_checked
       val scrutinee_sort = checked_sort scrutinee_checked
       val constructors =
-        constructors_for_match context (loc_of scrutinee) scrutinee_sort
+        if elaborate_datatypes then
+          constructors_for_match context (loc_of scrutinee) scrutinee_sort
+        else
+          case placeholder_match_constructors sigdict scrutinee_sort of
+            [] => type_error "typecheck_match" context (loc_of scrutinee)
+                    NONE (SOME scrutinee_sort)
+                    "match scrutinee sort has no datatype constructors"
+          | constructors => constructors
       val constructors = List.map (fn ctor => (const_name ctor, ctor))
         constructors
       val constructors_by_name =
@@ -5998,7 +4603,7 @@ local
           val _ = reject_duplicate_pattern_binders context pattern_loc binders
           val {hol_name, constructor, domain, domain_surface, ...} =
             constructor_for_pattern context (loc_of ctor_name) sigdict
-              scrutinee_sort constructors_by_name ctor_s
+              scrutinee_checked constructors_by_name ctor_s
           val _ =
             if List.length binders = List.length domain then ()
             else
@@ -6045,7 +4650,7 @@ local
              | MatchPatternAtom name =>
                  (case Lib.total
                     (constructor_for_pattern context (loc_of name) sigdict
-                      scrutinee_sort constructors_by_name)
+                      scrutinee_checked constructors_by_name)
                     (located_string_node name) of
                     SOME {constructor, domain = [], hol_name, ...} =>
                       let
@@ -6144,7 +4749,11 @@ local
               (pattern, checked_term body)
           | SOME (CheckedMatchDefault {var, body, ...}) =>
               let
-                val (pattern, _) = generated_constructor_pattern ctor
+                val pattern =
+                  if elaborate_datatypes then
+                    #1 (generated_constructor_pattern ctor)
+                  else Term.list_mk_comb (ctor, List.map Term.genvar
+                    (constructor_arg_types (Term.type_of ctor)))
                 val rhs = Term.subst
                   [{redex = var, residue = pattern}]
                   (checked_term body)
@@ -6155,9 +4764,19 @@ local
               raise ERR "typecheck_match"
                 "missing constructor without a matching branch"
         end
+      val cases = List.map branch_for_constructor constructors
       val case_term =
-        TypeBase.mk_case (scrutinee_term,
-          List.map branch_for_constructor constructors)
+        if elaborate_datatypes then TypeBase.mk_case (scrutinee_term, cases)
+        else
+          (* A typechecking placeholder has no datatype eliminator. Keep the
+             typed scrutinee and abstract the binders in every branch. *)
+          let
+            fun branch_function (pattern, body) =
+              Term.list_mk_abs (#2 (boolSyntax.strip_comb pattern), body)
+            val args = scrutinee_term :: List.map branch_function cases
+            val case_fn = boolSyntax.mk_arb (boolSyntax.list_mk_fun
+              (List.map Term.type_of args, result_sort))
+          in Term.list_mk_comb (case_fn, args) end
         handle Feedback.HOL_ERR holerr =>
           type_error "typecheck_match" context loc NONE NONE
             ("could not construct datatype match case: " ^
@@ -6173,8 +4792,9 @@ local
   and typecheck_term_with_options elaborate_datatypes context env term_ast =
     let
       val (tydict, tmdict, sigdict) = env
+      val z3 = #solver context = SOME "Z3"
       fun check t = typecheck_term_with_options elaborate_datatypes context env t
-      fun apply_operator loc operator head args =
+      fun apply_operator loc syntax_loc operator head args =
         if not (apply_operator_available context operator) then
           type_error "typecheck_term" context loc NONE NONE
             ("apply operator '" ^ operator ^
@@ -6187,8 +4807,8 @@ local
         else
           let
             val detail = "apply operator '" ^ operator ^ "'"
-            val checked = apply_checked_args "typecheck_term" context loc
-              detail head args
+            val checked = apply_checked_args MapApplication
+              "typecheck_term" context loc detail head args
             val dictionary_term = t_with_term_args tmdict operator []
               (checked_term head :: List.map checked_term args)
               handle Feedback.HOL_ERR holerr =>
@@ -6202,12 +4822,175 @@ local
                   (detail ^ " dictionary resolution disagreed with " ^
                    "curried application")
             val _ = note_surface_event context ApplyOperatorUsed
+            val _ = if operator = "_" then
+                #record_underscore_apply context syntax_loc
+              else ()
           in
             checked_term_with_surface_sort
               (checked_surface_sort checked) dictionary_term
           end
 
-      fun indexed_or_apply loc name indices outer_args =
+      fun array_map loc indices args =
+        let
+          fun reject loc message =
+            type_error "typecheck_term" context loc NONE NONE
+              ("ArraysEx map " ^ message)
+          fun bad_rank term =
+            reject (loc_of term)
+              "expects a function name or a rank (f (S ...) R)"
+          fun name_of term =
+            case node_of term of
+              TermIdentifier name => located (loc_of term) name
+            | _ => bad_rank term
+          fun sort_of term =
+            located (loc_of term)
+              (case node_of term of
+                 TermIdentifier name => SortIdentifier name
+               | TermIndexed (head, indices) =>
+                   SortIndexed (head, List.map name_of indices)
+               | TermApply (head, args as _ :: _) =>
+                   SortApply (name_of head, List.map sort_of args)
+               | _ => bad_rank term)
+          fun check_sort term =
+            #2 (typecheck_sort_and_surface context tydict (sort_of term))
+          fun function_head term =
+            case node_of term of
+              TermIdentifier name => (name, [])
+            | TermIndexed (name, indices) =>
+                (located_string_node name, List.map
+                  (fn idx => index_term_from_ast (fn () => check idx) idx)
+                  indices)
+            | _ => bad_rank term
+          val ((name, function_indices), rank) =
+            case indices of
+              [index] =>
+                (case node_of index of
+                   TermIdentifier _ => (function_head index, NONE)
+                 | TermApply (f, [domain, range]) =>
+                     (case node_of domain of
+                        TermApply (first, rest) =>
+                          (function_head f,
+                           SOME (List.map check_sort (first :: rest),
+                                 check_sort range))
+                      | _ => bad_rank index)
+                 | _ => bad_rank index)
+            | _ => reject loc "expects one function index"
+          fun array_arg term =
+            let val value = check term
+            in
+              case array_indices_element context
+                  (checked_surface_sort value) of
+                SOME (indices, element) => (indices, element, value)
+              | NONE => reject (loc_of term) "expects Array operands"
+            end
+          val arrays = List.map array_arg args
+          val (indices, _, _) =
+            case arrays of
+              first :: _ => first
+            | [] => reject loc "expects at least one Array operand"
+          fun exact (left, right) =
+            same_sort (surface_sort_type left) (surface_sort_type right)
+            andalso dialect_sorts_equivalent context left right
+          val () =
+            if List.all (fn (other, _, _) =>
+                 ListPair.allEq exact (indices, other)) arrays
+            then ()
+            else reject loc "operand index sorts differ"
+          val elements = List.map (fn (_, element, _) => element) arrays
+          val () =
+            case rank of
+              SOME (domain, _) =>
+                if ListPair.allEq exact (domain, elements) then ()
+                else reject loc
+                  "function rank does not match Array element sorts"
+            | NONE => ()
+          val signatures =
+            if List.null function_indices then
+              signatures_at_arity (List.length elements)
+                (peek_signatures (sigdict, name))
+            else NONE
+          val functions =
+            case signatures of
+              SOME entries => List.map #tm entries
+            | NONE => []
+          val operands = List.map (checked_term o #3) arrays
+          val xs = fresh_binders "array_map_x"
+            (Term.free_varsl (functions @ operands))
+            (List.map surface_sort_type indices)
+          val selections =
+            List.map (fn (_, _, array) =>
+              List.foldl (fn (x, selected) =>
+                select_term context (checked_surface_sort array)
+                  (selected, x) Term.mk_comb) (checked_term array) xs) arrays
+          val selected_sorts = List.map surface_sort_type elements
+          fun result_matches actual =
+            case rank of
+              SOME (_, range) => exact (range, actual)
+            | NONE => true
+          val (body, range) =
+            case signatures of
+              SOME signatures =>
+                let
+                  fun resolve signature_ =
+                    case instantiate_signature context selected_sorts elements
+                        signature_ of
+                      SOME {tm, domain, domain_surface, range_surface,
+                            origin, ...} =>
+                        if ListPair.allEq exact (domain_surface, elements)
+                           andalso result_matches range_surface then
+                          SOME
+                            (instantiate_application origin tm domain
+                               selections, range_surface)
+                        else NONE
+                    | NONE => NONE
+                in
+                  case Lib.get_first resolve signatures of
+                    SOME result => result
+                  | NONE => reject loc
+                      ("no matching rank for function '" ^ name ^ "'")
+                end
+            | NONE =>
+                let
+                  val entries =
+                    Option.getOpt (Redblackmap.peek
+                      (#metadata_index context, name), [])
+                  val fixed_boolean_rank =
+                    List.exists (fn {theory, attributes, ...} =>
+                      theory = "Core" andalso not (#overloaded attributes))
+                      entries
+                  val () =
+                    if Option.isSome rank orelse fixed_boolean_rank then ()
+                    else reject loc ("built-in '" ^ name ^
+                      "' requires an explicit function rank")
+                  val binary =
+                    List.exists (fn {attributes, ...} =>
+                      #left_associative attributes orelse
+                      #right_associative attributes orelse
+                      #chainable attributes orelse #pairwise attributes)
+                      entries
+                  val arity = List.length selections
+                  val () =
+                    if binary andalso arity > 2 then
+                      reject loc "function rank takes at most two operands"
+                    else ()
+                  val operands = ListPair.mapEq
+                    (fn (surface, tm) =>
+                      checked_term_with_surface_sort surface tm)
+                    (elements, selections)
+                  val result = apply_symbol_using t_with_args_raw
+                    "typecheck_term" context loc (tmdict, NONE)
+                    name function_indices operands
+                  val range = checked_surface_sort result
+                  val () =
+                    if result_matches range then ()
+                    else reject loc "function result sort does not match rank"
+                in (checked_term result, range) end
+        in
+          checked_term_with_surface_sort (array_surface indices range)
+            (Term.list_mk_abs (xs, body))
+        end
+
+      fun indexed_or_apply loc syntax_loc name indices outer_args =
         let
           val symbol = located_string_node name
           fun indexed check_indices check_args =
@@ -6223,7 +5006,12 @@ local
                   symbol indices arguments
               end
         in
-          if symbol = "is" orelse indexed_term_family context symbol then
+          if symbol = "map" andalso #solver context <> SOME "cvc5" andalso
+             Redblackmap.inDomain (tydict, "Array") andalso
+             (#solver context = SOME "Z3" orelse
+              not (Option.isSome (peek_signatures (sigdict, symbol)))) then
+            array_map loc indices outer_args
+          else if symbol = "is" orelse indexed_term_family context symbol then
             indexed (fn () => List.map (fn term =>
               index_term_from_ast (fn () => check term) term) indices)
               (fn () => List.map check outer_args)
@@ -6246,6 +5034,8 @@ local
             in
               indexed force_indices force_args
               handle original as Feedback.HOL_ERR _ =>
+                if z3 then raise original
+                else
                 (case Lib.total
                     (fn () =>
                       apply_symbol "typecheck_term" context (loc_of name) env
@@ -6254,10 +5044,11 @@ local
                      if (case checked_surface_sort head of MapSort _ => true
                          | _ => false) then
                        let
-                         val explicit = apply_operator loc "_" head
+                         val explicit = apply_operator loc syntax_loc "_" head
                            (List.map (fn force => force ()) checked_indices)
                        in
-                         apply_checked_args "typecheck_term" context loc
+                         apply_checked_args MapApplication
+                           "typecheck_term" context loc
                            "higher-order application" explicit (force_args ())
                        end
                      else raise original
@@ -6270,42 +5061,57 @@ local
       fun cvc5_or_neutral () =
         case #solver context of SOME "Z3" => false | _ => true
       fun shadowed name = Option.isSome (peek_signatures (sigdict, name))
-      fun as_const_array_or_set sort payload =
+      fun seq_empty_shadowed () =
+        Option.isSome (signatures_at_arity 0
+          (peek_signatures (sigdict, "seq.empty")))
+      fun as_const_array_or_set (expected, expected_surface) payload =
         let
-          val (expected, expected_surface) =
-            typecheck_sort_and_surface context tydict sort
-          val payload = check payload
-          val _ =
+          (* The number of indices and the element of an Array sort. *)
+          val array =
             case expected_surface of
-              ArraySort _ => ()
-            | surface =>
-                if is_set_surface surface then ()
-                else type_error "typecheck_term" context (loc_of term_ast)
-                  NONE (SOME expected)
-                  "const result must have an Array or Set sort"
-          val (domain, range) = Type.dom_rng expected
+              ArraySort (_, element) => SOME (1, element)
+            | MapSort (rank, _, _) =>
+                if z3 andalso rank > 1 then
+                  SOME (rank, #2 (binder_group expected_surface))
+                else NONE
+            | _ => NONE
+          val _ =
+            if Option.isSome array orelse is_set_surface expected_surface
+            then ()
+            else type_error "typecheck_term" context (loc_of term_ast)
+              NONE (SOME expected)
+              "const result must have an Array or Set sort"
+          val (domains, range) =
+            Portable.funpow (case array of SOME (rank, _) => rank | NONE => 1)
+              (fn (domains, ty) =>
+                let val (domain, range) = Type.dom_rng ty
+                in (domains @ [domain], range) end) ([], expected)
             handle Feedback.HOL_ERR _ =>
               type_error "typecheck_term" context (loc_of term_ast)
                 NONE (SOME expected) "Z3 const result must have Array or Set sort"
+          val surface_matches =
+            case array of
+              SOME (_, element) =>
+                not z3 orelse
+                surface_sort_compatible context element
+                  (checked_surface_sort payload)
+            | NONE => true
           val _ =
-            if checked_sort payload = range then ()
+            if checked_sort payload = range andalso surface_matches then ()
             else type_error "typecheck_term" context (loc_of term_ast)
               (SOME range) (SOME (checked_sort payload))
               "constant array payload has the wrong range sort"
           val result =
             if is_set_surface expected_surface andalso
                Term.aconv (checked_term payload) boolSyntax.F then
-              pred_setSyntax.mk_empty domain
+              pred_setSyntax.mk_empty (List.hd domains)
             else if is_set_surface expected_surface andalso
                     Term.aconv (checked_term payload) boolSyntax.T then
-              pred_setSyntax.mk_univ domain
+              pred_setSyntax.mk_univ (List.hd domains)
             else
-              let
-                val x = Term.variant (Term.all_varsl [checked_term payload])
-                  (Term.mk_var ("array_const_x", domain))
-              in
-                Term.mk_abs (x, checked_term payload)
-              end
+              Term.list_mk_abs (fresh_binders "array_const_x"
+                (Term.all_varsl [checked_term payload]) domains,
+                checked_term payload)
         in
           checked_term_with_surface_sort expected_surface result
         end
@@ -6321,15 +5127,10 @@ local
               NONE (SOME expected)
               (name ^ " result must have Set sort")
           val element = pred_setSyntax.dest_set_type expected
-          val _ =
-            if name = "set.universe" andalso #solver context = SOME "cvc5" andalso
-               not (finite_cvc5_set_element_type element) then
-              type_error "typecheck_term" context (loc_of term_ast) NONE
-                (SOME expected)
-                "cvc5 set.universe requires a finite element sort"
-            else ()
           val set_tm =
             if name = "set.empty" then pred_setSyntax.mk_empty element
+            else if #solver context = SOME "cvc5" then
+              cvc5_set_universe (#cvc5_sets context) expected_surface
             else pred_setSyntax.mk_univ element
         in
           checked_term_with_surface_sort expected_surface set_tm
@@ -6368,44 +5169,128 @@ local
         in
           checked_term_with_surface_sort expected_surface bag_tm
         end
+      fun matches_qualifier (expected, expected_surface) (sort, surface) =
+        expected = sort andalso
+        surface_sort_compatible context expected_surface surface
+      fun apply_z3_name loc name expected checked_args =
+        let
+          val signatures = peek_signatures (sigdict, name)
+          val local_head =
+            case signatures of
+              SOME ({origin = LocalBinding, tm, range, range_surface, ...}
+                  :: _) =>
+                SOME (CheckedTerm {term = tm, sort = range,
+                  surface_sort = range_surface})
+            | _ => NONE
+          val result =
+            case local_head of
+              SOME head =>
+                apply_checked_args LocalApplication "typecheck_term"
+                  context loc ("application of '" ^ name ^ "'")
+                  head checked_args
+            | NONE =>
+                apply_symbol_using t_with_term_args_raw
+                  "typecheck_term" context loc (tmdict, signatures)
+                  name [] checked_args
+        in
+          case expected of
+            NONE => result
+          | SOME (expected_sort, expected_surface) =>
+              let
+                fun matches term =
+                  matches_qualifier (expected_sort, expected_surface)
+                    (checked_sort term, checked_surface_sort term)
+              in
+                if matches result orelse
+                   Option.getOpt (Option.map matches local_head, false) then
+                  result
+                else
+                  type_error "typecheck_term" context loc (SOME expected_sort)
+                    (SOME (checked_sort result))
+                    "qualified identifier sort ascription mismatch"
+              end
+        end
+      fun apply_z3_const sort payload =
+        let
+          val expected = typecheck_sort_and_surface context tydict sort
+          val arg = check payload
+          fun matches signature_ =
+            case instantiate_signature context [checked_sort arg]
+                [checked_surface_sort arg] signature_ of
+              SOME {range, range_surface, ...} =>
+                matches_qualifier expected (range, range_surface)
+            | NONE => false
+          val shadowing = signatures_shadowing_builtin matches
+            (peek_signatures (sigdict, "const"))
+        in
+          if Option.isSome shadowing then
+            apply_z3_name (loc_of term_ast) "const" (SOME expected) [arg]
+          else as_const_array_or_set expected arg
+        end
+      fun ascribe checked (expected, expected_surface) =
+        if checked_sort checked = expected andalso
+           surface_sort_matches
+             {ranked = z3, array_alias = false, string_alias = false}
+             expected_surface (checked_surface_sort checked) then
+          checked_term_with_surface_sort expected_surface
+            (checked_term checked)
+        else
+          type_error "typecheck_term" context (loc_of term_ast)
+            (SOME expected) (SOME (checked_sort checked))
+            "qualified identifier sort ascription mismatch"
       fun apply_head loc head args =
         case node_of head of
           TermIdentifier name =>
-            apply_symbol "typecheck_term" context loc env name []
+            if z3 then apply_z3_name loc name NONE (List.map check args)
+            else apply_symbol "typecheck_term" context loc env name []
               (List.map check args)
         | TermIndexed (name, indices) =>
-            indexed_or_apply loc name indices args
-        | _ =>
-            let
-              val head_checked = check head
-              val checked_args = List.map check args
-              val result =
-                case checked_surface_sort head_checked of
-                  MapSort _ =>
-                    apply_checked_args "typecheck_term" context loc
-                      "higher-order application" head_checked checked_args
-                | _ =>
-                    let
-                      val arg_terms = List.map checked_term checked_args
-                      val t =
-                        Term.list_mk_comb
-                          (checked_term head_checked, arg_terms)
+            indexed_or_apply loc (loc_of head) name indices args
+        | head_node =>
+            if z3 then
+              (case head_node of
+                 TermAscribed
+                   (Located {node = TermIdentifier name, ...}, sort) =>
+                   let
+                     val expected = typecheck_sort_and_surface
+                       context tydict sort
+                   in
+                     apply_z3_name loc name (SOME expected)
+                       (List.map check args)
+                   end
+               | _ =>
+                   type_error "typecheck_term" context loc NONE NONE
+                     ("Z3 application head must be a named symbol " ^
+                      "or use select"))
+            else
+              let
+                val head_checked = check head
+                val checked_args = List.map check args
+                val result =
+                  case checked_surface_sort head_checked of
+                    MapSort _ =>
+                      apply_checked_args MapApplication "typecheck_term"
+                        context loc "higher-order application"
+                        head_checked checked_args
+                  | _ =>
+                      checked_term_of (Term.list_mk_comb
+                        (checked_term head_checked,
+                         List.map checked_term checked_args)
                         handle Feedback.HOL_ERR holerr =>
                           type_error "typecheck_term" context loc NONE
                             (SOME (checked_sort head_checked))
                             ("invalid higher-order application: " ^
-                             Feedback.message_of holerr)
-                    in
-                      checked_term_of t
-                    end
-              val _ = note_surface_event context PartialApplicationUsed
-            in
-              result
-            end
+                             Feedback.message_of holerr))
+                val _ = note_surface_event context PartialApplicationUsed
+              in
+                result
+              end
+      fun ascribe_term term sort =
+        ascribe (check term) (typecheck_sort_and_surface context tydict sort)
     in
       case node_of term_ast of
         TermIdentifier "seq.empty" =>
-          if shadowed "seq.empty" then
+          if seq_empty_shadowed () then
             apply_symbol "typecheck_term" context (loc_of term_ast) env
               "seq.empty" [] []
           else
@@ -6419,11 +5304,13 @@ local
              type_error "typecheck_term" context (loc_of term_ast)
                NONE NONE detail)
       | TermIndexed (name, indices) =>
-          indexed_or_apply (loc_of term_ast) name indices []
+          indexed_or_apply (loc_of term_ast) (loc_of term_ast) name indices []
       | TermApply
-          (head as Located {node = TermAscribed
-             (Located {node = TermIdentifier "const", ...}, sort), ...}, [payload]) =>
-          if shadowed "const" then
+          (Located {node = TermAscribed
+             (Located {node = TermIdentifier "const", ...}, sort), ...},
+           [payload]) =>
+          if z3 then apply_z3_const sort payload
+          else if shadowed "const" then
             let
               val expected = typecheck_sort context tydict sort
               val (_, range) = Type.dom_rng expected
@@ -6456,13 +5343,32 @@ local
           else if z3_or_neutral () orelse
                   not (is_set_surface
                     (surface_sort_of_ast context tydict sort)) then
-            as_const_array_or_set sort payload
+            let val expected = typecheck_sort_and_surface context tydict sort
+            in as_const_array_or_set expected (check payload) end
           else type_error "typecheck_term" context (loc_of term_ast) NONE NONE
             "Z3 const Set syntax is unavailable in the cvc5 dialect"
+      | TermApply (_, []) =>
+          type_error "typecheck_term" context (loc_of term_ast) NONE NONE
+            "function application requires at least one argument"
+      | TermApply (head as Located
+          {node = TermAscribed (identifier, sort), ...}, args) =>
+          if z3 then apply_head (loc_of term_ast) head args
+          else
+            (* A qualified identifier constrains the result of the
+               application. A higher-order head may instead carry its
+               own map sort. *)
+            let val expected = typecheck_sort_and_surface context tydict sort
+            in
+              case #2 expected of
+                MapSort _ => apply_head (loc_of term_ast) head args
+              | _ => ascribe (apply_head (loc_of term_ast) identifier args)
+                       expected
+            end
       | TermApply (head, args) =>
           apply_head (loc_of term_ast) head args
       | TermApplyOperator (operator, head, args) =>
-          apply_operator (loc_of term_ast) (located_string_node operator)
+          apply_operator (loc_of term_ast) (loc_of term_ast)
+            (located_string_node operator)
             (check head) (List.map check args)
       | TermAscribed
           (ascribed as Located {node = TermIdentifier name, ...}, sort) =>
@@ -6470,45 +5376,13 @@ local
              (name = "set.empty" orelse name = "set.universe") andalso
              cvc5_or_neutral () then
             as_cvc5_set_constant name sort
-          else if name = "seq.empty" andalso not (shadowed name) then
+          else if name = "seq.empty" andalso not (seq_empty_shadowed ()) then
             as_seq_empty sort
           else if name = "bag.empty" andalso not (shadowed name) andalso
                   cvc5_or_neutral () then
             as_cvc5_bag_empty sort
-          else
-          let
-            val checked = check ascribed
-            val (expected, expected_surface) =
-              typecheck_sort_and_surface context tydict sort
-            val _ =
-              if checked_sort checked = expected andalso
-                 surface_sort_compatible expected_surface
-                   (checked_surface_sort checked) then ()
-              else
-                type_error "typecheck_term" context (loc_of term_ast)
-                  (SOME expected) (SOME (checked_sort checked))
-                  "qualified identifier sort ascription mismatch"
-          in
-            checked_term_with_surface_sort expected_surface
-              (checked_term checked)
-          end
-      | TermAscribed (term, sort) =>
-          let
-            val checked = check term
-            val (expected, expected_surface) =
-              typecheck_sort_and_surface context tydict sort
-            val _ =
-              if checked_sort checked = expected andalso
-                 surface_sort_compatible expected_surface
-                   (checked_surface_sort checked) then ()
-              else
-                type_error "typecheck_term" context (loc_of term_ast)
-                  (SOME expected) (SOME (checked_sort checked))
-                  "qualified identifier sort ascription mismatch"
-          in
-            checked_term_with_surface_sort expected_surface
-              (checked_term checked)
-          end
+          else ascribe_term ascribed sort
+      | TermAscribed (term, sort) => ascribe_term term sort
       | TermLet (bindings, body) =>
           let
             val checked_bindings =
@@ -6521,9 +5395,8 @@ local
                 end) bindings
             val (tmdict, sigdict) =
               List.foldl
-                (fn ((name, var, _, surface_sort), (tmdict, sigdict)) =>
-                  add_value_term_signature_with_surface name var [] []
-                    (Term.type_of var) surface_sort (tmdict, sigdict))
+                (fn ((name, var, _, surface), env) =>
+                  add_local_signature ((name, var, surface), env))
                 (tmdict, sigdict) checked_bindings
             val body_checked =
               typecheck_term_with_options elaborate_datatypes context
@@ -6542,14 +5415,10 @@ local
             scrutinee branches
       | TermForall (vars, body) =>
           typecheck_binder_with_options elaborate_datatypes context env
-            term_ast vars body boolSyntax.list_mk_forall
-            (fn (guards, body) =>
-              boolSyntax.mk_imp (boolSyntax.list_mk_conj guards, body))
+            term_ast vars body true
       | TermExists (vars, body) =>
           typecheck_binder_with_options elaborate_datatypes context env
-            term_ast vars body boolSyntax.list_mk_exists
-            (fn (guards, body) =>
-              boolSyntax.mk_conj (boolSyntax.list_mk_conj guards, body))
+            term_ast vars body false
       | TermLambda (vars, body) =>
           let
             val _ = note_surface_event context LambdaUsed
@@ -6562,33 +5431,61 @@ local
     end
 
   and typecheck_binder_with_options elaborate_datatypes context
-      (tydict, tmdict, sigdict) term_ast vars body mk_binder relativize =
+      (tydict, tmdict, sigdict) term_ast vars body universal =
     let
+      val cvc5 = #solver context = SOME "cvc5"
       val vars = List.map (checked_sorted_var context tydict) vars
+      (* Keep guards for a shadowed binder on its own HOL variable. *)
+      fun freshen ((name, var, surface), (vars, seen)) =
+        if HOLset.member (seen, var) then
+          let
+            val ty = Term.type_of var
+            val (fresh, _) = Term.dest_var (Term.genvar ty)
+            val var = Term.mk_var ("|set_binder" ^ fresh, ty)
+          in
+            ((name, var, surface) :: vars, seen)
+          end
+        else ((name, var, surface) :: vars, HOLset.add (seen, var))
+      val vars =
+        if cvc5 then #1 (List.foldr freshen ([], Term.empty_varset) vars)
+        else vars
       val (tmdict, sigdict) =
-        List.foldl
-          (fn ((name, var, surface_sort), (tmdict, sigdict)) =>
-            add_value_term_signature_with_surface name var [] []
-              (Term.type_of var) surface_sort (tmdict, sigdict))
-          (tmdict, sigdict) vars
+        List.foldl add_local_signature (tmdict, sigdict) vars
+      val () =
+        if cvc5 andalso List.exists
+          (fn (_, var, _) =>
+            not (Library.finite_element_type (Term.type_of var)))
+          vars then #open_set_lambdas context := true else ()
       val body_checked =
         typecheck_term_with_options elaborate_datatypes context
           (tydict, tmdict, sigdict) body
       val body = expect_checked_sort "typecheck_binder" context (loc_of body)
         Type.bool body_checked
       val bound_vars = List.map (fn (_, var, _) => var) vars
+      val body =
+        if cvc5 then
+          List.foldr
+            (fn ((_, var, surface), body) =>
+              guard_set_binder (#cvc5_sets context) universal
+                (var, surface) body)
+            body vars
+        else body
       val guards =
-        if #solver context = SOME "cvc5" then
+        if cvc5 then
           List.mapPartial
             (fn (_, var, surface) =>
-              if is_set_surface surface then
+              if is_set_surface surface andalso
+                 Library.finite_element_type (pred_setSyntax.eltype var) then
                 SOME (pred_setSyntax.mk_finite var)
               else if is_bag_surface surface then
                 SOME (finite_bag_term var)
               else NONE)
             vars
         else []
-      val body = if List.null guards then body else relativize (guards, body)
+      val body = if null guards then body else
+        relativize_set_guard universal (boolSyntax.list_mk_conj guards, body)
+      val mk_binder = if universal then boolSyntax.list_mk_forall
+                      else boolSyntax.list_mk_exists
     in
       checked_term_of
         (mk_binder (bound_vars, body))
@@ -6612,36 +5509,35 @@ local
       val _ = reject_duplicates (HOLset.empty String.compare) vars
       val vars = List.map (checked_sorted_var context tydict) vars
       val (tmdict, sigdict) =
-        List.foldl
-          (fn ((name, var, surface_sort), (tmdict, sigdict)) =>
-            add_value_term_signature_with_surface name var [] []
-              (Term.type_of var) surface_sort (tmdict, sigdict))
-          (tmdict, sigdict) vars
+        List.foldl add_local_signature (tmdict, sigdict) vars
       val body_checked =
         typecheck_term_with_options elaborate_datatypes context
           (tydict, tmdict, sigdict) body
-      (* cvc5 lambdas range only over finite Set/Bag values.  Make their HOL
-         extension outside that domain uniform, so function equality cannot
-         distinguish cvc5-equivalent lambdas on infinite collections. *)
-      val guards =
-        if #solver context = SOME "cvc5" then
-          List.mapPartial
-            (fn (_, var, surface) =>
-              if is_set_surface surface then SOME (pred_setSyntax.mk_finite var)
-              else if is_bag_surface surface then SOME (finite_bag_term var)
-              else NONE)
-            vars
-        else []
       val body = checked_term body_checked
+      fun guard finite is_collection body =
+        let
+          val guards = List.mapPartial (fn (_, var, surface) =>
+            if is_collection surface then SOME (finite var) else NONE) vars
+        in
+          case guards of
+            [] => body
+          | _ => boolSyntax.mk_cond (boolSyntax.list_mk_conj guards, body,
+                   boolSyntax.mk_arb (Term.type_of body))
+        end
       val body =
-        if List.null guards then body
-        else boolSyntax.mk_cond (boolSyntax.list_mk_conj guards, body,
-          boolSyntax.mk_arb (Term.type_of body))
+        if #solver context = SOME "cvc5" then
+          let
+            val body = guard finite_bag_term is_bag_surface body
+            val guarded = guard pred_setSyntax.mk_finite is_set_surface body
+          in
+            if Portable.pointer_eq (body, guarded) then body
+            else guarded_lambda_body (#cvc5_sets context) guarded
+          end
+        else body
     in
       checked_term_with_surface_sort
-        (List.foldr
-          (fn ((_, _, domain), range) => MapSort (domain, range))
-          (checked_surface_sort body_checked) vars)
+        (map_surface (List.map (fn (_, _, domain) => domain) vars)
+          (checked_surface_sort body_checked))
         (Term.list_mk_abs (List.map (fn (_, var, _) => var) vars, body))
     end
 
@@ -6766,10 +5662,8 @@ local
 
   fun add_datatype_params params tydict =
     List.foldl
-      (fn (param, tydict) =>
+      (fn ((pname, ty), tydict) =>
         let
-          val pname = located_string_node param
-          val ty = Type.mk_vartype ("'" ^ pname)
           fun parsefn token indices args =
             if List.null indices andalso List.null args then ty
             else SmtLib_Theories.decline ("<" ^ pname ^ ">") "wrong number of arguments"
@@ -6777,6 +5671,24 @@ local
           Library.extend_dict ((pname, parsefn), tydict)
         end)
       tydict params
+
+  fun polymorphic_datatype_surface params surface =
+    let val recurse = polymorphic_datatype_surface params in
+      case surface of
+        RigidSort ty =>
+          if List.exists (same_sort ty) params then PolySort ty else surface
+      | ConstructorSort (ty, args) =>
+          ConstructorSort (ty, List.map recurse args)
+      | MapSort (rank, domain, range) =>
+          MapSort (rank, recurse domain, recurse range)
+      | ArraySort (index, element) =>
+          ArraySort (recurse index, recurse element)
+      | PolySort _ => surface
+    end
+
+  fun datatype_surface ty params =
+    if List.null params then RigidSort ty
+    else ConstructorSort (ty, List.map PolySort params)
 
   fun typecheck_datatype_body context datatype_name decl
       (tydict, tmdict, sigdict) =
@@ -6797,21 +5709,6 @@ local
               val param_tys =
                 case node_of decl of
                   DatatypeDecl (params, _) => List.map param_type params
-              fun polymorphic_surface surface_sort =
-                case surface_sort of
-                  RigidSort ty =>
-                    if List.exists (fn param => same_sort param ty) param_tys then
-                      PolySort ty
-                    else RigidSort ty
-                | ConstructorSort (ty, args) =>
-                    ConstructorSort (ty, List.map polymorphic_surface args)
-                | MapSort (domain, range) =>
-                    MapSort (polymorphic_surface domain,
-                      polymorphic_surface range)
-                | ArraySort (index, element) =>
-                    ArraySort (polymorphic_surface index,
-                      polymorphic_surface element)
-                | PolySort ty => PolySort ty
               fun selector_info selector =
                 case node_of selector of
                   DatatypeSelector (selector_name, selector_sort) =>
@@ -6820,18 +5717,16 @@ local
                         typecheck_sort_and_surface context tydict selector_sort
                     in
                       (located_string_node selector_name, selector_ty,
-                       polymorphic_surface selector_surface)
+                       polymorphic_datatype_surface param_tys selector_surface)
                     end
               val selectors = List.map selector_info selectors
               val arg_tys = List.map #2 selectors
               val arg_surface = List.map #3 selectors
-              val datatype_surface =
-                if List.null param_tys then RigidSort datatype_ty
-                else ConstructorSort (datatype_ty, List.map PolySort param_tys)
+              val datatype_surface = datatype_surface datatype_ty param_tys
               val ctor_tm = Term.mk_var (ctor_name_s,
                 boolSyntax.list_mk_fun (arg_tys, datatype_ty))
               val (tmdict, sigdict) =
-                add_value_term_signature_with_surface ctor_name_s ctor_tm
+                add_term_signature PlaceholderConstructor ctor_name_s ctor_tm
                   arg_tys arg_surface datatype_ty datatype_surface
                   (tmdict, sigdict)
 
@@ -6876,7 +5771,9 @@ local
       case node_of decl of
         DatatypeDecl (params, constructors) =>
           let
-            val constructor_tydict = add_datatype_params params tydict
+            val constructor_tydict = add_datatype_params
+              (List.map (fn param => (located_string_node param,
+                param_type param)) params) tydict
             val shadowed_names = List.map located_string_node params
             val (tmdict, sigdict) =
               with_shadowed_surface_aliases shadowed_names (fn () =>
@@ -6911,36 +5808,132 @@ local
     Library.extend_dict
       ((smt_name, real_datatype_sort_parsefn smt_name hol_type), tydict)
 
-  fun add_real_datatype_constructor
-      ({smt_name, term, ...}: datatype_constructor_entry,
-       (tmdict, sigdict)) =
+  (* Build the exact selector interpretation installed by datatype
+     elaboration for one TypeBase constructor field.  Parser clients that
+     validate an already-installed datatype use this to distinguish
+     same-typed selectors belonging to different constructors or positions. *)
+  fun canonical_datatype_selector_case constructor field_index scrutinee =
     let
-      val (domain, range) = boolSyntax.strip_fun (Term.type_of term)
+      val datatype_ty = Term.type_of scrutinee
+      fun constructor_domains ty =
+        case Lib.total Type.dom_rng ty of
+          NONE => []
+        | SOME (domain, range) =>
+            domain :: constructor_domains range
+      val constructors =
+        List.map (TypeBasePure.cinst datatype_ty)
+          (TypeBase.constructors_of datatype_ty)
+        handle Feedback.HOL_ERR holerr =>
+          raise ERR "canonical_datatype_selector_case"
+            ("scrutinee has no TypeBase datatype mapping: " ^
+             Feedback.message_of holerr)
+      val target =
+        case List.find (fn candidate =>
+            Term.same_const candidate constructor) constructors of
+          SOME candidate => candidate
+        | NONE => raise ERR "canonical_datatype_selector_case"
+            "constructor does not belong to the scrutinee datatype"
+      val target_domains = constructor_domains (Term.type_of target)
+      val result_ty =
+        List.nth (target_domains, field_index)
+        handle Subscript =>
+          raise ERR "canonical_datatype_selector_case"
+            "selector field index is outside the constructor"
+      fun pattern candidate =
+        let
+          val domains = constructor_domains (Term.type_of candidate)
+          val variables = Lib.mapi (fn index => fn domain =>
+            Term.mk_var ("datatype_selector" ^ Int.toString index, domain))
+            domains
+        in
+          (Term.list_mk_comb (candidate, variables), variables)
+        end
+      fun branch candidate =
+        let val (lhs, variables) = pattern candidate in
+          (lhs,
+           if Term.same_const candidate target then
+             List.nth (variables, field_index)
+           else boolSyntax.mk_arb result_ty)
+        end
     in
-      add_value_term_signature_with_surface smt_name term domain
-        (List.map PolySort domain) range (PolySort range) (tmdict, sigdict)
+      TypeBase.mk_case (scrutinee, List.map branch constructors)
     end
 
-  fun add_real_datatype_selector mk_selector_case
-      ({smt_name, constructor, domain, range}: datatype_selector_entry,
-       tmdict) =
+  fun add_real_datatype_selector z3
+      ({constructor, field_index, domain, domain_surface,
+        field = (smt_name, range, range_surface)}, (tmdict, sigdict)) =
     let
+      val build = canonical_datatype_selector_case constructor field_index
       fun parsefn token indices args =
         case (indices, args) of
           ([], [arg]) =>
-            let
-              val _ = Type.match_type domain (Term.type_of arg)
-            in
-              mk_selector_case {
-                selector = smt_name,
-                constructor = constructor,
-                scrutinee = arg
-              }
-            end
+            (ignore (Type.match_type domain (Term.type_of arg)); build arg)
         | _ => SmtLib_Theories.decline ("<" ^ smt_name ^ ">")
             "one datatype selector argument expected"
+      val sigdict =
+        if z3 then
+          let val x = Term.mk_var ("scrutinee", domain) in
+            add_signature smt_name
+              {tm = Term.mk_abs (x, build x), domain = [domain],
+               domain_surface = [domain_surface], range = range,
+               range_surface = range_surface, origin = ElaboratedSelector}
+              sigdict
+          end
+        else sigdict
     in
-      Library.extend_dict ((smt_name, parsefn), tmdict)
+      (Library.extend_dict ((smt_name, parsefn), tmdict), sigdict)
+    end
+
+  (* The datatype elaborator has resolved the field types. The syntax
+     distinguishes surfaces with the same HOL function type. *)
+  fun real_datatype_field_surface sort ty =
+    let
+      fun children args tys =
+        ListPair.mapEq (fn (arg, ty) => real_datatype_field_surface arg ty)
+          (args, tys)
+      fun arrow_types 0 ty = [ty]
+        | arrow_types n ty =
+            let val (domain, range) = Type.dom_rng ty
+            in domain :: arrow_types (n - 1) range end
+    in
+      case node_of sort of
+        SortApply (head, args) =>
+          (case (located_string_node head, args) of
+             ("Array", [index, element]) =>
+               let val (index_ty, element_ty) = Type.dom_rng ty in
+                 ArraySort (real_datatype_field_surface index index_ty,
+                   real_datatype_field_surface element element_ty)
+               end
+           | ("->", _) =>
+               let val (domains, result) = Lib.front_last
+                 (children args (arrow_types (List.length args - 1) ty))
+               in map_surface domains result end
+           | _ =>
+               ConstructorSort
+                 (ty, children args (#Args (Type.dest_thy_type ty))))
+      | _ => RigidSort ty
+    end
+
+  fun add_real_datatype_constructor z3
+      ({smt_name, term, params, fields}: datatype_constructor_entry,
+       (dicts, selectors)) =
+    let
+      val (arg_types, range) = boolSyntax.strip_fun (Term.type_of term)
+      val range_surface =
+        if z3 then datatype_surface range params else PolySort range
+      fun field ((name, sort), ty) =
+        (name, ty,
+          if z3 then polymorphic_datatype_surface params
+            (real_datatype_field_surface sort ty)
+          else PolySort ty)
+      val fields = ListPair.mapEq field (fields, arg_types)
+      val dicts = add_value_term_signature_with_surface smt_name term
+        arg_types (List.map #3 fields) range range_surface dicts
+      val entries = Lib.mapi (fn i => fn field =>
+        {constructor = term, field_index = i, domain = range,
+         domain_surface = range_surface, field = field}) fields
+    in
+      (dicts, List.revAppend (entries, selectors))
     end
 
   fun add_real_datatype_tester mk_tester_case tmdict =
@@ -6961,18 +5954,19 @@ local
       Library.extend_dict (("is", parsefn), tmdict)
     end
 
-  fun install_real_datatype_elaboration
-      ({types, constructors, selectors, mk_selector_case, mk_tester_case}:
+  fun install_real_datatype_elaboration context
+      ({types, constructors, mk_tester_case}:
          datatype_elaboration_result)
       (tydict, tmdict, sigdict) =
     let
       val tydict = List.foldl add_real_datatype_type tydict types
-      val (tmdict, sigdict) =
-        List.foldl add_real_datatype_constructor
-          (tmdict, sigdict) constructors
-      val tmdict =
-        List.foldl (add_real_datatype_selector mk_selector_case)
-          tmdict selectors
+      val z3 = #solver context = SOME "Z3"
+      val (dicts, selectors) =
+        List.foldl (add_real_datatype_constructor z3)
+          ((tmdict, sigdict), []) constructors
+      (* Dictionary insertion prepends, so the first selector wins. *)
+      val (tmdict, sigdict) = List.foldl
+        (add_real_datatype_selector z3) dicts selectors
       val tmdict = add_real_datatype_tester mk_tester_case tmdict
     in
       (tydict, tmdict, sigdict)
@@ -7064,7 +6058,7 @@ local
     in
       case result of
         SOME elaboration =>
-          install_real_datatype_elaboration elaboration
+          install_real_datatype_elaboration context elaboration
             (tydict, tmdict, sigdict)
       | NONE =>
           typecheck_datatype_body context name decl (tydict, tmdict, sigdict)
@@ -7125,7 +6119,8 @@ local
                             "empty declare-datatypes command"))
           val result = #define_datatypes hooks (bindings, decls)
         in
-          install_real_datatype_elaboration result (tydict, tmdict, sigdict)
+          install_real_datatype_elaboration context result
+            (tydict, tmdict, sigdict)
         end
       else
         ListPair.foldl add_one (tydict, tmdict, sigdict) (infos, decls)
@@ -7140,10 +6135,9 @@ local
       boolSyntax.list_mk_forall (vars, equation)
     end
 
-  fun define_typechecked_fun context loc name vars range_type range_surface
+  fun define_typechecked_fun name vars range_type range_surface
       definiens (tmdict, sigdict) =
     let
-      val _ = reject_duplicate_definition context loc name sigdict
       val domain_types = List.map (Term.type_of o #2) vars
       val domain_surface = List.map #3 vars
       val (tm, tmdict, sigdict) =
@@ -7155,11 +6149,7 @@ local
     end
 
   fun add_sorted_vars_to_env vars (tmdict, sigdict) =
-    List.foldl
-      (fn ((vname, var, surface_sort), (tmdict, sigdict)) =>
-        add_value_term_signature_with_surface vname var [] []
-          (Term.type_of var) surface_sort (tmdict, sigdict))
-      (tmdict, sigdict) vars
+    List.foldl add_local_signature (tmdict, sigdict) vars
 
   fun typecheck_definition_body elaborate_datatypes context loc body
       (tydict, tmdict, sigdict) vars range_type range_surface =
@@ -7179,7 +6169,8 @@ local
     let
       val name_loc = loc_of name
       val name = located_string_node name
-      val _ = reject_duplicate_definition context name_loc name sigdict
+      val _ = reject_duplicate_definition context name_loc name
+        (SOME []) sigdict
       val (range_type, range_surface) =
         typecheck_sort_and_surface context tydict sort
       val _ = reject_nested_cvc5_collection context (loc_of sort) range_surface
@@ -7189,7 +6180,7 @@ local
       val body_term = expect_checked_surface_sort "typecheck_define_const"
         context (loc_of body) range_type range_surface body_checked
       val (tmdict, sigdict, definition) =
-        define_typechecked_fun context name_loc name [] range_type
+        define_typechecked_fun name [] range_type
           range_surface body_term
           (tmdict, sigdict)
     in
@@ -7201,7 +6192,11 @@ local
     let
       val name_loc = loc_of name
       val name = located_string_node name
-      val _ = reject_duplicate_definition context name_loc name sigdict
+      val _ = reject_duplicate_definition context name_loc name NONE sigdict
+      val vars = List.map (checked_sorted_var context tydict) sorted_vars
+      val domain_types = List.map (Term.type_of o #2) vars
+      val _ = reject_duplicate_definition context name_loc name
+        (SOME domain_types) sigdict
       fun term_mentions_name term =
         case node_of term of
           TermIdentifier n => n = name
@@ -7231,19 +6226,19 @@ local
         | TermLambda (_, body) => term_mentions_name body
         | TermAnnotated (term, _) => term_mentions_name term
       val _ =
-        if term_mentions_name body then
+        if not (Redblackmap.inDomain (sigdict, name)) andalso
+           term_mentions_name body then
           type_error "typecheck_define_fun" context (loc_of body) NONE NONE
             "recursive self-reference"
         else ()
       val (range_type, range_surface) =
         typecheck_sort_and_surface context tydict range
       val _ = reject_nested_cvc5_collection context (loc_of range) range_surface
-      val vars = List.map (checked_sorted_var context tydict) sorted_vars
       val body_term =
         typecheck_definition_body elaborate_datatypes context (loc_of body)
           body (tydict, tmdict, sigdict) vars range_type range_surface
       val (tmdict, sigdict, definition) =
-        define_typechecked_fun context name_loc name vars range_type
+        define_typechecked_fun name vars range_type
           range_surface body_term
           (tmdict, sigdict)
     in
@@ -7256,12 +6251,14 @@ local
     let
       val name_loc = loc_of name
       val name = located_string_node name
-      val _ = reject_duplicate_definition context name_loc name sigdict
+      val _ = reject_duplicate_definition context name_loc name NONE sigdict
       val (range_type, range_surface) =
         typecheck_sort_and_surface context tydict range
       val _ = reject_nested_cvc5_collection context (loc_of range) range_surface
       val vars = List.map (checked_sorted_var context tydict) sorted_vars
       val domain_types = List.map (Term.type_of o #2) vars
+      val _ = reject_duplicate_definition context name_loc name
+        (SOME domain_types) sigdict
       val domain_surface = List.map #3 vars
       val (tm, tmdict, sigdict) =
         add_value_signature_with_surface name domain_types domain_surface
@@ -7288,7 +6285,8 @@ local
             let
               val name_loc = loc_of name
               val name = located_string_node name
-              val _ = reject_duplicate_definition context name_loc name sigdict
+              val _ = reject_duplicate_definition context name_loc
+                name NONE sigdict
               val (range_type, range_surface) =
                 typecheck_sort_and_surface context tydict range
               val _ = reject_nested_cvc5_collection context (loc_of range)
@@ -7296,6 +6294,8 @@ local
               val vars =
                 List.map (checked_sorted_var context tydict) sorted_vars
               val domain_types = List.map (Term.type_of o #2) vars
+              val _ = reject_duplicate_definition context name_loc name
+                (SOME domain_types) sigdict
               val domain_surface = List.map #3 vars
               val (tm, tmdict, sigdict) =
                 add_value_signature_with_surface name domain_types
@@ -7358,20 +6358,54 @@ local
             "assumption literal must have Bool sort"
       end) terms
 
-  fun typecheck_command dictionary_logic metadata_index
-      typechecked_check_sat_query
+  fun typecheck_command dictionary_logic metadata_index cvc5_sets
+      typechecked_check_sat_query record_underscore_apply
       ({solver, elaborate_datatypes, ...}: typecheck_options) command state =
     let
       fun parsedicts_for_solver logic =
         case solver of
-          SOME target => SmtLib_Logics.parsedicts_of_solver_logic target logic
+          SOME "cvc5" =>
+            let
+              val (tydict, tmdict) =
+                SmtLib_Logics.parsedicts_of_solver_logic "cvc5" logic
+              val symbol = "set.comprehension"
+              val tmdict =
+                case Redblackmap.peek (tmdict, symbol) of
+                  SOME _ => Redblackmap.insert (tmdict, symbol,
+                    [SmtLib_Theories.CVC5_Set.script_comprehension])
+                | NONE => tmdict
+            in
+              (tydict, tmdict)
+            end
+        | SOME target => SmtLib_Logics.parsedicts_of_solver_logic target logic
         | NONE => SmtLib_Logics.parsedicts_of_any_solver_logic logic
+      (* The solvers start in logic ALL when a script, or the part after a
+         reset, has no set-logic. *)
+      val state =
+        if has_active_typecheck_state state orelse not (isSome solver) then
+          state
+        else
+          case node_of command of
+            CmdSetInfo _ => state
+          | CmdSetOption _ => state
+          | CmdSetLogic _ => state
+          | _ =>
+            let
+              val (tydict, tmdict) =
+                parsedicts_for_solver (dictionary_logic "ALL")
+            in
+              surface_aliases () := empty_surface_aliases;
+              surface_alias_frames () := [];
+              SOME (new_typecheck_state_with_queries "ALL" tydict tmdict [])
+            end
+      val open_set_lambdas = ref false
       fun context command =
         let
           val {logic, surface_flags, ...} = dest_typecheck_state command state
           val index = metadata_index (dictionary_logic (visible_logic logic))
         in
-          command_context solver surface_flags index command
+          command_context solver surface_flags index cvc5_sets
+            open_set_lambdas record_underscore_apply command
         end
       fun finish state = SOME state
       fun cvc5_set_surface surface =
@@ -7398,7 +6432,8 @@ local
           val {tm, domain, domain_surface, range_surface, ...} = sig_entry
         in
           if cvc5_set_surface range_surface then
-            add_typechecked_finite_set tm domain domain_surface command_state
+            add_typechecked_finite_set NONE tm domain domain_surface
+              command_state
           else if cvc5_bag_surface range_surface then
             add_typechecked_finite_bag tm domain domain_surface command_state
           else command_state
@@ -7413,13 +6448,15 @@ local
               name vars range body (tydict, tmdict, sigdict)
           val command_state = update_current_typecheck_dicts
             (tydict, tmdict, sigdict) command_state
-          val command_state = add_typechecked_definition def command_state
+          val command_state =
+            add_typechecked_definition def (!open_set_lambdas) command_state
         in
           finish (add_finite_definition (located_string_node name) command_state)
         end
       fun add_definitions definitions command_state =
         List.foldl
-          (fn (def, state) => add_typechecked_definition def state)
+          (fn (def, state) =>
+            add_typechecked_definition def (!open_set_lambdas) state)
           command_state definitions
     in
       case node_of command of
@@ -7489,7 +6526,7 @@ local
             val range = typecheck_sort (context "declare-const") tydict sort
             val name_text = located_string_node name
             val _ = reject_duplicate_signature (context "declare-const")
-              (loc_of name) name_text [] range sigdict
+              (loc_of name) name_text [] sigdict
             val range_surface =
               surface_sort_of_ast (context "declare-const") tydict sort
             val _ = reject_nested_cvc5_collection "declare-const" sort
@@ -7501,7 +6538,8 @@ local
               (tydict, tmdict, sigdict) command_state
             val command_state =
               if cvc5_set_surface range_surface then
-                add_typechecked_finite_set set_tm [] [] command_state
+                add_typechecked_finite_set (SOME range_surface) set_tm [] []
+                  command_state
               else if cvc5_bag_surface range_surface then
                 add_typechecked_finite_bag set_tm [] [] command_state
               else command_state
@@ -7530,7 +6568,7 @@ local
               range_surface
             val name_text = located_string_node name
             val _ = reject_duplicate_signature (context "declare-fun")
-              (loc_of name) name_text domain range_ty sigdict
+              (loc_of name) name_text domain sigdict
             val (set_tm, tmdict, sigdict) =
               add_value_signature_with_surface name_text domain domain_surface
                 range_ty range_surface (tmdict, sigdict)
@@ -7538,8 +6576,8 @@ local
               (tydict, tmdict, sigdict) command_state
             val command_state =
               if cvc5_set_surface range_surface then
-                add_typechecked_finite_set set_tm domain domain_surface
-                  command_state
+                add_typechecked_finite_set (SOME range_surface) set_tm domain
+                  domain_surface command_state
               else if cvc5_bag_surface range_surface then
                 add_typechecked_finite_bag set_tm domain domain_surface
                   command_state
@@ -7561,7 +6599,8 @@ local
               (tydict, tmdict, sigdict) command_state
           in
             finish (add_finite_definition (located_string_node name)
-              (add_typechecked_definition def command_state))
+              (add_typechecked_definition def (!open_set_lambdas)
+                command_state))
           end
       | CmdDefineFun (name, vars, range, body) =>
           typecheck_define_fun_command "define-fun" name vars range body state
@@ -7578,7 +6617,8 @@ local
               (tydict, tmdict, sigdict) command_state
           in
             finish (add_finite_definition (located_string_node name)
-              (add_typechecked_definition def command_state))
+              (add_typechecked_definition def (!open_set_lambdas)
+                command_state))
           end
       | CmdDefineFunsRec (sigs, bodies) =>
           let
@@ -7642,7 +6682,8 @@ local
                   (SOME Type.bool) (SOME (checked_sort checked))
                   "assert term must have Bool sort"
           in
-            finish (add_typechecked_assertion assertion name command_state)
+            finish (add_typechecked_assertion assertion name (!open_set_lambdas)
+              command_state)
           end
       | CmdPush count =>
           let
@@ -7691,7 +6732,7 @@ local
           let val command_state = dest_typecheck_state "check-sat" state
           in
             finish (add_typechecked_query
-              (typechecked_check_sat_query command_state []) command_state)
+              (typechecked_check_sat_query command_state false []) command_state)
           end
       | CmdCheckSatAssuming assumptions =>
           let
@@ -7703,8 +6744,8 @@ local
               "typecheck_check_sat_assuming" assumptions
           in
             finish (add_typechecked_query
-              (typechecked_check_sat_query command_state assumptions)
-              command_state)
+              (typechecked_check_sat_query command_state (!open_set_lambdas)
+                assumptions) command_state)
           end
       | CmdGetProof =>
           let val command_state = dest_typecheck_state "get-proof" state
@@ -7738,8 +6779,15 @@ local
                 (current_typecheck_dicts command_state)) terms
             val _ = query_warning "get-value"
               "term values are not produced by Z3_TAC"
+            val used_universes = set_universes_in_terms cvc5_sets
+              (terms @ active_typechecked_assertions command_state @
+               active_typechecked_local_definitions command_state)
+            val lower = lower_set_guards cvc5_sets
+              (!open_set_lambdas orelse active_open_set_lambdas command_state)
+              used_universes
           in
-            finish (add_typechecked_query (QueryGetValue terms) command_state)
+            finish (add_typechecked_query (QueryGetValue (List.map lower terms))
+              command_state)
           end
       | CmdGetAssignment =>
           let
@@ -7770,7 +6818,8 @@ local
     elaborate_datatypes = false
   }
 
-  fun typecheck_script_with_options (options : typecheck_options) script
+  fun typecheck_script_recording_apply record_underscore_apply
+      (options : typecheck_options) script
       : checked_script =
     let
       fun dictionary_logic logic = Option.getOpt (#dict_logic options, logic)
@@ -7786,13 +6835,17 @@ local
           SOME (cached_logic, index) =>
             if logic = cached_logic then index else rebuild_index logic
         | NONE => rebuild_index logic
-      val (check_sat, discard_retired) = typechecked_query_snapshots ()
-      val check = typecheck_command dictionary_logic metadata_index
-        check_sat options
-      fun loop [] state = finalize_typecheck_state "(end-of-stream)" state
+      val cvc5_sets = {universes = ref [],
+        quantifier_guards = ref [],
+        deferred_lambda_guards = ref false}
+      val (check_sat, discard_retired) = typechecked_query_snapshots cvc5_sets
+      val check = typecheck_command dictionary_logic metadata_index cvc5_sets
+        check_sat record_underscore_apply options
+      val finalize = finalize_typecheck_state cvc5_sets
+      fun loop [] state = finalize "(end-of-stream)" state
         | loop (command :: rest) state =
             (case node_of command of
-               CmdExit => finalize_typecheck_state "exit" state
+               CmdExit => finalize "exit" state
              | _ =>
                  let
                    val next = check command state
@@ -7802,13 +6855,19 @@ local
       loop script NONE
     end
 
+  fun typecheck_script_with_options options script =
+    typecheck_script_recording_apply (fn _ => ()) options script
+
   (* Checked drivers use the wider dictionary only to report fragment
-     violations. Keep the original failure if the wider check also fails,
-     and avoid repeating datatype elaboration that may have defined names. *)
+     violations: the solver's dialect reads the script under ALL, then the
+     dialect-neutral SMT-LIB 2.7 reading, which also has the standard
+     constructs a dialect omits (HO-Core application in Z3's). Keep the
+     original failure if the wider checks also fail, and avoid repeating
+     datatype elaboration that may have defined names. *)
   fun typecheck_script_for_checked_driver solver script =
     let
-      fun check dict_logic = typecheck_script_with_options
-        {dict_logic = dict_logic, solver = SOME solver,
+      fun check solver dict_logic = typecheck_script_with_options
+        {dict_logic = dict_logic, solver = solver,
          elaborate_datatypes = true} script
       fun restricted_logic [] = false
         | restricted_logic (command :: rest) =
@@ -7818,114 +6877,47 @@ local
                 node_of name <> "ALL" orelse restricted_logic rest
             | _ => restricted_logic rest
     in
-      (check NONE, NONE)
+      (check (SOME solver) NONE, NONE)
       handle primary as Feedback.HOL_ERR holerr =>
         if Feedback.top_structure_of holerr = "SmtLib_Datatypes" orelse
            not (restricted_logic script) then raise primary
         else
-          ((check (SOME "ALL"), SOME holerr)
-           handle Feedback.HOL_ERR _ => raise primary)
-    end
-
-  fun typecheck_script_with_dict_logic dict_logic script =
-    typecheck_script_with_options
-      {dict_logic = dict_logic, solver = NONE, elaborate_datatypes = false} script
-
-  fun typecheck_script script =
-    typecheck_script_with_options default_typecheck_options script
-
-  fun typecheck_script_string text =
-    typecheck_script (parse_script_string text)
-
-  fun typecheck_script_string_with_dict_logic dict_logic text =
-    typecheck_script_with_dict_logic (SOME dict_logic) (parse_script_string text)
-
-  fun typecheck_script_string_with_options options text =
-    typecheck_script_with_options options (parse_script_string text)
-
-  (* Build the exact selector interpretation installed by datatype
-     elaboration for one TypeBase constructor field.  Parser clients that
-     validate an already-installed datatype use this to distinguish
-     same-typed selectors belonging to different constructors or positions. *)
-  fun canonical_datatype_selector_case constructor field_index scrutinee =
-    let
-      val datatype_ty = Term.type_of scrutinee
-      fun constructor_domains ty =
-        case Lib.total Type.dom_rng ty of
-          NONE => []
-        | SOME (domain, range) =>
-            domain :: constructor_domains range
-      val constructors =
-        List.map (TypeBasePure.cinst datatype_ty)
-          (TypeBase.constructors_of datatype_ty)
-        handle Feedback.HOL_ERR holerr =>
-          raise ERR "canonical_datatype_selector_case"
-            ("scrutinee has no TypeBase datatype mapping: " ^
-             Feedback.message_of holerr)
-      val target =
-        case List.find (fn candidate =>
-            Term.same_const candidate constructor) constructors of
-          SOME candidate => candidate
-        | NONE => raise ERR "canonical_datatype_selector_case"
-            "constructor does not belong to the scrutinee datatype"
-      val target_domains = constructor_domains (Term.type_of target)
-      val result_ty =
-        List.nth (target_domains, field_index)
-        handle Subscript =>
-          raise ERR "canonical_datatype_selector_case"
-            "selector field index is outside the constructor"
-      fun pattern candidate =
-        let
-          val domains = constructor_domains (Term.type_of candidate)
-          val variables = Lib.mapi (fn index => fn domain =>
-            Term.mk_var ("datatype_selector" ^ Int.toString index, domain))
-            domains
-        in
-          (Term.list_mk_comb (candidate, variables), variables)
-        end
-      fun branch candidate =
-        let val (lhs, variables) = pattern candidate in
-          (lhs,
-           if Term.same_const candidate target then
-             List.nth (variables, field_index)
-           else boolSyntax.mk_arb result_ty)
-        end
-    in
-      TypeBase.mk_case (scrutinee, List.map branch constructors)
+          ((check (SOME solver) (SOME "ALL"), SOME holerr)
+           handle Feedback.HOL_ERR _ =>
+             ((check NONE (SOME "ALL"), SOME holerr)
+              handle Feedback.HOL_ERR _ => raise primary))
     end
 
 in
 
   val loc_of = loc_of
   val node_of = node_of
-  val source_pos_to_string = source_pos_to_string
-  val source_span_to_string = source_span_to_string
   val parse_script_string = parse_script_string
   val parse_script_file = parse_script_file
   val install_datatype_elaborator = install_datatype_elaborator
   val default_typecheck_options = default_typecheck_options
-  val typecheck_script = typecheck_script
   val typecheck_script_with_options = typecheck_script_with_options
   val typecheck_script_for_checked_driver = typecheck_script_for_checked_driver
-  val typecheck_script_with_dict_logic = typecheck_script_with_dict_logic
-  val typecheck_script_string = typecheck_script_string
-  val typecheck_script_string_with_options =
-    typecheck_script_string_with_options
-  val typecheck_script_string_with_dict_logic =
-    typecheck_script_string_with_dict_logic
 
   val smtlib_mk_let_bindings = smtlib_mk_let_bindings
   val smtlib_mk_let = smtlib_mk_let
 
   val parse_declare_fun = parse_declare_fun
-  val parse_declare_sort = parse_declare_sort
-  val parse_declare_sort_with_names = parse_declare_sort_with_names
-  val parse_declare_const_fun_with_type_key =
-    parse_declare_const_fun_with_type_key
 
   val parse_type = parse_type
   val parse_type_with_key = parse_type_with_key
   val parse_type_list = parse_type_list
+
+  fun parse_located_sort tydict source sort =
+    let
+      val SourceSpan {start, stop} = loc_of sort
+      val next = make_located_tokenizer (String.substring
+        (source, #offset start, #offset stop - #offset start))
+      fun token () =
+        case next () of
+          SOME tok => token_text tok
+        | NONE => raise ERR "parse_located_sort" "incomplete sort"
+    in parse_type token tydict end
 
   (* Apply a dictionary symbol when a client parser has already separated
      its indices and term arguments according to its own concrete syntax. *)
@@ -7937,41 +6929,13 @@ in
 
   val parse_term_with_cfg = parse_term_with_cfg
   val parse_term = parse_term
+  val parse_generated_lambda = parse_generated_lambda
   val parse_term_list = parse_term_list
-  val parse_term_with_backend = parse_term_with_backend
-  val parse_term_recorded_with_backend = parse_term_recorded_with_backend
-  val parse_term_sourced_with_backend = parse_term_sourced_with_backend
-  val parse_term_sourced_with_backend_and_indices =
-    parse_term_sourced_with_backend_and_indices
-  val parse_term_recorded_with_backend_and_indices =
-    parse_term_recorded_with_backend_and_indices
-  val apply_construction_symbol = apply_construction_symbol
-  val apply_construction_symbol_with_policy = apply_construction_symbol
-  val parse_term_recorded_with_policy_and_indices =
-    parse_term_recorded_with_policy_and_indices
-  val parse_term_recorded_with_policy = parse_term_recorded_with_policy
-  val parse_term_sourced_with_policy = parse_term_sourced_with_policy
-  val parse_term_sourced_with_policy_and_indices =
-    parse_term_sourced_with_policy_and_indices
-  val parse_term_with_policy = parse_term_with_policy
-  val construction_recipe_parsefn = construction_recipe_parsefn
-  val construction_value_parsefn = construction_value_parsefn
-  val construction_term_dictionary = construction_term_dictionary
   val make_proof_stream_tokenizer = make_proof_stream_tokenizer
-  val cpc_recursive_binders = cpc_recursive_binders
-  val cpc_recursive_named_binders = cpc_recursive_named_binders
   val make_cpc_proof_stream_tokenizer = make_cpc_proof_stream_tokenizer
-  val make_cpc_proof_tokenizer_from_input =
-    make_cpc_proof_tokenizer_from_input
-  val make_proof_input_tokenizer = make_proof_input_tokenizer
-  val make_z3_proof_stream_tokenizer = make_z3_proof_stream_tokenizer
-  val make_bounded_z3_proof_stream_tokenizer =
-    make_bounded_z3_proof_stream_tokenizer
   val proof_string_token = proof_string_token
   val proof_quoted_symbol_token = proof_quoted_symbol_token
   val proof_symbol_text = proof_symbol_text
-  val parse_benchmark_state = parse_benchmark_state
-  val parse_benchmark = parse_benchmark
 
   (* 'parse_file' parses an SMT-LIB 2 benchmark, returning the
      benchmark's logic, two dictionaries containing all types and
@@ -8008,6 +6972,54 @@ in
   in
     typecheck_script_with_options options (parse_script_file path)
   end
+
+  (* Treat only typechecked higher-order application as cvc5's @. Preserve
+     indexed identifiers and all other bytes of the input script. *)
+  fun normalize_cvc5_apply path expected_logic =
+    let
+      val text = Portable.bracket (fn () => TextIO.openIn path)
+        TextIO.closeIn TextIO.inputAll
+      val positions = ref (Redblackset.empty Int.compare)
+      fun record loc =
+        positions := Redblackset.add (!positions, #offset (span_start loc))
+      val state = typecheck_script_recording_apply record
+        {dict_logic = NONE, solver = SOME "cvc5", elaborate_datatypes = false}
+        (parse_script_string text)
+      val logic = #logic state
+      val _ =
+        if logic = expected_logic then ()
+        else raise ERR "normalize_cvc5_apply"
+          ("set-logic " ^ logic ^ " does not match " ^ expected_logic)
+      val _ =
+        case SmtLib_Logics.fragment_violation_diagnostic logic
+          (#surface_flags state) (query_fragment_terms (#queries state)) of
+          NONE => ()
+        | SOME diagnostic => raise ERR "normalize_cvc5_apply" diagnostic
+      val next = make_located_tokenizer text
+      fun offset tok = #offset (span_start (token_loc tok))
+      fun rewrite [] start pieces =
+            String.concat (List.rev (String.extract (text, start, NONE) ::
+              pieces))
+        | rewrite (pos :: rest) start pieces =
+            case next () of
+              SOME tok =>
+                if offset tok = pos then
+                  (case next () of
+                     SOME (marker as Token {text = "_", kind = AtomToken, ...}) =>
+                       let
+                         val stop = offset marker
+                         val chunk = String.substring (text, start, stop - start)
+                       in rewrite rest (stop + 1) ("@" :: chunk :: pieces) end
+                   | _ => raise ERR "normalize_cvc5_apply"
+                       "application position has no underscore")
+                else rewrite (pos :: rest) start pieces
+            | NONE => raise ERR "normalize_cvc5_apply"
+                "application position is outside the input"
+    in
+      case Redblackset.listItems (!positions) of
+        [] => NONE
+      | offsets => SOME (rewrite offsets 0 [])
+    end
 
   fun parse_file_state (path : string) : command_state_snapshot =
     parse_file_state_with_options default_typecheck_options path

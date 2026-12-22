@@ -968,9 +968,6 @@ fun checked_smt_float_round_to_integral_result tm thm =
     | NONE => raise ERR "smt_float_round_to_integral_CONV"
         "proof conversion returned a non-equational theorem"
 
-val smt_float_round_to_integral_checked_result_for_test =
-  checked_smt_float_round_to_integral_result
-
 fun smt_float_round_to_integral_CONV tm =
   let
     val (mode, x) = dest_smt_float_round_to_integral tm

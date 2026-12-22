@@ -1248,13 +1248,6 @@ Proof
   simp [smtfp_pack_rounding_def, smtfp_unpack_rounding_def]
 QED
 
-Theorem smtfp_pack_rounding_injective[local]:
-  smtfp_pack_rounding mode1 = smtfp_pack_rounding mode2 <=>
-  mode1 = mode2
-Proof
-  metis_tac [smtfp_unpack_pack_rounding]
-QED
-
 (* -------------------------------------------------------------------------
    Proved outbound transfer kit for native binary_ieee terms
    ------------------------------------------------------------------------- *)
@@ -1779,28 +1772,34 @@ Proof
   metis_tac [native_real_to_float_transfer]
 QED
 
-(* Raw binary_ieee rounding forgets the sign of a zero input before choosing
-   a closest integral record.  SMT-LIB instead preserves that sign.  Away
-   from exactly this result class, the shared integral-round abstraction gives
-   a complete transfer for every binary rounding mode. *)
+(* Both operations preserve the sign of a zero result. Native rounding
+   quiets a NaN, and the SMT carrier maps every NaN to its canonical value. *)
+Theorem native_float_round_to_integral_canon[local]:
+  smtfp_intro (float_round_to_integral mode x) =
+    smtfp_round_to_integral (smtfp_rounding_of_binary mode) (smtfp_intro x)
+Proof
+  Cases_on `float_is_nan x`
+  >- (
+    `float_is_nan (float_round_to_integral mode x)`
+      by metis_tac [binary_ieeeTheory.float_round_to_integral_nan] >>
+    simp [smtfp_round_to_integral_def, smtfp_intro_def, smtfp_rep_def,
+          smt_float_round_to_integral_def, canon_def]
+  ) >>
+  Cases_on `mode` >> Cases_on `float_value x` >>
+  fs [binary_ieeeTheory.float_round_to_integral_def,
+      smtfp_round_to_integral_def, smtfp_intro_def, smtfp_rep_def,
+      smtfp_rounding_of_binary_def, smt_float_round_to_integral_def,
+      smt_float_restore_zero_sign_def, smt_integral_round_def, canon_def,
+      binary_ieeeTheory.float_is_nan_def, LET_THM]
+QED
+
 Theorem native_float_round_to_integral_transfer:
   ~float_is_zero (float_round_to_integral mode x) ==>
   smtfp_intro (float_round_to_integral mode x) =
     smtfp_round_to_integral (smtfp_rounding_of_binary mode)
       (smtfp_intro x)
 Proof
-  Cases_on `mode` >> Cases_on `float_value x` >>
-  simp [binary_ieeeTheory.float_round_to_integral_def,
-        smtfp_round_to_integral_def, smtfp_intro_def, smtfp_rep_def,
-        smtfp_rounding_of_binary_def, smt_float_round_to_integral_def,
-        smt_float_restore_zero_sign_def, smt_integral_round_def, canon_def,
-        binary_ieeeTheory.float_is_nan_def]
-QED
-
-Theorem float_is_zero_restore_zero_sign[local,simp]:
-  float_is_zero (smt_float_restore_zero_sign x y) <=> float_is_zero y
-Proof
-  rw [smt_float_restore_zero_sign_def] >> simp []
+  simp [native_float_round_to_integral_canon]
 QED
 
 Theorem float_is_zero_canon[local,simp]:
@@ -1817,16 +1816,7 @@ Theorem native_float_round_to_integral_zero_transfer[local]:
     (smtfp_round_to_integral (smtfp_rounding_of_binary mode)
       (smtfp_intro x))
 Proof
-  Cases_on `mode` >> Cases_on `float_value x` >>
-  simp [smtfp_round_to_integral_def, smtfp_is_zero_def,
-        smtfp_rep_def] >>
-  simp [binary_ieeeTheory.float_round_to_integral_def,
-        smtfp_intro_def, canon_def,
-        smtfp_rounding_of_binary_def,
-        smt_float_round_to_integral_def,
-        smt_integral_round_def, binary_ieeeTheory.float_is_nan_def] >>
-  simp [binary_ieeeTheory.float_is_zero_def, float_canon_qnan_def,
-        binary_ieeeTheory.float_value_def, canon_qnan_msb]
+  simp [GSYM native_float_round_to_integral_canon, smtfp_is_zero_def]
 QED
 
 Theorem native_float_round_to_integral_guarded_transfer:
@@ -2173,43 +2163,6 @@ Proof
      metis_tac [binary_ieeePropsTheory.round_representable_zero]) >>
   simp [smt_real_to_fp_def, smt_float_round_def] >>
   fs []
-QED
-
-Theorem smt_float_round_RTZ_zero[local]:
-  2 <= dimindex(:'w) /\ float_is_zero (x : ('t,'w) float) ==>
-  smt_float_round RTZ (x.Sign = 1w) (float_to_real x) = x
-Proof
-  strip_tac >>
-  imp_res_tac binary_ieeeTheory.float_is_zero_to_real >>
-  fs [binary_ieeePropsTheory.float_to_real_EQ0_cases] >>
-  `smt_float_to_fp RTZ
-       (float_plus_zero (:'t # 'w) : ('t,'w) float) =
-     float_plus_zero (:'t # 'w)` by
-    simp [smt_float_to_fp_shared_zero, to_binary_rounding_def] >>
-  `smt_float_to_fp RTZ
-       (float_minus_zero (:'t # 'w) : ('t,'w) float) =
-     float_minus_zero (:'t # 'w)` by
-    simp [smt_float_to_fp_shared_zero, to_binary_rounding_def] >>
-  fs [smt_float_to_fp_def]
-QED
-
-Theorem smt_float_to_fp_RTZ_nonzero[local]:
-  2 <= dimindex(:'w) /\ float_is_finite (x : ('t,'w) float) /\
-  ~float_is_zero x ==> smt_float_to_fp RTZ x = x
-Proof
-  strip_tac >> irule smt_float_to_fp_shared_roundtrip >>
-  simp [to_binary_rounding_def]
-QED
-
-Theorem smt_float_round_RTZ_representable[local]:
-  2 <= dimindex(:'w) /\ float_is_finite (x : ('t,'w) float) ==>
-  smt_float_round RTZ (x.Sign = 1w) (float_to_real x) = x
-Proof
-  strip_tac >> Cases_on `float_is_zero x`
-  >- metis_tac [smt_float_round_RTZ_zero] >>
-  drule_all smt_float_to_fp_RTZ_nonzero >>
-  simp [smt_float_to_fp_def,
-        binary_ieeePropsTheory.float_value_eq_float_to_real]
 QED
 
 Theorem float32_ieee_one_ground[simp]:
@@ -11289,20 +11242,6 @@ Proof
   `((smtfp_bits 0w 0w 0w : ('t,'w) smtfp) = smtfp_pzero)` by
     simp [smtfp_bits_pzero] >>
   metis_tac [smtfp_add_circuit_RTN_pzero]
-QED
-
-Theorem smtfp_infinity_same_sign_tiny[local]:
-  float_value (smtfp_rep (x : ('t,'w) smtfp)) = Infinity /\
-  float_value (smtfp_rep y) = Infinity /\
-  (smtfp_rep x).Sign = (smtfp_rep y).Sign ==>
-  x = y
-Proof
-  strip_tac >> irule (iffLR smtfp_rep_11) >>
-  Cases_on `smtfp_rep x` >> Cases_on `smtfp_rep y` >>
-  Cases_on `c0 = -1w` >> Cases_on `c1 = 0w` >>
-  Cases_on `c0' = -1w` >> Cases_on `c1' = 0w` >>
-  fs [binary_ieeeTheory.float_value_def,
-      binary_ieeeTheory.float_component_equality]
 QED
 
 Theorem smtfp_add_RNE_finite_comm[local]:

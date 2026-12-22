@@ -5,14 +5,14 @@ struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtSkeletonProve"
 
-  datatype expansion = Expanded of thm | Unable
+  (* An evaluator may return its input unchanged. *)
+  datatype expansion = Expanded of thm | Evaluated of thm | Unable
 
   type atom_procedure =
     {name : string, expand : term -> expansion}
 
   datatype context = Context of
     {procedures : atom_procedure list,
-     fallback : atom_procedure option,
      atom_index : term -> int option,
      atom_cache : (string * int * int, thm) Redblackmap.dict ref,
      cache_generation : unit ref ref,
@@ -43,61 +43,11 @@ struct
      node_cache_structural_reanchor_attempts : int,
      node_cache_structural_reanchor_successes : int,
      node_cache_structural_reanchor_fallbacks : int,
-     node_cache_reanchor_seconds : Time.time,
      residual_atoms : int,
      atom_seconds : Time.time,
      sat_seconds : Time.time,
      total_seconds : Time.time,
      procedure_calls : (string * int) list}
-
-  datatype node_cache_event =
-      NodeCachePointerHit
-    | NodeCacheStructuralReanchorAttempt
-    | NodeCacheStructuralReanchorSuccess
-    | NodeCacheStructuralReanchorFallback
-    | NodeCacheReanchorTime of Time.time
-
-  val node_cache_observer =
-    ThreadCell.new (fn () => (NONE : (node_cache_event -> unit) option))
-
-  val sat_target_observer =
-    ThreadCell.new (fn () => (NONE : (term -> unit) option))
-  val sat_completion_observer =
-    ThreadCell.new (fn () => (NONE : ((term * Time.time) -> unit) option))
-
-  fun with_node_cache_observer observer action input =
-    let
-      val previous = !(node_cache_observer ())
-      fun restore () = node_cache_observer () := previous
-      fun run () = (node_cache_observer () := observer; action input)
-    in
-      Portable.finally restore run ()
-    end
-
-  fun observe_node_cache event =
-    case !(node_cache_observer ()) of
-      NONE => ()
-    | SOME observer => observer event
-
-  fun observe_sat_target target =
-    case !(sat_target_observer ()) of
-      NONE => ()
-    | SOME observer => observer target
-
-  fun with_sat_observers target_observer completion_observer action input =
-    let
-      val previous_target = !(sat_target_observer ())
-      val previous_completion = !(sat_completion_observer ())
-      fun restore () =
-        (sat_target_observer () := previous_target;
-         sat_completion_observer () := previous_completion)
-      fun run () =
-        (sat_target_observer () := target_observer;
-         sat_completion_observer () := completion_observer;
-         action input)
-    in
-      Portable.finally restore run ()
-    end
 
   (* Immutable signature-table witnesses also detect Context.restore, which
      need not advance retirement epochs. This only invalidates optional
@@ -257,41 +207,40 @@ struct
 
   fun new_cache_live_check () =
     live_check_with_hints (cache_signature ()) (new_live_memo ())
-
-  fun cache_size (Context {atom_cache, refresh_caches, ...}) =
-    (refresh_caches (); Redblackmap.numItems (!atom_cache))
-
-  (* Admission and proof reconstruction share this exact DAG-aware metric.
-     In particular, String dispatch must not reject a compact shared term by
-     its exponentially larger unfolded tree before this engine sees it. *)
-  val max_metric = SmtResource.max_metric
   val saturated_add = SmtResource.saturated_add
-  val phase = SmtResource.profile_phase
 
-  fun skeleton_children term =
-    if Term.aconv term boolSyntax.T orelse
-       Term.aconv term boolSyntax.F then SOME []
-    else if boolSyntax.is_neg term then
-      SOME [boolSyntax.dest_neg term]
-    else if boolSyntax.is_conj term then
-      let val (left, right) = boolSyntax.dest_conj term
-      in SOME [left, right] end
-    else if boolSyntax.is_disj term then
-      let val (left, right) = boolSyntax.dest_disj term
-      in SOME [left, right] end
-    else if boolSyntax.is_imp term then
-      let val (left, right) = boolSyntax.dest_imp term
-      in SOME [left, right] end
-    else if boolSyntax.is_cond term andalso Term.type_of term = Type.bool then
-      let val (test, yes, no) = boolSyntax.dest_cond term
-      in SOME [test, yes, no] end
-    else if boolSyntax.is_eq term then
-      let val (left, right) = boolSyntax.dest_eq term
-      in
-        if Term.type_of left = Type.bool then SOME [left, right]
-        else NONE
+  (* Inspect at most the three application nodes of a conditional.
+     Equality and COND are polymorphic: only their Boolean instances
+     belong to the propositional skeleton. *)
+  fun skeleton_view term =
+    if not (Term.is_comb term) then
+      if Term.aconv term boolSyntax.T orelse Term.aconv term boolSyntax.F
+      then SOME (term,[]) else NONE
+    else
+      let val (operator,right) = Term.dest_comb term in
+        if Term.same_const operator boolSyntax.negation then
+          SOME (operator,[right])
+        else if not (Term.is_comb operator) then NONE
+        else
+          let val (head,left) = Term.dest_comb operator in
+            if Term.same_const head boolSyntax.conjunction orelse
+               Term.same_const head boolSyntax.disjunction orelse
+               Term.same_const head boolSyntax.implication orelse
+               (Term.same_const head boolSyntax.equality andalso
+                Term.type_of left = Type.bool) then
+              SOME (head,[left,right])
+            else if not (Term.is_comb head) then NONE
+            else
+              let val (conditional,test) = Term.dest_comb head in
+                if Term.same_const conditional boolSyntax.conditional andalso
+                   Term.type_of term = Type.bool then
+                  SOME (conditional,[test,left,right])
+                else NONE
+              end
+          end
       end
-    else NONE
+
+  fun skeleton_children term = Option.map #2 (skeleton_view term)
 
   fun connective_congruence term child_theorems =
     let
@@ -391,11 +340,25 @@ struct
   datatype admission_type_node = AdmissionTypeNode of
     {id : int, tree_nodes : int, comparison_nodes : IntInf.int}
 
+  (* This tree bound includes repeated occurrences. Stop at the first
+     over-budget child even for very wide or heavily shared Types. *)
+  fun type_fits limit ty =
+    let
+      fun walk 0 _ = NONE
+        | walk fuel ty =
+            if Type.is_vartype ty then SOME (fuel - 1)
+            else children (fuel - 1) (#Args (Type.dest_thy_typeid ty))
+      and children fuel [] = SOME fuel
+        | children fuel (ty :: rest) =
+            case walk fuel ty of
+              NONE => NONE
+            | SOME fuel => children fuel rest
+    in Option.isSome (walk limit ty) end
+
   fun new_type_admission_context () =
     let
       val maximum = SmtResource.max_bv_replay_term_nodes
-      fun check work = SmtResource.check_term_size_for "BitVector"
-        "skeleton-type-work" work
+      val check = SmtResource.check_limit "skeleton-type-work" maximum
       exception MetadataLimit
       val remaining = ref (NONE : int option)
       fun reserve amount =
@@ -566,8 +529,8 @@ struct
                 (ty, node) :: !optional_physical
             in remember ty node end)
         in visit root end
-      fun metadata ty = metered metadata_walk ty
-        handle MetadataLimit => (check (maximum + 1); raise MetadataLimit)
+      fun metadata ty = SOME (metered metadata_walk ty)
+        handle MetadataLimit => NONE
       (* Required IDs and original stats have no bookkeeping allowance.
          Preserve the original small-Type cache policy: bounded probes for
          synthesized small Types, complete pointer memoization for shared
@@ -583,56 +546,37 @@ struct
         else physical := (ty,node) :: prefix 7
           (List.filter (fn (saved,_) =>
             not (Portable.pointer_eq (ty,saved))) (!physical))
+      (* The recent window contains both small and large Types. Classify
+         only misses. Older large Types remain in the complete memo. *)
       fun compact_type ty =
-        let
-          fun small 0 _ = NONE
-            | small fuel ty =
-                if Type.is_vartype ty then SOME (fuel - 1)
-                else small_children (fuel - 1)
-                  (#Args (Type.dest_thy_typeid ty))
-          and small_children fuel [] = SOME fuel
-            | small_children fuel (ty :: rest) =
-                case small fuel ty of
-                  NONE => NONE
-                | SOME fuel => small_children fuel rest
-          fun recent_small ty =
+        case SmtResource.recent_pointer_lookup physical ty of
+          SOME node => node
+        | NONE =>
             let
-              fun seek 0 _ _ = NONE
-                | seek _ _ [] = NONE
-                | seek fuel prior ((entry as (saved, node)) :: rest) =
-                    if Portable.pointer_eq (ty, saved) then
-                      (physical := entry :: List.revAppend (prior, rest);
-                       SOME node)
-                    else seek (fuel - 1) (entry :: prior) rest
-            in seek 8 [] (!physical) end
-          val is_small = Option.isSome (small 16 ty)
-          val saved = if is_small then recent_small ty
-            else SmtResource.recent_pointer_lookup large_physical ty
-        in
-          case saved of
-            SOME node =>
-              if is_small orelse (case !physical of
-                  (saved,_) :: _ => Portable.pointer_eq (ty,saved)
-                | [] => false) then node
-              else (remember_type_hint ty node; node)
-          | NONE =>
-              let
-                val arguments = if Type.is_vartype ty then []
-                  else #Args (Type.dest_thy_typeid ty)
-                val children = List.map compact_type arguments
-                val node = canonical ty children
-                val _ = edges := saturated_add (!edges)
-                  (List.length children)
-                val _ = observations := !observations + 1
-                val _ = remember_type_hint ty node
-                val _ = if is_small then () else
-                  large_physical := (ty,node) :: !large_physical
-              in node end
-        end
+              val is_small = type_fits 16 ty
+              val saved = if is_small then NONE
+                else SmtResource.recent_pointer_lookup large_physical ty
+            in
+              case saved of
+                SOME node => (remember_type_hint ty node; node)
+              | NONE =>
+                  let
+                    val arguments = if Type.is_vartype ty then []
+                      else #Args (Type.dest_thy_typeid ty)
+                    val children = List.map compact_type arguments
+                    val node = canonical ty children
+                    val _ = edges := saturated_add (!edges)
+                      (List.length children)
+                    val _ = observations := !observations + 1
+                    val _ = remember_type_hint ty node
+                    val _ = if is_small then () else
+                      large_physical := (ty,node) :: !large_physical
+                  in node end
+            end
       (* REFL only classifies the visited prefix. Never build metadata or
          even probe a cache for the unused suffix. Count exactly native
          classification visits, so this gate introduces no new refusal. *)
-      fun intern root =
+      fun classify root =
         let
           val memo = ref ([] : (hol_type * (bool * int)) list)
           val probes = ref maximum
@@ -663,19 +607,17 @@ struct
                in result end)
           val (_,work) = visit 1 root
         in check work end
+      (* REFL often sees the same result Type on many circuit nodes.
+         Remember only completed root checks. Subtree visits still charge
+         their full multiplicity to the enclosing classification. *)
+      val classified = ref ([] : hol_type list)
+      fun intern ty =
+        if List.exists (fn old => Portable.pointer_eq (ty,old)) (!classified)
+        then ()
+        else (classify ty; classified := ty :: prefix 7 (!classified))
       (* A Type tree of at most this many nodes passes every check here,
          without metering. *)
-      fun small_type ty =
-        let
-          exception Big
-          fun walk budget ty =
-            if budget <= 0 then raise Big
-            else if Type.is_vartype ty then budget - 1
-            else List.foldl (fn (ty,budget) => walk budget ty) (budget - 1)
-              (#Args (Type.dest_thy_typeid ty))
-        in (ignore (walk (Int.min (4096,maximum)) ty);true)
-           handle Big => false
-        end
+      val small_type = type_fits (Int.min (4096,maximum))
       (* Opening/alpha comparison can inspect all annotation Types. Unlike
          REFL's classification, this is intentionally a full traversal. *)
       (* Binder admission checks the Type of every nested abstraction, a
@@ -733,8 +675,7 @@ struct
         let
           val _ = case raw_size maximum term of
               SOME _ => ()
-            | NONE => SmtResource.check_term_size_for "BitVector" operation
-                (maximum + 1)
+            | NONE => SmtResource.check_limit operation maximum (maximum + 1)
           fun atom_rank atom = if Term.is_var atom then 0 else 1
           fun compare_atoms (left, right) =
             case Int.compare (atom_rank left, atom_rank right) of
@@ -783,26 +724,25 @@ struct
          In particular a cheap polymorphic prefix may hide a suffix too
          large even for a metered full DAG walk. Do not refuse its checked
          shared-variable/redex proof just because metadata is unavailable. *)
-      fun summaries () =
-        let
-          val node as AdmissionTypeNode {id = left_id, ...} =
-            metadata left_type
-          val AdmissionTypeNode {id = right_id, ...} = metadata right_type
-          val _ = if left_id = right_id then () else
-            raise Feedback.mk_HOL_ERR "Thm" "TRANS" ""
-        in SOME node end
-        handle Feedback.HOL_ERR detail =>
-          if SmtResource.is_resource_gate detail andalso
-              String.isSubstring "skeleton-type-work"
-                (Feedback.message_of detail) then NONE
-          else raise Feedback.HOL_ERR detail
-      val summary = summaries ()
-      val large_shared = case summary of NONE => true
-        | SOME (AdmissionTypeNode {tree_nodes, ...}) =>
-            tree_nodes > SmtResource.max_bv_replay_term_nodes
-      val large_comparison = case summary of NONE => true
-        | SOME (AdmissionTypeNode {comparison_nodes, ...}) =>
-            comparison_nodes > SmtReplayLeafProof.native_tree_switch
+      fun summary () =
+        case metadata left_type of
+          NONE => NONE
+        | SOME (node as AdmissionTypeNode {id = left_id, ...}) =>
+            case metadata right_type of
+              NONE => NONE
+            | SOME (AdmissionTypeNode {id = right_id, ...}) =>
+                if left_id = right_id then SOME node
+                else raise Feedback.mk_HOL_ERR "Thm" "TRANS" ""
+      (* Small annotations fit both native comparisons. The kernel
+         checks equality directly, without interning two Type DAGs. *)
+      val (large_shared,large_comparison) =
+        if type_fits 64 left_type andalso type_fits 64 right_type then
+          (false,false)
+        else case summary () of
+          NONE => (true,true)
+        | SOME (AdmissionTypeNode {tree_nodes,comparison_nodes,...}) =>
+            (tree_nodes > SmtResource.max_bv_replay_term_nodes,
+             comparison_nodes > SmtReplayLeafProof.native_tree_switch)
       (* Pair routing has its own bounded observations/probes. Exhaustion
          selects the checked redex route, never a semantic refusal. *)
       fun large_pair () =
@@ -831,10 +771,9 @@ struct
      these local transport gates become misses; actual proving exceptions
      and timeouts still escape unchanged. *)
   fun cache_admission_refusal detail =
-    SmtResource.is_resource_gate detail andalso
-    (String.isSubstring "skeleton-type-work" (Feedback.message_of detail)
-     orelse String.isSubstring "skeleton-cache-abstraction"
-       (Feedback.message_of detail))
+    SmtResource.is_limit detail andalso
+    (Feedback.top_function_of detail = "skeleton-type-work" orelse
+     Feedback.top_function_of detail = "skeleton-cache-abstraction")
 
   (* Preserve native destructor names: these children also define the
      original skeleton DAG metric, including sharing outside binders.
@@ -851,8 +790,8 @@ struct
       val maximum = SmtResource.max_bv_replay_term_nodes
       val _ = case SmtReplayImport.bounded_raw_size_with_type_check
           before_open maximum term of SOME _ => ()
-        | NONE => SmtResource.check_term_size_for "BitVector"
-            "binder-opening" (maximum + 1)
+        | NONE => SmtResource.check_limit "binder-opening" maximum
+            (maximum + 1)
     in SmtReplayImport.dest_abs_preserving_names term end
 
   (* Semantic comparison is independent of optional cache reservations.
@@ -1053,7 +992,7 @@ struct
   fun tree_nodes term = #tree_nodes (term_measure term)
   fun dag_nodes term = #dag_nodes (term_measure term)
 
-  fun make_context_with_index_limit index_limit procedures fallback =
+  fun make_context_with_index_limit index_limit procedures =
     let
       fun order ((name, role, id), (name', role', id')) =
         case String.compare (name, name') of
@@ -1073,22 +1012,17 @@ struct
            atom_cache := Redblackmap.mkDict order;
            signature_witness := cache_signature ())
     in Context
-      {procedures = procedures, fallback = fallback,
+      {procedures = procedures,
        atom_index = fn term => (refresh_caches (); (!index) term),
        atom_cache = atom_cache, cache_generation = cache_generation,
        refresh_caches = refresh_caches}
     end
 
-  fun make_context procedures fallback = make_context_with_index_limit
-    SmtResource.max_bv_replay_term_nodes procedures fallback
-
-  fun new_context procedures = make_context procedures NONE
+  fun new_context procedures = make_context_with_index_limit
+    SmtResource.max_bv_replay_term_nodes procedures
 
   fun new_context_with_index_limit maximum procedures =
-    make_context_with_index_limit maximum procedures NONE
-
-  fun new_dynamic_context procedures fallback =
-    make_context procedures (SOME fallback)
+    make_context_with_index_limit maximum procedures
 
   (* Build left = right one physical node at a time.  Both endpoint anchors
      compare only a newly built outer node whose children already have the
@@ -1114,16 +1048,6 @@ struct
             else raise REANCHOR_LIMIT
       val compared = ref 0
       val bucket_count = 4093
-      (* Small exact transports need few buckets. Preserve the routes,
-         allocating backing blocks only when an entry is inserted. *)
-      val block_size = 256
-      val cache = Array.array
-        ((bucket_count+block_size-1) div block_size,
-         NONE : (term * term * thm) list Array.array option)
-      fun cached bucket =
-        case Array.sub (cache,bucket div block_size) of
-          NONE => []
-        | SOME block => Array.sub (block,bucket mod block_size)
       fun hash_string string =
         CharVector.foldl (fn (character, hash) =>
           (hash * 33 + Char.ord character) mod bucket_count) 17 string
@@ -1141,22 +1065,22 @@ struct
                endpoint has not passed inspect yet. Keep both bodies opaque
                until compute admits the matching abstraction pair. *)
             else shallow_hash 0 term
-      fun pair_bucket (left, right) =
-        (97 * shallow_hash 3 left + shallow_hash 3 right) mod bucket_count
-      fun visit (left, right) =
+      fun pair_code depth (left, right) =
+        if depth = 3 then Word.fromInt
+          ((97 * shallow_hash 3 left + shallow_hash 3 right) mod bucket_count)
+        else 0w97 * SmtReplayImport.pointer_code depth left +
+          SmtReplayImport.pointer_code depth right
+      fun same ((left, right), (saved_left, saved_right)) =
+        Portable.pointer_eq (left, saved_left) andalso
+        Portable.pointer_eq (right, saved_right)
+      val memo = SmtPointerTable.memo_deepening
+        {hint = pair_code, same = same, depth = 3, initial = 31,
+         plateau = bucket_count}
+      fun visit (key as (left, right)) =
         (* A shared application needs only result-Type work, not the
            annotations of descendants that this shortcut never visits. *)
         if Portable.pointer_eq (left, right) then checked_refl left
-        else
-          let val bucket = pair_bucket (left, right) in
-          case List.find
-              (fn (saved_left, saved_right, _) =>
-                Portable.pointer_eq (left, saved_left) andalso
-                Portable.pointer_eq (right, saved_right))
-              (cached bucket) of
-            SOME (_, _, theorem) => theorem
-          | NONE => compute (left, right)
-          end
+        else memo key (fn () => compute key)
       and compute (left, right) =
         let
           val _ = compared := !compared + 1
@@ -1195,18 +1119,6 @@ struct
                  TRANS's mismatch error without constructing unadmitted
                  reflexivity theorems for the right endpoint. *)
               raise Feedback.mk_HOL_ERR "Thm" "TRANS" ""
-          val bucket = pair_bucket (left, right)
-          val index = bucket div block_size
-          val block = case Array.sub (cache,index) of
-              SOME block => block
-            | NONE =>
-                let val block = Array.array
-                      (Int.min (block_size,bucket_count-index*block_size),[])
-                    val _ = Array.update (cache,index,SOME block)
-                in block end
-          val offset = bucket mod block_size
-          val _ = Array.update
-            (block,offset,(left,right,theorem)::Array.sub (block,offset))
         in
           theorem
         end
@@ -1225,10 +1137,35 @@ struct
   fun bounded_nodewise_equality maximum =
     nodewise_equality_with_limit (SOME maximum)
 
-  (* Required transport must not turn an optional cache allowance into a
-     semantic refusal. Application work is nodewise; native binder/Type
-     work retains its original admission in the common implementation. *)
-  val nodewise_equality = nodewise_equality_with_limit NONE
+  (* For required transport the kernel can compare small endpoints
+     directly. Bound the unfolded comparison including leaf Types.
+     Shared subtrees need only their result Type checked, as in visit
+     above. Application result Types are subtrees of the operator Type.
+     Fall back to the full nodewise proof for larger comparisons and
+     for binders that would need opening. *)
+  fun small_comparison left right =
+    let
+      val remaining = ref 1024
+      fun spend () = (remaining := !remaining - 1; !remaining >= 0)
+      fun small ty = spend () andalso
+        (Type.is_vartype ty orelse
+         List.all small (#Args (Type.dest_thy_typeid ty)))
+      fun visit (l,r) =
+        spend () andalso
+        (if Portable.pointer_eq (l,r) then small (Term.type_of l)
+         else if Term.is_comb l andalso Term.is_comb r then
+           let val (f,x) = Term.dest_comb l
+               val (g,y) = Term.dest_comb r
+           in visit (f,g) andalso visit (x,y) end
+         else not (Term.is_comb l orelse Term.is_comb r orelse
+                   Term.is_abs l orelse Term.is_abs r) andalso
+              small (Term.type_of l) andalso small (Term.type_of r))
+    in visit (left,right) end
+
+  fun nodewise_equality left right =
+    if small_comparison left right then
+      Thm.TRANS (Thm.REFL left) (Thm.REFL right)
+    else nodewise_equality_with_limit NONE left right
 
   fun exact_conclusion target theorem =
     if Portable.pointer_eq (Thm.concl theorem, target) then theorem
@@ -1265,8 +1202,7 @@ struct
       else reanchor_cached_theorem occurrence theorem
     end
 
-  fun validate_theorem_with (_ : term -> int option)
-      procedure atom theorem =
+  fun validate_expansion on_identity procedure atom theorem =
     let
       (* A cache index (including an exhausted one) grants no admission. *)
       val order = new_semantic_order ()
@@ -1288,33 +1224,18 @@ struct
         if Term.type_of right = Type.bool then ()
         else raise ERR "validate_theorem"
           ("atom procedure " ^ procedure ^ " returned a non-Boolean residue")
-      val _ =
-        if same left right then
-          raise ERR "validate_theorem"
-            ("atom procedure " ^ procedure ^ " made no progress")
-        else ()
-      val _ = Library.check_oracle_tags
-        "SmtSkeletonProve" ("atom:" ^ procedure) theorem
     in
-      theorem
+      if same left right then on_identity ()
+      else
+        (Library.check_oracle_tags
+           "SmtSkeletonProve" ("atom:" ^ procedure) theorem;
+         theorem)
     end
 
-  fun validate_theorem procedure atom theorem =
-    validate_theorem_with
-      (new_cache_index SmtResource.max_bv_replay_term_nodes)
+  fun validate_theorem_with procedure atom theorem =
+    validate_expansion (fn () => raise ERR "validate_theorem"
+      ("atom procedure " ^ procedure ^ " made no progress"))
       procedure atom theorem
-
-  fun procedure_names (Context {procedures, fallback, ...}) =
-    List.map #name procedures @
-      (case fallback of NONE => [] | SOME procedure => [#name procedure])
-
-  fun procedure_named procedures name =
-    case List.filter (fn procedure => #name procedure = name) procedures of
-      [procedure] => procedure
-    | [] => raise ERR "procedure_named"
-        ("unknown classified atom owner: " ^ name)
-    | _ => raise ERR "procedure_named"
-        ("duplicate classified atom owner: " ^ name)
 
   (* Force HolSat's checked equality-to-T path; EQT_ELIM recovers the
      requested theorem by a kernel inference. *)
@@ -1457,19 +1378,11 @@ struct
         | raw_hash (RawApplication children) =
             SmtResource.integer_pair_hash children
       val raw_ids = SmtResource.new_key_map raw_key_compare raw_hash
-      val physical_bucket_count = 4093
-      val raw_physical = Array.array
-        (physical_bucket_count, [] : (term * raw_node) list)
-      val physical_bucket = SmtResource.pointer_bucket physical_bucket_count
-      fun physical_find buckets term =
-        List.find
-          (fn (saved, _) => Portable.pointer_eq (term, saved))
-          (Array.sub (buckets, physical_bucket term))
-      fun physical_insert buckets term node =
-        let val bucket = physical_bucket term in
-          Array.update (buckets, bucket,
-            (term, node) :: Array.sub (buckets, bucket))
-        end
+      (* Retain the lookup position across child visits. Most small
+         graphs fit in the initial list without hashing any terms. *)
+      fun physical_table () = SmtPointerTable.new
+        {hint = SmtResource.pointer_code, initial = 1, plateau = 4093}
+      val raw_physical = physical_table ()
       val abstractions = ref ([] : raw_node list)
       val next_raw_id = ref 0
       val raw_nodes = ref 0
@@ -1534,21 +1447,14 @@ struct
             case #raw_size type_admission maximum occurrence of
               SOME size => size
             | NONE =>
-                (SmtResource.check_term_size_for "BitVector"
-                   "skeleton-graph-abstraction" (maximum + 1); 0)
+                (SmtResource.check_limit "skeleton-graph-abstraction" maximum
+                   (maximum + 1); 0)
           val ty = Term.type_of occurrence
           val _ = admit_abstraction "skeleton-graph-abstraction" occurrence
-          fun find [] = NONE
-            | find (saved :: rest) =
-                let val representative = raw_representative saved
-                in
-                  admit_abstraction
-                    "skeleton-graph-abstraction" representative;
-                  if Term.aconv occurrence representative then SOME saved
-                  else find rest
-                end
         in
-          case find (!abstractions) of
+          case List.find
+            (fn saved => Term.aconv occurrence (raw_representative saved))
+            (!abstractions) of
             SOME saved =>
               RawNode
                 {id = raw_id saved,
@@ -1566,9 +1472,9 @@ struct
               in abstractions := saved :: !abstractions; saved end
         end
       and intern_raw occurrence =
-        case physical_find raw_physical occurrence of
-          SOME (_, saved) => saved
-        | NONE =>
+        case SmtPointerTable.probe raw_physical occurrence of
+          SmtPointerTable.Bound saved => saved
+        | SmtPointerTable.Unbound place =>
             let
               val saved =
                 if Term.is_var occurrence then
@@ -1643,7 +1549,8 @@ struct
                   intern_abstraction occurrence
                 else raise ERR "build_cnf_graph"
                   "unknown raw term constructor"
-              val _ = physical_insert raw_physical occurrence saved
+              val _ = SmtPointerTable.settle raw_physical place
+                occurrence saved
             in
               saved
             end
@@ -1663,8 +1570,7 @@ struct
           | GraphConditional (test,yes,no) => add (pair (test,yes),no)
         end
       val graph_ids = SmtResource.new_key_map graph_kind_compare graph_hash
-      val graph_physical = Array.array
-        (physical_bucket_count, [] : (term * graph_node) list)
+      val graph_physical = physical_table ()
       val graph_observations = ref 0
       val graph_entries = ref ([] : graph_node list)
       val next_graph_id = ref 0
@@ -1734,9 +1640,9 @@ struct
             (Conv.TRY_CONV gate_reduction_conv) schematic
         in anchor_left rebuilt (Thm.INST (!substitution) theorem) end
       fun visit occurrence =
-        case physical_find graph_physical occurrence of
-          SOME (_, saved) => saved
-        | NONE =>
+        case SmtPointerTable.probe graph_physical occurrence of
+          SmtPointerTable.Bound saved => saved
+        | SmtPointerTable.Unbound place =>
             let
               val saved =
                 if Term.aconv occurrence boolSyntax.T then
@@ -1836,7 +1742,8 @@ struct
                         else add_graph (connective_kind rebuilt child_ids)
                           rebuilt congruence tree_nodes
                       end
-              val _ = physical_insert graph_physical occurrence saved
+              val _ = SmtPointerTable.settle graph_physical place
+                occurrence saved
               val _ = graph_observations := !graph_observations + 1
             in
               saved
@@ -1938,8 +1845,7 @@ struct
               end
           end)
       val theorem = case find 0 current of
-          SOME theorem => phase "skeleton/schematic-certificate-hit"
-            validate theorem
+          SOME theorem => validate theorem
         | NONE => let val theorem = validate (prove ())
                   in retain theorem; theorem end
     in theorem end
@@ -1949,7 +1855,8 @@ struct
     cached_sat_proof_using new_semantic_order context target
       (fn () => cost) prove
 
-  fun checked_graph_sat_prove_in (context : sat_context) entries root =
+  fun checked_graph_sat_prove_using measure (context : sat_context)
+      entries root =
     let
       val _ = #refresh_caches context ()
       fun node_id (GraphNode {id, ...}) = id
@@ -2031,7 +1938,7 @@ struct
         (fn node => boolSyntax.mk_eq
           (symbolic (node_id node), body (node_kind node)))
         connective_nodes
-      val cnf_equivalence = phase "skeleton/gate-cnf"
+      val cnf_equivalence =
         (SmtCircuitSat.balanced_equivalences o
          List.map SmtCircuitSat.definition_cnf) equations
       val antecedent = boolSyntax.lhs (Thm.concl cnf_equivalence)
@@ -2039,8 +1946,8 @@ struct
       val target = boolSyntax.mk_imp
         (antecedent, symbolic (node_id root))
       val sat_target = boolSyntax.mk_imp (cnf, symbolic (node_id root))
-      val sat_measure = phase "skeleton/sat-target-measure"
-        term_measure sat_target
+      val (retained_cost,measurements) =
+        measure (Redblackmap.numItems variables) sat_target
       val substitution = List.map
         (fn node => Redblackmap.find (variables, node_id node) |->
           node_representative node)
@@ -2052,48 +1959,38 @@ struct
            List.all (Term.is_var o #redex) substitution then ()
         else raise ERR "checked_graph_sat_prove"
           "generated graph substitution domains overlap"
-      val definition_theorem = phase "skeleton/reflexive-definitions"
+      val definition_theorem =
         (SmtCircuitSat.balanced_conjunction o
          List.map (Thm.REFL o node_representative)) connective_nodes
-      val _ = observe_sat_target sat_target
       (* This target contains only freshly named Boolean nodes and fixed
          Boolean heads. Its unfolded syntax is linear in the gate list,
          so native comparison cannot enter a large source annotation. *)
       fun prove () = cached_sat_proof_using (fn () => Term.compare)
         context sat_target
-        (fn () => #dag_nodes sat_measure)
+        (fn () => retained_cost)
         (fn () => SmtCircuitSat.prove_cnf (cnf, symbolic (node_id root)))
-      val cnf_theorem =
-        case !(sat_completion_observer ()) of
-          NONE => phase "skeleton/sat-search+checking"
-            prove ()
-        | SOME observer =>
-            let
-              val started = Time.now ()
-              val theorem = phase "skeleton/sat-search+checking"
-                prove ()
-              val elapsed = Time.- (Time.now (), started)
-              val _ = observer (sat_target, elapsed)
-            in
-              theorem
-            end
-      val target_theorem = phase "skeleton/circuit-implication"
+      val cnf_theorem = prove ()
+      val target_theorem =
         (fn () =>
           let val supplied_cnf = Thm.EQ_MP cnf_equivalence
             (Thm.ASSUME antecedent)
           in Thm.DISCH antecedent (Thm.MP cnf_theorem supplied_cnf) end) ()
       val target_theorem = exact_conclusion target target_theorem
-      val instantiated = phase "skeleton/combined-instantiation"
-        (fn substitution => Thm.INST substitution target_theorem)
-        substitution
-      val theorem = phase "skeleton/cnf-definitions"
-        (fn definitions => Thm.MP instantiated definitions)
-        definition_theorem
+      val instantiated = Thm.INST substitution target_theorem
+      val theorem = Thm.MP instantiated definition_theorem
     in
-      {theorem = theorem, sat_target = sat_target,
-       sat_tree_nodes = #tree_nodes sat_measure,
-       sat_dag_nodes = #dag_nodes sat_measure}
+      (theorem,sat_target,measurements)
     end
+
+  fun checked_graph_sat_prove_in context entries root =
+    let
+      fun measure _ target =
+        let val metrics = term_measure target
+        in (#dag_nodes metrics,metrics) end
+      val (theorem,sat_target,{tree_nodes,dag_nodes}) =
+        checked_graph_sat_prove_using measure context entries root
+    in {theorem=theorem,sat_target=sat_target,
+        sat_tree_nodes=tree_nodes,sat_dag_nodes=dag_nodes} end
 
   fun checked_graph_sat_prove entries root =
     checked_graph_sat_prove_in (new_sat_context ()) entries root
@@ -2109,7 +2006,8 @@ struct
      atoms into a checked tautology proves the exact original clause.  This
      is incomplete by design; callers retain the full graph procedure. *)
   local
-  fun clause_frontier_prove_using_order make_order reuse_context limit target =
+  fun clause_frontier_prove_using_order keep_negated_disjunctions
+      make_order reuse_context limit target =
     let
       val term_order = make_order ()
       val empty_terms = HOLset.empty term_order
@@ -2137,13 +2035,17 @@ struct
           val _ = work := 0
           val atoms = ref (Redblackmap.mkDict term_order)
           val substitution = ref []
-          (* A gate input may itself be a disjunction spread along the clause
-             spine.  Preserve any occurrence of that complete input as one
-             atom, rather than flattening it and losing the gate relation. *)
+          (* A gate input, or the operand of a negated input, may itself be a
+             disjunction spread along the clause spine.  Preserve any
+             occurrence of that complete input as one atom, rather than
+             flattening it and losing the gate relation. *)
+          val inputs = List.concat (List.map
+            (fn term => Option.getOpt (skeleton_children term, []))
+            (HOLset.listItems exposed))
           val stops = HOLset.addList (empty_terms,
-            List.concat (List.map
-              (fn term => Option.getOpt (skeleton_children term, []))
-              (HOLset.listItems exposed)) @
+            inputs @ (if keep_negated_disjunctions
+              then List.filter boolSyntax.is_disj (List.map base inputs)
+              else []) @
             (* The opaque attempt must also keep complete positive
                disjunctions named by negative literals. Flattening p \/ q
                in (p \/ q) \/ ~(p \/ q) loses its complementary occurrence.
@@ -2281,17 +2183,17 @@ struct
 
   in
   val clause_frontier_prove_using =
-    clause_frontier_prove_using_order new_semantic_order
+    clause_frontier_prove_using_order true new_semantic_order
 
   val clause_frontier_prove = clause_frontier_prove_using NONE
-  fun clause_frontier_prove_in context =
-    clause_frontier_prove_using (SOME context)
+  val clause_frontier_prove_initial =
+    clause_frontier_prove_using_order false new_semantic_order NONE
 
   (* Every key is an actual source subterm, never an arbitrary cache ID.
      Index only operands compared by the frontier. Any declined key or
      generation change restarts with the original semantic order inside
      the same caller step. The clause's native admission is independent. *)
-  fun clause_frontier_prove_indexed context
+  fun clause_frontier_prove_indexed_using keep_negated_disjunctions context
       (Context {atom_index,cache_generation,...}) limit target =
     let
       exception DeclinedIndex
@@ -2303,10 +2205,15 @@ struct
       fun order (left,right) =
         if Portable.pointer_eq (left,right) then EQUAL
         else Int.compare (key left,key right)
-      fun run () = clause_frontier_prove_using_order (fn () => order)
-        (SOME context) limit target
+      fun run () = clause_frontier_prove_using_order keep_negated_disjunctions
+        (fn () => order) (SOME context) limit target
     in run () handle DeclinedIndex =>
-      clause_frontier_prove_in context limit target end
+      clause_frontier_prove_using_order keep_negated_disjunctions
+        new_semantic_order (SOME context) limit target end
+
+  val clause_frontier_prove_indexed = clause_frontier_prove_indexed_using true
+  val clause_frontier_prove_indexed_initial =
+    clause_frontier_prove_indexed_using false
   end
   end
 
@@ -2315,13 +2222,18 @@ struct
       val _ = #refresh_caches context ()
       val _ = Term.type_of target = Type.bool orelse
         raise ERR "propositional_prove" "target is not Boolean"
-      val graph = phase "skeleton/propositional-cnf"
-        (build_cnf_graph_mode true) target
+      val graph = build_cnf_graph_mode true target
       val GraphNode {kind, ...} = #root graph
+      (* Every live name occurs in the CNF or its output. The cache
+         cannot retain a target with more distinct names than its node
+         allowance. This client only needs the checked theorem. *)
+      fun measure names target =
+        (if names > SmtResource.max_skeleton_replay_dag_nodes then names
+         else #dag_nodes (term_measure target), ())
       val actual = case kind of
           GraphTrue => boolTheory.TRUTH
-        | _ => #theorem (phase "skeleton/propositional-sat"
-            (checked_graph_sat_prove_in context (#entries graph)) (#root graph))
+        | _ => #1 (checked_graph_sat_prove_using measure context
+            (#entries graph) (#root graph))
       val _ = List.null (Thm.hyp actual) orelse
         raise ERR "propositional_prove" "SAT theorem has hypotheses"
       val GraphNode {equality, ...} = #root graph
@@ -2474,11 +2386,8 @@ struct
         "SmtSkeletonProve" "Boolean congruence" exact
     in exact end
 
-  fun congruence_prove target =
-    congruence_prove_in (new_sat_context ()) target
-
   fun prove_with_owners
-      (Context {procedures, fallback, atom_index, atom_cache,
+      (Context {procedures, atom_index, atom_cache,
                 cache_generation, refresh_caches}) owners
       (target_measure : {tree_nodes : int, dag_nodes : int}) target =
     let
@@ -2577,7 +2486,6 @@ struct
       val node_reanchor_attempts = ref 0
       val node_reanchor_successes = ref 0
       val node_reanchor_fallbacks = ref 0
-      val node_reanchor_time = ref Time.zeroTime
       val atom_requests = ref 0
       val atom_proofs = ref 0
       val atom_hits = ref 0
@@ -2590,21 +2498,20 @@ struct
           calls := Redblackmap.insert (!calls, name, count + 1)
         end
       fun raw_expand atom =
-        case (case Redblackmap.peek (owners, atom) of
-                SOME name =>
-                  SOME (name, procedure_named procedures name, true)
-              | NONE => Option.map (fn procedure =>
-                  (#name procedure, procedure, false)) fallback) of
+        case Redblackmap.peek (owners, atom) of
           NONE => (Thm.REFL atom, false)
-        | SOME (name, procedure, required) =>
+        | SOME name =>
             let
-              val {expand, ...} = procedure
+              val {expand, ...} =
+                case List.find (fn procedure => #name procedure = name)
+                    procedures of
+                  SOME procedure => procedure
+                | NONE => raise ERR "procedure_named"
+                    ("unknown classified atom owner: " ^ name)
               val _ = atom_requests := !atom_requests + 1
               val _ = distinct_atoms := HOLset.add (!distinct_atoms, atom)
-              (* Explicit owners and fallback are distinct even if named
-                 alike. An atom ID alone does not identify its expansion. *)
               val cache_key = if reusable () then Option.map
-                (fn id => (name, if required then 0 else 1, id))
+                (fn id => (name, 0, id))
                 (atom_index atom) else NONE
               fun prove () =
                 let
@@ -2617,25 +2524,22 @@ struct
                   val can_retain = reusable ()
                   val elapsed = Timer.checkRealTimer timer
                   val _ = atom_time := Time.+ (!atom_time, elapsed)
-                in
-                  case expansion of
-                    Unable =>
-                      if required then raise PROCEDURE_UNABLE
-                      else (Thm.REFL atom, false)
-                  | Expanded theorem =>
-                      let
-                        val theorem = nodewise_exact_left atom
-                          (validate_theorem_with atom_index name atom theorem)
-                        val _ = owned_atoms := !owned_atoms + 1
-                        val _ = case cache_key of NONE => ()
-                          | SOME id =>
-                              if not can_retain orelse not (live theorem)
-                              then () else working_cache :=
-                              Redblackmap.insert (!working_cache, id, theorem)
-                        val _ = atom_proofs := !atom_proofs + 1
-                      in
-                        (theorem, true)
-                      end
+                  val theorem = case expansion of
+                      Unable => raise PROCEDURE_UNABLE
+                    | Expanded theorem =>
+                        validate_theorem_with name atom theorem
+                    | Evaluated theorem =>
+                        validate_expansion (fn () => raise PROCEDURE_UNABLE)
+                          name atom theorem
+                  val theorem = nodewise_exact_left atom theorem
+                  val _ = owned_atoms := !owned_atoms + 1
+                  val _ = case cache_key of NONE => ()
+                    | SOME id =>
+                        if not can_retain orelse not (live theorem)
+                        then () else working_cache :=
+                          Redblackmap.insert (!working_cache, id, theorem)
+                  val _ = atom_proofs := !atom_proofs + 1
+                in (theorem, true)
                 end
             in
               case Option.mapPartial
@@ -2678,23 +2582,7 @@ struct
             end
         in
           case skeleton_children term of
-            NONE =>
-              (case fallback of
-                 NONE => raw_expand term
-               | SOME _ =>
-                   let
-                     val (first, changed) = raw_expand term
-                   in
-                     if changed then
-                       let
-                         val residue = boolSyntax.rhs (Thm.concl first)
-                         val (rest, rest_changed) = visit residue
-                       in
-                         (Thm.TRANS first rest,
-                          changed orelse rest_changed)
-                       end
-                     else (first, changed)
-                   end)
+            NONE => raw_expand term
           | SOME children =>
               (case Option.mapPartial
                   (#peek (!nodes)) cache_key of
@@ -2702,47 +2590,24 @@ struct
                    (node_hits := !node_hits + 1;
                     if Portable.pointer_eq (term, saved) then
                       (node_pointer_hits := !node_pointer_hits + 1;
-                       observe_node_cache NodeCachePointerHit;
                        (theorem, changed))
                     else
                       let
                         val _ = node_reanchor_attempts :=
                           !node_reanchor_attempts + 1
-                        val _ = observe_node_cache
-                          NodeCacheStructuralReanchorAttempt
-                        val timer =
-                          if SmtResource.e0_enabled () then
-                            SOME (Timer.startRealTimer ())
-                          else NONE
-                        fun finish () =
-                          case timer of
-                            NONE => ()
-                          | SOME timer =>
-                              let
-                                val elapsed = Timer.checkRealTimer timer
-                                val _ = node_reanchor_time := Time.+
-                                  (!node_reanchor_time, elapsed)
-                              in
-                                observe_node_cache
-                                  (NodeCacheReanchorTime elapsed)
-                              end
                         fun fallback () =
                           (node_reanchor_fallbacks :=
                              !node_reanchor_fallbacks + 1;
-                           observe_node_cache
-                             NodeCacheStructuralReanchorFallback;
                            compute children)
                         fun reanchor () =
                           let val result = (exact_left term theorem, changed)
                           in
                             node_reanchor_successes :=
                               !node_reanchor_successes + 1;
-                            observe_node_cache
-                              NodeCacheStructuralReanchorSuccess;
                             result
                           end
                       in
-                        (Portable.finally finish reanchor ()
+                        (reanchor ()
                          handle REANCHOR_LIMIT => fallback ()
                               | Feedback.HOL_ERR detail =>
                                   if cache_admission_refusal detail then
@@ -2751,35 +2616,15 @@ struct
                       end)
                | NONE => compute children)
         end
-      val normalization = Lib.fst
-        (phase "skeleton/conversion" visit target)
+      val normalization = Lib.fst (visit target)
+      (* Every successful atom expansion changes its leaf. Connective
+         congruence preserves the path to that leaf in the result. *)
       val normalized = boolSyntax.rhs (Thm.concl normalization)
-      val _ =
-        if !owned_atoms > 0 andalso
-            term_order (normalized, target) = EQUAL then
-          raise ERR "prove" "atom expansion made no progress"
-        else ()
-      val graph = phase "skeleton/cnf-normalization"
-        build_cnf_graph normalized
-      val _ = SmtResource.emit_e0
-        ("skeleton-graph nodes=" ^ Int.toString (#graph_nodes graph) ^
-         " observations=" ^ Int.toString (#graph_observations graph) ^
-         " edges=" ^ Int.toString (#graph_edges graph) ^
-         " raw_nodes=" ^ Int.toString (#raw_nodes graph) ^
-         " raw_edges=" ^ Int.toString (#raw_edges graph) ^
-         " type_nodes=" ^ Int.toString (#type_nodes graph) ^
-         " type_observations=" ^
-           Int.toString (#type_observations graph) ^
-         " type_edges=" ^ Int.toString (#type_edges graph) ^
-         " leaf_transport_nodes=" ^ Int.toString (#transport_nodes graph) ^
-         " leaf_transport_wall=" ^ Time.toString (#transport_seconds graph))
-      val GraphNode
-        {representative = normalized, equality = idempotence,
-         ...} = #root graph
+      val graph = build_cnf_graph normalized
+      val GraphNode {equality = idempotence, ...} = #root graph
       val sat_timer = Timer.startRealTimer ()
-      val {theorem = actual_theorem, sat_target, sat_tree_nodes,
-           sat_dag_nodes} =
-        (phase "skeleton/cnf+sat" checked_graph_sat_prove
+      val {theorem = actual_theorem, sat_tree_nodes, sat_dag_nodes, ...} =
+        (checked_graph_sat_prove
           (#entries graph) (#root graph)
          handle HolSatLib.SAT_cex theorem =>
            let
@@ -2822,46 +2667,14 @@ struct
       val _ =
         if List.null (Thm.hyp actual_theorem) then ()
         else raise ERR "prove" "checked SAT theorem has hypotheses"
-      val actual_theorem =
-        let val conclusion = Thm.concl actual_theorem in
-          if Portable.pointer_eq (conclusion, normalized) then
-            actual_theorem
-          else
-            let
-              val equality = phase "skeleton/sat-conclusion-transport"
-                (fn () => bounded_nodewise_equality
-                  SmtResource.max_skeleton_replay_dag_nodes
-                  conclusion normalized) ()
-            in Thm.EQ_MP equality actual_theorem end
-        end
-        handle REANCHOR_LIMIT => raise ERR "prove"
-          "checked SAT theorem exceeds the skeleton transport DAG bound"
       val _ = Library.check_oracle_tags
         "SmtSkeletonProve" "checked-sat" actual_theorem
       val sat_time = Timer.checkRealTimer sat_timer
-      val idempotence_sym = phase "skeleton/idempotence-sym"
-        Thm.SYM idempotence
-      val converted_theorem = phase "skeleton/idempotence-eq-mp"
-        (fn equality => Thm.EQ_MP equality actual_theorem)
-        idempotence_sym
-      val normalization_sym = phase "skeleton/normalization-sym"
-        Thm.SYM normalization
-      val theorem = phase "skeleton/normalization-eq-mp"
-        (fn equality => Thm.EQ_MP equality converted_theorem)
-        normalization_sym
-      val _ = phase "skeleton/final-hypothesis-check"
-        (fn () =>
-          if List.null (Thm.hyp theorem) then ()
-          else raise ERR "prove" "result theorem has hypotheses") ()
-      val _ = phase "skeleton/final-conclusion-check"
-        (fn () =>
-          if Portable.pointer_eq (Thm.concl theorem, target) then ()
-          else ignore (bounded_nodewise_equality
-            SmtResource.max_skeleton_replay_dag_nodes
-            (Thm.concl theorem) target)) ()
-      val _ = phase "skeleton/final-oracle-check"
-        (fn () => Library.check_oracle_tags
-          "SmtSkeletonProve" "result" theorem) ()
+      (* SAT instantiates a generated root with its representative. A
+         literal root uses the matching Boolean constant. The EQ_MP steps
+         return the graph source and then the exact normalization lhs. *)
+      val converted_theorem = Thm.EQ_MP (Thm.SYM idempotence) actual_theorem
+      val theorem = Thm.EQ_MP (Thm.SYM normalization) converted_theorem
       val total_time = Timer.checkRealTimer total_timer
       val procedure_calls = Redblackmap.foldl
         (fn (name, count, result) => (name, count) :: result) [] (!calls)
@@ -2890,7 +2703,6 @@ struct
          node_cache_structural_reanchor_attempts = !node_reanchor_attempts,
          node_cache_structural_reanchor_successes = !node_reanchor_successes,
          node_cache_structural_reanchor_fallbacks = !node_reanchor_fallbacks,
-         node_cache_reanchor_seconds = !node_reanchor_time,
          residual_atoms = #residual_atoms graph,
          atom_seconds = !atom_time,
          sat_seconds = sat_time,

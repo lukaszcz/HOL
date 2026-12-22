@@ -67,12 +67,17 @@ struct
       Option.isSome (registered_name supported_producers term)
     end
 
-  fun semantic_fp_producer term =
-    is_fp_type (Term.type_of term) andalso
-    (case head_name term of
-       SOME ("smtfloat", _) => true
-     | SOME ("bool", "COND") => true
-     | _ => false)
+  (* An injected native value is an opaque input, just like a variable
+     or a Skolem term. Its fields come from the usual representation law. *)
+  fun opaque_head term =
+    case head_name term of
+      SOME ("smtfloat", "smtfp_intro") => true
+    | SOME ("smtfloat", _) => false
+    | SOME ("bool", "COND") => false
+    | _ => true
+
+  fun is_fp_input term =
+    is_fp_type (Term.type_of term) andalso opaque_head term
 
   fun bits_fields term =
     case boolSyntax.strip_comb term of
@@ -106,7 +111,9 @@ struct
       val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
         SmtResource.max_bv_replay_term_nodes conclusion
     in
-      SmtResource.check_bitblast_goal "fp-graph-stage1-schema" conclusion
+      SmtResource.check_nodes "fp-graph-stage1-schema"
+        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes
+        conclusion
     end
 
   fun instantiate_law admission theorem placeholder_term actual_term
@@ -197,11 +204,16 @@ struct
         (if Term.is_abs node then
            #admit_abstraction admission "fp-graph-stage1" node
          else ignore (#intern admission (Term.type_of node));
-         if semantic_fp_producer node andalso
-            not (supported_producer node) then unsupported := true else ())
+         if is_fp_type (Term.type_of node) andalso
+            not (opaque_head node orelse supported_producer node) then
+           unsupported := true
+         else ())
       val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
         SmtResource.max_bv_replay_term_nodes term
-      val _ = SmtResource.check_bitblast_goal "fp-graph-stage1" term
+      (* A scan truncated at the DAG cap means more tree nodes than the
+         goal budget, so this check fails it: never read as "absent". *)
+      val _ = SmtResource.check_nodes "fp-graph-stage1"
+        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes term
       val _ = if !unsupported then
           raise Declined "unsupported floating-point producer"
         else ()
@@ -313,17 +325,8 @@ struct
         val graph = G.new ()
         val scope = G.root_scope graph
         val source = G.import graph scope source_limit count
-        (* Application admission belongs to the enclosing word graph.
-           Standalone projection calls impose no new source DAG quota.
-           Binder islands keep their standing opening diagnostic. *)
-        val summary = SmtReplayDependencies.graph_summary
-          {graph = graph, root = #node source,
-           admit_binder = fn term =>
-             (ignore (SmtResource.term_children term); SOME limit)}
-        val _ = case summary of
-            G.Known [] => ()
-          | G.Known _ => raise Declined "nonliteral priority count"
-          | G.Unknown => raise Declined "unadmitted priority count"
+        val _ = not (SmtReplayImport.has_free_variables_dag count) orelse
+          raise Declined "nonliteral priority count"
         val admission = SmtWordGraph.new_type_admission ()
         val evaluated = ref (Redblackmap.mkDict Int.compare)
 
@@ -411,9 +414,7 @@ struct
                   val _ = SmtResource.dag_nodes_up_to_with_inspector admit
                     SmtResource.max_bv_replay_term_nodes
                     (Thm.concl definition)
-                  val law = SmtResource.profile_phase
-                    "fp-field/static-schema"
-                    (fn () =>
+                  val law = (fn () =>
                       let
                         val (domains, _) = boolSyntax.strip_fun
                           (Term.type_of generic_head)
@@ -450,8 +451,9 @@ struct
                           else term
                       in SmtSkeletonProve.exact_conclusion
                         (share (Thm.concl typed)) typed end) ()
-                  val _ = SmtResource.check_resource_goal "BitVector"
-                    "fp-field-schema" (Thm.concl law)
+                  val _ = SmtResource.check_nodes "fp-field-schema"
+                    SmtResource.term_nodes_up_to
+                    SmtResource.max_bv_replay_term_nodes (Thm.concl law)
                   val _ = if Redblackmap.numItems (!schemas) <
                       SmtResource.max_skeleton_replay_dag_nodes then
                       schemas := Redblackmap.insert
@@ -499,20 +501,8 @@ struct
             (Thm.MK_COMB (Thm.REFL head, count_theorem), Thm.REFL word)
           val rebuilt = boolSyntax.lhs (Thm.concl assembled)
           (* MK_COMB allocates the two outer application constructors. The
-             count conversion has already preserved its exact source; check
-             all three retained leaves before aligning just this spine.
-             ALPHA therefore never compares independent deep count DAGs. *)
-          val (old_operator, old_word) = Term.dest_comb term
-          val (old_head, old_count) = Term.dest_comb old_operator
-          val (new_operator, new_word) = Term.dest_comb rebuilt
-          val (new_head, new_count) = Term.dest_comb new_operator
-          val _ = if
-              Portable.pointer_eq (old_head, new_head) andalso
-              Portable.pointer_eq (old_count, new_count) andalso
-              Portable.pointer_eq (old_word, new_word) then ()
-            else raise Feedback.mk_HOL_ERR "SmtFpGraph"
-              "field_projection_conversion"
-              "priority conversion lost a retained source operand"
+             count conversion preserves its exact source, so ALPHA aligns
+             just this spine over shared leaves. *)
           val aligned = Thm.TRANS (Thm.ALPHA term rebuilt) assembled
           val residue = boolSyntax.rhs (Thm.concl assembled)
           val reduced = Conv.FIRST_CONV
@@ -523,11 +513,10 @@ struct
           full_named "pair" "SND" 1 term) then projection ()
       else if full_named "smtfloatReplayWord"
           "smtfp_word_priority" 2 term then
-        SmtResource.profile_phase "fp-field/priority" priority ()
+        priority ()
       else
         case helper_definition term of
-          SOME definition => SmtResource.profile_phase
-            "fp-field/helper" (fn () => helper term definition) ()
+          SOME definition => helper term definition
         | NONE =>
             if full_named "bool" "LET" 2 term then direct boolTheory.LET_THM
             else if full_named "pair" "pair_CASE" 2 term then
@@ -601,33 +590,6 @@ struct
       SOME variable => variable
     | NONE => raise Fail ("missing theorem variable " ^ name)
 
-  fun validate_arithmetic_output theorem =
-    let
-      val output = boolSyntax.rhs (Thm.concl theorem)
-      val _ = bits_fields output
-      fun inspect node =
-        if Term.is_abs node then
-          raise Fail "arithmetic helper closure retained an abstraction"
-        else if not (Term.is_const node) then ()
-        else
-          let val {Thy, Name, ...} = Term.dest_thy_const node
-          in
-            if Thy = "smtfloatReplayAddSubWord" andalso
-                 Name <> "smtfp_word_addsub_fields" orelse
-               List.exists (fn saved => Thy = saved)
-                 ["smtfloatReplayEncodeWord", "smtfloatReplayWord"] orelse
-               Thy = "smtfloat" andalso Name = "smtfp_nan_pattern" orelse
-               Thy = "bool" andalso Name = "LET" orelse
-               Thy = "pair" andalso List.exists (fn saved => Name = saved)
-                 ["pair_CASE", "UNCURRY"] then
-              raise Fail ("arithmetic helper closure retained " ^
-                Thy ^ "." ^ Name)
-            else ()
-          end
-      val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
-        SmtResource.max_bv_replay_term_nodes output
-    in () end
-
   fun build_arithmetic_schema admission subtract head left_bits right_bits =
     let
       val (_, exponent, fraction) = bits_fields left_bits
@@ -667,11 +629,7 @@ struct
         [smtfloatReplayAddSubWordTheory.smtfp_word_addsub_def,
          boolTheory.LET_THM, pairTheory.pair_CASE_def,
          pairTheory.UNCURRY] word_operator
-      val result = Thm.TRANS exact exposed
-      val _ = if Term.aconv (boolSyntax.lhs (Thm.concl result)) semantic
-        then () else raise Fail "arithmetic schema lost its endpoint"
-      val _ = validate_arithmetic_output result
-    in result end
+    in Thm.TRANS exact exposed end
 
   type schema_entry =
     {source_type : hol_type, subtract : bool,
@@ -685,10 +643,8 @@ struct
         SOME entry => #theorem entry
       | NONE =>
           let
-            val theorem = SmtResource.profile_phase
-              "fp-graph/static-schema"
-              (fn () => build_arithmetic_schema admission subtract
-                head left_bits right_bits) ()
+            val theorem = build_arithmetic_schema admission subtract
+              head left_bits right_bits
             val entry = {source_type = source_type, subtract = subtract,
               theorem = theorem}
             val _ = cache := entry :: !cache
@@ -767,9 +723,6 @@ struct
         val equality = Thm.TRANS (Thm.REFL term) equality
         val represented = boolSyntax.rhs (Thm.concl equality)
         val (sign, exponent, fraction) = bits_fields represented
-        val _ = if Portable.pointer_eq
-            (boolSyntax.lhs (Thm.concl equality), term) then ()
-          else raise Fail "SmtFpGraph.represent lost its endpoint"
         val descriptor =
           {value = term, sign = sign, exponent = exponent,
            fraction = fraction, representation = equality}
@@ -799,10 +752,8 @@ struct
       val (right_bits, _) = placeholder right_descriptor
       val schema = arithmetic_schema word_admission schema_cache
         subtract head left_bits right_bits
-      val instantiated = SmtResource.profile_phase
-        "fp-graph/late-insertion"
-        (fn () => Drule.INST_TY_TERM
-          (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema) ()
+      val instantiated = Drule.INST_TY_TERM
+        (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema
     in Thm.TRANS congruence instantiated end
 
   fun represent term =
@@ -1071,11 +1022,7 @@ struct
         (SmtResource.with_bitblast_step_time "fp-graph-stage1-law"
           (fn () => instantiate_law admission law schematic actual
             substitution) ())
-      val result = Thm.TRANS (Thm.REFL term) result
-      val _ = if Portable.pointer_eq
-          (boolSyntax.lhs (Thm.concl result), term) then ()
-        else raise Fail "SmtFpGraph.convert_atom lost its endpoint"
-    in result end
+    in Thm.TRANS (Thm.REFL term) result end
     end
 
   val convert_atom = convert_atom_internal

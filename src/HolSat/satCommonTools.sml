@@ -41,6 +41,47 @@ fun dest_disjunction tm =
           if same_const disjunction head then SOME (left,right) else NONE
       | NONE => NONE
 
+fun dest_negation tm =
+    if is_comb tm then
+      let val (operator,atom) = dest_comb tm
+      in if same_const negation operator then SOME atom else NONE end
+    else NONE
+
+(* Number atoms on first encounter, in the caller's traversal order.
+   Partition variables by name to keep the search trees small on large
+   CNFs. Every bucket compares the full terms, including types. Compound
+   atoms share one tree so alpha-equivalent terms always compare there.
+   The table and counter belong to just one counting or numbering pass. *)
+fun atom_numbering estimate remember =
+    let
+      (* The writer knows the atom count. Keep the table proportional to
+         it, just like the reverse map, instead of filling a fixed number
+         of trees with increasingly long paths. *)
+      val size = Int.max (1,estimate)
+      val buckets = Array.array (size, RBM.mkDict Term.compare)
+      val count = ref 0
+      fun bucket atom =
+          if not (is_var atom) then 0
+          else
+            let val hash = CharVector.foldl
+                  (fn (c,h) => 0w33 * h + Word.fromInt (Char.ord c))
+                  0w0 (#1 (dest_var atom))
+            in Word.toInt (Word.mod (hash, Word.fromInt size)) end
+      fun number atom =
+          let val i = bucket atom
+              val atoms = Array.sub (buckets,i)
+          in case RBM.peek (atoms,atom) of
+                 SOME n => n
+               | NONE =>
+                   let val n = !count + 1 in
+                     remember (n,atom);
+                     Array.update (buckets,i,RBM.insert (atoms,atom,n));
+                     count := n;
+                     n
+                   end
+          end
+    in (number,fn () => !count) end
+
 (* A bounded pointer set for depth-first visits to shared terms. *)
 fun recent_terms () =
     let

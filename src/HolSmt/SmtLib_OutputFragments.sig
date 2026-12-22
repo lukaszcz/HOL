@@ -7,17 +7,6 @@ sig
   val concat : doc list -> doc
   val join : string -> doc list -> doc
 
-  (* Structured references are distinct from opaque text. Free reference
-     sets are cached immutably; text is never reparsed for identifiers.
-     A let's value uses the incoming environment, while its name binds only
-     in its body. References remaining free may belong to a parent region. *)
-  val reference : string -> doc
-  val mentions_reference : doc * string -> bool
-  (* Count and visit the cached free references, each exactly once. *)
-  val reference_count : doc -> int
-  val fold_references : (string * 'a -> 'a) -> 'a -> doc -> 'a
-  val let_binding : string * doc * doc -> doc
-
   (* Render the concatenated bytes to a sink, in order. Chunk boundaries
      are unspecified. Sink exceptions propagate unchanged. The traversal
      uses an explicit stack, including for deeply nested concatenations;

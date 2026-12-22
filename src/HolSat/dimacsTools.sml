@@ -76,6 +76,12 @@ fun rbmcomp (t0,t1) =
    sat_var_map
 *)
 
+fun set_sat_var sva (c,s) =
+    Array.update (sva,c,s)
+    handle Subscript =>
+      failwith ("lookup_sat_varError: " ^ term_to_string s ^ "::" ^
+                Int.toString c ^ "\n")
+
 fun lookup_sat_var svm sva s =
  let val (c,svm1) = svm
      val respeek = SVM.peek(svm1,s)
@@ -85,10 +91,7 @@ fun lookup_sat_var svm sva s =
      | NONE      =>
        let val svm2 = SVM.insert(svm1,s,(s,c))
            val svm' = (c+1,svm2)
-           val _    = Array.update(sva,c,s)
-                      handle Subscript =>
-                        (failwith ("lookup_sat_varError: " ^ term_to_string s ^
-                                   "::" ^ Int.toString c ^ "\n"))
+           val _    = set_sat_var sva (c,s)
        in (c,svm')
        end
  end;
@@ -261,7 +264,7 @@ val tmp_name = ThreadCell.new (fn () => "undefined");
 *)
 
 local
-fun fold_numbered_clause sva collect clause initial svm =
+fun fold_numbered_clause lookup collect clause initial svm =
     let
       fun walk literal pending numbered svm =
           if is_comb literal then
@@ -279,8 +282,8 @@ fun fold_numbered_clause sva collect clause initial svm =
           else add false literal pending numbered svm
       and add negative atom pending numbered svm =
           let
-            val (number,svm') = number_atom svm sva negative atom
-            val numbered' = collect (number,numbered)
+            val (n,svm') = lookup svm negative atom
+            val numbered' = collect (n,numbered)
           in
             case pending of
                 [] => (numbered',svm')
@@ -292,7 +295,8 @@ fun fold_numbered_clause sva collect clause initial svm =
        walk clause [] initial svm end
 
 fun number_clause sva clause svm =
-    fold_numbered_clause sva (op ::) clause [] svm
+    fold_numbered_clause (fn m => number_atom m sva) (op ::)
+      clause [] svm
 
 fun fold_clauses count clause_at step initial =
     let fun loop i state =
@@ -316,23 +320,22 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
       val cnfname = case fname of SOME path => path | NONE => tmp ^ ".cnf"
       fun write_file () =
           let
-            (* Cache the trailing space with the spelling so each cached
-               occurrence takes one slot in the output buffer. *)
+            (* Cache both signs with the trailing space. Consecutive gates
+               tend to use nearby variables, even far into a large CNF.
+               A collision replaces the spelling, never the number. *)
             val capacity = Int.min (Array.length sva,4096)
-            val spellings = Array.array (capacity,NONE)
-            fun prepend (literal as (negative,number)) parts =
-                if number >= capacity then
-                  " " :: LiteralToString literal :: parts
-                else
-                  let val (pos,neg) =
-                        case Array.sub (spellings,number) of
-                            SOME pair => pair
-                          | NONE =>
-                              let val pos = Int.toString number ^ " "
-                                  val pair = (pos,"-" ^ pos)
-                              in Array.update (spellings,number,SOME pair);
-                                 pair end
-                  in (if negative then neg else pos) :: parts end
+            val spellings = Array.array (capacity,(~1,"",""))
+            fun spelling (negative,number) =
+                let val slot = number mod capacity
+                    val (saved,pos,neg) = Array.sub (spellings,slot)
+                in
+                  if saved = number then (if negative then neg else pos)
+                  else
+                    let val pos = Int.toString number ^ " "
+                        val neg = "-" ^ pos
+                    in Array.update (spellings,slot,(number,pos,neg));
+                       if negative then neg else pos end
+                end
             val outstr = TextIO.openOut cnfname
             fun out s = TextIO.output (outstr,s)
             fun flush parts = out (String.concat (List.rev parts))
@@ -343,7 +346,7 @@ fun write_dimacs fname clause_count var_count sva write_clauses =
                 if count = chunk_size then (flush parts; ([],0))
                 else (parts,count)
             fun add_literal (literal,(parts,count)) =
-                emit (prepend literal parts) (count+1)
+                emit (spelling literal :: parts) (count+1)
             fun add_clause (literals,buffer) =
                 let val (parts,count) =
                       List.foldl add_literal buffer literals
@@ -400,14 +403,37 @@ fun termToDimacsFile fname clause_count var_count clauses =
     term_to_dimacs_file fname clause_count var_count (Array.length clauses)
       (fn i => Array.sub (clauses,i))
 
-(* Explicit certificates use the solver's numbering without a CNF file. *)
+(* Signed models and certificate replay need only the reverse map.
+   Use the same literal walk as the public two-way DIMACS interface. *)
+local
+fun reverse_numbering var_count =
+    let
+      val sva = Array.array (var_count+1,T)
+      val (number,_) = atom_numbering var_count (set_sat_var sva)
+      fun lookup () negative atom = ((negative,number atom),())
+    in (sva,fold_numbered_clause lookup) end
+in
 fun number_dimacs_clauses var_count clauses =
     let
-      val (svm,sva) = numbering var_count
-      fun number ((clause,_),svm) =
-          #2 (fold_numbered_clause sva (fn _ => ()) clause () svm)
-      val _ = Array.foldl number svm clauses
-    in sva end
+      val (sva,fold) = reverse_numbering var_count
+      fun number (clause,_) = ignore (fold (fn _ => ()) clause () ())
+    in Array.app number clauses; sva end
+
+fun write_dimacs_clauses var_count clauses =
+    let
+      val (sva,fold) = reverse_numbering var_count
+      fun stream add_clause buffer =
+          let fun add ((clause,_),pending) =
+                add_clause (#1 (fold (op ::) clause [] ()),pending)
+          in ((),Array.foldl add buffer clauses) end
+    in
+      if var_count = 0 then ("","",sva)
+      else
+        let val (tmp,cnf,(),_) =
+              write_dimacs NONE (Array.length clauses) var_count sva stream
+        in (tmp,cnf,sva) end
+    end
+end
 
 (*Write out DIMACS file and build svm and sva*)
 fun generateDimacs vc t clauseth nr =
@@ -479,9 +505,9 @@ fun insert_dimacs_var (c,svm) sva v i =
                 failwith ("update_mapsError: " ^ term_to_string v ^ "::" ^
                           int_to_string i ^ "\n")
     in (next,svm') end
-fun get_int_clause remember sva state get src =
+fun get_int_clause remember sva state next src =
     let fun loop src (acc,state) =
-            case getInt get src of
+            case next src of
                 SOME(i, src) => if i = 0 then SOME((acc,state), src)
                                 else
                                     let val ai = Int.abs i
@@ -501,14 +527,16 @@ fun count_int_clause sva count =
     get_int_clause (fn sva => fn v => fn i => fn count =>
       (Array.update (sva,i,v); count+1)) sva count
 
+fun map_int_clause sva svm =
+    get_int_clause (fn sva => fn v => fn i => fn svm =>
+      insert_dimacs_var svm sva v i) sva svm
+
 in
 
 fun update_maps svm sva s i =
     if is_T (Array.sub (sva,i)) then insert_dimacs_var svm sva s i else svm
 
-fun getIntClause sva svm =
-    get_int_clause (fn sva => fn v => fn i => fn svm =>
-      insert_dimacs_var svm sva v i) sva svm
+fun getIntClause sva svm get = map_int_clause sva svm (getInt get)
 
 (* This implementation is inspired by (and hopefully faithful to)
 ** dimacsToTerm.
@@ -527,7 +555,7 @@ fun get_terms read_clause build sva state get src =
          | NONE          => NONE
     end;
 
-fun read_terms read_clause state get src =
+fun read_terms read_clause state get next src =
     case stripPreamble get src of
         SOME (src,var_count) =>
                   let val sva = Array.array(var_count+1,T) (* sat_var_arr *)
@@ -550,20 +578,57 @@ fun read_terms read_clause state get src =
                               else cached
                             end
                   in get_terms read_clause (build_clause literal)
-                       sva state get src
+                       sva state next src
                   end
       | NONE     => NONE
 
-fun read_dimacs scan filename =
+(* Use immutable positions so Int.scan can retry at the original byte.
+   Advance the owning stream too, so it can release earlier blocks. *)
+fun file_char ins (block,i,rest) =
+    if i < String.size block then SOME (String.sub (block,i),(block,i+1,rest))
+    else let val (block,rest) = TextIO.StreamIO.input rest in
+           TextIO.setInstream (ins,rest);
+           if String.size block = 0 then NONE else file_char ins (block,0,rest)
+         end
+
+(* Common DIMACS integers fit in one block. Leave split, nonstandard
+   and longer spellings to the ordinary scanner. Nine decimal digits
+   fit even in a 31-bit Int. *)
+fun file_integer get (src as (block,start,rest)) =
+    let
+      val limit = String.size block
+      fun slow () = getInt get src
+      fun digits negative first i n =
+          if i = limit then slow ()
+          else
+            let val c = String.sub (block,i) in
+              if Char.isDigit c then
+                if i-first = 9 then slow ()
+                else digits negative first (i+1)
+                  (10*n + (Char.ord c - Char.ord #"0"))
+              else if i = first then slow ()
+              else SOME (if negative then ~n else n,(block,i,rest))
+            end
+      fun skip i =
+          if i = limit then slow ()
+          else case String.sub (block,i) of
+              #"-" => digits true (i+1) (i+1) 0
+            | c => if Char.isSpace c then skip (i+1)
+                   else digits false i i 0
+    in skip start end
+
+fun read_dimacs read_clause state filename =
  let val fullfilename = Path.mkAbsolute{path = filename,
                                         relativeTo = FileSys.getDir()}
      val ins          = TextIO.openIn fullfilename
+     val get          = file_char ins
  in  with_cleanup (fn () => TextIO.closeIn ins)
        (fn () =>
-         case TextIO.scanStream scan ins of
-             SOME (last::earlier,state,sva) =>
+         case read_terms read_clause state get (file_integer get)
+                ("",0,TextIO.getInstream ins) of
+             SOME ((last::earlier,state,sva),_) =>
                (List.foldl mk_conj last earlier,state,sva)
-           | SOME ([],state,sva) => (list_mk_conj [],state,sva)
+           | SOME (([],state,sva),_) => (list_mk_conj [],state,sva)
            | NONE => raise readDimacsError) ()
  end;
 
@@ -571,11 +636,11 @@ in
 fun getTerms sva = get_terms getIntClause (buildMappedClause sva) sva
 
 fun readTerms get src =
-    read_terms getIntClause (0,SVM.mkDict rbmcomp) get src
+    read_terms map_int_clause (0,SVM.mkDict rbmcomp) get (getInt get) src
 
-val genReadDimacs = read_dimacs readTerms
+val genReadDimacs = read_dimacs map_int_clause (0,SVM.mkDict rbmcomp)
 
-val readDimacsWithCount = read_dimacs (read_terms count_int_clause 0)
+val readDimacsWithCount = read_dimacs count_int_clause 0
 
 fun readDimacs filename = #1 (readDimacsWithCount filename)
 end

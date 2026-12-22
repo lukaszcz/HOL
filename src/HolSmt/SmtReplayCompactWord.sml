@@ -112,109 +112,32 @@ fun bounded_source source =
 
 fun eligible source=bounded_source source andalso finite_domain source;
 
-fun prepare_program hole source =
-let
- fun small_type ty =
-   let val remaining=ref 64
-       fun walk ty=(remaining:= !remaining-1;
-         if !remaining<0 then raise Declined
-         else if Type.is_vartype ty then ()
-         else List.app walk (#Args (Type.dest_thy_type ty)))
-   in walk ty;if Type.uptodate_type ty then () else raise Declined end
- fun inspect term=if Term.is_abs term then raise Declined
-   else if Term.is_var term orelse Term.is_const term then
-     (small_type (Term.type_of term);
-      if Term.uptodate_term term then () else raise Declined)
-   else ()
- val {complete,...}=SmtResource.bounded_structure_with_children
-   (fn term=>if Term.is_comb term then [Term.rator term,Term.rand term]
-     else []) inspect 8192 source
- val _=complete orelse raise Declined
- val resolve=SmtSkeletonProve.new_cache_index 8192
- val id=SmtReplaySchemaBuilder.node_ids_for_call
-   (fn t=>case resolve t of SOME key=>key | NONE=>raise Declined)
- (* This optional producer accepts only the actual finite numeric Type
-    constructors. Other dimensions retain the original replay route. *)
- fun numeric_width ty=bounded_width ty
-   handle DomainDecline=>raise Declined
- fun small_word ty = if not (wordsSyntax.is_word_type ty) then () else
-   let val width=numeric_width (wordsSyntax.dest_word_type ty)
-   in if width>0 andalso width<=32 then () else raise Declined end
-   handle Feedback.HOL_ERR detail=>
-     if SmtResource.is_resource_gate detail then raise Feedback.HOL_ERR detail
-     else raise Declined
-        | Overflow=>raise Declined
- val counts=ref (Redblackmap.mkDict Int.compare)
- val visited=ref (HOLset.empty Int.compare)
- val variables=ref ([]:term list)
- fun scan t =
-   let val key=id t
-       val _=counts:=Redblackmap.insert (!counts,key,
-         1+Option.getOpt (Redblackmap.peek (!counts,key),0))
-   in if HOLset.member (!visited,key) then () else
-      (visited:=HOLset.add (!visited,key);
-       if Term.is_var t then variables:=t:: !variables
-       else if Term.is_comb t then (scan (Term.rator t);scan (Term.rand t))
-       else if Term.is_abs t then raise Declined else ()) end
- val _=scan source
- val memo=ref (Redblackmap.mkDict Int.compare)
- val definitions=ref ([]:term list)
- val aliases=ref ([]:(term*term) list)
- val alias_count=ref 0
- fun abstract t=case Redblackmap.peek (!memo,id t) of SOME result=>result
-   | NONE=>let
-       val body=if Term.is_comb t then
-           Term.mk_comb (abstract (Term.rator t),abstract (Term.rand t))
-         else t
-       val ty=Term.type_of t
-       val _=small_word ty
-       val uses=Redblackmap.find (!counts,id t)
-       val size=if uses<=1 then SOME 1 else
-         SmtReplayImport.bounded_raw_size 8192 body
-       val profitable=case size of NONE=>true
-         | SOME n=>(uses-1)*(n-1)>8
-       val chosen=Term.is_comb t andalso uses>1 andalso profitable andalso
-         (ty=Type.bool orelse wordsSyntax.is_word_type ty) andalso
-         not (wordsSyntax.is_word_literal t)
-       val result=if not chosen then body else
-         let val index= !alias_count
-             val _=index<5000 orelse raise Declined
-             val variable=hole (4000+index) ty
-             val _=alias_count:=index+1
-             val _=aliases:=(variable,t):: !aliases
-             val _=definitions:=boolSyntax.mk_eq (body,variable):: !definitions
-         in variable end
-       val _=memo:=Redblackmap.insert (!memo,id t,result)
-     in result end
- val result=abstract source
- val context=SmtCircuitSat.balanced_conjunction_term (List.rev (!definitions))
- val program=boolSyntax.mk_imp (context,result)
- val size=case SmtReplayImport.bounded_raw_size 8192 program of
-     SOME n=>n | NONE=>raise Declined
- val input_substitutions=ListPair.map (fn (i,v)=>
-     v |-> hole (10000+i) (Term.type_of v))
-   (List.tabulate (length (!variables),fn i=>i),List.rev (!variables))
- val source_variables=HOLset.addList (HOLset.empty Term.compare,!variables)
- fun clashes term=HOLset.member (source_variables,term)
- val _=not (List.exists (clashes o #1) (!aliases) orelse
-            List.exists (clashes o #residue) input_substitutions)
-       orelse raise Declined
- val key=Term.subst input_substitutions program
- val raw=SmtReplayImport.bounded_raw_size 8192 key
- val _=Option.isSome raw orelse raise Declined
- val cost=SmtResource.dag_nodes_up_to 8193 key
-in {key=key,context=context,result=result,aliases=List.rev (!aliases),
-    inputs=input_substitutions,memo= !memo,cost=cost,
-    dag=HOLset.numItems (!visited),id=id} end;
+fun prepare_program hole =
+  let
+    fun width ty = bounded_width ty handle DomainDecline => raise Declined
+    fun worth_sharing (uses,term,body) =
+      let
+        val profitable = case SmtReplayImport.bounded_raw_size 8192 body of
+            NONE => true
+          | SOME size => (uses - 1) * (size - 1) > 8
+      in profitable andalso not (wordsSyntax.is_word_literal term) end
+  in
+    SmtReplaySchemaBuilder.word_program
+      {decline = Declined, word_width = width, worth_sharing = worth_sharing,
+       equation = fn (variable,body) => boolSyntax.mk_eq (body,variable)} hole
+  end;
 
-
+(* Keep physical lookup bounded even when fresh wrappers share a hint.
+   The structural tables below still own all semantic identities. *)
+fun physical_memo () =
+  SmtPointerTable.new
+    {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 4093}
 
 exception GeneralMeasure
 fun measure_normalized input =
  let
-  (* Keep the original admitted measurement for binders and large
-     leaf annotations. The fast path computes the same semantic DAG and
-     saturated unfolded-tree counts, including every actual atom interior. *)
+  (* Fall back to the original measurement for large abstractions and
+     annotations. Both paths count the interiors of actual atoms. *)
   fun legacy root =
    let val small_type=new_type_guard ()
        fun inspect term=if Term.is_var term orelse Term.is_const term orelse
@@ -225,58 +148,75 @@ fun measure_normalized input =
        val {complete,...}=SmtResource.bounded_structure_with_children
          SmtSkeletonProve.term_children inspect
          SmtResource.max_bv_replay_term_nodes root
-   in if complete then SmtResource.term_measure root
-      else SmtSkeletonProve.term_measure root end
-   handle GeneralMeasure=>SmtSkeletonProve.term_measure root
+   in if complete then SmtResource.dag_nodes root
+      else #dag_nodes (SmtSkeletonProve.term_measure root) end
+   handle GeneralMeasure => #dag_nodes (SmtSkeletonProve.term_measure root)
   fun fast () =
    let
     (* Intern semantic child IDs before comparing applications. Physical
        hints have fixed capacity: repeated fresh closure wrappers must not
        turn an optional memo bucket into a growing linear search. *)
-    datatype key=Leaf of term | Application of int*int
-    fun compare (Leaf a,Leaf b)=Term.compare (a,b)
-      | compare (Leaf _,_) = LESS
-      | compare (_,Leaf _) = GREATER
-      | compare (Application a,Application b)=
-          Lib.pair_compare (Int.compare,Int.compare) (a,b)
-    val nodes=ref (Redblackmap.mkDict compare)
-    val physical=Array.array (4093,[]:(term*(int*int)) list)
+    val leaves = ref (Redblackmap.mkDict Term.compare)
+    val applications = SmtResource.new_key_map
+      (Lib.pair_compare (Int.compare,Int.compare))
+      SmtResource.integer_pair_hash
+    val physical = physical_memo ()
     val small_type=new_type_guard ()
-    fun intern key size=case Redblackmap.peek (!nodes,key) of
-        SOME value=>value
-      | NONE=>let val value=(Redblackmap.numItems (!nodes),size)
-          in nodes:=Redblackmap.insert (!nodes,key,value);value end
-    fun visit term =
-     let val bucket=SmtReplayImport.pointer_bucket 4 4093 term
-     in case List.find (fn (old,_)=>Portable.pointer_eq (old,term))
-          (Array.sub (physical,bucket)) of
-         SOME (_,value)=>value
-       | NONE=>let
-           val value=if Term.is_var term orelse Term.is_const term then
-               if small_type (Term.type_of term) andalso bounded_name term
-               then intern (Leaf term) 1 else raise GeneralMeasure
-             else if Term.is_comb term then
-               let val (left,right)=Term.dest_comb term
-                   val (li,ls)=visit left
-                   val (ri,rs)=visit right
-               in intern (Application (li,ri))
-                    (SmtResource.saturated_add 1
-                      (SmtResource.saturated_add ls rs)) end
-             else raise GeneralMeasure
-           val previous=Array.sub (physical,bucket)
-           val _=Array.update (physical,bucket,(term,value)::
-             (case previous of []=>[] | first::_=>[first]))
-         in value end
-     end
-    val size= #2 (visit input)
-   in ({tree_nodes=size,dag_nodes=Redblackmap.numItems (!nodes)},
-       SOME (fn term=> #1 (visit term))) end
+    (* Admission only needs the DAG cardinality. Number both tables in
+       one space without computing the size of the unfolded tree. *)
+    val next = ref 0
+    fun fresh () = let val id = !next in next := id + 1; id end
+    fun application key =
+      case #peek applications key of
+        SOME id => id
+      | NONE => let val id = fresh ()
+                in #insert applications (key,id); id end
+    (* Use kernel alpha-equivalence only for small, admitted abstractions.
+       Check all annotations before comparing, then count the body once
+       per alpha class, in the same index as the surrounding applications. *)
+    fun admit_binder term =
+      let
+        fun check ty = if small_type ty then () else raise GeneralMeasure
+        fun inspect t =
+          let
+            val _ = if Term.is_comb t then ()
+                    else if bounded_name t then check (Term.type_of t)
+                    else raise GeneralMeasure
+          in List.app inspect (SmtSkeletonProve.term_children t) end
+      in
+        case SmtReplayImport.bounded_raw_size_with_type_check
+            check 8192 term of
+          SOME _ => inspect term
+        | NONE => raise GeneralMeasure
+      end
+    fun visit term = SmtPointerTable.remember physical compute term
+    and compute term =
+      if Term.is_comb term then
+        let val (left,right) = Term.dest_comb term
+        in application (visit left,visit right) end
+      else
+        let
+          val binder = Term.is_abs term
+          val _ = if binder then admit_binder term
+                  else if small_type (Term.type_of term) andalso
+                          bounded_name term then ()
+                  else raise GeneralMeasure
+        in case Redblackmap.peek (!leaves,term) of
+             SOME id => id
+           | NONE =>
+               let
+                 val _ = if binder then List.app (ignore o visit)
+                   (SmtSkeletonProve.term_children term) else ()
+                 val id = fresh ()
+               in leaves := Redblackmap.insert (!leaves,term,id);
+                  id end
+        end
+    val _ = visit input
+   in (!next,SOME visit) end
 
  in Profile.profile_with_exn_name "program/measure-structural" fast ()
     handle GeneralMeasure=>(Profile.profile_with_exn_name
       "program/measure-legacy" legacy input,NONE) end
-
-fun measure_normalized_for_test input= #1 (measure_normalized input)
 
 fun prove_schema bit field_law word_law source =
  let
@@ -306,91 +246,97 @@ fun prove_schema bit field_law word_law source =
       (fn ()=>SmtResource.or_else (fn ()=>field_law key make) make) ()
     val reverse=List.map (fn {redex,residue}=>residue |-> redex) sigma
    in SmtSkeletonProve.nodewise_exact_left input (Thm.INST reverse generic) end
-  fun convert input=case Redblackmap.peek (!memo,id input) of
-      SOME theorem=>theorem
-    | NONE=>let
-       val theorem=if Term.type_of input=Type.bool andalso
-           not (Term.is_var input) andalso
-           not (Option.isSome (SmtSkeletonProve.skeleton_children input))
-         then atomic input
-         else if Term.is_comb input then
-           Thm.MK_COMB (convert (Term.rator input),convert (Term.rand input))
-         else Thm.REFL input
-       val _=memo:=Redblackmap.insert (!memo,id input,theorem)
-      in theorem end
+  fun convert input =
+    let val key = id input in
+      case Redblackmap.peek (!memo,key) of
+          SOME theorem => theorem
+        | NONE =>
+            let
+              val theorem =
+                if Term.type_of input = Type.bool andalso
+                   not (Term.is_var input) andalso
+                   not (Option.isSome (SmtSkeletonProve.skeleton_view input))
+                then atomic input
+                else if Term.is_comb input then
+                  let val (f,x) = Term.dest_comb input
+                  in Thm.MK_COMB (convert f,convert x) end
+                else Thm.REFL input
+            in memo := Redblackmap.insert (!memo,key,theorem); theorem end
+    end
   val converted=Profile.profile_with_exn_name "program/boolean-lowering"
     convert source
   val residue=boolSyntax.rhs (Thm.concl converted)
-  val (measure,semantic_index)=
+  val (dag_nodes,semantic_index)=
     Profile.profile_with_exn_name "program/sat-measure"
       measure_normalized residue
-  val _= #dag_nodes measure<=SmtResource.max_bv_replay_term_nodes
+  val _= dag_nodes<=SmtResource.max_bv_replay_term_nodes
     orelse raise Declined
   val reverse=ref ([]:{redex:term,residue:term} list)
   (* Reuse the complete structural classes computed on the actual
      normalized source. This avoids repeatedly comparing large, equal atom
      interiors; every constructor, annotation and atom was already visited. *)
-  val atom_order=case semantic_index of
-      SOME index=>(fn (left,right)=>Int.compare (index left,index right))
-    | NONE=>SmtSkeletonProve.new_semantic_order ()
-  val atoms=ref (Redblackmap.mkDict atom_order)
-  val constructors=ref (Redblackmap.mkDict
-    (Lib.pair_compare (KernelSig.id_compare,Lib.list_compare Int.compare)))
   val next=ref 0
   fun fresh ()=let val key= !next in next:=key+1;key end
-  val physical=Array.array (4093,[]:(term*(term*int)) list)
-  val physical_nodes=ref 0
-  fun boolean input =
-   let val bucket=SmtReplayImport.pointer_bucket 4 4093 input
-   in case List.find (fn (old,_)=>Portable.pointer_eq (old,input))
-       (Array.sub (physical,bucket)) of SOME (_,value)=>value
-    | NONE=>let
-       val value=case SmtSkeletonProve.skeleton_children input of
-           NONE=>(case Redblackmap.peek (!atoms,input) of
-               SOME value=>value
-             | NONE=>let
-                 val variable=Term.mk_var ("smt_compact_atom_" ^
-                   Int.toString (Redblackmap.numItems (!atoms)),Type.bool)
-                 val value=(variable,fresh ())
-                 val _=reverse:=(variable |-> input):: !reverse
-                 val _=atoms:=Redblackmap.insert (!atoms,input,value)
-                in value end)
-         | SOME children=>let
-             val values=List.map boolean children
-             val (head,_)=boolSyntax.strip_comb input
-             val {Name,...}=Term.dest_thy_constid head
-             val key=(Name,List.map #2 values)
+  (* Compute the structural key once per atom, outside map comparisons. *)
+  fun atom_table order key =
+    let
+      val atoms = ref (Redblackmap.mkDict order)
+      fun name input =
+        let val k = key input in
+          case Redblackmap.peek (!atoms,k) of
+            SOME value => value
+          | NONE =>
+              let
+                val variable = Term.mk_var ("smt_compact_atom_" ^
+                  Int.toString (Redblackmap.numItems (!atoms)),Type.bool)
+                val value = (variable,fresh ())
+                val _ = reverse := (variable |-> input) :: !reverse
+                val _ = atoms := Redblackmap.insert (!atoms,k,value)
+              in value end
+        end
+    in name end
+  val atom = case semantic_index of
+      SOME index => atom_table Int.compare index
+    | NONE => atom_table (SmtSkeletonProve.new_semantic_order ()) Lib.I
+  val constructors=ref (Redblackmap.mkDict
+    (Lib.pair_compare (KernelSig.id_compare,Lib.list_compare Int.compare)))
+  val physical = physical_memo ()
+  val physical_nodes = ref 0
+  fun boolean input = SmtPointerTable.remember physical name input
+  and name input =
+    let
+      val value = case SmtSkeletonProve.skeleton_view input of
+          NONE => atom input
+        | SOME (head,children) =>
+            let
+              val values = List.map boolean children
+              val {Name,...} = Term.dest_thy_constid head
+              val key = (Name,List.map #2 values)
             in case Redblackmap.peek (!constructors,key) of
-                SOME value=>value
-              | NONE=>let
-                  val term=List.foldl (fn ((child,_),operator)=>
-                    Term.mk_comb (operator,child)) head values
-                  val value=(term,fresh ())
-                  val _=constructors:=Redblackmap.insert
-                    (!constructors,key,value)
-                 in value end
+                SOME value => value
+              | NONE =>
+                  let
+                    val term = List.foldl (fn ((child,_),operator) =>
+                      Term.mk_comb (operator,child)) head values
+                    val value = (term,fresh ())
+                  in
+                    constructors := Redblackmap.insert
+                      (!constructors,key,value);
+                    value
+                  end
             end
-       val _=physical_nodes:= !physical_nodes+1
-       val _= !physical_nodes<=SmtResource.max_bv_replay_term_nodes
-         orelse raise Declined
-       val previous=Array.sub (physical,bucket)
-       val _=Array.update (physical,bucket,(input,value)::
-         (case previous of []=>[] | first::_=>[first]))
-      in value end
-   end
+      val _ = physical_nodes := !physical_nodes + 1
+    in
+      if !physical_nodes <= SmtResource.max_bv_replay_term_nodes then value
+      else raise Declined
+    end
   val target=Profile.profile_with_exn_name "program/sat-naming"
     (fn term=> #1 (boolean term)) residue
   fun native ()=SmtBitBlastProve.prove_boolean bit target
   fun reusable ()=if Option.isSome
       (SmtReplayImport.bounded_raw_size 8192 target) then
     word_law target native else native ()
-  val _=Profile.profile_with_exn_name "program/sat-observer"
-    SmtSkeletonProve.observe_sat_target target
-  val started=Time.now ()
   val generic=Profile.profile_with_exn_name "program/boolean-sat" reusable ()
-  val _=Option.app (fn observe=>observe
-    (target,Time.- (Time.now (),started)))
-    (!(SmtSkeletonProve.sat_completion_observer ()))
   val theorem=Profile.profile_with_exn_name "program/sat-instantiation"
     (Thm.INST (!reverse)) generic
 

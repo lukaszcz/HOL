@@ -1,7 +1,6 @@
-open HolKernel Parse boolLib bossLib;
-open wordsTheory smtfloatTheory binary_ieeeTheory realTheory;
-
-val _ = new_theory "smtfloatReplayRounding";
+Theory smtfloatReplayRounding
+Ancestors
+  words smtfloat binary_ieee real
 
 Theorem smtfp_rounding_onehot:
   !mode.
@@ -48,36 +47,6 @@ Proof
   Cases_on `width` >> simp [] >>
   simp [GSYM bitTheory.BITS_ZERO3,
         bitTheory.BIT_OF_BITS_THM]
-QED
-
-Definition smtfp_rounding_canonical_def:
-  smtfp_rounding_canonical (bits : 3 word) =
-    if bits = 0w then 0w
-    else if bits = 1w then 1w
-    else if bits = 2w then 2w
-    else if bits = 3w then 3w
-    else 4w
-End
-
-Theorem smtfp_pack_unpack_rounding:
-  smtfp_pack_rounding (smtfp_unpack_rounding bits) =
-  smtfp_rounding_canonical bits
-Proof
-  Cases_on `bits = 0w` >>
-  Cases_on `bits = 1w` >>
-  Cases_on `bits = 2w` >>
-  Cases_on `bits = 3w` >>
-  asm_simp_tac std_ss [smtfp_unpack_rounding_def,
-    smtfp_pack_rounding_def, smtfp_rounding_canonical_def] >>
-  EVAL_TAC
-QED
-
-Theorem smtfp_pack_rounding_canonical:
-  smtfp_pack_rounding mode =
-  smtfp_rounding_canonical (smtfp_pack_rounding mode)
-Proof
-  Cases_on `mode` >>
-  simp [smtfp_pack_rounding_def, smtfp_rounding_canonical_def]
 QED
 
 Theorem smtfp_rounding_case_unpack:
@@ -202,26 +171,6 @@ Proof
   simp [smtfp_is_nan_components]
 QED
 
-Theorem smtfp_rep_nan:
-  smtfp_is_nan x ==> smtfp_rep x = float_canon_qnan
-Proof
-  rw [smtfp_is_nan_def] >>
-  metis_tac [smtfp_rep_canonical, smtfp_canonical_def]
-QED
-
-Theorem smtfp_neg_rep_fields:
-  (smtfp_rep (smtfp_neg x)).Sign =
-    (if smtfp_is_nan x then (smtfp_rep x).Sign
-     else ~(smtfp_rep x).Sign) /\
-  (smtfp_rep (smtfp_neg x)).Exponent = (smtfp_rep x).Exponent /\
-  (smtfp_rep (smtfp_neg x)).Significand = (smtfp_rep x).Significand
-Proof
-  simp [smtfp_neg_def] >>
-  Cases_on `smtfp_is_nan x` >>
-  fs [smtfp_rep_nan, smtfp_is_nan_def, canon_def,
-      binary_ieeeTheory.float_negate_def]
-QED
-
 Theorem word_and_index0:
   (word_and (left : 'a word) right) ' 0 <=> left ' 0 /\ right ' 0
 Proof
@@ -333,5 +282,3 @@ Proof
   asm_simp_tac std_ss [smtfp_unpack_rounding_def] >>
   EVAL_TAC
 QED
-
-val _ = export_theory ();

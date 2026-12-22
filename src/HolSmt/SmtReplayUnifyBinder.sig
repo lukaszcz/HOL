@@ -21,8 +21,8 @@ sig
      limit : int} -> SmtReplayGraph.node * relation
   (* The legacy Library fallback admitted whole-input result types, not every
      internal annotation. Its replacement owns that same Type policy at the
-     call site. These variants retain all raw operand/residue/output bounds,
-     ownership and proof checks, without introducing an internal-Type cutoff
+     call site. These variants retain all raw operand/residue/output bounds
+     and proof checks, without introducing an internal-Type cutoff
      on that formerly successful route. Existing entries above stay strict. *)
   val discover_raw : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
     {left : SmtReplayGraph.node, right : SmtReplayGraph.node,
@@ -37,6 +37,6 @@ sig
   (* Independently recheck under canonical normalized assignment sources.
      Returns a bounded equality with exact retained endpoint children and
      only the canonical definition hypotheses actually needed. *)
-  val prove : SmtReplayGraph.graph -> SmtReplayGraph.scope -> relation ->
-    definition list -> Thm.thm
+  val prove :
+    SmtReplayGraph.graph -> relation -> definition list -> Thm.thm
 end

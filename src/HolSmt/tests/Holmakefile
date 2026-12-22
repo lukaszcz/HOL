@@ -1,0 +1,84 @@
+# The HolSmt test suite.  Nothing here is part of the library, and
+# nothing here is linked into sigobj.
+#
+# INCLUDES reaches the library, never the other way round: Holmake
+# rejects a parent that depends on its own subdirectory (see
+# src/HolRefute/tests/Holmakefile).  src/parallel_builds/core names this
+# directory itself.
+INCLUDES = ..
+
+all: $(DEFAULT_TARGETS) selftest.exe
+.PHONY: all
+
+selftest.exe: selftest.uo
+	$(HOLMOSMLC) -o $@ $<
+
+EXTRA_CLEANS = selftest.exe $(wildcard holsmt-selftest-*.log)
+
+ifdef POLY
+HOLHEAP = ../smtreplayheap
+endif
+
+ifdef HOLSELFTESTLEVEL
+ifdef HOL4_SELFTEST_SHARD
+HOLSMT_SELFTEST_SHARDS = $(HOL4_SELFTEST_SHARD)
+else
+HOLSMT_SELFTEST_SHARDS = 0/8 1/8 2/8 3/8 4/8 5/8 6/8 7/8
+endif
+
+HOLSMT_SELFTEST_LOGS = $(patsubst %,holsmt-selftest-%.log,\
+  $(subst /,-,$(HOLSMT_SELFTEST_SHARDS)))
+
+# The shards are memory-heavy. Keep their individual logs, but chain the
+# full matrix so a parallel jobserver cannot run multiple heaps at once.
+# Poly/ML's direct runner interprets this configurable cap in MiB.
+ifndef HOLSMT_SELFTEST_MAXHEAP
+HOLSMT_SELFTEST_MAXHEAP = 2800
+endif
+holsmt-selftest-1-8.log: holsmt-selftest-0-8.log
+holsmt-selftest-2-8.log: holsmt-selftest-1-8.log
+holsmt-selftest-3-8.log: holsmt-selftest-2-8.log
+holsmt-selftest-4-8.log: holsmt-selftest-3-8.log
+holsmt-selftest-5-8.log: holsmt-selftest-4-8.log
+holsmt-selftest-6-8.log: holsmt-selftest-5-8.log
+holsmt-selftest-7-8.log: holsmt-selftest-6-8.log
+
+all: $(HOLSMT_SELFTEST_LOGS)
+
+ifdef POLY
+# A .uo is a source-loading manifest on Poly/ML, not compiled ML code.
+# Restore the replay heap rather than compile the library in every shard.
+holsmt-selftest-%.log: selftest.uo $(HOLHEAP)
+	$(tee HOL4_SELFTEST_SHARD=$(subst -,/,$*) $(HOLDIR)/bin/hol \
+	  --gcthreads=1 --maxheap $(HOLSMT_SELFTEST_MAXHEAP) run \
+	  --holstate=$(HOLHEAP) selftest 2>&1,$@)
+else
+holsmt-selftest-%.log: selftest.exe
+	$(tee HOL4_SELFTEST_SHARD=$(subst -,/,$*) ./selftest.exe 2>&1,$@)
+endif
+endif
+
+ifdef POLY
+SOLVER_SELECTION_SELFTEST = $(HOLDIR)/bin/hol --gcthreads=1 --maxheap 2800 \
+  run --holstate=$(HOLHEAP) selftest
+solver-selection-test: $(HOLHEAP)
+else
+SOLVER_SELECTION_SELFTEST = ./selftest.exe
+endif
+
+.PHONY: solver-selection-test
+solver-selection-test: selftest.exe
+	set -eu; z3=$$(command -v z3); cvc=$$(command -v cvc5); \
+	export Z3="$$z3" CVC5="$$cvc"; \
+	export HOL4_SELFTEST_SHARD=0/8; \
+	HOL4_Z3_EXECUTABLE= HOL4_CVC_EXECUTABLE= \
+	  HOL4_SELFTEST_EXPECT_Z3= HOL4_SELFTEST_EXPECT_CVC= \
+	  $(SOLVER_SELECTION_SELFTEST); \
+	Z3=z3 CVC5=cvc5 HOL4_Z3_EXECUTABLE="$$z3" HOL4_CVC_EXECUTABLE="$$cvc" \
+	  HOL4_SELFTEST_EXPECT_Z3="$$z3" HOL4_SELFTEST_EXPECT_CVC="$$cvc" \
+	  $(SOLVER_SELECTION_SELFTEST); \
+	unset HOL4_Z3_EXECUTABLE HOL4_CVC_EXECUTABLE; \
+	HOL4_SELFTEST_EXPECT_Z3="$$z3" HOL4_SELFTEST_EXPECT_CVC="$$cvc" \
+	  $(SOLVER_SELECTION_SELFTEST); \
+	Z3= CVC5= HOL4_SELFTEST_EXPECT_Z3=z3 HOL4_SELFTEST_EXPECT_CVC=cvc5 \
+	  $(SOLVER_SELECTION_SELFTEST)

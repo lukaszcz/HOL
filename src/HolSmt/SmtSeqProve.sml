@@ -16,7 +16,9 @@ struct
     let val (head, _) = Term.dest_comb tm in
         Term.is_const head andalso
         let val {Thy, Name, ...} = Term.dest_thy_const head
-        in Thy = "smtstring" andalso Name = "SmtStr" end
+        in
+          Thy = "smtstring" andalso (Name = "SmtStr" orelse Name = "str_inj")
+        end
     end
 
   fun list_element_type tm =
@@ -25,6 +27,11 @@ struct
   (* String remains on SmtStringProve's carrier.  A list type alone is not
      Seq provenance: ArrayEx lowering can contain list-typed implementation
      artefacts.  Require a sequence operation as well. *)
+  val extension_heads =
+    ["smt_seq_mapi", "smt_seq_foldli", "smt_seq_last_indexof",
+     "smt_seq_to_re", "smt_seq_in_re", "smt_seq_replace_re",
+     "smt_seq_replace_re_all", "smt_seq_z3_replace_all"]
+
   fun has_seq_type t =
     let
       fun sequence_head tm =
@@ -37,9 +44,10 @@ struct
             List.exists (Lib.equal Name) ["IS_SUBLIST", "IS_SUFFIX"])
           orelse (Thy = "HolSmt" andalso
             List.exists (Lib.equal Name)
-              ["smt_seq_nth", "smt_seq_extract", "smt_seq_at",
+              (["smt_seq_nth", "smt_seq_extract", "smt_seq_at",
                "smt_seq_indexof", "smt_seq_replace", "smt_seq_replace_all",
-               "smt_seq_update"])
+               "smt_seq_update"] @
+               extension_heads))
         end
     in
       SmtResource.contains_with_pruning is_smtstr_value sequence_head t
@@ -69,10 +77,150 @@ struct
 
   val seq_ss = simpLib.++ (bossLib.srw_ss(), intSimps.INT_RWTS_ss)
 
+  val seq_rules = SmtSharedSimp.rules
+    (simpLib.++ (seq_ss, simpLib.rewrites list_rewrites))
+
   fun named thy names tm =
     Term.is_const tm andalso
     let val {Thy, Name, ...} = Term.dest_thy_const tm
     in Thy = thy andalso List.exists (Lib.equal Name) names end
+
+  (* Use the sequence regex equations explicitly. The arithmetic and list
+     operations in their right-hand sides use the existing evaluator. *)
+  val regex_compset = computeLib.add_thms
+    [HolSmtTheory.smt_seq_to_re_def,
+     HolSmtTheory.smt_seq_in_re_def,
+     HolSmtTheory.smt_seq_find_re_def,
+     HolSmtTheory.smt_seq_re_prefix_compute,
+     HolSmtTheory.smt_seq_replace_re_def,
+     HolSmtTheory.smt_seq_replace_re_all_def,
+     HolSmtTheory.smt_seq_replace_re_all_aux_compute]
+    (computeLib.copy (computeLib.the_compset ()))
+
+  fun closed_extension_conv evaluate heads arity is_value t =
+    let
+      val (head, args) = boolSyntax.strip_comb t
+      val limit = SmtResource.max_bitblast_term_nodes
+      val _ =
+        if named "HolSmt" heads head andalso List.length args = arity andalso
+           SmtResource.term_nodes_up_to limit t <= limit andalso
+           List.null (Term.free_vars t)
+        then () else raise Conv.UNCHANGED
+      val evaluation =
+        SmtResource.try_resource_step_time "Sequence" "closed-seq-extension"
+          evaluate t
+    in
+      case evaluation of
+        SOME theorem =>
+          if is_value (boolSyntax.rhs (Thm.concl theorem)) then theorem
+          else raise Conv.UNCHANGED
+      | NONE => raise Conv.UNCHANGED
+    end
+    handle Fail _ => raise Conv.UNCHANGED
+
+  fun ground_regex_replace_conv t =
+    let
+      val evaluation =
+        closed_extension_conv (computeLib.CBV_CONV regex_compset)
+          ["smt_seq_replace_re", "smt_seq_replace_re_all"]
+          3 listSyntax.is_list t
+      val value = boolSyntax.rhs (Thm.concl evaluation)
+      val (elements, element_ty) = listSyntax.dest_list value
+      fun units [] = listSyntax.mk_nil element_ty
+        | units [x] = listSyntax.mk_list ([x], element_ty)
+        | units (x :: xs) =
+            listSyntax.mk_append (listSyntax.mk_list ([x], element_ty),
+              units xs)
+      val native = units elements
+    in
+      (* The Z3 printer spells a multi-element literal as a concatenation.
+         Keep the proof parser's matching list expression at the boundary. *)
+      if Term.aconv native value then evaluation
+      else Thm.TRANS evaluation (Thm.SYM
+        (simpLib.SIMP_CONV pureSimps.pure_ss [listTheory.APPEND] native))
+    end
+
+  (* SAT on an arbitrary HOL-to-SMT abstraction is not evidence that the
+     original query has a model. Here every input operation has the same
+     total semantics on its concrete literal operands. *)
+  fun ground_seq_regex_satisfiable (assumptions, goal) =
+    let
+      val query = boolSyntax.list_mk_conj
+        (assumptions @ [boolSyntax.mk_neg goal])
+      val limit = SmtResource.max_bitblast_term_nodes
+      val replacement = ref false
+
+      fun scalar_type ty =
+        ty = Type.bool orelse ty = intSyntax.int_ty orelse
+        wordsSyntax.is_word_type ty
+
+      fun truth_value tm =
+        Term.aconv tm boolSyntax.T orelse Term.aconv tm boolSyntax.F
+
+      fun scalar tm =
+        truth_value tm orelse intSyntax.is_int_literal tm orelse
+        wordsSyntax.is_word_literal tm
+
+      fun sequence tm =
+        let val (head, args) = boolSyntax.strip_comb tm in
+          Option.getOpt (Option.map scalar_type (list_element_type tm),
+                         false) andalso
+          (case args of
+             [] => named "list" ["NIL"] head
+           | [x, xs] =>
+               (named "list" ["CONS"] head andalso
+                scalar x andalso sequence xs) orelse
+               (named "list" ["APPEND"] head andalso
+                sequence x andalso sequence xs)
+           | [xs, regex, ys] =>
+               named "HolSmt" ["smt_seq_replace_re",
+                 "smt_seq_replace_re_all"] head andalso
+               (replacement := true; sequence xs andalso language regex
+                andalso sequence ys)
+           | _ => false)
+        end
+      and language tm =
+        case boolSyntax.strip_comb tm of
+          (head, [xs]) =>
+            named "HolSmt" ["smt_seq_to_re"] head andalso sequence xs
+        | _ => false
+
+      fun boolean tm =
+        case Lib.snd (boolSyntax.strip_comb tm) of
+          [] => truth_value tm
+        | [a] => boolSyntax.is_neg tm andalso boolean a
+        | [a, b] =>
+            if boolSyntax.is_eq tm then
+              (scalar a andalso scalar b) orelse
+              (sequence a andalso sequence b) orelse
+              (boolean a andalso boolean b)
+            else (boolSyntax.is_conj tm orelse boolSyntax.is_disj tm orelse
+                  boolSyntax.is_imp tm) andalso boolean a andalso boolean b
+        | _ => false
+    in
+      if SmtResource.term_nodes_up_to limit query > limit orelse
+         not (boolean query andalso !replacement)
+      then NONE
+      else
+        case SmtResource.try_resource_step_time "Sequence"
+          "ground-seq-regex-sat" (computeLib.CBV_CONV regex_compset) query of
+          SOME equation =>
+            if Term.aconv (boolSyntax.rhs (Thm.concl equation)) boolSyntax.T
+            then
+              let
+                val witness = Drule.EQT_ELIM equation
+                val () = Library.check_oracle_tags "HolSmtLib"
+                  "ground Seq regex satisfiability" witness
+              in
+                if List.null (Thm.hyp witness) then SOME witness else NONE
+              end
+            else NONE
+        | NONE => NONE
+    end
+
+  val ground_last_indexof_conv =
+    closed_extension_conv bossLib.EVAL ["smt_seq_last_indexof"]
+      2 intSyntax.is_int_literal
 
   val mentions = SmtResource.contains
 
@@ -126,11 +274,38 @@ struct
     val interrupted = ref (NONE : exn option)
     val computing_scalars = ref false
     val matching_lists = ref true
+    val checkpoint = ref (NONE : (unit -> unit) option)
+    fun try_step_time label work =
+      let
+        val budget = SmtResource.max_step_time_for "Sequence"
+        fun run check () =
+          let
+            val previous = !checkpoint
+            fun restore () = checkpoint := previous
+            fun prove () =
+              (checkpoint := SOME check; work ())
+              handle Timeout.TIMEOUT _ =>
+                SmtResource.raise_step_time_limit "Sequence" label budget
+          in Portable.finally restore prove () end
+      in
+        SOME (SmtThreadClock.apply_within_budget_checking budget run ())
+        handle Timeout.TIMEOUT _ => NONE
+      end
+    fun with_step_time label work =
+      case try_step_time label work of
+        SOME theorem => theorem
+      | NONE => SmtResource.raise_step_time_limit "Sequence" label
+          (SmtResource.max_step_time_for "Sequence")
     fun admit tm = check tm handle primary => raise AdmissionFailure primary
     fun protect f x = f x handle AdmissionFailure primary =>
       SmtReplayArithmetic.propagate_admission_error primary
     fun theorem th =
       (admit (Thm.concl th);List.app admit (Thm.hyp th);th)
+    fun admit_conversion th =
+      let
+        val (left, right) = boolSyntax.dest_eq (Thm.concl th)
+        val _ = List.app admit (left :: right :: Thm.hyp th)
+      in th end
     fun checked_tactic tactic (assumptions,goal) =
       (List.app admit (goal::assumptions);tactic (assumptions,goal))
     (* The ordinary simplifier cannot match SUC fuel against a literal
@@ -483,17 +658,18 @@ struct
           | SOME primary =>
               (interrupted := NONE;raise AdmissionFailure primary)
         val _ = List.app (fn th => ignore (theorem th)) facts
-        val result = SmtDatatypeProve.with_checked_rewrites_using admit
+        val rewrites = case !checkpoint of
+          NONE => SmtDatatypeProve.with_checked_rewrites_using admit
+        | SOME check =>
+            SmtDatatypeProve.with_checked_rewrites_checkpoint check admit
+        val result = rewrites
           (fn () => simpLib.++ (seq_ss,simpLib.rewrites facts))
           local_step prove handle primary => (restore ();raise primary)
         val _ = restore ()
       in result end
     fun simplify_raw facts tm =
       (admit tm;with_rewrites facts (fn ss =>
-        let val result = simpLib.SIMP_CONV ss [] tm
-            val (left,right) = boolSyntax.dest_eq (Thm.concl result)
-            val _ = List.app admit (left::right::Thm.hyp result)
-        in result end))
+        admit_conversion (simpLib.SIMP_CONV ss [] tm)))
 
     (* Keep elements opaque while retaining the checked list relationships.
        The caller selects the non-computational or full demanded procedure. *)
@@ -868,7 +1044,8 @@ struct
   fun simp_prove_with rewrites t =
     SmtResource.with_resource_step_time "Sequence" "seq-simp" (fn () =>
       let
-        val _ = SmtResource.check_resource_goal "Sequence" "seq-simp" t
+        val _ = SmtResource.check_nodes "seq-simp"
+          SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes t
         val _ = admit t
         (* Discover a complete constructor/segment cancellation before
            building a general simplifier. This is the same checked list
@@ -956,18 +1133,49 @@ struct
       val _ = admit application
       val instantiated = theorem (Drule.INST_TY_TERM
         (Term.match_term pattern application) nth_boundary_thm)
-      val theorem = Thm.EQ_MP
-        (simplify [] (Thm.concl instantiated)) instantiated
-      val normalization = simplify [] t
-        handle Conv.UNCHANGED =>
-          raise ERR "nth_boundary_prove"
-            "rewrite has no nth boundary normalization"
+      (* Z3 replay can reorder either guard and represent <= as >=. *)
+      fun normalize_guard equation =
+        if boolSyntax.is_eq equation andalso
+           boolSyntax.is_cond (boolSyntax.rhs equation) then
+          let
+            val guard = Conv.QCONV (simpLib.SIMP_CONV pureSimps.pure_ss
+              [boolTheory.DE_MORGAN_THM,
+               boolTheory.CONJ_COMM, boolTheory.DISJ_COMM,
+               integerTheory.INT_GE, integerTheory.INT_NOT_LT,
+               integerTheory.INT_NOT_LE])
+          in
+            Conv.RAND_CONV (Conv.RATOR_CONV (Conv.RATOR_CONV
+              (Conv.RAND_CONV guard))) equation
+          end
+        else Thm.REFL equation
+      fun normalize equation =
+        let
+          val guard = admit_conversion (normalize_guard equation)
+          val guarded = boolSyntax.rhs (Thm.concl guard)
+          val rest = Conv.QCONV (simplify []) guarded
+        in Thm.TRANS guard rest end
+      fun normal_theorem th = Thm.EQ_MP (normalize (Thm.concl th)) th
+      val direct = normal_theorem instantiated
+      val normalization = normalize t
       val normalized = boolSyntax.rhs (Thm.concl normalization)
-      val _ = Term.aconv (Thm.concl theorem) normalized orelse
-        raise ERR "nth_boundary_prove"
-          "rewrite is not the total nth semantic boundary"
+      fun mismatch () = raise ERR "nth_boundary_prove"
+        "rewrite is not the total nth semantic boundary"
+      val proof =
+        if Term.aconv (Thm.concl direct) normalized then direct
+        else
+          let
+            val _ = if boolSyntax.is_cond (boolSyntax.rhs t) then ()
+                    else mismatch ()
+            val swap = Conv.REWR_CONV (Conv.GSYM HolSmtTheory.COND_NEG)
+            val flipped = theorem (Thm.TRANS instantiated
+              (swap (boolSyntax.rhs (Thm.concl instantiated))))
+            val proof = normal_theorem flipped
+          in
+            if Term.aconv (Thm.concl proof) normalized then proof
+            else mismatch ()
+          end
     in
-      Thm.EQ_MP (Thm.SYM normalization) theorem
+      Thm.EQ_MP (Thm.SYM normalization) proof
     end
 
   fun nth_decomposition_prove t =
@@ -1110,10 +1318,7 @@ struct
         | after_match (x :: xs) (y :: ys) =
             if Term.aconv x y then after_match xs ys else NONE
       fun try_split candidate = SOME (prove_split candidate)
-        handle Feedback.HOL_ERR detail =>
-          if SmtResource.is_resource_gate detail then
-            raise Feedback.HOL_ERR detail else NONE
-        | Conv.UNCHANGED => NONE
+        handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
       val last_match = count - width
       fun scan_starts last visit =
         let
@@ -1212,10 +1417,8 @@ struct
                rediscovering a full list match at every changing suffix.
                Retain the original matcher for actual proof misses. *)
             val normalized = normalise false
-              handle Feedback.HOL_ERR detail =>
-                if SmtResource.is_resource_gate detail then
-                  raise Feedback.HOL_ERR detail else normalise true
-                | Conv.UNCHANGED => normalise true
+              handle Feedback.HOL_ERR _ => normalise true
+                   | Conv.UNCHANGED => normalise true
             val normalized = case scalars of NONE => normalized
               | SOME th => Thm.TRANS th normalized
           in Drule.EQT_ELIM normalized end) t
@@ -1289,58 +1492,146 @@ struct
     else
       raise ERR "update_reverse_prove" "not an update/reverse shape"
 
+  fun contextual_today context t =
+    (List.app admit (t :: context);
+     with_rewrites (List.map Thm.ASSUME context @ list_rewrites)
+       (fn ss =>
+         let
+           val shape = shape_lengths t
+           val target = case shape of NONE => t
+             | SOME th => boolSyntax.rhs (Thm.concl th)
+           val result = theorem (Tactical.TAC_PROOF ((context, target),
+             checked_tactic (bossLib.ASM_SIMP_TAC ss [])))
+         in
+           case shape of NONE => result
+           | SOME th => theorem (Thm.EQ_MP (Thm.SYM th) result)
+         end))
+
   fun seq_contextual_prove context t =
     if has_seq_type t then
-      SmtResource.with_resource_step_time "Sequence" "seq-contextual"
-        (fn () =>
-          (List.app admit (t::context);
-           with_rewrites (List.map Thm.ASSUME context @ list_rewrites)
-             (fn ss =>
-               let val shape = shape_lengths t
-                   val target = case shape of NONE => t
-                     | SOME th => boolSyntax.rhs (Thm.concl th)
-                   val result = theorem (Tactical.TAC_PROOF ((context,target),
-                     checked_tactic (bossLib.ASM_SIMP_TAC ss [])))
-               in case shape of NONE => result
-                 | SOME th => theorem (Thm.EQ_MP (Thm.SYM th) result)
-               end))) ()
+      with_step_time "seq-contextual" (fn () => contextual_today context t)
+    else unsupported t
+
+  fun contextual_rung budget context t =
+    if not (has_seq_type t) then unsupported t
     else
-      unsupported t
+      case budget of
+        SmtResource.Budgeted =>
+          try_step_time "seq-contextual" (fn () => contextual_today context t)
+      | SmtResource.Unbudgeted =>
+          (List.app admit (t :: context);
+           SOME (theorem (SmtSharedSimp.on_normal_form
+             seq_rules context contextual_today t)))
+
+  val extension_rewrites = [
+    HolSmtTheory.smt_seq_mapi_def,
+    HolSmtTheory.smt_seq_mapi_append,
+    HolSmtTheory.smt_seq_foldli_def,
+    HolSmtTheory.smt_seq_foldli_append,
+    HolSmtTheory.smt_seq_last_indexof_empty,
+    HolSmtTheory.smt_seq_last_indexof_self,
+    HolSmtTheory.smt_seq_in_to_re,
+    HolSmtTheory.smt_seq_z3_replace_all_def,
+    HolSmtTheory.smt_seq_replace_all_empty,
+    HolSmtTheory.smt_seq_replace_all_self,
+    HolSmtTheory.smt_seq_replace_all_absent,
+    HolSmtTheory.smt_seq_replace_all_id
+  ]
+
+  val extension_ground_rewrites = [
+    HolSmtTheory.smt_seq_last_indexof_def,
+    HolSmtTheory.smt_seq_indexof_aux_def,
+    HolSmtTheory.smt_seq_replace_re_def,
+    HolSmtTheory.smt_seq_replace_re_all_def,
+    HolSmtTheory.smt_seq_replace_re_all_aux_def,
+    HolSmtTheory.smt_seq_find_re_def,
+    HolSmtTheory.smt_seq_re_prefix_def,
+    listTheory.REVERSE_DEF, listTheory.isPREFIX_THM
+  ]
+
+  fun extension_prove t =
+    let
+      val _ = if mentions (named "HolSmt" extension_heads) t then ()
+        else raise ERR "extension_prove" "not a Z3 sequence extension"
+      fun replace_alias () =
+        let
+          val bridge = Conv.DEPTH_CONV
+            (Conv.REWR_CONV HolSmtTheory.smt_seq_z3_replace_all_def) t
+          val target = boolSyntax.rhs (Thm.concl bridge)
+        in theorem (Thm.EQ_MP (Thm.SYM bridge)
+          (ground_replace_all_prove target)) end
+      fun simplify () =
+        simp_prove_with
+          (list_rewrites @ extension_rewrites @
+           (if List.null (Term.free_vars t) then extension_ground_rewrites
+            else [])) t
+    in
+      if mentions (named "HolSmt" ["smt_seq_z3_replace_all"]) t then
+        SmtResource.or_else replace_alias simplify
+      else simplify ()
+    end
+
+  fun typed_today t =
+    let
+      val _ = admit t
+    in
+      (* Recursive replacement has its own checked driver. Do not first
+         spend the same Work on generic unit/append rungs that lack its
+         defining laws, only to rediscover the same suffixes there. *)
+      SmtResource.or_else (fn () =>
+        if mentions (named "HolSmt" ["smt_seq_replace_all"]) t then
+          ground_replace_all_prove t
+        else raise ERR "seq_prove" "not a replacement") (fn () =>
+      SmtResource.or_else (fn () => extension_prove t) (fn () =>
+      SmtResource.or_else (fn () => nth_unit_prove t) (fn () =>
+      SmtResource.or_else
+        (fn () => Profile.profile_with_exn_name
+          "seq(0)(nth-boundary)" nth_boundary_prove t)
+        (fn () =>
+      SmtResource.or_else (fn () => nth_decomposition_prove t) (fn () =>
+      SmtResource.or_else (fn () => concat_length_prove t) (fn () =>
+      SmtResource.or_else (fn () => unit_empty_prove t) (fn () =>
+      SmtResource.or_else (fn () => access_prove t) (fn () =>
+      SmtResource.or_else
+        (fn () => prefix_suffix_contains_prove t) (fn () =>
+      SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
+      SmtResource.or_else (fn () => update_reverse_prove t)
+        (fn () => unsupported t)))))))))))
+    end
+
+  fun typed_seq_prove t =
+    with_step_time "seq" (fn () =>
+      (SmtResource.check_nodes "seq" SmtResource.term_nodes_up_to
+         SmtResource.max_bitblast_term_nodes t;
+       typed_today t))
+
+  fun seq_rung budget t =
+    if not (has_seq_type t) then unsupported t
+    else
+      case budget of
+        SmtResource.Budgeted =>
+          let
+            val limit = SmtResource.max_bitblast_term_nodes
+            fun bounded t =
+              if SmtResource.term_nodes_up_to limit t > limit then NONE
+              else SOME (typed_today t)
+          in
+            Option.join (try_step_time "seq" (fn () => bounded t))
+          end
+      | SmtResource.Unbudgeted =>
+          (admit t;
+           SOME (theorem (SmtSharedSimp.on_normal_form
+             seq_rules [] (fn _ => typed_today) t)))
 
   fun seq_prove t =
-    if not (has_seq_type t) then
-      unsupported t
-    else
-      SmtResource.with_resource_step_time "Sequence" "seq" (fn () =>
-      let
-        val _ = SmtResource.check_resource_goal "Sequence" "seq" t
-        val _ = admit t
-      in
-        (* Recursive replacement has its own checked driver. Do not first
-           spend the same Work on generic unit/append rungs that lack its
-           defining laws, only to rediscover the same suffixes there. *)
-        SmtResource.or_else (fn () =>
-          if mentions (named "HolSmt" ["smt_seq_replace_all"]) t then
-            ground_replace_all_prove t
-          else raise ERR "seq_prove" "not a replacement") (fn () =>
-        SmtResource.or_else (fn () => nth_unit_prove t) (fn () =>
-        SmtResource.or_else
-          (fn () => Profile.profile_with_exn_name
-            "seq(0)(nth-boundary)" nth_boundary_prove t)
-          (fn () =>
-        SmtResource.or_else (fn () => nth_decomposition_prove t) (fn () =>
-        SmtResource.or_else (fn () => concat_length_prove t) (fn () =>
-        SmtResource.or_else (fn () => unit_empty_prove t) (fn () =>
-        SmtResource.or_else (fn () => access_prove t) (fn () =>
-        SmtResource.or_else
-          (fn () => prefix_suffix_contains_prove t) (fn () =>
-        SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
-        SmtResource.or_else (fn () => update_reverse_prove t)
-          (fn () => unsupported t))))))))))
-      end) ()
+    if not (has_seq_type t) then unsupported t else typed_seq_prove t
   in
-    {prove=protect seq_prove,contextual=fn context =>
+    {prove=protect seq_prove,typed=protect typed_seq_prove,
+     contextual=fn context =>
        protect (seq_contextual_prove context),
+     rung=fn budget => protect (seq_rung budget),
+     contextual_rung=fn budget => fn context =>
+       protect (contextual_rung budget context),
      concat_length=protect concat_length_prove,
      unit_empty=protect unit_empty_prove,access=protect access_prove,
      prefix_suffix_contains=protect prefix_suffix_contains_prove,
@@ -1352,14 +1643,18 @@ struct
     (SmtReplayArithmetic.new_term_check
       {limit=SmtResource.max_bv_replay_term_nodes,observe=fn () => ()})
   fun seq_prove_with_admission admit = #prove (checked_procedures admit)
+  fun typed_seq_prove_with_admission admit =
+    #typed (checked_procedures admit)
   fun seq_contextual_prove_with_admission admit =
     #contextual (checked_procedures admit)
   fun seq_prove t = #prove (default ()) t
-  fun seq_contextual_prove context t = #contextual (default ()) context t
   fun concat_length_prove t = #concat_length (default ()) t
   fun unit_empty_prove t = #unit_empty (default ()) t
   fun access_prove t = #access (default ()) t
   fun prefix_suffix_contains_prove t = #prefix_suffix_contains (default ()) t
   fun indexof_replace_prove t = #indexof_replace (default ()) t
   fun update_reverse_prove t = #update_reverse (default ()) t
+  fun seq_rung admit = #rung (checked_procedures admit)
+  fun contextual_rung admit = #contextual_rung (checked_procedures admit)
+
 end

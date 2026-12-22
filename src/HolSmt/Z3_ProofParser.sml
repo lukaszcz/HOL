@@ -21,6 +21,227 @@ local
   val ERR = Feedback.mk_HOL_ERR "Z3_ProofParser"
   val WARNING = Feedback.HOL_WARNING "Z3_ProofParser"
 
+  (* Z3 numeral and bit-vector literal tokens. *)
+  structure Literals =
+  struct
+    fun numeric token =
+        let
+          fun digits text = String.size text > 0 andalso
+            List.all Char.isDigit (String.explode text)
+          fun signed_integer text =
+            if String.isPrefix "-" text then
+              digits (String.extract (text, 1, NONE))
+            else digits text
+          val fields = String.fields (Lib.equal #"/") token
+          val fraction =
+            case fields of
+              [numerator, denominator] =>
+                signed_integer numerator andalso digits denominator
+            | _ => false
+          val negated = String.isPrefix "-" token andalso
+            signed_integer token
+        in
+          if negated orelse fraction then
+            let
+              (* convert to a fraction, if it isn't already *)
+              val n_fraction =
+                if fraction then
+                  token
+                else
+                  token ^ "/1"
+              val (left, right) = Lib.pair_of_list
+                (String.fields (Lib.equal #"/") n_fraction)
+              val numerator = Arbint.fromString left
+              val denominator = Arbint.fromString right
+            in
+              if denominator = Arbint.one then
+                realSyntax.term_of_int numerator
+              else
+                realSyntax.mk_div (realSyntax.term_of_int numerator,
+                  realSyntax.term_of_int denominator)
+            end
+          else
+            SmtLib_Theories.decline "<z3_builtin_dict._>"
+              "not a negated numeral or fraction"
+        end
+
+    fun word token =
+        if String.size token > 2 andalso String.isPrefix "bv" token andalso
+           Char.isDigit (String.sub (token, 2)) andalso
+           String.isSubstring "[" token then
+          let
+            val args = String.extract (token, 2, NONE)
+            val (value, args) =
+              Lib.pair_of_list (String.fields (Lib.equal #"[") args)
+            val (size, args) = Lib.pair_of_list (String.fields (Lib.equal #"]")
+              args)
+            val _ = args = "" orelse
+              SmtLib_Theories.decline "<z3_builtin_dict._>"
+                "not a bit-vector constant"
+            val value = Library.parse_arbnum value
+            val size = Library.parse_arbnum size
+          in
+            wordsSyntax.mk_word (value, size)
+          end
+        else
+          SmtLib_Theories.decline "<z3_builtin_dict._>"
+            "not a bit-vector constant"
+
+  end
+
+  (* Proof-local constructors over bounded schematic operands. *)
+  structure Constructors =
+  struct
+    type callback = string -> Term.term list -> Term.term list -> Term.term
+    val equality : callback = SmtLib_Theories.chainable
+      (SmtLib_Theories.same_type_binary SmtRegLanProve.proof_equality)
+    val entries : (string * callback) list =
+      [("iff", SmtLib_Theories.K_zero_two boolSyntax.mk_eq),
+       ("implies", SmtLib_Theories.K_zero_two boolSyntax.mk_imp),
+       ("~", SmtLib_Theories.K_zero_two boolSyntax.mk_eq),
+       ("~", SmtLib_Theories.K_zero_one
+         (SmtLib_Theories.typed_unary intSyntax.int_ty intSyntax.mk_negated)),
+       ("~", SmtLib_Theories.K_zero_one
+         (SmtLib_Theories.typed_unary realSyntax.real_ty
+           realSyntax.mk_negated)),
+       ("mkbv", SmtLib_Theories.K_zero_list (fn values =>
+         bitstringSyntax.mk_v2w
+           (listSyntax.mk_list (List.rev values, Type.bool),
+            fcpSyntax.mk_int_numeric_type (List.length values))))]
+  end
+
+  (* Type/index-only Z3 FP constructors. *)
+  structure FpConstructors =
+  struct
+    fun z3_is_smtfp_type ty =
+      let val {Thy, Tyop, ...} = Type.dest_thy_type ty
+      in Thy = "smtfloat" andalso Tyop = "smtfp" end
+      handle Feedback.HOL_ERR _ => false
+
+    fun z3_is_rounding_type ty =
+      Type.compare (ty, SmtLib_Theories.rounding_mode_ty) = EQUAL
+
+    fun z3_expect_word_width name width tm =
+      let
+        val actual = fcpLib.index_to_num (wordsSyntax.dim_of tm)
+      in
+        if actual = Arbnum.fromInt width then ()
+        else SmtLib_Theories.decline ("<z3_builtin_dict." ^ name ^ ">")
+          (Int.toString width ^ "-bit bit-vector expected")
+      end
+      handle Feedback.HOL_ERR _ =>
+        SmtLib_Theories.decline ("<z3_builtin_dict." ^ name ^ ">")
+          (Int.toString width ^ "-bit bit-vector expected")
+
+    fun z3_smtfp_packed_type x =
+      let
+        val {Thy, Tyop, Args, ...} =
+          Type.dest_thy_type (Term.type_of x)
+        val _ = Thy = "smtfloat" andalso Tyop = "smtfp" orelse
+          SmtLib_Theories.decline "<z3_builtin_dict.bv_wrap>"
+            "FloatingPoint or RoundingMode operand expected"
+        val (significand_index, exponent_index) = Lib.pair_of_list Args
+        val significand_width = fcpLib.index_to_num significand_index
+        val exponent_width = fcpLib.index_to_num exponent_index
+        val packed_width = Arbnum.plus1
+          (Arbnum.+ (significand_width, exponent_width))
+      in
+        wordsSyntax.mk_word_type (fcpLib.index_type packed_width)
+      end
+
+    fun z3_positive_word_index name width =
+      let
+        fun invalid () =
+          SmtLib_Theories.decline ("<z3_builtin_dict." ^ name ^ ">")
+            (name ^ ": positive numeric bit-vector width index expected")
+      in
+        ((let val value = SmtLib_Theories.natural_of_index width in
+            if Arbnum.compare (value, Arbnum.zero) = GREATER then
+              fcpLib.index_type value
+            else invalid ()
+          end)
+         handle Interrupt => raise Interrupt
+              | _ => invalid ())
+      end
+
+    fun z3_bv_wrap x =
+      if z3_is_smtfp_type (Term.type_of x) then
+        SmtLib_Theories.smtfloat_app_result "smtfp_pack_bv"
+          (z3_smtfp_packed_type x) [x]
+      else if z3_is_rounding_type (Term.type_of x) then
+        SmtLib_Theories.smtfloat_app "smtfp_pack_rounding" [x]
+      else
+        SmtLib_Theories.decline "<z3_builtin_dict.bv_wrap>"
+          "FloatingPoint or RoundingMode operand expected"
+
+    fun z3_bv2rm name bits =
+      let val _ = z3_expect_word_width name 3 bits in
+        SmtLib_Theories.smtfloat_app "smtfp_unpack_rounding" [bits]
+      end
+
+    fun z3_fp_binary name hol_name (x, y) =
+      if z3_is_smtfp_type (Term.type_of x) andalso
+         Type.compare (Term.type_of x, Term.type_of y) = EQUAL then
+        SmtLib_Theories.smtfloat_app hol_name [x, y]
+      else
+        SmtLib_Theories.decline ("<z3_builtin_dict." ^ name ^ ">")
+          "equal FloatingPoint operand sorts expected"
+
+    fun z3_fp_to_bv_i name hol_name indices args =
+      case (indices, args) of
+        ([width], [mode, x]) =>
+          if z3_is_rounding_type (Term.type_of mode) andalso
+             z3_is_smtfp_type (Term.type_of x) then
+            SmtLib_Theories.smtfloat_app_result hol_name
+              (wordsSyntax.mk_word_type
+                (z3_positive_word_index name width)) [mode, x]
+          else
+            SmtLib_Theories.decline ("<z3_builtin_dict." ^ name ^ ">")
+              "RoundingMode and FloatingPoint operands expected"
+      | ([_], _) => SmtLib_Theories.decline ("<z3_builtin_dict." ^ name ^ ">")
+          "two arguments expected"
+      | _ => SmtLib_Theories.decline ("<z3_builtin_dict." ^ name ^ ">")
+          "one bit-vector width index expected"
+
+    fun z3_fp_to_real_i x =
+      if z3_is_smtfp_type (Term.type_of x) then
+        SmtLib_Theories.smtfloat_app "smtfp_to_real" [x]
+      else
+        SmtLib_Theories.decline "<z3_builtin_dict.fp.to_real_I>"
+          "FloatingPoint operand expected"
+
+    val z3_hi_fp_unspecified_diagnostic =
+      "Z3_FPA2BV_HI_FP_UNSPECIFIED_UNSUPPORTED"
+
+    fun z3_hi_fp_unspecified _ _ _ =
+      (* Z3 4.11.2 source evidence: [hi_fp_unspecified] occurs only as the
+         Boolean fpa2bv/fpa rewriter parameter in [*_rewriter_params.pyg] and
+         is never declared by [fpa_decl_plugin] as an AST term.  The proof
+         inventory for pinned Z3 4.11.2, 4.12.4, 4.13.0, 4.14.1 and 4.15.3 --
+         all in-tree proof fixtures plus the HOLSMT_VALIDATION_DIR corpus --
+         contains zero occurrences of the token as a proof term.  It therefore
+         has no term type or HOL denotation to reconstruct.  Keep the exact
+         token enumerated so it cannot fall through to the proof catch-all. *)
+      SmtLib_Theories.decline "<z3_builtin_dict.hi_fp_unspecified>"
+        (z3_hi_fp_unspecified_diagnostic ^
+         ": Z3 configuration parameter is not a proof term")
+
+    type callback = string -> Term.term list -> Term.term list -> Term.term
+    val entries : (string * callback) list =
+      [("bv_wrap", SmtLib_Theories.K_zero_one z3_bv_wrap),
+       ("rm", SmtLib_Theories.K_zero_one (z3_bv2rm "rm")),
+       ("bv2rm", SmtLib_Theories.K_zero_one (z3_bv2rm "bv2rm")),
+       ("fp.min_i", SmtLib_Theories.K_zero_two
+         (z3_fp_binary "fp.min_i" "smtfp_min")),
+       ("fp.max_i", SmtLib_Theories.K_zero_two
+         (z3_fp_binary "fp.max_i" "smtfp_max")),
+       ("fp.to_ubv_I", fn _ => z3_fp_to_bv_i "fp.to_ubv_I" "smtfp_to_ubv"),
+       ("fp.to_sbv_I", fn _ => z3_fp_to_bv_i "fp.to_sbv_I" "smtfp_to_sbv"),
+       ("fp.to_real_I", SmtLib_Theories.K_zero_one z3_fp_to_real_i),
+       ("hi_fp_unspecified", z3_hi_fp_unspecified)]
+
+  end
+
   (***************************************************************************)
   (* auxiliary functions                                                     *)
   (***************************************************************************)
@@ -649,17 +870,9 @@ local
   val proof_rule_builtin_entries =
     List.concat (List.map proof_rule_builtin proof_rule_registry)
 
-  (***************************************************************************)
-  (* Z3-internal fpa2bv term symbols                                        *)
-  (***************************************************************************)
-
-  val z3_hi_fp_unspecified_diagnostic =
-    Z3_ProofFpConstructors.z3_hi_fp_unspecified_diagnostic
-  val z3_hi_fp_unspecified = Z3_ProofFpConstructors.z3_hi_fp_unspecified
-
   val z3_builtin_dict = Library.dict_from_list
-    (proof_rule_builtin_entries @ Z3_ProofConstructors.entries @
-     Z3_ProofFpConstructors.entries @ [
+    (proof_rule_builtin_entries @ Constructors.entries @
+     FpConstructors.entries @ [
     (* Z3 may retain the SMT-LIB Reals_Ints predicate in proof conclusions.
        Keep it available even when the translation-local inverse dictionary
        recorded the asserted application as a nullary term. *)
@@ -770,9 +983,8 @@ local
           ([realSyntax.real_ty, realSyntax.real_ty], realSyntax.real_ty)),
          [base, exponent]))),
     (* Equality/Int/Real ~ overloads use the shared constructor packet. *)
-    (* Exact literal policies are shared with the graph frontend. *)
-    ("_", SmtLib_Theories.zero_zero Z3_ProofLiterals.numeric),
-    ("_", SmtLib_Theories.zero_zero Z3_ProofLiterals.word),
+    ("_", SmtLib_Theories.zero_zero Literals.numeric),
+    ("_", SmtLib_Theories.zero_zero Literals.word),
     (* The shared mkbv recipe reverses Z3's LSB-first argument list. *)
     (* extract[m:n] t *)
     ("_", SmtLib_Theories.zero_one (fn token =>
@@ -899,8 +1111,8 @@ local
            lowering [(_ map and) a ((_ map not) b)] reaches replay as the
            pointwise [a x /\ ~b x] proposition rather than an opaque lambda
            application. *)
-        fun has_update tm = Lib.can (HolKernel.find_term
-          combinSyntax.is_update_comb) tm
+        val has_update = SmtResource.exists_subterm
+          combinSyntax.is_update_comb
         fun select array =
           case Lib.total Term.dest_abs array of
             SOME (variable, body) =>
@@ -1217,9 +1429,8 @@ local
       | _ => NONE
     end
 
-  fun discover_bit_decompositions_with_work proof =
+  fun discover_bit_decompositions proof =
   let
-    val work = ref 0
     val vars = proof_vars proof
     val version = proof_version proof
     val mentions_fp = SmtFpProve.new_type_mentions_fp ()
@@ -1237,8 +1448,7 @@ local
            decomposition :: decompositions)
       end
     fun collect (pt, decompositions) =
-      (work := !work + 1;
-      case pt of
+      (case pt of
         PROOF_BIND (_, body) => collect (body, decompositions)
       | _ =>
       let
@@ -1257,11 +1467,8 @@ local
     val decompositions = Redblackmap.foldl
       (fn (_, pt, found) => collect (pt, found)) [] (proof_steps proof)
   in
-    (update_proof_bit_decompositions proof (List.rev decompositions), !work)
+    update_proof_bit_decompositions proof (List.rev decompositions)
   end
-
-  fun discover_bit_decompositions proof =
-    Lib.fst (discover_bit_decompositions_with_work proof)
 
   fun extend_proof proof (id, proofterm) =
     update_proof_steps proof
@@ -1290,6 +1497,7 @@ local
     mk_bound_var = Term.mk_var,
     lookup_binder_list = fn _ => NONE,
     record_binder_block = fn _ => (),
+    parse_term_head = fn _ => fn _ => fn _ => NONE,
     symbol_key = SmtLib_Parser.proof_symbol_text,
     type_symbol_key = Lib.I,
     parse_choice = false,
@@ -1455,11 +1663,19 @@ local
       (z3_string_tmdict z3_version)
     (* union of user-declared names and Z3's inference rule names *)
     val tmdict = Library.union_dict tmdict z3_builtin_dict
+    (* Z3 4.11.2 reads seq.foldli but prints this historical name. *)
+    val tmdict =
+      case Redblackmap.peek (tmdict, "seq.foldli") of
+        SOME parsers =>
+          if z3_version = "4.11.2" then
+            Redblackmap.insert (tmdict, "seq.fold_leftli", parsers)
+          else tmdict
+      | NONE => tmdict
     (* Proof equality on RegLan is extensional.  The source dictionary is
        deliberately unchanged, as HOL regex constructor equality is not
        language equivalence. *)
     val tmdict = Library.extend_dict
-      (("=", Z3_ProofConstructors.equality),
+      (("=", Constructors.equality),
        tmdict)
     (* parse the stream *)
     val _ = if Library.trace() > 1 then
@@ -1470,10 +1686,8 @@ local
       (List.foldl
         (fn ((_, witness), vars) => HOLset.add (vars, witness))
         Term.empty_tmset string_witnesses)
-    val parsed = SmtResource.profile_phase "z3/parser-core+graph"
-      (parse_proof get_token) (tydict, tmdict, initial_proof)
-    val proof = SmtResource.profile_phase "z3/graph-finalization"
-      discover_bit_decompositions parsed
+    val parsed = parse_proof get_token (tydict, tmdict, initial_proof)
+    val proof = discover_bit_decompositions parsed
     val _ = if Library.trace () > 0 then
         (WARNING "parse_stream" ("ignoring token '" ^ get_token () ^
           "' (and perhaps others) after proof")
@@ -1511,114 +1725,10 @@ local
   fun parse_file dicts path =
     parse_file_with_version dicts unknown_z3_version path
 
-  type graph_term = SmtLib_GraphFrontend.term
-  type graph_step = proof_rule SmtLib_GraphFrontend.step
-  (* Terms and retained rule metadata have direct graph records. The legacy
-     :'pt proofterm encoding remains on the compatibility stream entry. *)
-  fun graph_term_reader_with_version options version instream =
-    let
-      val terms = SmtLib_GraphFrontend.create_session options
-        {solver = "Z3", version = resolve_version version,
-         policy = SmtLib_GraphFrontend.Z3,
-         reserved_names = List.map #1
-           (Z3_ProofConstructors.entries @ Z3_ProofFpConstructors.entries)}
-        (SmtLib_Parser.make_proof_stream_tokenizer instream)
-      val _ = List.app (#add_recipe_parser terms)
-        (("=", Z3_ProofConstructors.equality) :: Z3_ProofConstructors.entries)
-      val _ = List.app (#add_recipe_parser terms)
-        (Z3_ProofFpConstructors.bounded_entries
-          (#index_limit (#recipe_limits options)))
-      val _ = (#add_literal_parser terms) Z3_ProofLiterals.numeric
-      val _ = (#add_literal_parser terms)
-        (Z3_ProofLiterals.bounded_word
-          (#index_limit (#recipe_limits options)))
-    in #reader terms end
-  fun graph_term_reader options instream =
-    graph_term_reader_with_version options unknown_z3_version instream
-  type graph_proof = Z3_GraphProofParser.proof
-  fun parse_graph_packet_with_version options version input =
-    Z3_GraphProofParser.create_packet options version input
-  fun parse_graph_configured_packet_with_version configured version input =
-    Z3_GraphProofParser.create_configured_packet configured version input
-  fun parse_graph_translation_packet_with_version options translation
-      version input =
-    Z3_GraphProofParser.create_translation_packet
-      options translation version input
-  fun parse_graph_stream_with_version options version input =
-    Z3_GraphProofParser.create options version input
-  fun parse_graph_stream options input =
-    parse_graph_stream_with_version options unknown_z3_version input
-  fun graph_term_reader_with_version_with_policy options version instream =
-    let
-      val terms = SmtLib_GraphFrontend.create_session_with_policy options
-        {solver = "Z3", version = resolve_version version,
-         policy = SmtLib_GraphFrontend.Z3,
-         reserved_names = List.map #1
-           (Z3_ProofConstructors.entries @ Z3_ProofFpConstructors.entries)}
-        (SmtLib_Parser.make_proof_stream_tokenizer instream)
-      val _ = List.app (#add_recipe_parser terms)
-        (("=", Z3_ProofConstructors.equality) :: Z3_ProofConstructors.entries)
-      val _ = List.app (#add_recipe_parser terms)
-        (Z3_ProofFpConstructors.entries_with_policy
-          (#index_limit (#recipe_limits options)))
-      val _ = (#add_literal_parser terms) Z3_ProofLiterals.numeric
-      val _ = (#add_literal_parser terms)
-        (Z3_ProofLiterals.word_with_policy
-          (#index_limit (#recipe_limits options)))
-    in #reader terms end
-  fun graph_term_reader_with_policy options instream =
-    graph_term_reader_with_version_with_policy options unknown_z3_version instream
-  fun parse_graph_packet_with_version_with_policy options version input =
-    Z3_GraphProofParser.create_packet_with_policy options version input
-  fun parse_graph_configured_packet_with_version_with_policy configured version input =
-    Z3_GraphProofParser.create_configured_packet_with_policy configured version input
-  fun parse_graph_translation_packet_with_version_with_policy options translation
-      version input =
-    Z3_GraphProofParser.create_translation_packet_with_policy
-      options translation version input
-  fun parse_graph_translation_packet_with_version_with_policy_from_input
-      options translation version input =
-    Z3_GraphProofParser.create_translation_packet_with_policy_from_input
-      options translation version input
-  fun parse_graph_stream_with_version_with_policy options version input =
-    Z3_GraphProofParser.create_with_policy options version input
-  fun parse_graph_stream_with_policy options input =
-    parse_graph_stream_with_version_with_policy options unknown_z3_version input
-
 in
-  val z3_hi_fp_unspecified_diagnostic = z3_hi_fp_unspecified_diagnostic
   val parse_stream_with_version = parse_stream_with_version
   val parse_stream = parse_stream
-  val parse_file_with_version = parse_file_with_version
   val parse_file = parse_file
-  type graph_term = graph_term
-  type graph_step = graph_step
-  type graph_proof = graph_proof
-  val parse_graph_packet_with_version = parse_graph_packet_with_version
-  val parse_graph_configured_packet_with_version =
-    parse_graph_configured_packet_with_version
-  val parse_graph_translation_packet_with_version =
-    parse_graph_translation_packet_with_version
-  val parse_graph_stream_with_version = parse_graph_stream_with_version
-  val parse_graph_stream = parse_graph_stream
-  val graph_term_reader_with_version = graph_term_reader_with_version
-  val graph_term_reader = graph_term_reader
-  val graph_term_reader_with_version_with_policy =
-    graph_term_reader_with_version_with_policy
-  val graph_term_reader_with_policy =
-    graph_term_reader_with_policy
-  val parse_graph_packet_with_version_with_policy =
-    parse_graph_packet_with_version_with_policy
-  val parse_graph_configured_packet_with_version_with_policy =
-    parse_graph_configured_packet_with_version_with_policy
-  val parse_graph_translation_packet_with_version_with_policy =
-    parse_graph_translation_packet_with_version_with_policy
-  val parse_graph_translation_packet_with_version_with_policy_from_input =
-    parse_graph_translation_packet_with_version_with_policy_from_input
-  val parse_graph_stream_with_version_with_policy =
-    parse_graph_stream_with_version_with_policy
-  val parse_graph_stream_with_policy =
-    parse_graph_stream_with_policy
 end  (* local *)
 
 end

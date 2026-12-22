@@ -9,21 +9,57 @@ struct
 
   fun profile name f x = Profile.profile_with_exn_name name f x
 
+  (* A String rung declines a goal beyond its node or step budget. *)
+  val maximum_nodes = SmtResource.max_bitblast_term_nodes
+
   fun with_string_budget case_id prove t =
     SmtResource.with_resource_step_time "String" case_id
       (fn target =>
-        (SmtResource.check_resource_goal "String" case_id target;
+        (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
+           maximum_nodes target;
          prove target)) t
 
-  fun with_string_dag_budget case_id prove t =
-    SmtResource.with_resource_step_time "String" case_id
-      (fn target =>
-        let val maximum = SmtResource.max_term_nodes_for "String" in
-          SmtResource.check_dag_size_with_limit
-            "String" case_id maximum
-            (SmtResource.dag_nodes_up_to maximum target);
-          prove target
-        end) t
+  fun check_string_nodes case_id measure =
+    SmtResource.check_nodes case_id measure maximum_nodes
+
+  val string_admission =
+    {within=SmtResource.with_resource_step_time "String",
+     check=check_string_nodes}
+
+  fun with_string_dag_budget_using {within,check} case_id prove t =
+    within case_id (fn target =>
+      (check case_id SmtResource.dag_nodes_up_to target; prove target)) t
+
+  fun with_string_dag_budget case_id =
+    with_string_dag_budget_using string_admission case_id
+
+  fun string_budget_rung observe bounded recover =
+    let
+      exception Refused of exn
+      val refusal = ref NONE
+      fun check case_id measure target =
+        check_string_nodes case_id measure target
+        handle error as Feedback.HOL_ERR _ => raise Refused error
+      fun within case_id prove target =
+        case SmtResource.try_resource_step_time "String" case_id prove target of
+          SOME result => result
+        | NONE =>
+            (SmtResource.raise_step_time_limit "String" case_id
+               (SmtResource.max_step_time_for "String")
+             handle error as Feedback.HOL_ERR _ => raise Refused error)
+      fun admitted () =
+        bounded {within=within,check=check}
+        handle Refused error => (refusal := SOME error; raise error)
+      fun budgeted () = SOME (observe admitted ())
+        handle error as Feedback.HOL_ERR _ =>
+          if Option.isSome (!refusal) then NONE else raise error
+      fun unbudgeted () = SOME (observe recover ())
+        handle error as Feedback.HOL_ERR _ =>
+          raise Option.getOpt (!refusal,error)
+    in
+      fn SmtResource.Budgeted => budgeted ()
+       | SmtResource.Unbudgeted => unbudgeted ()
+    end
 
   (* Keep future first-order string rungs under the shared replay bound. *)
   fun with_metis_limit f =
@@ -82,9 +118,9 @@ struct
     end
 
   (* Z3 uses the seq rule for both String and its polymorphic Seq extension.
-     Phase 4 String has its own type.  Its constructor payload is an
-     implementation detail, while every other HOL list belongs to the
-     native SmtSeqProve replayer. *)
+     The lists inside SmtStr and str_inj represent a single SMT String.
+     Stop at these applications so their payloads do not trigger the
+     guard for genuine sequences. *)
   fun check_seq_type t =
     let
       (* Probe at depth intervals, and save a completed absence only when
@@ -97,13 +133,14 @@ struct
         case !memo of SOME saved => saved
         | NONE =>
             let val saved = SmtPointerTable.new
-              {hint = SmtReplayImport.pointer_bucket 6,
-               initial = 67, ceiling = 4093}
+              {hint = SmtReplayImport.pointer_code 6,
+               initial = 67, plateau = 4093}
             in memo := SOME saved; saved end
       fun smtstr head =
         Term.is_const head andalso
         (case Term.dest_thy_const head of
            {Thy = "smtstring", Name = "SmtStr", ...} => true
+         | {Thy = "smtstring", Name = "str_inj", ...} => true
          | _ => false)
       fun contains_sequence remaining tm =
         if remaining > 0 orelse
@@ -197,6 +234,25 @@ struct
   fun ground_eval_conv t =
     computeLib.CBV_CONV ground_eval_compset t
 
+  (* Ground regex replacement can be computed without asking the solver
+     to reason about its regex replacement operators. Open operands stay
+     in the query, as do terms that the executable equations cannot reduce. *)
+  fun ground_regex_replace_conv t =
+    let val (head, args) = boolSyntax.strip_comb t in
+      case args of
+        [_, _, _] =>
+          if Term.is_const head andalso
+             (case Term.dest_thy_const head of
+                {Thy = "smtstring", Name = "smtstr_replace_re", ...} => true
+              | {Thy = "smtstring", Name = "smtstr_replace_re_all", ...} =>
+                  true
+              | _ => false) andalso List.null (Term.free_vars t) then
+            Conv.QCHANGED_CONV ground_eval_conv t
+            handle Fail _ => raise Conv.UNCHANGED
+          else raise Conv.UNCHANGED
+      | _ => raise Conv.UNCHANGED
+    end
+
   fun ground_eval_prove t =
     Drule.EQT_ELIM (ground_eval_conv t)
     handle Conv.UNCHANGED =>
@@ -265,6 +321,8 @@ struct
   ]
 
   val symbolic_normalizations = [
+    smtstringTheory.smtstr_lt_irrefl,
+    smtstringTheory.smtstr_le_refl,
     smtstringTheory.smtstr_concat_assoc,
     smtstringTheory.smtstr_concat_nil_left,
     smtstringTheory.smtstr_concat_nil_right,
@@ -331,7 +389,8 @@ struct
     const_name_set
       (smtstring_consts "smtstring"
         ["smtstr_at", "smtstr_concat", "smtstr_len", "smtstr_update",
-         "smtstr_prefixof", "smtstr_suffixof", "smtstr_contains"] @
+         "smtstr_lt", "smtstr_le", "smtstr_prefixof", "smtstr_suffixof",
+         "smtstr_contains"] @
        smtstring_consts "smtstringz3" ["seq_nth_i", "seq_unit"])
 
   fun is_symbolic_string_goal t = mentions_any symbolic_string_names t
@@ -538,6 +597,9 @@ struct
       val lengths = distinct_numerals dest_seq_length_numeral target
       val positions =
         distinct_numerals dest_seq_position_numeral conclusion
+      val _ = null lengths andalso null positions andalso
+        raise ERR "replay_parametric_seq_prove"
+          "no concrete length or sequence-position numeral"
       fun eval_genlist tm =
         let
           val (_, length) = listSyntax.dest_genlist tm
@@ -567,25 +629,23 @@ struct
              smtstringz3Theory.seq_concat_position,
              smtstringz3Theory.seq_tail_step_guard,
              smtstringz3Theory.seq_tail_step]) positions)
-      fun canonicalize rewrites theorem =
+      fun orient theorem =
         let
           val equality = simpLib.SIMP_RULE boolSimps.bool_ss
             [smtstringz3Theory.seq_eq_def] theorem
-          val oriented = Conv.CONV_RULE
+        in
+          Conv.CONV_RULE
             (Conv.QCONV (Conv.TOP_DEPTH_CONV
               SmtReplayCanon.reorient_equality_conv)) equality
-        in
-          Drule.SPEC_ALL
-            (simpLib.SIMP_RULE (bossLib.srw_ss())
-              rewrites oriented)
         end
+      fun canonicalize rewrites oriented =
+        Drule.SPEC_ALL (simpLib.SIMP_RULE (bossLib.srw_ss()) rewrites oriented)
+      val oriented = List.map orient
+        (length_instances @ position_instances)
       val instances = List.map
-        (canonicalize seq_instance_normalizations)
-        (length_instances @ position_instances)
-      val fallback_instances = List.map
-        (canonicalize seq_alias_normalizations)
-        (length_instances @ position_instances)
-      val support = List.map (canonicalize seq_alias_normalizations) [
+        (canonicalize seq_instance_normalizations) oriented
+      val alias = canonicalize seq_alias_normalizations
+      val support = List.map (alias o orient) [
         smtstringTheory.smtstr_len_nonnegative,
         integerTheory.INT_LE_ANTISYM,
         smtstringz3Theory.seq_head_tail_int_zero_left,
@@ -594,9 +654,6 @@ struct
         smtstringTheory.smtstr_concat_middle_singleton,
         smtstringTheory.smtstr_singleton_concat_middle
       ]
-      val _ = null instances andalso
-        raise ERR "replay_parametric_seq_prove"
-          "no concrete length or sequence-position numeral"
       val normalization =
         seq_normalization seq_instance_normalizations target
       val normalized_target = boolSyntax.rhs (Thm.concl normalization)
@@ -617,6 +674,7 @@ struct
         SOME proof => Thm.EQ_MP (Thm.SYM normalization) proof
       | NONE =>
           let
+            val fallback_instances = List.map alias oriented
             val fallback_normalization =
               seq_alias_normalization target
             val fallback_target =
@@ -633,14 +691,14 @@ struct
      ladder and Z3's rewrite ladder.  Keep the resource classification at
      this shared boundary so neither consumer can relabel a refusal as an
      ordinary unsupported shape. *)
-  fun symbolic_string_prove t =
-    with_string_budget "symbolic" (fn t =>
+  fun symbolic_string_prove_with guard t =
+    guard (fn t =>
       if not (is_symbolic_string_goal t) orelse
          mentions_any
            (const_name_set
              (smtstring_consts "smtstringz3" ["aut_accept"])) t then
         raise ERR "symbolic_string_prove"
-          "no exclusively symbolic concat/prefix/suffix/contains term"
+          "no supported symbolic string term"
       else
         (* E1(b): bounded constructor splitting is general for the literal
            concat-refutation shape and fails loudly outside that family. *)
@@ -675,6 +733,9 @@ struct
                          (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
                        symbolic_normalizations,
                      bossLib.METIS_TAC symbolic_lemmas))) ())) t)) t
+
+  fun symbolic_string_prove t =
+    symbolic_string_prove_with (with_string_budget "symbolic") t
 
   (* General automaton rules only.  Literal states and loop bounds are
      specialized from these at replay time below. *)
@@ -998,32 +1059,24 @@ struct
           "seq_digit", "char_is_digit", "char_bit", "aut_state",
           "aut_accept"])
 
-  datatype family_scan_policy =
-      GateLateFamily
-    | GateTraversal
-
   datatype family_scan_result =
       FamilyAbsent
     | FamilyFound of int
     | TraversalLimit of int
 
-  (* A pointer-identity visited set; the hash only selects a bucket.  Its
-     fixed 4093 buckets never grow.  [seen] is true on a repeat visit. *)
+  (* The visited set starts at its 4093-bucket plateau. Physical identity
+     decides whether a node has already been visited. *)
   fun new_pointer_seen () =
     let
       val table : unit SmtPointerTable.table = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_bucket 3, initial = 4093,
-         ceiling = 4093}
+        {hint = SmtReplayImport.pointer_code 3, initial = 4093,
+         plateau = 4093}
     in
       fn term => not (SmtPointerTable.mark table term)
     end
 
-  fun scan_string_family policy maximum t =
+  fun scan_string_family maximum t =
     let
-      (* Admission and its cost measurement are deliberately one traversal.
-         In particular, a large completed non-String DAG is an ordinary
-         decline under [GateLateFamily], while [GateTraversal] retains the
-         generic String classifier's established whole-traversal cap. *)
       fun scan target =
       let
           val seen = new_pointer_seen ()
@@ -1047,7 +1100,7 @@ struct
                       in is_named_const string_theory_names head end
                       handle Feedback.HOL_ERR _ => false
                   in
-                    if policy = GateTraversal andalso observed > maximum then
+                    if observed > maximum then
                       TraversalLimit observed
                     else if named_head orelse
                             is_named_const string_theory_names term then
@@ -1058,36 +1111,22 @@ struct
         in
           loop 0 [target]
         end
-      val found = SmtResource.with_resource_step_time
-        "String" "family-admission" scan t
     in
-      case found of
+      case SmtResource.with_resource_step_time
+          "String" "family-admission" scan t of
         FamilyAbsent => false
-      | FamilyFound observed =>
-          (SmtResource.check_dag_size_with_limit
-             "String" "family-admission" maximum observed;
-           true)
-      | TraversalLimit observed =>
-          (SmtResource.check_dag_size_with_limit
-             "String" "family-admission" maximum observed;
-           false)
+      | _ => true
     end
 
-  fun check_string_family_admission t =
-    scan_string_family GateLateFamily
-      SmtResource.max_skeleton_replay_dag_nodes t
-
+  (* Classification is deliberately non-declining: a traversal cap or a
+     scan timeout means that the target is too large for this family, not
+     that it ceased to be a String target.  The caller's named rung budget
+     then declines it. *)
   fun has_string_theory_term t =
-    scan_string_family GateTraversal
-      (SmtResource.max_term_nodes_for "String") t
-    handle Feedback.HOL_ERR holerr =>
-      (* Classification is deliberately non-gating: a traversal cap means
-         that the target is too large for this family, not that it ceased to
-         be a String target.  Let the caller's named rung budget report the
-         resource diagnostic (e.g. String/rewrite) instead of leaking the
-         internal family-admission probe. *)
-      if SmtResource.is_resource_gate holerr then true
-      else raise Feedback.HOL_ERR holerr
+    scan_string_family maximum_nodes t
+    handle Feedback.HOL_ERR error =>
+      if SmtResource.is_limit error then true
+      else raise Feedback.HOL_ERR error
 
   (* These are semantic rewrite facts, rather than a general-purpose simp
      set.  In particular, do not include METIS here: each rewrite rung must
@@ -1156,16 +1195,12 @@ struct
     entries = ref [], hits = ref 0, misses = ref 0
   }
 
-  fun contextual_index_cache_metrics
-      ({entries, hits, misses} : contextual_index_cache) =
-    {entries = List.length (!entries), hits = !hits, misses = !misses}
-
   (* Build every exact specialization selected by the asserted context.  The
      indexed schema alone is not a cache key: two assertions can use the
      same rule and index while differing in their string, range, power or
      automaton state.  Retain the normalized implication as the key so the
      cached theorem is tied to the assertion instance that justified it. *)
-  fun contextual_index_candidates context numeral rule =
+  fun contextual_index_candidates index_metis context numeral rule =
     let
       val indexed = Thm.INST
         [{redex = Term.mk_var ("j", numSyntax.num), residue = numeral}] rule
@@ -1192,7 +1227,7 @@ struct
                      (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
                      [integerTheory.int_ge,
                       smtstringTheory.smtstr_len_nonnegative],
-                   bossLib.METIS_TAC []))
+                   index_metis))
             in
               Drule.MATCH_MP reduced premise_theorem
             end
@@ -1208,7 +1243,7 @@ struct
     end
 
   fun cached_contextual_index_facts
-      (cache : contextual_index_cache) context numeral rule =
+      (cache : contextual_index_cache) index_metis context numeral rule =
     let
       fun lookup key [] = NONE
         | lookup key ((cached_key, theorem) :: rest) =
@@ -1230,14 +1265,8 @@ struct
             end
     in
       List.mapPartial fetch
-        (contextual_index_candidates context numeral rule)
+        (contextual_index_candidates index_metis context numeral rule)
     end
-
-  fun cached_contextual_index_fact cache context numeral rule =
-    case cached_contextual_index_facts cache context numeral rule of
-      theorem :: _ => theorem
-    | [] => raise ERR "cached_contextual_index_fact"
-        "specialization failed"
 
   fun indexed_char_clause fact target =
     let
@@ -1308,62 +1337,98 @@ struct
   (* Contextual rung: the recorded conclusion follows from the assertion
      context by simplification with the shared string-theory rule sets.
      Callers order this after the rewrite and theory rungs. *)
-  fun string_contextual_prove_cached index_cache context target =
-    with_string_dag_budget "contextual"
-      (fn current_target =>
+  fun string_contextual_with check_context index_metis index_cache
+      context current_target =
+    let
+      val _ = check_context context
+      val positions = profile "string-contextual(positions)"
+        (fn () =>
+          distinct_numerals dest_seq_position_numeral current_target) ()
+      val index_facts = profile "string-contextual(index-facts)"
+        (fn () => List.concat (List.map (fn numeral =>
+          List.concat (List.map
+            (fn rule =>
+              cached_contextual_index_facts
+                index_cache index_metis context numeral rule)
+            contextual_index_rules)) positions)) ()
+      val char_index_rewrites = [
+        smtstringz3Theory.char_num_of_int,
+        smtstringz3Theory.char_seq_unit_at,
+        smtstringz3Theory.char_seq_unit_inv
+      ]
+      val indexed_target = not (List.null positions)
+    in
+      if indexed_target then profile "string-contextual(indexed-proof)"
+        (fn () =>
+          first_indexed_proof index_facts current_target) ()
+      else
+        Tactical.TAC_PROOF ((context, current_target),
+          Tactical.THEN
+            (Tactical.THEN
+               (Tactical.map_every Tactic.ASSUME_TAC index_facts,
+                Tactical.map_every Tactic.IMP_RES_TAC
+                  contextual_forward_rules),
+             Tactical.ORELSE
+               (bossLib.ASM_SIMP_TAC boolSimps.bool_ss
+                  char_index_rewrites,
+                Tactical.ORELSE
+                  (bossLib.ASM_SIMP_TAC
+                     (simpLib.++
+                       (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+                     [smtstringz3Theory.char_word18_n2w_w2n],
+                   bossLib.ASM_SIMP_TAC
+                     (simpLib.++
+                       (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+                     contextual_normalizations))))
+    end
+
+  fun string_contextual_with_admission (admission as {check,...})
+      index_cache context target =
+    let
+      fun check_context context = profile "string-contextual(check-context)"
+        (List.app (check "contextual" SmtResource.dag_nodes_up_to)) context
+    in
+      with_string_dag_budget_using admission "contextual"
+        (string_contextual_with check_context
+          (fn goal => bossLib.METIS_TAC [] goal) index_cache context) target
+    end
+
+  fun string_contextual_rung_cached observe index_cache context target =
+    let
+      fun recover () =
         let
-          val maximum = SmtResource.max_term_nodes_for "String"
-          fun check_context context_term =
-            SmtResource.check_dag_size_with_limit
-              "String" "contextual" maximum
-              (SmtResource.dag_nodes_up_to maximum context_term)
-          val _ = profile "string-contextual(check-context)"
-            (fn () => List.app check_context context) ()
-          val positions = profile "string-contextual(positions)"
-            (fn () =>
-              distinct_numerals dest_seq_position_numeral current_target) ()
-          val index_facts = profile "string-contextual(index-facts)"
-            (fn () => List.concat (List.map (fn numeral =>
-              List.concat (List.map
-                (fn rule =>
-                  cached_contextual_index_facts
-                    index_cache context numeral rule)
-                contextual_index_rules)) positions)) ()
-          val char_index_rewrites = [
-            smtstringz3Theory.char_num_of_int,
-            smtstringz3Theory.char_seq_unit_at,
-            smtstringz3Theory.char_seq_unit_inv
-          ]
-          val indexed_target = not (List.null positions)
+          val rules = SmtSharedSimp.rules
+            (simpLib.++
+               (simpLib.++ (bossLib.srw_ss (), intSimps.INT_REDUCE_ss),
+                simpLib.rewrites contextual_normalizations))
+          (* A normalized assertion may carry a temporary hypothesis.
+             Its indexed facts belong only to this prover invocation. *)
+          fun index_metis goal context =
+            profile "string-contextual(index-premise-metis-limit)"
+              (with_metis_limit (bossLib.METIS_TAC [] goal)) context
+          fun prove context target =
+            string_contextual_with (fn _ => ()) index_metis
+              (new_contextual_index_cache ()) context target
         in
-          if indexed_target then profile "string-contextual(indexed-proof)"
-            (fn () =>
-              first_indexed_proof index_facts current_target) ()
-          else
-            Tactical.TAC_PROOF ((context, current_target),
-              Tactical.THEN
-                (Tactical.THEN
-                   (Tactical.map_every Tactic.ASSUME_TAC index_facts,
-                    Tactical.map_every Tactic.IMP_RES_TAC
-                      contextual_forward_rules),
-                 Tactical.ORELSE
-                   (bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                      char_index_rewrites,
-                    Tactical.ORELSE
-                      (bossLib.ASM_SIMP_TAC
-                         (simpLib.++
-                           (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-                         [smtstringz3Theory.char_word18_n2w_w2n],
-                       bossLib.ASM_SIMP_TAC
-                         (simpLib.++
-                           (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-                         contextual_normalizations))))
-        end)
-      target
+          profile "string-contextual(after-budget-refusal)"
+            (SmtSharedSimp.after_budget_refusal rules context prove) target
+        end
+    in
+      string_budget_rung observe
+        (fn admission => string_contextual_with_admission admission
+          index_cache context target) recover
+    end
+
+  fun string_contextual_rung context target =
+    string_contextual_rung_cached (fn prove => prove)
+      (new_contextual_index_cache ()) context target
 
   fun string_contextual_prove context target =
-    string_contextual_prove_cached
-      (new_contextual_index_cache ()) context target
+    let val rung = string_contextual_rung context target in
+      case rung SmtResource.Budgeted of
+        SOME theorem => theorem
+      | NONE => SmtResource.budget_ladder rung []
+    end
 
   fun rewrite_simp_prove t =
     simpLib.SIMP_PROVE
@@ -1396,7 +1461,7 @@ struct
 
   (* The ordering is intentional and mirrors `string_prove`: executable
      evaluation precedes the small, named normalization set above. *)
-  fun string_rewrite_prove t =
+  fun string_rewrite_prove_with guard symbolic t =
     if (case Lib.total boolSyntax.dest_eq t of
           SOME (left, right) => Term.aconv left right
         | NONE => false) then
@@ -1407,7 +1472,7 @@ struct
          be rejected under a String resource diagnostic. *)
       raise ERR "string_rewrite_prove" "no Unicode-string term"
     else
-      with_string_budget "rewrite" (fn t =>
+      guard (fn t =>
         (* E1(a): executable evaluation is complete for closed String/regex
            constructor equalities (and structural regex constructors). *)
         SmtResource.or_else (fn () =>
@@ -1419,18 +1484,61 @@ struct
          profile "string-rewrite(2)(normalization)"
            rewrite_simp_prove t)
         handle Feedback.HOL_ERR holerr =>
-        if SmtResource.is_resource_gate holerr then
-          raise Feedback.HOL_ERR holerr
-        else
          SmtResource.or_else (fn () =>
          (* The same bounded symbolic rung used by String th-lemmas closes
             solver rewrite nodes involving concat/prefix/suffix/contains. *)
           profile "string-rewrite(3)(symbolic)"
-            symbolic_string_prove t)
+            symbolic t)
             (fn () =>
              (* Preserve the established unsupported-shape boundary when
                 neither rewrite procedure applies. *)
              raise Feedback.HOL_ERR holerr)) t
+
+  fun string_rewrite_prove t =
+    string_rewrite_prove_with (with_string_budget "rewrite")
+      symbolic_string_prove t
+
+  (* Keep the old rewrite and contextual order at the caller. The shared
+     normal form is used only after this String rewrite exhausted its own
+     admission, and its unsuccessful retry keeps the original diagnostic. *)
+  fun string_rewrite_rung t =
+    let
+      exception BudgetRefused of exn
+      val refusal = ref (NONE : exn option)
+      fun admitting prove target =
+        let
+          fun work goal =
+            ((SmtResource.check_nodes "rewrite" SmtResource.term_nodes_up_to
+                maximum_nodes goal)
+             handle error as Feedback.HOL_ERR _ => raise BudgetRefused error;
+             prove goal)
+        in
+          case SmtResource.try_resource_step_time "String" "rewrite"
+            work target of
+              SOME theorem => theorem
+            | NONE =>
+                (SmtResource.raise_step_time_limit "String" "rewrite"
+                  (SmtResource.max_step_time_for "String")
+                 handle error as Feedback.HOL_ERR _ => raise BudgetRefused error)
+        end
+      fun prove_unbounded _ target =
+        string_rewrite_prove_with (fn prove => prove)
+          (symbolic_string_prove_with (fn prove => prove)) target
+      fun shared () =
+        let
+          val rules = SmtSharedSimp.rules
+            (simpLib.++
+               (simpLib.++ (bossLib.srw_ss (), intSimps.INT_REDUCE_ss),
+                simpLib.rewrites rewrite_normalizations))
+        in SmtSharedSimp.on_normal_form rules [] prove_unbounded t end
+    in
+      fn SmtResource.Budgeted =>
+           (SOME (string_rewrite_prove_with admitting symbolic_string_prove t)
+            handle BudgetRefused error => (refusal := SOME error; NONE))
+       | SmtResource.Unbudgeted =>
+           (SOME (shared ()) handle error as Feedback.HOL_ERR _ =>
+             raise Option.getOpt (!refusal,error))
+    end
 
   fun string_prove_canonical arith_prove t =
     let val () = check_seq_type t in
@@ -1527,8 +1635,18 @@ struct
   (* Exact, theorem-driven ownership boundary for the character expansion
      kit.  It recognizes only shapes to which one of the three checked
      word18 bridge theorems actually applies, including the raw
-     [w2n c <= w2n d] order shape. *)
-  fun char_word_expansion_domain_scan applies target =
+     [w2n c <= w2n d] order shape.  The walk visits each pointer-distinct
+     subterm once and stops at the first one a theorem applies to. *)
+  fun char_word_expansion_applies term =
+    List.exists (fn theorem => char_theorem_applies_at theorem term)
+      char_word_expansion_theorems
+
+  fun char_word_expansion_domain target =
+    SmtResource.exists_dag char_word_expansion_applies target
+
+  (* A dispatcher can run before a legacy proof with different hypotheses.
+     Its optional atom expansion retains the original admission budget. *)
+  fun bounded_char_word_expansion_domain target =
     SmtResource.with_resource_step_time
       "String" "char-family-admission"
       (fn target =>
@@ -1548,11 +1666,10 @@ struct
                 else
                   let
                     val observed = Int.min (maximum + 1, observed + 1)
-                    val () = SmtResource.check_dag_size_with_limit
-                      "String" "char-family-admission"
+                    val () = SmtResource.check_limit "char-family-admission"
                       maximum observed
                   in
-                    if applies term then true
+                    if char_word_expansion_applies term then true
                     else
                       loop observed
                         (SmtResource.term_children term @ pending)
@@ -1560,12 +1677,6 @@ struct
         in
           loop 0 [target]
         end) target
-
-  fun char_word_expansion_domain target =
-    char_word_expansion_domain_scan
-      (fn term => List.exists
-        (fn theorem => char_theorem_applies_at theorem term)
-        char_word_expansion_theorems) target
 
   fun compact_char_word_core_unbounded t =
     let
@@ -1637,35 +1748,57 @@ struct
   fun char_word_expansion_conv t =
     let
       val _ =
-        if char_word_expansion_domain t then ()
+        if bounded_char_word_expansion_domain t then ()
         else raise ERR "char_word_expansion_conv"
           "term is outside the checked character expansion domain"
     in
       char_word_normalization_core t
     end
 
-  fun char_prove t =
-    SmtResource.with_resource_step_time "String" "char-bitblast"
-      (fn target =>
+  fun char_normalize_and_prove normalize check target =
+    let
+      (* Compact before measuring the normalized word target. *)
+      val normalized = normalize target
+      val normalized_target = boolSyntax.rhs (Thm.concl normalized)
+      val _ = check normalized_target
+      val proved =
+        SmtResource.or_else (fn () =>
+          profile "char(1)(bitblast)"
+            (fn t => Tactical.default_prover (t, Library.replay_BBLAST_TAC))
+            normalized_target)
+          (fn () =>
+           profile "char(2)(unsupported)" (unsupported "char")
+             normalized_target)
+    in
+      Thm.EQ_MP (Thm.SYM normalized) proved
+    end
+
+  fun char_prove_with_admission (admission as {within,check}) t =
+    let val normalize = with_string_dag_budget_using admission
+          "char-normalization" char_word_normalization_core_unbounded
+    in
+      within "char-bitblast" (char_normalize_and_prove normalize
+        (check "char-bitblast" SmtResource.term_nodes_up_to)) t
+    end
+
+  fun char_prove t = char_prove_with_admission string_admission t
+
+  fun char_prove_rung observe t =
+    let
+      fun recover () =
         let
-          (* Compact shared word/character structure before measuring the
-             term.  Measuring Z3's DAG-shaped character spelling as an
-             unfolded HOL tree can otherwise reject a small normalized
-             obligation before the checked normalizer gets to see it. *)
-          val normalized = char_word_normalization_core target
-          val normalized_target = boolSyntax.rhs (Thm.concl normalized)
-          val _ = SmtResource.check_resource_goal
-            "String" "char-bitblast" normalized_target
-          val proved =
-            SmtResource.or_else (fn () =>
-            profile "char(1)(bitblast)"
-              (fn t => Tactical.default_prover (t, Library.replay_BBLAST_TAC))
-              normalized_target)
-              (fn () =>
-               profile "char(2)(unsupported)" (unsupported "char")
-                 normalized_target)
+          val rules = SmtSharedSimp.rules
+            (simpLib.++ (boolSimps.bool_ss,
+              simpLib.rewrites [compact_char_compare]))
         in
-          Thm.EQ_MP (Thm.SYM normalized) proved
-        end) t
+          profile "char(after-budget-refusal)"
+            (SmtSharedSimp.after_budget_refusal rules []
+              (fn _ => char_normalize_and_prove
+                char_word_normalization_core_unbounded (fn _ => ()))) t
+        end
+    in
+      string_budget_rung observe
+        (fn admission => char_prove_with_admission admission t) recover
+    end
 
 end

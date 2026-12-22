@@ -15,8 +15,6 @@ fun sat_fileopen s = BinIO.openIn s
 
 fun sat_fileclose is = BinIO.closeIn is
 
-local open Word in
-
 (*read in the next byte*)
 fun sat_getChar is =
     let val v = BinIO.input1 is
@@ -24,57 +22,28 @@ fun sat_getChar is =
        then Word8.toLargeWord(valOf v)
        else raise Domain end
 
-infix orb
-infix andb
-infix <<
-infix >>
+(* MiniSat File::getUInt. The short forms have at most 29 value bits.
+   Fetch payload bytes in order so the same decoder works on streams
+   and on a contiguous slice of the input buffer. *)
+fun short_uint tag at =
+    if tag < 160 then (2, (tag-128)*256 + at 1)
+    else if tag < 192 then (3, (tag-160)*65536 + at 1*256 + at 2)
+    else (4, (tag-192)*16777216 + at 1*65536 + at 2*256 + at 3)
 
-(* adapted from Minisat-p_v1.14::File::getUInt*)
-(* reads the next int, which may be encoded in 8, 16, 32 or 64 bits*)
-(* FIXME: Currently this is untested and will likely crash on 64 bit archs*)
 fun sat_getint_using next_byte =
- let val  byte0 = next_byte ()
- in  if ((byte0 andb (0wx80))=(0wx0)) (* 8 *)
-        then toInt(byte0)
-        else
-        case toInt((byte0 andb (0wx60)) >> (Word.fromInt 5)) of
-         0 => let val byte1 = next_byte ()
-              in toInt(((byte0 andb (0wx1F)) << (Word.fromInt 8)) orb byte1)
-              end (* 16 *)
-        | 1 => let val byte1 = next_byte ()
-                   val byte2 = next_byte ()
-               in  toInt((((byte0 andb (0wx1F)) << (Word.fromInt 16))
-                            orb (byte1 << (Word.fromInt 8))) orb byte2)
-               end
-        | 2 => let val byte1 = next_byte ()
-                   val byte2 = next_byte ()
-                   val byte3 = next_byte ()
-               in toInt(((((byte0 andb (0wx1F)) << (Word.fromInt 24))
-                            orb (byte1 << (Word.fromInt 16)))
-                           orb (byte2 << (Word.fromInt 8))) orb byte3)
-               end
-        (* default case is only place where int64 is needed since we
-           do a << 32*)
-        | _ => let val byte0 = next_byte ()
-                   val byte1 = next_byte ()
-                   val byte2 = next_byte ()
-                   val byte3 = next_byte ()
-                   val byte4 = next_byte ()
-                   val byte5 = next_byte ()
-                   val byte6 = next_byte ()
-                   val byte7 = next_byte ()
-               in toInt((((byte0 << (Word.fromInt 24))
-                              orb (byte1 << (Word.fromInt 16))
-                              orb (byte2 << (Word.fromInt 8))
-                              orb byte3) << (Word.fromInt 32))
-                            orb ((byte4 << (Word.fromInt 24))
-                                     orb (byte5 << (Word.fromInt 16))
-                                     orb (byte6 << (Word.fromInt 8)) orb byte7))
-            end
-        end
+    let
+      val tag = Word.toInt (next_byte ())
+      fun payload 0 acc = Word.toInt acc
+        | payload n acc = payload (n-1)
+            (Word.orb (Word.<< (acc,0w8),next_byte ()))
+    in
+      if tag < 128 then tag
+      else if tag < 224 then
+        #2 (short_uint tag (fn _ => Word.toInt (next_byte ())))
+      else payload 8 0w0
+    end
 
 fun sat_getint is = sat_getint_using (fn () => sat_getChar is)
-end
 
 (* bitwise rightshift by 1 bit*)
 fun rshift w = Word.toInt((op Word.>>) (Word.fromInt w,Word.fromInt 1))
@@ -97,8 +66,6 @@ fun getIntBranch next id h =
 (* the var component of the first pair is a dummy value ~1 *)
 fun addBranch_using next consume lfn cl sva tc id =
     let val (br,brl) = getIntBranch next id (id-(rshift tc))
-        val _ = if brl <= 1 then () else
-          (count "derived-clauses" 1; count "resolution-edges" (brl - 1))
         val res = if brl=1 (*(tl br = []) *)
                   then false (* delete *)
                   else
@@ -141,12 +108,7 @@ fun read_root next prepare lit1 id =
     let val orc = (rshift lit1)-1
           (*-1 because right now orc's in proof log start at 1*)
         val first = next ()
-        val _ = if sat_profile () then
-          let val length = fold_root next (fn (_, n) => n + 1) first 1 in
-            count "root-clauses" 1;
-            count "root-literal-occurrences" length
-          end
-          else fold_root next (fn _ => ()) first ()
+        val _ = fold_root next (fn _ => ()) first ()
     in prepare orc id
     end
 
@@ -159,20 +121,24 @@ fun isRoot v =
     Word.compare(Word.andb(Word.fromInt v,Word.fromInt 1),(Word.fromInt 0)) =
     EQUAL
 
-fun read_trace next ended consume advance add_root lfn cl sva id =
+fun read_trace_with next ended add_branch advance add_root id =
     if ended () then id
     else
       let val tmp = next ()
-          fun continue id = read_trace next ended consume advance add_root
-                                lfn cl sva id
+          fun continue id = read_trace_with next ended add_branch advance
+                                add_root id
       in
         if isRoot tmp then
           (add_root tmp id;
            advance id; continue (id+1))
-        else if addBranch_using next (consume id) lfn cl sva tmp id then
+        else if add_branch tmp id then
           (advance id; continue (id+1))
         else continue id
       end
+
+fun read_trace next ended consume advance add_root lfn cl sva =
+    read_trace_with next ended (fn tmp => fn id =>
+      addBranch_using next (consume id) lfn cl sva tmp id) advance add_root
 
 fun readTrace_using next ended consume advance lfn roots cl sva vc clauseth =
     read_trace next ended consume advance
@@ -197,9 +163,28 @@ fun buffered_input fin =
            if !position = Word8Vector.length (!buffer) then raise Domain
            else let val value = Word8Vector.sub (!buffer,!position)
                 in position := !position+1; Word8.toLargeWord value end)
+      (* Decode the common 1-4 byte forms with one cursor update. Leave
+         the cursor at the first byte for split and extended encodings,
+         including truncated integers, so the stream decoder handles them. *)
+      fun next () =
+          let
+            val data = !buffer
+            val i = !position
+            fun at j = Word8.toInt (Word8Vector.sub (data,i+j))
+          in
+            if Word8Vector.length data - i < 4 then sat_getint_using byte
+            else
+              let val tag = at 0 in
+                if tag < 128 then (position := i+1; tag)
+                else if tag < 224 then
+                  let val (n,v) = short_uint tag at
+                  in position := i+n; v end
+                else sat_getint_using byte
+              end
+          end
       fun ended () = !position = Word8Vector.length (!buffer) andalso
                      BinIO.endOfStream fin
-    in {next=fn () => sat_getint_using byte,ended=ended} end
+    in {next=next,ended=ended} end
 
 exception Unordered
 
@@ -243,6 +228,69 @@ fun count_uses path =
     handle error =>
       if dimacsTools.is_terminal error then raise error else NONE
 
+(* Decode the whole chain before checking it. Keep the first pivot in local
+   variables and reuse the tail buffer for every longer chain. *)
+fun buffered_branch next consume lfn cl sva =
+    let
+      val buffer : int Array.array option ref = ref NONE
+      val resolve_step = clause_resolver lfn sva cl
+      fun decode id values index pivot =
+          if pivot = ~1 then (values,index)
+          else
+            let
+              val premise = id - next ()
+              val capacity = Array.length values
+              val values =
+                  if index < capacity then values
+                  else
+                    let val grown = Array.array (capacity*2,0)
+                    in Array.copy {src=values,dst=grown,di=0};
+                       buffer := SOME grown; grown end
+            in
+              Array.update (values,index,pivot);
+              Array.update (values,index+1,premise);
+              decode id values (index+2) (next () - 1)
+            end
+      fun add_branch tag id =
+          let
+            val head = id - rshift tag
+            val pivot = next () - 1
+          in
+            if pivot = ~1 then false
+            else
+              let
+                val premise = id - next ()
+                val tail_pivot = next () - 1
+                fun initial () = resolve_step pivot (getClause cl head) premise
+                fun store theorem =
+                    (Dynarray.update (cl,id,theorem);
+                     consume head; consume premise)
+              in
+                if tail_pivot = ~1 then (store (initial ()); true)
+                else
+                  let
+                    val values =
+                        case !buffer of
+                            SOME values => values
+                          | NONE =>
+                              let val values = Array.array (16,0)
+                              in buffer := SOME values; values end
+                    val (values,used) = decode id values 0 tail_pivot
+                    fun check index result =
+                        if index = used then result
+                        else
+                          check (index+2)
+                            (resolve_step (Array.sub (values,index))
+                               result (Array.sub (values,index+1)))
+                    fun release index =
+                        if index >= used then ()
+                        else (consume (Array.sub (values,index));
+                              release (index+2))
+                  in store (check 0 (initial ())); release 1; true end
+              end
+          end
+    in add_branch end
+
 fun read_live_trace path lfn make_roots sva vc clauseth fin =
     let
       val bytes = OS.FileSys.fileSize path handle OS.SysErr _ => 0
@@ -262,11 +310,11 @@ fun read_live_trace path lfn make_roots sva vc clauseth fin =
           read_root next (cached_root_preparation lfn roots clauseth cl)
       fun release ci =
           if Portable.pointer_eq (Dynarray.sub (cl,ci),TRUTH) then ()
-          else (Dynarray.update (cl,ci,TRUTH); count "last-use-releases" 1)
+          else Dynarray.update (cl,ci,TRUTH)
       val (consume, advance) =
           case uses of
               (* Streaming replay has no reference counts to update. *)
-              NONE => (fn _ => ignore, ignore)
+              NONE => (ignore, ignore)
             | SOME (table,_,_) =>
                 let
                   fun consume ci =
@@ -285,10 +333,9 @@ fun read_live_trace path lfn make_roots sva vc clauseth fin =
                          Dynarray.sub (table,current-1) = 0 then
                         release (current-1)
                       else ()
-                  val consume_all = consume_branch consume
-                in (fn _ => consume_all, advance) end
-    in (read_trace next ended consume advance add_root
-          lfn cl sva 0,roots,cl) end
+                in (consume, advance) end
+      val add_branch = buffered_branch next consume lfn cl sva
+    in (read_trace_with next ended add_branch advance add_root 0,roots,cl) end
 
 (*build the clause/chain list *)
 fun parseTrace make_roots sva fname solver vc clauseth lfn proof =

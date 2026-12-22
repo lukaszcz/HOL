@@ -5,11 +5,11 @@ sig
      roles describe argument positions, not operator names or proof rules. *)
   datatype role = Membership | UnaryObservation | Insert | Delete | Update
                 | BinaryConstruction | UnaryConstruction | Inclusion
-                | Empty | Equality | Other
+                | Literal | Equality of {seed : bool} | Other
 
   type 'term operations =
     {strip_comb : 'term -> 'term * 'term list,
-     dest_abs : 'term -> 'term * 'term,
+     special_children : 'term -> 'term list,
      dest_comb : 'term -> 'term * 'term,
      condition : 'term -> ('term * 'term * 'term) option,
      bindings : 'term -> ('term * 'term) list,
@@ -55,19 +55,6 @@ sig
     (exn -> bool) -> 'term memo_hooks ->
     {propagate_bindings : bool, visit_prefix : bool} ->
     'term -> 'term list -> 'term list
-
-  (* Seed once, then close conditional/let/update and same-symbol
-     argument/result carriers. The term-list arguments are the inventory,
-     followed by the initial seed markers. Return the closed markers and
-     (head, zero-based argument index, marked argument) tuples, with one
-     representative per marked argument group for contextual
-     lookup. Result groups propagate markers but do not add tuples. The caller
-     supplies its existing typed add and term identity. add must be idempotent
-     and preserve existing markers. Only selected syntax mismatches are
-     ignored; other failures escape. *)
-  val close : 'term operations -> 'term closure_operations ->
-    (exn -> bool) -> 'term list -> 'term list ->
-    'term list * ('term * int * 'term) list
 
   (* With pure syntax operations, each propagation edge can be classified
      once and scheduled when first reached. Seeds must be collection terms.

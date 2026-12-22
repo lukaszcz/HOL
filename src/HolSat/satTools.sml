@@ -74,31 +74,7 @@ fun isSuccess s = Process.isSuccess s
 ** as a string of integers) or NONE, if unsatisfiable
 *)
 
-(* Optional coarse benchmark observations of the actual secondary solver.
-   Default NONE leaves the old command path literal. *)
-type solver_statistics = {external_calls : int,internal_calls : int}
 local
-type solver_meter = {external_calls : int ref,internal_calls : int ref}
-val solver_meter : unit -> solver_meter option ref =
-  ThreadCell.new (fn () => NONE)
-in
-fun with_solver_statistics action =
-  let
-    val _ = case !(solver_meter ()) of NONE => () | SOME _ =>
-      raise Feedback.mk_HOL_ERR "satTools" "with_solver_statistics"
-        "observation reentry"
-    val fields : solver_meter =
-      {external_calls = ref 0,internal_calls = ref 0}
-    val _ = solver_meter () := SOME fields
-    val result = Exn.capture action ()
-    val _ = solver_meter () := NONE
-    val observed : solver_statistics =
-      {external_calls = !(#external_calls fields),
-       internal_calls = !(#internal_calls fields)}
-  in (Exn.release result,observed) end
-fun count_call field =
-    case !(solver_meter ()) of NONE => ()
-       | SOME fields => let val r = field fields in r := !r + 1 end
 fun make_solver_tmp () =
     let val base = OS.FileSys.tmpName ()
         val dir = base ^ ".d"
@@ -132,16 +108,6 @@ fun run_minisat command =
           SatProcess.system ("export TMPDIR=" ^ quote dir ^ "; " ^ command))
     in Exn.release (!cleaned); status end
 
-fun sat_sysl name command =
-    (count_call #external_calls;
-     if Systeml.isUnix andalso name = getSolverName minisatp
-     then run_minisat command
-     else SatProcess.system command)
-fun observed_internal_solver action =
-    (count_call #internal_calls; action ())
-end
-
-local
 fun invoke_sat parse sat_solver infile =
  let
    val (name,executable,notime_run,only_true,failure_string,start_string,
@@ -152,7 +118,8 @@ fun invoke_sat parse sat_solver infile =
         getSolverEnd sat_solver)
    val outfile    = infile ^ "." ^ name
    val run_cmd    = notime_run executable (infile,outfile)
-   val code       = sat_sysl name run_cmd
+   val code       = if Systeml.isUnix andalso name = getSolverName minisatp
+                    then run_minisat run_cmd else SatProcess.system run_cmd
    val _          = if isSuccess code orelse
                        (name="minisat" orelse name="minisatp")
                     then () (* minisat returns non-std exit code on success *)

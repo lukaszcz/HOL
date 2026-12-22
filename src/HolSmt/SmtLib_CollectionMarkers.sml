@@ -3,11 +3,11 @@ structure SmtLib_CollectionMarkers :> SmtLib_CollectionMarkers =
 struct
   datatype role = Membership | UnaryObservation | Insert | Delete | Update
                 | BinaryConstruction | UnaryConstruction | Inclusion
-                | Empty | Equality | Other
+                | Literal | Equality of {seed : bool} | Other
 
   type 'term operations =
     {strip_comb : 'term -> 'term * 'term list,
-     dest_abs : 'term -> 'term * 'term,
+     special_children : 'term -> 'term list,
      dest_comb : 'term -> 'term * 'term,
      condition : 'term -> ('term * 'term * 'term) option,
      bindings : 'term -> ('term * 'term) list,
@@ -64,14 +64,15 @@ struct
         | Inclusion =>
             (case rands of [left, right] => mark left (mark right terms)
              | _ => terms)
-        | Empty => (#add operations) term terms
-        | Equality =>
+        | Literal => (#add operations) term terms
+        | Equality {seed = true} =>
             (case rands of [left, right] =>
                if (#is_collection_type operations) left andalso
                   (#is_collection_type operations) right then
                  mark left (mark right terms)
                else terms
              | _ => terms)
+        | Equality {seed = false} => terms
         | Update => terms
         | Other => terms
       (* The application prefixes of [term], longest first, ending with its
@@ -86,8 +87,8 @@ struct
         memo_walk term terms (fn () => let
           val (rator, rands) = (#strip_comb operations) term
           val terms =
-            (let val (_, body) = (#dest_abs operations) term
-             in walk body terms end
+            (List.foldl (fn (child, acc) => walk child acc) terms
+               ((#special_children operations) term)
              handle primary => if is_syntax_error primary then
                List.foldl (fn (arg, acc) => walk arg acc) terms rands
              else raise primary)
@@ -156,7 +157,10 @@ struct
         | NONE => terms
       val (head,args) = (#strip_comb operations) term
       val terms = case (#classify operations) (term,head) of
-          Update => (case args of
+          Equality _ => (case args of
+              [left,right] => connect [left,right] terms
+            | _ => terms)
+        | Update => (case args of
               [_,_,base] => connect [term,base] terms
             | _ => terms)
         | _ => terms
@@ -174,26 +178,6 @@ struct
     Redblackmap.foldl (fn ((head,index),args,acc) =>
       case List.find (fn arg => member arg terms) args of
         SOME arg => (head,index,arg) :: acc | NONE => acc) [] arguments
-
-  fun close (operations : 'term operations)
-      (closure : 'term closure_operations) is_syntax_error inventory seeds =
-    if List.null seeds then ([],[]) else
-    let
-      val (arguments,results) = closure_groups operations closure inventory
-      fun connect nodes terms =
-        if List.exists (fn term => (#member operations) term terms) nodes then
-          List.foldl (fn (term,acc) => (#add operations) term acc) terms nodes
-        else terms
-      val propagate = propagate operations closure is_syntax_error connect
-      fun spread groups terms = Redblackmap.foldl
-        (fn (_,nodes,acc) => connect nodes acc) terms groups
-      fun fixed terms =
-        let val next = List.foldl propagate terms inventory
-            val next = spread results (spread arguments next)
-        in if List.length next = List.length terms then next
-           else fixed next end
-      val terms = fixed seeds
-    in (terms,parameters_for (#member operations) arguments terms) end
 
   fun close_indexed (operations : 'term operations)
       (closure : 'term closure_operations) is_syntax_error inventory seeds =

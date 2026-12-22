@@ -7,15 +7,28 @@ struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtResource"
 
-  (* P5.3: these are the single source of truth for the D12 budget. *)
-  (* Complete CPC certificates for the Float8 Sterbenz regression produced
-     by cvc5 1.3.4 are about 22 MiB.  Keep the admission boundary tied to the
-     ordinary release proof format and retain a fixed, cheaply checked
-     power-of-two cap. *)
-  val max_proof_bytes = 32 * 1024 * 1024
-  (* Compatibility name retained for callers and diagnostics tests that
-     predate the CPC proof-text gate. *)
-  val max_z3_proof_bytes = max_proof_bytes
+  (* A size or time limit that ends one of several methods tried in turn:
+     its breach is an ordinary HOL_ERR, which a caller with a next method
+     recognises by is_limit. *)
+  val limit_prefix = "limit exceeded: "
+
+  fun raise_limit function_name message =
+    raise ERR function_name (limit_prefix ^ message)
+
+  fun is_limit holerr =
+    Feedback.top_structure_of holerr = "SmtResource" andalso
+    String.isPrefix limit_prefix (Feedback.message_of holerr)
+
+  fun check_limit function_name limit observed =
+    if observed <= limit then ()
+    else raise_limit function_name
+      ("more than " ^ Int.toString limit ^ " nodes")
+
+  (* [measure] is term_nodes_up_to (tree) or dag_nodes_up_to (DAG). *)
+  fun check_nodes function_name measure limit term =
+    check_limit function_name limit (measure limit term)
+
+  val max_fp_arithmetic_circuit_width = 32
   val max_bitblast_step_time = Time.fromSeconds 10
   val max_bitblast_term_nodes = 200000
   (* TASK_17 measurement, commit 1f0a12403, Poly/ML 5.9.2: the authentic
@@ -38,42 +51,15 @@ struct
      diagnostic rather than hang the replay. *)
   val max_hypothesis_entailment_time = Time.fromSeconds 10
 
-  (* E0 profiling is opt-in and bounded.  Profile's in-memory counters retain
-     successful and exceptional timings; these compact messages additionally
-     survive an enclosing timeout when the caller retains stdout.  Never put
-     terms in this channel. *)
-  val max_e0_messages = 1024
-
-  type e0_invocation =
-    {messages : int ref,
-     replay_snapshot_emitted : bool ref,
-     replay_snapshot_message : string option ref,
-     profile_baseline : (string * Profile.call_info) list}
-
-  val current_e0_invocation =
-    ThreadCell.new (fn () => (NONE : e0_invocation option))
-  val last_e0_message_count = ThreadCell.new (fn () => 0)
-  val last_e0_profile_names = ThreadCell.new (fn () => ([] : string list))
-  val last_e0_replay_snapshot = ThreadCell.new (fn () => (NONE : string option))
-  val last_e0_replay_snapshot_count = ThreadCell.new (fn () => 0)
-
-  fun e0_enabled () = Option.isSome (!(current_e0_invocation ()))
-
-  fun is_resource_gate holerr =
-    Feedback.top_structure_of holerr = "SmtResource" andalso
-    String.isPrefix "resource-gated: " (Feedback.message_of holerr)
-
-  (* Run [first]; if it raises an ordinary HOL_ERR run [second].  A
-     resource gate from [first] and any other exception escape unchanged. *)
+  (* Run [first]; if it raises a HOL_ERR run [second].  Any other exception
+     escapes unchanged. *)
   fun or_else first second =
-    first () handle Feedback.HOL_ERR e =>
-      if is_resource_gate e then raise Feedback.HOL_ERR e else second ()
+    first () handle Feedback.HOL_ERR _ => second ()
 
   fun terminal_diagnostic_exception exn =
     case exn of
       Interrupt => true
     | Timeout.TIMEOUT _ => true
-    | Feedback.HOL_ERR holerr => is_resource_gate holerr
     | _ => false
 
   (* Diagnostic work is secondary to the proof action.  A terminal primary
@@ -90,307 +76,25 @@ struct
           if terminal_diagnostic_exception exn then raise exn
           else nonterminal original
 
-  val e0_diagnostic_hook =
-    ThreadCell.new (fn () => (NONE : (string -> unit) option))
-
-  fun invoke_e0_diagnostic_hook site =
-    case !(e0_diagnostic_hook ()) of NONE => () | SOME hook => hook site
-
-  fun with_e0_diagnostic_hook_for_test hook action input =
-    let
-      val previous = !(e0_diagnostic_hook ())
-      fun restore () = e0_diagnostic_hook () := previous
-      fun work () = (e0_diagnostic_hook () := SOME hook; action input)
-    in
-      Portable.finally restore work ()
-    end
-
-  fun start_e0_invocation action input =
-    let
-      val invocation =
-        {messages = ref 0,
-         replay_snapshot_emitted = ref false,
-         replay_snapshot_message = ref NONE,
-         profile_baseline = Profile.results ()}
-      fun restore () =
-        (last_e0_message_count () := !(#messages invocation);
-         last_e0_replay_snapshot () :=
-           !(#replay_snapshot_message invocation);
-         last_e0_replay_snapshot_count () :=
-           (if !(#replay_snapshot_emitted invocation) then 1 else 0);
-         current_e0_invocation () := NONE)
-      fun work () =
-        (last_e0_profile_names () := [];
-         last_e0_replay_snapshot () := NONE;
-         last_e0_replay_snapshot_count () := 0;
-         current_e0_invocation () := SOME invocation;
-         action input)
-    in
-      Portable.finally restore work ()
-    end
-
-  fun with_e0_invocation action input =
-    case !(current_e0_invocation ()) of
-      SOME _ => action input
-    | NONE =>
-        if OS.Process.getEnv "HOL4_SMT_E0_PROFILE" <> SOME "1" then
-          action input
-        else start_e0_invocation action input
-
-  (* Deterministic diagnostics fixtures use the same invocation lifecycle
-     without changing the process environment. *)
-  fun with_e0_invocation_for_test action input =
-    case !(current_e0_invocation ()) of
-      SOME _ => action input
-    | NONE => start_e0_invocation action input
-
   fun bounded_text maximum text =
     if String.size text <= maximum then text
     else if maximum <= 0 then ""
     else if maximum <= 3 then String.substring (text, 0, maximum)
     else String.substring (text, 0, maximum - 3) ^ "..."
 
-  fun emit_e0 message =
-    (case !(current_e0_invocation ()) of
-       NONE => ()
-     | SOME {messages, ...} =>
-         if !messages < max_e0_messages then
-           (messages := !messages + 1;
-            Feedback.HOL_MESG ("HOLSMT_E0 " ^ message);
-            TextIO.flushOut TextIO.stdOut)
-         else if !messages = max_e0_messages then
-           (messages := !messages + 1;
-            Feedback.HOL_MESG "HOLSMT_E0 messages=suppressed";
-            TextIO.flushOut TextIO.stdOut)
-         else ())
-    handle exn =>
-      if terminal_diagnostic_exception exn then raise exn else ()
-
-  (* The replay boundary gets one compact message outside the ordinary phase
-     quota.  Set the latch before attempting output, so an output failure
-     cannot cause a duplicate snapshot or replace the replay exception. *)
-  fun emit_e0_replay_snapshot message =
-    (let
-       val message_open = "<<HOL message: "
-       val prefix = "HOLSMT_E0 "
-       val message_close = ">>"
-       (* Feedback.format_MESG appends one LF to the rendered message. *)
-       val snapshot = bounded_text
-         (4096 - String.size message_open - String.size prefix -
-          String.size message_close - String.size "\n") message
-     in
-       case !(current_e0_invocation ()) of
-         NONE => ()
-       | SOME {replay_snapshot_emitted, replay_snapshot_message, ...} =>
-           if !replay_snapshot_emitted then ()
-           else
-             (replay_snapshot_emitted := true;
-              replay_snapshot_message := SOME snapshot;
-              invoke_e0_diagnostic_hook "replay-snapshot";
-              Feedback.HOL_MESG (prefix ^ snapshot);
-              TextIO.flushOut TextIO.stdOut)
-     end)
-    handle exn =>
-      if terminal_diagnostic_exception exn then raise exn else ()
-
-  fun exception_class exn =
-    case exn of
-      Feedback.HOL_ERR holerr =>
-        Feedback.top_structure_of holerr ^ "." ^
-        Feedback.top_function_of holerr ^ ":" ^
-        bounded_text 240 (Feedback.message_of holerr)
-    | _ => General.exnName exn
-
-  fun profile_phase name f x =
-    if not (e0_enabled ()) then f x
-    else
-      Profile.profile_with_exn_name ("E0(" ^ name ^ ")")
-        (fn x =>
-        let
-          val real_timer = Timer.startRealTimer ()
-          val cpu_timer = Timer.startCPUTimer ()
-          val _ = emit_e0 ("phase=start name=" ^ name)
-          fun finish status =
-            (let
-               val _ = invoke_e0_diagnostic_hook "profile-finish"
-               val {nongc, gc} = Timer.checkCPUTimes cpu_timer
-               val real = Timer.checkRealTimer real_timer
-               val gc_time = Time.+ (#usr gc, #sys gc)
-             in
-               emit_e0 ("phase=" ^ status ^ " name=" ^ name ^
-                 " wall=" ^ Time.toString real ^
-                 " usr=" ^ Time.toString (#usr nongc) ^
-                 " sys=" ^ Time.toString (#sys nongc) ^
-                 " gc=" ^ Time.toString gc_time)
-             end handle exn =>
-               if terminal_diagnostic_exception exn then raise exn else ())
-          val result = f x
-            handle exn => resolve_diagnostic_exception exn
-              (fn () => finish
-                ("failure exception=" ^ exception_class exn))
-              (fn original => raise original)
-          val _ = finish "end"
-        in
-          result
-        end) x
-
-  (* Profile's counters are process-wide: phases that calls on other
-     threads run meanwhile count in this call's summary too. *)
-  fun emit_profile_summary () =
-    case !(current_e0_invocation ()) of
-      NONE => ()
-    | SOME {profile_baseline, ...} =>
-      let
-        fun previous name =
-          case List.find (fn (old_name, _) => old_name = name)
-              profile_baseline of
-            SOME (_, info) => SOME info
-          | NONE => NONE
-        fun time_delta current old =
-          if Time.compare (current, old) = LESS then Time.zeroTime
-          else Time.- (current, old)
-        fun delta (name, current : Profile.call_info) =
-          case previous name of
-            NONE => (name, current)
-          | SOME old =>
-              (name,
-               {usr = time_delta (#usr current) (#usr old),
-                sys = time_delta (#sys current) (#sys old),
-                gc = time_delta (#gc current) (#gc old),
-                real = time_delta (#real current) (#real old),
-                n = Int.max (0, #n current - #n old)})
-        fun observed (_, {usr, sys, gc, real, n} : Profile.call_info) =
-          n > 0 orelse
-          List.exists (fn time => Time.compare (time, Time.zeroTime) <> EQUAL)
-            [usr, sys, gc, real]
-        val results = List.filter observed (List.map delta (Profile.results ()))
-        val _ = last_e0_profile_names () := List.map Lib.fst results
-        val sorted = Listsort.sort
-          (fn ((_, left), (_, right)) =>
-            Time.compare (#real right, #real left)) results
-        fun take 0 _ = []
-          | take _ [] = []
-          | take n (item :: rest) = item :: take (n - 1) rest
-        fun one (name, {usr, sys, gc, real, n}) =
-          bounded_text 64 name ^ ":n=" ^ Int.toString n ^
-          ",wall=" ^ Time.toString real ^
-          ",usr=" ^ Time.toString usr ^
-          ",sys=" ^ Time.toString sys ^
-          ",gc=" ^ Time.toString gc
-        val summary = String.concatWith " | " (List.map one (take 16 sorted))
-      in
-        emit_e0 ("profile entries=" ^ Int.toString (List.length results) ^
-          " top16=" ^ bounded_text 3500 summary)
-      end handle exn =>
-        if terminal_diagnostic_exception exn then raise exn else ()
-
-  fun last_e0_replay_snapshot_for_test () = !(last_e0_replay_snapshot ())
-
-  fun exhaust_e0_message_quota_for_test () =
-    case !(current_e0_invocation ()) of
-      NONE => ()
-    | SOME {messages, ...} => messages := max_e0_messages
-
-  val diagnostic_prefix = "resource-gated: fp-bitblast; "
-
-  fun resource_diagnostic_prefix category =
-    if category = "FloatingPoint" then diagnostic_prefix
-    else "resource-gated: " ^ String.map Char.toLower category ^ "-replay; "
-
-  fun resource_feature category case_id =
-    "resource-gate:" ^ category ^ ":" ^ case_id
-
   fun max_step_time_for category =
     if category = "BitVector" then max_bv_replay_step_time
     else if category = "Skeleton" then max_skeleton_replay_step_time
     else max_bitblast_step_time
 
-  fun max_term_nodes_for category =
-    if category = "BitVector" then max_bv_replay_term_nodes
-    else max_bitblast_term_nodes
-
-  fun feature case_id = resource_feature "FloatingPoint" case_id
-
-  fun proof_size_diagnostic_for category case_id observed =
-    resource_diagnostic_prefix category ^
-    "limit=proof-size; observed=" ^ Int.toString observed ^
-    " bytes; maximum=" ^ Int.toString max_proof_bytes ^
-    " bytes; feature=" ^ resource_feature category case_id
-
-  fun step_time_diagnostic_for category case_id =
-    resource_diagnostic_prefix category ^
-    "limit=step-time; maximum=" ^
-    LargeInt.toString (Time.toSeconds (max_step_time_for category)) ^
-    " s; feature=" ^ resource_feature category case_id
-
-  fun term_size_diagnostic_for category case_id observed =
-    resource_diagnostic_prefix category ^
-    "limit=term-size; observed=" ^ Int.toString observed ^
-    " nodes; maximum=" ^ Int.toString (max_term_nodes_for category) ^
-    " nodes; feature=" ^ resource_feature category case_id
-
-  fun dag_size_diagnostic_with_limit category case_id maximum observed =
-    resource_diagnostic_prefix category ^
-    "limit=dag-size; observed=" ^ Int.toString observed ^
-    " nodes; maximum=" ^ Int.toString maximum ^
-    " nodes; feature=" ^ resource_feature category case_id
-
-  fun dag_size_diagnostic_for category case_id observed =
-    dag_size_diagnostic_with_limit category case_id
-      max_skeleton_replay_dag_nodes observed
-
-  fun proof_size_diagnostic case_id observed =
-    proof_size_diagnostic_for "FloatingPoint" case_id observed
-
-  fun term_size_diagnostic case_id observed =
-    term_size_diagnostic_for "FloatingPoint" case_id observed
-
-  fun raise_gate function_name diagnostic =
-    raise ERR function_name diagnostic
-
-  fun check_proof_size case_id observed =
-    if observed <= max_z3_proof_bytes then
-      ()
-    else
-      raise_gate "check_proof_size"
-        (proof_size_diagnostic case_id observed)
-
-  fun position_to_int_or_over_cap position =
-    Position.toInt position
-    handle Overflow => max_proof_bytes + 1
-
-  (* 'proof_start' is the byte count consumed while reading solver status.
-     Checking the remaining file size does no parsing and allocates no
-     proof-sized string, so even very large outputs are rejected cheaply. *)
-  fun remaining_file_bytes path proof_start =
-    let val total = position_to_int_or_over_cap (OS.FileSys.fileSize path)
-    in Int.max (0, total - proof_start) end
-
-  fun with_proof_size_gate case_id path proof_start instream parse =
-    let
-      val observed = remaining_file_bytes path proof_start
-      val () = check_proof_size case_id observed
-    in
-      parse instream
-    end
-
-  val with_z3_proof_size_gate = with_proof_size_gate
-
-  fun check_term_size_for category case_id observed =
-    if observed <= max_term_nodes_for category then
-      ()
-    else
-      raise_gate "check_term_size"
-        (term_size_diagnostic_for category case_id observed)
-
-  fun check_term_size case_id observed =
-    check_term_size_for "FloatingPoint" case_id observed
-
   (* Pointer-cache indexing must distinguish broad, homogeneous application
      DAGs without unfolding their trees.  Two bounded operand paths reach
      beyond the identical operator prefixes of curried applications.  This
-     is only an index hint: every hit is resolved by exact pointer equality. *)
-  val pointer_bucket = SmtReplayImport.pointer_bucket 16
+     is only an index hint: every hit is resolved by exact pointer equality.
+     Tables store the code. Private bucket arrays use its reduction. *)
+  val pointer_depth = 16
+  val pointer_code = SmtReplayImport.pointer_code pointer_depth
+  val pointer_bucket = SmtReplayImport.pointer_bucket pointer_depth
 
   (* Repeated primitive types should not migrate to the cold end of a
      type-admission cache as independently allocated types are discovered.
@@ -538,11 +242,6 @@ struct
     handle Exceeded => limit + 1 | TreeComplete size => size)
   end
 
-  fun check_resource_goal category case_id goal =
-    let val limit = max_term_nodes_for category in
-      check_term_size_for category case_id (term_nodes_up_to limit goal)
-    end
-
   (* Unmetered, owner-local metadata only: exact keys stay in red-black trees
      so collisions retain logarithmic bounds. Splitting private mutable roots
      avoids copying a large persistent path for each insertion. Callers must
@@ -610,29 +309,8 @@ struct
       val types = ref (Redblackmap.mkDict Type.compare)
       val next = ref 0
       val reserved = ref 0
-      val count = 4093
-      val hint = pointer_bucket count
-      val physical = ref (Array.array (1,[] : (Term.term * int) list))
-      val remaining = ref 8
-      fun push buckets slot entry =
-        Array.update (buckets,slot,entry :: Array.sub (buckets,slot))
-      (* A recursive visit may have promoted the array before its caller
-         returns to store another entry from a small-bucket lookup. *)
-      fun save_small (entry as (term,_)) =
-        let val current = !physical in
-          if Array.length current <> 1 then push current (hint term) entry
-          else if !remaining > 0 then
-            (remaining := !remaining - 1; push current 0 entry)
-          else
-            let
-              val table = Array.array (count,[])
-              val _ = List.app (fn entry as (term,_) =>
-                push table (hint term) entry) (List.rev (Array.sub (current,0)))
-            in
-              physical := table;
-              push table (hint term) entry
-            end
-        end
+      val physical = SmtPointerTable.new
+        {hint = pointer_code, initial = 1, plateau = Array.maxLen}
       fun type_id ty = case intern_type of
           SOME intern => intern ty
         | NONE =>
@@ -648,22 +326,25 @@ struct
         | NONE =>
             let val id = fresh ()
             in #insert nodes (key,id); id end
-      fun visit term =
-        let
-          val table = !physical
-          val small = Array.length table = 1
-          val bucket = if small then 0 else hint term
-          val found = List.find
-            (fn (prior, _) => Portable.pointer_eq (term, prior))
-            (Array.sub (table, bucket))
-        in
-          case found of
-            SOME (_, id) => SOME id
-          | NONE =>
+      (* Fresh copies of small terms share an exact structural key but
+         all collide in the physical table. Recompute those keys instead
+         of retaining every copy. Three application levels bound the work
+         by 15 nodes, even for a shared tree. Keep every requested root,
+         binder, and larger subgraph available for physical lookup. *)
+      fun small depth term =
+        if Term.is_comb term then depth > 0 andalso
+          small (depth-1) (Term.rator term) andalso
+          small (depth-1) (Term.rand term)
+        else not (Term.is_abs term)
+      fun visit root term =
+          case SmtPointerTable.probe physical term of
+            SmtPointerTable.Bound id => SOME id
+          | SmtPointerTable.Unbound place =>
               if !reserved >= maximum then NONE
               else
                 let
                   val _ = reserved := !reserved + 1
+                  val start = !next
                   val result =
                     if Term.is_var term then SOME (intern
                       (Variable (#1 (Term.dest_var term),
@@ -674,7 +355,7 @@ struct
                       end
                     else if Term.is_comb term then
                       let val (left, right) = Term.dest_comb term in
-                        case (visit left, visit right) of
+                        case (visit false left, visit false right) of
                           (SOME left_id, SOME right_id) =>
                             SOME (intern (Application (left_id, right_id)))
                         | _ => NONE
@@ -692,11 +373,12 @@ struct
                   val _ = case result of
                       NONE => ()
                     | SOME id =>
-                        if small then save_small (term,id)
-                        else push table bucket (term,id)
+                        if not root andalso id < start andalso small 3 term
+                        then
+                          reserved := !reserved - 1
+                        else SmtPointerTable.settle physical place term id
                 in result end
-        end
-    in visit end
+    in visit true end
 
   (* Existing term clients retain their original abstraction/Type policy. *)
   fun new_bounded_term_index maximum =
@@ -715,18 +397,96 @@ struct
   fun saturated_add left right =
     if left >= max_metric - right then max_metric else left + right
 
+  (* Opening a binder rebuilds its body, which loses the body's sharing:
+     a binder whose body is over max_bv_replay_term_nodes as a tree is not
+     opened, and the walk fails with a limit error. *)
+  val boundary = 100
+
+  (* The caller threads its count through the ordinary walk. Probe at the
+     first checkpoint and at successive doublings of that count. *)
+  fun doubling_checkpoints {first} action =
+    let val next = ref first
+    in {next = next, passed = fn count => (next := 2 * !next; action count)}
+    end
+
+  local
+    exception SearchLimit
+    exception Answer of bool
+
+    fun search_shared predicate budget root =
+      let
+        val table = SmtPointerTable.new
+          {hint = SmtReplayImport.pointer_code 16, initial = 7, plateau = 4093}
+        val spent = ref 0
+        fun spend cost =
+          (spent := !spent + cost;
+           if !spent > budget then raise SearchLimit else ())
+        fun atom tm = Term.is_var tm orelse Term.is_const tm
+        fun duplicate term =
+          let
+            val (seen, compares) =
+              SmtPointerTable.lookup_counted table (budget - !spent) term
+            val _ = spend compares
+          in
+            case seen of
+              SOME () => true
+            | NONE =>
+                if !spent = budget then raise SearchLimit
+                else (SmtPointerTable.insert table term (); false)
+          end
+        (* Leaves and applications of two atoms cost less to revisit than
+           to record. Their predicate calls still count towards the budget. *)
+        fun visit [] = false
+          | visit (term :: rest) =
+              (spend 1;
+               if Term.is_comb term then
+                 let val (operator, operand) = Term.dest_comb term in
+                   if not (atom operator andalso atom operand) andalso
+                      duplicate term then visit rest
+                   else
+                     predicate term orelse visit (operator :: operand :: rest)
+                 end
+               else if Term.is_abs term then
+                 if duplicate term then visit rest
+                 else predicate term orelse visit (Term.body term :: rest)
+               else predicate term orelse visit rest)
+      in SOME (visit [root]) handle SearchLimit => NONE end
+  in
+    (* Like find_term, test the node before its body or operands. After
+       a long prefix, try a memoized walk charged to the work already
+       done. Predicates are pure, so skipping a repeated object is safe.
+       This checkpoint leaves the 3001-visit linear case on the plain
+       walk and the shared conditional chain can finish below 100k visits. *)
+    fun exists_subterm predicate root =
+      let
+        val {next, passed} = doubling_checkpoints {first = 3072}
+          (fn count =>
+            case search_shared predicate (count div boundary) root of
+              SOME answer => raise Answer answer
+            | NONE => ())
+        fun visit (term, count) =
+          (if count >= !next then passed count else ();
+           if predicate term then ~1
+           else if Term.is_abs term then visit (Term.body term, count + 1)
+           else if Term.is_comb term then
+             let
+               val (operator, operand) = Term.dest_comb term
+               val after = visit (operator, count + 1)
+             in if after < 0 then after else visit (operand, after) end
+           else count + 1)
+      in visit (root, 0) < 0 handle Answer answer => answer end
+  end
+
   fun term_children term =
     if Term.is_comb term then
       let val (operator, operand) = Term.dest_comb term
       in [operator, operand] end
     else if Term.is_abs term then
       (case SmtReplayImport.bounded_raw_size max_bv_replay_term_nodes term of
-         NONE =>
-           (check_term_size_for "BitVector" "binder-opening"
-              (max_bv_replay_term_nodes + 1);
-            [])
-       | SOME _ =>
-           let val (_, body) = Term.dest_abs term in [body] end)
+         NONE => raise_limit "term_children"
+           ("binder body of more than " ^
+            Int.toString max_bv_replay_term_nodes ^ " nodes as a tree")
+       | SOME _ => [#2 (Term.dest_abs term)])
     else []
 
   (* term_children for a walk that is [under] a binder term_children opened.
@@ -744,79 +504,92 @@ struct
     complete : bool
   }
 
-  (* A compact diagnostic scan with a hard distinct-node bound.  Edges count
-     children of each admitted DAG node once; identifier sizes come only from
-     variable and constant metadata and never render a term. *)
-  fun bounded_structure_with_children_at children_at inspect limit root
-      : bounded_structure =
+  (* A compact scan of the pointer-distinct nodes of [root], while [within]
+     holds of the node count.  Edges count children of each admitted DAG
+     node once; identifier sizes come only from variable and constant
+     metadata and never render a term.  A node enters the seen table when
+     it is left, so a lookup never compares with the nodes on the current
+     path (in an acyclic graph a node met again has been left): an
+     unshared chain, whose nodes the hint cannot tell apart, costs its
+     length. *)
+  local
+  fun scan metrics children_at inspect within root : bounded_structure =
     let
-      val bucket_count = 4093
-      (* Retain the fixed routes; small scans allocate only used blocks. *)
-      val block_size = 256
-      val seen_buckets = Array.array
-        ((bucket_count+block_size-1) div block_size,
-         NONE : Term.term list Array.array option)
-      val pointer_hash = pointer_bucket bucket_count
-      fun seen term =
-        let
-          val index = pointer_hash term
-          val block_index = index div block_size
-          val offset = index mod block_size
-        in
-          case Array.sub (seen_buckets,block_index) of
-            NONE =>
-              let
-                val block = Array.array
-                  (Int.min (block_size,
-                     bucket_count-block_index*block_size),[])
-                val _ = Array.update (block,offset,[term])
-                val _ = Array.update (seen_buckets,block_index,SOME block)
-              in false end
-          | SOME block =>
-              let val bucket = Array.sub (block,offset) in
-                if List.exists
-                  (fn saved => Portable.pointer_eq (term,saved)) bucket
-                then true
-                else (Array.update (block,offset,term::bucket);false)
-              end
-        end
+      (* Descend directly into the first child. Keep only the parent
+         and the remaining children on an explicit stack, reusing the
+         list provided by children_at. *)
+      datatype frame = Done
+        | Resume of Term.term * (Term.term, unit) SmtPointerTable.place *
+                    int * Term.term list * frame
+      val seen = SmtPointerTable.new
+        {hint = pointer_code, initial = 1, plateau = Array.maxLen}
       fun identifier_bytes term =
         if Term.is_var term then String.size (#1 (Term.dest_var term))
         else if Term.is_const term then
           String.size (#Name (Term.dest_thy_const term))
         else 0
-      fun loop ([], nodes, edges, depth, identifier) =
+      fun resume (Done, nodes, edges, depth, identifier) =
             {dag_nodes = nodes, edges = edges, max_binder_depth = depth,
              max_identifier_bytes = identifier, complete = true}
-        | loop ((term, binder_depth) :: pending, nodes, edges,
-            depth, identifier) =
-            if seen term then
-              loop (pending, nodes, edges, depth, identifier)
-            else
-              let
-                val _ = inspect term
-                val nodes = nodes + 1
-                val children = children_at binder_depth term
-                val edges = saturated_add edges (List.length children)
-                val depth = Int.max (depth, binder_depth)
-                val identifier = Int.max
-                  (identifier, identifier_bytes term)
-                val next_depth =
-                  if Term.is_abs term then binder_depth + 1
-                  else binder_depth
-                val pending = List.map
-                  (fn child => (child, next_depth)) children @ pending
-              in
-                if nodes > limit then
-                  {dag_nodes = nodes, edges = edges,
-                   max_binder_depth = depth,
-                   max_identifier_bytes = identifier, complete = false}
-                else
-                  loop (pending, nodes, edges, depth, identifier)
-              end
+        | resume (Resume (term, place, _, [], pending),
+                  nodes, edges, depth, identifier) =
+            (SmtPointerTable.settle seen place term ();
+             resume (pending, nodes, edges, depth, identifier))
+        | resume (Resume (term, place, level, child :: rest, pending),
+                  nodes, edges, depth, identifier) =
+            enter (child, level, Resume (term, place, level, rest, pending),
+                   nodes, edges, depth, identifier)
+      and enter (term, level, pending, nodes, edges, depth, identifier) =
+        case SmtPointerTable.probe seen term of
+          SmtPointerTable.Bound () =>
+            resume (pending, nodes, edges, depth, identifier)
+        | SmtPointerTable.Unbound place =>
+          let
+            val _ = inspect term
+            val nodes = nodes + 1
+            val children = children_at level term
+            val edges = if metrics then
+                saturated_add edges (List.length children) else edges
+            val depth = if metrics then Int.max (depth, level) else depth
+            val identifier = if metrics then
+                Int.max (identifier, identifier_bytes term) else identifier
+          in
+            if not (within nodes) then
+              {dag_nodes = nodes, edges = edges, max_binder_depth = depth,
+               max_identifier_bytes = identifier, complete = false}
+            else case children of
+              [] =>
+                (SmtPointerTable.settle seen place term ();
+                 resume (pending, nodes, edges, depth, identifier))
+            | child :: rest =>
+                let val next = if Term.is_abs term then level + 1 else level
+                    val stack = Resume (term, place, next, rest, pending)
+                in enter (child, next, stack, nodes, edges, depth, identifier)
+                end
+          end
     in
-      loop ([(root, 0)], 0, 0, 0, 0)
+      enter (root, 0, Done, 0, 0, 0, 0)
   end
+
+  in
+  fun structure_walk children inspect within root =
+    scan true children inspect within root
+
+  (* Visitors and node limits need neither identifier strings nor edge
+     counts. Keep the same traversal order, binder guards and stop point. *)
+  fun walk_dag children inspect within root =
+    #dag_nodes (scan false children inspect within root)
+  end
+
+  fun dag_nodes_up_to_with_inspector inspect limit =
+    walk_dag (fn depth => term_children_under (depth > 0)) inspect
+      (fn nodes => nodes <= limit)
+
+  fun dag_nodes_up_to limit = dag_nodes_up_to_with_inspector ignore limit
+
+  (* The scan with a hard distinct-node bound. *)
+  fun bounded_structure_with_children_at children_at inspect limit =
+    structure_walk children_at inspect (fn nodes => nodes <= limit)
 
   fun bounded_structure_with_children children_of =
     bounded_structure_with_children_at (fn _ => children_of)
@@ -828,51 +601,24 @@ struct
   fun bounded_structure limit root =
     bounded_structure_with_inspector (fn _ => ()) limit root
 
-  (* A bounded graph serialization for diagnostics and extracted fixtures.
-     It records applications, abstractions, and identifier metadata with
-     explicit node references, so repeated subterms stay shared.  Identifier
-     labels are truncated independently; this digest is attribution metadata,
-     never proof evidence or a replay key. *)
-  fun bounded_graph_digest limit root =
+  (* [visit] each pointer-distinct subterm of [root] once, with no node
+     bound.  A node that [prune] holds of is neither visited nor opened. *)
+  fun app_dag_with_pruning prune visit root =
     let
-      val ids = SmtPointerTable.new
-        {hint = pointer_bucket, initial = 31, ceiling = 4093}
-      val next_id = ref 0
-      val entries = ref ([] : string list)
-      fun label term =
-        if Term.is_var term then
-          "v:" ^ bounded_text 96 (Lib.fst (Term.dest_var term))
-        else if Term.is_const term then
-          let val {Thy, Name, ...} = Term.dest_thy_const term
-          in "c:" ^ bounded_text 96 (Thy ^ "$" ^ Name) end
-        else if Term.is_abs term then "lambda"
-        else if Term.is_comb term then "apply"
-        else "term"
-      fun visit term =
-        case SmtPointerTable.lookup ids term of
-          SOME id => id
-        | NONE =>
-            let
-              val id = !next_id
-              val _ = next_id := id + 1
-              val _ = id < limit orelse
-                raise ERR "bounded_graph_digest"
-                  "diagnostic graph exceeds its bound"
-              val _ = SmtPointerTable.insert ids term id
-              val child_ids = List.map visit (term_children term)
-              val entry = Int.toString id ^ ":" ^ label term ^ "(" ^
-                String.concatWith "," (List.map Int.toString child_ids) ^ ");"
-              val _ = entries := entry :: !entries
-            in
-              id
-            end
-      val _ = visit root
-      val serialization = String.concat (List.rev (!entries))
-    in
-      {digest = MLSYSPortable.md5sum serialization,
-       serialization = bounded_text 2048 serialization,
-       serialization_bytes = String.size serialization,
-       nodes = !next_id}
+      fun inspect node = if prune node then () else visit node
+      fun children depth node =
+        if prune node then [] else term_children_under (depth > 0) node
+    in ignore (walk_dag children inspect (fn _ => true) root) end
+
+  val app_dag = app_dag_with_pruning (fn _ => false)
+
+  (* Whether [predicate] holds of a subterm of [root]; the walk of app_dag
+     stops at the first witness. *)
+  fun exists_dag predicate root =
+    let exception Found in
+      (app_dag (fn term => if predicate term then raise Found else ()) root;
+       false)
+      handle Found => true
     end
 
   (* Inspect each physical miss before any leaf Type comparison or binder
@@ -979,30 +725,40 @@ struct
 
   fun dag_nodes term = #dag_nodes (term_measure term)
 
-  (* Admission needs only to distinguish an in-budget physical DAG from an
-     oversized one.  [bounded_structure] uses pointer identity, so equal but
-     independently rebuilt subgraphs remain distinct and the scan stops at
-     the first node beyond the limit without computing an unfolded-tree
-     metric. *)
-  fun dag_nodes_up_to limit root =
-    #dag_nodes (bounded_structure limit root)
-
-  fun dag_nodes_up_to_with_inspector inspect limit root =
-    #dag_nodes (bounded_structure_with_inspector inspect limit root)
-
-  fun check_dag_size_for category case_id observed =
-    if observed <= max_skeleton_replay_dag_nodes then ()
-    else raise_gate "check_dag_size_for"
-      (dag_size_diagnostic_for category case_id observed)
-
-  fun check_dag_size_with_limit category case_id maximum observed =
-    if observed <= maximum then ()
-    else raise_gate "check_dag_size_with_limit"
-      (dag_size_diagnostic_with_limit category case_id maximum observed)
+  (* A sequence of related terms often shares most of its applications.
+     The union of their physical subterms is an upper bound on each DAG.
+     Only settle completed subtrees, so an interrupted traversal cannot
+     publish a partial bound. On overflow, or at a binder, use the normal
+     single-root admission with its original binder checks. *)
+  fun new_dag_fits limit =
+    let
+      val seen = SmtPointerTable.new
+        {hint = pointer_code, initial = 1, plateau = Array.maxLen}
+      exception Full
+      exception Binder
+      fun fits root =
+        let
+          val count = ref (SmtPointerTable.size seen)
+          fun visit term =
+            case SmtPointerTable.probe seen term of
+              SmtPointerTable.Bound () => ()
+            | SmtPointerTable.Unbound place =>
+                (if !count >= limit then raise Full else count := !count+1;
+                 if Term.is_comb term then
+                   let val (operator,operand) = Term.dest_comb term
+                   in visit operator; visit operand end
+                 else if Term.is_abs term then raise Binder else ();
+                 SmtPointerTable.settle seen place term ())
+        in visit root; true end
+        handle Full => (SmtPointerTable.clear seen;
+                        dag_nodes_up_to limit root <= limit)
+             | Binder => dag_nodes_up_to limit root <= limit
+    in fits end
 
   (* Classification must certify absence over the stored DAG, not enumerate
      every path through its unfolded tree.  Finding a witness ends the scan;
-     an incomplete bounded scan is a resource refusal, never false absence. *)
+     an incomplete bounded scan fails with a limit error, never false
+     absence. *)
   fun contains_with_pruning prune predicate root =
     let
       exception Found
@@ -1013,19 +769,16 @@ struct
         if prune node then [] else term_children_under (depth > 0) node
     in
       (let
-         val summary = bounded_structure_with_children_at
-           children inspect maximum root
-         val _ = if #complete summary then () else
-           check_dag_size_with_limit "Skeleton" "theory-classification"
-             maximum (#dag_nodes summary)
-       in false end)
+         val nodes = walk_dag children inspect (fn n => n <= maximum) root
+       in
+         if nodes <= maximum then false
+         else raise_limit "contains_with_pruning"
+           ("DAG of more than " ^ Int.toString maximum ^ " nodes")
+       end)
       handle Found => true
     end
 
   val contains = contains_with_pruning (fn _ => false)
-
-  fun check_bitblast_goal case_id goal =
-    check_resource_goal "FloatingPoint" case_id goal
 
   (* The replay limits count the CPU time of the replaying thread, with a
      wall backstop, rather than wall time: on a machine that runs other
@@ -1034,14 +787,142 @@ struct
   fun within_cpu_time budget f x =
     SmtThreadClock.apply_within_budget budget f x
 
+  fun raise_step_time_limit category case_id budget =
+    raise_limit "with_resource_step_time"
+      (category ^ " step " ^ case_id ^ " took more than " ^
+       LargeInt.toString (Time.toSeconds budget) ^ " s of CPU time")
+
+  (* A step-time budget bounds one of several methods tried for the same
+     obligation: past it the method fails with a HOL_ERR, so the next one
+     runs. *)
   fun with_resource_step_time category case_id f x =
-    within_cpu_time (max_step_time_for category) f x
-    handle Timeout.TIMEOUT _ =>
-      raise_gate "with_bitblast_step_time"
-        (step_time_diagnostic_for category case_id)
+    let val budget = max_step_time_for category in
+      within_cpu_time budget f x
+      handle Timeout.TIMEOUT _ =>
+        raise_step_time_limit category case_id budget
+    end
 
   fun with_bitblast_step_time case_id f x =
     with_resource_step_time "FloatingPoint" case_id f x
+
+  (* NONE records only this clock's expiration. A timeout raised by
+     the work keeps the ordinary step-time failure. *)
+  fun try_resource_step_time category case_id f x =
+    let
+      val budget = max_step_time_for category
+      fun work x =
+        f x handle Timeout.TIMEOUT _ =>
+          raise_step_time_limit category case_id budget
+    in
+      SOME (within_cpu_time budget work x)
+      handle Timeout.TIMEOUT _ => NONE
+    end
+
+  datatype step_budget = Budgeted | Unbudgeted
+
+  fun with_step_budget Budgeted category case_id f x =
+        with_resource_step_time category case_id f x
+    | with_step_budget Unbudgeted _ _ f x = f x
+
+  (* The procedures for one obligation, in order.  A rung answers SOME,
+     declines with a HOL_ERR, or returns NONE when, run [Budgeted], it
+     ended by its own budget.  Each rung runs [Budgeted] in its place;
+     if none answers, the rungs that returned NONE run again
+     [Unbudgeted], in order. A lone rung runs [Unbudgeted] at once.
+     The failure is the HOL_ERR of the last rung, by
+     position, that declined, in whichever pass: a rung run again
+     declines in its own place.  A rung is the procedure's own code with
+     its own handlers: what it raises other than a HOL_ERR is converted
+     where the procedure converts it, and the ladder passes it on. *)
+  fun budget_ladder first rest =
+    let
+      datatype 'a outcome = Answer of 'a | Breach | Decline of exn
+      fun attempt budget rung =
+        (case rung budget of SOME result => Answer result | NONE => Breach)
+        handle (error as Feedback.HOL_ERR _) => Decline error
+      (* [outcomes], last rung first *)
+      fun failure [] =
+            raise Feedback.mk_HOL_ERR "SmtResource" "budget_ladder"
+              "every procedure ran out"
+        | failure (Decline error :: _) = raise error
+        | failure (_ :: outcomes) = failure outcomes
+      (* [steps], first rung first: each rung with its outcome in pass 1;
+         [outcomes], last rung first *)
+      fun retry [] outcomes = failure outcomes
+        | retry ((rung, Breach) :: steps) outcomes =
+            (case attempt Unbudgeted rung of
+               Answer result => result
+             | outcome => retry steps (outcome :: outcomes))
+        | retry ((_, outcome) :: steps) outcomes =
+            retry steps (outcome :: outcomes)
+      fun budgeted [] steps = retry (List.rev steps) []
+        | budgeted (rung :: rungs) steps =
+            case attempt Budgeted rung of
+              Answer result => result
+            | outcome => budgeted rungs ((rung, outcome) :: steps)
+    in
+      case rest of
+        [] => retry [(first, Breach)] []
+      | _ => budgeted (first :: rest) []
+    end
+
+  (* The budget of the rung this thread runs (budget_rung), and whether
+     a bound that steers it was reached during it.  A thread outside any
+     rung, such as a worker another thread started, runs [Budgeted], as
+     every bound did before rungs had budgets. *)
+  val rung_scope : (step_budget * bool ref) option ThreadLocal.t =
+    ThreadLocal.new ()
+
+  fun current_scope () = Option.join (ThreadLocal.get rung_scope)
+
+  fun current_budget () =
+    case current_scope () of
+      SOME (budget, _) => budget
+    | NONE => Budgeted
+
+  (* Called by a bound that steers the current rung, just before it
+     raises what it raises when reached: a bound that the rung's
+     [Unbudgeted] run lifts.  A bound that holds in both runs does not
+     call it; the rung would only run again to fail the same way.  The
+     record is the calling thread's: a bound reached in a thread the rung
+     forks does not reach it.  Every bound that calls it runs in the
+     rung's own thread; SmtThreadClock runs the work in its caller and
+     only watches it from the thread it forks. *)
+  fun budget_breached () =
+    case current_scope () of
+      SOME (_, breached) => breached := true
+    | NONE => ()
+
+  (* Run with a fresh breach record. Restore the caller's scope before
+     continuing after a breach or propagating an exception. *)
+  fun scoped_rung on_breach rung budget =
+    let
+      val breached = ref false
+      fun enter () =
+        let val outer = current_scope () in
+          ThreadLocal.set (rung_scope, SOME (budget, breached));
+          outer
+        end
+      fun restore outer = ThreadLocal.set (rung_scope, outer)
+    in
+      Portable.bracket enter restore (fn _ => rung ())
+      handle error as Feedback.HOL_ERR _ =>
+        if !breached then on_breach error else raise error
+    end
+
+  (* NONE tells the ladder to retry a rung that failed after its own
+     bound recorded a breach. *)
+  fun budget_rung rung budget =
+    scoped_rung (fn _ => NONE) (SOME o rung) budget
+
+  (* Try a sole procedure with its original bounds. If it failed after
+     a breach, retry unbounded and retain the original HOL_ERR on a
+     second decline. *)
+  fun steering_rung_keep_error rung =
+    scoped_rung (fn error =>
+        budget_ladder (budget_rung rung) []
+        handle Feedback.HOL_ERR _ => raise error)
+      rung Budgeted
 
   (* METIS replay rungs: 1 s of the replaying thread's CPU time.  Past it
      the rung fails with a HOL_ERR, so the next rung runs.  METIS's own

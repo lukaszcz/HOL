@@ -140,9 +140,6 @@ in
     dialect_dictionary_registrations :=
       registration :: !dialect_dictionary_registrations
 
-  fun clear_dialect_dictionaries () =
-    dialect_dictionary_registrations := !default_dialect_dictionary_registrations
-
   (* In general, parsing is too liberal -- for instance, we do not
      check that the input satisfies the linearity constraints that are
      defined by various logics. Our aim is not to validate the SMT-LIB
@@ -448,8 +445,6 @@ in
   val reglan_ty =
     Type.mk_thy_type {Thy = "smtstring", Tyop = "reglan", Args = []}
   val same_const = Library.same_const
-  val subterms = Library.subterms
-  val has_quantifier = Library.has_quantifier
 
   fun term_children tm =
     if Term.is_comb tm then
@@ -466,7 +461,7 @@ in
   fun walk_terms children roots =
     let
       val seen = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_bucket 4, initial = 15, ceiling = 127}
+        {hint = SmtReplayImport.pointer_code 4, initial = 15, plateau = 127}
       val recent = Array.array (8, boolSyntax.T)
       val next = ref 0
       fun remember tm =
@@ -535,20 +530,6 @@ in
     lambda_used = false,
     apply_operator_used = false,
     partial_application_used = false
-  }
-
-  type logic_fragment = {
-    quantifiers : bool,
-    uninterpreted : bool,
-    arrays : bool,
-    arith : arith_fragment,
-    ints : bool,
-    reals : bool,
-    bitvectors : bool,
-    strings : bool,
-    floatingpoint : bool,
-    datatypes : bool,
-    higher_order : bool
   }
 
   (* [FS] is cvc5's finite-sets marker on a logic name, not an SMT-LIB
@@ -742,10 +723,6 @@ in
     type_is_native_datatype_sort ty orelse
     type_is_typebase_datatype ty
 
-  fun distinct_literal_elements tm =
-    Option.map Lib.fst
-      (Lib.total (listSyntax.dest_list o listSyntax.dest_all_distinct) tm)
-
   (* Core.distinct is represented by HOL's ALL_DISTINCT over an internal list.
      The list is an encoding detail, not an SMT datatype sort.  Inspect the
      encoded elements, but do not classify the wrapper list itself.  Likewise,
@@ -786,9 +763,6 @@ in
     in
       (walk_terms descend assertions; false) handle Found => true
     end
-
-  fun assertion_mentions_datatype_sort ignore_native_sequences tm =
-    assertions_mention_datatype_sort ignore_native_sequences [tm]
 
   fun term_mentions_string_theory tm =
     (type_contains_string o Term.type_of) tm

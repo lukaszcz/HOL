@@ -4,15 +4,10 @@ structure CPC_ProofParser =
 struct
 
 local
-  open CPC_Proof smtfloatReplayWordTheory SmtLib_GraphTranslation
+  open CPC_Proof smtfloatReplayWordTheory
 
   val ERR = Feedback.mk_HOL_ERR "CPC_ProofParser"
 
-  structure F = SmtLib_GraphFrontend
-  structure P = SmtLib_Parser
-  structure G = SmtReplayGraph
-  structure B = SmtLib_GraphBackend
-  structure C = SmtLib_ConstructorSyntax
   type dicts = SmtLib_Parser.dicts
 
   val term_intern_bucket_count = 4093
@@ -52,33 +47,34 @@ local
 
   fun term_intern_hash term =
     let
-      fun string_hash string =
-        let
-          fun loop index hash =
-            if index = String.size string then hash
-            else loop (index + 1)
-              ((hash * 33 + Char.ord (String.sub (string, index))) mod
-               term_intern_bucket_count)
-        in loop 0 5381 end
+      (* Mix in machine words and reduce only at the bucket boundary.
+         Use names for constants too: declarations from saved theories
+         can share an epoch. Collisions still need an exact comparison. *)
+      fun name_hash name =
+        CharVector.foldl
+          (fn (c,h) => h * 0w33 + Word.fromInt (Char.ord c))
+          0w5381 name
       fun head_hash tm =
-        if Term.is_var tm then string_hash (#1 (Term.dest_var tm))
+        if Term.is_var tm then name_hash (#1 (Term.dest_var tm))
         else if Term.is_const tm then
-          string_hash (#Name (Term.dest_thy_const tm))
-        else if Term.is_comb tm then 17
-        else if Term.is_abs tm then 19
-        else 23
+          name_hash (#Name (Term.dest_thy_const tm))
+        else if Term.is_comb tm then 0w17
+        else if Term.is_abs tm then 0w19
+        else 0w23
       fun bounded 0 tm = head_hash tm
         | bounded depth tm =
             if Term.is_comb tm then
               let val (operator, operand) = Term.dest_comb tm in
-                (bounded (depth - 1) operator * 37 +
-                 bounded (depth - 1) operand * 17 + 3) mod
-                  term_intern_bucket_count
+                bounded (depth - 1) operator * 0w37 +
+                bounded (depth - 1) operand * 0w17 + 0w3
               end
             (* A bucket hash is not an abstraction observation. Opening
                here can traverse/rebuild a shared body on stock kernels. *)
             else head_hash tm
-    in bounded 6 term end
+    in
+      Word.toInt
+        (Word.mod (bounded 6 term, Word.fromInt term_intern_bucket_count))
+    end
 
   (* Applications are interned bottom-up by their canonical children.
      Abstractions remain opaque: CPC alpha_equiv mappings name their
@@ -215,18 +211,15 @@ local
                     if Portable.pointer_eq (operator, operator') andalso
                        Portable.pointer_eq (operand, operand') then candidate
                     else Term.mk_comb (operator', operand')
-                  (* Child canonicalization needs a new hash only when it
-                     actually rebuilt the candidate. *)
-                  val rebuilt_bucket =
-                    if Portable.pointer_eq (candidate, rebuilt) then bucket
-                    else term_intern_hash rebuilt
+                  (* Interning only changes sharing. All leaves and
+                     application nodes sampled by the hash are unchanged. *)
                   val result =
                     if uses_latest (operator', operand') then
-                      insert rebuilt_bucket rebuilt
+                      insert bucket rebuilt
                     else
-                      case lookup rebuilt_bucket rebuilt of
+                      case lookup bucket rebuilt of
                         SOME saved => saved
-                      | NONE => insert rebuilt_bucket rebuilt
+                      | NONE => insert bucket rebuilt
                   val _ = if outer orelse
                     Portable.pointer_eq (candidate, result) then ()
                     else remember bucket candidate result
@@ -385,7 +378,13 @@ local
   val cpc_fp_private_allocated = ThreadCell.new (fn () => Term.empty_varset)
   val cpc_source_variables =
     ThreadCell.new (fn () => (Redblackmap.mkDict Term.var_compare))
+  val cpc_lexical_variables =
+    ThreadCell.new (fn () => (Redblackmap.mkDict Term.var_compare))
+  val cpc_declared_variables =
+    ThreadCell.new (fn () => (Redblackmap.mkDict Term.var_compare))
   val cpc_source_images = ThreadCell.new (fn () => Term.empty_varset)
+  val cpc_source_free_variables =
+    ThreadCell.new (fn () => Susp.delay (fn () => Term.empty_varset))
   val cpc_reserved_source_scope =
     ThreadCell.new (fn () => ([] : Term.term list))
 
@@ -409,55 +408,43 @@ local
   fun cpc_variant variable =
     let
       val occupied = cpc_occupied_names ()
+      val sources = Susp.force (!(cpc_source_free_variables ()))
       (* [variant] with no avoid list still checks the constant signature.
          Reserve names at every type, just as the full avoid list did. *)
       fun next variable =
         let val candidate = Term.variant [] variable
             val (name, ty) = Term.dest_var candidate
-        in if HOLset.member (occupied, name) then
+        in if HOLset.member (occupied, name) orelse
+              HOLset.member (sources, candidate) then
              next (Term.mk_var (name ^ "'", ty))
            else candidate
         end
     in next variable end
 
-  (* A proof-local @var/declaration/binder can be printed AFTER a private
-     allocation with that allocation's exact HOL descriptor. Preserve the
-     ordinary descriptor's identity in a separate namespace in either
-     declaration order. Original query variables are already reserved by
-     the Source scope and therefore never require renaming here. Store all
-     ordinary identities (not just collisions), so a later descriptor also
-     cannot alias an earlier collision's renamed image. *)
-  fun cpc_source_variable specification =
+  (* Descriptors, lexical bindings and proof declarations have separate
+     identities, but must all avoid the same allocated images, private
+     markers and free source variables. Memoize within each namespace so
+     a later variable cannot alias an earlier collision's renamed image. *)
+  fun cpc_source_variable variables specification =
     let val original = Term.mk_var specification in
-      case Redblackmap.peek (!(cpc_source_variables ()), original) of
+      case Redblackmap.peek (!variables, original) of
         SOME variable => variable
       | NONE =>
           let
             val variable =
               if HOLset.member (!(cpc_fp_private_allocated ()), original) orelse
-                 HOLset.member (!(cpc_source_images ()), original)
+                 HOLset.member (!(cpc_source_images ()), original) orelse
+                 HOLset.member
+                   (Susp.force (!(cpc_source_free_variables ())), original)
               then cpc_variant original
               else original
-            val _ = cpc_source_variables () := Redblackmap.insert
-              (!(cpc_source_variables ()), original, variable)
+            val _ = variables := Redblackmap.insert
+              (!variables, original, variable)
             val _ = cpc_source_images () :=
               HOLset.add (!(cpc_source_images ()), variable)
             val _ = reserve_cpc_name variable
           in variable end
     end
-
-  val cpc_cfg : SmtLib_Parser.parser_cfg = {
-    mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
-    mk_let = SmtLib_Parser.smtlib_mk_let,
-    mk_bound_var = cpc_source_variable,
-    lookup_binder_list = lookup_cpc_list,
-    record_binder_block = record_cpc_binder_block,
-    symbol_key = quoted_symbol_key,
-    type_symbol_key = quoted_symbol_key,
-    parse_choice = false,
-    parse_lambda = true,
-    parse_cpc_const = true
-  }
 
   fun cpc_symbol_key where_ token =
     case SmtLib_Parser.proof_string_token token of
@@ -510,18 +497,50 @@ local
             ("invalid CPC " ^ description ^ " '" ^ text ^ "'")
         end
 
+  val cpc_term_syntax_names =
+    ["_", "!", "as", "let", "forall", "exists", "lambda", "match", "par"]
+
   (* cvc5's @var production is the one CPC context whose name is serialized
      as an SMT-LIB String token.  Decode it to the corresponding HOL name;
      no ordinary identifier position receives this exception. *)
   fun cpc_var_name token =
     case SmtLib_Parser.proof_string_token token of
       SOME name => name
-    | NONE => SmtLib_Parser.proof_symbol_text token
+    | NONE =>
+        (case SmtLib_Parser.proof_quoted_symbol_token token of
+           SOME name => name
+         | NONE =>
+             if cpc_simple_symbol token andalso
+                not (List.exists (Lib.equal token) cpc_term_syntax_names)
+             then token
+             else raise ERR "cpc_var_name" "invalid CPC variable name")
+
+  fun parse_cpc_var get_token tydict =
+    let
+      val name = cpc_var_name (get_token ())
+      val ty = parse_cpc_type get_token tydict
+      val _ = Library.expect_token ")" (get_token ())
+    in cpc_source_variable (cpc_source_variables ()) (name, ty) end
+
+  val cpc_cfg : SmtLib_Parser.parser_cfg = {
+    mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
+    mk_let = SmtLib_Parser.smtlib_mk_let,
+    mk_bound_var = fn spec =>
+      cpc_source_variable (cpc_lexical_variables ()) spec,
+    lookup_binder_list = lookup_cpc_list,
+    record_binder_block = record_cpc_binder_block,
+    parse_term_head = fn head => fn get_token => fn tydict =>
+      if head = "@var" then SOME (parse_cpc_var get_token tydict) else NONE,
+    symbol_key = quoted_symbol_key,
+    type_symbol_key = quoted_symbol_key,
+    parse_choice = false,
+    parse_lambda = true,
+    parse_cpc_const = true
+  }
 
   (* Source terms are supplied by the caller, not recovered by probing
      dictionary callbacks. Keep this scope separate from per-parse avoids.
-     Ordinary non-FP parsing does no source traversal: each scope collects
-     and memoizes its variables only when a private marker is requested. *)
+     The all-variable scan is only needed for private FP marker freshness. *)
   val cpc_fp_private_source_avoid =
     ThreadCell.new (fn () => ((fn () => []) : unit -> Term.term list))
 
@@ -555,6 +574,7 @@ local
   fun with_cpc_fp_private_source_terms terms action input =
     let
       val saved = !(cpc_fp_private_source_avoid ())
+      val saved_free = !(cpc_source_free_variables ())
       val cached = ref NONE
       fun avoid () =
         case !cached of
@@ -564,10 +584,15 @@ local
               val variables = cpc_fp_private_source_vars terms @ saved ()
               val _ = cached := SOME variables
             in variables end
-      val _ = cpc_fp_private_source_avoid () := avoid
+      fun run input =
+        (cpc_fp_private_source_avoid () := avoid;
+         cpc_source_free_variables () := Susp.delay (fn () =>
+           SmtReplayImport.FVL_dag terms (Susp.force saved_free));
+         action input)
     in
       Portable.finally
-        (fn () => cpc_fp_private_source_avoid () := saved) action input
+        (fn () => (cpc_fp_private_source_avoid () := saved;
+                   cpc_source_free_variables () := saved_free)) run input
     end
 
   fun fresh_cpc_fp_private_marker ty =
@@ -954,6 +979,8 @@ local
        (!(cpc_fp_private_identity_index ()),(term,observe)))
   fun is_cpc_fp_private_marker term =
     is_cpc_fp_private_marker_observed no_private_identity_observation term
+  fun cpc_fp_private_markers_registered () =
+    not (HOLset.isEmpty (!(cpc_fp_private_identity_index ())))
 
   fun cpc_fp_private_bindings () = !(cpc_fp_private_bindings_ref ())
   fun cpc_fp_private_unbound_markers () =
@@ -1272,12 +1299,6 @@ local
     if List.length args = arity then args
     else cpc_skolem_error where_
       ("expected " ^ Int.toString arity ^ " explicit argument(s)")
-  fun cpc_two_args _ [a,b] = (a,b)
-    | cpc_two_args where_ _ =
-        cpc_skolem_error where_ "expected 2 explicit argument(s)"
-  fun cpc_three_args _ [a,b,c] = (a,b,c)
-    | cpc_three_args where_ _ =
-        cpc_skolem_error where_ "expected 3 explicit argument(s)"
 
   (* Parameterized CPC skolems are authoritative typed symbols, not an
      invitation to synthesize a fresh UF at whatever types happen to parse.
@@ -1396,20 +1417,31 @@ local
     | _ => cpc_skolem_error "cpc_purify_parsefn"
         "malformed @purify application"
 
+  (* @name. ~(left name = right name), the witness of a function
+     disequality.  Substituting the operands into a small template keeps
+     them shared: binding the variable in the built body (mk_abs) would copy
+     them. *)
+  fun cpc_deq_diff name left right =
+    let
+      val function_type = Term.type_of left
+      val variable = Term.mk_var (name, #1 (Type.dom_rng function_type))
+      val f = Term.genvar function_type
+      val g = Term.genvar function_type
+    in
+      Term.subst [{redex = f, residue = left}, {redex = g, residue = right}]
+        (boolSyntax.mk_select (variable, boolSyntax.mk_neg
+          (boolSyntax.mk_eq (Term.mk_comb (f, variable),
+            Term.mk_comb (g, variable)))))
+    end
+
   fun cpc_array_deq_diff_parsefn token indices args =
     case (token, indices,
         cpc_exact_args "cpc_array_deq_diff_parsefn" 2 args) of
       ("@array_deq_diff", [], [left, right]) =>
         let
-          val (index, _) = cpc_function_types token left
+          val _ = cpc_function_types token left
           val _ = cpc_expect_same token left right
-          val variable = Term.variant (Term.all_varsl [left, right])
-            (Term.mk_var ("array_deq_diff_x", index))
-        in
-          boolSyntax.mk_select (variable, boolSyntax.mk_neg
-            (boolSyntax.mk_eq (Term.mk_comb (left, variable),
-              Term.mk_comb (right, variable))))
-        end
+        in cpc_deq_diff "array_deq_diff_x" left right end
     | _ => cpc_skolem_error "cpc_array_deq_diff_parsefn"
         "malformed @array_deq_diff application"
 
@@ -1462,17 +1494,11 @@ local
     case (token, indices, cpc_exact_args "cpc_sets_deq_diff_parsefn" 2 args) of
       ("@sets_deq_diff", [], [left, right]) =>
         let
-          val (element, range) = cpc_function_types token left
+          val (_, range) = cpc_function_types token left
           val _ = cpc_expect_type token Type.bool
             (Term.mk_var ("set_range", range))
           val _ = cpc_expect_same token left right
-          val variable = Term.variant (Term.all_varsl [left, right])
-            (Term.mk_var ("sets_deq_diff_x", element))
-        in
-          boolSyntax.mk_select (variable, boolSyntax.mk_neg
-            (boolSyntax.mk_eq (Term.mk_comb (left, variable),
-              Term.mk_comb (right, variable))))
-        end
+        in cpc_deq_diff "sets_deq_diff_x" left right end
     | _ => cpc_skolem_error "cpc_sets_deq_diff_parsefn"
         "malformed @sets_deq_diff application"
 
@@ -1506,19 +1532,13 @@ local
       case (token, args) of
         ("@bags_deq_diff", [left, right]) =>
           let
-            val element = cpc_bag_element token left
+            val _ = cpc_bag_element token left
             val _ =
               if Type.compare (Term.type_of left, Term.type_of right) = EQUAL
               then ()
               else cpc_skolem_error token
                 "expected two Bags of the same type"
-            val variable = Term.variant (Term.all_varsl [left, right])
-              (Term.mk_var ("bags_deq_diff_x", element))
-          in
-            boolSyntax.mk_select (variable, boolSyntax.mk_neg
-              (boolSyntax.mk_eq (Term.mk_comb (left, variable),
-                Term.mk_comb (right, variable))))
-          end
+          in cpc_deq_diff "bags_deq_diff_x" left right end
       | ("@tables_group_part", [table]) =>
           let
             val bag_ty = cpc_bag_element token table
@@ -1844,14 +1864,6 @@ local
         Library.extend_dict ((name, parse), dict))
       tmdict cpc_parameterized_skolem_registry
 
-  fun cpc_parameterized_skolem_for_test name args =
-    case List.find
-        (fn ({name = candidate, ...}: cpc_skolem_entry) =>
-          candidate = name) cpc_parameterized_skolem_registry of
-      SOME {parse, ...} => parse name [] args
-    | NONE => cpc_skolem_error "cpc_parameterized_skolem_for_test"
-        ("unknown parameterized skolem " ^ name)
-
   fun cpc_function_sort token indices args =
     if token = "->" andalso List.null indices andalso
        List.length args >= 2 then
@@ -2025,21 +2037,15 @@ local
               SmtLib_Parser.apply_term tmdict "is"
                 [constructor_parameter] [scrutinee]
             end
-          else if head = "@var" then
-            let
-              val var_name = cpc_var_name (get_token ())
-              val var_type = parse_cpc_type get_token
-                (#1 (!dicts_ref))
-              val _ = Library.expect_token ")" (get_token ())
-            in
-              cpc_source_variable (var_name, var_type)
-            end
           else if head = "forall" orelse head = "exists" orelse
                   head = "lambda" then
             let
               val binders = get_token ()
               fun bind vars body =
                 let
+                  val _ = if List.null vars then
+                    raise ERR "parse_term" "CPC binder list must be nonempty"
+                    else ()
                   val term =
                     if head = "forall" then
                       boolSyntax.list_mk_forall (vars, body)
@@ -2121,6 +2127,10 @@ local
             (* CPC packs the variadic element operands in a syntax-only list. *)
             Lib.DIFF (RawList (RawAtom "set.insert" ::
               normalized_list (elements @ [set])))
+        | RawList [RawAtom "@purify", payload] =>
+            Lib.DIFF (normalized payload)
+        | RawList (RawAtom "@purify" :: (terms as _ :: _ :: _)) =>
+            Lib.DIFF (RawList (RawAtom "@" :: normalized_list terms))
         | RawList [RawAtom "and"] => Lib.DIFF (RawAtom "true")
         | RawList [RawAtom "or"] => Lib.DIFF (RawAtom "false")
         | RawList [RawAtom "and", operand] =>
@@ -2159,13 +2169,6 @@ local
         | read token = RawAtom token
     in read (get_token ()) end
 
-  fun raw_tokens raw =
-    let
-      fun collect (RawAtom token, acc) = token :: acc
-        | collect (RawList entries, acc) =
-            ")" :: List.foldl collect ("(" :: acc) entries
-    in List.rev (collect (raw, [])) end
-
   (* Replay a buffered tree without allocating a flat list of its tokens. *)
   fun raw_token_stream_using enter_list raw exhausted =
     let
@@ -2199,9 +2202,7 @@ local
       not (Option.isSome (quoted_symbol token)) andalso token = expected
     fun string_literal token =
       Option.isSome (SmtLib_Parser.proof_string_token token)
-    val reserved =
-      ["_", "!", "as", "let", "forall", "exists", "lambda",
-       "match", "par"]
+    val reserved = cpc_term_syntax_names
     fun all_chars predicate text =
       List.all predicate (String.explode text)
     fun ascii_letter c =
@@ -2551,9 +2552,6 @@ local
   fun exact_application head operands =
     ApplicationProvenance (head, operands)
 
-  fun exact_binders head names body =
-    BinderBlockProvenance (head, List.length names, body)
-
   (* Equality endpoints are semantic inputs to omitted SYM, TRANS,
      EQ_RESOLVE, and CONG.  Retain their boundary even when both endpoints
      are conjunction-free; AtomicProvenance for the whole equality would
@@ -2566,17 +2564,21 @@ local
       Redblackmap.insert (saved, provenance_key bound, provenance))
       environment bindings
 
-  fun binder_names raw =
+  (* Only sorted variables and explicit alias atoms have lexical keys.
+     Descriptors and whole-list aliases contribute binder arity without
+     introducing a bare name into the body dictionary. *)
+  fun binder_scope raw =
     case raw of
       RawList (RawAtom "@list" :: binders) =>
         let
-          fun binder_name (RawAtom alias) = alias
+          fun binder_name (RawAtom alias) = SOME alias
             | binder_name (RawList
-                [RawAtom "@var", RawAtom name, _]) = cpc_var_name name
+                [RawAtom "@var", RawAtom name, _]) =
+                (ignore (cpc_var_name name); NONE)
             | binder_name _ = raise ERR "provenance_of_raw"
                 "unsupported CPC inline binder"
         in
-          SOME (List.map binder_name binders)
+          SOME (List.length binders, List.mapPartial binder_name binders)
           handle Feedback.HOL_ERR _ => NONE
         end
     | RawList binders =>
@@ -2585,14 +2587,16 @@ local
             | binder_name _ = raise ERR "provenance_of_raw"
                 "unsupported SMT-LIB binder declaration"
         in
-          SOME (List.map binder_name binders)
+          SOME (List.length binders, List.map binder_name binders)
           handle Feedback.HOL_ERR _ => NONE
         end
     | RawAtom alias =>
         (case lookup_cpc_list alias of
            SOME variables =>
-             (SOME (List.map (Lib.fst o Term.dest_var) variables)
-              handle Feedback.HOL_ERR _ => NONE)
+             if not (List.null variables) andalso
+                List.all Term.is_var variables then
+               SOME (List.length variables, [])
+             else NONE
          | NONE => NONE)
 
   fun let_bindings environment raw =
@@ -2629,13 +2633,14 @@ local
     | RawList [RawAtom "=", left, right] =>
         sparse_equality (provenance_of_raw_in environment left)
           (provenance_of_raw_in environment right)
+    | RawList [RawAtom "@var", _, _] => AtomicProvenance
     | RawList [RawAtom head, binders, body] =>
         if head = "forall" orelse head = "exists" orelse
            head = "lambda"
          then
-          (case binder_names binders of
-             SOME names => exact_binders head names
-               (provenance_of_raw_in
+          (case binder_scope binders of
+             SOME (size, names) => BinderBlockProvenance (head, size,
+               provenance_of_raw_in
                  (extend_lexical_provenance
                    (List.map (fn name =>
                       (provenance_key name, AtomicProvenance)) names)
@@ -2661,7 +2666,7 @@ local
         else if head = "match" orelse head = "par" then
           UnavailableProvenance
             ("unsupported binding form " ^ head)
-        else if head = "@var" orelse head = "@const" then AtomicProvenance
+        else if head = "@const" then AtomicProvenance
         else exact_application head
           (List.map (provenance_of_raw_in environment) operands)
     | RawList entries =>
@@ -2770,7 +2775,7 @@ local
         else []
       val range = parse_cpc_type get_token tydict
       val _ = Library.expect_token ")" (get_token ())
-      val tm = cpc_source_variable
+      val tm = cpc_source_variable (cpc_declared_variables ())
         (name, boolSyntax.list_mk_fun (domain, range))
       fun parse _ indices args =
         if not (List.null indices) orelse
@@ -3135,7 +3140,10 @@ local
     end
 
   fun validate_datatype_declarations_using
-      (namespace : SmtLib_GraphFrontend.namespace) dicts_ref declarations =
+      (namespace : {reserved : string HOLset.set,
+         source_terms : string HOLset.set, source_sorts : string HOLset.set,
+         proof_terms : string HOLset.set, proof_sorts : string HOLset.set})
+      dicts_ref declarations =
     let
       val (tydict, tmdict) = !dicts_ref
       val sort_names = List.map
@@ -3491,34 +3499,16 @@ local
                 fun list_terms acc =
                   let val token = get_token () in
                     if token = ")" then List.rev acc
-                    else list_terms (parse_term dicts_ref
+                    else list_terms (parse_recorded_term dicts_ref
                       (Library.undo_look_ahead [token] get_token) :: acc)
                   end
                 val terms = list_terms []
                 val _ = add_cpc_list key terms
                 val _ = Library.expect_token ")" (get_token ())
               in NONE end
-            else if head = "@purify" then
-              let
-                val payload = parse_located_term dicts_ref get_token
-                val _ = Library.expect_token ")" (get_token ())
-              in
-                (* CPC's purify definition names the payload and its
-                   `skolem_intro` step exposes that definitional equality.
-                   Keeping the alias avoids inventing an unconstrained HOL
-                   variable for a proof-local sharing marker. *)
-                SOME payload
-              end
             else if head = "@var" then
-              let
-                val var_name = cpc_var_name (get_token ())
-                val var_type = parse_cpc_type get_token
-                  (#1 (!dicts_ref))
-                val _ = Library.expect_token ")" (get_token ())
-              in
-                SOME {term = cpc_source_variable (var_name, var_type),
-                  provenance = AtomicProvenance}
-              end
+              SOME {term = parse_cpc_var get_token (#1 (!dicts_ref)),
+                provenance = AtomicProvenance}
             else
               SOME (parse_located_term dicts_ref
                 (Library.undo_look_ahead ["(", head] get_token))
@@ -3849,17 +3839,19 @@ local
                       val binder_name = get_token ()
                       val binders =
                         case lookup_cpc_list binder_name of
-                          SOME vars => vars
+                          SOME [] => raise ERR "parse_step"
+                            "CPC binder list must be nonempty"
+                        | SOME vars => vars
                         | NONE => raise ERR "parse_step"
                             ("undefined CPC @list alias " ^ binder_name)
-                      val body = parse_term dicts_ref get_token
+                      val body = parse_recorded_term dicts_ref get_token
                       val _ = Library.expect_token ")" (get_token ())
-                      val rhs = parse_term dicts_ref get_token
+                      val rhs = parse_recorded_term dicts_ref get_token
                     in (boolSyntax.list_mk_exists (binders, body), rhs) end
                     else
-                      (parse_term dicts_ref
+                      (parse_recorded_term dicts_ref
                          (Library.undo_look_ahead [first] get_token),
-                       parse_term dicts_ref get_token)
+                       parse_recorded_term dicts_ref get_token)
                   val _ = Library.expect_token ")" (get_token ())
                   val _ = Library.expect_token ")" (get_token ())
                 in
@@ -4029,11 +4021,10 @@ local
               else if rule_name = "arith-mod-over-mod" orelse
                       rule_name = "arith-mod-over-mod-mult" then
                 attrs seen_premises true premises (structured_terms [])
-              else if handler = CPC_Proof.HRareInventory then
-                (* Declarative RARE recipes distinguish one term from a
-                   variadic list formal.  Preserve each CPC @list (and each
-                   recorded alias for one) as exactly one HOL list wrapper;
-                   the owning replay contract validates and unwraps it. *)
+              else if handler = CPC_Proof.HRareInventory orelse
+                      handler = CPC_Proof.HSplit then
+                (* Preserve list arguments and aliases as HOL list wrappers
+                   so the replay contract can check their type and arity. *)
                 attrs seen_premises true premises (structured_terms [])
               else
                 let val args = terms [] in
@@ -4238,7 +4229,6 @@ local
 in
   datatype raw_term = datatype raw_term
   val read_raw_term = read_raw_term
-  val raw_tokens = raw_tokens
   val raw_token_stream = raw_token_stream
   val normalize_cpc_testers = normalize_cpc_testers
   val validate_raw_term = validate_raw_term
@@ -4248,8 +4238,6 @@ in
   val cpc_indexed_term_registry = cpc_indexed_term_registry
   val with_cpc_deindexed_entries = with_cpc_deindexed_entries
   val cpc_parameterized_skolem_names = cpc_parameterized_skolem_names
-  val cpc_parameterized_skolem_for_test =
-    cpc_parameterized_skolem_for_test
   val cpc_re_unfold_pos_decomposition = cpc_re_unfold_pos_decomposition
   val cpc_re_unfold_pos_regexps = cpc_re_unfold_pos_regexps
   val cpc_re_unfold_pos_component = cpc_re_unfold_pos_component
@@ -4258,14 +4246,15 @@ in
   val with_cpc_fp_private_proof = with_cpc_fp_private_proof
   val with_cpc_fp_private_source_terms = with_cpc_fp_private_source_terms
   val is_cpc_fp_private_marker = is_cpc_fp_private_marker
+  val cpc_fp_private_markers_registered = cpc_fp_private_markers_registered
   val is_cpc_fp_private_marker_observed =
     is_cpc_fp_private_marker_observed
   val cpc_fp_private_unbound_markers = cpc_fp_private_unbound_markers
 
   (* Proof-command syntax: never available as a source or proof symbol. *)
   val cpc_command_syntax_names =
-    ["_", "!", "as", "let", "forall", "exists", "lambda", "match", "par",
-     "declare-const", "declare-fun", "declare-sort", "declare-datatype",
+    cpc_term_syntax_names @
+    ["declare-const", "declare-fun", "declare-sort", "declare-datatype",
      "declare-datatypes", "define", "assume", "assume-push", "step",
      "step-pop"]
 
@@ -4293,6 +4282,8 @@ local
      cpc_fp_private_buckets () := NONE;
      cpc_fp_private_allocated () := Term.empty_varset;
      cpc_source_variables () := Redblackmap.mkDict Term.var_compare;
+     cpc_lexical_variables () := Redblackmap.mkDict Term.var_compare;
+     cpc_declared_variables () := Redblackmap.mkDict Term.var_compare;
      cpc_source_images () := Term.empty_varset;
      cpc_reserved_source_scope () := [];
      cpc_term_provenances () := Redblackmap.mkDict String.compare;
@@ -4391,1948 +4382,6 @@ in
      Portable.finally clear_parse_tables (parse_stream_impl dicts version)
        instream)
 end
-
-  fun parse_stream dicts instream =
-    parse_stream_with_version dicts unknown_cvc_version instream
-
-  (* Explicitly audited CPC constructors receive only bounded typed holes.
-     Shape-dependent BV/FP and skolem builders remain separate adapters. *)
-  (* Qualification in the ordinary proof grammar uses term-valued sort
-     markers. Reuse its actual callbacks as bounded recipes, rather than
-     silently substituting generic sort-directed ascription semantics. *)
-  fun graph_qualification_entries () =
-    let val (_,dictionary) = with_cpc_literals
-          (Redblackmap.mkDict String.compare,
-           Redblackmap.mkDict String.compare)
-    in List.concat (List.map (fn name =>
-      List.map (fn parse => (name,parse))
-        (valOf (Redblackmap.peek (dictionary,name))))
-      ["Bool","String","Set","Bag","as"]) end
-
-  (* Keep an allocated private marker's identity in source syntax as well
-     as in the backend. A lexical binder may print the same descriptor. *)
-  fun graph_private_descriptor backend value =
-    case B.variable_descriptor backend value of
-        SOME descriptor => descriptor
-      | NONE => raise ERR "graph_cpc_source"
-          "private marker has no variable descriptor"
-
-  (* Stable source-independent CPC symbols denote one proof-local identity,
-     not one identity per binder/LET. Allocate outside temporary binder
-     construction scopes; retain the original lexical allocation label when
-     already at the root construction scope. Source-dependent/fresh FP
-     allocation and source snapshots belong to the guarded frontend. *)
-  fun graph_private_allocator (terms:'a F.constructed_session) =
-    let
-      val backend = #backend (#reader terms)
-      val root = B.root backend
-      val root_scope = B.frame_scope backend root
-      fun compare ((lk,lt),(rk,rt)) =
-        (B.syntax_spend backend 1;
-         case String.compare (lk,rk) of
-             EQUAL => Type.compare (lt,rt) | order => order)
-      val symbols = ref (Redblackmap.mkDict compare)
-      fun allocate frame
-          (specification as {kind,hol_type,source,stable}) =
-        if stable andalso not (Option.isSome source) then
-          let val key = (kind,hol_type)
-          in case Redblackmap.peek (!symbols,key) of SOME marker => marker
-           | NONE =>
-               let
-                 val owner = if B.frame_scope backend frame=root_scope then
-                     frame else root
-                 val marker = (#private_symbol terms) owner specification
-                 val _ = symbols := Redblackmap.insert (!symbols,key,marker)
-               in marker end
-          end
-        else (#private_symbol terms) frame specification
-    in allocate end
-
-  (* Keep source provenance canonical even when the occurrence is captured
-     by an explicit private binder. capture_alias resolves allocation IDs,
-     never a private marker's printed lexical descriptor. *)
-  fun graph_private_reference backend frame marker =
-    #1 (B.capture_alias backend frame (marker,[]))
-
-  fun graph_private_atom backend frame marker =
-    (B.note_constructor_source backend
-       (C.private_atom (graph_private_descriptor backend marker));
-     graph_private_reference backend frame marker)
-
-  fun install_graph_qualifications backend add_recipe add_constructor
-      private_symbol =
-    let
-      fun install (name,parse) =
-        if name = "Bool" orelse name = "as" then add_recipe (name,parse)
-        else add_constructor (name,fn frame => fn token => fn indices =>
-          fn arguments =>
-          let
-            (* Only schematic atoms reach the native marker callback. Its
-               result is a single typed marker, never an operand expansion. *)
-            val holes = List.map (Term.genvar o B.type_of backend) arguments
-            val marker = B.index_callback backend (fn () =>
-              parse token (List.map (fn _ => boolSyntax.T) indices) holes)
-            val _ = B.note_index_callback backend (token,parse,SOME marker)
-            val _ = B.syntax_spend backend
-              (1 + 4 * IntInf.fromInt (List.length arguments))
-          in graph_private_atom backend frame (private_symbol frame
-            {kind = #1 (Term.dest_var marker), hol_type = Term.type_of marker,
-             source = NONE, stable = true}) end)
-    in List.app install (graph_qualification_entries ()) end
-
-  (* CPC's flattened indexed applications reuse the registered typed
-     constructor, moving only admitted index IDs/literals. Actual operands
-     never become arguments to a native term builder. *)
-  fun install_graph_indexed (backend:'a B.backend)
-      (limits:SmtReplayResourcePolicy.recipe_policy)
-      (terms:'a F.constructed_session) =
-    let
-      val (_,dictionary) = SmtLib_Logics.parsedicts_of_logic "ALL"
-      val recipe = SmtLib_GraphTheories.recipe_parsefn_with_policy
-        backend limits
-      fun observed native token action =
-        let val result = action ()
-            val _ = B.note_index_callback backend (token,native,NONE)
-        in result end
-      fun move count action =
-        case B.constructor_sources backend of NONE => action ()
-        | SOME {indices,arguments} =>
-            let val (result,source) = B.with_constructor_sources backend
-                  {indices=indices @ List.take (arguments,count),
-                   arguments=List.drop (arguments,count)} action
-                val _ = Option.app (B.note_constructor_source backend) source
-            in result end
-      fun leading token count arguments =
-        let val values = List.take (arguments,count)
-            val sources = case B.constructor_sources backend of
-                SOME {arguments,...} => List.take (arguments,count)
-              | NONE => []
-            fun index (value,source) =
-              if token="divisible" then P.ValueIndex (value,"(") else
-              let val spend = B.syntax_spend backend
-              in case SmtLib_ConstructorSyntax.retained_native spend source of
-                   SOME term => P.LiteralIndex term
-                 | NONE =>
-                     if SmtLib_ConstructorSyntax.is_numeric_literal spend
-                         source then P.ValueIndex (value,"(")
-                     else
-                       (* This is a bounded malformed-index diagnostic, not
-                          a reconstruction of a LET-eliminated operand.
-                          The authoritative callback owns its exception. *)
-                       P.LiteralIndex (Term.mk_var ("cpc_nonliteral_index",
-                         SmtLib_ConstructorSyntax.type_of source))
-              end
-        in if List.length sources=count then
-             ListPair.mapEq index (values,sources)
-           else List.map (fn value => P.ValueIndex (value,"(")) values end
-      fun indexed (name,arity) =
-        case Redblackmap.peek (dictionary,name) of NONE => ()
-        | SOME _ =>
-          let
-            val native = cpc_deindexed_parsefn dictionary name arity
-            fun parse _ indices arguments =
-              P.apply_term dictionary name indices arguments
-            fun construct frame token indices arguments =
-              if name="_" andalso token<>"_" then
-                SmtLib_Theories.decline "<cpc_deindexed_parsefn>"
-                  "generic indexed adapter does not match this token"
-              else observed native token (fn () =>
-                if not (null indices) then
-                  recipe parse frame token indices arguments
-                else if List.length arguments < arity then
-                  (* Run the original rejection on bounded typed holes. *)
-                  recipe native frame token [] arguments
-                else let val indices = leading token arity arguments
-                  in move arity (fn () => recipe parse frame token indices
-                    (List.drop (arguments,arity))) end)
-          in (#add_constructor_parser terms) (name,construct) end
-      fun fp frame token indices arguments =
-        observed cpc_to_fp_bv_parsefn token (fn () =>
-          if not (null indices) orelse List.length arguments < 2 then
-            recipe cpc_to_fp_bv_parsefn frame token indices arguments
-          else let val indices = leading token 2 arguments
-            in move 2 (fn () => recipe cpc_to_fp_bv_parsefn frame token
-              indices (List.drop (arguments,2))) end)
-      fun bv frame token indices arguments =
-        observed cpc_bv_parsefn token (fn () =>
-          if not (null indices) then
-            recipe cpc_bv_parsefn frame token indices arguments
-          else case (token,arguments) of
-              ("@bv",[value,width]) =>
-                let val indices = leading token 2 arguments
-                    fun scalar (P.LiteralIndex term) = term
-                      | scalar (P.ValueIndex (value,_)) =
-                          B.small_index_with_policy backend frame
-                            (#index_limit limits) value
-                      | scalar _ = raise ERR "graph_index"
-                          "nonliteral private index"
-                in move 2 (fn () =>
-                let val value = scalar (hd indices)
-                    val width = scalar (List.last indices)
-                    fun parse token indices arguments =
-                      cpc_bv_parsefn token [] [value,width]
-                in recipe parse frame token [] [] end) end
-            | ("@bit",[index,word]) =>
-                let val source = hd (leading token 1 arguments)
-                in move 1 (fn () =>
-                let val index = case source of P.LiteralIndex term => term
-                      | _ => B.small_index_with_policy backend frame
-                          (#index_limit limits) index
-                    fun parse token indices arguments =
-                      cpc_bv_parsefn token indices (index::arguments)
-                in recipe parse frame token [] [word] end) end
-            | _ => recipe cpc_bv_parsefn frame token indices arguments)
-      val _ = List.app indexed cpc_indexed_term_families
-      val _ = (#add_constructor_parser terms) ("to_fp_bv",fp)
-      val _ = List.app (fn name =>
-        (#add_constructor_parser terms) (name,bv)) ["@bv","@bit"]
-      val _ = (#add_constructor_parser terms) ("@from_bools",
-        SmtLib_GraphWordBuilders.bbterm backend limits)
-    in () end
-
-  (* The registry is shared by both typed factories. Native callbacks see
-     only bounded type holes and admitted source indices, never operands. *)
-  fun install_graph_cpc_constructors (backend:'a B.backend)
-      (limits:SmtReplayResourcePolicy.recipe_policy)
-      (terms:'a F.constructed_session) private_symbol =
-    let
-      val spend = B.syntax_spend backend
-      val _ = B.enable_forall_blocks backend
-      val _ = if List.all SmtReplayResourcePolicy.positive
-          [#template_limit limits,#index_limit limits,
-           #operand_limit limits,#token_limit limits] then () else
-        raise ERR "graph_cpc_skolem" "nonpositive constructor contract"
-      fun add (name,construct) = (#add_constructor_parser terms)
-        (name,fn frame => fn token => fn indices => fn arguments =>
-          let
-            val _ = if SmtReplayResourcePolicy.allows
-                (#operand_limit limits)
-                (IntInf.fromInt (List.length indices +
-                  List.length arguments)) then () else
-              raise ERR "graph_cpc_skolem" "operand contract exceeded"
-            val _ = if SmtReplayResourcePolicy.allows
-                (#token_limit limits) (IntInf.fromInt (String.size token))
-              then () else raise ERR "graph_cpc_skolem"
-                "token contract exceeded"
-          in construct frame token indices arguments end)
-      val recipe = SmtLib_GraphTheories.recipe_parsefn_with_policy
-        backend limits
-      fun holes arguments = List.map
-        (Term.genvar o B.type_of backend) arguments
-      fun sources frame arguments = case B.constructor_sources backend of
-          SOME {arguments,...} => arguments
-        | NONE => List.map (B.source_syntax backend frame) arguments
-      fun compile template variables = B.compile_recipe_with_policy
-        {template=template,holes=variables,
-         template_limit= #template_limit limits}
-      fun note template variables originals =
-        let
-          (* Every free template head must be an explicit operand, whose
-             source carries its allocated identity rather than a spelling. *)
-          val _ = if List.all (fn free => List.exists
-              (fn hole => Term.aconv free hole) variables)
-              (Term.free_vars template) then () else
-            raise ERR "graph_cpc_source" "unowned source template variable"
-          val _ = spend (3 + 4 * IntInf.fromInt (List.length variables))
-        in B.note_constructor_source backend (C.from_template
-          {template=template,holes=variables,operands=originals}) end
-      fun symbol frame term =
-        let val (name,ty) = Term.dest_var term in
-          private_symbol frame
-            {kind=name,hol_type=ty,source=NONE,stable=true}
-        end
-      fun source_index originals frame position actual =
-        let
-          val source = List.nth (originals,position)
-          fun nonliteral () =
-            Term.mk_var ("cpc_nonliteral_index",C.type_of source)
-          fun expanded () = raise ERR "graph_index"
-            "expanded private index operand"
-          fun admitted term =
-            case SmtReplayImport.raw_size_with_policy
-                (#index_limit limits) term of SOME _ => term
-              | NONE => expanded ()
-          (* A lexical source descriptor is not the scalar it denotes.
-             Inspect only the actual argument's stock numeral spine. This
-             neither evaluates arithmetic nor opens a binder or LET, and
-             cannot unfold an arbitrary shared arithmetic DAG. *)
-          fun constant expected value =
-            (spend 1;case B.view backend frame value of
-               B.Atom term => Term.is_const term andalso
-                 Term.same_const term expected
-             | _ => false)
-          fun unary expected value =
-            (spend 1;case B.view backend frame value of
-               B.Apply (f,x) =>
-                 if constant expected f then SOME x else NONE
-             | _ => NONE)
-          fun bits value = constant numSyntax.alt_zero_tm value orelse
-            (case unary numSyntax.bit1_tm value of SOME rest => bits rest
-             | NONE => case unary numSyntax.bit2_tm value of
-                 SOME rest => bits rest | NONE => false)
-          fun natural value = constant numSyntax.zero_tm value orelse
-            (case unary numSyntax.numeral_tm value of
-               SOME rest => bits rest | NONE => false)
-          fun integer value = case unary intSyntax.negate_tm value of
-              SOME rest => integer rest
-            | NONE => case unary intSyntax.int_injection value of
-                SOME rest => natural rest | NONE => false
-          fun scalar () =
-            if natural actual orelse integer actual then
-              (B.small_index_with_policy backend frame
-                (#index_limit limits) actual
-               handle error as Feedback.HOL_ERR detail =>
-                 if Feedback.top_function_of detail = "index" andalso
-                    Feedback.message_of detail = "expanded literal index"
-                 then expanded () else raise error)
-            else nonliteral ()
-        in case C.retained_native spend source of
-            SOME term => if Term.is_var term then scalar ()
-              else admitted term
-          | NONE => if C.is_numeric_literal spend source then scalar ()
-              else nonliteral ()
-        end
-      fun opaque native frame token indices arguments =
-        let
-          val variables = holes arguments
-          val template = B.index_callback backend
-            (fn () => native token
-              (List.map (fn _ => boolSyntax.T) indices) variables)
-          val (head,actual) = boolSyntax.strip_comb template
-          val _ = if Term.is_var head andalso
-              List.length actual = List.length variables andalso
-              ListPair.allEq (Lib.uncurry Term.aconv) (actual,variables)
-            then () else raise ERR "graph_cpc_skolem"
-              "registry callback is not an audited opaque application"
-          val head_hole = Term.genvar (Term.type_of head)
-          val transport = Term.list_mk_comb (head_hole,variables)
-          val marker = symbol frame head
-          val value = B.construct_with_policy backend frame
-            (compile transport (head_hole::variables))
-            (graph_private_reference backend frame marker::arguments)
-          val _ = note transport (head_hole::variables)
-            (C.private_atom (graph_private_descriptor backend marker) ::
-             sources frame arguments)
-          val _ = B.note_index_callback backend (token,native,NONE)
-        in value end
-      fun private_const frame token indices arguments =
-        let
-          val variables = holes arguments
-          (* Preserve the native order of malformed/signature checks before
-             observing the source index. Only the index is ever realized. *)
-          val _ = if token="@const" andalso null indices andalso
-              List.length arguments=2 then () else
-            ignore (B.index_callback backend (fn () =>
-              cpc_private_const_parsefn token
-                (List.map (fn _ => boolSyntax.T) indices) variables))
-          val (number,marker) =
-            cpc_two_args "cpc_private_const_parsefn" arguments
-          val _ = cpc_expect_type "cpc_private_const_parsefn"
-            intSyntax.int_ty (hd variables)
-            handle Feedback.HOL_ERR _ =>
-              raise ERR "cpc_private_const_parsefn"
-                "@const index must have HOL int type"
-          val original = source_index (sources frame arguments) frame
-            0 number
-          val native = B.index_callback backend (fn () =>
-            cpc_private_const_parsefn token []
-              [original,Term.genvar (B.type_of backend marker)])
-          val magnitude = numeral_of_term token original
-          val magnitude = valOf
-            (IntInf.fromString (Arbnum.toString magnitude))
-          val _ = if SmtReplayResourcePolicy.allows
-              (#index_limit limits) magnitude then () else
-            raise ERR "graph_index" "private numeric index exceeds contract"
-          val value = graph_private_atom backend frame (symbol frame native)
-          val _ = B.note_index_callback backend
-            (token,cpc_private_const_parsefn,SOME native)
-        in value end
-      fun scoped native frame token indices arguments =
-        let
-          val variables = holes arguments
-          val originals = sources frame arguments
-          val avoids = C.all_variables spend originals
-          val ordinary = B.index_callback backend (fn () =>
-            native token (List.map (fn _ => boolSyntax.T) indices)
-              variables)
-          (* These three entries introduce one stock choice binder. Rename
-             its bounded template against source names, not graph names. *)
-          fun rename term =
-            if Term.is_abs term then
-              let val (old,body) = Term.dest_abs term
-                  val fresh = Term.variant avoids old
-              in Term.mk_abs (fresh,
-                Term.subst [{redex=old,residue=fresh}] body) end
-            else if Term.is_comb term then
-              let val (f,x) = Term.dest_comb term
-              in Term.mk_comb (rename f,rename x) end
-            else term
-          val ordinary = rename ordinary
-          (* Lambda lifting keeps every actual operand outside native
-             binders. The graph builder owns the resulting bound scopes. *)
-          val transport = Term.list_mk_comb
-            (Term.list_mk_abs (variables,ordinary),variables)
-          val value = B.construct_with_policy backend frame
-            (compile transport variables) arguments
-          val _ = note ordinary variables originals
-          val _ = B.note_index_callback backend (token,native,NONE)
-        in value end
-
-      (* Rebuild source SYNTAX nodewise, not source terms or graph operands.
-         Free lexical descriptors and private atoms are different cases.
-         Memo environments contain only relevant free descriptors; fresh
-         binders in unrelated branches cannot split a shared-child cache. *)
-      fun build_source frame original =
-        let
-          val base = frame
-          (* Descriptor keys are the actual allocated markers, never their
-             native constructor names or lexical lookup keys. The inventory
-             is shared across construction scopes. *)
-          val markers = List.foldl (fn ({marker,...},table) =>
-            (spend 1;Redblackmap.insert (table,
-              graph_private_descriptor backend marker,marker)))
-            (Redblackmap.mkDict
-              (fn pair => (spend 1;Term.compare pair)))
-            ((#private_bindings (#reader terms)) ())
-          val serial = ref (0:IntInf.int)
-          fun compare ((a,xs),(b,ys)) =
-            (spend 1;case IntInf.compare (a,b) of
-               EQUAL => List.collate
-                 (fn pair => (spend 1;IntInf.compare pair)) (xs,ys)
-             | order => order)
-          val memo = ref (Redblackmap.mkDict compare)
-          fun equal (left,right) =
-            C.aconv spend (C.variable left,C.variable right)
-          fun lookup variable [] = NONE
-            | lookup variable ((old,value,_,_)::rest) =
-                if equal (old,variable) then SOME value
-                else lookup variable rest
-          fun walk frame environment source =
-            let
-              val free = C.free_variables spend source
-              fun project [] _ = []
-                | project ((entry as (variable,_,_,_))::rest) seen =
-                    if List.exists (fn old => equal (variable,old)) seen
-                    then project rest seen
-                    else if List.exists
-                        (fn other => equal (variable,other)) free then
-                      entry::project rest (variable::seen)
-                    else project rest (variable::seen)
-              val relevant = project environment []
-              (* Hoist invariant syntax only to this build's base frame.
-                 No lexical free variables does not mean globally closed:
-                 private atoms may belong to an enclosing non-root scope.
-                 Never strand shared children in a retired sibling scope. *)
-              val frame = case relevant of
-                  (_,_,_,owner)::_ => owner
-                | [] => base
-              val key = (C.identity source,
-                List.map (fn (_,_,id,_) => id) relevant)
-            in case Redblackmap.peek (!memo,key) of SOME value => value
-             | NONE =>
-               let
-                 val value = case C.view spend source of
-                     C.Variable variable =>
-                       (case lookup variable environment of
-                          SOME value => value
-                        | NONE =>
-                          let val (name,ty) = Term.dest_var variable
-                          in case B.lookup backend frame name of
-                              SOME value =>
-                                if cpc_type_eq (B.type_of backend value,ty)
-                                then value else raise ERR "graph_cpc_source"
-                                  "lexical source sort mismatch"
-                            | NONE =>
-                                let
-                                  val private = (#private_bindings
-                                    (#reader terms)) ()
-                                  fun is_private node = List.exists
-                                    (fn {marker,...} =>
-                                      (spend 1;B.same_value backend
-                                        (node,marker))) private
-                                  val flexible = List.exists
-                                    (fn {node,lexical,...} =>
-                                      equal (variable,lexical) andalso
-                                      not (is_private node))
-                                    (B.solver_variables backend)
-                                in B.variable backend frame
-                                  (if flexible then G.SolverFlexible
-                                   else G.RigidSource) (name,ty) end
-                          end)
-                   | C.Atom term =>
-                       if Term.is_var term then
-                         (* Private atoms never enter lexical lookup, even
-                            on a descriptor collision with a source binder.
-                            Missing provenance must not allocate a new ID. *)
-                         (spend 1;case Redblackmap.peek (markers,term) of
-                            SOME marker =>
-                              graph_private_reference backend frame marker
-                          | NONE => raise ERR "graph_cpc_source"
-                              "unknown private marker descriptor")
-                       else if Term.is_const term then
-                         B.literal backend frame term
-                       else raise ERR "graph_cpc_source"
-                         "source view returned a compound atom"
-                   | C.Apply (f,x) => B.application backend frame
-                       (walk frame relevant f,walk frame relevant x)
-                   | C.Abstract (variable,body) =>
-                       let val (name,ty) = Term.dest_var variable in
-                         B.abstraction backend frame (name,name,ty)
-                           (fn inner =>
-                             let
-                               val value = valOf (B.lookup backend inner name)
-                               val _ = serial := !serial+1
-                             in walk inner
-                               ((variable,value,!serial,inner)::relevant)
-                               body end)
-                       end
-                 val _ = memo := Redblackmap.insert (!memo,key,value)
-               in value end
-            end
-        in walk frame [] original end
-      fun unary constant body =
-        C.application (C.native constant,body)
-      fun binder constant variable body =
-        unary (Term.inst
-          [{redex=Type.alpha,residue=Term.type_of variable}] constant)
-          (C.abstraction (variable,body))
-      fun dest_binder constant source = case C.dest_comb spend source of
-          SOME (head,body) =>
-            if C.is_constant spend constant head then C.dest_abs spend body
-            else NONE
-        | NONE => NONE
-      fun integer where_ token originals frame position actual =
-        (intSyntax.int_of_term
-          (source_index originals frame position actual)
-         handle Feedback.HOL_ERR _ => raise ERR where_
-           "expected a concrete integer binder index")
-      fun quantifiers frame token indices arguments =
-        let
-          val where_ = "cpc_quantifiers_skolemize_parsefn"
-          val (quantified,index_value) = cpc_two_args where_ arguments
-          val _ = if token="@quantifiers_skolemize" andalso null indices
-            then () else raise ERR where_
-              "malformed @quantifiers_skolemize application"
-          val _ = cpc_expect_int token
-            (Term.genvar (B.type_of backend index_value))
-          val originals = sources frame arguments
-          val index = integer where_ token originals frame 1 index_value
-          val _ = if Arbint.< (index,Arbint.zero) then
-              raise ERR where_ "binder index is negative" else ()
-          val source = hd originals
-          val _ = case dest_binder boolSyntax.universal source of
-              SOME _ => ()
-            | NONE => raise ERR where_ "expected a FORALL Boolean formula"
-          val (canonical,count) = case B.forall_block backend source of
-              SOME result => result
-            | NONE => raise ERR where_
-                "source FORALL binder-block metadata is unavailable"
-          val _ = if count > 0 then () else
-            raise Feedback.mk_HOL_ERR "CPC_Proof" "cpc_skolem_witnesses"
-              "expected a positive immediate FORALL binder count"
-          val _ = if Arbint.< (index,Arbint.fromInt count) then ()
-            else raise ERR where_
-              "binder index is outside the quantified formula"
-          fun peel 0 source variables = (List.rev variables,source)
-            | peel remaining source variables =
-                (case dest_binder boolSyntax.universal source of
-                   SOME (variable,body) =>
-                     peel (remaining-1) body (variable::variables)
-                 | NONE => raise ERR where_
-                     "immediate FORALL binder count exceeds binder spine")
-          val (variables,body) = peel count canonical []
-          val existential = List.foldr
-            (fn (variable,body) => binder boolSyntax.existential variable body)
-            (unary boolSyntax.negation body) variables
-          fun select current source =
-            case dest_binder boolSyntax.existential source of
-              NONE => raise ERR where_ "malformed generated existential spine"
-            | SOME (variable,body) =>
-                let val witness = binder boolSyntax.select variable body
-                in if Arbint.compare (index,current)=EQUAL then witness
-                  else select (Arbint.+ (current,Arbint.one))
-                    (C.substitute spend [(variable,witness)] body) end
-          val witness = select Arbint.zero existential
-          val value = build_source frame witness
-          val _ = B.note_constructor_source backend witness
-        in value end
-      fun concat_pair regex = case C.dest_comb spend regex of
-          SOME (front,right) =>
-            (case C.dest_comb spend front of
-               SOME (head,left) =>
-                 if C.is_constant spend
-                     (Term.prim_mk_const
-                       {Thy="smtstring",Name="reglan_concat"}) head
-                 then SOME (left,right) else NONE
-             | NONE => NONE)
-        | NONE => NONE
-      fun regexps regex =
-        let
-          fun recognized body middle suffix =
-            case C.dest_comb spend middle of
-              SOME (head,star_body) =>
-                if C.is_constant spend
-                    (Term.prim_mk_const
-                      {Thy="smtstring",Name="reglan_star"}) head andalso
-                    C.aconv spend (body,star_body) andalso
-                    C.aconv spend (body,suffix)
-                then SOME [body,middle,suffix] else NONE
-            | NONE => NONE
-          val right = case concat_pair regex of
-              SOME (body,rest) =>
-                (case concat_pair rest of SOME (middle,suffix) =>
-                   recognized body middle suffix | NONE => NONE)
-            | NONE => NONE
-          val direct = case right of SOME result => SOME result
-            | NONE => case concat_pair regex of
-                SOME (front,suffix) =>
-                  (case concat_pair front of SOME (body,middle) =>
-                     recognized body middle suffix | NONE => NONE)
-              | NONE => NONE
-          val emitted = ref (0:IntInf.int)
-          fun flatten source tail = case concat_pair source of
-              SOME (left,right) => flatten left (flatten right tail)
-            | NONE =>
-                (emitted := !emitted+1;
-                 if SmtReplayResourcePolicy.allows
-                     (#template_limit limits) (!emitted) then source::tail
-                 else raise ERR "graph_cpc_skolem"
-                   "decomposition exceeds contract")
-        in case direct of SOME result => result
-          | NONE => flatten regex [] end
-      fun regex_component frame token indices arguments =
-        let
-          val _ = if null indices then () else
-            raise ERR "cpc_string_skolem_parsefn"
-              (token ^ " does not accept indices")
-          val (string,regex,index_value) =
-            cpc_three_args "cpc_string_skolem_parsefn" arguments
-          val (string_hole,regex_hole,index_hole) =
-            cpc_three_args "cpc_string_skolem_parsefn" (holes arguments)
-          val _ = cpc_expect_smtstr token string_hole
-          val _ = cpc_expect_reglan token regex_hole
-          val _ = cpc_expect_int token index_hole
-          val originals = sources frame arguments
-          val index_term = source_index originals frame 2 index_value
-          val index = Arbint.toInt (intSyntax.int_of_term index_term)
-            handle Overflow => raise ERR "cpc_re_unfold_pos_component"
-              "component index is too large"
-          val _ = if index >= 0 then () else
-            raise ERR "cpc_re_unfold_pos_component"
-              "component index is negative"
-          val components = regexps (List.nth (originals,1))
-          val _ = if index < List.length components then () else
-            raise ERR "cpc_re_unfold_pos_component"
-              "component index is outside the regular-expression concat"
-          val _ = if SmtReplayResourcePolicy.allows
-              (#template_limit limits)
-              (IntInf.fromInt (List.length components)) then () else
-            raise ERR "graph_cpc_skolem" "decomposition exceeds contract"
-          val component_holes = List.map (Term.genvar o C.type_of) components
-          val variables = string_hole::component_holes
-          val avoids = C.all_variables spend
-            (List.take (originals,2))
-          val {witness,...} = cpc_re_unfold_pos_decomposition_from
-            component_holes avoids string_hole
-          val ordinary = listSyntax.mk_el
-            (numSyntax.mk_numeral (Arbnum.fromInt index),witness)
-          val transport = Term.list_mk_comb
-            (Term.list_mk_abs (variables,ordinary),variables)
-          val compiled = compile transport variables
-          val operands = string::List.map (build_source frame) components
-          val value = B.construct_with_policy backend frame compiled operands
-          val _ = note ordinary variables (hd originals::components)
-        in value end
-      fun install ({name,parse}:cpc_skolem_entry) =
-        if name="@const" then add (name,private_const)
-        else if name="@purify" then add (name,recipe parse)
-        else if List.exists (Lib.equal name)
-            ["@array_deq_diff","@sets_deq_diff","@bags_deq_diff"] then
-          add (name,scoped parse)
-        else if name="@quantifiers_skolemize" then add (name,quantifiers)
-        else if name="@re_unfold_pos_component" then
-          add (name,regex_component)
-        else add (name,opaque parse)
-    in List.app install cpc_parameterized_skolem_registry end
-
-  local
-  (* The operations in which the int and the policy recipe installers
-     differ: the distinct quadratic guard (count reader included), the
-     raw-size and width checks of private indices, the ValueIndex
-     resolution, the arithmetic recipe parse function and the limits of
-     the indexed and constructor installers.  Each entry passes the
-     operations it has always used. *)
-  type 'a graph_recipe_ops =
-    {distinct_exceeds : Term.term list -> bool,
-     admits_raw : Term.term -> bool,
-     admits_width : Arbnum.num -> bool,
-     value_index : (Term.term -> Arbnum.num) -> 'a -> Arbnum.num,
-     recipe_parsefn : 'a B.backend ->
-       (string -> Term.term list -> Term.term list -> Term.term) ->
-       'a P.construction_parse_fn,
-     installer_limits : SmtReplayResourcePolicy.recipe_policy}
-
-  fun install_graph_recipes_with_ops (ops : 'a graph_recipe_ops)
-      (terms : 'a SmtLib_GraphFrontend.constructed_session) =
-    let
-      fun bounded_distinct token indices arguments =
-        let
-          (* Regex distinct builds pairwise relations. Admit its quadratic
-             schematic work before invoking the authoritative builder. *)
-          val regex = case arguments of first :: _ =>
-              cpc_type_eq (Term.type_of first, cpc_reglan_ty)
-            | [] => false
-          val _ = if regex andalso #distinct_exceeds ops arguments then
-            raise ERR "graph_distinct" "distinct schema exceeds contract"
-          else ()
-        in cpc_distinct_parsefn token indices arguments end
-      val entries =
-        [("=", cpc_equality_parsefn), ("distinct", bounded_distinct),
-         ("str.++", cpc_concat_parsefn "smtstr_concat"),
-         ("re.++", cpc_concat_parsefn "reglan_concat"),
-         ("re.union", cpc_concat_parsefn "reglan_union"),
-         ("re.inter", cpc_concat_parsefn "reglan_inter"),
-         ("to_int", cpc_intreal_parsefn), ("to_real", cpc_intreal_parsefn),
-         ("int.pow2", cpc_intreal_parsefn)]
-      val totals = List.map (fn name => (name, cpc_arith_total_parsefn))
-        ["div_total", "mod_total", "/_total", "@int_div_by_zero",
-         "@mod_by_zero", "@div_by_zero", "**_total"]
-      val backend = #backend (#reader terms)
-      val private_symbol = graph_private_allocator terms
-      val _ = install_graph_qualifications backend
-        (#add_recipe_parser terms) (#add_constructor_parser terms)
-        private_symbol
-      val _ = install_graph_indexed backend (#installer_limits ops) terms
-      fun admitted term =
-        if #admits_raw ops term then term
-        else raise ERR "graph_index" "expanded private literal index"
-      fun natural term =
-        let val value = numeral_of_term "graph private index" (admitted term)
-        in if #admits_width ops value then value else
-          raise ERR "graph_index" "private numeric index exceeds contract" end
-      fun index (P.SourceIndex (node,_)) = index (P.ValueIndex (node,"("))
-        | index (P.LexicalIndex pair) = index (P.ValueIndex pair)
-        | index (P.LiteralIndex term) = natural term
-        | index (P.ValueIndex (node, _)) = #value_index ops natural node
-        | index _ = raise ERR "graph_index" "nonliteral private index"
-      fun marker frame token indices args =
-        let
-          val ty = case (token, indices, args) of
-              ("Int", [], []) => intSyntax.int_ty
-            | ("BitVec", [bits], []) =>
-                wordsSyntax.mk_word_type (fcpLib.index_type (index bits))
-            | ("FloatingPoint", [eb, sb], []) =>
-                SmtLib_Theories.smtfp_type (index eb, index sb)
-            | ("->", [], _ :: _ :: _) =>
-                let val (domains, range) = Lib.front_last args in
-                  boolSyntax.list_mk_fun
-                    (List.map (B.type_of backend) domains,
-                     B.type_of backend range) end
-            | _ => raise ERR "cpc_sort_marker_parsefn"
-                ("malformed CPC sort marker " ^ token)
-        in graph_private_atom backend frame (private_symbol frame
-          {kind = "@cpc." ^ token, hol_type = ty,
-           source = NONE, stable = true}) end
-      fun private_fp frame token indices args =
-        if not (null indices) then raise ERR "cpc_fp_private_parsefn"
-          "unexpected indices"
-        else case args of
-            [sort_marker] => graph_private_atom backend frame
-              (private_symbol frame
-                {kind = token, hol_type = B.type_of
-                   backend sort_marker, source = NONE, stable = false})
-          | [sort_marker, source] => graph_private_atom backend frame
-              (private_symbol frame
-                {kind = token, hol_type = B.type_of
-                   backend sort_marker, source = SOME source, stable = true})
-          | _ => raise ERR "cpc_fp_private_parsefn"
-              (token ^ " expects a sort marker and at most one " ^
-               "floating-point operand")
-      fun private_total frame token indices args =
-        if not (null indices) orelse null args then
-          raise ERR "cpc_fp_total_parsefn" "malformed private FP operator"
-        else
-          let val types = List.map (B.type_of backend) args
-              val ty = boolSyntax.list_mk_fun (types, hd types)
-              val head = private_symbol frame
-                {kind = token, hol_type = ty, source = NONE, stable = true}
-              val originals = case B.constructor_sources backend of
-                  SOME {arguments,...} => arguments
-                | NONE => List.map (B.source_syntax backend frame) args
-              val source = List.foldl (fn (arg,head) =>
-                C.application (head,arg))
-                (C.private_atom (graph_private_descriptor backend head))
-                originals
-              val _ = B.note_constructor_source backend source
-          in List.foldl (fn (arg, head) =>
-            B.application backend frame (head, arg))
-            (graph_private_reference backend frame head) args end
-      fun arithmetic frame token indices args =
-        if null indices andalso null args andalso
-            List.exists (Lib.equal token)
-              ["@int_div_by_zero", "@mod_by_zero", "@div_by_zero"] then
-          graph_private_atom backend frame (private_symbol frame
-            {kind = token, hol_type = if token = "@div_by_zero"
-               then realSyntax.real_ty else intSyntax.int_ty,
-             source = NONE, stable = true})
-        else #recipe_parsefn ops backend
-          cpc_arith_total_parsefn frame token indices args
-      val _ = List.app (#add_recipe_parser terms) entries
-      val _ = List.app (fn (name, _) =>
-        (#add_constructor_parser terms) (name, arithmetic)) totals
-      val _ = List.app (fn name =>
-        (#add_constructor_parser terms) (name, marker))
-        ["Int", "BitVec", "FloatingPoint", "->"]
-      val _ = List.app (fn name =>
-        (#add_constructor_parser terms) (name, private_fp))
-        ["@fp.SIGN", "@fp.EXPONENT", "@fp.SIGNIFICAND", "@fp.ZERO",
-         "@fp.NAN", "@fp.INF"]
-      val _ = List.app (fn name =>
-        (#add_constructor_parser terms) (name, private_total))
-        ["fp.max_total", "fp.min_total"]
-      val _ = List.app (#add_recipe_parser terms)
-        [("@fp.RMBITBLAST", cpc_fp_rounding_parsefn),
-         ("bvite", cpc_bvite_parsefn), ("bvsltbv", cpc_bv_parsefn),
-         ("bvultbv", cpc_bv_parsefn), ("concat", cpc_bv_parsefn),
-         ("@bvsize", cpc_bv_parsefn)]
-      val _ = install_graph_cpc_constructors backend (#installer_limits ops)
-        terms private_symbol
-    in () end
-
-  in
-
-  fun install_graph_recipes (options : SmtLib_GraphFrontend.options)
-      (terms : SmtLib_GraphFrontend.session) =
-    let
-      val graph = #graph options
-      val limits = #recipe_limits options
-      val width_limit = #index_limit limits
-      val template_limit = #template_limit limits
-    in
-      install_graph_recipes_with_ops
-        {distinct_exceeds = fn arguments =>
-           let val count = List.length arguments
-           in count > 0 andalso count > template_limit div count div 16 end,
-         admits_raw = fn term => Option.isSome
-           (SmtReplayImport.bounded_raw_size width_limit term),
-         admits_width = fn value =>
-           Arbnum.<= (value, Arbnum.fromInt width_limit),
-         value_index = fn natural => fn node =>
-           (case G.unfolded_nodes graph G.RawNodes width_limit node of
-              SOME size => if size <= width_limit then
-                  natural (G.representative graph node)
-                else raise ERR "graph_index" "expanded private index operand"
-            | NONE => raise ERR "graph_index" "opaque private index operand"),
-         recipe_parsefn = fn backend =>
-           SmtLib_GraphTheories.recipe_parsefn backend limits,
-         installer_limits = SmtReplayResourcePolicy.recipe_from_ints limits}
-        terms
-    end
-
-  fun policy_reader_length values =
-    let fun count [] (n:IntInf.int) = n
-          | count (_::rest) n = count rest (n+1)
-    in count values 0 end
-  fun policy_reader_width SmtReplayResourcePolicy.Uncapped _ = true
-    | policy_reader_width (SmtReplayResourcePolicy.AtMost cap) value =
-        cap >= 0 andalso Arbnum.<=
-          (value,Arbnum.fromString (IntInf.toString cap))
-  fun install_graph_recipes_with_policy_for_backend value_index
-      (options:'a F.constructed_policy_options)
-      (terms:'a F.constructed_session) =
-    let
-      val limits = #recipe_limits options
-      val width_limit = #index_limit limits
-      val template_limit = #template_limit limits
-    in
-      install_graph_recipes_with_ops
-        {distinct_exceeds = fn arguments =>
-           let val count = policy_reader_length arguments
-           in count > 0 andalso
-              not (SmtReplayResourcePolicy.allows template_limit
-                (count * count * 16)) end,
-         admits_raw = fn term => Option.isSome
-           (SmtReplayImport.raw_size_with_policy width_limit term),
-         admits_width = policy_reader_width width_limit,
-         value_index = value_index,
-         recipe_parsefn = fn backend =>
-           SmtLib_GraphTheories.recipe_parsefn_with_policy backend limits,
-         installer_limits = limits}
-        terms
-    end
-
-  end
-
-  (* Additive direct-ID frontend. This reads terms for graph proof records;
-     script/rule reconstruction still uses the compatibility entry above
-     until its specialized graph adapters and certificate gates pass. *)
-  type graph_located_term = SmtLib_GraphFrontend.term
-  type graph_step = proof_rule SmtLib_GraphFrontend.step
-
-  local
-    val reserved_names =
-      let
-        val (sorts, terms) = with_cpc_literals
-          (SmtLib_Logics.parsedicts_of_logic "ALL")
-        fun prepend_key (key, _, keys) = key :: keys
-        val syntax_and_sorts =
-          Redblackmap.foldl prepend_key cpc_command_syntax_names sorts
-      in Redblackmap.foldl prepend_key syntax_and_sorts terms end
-  in
-    fun graph_policy_description version =
-      {solver="cvc5",version=version,policy=F.CPC,
-       reserved_names=reserved_names}
-  end
-
-  fun graph_term_reader_with_version options version instream =
-    let
-      val version = resolve_version version
-      val terms = SmtLib_GraphFrontend.create_session options
-        (graph_policy_description version)
-        (SmtLib_Parser.make_cpc_proof_stream_tokenizer instream)
-      val _ = install_graph_recipes options terms
-      val _ = (#add_literal_parser terms)
-        (fn token => cpc_literal_parsefn token [] [])
-    in #reader terms end
-  fun graph_term_reader options instream =
-    graph_term_reader_with_version options unknown_cvc_version instream
-
-  (* Complete incremental command grammar. Semantic arguments retain their
-     source occurrence trees; list/index/sort/hint roles are separate data,
-     never counterfeit HOL terms. Proof-block lifetime belongs to replay. *)
-  datatype 'a constructed_graph_argument =
-      GraphTerm of 'a F.constructed_term
-    | GraphList of 'a constructed_graph_argument list | GraphIndex of int
-    | GraphSort of Type.hol_type | GraphHint of raw_term
-  type graph_argument = G.node constructed_graph_argument
-  type 'a constructed_graph_rule_step =
-    {id : string, rule : proof_rule, premises : string list,
-     conclusion : 'a F.constructed_term option,
-     args : 'a constructed_graph_argument list,
-     raw_conclusion : raw_term option, raw_args : raw_term list}
-  type graph_rule_step = G.node constructed_graph_rule_step
-  datatype 'a constructed_graph_command =
-      GraphAssume of string * 'a F.constructed_term
-    | GraphAssumePush of string * 'a F.constructed_term
-    | GraphStep of {step : 'a constructed_graph_rule_step, pop : bool}
-  type graph_command = G.node constructed_graph_command
-  type 'a constructed_graph_proof =
-    {commands : 'a constructed_graph_command list,cvc_version : string}
-  type graph_proof = G.node constructed_graph_proof
-  type 'a constructed_graph_command_reader =
-    {next : unit -> 'a constructed_graph_command option,
-     terms : 'a F.constructed_session,cvc_version : string}
-  type graph_command_reader = G.node constructed_graph_command_reader
-
-  (* The semantic backend eliminates LETs using IDs. Definition references
-     retain shared occurrence metadata; term LET uses remain lexical atoms,
-     not copies of their RHS operand boundaries. Lexical masks are independent
-     of generated private-marker identities. Source atoms stay atomic. *)
-  fun graph_premise_list (RawList entries) = entries
-    | graph_premise_list (raw as RawAtom _) = [raw]
-
-  (* Match parse_step's ordinary term-argument diagnostic, without turning
-     cumulative resource exhaustion or a poisoned backend's primary error
-     into a new parser exception. Special list/index/hint roles retain their
-     own native diagnostics. *)
-  fun graph_step_argument backend id rule_name parse raw =
-    parse raw handle error as Feedback.HOL_ERR holerr =>
-      if B.failure_requires_propagation backend then raise error
-      else raise ERR "parse_step"
-        ("could not parse :args for CPC step " ^ id ^
-         " (rule " ^ rule_name ^ "): " ^ Feedback.message_of holerr)
-
-  (* List entries are object terms, not nested argument packets or sort
-     metadata. Like native list_terms, they have no outer :args wrapper. *)
-  fun graph_object_argument parse_term parse_list lookup_list raw =
-    case raw of
-      RawList (RawAtom "@list" :: entries) =>
-        GraphList (List.map (GraphTerm o parse_list) entries)
-    | RawAtom name => (case lookup_list name of
-        SOME entries => GraphList (List.map GraphTerm entries)
-      | NONE => GraphTerm (parse_term raw))
-    | _ => GraphTerm (parse_term raw)
-
-  (* Match native's namespace order before consuming any definition body.
-     Source callbacks may also live in the supplied declaration dictionary. *)
-  fun graph_definition_name (namespace : F.namespace) dictionary key token =
-    let
-      val symbol = case P.proof_string_token token of
-          SOME _ => raise ERR "parse_define" "string literal used as a symbol"
-        | NONE => key token
-      val name = P.proof_symbol_text symbol
-      val _ =
-        if set_member (#reserved namespace) symbol orelse
-           set_member (#reserved namespace) name then
-          raise ERR "parse_define"
-            ("CPC definition may not shadow builtin symbol " ^ name)
-        else if set_member (#proof_terms namespace) symbol then
-          raise ERR "parse_define"
-            ("duplicate CPC declaration or definition of symbol " ^ name)
-        else if set_member (#source_terms namespace) symbol orelse
-                Option.isSome (Redblackmap.peek (dictionary, symbol)) then
-          raise ERR "parse_define"
-            ("CPC definition may not redefine source symbol " ^ name)
-        else ()
-    in token end
-
-  (* Lazy syntax adaptation at the native definition-list boundary only.
-     The shared typed parser owns recursion, scopes and elaboration. Yield
-     each operand before requesting its successor: an inner unknown symbol
-     must win over later EOF. No object is buffered or reparsed and no
-     semantic callback runs here.
-
-     Only native parse_term's recursive CPC branches adapt their operands.
-     Ordinary applications (including qualified heads, LET and annotations)
-     keep ordinary parsing below them: adapting their subtrees would admit
-     nested CPC testers that native rejects. Only ordinary term-head @var
-     is quoted to bypass the graph parser's CPC branch. Its operands still
-     parse first, preserving native unknown-symbol error order. Sorts,
-     sorted binder declarations and annotation attributes remain data. Do not
-     normalize AND/OR arity at this boundary either. *)
-  val graph_ordinary_var_head =
-    let val chars = ref (String.explode "|@var|")
-        fun input () = case !chars of [] => NONE
-          | char::rest => (chars := rest;SOME char)
-    in P.make_cpc_proof_tokenizer_from_input input () end
-
-  fun graph_definition_tokens indexed resolve_binder_list next =
-    let
-      fun finished () = raise ERR "graph_definition_tokens"
-        "read beyond definition-list element"
-      val resume = ref finished
-      fun emit token continuation = (resume := continuation; token)
-      fun literal token continuation () = emit token continuation
-      fun close continuation () =
-        let val token = next ()
-            val _ = Library.expect_token ")" token
-        in emit token continuation end
-      fun data_from "(" continuation =
-            emit "(" (data_tail continuation)
-        | data_from token continuation = emit token continuation
-      and data_tail continuation () =
-        case next () of
-          ")" => emit ")" continuation
-        | token => data_from token (data_tail continuation)
-      fun ordinary_term continuation () =
-            ordinary_from (next ()) continuation
-      and ordinary_from "(" continuation =
-            emit "(" (ordinary_head continuation)
-        | ordinary_from token continuation = emit token continuation
-      and ordinary_terms continuation () =
-        case next () of
-          ")" => emit ")" continuation
-        | token => ordinary_from token (ordinary_terms continuation)
-      and ordinary_head continuation () =
-        ordinary_head_from (next ()) continuation
-      and ordinary_head_from token continuation =
-        if token = "@var" then
-          emit graph_ordinary_var_head
-            (ordinary_terms continuation)
-        else if token = "let" then
-          emit token (ordinary_let continuation)
-        else if token = "forall" orelse token = "exists" orelse
-                token = "lambda" then
-          emit token (ordinary_binders continuation)
-        else if token = "!" then
-          emit token (ordinary_term (data_tail continuation))
-        else if token = "_" then
-          emit token (fn () => emit (next ()) (ordinary_terms continuation))
-        else if token = "as" then
-          emit token (ordinary_as continuation)
-        else ordinary_from token (ordinary_terms continuation)
-      and ordinary_binders continuation () =
-        case next () of
-          "(" => emit "(" (fn () =>
-            let val head = next () in
-              if head = "@list" then
-                emit head (ordinary_terms
-                  (ordinary_term (close continuation)))
-              else if head = ")" then
-                emit head (ordinary_term (close continuation))
-              else data_from head
-                (data_tail (ordinary_term (close continuation)))
-            end)
-        | token => emit token (ordinary_term (close continuation))
-      and ordinary_as continuation () =
-        let val name = next () in
-          if List.exists (Lib.equal name)
-              ["const", "seq.empty", "set.empty", "set.universe",
-               "bag.empty", "union"] then
-            emit name (fn () => data_from (next ()) (close continuation))
-          else ordinary_from name (ordinary_terms continuation)
-        end
-      and ordinary_let continuation () =
-        emit (next ()) (ordinary_bindings
-          (ordinary_term (close continuation)))
-      and ordinary_bindings continuation () =
-        case next () of
-          ")" => emit ")" continuation
-        | token => emit token (fn () => emit (next ())
-            (ordinary_term (close (ordinary_bindings continuation))))
-      fun term continuation () = term_from (next ()) continuation
-      and term_from "(" continuation = emit "(" (head continuation)
-        | term_from token continuation = emit token continuation
-      and terms continuation () =
-        case next () of
-          ")" => emit ")" continuation
-        | token => term_from token (terms continuation)
-      and head continuation () =
-        let val marked = next () in
-        case cpc_semantic_token marked of
-          "_" =>
-            let val name = next () in
-              if marked = "_" andalso indexed name then
-                emit "_" (literal name (data_tail continuation))
-              else emit "@" (fn () =>
-                term_from name (terms continuation))
-            end
-        | "@" =>
-            if marked = "@" then emit "@" (terms continuation)
-            else ordinary_head_from marked continuation
-        | "is" => emit "(" (literal "_" (literal "is"
-            (tester continuation)))
-        | token =>
-            if token = "forall" orelse token = "exists" orelse
-               token = "lambda" then
-              emit token (binders continuation)
-            else if token = "@var" then
-              emit token (data_tail continuation)
-            else ordinary_head_from marked continuation
-        end
-      and tester continuation () =
-        let val constructor = next ()
-            val _ = if constructor = "(" orelse constructor = ")" then
-              raise ERR "parse_term"
-                "CPC datatype tester expects a constructor symbol"
-              else ()
-        in emit constructor (literal ")" (term (close continuation))) end
-      and binders continuation () =
-        case next () of
-          "(" => emit "(" (binder_head continuation)
-        | token =>
-            (resolve_binder_list token;
-             emit P.cpc_recursive_named_binders
-               (literal token (term (close continuation))))
-      and binder_head continuation () =
-        let val token = next () in
-          if token = "@list" then
-            emit P.cpc_recursive_binders (terms (term (close continuation)))
-          else if token = ")" then
-            emit token (ordinary_term (close continuation))
-          else
-            (* Native falls back to the ordinary shared parser for a
-               standard sorted-variable block, including its body. *)
-            data_from token
-              (data_tail (ordinary_term (close continuation)))
-        end
-      val _ = resume := term finished
-    in fn () => (!resume) () end
-
-  (* Heterogeneous metadata, not structured rule formals. Unlike parse(raw),
-     native list definitions elaborate recursive parse_term operands before
-     reading the following syntax, including inside each list element.
-     Top-level @var has no shared-parser callback: parse its sort and close
-     before constructing it. Inline binder operands use the same recursive
-     grammar, while binders below ordinary applications remain ordinary. *)
-  fun graph_read_definition_list indexed resolve_binder_list next parse_from parse_sort
-      private_variable locate =
-    let
-      fun ordinary prefix = parse_from (graph_definition_tokens indexed
-        resolve_binder_list (Library.undo_look_ahead prefix next))
-      fun object "(" =
-            let val head = next () in
-              if cpc_semantic_token head = "@var" then
-                let
-                  val name = cpc_var_name (next ())
-                  val ty = parse_sort next
-                  val _ = Library.expect_token ")" (next ())
-                in private_variable (name, ty) end
-              else ordinary ["(", head]
-            end
-        | object first = ordinary [first]
-      fun entries acc =
-        case next () of
-          ")" => List.rev acc
-        | first =>
-            let val term = locate (object first)
-            in entries (term :: acc) end
-    in entries [] end
-
-  (* Keep only alias names here, never copied list syntax or operands. The
-     recursive parser resolves aliases before touching the body, unlike its
-     ordinary sorted-binder fallback. *)
-  fun graph_definition_lists indexed lookup_list symbol_key define_list =
-    let
-      val names = ref []
-      fun resolve token =
-        if Option.isSome (lookup_list token) then () else
-          raise ERR "parse_term"
-            ("undefined CPC @list alias " ^ token ^ " (known aliases: " ^
-             String.concatWith ", " (List.rev (!names)) ^ ")")
-      fun define (name, entries) =
-        (define_list (name, entries); names := symbol_key name :: !names)
-    in (graph_read_definition_list indexed resolve, define) end
-
-  (* Only structured rule formals are homogeneous lists. Ordinary argument
-     packets flatten @list and deliberately allow heterogeneous objects. *)
-  fun graph_check_structured_argument backend id rule_name argument =
-    let
-      fun element_type (GraphTerm term) = B.type_of backend (#node term)
-        | element_type _ = raise ERR "parse_step"
-            "non-object element in CPC structured list"
-      val _ = case argument of
-          GraphList (first :: rest) =>
-            let val ty = element_type first
-            in if List.all (fn entry =>
-                Type.compare (element_type entry, ty) = EQUAL) rest then ()
-              else raise ERR "parse_step"
-                ("CPC structured list has mixed element types in step " ^
-                 id ^ " (rule " ^ rule_name ^ ")") end
-        | _ => ()
-    in argument end
-
-  fun graph_structured_argument backend id rule_name parse lookup_list raw =
-    graph_check_structured_argument backend id rule_name
-      (graph_object_argument parse parse lookup_list raw)
-
-  (* Native structured lists elaborate each element before reading the
-     next. Buffer only the individual object, never the entire list. *)
-  fun graph_read_structured_step_arguments next backend id rule_name
-      parse lookup_list =
-    let
-      val _ = Library.expect_token "(" (next ())
-      val check = graph_check_structured_argument backend id rule_name
-      val argument = graph_structured_argument backend id rule_name
-        parse lookup_list
-      fun object first = read_raw_term
-        (Library.undo_look_ahead [first] next)
-      fun list raws terms =
-        case next () of
-          ")" => (RawList (RawAtom "@list" :: List.rev raws),
-            check (GraphList (List.rev terms)))
-        | first =>
-            let val raw = object first
-                val term = parse raw
-            in list (raw :: raws) (GraphTerm term :: terms) end
-      fun arguments raws args =
-        case next () of
-          ")" => (List.rev raws, List.rev args)
-        | first =>
-            let
-              val (raw,arg) = if first = "(" then
-                let val head = next () in
-                  if head = "@list" then list [] [] else
-                    let val raw = read_raw_term
-                          (Library.undo_look_ahead [first,head] next)
-                    in (raw,argument raw) end
-                end
-              else let val raw = RawAtom first
-                   in (raw,argument raw) end
-            in arguments (raw :: raws) (arg :: args) end
-    in arguments [] [] end
-
-  fun graph_argument_count (GraphList entries) = List.length entries
-    | graph_argument_count _ = 1
-
-  fun graph_step_argument_at backend id rule_name parse sort lookup_list
-      position raw =
-    let
-      val ordinary = graph_object_argument
-        (graph_step_argument backend id rule_name parse) parse lookup_list
-      fun metadata raw =
-        GraphSort (sort raw)
-        handle error as Feedback.HOL_ERR holerr =>
-          if B.failure_requires_propagation backend then raise error
-          else raise ERR "parse_step"
-            ("could not parse Set sort metadata for CPC step " ^ id ^
-             " (rule " ^ rule_name ^ "): " ^ Feedback.message_of holerr)
-    in case raw of
-        RawList (RawAtom "Set" :: _) =>
-          if is_set_sort_metadata rule_name position then metadata raw
-          else ordinary raw
-      | _ => ordinary raw
-    end
-
-  fun graph_step_arguments backend id rule_name parse sort lookup_list raws =
-    let
-      val argument = graph_step_argument_at backend id rule_name
-        parse sort lookup_list
-      fun arguments position [] = []
-        | arguments position (raw :: rest) =
-            let val arg = argument position raw
-            in arg :: arguments (position + graph_argument_count arg) rest end
-    in arguments 1 raws end
-
-  (* Consume ordinary arguments once, elaborating each before reading the
-     next. In particular, a bad Set marker precedes any later syntax error.
-     Packet lengths still determine the native flattened metadata position. *)
-  fun graph_read_step_arguments next argument =
-    let
-      val _ = Library.expect_token "(" (next ())
-      fun arguments position raws args =
-        case next () of
-          ")" => (List.rev raws, List.rev args)
-        | first =>
-            let
-              val raw = read_raw_term
-                (Library.undo_look_ahead [first] next)
-              val arg = argument position raw
-            in arguments (position + graph_argument_count arg)
-              (raw :: raws) (arg :: args) end
-    in arguments 1 [] [] end
-
-  fun graph_structured_rule_arguments (rule : proof_rule) =
-    #replay_handler rule = CPC_Proof.HRareInventory orelse
-    #name rule = "arith-mod-over-mod" orelse
-    #name rule = "arith-mod-over-mod-mult"
-
-  fun graph_ordinary_rule_arguments (rule : proof_rule) =
-    not (List.exists (Lib.equal (#replay_handler rule))
-      [CPC_Proof.HAndElim, CPC_Proof.HNotOrElim, CPC_Proof.HResolution,
-       CPC_Proof.HExistsElim, CPC_Proof.HQuantRewrite,
-       CPC_Proof.HRareInventory] orelse
-      List.exists (Lib.equal (#name rule))
-        ["cnf_and_pos", "cnf_or_neg", "arith-mod-over-mod",
-         "arith-mod-over-mod-mult"])
-
-  (* Only type parsing may be replayed for native diagnostics. Keep current
-     declared sorts, replacing the frontend's -> entry by the native one.
-     Resource/poison failures remain primary, as does a graph failure when
-     native type parsing succeeds. *)
-  fun graph_parse_sort backend tokens parse_sort sort_dictionary raw =
-    tokens raw parse_sort handle error as Feedback.HOL_ERR _ =>
-      if B.failure_requires_propagation backend then raise error
-      else
-        (ignore (tokens raw (fn next => parse_cpc_type next
-           (Library.extend_dict (("->", cpc_function_sort),
-             sort_dictionary ()))));
-         raise error)
-
-  (* Ordinary native :args validates the set against its sort marker only
-     after all arguments parse. Read admitted type metadata, never realize
-     a graph operand. Lists retain their packet role but count as the same
-     flattened argument sequence used by the native validator. *)
-  fun graph_validate_set_sort_metadata backend id rule_name args =
-    let
-      fun types (GraphTerm term) = [SOME (B.type_of backend (#node term))]
-        | types (GraphSort ty) = [SOME ty]
-        | types (GraphList entries) = List.concat (List.map types entries)
-        | types _ = [NONE]
-      fun check (SOME set, SOME marker) =
-            if Type.compare (set,marker) = EQUAL then ()
-            else raise ERR "parse_step"
-              ("CPC Set sort metadata does not match its set argument " ^
-               "in step " ^ id ^ " (rule " ^ rule_name ^ ")")
-        | check _ = ()
-      fun validate member =
-        case (member,List.concat (List.map types args)) of
-          (false,[set,marker]) => check (set,marker)
-        | (true,[_,set,marker]) => check (set,marker)
-        | _ => ()
-      val _ = case rule_name of
-          "sets-card-emp" => validate false
-        | "sets-is-empty-elim" => validate false
-        | "sets-member-emp" => validate true
-        | "sets-minus-self" => validate false
-        | _ => ()
-    in args end
-
-  fun install_graph_recipes_with_policy
-      (options:F.policy_options) (terms:F.session) =
-    let val graph = #graph options
-        val width_limit = #index_limit (#recipe_limits options)
-        fun value_index natural node =
-          case G.unfolded_nodes_with_policy graph
-              G.RawNodes width_limit node of
-              SOME size =>
-                if SmtReplayResourcePolicy.allows width_limit size then
-                  natural (G.representative graph node)
-                else raise ERR "graph_index" "expanded private index operand"
-            | NONE => raise ERR "graph_index" "opaque private index operand"
-    in install_graph_recipes_with_policy_for_backend value_index options terms
-    end
-
-  local
-  fun graph_locations_using meter_masks (backend:'a B.backend) symbol_key =
-    let
-      val serial = ref 0
-      val definitions = ref (Redblackmap.mkDict String.compare)
-      fun binding occurrence =
-        (serial := !serial + 1;(!serial,occurrence))
-      datatype masks =
-          Metered of string list
-        | Indexed of string Redblackset.set
-      val empty = if meter_masks then Metered []
-        else Indexed (Redblackset.empty String.compare)
-      fun extend names (Metered outer) = Metered (names @ outer)
-        | extend names (Indexed outer) =
-            Indexed (List.foldl (fn (name,set) =>
-              Redblackset.add (set,name)) outer names)
-      fun lookup_definition key = Redblackmap.peek (!definitions,key)
-      fun lookup token (Indexed names) =
-            let val key = symbol_key token in
-              if Redblackset.member (names,key) then NONE
-              else lookup_definition key
-            end
-        | lookup token (Metered names) =
-            (* The Value reader charges both the candidate and the guarded
-               symbol lookup. Preserve the order and count of these calls. *)
-            let
-              fun walk [] = lookup_definition (symbol_key token)
-                | walk (key::rest) =
-                    (B.syntax_spend backend 1;
-                     if key=symbol_key token then NONE else walk rest)
-            in walk names end
-      fun resolve environment
-          (P.ConstructionOccurrence {value,role,token,children}) =
-        let
-          val arity = List.length children
-          val _ = B.syntax_spend backend
-            (1 + IntInf.fromInt arity)
-          fun rebuild children = P.ConstructionOccurrence
-            {value=value,role=role,token=token,children=children}
-          fun resolve_children environment =
-            (* Keep delta_map's recursion bounded for wide operators. *)
-            if arity > 32 then Lib.DIFF
-              (rebuild (List.map (Lib.delta_apply (resolve environment))
-                children))
-            else
-              case Lib.delta_map (resolve environment) children of
-                Lib.SAME => Lib.SAME
-              | Lib.DIFF children => Lib.DIFF (rebuild children)
-        in case role of
-            P.ConstructionAtom =>
-              (case lookup token environment of NONE => Lib.SAME
-               | SOME (stamp,occurrence) => Lib.DIFF
-                   (P.ConstructionOccurrence
-                   {value=value,role=P.ConstructionReference stamp,
-                    token=token,children=[occurrence]}))
-          | P.ConstructionLet names =>
-              let
-                val rhs = List.map (Lib.delta_apply (resolve environment))
-                  (List.take (children,List.length names))
-                (* Elaboration substitutes values, not occurrence roles.
-                   Keep a term LET's lexical uses atomic; in particular a
-                   use of c cannot supply the immediate slots of its RHS.
-                   RHSs see the outer frame (simultaneous LET). *)
-                val body = Lib.delta_apply
-                  (resolve (extend (List.map #1 names) environment))
-                  (List.last children)
-              in Lib.DIFF (rebuild (rhs @ [body])) end
-          | P.ConstructionBinder {variables,...} =>
-              let val masks = List.concat (List.map (fn (key,name,_) =>
-                    [key,symbol_key name]) variables)
-              in resolve_children (extend masks environment) end
-          | _ => resolve_children environment
-        end
-      fun locate (term:'a F.constructed_term) : 'a F.constructed_term =
-        {node= #node term,scope= #scope term,
-         source_syntax= #source_syntax term,binder_blocks= #binder_blocks term,
-         occurrence=Lib.delta_apply (resolve empty) (#occurrence term)}
-      fun define (name,term:'a F.constructed_term) =
-        definitions := Redblackmap.insert
-          (!definitions,symbol_key name,binding (#occurrence term))
-    in {locate=locate,define=define} end
-
-  fun graph_command_reader_using_locations meter_masks
-      install_recipes make_session options
-      (declaration_dicts:dicts) requested_version make_token
-      : 'a constructed_graph_command_reader =
-    let
-      val version = resolve_version requested_version
-      val description = graph_policy_description version
-      val token = make_token ()
-      val terms = make_session options description token
-      val _ = install_recipes options terms
-      val indexed = cpc_indexed_identifier (fn name =>
-        let val namespace = (#namespace terms) () in
-          set_member (#proof_terms namespace) name orelse
-          set_member (#source_terms namespace) name orelse
-          Option.isSome (Redblackmap.peek (#2 declaration_dicts, name))
-        end)
-      val (graph_read_definition_list, define_list) = graph_definition_lists
-        indexed (#lookup_list terms) (#symbol_key terms) (#define_list terms)
-      val _ = (#add_literal_parser terms)
-        (fn token => cpc_literal_parsefn token [] [])
-      val locations = graph_locations_using meter_masks
-        (#backend (#reader terms)) (#symbol_key terms)
-      val known = ref (HOLset.empty String.compare)
-      val snapshots = ref ([] : string HOLset.set list)
-      val seen = ref (Redblackmap.mkDict String.compare)
-      val pending = ref (NONE : (string * string) option)
-      val ended = ref false
-      val _ = Library.expect_token "(" (token ())
-      fun error message = raise ERR "graph_commands" message
-      fun tokens raw action =
-        let val (next, finished) = raw_token_stream raw
-              (fn () => error "buffered term ended unexpectedly")
-            val result = action next
-            val _ = if finished () then () else
-              error "buffered term has trailing syntax"
-        in result end
-      fun sort raw = graph_parse_sort (#backend (#reader terms)) tokens
-        (#parse_sort terms) (#sort_dictionary terms) raw
-      (* Keep the normalized raw syntax when this pass changes no children. *)
-      fun graph_application raw = case raw of
-          RawList ((prefix as RawAtom "_") ::
-            (arguments as (marker as RawAtom name) :: indices)) =>
-            if name = "BitVec" orelse name = "FloatingPoint" then
-              let
-                val arity = if name = "BitVec" then 1 else 2
-                val _ = if List.length indices = arity then () else
-                  error ("malformed CPC indexed sort marker " ^ name)
-                (* These are actual indexed sort markers, not the CPC
-                   higher-order application form. The installed marker
-                   recipe admits every literal/value index and its width
-                   before constructing the authoritative HOL type. *)
-              in rebuild_application
-                (fn entries => prefix :: marker :: entries) indices end
-            else if indexed name then Lib.SAME
-            else Lib.DIFF (RawList (RawAtom "@" :: applications arguments))
-        | RawList (RawAtom "_" :: arguments) =>
-            Lib.DIFF (RawList (RawAtom "@" :: applications arguments))
-        | RawList ((head as RawList (RawAtom "_" :: _)) :: arguments) =>
-            rebuild_application (fn entries => head :: entries) arguments
-        | RawList entries => rebuild_application Lib.I entries
-        | RawAtom _ => Lib.SAME
-      and rebuild_application prepend entries =
-        case Lib.delta_map graph_application entries of
-          Lib.SAME => Lib.SAME
-        | Lib.DIFF entries => Lib.DIFF (RawList (prepend entries))
-      and applications entries =
-        Lib.delta_apply (Lib.delta_map graph_application) entries
-      fun parse raw : 'a F.constructed_term = (#locate locations) (
-        case raw of
-          RawList [RawAtom "@var", RawAtom name, ty] =>
-            (#private_variable terms) (cpc_var_name name, sort ty)
-        | _ => tokens (Lib.delta_apply graph_application
-            (normalize_cpc_testers indexed raw))
-            (#parse_from terms))
-      fun raw_list context raw = case raw of RawList entries => entries
-        | _ => error (context ^ " must be parenthesized")
-      fun atom context raw = case raw of RawAtom text => text
-        | _ => error (context ^ " must be atomic")
-      fun id text = cpc_id_key "graph_commands" "command ID" text
-      fun fresh name = ensure_fresh_id "graph_commands" name known
-      fun add name = known := HOLset.add (!known, name)
-      fun close name = case !snapshots of
-          previous :: rest => (known := previous; snapshots := rest; add name)
-        | [] => error ("step-pop without assume-push in CPC step " ^ name)
-      fun declarations kind =
-        let val name = token ()
-            val domain = if kind = "declare-fun" then
-                List.map sort (raw_list "function domain"
-                  (read_raw_term token))
-              else []
-            val range = sort (read_raw_term token)
-            val _ = Library.expect_token ")" (token ())
-        in (#declare terms) (name, boolSyntax.list_mk_fun (domain, range)) end
-      fun datatype_declaration kind =
-        let
-          val namespace = (#namespace terms) ()
-          val symbol_key = #symbol_key terms
-          fun binding raw = case raw of
-              RawList [RawAtom name, RawAtom arity] =>
-                let val (key, text) = datatype_symbol_using symbol_key
-                      "declare-datatypes" "datatype sort" name
-                in (key, text, datatype_arity "declare-datatypes" text arity)
-                end
-            | _ => error "malformed datatype binding"
-          val declarations = if kind = "declare-datatype" then
-              let
-                val name = token ()
-                val (key, text) = datatype_symbol_using symbol_key
-                  kind "datatype sort" name
-                val body = read_raw_term token
-                val arity = case body of
-                    RawList [RawAtom "par", RawList params, RawList _] =>
-                      List.length params
-                  | _ => 0
-              in [parse_datatype_body_using symbol_key
-                kind key text arity body] end
-            else
-              let val bindings = List.map binding
-                    (raw_list "datatype bindings" (read_raw_term token))
-                  val bodies = raw_list "datatype bodies"
-                    (read_raw_term token)
-                  val _ = if List.length bindings = List.length bodies then
-                    () else error "datatype binding/body count mismatch"
-              in ListPair.mapEq (fn ((key, name, arity), body) =>
-                parse_datatype_body_using symbol_key kind key name arity body)
-                (bindings, bodies) end
-          val _ = Library.expect_token ")" (token ())
-        in validate_datatype_declarations_using namespace
-          (ref ((#sort_dictionary terms) (), #2 declaration_dicts))
-          declarations end
-      fun define_term pair =
-        ((#define terms) pair;(#define locations) pair)
-      fun define () =
-        let
-          val name = graph_definition_name ((#namespace terms) ())
-            (#2 declaration_dicts) (#symbol_key terms) (token ())
-          val start = token ()
-          val first = if start = "(" then
-              (Library.expect_token ")" (token ()); token ()) else start
-          fun ordinary prefix =
-            let
-              val raw = read_raw_term
-                (Library.undo_look_ahead prefix token)
-              val _ = Library.expect_token ")" (token ())
-            in case raw of
-                RawList [RawAtom "@var", RawAtom variable, ty] =>
-                  ignore ((#define_variable terms)
-                    (name, cpc_var_name variable, sort ty))
-              | RawList [RawAtom "@purify", payload] =>
-                  define_term (name, parse payload)
-              | _ => define_term (name, parse raw)
-            end
-        in
-          if first = "@list" then
-            (skip_sexp token; (#define_opaque terms) name)
-          else if first = "(" then
-            let val head = token () in
-              if head = "@list" then
-                let
-                  val entries = graph_read_definition_list token
-                    (#parse_from terms) (#parse_sort terms)
-                    (#private_variable terms) (#locate locations)
-                  val _ = define_list (name, entries)
-                in Library.expect_token ")" (token ()) end
-              else ordinary [first, head]
-            end
-          else ordinary [first]
-        end
-      val argument = graph_object_argument parse parse (#lookup_list terms)
-      fun index raw =
-        let val text = atom "CPC index" raw
-        in case Int.fromString text of
-            SOME index => if index >= 0 then GraphIndex index else
-              error "negative CPC index"
-          | NONE => error "non-numeral CPC index" end
-      fun rule_arguments name rule_name (rule : proof_rule) raws =
-        let val handler = #replay_handler rule in
-        if handler = CPC_Proof.HAndElim orelse
-           handler = CPC_Proof.HNotOrElim then
-          (case raws of [raw] => [index raw]
-           | _ => error "elimination rule expects one index")
-        else if #name rule = "cnf_and_pos" orelse
-                #name rule = "cnf_or_neg" then
-          (case raws of [object, number] =>
-              [GraphTerm (parse object), index number]
-           | _ => error "CNF rule expects an object and index")
-        else if #name rule = "resolution" then
-          (case raws of polarity :: pivot :: hints =>
-              GraphTerm (parse polarity) :: GraphTerm (parse pivot) ::
-                List.map GraphHint hints
-           | [] => []
-           | _ => error "resolution requires polarity and pivot")
-        else if handler = CPC_Proof.HResolution then
-          (case raws of [] => []
-           | target :: rest => GraphTerm (parse target) ::
-               List.map argument rest)
-        else if handler = CPC_Proof.HExistsElim orelse
-                handler = CPC_Proof.HQuantRewrite then
-          List.map argument raws
-        else if handler = CPC_Proof.HRareInventory orelse
-                #name rule = "arith-mod-over-mod" orelse
-                #name rule = "arith-mod-over-mod-mult" then
-          List.map (graph_structured_argument (#backend (#reader terms))
-            name rule_name parse (#lookup_list terms)) raws
-        else graph_validate_set_sort_metadata
-          (#backend (#reader terms)) name rule_name
-          (graph_step_arguments (#backend (#reader terms)) name rule_name
-            parse sort (#lookup_list terms) raws)
-        end
-      fun step kind =
-        let
-          val name = id (token ())
-          val _ = fresh name
-          val (next, check) = command_tokens seen (not (null (!snapshots)))
-            kind name token
-          val first = next ()
-          val conclusion = if first = ":rule" then NONE else
-            SOME (read_raw_term (Library.undo_look_ahead [first] next))
-          val _ = if first = ":rule" then () else
-            Library.expect_token ":rule" (next ())
-          val rule_name = next ()
-          val rule = case lookup_rule version rule_name of
-              SOME rule => rule
-            | NONE => raise ERR "graph_step"
-                (registry_lookup_failure version rule_name)
-          (* Supported conclusions precede all attributes. Unsupported
-             inventory entries must remain entirely syntax-only. *)
-          val eager = not (Option.isSome
-            (rare_unsupported_diagnostic rule_name))
-          val parsed_conclusion = if eager then
-              SOME (Option.map parse conclusion) else NONE
-          val parsed_args = ref NONE
-          fun attrs saw_premises saw_args premises args =
-            case next () of
-              ")" => (premises, args)
-            | ":premises" =>
-                if saw_premises then error "duplicate :premises" else
-                  let val premises = List.map
-                        (cpc_id_key "graph_step" "premise ID" o
-                          atom "premise ID")
-                        (graph_premise_list (read_raw_term next))
-                      val _ = List.app
-                        (require_known_premise name known) premises
-                  in attrs true saw_args premises args end
-            | ":args" => if saw_args then error "duplicate :args" else
-                let
-                  val raws =
-                    if eager andalso (graph_ordinary_rule_arguments rule
-                        orelse graph_structured_rule_arguments rule) then
-                      let
-                        val backend = #backend (#reader terms)
-                        val (raws, args) =
-                          if graph_structured_rule_arguments rule then
-                            graph_read_structured_step_arguments next backend
-                              name rule_name parse (#lookup_list terms)
-                          else graph_read_step_arguments next
-                            (graph_step_argument_at backend name rule_name
-                              parse sort (#lookup_list terms))
-                        val _ = parsed_args := SOME
-                          (graph_validate_set_sort_metadata backend name
-                            rule_name args)
-                      in raws end
-                    else
-                      let
-                        val raws = raw_list "arguments" (read_raw_term next)
-                        val _ = if eager then parsed_args :=
-                          SOME (rule_arguments name rule_name rule raws)
-                          else ()
-                      in raws end
-                in attrs saw_premises true premises raws end
-            | attribute => error ("unknown CPC step attribute " ^ attribute)
-          val (premises, args) = attrs false false [] []
-          val _ = check ()
-          val _ = if kind = "step-pop" then close name else add name
-        in case rare_unsupported_diagnostic rule_name of
-            SOME diagnostic =>
-              let fun raw_error detail = raise ERR "parse_step"
-                    ("malformed raw term in unsupported CPC step " ^ name ^
-                     ": " ^ detail)
-                  val _ = Option.app (validate_raw_term raw_error) conclusion
-                  val _ = List.app (validate_raw_term raw_error) args
-                  val _ = if Option.isSome (!pending) then () else
-                    pending := SOME (rule_name, diagnostic)
-              in NONE end
-          | NONE => SOME (GraphStep
-              {step = {id = name, rule = rule, premises = premises,
-                 conclusion = (case parsed_conclusion of
-                     SOME result => result
-                   | NONE => Option.map parse conclusion),
-                 args = (case !parsed_args of SOME result => result
-                   | NONE => rule_arguments name rule_name rule args),
-                 raw_conclusion = conclusion, raw_args = args},
-               pop = kind = "step-pop"})
-        end
-      fun finish () =
-        let val _ = if null (!snapshots) then () else
-              error "unclosed assume-push scope at end of CPC proof wrapper"
-            val trailing = SOME (token ()) handle P.CPCProofEOF => NONE
-            val _ = case trailing of NONE => () | SOME text =>
-              error ("second CPC proof wrapper or trailing token '" ^
-                P.proof_symbol_text text ^ "'")
-            val _ = ended := true
-            val _ = seen := Redblackmap.mkDict String.compare
-        in case !pending of NONE => NONE
-          | SOME (rule, diagnostic) => raise ERR rule diagnostic end
-      fun next () = if !ended then NONE else
-        case token () of
-          ")" => finish ()
-        | "(" =>
-            (case token () of
-               "declare-const" => (declarations "declare-const"; next ())
-             | "declare-fun" => (declarations "declare-fun"; next ())
-             | "declare-sort" =>
-                 let val name = token ()
-                     val arity = datatype_arity "declare-sort" name (token ())
-                     val _ = Library.expect_token ")" (token ())
-                 in (#declare_sort terms) (name, arity); next () end
-             | "declare-datatype" =>
-                 (datatype_declaration "declare-datatype"; next ())
-             | "declare-datatypes" =>
-                 (datatype_declaration "declare-datatypes"; next ())
-             | "define" => (define (); next ())
-             | "assume" => assumption false
-             | "assume-push" => assumption true
-             | "step" => (case step "step" of
-                 NONE => next () | command => command)
-             | "step-pop" => (case step "step-pop" of
-                 NONE => next () | command => command)
-             | command => error ("unknown CPC construct " ^ command))
-        | text => error ("unexpected CPC token '" ^
-            P.proof_symbol_text text ^ "'")
-      and assumption push =
-        let val name = id (token ())
-            val _ = fresh name
-            val value = parse (read_raw_term token)
-            val _ = Library.expect_token ")" (token ())
-            val _ = if push then snapshots := !known :: !snapshots else ()
-            val _ = add name
-        in SOME (if push then GraphAssumePush (name, value)
-          else GraphAssume (name, value)) end
-      fun checked_next () = next () handle P.CPCProofEOF =>
-        raise ERR "parse_stream_with_version"
-          "unexpected end of CPC proof wrapper"
-    in {next = checked_next, terms = terms, cvc_version = version} end
-
-  fun graph_command_reader_using_factory meter_masks make_session
-      (options : SmtLib_GraphFrontend.options)
-      (declaration_dicts : dicts) requested_version instream
-      : graph_command_reader =
-    graph_command_reader_using_locations meter_masks install_graph_recipes
-      make_session options declaration_dicts requested_version
-      (fn () => P.make_cpc_proof_stream_tokenizer instream)
-
-  fun graph_policy_reader_using_factory meter_masks
-      make_session (options:F.policy_options) declaration_dicts
-      requested_version make_token : graph_command_reader =
-    graph_command_reader_using_locations meter_masks
-      install_graph_recipes_with_policy make_session options declaration_dicts
-      requested_version make_token
-
-  in
-  fun graph_locations backend symbol_key =
-    graph_locations_using true backend symbol_key
-
-  fun graph_command_reader_for_backend_with_policy install_recipes
-      make_session options declaration_dicts requested_version make_token =
-    graph_command_reader_using_locations true install_recipes make_session
-      options declaration_dicts requested_version make_token
-
-  fun graph_command_reader_with_factory make_session options dicts version
-      input =
-    graph_command_reader_using_factory true make_session options dicts
-      version input
-
-  fun graph_command_reader_with_version options declaration_dicts version input =
-    graph_command_reader_using_factory false F.create_session
-      options declaration_dicts version input
-
-  fun graph_configured_command_reader_with_version
-      (configured : F.configured_options) declaration_dicts version input =
-    graph_command_reader_using_factory false
-      (fn _ => F.create_configured_session configured)
-      (#base configured) declaration_dicts version input
-
-  fun packet requested_version (reader : graph_command_reader)
-      : graph_proof SmtLib_GraphProof.packet =
-    let
-        fun commands acc = case (#next reader) () of
-            NONE => List.rev acc | SOME command => commands (command :: acc)
-        val proof = {commands = commands [], cvc_version = #cvc_version reader}
-    in SmtLib_GraphProof.new
-      {reader = #reader (#terms reader), proof = proof,
-       requested_version = requested_version, close = fn () => ()} end
-
-  fun parse_graph_packet_with_version options declaration_dicts version input =
-    let val reader = graph_command_reader_with_version
-          options declaration_dicts version input
-    in packet version reader end
-
-  fun parse_graph_configured_packet_with_version configured declaration_dicts
-      version input =
-    packet version (graph_configured_command_reader_with_version
-      configured declaration_dicts version input)
-
-  fun parse_graph_translation_packet_with_version options translation
-      version input =
-    let
-      val configured = SmtLib_GraphTranslation.configured_options
-        options translation
-      val make_session = fn _ =>
-        SmtLib_GraphTranslation.create_session options translation
-      val dicts = SmtLib.parser_dicts_for_solver_translation "cvc5" translation
-    in packet version (graph_command_reader_using_factory false make_session
-      (#base configured) dicts version input) end
-
-  fun parse_graph_stream_with_version options declaration_dicts version input
-      : graph_proof =
-    SmtLib_GraphProof.proof
-      (parse_graph_packet_with_version options declaration_dicts version input)
-
-  fun graph_term_reader_with_version_with_policy options version instream =
-    let
-      val version = resolve_version version
-      val terms = SmtLib_GraphFrontend.create_session_with_policy options
-        (graph_policy_description version)
-        (SmtLib_Parser.make_cpc_proof_stream_tokenizer instream)
-      val _ = install_graph_recipes_with_policy options terms
-      val _ = (#add_literal_parser terms)
-        (fn token => cpc_literal_parsefn token [] [])
-    in #reader terms end
-  fun graph_term_reader_with_policy options instream =
-    graph_term_reader_with_version_with_policy options unknown_cvc_version instream
-
-
-
-  fun graph_command_reader_with_factory_with_policy_token_factory
-      make_session options dicts version make_token =
-    graph_policy_reader_using_factory true make_session options dicts
-      version make_token
-
-  fun graph_command_reader_with_factory_with_policy make_session
-      options declaration_dicts version instream =
-    graph_command_reader_with_factory_with_policy_token_factory
-      make_session options declaration_dicts version
-      (fn () => P.make_cpc_proof_stream_tokenizer instream)
-
-  fun graph_command_reader_with_version_with_policy options declaration_dicts version input =
-    graph_policy_reader_using_factory false F.create_session_with_policy
-      options declaration_dicts version
-      (fn () => P.make_cpc_proof_stream_tokenizer input)
-
-  fun graph_configured_command_reader_with_version_with_policy
-      (configured : F.policy_configured_options) declaration_dicts version input =
-    graph_policy_reader_using_factory false
-      (fn _ => F.create_configured_session_with_policy configured)
-      (#base configured) declaration_dicts version
-      (fn () => P.make_cpc_proof_stream_tokenizer input)
-
-  fun parse_graph_packet_with_version_with_policy options declaration_dicts version input =
-    let val reader = graph_command_reader_with_version_with_policy
-          options declaration_dicts version input
-    in packet version reader end
-
-  fun parse_graph_configured_packet_with_version_with_policy configured declaration_dicts
-      version input =
-    packet version (graph_configured_command_reader_with_version_with_policy
-      configured declaration_dicts version input)
-
-  fun parse_graph_translation_packet_with_version_with_policy_token_factory
-      options translation version make_token =
-    let
-      val configured = SmtLib_GraphTranslation.configured_options_with_policy
-        options translation
-      val make_session = fn _ =>
-        SmtLib_GraphTranslation.create_session_with_policy options translation
-      val dicts = SmtLib.parser_dicts_for_solver_translation "cvc5" translation
-    in packet version
-      (graph_policy_reader_using_factory false
-        make_session (#base configured) dicts version make_token) end
-
-  fun parse_graph_translation_packet_with_version_with_policy options translation
-      version input =
-    parse_graph_translation_packet_with_version_with_policy_token_factory
-      options translation version
-      (fn () => P.make_cpc_proof_stream_tokenizer input)
-
-  fun parse_graph_translation_packet_with_version_with_policy_from_input
-      options translation version input =
-    parse_graph_translation_packet_with_version_with_policy_token_factory
-      options translation version
-      (fn () => P.make_cpc_proof_tokenizer_from_input input)
-
-  fun parse_graph_stream_with_version_with_policy options declaration_dicts version input
-      : graph_proof =
-    SmtLib_GraphProof.proof
-      (parse_graph_packet_with_version_with_policy options declaration_dicts version input)
-
-  end
 
 end
 

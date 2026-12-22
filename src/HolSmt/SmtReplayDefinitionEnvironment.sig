@@ -26,42 +26,26 @@ sig
      sources : SmtReplayGraph.node list, needed : SmtReplayGraph.node list,
      roots : SmtReplayGraph.node list} -> environment
   val definitions : environment -> definition list
-  val sources : environment -> SmtReplayGraph.node list
   val selection : environment -> selection
 
-  (* Acyclic path only. Unification makes checked compact proof objects;
-     actual R registers each original stored orientation. Every other Source
-     and every preserved root must stay exactly unchanged. SCC/reflexive
-     selections need separate checked witnesses and are never assumed here.
-     Discover returned R roots before P.freeze; realize exactly once via P.
-     No ordinary theorem INST, expanded SUBST_CONV or term proof search. *)
-  val resolve : environment ->
-    {preserved : SmtReplayGraph.node list} -> outcome
-  (* Exact closed original law witnesses authorize only their own Source
-     preservation exception. They confer no assignment/cycle permission. *)
-  val resolve_with_closed_sources : environment ->
-    {preserved : SmtReplayGraph.node list,
-     laws : (SmtReplayGraph.node * Thm.thm) list} -> outcome
-  (* New sparse consumer only: preserve actual needed open Sources rather
-     than unused history. The caller's needed DATA must come from checked
-     actual compact Hyp; P still verifies every used ordinary Source image.
-     Closed witnesses authorize only the same checked original exceptions. *)
-  val resolve_needed_with_closed_sources : environment ->
-    {preserved : SmtReplayGraph.node list,
-     laws : (SmtReplayGraph.node * Thm.thm) list} -> outcome
+  (* Index each variable ID by the members of its dependency component. *)
+  val dependency_components : int list -> (int,int list) Redblackmap.dict ->
+    (int,int Redblackset.set) Redblackmap.dict
+
   (* Explicit checked variable-only cycle/reflexivity route. The returned
      original closed REFL witnesses do NOT become assignment sources. All
-     non-leaf non-variable/packed/ground cycles still require a witness. *)
-  val resolve_checked_variables : environment ->
+     non-leaf non-variable/packed/ground cycles still require a witness.
+     Sparse opt-in only: caller needed DATA comes from P actual compact Hyp.
+     Every used ordinary Source and the preserved target stay unchanged. *)
+  val resolve_needed_checked_variables : environment ->
     {preserved : SmtReplayGraph.node list,
      laws : (SmtReplayGraph.node * Thm.thm) list,
      admission : {metric : SmtReplayGraph.metric,limit : int,
                   check_type : Type.hol_type -> unit}} ->
     {outcome : outcome,
      reflexive_sources : (SmtReplayGraph.node * Thm.thm) list}
-  (* Sparse opt-in only: caller needed DATA comes from P actual compact Hyp.
-     Every used ordinary Source and the preserved target stay guarded. *)
-  val resolve_needed_checked_variables : environment ->
+  (* For the Z3 definition owner, which uses native theorem instantiation. *)
+  val resolve_needed_checked_variables_retaining_binders : environment ->
     {preserved : SmtReplayGraph.node list,
      laws : (SmtReplayGraph.node * Thm.thm) list,
      admission : {metric : SmtReplayGraph.metric,limit : int,

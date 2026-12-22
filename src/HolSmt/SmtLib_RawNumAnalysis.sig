@@ -27,11 +27,6 @@ sig
      This direct traversal deliberately introduces no memo or new bound. *)
   val collect : 'term operations -> 'term list -> 'term list -> 'term list
 
-  (* Indexed duplicate suppression. The order must agree with same on
-     equality. The traversal and returned marker order match collect. *)
-  val collect_by : 'term operations -> ('term * 'term -> order) ->
-    'term list -> 'term list -> 'term list
-
   (* Native traversal with the same marker order as collect_by. The syntax
      callbacks must expose the Term view, including opened binder bodies. *)
   val collect_terms : Term.term operations -> Term.term list ->

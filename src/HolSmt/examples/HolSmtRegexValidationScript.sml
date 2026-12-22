@@ -76,5 +76,3 @@ Proof
   simp [smtstr_len_def, smtstr_at_def, smtstr_substr_def,
         smtstr_to_code_def, smtstr_rep_def]
 QED
-
-val _ = export_theory ();

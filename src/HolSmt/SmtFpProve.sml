@@ -5,7 +5,6 @@
 structure SmtFpProve =
 struct
 
-  structure G = SmtReplayGraph
 
   val ERR = Feedback.mk_HOL_ERR "SmtFpProve"
 
@@ -43,12 +42,14 @@ struct
       let val {Thy, ...} = Term.dest_thy_const tm
       in Thy = "smtfloat" end)
 
+  fun new_is_fp_theory_term () =
+    is_fp_theory_term_using (new_type_mentions_fp ())
+
   (* Dispatch examines both the types and the constants below an equation.
      The type check is essential for a rewrite between proof-local FP
      variables, where no smtfloat constant need occur. *)
   fun has_fp_theory_term t =
-    SmtResource.contains
-      (is_fp_theory_term_using (new_type_mentions_fp ())) t
+    SmtResource.exists_dag (new_is_fp_theory_term ()) t
 
   (* Close the generic beta redexes BEFORE specializing Types or inserting
      an FP source. A source may be a SELECT with an opaque/shared body; its
@@ -84,10 +85,10 @@ struct
     val (lhs, rhs) = boolSyntax.dest_eq t
     val (head, args) = boolSyntax.strip_comb lhs
     val {Thy, Name, ...} = Term.dest_thy_const head
-    val operand =
+    val _ =
       case args of
         [left, right] =>
-          if Term.aconv left right then left
+          if Term.aconv left right then ()
           else raise ERR "reflexive_lt_prove" "different operands"
       | _ => raise ERR "reflexive_lt_prove" "binary comparison expected"
     val _ = Thy = "smtfloat" andalso Name = "smtfp_lt" orelse
@@ -138,10 +139,8 @@ struct
            inspect SmtResource.max_bitblast_term_nodes t
        in
           if #complete summary then NONE
-          else
-            (SmtResource.check_dag_size_with_limit "FloatingPoint" case_id
-               SmtResource.max_bitblast_term_nodes (#dag_nodes summary);
-             NONE)
+          else SmtResource.raise_limit case_id ("DAG exceeds " ^
+            Int.toString SmtResource.max_bitblast_term_nodes ^ " nodes")
        end)
       handle Found node => SOME node
     end
@@ -238,9 +237,9 @@ struct
     thm
   end
 
-  (* fp(5)(tier2-bitblast) is intentionally guarded before either resource
+  (* fp(5)(tier2-bitblast) is intentionally guarded before either size
      check.  An unrelated, even very large, FP rewrite belongs to the
-     fp(7)(unsupported) boundary rather than to the D12 resource family. *)
+     fp(7)(unsupported) boundary rather than to a bit-blast budget. *)
   val tier2_atom_names =
     Redblackset.addList
       (Redblackset.empty (Lib.pair_compare
@@ -371,8 +370,6 @@ struct
       end
     else tier2_bv_prove t
 
-  val word_circuit_prove = word_circuit_prove_with tier2_word_graph_prove
-
   val tier2_case_id = "tier2-atom"
   val packed_bits_case_id = "tier2-packed-bits"
 
@@ -383,7 +380,8 @@ struct
       Term.is_var lhs andalso
       (Term.type_of lhs = Type.bool orelse
        wordsSyntax.is_word_type (Term.type_of lhs)) andalso
-      not (has_fp_theory_term rhs)
+      (* Capped: an oversized right side is left out of the definitions. *)
+      not (SmtResource.contains (new_is_fp_theory_term ()) rhs)
     end
     handle Feedback.HOL_ERR _ => false
 
@@ -394,22 +392,10 @@ struct
      formula. *)
   fun definition_bitblast_uncapped_with word_prover definitions t =
   let
-    val limit = SmtResource.max_bv_replay_term_nodes
-    val source_limit = case Int.maxInt of SOME n => n
-      | NONE => SmtResource.max_metric
-    val _ = SmtResource.contains
+    val _ = SmtResource.exists_dag
       (wordsSyntax.is_word_type o Term.type_of) t orelse
       raise ERR "definition_bitblast_prove" "no packed word in conclusion"
-    (* The timed caller owns its existing source DAG admission. Uncapped
-       callers gain no new root quota; bounded binder islands retain their
-       standing binder-opening diagnostic. *)
-    val summary = SmtReplayDependencies.source_summary
-      {dag_limit = source_limit, admit_binder = fn term =>
-        (ignore (SmtResource.term_children term); SOME limit)} t
-    val free_vars = case summary of
-        G.Known variables => HOLset.addList (Term.empty_tmset, variables)
-      | G.Unknown => raise ERR "definition_bitblast_prove"
-          "packed-bit definition relevance has unadmitted dependencies"
+    val free_vars = SmtReplayImport.free_variables_dag t
     fun relevant definition =
       pure_word_definition definition andalso
       HOLset.member (free_vars, Lib.fst (boolSyntax.dest_eq definition))
@@ -436,13 +422,9 @@ struct
         (* Definition conversion traverses the stored DAG under the existing
            BV source-size bound.  The subsequent Boolean or word procedure
            checks its own graph before constructing a SAT certificate. *)
-        (SmtResource.check_dag_size_with_limit "BitVector" packed_bits_case_id
-           SmtResource.max_bv_replay_term_nodes
-           (SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes t);
+        (SmtResource.check_nodes packed_bits_case_id
+           SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes t;
          definition_bitblast_uncapped_with word_prover definitions t)) t
-
-  val definition_bitblast_prove =
-    definition_bitblast_prove_with tier2_word_graph_prove
 
   fun tier2_bitblast_uncapped decompositions t =
   let
@@ -455,7 +437,8 @@ struct
         (decomposition_thms @ tier2_rewrites) t
       handle Conv.UNCHANGED => Thm.REFL t
     val residue = boolSyntax.rhs (Thm.concl normalized)
-    val () = SmtResource.check_bitblast_goal tier2_case_id residue
+    val () = SmtResource.check_nodes tier2_case_id
+      SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes residue
     val residue_thm =
       if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
       else tier2_bv_prove residue
@@ -463,17 +446,43 @@ struct
     Thm.EQ_MP (Thm.SYM normalized) residue_thm
   end
 
-  fun tier2_bitblast_prove_with_decompositions decompositions t =
+  fun tier2_bitblast_attempt time decompositions t =
     if not (is_tier2_atom_conversion t) then
       raise ERR "tier2_bitblast_prove" "not a Tier-2 atom conversion"
     else
-      SmtResource.with_bitblast_step_time tier2_case_id
+      time tier2_case_id
         (fn t =>
-          (SmtResource.check_bitblast_goal tier2_case_id t;
+          (SmtResource.check_nodes tier2_case_id SmtResource.term_nodes_up_to
+             SmtResource.max_bitblast_term_nodes t;
            tier2_bitblast_uncapped decompositions t)) t
 
-  fun tier2_bitblast_prove t =
-    tier2_bitblast_prove_with_decompositions [] t
+  fun tier2_retained_prove word_prover decompositions target =
+    let
+      val facts = List.map (fn ({equation, ...} : bit_decomposition) =>
+        bit_decomposition_prove decompositions equation) decompositions
+      val packed = if null facts then Thm.REFL target else
+        Library.checked_definition_rewrite_conv facts target
+      (* The FP atom classifier only admits unary and binary applications.
+         Inspect that fixed spine before asking for the registered head. *)
+      fun candidate head =
+        Term.is_const head orelse
+        (Term.is_comb head andalso Term.is_const (Term.rator head))
+      fun lower term =
+        if Term.is_comb term andalso candidate (Term.rator term) andalso
+           SmtFpGraph.lower_atom_domain term then
+          (SmtFpGraph.lower_atom term
+           handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED)
+        else raise Conv.UNCHANGED
+      val lowered = SmtReplayCanon.dag_orientation_conv lower
+        (boolSyntax.rhs (Thm.concl packed))
+      val equality = Thm.TRANS packed lowered
+      val residue = boolSyntax.rhs (Thm.concl equality)
+      val proof = word_circuit_prove_with word_prover residue
+    in Thm.EQ_MP (Thm.SYM equality) proof end
+    handle HolSatLib.SAT_cex _ =>
+        raise ERR "tier2_retained_prove" "word residue is not valid"
+         | HolSatLib.SAT_satisfiable _ =>
+        raise ERR "tier2_retained_prove" "word residue is not valid"
 
   fun mentions_to_real t =
     dag_contains "fp-to-real-domain"
@@ -497,9 +506,17 @@ struct
     let val {Thy, Name, ...} = Term.dest_thy_const tm
     in Redblackset.member (addsub_names, (Thy, Name)) end
 
-  fun is_addsub_app tm =
-    let val (head, args) = boolSyntax.strip_comb tm
-    in is_addsub_const head andalso List.length args = 3 end
+  (* Classification needs exactly three applications of a constant.
+     Follow only those rators. Stripping each complete operator spine
+     repeats work on every prefix of a long application. *)
+  fun is_ternary_app is_constant term =
+    let
+      fun head 0 tm = is_constant tm
+        | head remaining tm =
+            Term.is_comb tm andalso head (remaining - 1) (Term.rator tm)
+    in head 3 term end
+
+  val is_addsub_app = is_ternary_app is_addsub_const
 
   fun addsub_result_type t =
     case dag_find "fp-addsub-domain" is_addsub_app t of
@@ -536,9 +553,7 @@ struct
     let val {Thy, Name, ...} = Term.dest_thy_const tm
     in Redblackset.member (mul_names, (Thy, Name)) end
 
-  fun is_mul_app tm =
-    let val (head, args) = boolSyntax.strip_comb tm
-    in is_mul_const head andalso List.length args = 3 end
+  val is_mul_app = is_ternary_app is_mul_const
 
   fun mul_result_type t =
     case dag_find "fp-mul-domain" is_mul_app t of
@@ -663,9 +678,9 @@ struct
     val rewrites = if has_mul then mul_rewrites else addsub_rewrites
     (* The two-operand circuit scales exponentially in the packed width.
        Refuse standard Float32 and larger formats before expanding it. *)
-    val () = if width < 32 then () else
-      SmtResource.check_term_size case_id
-        (SmtResource.max_bitblast_term_nodes + 1)
+    val () = if width < SmtResource.max_fp_arithmetic_circuit_width then ()
+      else
+      SmtResource.raise_limit case_id "packed width is 32 or more"
     val direct_mul =
       if allow_direct_mul andalso has_mul andalso is_mul_one_shape t then
         SOME (mul_one_prove t)
@@ -689,7 +704,8 @@ struct
         (trace_stage (fn () => "word graph begin");
          word_prover residue)
       else
-        (SmtResource.check_bitblast_goal case_id residue;
+        (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
+           SmtResource.max_bitblast_term_nodes residue;
          trace_stage (fn () => "bitblast begin"); tier2_bv_prove residue)
   in
     Thm.EQ_MP (Thm.SYM normalized) residue_thm
@@ -711,44 +727,6 @@ struct
 
   val symbolic_arithmetic_prove = symbolic_arithmetic_prove_mode true
 
-  val symbolic_arithmetic_preflight_case_id =
-    "symbolic-arithmetic-cost"
-
-  (* A format-independent preflight: charge every symbolic add/sub/mul term
-     by its syntax size times packed width.  This is deliberately oblivious
-     to operand names and dimensions; equal-width formats receive identical
-     treatment.  The standing width>=32 refusal remains in the replay rung. *)
-  fun preflight_resource_gate terms =
-    let
-      val limit = SmtResource.max_bitblast_term_nodes
-      fun check term =
-        let
-          val has_addsub =
-            dag_contains "fp-symbolic-preflight-domain"
-              is_addsub_app term
-          val has_mul =
-            dag_contains "fp-symbolic-preflight-domain"
-              is_mul_app term
-        in
-          if not (has_addsub orelse has_mul) orelse
-             ground_eval_closed term then ()
-          else
-            let
-              val width = if has_mul then mul_format_width term
-                else addsub_format_width term
-              val nodes = SmtResource.term_nodes_up_to limit term
-              val cost = if width <= 0 orelse nodes > limit div width then
-                  limit + 1
-                else nodes * width
-            in
-              SmtResource.check_term_size
-                symbolic_arithmetic_preflight_case_id cost
-            end
-        end
-    in
-      List.app check terms
-    end
-
   fun trace_rung message =
     if OS.Process.getEnv "HOL4_FP_TRACE" = SOME "1" then
       (Feedback.HOL_MESG ("FP prover: " ^ message);
@@ -758,36 +736,16 @@ struct
   fun next_named_rung name prover t continuation =
     let
       val _ = trace_rung ("begin=" ^ name)
-      val result = SmtReplayObserve.run
-        (fn () =>
-          {domain = "fp/" ^ name, identifier = "",
-           premises = [], terms = [("goal", t)], scope = [],
-           definitions = [], metadata = []}) (fn theorem => theorem)
-        (fn () => prover t)
+      val result = prover t
       val _ = trace_rung ("done=" ^ name)
     in result end
-    handle Feedback.HOL_ERR holerr =>
-      if SmtResource.is_resource_gate holerr then
-        (trace_rung ("gated=" ^ name ^ ": " ^
-          SmtResource.bounded_text 200 (Feedback.message_of holerr));
-         raise Feedback.HOL_ERR holerr)
-      else
-        (trace_rung ("declined=" ^ name);
-         continuation ())
+    handle Feedback.HOL_ERR _ =>
+      (trace_rung ("declined=" ^ name);
+       continuation ())
 
-  fun next_rung prover t continuation =
-    next_named_rung "external" prover t continuation
-
-  fun fp_prove_with_context_mode symbolic_prover arith_prove
+  fun fp_prove_with_context_mode word_prover symbolic_prover arith_prove
       eligible_decompositions all_decompositions t =
     let
-      fun tier2 continuation =
-        next_named_rung "tier2-bitblast"
-          (* E1(a): checked lowering plus BBLAST decides the selected
-             finite Tier-2 atom/decomposition fragment, subject to D4. *)
-          (profile "fp(5)(tier2-bitblast)"
-            (tier2_bitblast_prove_with_decompositions
-              all_decompositions)) t continuation
       fun symbolic continuation =
         next_named_rung "symbolic-arithmetic"
           (* E1(b): checked circuit lowering and terminal BV decision
@@ -797,11 +755,42 @@ struct
       fun unsupported_fallback () =
         profile "fp(7)(unsupported)" unsupported t
       fun later () =
-        if dag_contains "fp-arithmetic-domain"
-            (fn tm => is_addsub_app tm orelse is_mul_app tm) t then
-          symbolic (fn () => tier2 unsupported_fallback)
-        else
-          tier2 (fn () => symbolic unsupported_fallback)
+        let
+          val retry_tier2 = ref false
+          fun budgeted target =
+            (case tier2_bitblast_attempt
+                (SmtResource.try_resource_step_time "FloatingPoint")
+                all_decompositions target of
+               SOME proof => proof
+             | NONE =>
+                 (retry_tier2 := true;
+                  SmtResource.raise_step_time_limit "FloatingPoint"
+                    tier2_case_id
+                    (SmtResource.max_step_time_for "FloatingPoint")))
+            handle error as Feedback.HOL_ERR detail =>
+              (if SmtResource.is_limit detail andalso
+                  Feedback.top_function_of detail = tier2_case_id then
+                 retry_tier2 := true
+               else ();
+               raise error)
+          fun tier2 continuation =
+            next_named_rung "tier2-bitblast"
+              (profile "fp(5)(tier2-bitblast)" budgeted) t continuation
+          fun final () =
+            if !retry_tier2 then
+              next_named_rung "tier2-retained"
+                (profile "fp(5a)(tier2-retained)"
+                  (tier2_retained_prove word_prover all_decompositions))
+                t unsupported_fallback
+            else unsupported_fallback ()
+        in
+          if dag_contains "fp-arithmetic-domain"
+              (is_ternary_app
+                (fn tm => is_addsub_const tm orelse is_mul_const tm)) t then
+            symbolic (fn () => tier2 final)
+          else
+            tier2 (fn () => symbolic final)
+        end
     in
       if not (has_fp_theory_term t) then
         unsupported t
@@ -829,20 +818,12 @@ struct
 
   fun fp_prove_with_word_prover word_prover arith_prove
       eligible_decompositions all_decompositions =
-    fp_prove_with_context_mode
+    fp_prove_with_context_mode word_prover
       (symbolic_arithmetic_prove_mode_with word_prover false) arith_prove
       eligible_decompositions all_decompositions
 
   fun fp_prove_with_decompositions_and_arith arith_prove decompositions =
-    fp_prove_with_context_mode symbolic_arithmetic_prove arith_prove
-      decompositions decompositions
-
-  fun no_arith_prove _ =
-    raise ERR "no_arith_prove" "no arithmetic prover was supplied"
-
-  fun fp_prove_with_decompositions decompositions =
-    fp_prove_with_decompositions_and_arith no_arith_prove decompositions
-
-  fun fp_prove t = fp_prove_with_decompositions [] t
+    fp_prove_with_context_mode tier2_word_graph_prove
+      symbolic_arithmetic_prove arith_prove decompositions decompositions
 
 end

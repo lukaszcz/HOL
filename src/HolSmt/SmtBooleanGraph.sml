@@ -4,39 +4,6 @@
 structure SmtBooleanGraph =
 struct
   val ERR = Feedback.mk_HOL_ERR "SmtBooleanGraph"
-  local
-    type focus_meter =
-      {first_insertions:IntInf.int ref,focus_visits:IntInf.int ref,
-       cache_hits:IntInf.int ref,cache_misses:IntInf.int ref,
-       selected_proof_returns:IntInf.int ref}
-    val focus_meter : unit -> focus_meter option ref =
-      ThreadCell.new (fn () => NONE)
-    fun observe select = case !(focus_meter ()) of NONE => ()
-      | SOME fields => let val cell = select fields in cell := !cell+1 end
-    fun returned proof = (observe #selected_proof_returns;proof)
-    fun rule1 operation arg = returned (operation arg)
-    fun rule2 operation a b = returned (operation a b)
-  in
-    type boolean_statistics =
-      {first_insertions:IntInf.int,focus_visits:IntInf.int,
-       cache_hits:IntInf.int,cache_misses:IntInf.int,
-       selected_proof_returns:IntInf.int}
-    fun with_boolean_statistics action =
-      let val _ = case !(focus_meter ()) of NONE => () | SOME _ =>
-            raise ERR "with_boolean_statistics" "observation reentry"
-          val fields : focus_meter =
-            {first_insertions=ref 0,focus_visits=ref 0,cache_hits=ref 0,
-             cache_misses=ref 0,selected_proof_returns=ref 0}
-          val _ = focus_meter () := SOME fields
-          val outcome = Exn.capture action ()
-          val _ = focus_meter () := NONE
-          val counts : boolean_statistics =
-            {first_insertions= !(#first_insertions fields),
-             focus_visits= !(#focus_visits fields),
-             cache_hits= !(#cache_hits fields),
-             cache_misses= !(#cache_misses fields),
-             selected_proof_returns= !(#selected_proof_returns fields)}
-      in (Exn.release outcome,counts) end
   val bucket_count = 16381
   fun same left right = Portable.pointer_eq (left, right) orelse
     Term.aconv left right
@@ -157,12 +124,11 @@ struct
           right
         end
       fun circuit_depth depth tm =
-        (observe #focus_visits;
-         let val key = hash 4 tm in
+        let val key = hash 4 tm in
          case peek memo key tm of
-          SOME result => (observe #cache_hits;result)
+          SOME result => result
         | NONE =>
-            let val _ = observe #cache_misses
+            let
               val _ = Term.type_of tm = Type.bool orelse
                 raise ERR "new" "non-Boolean circuit node"
               fun internal_with proof skeleton =
@@ -214,9 +180,8 @@ struct
                 else converted unfold
               val _ = insert memo key tm result
               val _ = nodes := !nodes + 1
-              val _ = observe #first_insertions
             in result end
-         end)
+         end
     in
       {circuit = circuit_depth 0,
        definitions = fn () => List.rev (!definitions),
@@ -235,15 +200,24 @@ struct
           (SmtCircuitSat.definition_cnf o #2) definitions))
       val (definition_term, cnf) = boolSyntax.dest_eq (Thm.concl equivalence)
       val law = profile "sat" (fn () =>
-        if List.null definitions then HolSatLib.SAT_PROVE_ONLY root
+        if List.null definitions then
+          let val theorem = HolSatLib.SAT_PROVE_ONLY root
+              val _ = if null (Thm.hyp theorem) then () else
+                raise ERR "prove_cnf_using" "SAT proof retained assumptions"
+              val _ = Library.check_oracle_tags
+                "SmtBooleanGraph" "SAT proof" theorem
+          in theorem end
         else
           let val implication = SmtCircuitSat.prove_cnf (cnf, root) in
-            (rule2 SmtReplayRuleObservation.DISCH) definition_term ((rule2 SmtReplayRuleObservation.MP) implication
-              ((rule2 SmtReplayRuleObservation.EQ_MP) equivalence ((rule1 SmtReplayRuleObservation.ASSUME) definition_term)))
+            SmtReplayRuleObservation.DISCH definition_term
+              (SmtReplayRuleObservation.MP implication
+                (SmtReplayRuleObservation.EQ_MP equivalence
+                  (SmtReplayRuleObservation.ASSUME definition_term)))
           end)
       val instantiated = profile "instantiate"
-        (fn () => (rule2 SmtReplayRuleObservation.INST) substitutions law)
-      val result = if List.null definitions then instantiated else
+        (fn () => SmtReplayRuleObservation.INST substitutions law)
+    in
+      if List.null definitions then instantiated else
         profile "discharge" (fn () =>
           let
             val antecedent = #1
@@ -253,19 +227,18 @@ struct
               let
                 val (left, right) = boolSyntax.dest_eq equation
                 val proof = case bridge of
-                    NONE => (rule2 SmtReplayRuleObservation.ALPHA) left right
-                  | SOME theorem => (rule2 SmtReplayRuleObservation.TRANS) ((rule2 SmtReplayRuleObservation.ALPHA) left original)
-                      ((rule2 SmtReplayRuleObservation.TRANS) theorem
-                        ((rule2 SmtReplayRuleObservation.ALPHA) (boolSyntax.rhs (Thm.concl theorem)) right))
+                    NONE => SmtReplayRuleObservation.ALPHA left right
+                  | SOME theorem => SmtReplayRuleObservation.TRANS
+                      (SmtReplayRuleObservation.ALPHA left original)
+                      (SmtReplayRuleObservation.TRANS theorem
+                        (SmtReplayRuleObservation.ALPHA
+                          (boolSyntax.rhs (Thm.concl theorem)) right))
               in proof end
             val proofs = ListPair.mapEq prove_definition
               (definitions, equations)
             val conjunction = SmtCircuitSat.balanced_conjunction proofs
-          in (rule2 SmtReplayRuleObservation.MP) instantiated conjunction end)
-      val _ = List.null (Thm.hyp result) orelse
-        raise ERR "prove_cnf_using" "graph proof retained assumptions"
-      val _ = Library.check_oracle_tags "SmtBooleanGraph" "CNF proof" result
-    in result end
+          in SmtReplayRuleObservation.MP instantiated conjunction end)
+    end
 
   (* The owned graph route retains operator structure until the compact
      Boolean schemas have been checked. It uses the same direct CNF/SAT
@@ -275,7 +248,6 @@ struct
   local
     open SmtReplayGraph SmtReplayProof
     structure G = SmtReplayGraph
-    structure P = SmtReplayProof
   in
   (* Supported gates take at most three operands. A longer application
      cannot be a gate, regardless of the head at the end of its spine. *)
@@ -290,97 +262,5 @@ struct
         | _ => NONE
     in spine 3 node [] end
 
-  fun graph_gates graph roots =
-    let
-      val _ = List.app (fn root =>
-        if Type.compare (G.type_of graph root, Type.bool) = EQUAL then ()
-        else raise ERR "graph_gates" "non-Boolean graph root") roots
-
-      fun boolean node =
-        Type.compare (G.type_of graph node, Type.bool) = EQUAL
-
-      fun gate node =
-        case bounded_gate_application graph node of
-          NONE => NONE
-        | SOME (term, arguments) =>
-            let
-              fun constant expected = Term.same_const term expected
-              val arity = List.length arguments
-              val connective =
-                (arity = 0 andalso
-                 (constant boolSyntax.T orelse constant boolSyntax.F)) orelse
-                (arity = 1 andalso constant boolSyntax.negation) orelse
-                (arity = 2 andalso
-                 (constant boolSyntax.conjunction orelse
-                  constant boolSyntax.disjunction orelse
-                  constant boolSyntax.implication orelse
-                  constant boolSyntax.equality)) orelse
-                (arity = 3 andalso constant boolSyntax.conditional)
-            in
-              if connective andalso List.all boolean arguments then
-                SOME arguments
-              else NONE
-            end
-
-      (* Discovery visits only Boolean operands; theory atoms retain their
-         identity even when their representative is a large compound term. *)
-      fun discover [] _ result = List.rev result
-        | discover (node :: pending) seen result =
-            (observe #focus_visits;
-             if Redblackset.member (seen, G.node_id node) then
-              (observe #cache_hits;discover pending seen result)
-            else
-              let val _ = observe #cache_misses
-                  val seen = Redblackset.add (seen, G.node_id node)
-                  val _ = observe #first_insertions
-              in
-                case gate node of
-                  NONE => discover pending seen result
-                | SOME operands =>
-                    discover (operands @ pending) seen (node :: result)
-              end)
-    in discover roots (Redblackset.empty Int.compare) [] end
-
-  (* Assemble a checked Boolean step under an existing compact context.
-     Premises are named facts, rather than expanded source theorems. This
-     permits a whole replay block to share definitions and realize once. *)
-  fun assemble_graph_using profile {graph, block, root, premises} =
-    let
-      val target = P.name block root
-      fun premise (node, edge) =
-        if Term.aconv (Thm.concl (P.theorem block edge)) (P.name block node)
-        then edge else raise ERR "assemble_graph_using"
-          "incorrect named Boolean premise endpoint"
-      val facts = List.map premise premises
-      val gates = graph_gates graph (root :: List.map #1 premises)
-
-      (* Expand a bounded curried Boolean operator using constructor
-         projections. Operands remain compact names throughout this proof. *)
-      val definitions = List.map (P.constructor block) gates
-      val equivalence = profile "cnf" (fn () =>
-        SmtCircuitSat.balanced_equivalences (List.map
-          (SmtCircuitSat.definition_cnf o Thm.concl o P.theorem block)
-          definitions))
-      val definition_cnf = boolSyntax.rhs (Thm.concl equivalence)
-      val fact_conjunction = SmtCircuitSat.balanced_conjunction_term
-        (List.map (P.name block o #1) premises)
-      val cnf = if List.null facts then definition_cnf
-        else boolSyntax.mk_conj (definition_cnf,fact_conjunction)
-      val implication = profile "sat" (fn () =>
-        SmtCircuitSat.prove_cnf (cnf, target))
-      val definition_count = List.length definitions
-    in P.compose block (fn proofs =>
-      let
-        val definitions = List.take (proofs,definition_count)
-        val facts = List.drop (proofs,definition_count)
-        val definition_proof = (rule2 SmtReplayRuleObservation.EQ_MP) equivalence
-          (SmtCircuitSat.balanced_conjunction definitions)
-        val antecedent = if List.null facts then definition_proof
-          else (rule2 SmtReplayRuleObservation.CONJ) definition_proof
-            (SmtCircuitSat.balanced_conjunction facts)
-      in (rule2 SmtReplayRuleObservation.MP) implication antecedent end) (definitions @ facts)
-    end
-
-  end
   end
 end

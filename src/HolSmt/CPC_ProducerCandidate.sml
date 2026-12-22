@@ -85,7 +85,7 @@ in
     handle Declined => actual
          | Conv.UNCHANGED => actual
          | error as Feedback.HOL_ERR detail =>
-             if SmtResource.is_resource_gate detail then actual
+             if SmtResource.is_limit detail then actual
              else raise error
 end
 end

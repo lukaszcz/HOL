@@ -1,6 +1,8 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Bounded, mutually-exclusive ownership for skeleton atom reduction. *)
+(* Bounded, mutually-exclusive ownership for skeleton atom reduction. Past
+   its DAG, term-work or CPU-time budget a reduction declines to the
+   caller's next method. *)
 
 structure SmtSkeletonDispatch =
 struct
@@ -55,13 +57,91 @@ struct
     SmtSkeletonProve.Expanded (conversion atom)
     handle Conv.UNCHANGED => SmtSkeletonProve.Unable
 
-  fun floating_point_attempt _ atom =
+  fun ground_regex_attempt atom =
+    SmtSkeletonProve.Evaluated (SmtStringProve.ground_eval_conv atom)
+    handle Conv.UNCHANGED => SmtSkeletonProve.Unable
+
+  fun floating_point_attempt atom =
     SmtSkeletonProve.Expanded (SmtFpGraph.lower_atom atom)
     handle Conv.UNCHANGED => SmtSkeletonProve.Unable
          | SmtFpGraph.Declined _ => SmtSkeletonProve.Unable
 
-  fun arithmetic_attempt arith_prove atom =
+  (* Inspect small affine comparisons as well as native variable
+     comparisons. Rewrites often put both variables on the left. *)
+  fun affine_difference limit left right =
     let
+      val remaining = ref limit
+      exception NonAffine
+      fun add variable weight (offset, coefficients) =
+        let
+          val previous = Option.getOpt (Redblackmap.peek
+            (coefficients, variable), Arbint.zero)
+        in (offset, Redblackmap.insert (coefficients, variable,
+              Arbint.+ (weight, previous))) end
+      fun atom sign term (state as (offset, coefficients)) =
+        let
+          val _ = remaining := !remaining - 1
+          val _ = if !remaining < 0 then raise NonAffine else ()
+          fun add_children (left,right) =
+            atom sign right (atom sign left state)
+          fun scale (left,right) =
+            if intSyntax.is_int_literal left then
+              atom (Arbint.* (sign,intSyntax.int_of_term left)) right state
+            else if intSyntax.is_int_literal right then
+              atom (Arbint.* (sign,intSyntax.int_of_term right)) left state
+            else raise NonAffine
+        in
+          if Term.is_var term then add term sign state
+          else if intSyntax.is_int_literal term then
+            (Arbint.+ (offset, Arbint.* (sign,intSyntax.int_of_term term)),
+             coefficients)
+          else if intSyntax.is_plus term then
+            add_children (intSyntax.dest_plus term)
+          else if intSyntax.is_minus term then
+            let val (left,right) = intSyntax.dest_minus term in
+              atom (Arbint.~ sign) right (atom sign left state)
+            end
+          else if intSyntax.is_negated term then
+            atom (Arbint.~ sign) (intSyntax.dest_negated term) state
+          else if intSyntax.is_mult term then
+            scale (intSyntax.dest_mult term)
+          else raise NonAffine
+        end
+      val start = (Arbint.zero, Redblackmap.mkDict Term.compare)
+    in
+      SOME (atom (Arbint.~ Arbint.one) right (atom Arbint.one left start))
+      handle NonAffine => NONE
+    end
+
+  (* The arithmetic worker tries to prove an atom or its negation with
+     no premises. A free integer with a nonzero coefficient can move the
+     difference to either side of zero. Equality can also hold exactly
+     when the gcd of the coefficients divides the offset. Leave varying
+     atoms for the enclosing clause proof. *)
+  fun variable_comparison atom =
+    let
+      fun varies equality (left,right) =
+        case affine_difference 64 left right of
+          NONE => false
+        | SOME (offset,coefficients) =>
+            let val step = Redblackmap.foldl
+                  (fn (_,c,d) => Arbint.gcd (c,d)) Arbint.zero coefficients
+            in step <> Arbint.zero andalso
+               (not equality orelse Arbint.mod (offset,step) = Arbint.zero)
+            end
+    in
+      if intSyntax.is_less atom then varies false (intSyntax.dest_less atom)
+      else if intSyntax.is_leq atom then varies false (intSyntax.dest_leq atom)
+      else if boolSyntax.is_eq atom then
+        let val sides as (left,_) = boolSyntax.dest_eq atom in
+          Term.type_of left = intSyntax.int_ty andalso varies true sides
+        end
+      else false
+    end
+
+  fun arithmetic_attempt arith_prove atom =
+    if variable_comparison atom then SmtSkeletonProve.Unable
+    else let
       fun prove target =
         SmtResource.or_else (fn () => SOME (arith_prove target))
           (fn () => NONE)
@@ -76,40 +156,26 @@ struct
            | NONE => SmtSkeletonProve.Unable)
     end
 
-  fun context_with_word_conversion arith_prove word_conversion =
+  fun new_context arith_prove =
     SmtSkeletonProve.new_context
       [{name = "char-word",
         expand = conversion_attempt
           SmtStringProve.char_word_expansion_conv},
        {name = "word",
-        expand = conversion_attempt word_conversion},
+        expand = conversion_attempt SmtWordGraph.normalize},
        {name = "floating-point",
-        expand = floating_point_attempt word_conversion},
+        expand = floating_point_attempt},
        {name = "ground-regex",
-        expand = conversion_attempt SmtStringProve.ground_eval_conv},
+        expand = ground_regex_attempt},
        {name = "arithmetic",
         expand = arithmetic_attempt arith_prove}]
 
-  fun new_context arith_prove =
-    context_with_word_conversion arith_prove SmtWordGraph.normalize
-
-  val procedure_names = SmtSkeletonProve.procedure_names
-
-  fun distinct strings =
+  local
+    (* The target's DAG exceeds max_skeleton_replay_dag_nodes. *)
+    exception TooLarge
+  in
+  fun analyze target =
     let
-      fun loop _ [] = true
-        | loop seen (name :: rest) =
-            not (HOLset.member (seen, name)) andalso
-            loop (HOLset.add (seen, name)) rest
-    in
-      loop (HOLset.empty String.compare) strings
-    end
-
-  fun analyze context target =
-    let
-      val names = procedure_names context
-      val _ = if distinct names then () else
-        raise ERR "analyze" "duplicate atom-procedure registry name"
       val term_order = SmtSkeletonProve.new_cache_order
         SmtResource.max_bv_replay_term_nodes
       val feature_cache = ref (Redblackmap.mkDict term_order)
@@ -120,8 +186,9 @@ struct
         | NONE =>
             let
               val _ = observed := !observed + 1
-              val _ = SmtResource.check_dag_size_for
-                "Skeleton" "general-reduction" (!observed)
+              val _ = if !observed <=
+                  SmtResource.max_skeleton_replay_dag_nodes then ()
+                else raise TooLarge
               val children = List.map summary
                 (SmtSkeletonProve.term_children term)
               val result_features = List.foldl
@@ -146,7 +213,7 @@ struct
       fun select atom =
         let
           val ((word, _, regex, arith, arith_boundary), _) = summary atom
-          val char = SmtStringProve.char_word_expansion_domain atom
+          val char = SmtStringProve.bounded_char_word_expansion_domain atom
           val fp = SmtFpGraph.lower_atom_domain atom
           val candidates =
             (if char then ["char-word"] else []) @
@@ -200,6 +267,8 @@ struct
            target_measure =
              {tree_nodes = target_tree_nodes, dag_nodes = !observed}}
     end
+    handle TooLarge => NONE
+  end
 
   fun attempt context target =
     let
@@ -210,10 +279,9 @@ struct
             | SOME _ => false) then
           Declined
         else
-          case SmtResource.with_resource_step_time
+          (case SmtResource.with_resource_step_time
               "Skeleton" "general-reduction-ownership"
-              (SmtResource.profile_phase
-                "skeleton/ownership-analysis" (analyze context))
+              analyze
               target of
             NONE => Declined
           | SOME {owners, target_measure} =>
@@ -222,7 +290,10 @@ struct
                   (SmtSkeletonProve.attempt_with_owners
                     context owners target_measure) target of
                  SmtSkeletonProve.Proved result => Proved result
-               | SmtSkeletonProve.Declined => Declined)
+               | SmtSkeletonProve.Declined => Declined))
+          handle HOL_ERR detail =>
+            if SmtResource.is_limit detail then Declined
+            else raise HOL_ERR detail
     in
       Profile.profile_with_exn_name
         "th_lemma[general](candidate/attempt)" run target

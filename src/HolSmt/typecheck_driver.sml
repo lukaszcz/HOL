@@ -2,29 +2,18 @@
 
 fun typecheck_usage () =
   "Usage: " ^ CommandLine.name () ^
-  " <input.smt2> <logic> [--placeholder-datatypes]\n"
+  " <input.smt2> <logic> " ^
+  "[--placeholder-datatypes|--normalize-cvc5-apply]\n"
 
 fun typecheck_die msg =
   (TextIO.output (TextIO.stdErr, msg ^ "\n");
    OS.Process.exit OS.Process.failure)
 
-fun typecheck_extra_args () =
-  case !BuildHeap_CLINE.buildheap_extra_data of
-    SOME payload => String.fields (fn c => c = #"\n") payload
-  | NONE => []
-
 fun typecheck_args () =
-  case CommandLine.arguments () of
-    args as [_, _] => args
-  | args as [_, _, "--placeholder-datatypes"] => args
-  | _ => typecheck_extra_args ()
+  SmtLib_Driver.arguments
+    ["--placeholder-datatypes", "--normalize-cvc5-apply"]
 
-(* A build heap has no active theory.  Native SMT datatypes create HOL
-   types, so establish an ephemeral theory before a driver elaborates them. *)
-val _ =
-  case Thm.getCT () of
-    NONE => Feedback.quiet_messages Theory.new_theory "HolSmtDriver"
-  | SOME _ => ()
+val _ = SmtLib_Driver.ensure_theory ()
 
 val _ = SmtLib_Datatypes.empty_name_map
 
@@ -90,4 +79,7 @@ val () =
   case typecheck_args () of
     [path, logic] => typecheck_ok path logic true
   | [path, logic, "--placeholder-datatypes"] => typecheck_ok path logic false
+  | [path, logic, "--normalize-cvc5-apply"] =>
+      (HOLFlags.set_flag (Library.trace_flag, 0);
+       Option.app print (SmtLib_Parser.normalize_cvc5_apply path logic))
   | _ => typecheck_die (typecheck_usage ())

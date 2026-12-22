@@ -45,5 +45,3 @@ Theorem sterbenz_negative_z3:
 Proof
   Z3_TAC
 QED
-
-val _ = export_theory ();

@@ -23,6 +23,11 @@ sig
   val Cong   : thm -> thm
   val unCong : thm -> thm
 
+  val genmktagged : thm -> string -> thm
+  val gendest_tagged : term -> thm -> string option
+  val genCong : thm -> thm -> thm
+  val genUnCong : term -> thm -> thm -> thm option
+
   val Split     : thm -> thm
   val destSplit : thm -> thm
 
@@ -41,6 +46,8 @@ sig
   val dest_Req0 : thm -> thm option
   val dest_ReqD : thm -> thm option
   val mk_require_tac : (thm list -> tactic) -> (thm list -> tactic)
+  (* As mk_require_tac, checking the requirements of every theorem *)
+  val mk_require_all_tac : (thm list -> tactic) -> (thm list -> tactic)
 
   (* The theorem-list directive vocabulary: theorems that control the
      tactic or simpset they are passed to instead of being used as facts.
@@ -48,8 +55,7 @@ sig
      dest_directive, dropping or rejecting a directive it cannot honour
      rather than using it as a rewrite.  Hypothesis-carried wrappers
      (Req0, ReqD, bounds) are reported before the payload's own head.
-     Split and ExclX are honoured only by the extension simplifier
-     (simpExtLib). *)
+     Split and ExclX are honoured by simpLib. *)
   datatype directive =
       DAC of thm * thm
     | DCong of thm
@@ -160,6 +166,12 @@ sig
       {suspension_name:string, label_name:string} -> proofManagerLib.proofs
       (* provides id_tacm for the tactic modifier value *)
   val finalise_suspended_thm : DB.thm_src_location -> string -> thm
+  (* set_finaliser name (SOME f) reserves name in the current theory:
+     Resume and Finalise of name look only there, and finalising the
+     suspended theorem name passes the assembled theorem to f in place of
+     saving it, and returns what f returns.  NONE releases name.  The
+     theory cannot be exported while a name is reserved. *)
+  val set_finaliser : string -> (thm -> thm) option -> unit
 
   (* Look up a suspended parent theorem or a resumption proof in the
      suspension AncestryData stores (current theory merged with

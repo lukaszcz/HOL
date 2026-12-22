@@ -1,2 +1,7 @@
 INCLUDES = .. ../../bag ../../integer ../../n-bit ../../real ../../string \
            ../../floating-point
+
+# Share the compiled replay libraries across theory builds, as in tests/.
+ifdef POLY
+HOLHEAP = ../smtreplayheap
+endif

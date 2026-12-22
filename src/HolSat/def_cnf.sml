@@ -412,14 +412,15 @@ val cnfv_ref = ref "SP"
    not just their free HOL variables.  An already-CNF problem can contain a
    compound Boolean atom, and counting FVL alone underallocates the reverse
    map used by termToDimacs. *)
-fun cnf_atom_count clause_of clauses =
+fun cnf_atom_count clauses =
     let
-      fun add_atom (atom, atoms) = HOLset.add (atoms, atom)
-      fun add_clause (clause, atoms) =
-        fold_clause_atoms add_atom (clause_of clause) atoms
-    in HOLset.numItems
-         (List.foldl add_clause (HOLset.empty Term.compare) clauses)
-    end
+      (* Clause count can far exceed atom count on this first pass. *)
+      val estimate = Int.min (4093,Array.length clauses)
+      val (number,count) = atom_numbering estimate ignore
+      fun add (atom,()) = ignore (number atom)
+      val _ = Array.app (fn (clause,_) => fold_clause_atoms add clause ())
+                        clauses
+    in count () end
 
 fun explicit_cnf known_count tm =
     let
@@ -432,20 +433,20 @@ fun explicit_cnf known_count tm =
                 in collect (left :: right :: rest) clauses end
               else collect rest ((clause,th) :: clauses)
             end
-      val clauses = collect [ASSUME cnf] []
+      val clauses = Array.fromList (collect [ASSUME cnf] [])
       val count = case known_count of SOME count => count
-                                    | NONE => cnf_atom_count fst clauses
-    in (NONE, count, RBM.mkDict Term.var_compare,
-        Array.fromList clauses) end
+                                    | NONE => cnf_atom_count clauses
+    in (NONE, count, RBM.mkDict Term.var_compare, clauses) end
 
 fun to_cnf is_cnf tm =
     if is_cnf then explicit_cnf NONE tm else let
         val th = ASSUME tm
         val (is_cnf,ths) = GCONJUNCTS tm th
-        val (cnfv,vc,lfn,all_clauses) =
+    in
             if is_cnf then
-            let val tops = List.map (fn (_,th) => (concl th,th)) ths
-            in (NONE, cnf_atom_count fst tops,
+            let val tops = Array.fromList
+                  (List.map (fn (_,th) => (concl th,th)) ths)
+            in (NONE, cnf_atom_count tops,
                 RBM.mkDict Term.var_compare,tops) end else
             let
                 val cnfv = (!cnfv_ref)
@@ -474,7 +475,7 @@ fun to_cnf is_cnf tm =
                     if is_var body then rest else clausify th lfn v body rest)
                   tops defs
                 val vc = (n + 1)
-            in (SOME cnfv,vc,lfn,clauses) end
-     in (cnfv,vc,lfn,Array.fromList all_clauses) end
+            in (SOME cnfv,vc,lfn,Array.fromList clauses) end
+    end
 
 end

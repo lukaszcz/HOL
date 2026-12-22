@@ -7,38 +7,25 @@ struct
   datatype failure = TypeMismatch | CyclicAssignments | EscapingScope
     | NeedsBinderAdmission | ChangedPreservedRoot
   datatype resolution = Resolution of
-    {graph : G.graph, scope : G.scope,
-     nodes : (int,G.node) Redblackmap.dict,
+    {graph : G.graph,nodes : (int,G.node) Redblackmap.dict,
      roots : G.node list, assignments : G.node list,
      assignment_ids : int Redblackset.set,
      assigned_variables : int Redblackset.set}
   datatype outcome = Resolved of resolution | Refused of failure
   exception Refusal of failure
-  fun active (Resolution {graph,scope,...}) = G.validate_scope graph scope
-  fun validate graph scope (resolution as Resolution
-      {graph = owner,scope = frame,...}) =
-    (active resolution;G.validate_scope graph scope;
-     if G.root_scope graph = G.root_scope owner andalso scope = frame then ()
-     else raise ERR "validate" "resolution belongs to another graph/scope")
-  fun roots (resolution as Resolution {roots,...}) =
-    (active resolution;roots)
-  fun assignment_sources (resolution as Resolution {assignments,...}) =
-    (active resolution;assignments)
-  fun node (resolution as Resolution {graph,nodes,...}) original =
-    (active resolution;ignore (G.type_of graph original);
-     case Redblackmap.peek (nodes,G.node_id original) of
-         SOME result => result
-       | NONE => raise ERR "node" "node outside recorded resolution")
-  fun is_assignment_source
-      (resolution as Resolution {graph,assignment_ids,...}) original =
-    (active resolution;ignore (G.type_of graph original);
-     Redblackset.member (assignment_ids,G.node_id original))
+  fun roots (Resolution {roots,...}) = roots
+  fun assignment_sources (Resolution {assignments,...}) = assignments
+  fun node (Resolution {nodes,...}) original =
+    case Redblackmap.peek (nodes,G.node_id original) of
+        SOME result => result
+      | NONE => raise ERR "node" "node outside recorded resolution"
+  fun is_assignment_source (Resolution {assignment_ids,...}) original =
+    Redblackset.member (assignment_ids,G.node_id original)
 
   fun record_assignment_sources
-      (resolution as Resolution {graph,scope,nodes,roots,assignments,
+      (resolution as Resolution {graph,nodes,roots,assignments,
                                  assignment_ids,assigned_variables}) sources =
     let
-      val _ = active resolution
       fun assigned node =
         case G.view graph node of G.Variable (G.SolverFlexible,_) =>
             Redblackset.member (assigned_variables,G.node_id node)
@@ -59,10 +46,6 @@ struct
             "stored source is not an equality"
       fun record (source,(recorded,ids)) =
         let
-          val _ = ignore (node resolution source)
-          val _ = if G.scope_visible graph scope (G.node_scope graph source)
-            then () else raise ERR "record_assignment_sources"
-              "stored source is outside the resolution scope"
           val (left,right) = endpoints source
           val _ = if assigned left orelse assigned right then () else
             raise ERR "record_assignment_sources"
@@ -73,14 +56,13 @@ struct
         in if Redblackset.member (ids,G.node_id source) then (recorded,ids)
           else (source :: recorded,Redblackset.add (ids,G.node_id source)) end
       val (recorded,ids) = List.foldl record ([],assignment_ids) sources
-    in Resolution {graph = graph,scope = scope,nodes = nodes,roots = roots,
+    in Resolution {graph = graph,nodes = nodes,roots = roots,
       assignments = assignments @ List.rev recorded,assignment_ids = ids,
       assigned_variables = assigned_variables} end
 
   fun prepare_using graph scope binder
       {flexible,assignments,roots,preserved} =
     let
-      val _ = G.validate_scope graph scope
       fun visible node =
         if G.scope_visible graph scope (G.node_scope graph node) then ()
         else raise Refusal EscapingScope
@@ -204,7 +186,7 @@ struct
           val nodes = List.foldl (fn (node,table) =>
             Redblackmap.insert (table,G.node_id node,node)) (!memo) resolved
         in Resolved (Resolution
-          {graph = graph,scope = scope,nodes = nodes,
+          {graph = graph,nodes = nodes,
            roots = originals @ resolved,assignments = assignment_sources,
            assignment_ids = Redblackset.addList
              (Redblackset.empty Int.compare,

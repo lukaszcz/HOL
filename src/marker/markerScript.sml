@@ -119,7 +119,7 @@ val _ = OpenTheoryMap.OpenTheory_const_name{const={Thy="marker",Name="AC"},name=
 val _ = OpenTheoryMap.OpenTheory_const_name{const={Thy="bool",Name="/\\"},name=(["Data","Bool"],"/\\")}
 val _ = OpenTheoryMap.OpenTheory_const_name{const={Thy="marker",Name="Cong"},name=(["Unwanted"],"id")}
 
-(* Directives honoured only by the extension simplifier (simpExtLib) *)
+(* Directives for the simplifier's splits and exclusions *)
 val Split_def = new_definition ("Split_def", “Split (x:bool) = x”)
 val _ = remove_ovl_mapping "Split" {Name="Split",Thy="marker"}
 val _ = OpenTheoryMap.OpenTheory_const_name

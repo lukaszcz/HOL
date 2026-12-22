@@ -24,7 +24,6 @@ datatype logic_features = LogicFeatures of {
 datatype encoding_mode =
     NativeSMTLIB
   | ConservativeEmbedding
-  | Preprocessing
 
 datatype ho_dialect = Standard27 | Z3LambdaArray
 
@@ -43,14 +42,12 @@ datatype translation_record =
   | TermDeclaration of {hol_term : Term.term, arity : int,
                         smt_name : string, domain_sorts : string list,
                         range_sort : string, declaration : string}
-  | DefinitionRecord of {hol_term : Term.term, smt_name : string,
-                         sort : string, definition : string}
   | EncodedSymbol of {hol_term : Term.term, smt_symbol : string,
                       arity : int}
   | HOLTheoryEncoding of {feature : string, smt_theory : string,
                           mode : encoding_mode, parse : bool,
                           typecheck : bool, translate : bool,
-                          replay : bool, notes : string,
+                          notes : string,
                           proof_obligation : string}
 
 (* A proved HOL definition attached to the exact EncodedSymbol record that
@@ -63,16 +60,27 @@ datatype emitted_definition = EmittedDefinition of {
   unfolding : Thm.thm
 }
 
+type generated_array_definition = {
+  name : string,
+  arity : int,
+  binders : string list,
+  sorts : string list * string,
+  body : SmtLib_OutputFragments.doc
+}
+
 type translation = {
   logic : string,
   regime : regime,
   tydict : (Type.hol_type, string) Redblackmap.dict,
   tmdict : (Term.term * int, string) Redblackmap.dict,
+  bag_array_sorts :
+    (Term.term * int -> (string list * string) option) option,
+  generated_array_definitions : generated_array_definition list,
   (* Built lazily.  Diagnostics and checked replay force this through
      [translation_records] and [translation_definitions], respectively. *)
   records : unit -> translation_record list,
-  (* the assumptions [drop_untranslatable_assumptions] left out *)
-  dropped : Term.term list
+  (* Original indices left out by [drop_untranslatable_assumptions]. *)
+  dropped : int list
 }
 
 type logic_selection_policy = {
@@ -97,20 +105,6 @@ val operator_availabilities = ref ([] : operator_availability list)
 
 fun register_operator_availability availability =
   operator_availabilities := availability :: !operator_availabilities
-
-fun term_heads tm =
-  let
-    fun walk tm acc =
-      if Term.is_abs tm then
-        walk (Lib.snd (Term.dest_abs tm)) acc
-      else if Term.is_comb tm then
-        let val (rator, rand) = Term.dest_comb tm in
-          walk rand (walk rator acc)
-        end
-      else tm :: acc
-  in
-    walk tm []
-  end
 
 fun check_operator_availability_unless ignore occurs {solver, version} =
   let
@@ -139,18 +133,6 @@ fun check_operator_availability_unless ignore occurs {solver, version} =
   in
     List.app check (!operator_availabilities)
   end
-
-fun check_goal_operator_availability_unless ignore counts target
-    (assumptions, conclusion) =
-  let
-    val heads = List.filter counts
-      (List.concat (List.map term_heads (conclusion :: assumptions)))
-    fun occurs head = List.exists (fn tm =>
-      Term.same_const tm head handle Feedback.HOL_ERR _ => false) heads
-  in check_operator_availability_unless ignore occurs target end
-
-fun check_goal_operator_availability target =
-  check_goal_operator_availability_unless (Lib.K false) (Lib.K true) target
 
 local
 
@@ -249,6 +231,8 @@ local
     Term.prim_mk_const {Thy = "smtfloat", Name = "smtfp_intro"}
   val smtstr_char_tm = smtstring_const "smtstr_char"
   val smtstr_concat_tm = smtstring_const "smtstr_concat"
+  val smtstr_suffixof_tm = smtstring_const "smtstr_suffixof"
+  val smtstr_contains_tm = smtstring_const "smtstr_contains"
   val smtstr_prefixof_tm = smtstring_const "smtstr_prefixof"
   val smtstr_lt_tm = smtstring_const "smtstr_lt"
   val smtstr_le_tm = smtstring_const "smtstr_le"
@@ -439,7 +423,7 @@ local
           raise (#library_syntax_error operations) primary)
 
   (* The carrier observation returns before this pure Type inspection.
-     A carrier's own admission or lifetime error is never caught. *)
+     A carrier's own admission error is never caught. *)
   fun builtin_type_with (operations : 'term builtin_operations) inspect
       (ty : Type.hol_type) =
     inspect ty handle primary as Feedback.HOL_ERR _ =>
@@ -535,7 +519,6 @@ local
     is_injected_float : 'term -> bool,
     injected_string_operator : 'term -> string,
     dest_injected_string_operation : 'term -> string * 'term list,
-    is_injected_string_expression : 'term -> bool,
     is_injected_string_operation : 'term -> bool,
     dest_parsed_bag_literal : 'term -> 'term * 'term,
     is_parsed_bag_literal : 'term -> bool,
@@ -583,6 +566,8 @@ local
     fun injected_string_operator tm =
       if term_same_const tm smtstr_concat_tm then "str.++"
       else if term_same_const tm smtstr_prefixof_tm then "str.prefixof"
+      else if term_same_const tm smtstr_suffixof_tm then "str.suffixof"
+      else if term_same_const tm smtstr_contains_tm then "str.contains"
       else if term_same_const tm smtstr_lt_tm then "str.<"
       else if term_same_const tm smtstr_le_tm then "str.<="
       else raise ERR "injected_string_operator" "not an injection operator"
@@ -712,7 +697,6 @@ local
      is_injected_float = is_injected_float,
      injected_string_operator = injected_string_operator,
      dest_injected_string_operation = dest_injected_string_operation,
-     is_injected_string_expression = is_injected_string_expression,
      is_injected_string_operation = is_injected_string_operation,
      dest_parsed_bag_literal = dest_parsed_bag_literal,
      is_parsed_bag_literal = is_parsed_bag_literal,
@@ -751,8 +735,6 @@ local
   val injected_string_operator = #injected_string_operator
     term_literal_recognizers
   val dest_injected_string_operation = #dest_injected_string_operation
-    term_literal_recognizers
-  val is_injected_string_expression = #is_injected_string_expression
     term_literal_recognizers
   val is_injected_string_operation = #is_injected_string_operation
     term_literal_recognizers
@@ -1091,6 +1073,13 @@ local
         apfst_fixed_width "bvsmod"),
       (Term.prim_mk_const {Thy="HolSmt", Name="smt_bvudiv"},
         apfst_fixed_width "bvudiv"),
+      (Term.prim_mk_const {Thy="HolSmt", Name="smt_bv2nat"},
+        apfst_fixed_width "bv2nat"),
+      (Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}, fn (t, ts) =>
+        ("(_ int2bv " ^
+         Arbnum.toString
+           (numeric_word_type_width (instantiated_result_type t)) ^ ")",
+         ts)),
       (wordsSyntax.word_mod_tm, apfst_fixed_width "bvurem"),
       (* shift operations with two bit-vector arguments; the corresponding HOL
          shift operations that take a numeral as their second argument are not
@@ -1285,6 +1274,12 @@ local
      rather than being silently reclassified as arbitrary (Seq Char) content.
      Recursive lists stay algebraic datatypes: a datatype recursing through
      Seq is nested-recursive, which cvc5 rejects. *)
+  fun seq_reglan_element ty =
+    case Lib.total Type.dest_thy_type ty of
+      SOME {Thy = "HolSmt", Tyop = "smtseq_reglan", Args = [elem]} =>
+        SOME elem
+    | _ => NONE
+
   fun is_native_sequence_type ty =
     listSyntax.is_list_type ty andalso
     Type.compare (ty, stringSyntax.string_ty) <> EQUAL andalso
@@ -1298,6 +1293,10 @@ local
         is_recursive_list_type ty) (rng :: doms)
     end
 
+  fun native_sequence_signature nth ty =
+    if nth then is_native_sequence_type (Lib.fst (Type.dom_rng ty))
+    else not (has_recursive_list_signature ty)
+
   (* Checked Seq replay is introduced by TASK_18.  Until then, proof
      requests retain the old datatype encoding while oracle emission uses the
      native surface. *)
@@ -1308,8 +1307,6 @@ local
      through this helper, so logic selection and solver command policy observe
      the syntax that was actually emitted. *)
   val current_generated_forall_emissions = ThreadCell.new (fn () => 0)
-  val current_backend_installation =
-    ThreadCell.new (fn () => (NONE:unit ref option))
 
   (* Output constructors are pure: they preserve byte order and do not
      render child documents. Sorts and symbol names remain plain strings. *)
@@ -1347,9 +1344,6 @@ local
           ("(forall (" ^ String.concatWith " " declarations ^ ") "),
         body, (#text output) ")"])
 
-  fun generated_forall declarations body =
-    generated_forall_with string_output_operations declarations body
-
   (* Snapshot a translation-context cell now; the returned thunk puts it
      back.  Each cell then costs one list entry rather than a declaration,
      a save and a restore that must be kept in step. *)
@@ -1375,6 +1369,9 @@ local
        is_native_sequence_type ty then
       "(Seq " ^ smt_sort_of_type regime tydict
         (listSyntax.dest_list_type ty) ^ ")"
+    else if Option.isSome (seq_reglan_element ty) then
+      "(RegEx (Seq " ^ smt_sort_of_type regime tydict
+        (valOf (seq_reglan_element ty)) ^ "))"
     else if is_function_type ty then
       (case regime of
          HigherOrder Standard27 =>
@@ -1426,21 +1423,39 @@ local
 
   val same_const = Library.same_const
 
-  (* Use the same let grammar for Term and graph carriers. The Term
-     callbacks retain the stock paired-abstraction and error policies. *)
-  val let_binding_operations :
-      Term.term SmtLib_CarrierLetBindings.operations =
-    {dest_abs = Term.dest_abs,
-     dest_let = boolSyntax.dest_let,
-     dest_plet = pairSyntax.dest_plet,
-     strip_pabs = pairSyntax.strip_pabs,
-     list_mk_comb = Term.list_mk_comb,
-     is_let = boolSyntax.is_let,
-     is_syntax_error = fn Feedback.HOL_ERR _ => true | _ => false,
-     not_a_let = fn () => Feedback.mk_HOL_ERR "pairSyntax" "dest_anylet"
-       "not a \"let\"-term"}
-  val dest_carrier_let =
-    SmtLib_CarrierLetBindings.dest_anylet let_binding_operations
+  (* Simple, paired and parallel lets.  A function binding keeps its
+     abstraction as the bound value: `let f x = e` binds f to a lambda.
+     Only HOL_ERR triggers a fallback; any other exception propagates. *)
+  fun dest_carrier_let term =
+    let
+      fun not_a_let () = Feedback.mk_HOL_ERR "pairSyntax" "dest_anylet"
+        "not a \"let\"-term"
+      fun fallback action next = action () handle Feedback.HOL_ERR _ => next ()
+      fun zip [] [] = []
+        | zip (left :: lefts) (right :: rights) =
+            (left,right) :: zip lefts rights
+        | zip _ _ = raise not_a_let ()
+      fun simple current =
+        let val (function,value) = boolSyntax.dest_let current
+            val (variable,body) = Term.dest_abs function
+        in ([(variable,value)],body) end
+      fun paired current =
+        let val (variable,value,body) = pairSyntax.dest_plet current
+        in ([(variable,value)],body) end
+      fun parallel current values =
+        let val (function,value) = boolSyntax.dest_let current
+        in if boolSyntax.is_let function then
+            parallel function (value :: values)
+          else
+            let val (variables,body) = pairSyntax.strip_pabs function
+            in (zip variables (value :: values),body) end
+        end
+    in
+      fallback (fn () => simple term)
+        (fn () => fallback (fn () => paired term)
+          (fn () => parallel term []))
+      handle Feedback.HOL_ERR _ => raise not_a_let ()
+    end
 
   (* HOL represents a set as an ordinary predicate, so the outbound boundary
      records set *terms*, rather than treating every `a -> bool` as a Set.
@@ -1480,8 +1495,26 @@ local
       SOME positions => Redblackmap.peek (positions, index)
     | NONE => NONE
 
-  fun has_contextual_collection_argument function =
-    Redblackmap.inDomain (!(current_collection_function_arguments ()), function)
+  structure CollectionApplications = SmtLib_CollectionApplicationAnalysis
+
+  val empty_contextual_signatures =
+    CollectionApplications.empty_contextual_signatures Term.compare
+  val current_contextual_signatures =
+    ThreadCell.new (fn () => empty_contextual_signatures)
+
+  fun contextual_signature_argument function index =
+    case CollectionApplications.contextual_argument
+      (!(current_contextual_signatures ())) function index of
+      SOME arg => SOME arg
+    | NONE => contextual_collection_argument function index
+
+  fun contextual_signature_result function index =
+    CollectionApplications.contextual_result
+      (!(current_contextual_signatures ())) function index
+
+  fun contextual_signature_limits function =
+    CollectionApplications.contextual_limits
+      (!(current_contextual_signatures ())) function
 
   val native_set_heads = [
     pred_setSyntax.in_tm, pred_setSyntax.insert_tm, pred_setSyntax.delete_tm,
@@ -1489,12 +1522,6 @@ local
     pred_setSyntax.compl_tm, pred_setSyntax.subset_tm, pred_setSyntax.empty_tm,
     pred_setSyntax.univ_tm, pred_setSyntax.card_tm
   ]
-
-  (* SmtArrayProve's goal-directed fact table mirrors these emitted heads.
-     Derive the audit input from the heads themselves, so extending the
-     printer necessarily extends the replay-completeness check. *)
-  val native_set_operator_names = List.map
-    (fn head => #Name (Term.dest_thy_const head)) native_set_heads
 
   fun is_native_set_head tm =
     List.exists (fn head => same_const head tm) native_set_heads
@@ -1542,9 +1569,9 @@ local
     else if same_head pred_setSyntax.subset_tm then
       SmtLib_CollectionMarkers.Inclusion
     else if is_empty tm orelse is_univ tm then
-      SmtLib_CollectionMarkers.Empty
+      SmtLib_CollectionMarkers.Literal
     else if same_head boolSyntax.equality then
-      SmtLib_CollectionMarkers.Equality
+      SmtLib_CollectionMarkers.Equality {seed = true}
     else if same_head combinSyntax.update_tm then
       SmtLib_CollectionMarkers.Update
     else SmtLib_CollectionMarkers.Other
@@ -1553,10 +1580,39 @@ local
     classify_set_marker_with (same_const rator)
       pred_setSyntax.is_empty pred_setSyntax.is_univ tm
 
-  val set_marker_operations :
+  (* The synthetic element test is part of the parsed literal encoding. *)
+  val dest_parsed_bag_literal = #dest_parsed_bag_literal
+    term_literal_recognizers
+  val is_parsed_bag_literal = #is_parsed_bag_literal term_literal_recognizers
+
+  fun parsed_bag_literal_children dialect tm =
+    if dialect = Standard27 then
+      Option.map (fn (element, count) => [element, count])
+        (Lib.total dest_parsed_bag_literal tm)
+    else NONE
+
+  (* The abstraction in a lexical LET is binding syntax. Walk its actual
+     body, even when the abstraction itself looks like a parsed literal. *)
+  fun collection_let_children tm =
+    if boolSyntax.is_let tm then
+      Option.map (fn (bindings,body) => body :: List.map Lib.snd bindings)
+        (Lib.total dest_carrier_let tm)
+    else NONE
+
+  fun collection_abstraction_children dialect tm =
+    let val body = Term.body tm in
+      Option.getOpt (parsed_bag_literal_children dialect tm, [body])
+    end
+
+  fun collection_special_children dialect tm =
+    case if dialect = Standard27 then collection_let_children tm else NONE of
+      SOME children => children
+    | NONE => collection_abstraction_children dialect tm
+
+  fun set_marker_operations dialect :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
-     dest_abs = Term.dest_abs,
+     special_children = collection_special_children dialect,
      dest_comb = Term.dest_comb,
      condition = Lib.total boolSyntax.dest_cond,
      bindings = fn tm => #1 (dest_carrier_let tm),
@@ -1564,8 +1620,8 @@ local
      member = mem_aconv,
      is_collection_type = is_set_type,
      classify = classify_set_marker}
-  val collect_native_set_terms =
-    SmtLib_CollectionMarkers.collect set_marker_operations
+  fun collect_native_set_terms operations =
+    SmtLib_CollectionMarkers.collect operations
       {propagate_bindings = true, visit_prefix = false}
 
   fun is_marked_set_term tm = Redblackset.member (!(current_set_terms ()), tm)
@@ -1573,12 +1629,7 @@ local
   fun is_marked_raw_number tm =
     Redblackset.member (!(current_raw_num_terms ()), tm)
 
-  (* Bool and fixed-width word types have finite SMT-LIB domains.  A
-     polymorphic word remains unsupported until its width is instantiated. *)
-  fun finite_element_type ty =
-    Type.compare (ty, Type.bool) = EQUAL orelse
-    (Lib.can wordsSyntax.dest_word_type ty andalso
-     Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty))
+  val finite_element_type = Library.finite_element_type
 
   fun is_set_hol_type ty =
     case Lib.total Type.dom_rng ty of
@@ -1606,9 +1657,6 @@ local
     bagSyntax.SUB_BAG_tm, bagSyntax.BAG_CARD_tm, bagSyntax.EMPTY_BAG_tm
   ]
 
-  val native_bag_operator_names = List.map
-    (fn head => #Name (Term.dest_thy_const head)) native_bag_heads
-
   fun is_native_bag_head tm =
     List.exists (fn head => same_const head tm) native_bag_heads
 
@@ -1622,53 +1670,163 @@ local
     if is_bag_type tm andalso not (mem_aconv tm terms) then tm :: terms
     else terms
 
-  (* cvc5 bag literals are parsed as their extensional HOL function.  Retain
-     this exact shape so a checked proof can be sent back as a Bag literal,
-     rather than as an unrelated higher-order lambda. *)
-  val dest_parsed_bag_literal = #dest_parsed_bag_literal
-    term_literal_recognizers
-  val is_parsed_bag_literal = #is_parsed_bag_literal term_literal_recognizers
+  (* The collection inventory opens LET bodies and literal abstractions.
+     Keep their binders distinct from unrelated marked variables. *)
+  fun scope_bag_variables dialect (goal as (assumptions, conclusion)) =
+    let
+      val roots = conclusion :: assumptions
+      val has_let = List.exists (Library.contains_const boolSyntax.let_tm) roots
+    in
+      if (has_let orelse dialect = Standard27) andalso
+         List.exists (Library.exists_shared_subterm
+           (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
+      then
+        let
+          val used = ref Term.empty_varset
+          fun reserve term =
+            (if Term.is_var term then used := HOLset.add (!used, term)
+             else ();
+             false)
+          val _ = List.app (ignore o
+            Library.exists_shared_atom (Lib.K false) reserve) roots
+          fun fresh_name ty =
+            let val variable = Term.genvar ty in
+              if HOLset.member (!used, variable) then fresh_name ty
+              else #1 (Term.dest_var variable)
+            end
+          val rewritten = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = 4093}
+          fun rename_abs rename_body term =
+            let
+              val name = fresh_name (Term.type_of (Term.bvar term))
+              val (variable, body) = Term.dest_abs (Term.rename_bvar name term)
+            in Term.mk_abs (variable, rename_body body) end
+          fun rename tm =
+            if Term.is_abs tm then
+              SmtPointerTable.memo rewritten tm (fn () =>
+                if has_let orelse is_parsed_bag_literal tm then
+                  rename_abs rename tm
+                else
+                  let val (variable, body) = Term.dest_abs tm
+                  in Term.mk_abs (variable, rename body) end)
+            else if Term.is_comb tm then
+              let val (rator, rand) = Term.dest_comb tm
+              in
+                if same_const boolSyntax.let_tm rator then
+                  Term.mk_comb (rator, rename_let_function rand)
+                else SmtPointerTable.memo rewritten tm (fn () =>
+                  Term.mk_comb (rename rator, rename rand))
+              end
+            else tm
+          (* Distinct LET applications may share their function. Rename
+             its binder spine per application, including paired lets. *)
+          and rename_let_function tm =
+            if Term.is_abs tm then rename_abs rename_let_function tm
+            else if boolSyntax.is_let tm then
+              let val (function, value) = boolSyntax.dest_let tm
+              in
+                boolSyntax.mk_let (rename_let_function function, rename value)
+              end
+            else if Term.is_comb tm andalso
+                    same_const pairSyntax.uncurry_tm (Term.rator tm) then
+              Term.mk_comb (Term.rator tm,
+                rename_let_function (Term.rand tm))
+            else rename tm
+        in ((List.map rename assumptions, rename conclusion), has_let) end
+      else (goal, false)
+    end
 
-  fun classify_bag_marker_with same_head is_empty tm =
-    if same_head bag_in_tm then
-      SmtLib_CollectionMarkers.Membership
-    else if same_head bagSyntax.BAG_CARD_tm orelse
-            same_head finite_bag_tm then
-      SmtLib_CollectionMarkers.UnaryObservation
-    else if same_head bagSyntax.BAG_INSERT_tm then
-      SmtLib_CollectionMarkers.Insert
-    else if same_head bagSyntax.BAG_UNION_tm orelse
-            same_head bagSyntax.BAG_DIFF_tm orelse
-            same_head bag_merge_tm orelse same_head bag_inter_tm
-    then SmtLib_CollectionMarkers.BinaryConstruction
-    else if same_head bagSyntax.SUB_BAG_tm then
-      SmtLib_CollectionMarkers.Inclusion
-    else if is_empty tm then SmtLib_CollectionMarkers.Empty
-    else if same_head boolSyntax.equality then
-      SmtLib_CollectionMarkers.Equality
-    else if same_head combinSyntax.update_tm then
-      SmtLib_CollectionMarkers.Update
-    else SmtLib_CollectionMarkers.Other
+  fun bag_literal_results definite scoped inventory =
+    let
+      val lets = Susp.delay (fn () =>
+        List.foldl (fn (tm, values) =>
+          if not (boolSyntax.is_let tm) then values
+          else case Lib.total dest_carrier_let tm of
+              NONE => values
+            | SOME (bindings, _) =>
+                List.foldl (fn ((var, value), values) =>
+                  Redblackmap.insert (values, var, value)) values bindings)
+          (Redblackmap.mkDict Term.compare) (Susp.force inventory))
+      val results = ref (Redblackmap.mkDict Term.compare)
+      fun literal current =
+        if Term.is_abs current then is_parsed_bag_literal current
+        else if Term.is_var current then
+          scoped andalso (case Redblackmap.peek (!results, current) of
+              SOME result => result
+            | NONE =>
+                let
+                  val result =
+                    case Redblackmap.peek (Susp.force lets, current) of
+                      SOME value => literal value
+                    | NONE => false
+                in
+                  results := Redblackmap.insert (!results, current, result);
+                  result
+                end)
+        else if not (Term.is_comb current) then false
+        else case Lib.total boolSyntax.dest_cond current of
+          SOME (_, left, right) =>
+            if definite then literal left andalso literal right
+            else literal left orelse literal right
+        | NONE =>
+            case Lib.total dest_carrier_let current of
+              SOME (_, body) => literal body
+            | NONE => false
+    in literal end
 
-  fun classify_bag_marker (tm, rator) =
-    classify_bag_marker_with (same_const rator) bagSyntax.is_empty tm
+  fun classify_bag_marker dialect has_bag_literal_result (tm, rator) =
+    let val same_head = same_const rator in
+      if same_head bag_in_tm then
+        SmtLib_CollectionMarkers.Membership
+      else if same_head bagSyntax.BAG_CARD_tm orelse
+              same_head finite_bag_tm then
+        SmtLib_CollectionMarkers.UnaryObservation
+      else if same_head bagSyntax.BAG_INSERT_tm then
+        SmtLib_CollectionMarkers.Insert
+      else if same_head bagSyntax.BAG_UNION_tm orelse
+              same_head bagSyntax.BAG_DIFF_tm orelse
+              same_head bag_merge_tm orelse same_head bag_inter_tm
+      then SmtLib_CollectionMarkers.BinaryConstruction
+      else if same_head bagSyntax.SUB_BAG_tm then
+        SmtLib_CollectionMarkers.Inclusion
+      (* Z3 emits parsed bag literals as arrays with an Int range. *)
+      else if bagSyntax.is_empty tm orelse
+              (dialect = Z3LambdaArray andalso Term.is_abs tm andalso
+               is_parsed_bag_literal tm) then
+        SmtLib_CollectionMarkers.Literal
+      else if same_head boolSyntax.equality then
+        SmtLib_CollectionMarkers.Equality {seed =
+          dialect = Standard27 andalso
+          (case Lib.total boolSyntax.dest_eq tm of
+             SOME (left, right) =>
+               is_bag_type left andalso
+               (has_bag_literal_result left orelse has_bag_literal_result right)
+           | NONE => false)}
+      else if same_head combinSyntax.update_tm then
+        SmtLib_CollectionMarkers.Update
+      else SmtLib_CollectionMarkers.Other
+    end
 
-  val bag_marker_operations :
+  fun bag_marker_operations dialect literal_result :
       Term.term SmtLib_CollectionMarkers.operations =
     {strip_comb = boolSyntax.strip_comb,
-     dest_abs = Term.dest_abs,
+     special_children = collection_special_children dialect,
      dest_comb = Term.dest_comb,
      condition = Lib.total boolSyntax.dest_cond,
      bindings = fn tm => #1 (dest_carrier_let tm),
      add = add_bag_term,
      member = mem_aconv,
      is_collection_type = is_bag_type,
-     classify = classify_bag_marker}
-  val collect_native_bag_terms =
-    SmtLib_CollectionMarkers.collect bag_marker_operations
+     classify = classify_bag_marker dialect literal_result}
+  fun collect_bag_markers operations =
+    SmtLib_CollectionMarkers.collect operations
       {propagate_bindings = false, visit_prefix = true}
-
-  fun is_marked_bag_term tm = Redblackset.member (!(current_bag_terms ()), tm)
+  (* Native cvc5 bags emit every bag literal as a Bag, wherever it occurs. *)
+  fun is_marked_bag_term tm =
+    Redblackset.member (!(current_bag_terms ()), tm) orelse
+    (!(current_bag_backend ()) = CVC5NativeBag andalso
+     is_parsed_bag_literal tm)
 
   datatype 'term backend_view =
       BackendVariable | BackendConstant
@@ -1677,7 +1835,7 @@ local
   type 'term backend_selection_operations =
     {view:'term -> 'term backend_view,type_of:'term -> Type.hol_type,
      strip_comb:'term -> 'term * 'term list,
-     same:'term * 'term -> bool,shadow_same:'term * 'term -> bool,
+     shadow_same:'term * 'term -> bool,
      free_variables:'term -> 'term list,
      same_const:'term -> Term.term -> bool,
      is_empty_set:'term -> bool,is_univ_set:'term -> bool,
@@ -1686,25 +1844,6 @@ local
      bag_element_type:'term -> Type.hol_type,
      memoize:string -> 'term list list -> 'term ->
        (unit -> bool) -> bool}
-
-  datatype finite_family = FiniteSet | FiniteBag
-  datatype 'term finite_branch =
-      Domain of Type.hol_type
-    | Evidence of {saved:'term,index:IntInf.int}
-    | Empty
-    | UniverseDomain of Type.hol_type
-    | Insert of 'term * 'term
-    | Delete of 'term * 'term
-    | Union of 'term * 'term
-    | InterLeft of 'term * 'term
-    | InterRight of 'term * 'term
-    | Difference of 'term * 'term
-    | Merge of 'term * 'term
-    | ComplementDomain of {operand:'term,element_type:Type.hol_type}
-    | ParsedLiteral
-  type 'term finite_report =
-    {family:finite_family,evidence:'term list,subject:'term,
-     branch:'term finite_branch}
 
   fun check_mixed_collection_arguments
       (target:{solver:string,version:string option} option)
@@ -1725,26 +1864,19 @@ local
               else seek (index+1) rest
     in seek (index:IntInf.int) evidence end
 
-  fun first_finite_evidence same current =
-    finite_evidence_from same current 0
-
   (* One registry and one decision programme serve native and graph syntax.
      shadow_same is restricted to the old lexical evidence-shadow check;
-     all actual finite-evidence membership uses the carrier's own equality.
+     all actual finite-evidence membership uses first_evidence.
      Memo contexts include every evidence list and lexical bound stack. *)
   fun backend_selection_parts
-      (operations:'term backend_selection_operations)
-      (report:'term finite_report -> unit) first_evidence =
+      (operations:'term backend_selection_operations) first_evidence =
     let
       val {view,type_of,strip_comb,shadow_same,free_variables,
            same_const,is_empty_set,is_univ_set,is_empty_bag,
            is_parsed_bag_literal,set_element_type,bag_element_type,
-           memoize,...} = operations
+           memoize} = operations
       fun member equal current =
         List.exists (fn saved => equal (current,saved))
-      fun accepted family evidence subject branch =
-        (report {family=family,evidence=evidence,subject=subject,
-          branch=branch};true)
       fun dest head count current =
         let fun peel 0 current arguments =
                   if same_const current head then SOME arguments else NONE
@@ -1780,41 +1912,22 @@ local
                      SOME set => native_set set | NONE => false))))))))
       fun finite_set evidence current =
         memoize "finite-set" [evidence] current (fn () =>
-          let
-            val accept = accepted FiniteSet evidence current
-            fun domain reason =
-              let val ty = set_element_type current
-              in finite_element_type ty andalso accept (reason ty) end
-          in
-            domain Domain orelse
-            (case first_evidence current evidence of
-               SOME found => accept (Evidence found) | NONE => false) orelse
-            (is_empty_set current andalso accept Empty) orelse
-            (is_univ_set current andalso domain UniverseDomain) orelse
-            (case binary pred_setSyntax.insert_tm current of
-               SOME (element,set) => finite_set evidence set andalso
-                 accept (Insert (element,set))
-             | NONE => (case binary pred_setSyntax.delete_tm current of
-                 SOME (set,element) => finite_set evidence set andalso
-                   accept (Delete (set,element))
-               | NONE => (case binary pred_setSyntax.union_tm current of
-                   SOME (left,right) => finite_set evidence left andalso
-                     finite_set evidence right andalso
-                     accept (Union (left,right))
-                 | NONE => (case binary pred_setSyntax.inter_tm current of
-                     SOME (left,right) =>
-                       if finite_set evidence left then
-                         accept (InterLeft (left,right))
-                       else finite_set evidence right andalso
-                         accept (InterRight (left,right))
-                   | NONE => (case binary pred_setSyntax.diff_tm current of
-                       SOME (left,right) => finite_set evidence left andalso
-                         accept (Difference (left,right))
-                     | NONE => (case unary pred_setSyntax.compl_tm current of
-                         SOME operand => domain (fn ty => ComplementDomain
-                           {operand=operand,element_type=ty})
-                       | NONE => false))))))
-          end)
+          finite_element_type (set_element_type current) orelse
+          Option.isSome (first_evidence current evidence) orelse
+          is_empty_set current orelse
+          (case binary pred_setSyntax.insert_tm current of
+             SOME (_,set) => finite_set evidence set
+           | NONE => (case binary pred_setSyntax.delete_tm current of
+               SOME (set,_) => finite_set evidence set
+             | NONE => (case binary pred_setSyntax.union_tm current of
+                 SOME (left,right) => finite_set evidence left andalso
+                   finite_set evidence right
+               | NONE => (case binary pred_setSyntax.inter_tm current of
+                   SOME (left,right) => finite_set evidence left orelse
+                     finite_set evidence right
+                 | NONE => (case binary pred_setSyntax.diff_tm current of
+                     SOME (left,_) => finite_set evidence left
+                   | NONE => false))))))
       fun native_bag current = memoize "native-bag" [] current (fn () =>
         is_variable current orelse is_empty_bag current orelse
         is_parsed_bag_literal current orelse
@@ -1832,42 +1945,28 @@ local
                  | NONE => false))))))
       fun finite_bag evidence current =
         memoize "finite-bag" [evidence] current (fn () =>
-          let
-            val accept = accepted FiniteBag evidence current
-            fun domain () =
-              let val ty = bag_element_type current
-              in finite_element_type ty andalso accept (Domain ty) end
-          in
-            (case first_evidence current evidence of
-               SOME found => accept (Evidence found) | NONE => false) orelse
-            (is_empty_bag current andalso accept Empty) orelse
-            (is_parsed_bag_literal current andalso accept ParsedLiteral) orelse
-            domain () orelse
-            (case binary bagSyntax.BAG_INSERT_tm current of
-               SOME (element,bag) => finite_bag evidence bag andalso
-                 accept (Insert (element,bag))
-             | NONE => (case binary bagSyntax.BAG_UNION_tm current of
-                 SOME (left,right) => finite_bag evidence left andalso
-                   finite_bag evidence right andalso
-                   accept (Union (left,right))
-               | NONE => (case binary bagSyntax.BAG_DIFF_tm current of
-                   SOME (left,right) => finite_bag evidence left andalso
-                     accept (Difference (left,right))
-                 | NONE =>
-                     let val (head,arguments) = strip_comb current in
-                       if same_const head bag_merge_tm then
-                         (case arguments of [left,right] =>
-                            finite_bag evidence left andalso
-                            finite_bag evidence right andalso
-                            accept (Merge (left,right)) | _ => false)
-                       else if same_const head bag_inter_tm then
-                         (case arguments of [left,right] =>
-                            if finite_bag evidence left then
-                              accept (InterLeft (left,right))
-                            else finite_bag evidence right andalso
-                              accept (InterRight (left,right)) | _ => false)
-                       else false end)))
-          end)
+          Option.isSome (first_evidence current evidence) orelse
+          is_empty_bag current orelse
+          is_parsed_bag_literal current orelse
+          finite_element_type (bag_element_type current) orelse
+          (case binary bagSyntax.BAG_INSERT_tm current of
+             SOME (_,bag) => finite_bag evidence bag
+           | NONE => (case binary bagSyntax.BAG_UNION_tm current of
+               SOME (left,right) => finite_bag evidence left andalso
+                 finite_bag evidence right
+             | NONE => (case binary bagSyntax.BAG_DIFF_tm current of
+                 SOME (left,_) => finite_bag evidence left
+               | NONE =>
+                   let val (head,arguments) = strip_comb current in
+                     if same_const head bag_merge_tm then
+                       (case arguments of [left,right] =>
+                          finite_bag evidence left andalso
+                          finite_bag evidence right | _ => false)
+                     else if same_const head bag_inter_tm then
+                       (case arguments of [left,right] =>
+                          finite_bag evidence left orelse
+                          finite_bag evidence right | _ => false)
+                     else false end))))
       fun shadowed tag is_collection native evidence roots =
         let
           fun uses_bound bound item = List.exists (fn free =>
@@ -1901,13 +2000,27 @@ local
                 (TypeBasePure.constructors_of info)
             | NONE => false)) handle Feedback.HOL_ERR _ => false
         end
+      (* The elements of ALL_DISTINCT over a list literal, which is emitted
+         as SMT-LIB [distinct] rather than as a list. *)
+      fun list_literal current =
+        if same_const current listSyntax.nil_tm then SOME []
+        else case binary listSyntax.cons_tm current of
+            SOME (head,tail) => Option.map (Lib.cons head) (list_literal tail)
+          | NONE => NONE
+      fun distinct_literal_elements current =
+        Option.mapPartial list_literal
+          (unary listSyntax.all_distinct_tm current)
       fun nested_container tag is_collection roots =
         let fun visit current = memoize tag [] current (fn () =>
-              nested_type is_collection (type_of current) orelse
-              (case view current of
-                 BackendApplication (left,right) =>
-                   visit left orelse visit right
-               | BackendAbstraction (_,body) => visit body | _ => false))
+              case distinct_literal_elements current of
+                SOME elements => List.exists visit elements
+              | NONE =>
+                  nested_type is_collection (type_of current) orelse
+                  (case view current of
+                     BackendApplication (left,right) =>
+                       visit left orelse visit right
+                   | BackendAbstraction (_,body) => visit body
+                   | _ => false))
         in List.exists visit roots end
       fun finite_sets assumptions =
         List.mapPartial (unary pred_setSyntax.finite_tm) assumptions
@@ -2006,18 +2119,6 @@ local
        finite_set_term=finite_set,finite_bag_term=finite_bag})
     end
 
-  fun backend_selection_with_finite_trace operations report =
-    #2 (backend_selection_parts operations report
-      (first_finite_evidence (#same operations)))
-
-  (* Reports describe successful finite branches only, inside the existing
-     memo thunk, after all selected child decisions. They are syntax DATA,
-     not checked finiteness facts or permission to erase a hypothesis. A
-     traced caller must keep its report cache and bool memo in the SAME
-     fresh lifetime: a prior bool hit does not repeat its report callback. *)
-  fun backend_selection_with operations =
-    backend_selection_with_finite_trace operations (fn _ => ())
-
   fun term_backend_selection_operations_with memoize :
       Term.term backend_selection_operations =
     {view=fn current => case Term.dest_term current of
@@ -2025,7 +2126,6 @@ local
        | Term.COMB pair => BackendApplication pair
        | Term.LAMB pair => BackendAbstraction pair,
      type_of=Term.type_of,strip_comb=boolSyntax.strip_comb,
-     same=fn (left,right) => Term.aconv left right,
      shadow_same=fn (left,right) => Term.aconv left right,
      free_variables=Term.free_vars,same_const=same_const,
      is_empty_set=pred_setSyntax.is_empty,is_univ_set=pred_setSyntax.is_univ,
@@ -2036,9 +2136,12 @@ local
   val term_backend_selection_operations =
     term_backend_selection_operations_with
       (fn _ => fn _ => fn _ => fn compute => compute ())
+  (* Only cvc5 consults finite evidence, through
+     new_term_backend_selection; this selection serves the other targets
+     and the finite hypothesis matchers. *)
   val uncached_term_backend_selection as (_,term_backend_selection) =
-    backend_selection_parts term_backend_selection_operations (fn _ => ())
-      (first_finite_evidence (#same term_backend_selection_operations))
+    backend_selection_parts term_backend_selection_operations
+      (fn _ => fn _ => NONE)
 
   (* Within one native selection, recursive checks reuse the evidence list.
      Keep its first entry for each alpha-equivalence class. *)
@@ -2090,7 +2193,8 @@ local
     let
       val uncached = ref 32
       val cache = Portable.HOLSusp.delay (fn () => SmtPointerTable.new
-        {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093})
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = 4093})
       fun compound tm = Term.is_comb tm orelse Term.is_abs tm
       (* Skip ordinary application spines so recursive walks of them stay
          tail recursive. Shared branches have two compound children. *)
@@ -2124,7 +2228,7 @@ local
                   end
           end
     in backend_selection_parts
-         (term_backend_selection_operations_with memoize) (fn _ => ())
+         (term_backend_selection_operations_with memoize)
          (new_term_finite_evidence ())
     end
 
@@ -2159,6 +2263,21 @@ local
   val smt_seq_replace_tm = holsmt_const "smt_seq_replace"
   val smt_seq_replace_all_tm = holsmt_const "smt_seq_replace_all"
   val smt_seq_update_tm = holsmt_const "smt_seq_update"
+
+  val z3_sequence_operators = List.map (Lib.apfst holsmt_const)
+    [("smt_seq_mapi", "seq.mapi"),
+     ("smt_seq_foldli", "seq.foldli"),
+     ("smt_seq_last_indexof", "seq.last_indexof"),
+     ("smt_seq_to_re", "seq.to.re"),
+     ("smt_seq_in_re", "seq.in.re"),
+     ("smt_seq_z3_replace_all", "str.replace_all"),
+     ("smt_seq_replace_re", "str.replace_re"),
+     ("smt_seq_replace_re_all", "str.replace_re_all")]
+  val smt_seq_mapi_tm = holsmt_const "smt_seq_mapi"
+  val smt_seq_foldli_tm = holsmt_const "smt_seq_foldli"
+  val z3_sequence_heads = List.map #1 z3_sequence_operators
+  val z3_sequence_names = List.map (#Name o Term.dest_thy_const)
+    z3_sequence_heads
   val smtstr_update_tm = smtstring_const "smtstr_update"
   val smtstr_rev_tm = smtstring_const "smtstr_rev"
   val z3_seq_nth_i_tm =
@@ -2170,7 +2289,7 @@ local
     seq_lupdate_tm, seq_map_tm, seq_foldl_tm, seq_contains_tm,
     seq_suffix_tm, smt_seq_nth_tm, smt_seq_extract_tm, smt_seq_at_tm,
     smt_seq_indexof_tm, smt_seq_replace_tm, smt_seq_replace_all_tm,
-    smt_seq_update_tm]
+    smt_seq_update_tm] @ z3_sequence_heads
 
   fun collection_symbol head =
     let
@@ -2195,25 +2314,56 @@ local
 
   fun query_subterms roots = List.concat (List.map Library.subterms roots)
 
-  fun query_collection_closure roots inventory =
+  fun collection_closure_inventory dialect roots inventory =
+    Susp.delay (fn () =>
+      let val terms = Susp.force inventory in
+        if dialect = Standard27 andalso List.exists
+            (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm) terms
+        then
+          let
+            fun walk (tm, acc) =
+              tm :: (case collection_let_children tm of
+                SOME children => List.foldr walk acc children
+              | NONE =>
+                  if Term.is_comb tm then
+                    let val (rator,rand) = Term.dest_comb tm
+                    in walk (rator,walk (rand,acc)) end
+                  else if Term.is_abs tm then
+                    List.foldr walk acc (collection_abstraction_children dialect tm)
+                  else acc)
+          in List.foldr walk [] roots end
+        else terms
+      end)
+
+  fun close_query_collection roots inventory operations collect =
     let
       val closure : Term.term SmtLib_CollectionMarkers.closure_operations =
         {compare=Term.compare,share_symbol=collection_symbol,
          let_body=fn term => #2 (dest_carrier_let term)}
-      fun close operations collect =
-        case List.foldl (fn (term,acc) => collect term acc) [] roots of
-          [] => ([],[])
-        | seeds => SmtLib_CollectionMarkers.close_indexed
-            operations closure (fn Feedback.HOL_ERR _ => true | _ => false)
-            (Susp.force inventory) seeds
-      val sets = close set_marker_operations collect_native_set_terms
-      val bags = close bag_marker_operations collect_native_bag_terms
-    in (sets,bags) end
+    in
+      case List.foldl (fn (term,acc) => collect term acc) [] roots of
+        [] => ([],[])
+      | seeds => SmtLib_CollectionMarkers.close_indexed
+          operations closure (fn Feedback.HOL_ERR _ => true | _ => false)
+          (Susp.force inventory) seeds
+    end
 
-  fun collect_query_collection_markers roots =
-    let val inventory = Susp.delay (fn () => query_subterms roots)
-        val ((sets,_),(bags,_)) = query_collection_closure roots inventory
-    in {sets=sets,bags=bags} end
+  fun query_bag_closure dialect scoped roots inventory closure_inventory =
+    let val operations = bag_marker_operations dialect
+      (bag_literal_results false scoped inventory)
+    in close_query_collection roots closure_inventory operations
+         (collect_bag_markers operations) end
+
+  fun query_collection_closure dialect scoped roots inventory =
+    let
+      val closure_inventory =
+        collection_closure_inventory dialect roots inventory
+      val set_ops = set_marker_operations dialect
+    in
+      (close_query_collection roots closure_inventory set_ops
+         (collect_native_set_terms set_ops),
+       query_bag_closure dialect scoped roots inventory closure_inventory)
+    end
 
   (* One grammar serves the ordinary emitter and authenticated graph
      carriers. Primitive syntax callbacks retain the Term adapter's exact
@@ -2333,9 +2483,12 @@ local
 
         fun native_sequence_symbol tm rator rands =
           sequence_emission () andalso
-          List.all (fn part =>
-            not (listSyntax.is_list_type (type_of part)) orelse
-            is_native_sequence_type (type_of part)) (tm :: rands) andalso
+          (if same_const rator smt_seq_nth_tm then
+             native_sequence_signature true (type_of rator)
+           else
+             List.all (fn part =>
+               not (listSyntax.is_list_type (type_of part)) orelse
+               is_native_sequence_type (type_of part)) (tm :: rands)) andalso
           (is_nil tm orelse
           ((same_const rator intSyntax.int_injection orelse
             same_const rator int_of_num_tm) andalso
@@ -2424,7 +2577,6 @@ local
     term_collection_recognition_operations
     {sequence_emission=fn () => !(current_native_sequence_emission ()),
      is_raw_number=is_marked_raw_number}
-  val dest_string_nth_shape = #string_nth_shape term_collection_recognizers
   val dest_seq_extract_shape = #seq_extract_shape term_collection_recognizers
   val dest_seq_at_shape = #seq_at_shape term_collection_recognizers
 
@@ -2524,7 +2676,8 @@ local
       val rich_list_heads = ["IS_SUBLIST", "IS_SUFFIX"]
       val holsmt_heads =
         ["smt_seq_nth", "smt_seq_extract", "smt_seq_at", "smt_seq_indexof",
-         "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"]
+         "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"] @
+        z3_sequence_names
       fun supported is_totalized_part tm =
         case constant_name tm of
           SOME ("list", _) =>
@@ -2541,7 +2694,8 @@ local
         ((named "list" direct_list_heads tm orelse
           named "rich_list" rich_list_heads tm orelse
           named "HolSmt" holsmt_heads tm) andalso native_parts tm andalso
-         not (has_recursive_list_signature (type_of tm))) orelse
+         native_sequence_signature
+           (named "HolSmt" ["smt_seq_nth"] tm) (type_of tm)) orelse
         is_totalized_whole tm
     in
       {totalized=totalized, supported=supported, native_part=native_part,
@@ -2683,10 +2837,6 @@ local
       false
 
   val native_string_literal = #native_string_literal term_literal_recognizers
-
-  val subterms = Library.subterms
-
-  val has_quantifier = Library.has_quantifier
 
   fun builtin_encoding_at tm (rator, rands) =
     let
@@ -2908,16 +3058,14 @@ local
     ThreadCell.new (fn () =>
       ([] : ((Term.term * int) * (string list * string)) list))
 
+  val generated_array_definitions =
+    ThreadCell.new (fn () => ([] : generated_array_definition list))
+
   val emitted_datatypes =
     ThreadCell.new (fn () => ([] : translation_record list))
 
   fun record_emitted_term_sorts key sorts =
     emitted_term_sorts () := (key, sorts) :: !(emitted_term_sorts ())
-
-  fun emitted_term_sorts_for (tm, arity) =
-    Option.map Lib.snd (List.find (fn ((other_tm, other_arity), _) =>
-      arity = other_arity andalso Term.aconv tm other_tm)
-      (!(emitted_term_sorts ())))
 
   fun emitted_sort_lookup entries =
     let
@@ -2979,9 +3127,6 @@ local
      is_injected_float=is_injected_float,
      recorded_sorts=recorded_sorts,
      sort_of_type=smt_sort_of_type regime tydict}
-
-  val term_declaration_operations =
-    term_declaration_operations_with emitted_term_sorts_for
 
   fun term_decl_for_tmdict operations regime ((tm, arity), name) =
     let
@@ -3082,7 +3227,8 @@ local
   fun datatype_translation_excluded ty =
     same_type (ty, numSyntax.num) orelse
     same_type (ty, stringSyntax.string_ty) orelse
-    type_is_binary_ieee_float ty
+    type_is_binary_ieee_float ty orelse
+    Option.isSome (seq_reglan_element ty)
 
   fun predicate_domain_type pred =
     let
@@ -3134,6 +3280,15 @@ local
         handle Feedback.HOL_ERR _ => NONE
       else
         NONE
+
+  fun constructor_field_types ty =
+    case TypeBase.fetch ty of
+      SOME tyinfo =>
+        List.concat (List.map (fn constructor =>
+          Lib.fst (boolSyntax.strip_fun
+            (Term.type_of (TypeBasePure.cinst ty constructor))))
+          (TypeBasePure.constructors_of tyinfo))
+    | NONE => []
 
   val unsupported_smtfloat_constant_diagnostic =
     "HOLSMT_TRANSLATION_UNSUPPORTED_SMTFLOAT_CONSTANT"
@@ -3447,16 +3602,14 @@ local
                    in walk (body, acc) end)
                  (fn () => acc)))
         in walk (tm, []) end
-      (* The graph inventory uses this single-step form and a scoped visited
-         set. ALL_DISTINCT over a list literal visits current plus reversed
-         explicit elements; list constructors and abstraction binder leaves
-         are excluded. *)
+      (* The graph inventory uses this single-step form, on ALL_DISTINCT
+         applications only, and a scoped visited set. ALL_DISTINCT over a
+         list literal visits current plus reversed explicit elements; list
+         constructors are excluded. *)
       fun encoding_children tm =
         case distinct_literal_elements tm of
           SOME elements => List.rev elements
-        | NONE => shape (fn () => let val (left,right) = dest_comb tm
-            in [left,right] end)
-          (fn () => shape (fn () => [#2 (dest_abs tm)]) (fn () => []))
+        | NONE => let val (left,right) = dest_comb tm in [left,right] end
       fun has_quantifier tm = memo_quantifier tm (fn () =>
         is_forall tm orelse is_exists tm orelse shape
           (fn () => let val (rator,rand) = dest_comb tm
@@ -3492,14 +3645,6 @@ local
              constructor field, so a theory sort can reach the query through
              a field alone.  Field datatypes are type dictionary entries
              themselves. *)
-          fun constructor_field_types ty =
-            case TypeBase.fetch ty of
-              SOME tyinfo =>
-                List.concat (List.map (fn constructor =>
-                  Lib.fst (boolSyntax.strip_fun
-                    (Term.type_of (TypeBasePure.cinst ty constructor))))
-                  (TypeBasePure.constructors_of tyinfo))
-            | NONE => []
           fun field_types_have predicate =
             type_exists (fn ty =>
               case datatype_family ty of
@@ -3545,7 +3690,8 @@ local
           val rich_sequence_names = ["IS_SUBLIST", "IS_SUFFIX"]
           val holsmt_sequence_names =
             ["smt_seq_nth", "smt_seq_extract", "smt_seq_at", "smt_seq_indexof",
-             "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"]
+             "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"] @
+            z3_sequence_names
           val set_names =
             ["INSERT", "DELETE", "UNION", "INTER", "DIFF", "COMPL", "SUBSET",
              "EMPTY", "UNIV", "SING", "CARD"]
@@ -3560,13 +3706,19 @@ local
             thy_const_named "pred_set" set_names tm orelse
             thy_const_named "bool" ["IN"] tm
           fun is_native_bag_const tm = thy_const_named "bag" bag_names tm
-          val sequences = (#sequence_emission state) () andalso
-            (subterm_types is_native_sequence_type orelse
-             List.exists (fn tm =>
-               let val head = head_of tm in
-                 is_native_sequence_const head andalso
-                 not (has_recursive_list_signature (type_of head))
-               end) all_subterms)
+          (* RegEx always emits a Seq sort, even when no list operation
+             selects the native encoding for ordinary HOL lists. *)
+          val sequences =
+            ((#sequence_emission state) () andalso
+             (subterm_types is_native_sequence_type orelse
+              List.exists (fn tm =>
+                let val head = head_of tm in
+                  is_native_sequence_const head andalso
+                  native_sequence_signature
+                    (thy_const_named "HolSmt" ["smt_seq_nth"] head)
+                    (type_of head)
+                end) all_subterms)) orelse
+            emitted_types (type_contains (Option.isSome o seq_reglan_element))
           (* Finite-set hypotheses select cvc5's native Set sort and are
              removed before this scan. Backend selection is a Set feature. *)
           val sets = (#has_set_terms state) () orelse
@@ -3664,14 +3816,19 @@ local
             term_exists (fn key => term_needs_uf (key, ""))
           val higher_order =
             case regime of FirstOrder => false | HigherOrder _ => true
+          fun declaration_has_function 0 ty = type_contains_function ty
+            | declaration_has_function n ty =
+                let val (dom, rng) = Type.dom_rng ty
+                in type_contains_function dom orelse
+                   declaration_has_function (n - 1) rng end
           val function_arrays =
             case regime of
               FirstOrder =>
                 List.exists (fn tm =>
                   is_var tm andalso
                   type_contains_function (type_of tm)) all_subterms orelse
-                term_exists (fn (tm, arity) => arity = 0 andalso
-                  type_contains_function (type_of tm)) orelse
+                term_exists (fn (tm, arity) =>
+                  declaration_has_function arity (type_of tm)) orelse
                 field_types_have type_contains_function
             | HigherOrder _ => false
           val arrays =
@@ -3693,14 +3850,6 @@ local
        has_nonconstructor_bitvector=has_nonconstructor_bitvector,
        infer=infer}
     end
-
-  fun feature_analysis_with (operations : 'term feature_operations) =
-    let
-      val strip_comb = #strip_comb operations
-      fun head_and_arguments tm =
-        let val (head,args) = strip_comb tm in (head,fn () => args) end
-    in feature_analysis_with_heads
-      (#1 o strip_comb, head_and_arguments, fn _ => true) operations end
 
   (* Inventory passes visit the left spine consecutively. Reuse the head
      for the same term and the next operator without retaining every prefix. *)
@@ -3767,7 +3916,8 @@ local
       end
     end
 
-  fun infer_features_with_state state regime terms tydict tmdict =
+  fun infer_features_with_state known_finite
+      state regime terms tydict tmdict =
     let
       (* Memoize only forks where both paths can have descendants. Keep
          recent completed siblings without hashing each ordinary node. *)
@@ -3775,7 +3925,8 @@ local
       fun new_memo () =
         let val remember = remember_recent_compounds false in
           fn term => fn compute =>
-            if Term.is_comb term andalso branches (Term.dest_comb term)
+            if known_finite term then false
+            else if Term.is_comb term andalso branches (Term.dest_comb term)
             then remember term compute else compute ()
         end
       val head_of = ordered_application_head ()
@@ -3793,7 +3944,8 @@ local
       (* Retain the first visit in encoding order. Distinct list literals
          still select the shared dispatcher's special children. *)
       fun visit term =
-        if Term.is_comb term then
+        if known_finite term then inventory := boolSyntax.T :: !inventory
+        else if Term.is_comb term then
           let
             val (operator,operand) = Term.dest_comb term
             fun descend () =
@@ -3816,33 +3968,6 @@ local
       (fn predicate => Redblackmap.existsi (predicate o Lib.fst) tmdict)
     end
 
-  fun infer_features regime terms tydict tmdict =
-    infer_features_with_state current_feature_state regime terms tydict tmdict
-
-  type 'term string_presence_operations = {
-    type_of : 'term -> Type.hol_type,
-    head_of : 'term -> 'term,
-    test_constant : (Term.term -> bool) -> 'term -> bool
-  }
-
-  (* The ordered type pass precedes every head observation. Unlike the
-     feature inventory, this consumes all raw subterms, including the list
-     syntax hidden by an ALL_DISTINCT encoding. No callback error is caught. *)
-  fun string_presence_with
-      ({type_of,head_of,test_constant} : 'term string_presence_operations)
-      all_subterms =
-    List.exists (fn tm => type_contains_string (type_of tm)) all_subterms
-    orelse List.exists
-      (fn tm => test_constant is_string_const (head_of tm)) all_subterms
-
-  val term_string_presence_operations :
-      Term.term string_presence_operations =
-    {type_of=Term.type_of,head_of=Lib.fst o boolSyntax.strip_comb,
-     test_constant=fn predicate => predicate}
-
-  fun native_string_presence terms = string_presence_with
-    term_string_presence_operations (List.concat (List.map subterms terms))
-
   (* This presence flag retains the legacy string type/operator scan,
      including str_inj and native string operators. LogicFeatures.strings
      also includes RegLan alone, so cannot replace that observation. *)
@@ -3853,13 +3978,12 @@ local
         HOLTheoryEncoding {
           feature =
             "HOL strings: str_inj images of STRCAT, STRLEN, isPREFIX, " ^
-            "string_lt, string_le and string equality",
+            "IS_SUFFIX, IS_SUBLIST, ordering and equality",
           smt_theory = "UnicodeStrings",
           mode = NativeSMTLIB,
           parse = true,
           typecheck = true,
           translate = true,
-          replay = false,
           notes =
             "HOL strings are rewritten through the proved str_inj transfer " ^
             "kit; literals retain their content, other closed injected " ^
@@ -3868,15 +3992,11 @@ local
             "function into String.  " ^
             "The HOL :string type itself is not the SMT String sort: a " ^
             "residual occurrence is emitted as an uninterpreted sort.  " ^
-            "Ground native smtstr goals do replay; the oracle tactics " ^
-            "cover the injected HOL-string surface.",
+            "Checked replay covers literals and selected symbolic goals.",
           proof_obligation =
-            "Translation is discharged by the str_inj injectivity and " ^
-            "operator-transfer theorems.  Checked replay of an injected " ^
-            "HOL-string goal is not implemented: Z3 answers such goals " ^
-            "with seq th-lemmas over the str_inj image, and cvc5 with the " ^
-            "trust and str-substr-full-eq CPC rules, none of which the " ^
-            "replay engines support."
+            "Translation uses str_inj injectivity and operator-transfer " ^
+            "theorems. Literal images are evaluated to SmtStr for replay. " ^
+            "Symbolic replay depends on the solver's string proof rules."
         }
       val datatype_record =
         HOLTheoryEncoding {
@@ -3886,7 +4006,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = true,
           notes =
             "SMT-LIB datatype commands are parsed/typechecked; HOL TypeBase " ^
             "datatypes are emitted as native SMT-LIB Datatypes with checked " ^
@@ -3904,7 +4023,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = true,
           notes =
             "The canonical-NaN smtfp carrier and its native operators are " ^
             "emitted as SMT-LIB FloatingPoint.  Native binary_ieee terms " ^
@@ -3918,8 +4036,9 @@ local
             "binary_ieee transfer.  Checked Z3 4.x and cvc5 CPC replay " ^
             "cover the native smtfp surface and transferred " ^
             "classification/comparison goals; " ^
-            "over-budget bit-blasts use the reserved D12 diagnostic, while " ^
-            "unsupported symbolic arithmetic uses the structured D2 rung."
+            "an over-budget bit-blast attempt fails and the next rung " ^
+            "runs, while unsupported symbolic arithmetic uses the " ^
+            "structured D2 rung."
         }
       val z3_ext_record =
         HOLTheoryEncoding {
@@ -3930,7 +4049,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = true,
           notes =
             if sequences andalso sets andalso bags then
               "Stock list, pred_set, and bag operations emit their native " ^
@@ -3963,7 +4081,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = false,
           notes =
             "Native smtstring/RegLan terms use the UnicodeStrings surface; " ^
             "HOL regex libraries have no implicit RegLan injection.",
@@ -3994,7 +4111,6 @@ local
           parse = true,
           typecheck = true,
           translate = true,
-          replay = false,
           notes = ho_notes,
           proof_obligation =
             "Checked replay must reconstruct lambda, beta/eta, partial " ^
@@ -4010,7 +4126,7 @@ local
 
   (* Metadata needs first occurrences in raw preorder. A repeated subtree
      contributes no new symbol or string presence in this emission context. *)
-  fun record_encodings terms =
+  fun record_encodings known_finite terms =
     let
       val recent = ref boolSyntax.T
       val previous = ref boolSyntax.T
@@ -4068,7 +4184,8 @@ local
               end
           end
       fun walk root depth tm =
-        if Term.is_comb tm then
+        if known_finite tm then observe boolSyntax.T
+        else if Term.is_comb tm then
           let
             val (rator,rand) = Term.dest_comb tm
             val branch = root orelse branching (rator,rand)
@@ -4124,7 +4241,8 @@ local
             | SOME candidates => List.find matches candidates
         in List.mapPartial record (declarations ()) end
 
-  fun build_translation_records regime regime_reason terms logic reason
+  fun build_translation_records known_finite
+      regime regime_reason terms logic reason
       features tydict tmdict datatype_records recorded_sorts =
     let
       val regime_record =
@@ -4137,7 +4255,8 @@ local
       val term_records = Redblackmap.foldl (fn (key, name, acc) =>
         term_decl_for_tmdict operations regime (key, name) :: acc)
         [] tmdict
-      val (builtin_records,has_hol_strings) = record_encodings terms
+      val (builtin_records,has_hol_strings) =
+        record_encodings known_finite terms
       val advanced_records = advanced_encoding_records_with_presence regime
         {has_hol_strings = has_hol_strings} features
     in
@@ -4382,8 +4501,97 @@ local
         SOME _ => add_datatype_parser_entries (ty, name, dict)
       | NONE => dict) initial types
 
+  local
+    datatype count_view =
+        UnchangedSort of Type.hol_type
+      | BagCountSort of Type.hol_type
+      | FunctionSort of count_view * count_view
+
+    fun view_type wire view =
+      case view of
+        UnchangedSort ty => ty
+      | BagCountSort elt =>
+          Type.--> (elt, if wire then intSyntax.int_ty else numSyntax.num)
+      | FunctionSort (domain, range) =>
+          Type.--> (view_type wire domain, view_type wire range)
+
+    fun transport_counts wire view tm =
+      case view of
+        UnchangedSort _ => tm
+      | BagCountSort elt =>
+          let
+            val var = Term.genvar elt
+            val count = Term.mk_comb (tm, var)
+          in
+            Term.mk_abs (var, if wire then intSyntax.mk_injected count
+                             else intSyntax.mk_Num count)
+          end
+      | FunctionSort (domain, range) =>
+          let
+            val var = Term.genvar (view_type wire domain)
+            val arg = transport_counts (not wire) domain var
+          in
+            Term.mk_abs (var, transport_counts wire range
+              (Term.mk_comb (tm, arg)))
+          end
+
+    fun declaration_sorts (domains, range) =
+      let
+        open SmtLib_Parser
+        val text = "(declare-fun replay (" ^
+          String.concatWith " " domains ^ ") " ^ range ^ ")"
+      in
+        case List.map node_of (parse_script_string text) of
+          [CmdDeclareFun (_, domains, range)] => (text, domains, range)
+        | _ => raise ERR "declaration_sorts" "expected emitted term declaration"
+      end
+
+    fun dictionary_view tydict (sorts as (domains, range)) tm =
+      if not (List.exists (String.isSubstring "(Array ") (range :: domains))
+      then tm
+      else
+        let
+          open SmtLib_Parser
+          val (text, domains, range) = declaration_sorts sorts
+          fun function_view domain range =
+            case (domain, range) of
+              (UnchangedSort dom, UnchangedSort rng) =>
+                UnchangedSort (Type.--> (dom, rng))
+            | _ => FunctionSort (domain, range)
+          fun sort_view ty sort =
+            case node_of sort of
+              SortApply (name, [index, count]) =>
+                if node_of name = "Array" then
+                  (case Lib.total Type.dom_rng ty of
+                     SOME (elt, result) =>
+                       if result = numSyntax.num andalso
+                          (case node_of count of SortIdentifier "Int" => true
+                           | _ => false) andalso
+                          elt = parse_located_sort tydict text index then
+                         BagCountSort elt
+                       else function_view (sort_view elt index)
+                         (sort_view result count)
+                   | NONE => UnchangedSort ty)
+                else if node_of name = "->" then spine_view ty [index, count]
+                else UnchangedSort ty
+            | SortApply (name, args) =>
+                if node_of name = "->" then spine_view ty args
+                else UnchangedSort ty
+            | _ => UnchangedSort ty
+          and spine_view ty nodes =
+            case nodes of
+              [] => UnchangedSort ty
+            | [result] => sort_view ty result
+            | domain :: rest =>
+                case Lib.total Type.dom_rng ty of
+                  SOME (dom, rng) =>
+                    function_view (sort_view dom domain) (spine_view rng rest)
+                | NONE => UnchangedSort ty
+        in transport_counts true (spine_view (Term.type_of tm) (domains @ [range])) tm end
+  in
   fun parser_dicts_for_translation_aux solver
-      ({logic, regime, tydict, tmdict, ...} : translation) =
+      ({logic, regime, tydict, tmdict, bag_array_sorts,
+        generated_array_definitions, ...} : translation) =
     let
       fun parsedicts_for_logic logic =
         (case solver of
@@ -4400,21 +4608,18 @@ local
       val ty_dict = Redblackmap.foldl (fn (ty, s, dict) =>
         Redblackmap.insert (dict, s, [SmtLib_Theories.K_zero_zero ty]))
         (Redblackmap.mkDict String.compare) tydict
-      val tm_dict = Redblackmap.foldl (fn ((tm, n), s, dict) =>
+      val (logic_tydict, logic_tmdict) = parsedicts_for_logic logic
+      val parser_tydict = Library.union_dict logic_tydict ty_dict
+      fun add_term s n source dict =
         let
-          (* `full_arity` is only consulted in the HigherOrder regime, so it is
-             computed lazily there rather than for every FirstOrder entry. *)
           val accepted_arity =
             case regime of
               FirstOrder => (fn args => List.length args = n)
             | HigherOrder _ =>
                 let
-                  val full_arity =
-                    List.length (Lib.fst (boolSyntax.strip_fun
-                      (Term.type_of tm)))
-                in
-                  fn args => List.length args <= full_arity
-                end
+                  val full_arity = List.length (Lib.fst (boolSyntax.strip_fun
+                    (Term.type_of source)))
+                in fn args => List.length args <= full_arity end
         in
           Redblackmap.insert (dict, s, [Lib.K (SmtLib_Theories.zero_args
             (fn args =>
@@ -4422,18 +4627,45 @@ local
                 List.foldl (fn (arg,function) =>
                   if Term.is_abs function then
                     Term.beta_conv (Term.mk_comb (function,arg))
-                  else Term.mk_comb (function,arg)) tm args
+                  else Term.mk_comb (function,arg)) source args
               else
                 SmtLib_Theories.decline ("<" ^ s ^ ">")
                   "wrong number of arguments"))])
-        end)
+        end
+      val tm_dict = Redblackmap.foldl (fn ((tm, n), s, dict) =>
+        let
+          val source =
+            case (solver, bag_array_sorts) of
+              (SOME "cvc5", SOME sorts) =>
+                (case sorts (tm, n) of
+                   SOME signature_sorts =>
+                     dictionary_view parser_tydict signature_sorts tm
+                 | NONE => tm)
+            | _ => tm
+        in add_term s n source dict end)
         (Redblackmap.mkDict String.compare) tmdict
-      val tm_dict = parser_datatype_term_dictionary_from_types tydict tm_dict
-      val (logic_tydict, logic_tmdict) = parsedicts_for_logic logic
+      val tm_dict = Library.union_dict logic_tmdict
+        (parser_datatype_term_dictionary_from_types tydict tm_dict)
+      fun add_definition ({name, arity, binders, sorts, body}, dict) =
+        let
+          val (text, domains, range) = declaration_sorts sorts
+          val parse_sort = SmtLib_Parser.parse_located_sort parser_tydict text
+          val expected_type = List.foldr Type.--> (parse_sort range)
+            (List.map parse_sort domains)
+          val source = SmtLib_Parser.parse_generated_lambda
+            (parser_tydict, dict) binders (render_output body)
+          val _ = Term.type_of source = expected_type orelse
+            raise ERR "parser_dicts_for_translation"
+              ("type mismatch in generated array definition " ^ name)
+        in add_term name arity source dict end
+      val tm_dict =
+        if solver = SOME "cvc5" then
+          List.foldl add_definition tm_dict generated_array_definitions
+        else tm_dict
     in
-      (Library.union_dict logic_tydict ty_dict,
-       Library.union_dict logic_tmdict tm_dict)
+      (parser_tydict, tm_dict)
     end
+  end
 
   (* Query-local and populated only when a datatype name is needed. *)
   val current_type_names = ThreadCell.new (fn () => (NONE :
@@ -4482,6 +4714,64 @@ local
     val pp = HOLPP.add_string o Hol_pp.type_to_string
   )
 
+  (* Keep the sort of the emitted expression distinct from its HOL type.
+     In particular a Bag, Array and arrow can have the same HOL type. *)
+  datatype emitted_sort = Sort of string * emitted_sort list
+
+  fun arrow_sort domains range =
+    List.foldr (fn (domain, result) => Sort ("->", [domain, result]))
+      range domains
+
+  fun parse_emitted_sort text =
+    let
+      val tokens = String.tokens Char.isSpace
+        (String.translate (fn #"(" => " ( " | #")" => " ) "
+           | c => str c) text)
+      fun parse ("(" :: head :: rest) =
+          let
+            fun arguments (")" :: rest) args =
+                (List.rev args, rest)
+              | arguments rest args =
+                let val (arg, rest) = parse rest
+                in arguments rest (arg :: args) end
+            val (args, rest) = arguments rest []
+            val sort = if head = "->" then
+                arrow_sort (List.take (args, length args - 1)) (List.last args)
+              else if head = "Set" andalso !(current_set_backend ()) = Z3Set then
+                Sort ("Array",args @ [Sort ("Bool",[])])
+              else Sort (head, args)
+          in (sort, rest) end
+        | parse (atom :: rest) = (Sort (atom, []), rest)
+        | parse [] = raise ERR "parse_emitted_sort" "missing sort"
+    in
+      case parse tokens of
+        (sort, []) => sort
+      | _ => raise ERR "parse_emitted_sort" "malformed sort"
+    end
+
+  fun emitted_sort_text (Sort (name,[])) = name
+    | emitted_sort_text (Sort ("->",[domain,range])) =
+        let
+          fun spine (Sort ("->",[domain,range])) = domain :: spine range
+            | spine range = [range]
+        in
+          "(-> " ^ String.concatWith " "
+            (List.map emitted_sort_text (domain :: spine range)) ^ ")"
+        end
+    | emitted_sort_text (Sort (name,args)) =
+        "(" ^ name ^ " " ^
+        String.concatWith " " (List.map emitted_sort_text args) ^ ")"
+
+  fun cvc5_collections () = !(current_set_backend ()) <> Z3Set
+
+  fun validate_emitted_sort sort =
+    let
+      fun validate (Sort ("Array", [Sort ("Array", _), _])) =
+            raise NestedTranslation (ERR "translate_type"
+              "cvc5 does not support array-valued array indices")
+        | validate (Sort (_, args)) = List.app validate args
+    in if cvc5_collections () then validate sort else () end
+
   fun translate_type regime (tydict, ty) =
     if !(current_native_sequence_emission ()) andalso
        is_native_sequence_type ty then
@@ -4490,6 +4780,13 @@ local
           translate_type regime (tydict, listSyntax.dest_list_type ty)
       in
         (tydict, (decls, "(Seq " ^ element_sort ^ ")"))
+      end
+    else if Option.isSome (seq_reglan_element ty) then
+      let
+        val (tydict, (decls, element_sort)) =
+          translate_type regime (tydict, valOf (seq_reglan_element ty))
+      in
+        (tydict, (decls, "(RegEx (Seq " ^ element_sort ^ "))"))
       end
     else if is_function_type ty then
       (case regime of
@@ -4510,9 +4807,12 @@ local
                translate_type regime (tydict, dom)
              val (tydict, (rngdecls, rngname)) =
                translate_type regime (tydict, rng)
+             val sort = "(Array " ^ domname ^ " " ^ rngname ^ ")"
+             val _ = if cvc5_collections () then
+                 validate_emitted_sort (parse_emitted_sort sort)
+               else ()
            in
-             (tydict, (domdecls @ rngdecls, "(Array " ^ domname ^ " " ^
-               rngname ^ ")"))
+             (tydict, (domdecls @ rngdecls, sort))
            end)
     else
       case first_success (fn (_, f) => f ty)
@@ -4684,19 +4984,22 @@ local
      Encoding observations commit only after the encoder, rewritten operands
      and expression document succeed. input is the original encoder rator
      (possibly a whole literal); arity counts its ORIGINAL operand list. *)
-  type ('term, 'bounds, 'terms, 'key) carrier_term_store_operations = {
-    bound_find : 'bounds * 'term -> string,
-    bound_peek : 'bounds * 'term -> string option,
-    bound_insert : 'bounds * 'term * string -> 'bounds,
-    bound_items : 'bounds -> ('term * string) list,
+  type ('term, 'bounds, 'terms, 'key, 'doc) carrier_term_store_operations = {
+    bound_find : 'bounds * 'term -> string * string,
+    bound_peek : 'bounds * 'term -> (string * string) option,
+    bound_insert : 'bounds * 'term * (string * string) -> 'bounds,
+    bound_items : 'bounds -> ('term * (string * string)) list,
     bound_count : 'bounds -> int,
     ordinary_key : 'term * int -> 'key,
     fallback_key : 'term list * 'term -> 'key,
-    term_find : 'terms * 'key -> string,
-    term_peek : 'terms * 'key -> string option,
-    term_insert : 'terms * 'key * string -> 'terms,
+    term_find : 'terms * 'key -> string * (string list * string),
+    term_peek : 'terms * 'key -> (string * (string list * string)) option,
+    term_insert : 'terms * 'key * (string * (string list * string)) -> 'terms,
     term_count : 'terms -> int,
     record_sorts : 'terms * 'key * (string list * string) -> 'terms,
+    record_array_definition :
+      {name:string, arity:int, binders:string list,
+       sorts:string list * string, body:'doc} -> unit,
     record_encoding : 'terms *
       {input:'term,smt_symbol:string,arity:int} -> 'terms,
     reserve_helper : 'terms * string -> 'terms * bool
@@ -4704,10 +5007,11 @@ local
 
 
   type ('bounds, 'terms, 'key) term_store_operations =
-    (Term.term, 'bounds, 'terms, 'key) carrier_term_store_operations
+    (Term.term, 'bounds, 'terms, 'key, SmtLib_OutputFragments.doc)
+      carrier_term_store_operations
   val legacy_term_store_operations :
-      ((Term.term, string) Redblackmap.dict,
-       (Term.term * int, string) Redblackmap.dict,
+      ((Term.term, string * string) Redblackmap.dict,
+       (Term.term * int, string * (string list * string)) Redblackmap.dict,
        Term.term * int) term_store_operations = {
     bound_find = Redblackmap.find,
     bound_peek = Redblackmap.peek,
@@ -4723,6 +5027,9 @@ local
     term_count = Redblackmap.numItems,
     record_sorts = fn (terms, key, sorts) =>
       (record_emitted_term_sorts key sorts; terms),
+    record_array_definition = fn definition =>
+      generated_array_definitions () :=
+        definition :: !(generated_array_definitions ()),
     record_encoding = fn (terms,_) => terms,
     reserve_helper = fn (terms,name) =>
       if List.exists (fn saved => saved=name) (!(current_bag_helpers ()))
@@ -4774,9 +5081,11 @@ local
     is_raw_number : 'term -> bool,
     set_element_type : 'term -> Type.hol_type,
     bag_element_type : 'term -> Type.hol_type,
+    bag_count_body : 'term -> 'term,
     sequence_element_type : 'term -> Type.hol_type,
     contextual_collection_argument : 'term -> int -> 'term option,
-    has_contextual_collection_argument : 'term -> bool,
+    contextual_collection_result : 'term -> int -> 'term option,
+    contextual_collection_limits : 'term -> (int * int) option,
     is_empty_set : 'term -> bool,
     is_univ_set : 'term -> bool,
     dest_set_card : 'term -> 'term,
@@ -4845,9 +5154,15 @@ local
     is_raw_number = is_marked_raw_number,
     set_element_type = (set_element_type),
     bag_element_type = (bag_element_type),
+    bag_count_body = (fn body =>
+      let val conv = simpLib.SIMP_CONV pureSimps.pure_ss
+        SmtLib_NumericStock.bag_count_rewrites
+      in boolSyntax.rhs (Thm.concl
+        (Conv.QCONV conv (intSyntax.mk_injected body))) end),
     sequence_element_type = (sequence_element_type),
-    contextual_collection_argument = (contextual_collection_argument),
-    has_contextual_collection_argument = (has_contextual_collection_argument),
+    contextual_collection_argument = contextual_signature_argument,
+    contextual_collection_result = contextual_signature_result,
+    contextual_collection_limits = contextual_signature_limits,
     is_empty_set = (pred_setSyntax.is_empty),
     is_univ_set = (pred_setSyntax.is_univ),
     dest_set_card = (pred_setSyntax.dest_card),
@@ -4905,8 +5220,8 @@ local
       (output : 'doc output_operations)
       (seal : 'terms * 'doc -> 'doc)
       (operations : 'term term_translation_operations)
-      (store : ('term, 'bounds, 'terms, 'key) carrier_term_store_operations)
-      translate translate_body regime apply_operator
+      (store : ('term, 'bounds, 'terms, 'key, 'doc) carrier_term_store_operations)
+      normalize_image translate translate_body regime apply_operator
       (acc as (tydict, tmdict), (bounds, tm)) =
   let
     val {text = output_text, concat = output_concat,
@@ -5009,12 +5324,16 @@ local
       expected (fn () => (#set_element_type operations) x)
     fun carrier_bag_element_type x =
       expected (fn () => (#bag_element_type operations) x)
+    fun carrier_bag_count_body x =
+      expected (fn () => (#bag_count_body operations) x)
     fun carrier_sequence_element_type x =
       expected (fn () => (#sequence_element_type operations) x)
     fun carrier_contextual_collection_argument x y =
       expected (fn () => (#contextual_collection_argument operations) x y)
-    fun carrier_has_contextual_collection_argument x =
-      expected (fn () => (#has_contextual_collection_argument operations) x)
+    fun carrier_contextual_collection_result x y =
+      expected (fn () => (#contextual_collection_result operations) x y)
+    fun carrier_contextual_collection_limits x =
+      expected (fn () => (#contextual_collection_limits operations) x)
     fun carrier_is_empty_set x =
       expected (fn () => (#is_empty_set operations) x)
     fun carrier_is_univ_set x =
@@ -5084,9 +5403,54 @@ local
   let
     val {bound_find, bound_peek, bound_insert, bound_items, bound_count,
          ordinary_key, fallback_key, term_find, term_peek, term_insert,
-         term_count, record_sorts, record_encoding, reserve_helper} = store
+         term_count, record_sorts, record_array_definition, record_encoding,
+         reserve_helper} = store
     val bound_find = fn input => expected (fn () => bound_find input)
     val bound_peek = fn input => expected (fn () => bound_peek input)
+    fun contextual_limits head =
+      if regime = HigherOrder Standard27 andalso
+         not (Option.isSome (bound_peek (bounds, head))) then
+        carrier_contextual_collection_limits head
+      else NONE
+    fun contextual_zero_prefix term =
+      regime = HigherOrder Standard27 andalso
+      let val (head, args) = carrier_strip_comb term in
+        case contextual_limits head of
+          SOME (last_argument, last_result) =>
+            let val rank = length args
+            in rank = 0 orelse rank <= last_argument orelse
+               rank < last_result
+            end
+        | NONE => false
+      end
+    fun effective_set term =
+      carrier_is_marked_set_term term andalso not (contextual_zero_prefix term)
+    fun effective_bag term =
+      carrier_is_marked_bag_term term andalso not (contextual_zero_prefix term)
+    val cvc_array_bags = !(current_bag_backend ()) = CVC5ArrayBag
+    fun reject_bag_count backend =
+      let
+        fun reject message = raise (#commit_error operations)
+          ((#syntax_error operations) "translate_term" message)
+      in
+        case backend of
+          CVC5ArrayBag => reject "cvc5 array bag count requires an Int coercion"
+        | CVC5NativeBag =>
+            reject "native cvc5 bag.count requires an Int coercion"
+        | Z3ArrayBag => ()
+      end
+    fun reject_raw_bag_count () =
+      if carrier_is_raw_number tm then
+        reject_bag_count (!(current_bag_backend ()))
+      else ()
+    fun reject_collection_index index =
+      if (!(current_bag_backend ()) <> Z3ArrayBag andalso
+          effective_bag index) orelse
+         (!(current_set_backend ()) <> Z3Set andalso effective_set index) then
+        raise (#commit_error operations)
+          ((#syntax_error operations) "translate_term"
+            "unsupported cvc5 collection-valued index")
+      else ()
     val bound_insert = fn input => expected (fn () => bound_insert input)
     val bound_items = fn input => expected (fn () => bound_items input)
     val bound_count = fn input => expected (fn () => bound_count input)
@@ -5116,31 +5480,164 @@ local
       equality_operands = fn head => fn args =>
         expected (fn () => (#equality_operands dispatch) head args)
     }
-    fun sexpr x [] = output_text x
-      | sexpr x xs =
-          output_concat [output_text ("(" ^ x ^ " "),
-            output_join " " xs, output_text ")"]
+    fun sort_error message = raise (#commit_error operations)
+      ((#syntax_error operations) "translate_term" ("SMT sort mismatch: " ^ message))
+    fun checked_sort text =
+      let val sort = parse_emitted_sort text
+      in validate_emitted_sort sort; sort end
+    fun typed sort document = (document,sort)
+    fun document (doc,_) = doc
+    fun sort_of (_,sort) = sort
+    fun atom sort text = typed (checked_sort sort) (output_text text)
+    val bool_sort = Sort ("Bool",[])
+    val int_sort = Sort ("Int",[])
+    fun require message expected actual =
+      if cvc5_collections () andalso expected <> actual then sort_error message
+      else ()
+    fun match_args expected args =
+      if cvc5_collections () then
+        if length expected = length args then
+          ListPair.appEq (fn (sort,arg) =>
+            require "incompatible application argument sort" sort (sort_of arg))
+            (expected,args)
+        else sort_error "incompatible application arity"
+      else ()
+    fun symbol_sort (domains,range) =
+      arrow_sort (List.map checked_sort domains) (checked_sort range)
+    fun symbol (name,sorts) = typed (symbol_sort sorts) (output_text name)
+    fun raw_sexpr name [] = output_text name
+      | raw_sexpr name args =
+          output_concat [output_text ("(" ^ name ^ " "),
+            output_join " " args, output_text ")"]
+    fun rendered sort name args =
+      typed sort (raw_sexpr name (List.map document args))
+    fun apply_sort sort [] = sort
+      | apply_sort (Sort ("->",[domain,range])) (arg :: args) =
+          (require "incompatible application argument sort" domain (sort_of arg);
+           apply_sort range args)
+      | apply_sort sort _ =
+          if cvc5_collections () then sort_error "application of non-function sort"
+          else sort
+    fun ranked function name args =
+      rendered (apply_sort (sort_of function) args) name args
     fun expression_application function [] = function
       | expression_application function arguments =
-          output_concat [output_text "(", function, output_text " ",
-            output_join " " arguments, output_text ")"]
+          typed (apply_sort (sort_of function) arguments)
+            (output_concat [output_text "(", document function, output_text " ",
+              output_join " " (List.map document arguments), output_text ")"])
+    fun array_parts name value =
+      case sort_of value of
+        Sort ("Array",[domain,range]) => (domain,range)
+      | sort =>
+          if cvc5_collections () then sort_error (name ^ " requires an Array")
+          else (sort,sort)
+    fun collection_element name constructor value =
+      case sort_of value of
+        Sort (head,[element]) => if head = constructor then element
+          else if cvc5_collections () then sort_error (name ^ " has wrong collection sort")
+          else element
+      | Sort ("Array",[domain,_]) =>
+          if cvc5_collections () then sort_error (name ^ " has wrong collection sort")
+          else domain
+      | sort =>
+          if cvc5_collections () then sort_error (name ^ " has wrong collection sort")
+          else sort
+    (* These operators are overloaded by SMT-LIB. Check their actual
+       operands at each occurrence, including generated definitions. *)
+    fun sexpr name args =
+      let
+        fun same first rest =
+          List.app (fn arg => require ("incompatible " ^ name ^ " operands")
+            (sort_of first) (sort_of arg)) rest
+        fun member constructor range element collection =
+          (require "incompatible collection index sort"
+             (collection_element name constructor collection) (sort_of element);
+           range)
+        fun collection constructor first rest =
+          (ignore (collection_element name constructor first);
+           same first rest; sort_of first)
+        val result =
+          case (name,args) of
+            ("ite",[condition,yes,no]) =>
+              (require "non-Boolean ite condition" bool_sort (sort_of condition);
+               same yes [no]; sort_of yes)
+          | ("=" ,first :: rest) => (same first rest; bool_sort)
+          | ("distinct",first :: rest) => (same first rest; bool_sort)
+          | ("select",[array,index]) =>
+              let val (domain,range) = array_parts name array
+              in require "incompatible array index sort" domain (sort_of index);
+                 range end
+          | ("store",[array,index,value]) =>
+              let val (domain,range) = array_parts name array
+              in require "incompatible array index sort" domain (sort_of index);
+                 require "incompatible array value sort" range (sort_of value);
+                 sort_of array end
+          | ("set.member",[element,set]) => member "Set" bool_sort element set
+          | ("bag.member",[element,bag]) => member "Bag" bool_sort element bag
+          | ("bag.count",[element,bag]) => member "Bag" int_sort element bag
+          | ("bag",[element,count]) =>
+              (require "incompatible bag count sort" int_sort (sort_of count);
+               Sort ("Bag",[sort_of element]))
+          | ("set.singleton",[element]) => Sort ("Set",[sort_of element])
+          | ("set.insert",[element,set]) =>
+              member "Set" (sort_of set) element set
+          | ("set.card",[set]) => (ignore (collection "Set" set []); int_sort)
+          | ("bag.card",[bag]) => (ignore (collection "Bag" bag []); int_sort)
+          | ("set.subset",[left,right]) =>
+              (ignore (collection "Set" left [right]); bool_sort)
+          | ("bag.subbag",[left,right]) =>
+              (ignore (collection "Bag" left [right]); bool_sort)
+          | (_,first :: rest) =>
+              if List.exists (fn opn => opn = name)
+                   ["set.union","set.inter","set.minus","set.complement"] then
+                collection "Set" first rest
+              else if List.exists (fn opn => opn = name)
+                   ["bag.union_disjoint","bag.difference_subtract",
+                    "bag.union_max","bag.inter_min"] then
+                collection "Bag" first rest
+              else if List.exists (fn opn => opn = name)
+                  ["not","and","or","=>","xor"] then
+                (match_args (List.map (fn _ => bool_sort) args) args; bool_sort)
+              else if name = "<" orelse name = "<=" then
+                (match_args (List.map (fn _ => int_sort) args) args; bool_sort)
+              else if name = "+" orelse name = "-" then
+                (match_args (List.map (fn _ => int_sort) args) args; int_sort)
+              else if name = "subset" then bool_sort
+              else if List.exists (fn opn => opn = name)
+                  ["union","intersection","setminus","complement"] then sort_of first
+              else sort_error ("missing sort for " ^ name)
+          | _ => sort_error ("missing sort for " ^ name)
+      in rendered result name args end
     fun explicit_apply function argument =
       case regime of
         HigherOrder Standard27 =>
-          sexpr (case apply_operator of
-              ApplyUnderscore => "_"
-            | ApplyAt => "@") [function, argument]
+          rendered (apply_sort (sort_of function) [argument])
+            (case apply_operator of ApplyUnderscore => "_" | ApplyAt => "@")
+            [function, argument]
       | _ => sexpr "select" [function, argument]
-    (* Create a mapping from bound variables to their SMT-LIB names; if a
-       variable is already mapped, return its existing SMT-LIB name. *)
-    fun create_bound_name (bounds, v) =
-      (bounds, bound_find (bounds, v))
+    (* The lexical binding uses the very sort printed in its declaration. *)
+    fun create_bound_name (bounds, (v, sort)) =
+      (let val (name,_) = bound_find (bounds, v)
+       in (bound_insert (bounds,v,(name,sort)),name) end)
       handle Redblackmap.NotFound =>
-        let
-          val name = bv_prefix ^ Int.toString (bound_count bounds)
-        in
-          (bound_insert (bounds, v, name), name)
-        end
+        let val name = bv_prefix ^ Int.toString (bound_count bounds)
+        in (bound_insert (bounds, v, (name,sort)), name) end
+    fun static_result (dict, _) tm =
+      checked_sort (smt_sort_of_type regime dict (carrier_type_of tm))
+      handle Redblackmap.NotFound =>
+        if cvc5_collections () then sort_error "expected sort is undeclared"
+        else raise Redblackmap.NotFound
+    fun check_static_arguments acc terms arguments =
+      if cvc5_collections () then
+        match_args (List.map (static_result acc) terms) arguments
+      else ()
+    fun builtin_expression acc name args =
+      if List.exists (fn opn => opn = name) ["=","ite","distinct"] then
+        sexpr name args
+      else
+        rendered
+          (if carrier_same_const (Lib.fst (carrier_strip_comb tm)) intSyntax.Num_tm
+           then int_sort else static_result acc tm) name args
     fun builtin_symbol (rator, original_rands) =
       let
         val _ = (#guard_builtin native_dispatch) tm rator
@@ -5151,13 +5648,47 @@ local
             translate (a, (bounds, t)))
           (acc, rands)
         val (declss, names) = Lib.split declnames
-        val expression = sexpr name names
+        val _ = if List.exists (fn opn => opn = name) ["=","ite","distinct"]
+                then ()
+                else check_static_arguments acc rands names
+        val expression = builtin_expression acc name names
         val (tydict,terms) = acc
         val terms = record_encoding (terms,
           {input=rator,smt_symbol=name,arity=original_arity})
       in
         ((tydict,terms), (List.concat declss, expression))
       end
+    fun empty_sequence sort =
+      typed sort (output_text ("(as seq.empty " ^ emitted_sort_text sort ^ ")"))
+
+    (* NIL has no element from which to learn a collection encoding. *)
+    fun translate_sequence_pair translate_arg (left, right) =
+      let
+        fun ordinary () = Lib.foldl_map translate_arg (acc, [left, right])
+        fun with_empty (empty, peer, empty_first) =
+          if not (is_native_sequence_type (carrier_type_of empty)) then
+            ordinary ()
+          else let
+            val (acc, peer_output as (_, expression)) =
+              translate_arg (acc, peer)
+            val (acc, empty_output) =
+              case sort_of expression of
+                sort as Sort ("Seq", [_]) => (acc, ([], empty_sequence sort))
+              | _ => translate_arg (acc, empty)
+          in
+            (acc, if empty_first then [empty_output, peer_output]
+                  else [peer_output, empty_output])
+          end
+      in
+        if cvc5_collections () andalso !(current_native_sequence_emission ())
+        then
+          case (carrier_is_nil left, carrier_is_nil right) of
+            (true, false) => with_empty (left, right, true)
+          | (false, true) => with_empty (right, left, false)
+          | _ => ordinary ()
+        else ordinary ()
+      end
+
     (* Equality is a fully ranked Core operator at every HOL instantiation.
        Once its exact head and arity have been admitted, an operand failure
        must escape: falling through would eventually invent a function for
@@ -5173,7 +5704,7 @@ local
                 handle DispatchFailure e =>
                   raise (#commit_error operations) e
               val (acc, declnames) =
-                Lib.foldl_map translate_argument (acc, [left, right])
+                translate_sequence_pair translate_argument (left, right)
               val (declss, names) = Lib.split declnames
             in
               (acc, (List.concat declss, sexpr "=" names))
@@ -5212,8 +5743,11 @@ local
               " " ^ sort ^ ")"
           | CVC5ArraySet => "((as const (Array " ^ element_sort ^
               " Bool)) " ^ value ^ ")"
+        val actual_sort =
+          if !(current_set_backend ()) = CVC5NativeSet then sort
+          else "(Array " ^ element_sort ^ " Bool)"
       in
-        (tydict, (decls, output_text text))
+        (tydict, (decls, atom actual_sort text))
       end
     fun bag_sort tydict bag =
       let
@@ -5247,12 +5781,12 @@ local
        [handle Feedback.HOL_ERR _] fallback from swallowing it silently. *)
     fun emit_binder {head, nest_errors} (acc as (tydict, tmdict)) vars body =
       let
-        val (binder_bounds, smtvars) =
-          Lib.foldl_map create_bound_name (bounds, vars)
         fun variable_type (tydict, var) = bound_variable_sort tydict var
         val (tydict, vardecltys) =
           Lib.foldl_map variable_type (tydict, vars)
         val (vardeclss, vartys) = Lib.split vardecltys
+        val (binder_bounds, smtvars) =
+          Lib.foldl_map create_bound_name (bounds, ListPair.zipEq (vars,vartys))
         val binders = ListPair.mapEq
           (fn (smtvar, ty) => "(" ^ smtvar ^ " " ^ ty ^ ")")
           (smtvars, vartys)
@@ -5262,12 +5796,20 @@ local
           handle DispatchFailure e =>
             if nest_errors then raise (#commit_error operations) e
             else raise DispatchFailure e
+        val sort = if head = "lambda" then
+            if regime = HigherOrder Standard27 then
+              arrow_sort (List.map checked_sort vartys) (sort_of bodyname)
+            else List.foldr (fn (domain, range) => Sort ("Array",[domain,range]))
+              (sort_of bodyname) (List.map checked_sort vartys)
+          else (require "non-Boolean quantifier body" bool_sort (sort_of bodyname);
+                bool_sort)
+        val _ = validate_emitted_sort sort
       in
         (acc, (List.concat vardeclss @ bodydecls,
-          output_concat
+          typed sort (output_concat
             [output_text ("(" ^ head ^ " (" ^
                String.concatWith " " binders ^ ") "),
-             bodyname, output_text ")"]))
+             document bodyname, output_text ")"])))
       end
     fun fallback_dependencies expression =
       let
@@ -5277,8 +5819,17 @@ local
           (fn (var, _) => List.exists (carrier_aconv var) free_vars)
           (bound_items bounds)
       end
-    fun fallback_application name dependencies =
-      sexpr name (List.map (output_text o Lib.snd) dependencies)
+    (* Captured values may contain signed bag arrays inside sequences. *)
+    fun contains_count_array (Sort ("Array", [_, Sort ("Int", [])])) = true
+      | contains_count_array (Sort (_, args)) =
+          List.exists contains_count_array args
+    fun signed_bag_dependency (var, (_, sort)) =
+      carrier_is_marked_bag_term var orelse
+      (type_contains bagSyntax.is_bag_ty (carrier_type_of var) andalso
+       contains_count_array (checked_sort sort))
+    fun fallback_application (name,sorts) dependencies =
+      ranked (symbol (name,sorts)) name
+        (List.map (fn (_, (name,sort)) => atom sort name) dependencies)
     (* [definition] gives the defining body for a binder; with NONE the
        symbol stays uninterpreted. *)
     fun fallback_array_definition prefix range_sort element_type
@@ -5298,19 +5849,13 @@ local
               metadata_translate_type regime (Lib.fst acc, element_type)
             val tmdict = Lib.snd acc
             val name = prefix ^ Int.toString (term_count tmdict)
-            val tmdict = term_insert (tmdict, cache_key, name)
             val binder = prefix ^ "_x" ^
-              Int.toString (term_count tmdict)
+              Int.toString (term_count tmdict + 1)
             val (tydict, dependency_declsorts) =
               Lib.foldl_map
-                (fn (dict, (var, dependency_name)) =>
-                  let
-                    val (dict, (decls, sort)) =
-                      bound_variable_sort dict var
-                  in
-                    (dict, ((decls, "(" ^ dependency_name ^ " " ^
-                      sort ^ ")"), sort))
-                  end)
+                (fn (dict, (_, (dependency_name,sort))) =>
+                  (dict, (([], "(" ^ dependency_name ^ " " ^
+                    sort ^ ")"), sort)))
                 (tydict, dependencies)
             val (dependency_data, dependency_sorts) =
               Lib.split dependency_declsorts
@@ -5318,8 +5863,10 @@ local
               Lib.split dependency_data
             val array_sort = "(Array " ^ element_sort ^ " " ^
               range_sort ^ ")"
-            val tmdict = record_sorts
-              (tmdict, cache_key, (dependency_sorts, array_sort))
+            val _ = checked_sort array_sort
+            val sorts = (dependency_sorts, array_sort)
+            val tmdict = term_insert (tmdict, cache_key, (name,sorts))
+            val tmdict = record_sorts (tmdict, cache_key, sorts)
             val declaration =
               if List.null dependency_sorts then
                 "(declare-const " ^ name ^ " " ^ array_sort ^ ")\n"
@@ -5327,21 +5874,38 @@ local
                 "(declare-fun " ^ name ^ " (" ^
                 String.concatWith " " dependency_sorts ^ ") " ^
                 array_sort ^ ")\n"
-            val application = fallback_application name dependencies
+            val application = fallback_application (name,sorts) dependencies
             val quantified_decls = dependency_decls @
               ["(" ^ binder ^ " " ^ element_sort ^ ")"]
             val definitions =
               case definition of
                 NONE => []
               | SOME body =>
-                  [output_concat
-                    [output_text "(assert ",
-                     output_generated_forall quantified_decls
-                       (seal (tmdict, output_concat
-                         [output_text "(= (select ", application,
-                          output_text (" " ^ binder ^ ") "),
-                          body (output_text binder), output_text ")"])),
-                     output_text ")\n"]]
+                  let
+                    val rhs = body (atom element_sort binder)
+                    val _ = require "incompatible array definition sort"
+                      (checked_sort range_sort) (sort_of rhs)
+                    (* Dependencies may contain signed Int arrays. Derive
+                       the replay lambda from the same RHS. *)
+                    val _ = if !(current_bag_backend ()) = CVC5ArrayBag andalso
+                               List.exists signed_bag_dependency dependencies
+                    then
+                        record_array_definition
+                          {name=name, arity=List.length dependencies,
+                           binders=quantified_decls,
+                           sorts=(dependency_sorts, array_sort),
+                           body=seal (tmdict, document rhs)}
+                      else ()
+                  in
+                    [output_concat
+                      [output_text "(assert ",
+                       output_generated_forall quantified_decls
+                         (seal (tmdict, output_concat
+                           [output_text "(= (select ", document application,
+                            output_text (" " ^ binder ^ ") "),
+                            document rhs, output_text ")"])),
+                       output_text ")\n"]]
+                  end
           in
             ((tydict, tmdict),
              (typedecls @ List.concat dependency_typedecls @
@@ -5368,6 +5932,13 @@ local
             (acc, (List.concat declss, names))
           end
         fun translate_args args = translate_args_from acc args
+        fun translate_concat [left, right] =
+              let
+                val (acc, operands) = translate_sequence_pair
+                  (fn (a, arg) => translate (a, (bounds, arg))) (left, right)
+                val (decls, names) = Lib.split operands
+              in (acc, (List.concat decls, names)) end
+          | translate_concat args = translate_args args
         (* A function-valued fold callback must keep its own binders
            separate from the accumulator it returns, so the two callback
            arguments cannot be left to the single-binder lowering.  Unlike
@@ -5381,9 +5952,136 @@ local
                 [element, accumulator] (carrier_list_mk_abs (rest, body))
           | _ =>
               translate (acc, (bounds, function))
+        fun shared_sequence name names =
+          case names of
+            first :: _ =>
+              let
+                val element = collection_element name "Seq" first
+                val seq = sort_of first
+                fun emit domains range =
+                  (match_args domains names; rendered range name names)
+              in
+                case name of
+                  "seq.++" => emit [seq,seq] seq
+                | "seq.len" => emit [seq] int_sort
+                | "seq.rev" => emit [seq] seq
+                | "seq.prefixof" => emit [seq,seq] bool_sort
+                | "seq.suffixof" => emit [seq,seq] bool_sort
+                | "seq.contains" => emit [seq,seq] bool_sort
+                | "seq.nth" => emit [seq,int_sort] element
+                | "seq.at" => emit [seq,int_sort] seq
+                | "seq.extract" => emit [seq,int_sort,int_sort] seq
+                | "seq.indexof" => emit [seq,seq,int_sort] int_sort
+                | "seq.replace" => emit [seq,seq,seq] seq
+                | "seq.replace_all" => emit [seq,seq,seq] seq
+                | "seq.update" => emit [seq,int_sort,seq] seq
+                | _ => sort_error ("unsupported sequence operator " ^ name)
+              end
+          | [] => sort_error "missing sequence operand"
+        (* Z3 sequence operators can return sorts (such as the Unicode
+           element of String) which have no standalone HOL type declaration. *)
+        fun z3_sequence name names =
+          let
+            fun result sort = rendered sort name names
+            fun callback_range (Sort ("Array",[_,range])) = range
+              | callback_range (Sort ("->",[_,range])) = range
+              | callback_range sort = sort
+          in
+            case (name,names) of
+              ("seq.nth",first :: _) =>
+                if sort_of first = Sort ("String",[]) then
+                  result (Sort ("Unicode",[]))
+                else shared_sequence name names
+            | ("seq.map",function :: _) =>
+                result (Sort ("Seq",[callback_range (sort_of function)]))
+            | ("seq.mapi",function :: _) =>
+                result (Sort ("Seq",[callback_range (callback_range
+                  (sort_of function))]))
+            | ("seq.foldl",_ :: initial :: _) => result (sort_of initial)
+            | ("seq.foldli",_ :: _ :: initial :: _) => result (sort_of initial)
+            | ("seq.last_indexof",_) => result int_sort
+            | ("seq.to.re",first :: _) => result (Sort ("RegEx",[sort_of first]))
+            | ("seq.in.re",_) => result bool_sort
+            | ("str.replace_all",first :: _) => result (sort_of first)
+            | ("str.replace_re",first :: _) => result (sort_of first)
+            | ("str.replace_re_all",first :: _) => result (sort_of first)
+            | _ => shared_sequence name names
+          end
         fun emit name args =
-          let val (acc, (decls, names)) = translate_args args
-          in (acc, (decls, sexpr name names)) end
+          let
+            val (acc, (decls, names)) =
+              if name = "seq.++" then translate_concat args
+              else translate_args args
+            val result = if cvc5_collections () then
+                shared_sequence name names
+              else z3_sequence name names
+          in (acc, (decls, result)) end
+        fun emit_nth args =
+          (case args of
+             [sequence, index] => emit "seq.nth" [sequence, index]
+           | sequence :: index :: rest =>
+               let
+                 val (acc, (decls, prefix)) = emit "seq.nth" [sequence, index]
+                 val element_type = carrier_sequence_element_type sequence
+                 fun apply (argument, (acc, decls, function, function_type)) =
+                   let
+                     val (_, result_type) = metadata_dom_rng function_type
+                     val (acc, (arg_decls, arg)) =
+                       translate (acc, (bounds, argument))
+                     val applied =
+                       case sort_of function of
+                         Sort ("Array", [domain, range]) =>
+                           (reject_collection_index argument;
+                            if domain <> sort_of arg then
+                              sort_error "incompatible array index sort"
+                            else ();
+                            if cvc_array_bags andalso range = int_sort andalso
+                               Type.compare (result_type, numSyntax.num) = EQUAL
+                            then reject_bag_count CVC5ArrayBag else ();
+                            rendered range "select" [function, arg])
+                       | Sort ("->", _) =>
+                           if regime = HigherOrder Standard27 then
+                             explicit_apply function arg
+                           else sort_error "application of non-function sort"
+                       | _ => sort_error "application of non-function sort"
+                   in (acc, arg_decls :: decls, applied, result_type) end
+                 val (acc, decls, result, _) =
+                   List.foldl apply (acc, [decls], prefix, element_type) rest
+               in (acc, (List.concat (List.rev decls), result)) end
+           | _ => sort_error "incompatible application arity")
+          handle DispatchFailure e => raise (#commit_error operations) e
+        (* Z3's indexed operators expect a multi-domain array. HOL callbacks
+           can be curried values, so eta-expand whichever arguments do not
+           already have an explicit binder. *)
+        fun emit_indexed name arity args =
+          case args of
+            function :: rest =>
+              let
+                fun collect 0 vars body = (List.rev vars, body)
+                  | collect n vars body =
+                      (case carrier_strip_abs body of
+                         (v :: vs, body) =>
+                           collect (n - 1) (v :: vars)
+                             (carrier_list_mk_abs (vs, body))
+                       | _ =>
+                           let
+                             val v = carrier_genvar
+                               (#1 (metadata_dom_rng (carrier_type_of body)))
+                           in collect (n - 1) (v :: vars)
+                             (carrier_list_mk_comb (body, [v])) end)
+                val (vars, body) = collect arity [] function
+                val (acc, (function_decls, function_name)) =
+                  emit_binder {head = "lambda", nest_errors = false} acc
+                    vars body
+                val (acc, (rest_decls, rest_names)) =
+                  translate_args_from acc rest
+              in
+                (acc, (function_decls @ rest_decls,
+                  (if cvc5_collections () then
+                    rendered (static_result acc tm) name (function_name :: rest_names)
+                  else z3_sequence name (function_name :: rest_names))))
+              end
+          | [] => raise ERR "native_sequence_builtin" "missing callback"
         fun emit_foldl args =
           case args of
             function :: rest =>
@@ -5392,9 +6090,12 @@ local
                   translate_fold_function function
                 val (acc, (rest_decls, rest_names)) =
                   translate_args_from acc rest
+                val _ = check_static_arguments acc args (function_name :: rest_names)
               in
                 (acc, (function_decls @ rest_decls,
-                  sexpr "seq.foldl" (function_name :: rest_names)))
+                  (if cvc5_collections () then
+                    rendered (static_result acc tm) "seq.foldl" (function_name :: rest_names)
+                  else z3_sequence "seq.foldl" (function_name :: rest_names))))
               end
           | [] => raise ERR "native_sequence_builtin" "wrong FOLDL arity"
         fun emit_extract (sequence, index, size) =
@@ -5426,10 +6127,9 @@ local
                  val (tydict, (decls, element_sort)) =
                    metadata_translate_type regime
                      (Lib.fst acc, carrier_sequence_element_type tm)
+                 val sort = checked_sort ("(Seq " ^ element_sort ^ ")")
                in
-                 ((tydict, Lib.snd acc), (decls,
-                   output_text
-                     ("(as seq.empty (Seq " ^ element_sort ^ "))")))
+                 ((tydict, Lib.snd acc), (decls, empty_sequence sort))
                end
              else if carrier_same_const rator seq_append_tm then emit
                "seq.++" rands
@@ -5438,15 +6138,24 @@ local
              else if carrier_same_const rator seq_cons_tm then
                (case rands of
                   [element, tail] =>
-                    let val (acc, (decls, names)) = translate_args rands in
-                      case names of [element_name, tail_name] =>
-                        if carrier_is_nil tail then
-                          (acc, (decls, sexpr "seq.unit" [element_name]))
-                        else
-                          (acc, (decls, sexpr "seq.++"
-                            [sexpr "seq.unit" [element_name], tail_name]))
-                    | _ => raise ERR "native_sequence_builtin"
-                        "wrong cons arity"
+                    let
+                      val (acc, (decls, element_name)) =
+                        translate (acc, (bounds, element))
+                      val seq = Sort ("Seq",[sort_of element_name])
+                      val unit = rendered seq "seq.unit" [element_name]
+                    in
+                      if carrier_is_nil tail andalso cvc5_collections () then
+                        (acc, (decls, unit))
+                      else
+                        let
+                          val (acc, (tail_decls, tail_name)) =
+                            translate (acc, (bounds, tail))
+                          val _ = require "incompatible seq.cons tail sort"
+                            seq (sort_of tail_name)
+                          val result = if carrier_is_nil tail then unit
+                            else rendered (sort_of tail_name) "seq.++"
+                              [unit, tail_name]
+                        in (acc, (decls @ tail_decls, result)) end
                     end
                 | _ => raise ERR "native_sequence_builtin" "wrong cons arity")
              else if carrier_same_const rator seq_reverse_tm then emit
@@ -5471,10 +6180,14 @@ local
                rands
              else if carrier_same_const rator seq_foldl_tm then emit_foldl
                rands
+             else if carrier_same_const rator smt_seq_mapi_tm then
+               emit_indexed "seq.mapi" 2 rands
+             else if carrier_same_const rator smt_seq_foldli_tm then
+               emit_indexed "seq.foldli" 3 rands
              else if carrier_same_const rator seq_contains_tm then
                emit "seq.contains" rands
-             else if carrier_same_const rator smt_seq_nth_tm then emit
-               "seq.nth" rands
+             else if carrier_same_const rator smt_seq_nth_tm then emit_nth
+               rands
              else if carrier_same_const rator smt_seq_extract_tm then
                emit "seq.extract" rands
              else if carrier_same_const rator smt_seq_at_tm then emit
@@ -5487,8 +6200,11 @@ local
                emit "seq.replace_all" rands
              else if carrier_same_const rator smt_seq_update_tm then
                emit "seq.update" rands
-             else raise ERR "native_sequence_builtin"
-               "unsupported native sequence term")))
+             else case List.find (carrier_same_const rator o #1)
+                         z3_sequence_operators of
+               SOME (_, name) => emit name rands
+             | NONE => raise ERR "native_sequence_builtin"
+                 "unsupported native sequence term")))
       end
     fun native_set_builtin (rator, rands) =
       if carrier_same_const rator intSyntax.int_injection orelse
@@ -5509,6 +6225,16 @@ local
          | _ => raise ERR "native_set_builtin" "wrong card arity")
       else
       let
+        val _ =
+          case rands of
+            [first, second] =>
+              if carrier_same_const rator pred_setSyntax.in_tm orelse
+                 carrier_same_const rator pred_setSyntax.insert_tm then
+                reject_collection_index first
+              else if carrier_same_const rator pred_setSyntax.delete_tm then
+                reject_collection_index second
+              else ()
+          | _ => ()
         val (acc, declnames) = Lib.foldl_map
           (fn (a, t) => translate (a, (bounds, t)))
           (acc, rands)
@@ -5556,13 +6282,12 @@ local
                  val text =
                    case !(current_set_backend ()) of
                      Z3Set => sexpr "store" [set_name, element_name,
-                       output_text "true"]
+                       atom "Bool" "true"]
                    | CVC5NativeSet =>
                        if singleton then sexpr "set.singleton" [element_name]
                        else sexpr "set.insert" [element_name, set_name]
                    | CVC5ArraySet =>
-                       sexpr "store" [set_name, element_name, output_text
-                         "true"]
+                       sexpr "store" [set_name, element_name, atom "Bool" "true"]
                in (acc, (decls, text)) end
            | _ => raise ERR "native_set_builtin" "wrong insert arity")
         else if carrier_same_const rator pred_setSyntax.delete_tm then
@@ -5570,8 +6295,7 @@ local
              (case !(current_set_backend ()) of
                 CVC5NativeSet => (acc, (decls,
                   sexpr "set.minus" [set, sexpr "set.singleton" [element]]))
-              | _ => (acc, (decls, sexpr "store" [set, element, output_text
-                "false"])))
+              | _ => (acc, (decls, sexpr "store" [set, element, atom "Bool" "false"])))
            | _ => raise ERR "native_set_builtin" "wrong delete arity")
         else if carrier_same_const rator pred_setSyntax.union_tm then
           binary "union" "set.union"
@@ -5609,12 +6333,11 @@ local
                       (term_count tmdict)
                   in
                     ((tydict, tmdict), (decls @ typedecls,
-                      output_generated_forall
+                      let val x = atom element_sort binder
+                      in typed bool_sort (output_generated_forall
                         ["(" ^ binder ^ " " ^ element_sort ^ ")"]
-                        (output_concat
-                          [output_text "(=> (select ", left,
-                           output_text (" " ^ binder ^ ") (select "), right,
-                           output_text (" " ^ binder ^ "))")])))
+                        (document (sexpr "=>" [sexpr "select" [left,x],
+                          sexpr "select" [right,x]]))) end))
                   end)
            | _ => raise ERR "native_set_builtin" "wrong subset arity")
         else if carrier_is_empty_set tm then
@@ -5637,18 +6360,24 @@ local
           case !(current_bag_backend ()) of
             CVC5NativeBag => "(as bag.empty (Bag " ^ element_sort ^ "))"
           | _ => "((as const (Array " ^ element_sort ^ " Int)) 0)"
+        val sort = if !(current_bag_backend ()) = CVC5NativeBag then
+            "(Bag " ^ element_sort ^ ")"
+          else "(Array " ^ element_sort ^ " Int)"
       in
-        (tydict, (decls, output_text text))
+        (tydict, (decls, atom sort text))
       end
     fun translate_parsed_bag_literal acc =
       let
         val (element, count) = carrier_dest_parsed_bag_literal tm
+        val _ = reject_collection_index element
         val (acc, (element_decls, element_name)) =
           translate (acc, (bounds, element))
         val (acc, (count_decls, count_name)) =
           translate (acc, (bounds, count))
         val (tydict, (type_decls, element_sort)) =
           metadata_translate_type regime (Lib.fst acc, carrier_type_of element)
+        val _ = require "incompatible bag literal element sort"
+          (checked_sort element_sort) (sort_of element_name)
         val text =
           case !(current_bag_backend ()) of
             CVC5NativeBag => sexpr "bag" [element_name, count_name]
@@ -5656,12 +6385,12 @@ local
               let
                 val array_count =
                   sexpr "ite"
-                    [sexpr "<=" [output_text "0", count_name],
-                     count_name, output_text "0"]
+                    [sexpr "<=" [atom "Int" "0", count_name],
+                     count_name, atom "Int" "0"]
               in
                 sexpr "store"
-                  [output_text ("((as const (Array " ^ element_sort ^
-                    " Int)) 0)"),
+                  [atom ("(Array " ^ element_sort ^ " Int)")
+                    ("((as const (Array " ^ element_sort ^ " Int)) 0)"),
                    element_name, array_count]
               end
       in
@@ -5677,6 +6406,24 @@ local
     val native_bag_count_application =
       fn head => fn args => expected (fn () =>
         (#bag_count_application recognizers) head args)
+    fun bag_count_expression bag element =
+      let
+        val count = case !(current_bag_backend ()) of
+            CVC5NativeBag => sexpr "bag.count" [element,bag]
+          | _ => sexpr "select" [bag,element]
+        val _ = require "incompatible bag count sort" int_sort (sort_of count)
+      in count end
+    fun emit_bag_count (bag,element) =
+      let
+        val _ = reject_collection_index element
+        val (acc, (bag_decls, bag_name)) =
+          translate (acc, (bounds, bag))
+        val (acc, (element_decls, element_name)) =
+          translate (acc, (bounds, element))
+      in
+        (acc, (bag_decls @ element_decls,
+          bag_count_expression bag_name element_name))
+      end
     fun native_bag_builtin (rator, rands) =
       if carrier_same_const rator intSyntax.int_injection orelse
          carrier_same_const rator int_of_num_tm then
@@ -5684,21 +6431,7 @@ local
            (case native_bag_count_application
                (Lib.fst (carrier_strip_comb card))
                (Lib.snd (carrier_strip_comb card)) of
-              SOME (bag, element) =>
-                let
-                  val (acc, (bag_decls, bag_name)) =
-                    translate (acc, (bounds, bag))
-                  val (acc, (element_decls, element_name)) =
-                    translate
-                      (acc, (bounds, element))
-                  val count =
-                    case !(current_bag_backend ()) of
-                      CVC5NativeBag =>
-                        sexpr "bag.count" [element_name, bag_name]
-                    | _ => sexpr "select" [bag_name, element_name]
-                in
-                  (acc, (bag_decls @ element_decls, count))
-                end
+              SOME operands => emit_bag_count operands
             | NONE =>
                 let
                   val bag = carrier_dest_bag_card card
@@ -5729,6 +6462,14 @@ local
          | _ => raise ERR "native_bag_builtin" "wrong card arity")
       else
       let
+        val _ =
+          case rands of
+            [element, _] =>
+              if carrier_same_const rator bag_in_tm orelse
+                 carrier_same_const rator bagSyntax.BAG_INSERT_tm then
+                reject_collection_index element
+              else ()
+          | _ => ()
         fun translate_bag_arg (a, t) =
           translate (a, (bounds, t))
         val (acc, declnames) = Lib.foldl_map translate_bag_arg (acc, rands)
@@ -5746,9 +6487,9 @@ local
              | Z3ArrayBag =>
                  let val (terms,map_decls,map_name) = z3 (Lib.snd acc) in
                    ((Lib.fst acc,terms), (decls @ map_decls,
-                     output_concat
-                       [output_text ("((_ map " ^ map_name ^ ") "), left,
-                        output_text " ", right, output_text ")"]))
+                     typed (sort_of left) (output_concat
+                       [output_text ("((_ map " ^ map_name ^ ") "), document left,
+                        output_text " ", document right, output_text ")"])))
                  end
              | CVC5ArrayBag => fallback fallback_body)
           | _ => raise ERR "native_bag_builtin" "wrong binary bag arity"
@@ -5758,7 +6499,7 @@ local
              (acc, (decls,
                case !(current_bag_backend ()) of
                  CVC5NativeBag => sexpr "bag.member" [element, bag]
-               | _ => sexpr "<" [output_text "0", sexpr "select" [bag,
+               | _ => sexpr "<" [atom "Int" "0", sexpr "select" [bag,
                  element]]))
            | _ => raise ERR "native_bag_builtin" "wrong membership arity")
         else if carrier_same_const rator bagSyntax.BAG_INSERT_tm then
@@ -5766,10 +6507,9 @@ local
              (acc, (decls,
                case !(current_bag_backend ()) of
                  CVC5NativeBag => sexpr "bag.union_disjoint"
-                   [sexpr "bag" [element, output_text "1"], bag]
+                   [sexpr "bag" [element, atom "Int" "1"], bag]
                | _ => sexpr "store" [bag, element,
-                   sexpr "+" [sexpr "select" [bag, element], output_text
-                     "1"]]))
+                   sexpr "+" [sexpr "select" [bag, element], atom "Int" "1"]]))
            | _ => raise ERR "native_bag_builtin" "wrong insert arity")
         else if carrier_same_const rator bagSyntax.BAG_UNION_tm then
           binary "bag.union_disjoint"
@@ -5787,7 +6527,7 @@ local
               in (terms,declarations,"holsmt_bag_nat_sub") end)
             (fn x => fn [left, right] =>
               sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
-                sexpr "select" [right, x]], output_text "0",
+                sexpr "select" [right, x]], atom "Int" "0",
                 sexpr "-" [sexpr "select" [left, x],
                   sexpr "select" [right, x]]]
               | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
@@ -5829,12 +6569,11 @@ local
                       (term_count (Lib.snd acc))
                   in
                     ((tydict, Lib.snd acc), (decls @ typedecls,
-                      output_generated_forall
+                      let val x = atom element_sort binder
+                      in typed bool_sort (output_generated_forall
                         ["(" ^ binder ^ " " ^ element_sort ^ ")"]
-                        (output_concat
-                          [output_text "(<= (select ", left,
-                           output_text (" " ^ binder ^ ") (select "), right,
-                           output_text (" " ^ binder ^ "))")])))
+                        (document (sexpr "<=" [sexpr "select" [left,x],
+                          sexpr "select" [right,x]]))) end))
                   end)
            | _ => raise ERR "native_bag_builtin" "wrong subbag arity")
         else if carrier_is_empty_bag tm then
@@ -5851,20 +6590,22 @@ local
     fun mentions_bound_variable t =
       List.exists (fn v => Option.isSome (bound_peek (bounds, v)))
         (carrier_free_vars t)
-    fun translate_injected_string acc =
-      case term_peek (tmdict, (ordinary_key (tm, 0))) of
-        SOME name => (acc, ([], output_text name))
+    fun translate_injected_string acc image =
+      case term_peek (tmdict, (ordinary_key (image, 0))) of
+        SOME declaration => (acc, ([], symbol declaration))
       | NONE =>
         let
           val name = tm_prefix ^ Int.toString (term_count tmdict)
-          val tmdict = term_insert (tmdict, (ordinary_key (tm, 0)), name)
+          val tmdict = term_insert (tmdict, (ordinary_key (image, 0)),
+            (name,([],"String")))
           val declaration = output_term_declaration regime name [] "String"
         in
-          ((tydict, tmdict), ([declaration], output_text name))
+          ((tydict, tmdict), ([declaration], atom "String" name))
         end
     fun translate_injected_float acc =
       let
-        val float = carrier_dest_injected_float tm
+        val image = normalize_image tm
+        val float = carrier_dest_injected_float image
         val sort = metadata_smtfp_sort (carrier_type_of tm)
       in
         case bound_peek (bounds, float) of
@@ -5873,28 +6614,25 @@ local
               "injected float binder was not transferred"
         | NONE =>
           let
-            val depends_on_bound =
-              List.exists
-                (fn v => Option.isSome (bound_peek (bounds, v)))
-                (carrier_free_vars float)
             val _ =
-              if depends_on_bound then
+              if mentions_bound_variable float then
                 raise ERR "translate_injected_float"
                   "non-atomic injected term depends on a bound variable"
               else
                 ()
           in
-            case term_peek (tmdict, (ordinary_key (tm, 0))) of
-              SOME name => (acc, ([], output_text name))
+            case term_peek (tmdict, (ordinary_key (image, 0))) of
+              SOME declaration => (acc, ([], symbol declaration))
             | NONE =>
               let
                 val name =
                   tm_prefix ^ Int.toString (term_count tmdict)
-                val tmdict = term_insert (tmdict, (ordinary_key (tm, 0)), name)
+                val tmdict = term_insert (tmdict, (ordinary_key (image, 0)),
+                  (name,([],sort)))
                 val declaration =
                   output_term_declaration regime name [] sort
               in
-                ((tydict, tmdict), ([declaration], output_text name))
+                ((tydict, tmdict), ([declaration], atom sort name))
               end
           end
       end
@@ -5907,7 +6645,7 @@ local
           (acc, rands)
         val (declss, names) = Lib.split declnames
       in
-        (acc, (List.concat declss, sexpr name names))
+        (acc, (List.concat declss, builtin_expression acc name names))
       end
     fun translate_lambda acc =
       let val (v, body) = carrier_dest_abs tm in
@@ -5927,27 +6665,45 @@ local
         array_collection tm andalso carrier_is_const rator andalso
         List.length rands < carrier_declared_const_arity rator
       end
-    (* A constant body is a const array; any other body is left
-       uninterpreted, keyed by the abstraction, so equal abstractions get
-       one symbol. *)
+    (* A constant body is a const array; any other body defines a named
+       array, keyed by the abstraction, so equal abstractions get one
+       symbol. *)
     fun translate_array_abstraction acc =
       let
-        val body = Lib.snd (carrier_dest_abs tm)
+        val (v, body) = carrier_dest_abs tm
         fun constant (tydict, result) = ((tydict, Lib.snd acc), result)
         val is_set = carrier_is_marked_set_term tm
+        fun defined prefix range element_type =
+          let
+            val (tydict, (vardecls, varsort)) =
+              metadata_translate_type regime (Lib.fst acc, element_type)
+            val (body_bounds, smtvar) = create_bound_name (bounds, (v,varsort))
+            val acc = (tydict, Lib.snd acc)
+            val body = if is_set then body else carrier_bag_count_body body
+            val (acc, (body_decls, body_name)) =
+              translate_body (acc, (body_bounds, body))
+            fun definition binder =
+              (require "incompatible array binder sort" (checked_sort varsort)
+                 (sort_of binder);
+               typed (sort_of body_name) (output_concat
+                 [output_text ("(let ((" ^ smtvar ^ " "), document binder,
+                  output_text ")) ", document body_name, output_text ")"]))
+            val (acc, (decls, name)) = fallback_array_definition prefix
+              range element_type acc tm (SOME definition)
+          in
+            (acc, (vardecls @ body_decls @ decls, name))
+          end
       in
         if is_set andalso carrier_same_const body boolSyntax.F then
           constant (set_constant (Lib.fst acc) tm "false")
         else if is_set andalso carrier_same_const body boolSyntax.T then
           constant (set_constant (Lib.fst acc) tm "true")
         else if is_set then
-          fallback_array_definition "set" "Bool"
-            (carrier_set_element_type tm) acc tm NONE
+          defined "set" "Bool" (carrier_set_element_type tm)
         else if carrier_same_const body numSyntax.zero_tm then
           constant (bag_constant (Lib.fst acc) tm)
         else
-          fallback_array_definition "bag" "Int"
-            (carrier_bag_element_type tm) acc tm NONE
+          defined "bag" "Int" (carrier_bag_element_type tm)
       end
     fun eta_expand_ranked_constant acc applied rator rank rands_count =
       let
@@ -5983,8 +6739,6 @@ local
     fun translate_constructor_application acc rator rands =
       let
         val _ = carrier_is_constructor rator
-        val _ = not (List.exists array_collection rands) orelse
-          raise ERR "translate_term" "Array-valued constructor argument"
         val (doms, data_ty) = metadata_strip_fun (carrier_type_of rator)
         val _ = not (metadata_datatype_excluded data_ty) orelse
           raise ERR "translate_term" "excluded datatype constructor"
@@ -5992,9 +6746,10 @@ local
         val _ =
           if List.length rands = arity then ()
           else raise ERR "translate_term" "partial constructor application"
-        val (((tydict, tmdict), typedecls), _) = ensure_type (acc, data_ty)
+        val (((tydict, tmdict), typedecls), result_sort) = ensure_type (acc, data_ty)
         val (_, cname, _) = constructor_info_for tydict data_ty rator
-        val tmdict = term_insert (tmdict, (ordinary_key (rator, arity)), cname)
+        val sorts = (List.map (smt_sort_of_type regime tydict) doms,result_sort)
+        val tmdict = term_insert (tmdict, (ordinary_key (rator, arity)), (cname,sorts))
         val acc = (tydict, tmdict)
         val (acc, declnames) = Lib.foldl_map
           (fn (a, t) =>
@@ -6002,7 +6757,7 @@ local
           (acc, rands)
         val (declss, names) = Lib.split declnames
       in
-        (acc, (typedecls @ List.concat declss, sexpr cname names))
+        (acc, (typedecls @ List.concat declss, ranked (symbol (cname,sorts)) cname names))
       end
     fun translate_selector_case acc =
       let
@@ -6015,19 +6770,20 @@ local
           ensure_type (acc, data_ty)
         val type_name = Redblackmap.find (tydict, data_ty)
         val infos = metadata_constructor_infos data_ty type_name
-        val selector_name =
+        val (selector_name,field_type) =
           case List.find
               (fn (constructor', _, _) =>
                 Term.same_const constructor constructor') infos of
             SOME (_, _, selectors) =>
-              Lib.fst (List.nth (selectors, selector_index))
+              List.nth (selectors, selector_index)
           | NONE => raise ERR "translate_term" "selector constructor missing"
         val (tydict,(sortdecls,result_sort)) =
           if array_collection tm then
             if carrier_is_marked_set_term tm then selected_set_sort tydict tm
             else selected_bag_sort tydict tm
-          else (tydict,([],""))
-        val (tmdict,selector_decls,selector_name) =
+          else (tydict,([],smt_sort_of_type regime tydict field_type))
+        val signature_sorts = ([type_name],result_sort)
+        val (tmdict,selector_decls,selector) =
           if array_collection tm then
             let
               val variable = carrier_genvar data_ty
@@ -6036,22 +6792,22 @@ local
                   selector_index variable)
               val key = ordinary_key (selector,1)
             in case term_peek (tmdict,key) of
-              SOME name => (tmdict,[],name)
+              SOME declaration => (tmdict,[],declaration)
             | NONE =>
                 let val name = tm_prefix ^ Int.toString (term_count tmdict)
-                    val tmdict = record_sorts
-                      (tmdict,key,([type_name],result_sort))
-                in (term_insert (tmdict,key,name),
+                    val declaration = (name,signature_sorts)
+                    val tmdict = record_sorts (tmdict,key,signature_sorts)
+                in (term_insert (tmdict,key,declaration),
                     [output_term_declaration regime name [type_name]
-                      result_sort],name) end
+                      result_sort],declaration) end
             end
-          else (tmdict,[],selector_name)
+          else (tmdict,[],(selector_name,signature_sorts))
         val acc = (tydict, tmdict)
         val (acc, (elemdecls, elemname)) =
           translate (acc, (bounds, scrutinee))
       in
         (acc, (typedecls @ sortdecls @ selector_decls @ elemdecls,
-          sexpr selector_name [elemname]))
+          ranked (symbol selector) (#1 selector) [elemname]))
       end
     fun translate_tester_case acc =
       let
@@ -6074,7 +6830,8 @@ local
           translate (acc, (bounds, scrutinee))
       in
         (acc, (typedecls @ elemdecls,
-          sexpr ("(_ is " ^ constructor_name ^ ")") [elemname]))
+          ranked (symbol (constructor_name,([type_name],"Bool")))
+            ("(_ is " ^ constructor_name ^ ")") [elemname]))
       end
     fun translate_case_constant acc rator rands =
       let
@@ -6113,7 +6870,9 @@ local
             translate (a, (bounds, t)))
           (acc, branch_terms)
         val (branchdeclss, branchnames) = Lib.split declbranches
-        fun tester (_, cname, _) = sexpr ("(_ is " ^ cname ^ ")") [elemname]
+        fun tester (_, cname, _) =
+          ranked (symbol (cname,([type_name],"Bool")))
+            ("(_ is " ^ cname ^ ")") [elemname]
         fun cascaded [] [] = raise ERR "translate_term" "empty datatype case"
           | cascaded [_] [branch] = branch
           | cascaded (info :: infos) (branch :: branches) =
@@ -6130,16 +6889,8 @@ local
       | NativeBag input => native_bag_builtin input
       | NativeBuiltin input => builtin_symbol input
       | NativeEquality input => builtin_equality input
-      | NativeBagCount (bag,element) =>
-          let
-            val (acc, (bag_decls, bag_name)) =
-              translate (acc, (bounds, bag))
-            val (acc, (element_decls, element_name)) =
-              translate (acc, (bounds, element))
-            val count = case !(current_bag_backend ()) of
-                CVC5NativeBag => sexpr "bag.count" [element_name, bag_name]
-              | _ => sexpr "select" [bag_name, element_name]
-          in (acc, (bag_decls @ element_decls, count)) end
+      | NativeBagCount operands =>
+          (reject_raw_bag_count (); emit_bag_count operands)
     fun has_semantic_function_prefix head rands =
       let
         fun loop _ [] = false
@@ -6170,7 +6921,7 @@ local
     val literal = optional carrier_native_string_literal tm
   in
     case literal of
-      SOME text => (acc, ([], output_text text))
+      SOME text => (acc, ([], atom "String" text))
     | NONE =>
     (* binders *)
     let
@@ -6201,27 +6952,28 @@ local
             translate (a, bound_body))
           (acc, bounds_bodies)
       (* now we can create the bound names *)
-      val (bounds, smtvars) = Lib.foldl_map create_bound_name (bounds, vars)
+      val binder_sorts = List.map (emitted_sort_text o sort_of o Lib.snd) decls_bodies
+      val (bounds, smtvars) = Lib.foldl_map create_bound_name
+        (bounds, ListPair.zipEq (vars,binder_sorts))
       val decls_bodies_smtvars = ListPair.zipEq (decls_bodies, smtvars)
-      val (decls, smtbinds) = List.foldl (fn (((d, b), v), (decls,
-        smtbinds)) =>
-        (d @ decls,
-         output_concat [output_text ("(" ^ v ^ " "), b, output_text ")"] ::
-           smtbinds)) ([], [])
-          decls_bodies_smtvars
-      val bindings = output_join " " (List.rev smtbinds)
+      val decls = List.concat (List.map Lib.fst decls_bodies)
+      val smtbinds = List.map (fn ((_, b), v) =>
+        output_concat [output_text ("(" ^ v ^ " "), document b,
+                       output_text ")"]) decls_bodies_smtvars
+      val bindings = output_join " " smtbinds
       val (acc, (bodydecls, body)) =
         translate_body (acc, (bounds, body))
     in
       (acc, (decls @ bodydecls,
-        output_concat
-          [output_text "(let (", bindings, output_text ") ", body,
-           output_text ")"]))
+        typed (sort_of body) (output_concat
+          [output_text "(let (", bindings, output_text ") ", document body,
+           output_text ")"])))
     end
     handle DispatchFailure _ =>
 
     (* bound variables may shadow built-in symbols etc. *)
-    (acc, ([], output_text (bound_find (bounds, tm))))
+    (acc, ([], let val (name,sort) = bound_find (bounds, tm)
+               in atom sort name end))
     handle Redblackmap.NotFound =>
 
     (* Each closed str_inj image is generalized to an SMT String value.
@@ -6230,12 +6982,14 @@ local
        direction.  An image whose argument mentions a bound variable is
        left to the application case below, which emits str_inj as an
        uninterpreted function from the argument's sort to String. *)
-    (if carrier_is_injected_string tm andalso
-        not (mentions_bound_variable (carrier_dest_injected_string tm)) then
-       translate_injected_string acc
-       handle DispatchFailure e => raise (#commit_error operations) e
-     else
-       raise ERR "translate_term" "not an injected string")
+    (if carrier_is_injected_string tm then
+       let val image = normalize_image tm in
+         if not (mentions_bound_variable (carrier_dest_injected_string image))
+         then translate_injected_string acc image
+              handle DispatchFailure e => raise (#commit_error operations) e
+         else raise ERR "translate_term" "not a closed injected string"
+       end
+     else raise ERR "translate_term" "not an injected string")
     handle e as NestedTranslation _ => raise e
          | DispatchFailure _ =>
 
@@ -6262,14 +7016,25 @@ local
          | DispatchFailure _ =>
 
     (* cvc5 parses a bag literal as a lambda, but retransmission must retain
-       the Bag operation rather than send that lambda to Array consumers. *)
-    (if carrier_is_parsed_bag_literal tm then translate_parsed_bag_literal acc
-     else
-       case regime of
-         FirstOrder => raise ERR "translate_term" "not first-order"
-       | HigherOrder _ =>
-           if array_collection tm then translate_array_abstraction acc
-           else translate_lambda acc)
+       the Bag operation rather than send that lambda to Array consumers.
+       cvc5's Array backend gives a literal an Array sort only where it is
+       a marked bag; elsewhere, as the element of a nested bag or the
+       argument of an uninterpreted function, it stays a function. *)
+    (let val literal = carrier_is_parsed_bag_literal tm in
+       if literal andalso
+          (!(current_bag_backend ()) <> CVC5ArrayBag orelse
+           carrier_is_marked_bag_term tm)
+       then translate_parsed_bag_literal acc
+       else
+         (if literal then
+            reject_collection_index (#1 (carrier_dest_parsed_bag_literal tm))
+          else ();
+          case regime of
+            FirstOrder => raise ERR "translate_term" "not first-order"
+          | HigherOrder _ =>
+              if array_collection tm then translate_array_abstraction acc
+              else translate_lambda acc)
+     end)
     handle DispatchFailure _ =>
 
     (* translate the entire term (e.g., for numerals), using the dictionary of
@@ -6281,11 +7046,44 @@ local
     (* split the term into rator and rands *)
     let
       val (rator, rands) = carrier_strip_comb tm
+      val _ =
+        case optional carrier_dest_comb tm of
+          SOME (function, _) =>
+            if effective_bag function then reject_raw_bag_count ()
+            else ()
+        | NONE => ()
+      (* Selector substitution can rebuild a conditional of known bags. *)
+      fun castable_bag bag =
+        effective_bag bag orelse
+        (case carrier_strip_comb bag of
+           (head, [_, left, right]) =>
+             carrier_same_const head boolSyntax.conditional andalso
+             effective_bag left andalso effective_bag right
+         | _ => false)
+      (* The count already has the Int representation used by the cast. *)
+      fun cast_bag_count () =
+        case rands of
+          [count] =>
+            if !(current_bag_backend ()) <> Z3ArrayBag andalso
+              (carrier_same_const rator intSyntax.int_injection orelse
+               carrier_same_const rator int_of_num_tm) then
+              (case optional carrier_dest_comb count of
+                 SOME (bag, element) =>
+                   if castable_bag bag then
+                     SOME (emit_bag_count (bag, element)
+                       handle DispatchFailure e =>
+                         raise (#commit_error operations) e)
+                   else NONE
+               | NONE => NONE)
+            else NONE
+        | _ => NONE
     in
       (* In an HO regime a fully ranked built-in may itself return a map.
          Translate that ranked prefix before any remaining map applications. *)
-      emit_native_candidate ((#application_candidate native_dispatch)
-        tm_has_base_type tm rator rands)
+      case cast_bag_count () of
+        SOME emitted => emitted
+      | NONE => emit_native_candidate ((#application_candidate native_dispatch)
+          tm_has_base_type tm rator rands)
     handle DispatchFailure _ =>
 
       translate_constructor_application acc rator rands
@@ -6306,14 +7104,15 @@ local
          2.7 maps have no store operator, so preserve UPDATE with a lambda. *)
       let
         val ((index, value), array) = carrier_dest_update_comb tm
+        val _ = reject_collection_index index
       in
         case (regime, array_collection tm) of
           (HigherOrder Standard27, false) =>
             let
               val v = carrier_genvar (carrier_type_of index)
-              val (lambda_bounds, smtvar) = create_bound_name (bounds, v)
               val (((tydict, tmdict), typedecls), tyname) =
                 ensure_type (acc, carrier_type_of v)
+              val (lambda_bounds, smtvar) = create_bound_name (bounds, (v,tyname))
               val old_value = carrier_mk_comb (array, v)
               val (acc, (arraydecls, oldname)) =
                 translate_body
@@ -6323,12 +7122,13 @@ local
               val (acc, (valuedecls, valuename)) =
                 translate (acc, (bounds, value))
               val body = sexpr "ite"
-                [sexpr "=" [output_text smtvar, indexname], valuename, oldname]
+                [sexpr "=" [atom tyname smtvar, indexname], valuename, oldname]
             in
               (acc, (typedecls @ arraydecls @ indexdecls @ valuedecls,
-                output_concat
-                  [output_text ("(lambda ((" ^ smtvar ^ " " ^ tyname ^ ")) "),
-                   body, output_text ")"]))
+                typed (arrow_sort [checked_sort tyname] (sort_of body))
+                  (output_concat
+                    [output_text ("(lambda ((" ^ smtvar ^ " " ^ tyname ^ ")) "),
+                     document body, output_text ")"])))
             end
         | _ =>
             let
@@ -6347,15 +7147,24 @@ local
 
       let
         val (function, argument) = carrier_dest_comb tm
-        (* Defer curried applications with native collection arguments to the
-           full-application path, which retains every declaration sort. *)
         val _ =
-          if carrier_is_var rator andalso List.length rands > 1 andalso
-             ((!(current_set_backend ()) = CVC5NativeSet andalso
-               List.exists carrier_is_marked_set_term rands) orelse
-              (!(current_bag_backend ()) = CVC5NativeBag andalso
-               List.exists carrier_is_marked_bag_term rands))
-          then raise ERR "translate_term" "native collection application"
+          if effective_set function orelse effective_bag function then
+            reject_collection_index argument
+          else ()
+        (* Defer these applications to the ranked declaration path so their
+           collection arguments determine the corresponding domain sorts. *)
+        val _ =
+          if regime = FirstOrder andalso carrier_is_var rator andalso
+             ((List.length rands > 1 andalso
+               ((!(current_set_backend ()) = CVC5NativeSet andalso
+                 List.exists carrier_is_marked_set_term rands) orelse
+                (!(current_bag_backend ()) = CVC5NativeBag andalso
+                 List.exists carrier_is_marked_bag_term rands))) orelse
+              (cvc_array_bags andalso
+               not (Option.isSome (bound_peek (bounds, rator))) andalso
+               (carrier_is_marked_bag_term tm orelse
+                List.exists carrier_is_marked_bag_term rands)))
+          then raise ERR "translate_term" "ranked collection application"
           else ()
         val _ = metadata_dom_rng (carrier_type_of function)
         val native_set_argument =
@@ -6365,16 +7174,8 @@ local
           !(current_bag_backend ()) = CVC5NativeBag andalso
           carrier_is_marked_bag_term argument
         val native_collection_argument =
-          carrier_is_var function andalso
+          regime = FirstOrder andalso carrier_is_var function andalso
           (native_set_argument orelse native_bag_argument)
-        val _ =
-          if !(current_bag_backend ()) = CVC5NativeBag andalso
-             carrier_is_marked_bag_term function andalso
-             carrier_is_raw_number tm then
-            raise (#commit_error operations)
-              ((#syntax_error operations) "translate_term"
-              "native cvc5 bag.count requires an Int coercion")
-          else ()
         val semantically_ranked_partial =
           carrier_is_const rator andalso
           let val rank = carrier_declared_const_arity rator
@@ -6391,8 +7192,8 @@ local
             HigherOrder Standard27 =>
               (* A marked collection head is applied by membership below. *)
               if symbol_head andalso
-                 not (carrier_is_marked_set_term function orelse
-                      carrier_is_marked_bag_term function) then
+                 not (effective_set function orelse
+                      effective_bag function) then
                 raise ERR "translate_term" "symbol-headed application"
               else
                 ()
@@ -6416,7 +7217,7 @@ local
         val (acc, (functiondecls, functionname)) =
           if native_collection_argument then
             (case term_peek (tmdict, (ordinary_key (function, 1))) of
-               SOME name => (acc, ([], output_text name))
+               SOME declaration => (acc, ([], symbol declaration))
              | NONE =>
                  let
                    val (_, range) = metadata_dom_rng (carrier_type_of function)
@@ -6429,7 +7230,7 @@ local
                    val name = tm_prefix ^
                      Int.toString (term_count tmdict)
                    val tmdict = term_insert
-                     (tmdict, (ordinary_key (function, 1)), name)
+                     (tmdict, (ordinary_key (function, 1)), (name,([domain_sort],range_sort)))
                    val declaration = output_term_declaration regime name
                      [domain_sort] range_sort
                    val tmdict = record_sorts
@@ -6437,7 +7238,8 @@ local
                       ([domain_sort], range_sort))
                  in
                    ((tydict, tmdict),
-                    (domdecls @ rngdecls @ [declaration], output_text name))
+                    (domdecls @ rngdecls @ [declaration],
+                      symbol (name,([domain_sort],range_sort))))
                  end)
           else
             translate (acc, (bounds, function))
@@ -6449,26 +7251,16 @@ local
         (acc, (functiondecls @ argumentdecls,
           if native_collection_argument then
             expression_application functionname [argumentname]
-          else if !(current_set_backend ()) = CVC5ArraySet andalso
-                  carrier_is_marked_set_term function then
+          else if effective_set function andalso
+                  !(current_set_backend ()) = CVC5ArraySet then
             sexpr "select" [functionname, argumentname]
-          else if !(current_bag_backend ()) = CVC5ArrayBag andalso
-                  carrier_is_marked_bag_term function then
-            sexpr "select" [functionname, argumentname]
-          else
-            case !(current_set_backend ()) of
-              CVC5NativeSet =>
-                if carrier_is_marked_set_term function then
-                  sexpr "set.member" [argumentname, functionname]
-                else if !(current_bag_backend ()) = CVC5NativeBag andalso
-                        carrier_is_marked_bag_term function then
-                  sexpr "bag.count" [argumentname, functionname]
-                else explicit_apply functionname argumentname
-            | _ =>
-                if !(current_bag_backend ()) = CVC5NativeBag andalso
-                   carrier_is_marked_bag_term function then
-                  sexpr "bag.count" [argumentname, functionname]
-                else explicit_apply functionname argumentname))
+          else if effective_set function andalso
+                  !(current_set_backend ()) = CVC5NativeSet then
+            sexpr "set.member" [argumentname, functionname]
+          else if effective_bag function andalso
+                  !(current_bag_backend ()) <> Z3ArrayBag then
+            bag_count_expression functionname argumentname
+          else explicit_apply functionname argumentname))
       end
     handle DispatchFailure _ =>
 
@@ -6488,6 +7280,8 @@ local
               else if carrier_is_const rator then
                 carrier_declared_const_arity rator
               else 0
+        val signature_limits =
+          if declaration_arity = 0 then contextual_limits rator else NONE
       in
         if declaration_arity > rands_count andalso
            (regime = HigherOrder Z3LambdaArray orelse
@@ -6503,7 +7297,8 @@ local
             val _ = carrier_reject_unsupported_smtfloat_constant rator
             val (acc, (decls, name)) =
               (* A function-valued binder is a symbol head too. *)
-              (acc, ([], bound_find (bounds, rator)))
+              (acc, ([], let val (name,sort) = bound_find (bounds, rator)
+                         in (name,([],sort)) end))
               handle Redblackmap.NotFound =>
               (* translate the rator as a previously defined symbol *)
               (acc, ([], term_find
@@ -6531,22 +7326,33 @@ local
                 (* A native collection argument determines the corresponding
                    declaration position.  Translating its HOL function type
                    alone would otherwise erase the selected Set/Bag sort. *)
+                fun marked_sort tydict arg =
+                  if effective_set arg then SOME (selected_set_sort tydict arg)
+                  else if effective_bag arg then
+                    SOME (selected_bag_sort tydict arg)
+                  else NONE
                 fun translate_domain (tydict, (index, ty)) =
                   let
                     val argument =
-                      if index < rands_count then
+                      if index < rands_count andalso
+                         not (Option.isSome signature_limits) then
                         SOME (Vector.sub (arguments, index))
-                      else carrier_contextual_collection_argument rator index
+                      else
+                        case carrier_contextual_collection_argument rator
+                               index of
+                          SOME argument => SOME argument
+                        | NONE =>
+                            if index < rands_count then
+                              SOME (Vector.sub (arguments, index))
+                            else NONE
+                    val sort = case argument of
+                        SOME arg => marked_sort tydict arg
+                      | NONE => NONE
                   in
-                    case argument of
-                      SOME arg =>
-                        if carrier_is_marked_set_term arg then
-                          selected_set_sort tydict arg
-                        else if carrier_is_marked_bag_term arg then
-                          selected_bag_sort tydict arg
-                        else
-                          metadata_translate_type regime (tydict, ty)
-                    | NONE => metadata_translate_type regime (tydict, ty)
+                    case sort of
+                      SOME result => result
+                    | NONE =>
+                        metadata_translate_type regime (tydict, ty)
                   end
                 val (tydict, domdecltys) =
                   Lib.foldl_map translate_domain (tydict,
@@ -6554,48 +7360,44 @@ local
                       domtys))
                 val (domdeclss, domtys) = Lib.split domdecltys
                 val domdecls = List.concat domdeclss
-                fun translate_variable_function_type (tydict, index, ty) =
-                  if Type.compare (ty, carrier_type_of tm) = EQUAL andalso
-                     carrier_is_marked_set_term tm then
-                    selected_set_sort tydict tm
-                  else if Type.compare (ty, carrier_type_of tm) = EQUAL andalso
-                          carrier_is_marked_bag_term tm then
-                    selected_bag_sort tydict tm
-                  else
-                    case Lib.total Type.dom_rng ty of
-                      SOME (domain, range) =>
-                        let
-                          val (tydict, (ddecls, dsort)) =
-                            translate_domain (tydict, (index, domain))
-                          val (tydict, (rdecls, rsort)) =
-                            translate_variable_function_type
-                              (tydict, index + 1, range)
-                        in
-                          (tydict, (ddecls @ rdecls,
-                            "(-> " ^ dsort ^ " " ^ rsort ^ ")"))
-                        end
-                    | NONE => metadata_translate_type regime (tydict, ty)
+                fun translate_function_type last_argument (tydict, index, ty) =
+                  let
+                    val result =
+                      if index > 0 andalso index > last_argument then
+                        case carrier_contextual_collection_result rator
+                               index of
+                          SOME result => marked_sort tydict result
+                        | NONE =>
+                            if index = rands_count then marked_sort tydict tm
+                            else NONE
+                      else NONE
+                  in
+                    case result of
+                      SOME result => result
+                    | NONE =>
+                        case Lib.total Type.dom_rng ty of
+                          SOME (domain, range) =>
+                            let
+                              val (tydict, (ddecls, dsort)) =
+                                translate_domain (tydict, (index, domain))
+                              val (tydict, (rdecls, rsort)) =
+                                translate_function_type last_argument
+                                  (tydict, index + 1, range)
+                            in
+                              (tydict, (ddecls @ rdecls,
+                                "(-> " ^ dsort ^ " " ^ rsort ^ ")"))
+                            end
+                        | NONE => metadata_translate_type regime (tydict, ty)
+                  end
                 val (tydict, (rngdecls, rngty)) =
-                  if declaration_arity = 0 andalso
-                     (case regime of
-                        HigherOrder Standard27 =>
-                          carrier_is_var rator andalso
-                          (carrier_is_marked_set_term tm orelse
-                           carrier_is_marked_bag_term tm orelse
-                           carrier_has_contextual_collection_argument rator
-                             orelse
-                           List.exists (fn argument =>
-                             carrier_is_marked_set_term argument orelse
-                             carrier_is_marked_bag_term argument) rands)
-                      | _ => false) then
-                    translate_variable_function_type
-                      (tydict, 0, carrier_type_of rator)
-                  else if carrier_is_marked_set_term tm then
-                    selected_set_sort tydict tm
-                  else if carrier_is_marked_bag_term tm then
-                    selected_bag_sort tydict tm
-                  else
-                    metadata_translate_type regime (tydict, rngty)
+                  case signature_limits of
+                    SOME (last_argument, _) =>
+                      translate_function_type last_argument
+                        (tydict, 0, carrier_type_of rator)
+                  | NONE =>
+                      case marked_sort tydict tm of
+                        SOME result => result
+                      | NONE => metadata_translate_type regime (tydict, rngty)
                 (* invent new name for 'rator' *)
                 val name = tm_prefix ^
                   Int.toString (term_count tmdict)
@@ -6614,7 +7416,7 @@ local
                   else
                     ()
                 val tmdict = term_insert
-                  (tmdict, (ordinary_key (rator, declaration_arity)), name)
+                  (tmdict, (ordinary_key (rator, declaration_arity)), (name,(domtys,rngty)))
                 val decl =
                   output_term_declaration regime name domtys rngty
                 val tmdict = record_sorts
@@ -6622,7 +7424,7 @@ local
                    (domtys, rngty))
               in
                 ((tydict, tmdict),
-                 (domdecls @ rngdecls @ [decl], name))
+                 (domdecls @ rngdecls @ [decl], (name,(domtys,rngty))))
               end
             (* translate 'rands' *)
             val (acc, declnames) = Lib.foldl_map
@@ -6632,21 +7434,10 @@ local
             val (declss, names) = Lib.split declnames
           in
             (acc, (decls @ List.concat declss,
-              case regime of
-                HigherOrder Standard27 =>
-                  if carrier_is_var rator andalso
-                     (carrier_is_marked_set_term tm orelse
-                      carrier_is_marked_bag_term tm orelse
-                      List.exists (fn argument =>
-                        carrier_is_marked_set_term argument orelse
-                        carrier_is_marked_bag_term argument) rands) andalso
-                     not (Option.isSome
-                       (bound_peek (bounds, rator))) then
-                    List.foldl (fn (argument, function) =>
-                      explicit_apply function argument)
-                      (output_text name) names
-                  else sexpr name names
-              | _ => sexpr name names))
+              if Option.isSome signature_limits then
+                List.foldl (fn (argument, function) =>
+                  explicit_apply function argument) (symbol name) names
+              else ranked (symbol name) (#1 name) names))
           end
       end
     end
@@ -6659,24 +7450,24 @@ local
      remain in the incoming lexical region. The legacy continuation is
      identical at both kinds of recursive call. *)
   fun translate_term_step_with_scoped_output output seal operations store
-      translate regime apply_operator input =
+      normalize_image translate regime apply_operator input =
     translate_term_step_with_lexical_output output seal operations store
-      translate translate regime apply_operator input
+      normalize_image translate translate regime apply_operator input
 
   (* Generated definitions are global commands. A graph instance closes
      their expression references INSIDE their own quantified dependencies;
      unrelated definitions or enclosing lexical names must not escape.
      The string instance has no local reference graph to close. *)
-  fun translate_term_step_with_output output operations store translate
-      regime apply_operator input =
+  fun translate_term_step_with_output output operations store normalize_image
+      translate regime apply_operator input =
     translate_term_step_with_scoped_output output
-      (fn (_,document) => document) operations store translate
+      (fn (_,document) => document) operations store normalize_image translate
       regime apply_operator input
 
-  fun translate_term_step translate regime apply_operator input =
+  fun translate_term_step normalize_image translate regime apply_operator input =
     translate_term_step_with_output fragment_output_operations
-      term_translation_operations legacy_term_store_operations translate
-      regime apply_operator input
+      term_translation_operations legacy_term_store_operations normalize_image
+      translate regime apply_operator input
 
   (* Translation failures of the current goal, keyed by subterm and lexical
      bounds.  When an operand fails, every later rung that admits its
@@ -6685,10 +7476,11 @@ local
      rebuilt 2^D times.  The accumulator only gains the parent's own symbol
      and sorts between retries, which cannot make the operand translate, so
      a retry raises the first failure again. *)
-  val no_translation_failures : (Term.term * (Term.term * string) list,
+  val no_translation_failures : (Term.term * (Term.term * (string * string)) list,
       Term.term * exn) Redblackmap.dict =
     Redblackmap.mkDict (Lib.pair_compare (Term.compare,
-      Lib.list_compare (Lib.pair_compare (Term.compare, String.compare))))
+      Lib.list_compare (Lib.pair_compare (Term.compare,
+        Lib.pair_compare (String.compare, String.compare)))))
   val current_translation_failures =
     ThreadCell.new (fn () => no_translation_failures)
 
@@ -6716,8 +7508,11 @@ local
      application again, and expanding it again would repeat the body with
      fresh variables forever.  Report the failing operand instead, or else
      the repetition. *)
-  fun translate_term regime apply_operator (input as (_, (bounds, tm))) =
-  let
+  fun translate_term known_finite normalize_image regime apply_operator
+      (input as (acc, (bounds, tm))) =
+  if known_finite tm then
+    (acc, ([], ((#text fragment_output_operations) "true", Sort ("Bool",[]))))
+  else let
     fun key () = (tm, Redblackmap.listItems bounds)
     val failures = !(current_translation_failures ())
     (* Term.compare is alpha-equivalence, but a let's function binders are
@@ -6738,21 +7533,22 @@ local
       let val enclosing = !(current_eta_expansions ()) in
         if List.exists (fn t => Term.identical t tm) enclosing then
           (List.app (fn operand =>
-             ignore (translate_term regime apply_operator
-               (acc, (bounds, operand))))
+             ignore (translate_term known_finite normalize_image
+               regime apply_operator (acc, (bounds, operand))))
              (Lib.snd (boolSyntax.strip_comb tm));
            raise ERR "translate_term"
              "eta expansion of a partial application repeats")
         else
           (current_eta_expansions () := tm :: enclosing;
            Portable.finally (fn () => current_eta_expansions () := enclosing)
-             (fn () => translate_term regime apply_operator child) ())
+             (fn () => translate_term known_finite normalize_image
+               regime apply_operator child) ())
       end
     fun translate (child as (_, (_, child_tm))) =
       if is_eta_expansion_of tm child_tm then expand child
-      else translate_term regime apply_operator child
+      else translate_term known_finite normalize_image regime apply_operator child
   in
-    translate_term_step translate regime apply_operator input
+    translate_term_step normalize_image translate regime apply_operator input
     handle e as Feedback.HOL_ERR _ => remember e
          | e as NestedTranslation _ => remember e
   end
@@ -6851,7 +7647,9 @@ local
       fun sequence_ho current =
         case optional (fn () => strip_comb current) of
           SOME (head,_) => same_const head seq_map_tm orelse
-            same_const head seq_foldl_tm
+            same_const head seq_foldl_tm orelse
+            same_const head smt_seq_mapi_tm orelse
+            same_const head smt_seq_foldli_tm
         | NONE => false
       fun partial_ranked head arguments = is_const head andalso
         let val (theory,name) = constant_name head in
@@ -6907,10 +7705,7 @@ local
      is_optional_error=fn Portable.Interrupt => false | _ => true,
      memoize=memoize}
 
-  val term_regime_operations =
-    term_regime_operations_with (fn _ => fn _ => fn compute => compute ())
-
-  fun native_regime_operations () =
+  fun native_regime_operations known_finite =
     let
       val recent = Array.array (4,NONE)
       val next = ref 0
@@ -6921,7 +7716,8 @@ local
       (* Retain likely expensive branches across intervening scans. Both
          caches use exact term identity and the inherited selector scope. *)
       fun memoize inherited current compute =
-        let
+        if known_finite current then NONE
+        else let
           fun matches (term,scope,_) =
             Portable.pointer_eq (term,current) andalso
             same_scope (scope,inherited)
@@ -6964,28 +7760,15 @@ local
         end
     in term_regime_operations_with memoize end
 
-  fun goal_ho_reason goal =
-    goal_ho_reason_with (native_regime_operations ()) goal
-
-  fun goal_requires_ho_aux goal = Option.isSome (goal_ho_reason goal)
-
   datatype regime_request =
       AutomaticRegime of ho_dialect
-    | RegimeOverride of regime
 
   fun select_regime_with algebra request goal =
     case request of
-      RegimeOverride regime => (regime, "explicit override")
-    | AutomaticRegime dialect =>
+      AutomaticRegime dialect =>
         (case goal_ho_reason_with algebra goal of
            NONE => (FirstOrder, "automatic:no-ho-trigger")
          | SOME reason => (HigherOrder dialect, reason))
-  fun select_regime request goal =
-    case request of
-      RegimeOverride _ =>
-        select_regime_with term_regime_operations request goal
-    | AutomaticRegime _ =>
-        select_regime_with (native_regime_operations ()) request goal
 
   (* Returns the selected translation and SMT-LIB text for the input goal;
      the conclusion is negated before emission.  A term-dictionary integer is
@@ -7016,10 +7799,6 @@ local
         | SOME {logic, reason} => (logic, reason)
     in {logic=selected_logic,reason=reason} end
 
-  fun outbound_select_logic regime policy
-      (features as LogicFeatures {uninterpreted,...}) =
-    outbound_select_logic_with_uf regime uninterpreted policy features
-
   (* Only command assembly is parameterized. Semantic translation remains
      the existing shared dispatcher; declarations stay interleaved with
      their assertion, with identical native chunk and byte order. *)
@@ -7048,33 +7827,22 @@ local
       if get_proof then [text "(get-proof)\n",text "(exit)\n"]
       else [text "(exit)\n"] end
 
-  fun assumption_membership [] = Lib.K false
-    | assumption_membership [assumption] = Term.aconv assumption
-    | assumption_membership assumptions =
-        let val indexed = HOLset.addList (Term.empty_tmset, assumptions)
-        in fn assumption => HOLset.member (indexed, assumption) end
-
-  fun goal_to_SmtLib_aux_inner request apply_operator
+  fun goal_to_SmtLib_aux_inner (request as AutomaticRegime dialect)
+      apply_operator
       (policy : logic_selection_policy) target emit_sequences
-      inventory refused (goal as (original_ts, t))
+      inventory scoped refused (goal as (original_ts, t))
       : translation * string list =
   let
     val _ = current_native_sequence_emission () := emit_sequences
     val _ = current_generated_forall_emissions () := 0
     val _ = emitted_term_sorts () := []
+    val _ = generated_array_definitions () := []
     val _ = emitted_datatypes () := []
     val roots = t :: original_ts
     val ((set_terms,set_parameters),(bag_terms,bag_parameters)) =
-      query_collection_closure roots inventory
+      query_collection_closure dialect scoped roots inventory
     val marked_sets = Redblackset.addList (empty_marked_terms, set_terms)
     val marked_bags = Redblackset.addList (empty_marked_terms, bag_terms)
-    (* Num retains its HOL-num sort in opaque positions, including beneath
-       an uninterpreted integer coercion. *)
-    val raw_num_terms =
-      SmtLib_RawNumAnalysis.collect_terms raw_num_operations bag_terms roots
-    (* A symbol has one fixed SMT domain sort.  A collection argument is
-       ambiguous only if that same function position is also used as an
-       ordinary array argument. *)
     val subterms = Susp.force inventory
     val collection_operations :
         Term.term SmtLib_CollectionApplicationAnalysis.operations =
@@ -7087,7 +7855,7 @@ local
        dest_comb = Term.dest_comb,
        is_abstraction = Term.is_abs,
        dest_abs = Term.dest_abs,
-       free_variables = Term.free_vars}
+       dest_cond = Lib.total boolSyntax.dest_cond}
     fun computed_applications marked =
       if Redblackset.isEmpty marked then []
       else SmtLib_CollectionApplicationAnalysis.computed_applications_with
@@ -7096,151 +7864,180 @@ local
     val computed_set_applications = computed_applications marked_sets
     val computed_bag_applications = computed_applications marked_bags
     (* Keep lexical binder context separate from the supplied inventory. *)
-    fun bound_collection_application roots marked =
+    fun bound_collection_application check_marked_results roots marked
+        member =
       not (Redblackset.isEmpty marked) andalso
       SmtLib_CollectionApplicationAnalysis.has_bound_application_with
-        collection_operations
-        (fn term => Redblackset.member (marked, term)) roots
+        collection_operations {check_marked_results=check_marked_results}
+        member roots
+    fun set_member tm = Redblackset.member (marked_sets, tm)
+    fun bound_set roots =
+      bound_collection_application false roots marked_sets set_member
     val cvc5 = case target of SOME {solver="cvc5",...} => true | _ => false
     val (choose_term_backends, term_backend_selection) =
       if cvc5 then new_term_backend_selection ()
       else uncached_term_backend_selection
     val {finite_set_term,finite_bag_term,...} = term_backend_selection
-    val refused_assumption = assumption_membership refused
-    (* dropping, an assumption the solver preflight refused ([refused]),
-       with a bound function over a cvc5 collection, or with a card the
-       selected cvc5 array encoding lacks is left out of the translation *)
-    fun left_out backends tm =
-      refused_assumption tm orelse
-      (dropping_untranslatable () andalso cvc5 andalso
-       (bound_collection_application [tm] marked_sets orelse
-        bound_collection_application [tm] marked_bags orelse
-        Option.isSome ((#card_refusal term_backend_selection) target backends
-          [tm])))
-    fun has_mixed_collection_argument subterms marked =
-      not (Redblackset.isEmpty marked) andalso
-      SmtLib_CollectionApplicationAnalysis.has_mixed_argument_with
-        collection_operations Term.compare Lib.I
-        (fn term => Redblackset.member (marked, term)) (subterms ())
+    val refused_indices = Redblackset.addList
+      (Redblackset.empty Int.compare, refused)
+    val dropping = dropping_untranslatable ()
+    val indexed_assumptions = Lib.mapi (fn i => fn tm => (i, tm)) original_ts
     (* dropping, cvc5's refusal of a bound function over a collection is
        about the conclusion only; an assumption with one is left out *)
-    val bound_roots = if dropping_untranslatable () then [t] else roots
-    fun selection mixed_subterms =
+    val bound_roots = if dropping then [t] else roots
+    val selection =
         {goal=goal,sets=set_terms,bags=bag_terms,
          computed_set=not (List.null computed_set_applications),
          computed_bag=not (List.null computed_bag_applications),
-         bound_set=fn () =>
-           bound_collection_application bound_roots marked_sets,
-         bound_bag=fn () =>
-           bound_collection_application bound_roots marked_bags,
-         mixed_set=fn () =>
-           has_mixed_collection_argument mixed_subterms marked_sets,
-         mixed_bag=fn () =>
-           has_mixed_collection_argument mixed_subterms marked_bags}
-    (* dropping, every encoding choice is made from the whole goal, and the
-       ambiguous-argument check, which only refuses, then looks at what is
-       sent *)
+         bound_set=fn () => bound_set bound_roots,
+         bound_bag=Lib.K false,
+         mixed_set=Lib.K false,mixed_bag=Lib.K false}
     val backends as {set_backend=backend,bag_backend} =
-      if dropping_untranslatable () then
-        let
-          val backends = choose_term_backends target (selection (fn () => []))
-          val _ =
-            case (#card_refusal term_backend_selection) target backends [t] of
-              SOME message => raise ERR "goal_to_SmtLib_aux_inner" message
-            | NONE => ()
-          val sent_subterms = Susp.delay (fn () =>
-            let val (excluded, sent) =
-              List.partition (left_out backends) original_ts
-            in if null excluded then subterms
-               else query_subterms (t :: sent)
-            end)
-          fun mixed marked =
-            has_mixed_collection_argument
-              (fn () => Susp.force sent_subterms) marked
-        in
-          check_mixed_collection_arguments target backends
-            {mixed_set=fn () => mixed marked_sets,
-             mixed_bag=fn () => mixed marked_bags};
-          backends
+      choose_term_backends target selection
+    (* A native literal's representation also flows to its lexical aliases.
+       Do not propagate this evidence through shared symbol positions. *)
+    val raw_bags =
+      if bag_backend = CVC5NativeBag then
+        let val literal_result = bag_literal_results true scoped inventory in
+          bag_terms @ List.filter
+            (fn tm => is_bag_type tm andalso literal_result tm) subterms
         end
-      else (#select term_backend_selection) target
-        (selection (fn () => subterms))
-    val left_out = left_out backends
+      else bag_terms
+    val marked_bags = Redblackset.addList (marked_bags, raw_bags)
+    fun effective_bag tm = Redblackset.member (marked_bags, tm)
+    fun bound_bag roots =
+      bound_collection_application true roots marked_bags effective_bag
+    val _ =
+      if cvc5 andalso bound_bag bound_roots then
+        raise ERR "goal_to_SmtLib_aux_inner"
+          "higher-order cvc5 functions over Sets or Bags are unsupported"
+      else ()
+    val raw_num_terms =
+      SmtLib_RawNumAnalysis.collect_terms raw_num_operations raw_bags roots
+    val _ =
+      case (#card_refusal term_backend_selection) target backends
+             bound_roots of
+        SOME message => raise ERR "goal_to_SmtLib_aux_inner" message
+      | NONE => ()
+    fun left_out (index, tm) =
+      Redblackset.member (refused_indices, index) orelse
+      (dropping andalso cvc5 andalso
+       (bound_set [tm] orelse bound_bag [tm] orelse
+        Option.isSome ((#card_refusal term_backend_selection) target backends
+          [tm])))
     val _ = current_set_backend () := backend
     val _ = current_set_terms () := marked_sets
     val _ = current_raw_num_terms () := Redblackset.addList (empty_marked_terms,
       raw_num_terms)
     val _ = current_bag_backend () := bag_backend
     val _ = current_bag_terms () := marked_bags
-    val _ = current_collection_function_arguments () :=
-      index_collection_function_arguments (set_parameters @ bag_parameters @
-        computed_set_applications @ computed_bag_applications)
     val _ = current_bag_helpers () := []
     (* Finiteness is a semantic fact of cvc5's native finite collection
-       models, including beneath Boolean connectives. *)
-    (* each assumption beside its rewriting *)
-    val (pairs, t) =
-      if backend = CVC5NativeSet orelse bag_backend = CVC5NativeBag then
+       models, including beneath Boolean connectives. Fold it at emission
+       without changing the source terms used as collection keys. *)
+    val native_finiteness =
+      backend = CVC5NativeSet orelse bag_backend = CVC5NativeBag
+    val known_finite =
+      if not native_finiteness then Lib.K false
+      else
         let
           val finite_sets = List.mapPartial finite_set_hypothesis original_ts
           val finite_bags = List.mapPartial finite_bag_hypothesis original_ts
-          (* The selected backends and evidence are fixed for this traversal.
-             Cache only exact input subterms, including opened binder bodies. *)
-          val rewritten = SmtPointerTable.new
-            {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093}
-          fun replace_finite tm =
-            case SmtPointerTable.lookup rewritten tm of
+        in fn tm =>
+          Term.is_comb tm andalso
+          let val (head, collection) = Term.dest_comb tm in
+            (backend = CVC5NativeSet andalso
+             same_const pred_setSyntax.finite_tm head andalso
+             finite_set_term finite_sets collection) orelse
+            (bag_backend = CVC5NativeBag andalso
+             same_const finite_bag_tm head andalso
+             finite_bag_term finite_bags collection)
+          end
+        end
+    (* Opaque injected strings and floats are declared by their whole image.
+       Fold proved FINITE leaves inside these atomic keys too, so an otherwise
+       independent image is not keyed by a quantified variable. Do not apply
+       this rewriting to terms translated as collections or applications. *)
+    val normalize_image =
+      if not native_finiteness then Lib.I
+      else
+        let
+          val images = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = 4093}
+          fun fold_image tm =
+            case SmtPointerTable.lookup images tm of
               SOME result => result
             | NONE =>
-                let
-                  val result = rewrite tm
-                  val _ = SmtPointerTable.insert rewritten tm result
+                let val result = fold tm
+                    val _ = SmtPointerTable.insert images tm result
                 in result end
-          and rewrite tm =
-            case finite_set_hypothesis tm of
-              SOME set =>
-                if backend = CVC5NativeSet andalso
-                  finite_set_term finite_sets set then boolSyntax.T
-                else descend tm
-            | NONE =>
-                (case finite_bag_hypothesis tm of
-                   SOME bag =>
-                     if bag_backend = CVC5NativeBag andalso
-                       finite_bag_term finite_bags bag then boolSyntax.T
-                     else descend tm
-                 | NONE => descend tm)
-          and descend tm =
-            if Term.is_comb tm then
+          and fold tm =
+            if known_finite tm then boolSyntax.T
+            else if Term.is_comb tm then
               let
                 val (rator, rand) = Term.dest_comb tm
-                val rator' = replace_finite rator
-                val rand' = replace_finite rand
+                val rator' = fold_image rator
+                val rand' = fold_image rand
               in
                 if Portable.pointer_eq (rator,rator') andalso
                    Portable.pointer_eq (rand,rand') then tm
                 else Term.mk_comb (rator',rand')
               end
             else if Term.is_abs tm then
-              let
-                val (var, body) = Term.dest_abs tm
-                val body' = replace_finite body
+              let val (var, body) = Term.dest_abs tm
+                  val body' = fold_image body
               in
                 if Portable.pointer_eq (body,body') then tm
                 else Term.mk_abs (var,body')
               end
             else tm
-          val assumptions = List.filter (fn tm =>
-            not (backend = CVC5NativeSet andalso
-                 Option.isSome (finite_set_hypothesis tm)) andalso
-            not (bag_backend = CVC5NativeBag andalso
-                 Option.isSome (finite_bag_hypothesis tm))) original_ts
-        in
-          (List.map (fn tm => (tm, replace_finite tm)) assumptions,
-           replace_finite t)
-        end
-      else (List.map (fn tm => (tm, tm)) original_ts, t)
-    val ts = List.map Lib.snd pairs
-    val (regime, regime_reason) = select_regime request (ts, t)
+        in fold_image end
+    val pairs = List.filter (fn (_, tm) =>
+      not (backend = CVC5NativeSet andalso
+           Option.isSome (finite_set_hypothesis tm)) andalso
+      not (bag_backend = CVC5NativeBag andalso
+           Option.isSome (finite_bag_hypothesis tm))) indexed_assumptions
+    val preflight = List.map (fn pair =>
+      (dropping andalso left_out pair, pair)) pairs
+    fun sent_assumptions pairs =
+      List.mapPartial (fn (excluded, (_, tm)) =>
+        if excluded then NONE else SOME tm) pairs
+    val ts =
+      if dialect = Standard27 andalso dropping then sent_assumptions preflight
+      else List.map #2 pairs
+    val (regime, regime_reason) = select_regime_with
+      (native_regime_operations known_finite) request (ts, t)
+    val higher_standard = regime = HigherOrder Standard27
+    fun contextual_head head =
+      Term.is_var head orelse
+      (Term.is_const head andalso declared_const_arity head = 0 andalso
+       collection_symbol head)
+    fun collection tm =
+      if is_marked_set_term tm then SOME CollectionApplications.Set
+      else if is_marked_bag_term tm then SOME CollectionApplications.Bag
+      else NONE
+    val {signatures,...} =
+      if higher_standard andalso
+         (not (null set_terms andalso null bag_terms) orelse
+          bag_backend = CVC5NativeBag) then
+        CollectionApplications.contextual_signatures_with
+          collection_operations Term.compare
+          {is_head=contextual_head, collection=collection,
+           abstraction_children=parsed_bag_literal_children dialect,
+           skip_term=known_finite} (t :: ts)
+      else
+        {signatures=empty_contextual_signatures, rejects=Lib.K false,
+         other_applications=query_subterms}
+    val _ = current_contextual_signatures () := signatures
+    val parameters = set_parameters @ bag_parameters @
+      computed_set_applications @ computed_bag_applications
+    val _ = current_collection_function_arguments () :=
+      index_collection_function_arguments
+        (if higher_standard then
+           List.filter (not o contextual_head o #1) parameters
+         else parameters)
+    val checked = preflight
     val tydict = Redblackmap.mkDict Type.compare
     val tmdict = Redblackmap.mkDict
       (Lib.pair_compare (Term.compare, Int.compare))
@@ -7250,20 +8047,26 @@ local
     fun translate (acc, tm) =
       let
         val (acc, (declarations, expression)) =
-          translate_term regime apply_operator (acc, (bounds, tm))
+          translate_term known_finite normalize_image regime apply_operator
+            (acc, (bounds, tm))
       in
         (* Keep each declaration and assertion in its original query chunk. *)
-        (acc, (List.map render_output declarations, render_output expression))
+        let val (doc,sort) = expression
+            val _ = if cvc5 andalso sort <> Sort ("Bool",[]) then
+              raise ERR "translate_term" "non-Boolean assertion"
+              else ()
+        in (acc, (List.map render_output declarations, render_output doc)) end
       end
       handle NestedTranslation e => raise e
     (* Dropping, an assumption that fails to translate leaves the
        accumulator and the emission cells as they were before it.  No
        reachable input is known that changes a cell before failing. *)
-    fun translate_assumption ((acc, kept, dropped), (original, tm)) =
+    fun translate_assumption ((acc, kept, dropped), (index, tm)) =
       let
         val restorers = [
           save_cell (current_generated_forall_emissions ()),
           save_cell (emitted_term_sorts ()),
+          save_cell (generated_array_definitions ()),
           save_cell (emitted_datatypes ()),
           save_cell (current_bag_helpers ()),
           save_cell (current_eta_expansions ()),
@@ -7273,19 +8076,19 @@ local
         let val (acc', smtlib) = translate (acc, tm)
         in (acc', (tm, smtlib) :: kept, dropped) end
         handle Feedback.HOL_ERR _ =>
-                 (restore_cells restorers; (acc, kept, original :: dropped))
+                 (restore_cells restorers; (acc, kept, index :: dropped))
              | NestedTranslation _ =>
-                 (restore_cells restorers; (acc, kept, original :: dropped))
+                 (restore_cells restorers; (acc, kept, index :: dropped))
       end
     val (acc, ts, smtlibs, dropped) =
-      if dropping_untranslatable () then
+      if dropping then
         let
           val (acc, kept, dropped) =
-            List.foldl (fn (pair as (original, _),
+            List.foldl (fn ((excluded, pair as (index, _)),
                             state as (acc, kept, dropped)) =>
-                if left_out original then (acc, kept, original :: dropped)
+                if excluded then (acc, kept, index :: dropped)
                 else translate_assumption (state, pair))
-              ((tydict, tmdict), [], []) pairs
+              ((tydict, tmdict), [], []) checked
           val (ts, smtlibs) = ListPair.unzip (List.rev kept)
         in (acc, ts, smtlibs, List.rev dropped) end
       else
@@ -7295,9 +8098,11 @@ local
     val (acc, negated) = translate (acc, denied)
     val terms = ts @ [denied]
     val smtlibs = smtlibs @ [negated]
-    val (tydict, tmdict) = acc
+    val (tydict, typed_terms) = acc
+    val tmdict = Redblackmap.map (fn (_, (name,_)) => name) typed_terms
     val features =
-      infer_features regime terms tydict tmdict
+      infer_features_with_state known_finite
+        current_feature_state regime terms tydict tmdict
     (* QF_AX allows constants and free sorts, but no non-nullary UF. *)
     val has_nonnullary_uf = Redblackmap.existsi
       (fn ((_,arity),_) => arity > 0) tmdict
@@ -7317,28 +8122,34 @@ local
     fun records () =
       let
         val restorers = [
-          save_cell (current_backend_installation ()),
           save_cell (current_native_sequence_emission ()),
           save_cell (current_generated_forall_emissions ()),
           save_cell (current_set_backend ()),
           save_cell (current_bag_backend ())
         ]
         fun work () =
-          (current_backend_installation () := NONE;
-           current_native_sequence_emission () := record_sequence_emission;
+          (current_native_sequence_emission () := record_sequence_emission;
            current_generated_forall_emissions () :=
              record_generated_forall_emissions;
            current_set_backend () := record_set_backend;
            current_bag_backend () := record_bag_backend;
-           build_translation_records regime regime_reason terms
-             selected_logic reason features tydict tmdict datatype_records
+           build_translation_records known_finite
+             regime regime_reason terms selected_logic reason
+             features tydict tmdict datatype_records
              recorded_sorts)
         fun restore () = restore_cells restorers
       in
         Portable.finally restore work ()
       end
     val translation = {logic = selected_logic, regime = regime,
-      tydict = tydict, tmdict = tmdict, records = records, dropped = dropped}
+      tydict = tydict, tmdict = tmdict,
+      bag_array_sorts =
+        if record_bag_backend = CVC5ArrayBag andalso
+           not (Redblackset.isEmpty (!(current_bag_terms ()))) then
+          SOME recorded_sorts
+        else NONE,
+      generated_array_definitions = List.rev (!(generated_array_definitions ())),
+      records = records, dropped = dropped}
   in
     (translation,outbound_query_script string_output_operations
       {logic=selected_logic,assertions=smtlibs})
@@ -7347,10 +8158,10 @@ local
   fun with_saved_translation_context work =
   let
     val restorers = [
-      save_cell (current_backend_installation ()),
       save_cell (current_native_sequence_emission ()),
       save_cell (current_generated_forall_emissions ()),
       save_cell (emitted_term_sorts ()),
+      save_cell (generated_array_definitions ()),
       save_cell (emitted_datatypes ()),
       save_cell (current_set_backend ()),
       save_cell (current_set_terms ()),
@@ -7359,6 +8170,7 @@ local
       save_cell (current_bag_terms ()),
       save_cell (current_bag_helpers ()),
       save_cell (current_collection_function_arguments ()),
+      save_cell (current_contextual_signatures ()),
       save_cell (current_translation_failures ()),
       save_cell (current_eta_expansions ()),
       save_cell (current_type_names ())
@@ -7367,88 +8179,9 @@ local
   in
     Portable.finally restore
       (fn () =>
-        (current_backend_installation () := NONE;
-         current_type_names () := SOME (ref NONE);
+        (current_type_names () := SOME (ref NONE);
          work ())) ()
   end
-
-  type backend_context_options =
-    {sequence_emission:bool,set_backend:set_backend,bag_backend:bag_backend,
-     has_set_terms:bool,has_bag_terms:bool}
-  type backend_snapshot =
-    {sequence_emission:bool,set_backend:set_backend,bag_backend:bag_backend,
-     generated_forall:bool,has_set_terms:bool,has_bag_terms:bool}
-  type backend_context =
-    {state:feature_state,snapshot:unit -> backend_snapshot,
-     translate_type:regime ->
-       (Type.hol_type,string) Redblackmap.dict * Type.hol_type ->
-       (Type.hol_type,string) Redblackmap.dict * (string list * string),
-     sort_of_type:regime -> (Type.hol_type,string) Redblackmap.dict ->
-       Type.hol_type -> string,
-     type_declaration_records:(Type.hol_type,string) Redblackmap.dict ->
-       string list -> translation_record list}
-
-  (* The store, dispatcher and metadata producer run inside one fixed
-     installation. No raw marker Terms are fabricated for graph syntax.
-     Returned scalar snapshots are DATA; guarded operations cannot escape
-     this installation or consult a later query's restored ambient state. *)
-  fun with_backend_context (options:backend_context_options)
-      (action:backend_context -> 'a) =
-    with_saved_translation_context (fn () =>
-      let
-        val {sequence_emission,set_backend,bag_backend,has_set_terms,
-             has_bag_terms} = options
-        val identity = ref ()
-        val _ = current_backend_installation () := SOME identity
-        val _ = current_native_sequence_emission () := sequence_emission
-        val _ = current_generated_forall_emissions () := 0
-        val _ = emitted_term_sorts () := []
-        val _ = emitted_datatypes () := []
-        val _ = current_set_backend () := set_backend
-        val _ = current_set_terms () := empty_marked_terms
-        val _ = current_raw_num_terms () := empty_marked_terms
-        val _ = current_bag_backend () := bag_backend
-        val _ = current_bag_terms () := empty_marked_terms
-        val _ = current_bag_helpers () := []
-        val _ = current_collection_function_arguments () :=
-          empty_collection_function_arguments
-        val active = ref true
-        fun live () =
-          if not (!active) then
-            raise ERR "backend_context" "backend installation expired"
-          else case !(current_backend_installation ()) of
-              SOME current => if Portable.pointer_eq (current,identity)
-                then () else raise ERR "backend_context"
-                  "backend installation suspended"
-            | NONE => raise ERR "backend_context"
-                "backend installation suspended"
-        fun observe thunk = (live ();thunk ())
-        val state : feature_state =
-          {generated_forall=fn () => observe
-             (fn () => !(current_generated_forall_emissions ()) > 0),
-           sequence_emission=fn () => observe (fn () => sequence_emission),
-           has_set_terms=fn () => observe (fn () => has_set_terms),
-           native_set_backend=fn () => observe
-             (fn () => set_backend=CVC5NativeSet),
-           has_bag_terms=fn () => observe (fn () => has_bag_terms),
-           native_bag_backend=fn () => observe
-             (fn () => bag_backend=CVC5NativeBag)}
-        fun snapshot () = observe (fn () =>
-          {sequence_emission=sequence_emission,set_backend=set_backend,
-           bag_backend=bag_backend,
-           generated_forall= !(current_generated_forall_emissions ()) > 0,
-           has_set_terms=has_set_terms,has_bag_terms=has_bag_terms})
-        val outcome = Exn.capture action
-          {state=state,snapshot=snapshot,
-           translate_type=fn regime => fn input =>
-             observe (fn () => translate_type regime input),
-           sort_of_type=fn regime => fn dictionary => fn ty =>
-             observe (fn () => smt_sort_of_type regime dictionary ty),
-           type_declaration_records=fn dictionary => fn declarations =>
-             observe (fn () => type_declaration_records dictionary
-               (emitted_datatype_records dictionary (fn () => declarations)))}
-        val _ = active := false
-      in Exn.release outcome end)
 
   fun num_binder_to_int_once_conv tm =
   let
@@ -7582,12 +8315,6 @@ local
        Conv.TOP_DEPTH_CONV Thm.BETA_CONV) tm
     handle Conv.UNCHANGED => Thm.REFL tm
 
-  val exp_one_rewrites = SmtLib_GraphNumericStock.exp_one_rewrites
-  val INT_EXP_1 = SmtLib_GraphNumericStock.INT_EXP_1
-  val INT_EXP_BASE_1 = SmtLib_GraphNumericStock.INT_EXP_BASE_1
-  val INT_EXP_2 = SmtLib_GraphNumericStock.INT_EXP_2
-  val INT_EXP_3 = SmtLib_GraphNumericStock.INT_EXP_3
-
   val REAL_POW_3 = HolSmtTheory.REAL_POW_3
 
   (* Unfold a real power with an arbitrary numeral exponent.  The recursive
@@ -7686,7 +8413,7 @@ local
        ]) tm
   end
 
-  val num_transfer_rewrites = SmtLib_GraphNumericStock.rewrites
+  val num_transfer_rewrites = SmtLib_NumericStock.rewrites
 
   (* 0 <= i ==> body  or  0 <= i /\ body: an argument &Num i of a function
      variable in body becomes i by NUM_TO_INT_GUARDED under the guard,
@@ -7831,9 +8558,6 @@ local
     {surface = ["float_round_to_integral with nonzero result"],
      theorem = smtfloatTheory.native_float_round_to_integral_transfer}
   ]
-
-  val native_float_transfer_surface =
-    List.concat (List.map #surface native_float_transfer_infos)
 
   val native_float_transfer_theorems =
     List.map #theorem native_float_transfer_infos
@@ -8115,12 +8839,32 @@ local
     Conv.GSYM smtstringTheory.str_inj_STRLEN,
     smtstringTheory.str_inj_STRCAT,
     smtstringTheory.str_inj_isPREFIX,
+    smtstringTheory.str_inj_IS_SUFFIX,
+    smtstringTheory.str_inj_IS_SUBLIST,
+    stringTheory.string_gt_def,
+    stringTheory.string_ge_def,
     smtstringTheory.str_inj_string_lt,
     smtstringTheory.str_inj_string_le
   ]
 
+  (* Replay sees SmtStr literals in solver proofs. Normalize the HOL side
+     to the same form, leaving symbolic injection images intact. *)
+  val hol_string_ss =
+    let
+      val inj = Drule.SPEC_ALL smtstringTheory.str_inj_def
+      fun literal tm =
+        if stringSyntax.is_string_literal (Term.rand tm) then
+          Conv.RIGHT_CONV_RULE computeLib.EVAL_CONV (Conv.REWR_CONV inj tm)
+        else raise Conv.UNCHANGED
+    in
+      simpLib.++ (pureSimps.pure_ss, simpLib.conv_ss {
+        name = "str_inj_literal", trace = 2,
+        key = SOME ([], boolSyntax.lhs (Thm.concl inj)),
+        conv = Lib.K (Lib.K literal)})
+    end
+
   fun HOL_STRING_TO_SMT_CONV tm =
-    simpLib.SIMP_CONV pureSimps.pure_ss hol_string_transfer_rewrites tm
+    simpLib.SIMP_CONV hol_string_ss hol_string_transfer_rewrites tm
     handle Conv.UNCHANGED => Thm.REFL tm
 
   (* Boolean cases are already SMT's native `ite`; treating COND as a
@@ -8786,7 +9530,7 @@ local
   end
 
   val thms_per_const =
-    SmtLib_GraphNumericStock.for_head_preserving_num
+    SmtLib_NumericStock.for_head_preserving_num
 
   (* Prepends the conclusion of a theorem to the list of its hypothesis and
      returns the resulting list of terms *)
@@ -8808,12 +9552,27 @@ local
      terms in the goal. Since the resulting list of theorems might require more
      theorems to be added (for the SMT solvers to properly solve the goal), this
      function calls itself recursively until no new theorems are needed anymore. *)
+  fun constants_outside_literals terms =
+    let
+      val consts = ref Term.empty_tmset
+      fun numeric_literal tm =
+        intSyntax.is_int_literal tm orelse realSyntax.is_real_literal tm
+      fun collect atom =
+        (if Term.is_const atom then consts := HOLset.add (!consts, atom)
+         else ();
+         false)
+    in
+      List.app
+        (ignore o Library.exists_shared_atom numeric_literal collect) terms;
+      !consts
+    end
+
   fun get_thms preserve_num ([], acc) = HOLset.listItems acc
     | get_thms preserve_num (terms, acc) =
       let
-        (* Create a set of all the constants used in all the provided terms *)
-        val atoms = Term.all_atomsl terms Term.empty_tmset
-        val consts = HOLset.filter Term.is_const atoms
+        (* Create a set of the constants used in the provided terms.  Numeric
+           literals translate natively, so their injections need no laws. *)
+        val consts = constants_outside_literals terms
 
         (* Generate a set of all the theorems we want to add, based on these
            constants *)
@@ -8868,9 +9627,6 @@ in
      so a proof it returns uses only those.  The conclusion is never
      dropped. *)
   val drop_untranslatable_assumptions = drop_untranslatable_assumptions
-
-  fun translation_logic ({logic, ...} : translation) = logic
-  fun translation_regime ({regime, ...} : translation) = regime
   fun translation_records ({records, ...} : translation) = records ()
 
   (* [goal] without the assumptions [translation] left out: replay may use
@@ -8879,142 +9635,27 @@ in
       (goal as (assumptions, conclusion)) =
     if null dropped then goal
     else
-      (List.filter (not o assumption_membership dropped) assumptions,
-       conclusion)
+      let
+        val indices = Redblackset.addList (Redblackset.empty Int.compare,
+          dropped)
+        val sent = List.mapPartial Lib.I
+          (Lib.mapi (fn index => fn asm =>
+            if Redblackset.member (indices, index) then NONE else SOME asm)
+            assumptions)
+      in (sent, conclusion) end
 
   (* The immutable Task06 view, also used by bounded checked adapters. *)
   val replay_datatype_destructor_theorems = datatype_destructor_theorems
 
-  val outbound_type_declaration_records = type_declaration_records
-  val outbound_term_declaration_text = term_declaration_text
-  type 'term outbound_term_declaration_operations =
-    'term term_declaration_operations
-  val outbound_term_declaration_metadata = term_declaration_metadata_with
-  val outbound_term_declaration_operations = term_declaration_operations
-  val outbound_advanced_encoding_records =
-    advanced_encoding_records_with_presence
-  type 'term outbound_string_presence_operations =
-    'term string_presence_operations
-  val outbound_string_presence = string_presence_with
-  val outbound_native_string_presence = native_string_presence
-
-  (* Graph query analysis supplies an actual constant leaf here. Use the
-     same generic declaration rank as emission: an instantiated result type
-     can itself be a function without increasing that constant's rank. *)
-  val outbound_constant_arity = declared_const_arity
-
-  datatype outbound_regime_request = datatype regime_request
-  type 'term outbound_regime_operations = 'term regime_operations
-  val outbound_select_regime = select_regime_with
-  val outbound_term_regime_operations = term_regime_operations
-
-  datatype outbound_set_backend = datatype set_backend
-  datatype outbound_bag_backend = datatype bag_backend
-  datatype outbound_backend_view = datatype backend_view
-  type 'term outbound_backend_selection_operations =
-    'term backend_selection_operations
-  datatype outbound_finite_family = datatype finite_family
-  datatype outbound_finite_branch = datatype finite_branch
-  type 'term outbound_finite_report = 'term finite_report
-  val outbound_backend_selection_with_finite_trace =
-    backend_selection_with_finite_trace
-  val outbound_backend_selection = backend_selection_with
-  val outbound_term_backend_selection_operations =
-    term_backend_selection_operations
-  type outbound_backend_context_options = backend_context_options
-  type outbound_backend_snapshot = backend_snapshot
-  type outbound_backend_context = backend_context
-  val outbound_with_backend_context = with_backend_context
-
-  exception NestedTranslation = NestedTranslation
-
-  datatype outbound_carrier_parser_case = datatype carrier_parser_case
-  type 'term outbound_term_translation_operations =
-    'term term_translation_operations
-  type ('term, 'bounds, 'terms, 'key) outbound_term_store_operations =
-    ('term, 'bounds, 'terms, 'key) carrier_term_store_operations
-  val outbound_term_translation_operations = term_translation_operations
-  val outbound_term_store_operations = legacy_term_store_operations
-  type 'doc outbound_output_operations = 'doc output_operations
-  val outbound_select_logic = outbound_select_logic
-  val outbound_select_logic_with_uf = outbound_select_logic_with_uf
-  val outbound_query_script = outbound_query_script
   val outbound_query_tail = outbound_query_tail
-  val outbound_translate_term_step_with_output =
-    translate_term_step_with_output
-  val outbound_translate_term_step_with_lexical_output =
-    translate_term_step_with_lexical_output
-
-  type 'term outbound_carrier_literal_operations =
-    'term literal_recognition_operations
-  type 'term outbound_carrier_literal_recognizers = 'term literal_recognizers
-  val outbound_carrier_literal_recognizers = carrier_literal_recognizers_with
 
   type 'term outbound_builtin_operations = 'term builtin_operations
-  val outbound_term_builtin_operations = term_builtin_operations
-  val outbound_builtin_symbol_encodings = builtin_symbol_encodings_with
-
-  type 'term outbound_collection_recognition_operations =
-    'term collection_recognition_operations
   type 'term outbound_collection_recognizers = 'term collection_recognizers
   val outbound_collection_recognizers = collection_recognizers_with
-  type outbound_feature_state = feature_state
-  type 'term outbound_feature_operations = 'term feature_operations
-  val outbound_feature_analysis = feature_analysis_with
-  val outbound_infer_features_with_state = infer_features_with_state
-
-  type 'term outbound_sequence_eligibility_operations =
-    'term sequence_eligibility_operations
-  val outbound_sequence_eligibility = sequence_eligibility_with
-  val outbound_term_collection_recognition_operations =
-    term_collection_recognition_operations
-  val outbound_is_native_set_head = is_native_set_head
-  val outbound_is_native_sequence_type = is_native_sequence_type
-
-  datatype outbound_native_candidate = datatype native_candidate
-  type 'term outbound_native_dispatch_operations =
-    'term native_dispatch_operations
-  val outbound_native_dispatch = native_dispatch_with
 
   (* Carrier callbacks preserve the existing ordered native head registry.
      Only the caller's syntax and type observations vary with the carrier. *)
   val outbound_collection_symbol = collection_symbol
-  val outbound_set_marker_role = classify_set_marker_with
-  val outbound_bag_marker_role = classify_bag_marker_with
-  val outbound_is_set_type = is_set_result_type
-  val outbound_is_bag_type = bagSyntax.is_bag_ty
-
-  fun outbound_collection_markers (assumptions, goal) =
-    collect_query_collection_markers (goal :: assumptions)
-
-  val outbound_is_integer_coercion = #is_integer_coercion raw_num_operations
-  val outbound_is_num_head = #is_num_head raw_num_operations
-  val outbound_is_bag_card_head = #is_bag_card_head raw_num_operations
-  val outbound_number_type = #number_type raw_num_operations
-
-  fun outbound_raw_number_markers (assumptions, goal) =
-    let
-      val roots = goal :: assumptions
-      val {bags, ...} = collect_query_collection_markers roots
-    in
-      SmtLib_RawNumAnalysis.collect_terms raw_num_operations bags roots
-    end
-
-  fun outbound_pair_constant (left, right) =
-    Term.inst [{redex = Type.alpha, residue = left},
-               {redex = Type.beta, residue = right}] pairSyntax.comma_tm
-
-  (* Solver command policies consume the feature scan recorded for this exact
-     HOL translation, rather than trying to recognize syntax in printed
-     SMT-LIB. *)
-  fun translation_has_quantifiers translation =
-    case List.find
-      (fn LogicSelection _ => true | _ => false)
-      (translation_records translation) of
-      SOME (LogicSelection {
-        features = LogicFeatures {quantifiers, ...}, ...}) => quantifiers
-    | _ => raise ERR "translation_has_quantifiers"
-        "translation has no LogicSelection record"
 
   (* This is the closed registry of unconditional definitions for HOL heads
      that checked proof parsers use to represent emitted SMT operators.  An
@@ -9084,9 +9725,6 @@ in
 
   fun translation_definitions translation =
     emitted_definitions_for_records (translation_records translation)
-
-  fun emitted_definition_key (EmittedDefinition {emitted_symbol, ...}) =
-    emitted_symbol
   fun emitted_definition_head (EmittedDefinition {replay_head, ...}) =
     replay_head
   fun emitted_definition_theorem (EmittedDefinition {unfolding, ...}) =
@@ -9098,44 +9736,9 @@ in
   fun all_emitted_definition_specs () = emitted_definition_specs
 
   fun translation_dicts ({tydict, tmdict, ...} : translation) = (tydict, tmdict)
-  val parser_dicts_for_translation = parser_dicts_for_translation_aux NONE
-  val parser_datatype_term_dictionary_from_types =
-    parser_datatype_term_dictionary_from_types
 
-  (* Graph parsers retain these exact TypeBase declarations and emitted
-     spellings. Testers/selectors may only be called with admitted schematic
-     operands by a graph adapter; their case branches contain local binders. *)
-  type parser_datatype_constructor =
-    {constructor : Term.term, token : string,
-     selectors : (string * Type.hol_type) list}
-  type parser_datatype_declaration =
-    {hol_type : Type.hol_type,
-     constructors : parser_datatype_constructor list}
-  fun parser_datatype_declarations_from_types tydict
-      : parser_datatype_declaration list =
-    Redblackmap.foldl (fn (ty, name, declarations) =>
-      case datatype_family ty of NONE => declarations
-      | SOME _ =>
-          {hol_type = ty, constructors = List.map
-            (fn (constructor, token, selectors) =>
-              {constructor = constructor, token = token,
-               selectors = selectors})
-            (datatype_constructor_infos ty name)} :: declarations)
-      [] tydict
-  fun parser_datatype_declarations ({tydict,...}:translation) =
-    parser_datatype_declarations_from_types tydict
-  val parser_datatype_tester_template = datatype_tester_term
-  val parser_datatype_selector_template = datatype_selector_term
   fun parser_dicts_for_solver_translation solver =
     parser_dicts_for_translation_aux (SOME solver)
-  fun infer_logic_from_features_with_regime regime
-      (features as LogicFeatures {uninterpreted,...}) =
-    infer_logic_from_features_for_regime regime uninterpreted features
-  fun infer_logic_from_features features =
-    infer_logic_from_features_with_regime FirstOrder features
-  val goal_requires_ho = goal_requires_ho_aux
-  fun regime_for_goal dialect goal =
-    select_regime (AutomaticRegime dialect) goal
 
   local
     fun ignore sequence_emission head = not sequence_emission andalso
@@ -9144,20 +9747,16 @@ in
         [smt_seq_update_tm,smt_seq_replace_all_tm,seq_lupdate_tm,
          seq_reverse_tm,seq_map_tm,seq_foldl_tm]
   in
-    (* An operator typed at a recursive list is emitted algebraically, never
-       as a Seq operator, so it is no occurrence of one. *)
+    (* Operators on recursive lists are emitted algebraically. *)
     fun counts_for_operator_availability head =
-      not (has_recursive_list_signature (Term.type_of head))
+      native_sequence_signature (same_const head smt_seq_nth_tm)
+        (Term.type_of head)
     (* The fixed Seq decision belongs to the caller's emission context.
        The registry, version matching and diagnostic order remain shared. *)
     fun outbound_check_operator_availability {sequence_emission} target
         occurs =
       check_operator_availability_unless (ignore sequence_emission)
         occurs target
-    fun check_goal_operator_availability_for_sequence sequence_emission
-        target goal =
-      check_goal_operator_availability_unless (ignore sequence_emission)
-        counts_for_operator_availability target goal
   end
 
   fun option_logic_policy logic
@@ -9187,13 +9786,6 @@ in
          "SMT-LIB RegLan equality is language equivalence")
     else ()
 
-  fun outbound_check_reglan_equality {strip_comb,known_const_matches,type_of}
-      current =
-    case strip_comb current of
-      (head,left::_) => outbound_check_reglan_application
-        {known_const_matches=known_const_matches,type_of=type_of} (head,left)
-    | (_,[]) => ()
-
   fun check_reglan_application application =
     outbound_check_reglan_application
       {type_of=Term.type_of,
@@ -9211,31 +9803,35 @@ in
         ignore (Library.exists_shared_subterm check conclusion)
       end
     else let
-      (* Retain sharing across roots, including repeated unary spines. *)
       val seen = SmtPointerTable.new
-        {hint=SmtReplayImport.pointer_bucket 4,initial=31,ceiling=4093}
-      fun visit [] = ()
-        | visit (term :: pending) =
-            if Term.is_comb term then
-              if SmtPointerTable.mark seen term then
-                let val (operator,operand) = Term.dest_comb term
-                    val _ = check_reglan_application (operator,operand)
-                in visit (operator :: operand :: pending) end
-              else visit pending
-            else if Term.is_abs term andalso
-                    SmtPointerTable.mark seen term then
-              visit (Lib.snd (Term.dest_abs term) :: pending)
-            else visit pending
+        {hint = SmtReplayImport.pointer_code 4, initial = 1,
+         plateau = Array.maxLen}
+      fun compound term = Term.is_comb term orelse Term.is_abs term
+      fun visit term =
+        if Term.is_comb term then
+          let val (operator,operand) = Term.dest_comb term in
+            if compound operator orelse compound operand then
+              SmtPointerTable.memo seen term (fn () =>
+                (check_reglan_application (operator,operand);
+                 visit operator;
+                 visit operand))
+            else check_reglan_application (operator,operand)
+          end
+        else if Term.is_abs term then
+          SmtPointerTable.memo seen term (fn () => visit (Term.body term))
+        else ()
     in
-      visit (conclusion :: assumptions)
+      List.app visit (conclusion :: assumptions)
     end
 
   local
 
     fun translate_with_preflight preflight
-        ({request, apply_operator, policy, get_proof, target}
-          : smtlib_emit_options) (goal as (asms, concl)) =
+        ({request = request as AutomaticRegime dialect,
+          apply_operator, policy, get_proof, target} : smtlib_emit_options)
+        input =
       let
+        val (goal as (asms, concl), scoped) = scope_bag_variables dialect input
         fun inventory_of terms = Susp.delay (fn () => query_subterms terms)
         val inventory = inventory_of (concl :: asms)
         val sequence_emission = Susp.delay
@@ -9257,14 +9853,15 @@ in
         val refused =
           if dropping_untranslatable () then
             (check (([], concl), inventory_of [concl]);
-             List.filter refuses asms)
+             List.mapPartial Lib.I (Lib.mapi (fn index => fn asm =>
+               if refuses asm then SOME index else NONE) asms))
           else (check (goal, inventory); [])
         val tail = outbound_query_tail string_output_operations get_proof
       in
         Lib.apsnd (fn xs => xs @ tail)
           (with_saved_translation_context (fn () =>
              goal_to_SmtLib_aux_inner request apply_operator policy target
-               (Susp.force sequence_emission) inventory refused goal))
+               (Susp.force sequence_emission) inventory scoped refused goal))
       end
 
     (* Generic callers emit for the automatic Standard27 regime, with the `_`
@@ -9350,32 +9947,6 @@ in
                          with_target target]) goal
       end
 
-    fun goal_to_SmtLib_translation_with_regime_and_apply_operator
-        regime apply_operator logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_request (RegimeOverride regime),
-                       with_apply_operator apply_operator,
-                       with_policy (option_logic_policy logic)])
-
-    fun goal_to_SmtLib_translation_with_regime regime logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_request (RegimeOverride regime),
-                       with_policy (option_logic_policy logic)])
-
-    fun goal_to_SmtLib_translation_with_dialect dialect logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_request (AutomaticRegime dialect),
-                       with_policy (option_logic_policy logic)])
-
-    fun goal_to_SmtLib_translation logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_policy (option_logic_policy logic)])
-
-    fun goal_to_SmtLib_with_get_proof_translation logic =
-      goal_to_SmtLib_translation_gen
-        (emit_options [with_policy (option_logic_policy logic),
-                       with_get_proof true])
-
     fun goal_to_SmtLib logic =
       goal_to_SmtLib_gen
         (emit_options [with_policy (option_logic_policy logic)])
@@ -9444,6 +10015,12 @@ in
     versions = z3_seq_ho_versions
   }
 
+  val _ = List.app (fn (head, name) =>
+    register_operator_availability {
+      hol_head = head, operator = name, solver = "Z3",
+      versions = z3_seq_ho_versions
+    }) z3_sequence_operators
+
   val NUM_TO_INT_CONV = NUM_TO_INT_CONV
   val NUM_BINDERS_TO_INT_CONV = NUM_BINDERS_TO_INT_CONV
   val NUM_ARGS_TO_INT_CONV = NUM_ARGS_TO_INT_CONV
@@ -9452,35 +10029,6 @@ in
   val DATATYPE_TO_SMT_CONV = DATATYPE_TO_SMT_CONV
   val unsupported_smtfloat_constant_diagnostic =
     unsupported_smtfloat_constant_diagnostic
-  val smtfloat_opaque_replay_constants_for_test =
-    Redblackset.listItems smtfloat_opaque_replay_constants
-  val reject_unsupported_smtfloat_constant_for_test =
-    reject_unsupported_smtfloat_constant
-  fun datatype_destructor_theorems_for_test ty =
-    case TypeBase.fetch ty of
-      SOME tyinfo => datatype_destructor_theorems tyinfo
-    | NONE => []
-  val datatype_destructor_head_for_test = datatype_destructor_head
-  val datatype_destructor_case_for_test = datatype_destructor_case
-  val recognize_datatype_destructor_for_test = recognize_datatype_destructor
-  val datatype_destructor_normalize_conv_for_test =
-    datatype_destructor_normalize_conv
-  val datatype_destructor_normalize_conv_with_for_test =
-    datatype_destructor_normalize_conv_with
-  val datatype_constructors_for_test = datatype_constructors
-  val datatype_selector_term_for_test = datatype_selector_term
-  val datatype_case_normal_form_for_test = datatype_case_normal_form
-  val datatype_constructor_case_reduce_conv_with_for_test =
-    datatype_constructor_case_reduce_conv_with
-  val datatype_case_branch_eta_conv_with_for_test =
-    datatype_case_branch_eta_conv_with
-  val datatype_case_branch_eta_conv_for_test =
-    datatype_case_branch_eta_conv
-  val native_float_guarded_context_match_conv_with_for_test =
-    native_float_guarded_context_match_conv_with
-  val native_float_guarded_postorder_conv_for_test =
-    native_float_guarded_postorder_conv
-  val native_float_transfer_surface = native_float_transfer_surface
   val native_float_transfer_theorems = native_float_transfer_theorems
 
   fun type_mentions_num ty =
@@ -9519,64 +10067,8 @@ in
     (Term.is_var atom andalso type_mentions_num (Term.type_of atom)) orelse
     is_num_transfer_const atom
 
-  fun term_is_num tm =
-    Type.compare (Term.type_of tm, numSyntax.num) = EQUAL
-
-  (* True when a natural in `tm` meets the word theory, in either of the two
-     ways the transfer cannot follow: as an argument of a word symbol, because
-     `word_extract` and friends require indices that stay literal numerals
-     (see `builtin_symbols`) whereas the transfer rewrites them into `Num`
-     applications; or as a natural computed from a word, such as `w2n w`, for
-     which there is no transferred counterpart.  Naturals and words that never
-     meet -- a goal reasoning about both independently -- are unaffected, and
-     their naturals still transfer. *)
-  fun num_meets_word tm =
-    let
-      (* LENGTH is transferred as an integer coercion around the whole list;
-         word elements beneath it are not word-theory operands or indices. *)
-      fun word_below_num tm =
-        let val (rator, rands) = boolSyntax.strip_comb tm in
-          if same_const rator seq_length_tm then false
-          else type_contains_word (Term.type_of tm) orelse
-            List.exists word_below_num rands
-        end
-        handle Feedback.HOL_ERR _ => type_contains_word (Term.type_of tm)
-    in
-    (term_is_num tm andalso word_below_num tm)
-    orelse
-    let
-      val (rator, rands) = boolSyntax.strip_comb tm
-    in
-      type_contains_word (Term.type_of rator) andalso
-      List.exists term_is_num rands
-    end
-    end
-
   fun goal_entangles_num_and_word (asms, concl) =
     List.exists Library.term_entangles_num_and_word (concl :: asms)
-
-  (* A closed integer literal such as `2 : int` is `int_of_num` applied to a
-     numeral, which the solvers read as an integer constant: it needs no
-     transfer, so goal_mentions_num skips it.  It counts every other atom
-     whose type mentions num, also one the transfer has no rule for, such as
-     ORD.  goal_mentions_num_or_int_literal counts integer literals, as the
-     transfer's normalization of the goal still helps the solvers' proofs
-     replay, and only the atoms the transfer rewrites. *)
-  fun mentions_num skip_literals counts (asms, concl) =
-  let
-    fun mentions [] = false
-      | mentions (tm :: tms) =
-          if skip_literals andalso intSyntax.is_int_literal tm then
-            mentions tms
-          else
-            case Term.dest_term tm of
-                Term.COMB (rator, rand) => mentions (rator :: rand :: tms)
-              | Term.LAMB (bvar, body) =>
-                  counts bvar orelse mentions (body :: tms)
-              | _ => counts tm orelse mentions tms
-  in
-    mentions (concl :: asms)
-  end
 
   local
     fun mentions_shared skip counts (asms, concl) =
@@ -9664,15 +10156,6 @@ in
 
   val NUM_TO_INT_TAC = NUM_TO_INT_TAC_EXCEPT (fn _ => false)
 
-  (* Relativizes num-typed binders to guarded int-typed binders. *)
-  val NUM_BINDERS_TO_INT_TAC =
-  let
-    open Tactic Tactical
-  in
-    RULE_ASSUM_TAC (Conv.CONV_RULE NUM_BINDERS_TO_INT_CONV) THEN
-    CONV_TAC NUM_BINDERS_TO_INT_CONV
-  end
-
   val HOL_STRING_TO_SMT_TAC =
     Tactical.THEN
       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE HOL_STRING_TO_SMT_CONV),
@@ -9687,13 +10170,6 @@ in
     Tactical.THEN
       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE DATATYPE_TO_SMT_CONV),
        Tactic.CONV_TAC DATATYPE_TO_SMT_CONV)
-
-  (* Exact stock theorem selector for checked graph preprocessing. Unlike
-     get_thms this does not run a recursive expanded CONV_RULE pipeline.
-     The caller must admit original constructor/type and each returned law;
-     selector-internal fixed theorem operations remain explicit prerequisites. *)
-  val graph_preprocessing_theorems_for_head =
-    SmtLib_GraphNumericStock.for_head
 
   (* This tactic calls ASSUME_TAC on theorems that are deemed necessary for SMT
      solvers to solve the goal (but only if `include_theorems` is true) *)
@@ -9768,7 +10244,8 @@ local
       (not (native_set_term set) orelse
        (expand_native andalso
         not (List.all (finite_set_term finite_terms)
-          (collect_native_set_terms set [set])) andalso
+          (collect_native_set_terms (set_marker_operations Standard27)
+            set [set])) andalso
         not (has_set_complement tm)))
   in
     if same_const rator pred_setSyntax.in_tm then
@@ -9805,11 +10282,6 @@ local
           raise Conv.UNCHANGED
     in convert end
 in
-  fun set_atom_needs_predicate_expansion expand_native finite_terms tm =
-    new_set_expansion_test () expand_native finite_terms tm
-
-  fun native_set_preprocess_conv expand_native finite_terms tm =
-    new_set_preprocess_conv expand_native finite_terms tm
 
   (* Set simplification rewrites the assumptions too.  An assumption left
      with IN or a bare EMPTY would mark a set as an SMT Array while the
@@ -9872,63 +10344,218 @@ end
     end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
-  fun cvc_native_bag_goal goal =
+  fun cvc_native_bag_goal input =
   let
+    val (goal as (assumptions, conclusion), scoped) =
+      scope_bag_variables Standard27 input
+    val roots = conclusion :: assumptions
+    val inventory = Susp.delay (fn () => query_subterms roots)
     val (_, {cvc5_native_bags,...}) = new_term_backend_selection ()
+    val operations = bag_marker_operations Standard27
+      (bag_literal_results false scoped inventory)
     val bag_terms = List.foldl
-      (fn (term, terms) => collect_native_bag_terms term terms) []
-      (Lib.fst goal @ [Lib.snd goal])
+      (fn (term, terms) => collect_bag_markers operations term terms) [] roots
   in
     cvc5_native_bags goal bag_terms
   end
 
+  local
+    val indexed_or_coercion_heads =
+      [Term.prim_mk_const {Thy="realax", Name="real_of_num"},
+       numSyntax.numeral_tm, numSyntax.bit1_tm, numSyntax.bit2_tm,
+       listSyntax.take_tm, listSyntax.drop_tm, listSyntax.el_tm,
+       pred_setSyntax.in_tm, stringSyntax.chr_tm]
+
+    fun opaque_application (head, args) =
+      Term.is_const head andalso
+      length args = declared_const_arity head andalso
+      not (is_num_transfer_const head orelse
+           TypeBase.is_constructor head orelse
+           List.exists (same_const head) indexed_or_coercion_heads) andalso
+      collection_symbol head
+  in
+    fun residual_num_thms preserve_bound_arith dialect (g as (asms, concl)) =
+      if goal_entangles_num_and_word g then []
+      else
+        let
+          val roots = concl :: asms
+          val bags = Susp.delay (fn () =>
+            let
+              val inventory = Susp.delay (fn () => query_subterms roots)
+              val closure_inventory =
+                collection_closure_inventory dialect roots inventory
+              val (terms, _) = query_bag_closure dialect false roots inventory
+                closure_inventory
+            in HOLset.addList (Term.empty_tmset, terms) end)
+          fun bag_count tm =
+            if Term.is_comb tm then
+              let
+                val (head, args) = boolSyntax.strip_comb tm
+                val function = Term.rator tm
+              in
+                Option.isSome
+                  ((#bag_count_application term_collection_recognizers)
+                    head args) orelse
+                (is_bag_type function andalso
+                 (HOLset.member (Susp.force bags, function) orelse
+                  (dialect = Standard27 andalso
+                   is_parsed_bag_literal function)))
+              end
+            else false
+        in
+          List.map (Conv.CONV_RULE HOL_STRING_TO_SMT_CONV)
+            (SmtLib_ResidualNum.for_goal
+               {preserve_bound_arith = preserve_bound_arith,
+                opaque = opaque_application, bag_count = bag_count,
+                string_to_smt = HOL_STRING_TO_SMT_CONV} g)
+        end
+  end
+
+  (* Only add range facts in the ordinary natural-number encoding.
+     Collection and image translation can use a different representation. *)
+  fun residual_num_range_plan arithmetic (asl, concl) =
+    let
+      val range = integerTheory.INT_POS
+      val universal = Thm.concl range
+      val prior = List.revAppend (List.map Thm.concl arithmetic, asl)
+      val roots = concl :: prior
+      fun special_type ty =
+        listSyntax.is_list_type ty orelse ty = smtstr_ty orelse
+        ty = reglan_ty orelse type_is_smtfp ty orelse
+        type_is_binary_ieee_float ty orelse
+        Option.isSome (seq_reglan_element ty)
+      val seen_types = ref (HOLset.empty Type.compare)
+      fun special_type_reachable ty =
+        if special_type ty then true
+        else if HOLset.member (!seen_types, ty) then false
+        else
+          (seen_types := HOLset.add (!seen_types, ty);
+           List.exists special_type_reachable
+             (#2 (Type.dest_type ty) handle Feedback.HOL_ERR _ => []) orelse
+           case datatype_family ty of
+             SOME family => List.exists
+               (List.exists special_type_reachable o constructor_field_types)
+               family
+           | NONE => false)
+      fun special_atom tm =
+        same_const pred_setSyntax.in_tm tm orelse
+        (case Lib.total Term.dest_thy_const tm of
+           SOME {Thy,...} => List.exists (fn name => Thy = name)
+             ["pred_set", "bag", "list", "string",
+              "smtstring", "smtstringz3",
+              "smtfloat", "binary_ieee"]
+         | NONE => false) orelse
+        special_type_reachable (Term.type_of tm)
+      fun special_term tm =
+        if Term.is_comb tm then
+          boolSyntax.is_eq tm andalso is_set_type (boolSyntax.lhs tm)
+        else if Term.is_abs tm then
+          is_parsed_bag_literal tm orelse special_atom (Term.bvar tm)
+        else special_atom tm
+      fun has_cast tm =
+        Library.exists_shared_atom intSyntax.is_int_literal
+          (same_const int_of_num_tm) tm
+      (* A cast in a binder body needs the universal fact only when its
+         operand depends on that binder. Visit shared terms once per scope. *)
+      fun free_operands () =
+        let
+          exception Universal
+          val operands = ref Term.empty_tmset
+          fun collect bound =
+            let
+              val seen = SmtPointerTable.new
+                {hint = SmtReplayImport.pointer_code 4,
+                 initial = 31, plateau = Array.maxLen}
+              fun visit tm =
+                if not (SmtPointerTable.mark seen tm) then ()
+                else if Term.is_comb tm then
+                  let val (operator, operand) = Term.dest_comb tm in
+                    if same_const operator int_of_num_tm then
+                      if numSyntax.is_numeral operand then ()
+                      else
+                        let
+                          val captured = not (null bound) andalso
+                            let val free = SmtReplayImport.free_variables_dag operand
+                            in List.exists (fn v => HOLset.member (free, v)) bound
+                            end
+                        in
+                          if captured then raise Universal
+                          else (operands := HOLset.add (!operands, operand);
+                                visit operand)
+                        end
+                    else (visit operator; visit operand)
+                  end
+                else if Term.is_abs tm then
+                  let val (v, body) = Term.dest_abs tm
+                  in collect (v :: bound) body end
+                else if same_const tm int_of_num_tm then raise Universal
+                else ()
+            in visit end
+        in
+          (List.app (collect []) roots;
+           SOME (HOLset.listItems (!operands))) handle Universal => NONE
+        end
+    in
+      if !include_theorems andalso
+         not (List.exists (Term.aconv universal) prior) andalso
+         List.exists has_cast roots andalso
+         not (goal_entangles_num_and_word (prior, concl)) andalso
+         not (List.exists (Library.exists_shared_subterm special_term) roots)
+      then
+        case free_operands () of
+          SOME operands =>
+            let
+              val present = HOLset.addList (Term.empty_tmset, prior)
+              val facts = List.map (fn tm => Thm.SPEC tm range) operands
+            in
+              (arithmetic, List.filter
+                (fn th => not (HOLset.member (present, Thm.concl th))) facts)
+            end
+        | NONE =>
+            let
+              val body = #2 (boolSyntax.strip_forall universal)
+              fun covered th = Lib.can (Term.match_term body)
+                (#2 (boolSyntax.strip_forall (Thm.concl th)))
+            in (List.filter (not o covered) arithmetic, [range]) end
+      else (arithmetic, [])
+    end
+
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
-  (* Every preprocessing stage must keep the goal in at most one subgoal
-     (SolverSpec.simplify consumes a single goal); name the stage that
-     splits, instead of failing opaquely far from the cause. *)
-  fun one_subgoal_stage name (tac : Tactical.tactic) : Tactical.tactic =
-    fn g =>
-      fn c =>
-        let
-          val (goals, validation) = tac g c
-        in
-          if List.length goals > 1 then
-            raise Feedback.mk_HOL_ERR "SmtLib" "SIMP_TAC"
-              ("preprocessing stage '" ^ name ^ "' produced " ^
-               Int.toString (List.length goals) ^ " subgoals")
-          else
-            (goals, validation)
-        end
-
-  fun SIMP_TAC_WITH_NATIVE_BAGS preserve_native_bags simp_let =
+  fun SIMP_TAC_WITH {preserve_native_bags, preserve_bound_arith} simp_let =
   let
     open Tactical simpLib
     fun num_to_int g =
       if preserve_native_bags andalso cvc_native_bag_goal g then
         NUM_TO_INT_TAC_EXCEPT is_bag_type g
       else NUM_TO_INT_TAC g
-    val stage = one_subgoal_stage
+    fun residual_ranges g =
+      let
+        val arithmetic = residual_num_thms preserve_bound_arith
+          (if preserve_native_bags then Standard27 else Z3LambdaArray) g
+        val (kept, facts) = residual_num_range_plan arithmetic g
+      in
+        MAP_EVERY Tactic.ASSUME_TAC (kept @ facts) g
+      end
   in
-    stage "hol-string" HOL_STRING_TO_SMT_TAC THEN
-    stage "native-float" NATIVE_FLOAT_TO_SMT_TAC THEN
+    HOL_STRING_TO_SMT_TAC THEN
+    NATIVE_FLOAT_TO_SMT_TAC THEN
     (* This must precede num transfer: the native real numeral form lets the
        closed positivity proof erase the whole pow term, including its nat
        exponent. *)
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_POS_LITERAL_CONV) THEN
     (* Close algebraic natural identities while their saturated subtraction
        is still in its native form, before lowering introduces nested ites. *)
-    stage "num-algebra" (SIMP_TAC pureSimps.pure_ss
+    (SIMP_TAC pureSimps.pure_ss
       [HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
        HolSmtTheory.num_ceiling_zero, arithmeticTheory.MAX_0,
        arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE]) THEN
-    stage "num-to-int" num_to_int THEN
-    stage "hol-string" HOL_STRING_TO_SMT_TAC THEN
-    stage "let-simp"
-      (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
+    num_to_int THEN
+    HOL_STRING_TO_SMT_TAC THEN
+    (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_NUMERAL_CONV) THEN
-    stage "polymorphic-simp" (SIMP_TAC pureSimps.pure_ss [
+    (SIMP_TAC pureSimps.pure_ss [
       (* FIXME: polymorphic functions seem to be highly problematic at the
          moment because after HolSmt's translation, the symbols in these
          theorems (e.g. ``FST``, ``SND``, ``$,``, etc) won't be the same as the
@@ -9946,18 +10573,17 @@ end
       integerTheory.INT_MAX, integerTheory.INT_MIN,
       HolSmtTheory.real_div_smt_rdiv, HolSmtTheory.smt_rdiv_zero
     ]) THEN
-    stage "real-div-simp" (SIMP_TAC realSimps.real_ss
+    (SIMP_TAC realSimps.real_ss
       [HolSmtTheory.smt_rdiv_zero, HolSmtTheory.smt_rdiv_refl,
        HolSmtTheory.smt_rdiv_one, HolSmtTheory.smt_rdiv_neg_refl,
        HolSmtTheory.smt_rdiv_neg_one]) THEN
-    stage "refl-simp" (SIMP_TAC pureSimps.pure_ss [boolTheory.REFL_CLAUSE])
-      THEN
+    SIMP_TAC pureSimps.pure_ss [boolTheory.REFL_CLAUSE] THEN
     Tactic.CONV_TAC
       (Conv.DEPTH_CONV (fun_eq_preprocess_conv preserve_native_bags)) THEN
-    stage "word-simp" Library.WORD_SIMP_TAC THEN
+    Library.WORD_SIMP_TAC THEN
     (* Word simplification still needs literal shift amounts and bit indices.
        Normalize retained numerals only after it has lowered those forms. *)
-    stage "num-literals" (fn g =>
+    (fn g =>
       if goal_entangles_num_and_word g then
         (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE NUMERAL_TO_INT_CONV) THEN
          Tactic.CONV_TAC NUMERAL_TO_INT_CONV) g
@@ -9965,28 +10591,76 @@ end
     (* Checked set simplification normally uses the predicate encoding, but
        must retain complements: SET_SIMP_TAC lowers their membership to NOTIN,
        which does not have a native SMT Set translation. *)
-    stage "set-simp"
-      (if simp_let then CHECKED_SET_SIMP_TAC preserve_native_bags
+    (if simp_let then CHECKED_SET_SIMP_TAC preserve_native_bags
        else NATIVE_SET_SIMP_TAC) THEN
+    (* cvc5 never represents a complement natively, and its array encoding
+       defines one by a quantified formula.  Membership needs neither. *)
+    (if preserve_native_bags then
+       Tactic.RULE_ASSUM_TAC (Rewrite.PURE_REWRITE_RULE
+         [pred_setTheory.IN_COMPL]) THEN
+       Rewrite.PURE_REWRITE_TAC [pred_setTheory.IN_COMPL]
+     else ALL_TAC) THEN
     Tactic.RULE_ASSUM_TAC
       (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV) THEN
     Tactic.BETA_TAC THEN
-    stage "num-to-int" num_to_int THEN
-    stage "hol-string" HOL_STRING_TO_SMT_TAC THEN
-    stage "add-theorems" ADD_THEOREMS_TAC THEN
-    stage "cleanup-assumptions" CLEANUP_ASSUMPTIONS_TAC THEN
+    num_to_int THEN
+    HOL_STRING_TO_SMT_TAC THEN
+    ADD_THEOREMS_TAC THEN
+    CLEANUP_ASSUMPTIONS_TAC THEN
     (* The theorem-discovery pass may expose a fresh num-valued occurrence.
        Run the semantic transfer last, then simplify its newly-added
        assumptions even when they no longer mention num themselves. *)
-    stage "num-to-int" num_to_int THEN
-    stage "cleanup-assumptions" CLEANUP_ASSUMPTIONS_TAC THEN
-    stage "hol-string" HOL_STRING_TO_SMT_TAC THEN
-    stage "datatype-to-smt" DATATYPE_TO_SMT_TAC
+    num_to_int THEN
+    CLEANUP_ASSUMPTIONS_TAC THEN
+    HOL_STRING_TO_SMT_TAC THEN
+    DATATYPE_TO_SMT_TAC THEN
+    residual_ranges
   end
 
-  fun SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS false simp_let
-  fun CVC_SIMP_TAC simp_let = SIMP_TAC_WITH_NATIVE_BAGS true simp_let
+  fun SIMP_TAC simp_let =
+    SIMP_TAC_WITH {preserve_native_bags = false, preserve_bound_arith = false}
+      simp_let
+
+  fun CVC_SIMP_TAC simp_let =
+    SIMP_TAC_WITH {preserve_native_bags = true, preserve_bound_arith = true}
+      simp_let
+
+  (* The oracle tactics trust the solver's verdict, so they can also
+     translate the Int/bit-vector conversions natively, which checked replay
+     cannot.  Convert them before preprocessing, so that no natural number
+     remains for them, and again after it: the num transfer can introduce
+     &w2n. *)
+  fun NATIVE_INT_BV_SIMP_TAC simp_tac =
+    let
+      val conv = simpLib.SIMP_CONV pureSimps.pure_ss
+        [HolSmtTheory.w2i_smt_bv2nat, Conv.GSYM HolSmtTheory.smt_bv2nat_def,
+         Conv.GSYM HolSmtTheory.smt_int2bv_def]
+      val INT_BV_TAC = Tactical.THEN
+        (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+    in
+      Tactical.THEN (Tactical.THEN (INT_BV_TAC, simp_tac false), INT_BV_TAC)
+    end
+
+  (* An oracle first asks about the goal with these conversions
+     uninterpreted.  That abstraction is often much easier to solve (wide
+     native conversions are not), and its unsat answer holds for the goal.
+     Otherwise it asks again with the conversions translated natively. *)
+  fun with_native_int_bv oracle simp_tac (goal as (asms, concl)) =
+    let
+      val conversions = [wordsSyntax.w2n_tm, integer_wordSyntax.w2i_tm,
+                         integer_wordSyntax.i2w_tm]
+      fun conversion tm = List.exists (Term.same_const tm) conversions
+      fun mentions tm = Option.isSome (Lib.total (HolKernel.find_term
+        (fn t => Term.is_const t andalso conversion t)) tm)
+    in
+      case oracle (simp_tac false) goal of
+        result as SolverSpec.UNSAT _ => result
+      | result =>
+          if List.exists mentions (concl :: asms) then
+            oracle (NATIVE_INT_BV_SIMP_TAC simp_tac) goal
+          else result
+    end
 
   datatype z3_roundtrip_expansion =
       Z3Inverse of Term.term
@@ -10096,7 +10770,7 @@ end
   (* Explicit terminating postorder/revisit traversal.  Every admitted
      expansion is checked at the same boundary, and its RHS is recursively
      normalized before the parent is retried. *)
-  fun z3_assertion_roundtrip_conv_with prove tm =
+  fun z3_assertion_conv normalize_leaf prove tm =
   let
     fun changed theorem =
       let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
@@ -10133,7 +10807,7 @@ end
           | SOME theorem => Lib.snd (boolSyntax.dest_eq (Thm.concl theorem))
         val root =
           case recognize_z3_roundtrip_expansion current of
-            NONE => NONE
+            NONE => normalize_leaf current
           | SOME admitted =>
               let
                 val old_measure = z3_roundtrip_measure current
@@ -10172,39 +10846,74 @@ end
     case normalize tm of NONE => Thm.REFL tm | SOME theorem => theorem
   end
 
-  val z3_assertion_roundtrip_total_conv =
-    z3_assertion_roundtrip_conv_with prove_z3_roundtrip_expansion
+  local
+    val commutativity = smtfloatTheory.smtfp_add_RNE_comm
+    val (_, equation) = boolSyntax.dest_imp (Thm.concl commutativity)
+    val (source, _) = boolSyntax.dest_eq equation
+    val add = smtfloat_const "smtfp_add"
+    val rne = smtfloat_const "RNE"
+    val last_indexof = holsmt_const "smt_seq_last_indexof"
+    val width_limit =
+      Arbnum.fromInt SmtResource.max_fp_arithmetic_circuit_width
 
-  fun z3_assertion_roundtrip_conv tm =
-    let val theorem = z3_assertion_roundtrip_total_conv tm in
-      if let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
-         in Term.aconv lhs rhs end then raise Conv.UNCHANGED
-      else theorem
-    end
+    fun wide tm =
+      case Lib.total (smtfp_format o Term.type_of) tm of
+        SOME (exponent, significand) =>
+          Arbnum.compare (Arbnum.+ (exponent, significand), width_limit)
+            <> LESS
+      | NONE => false
 
-  val Z3_ASSERTION_TO_SMT_TAC =
-    Tactical.THEN
-      (Tactic.RULE_ASSUM_TAC
-        (Conv.CONV_RULE z3_assertion_roundtrip_total_conv),
-       Tactic.CONV_TAC z3_assertion_roundtrip_total_conv)
+    (* For formats whose symbolic arithmetic is outside the replay circuit
+       bound, canonicalize RNE addition before Z3 bit-blasts it. The law
+       concerns SMT values, including NaN and signed zero. *)
+    fun normalize_checked_leaf compute_last_index tm =
+      case boolSyntax.strip_comb tm of
+        (head, [rounding, left, right]) =>
+          if Term.same_const head add andalso
+             Term.aconv rounding rne andalso
+             wide tm andalso Term.compare (left, right) = GREATER
+          then
+            let
+              val law = Drule.INST_TY_TERM
+                (Term.match_term source tm) commutativity
+              val (condition, _) = boolSyntax.dest_imp (Thm.concl law)
+            in
+              SOME (Thm.MP law
+                (Drule.EQT_ELIM (computeLib.EVAL_CONV condition)))
+            end
+          else NONE
+      | (head, [_, _]) =>
+          (* Some Z3 rewriters compute the last index incorrectly. *)
+          if Term.same_const head last_indexof then
+            (SOME (compute_last_index tm)
+             handle Conv.UNCHANGED => NONE)
+          else NONE
+      | _ => NONE
 
-  fun Z3_SIMP_TAC simp_let =
-    Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
+    fun assertion_to_smt convert =
+      Tactical.THEN
+        (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE convert),
+         Tactic.CONV_TAC convert)
+  in
+    val z3_assertion_roundtrip_conv_with = z3_assertion_conv (Lib.K NONE)
+    val z3_assertion_roundtrip_total_conv =
+      z3_assertion_roundtrip_conv_with prove_z3_roundtrip_expansion
+    val Z3_ASSERTION_TO_SMT_TAC =
+      assertion_to_smt z3_assertion_roundtrip_total_conv
 
-  val z3_assertion_roundtrip_conv_for_test =
-    z3_assertion_roundtrip_conv
-  val z3_assertion_roundtrip_conv_with_for_test =
-    z3_assertion_roundtrip_conv_with
+    fun Z3_SIMP_TAC simp_let =
+      Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
+
+    fun Z3_CHECKED_SIMP_TAC compute_last_index =
+      Tactical.THEN (SIMP_TAC true, assertion_to_smt
+        (z3_assertion_conv (normalize_checked_leaf compute_last_index)
+          prove_z3_roundtrip_expansion))
+
+  end
 
   (* Z3 replay's macro rules skip definitions of SMT builtins. *)
   val builtin_encoding = builtin_encoding
 
-  (* Kept public for Unittest's outbound-scope audit. *)
-  val builtin_encoding_for_test = builtin_encoding
-
-  (* Kept public for Unittest's replay-table completeness audit. *)
-  val native_set_operator_names_for_test = native_set_operator_names
-  val native_bag_operator_names_for_test = native_bag_operator_names
 end  (* local *)
 
 end

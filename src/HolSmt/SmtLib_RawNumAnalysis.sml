@@ -63,9 +63,7 @@ struct
                 if expects_number operations expected andalso
                    ((#is_num_head operations) rator orelse
                     (#is_bag_card_head operations) rator orelse
-                    (has_bags andalso
-                     not ((#is_combination operations) rator) andalso
-                     is_bag rator)) then
+                    (has_bags andalso is_bag rator)) then
                   insert term acc
                 else acc
               end
@@ -131,8 +129,6 @@ struct
       List.foldl (fn (root,terms) => List.revAppend (collect root,terms))
         [] roots
     end
-
-  fun collect_by operations compare = collect_by_using operations compare NONE
 
   fun collect_terms (operations : Term.term operations) bag_terms roots =
     let
