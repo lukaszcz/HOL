@@ -8279,11 +8279,18 @@ val _ =
    witness still to be chosen, which the assumption about [x] then meets.
    The unknown is made before [x] is, so it cannot become [x].  Where [x]
    occurs on the unknown's side, the substitution would not remove it, so
-   the equality stays, and closes the disjunct. *)
+   the equality stays, and closes the disjunct.  A free variable [b] is
+   substituted by a witness the goal shares with a sibling branch, which
+   chooses it: closing the first branch by choosing [b] instead leaves
+   [b = c] to the second. *)
 local
   val witness_cs =
-    add_sintros [("subst-unknown-disj", clasetSeedTheory.DISJ_CINTRO_THM)]
-      (add_intros [("subst-unknown-exists", clasetSeedTheory.EXISTS_INTRO_THM)]
+    add_sintros
+      [("subst-unknown-disj", clasetSeedTheory.DISJ_CINTRO_THM),
+       ("subst-unknown-conj", boolTheory.AND_INTRO_THM)]
+      (add_intros
+         [("subst-unknown-exists", clasetSeedTheory.EXISTS_INTRO_THM),
+          ("subst-unknown-refl", boolTheory.EQ_REFL)]
          clasetLib.empty_cs)
   fun solves goal =
     tactic_solves (NTactical.DETERM (classicalLib.CS_FAST_TAC witness_cs))
@@ -8299,4 +8306,9 @@ val _ =
   test
     ("CS_FAST_TAC keeps an equality whose variable occurs on both sides",
      fn () => solves “?y:'a. !x. x = f x y ==> x = f x y \/ R”)
+
+val _ =
+  test
+    ("CS_FAST_TAC substitutes a variable by a shared unknown",
+     fn () => solves “?y:'a. (b = y ==> P b ==> P y) /\ y = c”)
 end

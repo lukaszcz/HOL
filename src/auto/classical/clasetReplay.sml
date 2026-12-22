@@ -513,12 +513,7 @@ fun carries_meta tm =
    it, so the parameter occurs in it: an unknown that [clasetMeta.admits]
    an eigenvariable is such an occurrence.  A free variable of the goal
    is no parameter, and an unknown that may come to hold it is no
-   occurrence of it.
-   Isabelle's substitution also reaches the occurrences of the variable
-   that the goal's other unknowns come to hold, which a substitution of
-   visible occurrences cannot.  So the second pass leaves a variable in
-   place that an unknown elsewhere in the goal admits: a later binding of
-   that unknown would restate the goal over the variable. *)
+   occurrence of it. *)
 fun orientation eliminable equality =
   case total dest_eq equality of
       NONE => NONE
@@ -534,16 +529,14 @@ fun subst_orientation equality =
   if carries_meta equality then NONE
   else orientation substitutable equality
 
-fun meta_subst_orientation store elsewhere equality =
+fun meta_subst_orientation store equality =
   let
-    fun admitted metas variable =
-      List.exists (fn meta => clasetMeta.admits store meta variable) metas
     fun eliminable variable other =
       substitutable variable other andalso
       not (clasetMeta.is_meta variable) andalso
       not (clasetMeta.is_eigen store variable andalso
-           admitted (clasetMeta.metas_of store other) variable) andalso
-      not (admitted (Portable.HOLSusp.force elsewhere) variable)
+           List.exists (fn meta => clasetMeta.admits store meta variable)
+             (clasetMeta.metas_of store other))
   in
     orientation eliminable equality
   end
@@ -567,27 +560,16 @@ fun first_position choose asl =
     search 1 asl
   end
 
-fun first_hyp_subst_elimination store (asl, w) =
+(* The elimination, and whether its equality has unknowns. *)
+fun first_hyp_subst_elimination store asl =
   case first_position hyp_subst_elimination asl of
       NONE =>
-        let
-          fun substitution position equality =
-            let
-              val elsewhere =
-                Portable.HOLSusp.delay
-                  (fn () =>
-                     List.concat
-                       (map (clasetMeta.metas_of store)
-                          (w :: delete_nth "COMPUTE_CLASET_HYP_SUBST_TAC"
-                                  asl position)))
-            in
-              substitution_at position
-                (meta_subst_orientation store elsewhere equality)
-            end
-        in
-          first_position substitution asl
-        end
-    | found => found
+        Option.map (fn elimination => (elimination, true))
+          (first_position
+             (fn position =>
+                substitution_at position o meta_subst_orientation store)
+             asl)
+    | SOME elimination => SOME (elimination, false)
 
 fun single_child function_name [child] = child
   | single_child function_name _ =
@@ -619,11 +601,6 @@ fun claset_hyp_subst_once (DeleteReflexive position) (asl, w) _ =
   | claset_hyp_subst_once (SubstituteAt {position, side}) (asl, w) ctxt =
       let
         val equality = nth1 "CLASET_HYP_SUBST_TAC_AT" asl position
-        (* The search chose the side by a test its unknowns decide.
-           Grounding them can make the other side substitutable as well,
-           or put the variable on the other side, where the substitution
-           no longer removes it but still restates the goal the search
-           went on with. *)
         val equality_thm =
           case side of
               EliminateLeft => ASSUME equality
@@ -655,25 +632,27 @@ fun CLASET_HYP_SUBST_TAC_AT eliminations goal ctxt =
 
 fun COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt store goal =
   let
-    fun saturate goal =
-      case first_hyp_subst_elimination store goal of
+    fun saturate (goal as (asl, _)) =
+      case first_hyp_subst_elimination store asl of
           NONE =>
-            ([],
+            ({eliminations = [], through_unknowns = false},
              ([goal], single_theorem "COMPUTE_CLASET_HYP_SUBST_TAC"))
-        | SOME elimination =>
+        | SOME (elimination, through) =>
             let
               val (children, validation) =
                 claset_hyp_subst_once elimination goal ctxt
               val child =
                 single_child "COMPUTE_CLASET_HYP_SUBST_TAC" children
-              val (rest, (goals, residual)) = saturate child
+              val ({eliminations, through_unknowns}, (goals, residual)) =
+                saturate child
             in
-              (elimination :: rest,
+              ({eliminations = elimination :: eliminations,
+                through_unknowns = through orelse through_unknowns},
                (goals, fn theorems => validation [residual theorems]))
             end
   in
     case saturate goal of
-        ([], _) =>
+        ({eliminations = [], ...}, _) =>
           raise mk_HOL_ERR "clasetReplay" "COMPUTE_CLASET_HYP_SUBST_TAC"
             "no substitutable equality"
       | computed => computed
