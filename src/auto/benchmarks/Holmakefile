@@ -113,29 +113,32 @@ benchListMap.uo: benchListCorpus.uo benchMapCorpus.uo \
                  benchListRelations.uo \
                  benchStringCorpus.uo
 
-selftest.exe: selftest.uo benchLib.uo
-	$(HOLMOSMLC) -o $@ $<
-
-focus.uo: parityLib.uo
-
-focus.exe: focus.uo parityLib.uo
-	$(HOLMOSMLC) -o $@ $<
-
 # The selftest runs under a 2G heap.  Its live data stays below 1G, and
 # the heap Poly/ML would otherwise grow to (above 6G) is memory a
-# parallel build cannot spare.  selftest.exe passes the runtime no heap
-# option, so the rule runs what it runs with one, in the same layout.
-ifdef HOLSELFTESTLEVEL
-all: benchmarks-selftest.log
-
+# parallel build cannot spare.  Holmake's executables pass the runtime
+# no heap option, so this one runs the selftest with one, and it is
+# written anew when this file changes.
 ifneq ($(HOLOBJROOT),)
 SELFTEST_LAYOUT = --objroot=$(HOLOBJROOT) --srcroot=$(HOLSRCROOT)
 endif
 SELFTEST_RUN = $(HOLDIR)/bin/hol --gcthreads=1 --maxheap 2G run \
                $(SELFTEST_LAYOUT) --holstate=$(HOLDIR)/bin/hol.state selftest
 
+selftest.exe: selftest.uo benchLib.uo Holmakefile
+	echo '#!/bin/sh' > $@
+	echo 'exec $(SELFTEST_RUN)' >> $@
+	chmod +x $@
+
+focus.uo: parityLib.uo
+
+focus.exe: focus.uo parityLib.uo
+	$(HOLMOSMLC) -o $@ $<
+
+ifdef HOLSELFTESTLEVEL
+all: benchmarks-selftest.log
+
 benchmarks-selftest.log: selftest.exe
-	$(tee $(SELFTEST_RUN) 2>&1,$@)
+	$(tee ./selftest.exe 2>&1,$@)
 endif
 
 EXTRA_CLEANS = selftest.exe focus.exe genparity.exe guards.exe \
