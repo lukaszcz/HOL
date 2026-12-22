@@ -453,8 +453,9 @@ fun witness_subgoaler_budgeted ctxt budget =
    at a set argument, a rule about that argument reads it as [y IN P],
    and that never meets the [P y] beside it.  A variable the goal
    applies is a predicate, and a membership in it is read as its
-   application, as Isabelle reads [Collect P]; a variable the goal only
-   uses as a set keeps its memberships.  The goal is the simplified
+   application, as Isabelle reads [Collect P], whose builder [{y | P y}]
+   is the set [P]; a variable the goal only uses as a set keeps its
+   memberships.  The goal is the simplified
    one: [with_goal_predicates] names its predicates, per thread, for
    the duration of its simplification. *)
 local
@@ -1421,38 +1422,43 @@ in
        dprocs = [], filter = SOME filter, rewrs = []}
 end
 
-(* [x IN P <=> P x], instantiated at a term in one inference. *)
+(* The two statements of a predicate's set: a membership in it is its
+   application ([mem_Collect_eq]), and its builder [{x | P x}] is the set
+   itself.  Each is instantiated at a term it matches in one inference,
+   where the matched [P] is one of the goal's predicates; a builder
+   other than [{x | P x}] does not match. *)
 val predicate_membership_ss =
   let
-    val reading = Drule.SPEC_ALL pred_setTheory.SPECIFICATION
-    val (element_variable, set_variable) =
-      pred_setSyntax.dest_in (boolSyntax.lhs (concl reading))
-    fun read element set =
+    fun reading name theorem predicate_variable =
       let
-        val typed =
-          case Type.match_type (type_of element_variable) (type_of element) of
-              [] => reading
-            | instance => Thm.INST_TYPE instance reading
-        val (element_variable, set_variable) =
-          pred_setSyntax.dest_in (boolSyntax.lhs (concl typed))
+        val statement = Drule.SPEC_ALL theorem
+        val pattern = boolSyntax.lhs (concl statement)
+        fun read term =
+          let
+            val (terms, types) = Term.match_term pattern term
+            val predicate =
+              Term.subst terms (Term.inst types predicate_variable)
+          in
+            if is_var predicate andalso
+               boolSyntax.tmem predicate (goal_predicates ())
+            then
+              Thm.INST terms
+                (if null types then statement
+                 else Thm.INST_TYPE types statement)
+            else raise Conv.UNCHANGED
+          end
       in
-        Thm.INST [element_variable |-> element, set_variable |-> set] typed
+        {name = name, trace = 2, key = SOME ([], pattern),
+         conv = K (K read)}
       end
+    val predicate = mk_var ("P", Type.alpha --> Type.bool)
   in
     simpLib.SSFRAG
       {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [], dprocs = [],
        filter = NONE, rewrs = [],
        convs =
-         [{name = "mem_Collect_eq", trace = 2,
-           key = SOME ([], boolSyntax.lhs (concl reading)),
-           conv = K (K (fn term =>
-             let val (element, set) = pred_setSyntax.dest_in term
-             in
-               if is_var set andalso
-                  boolSyntax.tmem set (goal_predicates ())
-               then read element set
-               else raise Conv.UNCHANGED
-             end))}]}
+         [reading "mem_Collect_eq" pred_setTheory.SPECIFICATION predicate,
+          reading "GSPEC_ETA" pred_setTheory.GSPEC_ETA predicate]}
   end
 
 (* The clasimp simpset in two layers.  [clasimp_core] is everything that

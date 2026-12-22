@@ -2197,8 +2197,9 @@ val _ =
 
 (* A variable the goal applies is a predicate, whose set is Isabelle's
    [Collect P]: a membership in it is its application, as
-   [mem_Collect_eq] reads it, so a set written [\y. P y] on one side
-   and [P] on the other is one set, under simp as under clarsimp. *)
+   [mem_Collect_eq] reads it, so a set written [\y. P y] or [{y | P y}]
+   on one side and [P] on the other is one set, under simp as under
+   clarsimp. *)
 val _ =
   check
     ("two spellings of a predicate's set meet",
@@ -2208,6 +2209,9 @@ val _ =
          val memberships =
            [``x IN IMAGE (f:'a -> 'b) (\y. P y) ==> x IN IMAGE f P``,
             ``x IN IMAGE (f:'a -> 'b) P ==> x IN IMAGE f (\y. P y)``]
+         val builders =
+           [``IMAGE (f:'a -> 'b) {y | P y} = IMAGE f P``,
+            ``(s:'a set) INTER {y | P y} = s INTER P``]
        in
          List.all
            (proved (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) []))
@@ -2218,8 +2222,9 @@ val _ =
              ``FINITE (IMAGE (f:'a -> 'b) (\y. P y)) ==>
                FINITE (IMAGE f P)``,
              ``CARD ((s:'a set) INTER (\y. P y)) = CARD (s INTER P)``] @
-            memberships) andalso
-         List.all (proved (clasimpLib.CLARSIMP_TAC [])) memberships
+            memberships @ builders) andalso
+         List.all (proved (clasimpLib.CLARSIMP_TAC []))
+           (memberships @ builders)
        end)
 
 fun local_clasimp body base_cs base_ss controls =
