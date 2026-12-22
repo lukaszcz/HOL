@@ -682,22 +682,21 @@ val waivers : waiver list =
         "REWRITE_TAC" Seeded,
     date = "2026-12-18",
     reason =
-      "the seed's copy of [IN_INSERT], declared [iff] as Isabelle " ^
+      "the seed's copy of [IN_INSERT], declared [simp] as Isabelle " ^
       "declares [insert_iff] [simp] (Set.thy:769 @ f7e02b7e); the " ^
       "source " ^
       "proof [by simp] closes the goal through that fact in one " ^
       "step"},
    {id = "set_L772_insertI1",
     claim =
-      recognised "pred_setAutoSeed$IN_INSERT_AUTO.__clasimp_iff_intro"
+      recognised "pred_setAutoSeed$INSERT_CI_AUTO"
         "SIMP_TAC bool_ss" Seeded,
-    date = "2026-12-18",
+    date = "2026-12-22",
     reason =
-      "the introduction rule the seed's [iff] declaration of " ^
-      "[IN_INSERT] derives, the HOL4 statement of [insert_iff] " ^
-      "[simp] (Set.thy:769 @ f7e02b7e); the source proof [by simp] " ^
-      "closes " ^
-      "the goal through that fact in one step"},
+      "the seed's [insertCI] [intro!] (Set.thy:781 @ f7e02b7e), a " ^
+      "rule of Isabelle's own claset that the goal follows from by " ^
+      "reflexivity; the source proof [by simp] closes the goal in " ^
+      "one step too, through [insert_iff] [simp] (Set.thy:769)"},
    {id = "presburger_L28",
     claim =
       recognised "arithmeticAutoSeed$ZERO_LESS_EQ_AUTO.__clasimp_iff_intro"

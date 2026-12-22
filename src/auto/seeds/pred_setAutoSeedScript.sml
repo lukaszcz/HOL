@@ -82,11 +82,66 @@ Theorem NOT_IN_EMPTY_AUTO[iff] = pred_setTheory.NOT_IN_EMPTY
 Theorem EMPTY_SUBSET_AUTO[iff] = pred_setTheory.EMPTY_SUBSET
 Theorem UNIV_NOT_EMPTY_AUTO[iff] = pred_setTheory.UNIV_NOT_EMPTY
 Theorem IN_POW_AUTO[iff] = pred_setTheory.IN_POW
-Theorem IN_COMPL_AUTO[iff] = pred_setTheory.IN_COMPL
-Theorem IN_INTER_AUTO[iff] = pred_setTheory.IN_INTER
-Theorem IN_UNION_AUTO[iff] = pred_setTheory.IN_UNION
-Theorem IN_DIFF_AUTO[iff] = pred_setTheory.IN_DIFF
-Theorem IN_INSERT_AUTO[iff] = pred_setTheory.IN_INSERT
+(* src/HOL/Set.thy:657-781 @ f7e02b7e.  Isabelle states a membership in
+   a complement, an intersection, a union, a difference and an insertion
+   as a [simp] equivalence (Compl_iff :657, Int_iff :690, Un_iff :717,
+   Diff_iff :743, insert_iff :769) and gives the claset the rules beside
+   it: IntI [intro!] (:693), DiffI [intro!] (:746) and insertCI [intro!]
+   (:781) here, and ComplD [dest!] (:670), IntE [elim!] (:702), UnE
+   [elim!] (:730), DiffE [elim!] (:755) and insertE [elim!] (:778) at
+   the end of this file.  An elimination takes a membership apart into
+   its facts in one step, where the one an [iff] derives from the
+   equivalence leaves a conjunction or disjunction to split in another.
+
+   A complement and a union are introduced from the negation and the
+   disjunction their equivalences state, as an [iff] would introduce
+   them; notI and disjCI then give ComplI [intro!] (:660) and UnCI
+   [intro!] (:727).  A goal whose assumption states that negation or
+   disjunction outright then closes on it, where UnCI or ComplI first
+   takes it apart; and an introduction is a guess on a membership in a
+   set not yet known, so declaring Isabelle's beside these would add a
+   guess to every such search. *)
+Theorem IN_COMPL_AUTO[simp] = pred_setTheory.IN_COMPL
+
+Theorem COMPL_NOT_I_AUTO[sintro]:
+  !item s. ~(item IN s) ==> item IN COMPL s
+Proof
+  REWRITE_TAC [pred_setTheory.IN_COMPL]
+QED
+
+Theorem IN_INTER_AUTO[simp] = pred_setTheory.IN_INTER
+
+Theorem INTER_I_AUTO[sintro]:
+  !item s t. item IN s ==> item IN t ==> item IN s INTER t
+Proof
+  REWRITE_TAC [pred_setTheory.IN_INTER] THEN METIS_TAC []
+QED
+
+Theorem IN_UNION_AUTO[simp] = pred_setTheory.IN_UNION
+
+Theorem UNION_DISJ_I_AUTO[sintro]:
+  !item s t. item IN s \/ item IN t ==> item IN s UNION t
+Proof
+  REWRITE_TAC [pred_setTheory.IN_UNION]
+QED
+
+Theorem IN_DIFF_AUTO[simp] = pred_setTheory.IN_DIFF
+
+Theorem DIFF_I_AUTO[sintro]:
+  !item s t. item IN s ==> ~(item IN t) ==> item IN s DIFF t
+Proof
+  REWRITE_TAC [pred_setTheory.IN_DIFF] THEN METIS_TAC []
+QED
+
+Theorem IN_INSERT_AUTO[simp] = pred_setTheory.IN_INSERT
+
+Theorem INSERT_CI_AUTO[sintro]:
+  !item element s.
+    (~(item IN s) ==> item = element) ==> item IN element INSERT s
+Proof
+  REWRITE_TAC [pred_setTheory.IN_INSERT] THEN METIS_TAC []
+QED
+
 Theorem IN_SING_AUTO[iff] = pred_setTheory.IN_SING
 Theorem EQUAL_SING_AUTO[iff] = pred_setTheory.EQUAL_SING
 Theorem INSERT_EQ_SING_AUTO[iff] = pred_setTheory.INSERT_EQ_SING
@@ -766,4 +821,56 @@ Theorem APPLY_UPDATE_AUTO[simp]:
   !f x y z. (x =+ y) f z = if z = x then y else f z
 Proof
   rw [combinTheory.APPLY_UPDATE_THM] >> metis_tac []
+QED
+
+(* src/HOL/Set.thy:670-778 @ f7e02b7e.  The eliminations of a membership
+   in a complement, an intersection, a union, a difference and an
+   insertion: ComplD [dest!] (:670), IntE [elim!] (:702), UnE [elim!]
+   (:730), DiffE [elim!] (:755) and insertE [elim!] (:778).  Isabelle
+   declares them before the image and union eliminations; they are
+   declared last here, so that on a membership in a set not yet known
+   they are tried before the other set eliminations of this file, as the
+   [iff] views they replace were. *)
+Theorem COMPL_D_AUTO[sdest]:
+  !item s. item IN COMPL s ==> ~(item IN s)
+Proof
+  REWRITE_TAC [pred_setTheory.IN_COMPL]
+QED
+
+Theorem INTER_E_AUTO[selim]:
+  !item s t conclusion.
+    item IN s INTER t ==>
+    (item IN s ==> item IN t ==> conclusion) ==>
+    conclusion
+Proof
+  REWRITE_TAC [pred_setTheory.IN_INTER] THEN METIS_TAC []
+QED
+
+Theorem UNION_E_AUTO[selim]:
+  !item s t conclusion.
+    item IN s UNION t ==>
+    (item IN s ==> conclusion) ==>
+    (item IN t ==> conclusion) ==>
+    conclusion
+Proof
+  REWRITE_TAC [pred_setTheory.IN_UNION] THEN METIS_TAC []
+QED
+
+Theorem DIFF_E_AUTO[selim]:
+  !item s t conclusion.
+    item IN s DIFF t ==>
+    (item IN s ==> ~(item IN t) ==> conclusion) ==>
+    conclusion
+Proof
+  REWRITE_TAC [pred_setTheory.IN_DIFF] THEN METIS_TAC []
+QED
+
+Theorem INSERT_E_AUTO[selim]:
+  !item element s conclusion.
+    item IN element INSERT s ==>
+    (item = element ==> conclusion) ==>
+    (item IN s ==> conclusion) ==>
+    conclusion
+Proof
+  REWRITE_TAC [pred_setTheory.IN_INSERT] THEN METIS_TAC []
 QED
