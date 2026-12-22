@@ -2289,6 +2289,27 @@ val _ =
          [tableauLib.BLAST_TAC [], classicalLib.FAST_TAC [],
           clasimpLib.AUTO_TAC []])
 
+(* EVERY_MEM's introduction is safe, so the safe methods read an EVERY
+   goal through its members where no structural view applies. *)
+val _ =
+  check
+    ("SAFE and CLARIFY read an EVERY goal through its members",
+     fn () =>
+       let
+         val goal = ([], ``EVERY (seed_audit_p : 'a -> bool) seed_audit_l``)
+         fun member_residue tactic =
+           case total (Tactical.VALID tactic goal) (Context.snapshot ()) of
+               SOME ([([assumption], conclusion)], _) =>
+                 is_comb conclusion andalso
+                 aconv (rator conclusion) ``seed_audit_p : 'a -> bool`` andalso
+                 aconv assumption
+                   ``MEM ^(rand conclusion) (seed_audit_l : 'a list)``
+             | _ => false
+       in
+         member_residue (classicalLib.SAFE_TAC []) andalso
+         member_residue (classicalLib.CLARIFY_TAC [])
+       end)
+
 val _ =
   check
     ("AUTO rewrites with the audited List simp rules",

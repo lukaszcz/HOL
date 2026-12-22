@@ -75,20 +75,20 @@ Theorem EVERY_APPEND_AUTO[iff] = listTheory.EVERY_APPEND
    the source has the quantifier. *)
 Theorem EVERY_MEM_AUTO[simp] = listTheory.EVERY_MEM
 
-(* Its classical views, the elimination safe and the introduction not.
-   Isabelle has no classical rule for the reading; a safe introduction
-   would be tried first on every EVERY goal, its one premise ahead of the
-   two of EVERY_CONS_AUTO's and EVERY_APPEND_AUTO's, and would leave
+(* Its classical views, both safe, as the equation is invertible.
+   Isabelle has no classical rule for the reading.  The introduction's
+   one premise would put it ahead of the two of EVERY_CONS_AUTO's and
+   EVERY_APPEND_AUTO's views on every EVERY goal, and it would leave
    [MEM e (x :: l)] or [MEM e (l ++ m)] where lists.Cons and
    append_in_lists(p)_conv (src/HOL/List.thy:6918,6951,6954 @ f7e02b7e)
-   close at once. *)
+   close at once; its weight 3 puts it after them. *)
 Theorem EVERY_MEM_D_AUTO[sdest]:
   !P l. EVERY P l ==> !e. MEM e l ==> P e
 Proof
   rw [listTheory.EVERY_MEM]
 QED
 
-Theorem EVERY_MEM_I_AUTO[intro]:
+Theorem EVERY_MEM_I_AUTO[sintro=3]:
   !P l. (!e. MEM e l ==> P e) ==> EVERY P l
 Proof
   rw [listTheory.EVERY_MEM]
