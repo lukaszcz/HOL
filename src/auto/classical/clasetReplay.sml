@@ -506,17 +506,19 @@ fun carries_meta tm =
 (* src/Provers/hypsubst.ML:218 @ Isabelle2025-2 tries gen_hyp_subst_tac
    before vars_gen_hyp_subst_tac (:200).  The first refuses an equality
    with a schematic variable on either side (novars, :83); the second
-   takes one, and still refuses a parameter that occurs on the other side.
+   takes one, and still refuses a variable that occurs on the other side.
    Engine metavariables are the analogue of schematic variables, so the
    first pass below takes equalities without them and the second those
    with them.  A schematic variable made after a parameter is lifted over
-   it, so the parameter occurs in it: an engine metavariable that
-   [clasetMeta.admits] the variable is such an occurrence.  Isabelle's
-   substitution also reaches the lifted occurrences in the goal's other
-   unknowns, which the engine's cannot see, so the second pass leaves a
-   variable that any unknown of the goal admits in place: a later binding
-   of that unknown would restate the goal over the variable the
-   substitution removed. *)
+   it, so the parameter occurs in it: an unknown that [clasetMeta.admits]
+   an eigenvariable is such an occurrence.  A free variable of the goal
+   is no parameter, and an unknown that may come to hold it is no
+   occurrence of it.
+   Isabelle's substitution also reaches the occurrences of the variable
+   that the goal's other unknowns come to hold, which a substitution of
+   visible occurrences cannot.  So the second pass leaves a variable in
+   place that an unknown elsewhere in the goal admits: a later binding of
+   that unknown would restate the goal over the variable. *)
 fun orientation eliminable equality =
   case total dest_eq equality of
       NONE => NONE
@@ -532,14 +534,16 @@ fun subst_orientation equality =
   if carries_meta equality then NONE
   else orientation substitutable equality
 
-fun meta_subst_orientation store metas equality =
+fun meta_subst_orientation store elsewhere equality =
   let
+    fun admitted metas variable =
+      List.exists (fn meta => clasetMeta.admits store meta variable) metas
     fun eliminable variable other =
       substitutable variable other andalso
       not (clasetMeta.is_meta variable) andalso
-      not (List.exists
-             (fn meta => clasetMeta.admits store meta variable)
-             (Portable.HOLSusp.force metas))
+      not (clasetMeta.is_eigen store variable andalso
+           admitted (clasetMeta.metas_of store other) variable) andalso
+      not (admitted (Portable.HOLSusp.force elsewhere) variable)
   in
     orientation eliminable equality
   end
@@ -567,13 +571,19 @@ fun first_hyp_subst_elimination store (asl, w) =
   case first_position hyp_subst_elimination asl of
       NONE =>
         let
-          val metas =
-            Portable.HOLSusp.delay
-              (fn () =>
-                 List.concat (map (clasetMeta.metas_of store) (w :: asl)))
           fun substitution position equality =
-            substitution_at position
-              (meta_subst_orientation store metas equality)
+            let
+              val elsewhere =
+                Portable.HOLSusp.delay
+                  (fn () =>
+                     List.concat
+                       (map (clasetMeta.metas_of store)
+                          (w :: delete_nth "COMPUTE_CLASET_HYP_SUBST_TAC"
+                                  asl position)))
+            in
+              substitution_at position
+                (meta_subst_orientation store elsewhere equality)
+            end
         in
           first_position substitution asl
         end
@@ -609,20 +619,15 @@ fun claset_hyp_subst_once (DeleteReflexive position) (asl, w) _ =
   | claset_hyp_subst_once (SubstituteAt {position, side}) (asl, w) ctxt =
       let
         val equality = nth1 "CLASET_HYP_SUBST_TAC_AT" asl position
-        fun unsubstitutable () =
-          raise mk_HOL_ERR "clasetReplay" "CLASET_HYP_SUBST_TAC_AT"
-            "recorded assumption is not a substitutable equality"
-        (* The search chose the side by a test its unknowns decide, so the
-           grounded goal can admit the other side as well. *)
+        (* The search chose the side by a test its unknowns decide.
+           Grounding them can make the other side substitutable as well,
+           or put the variable on the other side, where the substitution
+           no longer removes it but still restates the goal the search
+           went on with. *)
         val equality_thm =
-          case (side, total dest_eq equality) of
-              (EliminateLeft, SOME (left, right)) =>
-                if substitutable left right then ASSUME equality
-                else unsubstitutable ()
-            | (EliminateRight, SOME (left, right)) =>
-                if substitutable right left then SYM (ASSUME equality)
-                else unsubstitutable ()
-            | (_, NONE) => unsubstitutable ()
+          case side of
+              EliminateLeft => ASSUME equality
+            | EliminateRight => SYM (ASSUME equality)
       in
         Tactic.SUBST_ALL_TAC equality_thm
           (delete_nth "CLASET_HYP_SUBST_TAC_AT" asl position, w) ctxt
