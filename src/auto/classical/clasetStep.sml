@@ -555,10 +555,12 @@ fun ground_created store
 (* The backward and the forward rule paths finish an application the same
    way: refuse a safe step that left premise variables unfixed, ground what
    the match created, instantiate the rule and discharge the hypotheses it
-   carries against the goal's assumptions.  Keeping it here is what stops
+   carries against the goal's assumptions, or keep one the context
+   assumes ([clasetGoal.context]).  Keeping it here is what stops
    the two grounding policies from drifting apart.  [note_skip] is their
    only difference -- only the backward path traces the refusal. *)
-fun settle_rule mode core metas asl note_skip residual_terms store =
+fun settle_rule mode core metas (asl, context) note_skip residual_terms
+    store =
   let
     val _ =
       case mode of
@@ -581,7 +583,10 @@ fun settle_rule mode core metas asl note_skip residual_terms store =
 
     fun align_hypothesis (hypothesis, current) =
       case matching_assumption hypothesis asl of
-          NONE => raise Match
+          NONE =>
+            if Option.isSome (matching_assumption hypothesis context)
+            then current
+            else raise Match
         | SOME assumption =>
             Drule.PROVE_HYP
               (assumption_thm assumption hypothesis) current
@@ -726,7 +731,8 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
       then ()
       else raise Match
     val (final_store, normalized_rule) =
-      settle_rule mode (#core fresh) (#metas fresh) asl note_skip
+      settle_rule mode (#core fresh) (#metas fresh)
+        (asl, clasetGoal.context node) note_skip
         residual_terms store2
     val (all_premises, _) =
       split_imp_prefix "try_rule" (length (#premises fresh))
@@ -925,7 +931,8 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
     fun build (positions, matched_store) =
       let
         val (final_store, normalized_rule) =
-          settle_rule mode (#core fresh) (#metas fresh) asl no_note
+          settle_rule mode (#core fresh) (#metas fresh)
+            (asl, clasetGoal.context node) no_note
             residual_terms matched_store
         val (normalized_premises, _) =
           strip_imp_only (concl normalized_rule)

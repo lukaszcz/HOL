@@ -296,14 +296,26 @@ fun rule_child function_name parent_asl premise names descriptor =
 
 val normalize_assumption = clasetNorm.normalize_assumption
 
-fun theorem_hypothesis normalized_asl hypothesis =
-  case List.find (fn (normalized, _) => aconv normalized hypothesis)
-    normalized_asl
-  of
-      SOME (_, theorem) => theorem
-    | NONE =>
-        raise mk_HOL_ERR "clasetReplay" "RULE_TAC"
-          "a theorem hypothesis is absent from the goal"
+(* A rule's hypotheses that the goal poses are discharged through its
+   assumptions.  Any other stays a hypothesis of the step's proof: it
+   holds if the goal the caller posed assumes it, as a fact proved in a
+   context from one of its assumptions does in Isabelle, and the replay
+   judges validity against that context ([replay_option]). *)
+fun discharge_posed asl rule =
+  case hyp rule of
+      [] => rule
+    | hypotheses =>
+        let
+          val normalized_asl = map normalize_assumption asl
+          fun discharge (hypothesis, current) =
+            case List.find (fn (normalized, _) => aconv normalized hypothesis)
+                   normalized_asl
+            of
+                SOME (_, theorem) => Drule.PROVE_HYP theorem current
+              | NONE => current
+        in
+          List.foldl discharge rule hypotheses
+        end
 
 fun rule_tac_with function_name make_children
     {theorem, elim, consumed, parameters, eigenvariables} (asl, w) =
@@ -354,19 +366,7 @@ fun rule_tac_with function_name make_children
     val aligned_rule =
       Drule.INST_TY_TERM
         (term_substitution, type_substitution) rule0
-    (* Only a rule with hypotheses reads the assumptions here. *)
-    val rule =
-      case hyp aligned_rule of
-          [] => aligned_rule
-        | hypotheses =>
-            let val normalized_asl = map normalize_assumption asl
-            in
-              List.foldl
-                (fn (hypothesis, current) =>
-                  Drule.PROVE_HYP
-                    (theorem_hypothesis normalized_asl hypothesis) current)
-                aligned_rule hypotheses
-            end
+    val rule = discharge_posed asl aligned_rule
     val (premises0, _) =
       split_imp_prefix function_name recorded_arity (concl rule)
     val (supplied, premises, parent_asl) =
@@ -452,13 +452,7 @@ fun FORWARD_RULE_TAC {theorem, immediate, assumptions} (asl, w) _ =
     val function_name = "FORWARD_RULE_TAC"
     val rule0 = normalize_rule_thm theorem
     val (premises, _) = strip_imp_only (concl rule0)
-    val normalized_asl = map normalize_assumption asl
-    val rule =
-      List.foldl
-        (fn (hypothesis, current) =>
-          Drule.PROVE_HYP
-            (theorem_hypothesis normalized_asl hypothesis) current)
-        rule0 (hyp rule0)
+    val rule = discharge_posed asl rule0
 
     fun premise_thm (premise, position) =
       let
@@ -1173,28 +1167,32 @@ fun split_lengths [] theorems =
         prefix :: split_lengths counts suffix
       end
 
-fun replay_option _ _ NONE goal = ([goal], fn [th] => th | _ =>
+fun replay_option _ _ _ NONE goal = ([goal], fn [th] => th | _ =>
       raise mk_HOL_ERR "clasetReplay" "replay"
         "open-goal validation arity")
-  | replay_option ctxt store (SOME record) goal =
+  | replay_option ctxt context store (SOME record) goal =
       let
         (* A step proves the goal in the spelling the engine recorded it
            in, and replay runs it against the goal as the caller posed
            one: the two spell a binder or a redex differently wherever
            the entry reduced the caller's terms.  The step's proof is
            restated in the replay goal's own spelling before its validity
-           is judged, as [clasetStep.aligned_result] restates a child's. *)
-        fun aligned_action replay_goal current =
+           is judged, as [clasetStep.aligned_result] restates a child's.
+           A step is valid in the context of the goal the caller posed:
+           its proof may keep a hypothesis that goal assumes. *)
+        val (asl, w) = goal
+        val within = (asl @ context, w)
+        fun aligned_action current =
           let
             val (children, validation) =
-              action_of record store replay_goal current
+              action_of record store goal current
           in
             (children,
              fn theorems =>
-               clasetNorm.align_goal replay_goal (validation theorems))
+               clasetNorm.align_goal within (validation theorems))
           end
         val (children, parent_validation) =
-          Tactical.VALID aligned_action goal ctxt
+          Tactical.VALID (fn _ => aligned_action) within ctxt
           handle Portable.Interrupt => raise Portable.Interrupt
                | searchBudget.LimitReached info =>
                    raise searchBudget.LimitReached info
@@ -1210,7 +1208,7 @@ fun replay_option _ _ NONE goal = ([goal], fn [th] => th | _ =>
         val replayed =
           ListPair.map
             (fn (subtree, child) =>
-              replay_option ctxt store subtree child)
+              replay_option ctxt context store subtree child)
             (subtrees, children)
         val residuals = List.concat (map #1 replayed)
         val counts = map (length o #1) replayed
@@ -1229,15 +1227,15 @@ fun replay_option _ _ NONE goal = ([goal], fn [th] => th | _ =>
         (residuals, validation)
       end
 
-fun replay_roots _ _ [] [] = ([], fn [] => [] | _ =>
+fun replay_roots _ _ _ [] [] = ([], fn [] => [] | _ =>
       raise mk_HOL_ERR "clasetReplay" "replay_roots"
         "root validation arity")
-  | replay_roots ctxt store (root :: roots) (goal :: goals) =
+  | replay_roots ctxt context store (root :: roots) (goal :: goals) =
       let
         val (first_goals, first_validation) =
-          replay_option ctxt store root goal
+          replay_option ctxt context store root goal
         val (rest_goals, rest_validation) =
-          replay_roots ctxt store roots goals
+          replay_roots ctxt context store roots goals
         val first_count = length first_goals
         fun validation theorems =
           let
@@ -1249,7 +1247,7 @@ fun replay_roots _ _ [] [] = ([], fn [] => [] | _ =>
       in
         (first_goals @ rest_goals, validation)
       end
-  | replay_roots _ _ _ _ =
+  | replay_roots _ _ _ _ _ =
       raise mk_HOL_ERR "clasetReplay" "replay_roots"
         "script root count does not match the input"
 
@@ -1257,7 +1255,7 @@ fun replay_in ctxt
       (Grounded {store, script}) goal =
   let
     val (goals, validate_roots) =
-      replay_roots ctxt store (materialize script) [goal]
+      replay_roots ctxt (#1 goal) store (materialize script) [goal]
     fun validation theorems =
       case validate_roots theorems of
           [theorem] => theorem

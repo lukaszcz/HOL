@@ -6836,3 +6836,32 @@ val _ =
                  (Drule.ADD_ASSUM hypothesis arithmeticTheory.ZERO_LESS_EQ)])
            ([hypothesis], ``0 <= (k:num)``))
   end
+
+(* A rule's hypothesis is an assumption of the goal the caller posed,
+   as a fact proved in a context from one of its assumptions is in
+   Isabelle2025-2, where blast applies it whatever the search has done
+   to the branch's premises: here the tableau splits the conjunction. *)
+local
+  val s = mk_var ("context_rule_s", ``:'a set``)
+  val u = mk_var ("context_rule_u", ``:'a set``)
+  fun member name = mk_var (name, Type.alpha)
+  val (x, y, a, b) =
+    (member "context_rule_x", member "context_rule_y",
+     member "context_rule_a", member "context_rule_b")
+  val both = ``^x IN ^s /\ ^y IN ^s``
+  val base =
+    GENL [x, y]
+      (DISCH both
+         (EQ_MP (SYM (Drule.SPECL [s, u, x] IN_UNION))
+            (DISJ1 (CONJUNCT1 (ASSUME both)) ``^x IN ^u``)))
+  val pair = ``^y IN ^u /\ ^x IN ^u``
+  val goal = ([pair, ``^a IN ^s``, ``^b IN ^s``], ``^a IN ^s UNION ^u``)
+in
+val _ =
+  test
+    ("BLAST_TAC applies a rule whose hypothesis the posed goal assumes",
+     fn () =>
+       blast_solves
+         (tableauLib.BLAST_TAC [clasetLib.Intro (Drule.ADD_ASSUM pair base)])
+         goal)
+end

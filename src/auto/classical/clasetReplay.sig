@@ -75,13 +75,17 @@ sig
 
   (* [replay_in] reports malformed scripts as data.  [REPLAY_TAC] is the
      classical-driver policy: it raises a diagnostic HOL_ERR.  Both use
-     the supplied proof context for every action. *)
+     the supplied proof context for every action.  A step is valid if its
+     proof's hypotheses are the step goal's or the replayed goal's
+     assumptions. *)
   val replay_in : Context.t -> grounded_script -> goal -> replay_outcome
   val REPLAY_TAC : grounded_script -> tactic
 
   (* Shared, position-directed replay vocabulary.  None of these tactics
      performs claset lookup or unification. *)
   val ASSUMPTION_TAC : clasetMeta.store -> int -> tactic
+  (* A hypothesis of the theorem that the goal does not assume stays a
+     hypothesis of the proof. *)
   val RULE_TAC :
     {theorem : thm, elim : bool, consumed : int option,
      parameters : term list, eigenvariables : string list list,

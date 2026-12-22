@@ -8312,3 +8312,48 @@ val _ =
     ("CS_FAST_TAC substitutes a variable by a shared unknown",
      fn () => solves “?y:'a. (b = y ==> P b ==> P y) /\ y = c”)
 end
+
+(* A rule's hypothesis is an assumption of the goal the caller posed,
+   as a fact proved in a context from one of its assumptions is in
+   Isabelle2025-2, where fast and blast apply it whatever the search
+   has done to the subgoal's premises.  Here a safe step takes the
+   assumption apart first: a conjunction is split, an equality
+   substituted. *)
+local
+  val s = mk_var ("context_rule_s", ``:'a set``)
+  val u = mk_var ("context_rule_u", ``:'a set``)
+  fun member name = mk_var (name, Type.alpha)
+  val (x, y, a, b) =
+    (member "context_rule_x", member "context_rule_y",
+     member "context_rule_a", member "context_rule_b")
+  val n = mk_var ("context_rule_n", ``:num``)
+  val both = ``^x IN ^s /\ ^y IN ^s``
+  val base =
+    GENL [x, y]
+      (DISCH both
+         (EQ_MP (SYM (Drule.SPECL [s, u, x] pred_setTheory.IN_UNION))
+            (DISJ1 (CONJUNCT1 (ASSUME both)) ``^x IN ^u``)))
+  val pair = ``^y IN ^u /\ ^x IN ^u``
+  val zero = ``^n = 0``
+  fun goal_of hypothesis =
+    ([hypothesis, ``^a IN ^s``, ``^b IN ^s``], ``^a IN ^s UNION ^u``)
+  fun with_hypothesis hypothesis =
+    [clasetLib.Intro (Drule.ADD_ASSUM hypothesis base)]
+in
+val _ =
+  test
+    ("FAST_TAC applies a rule whose hypothesis the posed goal assumes",
+     fn () =>
+       List.all
+         (fn hypothesis =>
+            tactic_solves (classicalLib.FAST_TAC (with_hypothesis hypothesis))
+              (goal_of hypothesis))
+         [pair, zero])
+
+val _ =
+  test
+    ("FAST_TAC refuses a rule whose hypothesis the goal does not assume",
+     fn () =>
+       tactic_fails (classicalLib.FAST_TAC (with_hypothesis pair))
+         (goal_of zero))
+end

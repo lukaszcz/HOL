@@ -306,6 +306,14 @@ fun perform ctxt goal
            Drule.PROVE_HYP (EQ_MP equality (ASSUME assumption)) current)
         (EQ_MP (SYM conclusion_spelling) spelt_theorem)
         (assumptions, spellings)
+    (* A rule keeps a hypothesis its branch does not pose
+       ([clasetReplay.RULE_TAC]); the proof holds where the goal assumes
+       it. *)
+    val _ =
+      if List.all (fn hypothesis => tmem hypothesis assumptions)
+           (hyp theorem)
+      then ()
+      else failure "perform" "a rule hypothesis is not an assumption"
   in
     ([], fn [] => theorem
           | _ => failure "perform" "a closed goal received theorems")

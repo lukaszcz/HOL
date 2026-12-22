@@ -37,7 +37,8 @@ datatype node =
               derives from one root.  A step replaces one goal and keeps
               the rest, and a goal keeps most of its assumptions, so most
               formulas of a new node have been spelt before. *)
-           forms : (term * term list) Termtab.table ref}
+           forms : (term * term list) Termtab.table ref,
+           context : term list}
 
 fun norm_term store tm =
   let
@@ -184,12 +185,13 @@ fun check_marks aligned =
     raise mk_HOL_ERR "clasetGoal" "make_node"
       "search bookkeeping does not correspond to the open goals"
 
-fun make_node forms goals goal_count store replay level paths marks avoids =
+fun make_node (forms, context) goals goal_count store replay level paths
+              marks avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = ref NONE, level = level, paths = paths, marks = marks,
         marks_aligned = true,
         avoids = avoids, rendering = ref NONE, renders = ref Inttab.empty,
-        spellings = ref Inttab.empty, forms = forms}
+        spellings = ref Inttab.empty, forms = forms, context = context}
 
 fun root_paths goals =
   let
@@ -207,18 +209,24 @@ fun root_paths goals =
    posed by [clasetNorm.align_goal]. *)
 fun reduced term = rhs (concl (clasetNorm.goal_reduce_conv term))
 
-fun create {goals, store, level} =
+fun create_in context {goals, store, level} =
   let val count = length goals
   in
-    make_node (ref Termtab.empty) goals count (register_params goals store)
-      (clasetReplay.empty count) level (root_paths goals) (fresh_marks goals)
+    make_node (ref Termtab.empty, context) goals count
+      (register_params goals store) (clasetReplay.empty count) level
+      (root_paths goals) (fresh_marks goals)
       (avoid_goals goals Term.empty_tmset)
   end
 
+val create = create_in []
+
 fun from_goal (asl, w) =
-  create
-    {goals = [{params = [], asl = map reduced asl, w = reduced w}],
-     store = clasetMeta.empty, level = 0}
+  let val reduced_asl = map reduced asl
+  in
+    create_in reduced_asl
+      {goals = [{params = [], asl = reduced_asl, w = reduced w}],
+       store = clasetMeta.empty, level = 0}
+  end
 
 fun goals (Node {goals, ...}) = goals
 fun goal_count (Node {goal_count, ...}) = goal_count
@@ -228,6 +236,7 @@ fun store (Node {store, ...}) = store
 fun replay (Node {replay, ...}) = replay
 fun replay_length node = clasetReplay.length (replay node)
 fun level (Node {level, ...}) = level
+fun context (Node {context, ...}) = context
 fun goal_paths (Node {paths, ...}) = paths
 fun binding_marks (Node {marks, ...}) = marks
 fun size (Node {size, goals, store, renders, ...}) =
@@ -247,27 +256,29 @@ fun fresh_eigen node bound =
 
 fun set_store store'
   (node as Node {goals, goal_count, store, replay, level, paths, marks,
-                 marks_aligned, avoids, forms, ...}) =
+                 marks_aligned, avoids, forms, context, ...}) =
   (check_marks marks_aligned;
    if Portable.pointer_eq (store, store') then node
    else
-     make_node forms goals goal_count (register_params goals store')
+     make_node (forms, context) goals goal_count (register_params goals store')
        replay level paths marks avoids)
 
 fun set_level level'
   (Node {goals, goal_count, store, replay, size, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, forms, ...}) =
+         marks_aligned, avoids, rendering, renders, spellings, forms, context,
+         ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = size, level = level', paths = paths, marks = marks,
         marks_aligned = marks_aligned,
         avoids = avoids, rendering = rendering, renders = renders,
-        spellings = spellings, forms = forms}
+        spellings = spellings, forms = forms, context = context}
 
 fun set_binding_marks marks'
   (Node {goals, goal_count, store, replay, size, level, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, forms}) =
+         marks_aligned, avoids, rendering, renders, spellings, forms,
+         context}) =
   let
     (* Search transitions only change a short prefix of an aligned list. *)
     fun same_length (left, right) =
@@ -284,19 +295,20 @@ fun set_binding_marks marks'
           replay = replay, size = size, level = level, paths = paths,
           marks = marks', marks_aligned = aligned, avoids = avoids,
           rendering = rendering, renders = renders, spellings = spellings,
-          forms = forms}
+          forms = forms, context = context}
   end
 
 fun record_step record
   (Node {goals, goal_count, store, replay, size, level, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, forms}) =
+         marks_aligned, avoids, rendering, renders, spellings, forms,
+         context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
      level = level, paths = paths, marks = marks,
      marks_aligned = marks_aligned, avoids = avoids,
      rendering = rendering, renders = renders, spellings = spellings,
-     forms = forms}
+     forms = forms, context = context}
 
 fun nth1 function_name =
   clasetNorm.nth1 ("clasetGoal", function_name)
@@ -331,7 +343,7 @@ fun child_paths parent count =
       enumerate 0
     end
 
-fun replace_goal (node as Node {marks_aligned, forms, ...})
+fun replace_goal (node as Node {marks_aligned, forms, context, ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
@@ -365,7 +377,8 @@ fun replace_goal (node as Node {marks_aligned, forms, ...})
               List.foldl add (avoids node) children
             end
   in
-    make_node forms goals' count' (register_params register store')
+    make_node (forms, context) goals' count'
+      (register_params register store')
       (replay node) (level node) paths' marks'
       (child_avoids ())
   end
