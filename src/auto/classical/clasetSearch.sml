@@ -274,18 +274,29 @@ fun discard_subtree child source frame rest =
    A checked search is also fair.  A depth-first search follows its first
    alternative wherever it leads, and one that goes on for ever without
    growing hides every alternative after it, and every state put back:
-   reordering alternatives only moves the divergence.  So the search runs
+   reordering alternatives only moves the divergence.  A fair search runs
    in rounds under a bound on its work, the sizes of the states it
-   expands, which is what each expansion costs.  A task -- at first the
-   whole search -- that spends the bound is split into its frames, each
-   holding alternatives independent of the others' (a state carries all
-   its goals), and these become the next round's tasks, nearest the root
-   first, under twice the bound.  A proof is then found whatever the
-   order of the alternatives, and a search that finds its proof within
-   the first bound is the depth-first search it was.  The goals of the
-   corpus whose FAST, SLOW or FASTFORCE search reaches a proof spend at
-   most 23161 before the first (list_L8999; the next most, 2581), and
-   [first_bound] is above that. *)
+   expands, which is what each expansion costs.  A task -- at first all
+   the depth-first search left -- that spends the bound is split into its
+   frames, each holding alternatives independent of the others' (a state
+   carries all its goals), and these become the next round's tasks,
+   nearest the root first, under twice the bound.  A proof is then found
+   whatever the order of the alternatives.  The fair search alone
+   can lose a proof the depth-first one finds at once: the frames beneath
+   its path run first, under ever larger bounds, and their tasks multiply.
+   So the depth-first search runs alone up to [first_bound], and past it
+   goes on beside the fair search of all it had left.  They take turns,
+   the fair search first, the two turns of a pair of equal work, from one
+   unit of work, doubling with each pair; a turn ends with the expansion
+   that spends it.  When either finds a proof, the other has spent past
+   the first bound at most twice what it has, and a state more each
+   turn, so the proof costs at most three times what the search finding
+   it would spend there alone.  A search that finds its proof within the
+   first bound is the depth-first search it was.  Either search
+   exhausted has seen the whole tree.  The goals of the corpus whose
+   FAST, SLOW or FASTFORCE search reaches a proof spend at most 23161
+   before the first (list_L8999; the next most, 2581), and [first_bound]
+   is above that. *)
 val first_bound = 32768
 val first_allowance = 16
 
@@ -329,11 +340,9 @@ fun depth_search level {checked, select, expand} initial =
           allowance since =
       {bound = bound, spent = spent, queue = queue, next = next,
        grown = grown, allowance = allowance, since = since}
-    fun expanded node ({bound, spent, queue, next, grown, allowance, since}
-                    : rounds) =
-      {bound = bound,
-       spent = if checked then spent + clasetGoal.size node else spent,
-       queue = queue, next = next,
+    fun expanded work ({bound, spent, queue, next, grown, allowance, since}
+                       : rounds) =
+      {bound = bound, spent = spent + work, queue = queue, next = next,
        grown = grown, allowance = allowance, since = since + 1}
     fun put_back_grown (rounds : rounds) frame =
       with_grown rounds (#grown rounds @ [frame]) (#allowance rounds)
@@ -341,27 +350,51 @@ fun depth_search level {checked, select, expand} initial =
     fun set_aside ({bound, queue, next, grown, ...} : rounds) frames =
       task bound queue (List.revAppend (frames @ grown, next))
 
-    fun start used ({queue = [], next = [], ...} : rounds) = seq.empty
-      | start used {bound, queue = [], next, ...} =
-          start used (task (2 * bound) (List.rev next) [])
-      | start used {bound, queue = frame :: queue, next, ...} =
-          depth used (task bound queue next) [frame]
-    and depth used (rounds as {grown = oldest :: grown, ...} : rounds) [] =
-          depth used (with_grown rounds grown (#allowance rounds) 0) [oldest]
-      | depth used rounds [] = start used rounds
-      | depth used (rounds as {grown = oldest :: grown, allowance, since,
-                               ...} : rounds) stack =
+    (* Past the first bound the depth-first search and the fair one take
+       turns: [fair] says which runs, [left] is the work left of its turn,
+       [slice] the work of this pair of turns, and [waiting] holds the
+       other search's rounds and stack. *)
+    type turns =
+      {fair : bool, left : int, slice : int,
+       waiting : rounds * frame list}
+    datatype turn = Alone | Turn of turns
+    fun worked _ Alone = Alone
+      | worked work (Turn {fair, left, slice, waiting}) =
+          Turn {fair = fair, left = left - work, slice = slice,
+                waiting = waiting}
+
+    fun start used _ ({queue = [], next = [], ...} : rounds) = seq.empty
+      | start used turn {bound, queue = [], next, ...} =
+          start used turn (task (2 * bound) (List.rev next) [])
+      | start used turn {bound, queue = frame :: queue, next, ...} =
+          depth used turn (task bound queue next) [frame]
+    and depth used turn (rounds as {grown = oldest :: grown, ...} : rounds)
+          [] =
+          depth used turn (with_grown rounds grown (#allowance rounds) 0)
+            [oldest]
+      | depth used turn rounds [] = start used turn rounds
+      | depth used turn (rounds as {grown = oldest :: grown, allowance,
+                                    since, ...} : rounds) stack =
           if since >= allowance then
-            depth used (with_grown rounds grown (2 * allowance) 0)
+            depth used turn (with_grown rounds grown (2 * allowance) 0)
               (oldest :: stack)
-          else step used rounds stack
-      | depth used rounds stack = step used rounds stack
-    and step used rounds [] = depth used rounds []
-      | step used rounds ((frame : frame) :: rest) =
+          else step used turn rounds stack
+      | depth used turn rounds stack = step used turn rounds stack
+    and take_turn used ({fair, slice, waiting = (other, stack), ...} : turns)
+          rounds held =
+          let val next_slice = if fair then slice else 2 * slice
+          in
+            depth used
+              (Turn {fair = not fair, left = next_slice, slice = next_slice,
+                     waiting = (rounds, held)})
+              other stack
+          end
+    and step used turn rounds [] = depth used turn rounds []
+      | step used turn rounds ((frame : frame) :: rest) =
           seq.delay
             (fn () =>
               case seq.cases (#states frame) of
-                  NONE => depth used rounds rest
+                  NONE => depth used turn rounds rest
                 | SOME (current, siblings) =>
                     let
                       val next_frame =
@@ -392,14 +425,25 @@ fun depth_search level {checked, select, expand} initial =
                       (* A state taken up again passed these checks when it
                          was put back. *)
                       val fresh = not (#resumed frame)
+                      (* The stack with [current] still to expand. *)
+                      fun held () =
+                        {source = #source frame, states = seq.result current,
+                         ancestors = #ancestors frame,
+                         rebound = #rebound frame,
+                         resumed = #resumed frame} :: rest1
+                      fun expand turn work =
+                        (expansion_trace level "depth-solve"
+                           (length used + 1) current;
+                         depth used (worked work turn) (expanded work rounds)
+                           (frame_for current rest1 :: rest1))
                     in
                       if fresh andalso List.null (clasetGoal.goals current)
                       then
                         if member_node current used then
-                          depth used rounds rest1
+                          depth used turn rounds rest1
                         else
                           seq.cons current
-                            (depth (current :: used) rounds rest1)
+                            (depth (current :: used) turn rounds rest1)
                       else if fresh andalso
                               node_set_member current (#ancestors frame)
                       then
@@ -407,13 +451,13 @@ fun depth_search level {checked, select, expand} initial =
                            (fn () =>
                              "depth-solve dropped a state repeating an \
                              \ancestor");
-                         depth used rounds rest1)
+                         depth used turn rounds rest1)
                       else if checked andalso fresh andalso
                               #rebound frame current
                       then
                         (traceUtil.trace level 2
                            (fn () => "depth-solve put back a state");
-                         depth used rounds
+                         depth used turn rounds
                            (rest1 @
                             [resumption current (#ancestors frame)]))
                       else if checked andalso fresh andalso
@@ -421,32 +465,44 @@ fun depth_search level {checked, select, expand} initial =
                       then
                         (traceUtil.trace level 2
                            (fn () => "depth-solve put back a grown state");
-                         depth used
+                         depth used turn
                            (put_back_grown rounds
                               (resumption current (#ancestors frame)))
                            rest1)
-                      else if checked andalso #spent rounds >= #bound rounds
-                      then
-                        (traceUtil.trace level 2
-                           (fn () => "depth-solve set a task aside");
-                         start used
-                           (set_aside rounds
-                              (List.rev
-                                 ({source = #source frame,
-                                   states = seq.result current,
-                                   ancestors = #ancestors frame,
-                                   rebound = #rebound frame,
-                                   resumed = #resumed frame} :: rest1))))
+                      else if not checked then expand turn 0
                       else
-                        (expansion_trace level "depth-solve"
-                           (length used + 1) current;
-                         depth used (expanded current rounds)
-                           (frame_for current rest1 :: rest1))
+                        let
+                          val work = clasetGoal.size current
+                          val bound_spent = #spent rounds >= #bound rounds
+                        in
+                          case turn of
+                              Alone =>
+                                if bound_spent then
+                                  (traceUtil.trace level 2
+                                     (fn () =>
+                                       "depth-solve began a fair search \
+                                       \beside itself");
+                                   depth used
+                                     (Turn {fair = true, left = 1, slice = 1,
+                                            waiting = (rounds, held ())})
+                                     (set_aside rounds (List.rev (held ())))
+                                     [])
+                                else expand turn work
+                            | Turn turns =>
+                                if #left turns <= 0 then
+                                  take_turn used turns rounds (held ())
+                                else if #fair turns andalso bound_spent then
+                                  (traceUtil.trace level 2
+                                     (fn () => "depth-solve set a task aside");
+                                   start used turn
+                                     (set_aside rounds (List.rev (held ()))))
+                                else expand turn work
+                        end
                     end)
   in
     seq.delay
       (fn () =>
-        depth [] (task first_bound [] [])
+        depth [] Alone (task first_bound [] [])
           [{source = NONE, states = seq.result initial,
             ancestors = no_ancestors, rebound = fn _ => false,
             resumed = false}])

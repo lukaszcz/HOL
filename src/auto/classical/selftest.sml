@@ -8145,3 +8145,48 @@ val _ =
                  (Tactical.prove
                     (statement, Rewrite.REWRITE_TAC [ar_kB_def])))
             [``ar_kB 0``, ``!y. ar_kB y``]))
+
+(* A proof the depth-first search finds on its first alternative, past the
+   first work bound, while every frame on its path holds an alternative
+   whose failing subtree is exponential: [fair_left] and [fair_right]
+   count the argument down, either taking each step, and neither reaches
+   zero.  The fair search must go on with the path the depth-first search
+   follows rather than leave it for the frames beneath it.  Isabelle's
+   fast proves the goal in about a second.  Not a corpus entry; the review
+   of 2026-12-22 found it. *)
+val fair_succ_def = new_definition ("fair_succ_def", ``fair_succ (x:num) = x``)
+val fair_path_def =
+  new_definition ("fair_path_def", ``fair_path (x:num) <=> T``)
+val fair_left_def =
+  new_definition ("fair_left_def", ``fair_left (x:num) <=> T``)
+val fair_right_def =
+  new_definition ("fair_right_def", ``fair_right (x:num) <=> T``)
+
+val _ =
+  test
+    ("a fair search keeps to the path depth-first search follows",
+     fn () =>
+       let
+         fun rule statement definition = fair_rule (statement, [definition])
+         val rules =
+           [rule ``!x. fair_left x ==> fair_path (fair_succ x)``
+              fair_path_def,
+            rule ``!x. fair_path x ==> fair_path (fair_succ x)``
+              fair_path_def,
+            rule ``!k. fair_left k ==> fair_left (fair_succ k)``
+              fair_left_def,
+            rule ``!k. fair_right k ==> fair_left (fair_succ k)``
+              fair_left_def,
+            rule ``!k. fair_left k ==> fair_right (fair_succ k)``
+              fair_right_def,
+            rule ``!k. fair_right k ==> fair_right (fair_succ k)``
+              fair_right_def,
+            rule ``fair_path 0`` fair_path_def]
+         fun numeral 0 = ``0:num``
+           | numeral n = mk_comb (``fair_succ``, numeral (n - 1))
+         val goal = ([], mk_comb (``fair_path``, numeral 300))
+       in
+         List.all
+           (fn tactic => closes_in_time (tactic rules) goal)
+           [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]
+       end)
