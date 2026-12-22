@@ -613,6 +613,33 @@ val _ =
                  (!item. seed_empty_r item ==> seed_empty_p item) ==>
                  {item | seed_empty_r item /\ seed_empty_q item} = {}``)])
 
+(* src/HOL/Map.thy:581 @ f7e02b7e, [dom_fun_upd] with [dom] read as the
+   former it abbreviates.  Not a corpus entry.  With the lemma among the
+   simp rules, CLARSIMP closes the equation: clarify takes the update's
+   two cases apart and its simplifier closes each set equation whole.
+   AUTO's first safe phase, without a simplifier wrapper as in Isabelle,
+   takes the sets apart member by member, where [fun_upd_apply] reads
+   the updated map at each member. *)
+val _ =
+  check
+    ("AUTO closes an updated map's domain where CLARSIMP does",
+     fn () =>
+       let
+         val statement =
+           ``!x y f.
+               {a | (x =+ y) f a <> NONE} =
+               if y = NONE then {a | (f : 'a -> 'b option) a <> NONE} DIFF {x}
+               else x INSERT {a | f a <> NONE}``
+         val lemma = Tactical.prove (statement, clasimpLib.AUTO_TAC [])
+         val ss =
+           simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites [lemma])
+         val cs = clasetLib.the_claset_of (Context.snapshot ())
+         val goal = #2 (boolSyntax.strip_forall statement)
+       in
+         solved (clasimpLib.CS_CLARSIMP_TAC cs ss) goal andalso
+         solved (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss) goal
+       end)
+
 fun clarsimp_leaves_only goal expected =
   case Tactical.VALID (clasimpLib.CLARSIMP_TAC []) goal
          (Context.snapshot ()) of
