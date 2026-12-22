@@ -514,12 +514,17 @@ fun carries_meta tm =
    [?n x], so the parameter occurs in it, and Isabelle's substitution of
    the parameter reaches it there: [?n x] becomes [?n t].  An unknown that
    [clasetMeta.admits] an eigenvariable is such an occurrence, but one
-   the engine cannot rewrite, so neither pass substitutes an eigenvariable
-   that an unknown of the goal admits.  A free variable of the goal is no
-   parameter, and Isabelle leaves an unknown that comes to hold it as it
-   is.  A replay by position would rewrite it there too, so a step that
-   substitutes a variable an unknown may come to hold replays its own
-   result instead. *)
+   the engine cannot rewrite.  On the other side of the equality it is
+   an occurrence there, which Isabelle refuses (loose_bvar1, :89).
+   Elsewhere in the goal, an unknown bound from the goal's descendants,
+   where the eigenvariable no longer occurs, cannot come to hold it, and
+   the substitution agrees with Isabelle's.  One shared with another open
+   goal can be bound there to a term holding it, so neither pass
+   substitutes an eigenvariable that such an unknown admits.  A free
+   variable of the goal is no parameter, and Isabelle leaves an unknown
+   that comes to hold it as it is.  A replay by position would rewrite it
+   there too, so a step that substitutes a variable an unknown may come
+   to hold replays its own result instead. *)
 fun orientation eliminable equality =
   case total dest_eq equality of
       NONE => NONE
@@ -543,19 +548,32 @@ fun first_position choose asl =
   end
 
 (* The elimination, and whether an unknown of the goal admits its
-   variable or its equality has unknowns. *)
-fun first_hyp_subst_elimination store (asl, w) =
+   variable or its equality has unknowns.  [elsewhere] holds the terms of
+   the other open goals. *)
+fun first_hyp_subst_elimination store elsewhere (asl, w) =
   let
-    val metas =
+    fun metas_in terms =
       Portable.HOLSusp.delay
-        (fn () => List.concat (map (clasetMeta.metas_of store) (w :: asl)))
-    fun admitted variable =
-      List.exists (fn meta => clasetMeta.admits store meta variable)
+        (fn () => List.concat (map (clasetMeta.metas_of store) terms))
+    val metas = metas_in (w :: asl)
+    val shared = metas_in elsewhere
+    fun admitting variable =
+      List.filter (fn meta => clasetMeta.admits store meta variable)
         (Portable.HOLSusp.force metas)
+    val admitted = not o List.null o admitting
+    fun shared_admitting variable =
+      List.exists
+        (fn meta =>
+           List.exists (clasetMeta.same_meta meta)
+             (Portable.HOLSusp.force shared))
+        (admitting variable)
     fun eliminable variable other =
       is_var variable andalso not (free_in variable other) andalso
       not (clasetMeta.is_meta variable) andalso
-      not (clasetMeta.is_eigen store variable andalso admitted variable)
+      not (clasetMeta.is_eigen store variable andalso
+           (shared_admitting variable orelse
+            List.exists (fn meta => clasetMeta.admits store meta variable)
+              (clasetMeta.metas_of store other)))
     fun elimination position equality =
       case reflexive_equality equality of
           SOME _ => SOME (DeleteReflexive position)
@@ -640,10 +658,10 @@ fun CLASET_HYP_SUBST_TAC_AT eliminations goal ctxt =
   else
     claset_hyp_subst_along "CLASET_HYP_SUBST_TAC_AT" eliminations goal ctxt
 
-fun COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt store goal =
+fun COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt store elsewhere goal =
   let
     fun saturate goal =
-      case first_hyp_subst_elimination store goal of
+      case first_hyp_subst_elimination store elsewhere goal of
           NONE =>
             ({eliminations = [], unknowns_reach = false},
              ([goal], single_theorem "COMPUTE_CLASET_HYP_SUBST_TAC"))

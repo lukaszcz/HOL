@@ -8203,7 +8203,8 @@ val _ =
        end)
 (* The unknowns [?n] below are made after [x] is introduced, so they may
    come to hold it.  Isabelle lifts them over the parameter, as [?n x],
-   and substitutes through them; the search keeps the equality instead,
+   and substitutes through them.  The search keeps the equality while
+   another goal shares such an unknown, and substitutes where none does,
    and finds the proofs fast, slow and fast_force find in Isabelle2025-2.
    FASTFORCE's simplification still rewrites with the equality where the
    equality's branch comes first.  Not corpus entries; the review of
@@ -8222,13 +8223,16 @@ fun keeps_admitted_equalities () =
         val s_def =
           boolLib.new_definition
             ("hs_kS_def", ``hs_kS (a:num) b <=> b = hs_kg a``)
+        val t_def =
+          boolLib.new_definition ("hs_kT_def", ``hs_kT (a:num) <=> a = hs_kc``)
         fun rule definition statement =
           clasetLib.Intro
             (Tactical.prove
                (statement, Rewrite.REWRITE_TAC [definition]))
         val rules =
           [rule r_def ``!a. hs_kR a (hs_kg a)``,
-           rule s_def ``!a. hs_kS a (hs_kg a)``]
+           rule s_def ``!a. hs_kS a (hs_kg a)``,
+           rule t_def ``hs_kT hs_kc``]
         fun all_close tactics goals =
           List.all
             (fn tactic =>
@@ -8238,7 +8242,8 @@ fun keeps_admitted_equalities () =
       in
         all_close (clasimpLib.FASTFORCE_TAC :: searches)
           [``?m:num. !x:num. ?n:num. (x = m ==> hs_kR x n) /\ hs_kS x n``,
-           ``?m:num. !x:num. ?n:num. hs_kS x n /\ (x = m ==> hs_kR x n)``]
+           ``?m:num. !x:num. ?n:num. hs_kS x n /\ (x = m ==> hs_kR x n)``,
+           ``!x:num. ?n:num. x = hs_kc ==> hs_kT x \/ hs_kS n n``]
         andalso
         all_close searches
           [``!x:num. ?n:num. (x = hs_kc ==> hs_kR x n) /\ hs_kS x n``]
@@ -8249,5 +8254,6 @@ fun keeps_admitted_equalities () =
 
 val _ =
   check
-    ("hyp-subst keeps an equality while an unknown admits its variable",
+    ("hyp-subst keeps an equality while a shared unknown admits its \
+     \variable",
      keeps_admitted_equalities)
