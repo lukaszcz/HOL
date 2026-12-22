@@ -2349,15 +2349,10 @@ fun tactic_for simpset goal Simp _ args exclusions =
 type prepared_invocation =
   {handed : (origin * method_arg) list, simpset : simpLib.simpset}
 
-fun prepared_invocations simpset_for entry recipe =
+fun invocation_splits entry recipe =
   let
     fun collect (Invoke (tactic_id, args)) tail =
-          let
-            val (rewrites, handed) =
-              scope_split entry tactic_id (recipe_args entry args)
-          in
-            {handed = handed, simpset = simpset_for rewrites} :: tail
-          end
+          scope_split entry tactic_id (recipe_args entry args) :: tail
       | collect (Then (left, right)) tail = collect left (collect right tail)
       | collect (AllGoals (left, right)) tail =
           collect left (collect right tail)
@@ -2365,6 +2360,38 @@ fun prepared_invocations simpset_for entry recipe =
   in
     collect recipe []
   end
+
+(* The splits depend on the goal, the recipe and what the setters above
+   install -- the definitional context, the ambient citations, the
+   correspondences, the class facts -- and on the implicit rewrites the
+   goal comparison unfolds with; the tables they fill on the way only
+   remember what those determine.  A goal run again is a run of the
+   same entry, which the timing harness makes in blocks, so the splits
+   of the goals run most recently are kept while the same declarations
+   are installed. *)
+fun installed_declarations () =
+  (!definitional_context, !ambient_citations, !crossing, !class_facts,
+   Rewrite.implicit_rewrites ())
+
+val remembered_splits =
+  let
+    val same = Portable.pointer_eq
+    fun same_declarations (a, b, c, d, e) (a', b', c', d', e') =
+      same (a, a') andalso same (b, b') andalso same (c, c') andalso
+      same (d, d') andalso same (e, e')
+  in
+    memoUtil.bounded_memo 16
+      (fn (entry, recipe, declarations) =>
+       fn (entry', recipe', declarations') =>
+         same (entry, entry') andalso same (recipe, recipe') andalso
+         same_declarations declarations declarations')
+      (fn (entry, recipe, _) => invocation_splits entry recipe)
+  end
+
+fun prepared_invocations simpset_for (entry : corpus_goal) recipe =
+  map (fn (rewrites, handed) =>
+         {handed = handed, simpset = simpset_for rewrites})
+    (remembered_splits (entry, recipe, installed_declarations ()))
 
 fun compile_recipe (prepared : prepared_invocation list) entry recipe =
   let
