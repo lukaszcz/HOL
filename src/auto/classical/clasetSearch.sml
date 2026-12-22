@@ -289,17 +289,18 @@ fun discard_subtree child source frame rest =
    its path run first, under ever larger bounds, and their tasks multiply.
    So the depth-first search runs alone up to [first_bound], and past it
    goes on beside the fair search of all it had left.  They take turns,
-   the fair search first, the two turns of a pair of equal work, from one
-   unit of work, doubling with each pair; a turn ends with the expansion
-   that spends it.  When either finds a proof, the other has spent past
-   the first bound at most twice what it has, and a state more each
-   turn, so the proof costs at most three times what the search finding
-   it would spend there alone.  A search that finds its proof within the
-   first bound is the depth-first search it was.  Either search
-   exhausted has seen the whole tree.  The goals of the corpus whose
-   FAST, SLOW or FASTFORCE search reaches a proof spend at most 23161
-   before the first (list_L8999; the next most, 2581), and [first_bound]
-   is above that. *)
+   the fair search first, the two turns of a pair of equal work, the
+   first bound's at first, doubling with each pair; a turn ends with the
+   expansion that spends it.  Counting the first bound to each, the
+   other has then spent at most twice what the search finding a proof
+   has, and a state more each turn, so the proof costs at most three
+   times what that search would spend alone.  A search that finds its
+   proof within the first bound is the depth-first search it was, and
+   one the fair search finds within its first turn is the fair search it
+   was.  Either search exhausted has seen the whole tree.  The goals of
+   the corpus whose FAST, SLOW or FASTFORCE search reaches a proof spend
+   at most 23161 before the first (list_L8999; the next most, 2581), and
+   [first_bound] is above that. *)
 val first_bound = 32768
 val first_allowance = 16
 
@@ -486,7 +487,8 @@ fun depth_search level {checked, select, expand} initial =
                                        "depth-solve began a fair search \
                                        \beside itself");
                                    depth used
-                                     (Turn {fair = true, left = 1, slice = 1,
+                                     (Turn {fair = true, left = first_bound,
+                                            slice = first_bound,
                                             waiting = (rounds, held ())})
                                      (set_aside rounds (List.rev (held ())))
                                      [])
