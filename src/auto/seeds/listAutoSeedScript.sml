@@ -682,15 +682,9 @@ QED
 Theorem FINITE_LIST_TO_SET_AUTO[iff] = listTheory.FINITE_LIST_TO_SET
 
 (* src/HOL/List.thy:1362,1365 @ f7e02b7e.  [set_empty] and [set_empty2]
-   are iff there, one equation each.  HOL4 states the two as the one
-   conjunction LIST_TO_SET_EQ_EMPTY, of which [iff] would make a single
-   introduction of the whole conjunction and no view of either
-   equation, so each is declared on its own. *)
-Theorem LIST_TO_SET_EQ_EMPTY_AUTO[iff] =
-  GEN_ALL (CONJUNCT1 listTheory.LIST_TO_SET_EQ_EMPTY)
-
-Theorem EMPTY_EQ_LIST_TO_SET_AUTO[iff] =
-  GEN_ALL (CONJUNCT2 listTheory.LIST_TO_SET_EQ_EMPTY)
+   are iff there, one equation each; HOL4 states the two as the one
+   conjunction, each conjunct of which [iff] declares. *)
+Theorem LIST_TO_SET_EQ_EMPTY_AUTO[iff] = listTheory.LIST_TO_SET_EQ_EMPTY
 
 (* The set of the empty list, simp in Isabelle through the list
    datatype's [set_simps], as a rule with no premise: it closes
