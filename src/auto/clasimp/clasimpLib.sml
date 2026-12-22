@@ -4295,9 +4295,45 @@ val membership_extensionality =
         Tactic.BETA_TAC,
         Rewrite.REWRITE_TAC []])
 
-(* Fragment declarations omit aliases and may include rules the compiler
-   discarded. Read the same active inventory the simplifier was given. *)
-fun effective_rewrites ss = map #2 (#1 (simpLib.rewrite_sources ss []))
+(* Whether a rewrite states a reading of an equation between functions
+   (see [extensional_normalize]). *)
+fun equation_reading term =
+  let
+    val (equation, _) = boolSyntax.dest_eq term
+    val (equated, _) = boolSyntax.dest_eq equation
+  in
+    Lib.can Type.dom_rng (Term.type_of equated)
+  end
+  handle HOL_ERR _ => false
+
+fun states_a_reading theorem =
+  equation_reading (Thm.concl (Drule.SPEC_ALL theorem))
+  handle HOL_ERR _ => false
+
+fun may_state_a_reading theorem =
+  let
+    fun strip term =
+      if boolSyntax.is_forall term then snd (boolSyntax.strip_forall term)
+      else term
+    fun inspect term =
+      if boolSyntax.is_conj term then
+        let val (left, right) = boolSyntax.dest_conj term
+        in inspect left orelse inspect right end
+      else equation_reading (strip term)
+  in
+    (* Mirror SPEC_ALL followed by CONJUNCTS. A quantifier at a leaf
+       can expose an equation, but does not expose more conjuncts. *)
+    inspect (strip (Thm.concl theorem))
+  end
+
+(* The rewrites that may state a reading, in the inventory's order.
+   Fragment declarations omit aliases and may include rules the compiler
+   discarded, so the active inventory the simplifier was given is read. *)
+val reading_rewrites_of_sources =
+  memoized_source_fold
+    (fn (theorem, found) =>
+       if may_state_a_reading theorem then theorem :: found else found)
+    []
 
 (* A rewrite states a fact about a head on the membership when its own
    left-hand side is a membership at that head: [MEM x l] is
@@ -4351,11 +4387,12 @@ val membership_heads_of_sources =
 
 fun extensional_inventory ss =
   let
-    val rewrites = Susp.delay (fn () => effective_rewrites ss)
+    val readings = Susp.delay (fn () =>
+      reading_rewrites_of_sources (#1 (simpLib.rewrite_sources ss [])))
     val heads = Susp.delay (fn () =>
       membership_heads_of_sources (#1 (simpLib.rewrite_sources ss [])))
   in
-    {rewrites=rewrites,heads=heads}
+    {readings=readings,heads=heads}
   end
 
 (* Which of the two readings an equation is given is decided by its
@@ -6427,42 +6464,13 @@ fun must_close name =
    predicate short of an argument, and no set, meets none of the facts
    the predicate's own are stated on, and no rewrite brings the two
    readings back together. *)
-fun equation_reading term =
-  let
-    val (equation, _) = boolSyntax.dest_eq term
-    val (equated, _) = boolSyntax.dest_eq equation
-  in
-    Lib.can Type.dom_rng (Term.type_of equated)
-  end
-  handle HOL_ERR _ => false
-
-fun states_a_reading theorem =
-  equation_reading (Thm.concl (Drule.SPEC_ALL theorem))
-  handle HOL_ERR _ => false
-
-fun may_state_a_reading theorem =
-  let
-    fun strip term =
-      if boolSyntax.is_forall term then snd (boolSyntax.strip_forall term)
-      else term
-    fun inspect term =
-      if boolSyntax.is_conj term then
-        let val (left, right) = boolSyntax.dest_conj term
-        in inspect left orelse inspect right end
-      else equation_reading (strip term)
-  in
-    (* Mirror SPEC_ALL followed by CONJUNCTS. A quantifier at a leaf
-       can expose an equation, but does not expose more conjuncts. *)
-    inspect (strip (Thm.concl theorem))
-  end
-
 (* [Conv.REWR_CONV] rejects a theorem it cannot read as a rewrite when
    it is given the theorem, not when the conversion is run, so the
    rejection escapes a [can] that is handed the conversion already
    built.  Applying it inside the [can] is what keeps one unusable
    rewrite in the simpset from raising out of the test and standing
    the step down everywhere. *)
-fun read_by_a_rewrite rewrites term =
+fun read_by_a_rewrite candidates term =
   let
     fun readings theorem =
       Drule.CONJUNCTS (Drule.SPEC_ALL theorem) handle HOL_ERR _ => [theorem]
@@ -6470,24 +6478,22 @@ fun read_by_a_rewrite rewrites term =
       states_a_reading theorem andalso
       Lib.can (fn subject => Conv.REWR_CONV theorem subject) term
   in
-    List.exists
-      (fn theorem =>
-        may_state_a_reading theorem andalso
-        List.exists applies (readings theorem))
-      rewrites
+    List.exists (List.exists applies o readings) candidates
   end
 
 val function_equation =
   Lib.can (Type.dom_rng o Term.type_of o boolSyntax.lhs)
 
-fun supplied_reading get_rewrites term =
-  function_equation term andalso read_by_a_rewrite (get_rewrites ()) term
+(* [get_candidates] gives the rewrites that may state a reading. *)
+fun supplied_reading get_candidates term =
+  function_equation term andalso read_by_a_rewrite (get_candidates ()) term
 
 fun reads_as_supplied rewrites term =
-  not (null rewrites) andalso supplied_reading (fn () => rewrites) term
+  not (null rewrites) andalso
+  supplied_reading (fn () => List.filter may_state_a_reading rewrites) term
 
-fun extensional_normalize {rewrites,heads} written_out =
-  let val reads = supplied_reading (fn () => Susp.force rewrites)
+fun extensional_normalize {readings,heads} written_out =
+  let val reads = supplied_reading (fn () => Susp.force readings)
   in
     Tactical.CONV_TAC
       (Conv.CHANGED_CONV
