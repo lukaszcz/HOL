@@ -39,7 +39,13 @@ fun compute_statement is_elim theorem =
   let
     val kind = if is_elim then clasetRules.Elim else clasetRules.Intro
     val canonical = clasetRules.canonical_rule_of kind theorem
-    val (outer, _) = strip_forall (concl canonical)
+    val (bound, _) = strip_forall (concl canonical)
+    (* A binder may share its name with a variable the hypotheses have
+       free; the instantiation that states a step must reach the binder
+       alone. *)
+    val outer =
+      if null (hyp canonical) then bound
+      else clasetRules.fresh_forall_vars canonical bound
     fun hole variable = tmem variable outer
     val spelt =
       Conv.CONV_RULE

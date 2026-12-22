@@ -779,6 +779,27 @@ val _ =
        closes_by_hypothesis_rule (clasetLib.Elim hyp_rule_elim)
          hyp_rule_goal)
 
+(* A rule may bind a variable that its hypothesis has free: the
+   hypothesis [x IN u] fixes the goal's [x], while the rule's own [x] is
+   its parameter, instantiated where the rule applies and nowhere else. *)
+val _ =
+  let
+    val x = mk_var ("x", alpha)
+    val fixed = ``^x IN ^hyp_rule_u``
+    val rule =
+      Drule.ADD_ASSUM fixed
+        (prove (``!x:'a. x IN ^hyp_rule_s ==>
+                         x IN ^hyp_rule_s UNION ^hyp_rule_u``,
+                REWRITE_TAC [IN_UNION] THEN PROVE_TAC []))
+  in
+    test
+      ("blast applies a rule binding a variable its hypothesis has free",
+       fn () =>
+         closes_by_hypothesis_rule (clasetLib.SIntro rule)
+           ([fixed, ``^hyp_rule_a IN ^hyp_rule_s``],
+            ``^hyp_rule_a IN ^hyp_rule_s UNION ^hyp_rule_u``))
+  end
+
 (* The destruction's conclusion feeds itself: [s] matches [s UNION u].
    With [u] renamed apart in each copy, every conclusion was new and the
    search did not end. *)
