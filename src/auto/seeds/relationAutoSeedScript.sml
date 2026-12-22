@@ -154,14 +154,15 @@ QED
    and TC, the same declarations (print_claset at Main lists all
    three).  relation states the three and declares them to no claset,
    so a closure literal has no step in the tableau leg, which reads no
-   simpset. *)
-val _ =
-  clasetLib.export_rule
-    {kind = clasetRules.Intro, safe = true, prio = NONE}
-    "relation.RTC_REFL"
-
+   simpset.  RTC_REFL is unsafe here (2026-12-22): as a safe rule it
+   closes the flexible premise RRANGE_I_AUTO leaves on a goal
+   [x IN ?s], binding ?s to RRANGE (RTC ?r) and opening a branch that
+   cannot close, which made set_theory L44 and L48 measurably slower.
+   As an unsafe rule it still closes a reflexive closure goal, and
+   relation's simp declaration of it closes one in every simplifying
+   tactic. *)
 val _ =
   List.app
     (clasetLib.export_rule
       {kind = clasetRules.Intro, safe = false, prio = NONE})
-    ["relation.RTC_SINGLE", "relation.TC_SUBSET"]
+    ["relation.RTC_REFL", "relation.RTC_SINGLE", "relation.TC_SUBSET"]
