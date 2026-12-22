@@ -445,13 +445,62 @@ fun witness_subgoaler_budgeted ctxt budget =
   witness_subgoaler_with (searchBudget.charge budget)
     (linarithLib.linarith_solver_budgeted ctxt budget)
 
+(* Isabelle keeps a set and a predicate apart by type: [x : A] for a
+   set [A], [P x] for a predicate [P], whose set [{x. P x}] is
+   [Collect P], and [mem_Collect_eq] reads a membership in it as [P x].
+   HOL4's sets are predicates, so one variable is both, and a goal can
+   reach the simplifier in both spellings: [\y. P y] contracts to [P]
+   at a set argument, a rule about that argument reads it as [y IN P],
+   and that never meets the [P y] beside it.  A variable the goal
+   applies is a predicate, and a membership in it is read as its
+   application, as Isabelle reads [Collect P]; a variable the goal only
+   uses as a set keeps its memberships.  The goal is the simplified
+   one: [with_goal_predicates] names its predicates, per thread, for
+   the duration of its simplification. *)
+local
+  val predicates : term list ThreadLocal.t = ThreadLocal.new ()
+in
+  fun goal_predicates () = Option.getOpt (ThreadLocal.get predicates, [])
+
+  fun applied_predicates (assumptions, conclusion) =
+    let
+      fun applied bound term found =
+        case Term.dest_term term of
+            COMB (operator, operand) =>
+              applied bound operand
+                (applied bound operator
+                   (if is_var operator andalso
+                       not (boolSyntax.tmem operator bound) andalso
+                       type_of term = Type.bool
+                    then HOLset.add (found, operator)
+                    else found))
+          | LAMB (variable, body) => applied (variable :: bound) body found
+          | _ => found
+    in
+      HOLset.listItems
+        (List.foldl (fn (term, found) => applied [] term found)
+           Term.empty_tmset (conclusion :: assumptions))
+    end
+
+  fun with_goal_predicates (tactic : tactic) goal ctxt =
+    let val outer = ThreadLocal.get predicates
+    in
+      ThreadLocal.set (predicates, applied_predicates goal);
+      Portable.finally
+        (fn () => ThreadLocal.set
+                    (predicates, Option.getOpt (outer, [])))
+        (fn () => tactic goal ctxt) ()
+    end
+end
+
 (* The simplifier proves a rewrite's side condition by simplifying it,
    and a search simplifies its assumptions afresh at every step, so the
    same condition comes before the subgoaler again and again under the
    same context; most of those times it is not provable, which is the
    expensive answer.  The subgoaler's equation for a condition is a
    function of the simpset, the condition, the side conditions it is
-   proved within and the context theorems, so a subgoaler that serves
+   proved within, the context theorems and the goal's predicates
+   ([goal_predicates]), so a subgoaler that serves
    one simpset keeps them for the 8 contexts most recently asked about,
    by condition and then by the side conditions above it.  Those are
    not part of the context's key: simplifying one condition asks about
@@ -475,7 +524,11 @@ fun witness_subgoaler_budgeted ctxt budget =
 fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
     : Traverse.subgoaler =
   let
-    val tables = memoUtil.answer_tables 8 memoUtil.same_statements
+    val tables =
+      memoUtil.answer_tables 8
+        (fn (predicates, statements) => fn (predicates', statements') =>
+           Lib.list_eq Term.aconv predicates predicates' andalso
+           memoUtil.same_statements statements statements')
     fun question term =
       case Lib.total boolSyntax.dest_eq term of
           SOME (left, right) =>
@@ -513,7 +566,7 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
     fn (prover as {stack, context_thms, ...} : Traverse.simp_prover_ctxt) =>
       fn term =>
         let
-          val table = tables context_thms
+          val table = tables (goal_predicates (), context_thms)
           val key = question term
           val recorded = Option.getOpt (Termtab.lookup (!table) key, [])
           fun answer_afresh others =
@@ -1368,6 +1421,24 @@ in
        dprocs = [], filter = SOME filter, rewrs = []}
 end
 
+val predicate_membership_ss =
+  simpLib.SSFRAG
+    {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [], dprocs = [],
+     filter = NONE, rewrs = [],
+     convs =
+       [{name = "mem_Collect_eq", trace = 2,
+         key = SOME ([],
+           pred_setSyntax.mk_in
+             (mk_var ("element", Type.alpha),
+              mk_var ("set", Type.alpha --> Type.bool))),
+         conv = K (K (fn term =>
+           let val (element, set) = pred_setSyntax.dest_in term
+           in
+             if is_var set andalso boolSyntax.tmem set (goal_predicates ()) then
+               Drule.ISPECL [set, element] pred_setTheory.SPECIFICATION
+             else raise Conv.UNCHANGED
+           end))}]}
+
 (* The clasimp simpset in two layers.  [clasimp_core] is everything that
    does not depend on the [arith] facts of a context, and is derived once
    for an srw_ss.  [clasimp_with_facts] adds the linear-arithmetic layer,
@@ -1394,6 +1465,7 @@ fun clasimp_core ss =
   |> (fn ss' => simpLib.++ (ss', boolSimps.ETA_ss))
   |> (fn ss' => simpLib.++ (ss', let_simp_ss))
   |> (fn ss' => simpLib.++ (ss', nested_one_point_ss))
+  |> (fn ss' => simpLib.++ (ss', predicate_membership_ss))
   (* The same mismatch one spelling further on.  Isabelle normalises the
      natural number 1 to [Suc 0] -- One_nat_def is a simp rule there --
      so a fact stated on SUC fires against a goal that bounds by a
@@ -5111,9 +5183,10 @@ fun bound_global_simp config safe viewed
   let
     val (required,controls) = List.partition is_requirement (#controls data)
     val ss = bound_simplification_simpset viewed state
-    val step = simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
-      policy {safe=safe} config (remembering_simpset ss)
-      (#bundle data) (controls @ extras)
+    val step = with_goal_predicates
+      (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
+         policy {safe=safe} config (remembering_simpset ss)
+         (#bundle data) (controls @ extras))
     (* Their payloads already belong to the bundle. Only the requirement
        checks recur here; recompiling the payload would grant fresh quotas. *)
   in
@@ -5173,9 +5246,11 @@ val cascade_simp_config : simpLib.xsimptac_config =
 fun cascade_safe_simp_bound viewed state =
   bound_global_simp cascade_simp_config true viewed state []
 
-fun cascade_safe_simp policy ss =
-  simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
-    policy {safe = true} cascade_simp_config (remembering_simpset ss)
+fun cascade_safe_simp policy ss arguments =
+  with_goal_predicates
+    (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
+       policy {safe = true} cascade_simp_config (remembering_simpset ss)
+       arguments)
 
 (* A search simplifies the same goal at many of its nodes: every branch
    that the same rule leaves with the same premises meets it again, and a

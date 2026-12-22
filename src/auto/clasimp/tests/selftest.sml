@@ -2213,6 +2213,26 @@ val _ =
          [``x IN IMAGE (f:'a -> 'b) (\y. P y) <=> ?y. x = f y /\ P y``,
           ``(x:'a) IN s INTER (\y. P y) <=> x IN s /\ P x``])
 
+(* A variable the goal applies is a predicate, whose set is Isabelle's
+   [Collect P]: a membership in it is its application, as
+   [mem_Collect_eq] reads it, so a set written [\y. P y] on one side
+   and [P] on the other is one set, under simp as under clarsimp. *)
+val _ =
+  check
+    ("two spellings of a predicate's set meet",
+     fn () =>
+       let
+         fun proved tactic goal = null (residual tactic ([], goal))
+         val goals =
+           [``x IN IMAGE (f:'a -> 'b) (\y. P y) ==> x IN IMAGE f P``,
+            ``x IN IMAGE (f:'a -> 'b) P ==> x IN IMAGE f (\y. P y)``]
+       in
+         List.all
+           (proved (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) []))
+           goals andalso
+         List.all (proved (clasimpLib.CLARSIMP_TAC [])) goals
+       end)
+
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
 
