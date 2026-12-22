@@ -19,8 +19,12 @@ Theorem EVERY_REVERSE_AUTO[iff] = rich_listTheory.EVERY_REVERSE
 Theorem MEM_REPLICATE_AUTO[iff] = rich_listTheory.MEM_REPLICATE
 Theorem REPLICATE_NIL_AUTO[iff] = rich_listTheory.REPLICATE_NIL
 
-(* src/HOL/List.thy:3042 @ f7e02b7e.  [list_all2_rev] is iff. *)
-Theorem LIST_REL_REVERSE_EQ_AUTO[iff] = rich_listTheory.LIST_REL_REVERSE_EQ
+(* src/HOL/List.thy:3042 @ f7e02b7e.  [list_all2_rev] is iff.  Its
+   classical views are listAutoSeed's LIST_REL_REVERSE_AUTO's, which
+   states the same equivalence; declared [iff] here as well, the claset
+   carried two copies of each view and tried each twice, where Isabelle
+   has one rule.  This seed keeps the rewrite alone. *)
+Theorem LIST_REL_REVERSE_EQ_AUTO[simp] = rich_listTheory.LIST_REL_REVERSE_EQ
 
 (* src/HOL/List.thy:968,975 @ f7e02b7e.  [append_eq_append_conv] is
    simp: two appends are equal part by part once one pair of parts has
