@@ -2195,6 +2195,24 @@ val _ =
                            unwound_p x``)))
          ``?y:'a. unwound_q y /\ unwound_p (unwound_f y : 'b)``)
 
+(* A set builder [{y | P y}] is [\y. P y] here, and an abstraction in a
+   rule's argument is contracted to [P] unless the argument is kept.
+   [IN_IMAGE] and [IN_INTER] carry the set at [IMAGE f _] and [s INTER _]
+   into a membership, where [IN_ABS] reads the builder as Isabelle's
+   [mem_Collect_eq] reads [Collect P]: contracted on the way, it would
+   stay [y IN P] beside [P y]. *)
+val _ =
+  check
+    ("a set builder carried into a membership is read there",
+     fn () =>
+       List.all
+         (fn goal =>
+            null (residual
+              (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [])
+              ([], goal)))
+         [``x IN IMAGE (f:'a -> 'b) (\y. P y) <=> ?y. x = f y /\ P y``,
+          ``(x:'a) IN s INTER (\y. P y) <=> x IN s /\ P x``])
+
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
 
