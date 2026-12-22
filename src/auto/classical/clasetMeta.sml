@@ -499,8 +499,35 @@ fun ordinary_expansion normalize store =
 fun ordinary_expander function_name normalize store =
   dependency_expander function_name (ordinary_expansion normalize store)
 
+(* Whether a variable named as a metavariable the store binds occurs in
+   [tm], free or bound.  Without one the expansion below finds no
+   binding to substitute, and gathering the free variables to look for
+   them is most of what it would do: the engines instantiate the same
+   goal terms at every step, and most of them hold no bound
+   metavariable. *)
+fun mentions_bound_meta (store : store) tm =
+  let
+    val bindings = #tm_bindings store
+    fun recurse tm =
+      if is_var tm then
+        let val name = #1 (dest_var tm)
+        in
+          marked meta_prefix name andalso
+          Redblackmap.inDomain (bindings, name)
+        end
+      else if is_comb tm then
+        let val (rator, rand) = dest_comb tm
+        in recurse rator orelse recurse rand end
+      else if is_abs tm then recurse (#2 (dest_abs tm))
+      else false
+  in
+    recurse tm
+  end
+
 fun instantiate_with function_name store tm =
-  if Redblackmap.numItems (#tm_bindings store) = 0 then inst_types store tm
+  if Redblackmap.numItems (#tm_bindings store) = 0 orelse
+     not (mentions_bound_meta store tm)
+  then inst_types store tm
   else
     let
       val {substitution, ...} =
