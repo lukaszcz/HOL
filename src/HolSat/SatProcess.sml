@@ -3,6 +3,7 @@
 structure SatProcess :>
   sig
     val system : string -> OS.Process.status
+    (* Returns ~1 if the supervisor did not report a valid exit code. *)
     val system_code : string -> int
   end =
 struct
@@ -165,13 +166,15 @@ fun read_status fd =
   let
     fun read remaining text =
       if remaining = 0 then
-        if CharVector.all Char.isDigit text
-        then Option.getOpt (Int.fromString text,1)
-        else 1
+        if CharVector.all Char.isDigit text then
+          (case Int.fromString text of
+             SOME code => if code <= 255 then code else ~1
+           | NONE => ~1)
+        else ~1
       else
         let val chunk = retry (fn () => Posix.IO.readVec (fd,remaining))
             val n = Word8Vector.length chunk
-        in if n = 0 then 1
+        in if n = 0 then ~1
            else read (remaining - n) (text ^ Byte.bytesToString chunk)
         end
   in read 3 "" end
@@ -475,7 +478,14 @@ fun setsid_launcher () =
 
 fun system_code command =
   if not Systeml.isUnix then
-    if OS.Process.isSuccess (Systeml.system_ps command) then 0 else 1
+    (* Match the decoding used by SOSLib's default launcher. *)
+    let open Posix.Process in
+      case fromStatus (Systeml.system_ps command) of
+        W_EXITED => 0
+      | W_EXITSTATUS code => Word8.toInt code
+      | W_SIGNALED signal => 128 + SysWord.toInt (Posix.Signal.toWord signal)
+      | W_STOPPED signal => 128 + SysWord.toInt (Posix.Signal.toWord signal)
+    end
   else case spawn_signal_flags () of
     NONE => fork_system command
   | SOME flags => spawn_system flags (setsid_launcher ()) command
