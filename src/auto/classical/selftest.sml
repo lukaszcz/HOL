@@ -8146,6 +8146,28 @@ val _ =
                     (statement, Rewrite.REWRITE_TAC [ar_kB_def])))
             [``ar_kB 0``, ``!y. ar_kB y``]))
 
+(* [!P x. P x ==> ar_kA] instantiated leaves the assumption
+   [?P ?x ==> ar_kA], which the safe elimination of an implication takes
+   apart: the rule's bare [?p] stands for the applied unknown [?P ?x].
+   [ar_kB 0], swapped, then closes [~(?P ?x)].  Isabelle's fast, slow and
+   best prove it; the review of 2026-12-22 found it. *)
+val _ =
+  test
+    ("an implication from an applied unknown is taken apart",
+     fn () =>
+       let
+         val closing =
+           clasetLib.Intro
+             (Tactical.prove (``ar_kB 0``, Rewrite.REWRITE_TAC [ar_kB_def]))
+       in
+         List.all
+           (fn tactic =>
+              closes_in_time (tactic [closing])
+                ([``!P (x:num). P x ==> ar_kA``], ``ar_kA``))
+           [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+            classicalLib.BEST_TAC]
+       end)
+
 (* A proof the depth-first search finds on its first alternative, past the
    first work bound, while every frame on its path holds an alternative
    whose failing subtree is exponential: [fair_left] and [fair_right]

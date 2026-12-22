@@ -193,9 +193,18 @@ fun unify store config pair =
                     recurse false scoped_store (left', right')
               end
           | _ => NONE
+        (* A bare flexible metavariable binds to the other side whole,
+           an applied unknown such as [?P ?x] included. *)
+        fun bare_flexible (head, args) =
+          null args andalso flexible_term config head
         fun after_patterns () =
-          if (clasetMeta.is_meta left_head andalso not (null left_args)) orelse
-             (clasetMeta.is_meta right_head andalso not (null right_args))
+          if bare_flexible left_application orelse
+             bare_flexible right_application
+          then structural ()
+          else if (clasetMeta.is_meta left_head andalso
+                   not (null left_args)) orelse
+                  (clasetMeta.is_meta right_head andalso
+                   not (null right_args))
           then approximate ()
           else structural ()
 
