@@ -315,36 +315,6 @@ val _ =
 val analogue = Drule.SPECL [p, q] boolTheory.OR_INTRO_THM1
 val analogue_spec =
   {kind = clasetRules.Intro, safe = false, prio = NONE}
-val analogue_cs =
-  clasetLib.add_rule analogue_spec
-    ("unit$self_analogue", analogue) clasetLib.empty_cs
-val excluded_goal : benchLib.corpus_goal =
-  {id = "unit-exclusion", goal = boolSyntax.mk_disj (p, q),
-   source_method = "blast", recipe = benchLib.Invoke (benchLib.Blast, []),
-   excl = [{name = "unit$self_analogue", theorem = analogue}],
-   provenance = provenance, representative = true}
-
-val _ =
-  check
-    ("self-analogue exclusion removes every aconv claset copy",
-     fn () =>
-       let
-         val name = "unit$self_analogue"
-         val aliases =
-           [".__clasimp_iff_intro", ".__clasimp_iff_dest",
-            ".__clasimp_iff_elim"]
-         fun add suffix claset =
-           clasetLib.add_derived_rule analogue_spec
-             (name ^ suffix, analogue) claset
-         val with_aliases =
-           List.foldl (fn (suffix, claset) => add suffix claset)
-             analogue_cs aliases
-       in
-         benchLib.exclusions_effective with_aliases excluded_goal andalso
-         not
-           (benchLib.exclusions_effective
-              (add ".__clasimp_iff_intro_extra" with_aliases) excluded_goal)
-       end)
 
 val _ =
   check
@@ -5061,3 +5031,78 @@ val _ =
      fn () =>
        tactic_fails benchMetis.LAMBDA_LIFT_TAC
          ([], ``!x:'a. p x ==> q x ==> p x``))
+
+(* An exclusion deletes the theorem's rule and every rule its [iff]
+   declaration derived, the names read off the declared theorem: a
+   conjunction derives one declaration for each conjunct. *)
+val _ = boolLib.save_thm ("bench_self_analogue[iff]", analogue)
+
+val _ =
+  check
+    ("self-analogue exclusion removes the views its [iff] derived",
+     fn () =>
+       let
+         val name =
+           Theory.current_theory () ^ "$bench_self_analogue"
+         val goal : benchLib.corpus_goal =
+           {id = "unit-exclusion", goal = boolSyntax.mk_disj (p, q),
+            source_method = "blast",
+            recipe = benchLib.Invoke (benchLib.Blast, []),
+            excl = [{name = name, theorem = analogue}],
+            provenance = provenance, representative = true}
+         (* The theorem's own rule and the views its declaration derived,
+            alone: the global claset holds other analogues of the goal. *)
+         val claset =
+           clasimpLib.add_iff_rules
+             (#rules
+                (clasimpLib.iff_declaration (name ^ ".__clasimp_iff")
+                   analogue))
+             (clasetLib.add_rule analogue_spec (name, analogue)
+                clasetLib.empty_cs)
+         val extra =
+           clasetLib.add_derived_rule analogue_spec
+             (name ^ ".__clasimp_iff_intro_extra", analogue) claset
+       in
+         benchLib.exclusions_effective claset goal andalso
+         not (benchLib.exclusions_effective extra goal)
+       end)
+
+val _ = clasimpLib.remove_iff "bench_self_analogue"
+
+val bench_iff_conjunction_left_def =
+  Definition.new_definition
+    ("bench_iff_conjunction_left_def",
+     ``bench_iff_conjunction_left (p : bool) = p``)
+
+val bench_iff_conjunction_right_def =
+  Definition.new_definition
+    ("bench_iff_conjunction_right_def",
+     ``bench_iff_conjunction_right (p : bool) = ~p``)
+
+val bench_iff_conjunction =
+  boolLib.save_thm
+    ("bench_iff_conjunction[iff]",
+     CONJ bench_iff_conjunction_left_def bench_iff_conjunction_right_def)
+
+val _ =
+  check
+    ("excluding a conjunction [iff] withholds each conjunct's views",
+     fn () =>
+       let
+         val name = Theory.current_theory () ^ "$bench_iff_conjunction"
+         val recipe = benchLib.Invoke (benchLib.Blast, [])
+         fun solves excl =
+           benchLib.outcome_solved
+             (benchLib.run_goal (Time.fromSeconds 5) recipe
+                {id = "unit-conjunction-exclusion",
+                 goal =
+                   ``bench_iff_conjunction_left a /\
+                     bench_iff_conjunction_right b ==> a /\ ~b``,
+                 source_method = "blast", recipe = recipe, excl = excl,
+                 provenance = provenance, representative = true})
+       in
+         solves [] andalso
+         not (solves [{name = name, theorem = bench_iff_conjunction}])
+       end)
+
+val _ = clasimpLib.remove_iff "bench_iff_conjunction"

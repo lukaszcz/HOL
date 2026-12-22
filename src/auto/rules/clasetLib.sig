@@ -301,15 +301,14 @@ sig
 
   val iff_rules :
     string -> thm -> (rulespec * (string * thm)) list
-  (* The names [iff_rules stem] gives its rules. *)
-  val iff_rule_names : string -> string list
+  (* The names [iff_rules stem theorem] gives its rules, read off the
+     statement without deriving them. *)
+  val iff_rule_names : string -> thm -> string list
   (* The stem of the rules an [iff] declaration of a theorem derives. *)
   val iff_stem : string -> string
-  (* A theorem's declaration names: its own, and those of the rules an
-     [iff] declaration of it derives; remove_declaration removes them
-     all. *)
-  val declaration_names : string -> string list
-  val remove_declaration : string -> claset -> claset
+  (* Removes a theorem's own rule and the rules an [iff] declaration of
+     it derives. *)
+  val remove_declaration : string -> thm -> claset -> claset
 
   val claset_config : {hyp_subst_tac : tactic, size_of : goal -> int}
 end

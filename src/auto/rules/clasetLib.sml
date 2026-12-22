@@ -1222,28 +1222,62 @@ fun typebase_update tyi =
 
 val _ = TypeBase.register_update_fn typebase_update
 
-(* The rules [iff_rules stem] derives are named [stem] with their kind. *)
+(* The rules [iff_rules stem] derives are named [stem] with their kind,
+   and a conjunct's after [stem] with its position. *)
 fun iff_rule_name stem kind =
   stem ^ (case kind of
               clasetRules.Intro => "_intro"
             | clasetRules.Dest => "_dest"
             | _ => "_elim")
 
-fun iff_rule_names stem =
-  map (iff_rule_name stem) [clasetRules.Intro, clasetRules.Dest,
-                            clasetRules.Elim]
+fun iff_conjunct_stem stem index = stem ^ "_" ^ Int.toString index
+
+(* What an [iff] declaration derives is fixed by the final conclusion of
+   its statement, under its quantifiers and antecedents: [iff_rules]
+   derives the rules and [iff_rule_names] reads their names off the
+   statement alone. *)
+datatype iff_final =
+    IffConjunction of term * term
+  | IffEquation of term * term
+  | IffNegation of term
+  | IffStatement
+
+fun iff_final final =
+  if boolSyntax.is_conj final then IffConjunction (boolSyntax.dest_conj final)
+  else if boolSyntax.is_eq final andalso
+          type_of (fst (boolSyntax.dest_eq final)) = Type.bool
+  then IffEquation (boolSyntax.dest_eq final)
+  else if boolSyntax.is_neg final then IffNegation (boolSyntax.dest_neg final)
+  else IffStatement
+
+fun iff_statement_names stem statement =
+  let
+    val (prems, final) =
+      boolSyntax.strip_imp_only (#2 (strip_forall statement))
+    fun conjunct_names index conjunct =
+      iff_statement_names (iff_conjunct_stem stem index)
+        (list_mk_imp (prems, conjunct))
+  in
+    case iff_final final of
+        IffConjunction (left, right) =>
+          conjunct_names 0 left @ conjunct_names 1 right
+      | IffEquation _ =>
+          map (iff_rule_name stem) [clasetRules.Intro, clasetRules.Dest]
+      | IffNegation _ => [iff_rule_name stem clasetRules.Elim]
+      | IffStatement => [iff_rule_name stem clasetRules.Intro]
+  end
+
+fun iff_rule_names stem theorem = iff_statement_names stem (concl theorem)
 
 (* An [iff] declaration's rules live below the theorem's name. *)
 fun iff_stem name = name ^ ".__clasimp_iff"
 
-fun declaration_names name = name :: iff_rule_names (iff_stem name)
+fun declaration_names name theorem =
+  name :: iff_rule_names (iff_stem name) theorem
 
-fun remove_declaration name cs =
+fun remove_declaration name theorem cs =
   List.foldl (fn (rule, cs) => remove_rule rule cs) cs
-    (declaration_names name)
-
-fun number_contribution make_rule ths =
-  List.concat (Lib.mapi make_rule ths)
+    (declaration_names name theorem)
 
 fun iff_rules name theorem =
   let
@@ -1287,10 +1321,9 @@ fun iff_rules name theorem =
        discharge them behind the new major premise. *)
     fun undisch_prems () = Lib.funpow (length prems) Drule.UNDISCH th
 
-    fun equality_rules () =
+    fun equality_rules (left, right) =
       let
         val core = undisch_prems ()
-        val (left, right) = boolSyntax.dest_eq final
         val (forward, backward) = EQ_IMP_RULE core
         val intro = rotate_major right (MP backward (ASSUME right))
         val dest = rotate_major left (MP forward (ASSUME left))
@@ -1301,10 +1334,9 @@ fun iff_rules name theorem =
           (iff_rule_name name clasetRules.Dest, dest))]
       end
 
-    fun not_rule () =
+    fun not_rule major =
       let
         val core = undisch_prems ()
-        val major = boolSyntax.dest_neg final
         val false_th = MP (NOT_ELIM core) (ASSUME major)
         val result_var =
           variant (free_varsl (concl core :: hyp core))
@@ -1317,29 +1349,31 @@ fun iff_rules name theorem =
       end
 
     (* Each conjunct under the source antecedents is a declaration of its
-       own, numbered from 0 after [name], as Isabelle's mksimps
+       own, numbered 0 and 1 after [name], as Isabelle's mksimps
        (simpdata.ML [mksimps_pairs]) splits a conjunction declared [iff]
        into one rewrite per conjunct.  The conjunction itself would give
        only an introduction of the whole, and no view of any conjunct. *)
     fun conjunct_rules () =
       let
-        fun restate conjunct =
-          gen_all_ordered (Lib.itlist DISCH prems conjunct)
-        fun conjunct_rule index conjunct =
-          iff_rules (name ^ "_" ^ Int.toString index) (restate conjunct)
+        val core = undisch_prems ()
+        fun conjunct_rules index conjunct =
+          iff_rules (iff_conjunct_stem name index)
+            (gen_all_ordered (Lib.itlist DISCH prems conjunct))
       in
-        number_contribution conjunct_rule (CONJUNCTS (undisch_prems ()))
+        conjunct_rules 0 (CONJUNCT1 core) @ conjunct_rules 1 (CONJUNCT2 core)
       end
   in
-    if boolSyntax.is_conj final then conjunct_rules ()
-    else if boolSyntax.is_eq final andalso
-       type_of (fst (boolSyntax.dest_eq final)) = Type.bool
-    then equality_rules ()
-    else if boolSyntax.is_neg final then not_rule ()
-    else
-      [(spec clasetRules.Intro,
-        (iff_rule_name name clasetRules.Intro, gen_all_ordered th))]
+    case iff_final final of
+        IffConjunction _ => conjunct_rules ()
+      | IffEquation sides => equality_rules sides
+      | IffNegation major => not_rule major
+      | IffStatement =>
+          [(spec clasetRules.Intro,
+            (iff_rule_name name clasetRules.Intro, gen_all_ordered th))]
   end
+
+fun number_contribution make_rule ths =
+  List.concat (Lib.mapi make_rule ths)
 
 fun injectivity_contribution tyi =
   case Lib.total TypeBasePure.one_one_of tyi of

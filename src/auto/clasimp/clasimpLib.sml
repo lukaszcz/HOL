@@ -5016,13 +5016,11 @@ fun iff_kname {default_thy} name =
 fun persistent_iff_kname name =
   iff_kname {default_thy = current_theory ()} name
 
-(* The rules [iff_declaration] derived from [theorem] under [name]: a
+(* The rules [iff_declaration] derived from [theorem] under [stem]: a
    conjunction derives several, one declaration for each conjunct. *)
-fun remove_iff_rules name theorem cs =
-  List.foldl
-    (fn ((_, (rule_name, _)), current) =>
-      clasetLib.remove_rule rule_name current)
-    cs (#rules (iff_declaration name theorem))
+fun remove_iff_rules stem theorem cs =
+  List.foldl (fn (rule, cs) => clasetLib.remove_rule rule cs) cs
+    (clasetLib.iff_rule_names stem theorem)
 
 (* The simp stream is loaded before this later-registered iff stream, so a
    delsimps in the declaring theory would otherwise find the iff view
@@ -5485,6 +5483,17 @@ val remove_iff =
   remove_declaration
     {data = iff_data, label = "iff", caller = "remove_iff",
      apply_to_global = apply_iff_to_global}
+
+fun installed_iff_rule_names name =
+  let
+    val key = normalise_iff_name name
+    fun derived data =
+      case Symtab.lookup (#get_global_value data ()) key of
+          SOME theorem => clasetLib.iff_rule_names (iff_view_name key) theorem
+        | NONE => []
+  in
+    derived iff_data @ derived bottom_up_data
+  end
 
 (* A conditional rule whose conclusion is an equation between variables --
    [inj_onD] is the standard one -- is a rewrite in Isabelle:

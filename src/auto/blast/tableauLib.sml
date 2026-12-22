@@ -39,7 +39,9 @@ val tableau_claset_of =
        Portable.pointer_eq (cs, cs') andalso
        Portable.pointer_eq (hidden, hidden'))
     (fn (cs, hidden) =>
-       Symtab.fold (fn (name, _) => clasetLib.remove_declaration name) hidden
+       Symtab.fold
+         (fn (name, theorem) => clasetLib.remove_declaration name theorem)
+         hidden
          (clasetLib.merge_cs (cs, blast_selims)))
 
 fun tableau_claset ctxt cs =

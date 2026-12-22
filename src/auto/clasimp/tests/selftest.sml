@@ -2456,6 +2456,27 @@ val _ =
 
 val _ =
   check
+    ("a conjunction declared [iff,notableau] is not offered to the tableau",
+     fn () =>
+       let
+         val local_name = "clasimp_iff_conjunction_notableau"
+         val _ =
+           boolLib.save_thm
+             (local_name ^ "[iff,notableau]",
+              CONJ clasimp_iff_conjunction_left_def
+                clasimp_iff_conjunction_right_def)
+         val goal =
+           ([], ``clasimp_iff_conjunction_left a /\
+                  clasimp_iff_conjunction_right b ==> a /\ ~b``)
+         val blast_fails = tactic_fails (tableauLib.BLAST_DEPTH_TAC 4 []) goal
+         val fast_closes = closes (classicalLib.FAST_TAC []) goal
+         val _ = clasimpLib.remove_iff local_name
+       in
+         blast_fails andalso fast_closes
+       end)
+
+val _ =
+  check
     ("a rejected remove_iff leaves a colliding claset rule installed",
      fn () =>
        let

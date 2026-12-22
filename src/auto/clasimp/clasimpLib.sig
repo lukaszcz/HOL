@@ -161,6 +161,10 @@ sig
 
   val remove_iff : string -> unit
 
+  (* The names of the claset rules the installed [iff] or [iff_bottom_up]
+     declaration of the named theorem derived; none if it has none. *)
+  val installed_iff_rule_names : string -> string list
+
   (* Retracts an [iff_bottom_up] declaration: an [iff] whose simpset half
      is installed as a low-priority reducer, so that the traversal offers
      it a subject the rewrites and the descent have already left alone.
