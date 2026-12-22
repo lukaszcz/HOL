@@ -119,11 +119,17 @@ sig
      of the rules' equations that are abstractions, sets or functions
      written out, conjunct by conjunct and under their conditions.  The
      tactics run with rule views from the start on a goal stating an
-     equation of such a side's type, and leave that equation whole.
+     equation such a side states a side of ([states_a_side]), as stated
+     or in the simpset's normal form, and leave that equation whole.
      Exported so that a method built from HOL4's simplifier directly --
      the parity corpus builds its recipes that way -- can make the same
      decision about its own set-equality pass. *)
   val abstraction_sides : thm list -> term list
+
+  (* True if the term is an equation one of whose sides, once its head
+     beta-redexes are reduced, is an instance of one of the given
+     sides. *)
+  val states_a_side : term list -> term -> bool
 
   (* [conclusion_conv conv] applies [conv] to the conclusion under the
      term's leading universal quantifiers and implications, and leaves

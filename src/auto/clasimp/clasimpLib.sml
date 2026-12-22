@@ -3457,9 +3457,96 @@ fun make_supplied_view_cache_after () =
     fn table => fn early => bind early table
   end
 
+(* The left-hand sides of the rules' equations that are abstractions,
+   sets or functions written out, conjunct by conjunct and under their
+   conditions: the translation writes Isabelle's [ran] so, and
+   [ran_distinct] states [ran (map_of xs) = set (map snd xs)] of it. *)
+fun abstraction_sides rules =
+  let
+    fun readings statement =
+      map (#2 o boolSyntax.strip_imp_only o #2 o boolSyntax.strip_forall)
+        (boolSyntax.strip_conj (#2 (boolSyntax.strip_forall statement)))
+    fun side reading =
+      if boolSyntax.is_eq reading andalso
+         Term.is_abs (boolSyntax.lhs reading)
+      then SOME (boolSyntax.lhs reading)
+      else NONE
+  in
+    List.mapPartial side (List.concat (map (readings o Thm.concl) rules))
+  end
+
+(* A side of the equation with its head beta-redexes reduced. *)
+fun reduced_sides term =
+  let
+    fun reduced side =
+      if Term.is_comb side andalso Term.is_abs (Term.rator side)
+      then reduced (Term.beta_conv side)
+      else side
+    val (left, right) = boolSyntax.dest_eq term
+  in
+    [reduced left, reduced right]
+  end
+
+(* Whether a side of the equation, once its head beta-redexes are
+   reduced, is an instance of one of the sides. *)
+fun states_a_side [] _ = false
+  | states_a_side sides term =
+      boolSyntax.is_eq term andalso
+      let val stated = reduced_sides term
+      in
+        List.exists
+          (fn side => List.exists (Lib.can (Term.match_term side)) stated)
+          sides
+      end
+
+(* Such a supplied rule meets an equation at the function level, where a
+   side is an instance of its left-hand side as stated or in the
+   simpset's normal form: simplification rewrites inside the goal's
+   abstraction as it rewrites inside the rule's.  A step that takes the
+   equation apart before that -- the extensional pre-pass, the pointwise
+   step after simplification, a safe introduction -- leaves the rule
+   nothing to meet.  [supplied_written_out ss rules] recognises such an
+   equation, where there are such rules; [ss] is the simpset without
+   them.  Only an abstraction is an instance of an abstraction, and only
+   a term of a type a side's type matches is an instance of the side, so
+   the normal forms, kept where they are abstractions still, are derived
+   only for an equation the stated sides miss that has an abstraction of
+   such a type for a side. *)
+fun supplied_written_out ss (SuppliedRuleBinding {originals,...}) =
+  case abstraction_sides originals of
+      [] => NONE
+    | stated =>
+        let
+          fun normal side =
+            let
+              val normalized =
+                boolSyntax.rhs
+                  (Thm.concl (Conv.QCONV (simpLib.SIMP_CONV ss []) side))
+            in
+              if Term.is_abs normalized andalso
+                 not (Term.aconv normalized side)
+              then SOME normalized
+              else NONE
+            end
+          val normalized = Susp.delay (fn () => List.mapPartial normal stated)
+          val types = map Term.type_of stated
+          fun candidate side =
+            Term.is_abs side andalso
+            List.exists
+              (fn ty => Lib.can (Type.match_type ty) (Term.type_of side))
+              types
+        in
+          SOME (fn term =>
+            states_a_side stated term orelse
+            (boolSyntax.is_eq term andalso
+             List.exists candidate (reduced_sides term) andalso
+             states_a_side (Susp.force normalized) term))
+        end
+
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
-   initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp}
+   initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
+   written_out : (term -> bool) option}
 
 val bound_supplied_views = make_supplied_view_cache_after ()
 
@@ -3491,52 +3578,15 @@ fun make_bound_simplification prepare_runtime provide_table early =
       in add_supplied_views binding ordered end
   in BoundSimplification
        {rules=rules,policy=supplied_converse_policy early,initial=initial,
-        viewed=Susp.delay viewed}
+        viewed=Susp.delay viewed,
+        written_out=supplied_written_out prepared rules}
   end
 
 fun bound_simplification_simpset viewed (BoundSimplification data) =
   if viewed then Susp.force (#viewed data) else #initial data
 
 fun bound_simplification_policy (BoundSimplification data) = #policy data
-
-(* The left-hand sides of the rules' equations that are abstractions,
-   sets or functions written out, conjunct by conjunct and under their
-   conditions: the translation writes Isabelle's [ran] so, and
-   [ran_distinct] states [ran (map_of xs) = set (map snd xs)] of it. *)
-fun abstraction_sides rules =
-  let
-    fun readings statement =
-      map (#2 o boolSyntax.strip_imp_only o #2 o boolSyntax.strip_forall)
-        (boolSyntax.strip_conj (#2 (boolSyntax.strip_forall statement)))
-    fun side reading =
-      if boolSyntax.is_eq reading andalso
-         Term.is_abs (boolSyntax.lhs reading)
-      then SOME (boolSyntax.lhs reading)
-      else NONE
-  in
-    List.mapPartial side (List.concat (map (readings o Thm.concl) rules))
-  end
-
-(* Such a supplied rule meets an equation of its type only at the function
-   level, and only through its view: simplification rewrites inside the
-   goal's abstraction as it rewrites inside the rule's, so only the rule's
-   left-hand side in the simpset's normal form still matches.  A step
-   that takes the equation apart before that -- the extensional pre-pass,
-   the pointwise step after simplification, a safe introduction --
-   leaves the rule nothing to meet.  [supplied_written_out] recognises an
-   equation between sets or functions of such a type, where there are
-   such rules. *)
-fun supplied_written_out
-      (BoundSimplification {rules=SuppliedRuleBinding {originals,...},...}) =
-  case map Term.type_of (abstraction_sides originals) of
-      [] => NONE
-    | types =>
-        SOME (fn term =>
-          boolSyntax.is_eq term andalso
-          let val side = Term.type_of (boolSyntax.lhs term)
-          in
-            List.exists (fn ty => Lib.can (Type.match_type ty) side) types
-          end)
+fun bound_written_out (BoundSimplification data) = #written_out data
 
 (* [make false] first; its residual goals continue with [make true] under
    the same bound occurrences, normalization callback and invocation
@@ -3564,8 +3614,9 @@ fun raw_then_viewed make goal ctxt =
    [make true] from the start: the raw pass could take the equation apart
    before the rule's view meets it, and the goals it leaves are past the
    view's reach. *)
-fun deferred_view_tactic state make (goal as (_,conclusion)) ctxt =
-  case supplied_written_out state of
+fun deferred_view_tactic (BoundSimplification {written_out,...}) make
+      (goal as (_,conclusion)) ctxt =
+  case written_out of
       SOME equation =>
         if Lib.can (HolKernel.find_term equation) conclusion then
           make true goal ctxt
@@ -6110,7 +6161,8 @@ fun add_bound_fact_aliases [] state = state
       in BoundSimplification
            {rules= #rules data,policy= #policy data,
             initial=install (#initial data),
-            viewed=Susp.delay (fn () => install (Susp.force (#viewed data)))}
+            viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
+            written_out= #written_out data}
       end
 
 (* Fact aliases retain compiled origins; normalization cannot spend them. *)
@@ -6445,7 +6497,7 @@ type simplification_driver =
    written_out : term -> bool}
 
 fun bound_simplification_driver viewed state : simplification_driver =
-  {written_out=Option.getOpt (supplied_written_out state,K false),
+  {written_out=Option.getOpt (bound_written_out state,K false),
    policy=bound_simplification_policy state,
    ss=bound_simplification_simpset viewed state,
    simplify=asm_full_simp_bound viewed state,

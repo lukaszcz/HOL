@@ -1992,29 +1992,13 @@ fun used_as_value reads_as_membership variable =
 
 (* A supplied rewrite whose left-hand side is an abstraction
    ([clasimpLib.abstraction_sides]) states a side of an equation it
-   matches once the side's head beta-redexes are reduced, and the
-   membership reading would reduce that side away: read member by member,
-   [ran_distinct]'s range becomes an existential over the map's keys that
-   no rule settles.  Isabelle's simp rewrites the side, so the equation is
-   left at the function level for the method's own simplifier to meet.  A
-   side a constant heads, as in [Pow_def], stays a subterm of its
-   membership, where the rewrite still meets it. *)
-fun states_a_side [] _ = false
-  | states_a_side patterns term =
-      boolSyntax.is_eq term andalso
-      let
-        fun reduced side =
-          if Term.is_comb side andalso Term.is_abs (Term.rator side)
-          then reduced (Term.beta_conv side)
-          else side
-        val (left, right) = boolSyntax.dest_eq term
-        val sides = [reduced left, reduced right]
-      in
-        List.exists
-          (fn pattern => List.exists (Lib.can (Term.match_term pattern)) sides)
-          patterns
-      end
-
+   matches ([clasimpLib.states_a_side]), and the membership reading would
+   reduce that side away: read member by member, [ran_distinct]'s range
+   becomes an existential over the map's keys that no rule settles.
+   Isabelle's simp rewrites the side, so the equation is left at the
+   function level for the method's own simplifier to meet.  A side a
+   constant heads, as in [Pow_def], stays a subterm of its membership,
+   where the rewrite still meets it. *)
 fun set_equality_pass simpset rewrites =
   let
     (* What the invocation states on membership comes from both its
@@ -2038,7 +2022,7 @@ fun set_equality_pass simpset rewrites =
     fun take_to_membership term =
       if clasimpLib.reads_as_supplied rewrites term then
         raise ERR "set_equality_pass" "a supplied rewrite reads the equation"
-      else if states_a_side patterns term then
+      else if clasimpLib.states_a_side patterns term then
         raise ERR "set_equality_pass" "a supplied rewrite states a side"
       else if emptiness term then
         raise ERR "set_equality_pass" "the simpset reads an emptiness claim"

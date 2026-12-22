@@ -8097,3 +8097,36 @@ val _ =
                  clasimp_pairs_with xs``),
           ([], ``(\v. ?k. MEM (k,v) (xs : ('a # 'b) list)) =
                  clasimp_pairs_with xs``)])
+
+(* Whether an equation is one a supplied rule states a side of is read
+   off its sides, not their type: at the type of the goal's sets or at
+   another, the same rule leaves an equation it misses to the same steps
+   at the same cost. *)
+val _ =
+  check
+    ("a supplied set written out leaves an equation it misses alone",
+     fn () =>
+       let
+         fun at element =
+           Thm.INST_TYPE [Type.alpha |-> numSyntax.num, Type.beta |-> element]
+             clasimp_pairs_with_reverse
+         fun run tactic rule goal =
+           let val budget = searchBudget.unbounded ()
+           in
+             (outcome (tactic budget [rule]) goal, searchBudget.usage budget)
+           end
+         fun same tactic goal =
+           let
+             val (met, met_usage) = run tactic (at numSyntax.num) goal
+             val (other, other_usage) = run tactic (at Type.bool) goal
+           in
+             same_outcome (met, other) andalso met_usage = other_usage
+           end
+       in
+         List.all
+           (fn goal =>
+              same clasimpLib.FORCE_TAC_BUDGETED goal andalso
+              same clasimpLib.CLARSIMP_TAC_BUDGETED goal)
+           [([], ``(s:num set) INTER t = t INTER s``),
+            ([], ``(s:num set) = t /\ Q t ==> Q s``)]
+       end)
