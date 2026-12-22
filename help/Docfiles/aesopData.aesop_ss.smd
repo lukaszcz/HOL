@@ -18,8 +18,8 @@ rewrites, which `srw_ss ()` never carries, and its `[aesop_simp]`
 rewrites are added; a `[clasimp_simp]` rewrite that a supplied rewrite
 would undo is withheld from that invocation, as in the clasimp tactics.
 It has no case splitter ([`simpLib.split_ss`](#simpLib.split_ss));
-splitting is left to the search. Changes to `srw_ss ()` carry over; scope a temporary one with
-`BasicProvers.with_simpset_updates`.
+splitting is left to the search. Changes to `srw_ss ()` carry over;
+scope a temporary one with `BasicProvers.with_simpset_updates`.
 
 ### Failure
 
