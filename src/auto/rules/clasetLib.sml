@@ -1242,6 +1242,9 @@ fun remove_declaration name cs =
   List.foldl (fn (rule, cs) => remove_rule rule cs) cs
     (declaration_names name)
 
+fun number_contribution make_rule ths =
+  List.concat (Lib.mapi make_rule ths)
+
 fun iff_rules name theorem =
   let
     val (outer_vars, _) = strip_forall (concl theorem)
@@ -1312,8 +1315,24 @@ fun iff_rules name theorem =
         [(spec clasetRules.Elim,
           (iff_rule_name name clasetRules.Elim, elim))]
       end
+
+    (* Each conjunct under the source antecedents is a declaration of its
+       own, numbered from 0 after [name], as Isabelle's mksimps
+       (simpdata.ML [mksimps_pairs]) splits a conjunction declared [iff]
+       into one rewrite per conjunct.  The conjunction itself would give
+       only an introduction of the whole, and no view of any conjunct. *)
+    fun conjunct_rules () =
+      let
+        fun restate conjunct =
+          gen_all_ordered (Lib.itlist DISCH prems conjunct)
+        fun conjunct_rule index conjunct =
+          iff_rules (name ^ "_" ^ Int.toString index) (restate conjunct)
+      in
+        number_contribution conjunct_rule (CONJUNCTS (undisch_prems ()))
+      end
   in
-    if boolSyntax.is_eq final andalso
+    if boolSyntax.is_conj final then conjunct_rules ()
+    else if boolSyntax.is_eq final andalso
        type_of (fst (boolSyntax.dest_eq final)) = Type.bool
     then equality_rules ()
     else if boolSyntax.is_neg final then not_rule ()
@@ -1321,9 +1340,6 @@ fun iff_rules name theorem =
       [(spec clasetRules.Intro,
         (iff_rule_name name clasetRules.Intro, gen_all_ordered th))]
   end
-
-fun number_contribution make_rule ths =
-  List.concat (Lib.mapi make_rule ths)
 
 fun injectivity_contribution tyi =
   case Lib.total TypeBasePure.one_one_of tyi of

@@ -5016,9 +5016,13 @@ fun iff_kname {default_thy} name =
 fun persistent_iff_kname name =
   iff_kname {default_thy = current_theory ()} name
 
-fun remove_iff_rules stem cs =
-  List.foldl (fn (rule, cs) => clasetLib.remove_rule rule cs) cs
-    (clasetLib.iff_rule_names stem)
+(* The rules [iff_declaration] derived from [theorem] under [name]: a
+   conjunction derives several, one declaration for each conjunct. *)
+fun remove_iff_rules name theorem cs =
+  List.foldl
+    (fn ((_, (rule_name, _)), current) =>
+      clasetLib.remove_rule rule_name current)
+    cs (#rules (iff_declaration name theorem))
 
 (* The simp stream is loaded before this later-registered iff stream, so a
    delsimps in the declaring theory would otherwise find the iff view
@@ -5051,15 +5055,16 @@ fun theory_delsimped thyname =
    whole batch are the same operation; the batched form is the only
    implementation.  [declarations] is in claset declaration order. *)
 fun retract_persistent_iffs [] = ()
-  | retract_persistent_iffs knames =
+  | retract_persistent_iffs declarations =
       let
         fun remove_rules cs =
           List.foldl
-            (fn (kname, current) =>
-              remove_iff_rules (iff_rule_name kname) current)
-            cs knames
+            (fn ((kname, theorem), current) =>
+              remove_iff_rules (iff_rule_name kname) theorem current)
+            cs declarations
       in
-        BasicProvers.temp_delsimps (map iff_simp_delete_key knames);
+        BasicProvers.temp_delsimps
+          (map (iff_simp_delete_key o #1) declarations);
         clasetLib.augment_claset remove_rules
       end
 
@@ -5097,7 +5102,8 @@ fun install_persistent_iffs thyname declarations =
         (fn cs => List.foldl add_rules cs declarations)
   end
 
-fun retract_iff_declaration kname = retract_persistent_iffs [kname]
+fun retract_iff_declaration declaration =
+  retract_persistent_iffs [declaration]
 
 fun install_persistent_iff kname theorem =
   install_persistent_iffs (#Thy kname) [(kname, theorem)]
@@ -5158,9 +5164,9 @@ fun remove_declaration {data, label, caller, apply_to_global} name =
 fun apply_iff_to_global delta db =
   let
     fun retract_if_present kname =
-      if Symtab.defined db (persistent_iff_name kname)
-      then retract_iff_declaration kname
-      else ()
+      case Symtab.lookup db (persistent_iff_name kname) of
+          SOME theorem => retract_iff_declaration (kname, theorem)
+        | NONE => ()
     val _ =
       case delta of
           ThmSetData.ADD (name, theorem) =>
@@ -5198,8 +5204,8 @@ fun iff_finaliser {thyname} deltas db =
     val stale =
       List.mapPartial
         (fn (kname, _) =>
-          if Symtab.defined db (persistent_iff_name kname) then SOME kname
-          else NONE)
+          Option.map (fn theorem => (kname, theorem))
+            (Symtab.lookup db (persistent_iff_name kname)))
         touched
     val live = List.mapPartial #2 touched
   in
@@ -5394,9 +5400,11 @@ fun bottom_up_rules kname theorem =
 fun bottom_up_step delta table =
   let
     fun retract_if_present key =
-      if Symtab.defined table key
-      then clasetLib.augment_claset (remove_iff_rules (iff_view_name key))
-      else ()
+      case Symtab.lookup table key of
+          SOME theorem =>
+            clasetLib.augment_claset
+              (remove_iff_rules (iff_view_name key) theorem)
+        | NONE => ()
     val _ =
       case delta of
           ThmSetData.ADD (kname, theorem) =>

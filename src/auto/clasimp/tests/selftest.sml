@@ -2415,6 +2415,45 @@ val _ =
          List.all (closes (clasimpLib.AUTO_TAC [])) goals
        end)
 
+(* Each conjunct of a conjunction declared [iff] is a declaration of its
+   own, as Isabelle's mksimps splits one; the classical methods read
+   both conjuncts' views, and remove_iff retracts them. *)
+val clasimp_iff_conjunction_left_def =
+  new_definition
+    ("clasimp_iff_conjunction_left_def",
+     ``clasimp_iff_conjunction_left (p : bool) = p``)
+
+val clasimp_iff_conjunction_right_def =
+  new_definition
+    ("clasimp_iff_conjunction_right_def",
+     ``clasimp_iff_conjunction_right (p : bool) = ~p``)
+
+val _ =
+  check
+    ("a conjunction declared [iff] closes what its conjuncts do",
+     fn () =>
+       let
+         val local_name = "clasimp_iff_conjunction_test"
+         val conjunction =
+           CONJ clasimp_iff_conjunction_left_def
+             clasimp_iff_conjunction_right_def
+         val reads =
+           ([], ``clasimp_iff_conjunction_left a /\
+                  clasimp_iff_conjunction_right b ==> a /\ ~b``)
+         val builds =
+           ([], ``a /\ ~b ==>
+                  clasimp_iff_conjunction_left a /\
+                  clasimp_iff_conjunction_right b``)
+         fun closes_both () =
+           List.all (closes (classicalLib.FAST_TAC [])) [reads, builds]
+         val undeclared = closes_both ()
+         val _ = boolLib.save_thm (local_name ^ "[iff]", conjunction)
+         val declared = closes_both ()
+         val _ = clasimpLib.remove_iff local_name
+       in
+         not undeclared andalso declared andalso not (closes_both ())
+       end)
+
 val _ =
   check
     ("a rejected remove_iff leaves a colliding claset rule installed",
