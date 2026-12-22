@@ -1276,10 +1276,30 @@ fun union_candidates [] right = right
    classical engine looks a goal up in each of its spellings
    ([clasetGoal.lookup_spellings]).  The unifier then meets the two.  A
    query is only a key, so the spelling is the view's, not proved. *)
-fun compound_membership ((Const (name, _) $ _) $ set) =
-      name = membership_name andalso
-      (case head_of set of Const _ => true | _ => false)
-  | compound_membership _ = false
+fun membership_set ((Const (name, _) $ _) $ set) =
+      if name = membership_name then SOME (head_of set) else NONE
+  | membership_set _ = NONE
+
+fun compound_membership body =
+  case membership_set body of SOME (Const _) => true | _ => false
+
+(* A membership in an unknown set, [x IN ?s], or its negation. *)
+fun unknown_membership body =
+  case body of
+      Const ({Thy = "bool", Name = "~"}, _) $ negated =>
+        (case membership_set negated of SOME (Var _) => true | _ => false)
+    | _ => (case membership_set body of SOME (Var _) => true | _ => false)
+
+(* The claset's candidates for [body] in [part], read at [position]. *)
+fun select_candidates checkpoint goal part position pair_query =
+  if goal then
+    clasetLib.unify_intro_candidates_measured checkpoint part
+      (query_view checkpoint) position
+  else
+    clasetLib.unify_elim_candidates_with
+      {checkpoint = checkpoint, derive = listUtil.no_checkpoint}
+      part (query_view checkpoint) position
+      (if clasetLib.has_distinct_rules part then pair_query else NONE)
 
 fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       claset safe formula =
@@ -1292,7 +1312,6 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       val goal = isGoal formula
       val body = if goal then rand formula else formula
       val depth = if goal then 2 else 3
-      val view = query_view checkpoint
       (* Only the safe zero-premise partition can hold constructor
          clashes, and only an equation can be one. *)
       val pair_query =
@@ -1308,14 +1327,8 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
             else NONE
           end
       fun select_as applied part =
-        if goal then
-          clasetLib.unify_intro_candidates_measured checkpoint part view
-            (At (body, depth, applied))
-        else
-          clasetLib.unify_elim_candidates_with
-            {checkpoint = checkpoint, derive = listUtil.no_checkpoint}
-            part view (At (body, depth, applied))
-            (if clasetLib.has_distinct_rules part then pair_query else NONE)
+        select_candidates checkpoint goal part (At (body, depth, applied))
+          pair_query
       val select =
         if compound_membership body then
           fn part =>
@@ -1335,6 +1348,51 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       else if measured then order initial
       else initial
     end
+
+(* A membership in an unknown set is the application [?s x], as
+   Isabelle's blast holds [?P x], and a rule about any application meets
+   it: [kB c0] proves the goal [c0 IN ?P], and closes [~(c0 IN ?P)]
+   swapped.  Isabelle's [x : ?s] has a constant at its head and meets
+   none of them, and in HOL4 every set goal's [x NOTIN ?s] is such a
+   membership: taken apart by those rules, or kept among the unsafe
+   formulas for them, it multiplies the search (set_theory_L44 and L48
+   by 1.6 in time).  So the reading only closes the formula, and only
+   one that no unsafe rule takes apart as stated: those its applied
+   reading retrieves and its stated one does not, with no premises, are
+   its unsafe rules ([acquireWith]), as Isabelle's [?P x] has every rule
+   that closes it. *)
+fun closingCandidatesMeasured ({checkpoint, ...} : monitor) measured
+      claset formula =
+  let
+    val goal = isGoal formula
+    val body = if goal then rand formula else formula
+  in
+    if not (unknown_membership body) then []
+    else
+      let
+        val depth = if goal then 2 else 3
+        (* Only a rule with no premises closes, and none in [safep]
+           has none. *)
+        val parts =
+          [clasetLib.safe0_part claset, clasetLib.unsafe_part claset]
+        fun read applied =
+          List.foldl
+            (fn (part, sofar) =>
+               union_candidates sofar
+                 (select_candidates checkpoint goal part
+                    (At (body, depth, applied)) NONE))
+            [] parts
+        val stated = read false
+        fun known (tag, _) =
+          List.exists
+            (fn (other, _) => clasetRules.compare_tag (tag, other) = EQUAL)
+            stated
+        val extra = List.filter (not o known) (read true)
+      in
+        if measured then clasetRules.candidate_order_measured checkpoint extra
+        else extra
+      end
+  end
 
 (* Rule variables are assigned destructively and off-trail by unify.
    Templates stay pristine ([ruleTemplate]), and every acquisition gets
@@ -1877,7 +1935,42 @@ fun ruleTemplate checkpoint cache claset
    and the rest are never tried.  A measured acquisition looks them all
    up at once, polling as it goes.  Either way the search gets copies
    ([acquireRulesWith]), so a template holds nothing of a branch alive. *)
-fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
+fun convertCandidate ({checkpoint, conversion, ...} : monitor) cache claset
+      item =
+  (checkpoint (); conversion (); ruleTemplate checkpoint cache claset item)
+
+fun streamWith _ [] tail = tail
+  | streamWith convert (item :: rest) tail =
+      seq.delay
+        (fn () =>
+           case convert item of
+               SOME rule => seq.cons rule (streamWith convert rest tail)
+             | NONE => streamWith convert rest tail)
+
+(* The rules that close a membership in an unknown set read as an
+   application ([closingCandidatesMeasured]), and how many candidates
+   they come from. *)
+fun closingTemplates (monitor as {candidate, checkpoint, ...} : monitor)
+      measured cache claset formula =
+  case closingCandidatesMeasured monitor measured claset formula of
+      [] => (seq.empty, 0)
+    | tagged =>
+        let
+          val convert = convertCandidate monitor cache claset
+          fun closing item =
+            case convert item of
+                SOME (template as ({premises = [], ...} : tableau_rule, _)) =>
+                  SOME template
+              | _ => NONE
+        in
+          (if measured then
+             (appMeasured checkpoint (fn _ => candidate ()) tagged;
+              seq.fromList (mapPartialMeasured checkpoint closing tagged))
+           else streamWith closing tagged seq.empty,
+           length tagged)
+        end
+
+fun acquireWith (monitor as {candidate, checkpoint, ...}) measured
       cache claset safe vars formula use_templates =
   case cachedWith measured checkpoint cache safe vars formula of
       Cached templates => use_templates templates
@@ -1888,9 +1981,7 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
             if measured then
               appMeasured checkpoint (fn _ => candidate ()) tagged
             else ()
-          fun convert item =
-            (checkpoint (); conversion ();
-             ruleTemplate checkpoint cache claset item)
+          val convert = convertCandidate monitor cache claset
           fun pseudo () =
             if safe then
               map template (pseudoRulesMeasured checkpoint cache formula)
@@ -1914,13 +2005,7 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
               let
                 (* Candidates are sorted by weight, and the pseudo-rules go
                    between weight classes. *)
-                fun stream [] tail = tail
-                  | stream (item :: rest) tail =
-                      seq.delay
-                        (fn () =>
-                           case convert item of
-                               SOME rule => seq.cons rule (stream rest tail)
-                             | NONE => stream rest tail)
+                fun stream items tail = streamWith convert items tail
                 fun split [] = ([], [])
                   | split (items as (item as (tag, _)) :: rest) =
                       if #weight (tag : clasetRules.tag) <= 1 then
@@ -1935,7 +2020,11 @@ fun acquireWith (monitor as {candidate, conversion, checkpoint}) measured
                         List.foldr (fn (rule, rest) => seq.cons rule rest)
                           (stream late seq.empty) (pseudo ())))
               end
-          val acquired = {rules = templates, size = length tagged}
+          val (templates, size) =
+            if safe orelse not (seq.null templates) then
+              (templates, length tagged)
+            else closingTemplates monitor measured cache claset formula
+          val acquired = {rules = templates, size = size}
           val shape =
             if unknown then freeze_shape measured checkpoint formula
             else formula

@@ -4952,6 +4952,43 @@ val _ =
          not (solves NONE) andalso solves (SOME 3)
         end)
 
+(* Instantiating [!P x. P x ==> r] leaves [~(?x IN ?P)], which only an
+   introduction rule, swapped, can close: read as the application
+   [?P ?x] it is, the membership is closed by [FINITE {}]. *)
+val _ =
+  test
+    ("a negated membership in an unknown set meets an introduction",
+     fn () =>
+       let
+         fun claset add =
+           clasetLib.add_rules
+             {kind = clasetRules.Elim, safe = true, prio = NONE}
+             [("impE", IMP_CELIM_THM)]
+             (add [("finite_empty", FINITE_EMPTY)]
+                (add_elims [("allE", FORALL_ELIM_THM)] clasetLib.empty_cs))
+         val goal =
+           ([``!(P:'a set -> bool) x. P x ==> unknown_set_r``],
+            ``unknown_set_r:bool``)
+       in
+         isSome (reconstructed (claset add_intros) 4 goal) andalso
+         isSome (reconstructed (claset add_sintros) 4 goal)
+       end)
+
+(* [exI] leaves the goal [{} IN ?P], read as the application [?P {}]
+   that [FINITE {}] proves. *)
+val _ =
+  test
+    ("a membership in an unknown set meets an introduction",
+     fn () =>
+       let
+         val cs =
+           add_intros [("finite_empty", FINITE_EMPTY)]
+             (clasetLib.the_claset ())
+         val goal = ([], ``?(P:'a set -> bool). P {}``)
+       in
+         isSome (reconstructed cs 4 goal)
+       end)
+
 (* [allI] applies the unknown predicate of a rule's premise [!x. ?Q x],
    read [$! ?Q], to an eigenvariable [S]; at its type, [?Q S] meets no
    rule of the claset, so the search finds no closure for the kernel to
