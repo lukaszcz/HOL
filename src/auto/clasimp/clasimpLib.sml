@@ -3499,12 +3499,51 @@ fun bound_simplification_simpset viewed (BoundSimplification data) =
 
 fun bound_simplification_policy (BoundSimplification data) = #policy data
 
+(* The left-hand sides of the rules' equations that are abstractions,
+   sets or functions written out, conjunct by conjunct and under their
+   conditions: the translation writes Isabelle's [ran] so, and
+   [ran_distinct] states [ran (map_of xs) = set (map snd xs)] of it. *)
+fun abstraction_sides rules =
+  let
+    fun readings statement =
+      map (#2 o boolSyntax.strip_imp_only o #2 o boolSyntax.strip_forall)
+        (boolSyntax.strip_conj (#2 (boolSyntax.strip_forall statement)))
+    fun side reading =
+      if boolSyntax.is_eq reading andalso
+         Term.is_abs (boolSyntax.lhs reading)
+      then SOME (boolSyntax.lhs reading)
+      else NONE
+  in
+    List.mapPartial side (List.concat (map (readings o Thm.concl) rules))
+  end
+
+(* Such a supplied rule meets an equation of its type only at the function
+   level, and only through its view: simplification rewrites inside the
+   goal's abstraction as it rewrites inside the rule's, so only the rule's
+   left-hand side in the simpset's normal form still matches.  A step
+   that takes the equation apart before that -- the extensional pre-pass,
+   the pointwise step after simplification, a safe introduction --
+   leaves the rule nothing to meet.  [supplied_written_out] recognises an
+   equation between sets or functions of such a type, where there are
+   such rules. *)
+fun supplied_written_out
+      (BoundSimplification {rules=SuppliedRuleBinding {originals,...},...}) =
+  case map Term.type_of (abstraction_sides originals) of
+      [] => NONE
+    | types =>
+        SOME (fn term =>
+          boolSyntax.is_eq term andalso
+          let val side = Term.type_of (boolSyntax.lhs term)
+          in
+            List.exists (fn ty => Lib.can (Type.match_type ty) side) types
+          end)
+
 (* [make false] first; its residual goals continue with [make true] under
    the same bound occurrences, normalization callback and invocation
    budget, and if that fails on any of them the raw result stands.  If
    [make false] fails, [make true] runs on the goal, and the first error
    is reported if that fails too. *)
-fun deferred_view_tactic make goal ctxt =
+fun raw_then_viewed make goal ctxt =
   let
     val initial = (SOME (make false goal ctxt),NONE)
       handle error as HOL_ERR _ => (NONE,SOME error)
@@ -3518,8 +3557,20 @@ fun deferred_view_tactic make goal ctxt =
         (SOME ([],validate),_) => ([],validate)
       | (SOME answer,_) => continue answer
       | (_,SOME error) => (make true goal ctxt handle HOL_ERR _ => raise error)
-      | _ => raise ERR "deferred_view_tactic" "missing first result"
+      | _ => raise ERR "raw_then_viewed" "missing first result"
   end
+
+(* A goal stating an equation [supplied_written_out] recognises runs
+   [make true] from the start: the raw pass could take the equation apart
+   before the rule's view meets it, and the goals it leaves are past the
+   view's reach. *)
+fun deferred_view_tactic state make (goal as (_,conclusion)) ctxt =
+  case supplied_written_out state of
+      SOME equation =>
+        if Lib.can (HolKernel.find_term equation) conclusion then
+          make true goal ctxt
+        else raw_then_viewed make goal ctxt
+    | NONE => raw_then_viewed make goal ctxt
 
 datatype working_simpset = WorkingSimpset of
   {original : simpLib.simpset,table : lhs_view_table Susp.susp,
@@ -4766,7 +4817,7 @@ fun standalone_simp use ss arguments goal =
               (budgeted_decisions ctxt budget) (charge_normalization budget)
               ss resolved
         in
-          deferred_view_tactic
+          deferred_view_tactic state
             (fn viewed =>
               case use of
                   NONE => safe_asm_full_simp_bound viewed state
@@ -6298,7 +6349,7 @@ fun supplied_reading get_rewrites term =
 fun reads_as_supplied rewrites term =
   not (null rewrites) andalso supplied_reading (fn () => rewrites) term
 
-fun extensional_normalize {rewrites,heads} =
+fun extensional_normalize {rewrites,heads} written_out =
   let val reads = supplied_reading (fn () => Susp.force rewrites)
   in
     Tactical.CONV_TAC
@@ -6307,12 +6358,15 @@ fun extensional_normalize {rewrites,heads} =
             if reads term then
               raise ERR "extensional_normalize"
                 "a rewrite of the invocation's takes the equation"
+            else if written_out term then
+              raise ERR "extensional_normalize"
+                "a supplied rule states a side at the function level"
             else
               Conv.REWR_CONV (extensional_rule heads term) term))
   end
 
-fun extensional_normalize_with charge inventory =
-  let val normalize = extensional_normalize inventory
+fun extensional_normalize_with charge inventory written_out =
+  let val normalize = extensional_normalize inventory written_out
   in fn goal => (charge (); normalize goal) end
 
 fun search_stages limit =
@@ -6370,10 +6424,12 @@ type simplification_driver =
    commuted_simplify : tactic option,
    safe_simplify : tactic,
    add_simp : clasetLib.claset -> clasetLib.claset,
-   add_safe_simp : clasetLib.claset -> clasetLib.claset}
+   add_safe_simp : clasetLib.claset -> clasetLib.claset,
+   written_out : term -> bool}
 
 fun bound_simplification_driver viewed state : simplification_driver =
-  {policy=bound_simplification_policy state,
+  {written_out=Option.getOpt (supplied_written_out state,K false),
+   policy=bound_simplification_policy state,
    ss=bound_simplification_simpset viewed state,
    simplify=asm_full_simp_bound viewed state,
    commuted_simplify=
@@ -6396,8 +6452,8 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
               raise (if own_budget then e else spent))
 
 fun auto_driver own_budget {blast, depth}
-      ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,...} :
-        simplification_driver) cs =
+      ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,
+        written_out,...} : simplification_driver) cs =
   let
     val search_cs = add_simp cs
     val final_cs = add_safe_simp cs
@@ -6418,7 +6474,8 @@ fun auto_driver own_budget {blast, depth}
       Tactical.CHANGED_TAC
         (Tactical.EVERY
            [Tactical.TRY
-              (extensional_normalize_with (#charge policy) inventory),
+              (extensional_normalize_with (#charge policy) inventory
+                 written_out),
             simplification,
             Tactical.TRY initial_safe,
             Tactical.TRY search,
@@ -6480,7 +6537,7 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
     val consumer = if safe_only then clasetLib.SafeFacts
       else clasetLib.SearchFacts
     fun run budget state current _ =
-      deferred_view_tactic (fn viewed =>
+      deferred_view_tactic state (fn viewed =>
         body budget (bound_simplification_driver viewed state) current)
   in
     case callback_binding_for ss of
@@ -6708,7 +6765,8 @@ fun force_search schedule budget cs search_cs goal ctxt =
   end
 
 fun force_driver name budget
-      ({policy,ss,simplify,add_simp,...} : simplification_driver) cs =
+      ({policy,ss,simplify,add_simp,written_out,...} :
+        simplification_driver) cs =
   let
     val schedule as
       {best, tableau, depth, blast_depth, classical_depth} =
@@ -6732,7 +6790,9 @@ fun force_driver name budget
     val script =
       Tactical.EVERY
         [Tactical.TRY clarify,
-         Tactical.TRY (extensional_normalize_with (#charge policy) inventory),
+         Tactical.TRY
+           (extensional_normalize_with (#charge policy) inventory
+              written_out),
          simplify,
          with_extensionality_with (#charge policy) (#heads inventory) simplify,
          Tactical.TRY safe,
@@ -6747,7 +6807,7 @@ fun CS_FORCE_TAC cs ss =
 
 (* [engine] succeeds only by closing the goal. *)
 fun search_driver name engine
-      ({policy,ss,add_simp,...} : simplification_driver) cs =
+      ({policy,ss,add_simp,written_out,...} : simplification_driver) cs =
   let
     val clarify =
       NTactical.DETERM (classicalLib.CS_CLARIFY_TAC cs)
@@ -6755,7 +6815,8 @@ fun search_driver name engine
   in
     Tactical.EVERY
       [Tactical.TRY clarify,
-       Tactical.TRY (extensional_normalize_with (#charge policy) inventory),
+       Tactical.TRY
+         (extensional_normalize_with (#charge policy) inventory written_out),
        NTactical.DETERM (engine (add_simp cs))]
   end
 
@@ -6833,7 +6894,7 @@ fun restore_normalized_target target validation theorems =
 
 (* Public entry points request certified views only for an open raw pass. *)
 fun deferred_bound_driver make state cs =
-  deferred_view_tactic (fn viewed => make viewed state cs)
+  deferred_view_tactic state (fn viewed => make viewed state cs)
 
 fun public_bound_using_budgeted budget consumer body theorems
       (goal as (_,target)) ctxt =

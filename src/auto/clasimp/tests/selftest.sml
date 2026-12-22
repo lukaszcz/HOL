@@ -2530,6 +2530,19 @@ val clasimp_bu_head =
      Rewrite.REWRITE_TAC
        [clasimp_bu_wrap_def, clasimp_bu_step_def, numTheory.NOT_SUC])
 
+(* A set written out, and a rule about it whose left-hand side is not in
+   the simpset's normal form, for the test of written-out rules below. *)
+val clasimp_pairs_with_def =
+  new_definition
+    ("clasimp_pairs_with_def",
+     ``clasimp_pairs_with (l : ('a # 'b) list) = (\v. ?k. MEM (k,v) l)``)
+
+val clasimp_pairs_with_reverse =
+  Tactical.prove
+    (``!l : ('a # 'b) list.
+         (\v. ?k. MEM (k,v) (REVERSE l)) = clasimp_pairs_with l``,
+     Rewrite.REWRITE_TAC [clasimp_pairs_with_def, listTheory.MEM_REVERSE])
+
 fun clasimp_bu_normalise term =
   let
     val ss = simpLib.++
@@ -8006,3 +8019,21 @@ val _ =
                    clasetLib.empty_cs ss) goal andalso
               closes (clasimpLib.CS_CLARSIMP_TAC clasetLib.empty_cs ss) goal
             end))
+
+(* src/HOL/Map.thy:776 @ f7e02b7e, [ran_map_of_zip], proved by [simp add:
+   ran_distinct].  A supplied rule whose left-hand side is a set written
+   out meets an equation of its type at the function level, and only in
+   the simpset's normal form: here [MEM_REVERSE] rewrites inside the
+   rule's abstraction as inside the goal's.  AUTO leaves the equation
+   whole for the rule's view, where taking it apart member by member
+   first left memberships of [clasimp_pairs_with] that no rule reads. *)
+val _ =
+  check
+    ("AUTO meets a supplied set written out at the function level",
+     fn () =>
+       List.all
+         (closes (clasimpLib.AUTO_TAC [clasimp_pairs_with_reverse]))
+         [([], ``(\v. ?k. MEM (k,v) (REVERSE (xs : ('a # 'b) list))) =
+                 clasimp_pairs_with xs``),
+          ([], ``(\v. ?k. MEM (k,v) (xs : ('a # 'b) list)) =
+                 clasimp_pairs_with xs``)])
