@@ -9,7 +9,7 @@ type thname = KernelSig.kernelname
 
 datatype rulekind = Intro | Elim | Dest | Forward | Norm
 type rulespec = {kind : rulekind, safe : bool, prio : int option}
-type tag = {weight : int, index : int}
+type tag = {weight : int, subgoals : int, index : int}
 type brl = bool * thm
 type rl = thm * thm option
 type info = {rl : rl, dup_rl : rl, postponed : int list}
@@ -747,8 +747,8 @@ fun safe_class_of ({kind, safe, ...} : rulespec) ({rl, ...} : info) =
       SOME (if closes then Safe0 else SafeP)
     end
 
-fun compare_tag ({weight = w1, index = i1} : tag,
-                 {weight = w2, index = i2} : tag) =
+fun compare_tag ({weight = w1, index = i1, ...} : tag,
+                 {weight = w2, index = i2, ...} : tag) =
   case Int.compare (w1, w2) of
       EQUAL => Int.compare (i1, i2)
     | ord => ord
@@ -874,12 +874,19 @@ fun reserve_decl_indices count
   (next, Decls {next = next - count, byconcl = byconcl, byname = byname,
                 ordered = ordered, derived = derived})
 
-fun assemble_decl name spec weight info orig : decl =
-  {name = name, spec = spec, tag = {weight = weight, index = 0},
+(* A safe rule's declared weight takes the place of its subgoal count in
+   the order of the candidates, and nowhere else. *)
+fun order_weight ({safe, prio, ...} : rulespec) subgoals =
+  if safe then Option.getOpt (prio, subgoals) else subgoals
+
+fun assemble_decl name spec subgoals info orig : decl =
+  {name = name, spec = spec,
+   tag = {weight = order_weight spec subgoals, subgoals = subgoals,
+          index = 0},
    info = info, orig = orig}
 
-fun make_decl {name, spec, weight, info, orig} =
-  assemble_decl name spec weight info (declared_rule_of spec orig)
+fun make_decl {name, spec, subgoals, info, orig} =
+  assemble_decl name spec subgoals info (declared_rule_of spec orig)
 
 (* A tactic declares the rules it is given at every call, and a caller
    that hands the same rules to call after call -- a scope's rows, a
@@ -912,10 +919,10 @@ fun make_rule_decl spec (name, th) =
       in
         (subgoals_of (is_elim kind, #1 (#rl info)), info, orig)
       end
-    val (weight, info, orig) =
+    val (subgoals, info, orig) =
       rule_decl_memo ((kind_name kind, #safe spec), concl th) th derive
   in
-    assemble_decl name spec weight info orig
+    assemble_decl name spec subgoals info orig
   end
 
 fun get_decls (Decls {byconcl, ...}) th =
@@ -941,9 +948,11 @@ fun duplicate decl ds =
 fun rule_description ({kind, safe, ...} : rulespec) =
   (if safe then "safe " else "unsafe ") ^ kind_name kind ^ " rule"
 
-fun indexed_decl index ({name, spec, tag = {weight, ...}, info, orig} : decl)
+fun indexed_decl index
+      ({name, spec, tag = {weight, subgoals, ...}, info, orig} : decl)
     : decl =
-  {name = name, spec = spec, tag = {weight = weight, index = index},
+  {name = name, spec = spec,
+   tag = {weight = weight, subgoals = subgoals, index = index},
    info = info, orig = orig}
 
 (* [bucket] is what [byconcl] holds under [key], the canonical key of the

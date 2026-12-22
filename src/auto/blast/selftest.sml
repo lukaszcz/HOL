@@ -4876,6 +4876,38 @@ val _ =
             | NONE => false)
        end)
 
+(* A safe rule's weight orders it among blast's safe rules in place of
+   its subgoal count.  EVERY_MEM's introduction, one subgoal, comes before
+   the cons view's two and leaves [MEM e (h :: t)], which no rule here
+   takes apart; weighted 3, it comes after them, and the hypotheses close
+   what the view leaves: [h] at once, [t] through the introduction. *)
+val _ =
+  test
+    ("blast tries a weighted safe rule after the lighter ones",
+     fn () =>
+       let
+         val every_mem_intro =
+           prove (``!P (l : 'a list). (!e. MEM e l ==> P e) ==> EVERY P l``,
+                  REWRITE_TAC [listTheory.EVERY_MEM])
+         val every_cons_intro =
+           prove (``!P (h : 'a) t. P h ==> EVERY P t ==> EVERY P (h :: t)``,
+                  REWRITE_TAC [listTheory.EVERY_DEF] THEN PROVE_TAC [])
+         fun claset weight =
+           clasetLib.add_rules
+             {kind = clasetRules.Intro, safe = true, prio = weight}
+             [("every_mem_intro", every_mem_intro)]
+             (add_sintros [("every_cons_intro", every_cons_intro)]
+                (clasetLib.the_claset ()))
+         val goal =
+           ([], ``every_view_p (h : 'a) /\
+                  (!e. MEM e t ==> every_view_p e) ==>
+                  EVERY every_view_p (h :: t)``)
+         fun solves weight =
+           blast_solves (tableauLib.CS_BLAST_DEPTH_TAC (claset weight) 4) goal
+       in
+         not (solves NONE) andalso solves (SOME 3)
+       end)
+
 val _ =
   test
     ("budgeted blast entry returns a validated proof or a typed yield",

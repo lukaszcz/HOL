@@ -74,11 +74,14 @@ fun rule_pattern kind (form : canonical) =
 
 fun theorem_pattern kind th = rule_pattern kind (canonical_form_of kind th)
 
-fun indexed_brl is_elim index th =
+fun indexed_brl spec is_elim index th =
   let
     val kind = if is_elim then Elim else Intro
     val form = canonical_form_of kind th
-    val tag = {weight = subgoals_of_form is_elim form, index = index}
+    val subgoals = subgoals_of_form is_elim form
+    val tag =
+      {weight = order_weight spec subgoals, subgoals = subgoals,
+       index = index}
     (* A changed canonical form can use binder names chosen against the
        current signature. Only share preparation for the original theorem. *)
     val prepared =
@@ -91,22 +94,23 @@ fun indexed_brl is_elim index th =
     (rule_pattern kind form, ((tag, (is_elim, th)), prepared))
   end
 
-fun insert_brl is_elim index th (inet, enet) =
+fun insert_brl spec is_elim index th (inet, enet) =
   let
-    val entry = indexed_brl is_elim index th
+    val entry = indexed_brl spec is_elim index th
   in
     if is_elim then (inet, clasetNet.insert entry enet)
     else (clasetNet.insert entry inet, enet)
   end
 
-fun insert_rl kind index (rl : rl) netpair =
+fun insert_rl spec index (rl : rl) netpair =
   let
     val (th, swapped) = rl
-    val netpair' = insert_brl (is_elim kind) (2 * index + 1) th netpair
+    val netpair' =
+      insert_brl spec (is_elim (#kind spec)) (2 * index + 1) th netpair
   in
     case swapped of
         NONE => netpair'
-      | SOME th' => insert_brl true (2 * index) th' netpair'
+      | SOME th' => insert_brl spec true (2 * index) th' netpair'
   end
 
 fun filter_indexed by_pattern kind th keep net =
@@ -120,7 +124,8 @@ fun delete_brl by_pattern kind index th net =
     filter_indexed by_pattern kind th keep net
   end
 
-fun delete_rl by_pattern kind index ((th, swapped) : rl) (inet, enet) =
+fun delete_rl by_pattern ({kind, ...} : rulespec) index
+      ((th, swapped) : rl) (inet, enet) =
   let
     val swapped_index = 2 * index
     val main_index = swapped_index + 1
@@ -182,11 +187,12 @@ fun delete_norm_decl (decl : decl) decls =
     List.filter (fn (other : decl) => #index (#tag other) <> index) decls
   end
 
-(* Use the weight recorded at declaration time for safe rule routing. *)
+(* Use the subgoal count recorded at declaration time for safe rule
+   routing. *)
 fun update_decl update_rl update_aesop update_norm (decl : decl)
   ({safe0, safep, unsafe, dup, aesop_index, norm_decls} : cs_index) =
   let
-    val {spec, tag = {weight, index}, info, ...} = decl
+    val {spec, tag = {subgoals, index, ...}, info, ...} = decl
     val kind = #kind spec
   in
     if kind = Norm then
@@ -201,15 +207,15 @@ fun update_decl update_rl update_aesop update_norm (decl : decl)
            aesop_index = aesop_index, norm_decls = norm_decls}
         else if not (#safe spec) then
           {safe0 = safe0, safep = safep,
-           unsafe = update_rl kind index (#rl info) unsafe,
-           dup = update_rl kind index (#dup_rl info) dup,
+           unsafe = update_rl spec index (#rl info) unsafe,
+           dup = update_rl spec index (#dup_rl info) dup,
            aesop_index = aesop_index, norm_decls = norm_decls}
-        else if weight = 0 then
-          {safe0 = update_rl kind index (#rl info) safe0, safep = safep,
+        else if subgoals = 0 then
+          {safe0 = update_rl spec index (#rl info) safe0, safep = safep,
            unsafe = unsafe, dup = dup, aesop_index = aesop_index,
            norm_decls = norm_decls}
         else
-          {safe0 = safe0, safep = update_rl kind index (#rl info) safep,
+          {safe0 = safe0, safep = update_rl spec index (#rl info) safep,
            unsafe = unsafe, dup = dup, aesop_index = aesop_index,
            norm_decls = norm_decls}
       end
@@ -222,9 +228,9 @@ fun delete_decl by_pattern =
 
 fun make_rule_decl_with_info spec info (name, th) =
   let
-    val weight = subgoals_of (rule_brl (#kind spec) (#1 (#rl info)))
+    val subgoals = subgoals_of (rule_brl (#kind spec) (#1 (#rl info)))
   in
-    make_decl {name = name, spec = spec, weight = weight,
+    make_decl {name = name, spec = spec, subgoals = subgoals,
                info = info, orig = th}
   end
 
@@ -386,7 +392,8 @@ fun distinct_pair {checkpoint, derive}
               rule
             end
   in
-    ({tag = {weight = 0, index = first - i * n - j}, rule = rule} : aentry)
+    ({tag = {weight = 0, subgoals = 0, index = first - i * n - j},
+      rule = rule} : aentry)
   end
 
 (* A query at a type variable enumerates every datatype only when that
@@ -464,8 +471,8 @@ fun distinct_candidates meter distinct {q, qvars, flexible_type} =
   distinct_candidates_lazy meter distinct
     {q = q, qvars = K qvars, flexible_type = flexible_type}
 
-fun distinct_brl ({tag = {weight, index}, rule, ...} : aentry) =
-  ({weight = weight, index = 2 * index + 1},
+fun distinct_brl ({tag = {weight, subgoals, index}, rule, ...} : aentry) =
+  ({weight = weight, subgoals = subgoals, index = 2 * index + 1},
    (true, #1 (#rl (#info rule))))
 
 fun add_rules spec rules =
@@ -1415,10 +1422,10 @@ fun priority_error attrname =
     ("Invalid priority for attribute " ^ attrname ^
      "; expected one integer from 1 to 100")
 
-fun safe_priority_error attrname =
+fun weight_error attrname =
   raise mk_HOL_ERR "clasetLib" "attribute"
-    ("Arguments not allowed for attribute " ^ attrname ^
-     "; safe-rule priorities are not supported")
+    ("Invalid weight for attribute " ^ attrname ^
+     "; expected one natural number")
 
 fun penalty_error attrname =
   raise mk_HOL_ERR "clasetLib" "attribute"
@@ -1453,6 +1460,16 @@ fun priority_spec attrname (spec : rulespec) args =
            | NONE => priority_error attrname)
     | _ => priority_error attrname
 
+fun weight_spec attrname (spec : rulespec) args =
+  case args of
+      [] => spec
+    | [arg] =>
+        (case decimal_int arg of
+             SOME weight =>
+               {kind = #kind spec, safe = true, prio = SOME weight}
+           | NONE => weight_error attrname)
+    | _ => weight_error attrname
+
 fun penalty_spec attrname (spec : rulespec) args =
   case args of
       [] => spec
@@ -1478,8 +1495,7 @@ fun register_rule_attribute (attrname, spec) =
   register_checked_rule_attribute
     (attrname,
      fn args =>
-       if #safe spec then
-         if List.null args then spec else safe_priority_error attrname
+       if #safe spec then weight_spec attrname spec args
        else priority_spec attrname spec args)
 
 val _ = List.app register_rule_attribute

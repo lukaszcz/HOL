@@ -1817,7 +1817,7 @@ fun report_once (cache as Cache {reported, ...}) theorem fault =
    attempts it where stated, against the branch before reflexivity, as
    Isabelle's blast does. *)
 fun ruleTemplate checkpoint cache claset
-      ({weight, index} : clasetRules.tag, (is_elim, theorem)) =
+      ({weight, index, ...} : clasetRules.tag, (is_elim, theorem)) =
   let
     val _ = countTaken cache
     val key = (weight, index, is_elim)

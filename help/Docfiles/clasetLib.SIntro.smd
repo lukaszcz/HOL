@@ -12,7 +12,9 @@ Marks a theorem as a safe introduction rule for one tactic invocation.
 In the theorem list of a classical, tableau, clasimp or Aesop tactic,
 `SIntro th` adds `th` to that call's claset as a safe introduction rule:
 its conclusion is matched against the goal and its premises become
-subgoals. The persistent counterpart is the `[sintro]` attribute.
+subgoals. The persistent counterpart is the `[sintro]` attribute,
+optionally with a weight that orders it among the safe rules, as in
+`[sintro=3]`.
 Attributes, and the treatment of unmarked theorems, are described in
 [`clasetLib`](#clasetLib).
 

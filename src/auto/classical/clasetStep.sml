@@ -394,8 +394,8 @@ val assume_or_eq_mp =
   closing_results [contradiction_results, mp_results]
 
 fun tag_equal
-  ({weight = weight1, index = index1} : clasetLib.tag,
-   {weight = weight2, index = index2} : clasetLib.tag) =
+  ({weight = weight1, index = index1, ...} : clasetLib.tag,
+   {weight = weight2, index = index2, ...} : clasetLib.tag) =
   weight1 = weight2 andalso index1 = index2
 
 fun dedup_tagged [] = []
@@ -1202,7 +1202,7 @@ fun held_back_candidates mode part (input as (node, _)) held =
 (* [major_admitted] says which assumptions, numbered from 1, an
    elimination may take as its major premise. *)
 fun rule_applications_admitting admit major_admitted note_skip mode cs
-      duplicated weight_filter get_tagged (node, pos) =
+      duplicated tag_filter get_tagged (node, pos) =
   seq.delay
     (fn () =>
       let
@@ -1240,7 +1240,7 @@ fun rule_applications_admitting admit major_admitted note_skip mode cs
 
         fun entries [] = seq.empty
           | entries ((entry as ((tag, _), _)) :: rest) =
-              if weight_filter tag then
+              if tag_filter tag then
                 case seq.cases (applications entry) of
                     NONE => entries rest
                   | SOME (result, tail) =>
@@ -1254,7 +1254,7 @@ fun rule_applications_admitting admit major_admitted note_skip mode cs
 fun rule_applications note_skip =
   rule_applications_admitting (fn _ => true) (fn _ => true) note_skip
 
-fun all_weights _ = true
+fun all_tags _ = true
 
 (* Whether [store] makes each unknown set of [node] it chooses, the rule's
    own unknowns ([created]) aside, one that holds of nothing: [\x. P], for
@@ -1312,17 +1312,17 @@ fun held_back_results cs part (input as (node, pos)) =
         in
           seq.map note
             (rule_applications_admitting admit held_major no_note
-               clasetUnify.Unify cs false all_weights
+               clasetUnify.Unify cs false all_tags
                (fn () =>
                   held_back_candidates clasetUnify.Unify part input held)
                input)
         end
 
-fun rule_results_with derive note_skip mode cs duplicated part weight_filter
+fun rule_results_with derive note_skip mode cs duplicated part tag_filter
       input =
   let
     val results =
-      rule_applications note_skip mode cs duplicated weight_filter
+      rule_applications note_skip mode cs duplicated tag_filter
         (fn () => rule_candidates derive mode part input) input
   in
     if mode = clasetUnify.Unify then
@@ -1354,7 +1354,7 @@ fun rule_attempts attempt elim node pos =
 fun supplied_rule_results_with charge note_skip mode cs
     {theorem, elim} (node, pos) =
   let
-    val tag : clasetLib.tag = {weight = 0, index = 0}
+    val tag : clasetLib.tag = {weight = 0, subgoals = 0, index = 0}
     val entry = (tag, (elim, theorem))
     val prepared = prepare_rule elim theorem
     val origin = replay_origin elim cs false theorem
@@ -1375,7 +1375,8 @@ fun supplied_rule_results_with charge note_skip mode cs
     rule_attempts attempt elim node pos
   end
 
-fun weight_is expected ({weight, ...} : clasetLib.tag) = weight = expected
+fun subgoals_are expected ({subgoals, ...} : clasetLib.tag) =
+  subgoals = expected
 
 fun is_product_type ty =
   case total Type.dest_type ty of
@@ -1681,12 +1682,12 @@ fun safe_cascade_in ctxt cs input =
     first_nonempty
       [assume_or_eq_mp,
        rule_results note_skip clasetUnify.Match cs false
-         (clasetLib.safe0_part cs) all_weights,
+         (clasetLib.safe0_part cs) all_tags,
        builtin_results_in ctxt,
        swapped_builtin_results_in ctxt,
        hyp_subst_results_in ctxt,
        rule_results note_skip clasetUnify.Match cs false
-         (clasetLib.safep_part cs) all_weights]
+         (clasetLib.safep_part cs) all_tags]
       input
   end
 
@@ -1757,14 +1758,15 @@ fun clarify_cascade_in ctxt cs input =
       (fn () =>
         rule_candidates listUtil.no_checkpoint clasetUnify.Match
           (clasetLib.safep_part cs) input)
-    fun safep_results weight goal =
-      rule_applications note_skip clasetUnify.Match cs false (weight_is weight)
+    fun safep_results subgoals goal =
+      rule_applications note_skip clasetUnify.Match cs false
+        (subgoals_are subgoals)
         (fn () => Portable.HOLSusp.force safep_candidates) goal
   in
     first_nonempty
       [assume_or_contradiction,
        rule_results note_skip clasetUnify.Match cs false
-         (clasetLib.safe0_part cs) all_weights,
+         (clasetLib.safe0_part cs) all_tags,
        builtin_results_in ctxt,
        swapped_builtin_results_in ctxt,
        hyp_subst_results_in ctxt,
@@ -2068,12 +2070,12 @@ fun inst0_cascade derive cs input =
     [goal_driven unifying_assumption_results,
      goal_driven unifying_contradiction_results,
      rule_results_with derive no_note clasetUnify.Unify cs false
-       (clasetLib.safe0_part cs) all_weights]
+       (clasetLib.safe0_part cs) all_tags]
     input
 
 fun instp_cascade cs =
   rule_results no_note clasetUnify.Unify cs false
-    (clasetLib.safep_part cs) all_weights
+    (clasetLib.safep_part cs) all_tags
 
 fun inst_cascade derive cs input =
   append_results (inst0_cascade derive cs) (instp_cascade cs) input
@@ -2084,7 +2086,7 @@ fun unsafe_candidates cs =
 
 fun unsafe_applications cs tagged input =
   seq.append
-    (rule_applications no_note clasetUnify.Unify cs false all_weights
+    (rule_applications no_note clasetUnify.Unify cs false all_tags
        tagged input)
     (seq.delay
        (fn () => held_back_results cs (clasetLib.unsafe_part cs) input))
@@ -2094,7 +2096,7 @@ fun unsafe_cascade cs input =
 
 fun depth_cascade part cs input =
   append_results (instp_cascade cs)
-    (rule_results no_note clasetUnify.Unify cs false part all_weights) input
+    (rule_results no_note clasetUnify.Unify cs false part all_tags) input
 
 fun selected_direct goals validation available =
   case List.find

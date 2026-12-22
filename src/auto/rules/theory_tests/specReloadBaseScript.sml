@@ -28,6 +28,24 @@ Proof
   BasicProvers.PROVE_TAC []
 QED
 
+Theorem spec_sintro[sintro]:
+  !p q r. p ==> q ==> r ==> (p /\ q) /\ r
+Proof
+  BasicProvers.PROVE_TAC []
+QED
+
+Theorem spec_sintro_weight[sintro=3]:
+  !p q r. r ==> (p \/ q) \/ r
+Proof
+  BasicProvers.PROVE_TAC []
+QED
+
+Theorem spec_sdest_weight[sdest=0]:
+  !p q r. (p /\ q) /\ r ==> q
+Proof
+  BasicProvers.PROVE_TAC []
+QED
+
 Theorem spec_sforward[sforward]:
   !p q r. p /\ q /\ r ==> q
 Proof

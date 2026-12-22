@@ -8,10 +8,15 @@ sig
   (* For unsafe Intro, Elim, Dest, and Forward rules, [prio] is a
      predicted success percentage in the range 1--100; NONE means 50.
      For Norm rules it is an integer penalty (any integer, with the
-     built-in simplifier at zero), and NONE means zero.  Priorities on
-     safe rules are ignored, and the attributes reject them. *)
+     built-in simplifier at zero), and NONE means zero.  For safe rules
+     it is a weight, a natural number that orders the rule among the
+     safe rules in place of its number of subgoals; NONE means that
+     number. *)
   type rulespec = {kind : rulekind, safe : bool, prio : int option}
-  type tag = {weight : int, index : int}
+  (* [weight] orders the candidates; [subgoals] is the number of
+     subgoals the rule leaves, which also decides whether a safe rule
+     closes a goal outright. *)
+  type tag = {weight : int, subgoals : int, index : int}
   type brl = bool * thm
   type rl = thm * thm option
   (* [postponed] lists the positions, in the rules of [rl] and [dup_rl]
@@ -96,7 +101,7 @@ sig
   val empty_decls : decls
   (* Reserve consecutive indices for lazily derived declarations. *)
   val reserve_decl_indices : int -> decls -> int * decls
-  val make_decl : {name : string, spec : rulespec, weight : int,
+  val make_decl : {name : string, spec : rulespec, subgoals : int,
                    info : info, orig : thm} -> decl
   val make_rule_decl : rulespec -> string * thm -> decl
   (* How many statements the memos of what is derived from a given rule
@@ -124,7 +129,9 @@ sig
   (* Insert into a list held in [decl_order]. *)
   val insert_in_decl_order : decl -> decl list -> decl list
   val merge_decls : decls * decls -> decl list * decls
-  (* Fewer subgoals first, then more recent declarations. *)
+  (* A rule's weight under its spec, given its number of subgoals. *)
+  val order_weight : rulespec -> int -> int
+  (* Lower weight first, then more recent declarations. *)
   val compare_tag : tag * tag -> order
   val candidate_order_measured :
     (unit -> unit) -> (tag * brl) list -> (tag * brl) list

@@ -904,7 +904,7 @@ val safe_intro = {kind = clasetRules.Intro, safe = true, prio = NONE}
 val safe_elim = {kind = clasetRules.Elim, safe = true, prio = NONE}
 
 fun decl name spec th =
-  make_decl {name = name, spec = spec, weight = 1,
+  make_decl {name = name, spec = spec, subgoals = 1,
              info = info_of th, orig = th}
 
 fun add d ds =
@@ -1031,9 +1031,9 @@ val _ =
        let
          val th = thm_prem_conj ()
          val ordered = candidate_order
-           [({weight = 2, index = ~1}, (false, th)),
-            ({weight = 1, index = ~1}, (false, th)),
-            ({weight = 1, index = ~3}, (false, th))]
+           [({weight = 2, subgoals = 2, index = ~1}, (false, th)),
+            ({weight = 1, subgoals = 1, index = ~1}, (false, th)),
+            ({weight = 1, subgoals = 1, index = ~3}, (false, th))]
        in
          map (fn ({index, ...}, _) => index) ordered = [~3, ~1, ~1]
        end)
@@ -2141,8 +2141,11 @@ val _ =
 fun rule_entries index kind (th, swapped) =
   let
     fun entry is_elim index th =
-      ({weight = subgoals_of (is_elim, th), index = index},
-       (is_elim, th))
+      let val subgoals = subgoals_of (is_elim, th)
+      in
+        ({weight = subgoals, subgoals = subgoals, index = index},
+         (is_elim, th))
+      end
   in
     entry (kind <> clasetRules.Intro) (2 * index + 1) th ::
     (case swapped of
@@ -2751,20 +2754,30 @@ val _ =
 
 val _ =
   test
-    ("claset safe attributes reject priorities",
+    ("claset safe attributes take a weight",
      fn () =>
        let
-         fun rejected attrname =
-           hol_err_msg
-             (fn () =>
+         fun weighted (attrname, kind) =
+           let
+             val name = "safe-weight-" ^ attrname
+             val _ =
                ThmAttribute.local_attribute
-                 {attrname = attrname, name = "bad-safe-priority",
-                  args = ["10"], thm = state_rule}) =
-           SOME
-             ("Arguments not allowed for attribute " ^ attrname ^
-              "; safe-rule priorities are not supported")
+                 {attrname = attrname, name = name, args = ["10"],
+                  thm = state_rule}
+             val found =
+               List.find (fn (_, (name', _)) => name = name')
+                 (rules_of (the_claset ()))
+             val _ = temp_delrule name
+           in
+             case found of
+                 SOME (spec, _) =>
+                   same_spec spec {kind = kind, safe = true, prio = SOME 10}
+               | NONE => false
+           end
        in
-         List.all rejected ["sintro", "selim", "sdest"]
+         List.all weighted
+           [("sintro", clasetRules.Intro), ("selim", clasetRules.Elim),
+            ("sdest", clasetRules.Dest)]
        end)
 
 val _ =
@@ -2781,6 +2794,7 @@ val _ =
             ("forward", ["1"], clasetRules.Forward, false, SOME 1),
             ("forward", ["100"], clasetRules.Forward, false, SOME 100),
             ("sforward", [], clasetRules.Forward, true, NONE),
+            ("sforward", ["0"], clasetRules.Forward, true, SOME 0),
             ("norm", [], clasetRules.Norm, false, NONE),
             ("norm", ["0"], clasetRules.Norm, false, SOME 0),
             ("norm", ["~11"], clasetRules.Norm, false, SOME ~11),
@@ -2819,9 +2833,9 @@ val _ =
            "from 1 to 100"
          val penalty_message =
            "Invalid penalty for attribute norm; expected one integer"
-         val safe_message =
-           "Arguments not allowed for attribute sforward; safe-rule " ^
-           "priorities are not supported"
+         val weight_message =
+           "Invalid weight for attribute sforward; expected one natural " ^
+           "number"
          fun rejected attrname args message =
            hol_err_msg
              (fn () =>
@@ -2856,7 +2870,9 @@ val _ =
            (fn args => rejected "norm" args penalty_message)
            [[""], ["~"], ["1x"], ["1", "2"], ["~1x"], [" 1"]] andalso
          List.all clean_penalty [[oversized], ["~" ^ oversized]] andalso
-         rejected "sforward" ["10"] safe_message
+         List.all
+           (fn args => rejected "sforward" args weight_message)
+           [[""], ["~1"], ["3x"], ["1", "2"], [oversized]]
        end)
 
 

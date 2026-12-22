@@ -15,13 +15,13 @@ applying it is safe for proof search:
 
 | Attribute | Theorem-list marker | Classification |
 |---|---|---|
-| `[sintro]` | `SIntro th` | safe introduction |
+| `[sintro]` or `[sintro=N]` | `SIntro th` | safe introduction |
 | `[intro]` or `[intro=NN]` | `Intro th` | unsafe introduction |
-| `[selim]` | `SElim th` | safe elimination |
+| `[selim]` or `[selim=N]` | `SElim th` | safe elimination |
 | `[elim]` or `[elim=NN]` | `Elim th` | unsafe elimination |
-| `[sdest]` | `SDest th` | safe destruction |
+| `[sdest]` or `[sdest=N]` | `SDest th` | safe destruction |
 | `[dest]` or `[dest=NN]` | `Dest th` | unsafe destruction |
-| `[sforward]` | `SForward th` | safe forward reasoning |
+| `[sforward]` or `[sforward=N]` | `SForward th` | safe forward reasoning |
 | `[forward]` or `[forward=NN]` | `Forward th` | unsafe forward reasoning |
 | `[norm]` or `[norm=k]` | `Norm th` | Aesop normalisation |
 | `[aesop_simp]` | `Simp th` | Aesop simplification |
@@ -63,10 +63,18 @@ Proof
 QED
 ```
 
-The safe attributes `[sintro]`, `[selim]`, `[sdest]`, and `[sforward]`
-take no argument. `[norm]` has penalty 0; `[norm=k]` supplies an integer
-penalty. Lower penalties run first, with negative penalties before the
-built-in normalisation rules and positive penalties after them.
+Safe rules are tried in order of the number of subgoals they leave, as in
+Isabelle, and then latest declaration first. The safe attributes'
+optional argument is a natural number, the rule's weight, which takes
+the place of that number in this order and nowhere else: whether a safe
+rule closes a goal outright, and `CLARIFY_TAC`'s steps that admit rules
+of one or two subgoals, still count its subgoals. `[sintro=3]` puts a
+one-premise introduction after the safe rules of two premises without
+making it unsafe.
+
+`[norm]` has penalty 0; `[norm=k]` supplies an integer penalty. Lower
+penalties run first, with negative penalties before the built-in
+normalisation rules and positive penalties after them.
 
 The argument-free `[notableau]` attribute keeps a theorem's stored rules
 out of every tableau search, whether a `tableauLib` tactic or a clasimp
@@ -136,7 +144,7 @@ rewrite, and `Iff th`, which adds temporary rewrite and classical views.
 
 Malformed rules may be rejected when an attribute or per-invocation marker
 is processed. Percentages outside 1 through 100, malformed integer
-penalties, and arguments on safe attributes are rejected.
+penalties, and safe weights that are not natural numbers are rejected.
 
 ### Example
 

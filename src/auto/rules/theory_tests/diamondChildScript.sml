@@ -17,3 +17,8 @@ val _ =
         then ()
         else fail "a sibling removal did not beat the ancestor addition"
     | _ => fail "the sibling addition was not ancestry-merged"
+
+val _ =
+  case find_rule "diamondAdd$diamond_weighted_rule" of
+      SOME ({kind = clasetRules.Intro, safe = true, prio = SOME 4}, _) => ()
+    | _ => fail "a sibling's weighted safe rule lost its weight"

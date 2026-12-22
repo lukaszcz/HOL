@@ -6728,6 +6728,59 @@ val _ =
            SOME "no change"
        end)
 
+(* A safe rule's weight orders it among the safe rules in place of its
+   subgoal count.  EVERY_MEM's introduction leaves one subgoal, so it comes
+   before the cons view's two and leaves [MEM e (h :: t)]; weighted 3, it
+   comes after them.  CLARIFY's one-subgoal step still reads the count,
+   which is still one. *)
+val every_mem_intro =
+  Tactical.prove
+    (``!P (l : 'a list). (!e. MEM e l ==> P e) ==> EVERY P l``,
+     Rewrite.REWRITE_TAC [listTheory.EVERY_MEM])
+val every_cons_intro =
+  Tactical.prove
+    (``!P (h : 'a) t. P h ==> EVERY P t ==> EVERY P (h :: t)``,
+     Tactical.THEN
+       (Tactical.REPEAT Tactic.STRIP_TAC,
+        Rewrite.ASM_REWRITE_TAC [listTheory.EVERY_DEF]))
+
+fun every_views weight =
+  clasetLib.add_rules {kind = clasetRules.Intro, safe = true, prio = weight}
+    [("every_mem_intro", every_mem_intro)]
+    (add_sintros [("every_cons_intro", every_cons_intro)]
+       (clasetLib.the_claset ()))
+
+val _ =
+  test
+    ("a safe rule's weight orders it after the lighter safe rules",
+     fn () =>
+       let
+         val p = mk_var ("every_view_p", alpha --> bool_ty)
+         val h = mk_var ("every_view_h", alpha)
+         val t = mk_var ("every_view_t", listSyntax.mk_list_type alpha)
+         val goal = ([], listSyntax.mk_every (p, listSyntax.mk_cons (h, t)))
+         fun residues tactic weight =
+           #1 (Tactical.VALID (NTactical.DETERM (tactic (every_views weight)))
+                 goal)
+         fun member_of list ([assumption], conclusion) =
+               is_comb conclusion andalso aconv (rator conclusion) p andalso
+               aconv assumption (listSyntax.mk_mem (rand conclusion, list))
+           | member_of _ _ = false
+         val cons = listSyntax.mk_cons (h, t)
+       in
+         (case residues classicalLib.CS_SAFE_TAC NONE of
+              [only] => member_of cons only
+            | _ => false) andalso
+         (case residues classicalLib.CS_SAFE_TAC (SOME 3) of
+              [head, rest] =>
+                same_goal (head, ([], mk_comb (p, h))) andalso
+                member_of t rest
+            | _ => false) andalso
+         (case residues classicalLib.CS_CLARIFY_TAC (SOME 3) of
+              [only] => member_of cons only
+            | _ => false)
+       end)
+
 (* A plain citation must be available to safe inference even when its
    implication shape also admits an unsafe search-rule reading. *)
 val safe_fact_q_def =
