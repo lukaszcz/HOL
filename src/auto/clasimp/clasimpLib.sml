@@ -1564,43 +1564,100 @@ fun rule_abstraction_positions theorem positions =
 (* A fold of each source's theorem into a summary of a simpset's rewrites,
    kept for the most recent source lists.  Supplied rule sources share
    tails with the ambient ones, so a list met for the first time is folded
-   only as far as the first tail already summarized. *)
+   only as far as the first tail already summarized.  Lists that extend
+   one base -- the ambient rules under each invocation's own supplied
+   ones -- share it as a tail without the base having been met alone, so
+   the longest tail a new list shares with a kept one is summarized too,
+   and the next extension of the base folds its own rules only.  Lists
+   sharing any tail share their last cell, which is what picks the kept
+   lists to compare. *)
 fun memoized_source_fold (step : thm * 'a -> 'a) initial
       : (simpLib.thname option * thm) list -> 'a =
   let
+    (* Each entry is a source list, its length, its last cell and its
+       summary. *)
     val cache = ref []
     fun cached rules =
       List.find
-        (fn (previous, _) => Portable.pointer_eq (previous, rules))
+        (fn (previous, _, _, _) => Portable.pointer_eq (previous, rules))
         (!cache)
+    (* The tail of [sources] that [other] shares, where it has more than
+       [floor] cells, with its length.  The search reads no more cells of
+       either list than [sources] has above [floor], which are the cells
+       the fold reads anyway. *)
+    fun shared_tail (sources, size) floor ((other, other_size, _, _), NONE) =
+          let
+            val common = Int.min (size, other_size)
+            fun walk left right count =
+              if count <= floor then NONE
+              else if Portable.pointer_eq (left, right) then
+                SOME (left, count)
+              else walk (tl left) (tl right) (count - 1)
+          in
+            if common <= floor orelse other_size - common > size - floor
+            then NONE
+            else
+              walk (List.drop (sources, size - common))
+                (List.drop (other, other_size - common)) common
+          end
+      | shared_tail _ _ (_, found) = found
     fun summarize sources =
       let
-        fun suffix rules pending =
+        fun suffix rules pending count last =
           case cached rules of
-              SOME entry => (entry, pending)
+              SOME entry => (entry, pending, count, last)
             | NONE =>
                 case rules of
-                    [] => (([], initial), pending)
-                  | (_, theorem) :: rest => suffix rest (theorem :: pending)
-        val (entry as (_, found), added) = suffix sources []
-        val result = List.foldl step found added
+                    [] => (([], 0, [], initial), pending, count, last)
+                  | (_, theorem) :: rest =>
+                      suffix rest (theorem :: pending) (count + 1) rules
+        val (entry as (found_rules, found_size, found_last, found), added,
+             count, walked_last) =
+          suffix sources [] 0 []
+        val size = found_size + count
+        val last = if found_size > 0 then found_last else walked_last
+        val base =
+          List.foldl (shared_tail (sources, size) found_size) NONE
+            (List.filter
+               (fn (_, other_size, other_last, _) =>
+                  other_size > found_size andalso
+                  Portable.pointer_eq (other_last, last))
+               (!cache))
+        val (bases, result) =
+          case base of
+              NONE => ([], List.foldl step found added)
+            | SOME (tail, tail_size) =>
+                let
+                  val below = tail_size - found_size
+                  val at_base =
+                    List.foldl step found (List.take (added, below))
+                in
+                  ([(tail, tail_size, last, at_base)],
+                   List.foldl step at_base (List.drop (added, below)))
+                end
+        val anchors =
+          bases @
+          (if Portable.pointer_eq (sources, found_rules) then [] else [entry])
+        fun anchored key =
+          List.exists
+            (fn (rules, _, _, _) => Portable.pointer_eq (key, rules))
+            anchors
         val previous =
           List.filter
-            (fn (key, _) => not (Portable.pointer_eq (key, sources)) andalso
-                           not (Portable.pointer_eq (key, #1 entry)))
+            (fn (key, _, _, _) =>
+               not (Portable.pointer_eq (key, sources)) andalso
+               not (anchored key))
             (!cache)
-        val anchor =
-          if Portable.pointer_eq (sources, #1 entry) then [] else [entry]
-        val count = 31 - length anchor
-        val retained = List.take (previous, Int.min (count, length previous))
+        val room = 31 - length anchors
+        val retained = List.take (previous, Int.min (room, length previous))
       in
-        cache := (sources, result) :: (anchor @ retained);
+        cache := (sources, size, last, result) :: (anchors @ retained);
         result
       end
   in
     fn sources =>
       case !cache of
-          (previous, result) :: _ =>
+          (previous, _, _, result) :: _ =>
             if Portable.pointer_eq (previous, sources) then result
             else summarize sources
         | [] => summarize sources
