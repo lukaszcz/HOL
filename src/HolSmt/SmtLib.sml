@@ -10608,34 +10608,6 @@ end
       else (arithmetic, [])
     end
 
-  (* Unfold a paired LET only when the tuple matches the binder's shape.
-     Otherwise retain the LET so translation can bind its components. *)
-  val SMT_LET_SIMP_TAC =
-    let
-      val rewrite = Drule.SPEC_ALL boolTheory.LET_THM
-      fun matches pattern value =
-        Term.is_var pattern orelse
-        (case Lib.total pairSyntax.dest_pair value of
-           SOME (left,right) =>
-             let val (p,q) = pairSyntax.dest_pair pattern
-             in matches p left andalso matches q right end
-         | NONE => false)
-      fun unfold tm =
-        let val (function,value) = boolSyntax.dest_let tm
-        in
-          if boolSyntax.is_let function then raise Conv.UNCHANGED
-          else case Lib.total pairSyntax.dest_pabs function of
-            SOME (pattern,_) =>
-              if matches pattern value then PairedLambda.let_CONV tm
-              else raise Conv.UNCHANGED
-          | NONE => Conv.REWR_CONV rewrite tm
-        end
-      val ss = simpLib.mk_simpset [simpLib.conv_ss {
-        name = "SMT_LET", trace = 2,
-        key = SOME ([],boolSyntax.lhs (Thm.concl rewrite)),
-        conv = Lib.K (Lib.K unfold)}]
-    in simpLib.SIMP_TAC ss [] end
-
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
@@ -10669,7 +10641,7 @@ end
        arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE]) THEN
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
-    (if simp_let then SMT_LET_SIMP_TAC else ALL_TAC) THEN
+    (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_NUMERAL_CONV) THEN
     (SIMP_TAC pureSimps.pure_ss [
       (* FIXME: polymorphic functions seem to be highly problematic at the

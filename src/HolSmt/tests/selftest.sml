@@ -5419,15 +5419,6 @@ val _ = block (fn () =>
     val selector_control =
       ``case (h:int option) of NONE => T | SOME y =>
           ?r:int -> num. r y = (n:num)``
-    val shared = boolSyntax.mk_exists (function,equation function)
-    val shared_control =
-      boolSyntax.mk_exists (renamed_function,equation renamed_function)
-    fun shared_scopes abstraction =
-      let val placeholder = ``shared_body:bool`` in
-        Term.subst [placeholder |-> abstraction]
-          (boolSyntax.mk_conj (boolSyntax.mk_forall (index,placeholder),
-            boolSyntax.mk_exists (``w:int``,placeholder)))
-      end
     fun nested_prefix (i,b,f,n) =
       boolSyntax.list_mk_forall ([i,b],boolSyntax.mk_disj (b,
         boolSyntax.list_mk_exists ([f,n],
@@ -5446,9 +5437,7 @@ val _ = block (fn () =>
         prefix boolSyntax.list_mk_exists function,
         prefix boolSyntax.list_mk_exists renamed_function),
        ("selector primes branch binder", ``BAG_IN (x:int) (h':int -> num)``,
-        selector, selector_control),
-       ("shared abstraction in separate lexical scopes", collision_bag,
-        shared_scopes shared, shared_scopes shared_control)]
+        selector, selector_control)]
     fun compare_cases solver translate check cases =
       List.app (fn (label,bag,actual,control) =>
         let
@@ -5459,18 +5448,32 @@ val _ = block (fn () =>
           in_both_modes solver (compare_prefix translate (input control))
             check [(label, input actual, [guard])]
         end) cases
-    fun shared_let_case name (shared, first, second) =
+    fun shared_let_cases (shared, first, second) =
       let
-        fun body (a,b) = boolSyntax.mk_conj
-          (boolSyntax.mk_let (a,``bag:int -> num``),
-           boolSyntax.mk_let (b,``ordinary:int -> num``))
-      in (name,``BAG_IN (x:int) (bag:int -> num)``,
-        body (shared,shared),body (first,second)) end
-    val cvc_shared = shared_let_case "shared LET function representations"
+        val bag = ``bag:int -> num``
+        val ordinary = ``ordinary:int -> num``
+        val outer = ``outer:int -> num``
+        val placeholder = ``shared_function:(int -> num) -> bool``
+        fun nested abstraction value =
+          Term.subst [placeholder |-> abstraction]
+            (boolSyntax.mk_let (Term.mk_abs (outer,
+              boolSyntax.mk_let (placeholder,outer)),value))
+        fun make name bind =
+          let fun body (a,b) = boolSyntax.mk_conj
+                (bind a bag,bind b ordinary)
+          in (name,``BAG_IN (x:int) (bag:int -> num)``,
+              body (shared,shared),body (first,second)) end
+      in
+        [make "shared LET function representations"
+           (fn abstraction => fn value =>
+              boolSyntax.mk_let (abstraction,value)),
+         make "shared abstraction in separate lexical scopes" nested]
+      end
+    val cvc_shared = shared_let_cases
       (``\(k:int -> num). 0i < &(k (x:int))``,
        ``\(r:int -> num). 0i < &(r (x:int))``,
        ``\(s:int -> num). 0i < &(s (x:int))``)
-    val z3_shared = shared_let_case "shared LET function representations"
+    val z3_shared = shared_let_cases
       (``\(k:int -> num). k (x:int) = k (y:int)``,
        ``\(r:int -> num). r (x:int) = r (y:int)``,
        ``\(s:int -> num). s (x:int) = s (y:int)``)
@@ -5537,20 +5540,24 @@ val _ = block (fn () =>
       [([``let (a,b) = (x:int,y:int)
            in (R:int -> int -> bool) a b``],
         ``(R:int -> int -> bool) x y``),
-       ([``case (p:int#int) of (a,b) => (R:int -> int -> bool) a b``],
-        ``let (a,b) = (p:int#int) in (R:int -> int -> bool) a b``),
-       computed, parallel,
-       ([``let (a,b) = (p:int#int) and c = (x:int) in a+c < b``],
-        ``let (s,t) = (p:int#int) and u = (x:int) in s+u <= t``),
-       ([``let (a,b) = (p:int#int) and c = (x:int) in a+c < b``],
-        ``let u = (x:int) and (s,t) = (p:int#int) in s+u <= t``),
-       ([``let (a,b) = (p:int#int) in !i:int. (R:int -> int -> bool) a i``],
-        ``let (a,b) = (p:int#int) in (R:int -> int -> bool) a b``),
-       ([``let (a,(b,c)) = (x:int,q:int#int) in a+b < c``],
-        ``let (a,(b,c)) = (x:int,q:int#int) in a+b <= c``),
+       ([``let (a,b) = (p:int#int) in a < b``],
+        ``case (p:int#int) of (a,b) => a < b``),
+       parallel,
+       ([``(x:int) + y < z``],
+        ``let (a,(b,c)) = (x:int,(y:int,z:int)) in a+b <= c``),
+       ([``(\(a,b). a < b) (p:int#int)``],
+        ``let (a,b) = (p:int#int) in a < b``),
+       ([],``(let (a,b) = (p:int#int) in a+b) = (\(a,b). a+b) p``),
+       ([],``let (a,b) = (p:num#num) in 0 <= a /\ 0 <= b``),
+       ([],``let (a,b) = (p:real#real) in a <= b \/ b <= a``),
+       ([],``let (l,m) = (p:int list#int list) in LENGTH l = LENGTH l``),
+       ([``(x:num) < y``],
+        ``(let (q,r) = (f:num -> num#num) x in 0 <= r) /\ x <= y``),
        ([``let (a,b) = (x:int,y:int)
            in !i:int. (R:int -> int -> bool) a i``],
         ``(R:int -> int -> bool) x y``)];
+    proves cvc ([``UNCURRY (R:int -> int -> bool) (p:int#int)``],
+      ``let (a,b) = (p:int#int) in (R:int -> int -> bool) a b``);
     if not (CVC.is_configured ()) then () else
       in_both_modes "cvc5" CVC.goal_to_SmtLib_with_get_proof_translation
         cvc_check
@@ -5587,7 +5594,7 @@ val _ = block (fn () =>
         compare_cases "cvc5" translate cvc_check collisions;
         compare_cases "cvc5" translate
           (check_shared_sorts (fn ty => "(-> Int " ^ ty ^ ")") cvc_check)
-          [cvc_shared]
+          cvc_shared
       end;
     if not (Z3.is_configured ()) then () else
       let
@@ -5598,7 +5605,7 @@ val _ = block (fn () =>
         compare_cases "Z3" translate z3_check (collisions @ callbacks);
         compare_cases "Z3" translate
           (check_shared_sorts (fn ty => "(Array Int " ^ ty ^ ")") z3_check)
-          [z3_shared];
+          z3_shared;
         compare_cases "Z3" translate
           (check_fragments
             ["(seq.mapi (lambda ((b0 Int) (b1 (Array Int Int)))"]
