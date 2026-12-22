@@ -1982,8 +1982,6 @@ fun substituted_variable term =
         then SOME right
         else NONE
 
-val substitutable = Option.isSome o substituted_variable
-
 (* Where a formula stands in a goal decides whether a proof can make it
    a hypothesis: the operand of a negation and the antecedent of an
    implication can be, a side of an equivalence can be either. *)
@@ -2189,25 +2187,6 @@ fun is_class_premise term =
 fun sort_rewrites assumptions =
   map Thm.ASSUME (List.filter is_class_premise assumptions)
 
-(* The blast pass's simpset: [bool_ss] with the pass's rewrites installed
-   in it, made once for each list of them rather than at every run.  The
-   lists are compared by statement, since a run makes its controls
-   afresh. *)
-val pass_simpset =
-  memoUtil.bounded_memo 16
-    (Lib.list_eq
-       (fn left => fn right =>
-          Portable.pointer_eq (left, right) orelse
-          (aconv (concl left) (concl right) andalso
-           HOLset.equal (Thm.hypset left, Thm.hypset right))))
-    (fn theorems =>
-       let
-         val (simpset, rewrites) =
-           simpLib.prepare_rewrite_arguments boolSimps.bool_ss theorems
-       in
-         simpLib.++ (simpset, simpLib.rewrites rewrites)
-       end)
-
 fun linarith_tac args =
   with_facts args (linarithLib.LINARITH_TAC (all_class_args args))
 
@@ -2282,126 +2261,49 @@ fun tactic_for simpset goal Simp _ args exclusions =
               processed_clasimp simpset
                 (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})
                 handed (simp_controls goal exclusions))))
-  | tactic_for _ goal Blast handed args exclusions =
+  | tactic_for _ _ Blast handed args exclusions =
       (fn state as (assumptions, _) =>
       let
-        (* Neither the pass nor the normaliser of the facts reads an
-           assumption, so both take the sort as rewrites. *)
-        val sorts = sort_rewrites assumptions
-        (* Isabelle's [blast] has no [iff:] modifier, so an [iff]
-           argument here is ambient and reaches the search as the
-           rules the declaration derived, never as an equivalence.
-           Letting it into the pass below would turn that pass on for
-           every blast goal an [iff] is in scope of. *)
+        (* Isabelle's [blast] neither simplifies nor reads a set
+           equality as membership: its search does that, through
+           equalityI and subsetI and the rules for a set former.  What
+           runs ahead of it is the [unfolding] the method asked for and
+           nothing else -- the equations the method names, with the
+           sort as rewrites since the unfolding does not read an
+           assumption.  Isabelle's [blast] has no [iff:] modifier, so
+           an [iff] argument here is ambient and reaches the search as
+           the rules the declaration derived, never as an equation. *)
         val simps =
           List.mapPartial simp_arg (List.filter (not o iff_argument) args)
-        (* Isabelle's [blast] never unfolds an equation.  One with a
-           variable on a side it eliminates by substituting it, and so
-           does this search: [blastSearch]'s [HypSubst], oriented on
-           exactly that side.  Taking such an equation to membership
-           spends the step instead.  [set_L1125_image_Pow_surj] arrives
-           as [IMAGE f A = B ==> ...], and dissolving the hypothesis
-           loses two things at once -- the equation the search would
-           have substituted, and the last [IMAGE] standing under a
-           [SUBSET], which is the major premise of [subset_imageE], the
-           rule the method itself supplies.  With nothing for that rule
-           to match the search is blind.  What the pass is for is
-           the equation no substitution reaches, which is the one with
-           the same variable on both sides. *)
-        fun set_eq_conv term =
-          if substitutable term then
-            raise ERR "tactic_for" "the search substitutes the equation"
-          else hurdUtils.SET_EQ_CONV term
-        val set_equality_step =
-          Tactic.CONV_TAC
-            (Conv.CHANGED_CONV (Conv.ONCE_DEPTH_CONV set_eq_conv))
-        val controls_for_simp = simp_controls goal exclusions
-        (* The pass is a form pass and not a simplification: the
-           rewrites the method unfolds with, and set formers read as the
-           predicates they are -- a membership in an abstraction, which
-           the set-equality step writes, and a set comprehension over a
-           variable, which unfolding a definition stated as one leaves
-           and which Isabelle's mem_Collect_eq [iff] takes apart.  The
-           search reads a membership in an abstraction the same way
-           wherever an instantiation creates one. *)
-        fun form_rewrites rewrites =
-          pred_setTheory.GSPEC_ETA :: pred_setTheory.IN_ABS ::
-          sorts @ rewrites @ controls_for_simp
-        val simplify =
-          Tactic.CONV_TAC
-            (simpLib.SIMP_CONV (pass_simpset (form_rewrites simps)) [])
-        (* Isabelle's [blast] never simplifies, so the pass below is
-           the [unfolding] the method asked for and nothing else: it
-           runs unconditionally exactly where there is a rewrite to run
-           it with, and otherwise wherever the goal has a set equality
-           the step above will take -- which is not only a goal whose
-           own conclusion is one, an equality under a quantifier or a
-           connective being reached just the same.  Gating it on the
-           argument list instead would make it depend on arguments
-           that are not rewrites -- a [dest:] the method named, or the
-           ambient claset, which by construction the method did not
-           name and which would turn the pass on for every blast goal:
-           [classical_L803], a Hilbert-system goal with no rewrite in
-           sight, would then exceed the budget. *)
-        val preprocess =
-          if null simps then
-            Tactical.TRY
-              (Tactical.THEN
-                (set_equality_step, simplify))
-          else
-            Tactical.THEN
-              (Tactical.TRY set_equality_step,
-               simplify)
-        (* A fact the method supplied is stated in the vocabulary the
-           method's own goal had, and the pass above rewrites the goal
-           out of it: [finite_dom_map_of] states the finiteness of a
-           domain the pass turns into an existential, leaving the
-           search two spellings of one set and no way to see they are
-           the same.  Isabelle's [unfolding] rewrites the chained facts
-           with the goal; here the facts go through the pass wherever
-           it runs on the goal -- which is what the test below decides,
-           exactly as the tactic does -- and both forms reach the
-           search. *)
-        fun preprocess_fires () =
-          not (null simps) orelse
-          Lib.can
-            (Conv.CHANGED_CONV (Conv.ONCE_DEPTH_CONV set_eq_conv))
-            goal
-        fun normalise_with rewrites =
+        fun unfolding rewrites =
           Conv.QCONV
             (Conv.THENC
-              (Conv.TRY_CONV
-                 (Conv.ONCE_DEPTH_CONV set_eq_conv),
-               simpLib.SIMP_CONV boolSimps.bool_ss
-                 (form_rewrites rewrites)))
-        fun normalised_by conversion theorem =
-          case Lib.total (Conv.CONV_RULE conversion) theorem of
-              SOME normalised => normalised
-            | NONE => theorem
+               (Rewrite.PURE_REWRITE_CONV
+                  (sort_rewrites assumptions @ rewrites),
+                Conv.REDEPTH_CONV Thm.BETA_CONV))
+        (* Isabelle's [unfolding] rewrites the chained facts with the
+           goal, and both forms reach the search.  A fact left among
+           the rewrites would unfold itself to [T], which states
+           nothing. *)
         fun carried_fact (FactAdd {name, theorem}) =
               let
-                (* The pass a fact goes through is the goal's, and the
-                   goal is not the fact: a fact left among the rewrites
-                   normalises itself to [T], which states nothing. *)
                 val others =
                   List.filter
                     (fn rewrite =>
                       not (aconv (Thm.concl rewrite) (Thm.concl theorem)))
                     simps
-                val rewritten = normalised_by (normalise_with others) theorem
+                val unfolded = Conv.CONV_RULE (unfolding others) theorem
               in
-                if aconv (Thm.concl theorem) (Thm.concl rewritten) then []
-                else [FactAdd {name = name, theorem = rewritten}]
+                if aconv (Thm.concl theorem) (Thm.concl unfolded) then []
+                else [FactAdd {name = name, theorem = unfolded}]
               end
           | carried_fact _ = []
-        (* Only a fact is carried, so without one there is nothing to
-           ask the pass about. *)
         val fact_args =
-          args @
-          (if List.exists (Option.isSome o fact_arg) args andalso
-              preprocess_fires ()
-           then List.concat (map carried_fact args)
-           else [])
+          if null simps then args
+          else args @ List.concat (map carried_fact args)
+        val unfold_goal =
+          if null simps then Tactical.ALL_TAC
+          else Tactic.CONV_TAC (unfolding simps)
         fun trace_residual (goal as (_, target)) =
           (if blast_residual_tracing then
              TextIO.print
@@ -2412,7 +2314,7 @@ fun tactic_for simpset goal Simp _ args exclusions =
       in
         with_facts fact_args
           (Tactical.THEN
-            (preprocess,
+            (unfold_goal,
              Tactical.THEN
                (trace_residual,
                 blast_with_ambient handed
