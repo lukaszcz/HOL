@@ -1335,7 +1335,7 @@ val _ =
 
 (* A formula's shape: its unassigned unknowns numbered as they first
    occur, so formulas differing only in which unknowns they hold,
-   consistently, have one shape. *)
+   consistently, have one shape, and its atoms with their types. *)
 fun reference_shape term =
   let
     val seen = ref ([] : blastTerm.var list)
@@ -1348,14 +1348,15 @@ fun reference_shape term =
       in
         find (0, !seen)
       end
-    fun walk (Var (variable, _)) =
+    fun walk (Var (variable, ty)) =
           (case !variable of
                SOME assigned => walk assigned
-             | NONE => "?" ^ Int.toString (number variable))
+             | NONE =>
+                 "?" ^ Int.toString (number variable) ^ ":" ^ walk ty)
       | walk (Const ({Thy, Name}, args)) =
           "C(" ^ Thy ^ "$" ^ Name ^ String.concat (map walk args) ^ ")"
-      | walk (Skolem (name, _, _)) = "S(" ^ name ^ ")"
-      | walk (Fvar (name, _)) = "F(" ^ name ^ ")"
+      | walk (Skolem (name, _, ty)) = "S(" ^ name ^ ":" ^ walk ty ^ ")"
+      | walk (Fvar (name, ty)) = "F(" ^ name ^ ":" ^ walk ty ^ ")"
       | walk Goal = "G"
       | walk False = "False"
       | walk (Bound index) = "B" ^ Int.toString index
@@ -1502,6 +1503,49 @@ val _ =
        in
          is_first first andalso is_first second andalso joined andalso
          is_first selected andalso blastRule.hitCount cache = 2
+       end)
+
+(* As above, with the two unknowns of different types: each formula has
+   its own entry. *)
+val _ =
+  test
+    ("formulas whose unknowns differ in type have their own entries",
+     fn () =>
+       let
+         val cache = blastRule.newCache traceUtil.silent
+         val left = ref NONE
+         val right = ref NONE
+         val vars = [left, right]
+         val p = mk_var ("cache_typed_p", bool)
+         val q = mk_var ("cache_typed_q", bool)
+         val reversed =
+           GENL [p, q]
+             (DISCH q (DISCH p (CONJ (ASSUME p) (ASSUME q))))
+         val first_cs =
+           add_sintros
+             [("cache_typed_first", boolTheory.AND_INTRO_THM)]
+             clasetLib.empty_cs
+         val second_cs =
+           add_sintros
+             [("cache_typed_second", reversed)] clasetLib.empty_cs
+         val head = Const ({Thy = "bool", Name = "/\\"}, [])
+         val truth = Const ({Thy = "bool", Name = "T"}, [])
+         val boolean = Const ({Thy = "min", Name = "bool"}, [])
+         val number = Const ({Thy = "num", Name = "num"}, [])
+         val first =
+           safe_rules cache first_cs vars
+             (mkGoal ((head $ Var (left, boolean)) $ truth))
+         val second =
+           safe_rules cache second_cs vars
+             (mkGoal ((head $ Var (right, number)) $ truth))
+         fun is rule
+               [{origin = blastRule.Stored {theorem, ...}, ...} :
+                blastRule.tableau_rule] =
+               Term.aconv (concl theorem) (concl rule)
+           | is _ _ = false
+       in
+         is boolTheory.AND_INTRO_THM first andalso is reversed second andalso
+         blastRule.hitCount cache = 0
        end)
 
 val _ =

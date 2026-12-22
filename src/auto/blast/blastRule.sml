@@ -149,10 +149,19 @@ fun freeze_shape measured checkpoint formula =
            Var (variable, ty) =>
              (case !variable of
                   SOME assigned => copy assigned
-                | NONE => Var (private variable, ty))
+                | NONE => Var (private variable, copy ty))
          | Const (name, args) =>
              let val args' = copies args
              in if unchanged (args, args') then term else Const (name, args')
+             end
+         | Fvar (name, ty) =>
+             let val ty' = copy ty
+             in if unchanged (ty, ty') then term else Fvar (name, ty') end
+         | Skolem (name, variables, ty) =>
+             let val ty' = copy ty
+             in
+               if unchanged (ty, ty') then term
+               else Skolem (name, variables, ty')
              end
          | Abs (name, body) =>
              let val body' = copy body
@@ -182,9 +191,12 @@ fun freeze_shape measured checkpoint formula =
     copy formula
   end
 
-(* Whether [formula] is [shape] with its unknowns renamed one to one.
-   [shape] holds no assigned unknown ([freeze_shape]).  Skolems compare
-   by name, as [aconv] compares them. *)
+(* Whether [formula] is [shape] with its unknowns, those of its types
+   among them, renamed one to one.  [shape] holds no assigned unknown
+   ([freeze_shape]).  Skolems compare by name, as [aconv] compares them.
+   An unknown, a free variable and a Skolem compare their types too.
+   The rules retrieved for a formula do not read those types, but the
+   cache does not rest on that. *)
 fun same_shape measured checkpoint (shape, formula) =
   let
     val renaming = ref ([] : (var * var) list)
@@ -199,16 +211,19 @@ fun same_shape measured checkpoint (shape, formula) =
       Portable.pointer_eq (left, right) orelse
       ((if measured then checkpoint () else ());
        case (left, right) of
-           (_, Var (variable, _)) =>
+           (_, Var (variable, ty)) =>
              (case !variable of
                   SOME assigned => same (left, assigned)
                 | NONE =>
                     (case left of
-                         Var (private, _) => rename (private, variable)
+                         Var (private, private_ty) =>
+                           rename (private, variable) andalso
+                           same (private_ty, ty)
                        | _ => false))
          | (Const (a, ts), Const (b, us)) => a = b andalso sames (ts, us)
-         | (Skolem (a, _, _), Skolem (b, _, _)) => a = b
-         | (Fvar (a, _), Fvar (b, _)) => a = b
+         | (Skolem (a, _, ta), Skolem (b, _, tb)) =>
+             a = b andalso same (ta, tb)
+         | (Fvar (a, ta), Fvar (b, tb)) => a = b andalso same (ta, tb)
          | (Goal, Goal) => true
          | (False, False) => true
          | (Bound i, Bound j) => i = j
