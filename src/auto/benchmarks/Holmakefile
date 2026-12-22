@@ -113,11 +113,13 @@ benchListMap.uo: benchListCorpus.uo benchMapCorpus.uo \
                  benchListRelations.uo \
                  benchStringCorpus.uo
 
-# The selftest runs under a 2G heap.  Its live data stays below 1G, and
-# the heap Poly/ML would otherwise grow to (above 6G) is memory a
-# parallel build cannot spare.  Holmake's executables pass the runtime
-# no heap option, so this one runs the selftest with one, and it is
-# written anew when this file changes.
+# The selftest's memory budget is a 2G heap.  Its live data stays below
+# 250M after a full GC at every check, but without a bound Poly/ML,
+# which sizes its heap by the host's memory and not the process's
+# limit, grows the heap to over 7G during the corpus-wide checks.
+# Holmake's executables pass the runtime no heap option, so this one
+# runs the selftest with one, and it is written anew when this file
+# changes.
 ifneq ($(HOLOBJROOT),)
 SELFTEST_LAYOUT = --objroot=$(HOLOBJROOT) --srcroot=$(HOLSRCROOT)
 endif
