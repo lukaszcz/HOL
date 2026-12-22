@@ -8201,3 +8201,53 @@ val _ =
             [one, force_rule ``!y. force_kB y``],
             [two, force_rule ``force_kE 0 1``]]
        end)
+(* The unknowns [?n] below are made after [x] is introduced, so they may
+   come to hold it.  Isabelle lifts them over the parameter, as [?n x],
+   and substitutes through them; the search keeps the equality instead,
+   and finds the proofs fast, slow and fast_force find in Isabelle2025-2.
+   FASTFORCE's simplification still rewrites with the equality where the
+   equality's branch comes first.  Not corpus entries; the review of
+   2026-12-22 found them. *)
+fun keeps_admitted_equalities () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = Theory.new_theory "admittedEqualityFixture"
+        val _ = new_constant ("hs_kg", ``:num -> num``)
+        val _ = new_constant ("hs_kc", ``:num``)
+        val r_def =
+          boolLib.new_definition
+            ("hs_kR_def", ``hs_kR (a:num) b <=> b = hs_kg a``)
+        val s_def =
+          boolLib.new_definition
+            ("hs_kS_def", ``hs_kS (a:num) b <=> b = hs_kg a``)
+        fun rule definition statement =
+          clasetLib.Intro
+            (Tactical.prove
+               (statement, Rewrite.REWRITE_TAC [definition]))
+        val rules =
+          [rule r_def ``!a. hs_kR a (hs_kg a)``,
+           rule s_def ``!a. hs_kS a (hs_kg a)``]
+        fun all_close tactics goals =
+          List.all
+            (fn tactic =>
+               List.all (fn goal => closes (tactic rules) ([], goal)) goals)
+            tactics
+        val searches = [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]
+      in
+        all_close (clasimpLib.FASTFORCE_TAC :: searches)
+          [``?m:num. !x:num. ?n:num. (x = m ==> hs_kR x n) /\ hs_kS x n``,
+           ``?m:num. !x:num. ?n:num. hs_kS x n /\ (x = m ==> hs_kR x n)``]
+        andalso
+        all_close searches
+          [``!x:num. ?n:num. (x = hs_kc ==> hs_kR x n) /\ hs_kS x n``]
+      end
+  in
+    Portable.finally (fn () => Context.restore saved) run ()
+  end
+
+val _ =
+  check
+    ("hyp-subst keeps an equality while an unknown admits its variable",
+     keeps_admitted_equalities)

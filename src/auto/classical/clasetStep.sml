@@ -1631,7 +1631,7 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
               (clasetGoal.store node))
            rendered of
         NONE => seq.empty
-      | SOME ({eliminations, through_unknowns}, computed) =>
+      | SOME ({eliminations, unknowns_reach}, computed) =>
           (case aligned_result computed of
                result as ([(child_asl, child_w)], _) =>
                  let
@@ -1643,7 +1643,7 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
                        {kind = HypSubst, created = no_created,
                         result = result, children = SOME [child],
                         action =
-                          if through_unknowns then
+                          if unknowns_reach then
                             clasetReplay.fixed_action_on rendered result
                           else
                             clasetReplay.claset_hyp_subst_action_at

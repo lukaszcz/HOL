@@ -506,14 +506,20 @@ fun carries_meta tm =
 (* src/Provers/hypsubst.ML:218 @ Isabelle2025-2 tries gen_hyp_subst_tac
    before vars_gen_hyp_subst_tac (:200).  The first refuses an equality
    with a schematic variable on either side (novars, :83); the second
-   takes one, and still refuses a variable that occurs on the other side.
+   takes one.  Both refuse a variable that occurs on the other side.
    Engine metavariables are the analogue of schematic variables, so the
    first pass below takes equalities without them and the second those
-   with them.  A schematic variable made after a parameter is lifted over
-   it, so the parameter occurs in it: an unknown that [clasetMeta.admits]
-   an eigenvariable is such an occurrence.  A free variable of the goal
-   is no parameter, and an unknown that may come to hold it is no
-   occurrence of it. *)
+   with them.
+   A schematic variable made after a parameter is lifted over it, as
+   [?n x], so the parameter occurs in it, and Isabelle's substitution of
+   the parameter reaches it there: [?n x] becomes [?n t].  An unknown that
+   [clasetMeta.admits] an eigenvariable is such an occurrence, but one
+   the engine cannot rewrite, so neither pass substitutes an eigenvariable
+   that an unknown of the goal admits.  A free variable of the goal is no
+   parameter, and Isabelle leaves an unknown that comes to hold it as it
+   is.  A replay by position would rewrite it there too, so a step that
+   substitutes a variable an unknown may come to hold replays its own
+   result instead. *)
 fun orientation eliminable equality =
   case total dest_eq equality of
       NONE => NONE
@@ -522,32 +528,8 @@ fun orientation eliminable equality =
         else if eliminable right left then SOME EliminateRight
         else NONE
 
-fun substitutable variable other =
-  is_var variable andalso not (free_in variable other)
-
-fun subst_orientation equality =
-  if carries_meta equality then NONE
-  else orientation substitutable equality
-
-fun meta_subst_orientation store equality =
-  let
-    fun eliminable variable other =
-      substitutable variable other andalso
-      not (clasetMeta.is_meta variable) andalso
-      not (clasetMeta.is_eigen store variable andalso
-           List.exists (fn meta => clasetMeta.admits store meta variable)
-             (clasetMeta.metas_of store other))
-  in
-    orientation eliminable equality
-  end
-
 fun substitution_at position =
   Option.map (fn side => SubstituteAt {position = position, side = side})
-
-fun hyp_subst_elimination position equality =
-  case reflexive_equality equality of
-      SOME _ => SOME (DeleteReflexive position)
-    | NONE => substitution_at position (subst_orientation equality)
 
 fun first_position choose asl =
   let
@@ -560,16 +542,44 @@ fun first_position choose asl =
     search 1 asl
   end
 
-(* The elimination, and whether its equality has unknowns. *)
-fun first_hyp_subst_elimination store asl =
-  case first_position hyp_subst_elimination asl of
-      NONE =>
-        Option.map (fn elimination => (elimination, true))
-          (first_position
-             (fn position =>
-                substitution_at position o meta_subst_orientation store)
-             asl)
-    | SOME elimination => SOME (elimination, false)
+(* The elimination, and whether an unknown of the goal admits its
+   variable or its equality has unknowns. *)
+fun first_hyp_subst_elimination store (asl, w) =
+  let
+    val metas =
+      Portable.HOLSusp.delay
+        (fn () => List.concat (map (clasetMeta.metas_of store) (w :: asl)))
+    fun admitted variable =
+      List.exists (fn meta => clasetMeta.admits store meta variable)
+        (Portable.HOLSusp.force metas)
+    fun eliminable variable other =
+      is_var variable andalso not (free_in variable other) andalso
+      not (clasetMeta.is_meta variable) andalso
+      not (clasetMeta.is_eigen store variable andalso admitted variable)
+    fun elimination position equality =
+      case reflexive_equality equality of
+          SOME _ => SOME (DeleteReflexive position)
+        | NONE =>
+            if carries_meta equality then NONE
+            else substitution_at position (orientation eliminable equality)
+    fun meta_elimination position =
+      substitution_at position o orientation eliminable
+    fun admitted_at (DeleteReflexive _) = false
+      | admitted_at (SubstituteAt {position, side}) =
+          let
+            val (left, right) = dest_eq (List.nth (asl, position - 1))
+          in
+            admitted (case side of
+                          EliminateLeft => left
+                        | EliminateRight => right)
+          end
+  in
+    case first_position elimination asl of
+        NONE =>
+          Option.map (fn found => (found, true))
+            (first_position meta_elimination asl)
+      | SOME found => SOME (found, admitted_at found)
+  end
 
 fun single_child function_name [child] = child
   | single_child function_name _ =
@@ -632,22 +642,22 @@ fun CLASET_HYP_SUBST_TAC_AT eliminations goal ctxt =
 
 fun COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt store goal =
   let
-    fun saturate (goal as (asl, _)) =
-      case first_hyp_subst_elimination store asl of
+    fun saturate goal =
+      case first_hyp_subst_elimination store goal of
           NONE =>
-            ({eliminations = [], through_unknowns = false},
+            ({eliminations = [], unknowns_reach = false},
              ([goal], single_theorem "COMPUTE_CLASET_HYP_SUBST_TAC"))
-        | SOME (elimination, through) =>
+        | SOME (elimination, reach) =>
             let
               val (children, validation) =
                 claset_hyp_subst_once elimination goal ctxt
               val child =
                 single_child "COMPUTE_CLASET_HYP_SUBST_TAC" children
-              val ({eliminations, through_unknowns}, (goals, residual)) =
+              val ({eliminations, unknowns_reach}, (goals, residual)) =
                 saturate child
             in
               ({eliminations = elimination :: eliminations,
-                through_unknowns = through orelse through_unknowns},
+                unknowns_reach = reach orelse unknowns_reach},
                (goals, fn theorems => validation [residual theorems]))
             end
   in
