@@ -2588,6 +2588,14 @@ val clasimp_bu_head =
      Rewrite.REWRITE_TAC
        [clasimp_bu_wrap_def, clasimp_bu_step_def, numTheory.NOT_SUC])
 
+(* Constants for the test of rules whose premises quantify an unknown,
+   below. *)
+val force_kA_def = new_definition ("force_kA_def", ``force_kA = T``)
+val force_kB_def =
+  new_definition ("force_kB_def", ``force_kB (n:num) = T``)
+val force_kE_def =
+  new_definition ("force_kE_def", ``force_kE (m:num) (n:num) = T``)
+
 (* A set written out, and a rule about it whose left-hand side is not in
    the simpset's normal form, for the test of written-out rules below. *)
 val clasimp_pairs_with_def =
@@ -8147,3 +8155,31 @@ val _ =
                outcome (clasimpLib.CLARSIMP_TAC []) goal))
          [([], ``(s:num set) INTER t = s``),
           ([], ``(f:num -> num) = g``)])
+
+(* rev5's U1-U3: a rule whose premise quantifies an unknown, [!x. ?Q x],
+   closed by an instance at a constant, at a variable, or with two
+   binders.  FORCE's first-best search finds the proofs, which replay
+   kernel-checked; Isabelle's force and fast_force prove all three. *)
+fun force_rule statement =
+  clasetLib.Intro
+    (Tactical.prove
+       (statement,
+        Rewrite.REWRITE_TAC [force_kA_def, force_kB_def, force_kE_def]))
+
+val _ =
+  check
+    ("FORCE proves through a premise over an unknown",
+     fn () =>
+       let
+         val one = force_rule ``!Q. (!x:num. Q x) ==> force_kA``
+         val two = force_rule ``!R. (!x:num y:num. R x y) ==> force_kA``
+       in
+         List.all
+           (fn rules =>
+              List.all
+                (fn tactic => closes (tactic rules) ([], ``force_kA``))
+                [clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC])
+           [[one, force_rule ``force_kB 0``],
+            [one, force_rule ``!y. force_kB y``],
+            [two, force_rule ``force_kE 0 1``]]
+       end)
