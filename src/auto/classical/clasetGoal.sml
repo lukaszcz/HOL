@@ -607,12 +607,16 @@ fun lookup_spellings (node as Node {spellings, forms = known, ...}) pos =
             if has_membership tm then
               spelling clasetNorm.lookup_applied_conv tm
             else tm
+          (* The total crossing of the membership spelling is the total
+             crossing of [tm]: an application of a variable is crossed
+             once, not again by each. *)
           fun spell tm =
             let
+              val membership = spelling clasetNorm.membership_conv tm
               val spelt =
                 Lib.op_mk_set aconv
-                  [tm, spelling clasetNorm.membership_conv tm,
-                   spelling clasetNorm.crossed_conv tm, applied tm]
+                  [tm, membership,
+                   spelling clasetNorm.crossed_conv membership, applied tm]
             in
               known := Termtab.update (tm, (tm, spelt)) (!known);
               spelt
