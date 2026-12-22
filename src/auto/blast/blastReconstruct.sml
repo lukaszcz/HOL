@@ -10,7 +10,8 @@ fun failure function message =
 
 (* A stored rule as the replay states it: its canonical form spelt as the
    search spelt it (blastRule's conversion crosses the premises and the
-   conclusion with the rule's own variables as holes), its outer
+   conclusion with the rule's own variables as holes) with its outer
+   variables free, so that one instantiation states a step, those
    variables, and the binder and antecedent counts of the premises a step
    turns into subgoals.  A hypothesis is spelt as the goal's assumptions
    are, which is where the step discharges it. *)
@@ -48,7 +49,7 @@ fun compute_statement is_elim theorem =
     val (premises, _) = strip_imp_only (concl spelt)
     val minors = if is_elim then tl premises else premises
   in
-    {theorem = GENL outer spelt, outer = outer,
+    {theorem = spelt, outer = outer,
      prefixes = map clasetReplay.exact_prefix_descriptor minors}
   end
 
@@ -123,7 +124,13 @@ fun instantiate unassigned translation conclusion_target theorem
       if is_conclusion cell_variable then conclusion_target
       else translate (type_of (Term.inst type_substitution variable)) cell
   in
-    (Drule.SPECL (map value pairs) typed, prefixes)
+    (INST
+       (map
+          (fn pair as (variable, _) =>
+             Term.inst type_substitution variable |-> value pair)
+          pairs)
+       typed,
+     prefixes)
   end
 
 fun forall_type tm =
