@@ -2291,7 +2291,11 @@ val _ =
 (* A rule may meet a membership in a predicate only once the simplifier
    has rewritten its element or its set, or matched it higher-order:
    the membership is read no earlier, as Isabelle's simplifier reads
-   mem_Collect_eq bottom-up. *)
+   mem_Collect_eq bottom-up.  And a rule stating a builder or a
+   membership below the top of its left-hand side meets the goal's
+   reading of it, and a condition stating a membership is discharged by
+   the assumption read from it, as Isabelle keeps [Collect Q] for its
+   rules and discharges [a : P] by that assumption. *)
 local
   val _ = new_constant ("mrf", ``:num -> num``)
   val _ = new_constant ("mrg", ``:num -> num``)
@@ -2299,16 +2303,29 @@ local
   val _ = new_constant ("mrS", ``:num -> bool``)
   val _ = new_constant ("mrh", ``:(num -> num) -> num``)
   val _ = new_constant ("mrk", ``:num -> num``)
+  val _ = new_constant ("mrc", ``:(num -> bool) -> num``)
   val element = ASSUME ``!x. mrf x = mrg x``
   val element_rule = ASSUME ``!y. mrg y IN P <=> mrR y``
   val set = ASSUME ``P = mrS``
   val set_rule = ASSUME ``!y. y IN mrS <=> mrR y``
   val higher_order = ASSUME ``!f. mrh (\x. mrk (f x)) IN P <=> mrR 0``
-  val cases =
+  val rewritten_first =
     [([element, element_rule], ``P (b:num) ==> mrf a IN P ==> mrR a``),
      ([set, set_rule], ``P (b:num) ==> a IN P ==> mrR a``),
      ([higher_order],
       ``P (b:num) ==> mrh (\y. mrk (mrf (mrg y))) IN P ==> mrR 0``)]
+  val counted = ASSUME ``!P:num -> bool. CARD {y | P y} = 7``
+  val imaged = ASSUME ``!P:num -> bool. IMAGE mrf {y | P y} = {0}``
+  val below = ASSUME ``!P:num -> bool. mrc {y | y IN P /\ mrR y} = 7``
+  val fixed_below = ASSUME ``mrc {y | y IN P /\ mrR y} = 7``
+  val conditional = ASSUME ``!P (y:num). y IN P ==> (mrf y = 0)``
+  val read_in_rules =
+    [([counted], ``CARD {y:num | Q y} = 7``),
+     ([counted], ``(Q:num -> bool) a ==> (CARD {y | Q y} = 7)``),
+     ([imaged], ``IMAGE mrf {y:num | Q y} = {0}``),
+     ([below], ``(Q:num -> bool) a ==> (mrc {y | y IN Q /\ mrR y} = 7)``),
+     ([fixed_below], ``P (a:num) ==> (mrc {y | y IN P /\ mrR y} = 7)``),
+     ([conditional], ``P (b:num) ==> a IN P ==> (mrf a = 0)``)]
   fun proved tactic (rules, goal) =
     (case tactic rules ([], goal) (Context.snapshot ()) of
          ([], validation) =>
@@ -2320,14 +2337,21 @@ local
            end
        | _ => false)
     handle HOL_ERR _ => false
+  fun all_proved tactics cases () =
+    List.all (fn tactic => List.all (proved tactic) cases) tactics
 in
 val _ =
   check
     ("a predicate's membership is read after the rewrites that reach it",
-     fn () =>
-       List.all
-         (fn tactic => List.all (proved tactic) cases)
-         [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC])
+     all_proved [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC]
+       rewritten_first)
+val _ =
+  check
+    ("a rule meets a predicate's set below its top and in its condition",
+     all_proved
+       [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
+        clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())]
+       read_in_rules)
 end
 
 fun local_clasimp body base_cs base_ss controls =

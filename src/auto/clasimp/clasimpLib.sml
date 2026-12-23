@@ -189,7 +189,21 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
              if boolSyntax.is_conj (Thm.concl theorem) then
                theorem :: Drule.CONJUNCTS theorem
              else [theorem]) context_thms)
-        val assumptions = map Thm.concl context_thms
+        (* The simplifier reads a membership in one of the goal's
+           predicates as the predicate's application ([P a] for
+           [a IN P], see [predicate_membership_ss]), and a condition
+           states it as the rule does.  So a context theorem [P a], [P] a
+           variable, also names the witness of a condition [a IN ?s]. *)
+        fun membership_spelling proposition =
+          if is_comb proposition andalso is_var (rator proposition) andalso
+             type_of proposition = Type.bool
+          then [pred_setSyntax.mk_in (rand proposition, rator proposition)]
+          else []
+        val assumptions = List.concat (map
+          (fn theorem =>
+             let val proposition = Thm.concl theorem
+             in proposition :: membership_spelling proposition end)
+          context_thms)
         fun closed condition =
           not (List.exists (fn v => Term.free_in v condition) vars)
         fun matched_only instance _ = SOME (instance, [])
@@ -233,13 +247,32 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
             | NONE => raise ERR "witness_proof" "no contextual witness"
         fun find_context proposition =
           let
-            fun scan [] = NONE
-              | scan (theorem :: rest) =
+            fun scan proposition [] = NONE
+              | scan proposition (theorem :: rest) =
                   (charge searchBudget.Candidate;
                    if Term.aconv (Thm.concl theorem) proposition then
                      SOME theorem
-                   else scan rest)
-          in scan (context_thms @ established) end
+                   else scan proposition rest)
+            val theorems = context_thms @ established
+          in
+            case scan proposition theorems of
+                NONE =>
+                  if pred_setSyntax.is_in proposition andalso
+                     is_var (rand proposition)
+                  then
+                    let
+                      val (element, set) = pred_setSyntax.dest_in proposition
+                    in
+                      Option.map
+                        (Thm.EQ_MP
+                           (Thm.SYM
+                              (Drule.ISPECL [set, element]
+                                 pred_setTheory.SPECIFICATION)))
+                        (scan (Term.mk_comb (set, element)) theorems)
+                    end
+                  else NONE
+              | found => found
+          end
         fun contextual proposition =
           case find_context proposition of
               SOME theorem => theorem
@@ -459,9 +492,19 @@ fun witness_subgoaler_budgeted ctxt budget =
    one: [with_goal_predicates] names its predicates, per thread, for
    the duration of its simplification. *)
 local
-  val predicates : term list ThreadLocal.t = ThreadLocal.new ()
+  (* NONE outside a goal's simplification. *)
+  val predicates : term list option ThreadLocal.t = ThreadLocal.new ()
+  fun current () = Option.join (ThreadLocal.get predicates)
 in
-  fun goal_predicates () = Option.getOpt (ThreadLocal.get predicates, [])
+  fun goal_predicates () = Option.getOpt (current (), [])
+
+  (* Whether the goal being simplified reads its memberships in [set];
+     outside a goal's simplification, any variable may be one of the
+     goal's predicates. *)
+  fun goal_reads set =
+    case current () of
+        SOME found => boolSyntax.tmem set found
+      | NONE => true
 
   fun applied_predicates (assumptions, conclusion) =
     let
@@ -484,12 +527,11 @@ in
     end
 
   fun with_goal_predicates (tactic : tactic) goal ctxt =
-    let val outer = ThreadLocal.get predicates
+    let val outer = current ()
     in
-      ThreadLocal.set (predicates, applied_predicates goal);
+      ThreadLocal.set (predicates, SOME (applied_predicates goal));
       Portable.finally
-        (fn () => ThreadLocal.set
-                    (predicates, Option.getOpt (outer, [])))
+        (fn () => ThreadLocal.set (predicates, outer))
         (fn () => tactic goal ctxt) ()
     end
 end
@@ -1124,6 +1166,11 @@ end
 fun free_in_any [] _ = false
   | free_in_any (t :: ts) term = Term.free_in t term orelse free_in_any ts term
 
+(* [conv] on the equation a rule with [count] conditions states. *)
+fun equation_conv count conv =
+  if count = 0 then conv
+  else Conv.RAND_CONV (equation_conv (count - 1) conv)
+
 local
   fun reorient fixed (conditions, left, right) =
     let
@@ -1176,9 +1223,6 @@ local
       (Term.free_vars right) orelse
     free_in_any [left] right orelse
     (is_var left andalso type_of left = Type.bool)
-  fun conclusion_conv count conv =
-    if count = 0 then conv
-    else Conv.RAND_CONV (conclusion_conv (count - 1) conv)
   (* [p] to [p <=> T]. *)
   fun as_fact proposition =
     Thm.SYM (Thm.CONJUNCT1 (Thm.CONJUNCT2
@@ -1204,10 +1248,10 @@ local
               else if reorient fixed (conditions, right, left) then
                 if rewritten_to_truth fixed (left, right) then [controlled]
                 else
-                  [(Conv.CONV_RULE (conclusion_conv count as_fact) theorem,
+                  [(Conv.CONV_RULE (equation_conv count as_fact) theorem,
                     control)]
               else
-                [(Conv.CONV_RULE (conclusion_conv count Conv.SYM_CONV)
+                [(Conv.CONV_RULE (equation_conv count Conv.SYM_CONV)
                     theorem, control)]
             end
       end
@@ -1426,51 +1470,141 @@ end
    application ([mem_Collect_eq]), and its builder [{x | P x}] is the set
    itself.  Each is instantiated at a term it matches in one inference,
    where the matched [P] is one of the goal's predicates; a builder
-   other than [{x | P x}] does not match. *)
-val predicate_membership_ss =
-  let
-    (* [predicate term] is the [P] a term would be read through; the
-       simplifier offers every membership and every builder, so it is
-       found by taking the term apart before anything is matched. *)
-    fun reading name theorem predicate =
-      let
-        val statement = Drule.SPEC_ALL theorem
-        val pattern = boolSyntax.lhs (concl statement)
-        fun read term =
-          let val candidate = predicate term
+   other than [{x | P x}] does not match.
+
+   The simplifier reads a term's parts before the term, so a rule whose
+   left-hand side states a membership or a builder below its top would
+   never meet the goal's reading of it: [!P. CARD {y | P y} = 7] at
+   [CARD {y | Q y}], or [!P. gk {y | y IN P /\ R y} = 7] at
+   [gk {y | y IN Q /\ R y}].  Isabelle keeps [Collect Q] and matches it.
+   So a rule made with this fragment's simpset gets a second statement
+   too, its left-hand side read below its top: [CARD P = 7],
+   [gk {y | P y /\ R y} = 7].  A variable the rule instantiates is read
+   wherever it stands, since the second statement follows from the rule
+   for every [P]; one the rule fixes is read where the goal reads it,
+   and in a rule made outside a goal's simplification -- a supplied
+   rule is made once for every goal a tactic simplifies -- wherever it
+   stands.
+   The second statement meets the read goal where the rule meets the
+   unread one.  A left-hand side read to a variable or to a
+   variable's application would match far more than the rule does, and
+   gets no second statement. *)
+local
+  (* The variable a membership or a builder is read through, found by
+     taking the term apart before anything is matched: the simplifier
+     offers every membership and every builder. *)
+  fun membership_set term =
+    if pred_setSyntax.is_in term andalso is_var (rand term) then
+      SOME (rand term)
+    else NONE
+  fun builder_set term =
+    if is_comb term andalso same_const (rator term) pred_setSyntax.gspec_tm
+       andalso is_abs (rand term)
+    then
+      let val (variable, body) = dest_abs (rand term)
+      in
+        if pairSyntax.is_pair body then
+          let val (element, membership) = pairSyntax.dest_pair body
           in
-            if is_var candidate andalso
-               boolSyntax.tmem candidate (goal_predicates ())
-            then
-              let val (terms, types) = Term.match_term pattern term
-              in
-                Thm.INST terms
-                  (if null types then statement
-                   else Thm.INST_TYPE types statement)
-              end
-            else raise Conv.UNCHANGED
+            if aconv element variable andalso is_comb membership andalso
+               aconv (rand membership) variable andalso
+               is_var (rator membership)
+            then SOME (rator membership)
+            else NONE
           end
-      in
-        {name = name, trace = 2, key = SOME ([], pattern),
-         conv = K (K read)}
+        else NONE
       end
-    fun built term =
-      let
-        val (variable, body) = dest_abs (rand term)
-        val (_, membership) = pairSyntax.dest_pair body
-        val (predicate, element) = dest_comb membership
-      in
-        if aconv element variable then predicate
-        else raise Conv.UNCHANGED
-      end
-  in
+    else NONE
+  fun reading theorem set_of =
+    let
+      val statement = Drule.SPEC_ALL theorem
+      val pattern = boolSyntax.lhs (concl statement)
+      fun read admitted term =
+        case set_of term of
+            SOME set =>
+              if admitted set then
+                let val (terms, types) = Term.match_term pattern term
+                in
+                  Thm.INST terms
+                    (if null types then statement
+                     else Thm.INST_TYPE types statement)
+                end
+              else raise Conv.UNCHANGED
+          | NONE => raise Conv.UNCHANGED
+    in
+      (pattern, read)
+    end
+  val (membership_pattern, membership) =
+    reading pred_setTheory.SPECIFICATION membership_set
+  val (builder_pattern, builder) =
+    reading pred_setTheory.GSPEC_ETA builder_set
+  fun goal_predicate set = boolSyntax.tmem set (goal_predicates ())
+  fun readable admitted term =
+    case membership_set term of
+        SOME set => admitted set
+      | NONE =>
+          case builder_set term of
+              SOME set => admitted set
+            | NONE => false
+  fun below_top admitted term =
+    let val holds = Lib.can (HolKernel.find_term (readable admitted))
+    in
+      if is_comb term then holds (rator term) orelse holds (rand term)
+      else if is_abs term then holds (#2 (dest_abs term))
+      else false
+    end
+  fun read_below admitted =
+    Conv.SUB_CONV
+      (Conv.DEPTH_CONV (fn term =>
+         if Option.isSome (membership_set term) then membership admitted term
+         else builder admitted term))
+  fun read_rule (controlled as (theorem, control)) =
+    let
+      val (conditions, equation) =
+        boolSyntax.strip_imp_only (Thm.concl theorem)
+      fun view left right =
+        let
+          val fixed = Thm.hyp_frees theorem
+          fun admitted set =
+            not (HOLset.member (fixed, set)) orelse goal_reads set
+        in
+          if not (below_top admitted left) then []
+          else
+            let
+              val viewed =
+                Conv.CONV_RULE
+                  (equation_conv (length conditions)
+                     (Conv.LAND_CONV (read_below admitted)))
+                  theorem
+              val read =
+                boolSyntax.lhs
+                  (#2 (boolSyntax.strip_imp_only (Thm.concl viewed)))
+            in
+              if is_var (#1 (boolSyntax.strip_comb read)) orelse
+                 aconv read right
+              then []
+              else [(viewed, control)]
+            end
+        end
+    in
+      case Lib.total boolSyntax.dest_eq equation of
+          SOME (left, right) =>
+            if below_top (K true) left then controlled :: view left right
+            else [controlled]
+        | NONE => [controlled]
+    end
+in
+  val predicate_membership_ss =
     simpLib.SSFRAG
       {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [], dprocs = [],
-       filter = NONE, rewrs = [],
+       filter = SOME read_rule, rewrs = [],
        convs =
-         [reading "mem_Collect_eq" pred_setTheory.SPECIFICATION rand,
-          reading "GSPEC_ETA" pred_setTheory.GSPEC_ETA built]}
-  end
+         [{name = "mem_Collect_eq", trace = 2,
+           key = SOME ([], membership_pattern),
+           conv = K (K (membership goal_predicate))},
+          {name = "GSPEC_ETA", trace = 2, key = SOME ([], builder_pattern),
+           conv = K (K (builder goal_predicate))}]}
+end
 
 (* The clasimp simpset in two layers.  [clasimp_core] is everything that
    does not depend on the [arith] facts of a context, and is derived once
