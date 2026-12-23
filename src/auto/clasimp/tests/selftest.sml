@@ -3806,8 +3806,10 @@ val _ =
        end)
 
 (* A citation that is an implication takes the other route: it is a rule
-   of the claset the script is handed, and the goal it runs on does not
-   carry it as well. *)
+   of the claset the script is first handed, and the goal it runs on does
+   not carry it as well.  The script leaves the goal open, so the call
+   reads it again with the implication assumed, and keeps the first
+   residual. *)
 val _ =
   check
     ("a supplied implication reaches the script as a rule instead",
@@ -3817,7 +3819,9 @@ val _ =
          val fact = DISCH p (ASSUME p)
          val seen = ref ~1
          fun leave_residue cs _ _ =
-           (seen := length (clasetLib.rules_of cs); Tactical.ALL_TAC)
+           (if !seen < 0 then seen := length (clasetLib.rules_of cs)
+            else ();
+            Tactical.ALL_TAC)
          val tactic =
            local_clasimp leave_residue clasetLib.empty_cs
              simpLib.empty_ss [fact]
