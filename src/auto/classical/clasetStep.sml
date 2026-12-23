@@ -2634,15 +2634,12 @@ fun unsafe_rung derive order cs (input as (node, _)) =
                   end
               | (SOME (first, rest), deferred) =>
                   let
-                    val store = clasetGoal.store node
                     val bound = ref false
+                    fun binds direct meta =
+                      Option.isSome
+                        (clasetMeta.term_residue (direct_store direct) meta)
                     fun note direct =
-                      (if clasetMeta.exists_new_binding
-                            {term = fn meta =>
-                                      List.exists
-                                        (clasetMeta.same_meta meta) metas,
-                             ty = fn _ => false}
-                            store (direct_store direct)
+                      (if not (!bound) andalso List.exists (binds direct) metas
                        then bound := true
                        else ();
                        direct)
