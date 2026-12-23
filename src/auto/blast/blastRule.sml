@@ -1310,22 +1310,22 @@ fun unknown_membership body =
    where only a variable or [h] itself heads a pattern that unifies, and as
    the membership [an IN h a1 ... a(n-1)] it may spell
    ([blastTerm.meeting]), where only a set with a variable or [h] at its
-   head does; the index reads both. *)
-fun rigid_arguments checkpoint body =
+   head does; the index reads both.  The head is read before any
+   argument is collected, since most bodies have none of these heads,
+   and without polling: a body read otherwise costs the lookup what it
+   did before, and [query_view] polls along the spine it walks. *)
+fun rigid_arguments body =
   let
-    (* The head is read before any argument is collected: most bodies
-       have none of these heads.  The walk polls at each node of the
-       spine. *)
-    fun rigid (left $ _) = (checkpoint (); rigid left)
-      | rigid (Skolem _) = (checkpoint (); true)
-      | rigid (Fvar _) = (checkpoint (); true)
-      | rigid _ = (checkpoint (); false)
+    fun rigid (left $ _) = rigid left
+      | rigid (Skolem _) = true
+      | rigid (Fvar _) = true
+      | rigid _ = false
     fun last_first (left $ right) = right :: last_first left
       | last_first _ = []
   in
     case body of
         _ $ _ => if rigid body then SOME (last_first body) else NONE
-      | _ => (checkpoint (); NONE)
+      | _ => NONE
   end
 
 (* The claset's candidates for [body] in [part], read at [position]. *)
@@ -1367,7 +1367,7 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       fun select_at position part =
         select_candidates checkpoint goal part position pair_query
       val select =
-        case rigid_arguments checkpoint body of
+        case rigid_arguments body of
             SOME (arguments as last :: front) =>
               (fn part =>
                  union_candidates (select_at (Rigid (arguments, depth)) part)
