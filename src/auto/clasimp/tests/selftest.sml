@@ -2090,6 +2090,27 @@ val _ =
                 Feedback.top_function_of error = "weaken_cond_congruence"
             | Conv.UNCHANGED => false)
 
+(* The core takes srw_ss's CONG fragment out and puts the weak
+   congruence in its place, but it does not exclude the name: a CONG
+   fragment added afterwards is a request for the strong congruence, and
+   the then-branch is simplified with the test assumed again. *)
+val _ =
+  check
+    ("a CONG fragment added to clasimp_ss is honoured",
+     fn () =>
+       let
+         val conditional = ``if cong_p then cong_p /\ cong_q else cong_r``
+         fun result ss =
+           boolSyntax.rhs
+             (Thm.concl (Conv.QCONV (simpLib.SIMP_CONV ss []) conditional))
+       in
+         aconv (result (simpLib.++ (clasimpLib.clasimp_ss (),
+                                    boolSimps.CONG_ss)))
+           ``if cong_p then cong_q else cong_r : bool`` andalso
+         not (aconv (result (clasimpLib.clasimp_ss ()))
+                ``if cong_p then cong_q else cong_r : bool``)
+       end)
+
 val mutual_goal =
   ([``P (a:'a) : bool``, ``a:'a = b``], ``mutual_q:bool``)
 val mutual_expected =
