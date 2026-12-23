@@ -135,6 +135,10 @@ fun nftest (r as (n,c,t1,t2)) =
 fun simpl ths = SIMP_CONV (BasicProvers.srw_ss()) ths
 fun asimpl ths = SIMP_CONV (BasicProvers.srw_ss() ++ numSimps.ARITH_ss) ths
 val simp = simpl []
+val _ = List.app (shouldfail {testfn = simp, printresult = thm_to_string,
+                              printarg = term_to_string, checkexn = isunch})
+                 [“(a:real) / (1/3) <= x”, “(a:real) / (1/3) < x”,
+                  “(a:real) / (1/3) = x”]
 val _ = List.app nftest [
       ("MULCANON01", REALMULCANON, “x:real * y * x”, “x pow 2 * y”),
       ("MULCANON02", REALMULCANON, “x:real * y * x * 2”, “2 * (x pow 2 * y)”),
@@ -193,6 +197,7 @@ val _ = List.app nftest [
       ("MULCANON38", REALMULCANON, “1r * x”, “x:real”),
       ("MULCANON39", REALMULCANON, “x/-1r”, “-x:real”),
       ("MULCANON40", REALMULCANON, “x/-2r”, “-1/2 * x:real”),
+      ("MULCANON41", REALMULCANON, “(a:real) / (1/3)”, “3 * a:real”),
 
       ("MULRELNORM01", simp,
        “z <> 0 ⇒ 2r * z pow 2 * inv yy = 5 * z pow 2 * inv y * a”,
@@ -253,6 +258,10 @@ val _ = List.app nftest [
       ("MULRELNORM32", simp, “x / 2r = y”, “x = 2 * y”),
       ("MULRELNORM33", simp, “x pow 4 = (inv x) pow 3”, “x = 0 \/ x pow 7 = 1”),
       ("MULRELNORM34", simp, “x/-1 = -x:real”, “T”),
+      ("MULRELNORM35", simp, “(a:real) / ~(1/3) <= x”, “a / (~1/3) <= x”),
+      ("MULRELNORM36", simp, “(a:real) / ~(1/3) < x”, “a / (~1/3) < x”),
+      ("MULRELNORM37", simp, “(a:real) / ~(1/3) = x”, “3 * a = -x:real”),
+      ("MULRELNORM38", simp, “(3/1) * (a:real) <= x”, “3 * a <= x:real”),
       ("ADDCANON1", REALADDCANON, “10 + x * 2 + x * y + 6 + x”,
        “3 * x + x * y + 16”)
     ]
