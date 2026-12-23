@@ -83,7 +83,11 @@ sig
   (* Isabelle's size_of_term: atoms and abstractions count one;
      applications themselves count nothing. *)
   val term_size : term -> int
+  (* The size of the node's goals as Isabelle's proof state weighs them:
+     their formulas, and two for each parameter's binder. *)
   val size : node -> int
+  (* The size of the goals' formulas alone, which an expansion reads. *)
+  val formula_size : node -> int
 
   (* Equality and ordering ignore replay/search bookkeeping.  Parameters are
      canonically rebound, so both operations respect alpha-conversion. *)

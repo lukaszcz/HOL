@@ -476,7 +476,7 @@ fun depth_search level {checked, select, expand} initial =
                       else if not checked then expand turn 0
                       else
                         let
-                          val work = clasetGoal.size current
+                          val work = clasetGoal.formula_size current
                           val bound_spent = #spent rounds >= #bound rounds
                         in
                           case turn of

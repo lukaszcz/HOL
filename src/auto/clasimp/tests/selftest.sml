@@ -8587,7 +8587,11 @@ val _ =
 
 (* A rule about a membership in an abstraction is indexed as written as
    well as unfolded: [?S] instantiated to the rule's set, [cc IN ?S] meets
-   [x IN (\y. y = cc)] as a membership.  Review rev10 A1c. *)
+   [x IN (\y. y = cc)] as a membership.  Review rev10 A1c.  FORCE_TAC's
+   best-first strand meets an unknown applied to a parameter, which allI
+   answers with one more parameter at every step; it closes the goal in
+   well under a second only because a parameter counts towards a state's
+   size, as Isabelle's binder does. *)
 fun instantiates_a_set_with_an_abstraction () =
   let
     val saved = Context.snapshot ()
@@ -8606,11 +8610,13 @@ fun instantiates_a_set_with_an_abstraction () =
                 Tactic.BETA_TAC, Rewrite.REWRITE_TAC []])
         val goal =
           ([], ``?S. abs_mem_cc IN S /\ !x. x IN S ==> abs_mem_q x``)
+        fun closes_soon tactic =
+          Timeout.apply (Time.fromSeconds 10)
+            (fn () => closes (tactic [clasetLib.Dest rule]) goal) ()
+          handle Timeout.TIMEOUT _ => false
       in
-        Timeout.apply (Time.fromSeconds 10)
-          (fn () => closes (clasimpLib.AUTO_TAC [clasetLib.Dest rule]) goal)
-          ()
-        handle Timeout.TIMEOUT _ => false
+        closes_soon clasimpLib.AUTO_TAC andalso
+        closes_soon clasimpLib.FORCE_TAC
       end
   in
     Portable.finally (fn () => Context.restore saved) run ()
@@ -8618,7 +8624,7 @@ fun instantiates_a_set_with_an_abstraction () =
 
 val _ =
   check
-    ("AUTO_TAC instantiates a set with a rule's abstraction",
+    ("AUTO_TAC and FORCE_TAC instantiate a set with a rule's abstraction",
      instantiates_a_set_with_an_abstraction)
 
 (* A deferred goal in an unknown set, [~(a IN ?S)], meets the swapped
