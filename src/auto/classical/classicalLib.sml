@@ -174,7 +174,7 @@ fun astar_driver step ctxt cs =
     (expand_at (step ctxt) cs 1)
 
 fun CS_FAST_TAC cs goal ctxt =
-  solve (depth_driver clasetStep.step_in ctxt cs) goal ctxt
+  solve (depth_driver clasetStep.fast_step_in ctxt cs) goal ctxt
 fun CS_SLOW_TAC cs goal ctxt =
   solve (depth_driver clasetStep.slow_step_in ctxt cs) goal ctxt
 fun CS_BEST_TAC cs goal ctxt =

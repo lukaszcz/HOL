@@ -2590,15 +2590,20 @@ fun lazy_append left right =
    exception, the unsafe steps that guess nothing are offered first, then
    the unifying steps' guesses, then the unsafe steps' guesses.
 
-   The cut is kept only where it loses nothing.  A unifying step that
-   binds an unknown of the goal commits the search to that value, and a
-   safe rule can bind the wrong one: [rtrancl_refl] closes [RTC R ?y b]
-   by [?y := b] where only an edge [R a b] gives the [?y = a] a sibling
-   needs.  Isabelle's fast fails there.  Once a unifying step has bound
-   one, the unsafe steps follow the unifying ones, so backtracking
-   reaches them.  Unifying steps that bind none keep the cut. *)
-fun unsafe_rung derive fast cs (input as (node, _)) =
-  if not fast then
+   A unifying step that binds an unknown of the goal commits the search
+   to that value, and a safe rule can bind the wrong one: [rtrancl_refl]
+   closes [RTC R ?y b] by [?y := b] where only an edge [R a b] gives the
+   [?y = a] a sibling needs, and Isabelle's fast fails there.  A
+   depth-first search draws a step's alternatives one at a time, so it
+   reaches past such a binding at the cost of the failure that sends it
+   back: there, once a unifying step has bound one, the unsafe steps
+   follow the unifying ones.  A search that draws every alternative of
+   the node it expands would pay for them at every binding, and keeps
+   the cut. *)
+datatype unsafe_order = Appended | Cut | CutUnlessBound
+
+fun unsafe_rung derive order cs (input as (node, _)) =
+  if order = Appended then
     guesses_last (undetermined_metas node)
       (append_results (inst_cascade derive cs) (unsafe_cascade cs) input)
   else
@@ -2641,32 +2646,35 @@ fun unsafe_rung derive fast cs (input as (node, _)) =
                        then bound := true
                        else ();
                        direct)
+                    val unifying =
+                      seq.cons first (guesses_last_after metas deferred rest)
                   in
-                    lazy_append
-                      (seq.map note
-                         (seq.cons first
-                            (guesses_last_after metas deferred rest)))
-                      (fn () =>
-                         if !bound then
-                           guesses_last metas (unsafe_cascade cs input)
-                         else seq.empty)
+                    if order = Cut then unifying
+                    else
+                      lazy_append (seq.map note unifying)
+                        (fn () =>
+                           if !bound then
+                             guesses_last metas (unsafe_cascade cs input)
+                           else seq.empty)
                   end)
     end
 
-fun general_step_in derive ctxt fast cs (input as (node, _)) =
+fun general_step_in derive ctxt order cs (input as (node, _)) =
   case safe_saturate_all_in ctxt cs node of
       SOME result => seq.result result
     | NONE =>
         wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
           (fn cs => fn input =>
-             lazy_append (unsafe_rung derive fast cs input)
+             lazy_append (unsafe_rung derive order cs input)
                (fn () => closing_results cs input))
           cs input
 
-fun step_in_with derive ctxt cs = general_step_in derive ctxt true cs
+fun step_in_with derive ctxt cs = general_step_in derive ctxt Cut cs
 fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs
+fun fast_step_in ctxt cs =
+  general_step_in listUtil.no_checkpoint ctxt CutUnlessBound cs
 fun slow_step_in ctxt cs =
-  general_step_in listUtil.no_checkpoint ctxt false cs
+  general_step_in listUtil.no_checkpoint ctxt Appended cs
 
 (* The children an inference leaves are solved one at a time, and the
    one taken first is the first whose conclusion does not stand on an

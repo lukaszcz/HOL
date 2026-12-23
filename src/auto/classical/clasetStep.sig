@@ -38,6 +38,10 @@ sig
      its safe0 lookup derives afresh, so a budget can meter it. *)
   val step_in_with :
     (unit -> unit) -> Context.t -> clasetLib.claset -> step
+  (* [fast_step_in] is [step_in] for a depth-first search: past a
+     unifying step that binds an unknown of the goal, the unsafe steps
+     remain alternatives. *)
+  val fast_step_in : Context.t -> clasetLib.claset -> step
   val slow_step_in : Context.t -> clasetLib.claset -> step
 
   (* Fold each transition of a complete safe fixed point in replay order,
