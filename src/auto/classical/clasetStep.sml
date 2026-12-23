@@ -2180,21 +2180,28 @@ fun goal_driven results (node, pos) =
       end)
 
 (* Only safe0 carries the lazy constructor pairs, so only its lookup
-   takes [derive]. *)
-fun inst0_cascade derive cs input =
+   takes [derive].  [rules] is applied to what the safe rules' steps
+   offer, and not to the closings by an assumption or a contradiction. *)
+fun inst0_cascade_marking rules derive cs input =
   append_many
     [goal_driven unifying_assumption_results,
      goal_driven unifying_contradiction_results,
+     rules o
      rule_results_with derive no_note clasetUnify.Unify cs false
        (clasetLib.safe0_part cs) all_tags]
     input
+
+fun inst0_cascade derive = inst0_cascade_marking Lib.I derive
 
 fun instp_cascade cs =
   rule_results no_note clasetUnify.Unify cs false
     (clasetLib.safep_part cs) all_tags
 
-fun inst_cascade derive cs input =
-  append_results (inst0_cascade derive cs) (instp_cascade cs) input
+fun inst_cascade_marking rules derive cs input =
+  append_results (inst0_cascade_marking rules derive cs)
+    (rules o instp_cascade cs) input
+
+fun inst_cascade derive = inst_cascade_marking Lib.I derive
 
 fun unsafe_candidates cs =
   rule_candidates listUtil.no_checkpoint clasetUnify.Unify
@@ -2590,16 +2597,18 @@ fun lazy_append left right =
    exception, the unsafe steps that guess nothing are offered first, then
    the unifying steps' guesses, then the unsafe steps' guesses.
 
-   A unifying step that binds an unknown of the goal commits the search
-   to that value, and a safe rule can bind the wrong one: [rtrancl_refl]
-   closes [RTC R ?y b] by [?y := b] where only an edge [R a b] gives the
-   [?y = a] a sibling needs, and Isabelle's fast fails there.  A
-   depth-first search draws a step's alternatives one at a time, so it
-   reaches past such a binding at the cost of the failure that sends it
-   back: there, once a unifying step has bound one, the unsafe steps
-   follow the unifying ones.  A search that draws every alternative of
-   the node it expands would pay for them at every binding, and keeps
-   the cut. *)
+   A safe rule's unifying step that binds an unknown of the goal commits
+   the search to that value, and it can bind the wrong one:
+   [rtrancl_refl] closes [RTC R ?y b] by [?y := b] where only an edge
+   [R a b] gives the [?y = a] a sibling needs, and Isabelle's fast fails
+   there.  A depth-first search draws a step's alternatives one at a
+   time, so it reaches past such a binding at the cost of the failure
+   that sends it back: there, once a safe rule's step has bound one, the
+   unsafe steps follow the unifying ones.  A closing by an assumption or
+   a contradiction stays a cut: an unsafe rule that concludes the premise
+   it closed would follow it into that premise again, without end.  A
+   search that draws every alternative of the node it expands would pay
+   for the unsafe steps at every binding, and keeps the cut. *)
 datatype unsafe_order = Appended | Cut | CutUnlessBound
 
 fun unsafe_rung derive order cs (input as (node, _)) =
@@ -2615,45 +2624,51 @@ fun unsafe_rung derive order cs (input as (node, _)) =
       else
         seq.delay
           (fn () =>
-            case first_guess_free metas [] (inst_cascade derive cs input) of
-                (NONE, []) => guesses_last metas (unsafe_cascade cs input)
-              | (NONE, deferred) =>
-                  let
-                    (* The two passes use the same unsafe rule order.
-                       Share lookup while keeping attempts independent. *)
-                    val tagged = Portable.HOLSusp.delay
-                      (fn () => unsafe_candidates cs input)
-                    fun unsafe () =
-                      unsafe_applications cs
-                        (fn () => Portable.HOLSusp.force tagged) input
-                  in
-                    lazy_append (guess_free metas (unsafe ()))
-                      (fn () =>
-                        lazy_append (seq.fromList (List.rev deferred))
-                          (fn () => guessing metas (unsafe ())))
-                  end
-              | (SOME (first, rest), deferred) =>
-                  let
-                    val bound = ref false
-                    fun binds direct meta =
-                      Option.isSome
-                        (clasetMeta.term_residue (direct_store direct) meta)
-                    fun note direct =
-                      (if not (!bound) andalso List.exists (binds direct) metas
-                       then bound := true
-                       else ();
-                       direct)
-                    val unifying =
-                      seq.cons first (guesses_last_after metas deferred rest)
-                  in
-                    if order = Cut then unifying
-                    else
-                      lazy_append (seq.map note unifying)
+            let
+              val bound = ref false
+              fun binds direct meta =
+                Option.isSome
+                  (clasetMeta.term_residue (direct_store direct) meta)
+              fun note direct =
+                (if not (!bound) andalso List.exists (binds direct) metas
+                 then bound := true
+                 else ();
+                 direct)
+              val unifying_steps =
+                if order = Cut then inst_cascade derive cs
+                else inst_cascade_marking (seq.map note) derive cs
+            in
+              case first_guess_free metas [] (unifying_steps input) of
+                  (NONE, []) => guesses_last metas (unsafe_cascade cs input)
+                | (NONE, deferred) =>
+                    let
+                      (* The two passes use the same unsafe rule order.
+                         Share lookup while keeping attempts independent. *)
+                      val tagged = Portable.HOLSusp.delay
+                        (fn () => unsafe_candidates cs input)
+                      fun unsafe () =
+                        unsafe_applications cs
+                          (fn () => Portable.HOLSusp.force tagged) input
+                    in
+                      lazy_append (guess_free metas (unsafe ()))
                         (fn () =>
-                           if !bound then
-                             guesses_last metas (unsafe_cascade cs input)
-                           else seq.empty)
-                  end)
+                          lazy_append (seq.fromList (List.rev deferred))
+                            (fn () => guessing metas (unsafe ())))
+                    end
+                | (SOME (first, rest), deferred) =>
+                    let
+                      val unifying =
+                        seq.cons first (guesses_last_after metas deferred rest)
+                    in
+                      if order = Cut then unifying
+                      else
+                        lazy_append unifying
+                          (fn () =>
+                             if !bound then
+                               guesses_last metas (unsafe_cascade cs input)
+                             else seq.empty)
+                    end
+            end)
     end
 
 fun general_step_in derive ctxt order cs (input as (node, _)) =

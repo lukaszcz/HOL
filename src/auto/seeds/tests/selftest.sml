@@ -2624,6 +2624,31 @@ val _ =
            [classicalLib.FAST_TAC [], clasimpLib.FASTFORCE_TAC []]
        end)
 
+(* Not corpus entries.  The rule's premise [a IN ?P] closes against the
+   assumption [a IN P], binding [?P], and the sibling [P SUBSET R] then
+   fails.  The unsafe steps do not follow an assumption's binding, so the
+   rule is not applied to that premise again, and again: the calls fail.
+   Isabelle2025-2's fast and fastforce run past 10 seconds on the first
+   goal; on the second its fast fails at once. *)
+val _ =
+  check
+    ("FAST and FASTFORCE fail where a rule would recur on its premise",
+     fn () =>
+       let
+         val subset =
+           Tactical.prove
+             (``!y:num. y IN P /\ P SUBSET Q ==> y IN Q``,
+              bossLib.metis_tac [pred_setTheory.SUBSET_DEF])
+         val goals =
+           [([], ``P SUBSET Q ==> a IN P ==> (a:num) IN R``),
+            ([], ``P SUBSET Q ==> a IN P ==> (R:num -> bool) a``)]
+       in
+         List.all
+           (fn tactic => List.all (terminates_within 10 tactic) goals)
+           [classicalLib.FAST_TAC [clasetLib.Intro subset],
+            clasimpLib.FASTFORCE_TAC [subset]]
+       end)
+
 (* src/HOL/Set.thy:896,907 @ f7e02b7e.  Not corpus entries.  A goal that
    states the existential a membership in a mapped list gives closes
    against MEM_MAP_CASES_AUTO's destruction in the safe steps alone;
