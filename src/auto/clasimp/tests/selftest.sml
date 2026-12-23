@@ -2249,6 +2249,30 @@ val _ =
            (simplified [markerLib.ExclSF "PREDICATE_MEMBERSHIP"])
        end)
 
+(* A supplied rule stating a membership in a predicate rewrites the
+   membership before the simplifier reads it, as it did before the goal
+   was read up front. *)
+val _ =
+  check
+    ("a supplied rule meets a predicate's membership before its reading",
+     fn () =>
+       let
+         val rule = ASSUME ``!x:'a. x IN P <=> R x``
+         fun proved goal =
+           case clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [rule]
+                  ([], goal) (Context.snapshot ()) of
+               ([], validation) =>
+                 let val theorem = validation []
+                 in
+                   aconv (concl theorem) goal andalso
+                   List.all (aconv (concl rule)) (hyp theorem)
+                 end
+             | _ => false
+       in
+         proved ``(a:'a) IN P ==> P b ==> R a`` andalso
+         proved ``P (b:'a) ==> ((a:'a) IN P <=> R a)``
+       end)
+
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
 

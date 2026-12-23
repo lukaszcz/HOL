@@ -1488,13 +1488,15 @@ in
 end
 
 (* The goal's predicates are the variables it applies.  Where the
-   simplifier reads them ([reads]), the memberships in them that the
-   goal's skeleton -- its connectives and quantifiers -- holds are read
-   before it is simplified.  The simplifier descends the skeleton and
-   would read them there, but a conclusion it changes sends the global
-   simplification back over every assumption, which the reading cannot
-   have changed.  A membership below any other constant is left to the
-   simplifier, whose congruences can keep it as it is. *)
+   simplifier reads them ([reading] is [SOME rules]), the memberships in
+   them that the goal's skeleton -- its connectives and quantifiers --
+   holds are read before it is simplified, but for those a left-hand side
+   among [rules ()] matches (see [membership_rules]).  The simplifier
+   descends the skeleton and would read them there, but a conclusion it
+   changes sends the global simplification back over every assumption,
+   which the reading cannot have changed.  A membership below any other
+   constant is left to the simplifier, whose congruences can keep it as
+   it is. *)
 local
   fun applied_in bound term applied =
     case Term.dest_term term of
@@ -1515,53 +1517,62 @@ local
   fun is_quantifier term =
     boolSyntax.is_forall term orelse boolSyntax.is_exists term orelse
     boolSyntax.is_exists1 term
-  fun skeleton_sets term sets =
-    if boolSyntax.is_neg term then skeleton_sets (rand term) sets
+  fun skeleton_holds leaf term =
+    if boolSyntax.is_neg term then skeleton_holds leaf (rand term)
     else if is_connective term then
-      skeleton_sets (rand term) (skeleton_sets (rand (rator term)) sets)
+      skeleton_holds leaf (rand (rator term)) orelse
+      skeleton_holds leaf (rand term)
     else if is_quantifier term then
-      skeleton_sets (#2 (dest_abs (rand term))) sets
-    else
-      case membership_set term of
-          SOME set => set :: sets
-        | NONE => sets
+      skeleton_holds leaf (#2 (dest_abs (rand term)))
+    else leaf term
+  fun readable predicates rules term =
+    case membership_set term of
+        SOME set =>
+          boolSyntax.tmem set predicates andalso
+          not (List.exists
+                 (fn (pattern, fixed) =>
+                    Lib.can (Term.match_terml [] fixed pattern) term)
+                 rules)
+      | NONE => false
   fun skeleton conv term =
     (if boolSyntax.is_neg term then Conv.RAND_CONV (skeleton conv)
      else if is_connective term then Conv.BINOP_CONV (skeleton conv)
      else if is_quantifier term then Conv.BINDER_CONV (skeleton conv)
      else conv) term
-  fun read predicates =
+  fun read predicates rules =
     Conv.QCONV
       (skeleton
          (fn term =>
-            case predicate_reading predicates term of
-                SOME theorem => theorem
-              | NONE => raise Conv.UNCHANGED))
+            if readable predicates rules term then
+              valOf (predicate_reading predicates term)
+            else raise Conv.UNCHANGED))
 in
-  fun with_goal_predicates reads (tactic : tactic)
+  fun with_goal_predicates reading (tactic : tactic)
         (goal as (assumptions, conclusion)) ctxt =
     let
       val applied =
         List.foldl (fn (term, applied) => applied_in [] term applied)
           Term.empty_tmset (conclusion :: assumptions)
       val predicates = HOLset.listItems applied
-      fun read_through term =
-        List.exists (fn set => HOLset.member (applied, set))
-          (skeleton_sets term [])
-      val reading = reads andalso not (HOLset.isEmpty applied)
+      val (reads, rules) =
+        case reading of
+            NONE => (false, [])
+          | SOME rules =>
+              if null predicates then (false, []) else (true, rules ())
+      val read_through = skeleton_holds (readable predicates rules)
       val assumptions_read =
-        if reading then List.filter read_through assumptions else []
+        if reads then List.filter read_through assumptions else []
       val read_goal =
         Tactical.THEN
           (if not (null assumptions_read) then
              Tactic.RULE_ASSUM_TAC
                (fn theorem =>
                   if boolSyntax.tmem (concl theorem) assumptions_read then
-                    Conv.CONV_RULE (read predicates) theorem
+                    Conv.CONV_RULE (read predicates rules) theorem
                   else theorem)
            else Tactical.ALL_TAC,
-           if reading andalso read_through conclusion then
-             Tactic.CONV_TAC (read predicates)
+           if reads andalso read_through conclusion then
+             Tactic.CONV_TAC (read predicates rules)
            else Tactical.ALL_TAC)
       val outer = ThreadLocal.get goal_predicate_cell
     in
@@ -1868,6 +1879,52 @@ fun memoized_source_fold (step : thm * 'a -> 'a) initial
             else summarize sources
         | [] => summarize sources
   end
+
+(* The memberships in a variable set that a rule's left-hand side
+   states, each with the variables the rule's hypotheses fix.  The
+   simplifier rewrites a membership such a side matches before it reads
+   it, so the up-front reading leaves those memberships to it
+   ([with_goal_predicates]). *)
+fun membership_rules (theorem, found) =
+  let
+    val fixed = Thm.hyp_frees theorem
+    fun stated term found =
+      let
+        val body =
+          #2 (boolSyntax.strip_imp_only (#2 (boolSyntax.strip_forall term)))
+      in
+        if boolSyntax.is_conj body then
+          stated (rand body) (stated (rand (rator body)) found)
+        else
+          let
+            val left =
+              if boolSyntax.is_eq body then boolSyntax.lhs body
+              else if boolSyntax.is_neg body then rand body
+              else body
+          in
+            if Option.isSome (membership_set left) then
+              (left, fixed) :: found
+            else found
+          end
+      end
+  in
+    stated (concl theorem) found
+  end
+
+val membership_rules_of_sources : (simpLib.thname option * thm) list ->
+                                  (term * term HOLset.set) list =
+  memoized_source_fold membership_rules []
+
+(* What a simplification with [ss] and its supplied [rules] leaves the
+   up-front reading ([with_goal_predicates]), found when a goal has
+   predicates. *)
+fun predicate_reading_of ss rules =
+  if reads_predicates ss then
+    SOME (fn () =>
+      List.foldl membership_rules
+        (membership_rules_of_sources (#1 (simpLib.rewrite_sources ss [])))
+        (rules ()))
+  else NONE
 
 val positions_of_sources : (simpLib.thname option * thm) list ->
                            abstraction_position HOLset.set =
@@ -5171,8 +5228,11 @@ fun bound_global_simp config safe viewed
   let
     val (required,controls) = List.partition is_requirement (#controls data)
     val ss = bound_simplification_simpset viewed state
+    fun supplied () =
+      map #1 (simpLib.rewrite_bundle_rules (#bundle data)) @
+      map #theorem (#witnessed data)
     val step = with_goal_predicates
-      (reads_predicates ss)
+      (predicate_reading_of ss supplied)
       (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
          policy {safe=safe} config (remembering_simpset ss)
          (#bundle data) (controls @ extras))
@@ -5237,18 +5297,19 @@ fun cascade_safe_simp_bound viewed state =
 
 fun cascade_safe_simp ss arguments =
   let
-    val reads =
-      reads_predicates ss andalso
-      not (List.exists
-             (fn theorem =>
-                case markerLib.dest_directive theorem of
-                    SOME (markerLib.DExclSF name) =>
-                      name = predicate_membership_name
-                  | _ => false)
-             arguments)
+    val excluded =
+      List.exists
+        (fn theorem =>
+           case markerLib.dest_directive theorem of
+               SOME (markerLib.DExclSF name) =>
+                 name = predicate_membership_name
+             | _ => false)
+        arguments
+    val reading =
+      if excluded then NONE else predicate_reading_of ss (K arguments)
   in
     fn policy =>
-      with_goal_predicates reads
+      with_goal_predicates reading
         (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
            policy {safe = true} cascade_simp_config (remembering_simpset ss)
            arguments)
