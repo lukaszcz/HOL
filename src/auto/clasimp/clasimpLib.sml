@@ -1111,17 +1111,22 @@ val permuted_equivalence_ss =
                    mk_var ("permuted_right", Type.bool))),
         conv = K (K permuted_equivalence_conv)})
 
-(* [remove_ssfrags] signals an absent fragment by raising UNCHANGED.
-   Reporting that is what keeps the replacement honest: a caught
-   exception here would leave the strong congruence in place under a
-   name that says otherwise. *)
-fun weaken_cond_congruence ss =
-  simpLib.++
-    (simpLib.remove_ssfrags ["CONG"] ss
-       handle Conv.UNCHANGED =>
-         raise ERR "weaken_cond_congruence"
-           "the simpset carries no CONG fragment to replace",
-     weak_cong_ss)
+(* The core replaces two fragments of srw_ss: [CONG] by [weak_cong_ss]
+   and [list EQ] by [list_equation_ss], each for the reason given where
+   the replacement goes in.  Taking a fragment out rebuilds the simpset
+   from its history, which prepares again every fragment srw_ss holds
+   unprepared, so both go in one rebuild; and both are excluded, so that
+   a fragment of either name added later stays out as well.  An absent
+   [CONG] is reported: going on would leave a strong congruence in place
+   under a name that says otherwise. *)
+fun exclude_replaced_fragments ss =
+  if Lib.mem "CONG" (simpLib.ssfrag_names_of ss) then
+    simpLib.exclude_ssfrags ["CONG", "list EQ"] ss
+  else
+    raise ERR "exclude_replaced_fragments"
+      "the simpset carries no CONG fragment to replace"
+
+fun weaken_cond_congruence ss = simpLib.++ (ss, weak_cong_ss)
 
 val cond_depth = 40
 
@@ -1717,6 +1722,7 @@ end
    either way. *)
 fun clasimp_core_before_order ss =
   ss
+  |> exclude_replaced_fragments
   |> weaken_cond_congruence
   |> simpLib.set_cond_depth cond_depth
   |> (fn ss' => simpLib.++ (ss', simpLib.split_ss))
@@ -1761,10 +1767,10 @@ fun clasimp_core_before_order ss =
      leaves an append with the nesting it was written with, which for a
      translated goal is the source's.  The cons clause of APPEND is simp
      on both sides and keeps a leading cons at the front.  The equation
-     procedure the exclusion drops comes back respelled: cancelling is
-     wanted, its normal form is not. *)
+     procedure the exclusion drops (see [exclude_replaced_fragments])
+     comes back respelled: cancelling is wanted, its normal form is
+     not. *)
   |> simpLib.remove_simps ["APPEND_ASSOC"]
-  |> simpLib.exclude_ssfrags ["list EQ"]
   |> (fn ss' => simpLib.++ (ss', list_equation_ss))
   (* The same mismatch in the premises.  src/HOL/HOL.thy declares
      [disj_not1] -- [~P \/ Q <=> (P ==> Q)] -- simp, so a negated
