@@ -791,35 +791,46 @@ struct
      [unfold] gives the pair with the membership unfolded. *)
   datatype meeting = Positional | Crossed | Unfolded
 
+  (* [meet] also gives the set weak normal, and [meetingWithSet] which
+     side's set it is, for a caller that reads the set next and has
+     assigned nothing in between. *)
+  datatype set_side = NoSet | LeftSet of term | RightSet of term
+
   fun meet (membership, set, other, other_membership) =
     let
       val set = wkNorm set
       val set_head = head_of set
       val other_head = head_of other
     in
-      if same_rigid_head (set_head, other_head) then
-        case set of
-            _ $ _ => Crossed
-          | _ =>
-              if free_of_unknowns membership andalso free_of_unknowns other
-              then Crossed
-              else Positional
-      else if other_membership orelse
-              (rigid set_head andalso rigid other_head)
-      then Positional
-      else Unfolded
+      (if same_rigid_head (set_head, other_head) then
+         case set of
+             _ $ _ => Crossed
+           | _ =>
+               if free_of_unknowns membership andalso free_of_unknowns other
+               then Crossed
+               else Positional
+       else if other_membership orelse
+               (rigid set_head andalso rigid other_head)
+       then Positional
+       else Unfolded,
+       set)
     end
 
   fun meeting_right (left, right as (head $ _) $ set) =
-        if membership head then meet (right, set, left, false)
-        else Positional
-    | meeting_right _ = Positional
-
-  fun meeting (terms as (left as (head $ _) $ set, right)) =
         if membership head then
-          meet (left, set, right, is_membership right)
+          let val (meeting, set) = meet (right, set, left, false)
+          in (meeting, RightSet set) end
+        else (Positional, NoSet)
+    | meeting_right _ = (Positional, NoSet)
+
+  fun meetingWithSet (terms as (left as (head $ _) $ set, right)) =
+        if membership head then
+          let val (meeting, set) = meet (left, set, right, is_membership right)
+          in (meeting, LeftSet set) end
         else meeting_right terms
-    | meeting terms = meeting_right terms
+    | meetingWithSet terms = meeting_right terms
+
+  fun meeting terms = #1 (meetingWithSet terms)
 
   (* A membership unfolded.  A rule's template leaves out the type of an
      unknown that heads none of its applications ([blastRule]'s
@@ -864,7 +875,12 @@ struct
      whose set has a variable head to anything else, so it might meet an
      atom or an abstraction there too; at the root nothing is assigned
      first.  Only rigid structure the two do not share is a no. *)
-  fun mightUnifyWith (poll, weak, same) =
+  (* [settled] says that [weak] is [wkNorm], which leaves a weak normal
+     term as it is, the function part of a weak normal application
+     included; and since nothing is assigned here, a set [meet] read
+     stays as it read it.  The measured reading polls in [weak], at
+     every term. *)
+  fun mightUnifyWith (poll, weak, same, settled) =
     let
       fun flexible term = is_Var (head_of term)
       fun flexible_set term =
@@ -873,27 +889,35 @@ struct
           | NONE => false
       fun might nested (t, u) =
         Portable.pointer_eq (t, u) orelse
-        let
-          val _ = poll ()
-          val (nt, nu) = (weak t, weak u)
-        in
+        (poll (); compare nested (weak t, weak u))
+      and read nested (t, u) (nt, nu) =
+        Portable.pointer_eq (t, u) orelse (poll (); compare nested (nt, nu))
+      and functions (f, g) =
+        if settled then read true (f, g) (f, g) else might true (f, g)
+      and arguments (t, u) side =
+        if settled then
+          case side of
+              LeftSet set => read true (t, u) (set, weak u)
+            | RightSet set => read true (t, u) (weak t, set)
+            | NoSet => might true (t, u)
+        else might true (t, u)
+      and compare nested (nt, nu) =
           flexible nt orelse flexible nu orelse
           (case (nt, nu) of
                (Const (a, ats), Const (b, bts)) =>
                  a = b andalso mights (ats, bts)
              | (Abs (_, t'), Abs (_, u')) => might true (t', u')
              | (f $ t', g $ u') =>
-                 (case meeting (nt, nu) of
-                      Positional =>
-                        might true (f, g) andalso might true (t', u')
-                    | Crossed =>
-                        (might true (f, g) andalso might true (t', u'))
+                 (case meetingWithSet (nt, nu) of
+                      (Positional, side) =>
+                        functions (f, g) andalso arguments (t', u') side
+                    | (Crossed, side) =>
+                        (functions (f, g) andalso arguments (t', u') side)
                         orelse might nested (unfold (nt, nu))
-                    | Unfolded => true)
+                    | (Unfolded, _) => true)
              | _ =>
                  same (nt, nu) orelse
                  nested andalso (flexible_set nt orelse flexible_set nu))
-        end
       (* Spelled out, not [ListPair.allEq (might true)], which would build
          a closure at every constant the two share. *)
       and mights (t :: ts, u :: us) =
@@ -904,10 +928,11 @@ struct
       might false
     end
 
-  val mightUnify = mightUnifyWith (fn () => (), wkNorm, aconv)
+  val mightUnify = mightUnifyWith (fn () => (), wkNorm, aconv, true)
   fun mightUnifyMeasured checkpoint =
     mightUnifyWith
-      (checkpoint, wkNormMeasured checkpoint, aconvMeasured checkpoint)
+      (checkpoint, wkNormMeasured checkpoint, aconvMeasured checkpoint,
+       false)
 
   fun noHook () = ()
 
@@ -1000,10 +1025,12 @@ struct
          no bindings, even if weak normalization would expose a redex.
          [head] says the heads of two applications that met: only there
          can an assignment's types differ (see blastRule.can_head),
-         so only there are they compared. *)
+         so only there are they compared.  Those are the function parts
+         of two weak normal applications, met before anything is
+         assigned, and [wkNorm] would leave them as they are. *)
       and unifyAt (head, t, u) =
         Portable.pointer_eq (t, u) orelse
-        (case (wkNorm t, wkNorm u) of
+        (case if head then (t, u) else (wkNorm t, wkNorm u) of
              (nt as Var _, nu) => update (nt, nu, head)
            | (nu, nt as Var _) => update (nt, nu, head)
            | (Const (a, ats), Const (b, bts)) =>
