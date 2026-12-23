@@ -2379,6 +2379,68 @@ val _ =
                ``?x. (f:'a -> 'b) a = f x /\ MEM x m``))
      end)
 
+(* The witness search matches the existential's witnesses only: once a
+   context theorem names one by a variable of the context, a later
+   condition does not instantiate that variable.  Here the first
+   theorem, [Rcw n0 n0], names [x0] and [x1] both by [n0], [Qcw x1] then
+   meets no [Qcw n0], and [Rcw n0 n1] names the witnesses instead, in
+   CLARSIMP's step and in the subgoaler alike. *)
+local
+  val _ = new_constant ("Rcw", ``:num -> num -> bool``)
+  val _ = new_constant ("Qcw", ``:num -> bool``)
+  val fcw_def =
+    new_definition
+      ("fcw_def", ``fcw x = if ?y. Rcw x y /\ Qcw y then 0 else 1``)
+  val rule =
+    Tactical.prove
+      (``!x y. Rcw x y /\ Qcw y ==> (fcw x = 0)``,
+       Tactical.THEN (bossLib.rw [fcw_def], bossLib.METIS_TAC []))
+in
+val _ =
+  check
+    ("the witness search does not instantiate the context's variables",
+     fn () =>
+       closes (clasimpLib.CLARSIMP_TAC [])
+         ([``Rcw n0 n0``, ``Rcw n0 n1``, ``Qcw n1``],
+          ``?x0 x1. Rcw x0 x1 /\ Qcw x1``) andalso
+       closes
+         (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [rule])
+         ([``Rcw a n0``, ``Rcw a n1``, ``Qcw n1``], ``fcw a = 0``))
+end
+
+(* CLARSIMP's witness step adds to what CLARSIMP leaves, and one that
+   finds no witness leaves it: a chain of conditions, each met by many
+   assumptions, whose last none meets, is left as it was simplified
+   rather than searched until the budget is spent. *)
+val _ =
+  check
+    ("clarsimp leaves an existential no assumption chain names",
+     fn () =>
+     let
+       fun numeral i = numSyntax.term_of_int i
+       fun witness i = mk_var ("x" ^ Int.toString i, numSyntax.num)
+       val edge = mk_var ("Rn", ``:num -> num -> bool``)
+       val last = mk_var ("Qn", ``:num -> bool``)
+       val (k, n) = (4, 5)
+       val edges =
+         List.concat
+           (List.tabulate (k, fn i =>
+              List.tabulate (k, fn j =>
+                list_mk_comb (edge, [numeral i, numeral j]))))
+       val body =
+         boolSyntax.list_mk_conj
+           (List.tabulate (n - 1, fn i =>
+              list_mk_comb (edge, [witness i, witness (i + 1)])) @
+            [mk_comb (last, witness (n - 1))])
+       val goal =
+         (edges @ [mk_comb (last, numeral 99), ``(Pz:bool) \/ Pz``],
+          boolSyntax.list_mk_exists (List.tabulate (n, witness), body))
+     in
+       case outcome (clasimpLib.CLARSIMP_TAC []) goal of
+           Leaves [_] => true
+         | _ => false
+     end)
+
 (* A rule's statement read at a set the rule instantiates meets only
    the goal's predicates, where the goal reads its memberships: it is
    no reading of every set.  IN_GSPEC_IFF does not read [1 IN ovr_s] as

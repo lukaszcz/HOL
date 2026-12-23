@@ -116,8 +116,31 @@ fun contextual_witness charge =
        they determine one another in Isabelle's unifier too. *)
     fun witnesses assumptions fixed fixed_types conditions deferring finish =
       let
-        fun search [] instance deferred = finish instance (rev deferred)
-          | search (condition :: rest) instance deferred =
+        (* Whether a search from here can succeed depends on the instance
+           only through the conditions still to match and the deferred
+           ones: [finish] reads no other.  A state that failed once
+           fails again, so the search does not revisit it.  This keeps
+           a chain of conditions, each meeting many context theorems,
+           from searching every combination of them. *)
+        val failed = ref (HOLset.empty
+          (Lib.pair_compare
+             (Lib.list_compare Term.compare,
+              Lib.list_compare Term.compare)))
+        fun search remaining instance deferred =
+          let
+            val state =
+              (map (Term.subst instance) remaining,
+               deferred @ map (Term.subst instance) deferred)
+          in
+            if HOLset.member (!failed, state) then NONE
+            else
+              case search_from remaining instance deferred of
+                  NONE => (failed := HOLset.add (!failed, state); NONE)
+                | found => found
+          end
+        and search_from [] instance deferred =
+              finish instance (rev deferred)
+          | search_from (condition :: rest) instance deferred =
               let
                 val _ = charge searchBudget.Normalization
                 val pattern = Term.subst instance condition
@@ -174,9 +197,16 @@ fun contextual_witness charge =
           if null vars then
             raise ERR "witness_proof" "no contextual witness"
           else ()
+        (* Only the witnesses are matched.  A variable of the context
+           is as fixed as one of the existential: a context theorem
+           that names a witness by it does not let a later condition
+           instantiate it. *)
         val fixed =
           HOLset.difference
-            (Term.FVL [pulled] Term.empty_tmset,
+            (Term.FVL
+               (pulled :: map Thm.concl context_thms @
+                List.concat (map Thm.hyp context_thms))
+               Term.empty_tmset,
              HOLset.fromList Term.compare vars)
         val fixed_types = Term.type_vars_in_term pulled
         (* A conjunction is matched whole and by its conjuncts.  This
@@ -227,6 +257,21 @@ fun contextual_witness charge =
           end
         fun attempt deferring finish conditions =
           witnesses assumptions fixed fixed_types conditions deferring finish
+        (* Different matches can leave the same condition to prove. *)
+        fun simplified_once simplify =
+          let
+            val results = ref Termtab.empty
+          in
+            fn condition =>
+              case Termtab.lookup (!results) condition of
+                  SOME result => result
+                | NONE =>
+                    let val result = simplify condition
+                    in
+                      results := Termtab.update (condition, result) (!results);
+                      result
+                    end
+          end
         (* Prefer one context theorem for the whole condition.
            Otherwise reconstruct its conjuncts from their own
            supporting theorems, and then from what simplification
@@ -239,7 +284,8 @@ fun contextual_witness charge =
                      NONE =>
                        (case prove of
                             SOME simplify =>
-                              attempt true (proved simplify) conjuncts_of_body
+                              attempt true (proved (simplified_once simplify))
+                                conjuncts_of_body
                           | NONE => NONE)
                    | found => found)
             | found => found
@@ -7292,10 +7338,68 @@ val CS_BESTSIMP_TAC =
    clarsimp leaves such a goal for an unsafe [exI]:
    [MEM y (MAP f l) ==> ?x. y = f x /\ MEM x l], once [set_map] reads
    the hypothesis, is [MEM a l |- ?x. f a = f x /\ MEM x l].  A step
-   that closes the goal or fails loses nothing, so it is a safe one. *)
-fun close_by_assumption_witness charge (simplify : tactic)
-      (assumptions, conclusion) ctxt =
+   that closes the goal or fails loses nothing, so it is a safe one.
+
+   The step is an addition to what CLARSIMP leaves, and one that finds
+   no witness leaves it as it was.  So it costs nothing where no
+   assumption can name a witness: a conclusion with no existential, or
+   one none of whose atoms has the head of an assumption's atom (a
+   condition [x IN P] has the head of [P a], see [contextual_witness]),
+   is not searched.  And the search has the private allowance a view
+   has (RESOURCE_BUDGETS.md): every unit is charged to the invocation,
+   but a search whose units, the simplification of its conditions
+   included, pass the allowance finds no witness, and the invocation's
+   budget is the caller's again. *)
+local
+  fun atom_heads (term, heads) =
+    case Lib.total boolSyntax.dest_conj term of
+        SOME (left, right) => atom_heads (right, atom_heads (left, heads))
+      | NONE =>
+          let val head = #1 (boolSyntax.strip_comb term)
+          in
+            if is_var head andalso is_comb term then
+              head :: pred_setSyntax.in_tm :: heads
+            else head :: heads
+          end
+  fun same_head head other =
+    if is_const head then is_const other andalso same_const head other
+    else aconv head other
+in
+  fun may_name_a_witness (assumptions, conclusion) =
+    has_witness_quantifier conclusion andalso
+    let
+      val heads = List.foldl atom_heads [] assumptions
+      val free = Term.FVL [conclusion] Term.empty_tmset
+      fun candidate term =
+        (is_const term orelse
+         (is_var term andalso HOLset.member (free, term))) andalso
+        List.exists (same_head term) heads
+      (* A witness applied as a predicate matches any atom. *)
+      fun witness_applied term =
+        is_comb term andalso
+        let val head = #1 (boolSyntax.strip_comb term)
+        in is_var head andalso not (HOLset.member (free, head)) end
+    in
+      Lib.can (HolKernel.find_term
+                 (fn term => candidate term orelse witness_applied term))
+        conclusion
+    end
+end
+
+fun close_by_assumption_witness budget (simplify : tactic)
+      (goal as (assumptions, conclusion)) ctxt =
   let
+    fun no_witness () =
+      raise ERR "close_by_assumption_witness"
+        "the assumptions name no witness"
+    val _ = if may_name_a_witness goal then () else no_witness ()
+    val start = #normalization (searchBudget.usage budget)
+    exception Spent
+    fun charge kind =
+      if #normalization (searchBudget.usage budget) - start >
+         view_allowance_steps
+      then raise Spent
+      else searchBudget.charge budget kind
     fun prove condition =
       case simplify (assumptions, condition) ctxt of
           ([], validation) => SOME (validation [])
@@ -7305,9 +7409,7 @@ fun close_by_assumption_witness charge (simplify : tactic)
     case contextual_witness charge (SOME prove)
            (map Thm.ASSUME assumptions) conclusion of
         SOME theorem => ([], fn _ => theorem)
-      | NONE =>
-          raise ERR "close_by_assumption_witness"
-            "the assumptions name no witness"
+      | NONE => no_witness ()
   end
 
 fun clarsimp_driver budget
@@ -7316,9 +7418,7 @@ fun clarsimp_driver budget
     val clarify =
       NTactical.DETERM
         (classicalLib.CS_CLARIFY_TAC (add_safe_simp cs))
-    val close =
-      close_by_assumption_witness (searchBudget.charge budget)
-        safe_simplify
+    val close = close_by_assumption_witness budget safe_simplify
     val script =
       Tactical.THEN
         (Tactical.THEN
