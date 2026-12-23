@@ -154,15 +154,25 @@ QED
    and TC, the same declarations (print_claset at Main lists all
    three).  relation states the three and declares them to no claset,
    so a closure literal has no step in the tableau leg, which reads no
-   simpset.  RTC_REFL is unsafe here (2026-12-22): as a safe rule it
-   closes the flexible premise RRANGE_I_AUTO leaves on a goal
-   [x IN ?s], binding ?s to RRANGE (RTC ?r) and opening a branch that
-   cannot close, which made set_theory L44 and L48 measurably slower.
-   As an unsafe rule it still closes a reflexive closure goal, and
-   relation's simp declaration of it closes one in every simplifying
-   tactic. *)
+   simpset.
+
+   RTC_REFL is safe, as [rtrancl_refl] is, and weighted 1, after the
+   rules that close a goal outright.  Isabelle's goal [(a, b) : ?r], the
+   one its relation rules leave, is a membership, which only rules
+   concluding a membership meet; HOL4's [?r a b] is an application,
+   which every rule concluding a curried predicate meets, and the latest
+   declared is tried first.  Tried first there, RTC_REFL binds the relation
+   RRANGE_I_AUTO leaves on a goal [x IN ?s] to a closure, a branch that
+   cannot close (set_theory L44 and L48 by 12% and 7%, Isabelle's own
+   blast by 10% and 6% through [rtrancl_refl]); after them it is reached
+   as an earlier rule fails.  A closure goal meets no other rule. *)
+val _ =
+  clasetLib.export_rule
+    {kind = clasetRules.Intro, safe = true, prio = SOME 1}
+    "relation.RTC_REFL"
+
 val _ =
   List.app
     (clasetLib.export_rule
       {kind = clasetRules.Intro, safe = false, prio = NONE})
-    ["relation.RTC_REFL", "relation.RTC_SINGLE", "relation.TC_SUBSET"]
+    ["relation.RTC_SINGLE", "relation.TC_SUBSET"]

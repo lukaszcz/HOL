@@ -2558,3 +2558,20 @@ val _ =
                  RTC seed_rtc_r seed_rtc_x seed_rtc_y``),
           ([], ``(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_x seed_rtc_y ==>
                  TC seed_rtc_r seed_rtc_x seed_rtc_y``)])
+
+(* src/HOL/Transitive_Closure.thy:32 @ f7e02b7e.  [rtrancl_refl] is
+   [intro!], so Isabelle's safe and clarify close a reflexive closure
+   goal, also under a universal. *)
+val _ =
+  check
+    ("SAFE and CLARIFY close a reflexive curried closure",
+     fn () =>
+       List.all
+         (fn tactic =>
+            List.all (closes_within 20 tactic)
+              [([], ``RTC (seed_rtc_r : 'a -> 'a -> bool) seed_rtc_x
+                         seed_rtc_x``),
+               ([], ``!seed_rtc_y.
+                        RTC (seed_rtc_r : 'a -> 'a -> bool) seed_rtc_y
+                          seed_rtc_y``)])
+         [classicalLib.SAFE_TAC [], classicalLib.CLARIFY_TAC []])
