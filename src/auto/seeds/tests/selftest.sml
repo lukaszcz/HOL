@@ -2575,3 +2575,27 @@ val _ =
                         RTC (seed_rtc_r : 'a -> 'a -> bool) seed_rtc_y
                           seed_rtc_y``)])
          [classicalLib.SAFE_TAC [], classicalLib.CLARIFY_TAC []])
+
+(* src/HOL/Set.thy:896,907 @ f7e02b7e.  Not corpus entries.  A goal that
+   states the existential a membership in a mapped list gives closes
+   against MEM_MAP_CASES_AUTO's destruction in the safe steps alone;
+   past an elimination that substitutes the element first, it is an
+   existential no safe step instantiates. *)
+val _ =
+  check
+    ("a mapped membership's existential closes in the safe steps",
+     fn () =>
+       let
+         val stated =
+           ``MEM (seed_mem_y : 'b) (MAP (seed_mem_f : 'a -> 'b) seed_mem_xs)
+             ==> ?x. seed_mem_y = seed_mem_f x /\ MEM x seed_mem_xs``
+         val quantified =
+           ``!y. MEM (y : 'b) (MAP (seed_mem_f : 'a -> 'b) seed_mem_xs)
+                 ==> ?x. y = seed_mem_f x /\ MEM x seed_mem_xs``
+       in
+         List.all
+           (fn tactic =>
+              List.all (fn goal => closes_within 20 tactic ([], goal))
+                [stated, quantified])
+           [classicalLib.SAFE_TAC [], classicalLib.CLARIFY_TAC []]
+       end)

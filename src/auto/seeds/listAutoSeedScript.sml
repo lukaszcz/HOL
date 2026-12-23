@@ -267,22 +267,23 @@ Proof
 QED
 
 (* src/HOL/Set.thy:886,896 @ f7e02b7e.  [image_eqI] [intro] and
-   [imageE] [elim!] at the image [set_map] reads a mapped list's set as,
-   in Isabelle's curried form: the introduction asks for the equation
-   and the membership as two subgoals, and the elimination hands the
-   branch the element, its equation and its membership in one step,
-   where an existential of a conjunction would take three. *)
+   [imageE] [elim!] at the image [set_map] reads a mapped list's set as.
+   The introduction is Isabelle's curried form: it asks for the equation
+   and the membership as two subgoals.  The elimination is a safe
+   destruction to the existential of [image_iff] (:907) instead.  The
+   safe steps after it, exE, conjE and the substitution, reach the
+   branch imageE gives, and before them the existential stands among
+   the assumptions, where a goal stating it closes.  Past imageE's
+   substitution that goal is an existential no safe step instantiates,
+   and SAFE_TAC and CLARIFY_TAC would leave it. *)
 Theorem MEM_MAP_IMAGE_AUTO[intro]:
   !f y x (xs : 'a list). y = f x ==> MEM x xs ==> MEM y (MAP f xs)
 Proof
   metis_tac [listTheory.MEM_MAP]
 QED
 
-Theorem MEM_MAP_CASES_AUTO[selim]:
-  !f y (xs : 'a list) conclusion.
-    MEM y (MAP f xs) ==>
-    (!x. y = f x ==> MEM x xs ==> conclusion) ==>
-    conclusion
+Theorem MEM_MAP_CASES_AUTO[sdest]:
+  !f y (xs : 'a list). MEM y (MAP f xs) ==> ?x. y = f x /\ MEM x xs
 Proof
   metis_tac [listTheory.MEM_MAP]
 QED
