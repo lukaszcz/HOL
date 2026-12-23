@@ -89,11 +89,10 @@ fun eta_contract tm =
 fun stored_reading tm0 =
   let val tm = eta_contract tm0
   in
-    case total boolSyntax.dest_IN tm of
-        SOME (item, set) =>
-          if is_abs set then stored_reading (beta_conv (mk_comb (set, item)))
-          else tm
-      | NONE => tm
+    if is_comb tm andalso is_abs (rand tm) andalso is_comb (rator tm) andalso
+       same_const (rator (rator tm)) boolSyntax.IN_tm
+    then stored_reading (beta_conv (mk_comb (rand tm, rand (rator tm))))
+    else tm
   end
 
 fun stored_label patvars bvars tm =
