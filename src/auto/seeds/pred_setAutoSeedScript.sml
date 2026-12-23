@@ -88,10 +88,11 @@ Theorem IN_POW_AUTO[iff] = pred_setTheory.IN_POW
    Diff_iff :743, insert_iff :769) and gives the claset the rules beside
    it: IntI [intro!] (:693), DiffI [intro!] (:746) and insertCI [intro!]
    (:781) here, and ComplD [dest!] (:670), IntE [elim!] (:702), UnE
-   [elim!] (:730), DiffE [elim!] (:755) and insertE [elim!] (:778) at
-   the end of this file.  An elimination takes a membership apart into
-   its facts in one step, where the one an [iff] derives from the
-   equivalence leaves a conjunction or disjunction to split in another.
+   [elim!] (:730), DiffE [elim!] (:755), insertE [elim!] (:778) and
+   the union's introduction at the end of this file.  An elimination
+   takes a membership apart into its facts in one step, where the one an
+   [iff] derives from the equivalence leaves a conjunction or
+   disjunction to split in another.
 
    A complement and a union are introduced from the negation and the
    disjunction their equivalences state, as an [iff] would introduce
@@ -118,12 +119,6 @@ Proof
 QED
 
 Theorem IN_UNION_AUTO[simp] = pred_setTheory.IN_UNION
-
-Theorem UNION_DISJ_I_AUTO[sintro]:
-  !item s t. item IN s \/ item IN t ==> item IN s UNION t
-Proof
-  REWRITE_TAC [pred_setTheory.IN_UNION]
-QED
 
 Theorem IN_DIFF_AUTO[simp] = pred_setTheory.IN_DIFF
 
@@ -873,4 +868,15 @@ Theorem INSERT_E_AUTO[selim]:
     conclusion
 Proof
   REWRITE_TAC [pred_setTheory.IN_INSERT] THEN METIS_TAC []
+QED
+
+(* The union's introduction, stated as the [iff] view of Un_iff
+   (Set.thy:717 @ f7e02b7e) it replaces, is declared last for the same
+   reason: on a membership in a set not yet known it was tried first, and
+   behind the other set introductions such a guess searches about three
+   times as long (set_theory_L18). *)
+Theorem UNION_DISJ_I_AUTO[sintro]:
+  !item s t. item IN s \/ item IN t ==> item IN s UNION t
+Proof
+  REWRITE_TAC [pred_setTheory.IN_UNION]
 QED
