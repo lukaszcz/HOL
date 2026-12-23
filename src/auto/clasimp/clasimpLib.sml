@@ -1429,36 +1429,47 @@ end
    other than [{x | P x}] does not match. *)
 val predicate_membership_ss =
   let
-    fun reading name theorem predicate_variable =
+    (* [predicate term] is the [P] a term would be read through; the
+       simplifier offers every membership and every builder, so it is
+       found by taking the term apart before anything is matched. *)
+    fun reading name theorem predicate =
       let
         val statement = Drule.SPEC_ALL theorem
         val pattern = boolSyntax.lhs (concl statement)
         fun read term =
-          let
-            val (terms, types) = Term.match_term pattern term
-            val predicate =
-              Term.subst terms (Term.inst types predicate_variable)
+          let val candidate = predicate term
           in
-            if is_var predicate andalso
-               boolSyntax.tmem predicate (goal_predicates ())
+            if is_var candidate andalso
+               boolSyntax.tmem candidate (goal_predicates ())
             then
-              Thm.INST terms
-                (if null types then statement
-                 else Thm.INST_TYPE types statement)
+              let val (terms, types) = Term.match_term pattern term
+              in
+                Thm.INST terms
+                  (if null types then statement
+                   else Thm.INST_TYPE types statement)
+              end
             else raise Conv.UNCHANGED
           end
       in
         {name = name, trace = 2, key = SOME ([], pattern),
          conv = K (K read)}
       end
-    val predicate = mk_var ("P", Type.alpha --> Type.bool)
+    fun built term =
+      let
+        val (variable, body) = dest_abs (rand term)
+        val (_, membership) = pairSyntax.dest_pair body
+        val (predicate, element) = dest_comb membership
+      in
+        if aconv element variable then predicate
+        else raise Conv.UNCHANGED
+      end
   in
     simpLib.SSFRAG
       {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [], dprocs = [],
        filter = NONE, rewrs = [],
        convs =
-         [reading "mem_Collect_eq" pred_setTheory.SPECIFICATION predicate,
-          reading "GSPEC_ETA" pred_setTheory.GSPEC_ETA predicate]}
+         [reading "mem_Collect_eq" pred_setTheory.SPECIFICATION rand,
+          reading "GSPEC_ETA" pred_setTheory.GSPEC_ETA built]}
   end
 
 (* The clasimp simpset in two layers.  [clasimp_core] is everything that
