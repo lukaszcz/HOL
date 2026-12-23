@@ -47,9 +47,6 @@ sig
      rules declared afterwards rank as if declared before the merge
      ([clasetRules.merge_decls_below]). *)
   val merge_cs_below : int -> claset * claset -> claset
-  (* Whether the claset holds the named rule below its next free index,
-     where only [merge_cs_below] declares. *)
-  val declared_below_next : string -> claset -> bool
   (* Whether no rule of cs has the name or the statement of a rule of
      [rules]: [merge_cs (cs, rules)], for rules of distinct names and
      statements, then declares every one of them and warns of none. *)

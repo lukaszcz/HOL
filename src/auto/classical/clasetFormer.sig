@@ -42,10 +42,12 @@ sig
     scope -> clasetLib.fact_consumer -> (clasetLib.claset -> tactic) ->
     clasetLib.claset -> thm list -> tactic
   (* [with_prepared_claset prepare] is [with_given_claset] that runs on
-     [prepare ctxt facts cs] in place of the claset [cs] as read, where
-     [facts] are the facts as read. *)
+     the claset [prepare ctxt facts cs] gives in place of the claset [cs]
+     as read, where [facts] are the facts as read, and hands the body
+     what [prepare] gives with it. *)
   val with_prepared_claset :
-    (Context.t -> thm list -> clasetLib.claset -> clasetLib.claset) ->
-    scope -> clasetLib.fact_consumer -> (clasetLib.claset -> tactic) ->
+    (Context.t -> thm list -> clasetLib.claset -> clasetLib.claset * 'a) ->
+    scope -> clasetLib.fact_consumer ->
+    ('a -> clasetLib.claset -> tactic) ->
     clasetLib.claset -> thm list -> tactic
 end

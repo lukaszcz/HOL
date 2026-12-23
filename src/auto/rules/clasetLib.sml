@@ -575,11 +575,6 @@ fun merge_cs_below gap
             new_decls}
   end
 
-fun declared_below_next name (CS {decls, ...}) =
-  case find_decl decls name of
-      SOME decl => below_next decls decl
-    | NONE => false
-
 (* No rule of the left claset has the name or the statement of a rule of
    the right one. *)
 fun merges_freely (CS {decls, ...}, CS {decls = decls2, ...}) =

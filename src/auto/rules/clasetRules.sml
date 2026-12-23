@@ -1063,9 +1063,6 @@ fun merge_decls_below gap (left as Decls {next, ...}, right) =
   let val (added, merged) = merge_decls (with_next (next - gap) left, right)
   in (added, with_next next merged) end
 
-fun below_next (Decls {next, ...}) ({tag = {index, ...}, ...} : decl) =
-  index < next
-
 fun decl_key (decl : decl) = canonical_key (#orig decl)
 
 datatype looked_up =

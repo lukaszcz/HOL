@@ -211,7 +211,8 @@ val read_claset =
    simpset reads memberships in formers already and whose rules meet the
    formers as the user wrote them.  The claset is the one given, which
    [with_context_claset] takes from the context, as [prepare] makes it
-   ready for the facts once it is read. *)
+   ready for the facts once it is read; [prepare] also gives what the
+   body is to know of the claset it made. *)
 fun with_prepared_claset prepare scope consumer =
   let
     val options =
@@ -221,10 +222,15 @@ fun with_prepared_claset prepare scope consumer =
     fn body => fn cs => fn theorems => fn goal => fn ctxt =>
       let
         fun invoke cs facts goal ctxt =
-          clasetLib.with_invocation_fact_env options
-            (fn invocation_cs => fn _ => fn _ => fn _ => body invocation_cs)
-            (prepare ctxt facts cs)
-            (NONE : unit clasetLib.invocation_simpset option) facts goal ctxt
+          let val (prepared, made) = prepare ctxt facts cs
+          in
+            clasetLib.with_invocation_fact_env options
+              (fn invocation_cs => fn _ => fn _ => fn _ =>
+                 body made invocation_cs)
+              prepared
+              (NONE : unit clasetLib.invocation_simpset option) facts goal
+              ctxt
+          end
       in
         case reading_of (#get_global_value_of set_former_data ctxt) of
             NONE => invoke cs theorems goal ctxt
@@ -255,7 +261,12 @@ fun with_prepared_claset prepare scope consumer =
   end
 
 fun with_given_claset scope consumer =
-  with_prepared_claset (fn _ => fn _ => fn cs => cs) scope consumer
+  let
+    val run =
+      with_prepared_claset (fn _ => fn _ => fn cs => (cs, ())) scope consumer
+  in
+    fn body => run (fn () => body)
+  end
 
 fun with_context_claset scope consumer =
   let

@@ -44,21 +44,21 @@ val tableau_claset_of =
          hidden
          (clasetLib.merge_cs (cs, blast_selims)))
 
+(* A claset the search is given: the tableau's, made already, or one the
+   tableau's is made from. *)
+datatype given = Ready of clasetLib.claset | Given of clasetLib.claset
+
+fun tableau_claset ctxt (Ready cs) = cs
+  | tableau_claset ctxt (Given cs) =
+      tableau_claset_of (cs, #get_global_value_of notableau_data ctxt)
+
 (* A tactic given facts searches its claset with the facts' rules added,
    and the claset above is made afresh for that claset at every call.  It
    is made once instead, for the claset the facts are added to, with the
    elimination rules numbered [tableau_gap] below its next free index:
    the facts' rules, numbered from that index, then rank between the
-   claset's rules and the tableau's own as they do when added first.
-   Such a claset is the tableau's already, which its elimination rule's
-   place below the next free index tells. *)
+   claset's rules and the tableau's own as they do when added first. *)
 val tableau_gap = 4096
-
-val tableau_rule_name = "blast_not_imp"
-
-fun tableau_claset ctxt cs =
-  if clasetLib.declared_below_next tableau_rule_name cs then cs
-  else tableau_claset_of (cs, #get_global_value_of notableau_data ctxt)
 
 (* Made ahead, the claset takes the facts' rules after the tableau's
    elimination rules are declared and the [notableau] rules taken out,
@@ -152,8 +152,8 @@ fun prepare ctxt facts cs =
   in
     if usable andalso length facts < tableau_gap andalso
        List.all (admissible keys) facts
-    then Portable.HOLSusp.force claset
-    else cs
+    then (Portable.HOLSusp.force claset, Ready)
+    else (cs, Given)
   end
 
 (* Every tactic here closes the goal or fails, so it reads every set
@@ -250,9 +250,9 @@ fun failed_stats summary search_time reconstruction_time =
      "; reconstruction " ^
      Time.toString reconstruction_time ^ "s")
 
-fun search_depths base_cs initial_depth next_depth goal ctxt =
+fun search_depths given initial_depth next_depth goal ctxt =
   let
-    val cs = tableau_claset ctxt base_cs
+    val cs = tableau_claset ctxt given
     (* Counters and timing are collected and reported only at blast.trace
        level 2 or above. *)
     val summary =
@@ -349,16 +349,18 @@ fun subgoal_parts (goal as (assumptions, _)) =
     Tactical.THEN (Tactical.REPEAT subgoal_part, queued) goal
   end
 
-fun run_depths base_cs initial_depth next_depth =
+fun run_depths given initial_depth next_depth =
   Tactical.THEN
-    (subgoal_parts, search_depths base_cs initial_depth next_depth)
+    (subgoal_parts, search_depths given initial_depth next_depth)
+
+fun fixed_depth given depth = run_depths given (SOME depth) (fn _ => NONE)
 
 fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
-  run_depths cs (SOME depth) (fn _ => NONE) goal ctxt
+  fixed_depth (Given cs) depth goal ctxt
 
 fun CS_BLAST_DEPTH_RESUMABLE budget base_cs depth goal ctxt =
   let
-    val cs = tableau_claset ctxt base_cs
+    val cs = tableau_claset ctxt (Given base_cs)
     fun accept proof =
       case blastReconstruct.reconstructWith ctxt goal proof of
           SOME tactic_result => tactic_result
@@ -373,14 +375,14 @@ fun next_through limit depth =
 (* Read global configuration when the tactic runs, like classicalLib's
    public tactics, rather than when its tactic value is constructed. *)
 fun BLAST_DEPTH_TAC depth theorems goal ctxt =
-  invoke (fn cs => CS_BLAST_DEPTH_TAC cs depth) theorems goal ctxt
+  invoke (fn made => fn cs => fixed_depth (made cs) depth) theorems goal ctxt
 
-fun deepening cs goal ctxt =
+fun deepening made cs goal ctxt =
   let
     val limit = !depth_limit
     val initial = if limit < 0 then NONE else SOME 0
   in
-    run_depths cs initial (next_through limit) goal ctxt
+    run_depths (made cs) initial (next_through limit) goal ctxt
   end
 
 fun BLAST_TAC theorems = invoke deepening theorems
@@ -390,9 +392,9 @@ fun CS_BLAST_TAC cs = invoke_with deepening cs
 fun tryIt depth theorems goal =
   let
     val answer = ref (NONE : try_result option)
-    fun inspect cs prepared_goal ctxt =
+    fun inspect made cs prepared_goal ctxt =
       (answer := SOME
-         (blastSearch.debugGoal ctxt (tableau_claset ctxt cs) depth
+         (blastSearch.debugGoal ctxt (tableau_claset ctxt (made cs)) depth
             prepared_goal);
        Tactical.ALL_TAC prepared_goal ctxt)
     val _ = invoke inspect theorems goal (Context.snapshot())
