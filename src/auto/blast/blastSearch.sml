@@ -1713,23 +1713,74 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   fun exhausted () =
                     if updated then next () else backtrack choices
 
+                  (* Whether a premise, leading, closes at once and so
+                     decides an unknown it shares with its siblings:
+                     its goal against a literal, or an equation by
+                     reflexivity.  Read after the rule fired, and undone. *)
+                  fun decidesAtOnce (premise as goal :: _) siblings =
+                        let
+                          val others = foldPremVarsAt mark siblings []
+                          val shared =
+                            List.filter (fn v => mem_var (v, others))
+                              (foldPremVarsAt mark [premise] [])
+                          fun decided closes =
+                            (closes () andalso
+                             List.exists (fn v => Option.isSome (!v)) shared)
+                            before rollbackAt unified
+                          val body = rand goal
+                          val tracked = Tracked {term = goal, token = NONE}
+                          fun closesWith literal () =
+                            (checkpointAt mark;
+                             Option.isSome
+                               (tryCloseAt mark assumptions
+                                  (tracked, literal)))
+                          fun reflexive () =
+                            case body of
+                                (Const ({Thy = "min", Name = "="}, _)
+                                   $ left) $ right =>
+                                  unifyAt mark ([], left, right)
+                              | _ => false
+                        in
+                          isGoal goal andalso not (null shared) andalso
+                          (decided reflexive orelse
+                           List.exists (decided o closesWith) lits)
+                        end
+                    | decidesAtOnce [] _ = false
+
                   (* Sibling branches that share an unbound variable are
                      not independent: whichever is attempted first decides
                      the variable and the other inherits that decision.
                      Both orders are equally safe, so which sibling leads
                      is a genuine choice, and on failure the split is
-                     retried with each of the others leading. *)
+                     retried with each of the others leading.  A goal's
+                     split is a conjunction of subgoals, and a subgoal
+                     that leads decides the unknown through its own
+                     search; retried with every follower leading, that
+                     search is repeated under every split nested in it,
+                     which Isabelle's blast, retrying no split, never does
+                     ([((?n. sp n /\ sp (n + 1)) ==> k c) ==> sp 3 ==> k c]
+                     grew by 2.4 a depth against Isabelle's 2).  So a
+                     goal's split is retried only with a follower that
+                     decides the unknown at once ([decidesAtOnce]), as
+                     [?x = c] does in [?x IN A /\ ?x = c]. *)
+                  val goal_split = isGoal (trackedTerm formula)
                   fun retry _ [] = exhausted ()
                     | retry retry_lim (index :: rest) =
                         (case blastRule.rotatePremises index rule of
                              NONE => retry retry_lim rest
                            | SOME variant =>
                                (rollbackAt unified;
-                                preserve
-                                  (fn PRV =>
-                                        SOME (fn () => retry retry_lim rest)
-                                    | _ => NONE)
-                                  (fn () => descend retry_lim variant)))
+                                if goal_split andalso
+                                   not (decidesAtOnce
+                                          (hd (#premises variant))
+                                          (tl (#premises variant)))
+                                then retry retry_lim rest
+                                else
+                                  preserve
+                                    (fn PRV =>
+                                          SOME (fn () => retry retry_lim rest)
+                                      | _ => NONE)
+                                    (fn () => descend retry_lim variant)))
 
                   (* A branch pays for reordering out of its remaining
                      depth, at the same price as an instantiating safe

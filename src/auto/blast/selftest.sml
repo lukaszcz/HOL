@@ -5938,6 +5938,39 @@ val _ =
              ([], proposition)))
     shared_metavariable_splits
 
+(* A goal's split is retried with a follower leading when that follower
+   decides the shared unknown at once: below, [?x IN A] closes against
+   [z IN A], and [z = c ==> c IN A] then substitutes [z].  The leader
+   [?x = c ==> c IN A] decides nothing that the follower can use.
+   Isabelle's blast proves neither this goal nor the one above it. *)
+val _ =
+  test
+    ("blast retries a goal's split with a follower that decides at once",
+     fn () =>
+       blast_solves (tableauLib.BLAST_DEPTH_TAC 2 [])
+         ([], “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ x IN A”))
+
+(* A goal's split whose follower needs a search of its own to close is
+   not retried with it leading: each existential instance below splits
+   [sp ?n /\ sp (?n + 1)], and retrying the split with [sp (?n + 1)]
+   leading searched that hopeless subgoal again under every split nested
+   in it.  Isabelle's blast fails the goal at depth 16 in 0.6 s. *)
+val _ = Theory.new_constant ("split_sp", ``:num -> bool``)
+val _ = Theory.new_constant ("split_k", ``:bool``)
+
+val _ =
+  test
+    ("blast does not retry a goal's split with a follower that cannot \
+     \decide",
+     fn () =>
+       Timeout.apply (Time.fromSeconds 5)
+         (fn () =>
+            blast_fails (tableauLib.BLAST_DEPTH_TAC 16 [])
+              ([], “((?n. split_sp n /\ split_sp (n + 1)) ==> split_k) ==>
+                    split_sp 3 ==> split_k”))
+         ()
+       handle Timeout.TIMEOUT _ => false)
+
 (* -------------------------------------------------------------------------
  * Pelletier 1--46, 52 and 62.
  *
