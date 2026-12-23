@@ -110,7 +110,6 @@ exception PROOF_FAILED
 exception PROVE
 exception DEST_EQ
 exception NEWBRANCHES
-exception CLOSEF
 
 (* Assumption tokens are local to one [runGoal] invocation.  Search queues
    may rotate, partition, normalize and deduplicate formulae, so neither a
@@ -1764,70 +1763,78 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                    rule_count = rule_count, copy = copy,
                    noteAttempt = noteSafeRuleAttempt, fire = fire}
 
-              (* The formula closes against each literal in turn; when a
-                 list runs out, [next] goes on to the following one, and
-                 the last raises [CLOSEF]. *)
-              fun closeF _ [] next = next ()
-                | closeF literal_of (item :: items) next =
-                    let
-                      val _ = checkpointAt mark
-                      val _ = noteLiteralAttempt ()
-                    in
-                      case tryCloseAt mark assumptions
-                             (formula, literal_of item) of
-                          NONE => closeF literal_of items next
-                        | SOME step =>
-                            let
-                              val _ = noteLiteralSuccess ()
-                              val _ = checkpointAt mark
-                              val choices' =
-                                pruneAt mark
-                                  (branches, next_vars,
-                                   Choice (mark, branches, PRV) :: choices)
-                            in
-                              noteInference ();
-                              closed := !closed + 1;
-                              preserve
-                                (fn PRV =>
-                                      SOME (fn () =>
-                                        (rollbackAt mark;
-                                         closeF literal_of items next))
-                                  | _ => NONE)
-                                (fn () =>
-                                  prv
-                                    (step :: tacs, remember brs0 trace,
-                                     choices', branches - 1, brs))
-                            end
-                    end
+              (* The formula closes against each literal in turn, then
+                 against each formula queued at each level, safe before
+                 unsafe; when all are tried, the rules follow.  A closing
+                 that the search backtracks over resumes with the next
+                 candidate.  A resumable search restarts a suspended
+                 phase from its start, so the levels and the rules are
+                 each a phase of their own. *)
+              fun attempt literal =
+                (checkpointAt mark;
+                 noteLiteralAttempt ();
+                 tryCloseAt mark assumptions (formula, literal))
 
-              fun onClose recover action =
-                preserve
-                  (fn CLOSEF => SOME recover | _ => NONE) action
+              fun closedBy step resume =
+                let
+                  val _ = noteLiteralSuccess ()
+                  val _ = checkpointAt mark
+                  val choices' =
+                    pruneAt mark
+                      (branches, next_vars,
+                       Choice (mark, branches, PRV) :: choices)
+                in
+                  noteInference ();
+                  closed := !closed + 1;
+                  preserve
+                    (fn PRV =>
+                          SOME (fn () => (rollbackAt mark; resume ()))
+                      | _ => NONE)
+                    (fn () =>
+                      prv
+                        (step :: tacs, remember brs0 trace, choices',
+                         branches - 1, brs))
+                end
 
-              fun closeLevels [] = raise CLOSEF
+              fun closeLits [] =
+                    if resumable then
+                      preserve (fn _ => NONE)
+                        (fn () => closeLevels ((safe, unsafe) :: pairs))
+                    else closeLevels ((safe, unsafe) :: pairs)
+                | closeLits (literal :: rest) =
+                    case attempt literal of
+                        NONE => closeLits rest
+                      | SOME step => closedBy step (fn () => closeLits rest)
+
+              and closeLevels [] =
+                    if resumable then
+                      preserve (fn _ => NONE) (fn () => deeper rules)
+                    else deeper rules
                 | closeLevels ((level_safe, level_unsafe) :: rest) =
                     (checkpointAt mark;
-                     closeF Lib.fst level_safe
-                       (fn () =>
-                          closeF Lib.fst level_unsafe
-                            (fn () => closeLevels rest)))
+                     closeSafe level_safe level_unsafe rest)
+
+              and closeSafe [] level_unsafe rest =
+                    closeUnsafe level_unsafe rest
+                | closeSafe ((queued, _) :: items) level_unsafe rest =
+                    (case attempt queued of
+                         NONE => closeSafe items level_unsafe rest
+                       | SOME step =>
+                           closedBy step
+                             (fn () => closeSafe items level_unsafe rest))
+
+              and closeUnsafe [] rest = closeLevels rest
+                | closeUnsafe ((queued, _) :: items) rest =
+                    (case attempt queued of
+                         NONE => closeUnsafe items rest
+                       | SOME step =>
+                           closedBy step (fn () => closeUnsafe items rest))
 
               fun cascade () =
                 if lim < 0 then backtrack choices
                 else
                   preserve
-                    (fn DEST_EQ =>
-                          SOME (fn () =>
-                            onClose
-                              (fn () =>
-                                onClose
-                                  (fn () => deeper rules)
-                                  (fn () =>
-                                    closeLevels
-                                      ((safe, unsafe) :: pairs)))
-                              (fn () =>
-                                 closeF Lib.I lits
-                                   (fn () => raise CLOSEF)))
+                    (fn DEST_EQ => SOME (fn () => closeLits lits)
                       | _ => NONE)
                     (fn () =>
                       let
