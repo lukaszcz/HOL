@@ -745,7 +745,15 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
                raise mk_HOL_ERR "clasetStep" "try_rule"
                  "an elimination rule has no major premise")
       else all_premises
-    val working = clasetGoal.set_store final_store node
+    (* A Match step binds only the rule's own unknowns, and [settle_rule]
+       has grounded every one of them into [normalized_rule], so nothing
+       the children hold can mention them.  The children keep the store
+       they had: carried on, those dead bindings would make every later
+       store lookup and normalization of the branch pay for them. *)
+    val working =
+      case mode of
+          clasetUnify.Match => node
+        | clasetUnify.Unify => clasetGoal.set_store final_store node
     val (children, child_store) =
       clasetGoal.children working
         {pos = pos, premises = normalized_premises, consumed = consumed}
