@@ -2595,6 +2595,35 @@ val _ =
                           seed_rtc_y``)])
          [classicalLib.SAFE_TAC [], classicalLib.CLARIFY_TAC []])
 
+(* Not corpus entries.  [rtrancl_refl] is safe, and closing [RTC R ?y b]
+   with it binds the unknown to [b] where the edge [r_into_rtranclp]
+   takes binds it to [a].  Isabelle2025-2's fast proves none of these and
+   its fastforce only the second; here the unsafe steps stay an
+   alternative to the safe rule's binding. *)
+val _ =
+  check
+    ("FAST and FASTFORCE take an edge where reflexivity binds wrongly",
+     fn () =>
+       let
+         val goals =
+           [([``(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_a seed_rtc_c``,
+              ``(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_c seed_rtc_b``,
+              ``~(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_a seed_rtc_b``],
+             ``?y. RTC (seed_rtc_r : 'a -> 'a -> bool) seed_rtc_a y /\
+                   seed_rtc_r y seed_rtc_b``),
+            ([``(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_a seed_rtc_b``],
+             ``?y. RTC (seed_rtc_r : 'a -> 'a -> bool) y seed_rtc_b /\
+                   y = seed_rtc_a``),
+            ([``(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_a seed_rtc_b``,
+              ``(seed_rtc_r : 'a -> 'a -> bool) seed_rtc_b seed_rtc_c``],
+             ``?y z. RTC (seed_rtc_r : 'a -> 'a -> bool) y z /\
+                     seed_rtc_r z seed_rtc_c /\ y = seed_rtc_a``)]
+       in
+         List.all
+           (fn tactic => List.all (closes_within 20 tactic) goals)
+           [classicalLib.FAST_TAC [], clasimpLib.FASTFORCE_TAC []]
+       end)
+
 (* src/HOL/Set.thy:896,907 @ f7e02b7e.  Not corpus entries.  A goal that
    states the existential a membership in a mapped list gives closes
    against MEM_MAP_CASES_AUTO's destruction in the safe steps alone;

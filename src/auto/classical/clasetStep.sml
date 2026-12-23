@@ -2588,7 +2588,15 @@ fun lazy_append left right =
    goal whose every unifying step guesses an unknown never sees an unsafe
    step that guesses none.  So where the unifying steps guess without
    exception, the unsafe steps that guess nothing are offered first, then
-   the unifying steps' guesses, then the unsafe steps' guesses. *)
+   the unifying steps' guesses, then the unsafe steps' guesses.
+
+   The cut is kept only where it loses nothing.  A unifying step that
+   binds an unknown of the goal commits the search to that value, and a
+   safe rule can bind the wrong one: [rtrancl_refl] closes [RTC R ?y b]
+   by [?y := b] where only an edge [R a b] gives the [?y = a] a sibling
+   needs.  Isabelle's fast fails there.  Once a unifying step has bound
+   one, the unsafe steps follow the unifying ones, so backtracking
+   reaches them.  Unifying steps that bind none keep the cut. *)
 fun unsafe_rung derive fast cs (input as (node, _)) =
   if not fast then
     guesses_last (undetermined_metas node)
@@ -2620,7 +2628,29 @@ fun unsafe_rung derive fast cs (input as (node, _)) =
                           (fn () => guessing metas (unsafe ())))
                   end
               | (SOME (first, rest), deferred) =>
-                  seq.cons first (guesses_last_after metas deferred rest))
+                  let
+                    val store = clasetGoal.store node
+                    val bound = ref false
+                    fun note direct =
+                      (if clasetMeta.exists_new_binding
+                            {term = fn meta =>
+                                      List.exists
+                                        (clasetMeta.same_meta meta) metas,
+                             ty = fn _ => false}
+                            store (direct_store direct)
+                       then bound := true
+                       else ();
+                       direct)
+                  in
+                    lazy_append
+                      (seq.map note
+                         (seq.cons first
+                            (guesses_last_after metas deferred rest)))
+                      (fn () =>
+                         if !bound then
+                           guesses_last metas (unsafe_cascade cs input)
+                         else seq.empty)
+                  end)
     end
 
 fun general_step_in derive ctxt fast cs (input as (node, _)) =
