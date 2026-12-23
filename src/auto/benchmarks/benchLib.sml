@@ -213,22 +213,65 @@ fun stored_theorem name =
 fun iff_derived name theorem =
   clasetLib.iff_rule_names (clasetLib.iff_stem name) theorem
 
-(* Those of them the claset holds, for the theorem stored under the
-   name. *)
-fun held_iff_views claset name =
-  case stored_theorem name of
-      NONE => []
-    | SOME theorem =>
-        let val held = map (#1 o #2) (clasetLib.rules_of claset)
-        in
-          List.filter (fn rule => List.exists (equal rule) held)
-            (iff_derived name theorem)
-        end
+(* The [iff] declarations in force, with their source theorems.  An
+   [iff] reaches the claset only as the rules it derives, none of which
+   states the equivalence, and the simpset as the theorem with its
+   quantifiers stripped, which no persistent name resolves: neither the
+   claset rules nor the named rewrites show the declaration that states
+   the goal.  Its own statement does, and its name withholds both halves.
 
-(* An exclusion deletes the theorem's own rule and its [iff] views. *)
+   The declarations are read off the claset: a derived rule is named
+   below its declaration's name ([clasetLib.iff_stem]), and the
+   declaration counts where the theorem stored under the name derives
+   that rule. *)
+val iff_marker = clasetLib.iff_stem ""
+
+fun iff_declaration_name rule =
+  let
+    val (prefix, rest) =
+      Substring.position iff_marker (Substring.full rule)
+  in
+    if Substring.isEmpty rest then NONE else SOME (Substring.string prefix)
+  end
+
+fun claset_iff_declarations claset =
+  let
+    fun add ((_, (rule, _)), found) =
+      case iff_declaration_name rule of
+          NONE => found
+        | SOME name =>
+            if Symtab.defined found name then found
+            else
+              case stored_theorem name of
+                  SOME theorem =>
+                    if List.exists (equal rule) (iff_derived name theorem)
+                    then Symtab.update (name, theorem) found
+                    else found
+                | NONE => found
+  in
+    List.foldl add Symtab.empty (clasetLib.rules_of claset)
+  end
+
+(* By name, and as a list; read once for each claset. *)
+val iff_declarations =
+  memoUtil.keyed_memo (curry Portable.pointer_eq)
+    (fn claset =>
+      let val declarations = claset_iff_declarations claset
+      in (declarations, Symtab.dest declarations) end)
+
+fun installed_iffs () = #2 (iff_declarations (clasetLib.the_claset ()))
+
+(* An exclusion deletes the theorem's own rule and the rules its [iff]
+   declaration in force derives. *)
 fun claset_names name =
-  name ::
-  held_iff_views (clasetLib.the_claset ()) (clasetLib.normalise_rule_name name)
+  let
+    val key = clasetLib.normalise_rule_name name
+    val (declarations, _) = iff_declarations (clasetLib.the_claset ())
+  in
+    case Symtab.lookup declarations key of
+        SOME theorem => name :: iff_derived key theorem
+      | NONE => [name]
+  end
 
 (* The view of the product type the translation needs: [prod.case],
    [prod.collapse], [split_paired_All] and [split_paired_Ex] are [simp]
@@ -1093,66 +1136,8 @@ fun ambient_claset_statements claset =
           statements
         end
 
-(* The [iff] declarations in force, with their source theorems.  An
-   [iff] reaches the claset only as the rules it derives, none of which
-   states the equivalence, and the simpset as the theorem with its
-   quantifiers stripped, which no persistent name resolves: neither the
-   claset rules nor the named rewrites show the declaration that states
-   the goal.  Its own statement does, and its name withholds both halves.
-
-   The declarations are read off the claset: a derived rule is named
-   below its declaration's name ([clasetLib.iff_stem]), and the
-   declaration counts where the theorem stored under the name derives
-   that rule.  Each statement is prepared once for the theorem under its
+(* Each [iff] statement is prepared once for the theorem under its
    name. *)
-val iff_marker = clasetLib.iff_stem ""
-
-fun iff_declaration_name rule =
-  let
-    val (prefix, rest) =
-      Substring.position iff_marker (Substring.full rule)
-  in
-    if Substring.isEmpty rest then NONE else SOME (Substring.string prefix)
-  end
-
-fun claset_iff_declarations claset =
-  let
-    fun add ((_, (rule, _)), found) =
-      case iff_declaration_name rule of
-          NONE => found
-        | SOME name =>
-            if Symtab.defined found name then found
-            else
-              case stored_theorem name of
-                  SOME theorem =>
-                    if List.exists (equal rule) (iff_derived name theorem)
-                    then Symtab.update (name, theorem) found
-                    else found
-                | NONE => found
-  in
-    Symtab.dest (List.foldl add Symtab.empty (clasetLib.rules_of claset))
-  end
-
-val iff_declarations_cache :
-    (clasetLib.claset * (string * thm) list) option ref = ref NONE
-
-fun installed_iffs () =
-  let
-    val claset = clasetLib.the_claset ()
-    fun read () =
-      let val declarations = claset_iff_declarations claset
-      in
-        iff_declarations_cache := SOME (claset, declarations);
-        declarations
-      end
-  in
-    case !iff_declarations_cache of
-        SOME (previous, declarations) =>
-          if Portable.pointer_eq (previous, claset) then declarations
-          else read ()
-      | NONE => read ()
-  end
-
 val iff_citations : (thm * comparison_statement) Symtab.table ref =
   ref Symtab.empty
 
