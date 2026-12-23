@@ -5856,6 +5856,37 @@ val _ =
            ([], ``~?h:num -> num -> bool. h a b /\ ~lam_holds h a b``)
        end)
 
+(* A goal's membership in an unknown set, deferred as [~(a IN ?S)], meets
+   the swapped rule's [~(x IN (\y. B y))] as a membership, the abstraction
+   for the set, as Isabelle's blast meets [a : ?S] with [x : {y. B y}].
+   Unfolded, the two would meet only where the unknown applied to [a]
+   matches the abstraction's body.  Review rev10 A6c. *)
+val _ = Theory.new_constant ("abs_set_q", ``:num -> bool``)
+val abs_set_r_def =
+  new_definition ("abs_set_r_def", ``abs_set_r (x:num) <=> T``)
+
+val _ =
+  test
+    ("BLAST_TAC instantiates an unknown set with a rule's abstraction",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x:num.
+                  abs_set_q x ==> x IN (\y. abs_set_r y /\ abs_set_q y)``,
+              Rewrite.REWRITE_TAC [SPECIFICATION] THEN
+              Tactical.TRY Tactic.BETA_TAC THEN
+              Rewrite.REWRITE_TAC [abs_set_r_def])
+       in
+         Timeout.apply (Time.fromSeconds 10)
+           (fn () =>
+              blast_solves (tableauLib.BLAST_TAC [clasetLib.Intro rule])
+                ([], ``abs_set_q a ==>
+                       ?S. (a:num) IN S /\ !y. y IN S ==> abs_set_r y``))
+           ()
+         handle Timeout.TIMEOUT _ => false
+       end)
+
 val _ =
   test
     ("public blast calls do not leak claset theory or depth state",

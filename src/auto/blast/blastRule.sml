@@ -498,6 +498,46 @@ fun crossed_with is_hole tm =
     handle Conv.UNCHANGED => crossed
   end
 
+(* The formula a rule is met at, an introduction's conclusion or an
+   elimination's major premise, keeps a membership in an abstraction as
+   it is stated, negated or not, the abstraction's body and the item
+   crossed.  Isabelle's blast meets [x : {y. B y}] with [a : ?S], [?S]
+   taking the set, and so meets a deferred goal [~(a : ?S)] with the
+   swapped rule's [~(x : {y. B y})]; reduced to [B x], the membership
+   would meet [?S a] only along B's spine.  The unifiers compare the two
+   reduced first ([blastTerm.unify]), so a meeting the reduced form finds
+   is found as before.  Reconstruction instantiates the rule's statement
+   as it spells it: a step's cells, not this spelling, carry the
+   instance. *)
+fun stated_membership is_hole tm =
+  case total boolSyntax.dest_IN tm of
+      SOME (item, set) =>
+        if Term.is_abs set then
+          let
+            val (variable, body) = Term.dest_abs set
+            val item' =
+              boolSyntax.rhs (Thm.concl (set_formers_conv is_hole item))
+              handle Conv.UNCHANGED => item
+          in
+            SOME (boolSyntax.mk_IN
+                    (item', Term.mk_abs (variable, crossed_with is_hole body)))
+          end
+        else NONE
+    | NONE => NONE
+
+fun stated_crossed_with is_hole tm =
+  let
+    val stated =
+      case total boolSyntax.dest_neg tm of
+          SOME negated =>
+            Option.map boolSyntax.mk_neg (stated_membership is_hole negated)
+        | NONE => stated_membership is_hole tm
+  in
+    case stated of
+        SOME spelt => spelt
+      | NONE => crossed_with is_hole tm
+  end
+
 (* A goal carries no holes; a rule's schematic variables are its own. *)
 val crossed_conv = crossed_conv_with (fn _ => false)
 fun crossed tm = crossed_with (fn _ => false) tm
@@ -621,10 +661,18 @@ fun compute_canonical_data checkpoint fixed is_elim theorem =
       translatorMeasured checkpoint
         {rigid_types = false, goal_frees = false, rule_vars = outer,
          term_map = term_map, type_map = type_map, fixed = fixed}
+    val stated = stated_crossed_with hole
     val premises =
-      mapMeasured checkpoint (from o cross) (#prems form)
+      case #prems form of
+          major :: minors =>
+            if is_elim then
+              from (stated major) ::
+                mapMeasured checkpoint (from o cross) minors
+            else mapMeasured checkpoint (from o cross) (#prems form)
+        | [] => []
     val _ = checkpoint ()
-    val conclusion = from (cross (#concl form))
+    val conclusion =
+      from ((if is_elim then cross else stated) (#concl form))
     (* A variable the statement binds and never uses has no cell yet; it
        gets one no step can reach, which reconstruction grounds. *)
     fun cell variable =

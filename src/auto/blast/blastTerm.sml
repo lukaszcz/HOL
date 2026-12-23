@@ -992,6 +992,44 @@ struct
           else (v := NONE; locals := vs; undo_locals locals mark)
       | [] => ()
 
+  (* Two memberships as they are stated, assigned unknowns read through,
+     one of them in an abstraction: a rule keeps the membership it is met
+     at so ([blastRule.stated_crossed_with]).  [wkNorm] reduces it to the
+     abstraction's body, which a membership in an unknown set, [a IN ?S],
+     meets only unfolded, as [?S a], along the body's spine.  Where the
+     two fail reduced, the unifiers compare them as they stand, item with
+     item and set with set, as Isabelle's blast meets [a : ?S] with
+     [x : {y. B y}]. *)
+  fun stated_membership term =
+    case term of
+        Var (v, _) =>
+          (case !v of
+               SOME assigned => stated_membership assigned
+             | NONE => NONE)
+      | (head $ item) $ set =>
+          if membership head then SOME (item, set) else NONE
+      | _ => NONE
+
+  fun abstraction_set set =
+    case set of
+        Abs _ => true
+      | Var (v, _) =>
+          (case !v of
+               SOME assigned => abstraction_set assigned
+             | NONE => false)
+      | _ => false
+
+  fun stated_memberships (t, u) =
+    case stated_membership t of
+        NONE => NONE
+      | SOME (left as (_, left_set)) =>
+          case stated_membership u of
+              NONE => NONE
+            | SOME (right as (_, right_set)) =>
+                if abstraction_set left_set orelse abstraction_set right_set
+                then SOME (left, right)
+                else NONE
+
   fun unify state (vars, left, right) =
     let
       val State {ntrail, trail, ...} = state
@@ -1030,6 +1068,23 @@ struct
          assigned, and [wkNorm] would leave them as they are. *)
       and unifyAt (head, t, u) =
         Portable.pointer_eq (t, u) orelse
+        (case if head then NONE else stated_memberships (t, u) of
+             NONE => unifyReduced (head, t, u)
+           | SOME ((item, set), (item', set')) =>
+               let
+                 val trail_mark = !ntrail
+                 val local_mark = !local_list
+                 val _ = guards := !guards + 1
+                 val reduced = unifyReduced (false, t, u)
+               in
+                 guards := !guards - 1;
+                 reduced orelse
+                 (clearTo state trail_mark;
+                  undo_locals local_list local_mark;
+                  unifyAux (item, item') andalso unifyAux (set, set'))
+               end)
+
+      and unifyReduced (head, t, u) =
         (case if head then (t, u) else (wkNorm t, wkNorm u) of
              (nt as Var _, nu) => update (nt, nu, head)
            | (nu, nt as Var _) => update (nt, nu, head)
@@ -1111,7 +1166,30 @@ struct
         let
           val _ = if polled then checkpoint () else ()
         in
-          case (weak t, weak u) of
+          case if head then NONE else stated_memberships (t, u) of
+              NONE => unifyReduced (head, t, u)
+            | SOME ((item, set), (item', set')) =>
+                let
+                  val trail_mark = !ntrail
+                  val local_mark = !local_list
+                in
+                  (guards := !guards + 1;
+                   unifyReduced (head, t, u);
+                   guards := !guards - 1)
+                  handle UNIFY =>
+                    (guards := !guards - 1;
+                     clearTrail
+                       (checkpoint, noHook,
+                        "blastTerm.unifyMeasuredWith: invalid trail mark")
+                       state trail_mark;
+                     undo_locals local_list local_mark;
+                     unifyAux (true, item, item');
+                     unifyAux (true, set, set'))
+                end
+        end
+
+      and unifyReduced (head, t, u) =
+          (case (weak t, weak u) of
               (nt as Var _, nu) => update (nt, nu, head)
             | (nu, nt as Var _) => update (nt, nu, head)
             | (Const (a, ats), Const (b, bts)) =>
@@ -1145,8 +1223,7 @@ struct
                        end)
             | (nt, nu) =>
                 if aconvMeasured checkpoint (nt, nu) then ()
-                else raise UNIFY
-        end
+                else raise UNIFY)
 
       and unifysAux ([], []) = ()
         | unifysAux (t :: ts, u :: us) =

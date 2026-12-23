@@ -8620,3 +8620,41 @@ val _ =
   check
     ("AUTO_TAC instantiates a set with a rule's abstraction",
      instantiates_a_set_with_an_abstraction)
+
+(* A deferred goal in an unknown set, [~(a IN ?S)], meets the swapped
+   rule's [~(x IN (\y. B y))] in the tableau as a membership, [?S] taking
+   the rule's set, as Isabelle's blast does: auto's tableau stage proves
+   the goal.  Review rev10 A6c. *)
+fun instantiates_a_set_by_an_introduction () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = Theory.new_theory "abstractionIntroFixture"
+        val _ = new_constant ("abs_intro_q", ``:num -> bool``)
+        val r_def =
+          new_definition ("abs_intro_r_def", ``abs_intro_r (x:num) = T``)
+        val rule =
+          Tactical.prove
+            (``!x. abs_intro_q x ==>
+                   x IN (\y. abs_intro_r y /\ abs_intro_q y)``,
+             Tactical.EVERY
+               [Rewrite.REWRITE_TAC [boolTheory.IN_DEF, r_def],
+                Tactic.BETA_TAC, Rewrite.REWRITE_TAC []])
+        val goal =
+          ([], ``abs_intro_q a ==>
+                 ?S. (a:num) IN S /\ !y. y IN S ==> abs_intro_r y``)
+      in
+        Timeout.apply (Time.fromSeconds 10)
+          (fn () => closes (clasimpLib.AUTO_TAC [clasetLib.Intro rule]) goal)
+          ()
+        handle Timeout.TIMEOUT _ => false
+      end
+  in
+    Portable.finally (fn () => Context.restore saved) run ()
+  end
+
+val _ =
+  check
+    ("AUTO_TAC instantiates a set with an introduction's abstraction",
+     instantiates_a_set_by_an_introduction)
