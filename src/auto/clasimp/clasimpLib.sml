@@ -105,8 +105,10 @@ fun has_witness_quantifier root =
     reachable root [] false
   end
 
-fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
-      : Traverse.subgoaler =
+(* The witness of an existential [term] that the context names: see
+   [witness_subgoaler_with] below.  [prove], given, proves a conjunct no
+   context theorem names once the others have named its witnesses. *)
+fun contextual_witness charge =
   let
     (* The conditions are matched one at a time against the context, each
        under what the earlier matches have already named: the rewrite's
@@ -316,6 +318,13 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
       handle Portable.Interrupt => raise Portable.Interrupt
            | e as searchBudget.LimitReached _ => raise e
            | _ => NONE
+  in
+    witness_proof
+  end
+
+fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
+      : Traverse.subgoaler =
+  let
     (* A rule whose condition holds an instance of its own left-hand side
        fires again while that condition is simplified, with a larger
        condition each time: map_inj_on's
@@ -428,7 +437,7 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
         if regrows context_thms stack term orelse
            speculative context_thms stack term
         then
-          case witness_proof NONE context_thms term of
+          case contextual_witness charge NONE context_thms term of
               SOME theorem => Drule.EQT_INTRO theorem
             | NONE =>
                 raise ERR "witness_subgoaler"
@@ -453,7 +462,8 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
         in
           if Term.aconv reduced boolSyntax.T then reduction
           else
-            case witness_proof (SOME simplify) context_thms reduced of
+            case contextual_witness charge (SOME simplify) context_thms
+                   reduced of
                 SOME theorem =>
                   Thm.TRANS reduction (Drule.EQT_INTRO theorem)
               | NONE =>
@@ -7232,25 +7242,56 @@ val CS_BESTSIMP_TAC =
   CS_of "CS_BESTSIMP_TAC" false
     (search_driver "CS_BESTSIMP_TAC" best_search)
 
-fun clarsimp_driver
+(* An existential conclusion whose witnesses the assumptions name is
+   closed: the conclusion is matched against the assumptions as a rule's
+   existential condition is (see [contextual_witness]), and what no
+   assumption states at the witnesses is left to [simplify].  Isabelle's
+   clarsimp leaves such a goal for an unsafe [exI]:
+   [MEM y (MAP f l) ==> ?x. y = f x /\ MEM x l], once [set_map] reads
+   the hypothesis, is [MEM a l |- ?x. f a = f x /\ MEM x l].  A step
+   that closes the goal or fails loses nothing, so it is a safe one. *)
+fun close_by_assumption_witness charge (simplify : tactic)
+      (assumptions, conclusion) ctxt =
+  let
+    fun prove condition =
+      case simplify (assumptions, condition) ctxt of
+          ([], validation) => SOME (validation [])
+        | _ => NONE
+      handle HOL_ERR _ => NONE
+  in
+    case contextual_witness charge (SOME prove)
+           (map Thm.ASSUME assumptions) conclusion of
+        SOME theorem => ([], fn _ => theorem)
+      | NONE =>
+          raise ERR "close_by_assumption_witness"
+            "the assumptions name no witness"
+  end
+
+fun clarsimp_driver budget
       ({safe_simplify,add_safe_simp,...} : simplification_driver) cs =
   let
     val clarify =
       NTactical.DETERM
         (classicalLib.CS_CLARIFY_TAC (add_safe_simp cs))
+    val close =
+      close_by_assumption_witness (searchBudget.charge budget)
+        safe_simplify
     val script =
       Tactical.THEN
-        (safe_simplify,
-         (* Isabelle's clarify tactic succeeds unchanged.  The HOL4
-            CS_CLARIFY_TAC deliberately fails on a no-op, so TRY restores
-            the sequencing behavior; CHANGED_TAC below guards the complete
-            script. *)
-         Tactical.TRY clarify)
+        (Tactical.THEN
+           (safe_simplify,
+            (* Isabelle's clarify tactic succeeds unchanged.  The HOL4
+               CS_CLARIFY_TAC deliberately fails on a no-op, so TRY
+               restores the sequencing behavior; CHANGED_TAC below guards
+               the complete script. *)
+            Tactical.TRY clarify),
+         Tactical.TRY close)
   in
     Tactical.CHANGED_TAC script
   end
 
-val CS_CLARSIMP_TAC = CS_of "CS_CLARSIMP_TAC" true clarsimp_driver
+val CS_CLARSIMP_TAC =
+  CS_of_with "CS_CLARSIMP_TAC" normalization_budget true clarsimp_driver
 
 fun auto_bound_with own_budget bounds viewed state =
   auto_driver own_budget bounds (bound_simplification_driver viewed state)
@@ -7267,8 +7308,8 @@ val fastforce_bound = search_bound "FASTFORCE_TAC" fast_search
 val slowsimp_bound = search_bound "SLOWSIMP_TAC" slow_search
 val bestsimp_bound = search_bound "BESTSIMP_TAC" best_search
 
-fun clarsimp_bound viewed state =
-  clarsimp_driver (bound_simplification_driver viewed state)
+fun clarsimp_bound budget viewed state =
+  clarsimp_driver budget (bound_simplification_driver viewed state)
 
 fun restore_normalized_target target validation theorems =
   let
@@ -7351,11 +7392,12 @@ val BESTSIMP_TAC =
   public_bound_using "BESTSIMP_TAC" clasetLib.SearchFacts
     (deferred_bound_driver bestsimp_bound)
 val CLARSIMP_TAC =
-  public_bound_using "CLARSIMP_TAC" clasetLib.SafeFacts
-    (deferred_bound_driver clarsimp_bound)
+  public_bound_using_with "CLARSIMP_TAC" normalization_budget
+    clasetLib.SafeFacts
+    (fn budget => deferred_bound_driver (clarsimp_bound budget))
 
 fun CLARSIMP_TAC_BUDGETED budget =
   public_bound_using_budgeted budget clasetLib.SafeFacts
-    (deferred_bound_driver clarsimp_bound)
+    (deferred_bound_driver (clarsimp_bound budget))
 
 end

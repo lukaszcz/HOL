@@ -2354,6 +2354,31 @@ val _ =
        read_in_rules)
 end
 
+(* An existential conclusion whose witness an assumption names is
+   closed, what the assumptions do not state proved at that witness;
+   Isabelle's clarsimp leaves such a goal for an unsafe step.  One no
+   assumption names the witness of stays. *)
+val _ =
+  check
+    ("clarsimp closes an existential an assumption names the witness of",
+     fn () =>
+     let
+       fun proved goal =
+         null (residual (clasimpLib.CLARSIMP_TAC []) goal)
+         handle HOL_ERR _ => false
+     in
+       proved
+         ([``MEM (a:'a) l``], ``?x. (f:'a -> 'b) a = f x /\ MEM x l``)
+       andalso
+       proved
+         ([``MEM (a:'a) l``, ``(Q:'a -> bool) a``],
+          ``?x. MEM x l /\ (f:'a -> 'b) a = f x /\ Q x``)
+       andalso
+       not (proved
+              ([``MEM (a:'a) l``],
+               ``?x. (f:'a -> 'b) a = f x /\ MEM x m``))
+     end)
+
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
 

@@ -679,6 +679,25 @@ val _ =
                 ``seed_disj_q ==> seed_disj_r``]
          | _ => false)
 
+(* src/HOL/List.thy:1348 in Isabelle2025-2.  Not a corpus entry.
+   [set_map] is simp, so the simplifier reads a membership in a mapped
+   list as an image's before the claset destructs it, and leaves
+   [MEM a l |- ?x. f a = f x /\ MEM x l], which Isabelle's clarsimp
+   leaves too.  The assumption names the witness, and CLARSIMP closes
+   it. *)
+val _ =
+  check
+    ("a member of a mapped list is the image of a member",
+     fn () =>
+       List.all
+         (closes_within 20 (clasimpLib.CLARSIMP_TAC []))
+         [([], ``MEM (y:'b) (MAP (f:'a -> 'b) l) ==>
+                 ?x. y = f x /\ MEM x l``),
+          ([], ``MEM (y:'b) (MAP (f:'a -> 'b) l) ==> (Q:bool) ==>
+                 (?x. y = f x /\ MEM x l) /\ Q``),
+          ([], ``!y. MEM (y:'b) (MAP (f:'a -> 'b) l) ==>
+                     ?x. y = f x /\ MEM x l``)])
+
 (* src/HOL/Finite_Set.thy:158,161,246 @ f7e02b7e.  None is a corpus
    entry.  The numbers below and up to a bound form finite sets, and a
    former whose predicate is a conjunction is finite when either
