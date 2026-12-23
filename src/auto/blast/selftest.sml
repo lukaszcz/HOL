@@ -6236,6 +6236,36 @@ val _ =
             | _ => false)
        end)
 
+(* A tactic given facts reports a claset's duplicate of the tableau's
+   elimination rule once, as merging that rule into the claset with the
+   facts reports it. *)
+val _ =
+  test
+    ("BLAST given facts reports a duplicate elimination rule once",
+     fn () =>
+       let
+         val p = mk_var ("blast_selim_once_p", Type.bool)
+         val q = mk_var ("blast_selim_once_q", Type.bool)
+         val cs =
+           clasetLib.add_selims
+             [("own_not_imp", clasetSeedTheory.NOT_IMP_CELIM_THM)]
+             clasetLib.empty_cs
+         val warnings = ref []
+         fun collect warning = warnings := warning :: !warnings
+         val solved =
+           Lib.with_flag (Feedback.WARNING_outstream, collect)
+             (fn () =>
+               blast_solves (tableauLib.CS_BLAST_TAC cs [boolTheory.TRUTH])
+                 ([mk_neg (mk_imp (p, q))], p))
+             ()
+       in
+         solved andalso
+         length
+           (List.filter
+              (String.isSubstring "Ignoring duplicate safe elimination rule")
+              (!warnings)) = 1
+       end)
+
 val _ =
   test
     ("Table-1 depth accounting rejects shallower bounds",

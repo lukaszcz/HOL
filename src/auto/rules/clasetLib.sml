@@ -580,6 +580,15 @@ fun declared_below_next name (CS {decls, ...}) =
       SOME decl => below_next decls decl
     | NONE => false
 
+(* No rule of the left claset has the name or the statement of a rule of
+   the right one. *)
+fun merges_freely (CS {decls, ...}, CS {decls = decls2, ...}) =
+  List.all
+    (fn decl =>
+       not (decl_name_member decls (#name decl)) andalso
+       List.null (get_decls decls (#orig decl)))
+    (dest_decls decls2)
+
 (* Replace an existing entry in place; put a new entry at the front. *)
 fun update_alist (entry as (key, _)) entries =
   let

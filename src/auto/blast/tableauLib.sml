@@ -73,9 +73,20 @@ fun tableau_claset ctxt cs =
    elimination rule's does, only if the implication's does; or an
    assumption, as a fact with no type variable stays if it is no
    implication.  The claset made ahead is used when every fact is one of
-   these, under no statement of those rules. *)
+   these, under no statement of those rules, and when the elimination
+   rules go into the claset as they do into the claset with the facts:
+   each declared, and with no warning, as no rule of the claset has the
+   name or the statement of one.  It is made only when it is used. *)
 type prepared =
-  {claset : clasetLib.claset, keys : term list, usable : bool}
+  {keys : term list, usable : bool,
+   claset : clasetLib.claset Portable.HOLSusp.susp}
+
+val tableau_entries =
+  List.concat
+    (map
+       (fn (_, (name, theorem)) =>
+          clasetLib.declaration_entries name theorem blast_selims)
+       (clasetLib.rules_of blast_selims))
 
 val prepared_of =
   memoUtil.bounded_memo 4
@@ -84,30 +95,26 @@ val prepared_of =
        Portable.pointer_eq (hidden, hidden'))
     (fn (cs, hidden) =>
        let
-         val merged = clasetLib.merge_cs_below tableau_gap (cs, blast_selims)
-         val tableau_rules =
-           map (fn (_, named) => named) (clasetLib.rules_of blast_selims)
-         fun entries (name, theorem) =
-           clasetLib.declaration_entries name theorem merged
-         val placed =
-           List.all
-             (fn (name, _) => clasetLib.declared_below_next name merged)
-             tableau_rules
-         val moved =
-           List.concat (map entries tableau_rules) @
-           Symtab.fold (fn named => fn rest => entries named @ rest) hidden
-             []
+         val hidden_entries =
+           Symtab.fold
+             (fn (name, theorem) => fn rest =>
+                clasetLib.declaration_entries name theorem cs @ rest)
+             hidden []
        in
-         {claset =
-            Symtab.fold
-              (fn (name, theorem) =>
-                 clasetLib.remove_declaration name theorem)
-              hidden merged,
-          keys = map #2 moved,
+         {keys = map #2 (tableau_entries @ hidden_entries),
           usable =
-            placed andalso
+            clasetLib.merges_freely (cs, blast_selims) andalso
             List.all (fn ({safe, ...} : clasetLib.rulespec, _) => safe)
-              moved}
+              hidden_entries,
+          claset =
+            Portable.HOLSusp.delay
+              (fn () =>
+                 Symtab.fold
+                   (fn (name, theorem) =>
+                      clasetLib.remove_declaration name theorem)
+                   hidden
+                   (clasetLib.merge_cs_below tableau_gap
+                      (cs, blast_selims)))}
        end)
 
 fun negated_step tm =
@@ -140,12 +147,12 @@ fun admissible keys theorem =
 
 fun prepare ctxt facts cs =
   let
-    val {claset, keys, usable} =
+    val {keys, usable, claset} =
       prepared_of (cs, #get_global_value_of notableau_data ctxt)
   in
     if usable andalso length facts < tableau_gap andalso
        List.all (admissible keys) facts
-    then claset
+    then Portable.HOLSusp.force claset
     else cs
   end
 
