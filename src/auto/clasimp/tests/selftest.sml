@@ -2250,8 +2250,7 @@ val _ =
        end)
 
 (* A supplied rule stating a membership in a predicate rewrites the
-   membership before the simplifier reads it, as it did before the goal
-   was read up front. *)
+   membership before the simplifier reads it. *)
 val _ =
   check
     ("a supplied rule meets a predicate's membership before its reading",
@@ -2272,6 +2271,48 @@ val _ =
          proved ``(a:'a) IN P ==> P b ==> R a`` andalso
          proved ``P (b:'a) ==> ((a:'a) IN P <=> R a)``
        end)
+
+(* A rule may meet a membership in a predicate only once the simplifier
+   has rewritten its element or its set, or matched it higher-order:
+   the membership is read no earlier, as Isabelle's simplifier reads
+   mem_Collect_eq bottom-up. *)
+local
+  val _ = new_constant ("mrf", ``:num -> num``)
+  val _ = new_constant ("mrg", ``:num -> num``)
+  val _ = new_constant ("mrR", ``:num -> bool``)
+  val _ = new_constant ("mrS", ``:num -> bool``)
+  val _ = new_constant ("mrh", ``:(num -> num) -> num``)
+  val _ = new_constant ("mrk", ``:num -> num``)
+  val element = ASSUME ``!x. mrf x = mrg x``
+  val element_rule = ASSUME ``!y. mrg y IN P <=> mrR y``
+  val set = ASSUME ``P = mrS``
+  val set_rule = ASSUME ``!y. y IN mrS <=> mrR y``
+  val higher_order = ASSUME ``!f. mrh (\x. mrk (f x)) IN P <=> mrR 0``
+  val cases =
+    [([element, element_rule], ``P (b:num) ==> mrf a IN P ==> mrR a``),
+     ([set, set_rule], ``P (b:num) ==> a IN P ==> mrR a``),
+     ([higher_order],
+      ``P (b:num) ==> mrh (\y. mrk (mrf (mrg y))) IN P ==> mrR 0``)]
+  fun proved tactic (rules, goal) =
+    (case tactic rules ([], goal) (Context.snapshot ()) of
+         ([], validation) =>
+           let val theorem = validation []
+           in
+             aconv (concl theorem) goal andalso
+             List.all (fn h => List.exists (aconv h o concl) rules)
+               (hyp theorem)
+           end
+       | _ => false)
+    handle HOL_ERR _ => false
+in
+val _ =
+  check
+    ("a predicate's membership is read after the rewrites that reach it",
+     fn () =>
+       List.all
+         (fn tactic => List.all (proved tactic) cases)
+         [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC])
+end
 
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
