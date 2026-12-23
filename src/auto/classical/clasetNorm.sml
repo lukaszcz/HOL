@@ -208,6 +208,32 @@ fun meeting_conv pattern tm =
    have to re-cross an atom whose body the rules are stated about. *)
 val member_beta_conv = Conv.THENC (unfold_membership, BETA_CONV)
 
+(* Eta contracts [\x. a = x] to [$= a], after which a membership in it is
+   no beta redex, though it is one before.  A connective short of its last
+   argument is a predicate whose only reading is the formula, as Isabelle's
+   mem_Collect_eq reads [S : {x. a = x}], so a membership in one is reduced
+   to that formula: [S IN $= a] is [a = S]. *)
+val connective_constants =
+  [boolSyntax.equality, boolSyntax.implication, boolSyntax.conjunction,
+   boolSyntax.disjunction, boolSyntax.negation]
+
+val connective_names =
+  map (fn constant =>
+         let val {Thy, Name, ...} = dest_thy_const constant
+         in {Thy = Thy, Name = Name} end)
+    connective_constants
+
+fun formula_connective name =
+  List.exists (fn connective => connective = name) connective_names
+
+(* A connective short of its last argument is the constant itself or the
+   constant applied once. *)
+fun connective_predicate tm =
+  let val head = if is_comb tm then rator tm else tm
+  in
+    is_const head andalso List.exists (same_const head) connective_constants
+  end
+
 (* [reduce_conv] is what shapes the engine's terms: an instantiated rule is
    reduced, and its premises become goals the caller reads.  The crossing
    deliberately stays out of it, so a residual goal comes back written the
@@ -227,8 +253,10 @@ fun reduction_step eta tm =
     let val (operator, operand) = dest_comb tm
     in
       if is_abs operator then BETA_CONV tm
-      else if is_abs operand andalso membership_operator operator then
-        member_beta_conv tm
+      else if membership_operator operator then
+        if is_abs operand then member_beta_conv tm
+        else if connective_predicate operand then unfold_membership tm
+        else Conv.NO_CONV tm
       else if same_const operator pairSyntax.fst_tm then fst_conv tm
       else if same_const operator pairSyntax.snd_tm then snd_conv tm
       else Conv.NO_CONV tm
@@ -275,7 +303,8 @@ fun redex_at eta tm =
     let val (operator, operand) = dest_comb tm
     in
       is_abs operator orelse
-      (is_abs operand andalso membership_operator operator) orelse
+      (membership_operator operator andalso
+       (is_abs operand orelse connective_predicate operand)) orelse
       ((same_const operator pairSyntax.fst_tm orelse
         same_const operator pairSyntax.snd_tm) andalso
        pairSyntax.is_pair operand)

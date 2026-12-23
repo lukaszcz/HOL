@@ -367,6 +367,15 @@ struct
   fun membership (Const ({Thy = "bool", Name = "IN"}, _)) = true
     | membership _ = false
 
+  (* A membership in a connective short of its last argument is the
+     formula, as [clasetNorm.reduce_conv] reduces it: eta contracts
+     [\x. a = x] to [$= a], and [S IN $= a] is [a = S].  Such a set is
+     the connective itself or the connective applied once. *)
+  fun connective_set (Const (name, _)) = clasetNorm.formula_connective name
+    | connective_set (Const (name, _) $ _) =
+        clasetNorm.formula_connective name
+    | connective_set _ = false
+
   fun norm term =
     case term of
         Skolem (_, [], _) => term
@@ -406,6 +415,10 @@ struct
                          if membership head then
                            norm (subst_bound (item, body))
                          else application ()
+                     | (head $ item, _) =>
+                         if membership head andalso connective_set nx
+                         then nx $ item
+                         else application ()
                      | _ => application ()
                  end)
       | _ => term
@@ -434,6 +447,10 @@ struct
                             (head $ item, Abs (_, body)) =>
                               if membership head then
                                 normalize (substitute (item, body))
+                              else nf $ nx
+                          | (head $ item, _) =>
+                              if membership head andalso connective_set nx
+                              then nx $ item
                               else nf $ nx
                           | _ => nf $ nx
                       end)
@@ -492,7 +509,9 @@ struct
         if membership head then
           (case wkNorm set of
                Abs (_, body) => SOME (subst_bound (item, body))
-             | _ => NONE)
+             | predicate =>
+                 if connective_set predicate then SOME (predicate $ item)
+                 else NONE)
         else NONE
     | membership_redex _ = NONE
 
@@ -541,11 +560,14 @@ struct
       and weak_membership_redex item =
         (checkpoint ();
          case item of
-             (head $ argument) $ set =>
-               if membership head then
+             (operator $ argument) $ set =>
+               if membership operator then
                  (case weak set of
                       Abs (_, body) => SOME (substitute (argument, body))
-                    | _ => NONE)
+                    | predicate =>
+                        if connective_set predicate then
+                          SOME (predicate $ argument)
+                        else NONE)
                else NONE
            | _ => NONE)
     in

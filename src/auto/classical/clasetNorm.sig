@@ -4,9 +4,12 @@ sig
 
   type origin = string * string
 
-  (* Beta, eta, [x IN (\y. b)], and [FST]/[SND] of a pair, everywhere;
-     no membership crossing. *)
+  (* Beta, eta, [x IN (\y. b)], a membership in a connective short of its
+     last argument ([x IN $= a] is [a = x]), and [FST]/[SND] of a pair,
+     everywhere; no membership crossing. *)
   val reduce_conv : conv
+  (* The connectives such a membership reads as a formula. *)
+  val formula_connective : KernelSig.kernelname -> bool
   (* [reduce_conv] without eta, for a goal the caller posed: contracting
      there would re-spell a quantifier the caller wrote out.  A quantifier
      the caller posed contracted is spelled back out, [$! P] being a binder

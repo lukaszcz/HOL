@@ -6293,6 +6293,21 @@ val _ =
        blast_solves (tableauLib.BLAST_DEPTH_TAC 4 blast_set_common_rules)
          ([], “(A:'a set) SUBSET C ==> (\x. x IN A) SUBSET (\x. x IN C)”))
 
+(* [\x. a = x] eta-contracts to [$= a], so the membership a subset rule
+   states, [S IN (\x. a = x)], is held as [S IN $= a]: a membership whose
+   set is a partial application of equality, which no set rule reads.  As
+   a predicate it is the equation [a = S], what Isabelle's mem_Collect_eq
+   reads [S : {x. a = x}] as, and the hypothesis substitution needs it in
+   that spelling. *)
+val _ =
+  test
+    ("blast reads a membership in a contracted equality as the equation",
+     fn () =>
+       blast_solves (tableauLib.BLAST_DEPTH_TAC 4 blast_set_common_rules)
+         ([], “(\x:'a. a = x) = {a}”) andalso
+       blast_solves (tableauLib.BLAST_DEPTH_TAC 4 blast_set_common_rules)
+         ([], “(\x:'a. a = x) SUBSET {a}”))
+
 (* A set is a predicate, so a variable applied to two arguments is a set
    of its last one, as a rule about [Sigma] reads it: [Q x y] is
    [y IN Q x].  Blast holds the first applied, and the two spellings have
