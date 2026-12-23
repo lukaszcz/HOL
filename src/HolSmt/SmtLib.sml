@@ -1250,7 +1250,6 @@ local
   val empty_marked_terms = Redblackset.empty Term.compare
   val current_set_terms = ThreadCell.new (fn () => empty_marked_terms)
   val current_raw_num_terms = ThreadCell.new (fn () => empty_marked_terms)
-  val current_int_case_terms = ThreadCell.new (fn () => empty_marked_terms)
   val empty_collection_function_arguments :
       (Term.term, (int, Term.term) Redblackmap.dict) Redblackmap.dict =
     Redblackmap.mkDict Term.compare
@@ -1396,8 +1395,6 @@ local
 
   val current_bag_backend = ThreadCell.new (fn () => Z3ArrayBag)
   val current_bag_terms = ThreadCell.new (fn () => empty_marked_terms)
-  val current_branch_bag_evidence =
-    ThreadCell.new (fn () => NONE : Term.term Redblackset.set option)
   val current_bag_helpers = ThreadCell.new (fn () => ([] : string list))
 
   fun bag_const name = Term.prim_mk_const {Thy = "bag", Name = name}
@@ -1861,20 +1858,7 @@ local
           (SmtReplayImport.FVL_dag roots Term.empty_varset))))
     end
 
-  fun number_sequence tm =
-    let
-      val ty = Term.type_of tm
-      fun children ty =
-        if Type.is_vartype ty then [] else #2 (Type.dest_type ty)
-    in
-      listSyntax.is_list_type ty andalso
-      Library.type_contains_pure_with children
-        (fn elem => Type.compare (elem,numSyntax.num) = EQUAL)
-        (listSyntax.dest_list_type ty)
-    end
-
-  fun scope_bag_variables scope_case_numbers dialect
-      (goal as (assumptions, conclusion)) =
+  fun scope_bag_variables dialect (goal as (assumptions, conclusion)) =
     let
       val roots = conclusion :: assumptions
       val has_let =
@@ -1882,13 +1866,8 @@ local
       val scope_literals = (has_let orelse dialect = Standard27) andalso
         List.exists (Library.exists_shared_subterm
           (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
-      val scope_scalar = scope_case_numbers andalso
-        List.exists (Library.exists_shared_atom (Lib.K false) datatype_case_head)
-          roots andalso
-        not (List.exists (Library.exists_shared_subterm number_sequence) roots)
     in
-      if scope_scalar orelse has_let orelse scope_literals orelse
-         function_binders_need_scope roots
+      if has_let orelse scope_literals orelse function_binders_need_scope roots
       then
         let
           val used = ref (HOLset.empty String.compare)
@@ -1923,8 +1902,7 @@ local
             in Term.mk_abs (variable, rename_body (!next_scope) body) end
           fun rename scope tm =
             if Term.is_abs tm then
-              open_abs (scope_scalar orelse
-                is_function_type (Term.type_of (Term.bvar tm)) orelse
+              open_abs (is_function_type (Term.type_of (Term.bvar tm)) orelse
                 (scope_literals andalso
                  (has_let orelse is_parsed_bag_literal tm))) rename tm
             else if Term.is_comb tm then
@@ -2294,79 +2272,6 @@ local
          same_const head int_of_num_tm,
        is_num_head=fn head => same_const head intSyntax.Num_tm,
        is_bag_card_head=fn head => same_const head bagSyntax.BAG_CARD_tm}
-
-  fun collect_z3_numbers initial bags roots =
-    let
-      val int_cases = ref empty_marked_terms
-      fun mark tm = int_cases := Redblackset.add (!int_cases,tm)
-      val context : SmtLib_RawNumAnalysis.z3_context =
-        {dest_let=dest_carrier_let,datatype_case_head=datatype_case_head,
-         constructed_bag_read=fn tm =>
-           let val (head,args) = boolSyntax.strip_comb tm in
-             Option.isSome (native_bag_count_application head args)
-           end,
-         mark_int_case=mark}
-      val numbers = raw_num_terms (fn tm => Redblackset.member (bags,tm))
-        (SOME context) initial roots
-    in (numbers,!int_cases) end
-
-  fun with_case_branch_numbers dialect
-      {source,case_term,branch,bound,represented_result} work =
-    case !(current_branch_bag_evidence ()) of
-      NONE => work ()
-    | SOME enclosing =>
-        let
-          val number = Type.compare (Term.type_of branch,numSyntax.num) = EQUAL
-        in
-          if Term.identical source branch andalso not number andalso
-             not (Redblackset.member (!(current_int_case_terms ()),case_term)) andalso
-             Redblackset.isEmpty enclosing then work ()
-          else
-            let
-              fun marked tm = Redblackset.member (enclosing,tm)
-              val nodes = Susp.delay (fn () => Library.subterms branch)
-              val inventory = Susp.force
-                (collection_closure_inventory dialect [branch] nodes)
-              fun add_bound (tm,vars) =
-                if Term.is_abs tm then
-                  HOLset.add (vars,Lib.fst (Term.dest_abs tm))
-                else if boolSyntax.is_let tm then
-                  (case Lib.total dest_carrier_let tm of
-                     SOME (bindings,_) =>
-                       List.foldl (fn ((v,_),vars) => HOLset.add (vars,v))
-                         vars bindings
-                   | NONE => vars)
-                else vars
-              val local_heads = List.foldl add_bound Term.empty_varset inventory
-              fun share head =
-                collection_symbol head andalso
-                (not (Term.is_var head) orelse
-                 (not (bound head) andalso
-                  not (HOLset.member (local_heads,head))))
-              val ops = bag_marker_operations dialect
-                (bag_literal_results false true nodes)
-              val bags = Redblackset.addList (empty_marked_terms,
-                SmtLib_CollectionMarkers.close_branch ops share
-                  {root=branch,inventory=inventory,demanded=marked case_term,
-                   marked=marked,represented_result=represented_result})
-              val bag_cell = current_branch_bag_evidence ()
-              val number_cell = current_raw_num_terms ()
-              val case_cell = current_int_case_terms ()
-              val initial =
-                if Redblackset.member (!case_cell,case_term)
-                then SmtLib_RawNumAnalysis.IntBacked
-                else if number then SmtLib_RawNumAnalysis.OpaqueNum
-                else SmtLib_RawNumAnalysis.Unspecified
-              val (numbers,int_cases) =
-                collect_z3_numbers initial bags [branch]
-              val restorers = [save_cell bag_cell,save_cell number_cell,
-                               save_cell case_cell]
-            in
-              Portable.finally (fn () => restore_cells restorers)
-                (fn () => (bag_cell := SOME bags; number_cell := numbers;
-                           case_cell := int_cases; work ())) ()
-            end
-        end
 
   val int_ediv_tm = Term.prim_mk_const {Thy="integer", Name="ediv"}
   val int_emod_tm = Term.prim_mk_const {Thy="integer", Name="emod"}
@@ -4427,7 +4332,8 @@ local
       else prefix
     end
 
-  fun translate_term_step normalize_image translate regime apply_operator
+  fun translate_term_step normalize_image translate z3_numbers
+      regime apply_operator
       (acc as (tydict, tmdict), (bounds, tm)) =
   let
     val output_text = SmtLib_OutputFragments.text
@@ -4563,29 +4469,17 @@ local
     fun atom sort text = typed (checked_sort sort) (output_text text)
     val bool_sort = Sort ("Bool",[])
     val int_sort = Sort ("Int",[])
-    fun incompatible_number (types,_) expected actual =
-      Option.isSome (!(current_branch_bag_evidence ())) andalso
-      (case Redblackmap.peek (types,numSyntax.num) of
-         NONE => false
-       | SOME name =>
-           let
-             val opaque = Sort (name,[])
-             fun differs (left as Sort (l,ls), right as Sort (r,rs)) =
-               (left = opaque andalso right = int_sort) orelse
-               (left = int_sort andalso right = opaque) orelse
-               (l = r andalso (l = "Array" orelse l = "->") andalso
-                ListPair.exists differs (ls,rs))
-           in differs (expected,actual) end)
-    fun require acc message expected actual =
-      if expected <> actual andalso
-         (cvc5_collections () orelse incompatible_number acc expected actual)
-      then sort_error message else ()
-    fun match_args acc expected args =
-      (if cvc5_collections () andalso length expected <> length args
-       then sort_error "incompatible application arity" else ();
-       ListPair.app (fn (sort,arg) =>
-         require acc "incompatible application argument sort" sort (sort_of arg))
-         (expected,args))
+    fun require message expected actual =
+      if cvc5_collections () andalso expected <> actual then sort_error message
+      else ()
+    fun match_args expected args =
+      if cvc5_collections () then
+        if length expected = length args then
+          ListPair.appEq (fn (sort,arg) =>
+            require "incompatible application argument sort" sort (sort_of arg))
+            (expected,args)
+        else sort_error "incompatible application arity"
+      else ()
     fun symbol_sort (domains,range) =
       arrow_sort (List.map checked_sort domains) (checked_sort range)
     fun symbol (name,sorts) = typed (symbol_sort sorts) (output_text name)
@@ -4595,78 +4489,72 @@ local
             output_join " " args, output_text ")"]
     fun rendered sort name args =
       typed sort (raw_sexpr name (List.map document args))
-    fun apply_sort _ sort [] = sort
-      | apply_sort acc (Sort ("->",[domain,range])) (arg :: args) =
-          (require acc "incompatible application argument sort" domain
-             (sort_of arg);
-           apply_sort acc range args)
-      | apply_sort _ sort _ =
+    fun apply_sort sort [] = sort
+      | apply_sort (Sort ("->",[domain,range])) (arg :: args) =
+          (require "incompatible application argument sort" domain (sort_of arg);
+           apply_sort range args)
+      | apply_sort sort _ =
           if cvc5_collections () then sort_error "application of non-function sort"
           else sort
-    fun ranked acc function name args =
-      rendered (apply_sort acc (sort_of function) args) name args
-    fun expression_application _ function [] = function
-      | expression_application acc function arguments =
-          typed (apply_sort acc (sort_of function) arguments)
+    fun ranked function name args =
+      rendered (apply_sort (sort_of function) args) name args
+    fun expression_application function [] = function
+      | expression_application function arguments =
+          typed (apply_sort (sort_of function) arguments)
             (output_concat [output_text "(", document function, output_text " ",
               output_join " " (List.map document arguments), output_text ")"])
     fun array_parts name value =
       case sort_of value of
-        Sort ("Array",[domain,range]) => SOME (domain,range)
-      | _ =>
+        Sort ("Array",[domain,range]) => (domain,range)
+      | sort =>
           if cvc5_collections () then sort_error (name ^ " requires an Array")
-          else NONE
+          else (sort,sort)
     fun collection_element name constructor value =
       case sort_of value of
-        Sort (head,[element]) =>
-          if head = constructor then SOME element
-          else if cvc5_collections () then
-            sort_error (name ^ " has wrong collection sort")
-          else NONE
-      | _ =>
-          if cvc5_collections () then
-            sort_error (name ^ " has wrong collection sort")
-          else NONE
+        Sort (head,[element]) => if head = constructor then element
+          else if cvc5_collections () then sort_error (name ^ " has wrong collection sort")
+          else element
+      | Sort ("Array",[domain,_]) =>
+          if cvc5_collections () then sort_error (name ^ " has wrong collection sort")
+          else domain
+      | sort =>
+          if cvc5_collections () then sort_error (name ^ " has wrong collection sort")
+          else sort
     (* These operators are overloaded by SMT-LIB. Check their actual
        operands at each occurrence, including generated definitions. *)
-    fun sexpr acc name args =
+    fun sexpr name args =
       let
         fun same first rest =
-          List.app (fn arg => require acc ("incompatible " ^ name ^ " operands")
+          List.app (fn arg => require ("incompatible " ^ name ^ " operands")
             (sort_of first) (sort_of arg)) rest
         fun member constructor range element collection =
-          (Option.app (fn expected =>
-             require acc "incompatible collection index sort" expected
-               (sort_of element))
-             (collection_element name constructor collection); range)
+          (require "incompatible collection index sort"
+             (collection_element name constructor collection) (sort_of element);
+           range)
         fun collection constructor first rest =
           (ignore (collection_element name constructor first);
            same first rest; sort_of first)
         val result =
           case (name,args) of
             ("ite",[condition,yes,no]) =>
-              (require acc "non-Boolean ite condition" bool_sort (sort_of condition);
+              (require "non-Boolean ite condition" bool_sort (sort_of condition);
                same yes [no]; sort_of yes)
           | ("=" ,first :: rest) => (same first rest; bool_sort)
           | ("distinct",first :: rest) => (same first rest; bool_sort)
           | ("select",[array,index]) =>
-              (case array_parts name array of
-                 SOME (domain,range) =>
-                   (require acc "incompatible array index sort" domain
-                      (sort_of index); range)
-               | NONE => sort_of array)
+              let val (domain,range) = array_parts name array
+              in require "incompatible array index sort" domain (sort_of index);
+                 range end
           | ("store",[array,index,value]) =>
-              (Option.app (fn (domain,range) =>
-                 (require acc "incompatible array index sort" domain
-                    (sort_of index);
-                  require acc "incompatible array value sort" range
-                    (sort_of value))) (array_parts name array);
-               sort_of array)
+              let val (domain,range) = array_parts name array
+              in require "incompatible array index sort" domain (sort_of index);
+                 require "incompatible array value sort" range (sort_of value);
+                 sort_of array end
           | ("set.member",[element,set]) => member "Set" bool_sort element set
           | ("bag.member",[element,bag]) => member "Bag" bool_sort element bag
           | ("bag.count",[element,bag]) => member "Bag" int_sort element bag
           | ("bag",[element,count]) =>
-              (require acc "incompatible bag count sort" int_sort (sort_of count);
+              (require "incompatible bag count sort" int_sort (sort_of count);
                Sort ("Bag",[sort_of element]))
           | ("set.singleton",[element]) => Sort ("Set",[sort_of element])
           | ("set.insert",[element,set]) =>
@@ -4687,27 +4575,24 @@ local
                 collection "Bag" first rest
               else if List.exists (fn opn => opn = name)
                   ["not","and","or","=>","xor"] then
-                (match_args acc (List.map (fn _ => bool_sort) args) args;
-                 bool_sort)
+                (match_args (List.map (fn _ => bool_sort) args) args; bool_sort)
               else if name = "<" orelse name = "<=" then
-                (match_args acc (List.map (fn _ => int_sort) args) args;
-                 bool_sort)
+                (match_args (List.map (fn _ => int_sort) args) args; bool_sort)
               else if name = "+" orelse name = "-" then
-                (match_args acc (List.map (fn _ => int_sort) args) args;
-                 int_sort)
+                (match_args (List.map (fn _ => int_sort) args) args; int_sort)
               else if name = "subset" then bool_sort
               else if List.exists (fn opn => opn = name)
                   ["union","intersection","setminus","complement"] then sort_of first
               else sort_error ("missing sort for " ^ name)
           | _ => sort_error ("missing sort for " ^ name)
       in rendered result name args end
-    fun explicit_apply acc function argument =
+    fun explicit_apply function argument =
       case regime of
         HigherOrder Standard27 =>
-          rendered (apply_sort acc (sort_of function) [argument])
+          rendered (apply_sort (sort_of function) [argument])
             (case apply_operator of ApplyUnderscore => "_" | ApplyAt => "@")
             [function, argument]
-      | _ => sexpr acc "select" [function, argument]
+      | _ => sexpr "select" [function, argument]
     (* The lexical binding uses the very sort printed in its declaration. *)
     fun create_bound_name (bounds, (v, sort)) =
       (let val (name,_) = Redblackmap.find (bounds, v)
@@ -4722,15 +4607,114 @@ local
         else raise Redblackmap.NotFound
     fun check_static_arguments acc terms arguments =
       if cvc5_collections () then
-        match_args acc (List.map (static_result acc) terms) arguments
+        match_args (List.map (static_result acc) terms) arguments
       else ()
     fun builtin_expression acc name args =
       if List.exists (fn opn => opn = name) ["=","ite","distinct"] then
-        sexpr acc name args
+        sexpr name args
       else
         rendered
           (if same_const (Lib.fst (boolSyntax.strip_comb tm)) intSyntax.Num_tm
            then int_sort else static_result acc tm) name args
+    (* A num term is emitted either as its Int value or in the opaque sort of
+       num. Where one ill-sorted operator would join both, wrap the Int value
+       n as (Num n); a well-sorted query is never touched. *)
+    fun opaque_number (tydict,tmdict) =
+      let val key = (intSyntax.Num_tm,1) in
+        case Redblackmap.peek (tmdict,key) of
+          SOME name => ((tydict,tmdict),([],name))
+        | NONE =>
+          let
+            val (tydict,(typedecls,sort)) =
+              metadata_translate_type regime (tydict,numSyntax.num)
+            val sorts = (["Int"],sort)
+            val name = tm_prefix ^ Int.toString (Redblackmap.numItems tmdict)
+            val _ = record_emitted_term_sorts key sorts
+          in ((tydict,Redblackmap.insert (tmdict,key,(name,sorts))),
+              (typedecls @ [output_term_declaration regime name ["Int"] sort],
+               (name,sorts))) end
+      end
+    fun opaque_num_sort (tydict,_) =
+      if z3_numbers andalso not (cvc5_collections ())
+      then Option.map checked_sort (Redblackmap.peek (tydict,numSyntax.num))
+      else NONE
+    fun is_number term =
+      Type.compare (Term.type_of term,numSyntax.num) = EQUAL
+    fun reconcile_argument (acc,(wanted,(term,name))) =
+      let fun unchanged () = (acc,([],name)) in
+      case opaque_num_sort acc of
+        NONE => unchanged ()
+      | SOME opaque =>
+          if wanted = opaque andalso sort_of name = int_sort andalso
+             is_number term then
+            let val (acc,(decls,function)) = opaque_number acc
+            in (acc,(decls,ranked (symbol function) (#1 function) [name])) end
+          else
+            case (wanted,sort_of name) of
+              (Sort ("Array",[domain,range]), Sort ("Array",[actual,old])) =>
+                if domain = actual andalso range = int_sort andalso
+                   old = opaque andalso Term.is_abs term andalso
+                   is_marked_bag_term term then
+                  let val (v,body) = dest_abs term in
+                    if is_marked_raw_number body andalso
+                       Term.is_comb body andalso
+                       same_const (Term.rator body) intSyntax.Num_tm then
+                      translate (acc,(bounds,
+                        Term.mk_abs (v,intSyntax.mk_absval (Term.rand body))))
+                    else unchanged ()
+                  end
+                else unchanged ()
+            | _ => unchanged ()
+      end
+    fun reconcile_arguments acc wanted terms names =
+      let
+        val (acc,parts) = Lib.foldl_map reconcile_argument
+          (acc,ListPair.zip (wanted,ListPair.zip (terms,names)))
+        val (declss,names) = Lib.split parts
+      in (acc,(List.concat declss,names)) end
+    fun join_numbers acc terms names =
+      case opaque_num_sort acc of
+        NONE => (acc,([],names))
+      | SOME opaque =>
+          let
+            val mixed = ListPair.exists (fn (t,n) =>
+              is_number t andalso sort_of n = opaque) (terms,names)
+            fun target (term,name) = case sort_of name of
+                Sort ("Array",[domain,range]) =>
+                  if range = opaque andalso List.exists (fn peer =>
+                    sort_of peer = Sort ("Array",[domain,int_sort])) names
+                  then Sort ("Array",[domain,int_sort]) else sort_of name
+              | sort => if mixed andalso is_number term then opaque else sort
+          in reconcile_arguments acc
+            (ListPair.map target (terms,names)) terms names end
+    fun argument_numbers acc domains terms names =
+      if z3_numbers andalso not (cvc5_collections ())
+      then reconcile_arguments acc (List.map checked_sort domains) terms names
+      else (acc,([],names))
+    (* Only a collection's actual array domain determines its index sort. *)
+    fun index_numbers acc element_first terms names =
+      case (terms,names) of
+        ([a,b],[left,right]) =>
+          let
+            val (element,name,collection) =
+              if element_first then (a,left,right) else (b,right,left)
+          in
+            case sort_of collection of
+              Sort ("Array",[domain,_]) =>
+                if is_number element then
+                  let
+                    val (acc,(decls,index)) =
+                      reconcile_argument (acc,(domain,(element,name)))
+                  in (acc,(decls,if element_first then [index,right]
+                                 else [left,index])) end
+                else (acc,([],names))
+            | _ => (acc,([],names))
+          end
+      | _ => (acc,([],names))
+    fun bag_operand_sort name =
+      case sort_of name of
+        Sort ("Array",[domain,_]) => Sort ("Array",[domain,int_sort])
+      | sort => sort
     fun builtin_symbol (rator, original_rands) =
       let
         val _ = expected (fn () => guard_builtin tm rator)
@@ -4743,9 +4727,12 @@ local
         val _ = if List.exists (fn opn => opn = name) ["=","ite","distinct"]
                 then ()
                 else check_static_arguments acc rands names
+        val (acc,(numdecls,names)) =
+          if List.exists (fn opn => opn = name) ["=","ite","distinct"]
+          then join_numbers acc rands names else (acc,([],names))
         val expression = builtin_expression acc name names
       in
-        (acc, (List.concat declss, expression))
+        (acc, (List.concat declss @ numdecls, expression))
       end
     fun empty_sequence sort =
       typed sort (output_text ("(as seq.empty " ^ emitted_sort_text sort ^ ")"))
@@ -4795,8 +4782,9 @@ local
               val (acc, declnames) =
                 translate_sequence_pair translate_argument (left, right)
               val (declss, names) = Lib.split declnames
+              val (acc,(numdecls,names)) = join_numbers acc [left,right] names
             in
-              (acc, (List.concat declss, sexpr acc "=" names))
+              (acc, (List.concat declss @ numdecls, sexpr "=" names))
             end
     fun set_sort tydict set =
       let
@@ -4890,7 +4878,7 @@ local
               arrow_sort (List.map checked_sort vartys) (sort_of bodyname)
             else List.foldr (fn (domain, range) => Sort ("Array",[domain,range]))
               (sort_of bodyname) (List.map checked_sort vartys)
-          else (require acc "non-Boolean quantifier body" bool_sort (sort_of bodyname);
+          else (require "non-Boolean quantifier body" bool_sort (sort_of bodyname);
                 bool_sort)
         val _ = validate_emitted_sort sort
       in
@@ -4916,8 +4904,8 @@ local
       is_marked_bag_term var orelse
       (type_contains bagSyntax.is_bag_ty (Term.type_of var) andalso
        contains_count_array (checked_sort sort))
-    fun fallback_application acc (name,sorts) dependencies =
-      ranked acc (symbol (name,sorts)) name
+    fun fallback_application (name,sorts) dependencies =
+      ranked (symbol (name,sorts)) name
         (List.map (fn (_, (name,sort)) => atom sort name) dependencies)
     (* [definition] gives the defining body for a binder; with NONE the
        symbol stays uninterpreted. *)
@@ -4931,7 +4919,7 @@ local
       in
         case Redblackmap.peek (Lib.snd acc, cache_key) of
           SOME name =>
-            (acc, ([], fallback_application acc name dependencies))
+            (acc, ([], fallback_application name dependencies))
         | NONE =>
           let
             val (tydict, (typedecls, element_sort)) =
@@ -4963,8 +4951,7 @@ local
                 "(declare-fun " ^ name ^ " (" ^
                 String.concatWith " " dependency_sorts ^ ") " ^
                 array_sort ^ ")\n"
-            val acc = (tydict,tmdict)
-            val application = fallback_application acc (name,sorts) dependencies
+            val application = fallback_application (name,sorts) dependencies
             val quantified_decls = dependency_decls @
               ["(" ^ binder ^ " " ^ element_sort ^ ")"]
             val definitions =
@@ -4973,7 +4960,7 @@ local
               | SOME body =>
                   let
                     val rhs = body (atom element_sort binder)
-                    val _ = require acc "incompatible array definition sort"
+                    val _ = require "incompatible array definition sort"
                       (checked_sort range_sort) (sort_of rhs)
                     (* Dependencies may contain signed Int arrays. Derive
                        the replay lambda from the same RHS. *)
@@ -5042,20 +5029,14 @@ local
                 [element, accumulator] (list_mk_abs (rest, body))
           | _ =>
               translate (acc, (bounds, function))
-        fun shared_sequence acc name names =
+        fun shared_sequence name names =
           case names of
             first :: _ =>
               let
+                val element = collection_element name "Seq" first
                 val seq = sort_of first
-                val element = case collection_element name "Seq" first of
-                    SOME element => element
-                  | NONE =>
-                      case seq of
-                        Sort (_,[element]) => element
-                      | Sort ("Array",[domain,_]) => domain
-                      | _ => seq
                 fun emit domains range =
-                  (match_args acc domains names; rendered range name names)
+                  (match_args domains names; rendered range name names)
               in
                 case name of
                   "seq.++" => emit [seq,seq] seq
@@ -5076,7 +5057,7 @@ local
           | [] => sort_error "missing sequence operand"
         (* Z3 sequence operators can return sorts (such as the Unicode
            element of String) which have no standalone HOL type declaration. *)
-        fun z3_sequence acc name names =
+        fun z3_sequence name names =
           let
             fun result sort = rendered sort name names
             fun callback_range (Sort ("Array",[_,range])) = range
@@ -5087,7 +5068,7 @@ local
               ("seq.nth",first :: _) =>
                 if sort_of first = Sort ("String",[]) then
                   result (Sort ("Unicode",[]))
-                else shared_sequence acc name names
+                else shared_sequence name names
             | ("seq.map",function :: _) =>
                 result (Sort ("Seq",[callback_range (sort_of function)]))
             | ("seq.mapi",function :: _) =>
@@ -5101,7 +5082,7 @@ local
             | ("str.replace_all",first :: _) => result (sort_of first)
             | ("str.replace_re",first :: _) => result (sort_of first)
             | ("str.replace_re_all",first :: _) => result (sort_of first)
-            | _ => shared_sequence acc name names
+            | _ => shared_sequence name names
           end
         fun emit name args =
           let
@@ -5109,8 +5090,8 @@ local
               if name = "seq.++" then translate_concat args
               else translate_args args
             val result = if cvc5_collections () then
-                shared_sequence acc name names
-              else z3_sequence acc name names
+                shared_sequence name names
+              else z3_sequence name names
           in (acc, (decls, result)) end
         fun emit_nth args =
           (case args of
@@ -5124,6 +5105,11 @@ local
                      val (_, result_type) = metadata_dom_rng function_type
                      val (acc, (arg_decls, arg)) =
                        translate (acc, (bounds, argument))
+                     val (acc,(numdecls,arg)) =
+                       case sort_of function of
+                         Sort ("Array",[domain,_]) =>
+                           reconcile_argument (acc,(domain,(argument,arg)))
+                       | _ => (acc,([],arg))
                      val applied =
                        case sort_of function of
                          Sort ("Array", [domain, range]) =>
@@ -5137,10 +5123,10 @@ local
                             rendered range "select" [function, arg])
                        | Sort ("->", _) =>
                            if regime = HigherOrder Standard27 then
-                             explicit_apply acc function arg
+                             explicit_apply function arg
                            else sort_error "application of non-function sort"
                        | _ => sort_error "application of non-function sort"
-                   in (acc, arg_decls :: decls, applied, result_type) end
+                   in (acc, (arg_decls @ numdecls) :: decls, applied, result_type) end
                  val (acc, decls, result, _) =
                    List.foldl apply (acc, [decls], prefix, element_type) rest
                in (acc, (List.concat (List.rev decls), result)) end
@@ -5175,7 +5161,7 @@ local
                 (acc, (function_decls @ rest_decls,
                   (if cvc5_collections () then
                     rendered (static_result acc tm) name (function_name :: rest_names)
-                  else z3_sequence acc name (function_name :: rest_names))))
+                  else z3_sequence name (function_name :: rest_names))))
               end
           | [] => raise ERR "native_sequence_builtin" "missing callback"
         fun emit_foldl args =
@@ -5191,7 +5177,7 @@ local
                 (acc, (function_decls @ rest_decls,
                   (if cvc5_collections () then
                     rendered (static_result acc tm) "seq.foldl" (function_name :: rest_names)
-                  else z3_sequence acc "seq.foldl" (function_name :: rest_names))))
+                  else z3_sequence "seq.foldl" (function_name :: rest_names))))
               end
           | [] => raise ERR "native_sequence_builtin" "wrong FOLDL arity"
         fun emit_extract (sequence, index, size) =
@@ -5247,7 +5233,7 @@ local
                         let
                           val (acc, (tail_decls, tail_name)) =
                             translate (acc, (bounds, tail))
-                          val _ = require acc "incompatible seq.cons tail sort"
+                          val _ = require "incompatible seq.cons tail sort"
                             seq (sort_of tail_name)
                           val result = if listSyntax.is_nil tail then unit
                             else rendered (sort_of tail_name) "seq.++"
@@ -5313,7 +5299,7 @@ local
                translate (acc, (bounds, set))
            in
              case !(current_set_backend ()) of
-               CVC5NativeSet => (acc, (decls, sexpr acc "set.card" [name]))
+               CVC5NativeSet => (acc, (decls, sexpr "set.card" [name]))
              | Z3Set => raise ERR "native_set_builtin"
                  "set.card is unavailable for solver Z3"
              | CVC5ArraySet => raise ERR "native_set_builtin"
@@ -5336,12 +5322,19 @@ local
           (fn (a, t) => translate (a, (bounds, t)))
           (acc, rands)
         val (declss, names) = Lib.split declnames
-        val decls = List.concat declss
+        val (acc,(numdecls,names)) =
+          if same_const rator pred_setSyntax.in_tm orelse
+             same_const rator pred_setSyntax.insert_tm then
+            index_numbers acc true rands names
+          else if same_const rator pred_setSyntax.delete_tm then
+            index_numbers acc false rands names
+          else (acc,([],names))
+        val decls = List.concat declss @ numdecls
         fun binary z3 cvc5 fallback =
           case names of [left, right] =>
             (case !(current_set_backend ()) of
-               Z3Set => (acc, (decls, sexpr acc z3 [left, right]))
-             | CVC5NativeSet => (acc, (decls, sexpr acc cvc5 [left, right]))
+               Z3Set => (acc, (decls, sexpr z3 [left, right]))
+             | CVC5NativeSet => (acc, (decls, sexpr cvc5 [left, right]))
              | CVC5ArraySet =>
                  let
                    fun body x [l, r] = fallback x l r
@@ -5353,11 +5346,11 @@ local
         fun unary z3 cvc5 =
           case names of [set] =>
             (case !(current_set_backend ()) of
-               Z3Set => (acc, (decls, sexpr acc z3 [set]))
-             | CVC5NativeSet => (acc, (decls, sexpr acc cvc5 [set]))
+               Z3Set => (acc, (decls, sexpr z3 [set]))
+             | CVC5NativeSet => (acc, (decls, sexpr cvc5 [set]))
              | CVC5ArraySet =>
                  let
-                   fun body x [s] = sexpr acc "not" [sexpr acc "select" [s, x]]
+                   fun body x [s] = sexpr "not" [sexpr "select" [s, x]]
                      | body _ _ = raise ERR "native_set_builtin" "arity"
                    val (acc, (defs, name)) =
                      fallback_set_definition acc tm names body
@@ -5368,8 +5361,8 @@ local
           (case names of [element, set] =>
              (acc, (decls,
                case !(current_set_backend ()) of
-                 CVC5NativeSet => sexpr acc "set.member" [element, set]
-               | _ => sexpr acc "select" [set, element]))
+                 CVC5NativeSet => sexpr "set.member" [element, set]
+               | _ => sexpr "select" [set, element]))
            | _ => raise ERR "native_set_builtin" "wrong membership arity")
         else if same_const rator pred_setSyntax.insert_tm then
           (case (rands, names) of
@@ -5378,47 +5371,47 @@ local
                  val singleton = pred_setSyntax.is_empty set
                  val text =
                    case !(current_set_backend ()) of
-                     Z3Set => sexpr acc "store" [set_name, element_name,
+                     Z3Set => sexpr "store" [set_name, element_name,
                        atom "Bool" "true"]
                    | CVC5NativeSet =>
-                       if singleton then sexpr acc "set.singleton" [element_name]
-                       else sexpr acc "set.insert" [element_name, set_name]
+                       if singleton then sexpr "set.singleton" [element_name]
+                       else sexpr "set.insert" [element_name, set_name]
                    | CVC5ArraySet =>
-                       sexpr acc "store" [set_name, element_name, atom "Bool" "true"]
+                       sexpr "store" [set_name, element_name, atom "Bool" "true"]
                in (acc, (decls, text)) end
            | _ => raise ERR "native_set_builtin" "wrong insert arity")
         else if same_const rator pred_setSyntax.delete_tm then
           (case names of [set, element] =>
              (case !(current_set_backend ()) of
                 CVC5NativeSet => (acc, (decls,
-                  sexpr acc "set.minus" [set, sexpr acc "set.singleton" [element]]))
-              | _ => (acc, (decls, sexpr acc "store" [set, element, atom "Bool" "false"])))
+                  sexpr "set.minus" [set, sexpr "set.singleton" [element]]))
+              | _ => (acc, (decls, sexpr "store" [set, element, atom "Bool" "false"])))
            | _ => raise ERR "native_set_builtin" "wrong delete arity")
         else if same_const rator pred_setSyntax.union_tm then
           binary "union" "set.union"
             (fn x => fn left => fn right =>
-              sexpr acc "or" [sexpr acc "select" [left, x], sexpr acc "select" [right, x]])
+              sexpr "or" [sexpr "select" [left, x], sexpr "select" [right, x]])
         else if same_const rator pred_setSyntax.inter_tm then
           binary "intersection" "set.inter"
             (fn x => fn left => fn right =>
-              sexpr acc "and" [sexpr acc "select" [left, x], sexpr acc "select" [right,
+              sexpr "and" [sexpr "select" [left, x], sexpr "select" [right,
                 x]])
         else if same_const rator pred_setSyntax.diff_tm then
           binary "setminus" "set.minus"
             (fn x => fn left => fn right =>
               let
-                val in_left = sexpr acc "select" [left, x]
-                val in_right = sexpr acc "select" [right, x]
+                val in_left = sexpr "select" [left, x]
+                val in_right = sexpr "select" [right, x]
               in
-                sexpr acc "and" [in_left, sexpr acc "not" [in_right]]
+                sexpr "and" [in_left, sexpr "not" [in_right]]
               end)
         else if same_const rator pred_setSyntax.compl_tm then
           unary "complement" "set.complement"
         else if same_const rator pred_setSyntax.subset_tm then
           (case names of [left, right] =>
              (case !(current_set_backend ()) of
-                Z3Set => (acc, (decls, sexpr acc "subset" [left, right]))
-              | CVC5NativeSet => (acc, (decls, sexpr acc "set.subset" [left,
+                Z3Set => (acc, (decls, sexpr "subset" [left, right]))
+              | CVC5NativeSet => (acc, (decls, sexpr "set.subset" [left,
                 right]))
               | CVC5ArraySet =>
                   let
@@ -5433,8 +5426,8 @@ local
                       let val x = atom element_sort binder
                       in typed bool_sort (output_generated_forall
                         ["(" ^ binder ^ " " ^ element_sort ^ ")"]
-                        (document (sexpr acc "=>" [sexpr acc "select" [left,x],
-                          sexpr acc "select" [right,x]]))) end))
+                        (document (sexpr "=>" [sexpr "select" [left,x],
+                          sexpr "select" [right,x]]))) end))
                   end)
            | _ => raise ERR "native_set_builtin" "wrong subset arity")
         else if pred_setSyntax.is_empty tm then
@@ -5474,26 +5467,30 @@ local
         val (tydict, (type_decls, element_sort)) =
           metadata_translate_type regime (Lib.fst acc, Term.type_of element)
         val acc = (tydict,Lib.snd acc)
-        val _ = require acc "incompatible bag literal element sort"
+        val (acc,(numdecls,element_name)) =
+          if is_number element then
+            reconcile_argument (acc,(checked_sort element_sort,
+              (element,element_name)))
+          else (acc,([],element_name))
+        val _ = require "incompatible bag literal element sort"
           (checked_sort element_sort) (sort_of element_name)
         val text =
           case !(current_bag_backend ()) of
-            CVC5NativeBag => sexpr acc "bag" [element_name, count_name]
+            CVC5NativeBag => sexpr "bag" [element_name, count_name]
           | _ =>
               let
                 val array_count =
-                  sexpr acc "ite"
-                    [sexpr acc "<=" [atom "Int" "0", count_name],
+                  sexpr "ite"
+                    [sexpr "<=" [atom "Int" "0", count_name],
                      count_name, atom "Int" "0"]
               in
-                sexpr acc "store"
+                sexpr "store"
                   [atom ("(Array " ^ element_sort ^ " Int)")
                     ("((as const (Array " ^ element_sort ^ " Int)) 0)"),
                    element_name, array_count]
               end
       in
-        ((tydict, Lib.snd acc),
-         (element_decls @ count_decls @ type_decls, text))
+        (acc, (element_decls @ count_decls @ type_decls @ numdecls, text))
       end
     fun fallback_bag_definition acc bag args body =
       fallback_array_definition "bag" "Int" (bag_element_type bag)
@@ -5508,14 +5505,13 @@ local
       end
     val native_bag_count_application = fn head => fn args =>
       expected (fn () => native_bag_count_application head args)
-    fun bag_count_expression acc bag element =
-      case !(current_bag_backend ()) of
-        CVC5NativeBag => sexpr acc "bag.count" [element,bag]
-      | _ =>
-          (Option.app (fn (_,range) =>
-             require acc "incompatible bag count sort" int_sort range)
-             (array_parts "select" bag);
-           sexpr acc "select" [bag,element])
+    fun bag_count_expression bag element =
+      let
+        val count = case !(current_bag_backend ()) of
+            CVC5NativeBag => sexpr "bag.count" [element,bag]
+          | _ => sexpr "select" [bag,element]
+        val _ = require "incompatible bag count sort" int_sort (sort_of count)
+      in count end
     fun emit_bag_count (bag,element) =
       let
         val _ = reject_collection_index element
@@ -5523,9 +5519,18 @@ local
           translate (acc, (bounds, bag))
         val (acc, (element_decls, element_name)) =
           translate (acc, (bounds, element))
+        val (acc,(bag_representation_decls,bag_name)) =
+          reconcile_argument (acc,(bag_operand_sort bag_name,(bag,bag_name)))
+        val (acc,(numdecls,element_name)) =
+          case sort_of bag_name of
+            Sort ("Array",[domain,_]) =>
+              if is_number element then
+                reconcile_argument (acc,(domain,(element,element_name)))
+              else (acc,([],element_name))
+          | _ => (acc,([],element_name))
       in
-        (acc, (bag_decls @ element_decls,
-          bag_count_expression acc bag_name element_name))
+        (acc, (bag_decls @ element_decls @ bag_representation_decls @ numdecls,
+          bag_count_expression bag_name element_name))
       end
     fun native_bag_builtin (rator, rands) =
       if same_const rator intSyntax.int_injection orelse
@@ -5542,7 +5547,7 @@ local
                     translate (acc, (bounds, bag))
                 in
                   case !(current_bag_backend ()) of
-                    CVC5NativeBag => (acc, (decls, sexpr acc "bag.card" [name]))
+                    CVC5NativeBag => (acc, (decls, sexpr "bag.card" [name]))
                   | Z3ArrayBag => raise ERR "native_bag_builtin"
                       "bag.card is unavailable for solver Z3"
                   | CVC5ArrayBag => raise ERR "native_bag_builtin"
@@ -5556,7 +5561,7 @@ local
                translate (acc, (bounds, bag))
            in
              case !(current_bag_backend ()) of
-               CVC5NativeBag => (acc, (decls, sexpr acc "bag.card" [name]))
+               CVC5NativeBag => (acc, (decls, sexpr "bag.card" [name]))
              | Z3ArrayBag => raise ERR "native_bag_builtin"
                  "bag.card is unavailable for solver Z3"
              | CVC5ArrayBag => raise ERR "native_bag_builtin"
@@ -5577,7 +5582,22 @@ local
           translate (a, (bounds, t))
         val (acc, declnames) = Lib.foldl_map translate_bag_arg (acc, rands)
         val (declss, names) = Lib.split declnames
-        val decls = List.concat declss
+        val wanted =
+          case names of
+            [element,bag] =>
+              if same_const rator bag_in_tm orelse
+                 same_const rator bagSyntax.BAG_INSERT_tm then
+                [sort_of element,bag_operand_sort bag]
+              else List.map bag_operand_sort names
+          | _ => List.map sort_of names
+        val (acc,(bagdecls,names)) =
+          reconcile_arguments acc wanted rands names
+        val (acc,(numdecls,names)) =
+          if same_const rator bag_in_tm orelse
+             same_const rator bagSyntax.BAG_INSERT_tm then
+            index_numbers acc true rands names
+          else (acc,([],names))
+        val decls = List.concat declss @ bagdecls @ numdecls
         fun fallback body =
           let
             val (acc, (defs, name)) =
@@ -5586,19 +5606,13 @@ local
         fun binary native z3 fallback_body =
           case names of [left, right] =>
             (case !(current_bag_backend ()) of
-               CVC5NativeBag => (acc, (decls, sexpr acc native [left, right]))
+               CVC5NativeBag => (acc, (decls, sexpr native [left, right]))
              | Z3ArrayBag =>
-                 let
-                   fun check bag = Option.app (fn (_,range) =>
-                     require acc "incompatible bag map range" int_sort range)
-                     (array_parts native bag)
-                   val _ = (check left; check right)
-                   val _ = require acc "incompatible bag map operands"
-                     (sort_of left) (sort_of right)
-                   val (map_decls,map_name) = z3 ()
-                 in
+                 let val (map_decls,map_name) = z3 () in
                    (acc, (decls @ map_decls,
-                     typed (sort_of left) (output_concat
+                     typed (if z3_numbers then bag_operand_sort left
+                            else sort_of left)
+                       (output_concat
                        [output_text ("((_ map " ^ map_name ^ ") "), document left,
                         output_text " ", document right, output_text ")"])))
                  end
@@ -5609,56 +5623,56 @@ local
           (case names of [element, bag] =>
              (acc, (decls,
                case !(current_bag_backend ()) of
-                 CVC5NativeBag => sexpr acc "bag.member" [element, bag]
-               | _ => sexpr acc "<" [atom "Int" "0", sexpr acc "select" [bag,
+                 CVC5NativeBag => sexpr "bag.member" [element, bag]
+               | _ => sexpr "<" [atom "Int" "0", sexpr "select" [bag,
                  element]]))
            | _ => raise ERR "native_bag_builtin" "wrong membership arity")
         else if same_const rator bagSyntax.BAG_INSERT_tm then
           (case names of [element, bag] =>
              (acc, (decls,
                case !(current_bag_backend ()) of
-                 CVC5NativeBag => sexpr acc "bag.union_disjoint"
-                   [sexpr acc "bag" [element, atom "Int" "1"], bag]
-               | _ => sexpr acc "store" [bag, element,
-                   sexpr acc "+" [sexpr acc "select" [bag, element], atom "Int" "1"]]))
+                 CVC5NativeBag => sexpr "bag.union_disjoint"
+                   [sexpr "bag" [element, atom "Int" "1"], bag]
+               | _ => sexpr "store" [bag, element,
+                   sexpr "+" [sexpr "select" [bag, element], atom "Int" "1"]]))
            | _ => raise ERR "native_bag_builtin" "wrong insert arity")
         else if same_const rator bagSyntax.BAG_UNION_tm then
           binary "bag.union_disjoint"
             (fn () => ([], "(+ (Int Int) Int)"))
             (fn x => fn [left, right] =>
-              sexpr acc "+" [sexpr acc "select" [left, x],
-                sexpr acc "select" [right, x]]
+              sexpr "+" [sexpr "select" [left, x],
+                sexpr "select" [right, x]]
               | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
         else if same_const rator bagSyntax.BAG_DIFF_tm then
           binary "bag.difference_subtract"
             (z3_bag_helper "holsmt_bag_nat_sub" "(ite (< x y) 0 (- x y))")
             (fn x => fn [left, right] =>
-              sexpr acc "ite" [sexpr acc "<" [sexpr acc "select" [left, x],
-                sexpr acc "select" [right, x]], atom "Int" "0",
-                sexpr acc "-" [sexpr acc "select" [left, x],
-                  sexpr acc "select" [right, x]]]
+              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
+                sexpr "select" [right, x]], atom "Int" "0",
+                sexpr "-" [sexpr "select" [left, x],
+                  sexpr "select" [right, x]]]
               | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
         else if same_const rator bag_merge_tm then
           binary "bag.union_max"
             (z3_bag_helper "holsmt_bag_max" "(ite (< x y) y x)")
             (fn x => fn [left, right] =>
-              sexpr acc "ite" [sexpr acc "<" [sexpr acc "select" [left, x],
-                sexpr acc "select" [right, x]], sexpr acc "select" [right, x],
-                sexpr acc "select" [left, x]]
+              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
+                sexpr "select" [right, x]], sexpr "select" [right, x],
+                sexpr "select" [left, x]]
               | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
         else if same_const rator bag_inter_tm then
           binary "bag.inter_min"
             (z3_bag_helper "holsmt_bag_min" "(ite (< x y) x y)")
             (fn x => fn [left, right] =>
-              sexpr acc "ite" [sexpr acc "<" [sexpr acc "select" [left, x],
-                sexpr acc "select" [right, x]], sexpr acc "select" [left, x],
-                sexpr acc "select" [right, x]]
+              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
+                sexpr "select" [right, x]], sexpr "select" [left, x],
+                sexpr "select" [right, x]]
               | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
         else if same_const rator bagSyntax.SUB_BAG_tm then
           (case names of [left, right] =>
              (case !(current_bag_backend ()) of
                 CVC5NativeBag =>
-                  (acc, (decls, sexpr acc "bag.subbag" [left, right]))
+                  (acc, (decls, sexpr "bag.subbag" [left, right]))
               | _ =>
                   let
                     val element_ty = bag_element_type (List.hd rands)
@@ -5671,8 +5685,8 @@ local
                       let val x = atom element_sort binder
                       in typed bool_sort (output_generated_forall
                         ["(" ^ binder ^ " " ^ element_sort ^ ")"]
-                        (document (sexpr acc "<=" [sexpr acc "select" [left,x],
-                          sexpr acc "select" [right,x]]))) end))
+                        (document (sexpr "<=" [sexpr "select" [left,x],
+                          sexpr "select" [right,x]]))) end))
                   end)
            | _ => raise ERR "native_bag_builtin" "wrong subbag arity")
         else if bagSyntax.is_empty tm then
@@ -5782,7 +5796,7 @@ local
             val (acc, (body_decls, body_name)) =
               translate (acc, (body_bounds, body))
             fun definition binder =
-              (require acc "incompatible array binder sort" (checked_sort varsort)
+              (require "incompatible array binder sort" (checked_sort varsort)
                  (sort_of binder);
                typed (sort_of body_name) (output_concat
                  [output_text ("(let ((" ^ smtvar ^ " "), document binder,
@@ -5855,8 +5869,11 @@ local
             translate (a, (bounds, t)))
           (acc, rands)
         val (declss, names) = Lib.split declnames
+        val (acc,(numdecls,names)) =
+          argument_numbers acc (#1 sorts) rands names
       in
-        (acc, (typedecls @ List.concat declss, ranked acc (symbol (cname,sorts)) cname names))
+        (acc, (typedecls @ List.concat declss @ numdecls,
+          ranked (symbol (cname,sorts)) cname names))
       end
     fun translate_selector_case acc =
       let
@@ -5907,7 +5924,7 @@ local
           translate (acc, (bounds, scrutinee))
       in
         (acc, (typedecls @ sortdecls @ selector_decls @ elemdecls,
-          ranked acc (symbol selector) (#1 selector) [elemname]))
+          ranked (symbol selector) (#1 selector) [elemname]))
       end
     fun translate_tester_case acc =
       let
@@ -5930,7 +5947,7 @@ local
           translate (acc, (bounds, scrutinee))
       in
         (acc, (typedecls @ elemdecls,
-          ranked acc (symbol (constructor_name,([type_name],"Bool")))
+          ranked (symbol (constructor_name,([type_name],"Bool")))
             ("(_ is " ^ constructor_name ^ ")") [elemname]))
       end
     fun translate_case_constant acc rator rands =
@@ -5959,47 +5976,29 @@ local
             constructor n elem)
             (List.tabulate (List.length selectors, fn n => n))
         fun branch_term (casefn, info) =
-          (casefn, beta_reduce (list_mk_comb (casefn, selector_terms info)))
+          beta_reduce (list_mk_comb (casefn, selector_terms
+            info))
         val branch_terms = ListPair.mapEq branch_term (cases, infos)
         val acc = (tydict, tmdict)
         val (acc, (elemdecls, elemname)) =
           translate (acc, (bounds, elem))
-        val dialect = case regime of HigherOrder dialect => dialect
-                          | FirstOrder => Z3LambdaArray
-        fun bag_result (Sort ("Array",[_,range]),0) = range = int_sort
-          | bag_result (Sort (head,[_,range]),remaining) =
-              remaining > 0 andalso (head = "Array" orelse head = "->") andalso
-              bag_result (range,remaining - 1)
-          | bag_result _ = false
-        fun represented_result terms (head,arity) =
-          let val rank = case regime of
-                FirstOrder => arity
-              | HigherOrder _ =>
-                  if Term.is_const head then declared_const_arity head else 0
-          in
-            rank <= arity andalso
-            (case Redblackmap.peek (terms,(head,rank)) of
-               SOME (_,(_,range)) => bag_result (checked_sort range,arity-rank)
-             | NONE => false)
-          end
-        fun lower_branch (a,(source,branch)) =
-          with_case_branch_numbers dialect
-            {source=source,case_term=tm,branch=branch,
-             bound=fn head => Option.isSome (Redblackmap.peek (bounds,head)),
-             represented_result=represented_result (Lib.snd a)}
-            (fn () => translate (a,(bounds,branch)))
-        val (acc, declbranches) = Lib.foldl_map lower_branch (acc,branch_terms)
+        val (acc, declbranches) = Lib.foldl_map
+          (fn (a, t) =>
+            translate (a, (bounds, t)))
+          (acc, branch_terms)
         val (branchdeclss, branchnames) = Lib.split declbranches
+        val (acc,(numdecls,branchnames)) =
+          join_numbers acc branch_terms branchnames
         fun tester (_, cname, _) =
-          ranked acc (symbol (cname,([type_name],"Bool")))
+          ranked (symbol (cname,([type_name],"Bool")))
             ("(_ is " ^ cname ^ ")") [elemname]
         fun cascaded [] [] = raise ERR "translate_term" "empty datatype case"
           | cascaded [_] [branch] = branch
           | cascaded (info :: infos) (branch :: branches) =
-              sexpr acc "ite" [tester info, branch, cascaded infos branches]
+              sexpr "ite" [tester info, branch, cascaded infos branches]
           | cascaded _ _ = raise ERR "translate_term" "case branch mismatch"
       in
-        (acc, (typedecls @ elemdecls @ List.concat branchdeclss,
+        (acc, (typedecls @ elemdecls @ List.concat branchdeclss @ numdecls,
           cascaded infos branchnames))
       end
     fun emit_native_candidate candidate =
@@ -6238,8 +6237,8 @@ local
                 translate (acc, (bounds, index))
               val (acc, (valuedecls, valuename)) =
                 translate (acc, (bounds, value))
-              val body = sexpr acc "ite"
-                [sexpr acc "=" [atom tyname smtvar, indexname], valuename, oldname]
+              val body = sexpr "ite"
+                [sexpr "=" [atom tyname smtvar, indexname], valuename, oldname]
             in
               (acc, (typedecls @ arraydecls @ indexdecls @ valuedecls,
                 typed (arrow_sort [checked_sort tyname] (sort_of body))
@@ -6255,9 +6254,14 @@ local
                 translate (acc, (bounds, index))
               val (acc, (valuedecls, valuename)) =
                 translate (acc, (bounds, value))
+              val (acc,(numdecls,operands)) =
+                case sort_of arrayname of
+                  Sort ("Array",[domain,range]) => reconcile_arguments acc
+                    [domain,range] [index,value] [indexname,valuename]
+                | _ => (acc,([],[indexname,valuename]))
             in
-              (acc, (arraydecls @ indexdecls @ valuedecls,
-                sexpr acc "store" [arrayname, indexname, valuename]))
+              (acc, (arraydecls @ indexdecls @ valuedecls @ numdecls,
+                sexpr "store" (arrayname :: operands)))
             end
       end
     handle DispatchFailure _ =>
@@ -6363,20 +6367,25 @@ local
         val (acc, (argumentdecls, argumentname)) =
           translate (acc, (bounds, argument))
           handle DispatchFailure e => raise NestedTranslation e
+        val (acc,(numdecls,argumentname)) =
+          case sort_of functionname of
+            Sort ("Array",[domain,_]) =>
+              reconcile_argument (acc,(domain,(argument,argumentname)))
+          | _ => (acc,([],argumentname))
       in
-        (acc, (functiondecls @ argumentdecls,
+        (acc, (functiondecls @ argumentdecls @ numdecls,
           if native_collection_argument then
-            expression_application acc functionname [argumentname]
+            expression_application functionname [argumentname]
           else if effective_set function andalso
                   !(current_set_backend ()) = CVC5ArraySet then
-            sexpr acc "select" [functionname, argumentname]
+            sexpr "select" [functionname, argumentname]
           else if effective_set function andalso
                   !(current_set_backend ()) = CVC5NativeSet then
-            sexpr acc "set.member" [argumentname, functionname]
+            sexpr "set.member" [argumentname, functionname]
           else if effective_bag function andalso
                   !(current_bag_backend ()) <> Z3ArrayBag then
-            bag_count_expression acc functionname argumentname
-          else explicit_apply acc functionname argumentname))
+            bag_count_expression functionname argumentname
+          else explicit_apply functionname argumentname))
       end
     handle DispatchFailure _ =>
 
@@ -6547,12 +6556,16 @@ local
                 translate (a, (bounds, t)))
               (acc, rands)
             val (declss, names) = Lib.split declnames
+            val (acc,(numdecls,names)) =
+              if length (#1 (#2 name)) = length rands
+              then argument_numbers acc (#1 (#2 name)) rands names
+              else (acc,([],names))
           in
-            (acc, (decls @ List.concat declss,
+            (acc, (decls @ List.concat declss @ numdecls,
               if Option.isSome signature_limits then
                 List.foldl (fn (argument, function) =>
-                  explicit_apply acc function argument) (symbol name) names
-              else ranked acc (symbol name) (#1 name) names))
+                  explicit_apply function argument) (symbol name) names
+              else ranked (symbol name) (#1 name) names))
           end
       end
     end
@@ -6599,7 +6612,8 @@ local
      application again, and expanding it again would repeat the body with
      fresh variables forever.  Report the failing operand instead, or else
      the repetition. *)
-  fun translate_term known_finite normalize_image regime apply_operator
+  fun translate_term known_finite normalize_image z3_numbers
+      regime apply_operator
       (input as (acc, (bounds, tm))) =
   if known_finite tm then
     (acc, ([], (SmtLib_OutputFragments.text "true", Sort ("Bool",[]))))
@@ -6625,7 +6639,7 @@ local
         if List.exists (fn t => Term.identical t tm) enclosing then
           (List.app (fn operand =>
              ignore (translate_term known_finite normalize_image
-               regime apply_operator (acc, (bounds, operand))))
+               z3_numbers regime apply_operator (acc, (bounds, operand))))
              (Lib.snd (boolSyntax.strip_comb tm));
            raise ERR "translate_term"
              "eta expansion of a partial application repeats")
@@ -6633,13 +6647,15 @@ local
           (current_eta_expansions () := tm :: enclosing;
            Portable.finally (fn () => current_eta_expansions () := enclosing)
              (fn () => translate_term known_finite normalize_image
-               regime apply_operator child) ())
+               z3_numbers regime apply_operator child) ())
       end
     fun translate (child as (_, (_, child_tm))) =
       if is_eta_expansion_of tm child_tm then expand child
-      else translate_term known_finite normalize_image regime apply_operator child
+      else translate_term known_finite normalize_image z3_numbers
+        regime apply_operator child
   in
-    translate_term_step normalize_image translate regime apply_operator input
+    translate_term_step normalize_image translate z3_numbers
+      regime apply_operator input
     handle e as Feedback.HOL_ERR _ => remember e
          | e as NestedTranslation _ => remember e
   end
@@ -6930,16 +6946,8 @@ local
       else marked_bags
     val bound_bag = bound_collection_application true marked_bags
     val _ = reject_bound bound_bag
-    (* Keep the existing representation of numbers in list-containing goals
-       until list element sorts can be carried through nested case lowering. *)
-    val z3_num =
-      (case target of SOME {solver="Z3",...} => true | _ => false)
-      andalso not (List.exists number_sequence subterms)
-    val (raw_numbers,int_cases) =
-      if z3_num then collect_z3_numbers
-        SmtLib_RawNumAnalysis.Unspecified marked_bags roots
-      else (raw_num_terms (fn tm => Redblackset.member (marked_bags,tm))
-              NONE SmtLib_RawNumAnalysis.Unspecified roots, empty_marked_terms)
+    val raw_numbers =
+      raw_num_terms (fn tm => Redblackset.member (marked_bags, tm)) roots
     val _ =
       case card_refusal backends bound_roots of
         SOME message => raise ERR "goal_to_SmtLib_aux_inner" message
@@ -6952,9 +6960,6 @@ local
     val _ = current_set_backend () := backend
     val _ = current_set_terms () := marked_sets
     val _ = current_raw_num_terms () := raw_numbers
-    val _ = current_int_case_terms () := int_cases
-    val _ = current_branch_bag_evidence () :=
-      (if z3_num then SOME marked_bags else NONE)
     val _ = current_bag_backend () := bag_backend
     val _ = current_bag_terms () := marked_bags
     val _ = current_bag_helpers () := []
@@ -7065,7 +7070,9 @@ local
     fun translate (acc, tm) =
       let
         val (acc, (declarations, expression)) =
-          translate_term known_finite normalize_image regime apply_operator
+          translate_term known_finite normalize_image
+            (case target of SOME {solver="Z3",...} => true | _ => false)
+            regime apply_operator
             (acc, (bounds, tm))
       in
         (* Keep each declaration and assertion in its original query chunk. *)
@@ -7183,8 +7190,6 @@ local
       save_cell (current_set_backend ()),
       save_cell (current_set_terms ()),
       save_cell (current_raw_num_terms ()),
-      save_cell (current_int_case_terms ()),
-      save_cell (current_branch_bag_evidence ()),
       save_cell (current_bag_backend ()),
       save_cell (current_bag_terms ()),
       save_cell (current_bag_helpers ()),
@@ -8822,9 +8827,7 @@ in
   fun goal_to_SmtLib_translation_for_solver
       {policy, dialect, apply_operator, get_proof, target} input =
     let
-      val (goal as (asms, concl), scoped) = scope_bag_variables
-          (case target of SOME {solver="Z3",...} => true | _ => false)
-          dialect input
+      val (goal as (asms, concl), scoped) = scope_bag_variables dialect input
       fun inventory_of terms = Susp.delay (fn () => query_subterms terms)
       val inventory = inventory_of (concl :: asms)
       val sequence_emission = Susp.delay
@@ -9234,7 +9237,7 @@ end
   fun cvc_native_bag_goal input =
   let
     val (goal as (assumptions, conclusion), scoped) =
-      scope_bag_variables false Standard27 input
+      scope_bag_variables Standard27 input
     val roots = conclusion :: assumptions
     val inventory = Susp.delay (fn () => query_subterms roots)
     val {cvc5_native_bags,...} = new_term_backend_selection ()
@@ -9266,7 +9269,7 @@ end
       else
         let
           val (scoped_goal as (asms, concl), scoped) =
-            scope_bag_variables false dialect g
+            scope_bag_variables dialect g
           val roots = concl :: asms
           val bags = Susp.delay (fn () =>
             let
