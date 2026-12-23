@@ -239,7 +239,7 @@ fun safe_alternatives ctxt budget meter (rule : aesopRule.rule) node =
       seq.delay unique
     end
 
-fun same_goal_context
+fun same_goal_context ctxt
       (previous : aesopTree.goal) (goal : aesopTree.goal) =
   #id previous = #id goal andalso
   Portable.pointer_eq
@@ -248,8 +248,8 @@ fun same_goal_context
   (Portable.pointer_eq (aesopTree.active_cgoal previous,
                         aesopTree.active_cgoal goal) orelse
    clasetGoal.equal
-     (aesopTree.child_node previous,
-      aesopTree.child_node goal)) andalso
+     (aesopTree.child_node ctxt previous,
+      aesopTree.child_node ctxt goal)) andalso
   (Portable.pointer_eq (#forwarded previous, #forwarded goal) orelse
    ListPair.allEq (fn (left, right) => Term.aconv left right)
      (#forwarded previous, #forwarded goal))
@@ -283,8 +283,8 @@ fun same_safe_rules (previous, rules) =
     ListPair.allEq same (previous, rules)
   end
 
-fun new_safe_scan goal rules resume_key : safe_scan =
-  {goal = goal, node = aesopTree.child_node goal,
+fun new_safe_scan ctxt goal rules resume_key : safe_scan =
+  {goal = goal, node = aesopTree.child_node ctxt goal,
    resume_key = resume_key, remaining_rules = ref rules,
    current = ref NONE,
    postponed = ref []}
@@ -300,7 +300,7 @@ fun safe_phase ctxt level budget (cache : safe_scan_cache)
     val scan =
       (* Only a charged scan can pause and reuse its remaining rules. *)
       case budget of
-          NONE => new_safe_scan goal rules NONE
+          NONE => new_safe_scan ctxt goal rules NONE
         | SOME _ =>
             let
               val generation = aesopRule.registry_generation ()
@@ -309,7 +309,7 @@ fun safe_phase ctxt level budget (cache : safe_scan_cache)
                       resume_key = SOME (previous_generation, previous_rules),
                       ...} : safe_scan) =
                     previous_generation = generation andalso
-                    same_goal_context previous goal andalso
+                    same_goal_context ctxt previous goal andalso
                     same_safe_rules (previous_rules, rules)
                 | matches _ = false
             in
@@ -319,7 +319,8 @@ fun safe_phase ctxt level budget (cache : safe_scan_cache)
                 | NONE =>
                     let
                       val fresh =
-                        new_safe_scan goal rules (SOME (generation, rules))
+                        new_safe_scan ctxt goal rules
+                          (SOME (generation, rules))
                     in
                       #scans cache :=
                         Inttab.update (id, fresh) (!(#scans cache));
@@ -624,7 +625,7 @@ fun empty_scan_cache () : scan_cache =
 
 fun new_unsafe_scan ctxt meter generation goal rule : unsafe_scan =
   let
-    val node = aesopTree.child_node goal
+    val node = aesopTree.child_node ctxt goal
   in
     {goal = goal, rule = rule, node = node,
      registry_generation = generation,
@@ -670,7 +671,7 @@ fun resumable_unsafe_applications ctxt budget (cache : scan_cache) goal rule =
           ({goal = previous_goal, rule = previous_rule,
             registry_generation = previous_generation, ...} :
            unsafe_scan) =
-      same_goal_context previous_goal goal andalso
+      same_goal_context ctxt previous_goal goal andalso
       previous_generation = generation andalso
       #name previous_rule = #name rule andalso
       #phase previous_rule = #phase rule andalso

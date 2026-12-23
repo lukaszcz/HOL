@@ -147,7 +147,7 @@ fun normalise_in ctxt (meter : searchBudget.charger) {max_depth, rules} id
                              scan records' iterations' next ordered
                          end)
         in
-          scan [] 0 (aesopTree.goal_node goal) ordered
+          scan [] 0 (aesopTree.goal_node ctxt goal) ordered
         end
     end
 

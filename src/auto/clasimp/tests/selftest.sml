@@ -15,6 +15,9 @@ open listTheory optionTheory pred_setTheory
    there too. *)
 open linarithCorpus
 
+(* A node the tests build outside a tactic, where no variable is fixed. *)
+fun create_node spec = clasetGoal.create (Context.snapshot ()) spec
+
 (* Rule additions under one spec, as the tests below build clasets. *)
 val add_sintros =
   clasetLib.add_rules {kind = clasetRules.Intro, safe = true, prio = NONE}
@@ -3987,7 +3990,7 @@ val _ =
              clasetMeta.empty
          val target = combinSyntax.mk_I meta
          val node =
-           clasetGoal.create
+           create_node
              {goals = [{params = [], asl = [], w = target}],
               store = store, level = 0}
          val ss =

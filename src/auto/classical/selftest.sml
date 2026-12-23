@@ -10,6 +10,9 @@ struct
     SelfTestTactical.VALID tactic goal (Context.snapshot())
 end
 
+(* A node the tests build outside a tactic, where no variable is fixed. *)
+fun create_node spec = clasetGoal.create (Context.snapshot ()) spec
+
 fun test (name, check) =
   (tprint name;
    if check () then OK () else die "failed")
@@ -1582,7 +1585,7 @@ val _ =
            {params = [], asl = [], w = sibling_fixed}
          val store0 = the_store
            (clasetMeta.register_eigen x clasetMeta.empty)
-         val node0 = clasetGoal.create
+         val node0 = create_node
            {goals = [parent, sibling], store = store0, level = 0}
          val (children, store1) =
            clasetGoal.children node0
@@ -1653,7 +1656,7 @@ val _ =
                        w = goal_r}
          val child = {params = [], asl = goal_p :: inserted :: suffix,
                       w = goal_r}
-         val node = clasetGoal.create
+         val node = create_node
            {goals = [parent], store = clasetMeta.empty, level = 0}
          val replaced = clasetGoal.replace_goal node
            {pos = 1, children = [child], store = clasetGoal.store node}
@@ -1671,7 +1674,7 @@ val _ =
        let
          val parent =
            {params = [], asl = [goal_p, goal_q, goal_p], w = goal_r}
-         val node = clasetGoal.create
+         val node = create_node
            {goals = [parent], store = clasetMeta.empty, level = 0}
          fun child_asls assumption =
            map #asl
@@ -1692,7 +1695,7 @@ val _ =
      fn () =>
        let
          val eigen = Term.mk_var ("declared_param", bool_ty)
-         val node = clasetGoal.create
+         val node = create_node
            {goals =
               [{params = [eigen], asl = [], w = boolSyntax.T}],
             store = clasetMeta.empty, level = 0}
@@ -1712,7 +1715,7 @@ val _ =
          val goal = {params = [], asl = [], w = boolSyntax.T}
          val store = clasetMeta.empty
          val node =
-           clasetGoal.create {goals = [goal, goal], store = store, level = 0}
+           create_node {goals = [goal, goal], store = store, level = 0}
          val marks = clasetGoal.binding_marks node
          val short =
            clasetGoal.set_level 1
@@ -1752,7 +1755,7 @@ val _ =
          val identity = Term.mk_abs (x, x)
          val store1 = the_store (clasetMeta.bind (m, identity) store0)
          val applied = Term.mk_comb (m, boolSyntax.T)
-         val node = clasetGoal.create
+         val node = create_node
            {goals = [{params = [], asl = [], w = applied}],
             store = store1, level = 0}
          val expected = clasetGoal.from_goal ([], boolSyntax.T)
@@ -1774,12 +1777,12 @@ val _ =
          val (m, store) =
            clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
          val bound = the_store (clasetMeta.bind (m, boolSyntax.T) store)
-         fun make_node () = clasetGoal.create
+         fun make_node () = create_node
            {goals =
               [{params = [], asl = [goal_q], w = goal_p},
                {params = [], asl = [goal_p, m, goal_q], w = m}],
             store = bound, level = 0}
-         val expected = clasetGoal.create
+         val expected = create_node
            {goals =
               [{params = [], asl = [goal_q], w = goal_p},
                {params = [], asl = [goal_p, boolSyntax.T, goal_q],
@@ -1813,7 +1816,7 @@ val _ =
          val pfun = Term.mk_var ("alpha_p", bool_ty --> bool_ty)
          val qfun = Term.mk_var ("alpha_q", bool_ty --> bool_ty)
          fun singleton param body =
-           clasetGoal.create
+           create_node
              {goals =
                 [{params = [param], asl = [],
                   w = Term.mk_comb (body, param)}],
@@ -1925,7 +1928,7 @@ val _ =
            clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
          fun premise w = {params = [], asl = [], w = boolSyntax.mk_imp (w, w)}
          val node =
-           clasetGoal.create
+           create_node
              {goals = [premise meta, premise fixed], store = store, level = 0}
          fun check node pos expected replay_length =
            let
@@ -1955,7 +1958,7 @@ val _ =
          val (meta, store) =
            clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
          val node =
-           clasetGoal.create
+           create_node
              {goals = [{params = [], asl = [], w = fixed},
                        {params = [], asl = [], w = meta}],
               store = store, level = 0}
@@ -2676,7 +2679,7 @@ val _ =
            end
          fun check use_size =
            let
-             val node = clasetGoal.create
+             val node = create_node
                {goals = [goal], store = store, level = 0}
              val _ = if use_size then ignore (clasetGoal.size node) else ()
              val {conclusion, assumptions} = clasetGoal.lookup_spellings node 1
@@ -2711,7 +2714,7 @@ val _ =
          fun goal name =
            {params = [], asl = [everything name], w = boolSyntax.T}
          val node =
-           clasetGoal.create
+           create_node
              {goals = [goal "x", goal "y"], store = clasetMeta.empty,
               level = 0}
          fun spelt pos =
@@ -2744,7 +2747,7 @@ val _ =
               [phase1_a, meta])
          val goal = {params = [], asl = [membership], w = membership}
          val node =
-           clasetGoal.create {goals = [goal], store = store, level = 0}
+           create_node {goals = [goal], store = store, level = 0}
          val {conclusion, assumptions} = clasetGoal.lookup_spellings node 1
        in
          case (conclusion, assumptions) of
@@ -2876,7 +2879,7 @@ val _ =
          val (meta, store) =
            clasetMeta.new_meta {allow = [], ty = pair_type} clasetMeta.empty
          val node =
-           clasetGoal.create
+           create_node
              {goals = [{params = [], asl = [], w = mk_comb (paired, meta)}],
               store = store, level = 0}
        in
@@ -3435,7 +3438,7 @@ val _ =
            clasetMeta.new_meta {allow = [], ty = Type.bool}
              clasetMeta.empty
          val node =
-           clasetGoal.create
+           create_node
              {goals = [{params = [], asl = [proposition], w = meta}],
               store = store, level = 0}
        in
@@ -3465,7 +3468,7 @@ val _ =
            clasetMeta.new_meta {allow = [], ty = Type.bool}
              clasetMeta.empty
          val node =
-           clasetGoal.create
+           create_node
              {goals =
                 [{params = [], asl = [proposition, negative], w = meta}],
               store = store, level = 0}
@@ -3539,7 +3542,7 @@ val guess_order_cs =
       clasetLib.empty_cs)
 
 fun guess_order_node assumption store =
-  clasetGoal.create
+  create_node
     {goals =
        [{params = [], asl = [assumption],
          w = boolSyntax.mk_disj (guess_order_p, guess_order_p)}],
@@ -3615,7 +3618,7 @@ val _ =
          val (meta, store) =
            clasetMeta.new_meta {allow = [], ty = Type.ind} clasetMeta.empty
          val node =
-           clasetGoal.create
+           create_node
              {goals =
                 [{params = [],
                   asl = [universal, Term.mk_comb (guess_created_g, meta)],
@@ -3642,7 +3645,7 @@ local
     Term.mk_var ("internal_subst_p", Type.ind --> Type.bool)
 
   fun subst_node assumptions store =
-    clasetGoal.create
+    create_node
       {goals =
          [{params = [], asl = assumptions,
            w = mk_comb (subst_predicate, subst_variable)}],
@@ -3811,7 +3814,7 @@ val _ =
        let
          val implication = boolSyntax.mk_imp (phase1_pa, phase1_pa)
          val node =
-           clasetGoal.create
+           create_node
              {goals =
                 [{params = [], asl = [], w = implication},
                  {params = [], asl = [phase1_qa], w = phase1_qa}],
@@ -4309,7 +4312,7 @@ val _ =
          val premise = [app p meta, app r a]
          fun results_for theorem assumptions =
            let
-             val node = clasetGoal.create
+             val node = create_node
                {goals =
                   [{params = [a, b], asl = assumptions,
                     w = forward_goal_target}],
@@ -4510,7 +4513,7 @@ val _ =
              clasetMeta.empty
          val target = boolSyntax.mk_conj (meta, meta)
          val node =
-           clasetGoal.create
+           create_node
              {goals = [{params = [], asl = [meta], w = target}],
               store = store, level = 0}
          val cs =
@@ -4551,7 +4554,7 @@ val _ =
            clasetMeta.new_meta {allow = [], ty = Type.bool}
              clasetMeta.empty
          val node =
-           clasetGoal.create
+           create_node
              {goals =
                 [{params = [], asl = [boolSyntax.T, boolSyntax.F],
                   w = meta},
@@ -4599,7 +4602,7 @@ val _ =
            clasetMeta.new_meta {allow = [], ty = Type.bool}
              clasetMeta.empty
          val node =
-           clasetGoal.create
+           create_node
              {goals = [{params = [], asl = [], w = received}],
               store = store, level = 0}
          fun forged _ _ =
@@ -4630,7 +4633,7 @@ val _ =
            Term.mk_var ("wrapper_foreign_type", foreign_type)
          val forged = boolSyntax.mk_eq (foreign, foreign)
          val node =
-           clasetGoal.create
+           create_node
              {goals = [{params = [], asl = [], w = meta}],
               store = store, level = 0}
          val result =
@@ -4643,7 +4646,7 @@ val _ =
 (* Search drivers, dynamic pruning, bounding, and tracing. *)
 
 fun search_node goals store =
-  clasetGoal.create {goals = goals, store = store, level = 0}
+  create_node {goals = goals, store = store, level = 0}
 
 fun search_singleton tm =
   search_node [{params = [], asl = [], w = tm}] clasetMeta.empty
@@ -6077,7 +6080,7 @@ val _ =
          val safe_node = clasetGoal.from_goal ([], implication)
          val (meta, store) = bool_meta [] clasetMeta.empty
          val inst0_node =
-           clasetGoal.create
+           create_node
              {goals = [{params = [], asl = [phase1_pa], w = meta}],
               store = store, level = 0}
          val cs = clasetLib.the_claset ()
@@ -6372,7 +6375,7 @@ val _ =
          val asl = [p, q, p]
          val (meta, store) =
            clasetMeta.new_meta {allow = [], ty = Type.bool} clasetMeta.empty
-         val node = clasetGoal.create
+         val node = create_node
            {goals = [{params = [], asl = asl, w = meta}],
             store = store, level = 0}
          val results = clasetStep.blast_assumption_step (node, 1)
@@ -6405,7 +6408,7 @@ val _ =
            clasetMeta.new_meta {allow = [], ty = Type.bool} clasetMeta.empty
          fun positive_positions asl =
            let
-             val node = clasetGoal.create
+             val node = create_node
                {goals = [{params = [], asl = asl, w = q}],
                 store = store, level = 0}
              val results = drain_exact

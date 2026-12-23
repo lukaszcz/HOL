@@ -83,11 +83,12 @@ sig
     tree -> gid list -> (gid, rid) Redblackmap.dict ->
     (gid, rid) Redblackmap.dict option
 
-  (* The goal's engine node.  Normalisation rewrites a goal in place and
-     uses [goal_node]; a rule application descends, so it uses
-     [child_node]. *)
-  val goal_node : goal -> clasetGoal.node
-  val child_node : goal -> clasetGoal.node
+  (* The goal's engine node, its parameters fresh with respect to the
+     variables the context's invocation fixes.  Normalisation rewrites a
+     goal in place and uses [goal_node]; a rule application descends, so
+     it uses [child_node]. *)
+  val goal_node : Context.t -> goal -> clasetGoal.node
+  val child_node : Context.t -> goal -> clasetGoal.node
   (* An application makes progress when it closes the node or leaves a
      different one. *)
   val changed : clasetGoal.node -> clasetGoal.node -> bool

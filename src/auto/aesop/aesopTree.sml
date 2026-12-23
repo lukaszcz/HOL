@@ -367,13 +367,13 @@ fun is_normalised ({norm = Unnormalised, ...} : goal) = false
 
 (* Normalisation rewrites a goal in place, so its node keeps the goal's
    level; a rule application descends one level. *)
-fun node_at level (goal : goal) =
-  clasetGoal.create
+fun node_at ctxt level (goal : goal) =
+  clasetGoal.create ctxt
     {goals = [active_cgoal goal], store = active_store goal,
      level = level}
 
-fun goal_node (goal : goal) = node_at (#level goal) goal
-fun child_node (goal : goal) = node_at (#level goal + 1) goal
+fun goal_node ctxt (goal : goal) = node_at ctxt (#level goal) goal
+fun child_node ctxt (goal : goal) = node_at ctxt (#level goal + 1) goal
 
 fun changed node next =
   null (clasetGoal.goals next) orelse

@@ -13,6 +13,9 @@ end
    with_arith_fact below is from there too. *)
 open linarithCorpus
 
+(* A node the tests build outside a tactic, where no variable is fixed. *)
+fun create_node spec = clasetGoal.create (Context.snapshot ()) spec
+
 fun rewrite_rhs ss tm =
   snd
     (boolSyntax.dest_eq
@@ -1004,7 +1007,7 @@ fun tree_cgoal params assumptions target : clasetGoal.cgoal =
   {params = params, asl = assumptions, w = target}
 
 fun tree_node store level goals =
-  clasetGoal.create {goals = goals, store = store, level = level}
+  create_node {goals = goals, store = store, level = level}
 
 fun new_tree store cgoal unsafe =
   aesopTree.create

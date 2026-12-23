@@ -25,7 +25,10 @@ sig
   (* As [from_goal], with the parameters it makes fresh with respect to
      the variables the context's invocation fixes. *)
   val from_goal_in : Context.t -> goal -> node
-  val create : {goals : cgoal list, store : store, level : int} -> node
+  (* A node of the given goals, its parameters fresh with respect to the
+     variables the context's invocation fixes, as [from_goal_in]. *)
+  val create :
+    Context.t -> {goals : cgoal list, store : store, level : int} -> node
 
   val goals : node -> cgoal list
   val goal_count : node -> int

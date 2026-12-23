@@ -218,7 +218,11 @@ fun create_avoiding fixed context {goals, store, level} =
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
-val create = create_avoiding [] []
+(* The parameters the search makes avoid the variables the invocation's
+   theorems fix ([clasetLib.fixed_variables]). *)
+fun fixed_in ctxt = Context.Data.get clasetLib.fixed_variables ctxt
+
+fun create ctxt = create_avoiding (fixed_in ctxt) []
 
 fun from_goal_avoiding fixed (asl, w) =
   let val reduced_asl = map reduced asl
@@ -230,10 +234,7 @@ fun from_goal_avoiding fixed (asl, w) =
 
 val from_goal = from_goal_avoiding []
 
-(* The parameters the search makes avoid the variables the invocation's
-   theorems fix ([clasetLib.fixed_variables]). *)
-fun from_goal_in ctxt =
-  from_goal_avoiding (Context.Data.get clasetLib.fixed_variables ctxt)
+fun from_goal_in ctxt = from_goal_avoiding (fixed_in ctxt)
 
 fun goals (Node {goals, ...}) = goals
 fun goal_count (Node {goal_count, ...}) = goal_count
