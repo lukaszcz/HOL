@@ -38,6 +38,10 @@ datatype node =
               the rest, and a goal keeps most of its assumptions, so most
               formulas of a new node have been spelt before. *)
            forms : (term * term list) Termtab.table ref,
+           (* Which formulas hold a tupled redex, shared alike: the
+              builtin steps ask at every expansion, and most formulas of
+              a node were asked about in an ancestor. *)
+           redexes : bool Termtab.table ref,
            context : term list}
 
 fun norm_term store tm =
@@ -185,13 +189,14 @@ fun check_marks aligned =
     raise mk_HOL_ERR "clasetGoal" "make_node"
       "search bookkeeping does not correspond to the open goals"
 
-fun make_node (forms, context) goals goal_count store replay level paths
-              marks avoids =
+fun make_node (forms, redexes, context) goals goal_count store replay level
+              paths marks avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = ref NONE, level = level, paths = paths, marks = marks,
         marks_aligned = true,
         avoids = avoids, rendering = ref NONE, renders = ref Inttab.empty,
-        spellings = ref Inttab.empty, forms = forms, context = context}
+        spellings = ref Inttab.empty, forms = forms, redexes = redexes,
+        context = context}
 
 fun root_paths goals =
   let
@@ -212,7 +217,7 @@ fun reduced term = rhs (concl (clasetNorm.goal_reduce_conv term))
 fun create_avoiding fixed context {goals, store, level} =
   let val count = length goals
   in
-    make_node (ref Termtab.empty, context) goals count
+    make_node (ref Termtab.empty, ref Termtab.empty, context) goals count
       (register_params goals store) (clasetReplay.empty count) level
       (root_paths goals) (fresh_marks goals)
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
@@ -264,29 +269,30 @@ fun fresh_eigen node bound =
 
 fun set_store store'
   (node as Node {goals, goal_count, store, replay, level, paths, marks,
-                 marks_aligned, avoids, forms, context, ...}) =
+                 marks_aligned, avoids, forms, redexes, context, ...}) =
   (check_marks marks_aligned;
    if Portable.pointer_eq (store, store') then node
    else
-     make_node (forms, context) goals goal_count (register_params goals store')
-       replay level paths marks avoids)
+     make_node (forms, redexes, context) goals goal_count
+       (register_params goals store') replay level paths marks avoids)
 
 fun set_level level'
   (Node {goals, goal_count, store, replay, size, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, forms, context,
-         ...}) =
+         marks_aligned, avoids, rendering, renders, spellings, forms, redexes,
+         context, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = size, level = level', paths = paths, marks = marks,
         marks_aligned = marks_aligned,
         avoids = avoids, rendering = rendering, renders = renders,
-        spellings = spellings, forms = forms, context = context}
+        spellings = spellings, forms = forms, redexes = redexes,
+        context = context}
 
 fun set_binding_marks marks'
   (Node {goals, goal_count, store, replay, size, level, paths, marks,
          marks_aligned, avoids, rendering, renders, spellings, forms,
-         context}) =
+         redexes, context}) =
   let
     (* Search transitions only change a short prefix of an aligned list. *)
     fun same_length (left, right) =
@@ -303,20 +309,20 @@ fun set_binding_marks marks'
           replay = replay, size = size, level = level, paths = paths,
           marks = marks', marks_aligned = aligned, avoids = avoids,
           rendering = rendering, renders = renders, spellings = spellings,
-          forms = forms, context = context}
+          forms = forms, redexes = redexes, context = context}
   end
 
 fun record_step record
   (Node {goals, goal_count, store, replay, size, level, paths, marks,
          marks_aligned, avoids, rendering, renders, spellings, forms,
-         context}) =
+         redexes, context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
      level = level, paths = paths, marks = marks,
      marks_aligned = marks_aligned, avoids = avoids,
      rendering = rendering, renders = renders, spellings = spellings,
-     forms = forms, context = context}
+     forms = forms, redexes = redexes, context = context}
 
 fun nth1 function_name =
   clasetNorm.nth1 ("clasetGoal", function_name)
@@ -351,7 +357,8 @@ fun child_paths parent count =
       enumerate 0
     end
 
-fun replace_goal (node as Node {marks_aligned, forms, context, ...})
+fun replace_goal
+      (node as Node {marks_aligned, forms, redexes, context, ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
@@ -385,7 +392,7 @@ fun replace_goal (node as Node {marks_aligned, forms, context, ...})
               List.foldl add (avoids node) children
             end
   in
-    make_node (forms, context) goals' count'
+    make_node (forms, redexes, context) goals' count'
       (register_params register store')
       (replay node) (level node) paths' marks'
       (child_avoids ())
@@ -659,6 +666,29 @@ fun lookup_spellings (node as Node {spellings, forms = known, ...}) pos =
         in
           computed
         end
+
+(* Whether the goal at [pos] holds a tupled abstraction applied to a
+   pair ([clasetReplay.has_split_redex]), each formula decided once per
+   search. *)
+fun has_split_redex (node as Node {redexes, ...}) pos =
+  let
+    val (asl, w) = render node pos
+    fun holds tm =
+      case dest_term tm of
+          VAR _ => false
+        | CONST _ => false
+        | _ =>
+            case Termtab.lookup (!redexes) tm of
+                SOME found => found
+              | NONE =>
+                  let val found = clasetReplay.has_split_redex tm
+                  in
+                    redexes := Termtab.update (tm, found) (!redexes);
+                    found
+                  end
+  in
+    List.exists holds (w :: asl)
+  end
 
 fun held_back_spellings node pos =
   let

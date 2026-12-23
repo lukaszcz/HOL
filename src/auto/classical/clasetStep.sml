@@ -1551,7 +1551,7 @@ fun builtin_steps_in {split_conv} ctxt (node, pos) =
                    store = store})
             end
   in
-    if split_conv andalso clasetReplay.has_split_redex rendered then
+    if split_conv andalso clasetGoal.has_split_redex node pos then
       make (clasetGoal.store node) SplitConv clasetReplay.split_conv_action
         clasetReplay.SPLIT_CONV_TAC
     else if is_imp_only w then

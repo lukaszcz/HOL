@@ -130,4 +130,7 @@ sig
      unknown set, which [lookup_spellings] asks for as a membership only;
      NONE when there is none.  See [clasetStep.held_back_results]. *)
   val held_back_spellings : node -> int -> spellings option
+  (* Whether the goal at a position holds a tupled abstraction applied to
+     a pair ([clasetReplay.has_split_redex]). *)
+  val has_split_redex : node -> int -> bool
 end

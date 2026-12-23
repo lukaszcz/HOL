@@ -884,8 +884,7 @@ local
 
   val split_conv = Conv.TOP_DEPTH_CONV reduce
 in
-  fun has_split_redex (asl, w) =
-    List.exists has_redex (w :: asl)
+  val has_split_redex = has_redex
 
   val SPLIT_CONV_TAC =
     Tactical.THEN

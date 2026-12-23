@@ -114,7 +114,8 @@ sig
   val eta_forall_predicate : term -> (term * term) option
   val GEN_NAMED_TAC : string -> tactic
   val SPLIT_PAIRED_TAC : tactic
-  val has_split_redex : goal -> bool
+  (* Whether a formula holds a tupled abstraction applied to a pair. *)
+  val has_split_redex : term -> bool
   val SPLIT_CONV_TAC : tactic
   val SPLIT_PAIRED_VAR_TAC :
     {variable : string, left : string, right : string} -> tactic
