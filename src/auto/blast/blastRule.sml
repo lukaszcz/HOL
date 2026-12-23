@@ -1676,18 +1676,43 @@ fun template rule : template =
    assigns.  Templates are found by the rule's claset tag, and are the
    rule's while it is the same theorem.  A rule carrying hypotheses is
    converted in its own search's goal ([canonical_dataMeasured]), afresh
-   for every acquisition, and is not kept here. *)
-val rule_templates :
-  (int * int * bool, (thm * template conversion) list) Redblackmap.dict ref
-  =
-  ref (Redblackmap.mkDict
-         (fn ((w1, i1, e1), (w2, i2, e2)) =>
-            case Int.compare (w1, w2) of
-                EQUAL =>
-                  (case Int.compare (i1, i2) of
-                       EQUAL => bool_compare (e1, e2)
-                     | order => order)
-              | order => order))
+   for every acquisition, and is not kept here.
+
+   A claset numbers its declarations down from ~1, so the templates are
+   kept in a table read at the tag's index ([template_slot]) and grown as
+   indices appear.  A slot holds the templates of every weight and kind
+   of rule under its index. *)
+type template_entry =
+  {weight : int, is_elim : bool, known : (thm * template conversion) list}
+
+val rule_templates = ref (Array.array (0, []) : template_entry list Array.array)
+
+fun template_slot index =
+  if index < 0 then ~2 * index - 1 else 2 * index
+
+fun slot_templates slot =
+  let val table = !rule_templates
+  in
+    if slot < Array.length table then Array.sub (table, slot) else []
+  end
+
+fun store_templates slot entries =
+  let
+    val table = !rule_templates
+    val table =
+      if slot < Array.length table then table
+      else
+        let
+          val grown =
+            Array.array (Int.max (slot + 1, 2 * Array.length table), [])
+        in
+          Array.copy {src = table, dst = grown, di = 0};
+          rule_templates := grown;
+          grown
+        end
+  in
+    Array.update (table, slot, entries)
+  end
 
 (* Clasets built apart can give one tag to different theorems; the
    newest few are kept. *)
@@ -1943,31 +1968,42 @@ fun ruleTemplate checkpoint cache claset
       ({weight, index, ...} : clasetRules.tag, (is_elim, theorem)) =
   let
     val _ = countTaken cache
-    val key = (weight, index, is_elim)
-    val known =
-      case Redblackmap.peek (!rule_templates, key) of
-          SOME known => known
-        | NONE => []
-    fun same (stated, _) = Portable.pointer_eq (stated, theorem)
     fun convert () =
       convertTemplate checkpoint cache is_elim
         (clasetLib.stated_rule claset theorem)
+    fun this ({weight = weight', is_elim = is_elim', ...} : template_entry) =
+      weight' = weight andalso is_elim' = is_elim
+    fun known_in [] = []
+      | known_in ((entry as {known, ...}) :: entries) =
+          if this entry then known else known_in entries
+    fun same [] = NONE
+      | same ((stated, converted) :: rest) =
+          if Portable.pointer_eq (stated, theorem) then SOME converted
+          else same rest
     val converted =
       if not (List.null (Thm.hyp theorem)) then convert ()
       else
-        case List.find same known of
-            SOME (_, converted) => converted
-          | NONE =>
-              let
-                val converted = convert ()
-              in
-                rule_templates :=
-                  Redblackmap.insert
-                    (!rule_templates, key,
-                     (theorem, converted)
-                       :: take_at_most (templates_per_tag - 1) known);
-                converted
-              end
+        let
+          val slot = template_slot index
+          val known = known_in (slot_templates slot)
+        in
+          case same known of
+              SOME converted => converted
+            | NONE =>
+                let
+                  val converted = convert ()
+                  val entry =
+                    {weight = weight, is_elim = is_elim,
+                     known =
+                       (theorem, converted)
+                         :: take_at_most (templates_per_tag - 1) known}
+                in
+                  store_templates slot
+                    (entry ::
+                     List.filter (not o this) (slot_templates slot));
+                  converted
+                end
+        end
   in
     case converted of
         Rule template => SOME template
