@@ -8374,3 +8374,24 @@ val _ =
        tactic_fails (classicalLib.FAST_TAC (with_hypothesis pair))
          (goal_of zero))
 end
+
+(* A rule stated about a membership in an abstraction, [x IN (\y. P (SUC
+   y))], meets the applied atom [h (SUC a)] as the unifier reads it,
+   [P (SUC x)], and the index has to offer it there.  Review rev8 found
+   FAST failing here. *)
+val in_abs_R_def =
+  new_definition ("in_abs_R_def", ``in_abs_R (x:num) = (x = x)``)
+val _ =
+  test
+    ("FAST_TAC uses a rule about a membership in an abstraction",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!P x. x IN (\y. P (SUC y)) ==> in_abs_R x``,
+              Rewrite.REWRITE_TAC [in_abs_R_def])
+       in
+         tactic_solves (classicalLib.FAST_TAC [clasetLib.Dest rule])
+           ([], ``(h:num -> bool) (SUC a) ==> in_abs_R a``)
+       end
+       handle HOL_ERR _ => false)

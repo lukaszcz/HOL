@@ -80,6 +80,22 @@ fun eta_contract tm =
       else rebuild ()
     end
 
+(* A stored membership in an abstraction is labelled as its reduct, which
+   is how the unifiers meet it ([clasetUnify]'s crossing, blast's
+   [meeting]): [x IN (\y. P (SUC y))] is [P (SUC x)] to them, and a goal
+   never holds such a membership, since the engines reduce it away.
+   Labelled as written, the rule would be offered only to a query that
+   reads the set's position as schematic. *)
+fun stored_reading tm0 =
+  let val tm = eta_contract tm0
+  in
+    case total boolSyntax.dest_IN tm of
+        SOME (item, set) =>
+          if is_abs set then stored_reading (beta_conv (mk_comb (set, item)))
+          else tm
+      | NONE => tm
+  end
+
 fun stored_label patvars bvars tm =
   if is_var tm andalso
      (HOLset.member (patvars, tm) orelse
@@ -101,7 +117,7 @@ fun stored_labels patvars pat =
   let
     fun labels bvars tm0 rest =
       let
-        val tm = eta_contract tm0
+        val tm = stored_reading tm0
         val label = stored_label patvars bvars tm
       in
         case label of
