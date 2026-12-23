@@ -341,9 +341,6 @@ sig
      [remove_declaration] would remove from the claset. *)
   val declaration_entries :
     string -> thm -> claset -> (rulespec * term) list
-  (* The statement a declaration of the theorem under the spec is
-     recognised as a duplicate by. *)
-  val declaration_key : rulespec -> thm -> term
 
   val claset_config : {hyp_subst_tac : tactic, size_of : goal -> int}
 end

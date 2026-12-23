@@ -1371,9 +1371,6 @@ fun declaration_entries name theorem (CS {decls, ...}) =
          (find_decl decls rule))
     (declaration_names name theorem)
 
-fun declaration_key spec theorem =
-  decl_key (make_rule_decl spec ("", theorem))
-
 fun iff_rules name theorem =
   let
     val (outer_vars, _) = strip_forall (concl theorem)

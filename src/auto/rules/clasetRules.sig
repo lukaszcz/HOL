@@ -104,6 +104,9 @@ sig
   val make_decl : {name : string, spec : rulespec, subgoals : int,
                    info : info, orig : thm} -> decl
   val make_rule_decl : rulespec -> string * thm -> decl
+  (* [decl_key] of [make_rule_decl spec (name, th)], which raises where
+     the rule is ill-formed for its kind; this need not. *)
+  val declared_key : rulespec -> thm -> term
   (* How many statements the memos of what is derived from a given rule
      keep: make_rule_decl's, and those of clasetLib's markers. *)
   val rule_memo_size : int

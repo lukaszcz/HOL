@@ -131,7 +131,7 @@ fun admissible keys theorem =
            | clasetRules.Elim => true
            | clasetRules.Dest => true
            | _ => false) andalso
-        (let val key = clasetLib.declaration_key spec rule
+        (let val key = clasetRules.declared_key spec rule
          in
            not (List.exists (fn known => Term.compare (known, key) = EQUAL)
                   keys)

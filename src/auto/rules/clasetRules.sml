@@ -898,32 +898,45 @@ fun make_decl {name, spec, subgoals, info, orig} =
    session does not keep every rule it was ever given; the bound is
    well above a working set: running the four benchmark families'
    1049 goals, every scope's rows and every argument, puts fewer than
-   512 statements in any one of these memos. *)
+   512 statements in any one of these memos.  The declared statement is
+   derived first and the rest only when a declaration is made, so that
+   a caller asking only for the statement's key ([declared_key]) derives
+   no more. *)
 val rule_memo_size = 4096
 
+type derivation = thm * (int * info) Portable.HOLSusp.susp
+
 val rule_decl_memo :
-    (string * bool) * term -> thm -> (thm -> int * info * thm) ->
-    int * info * thm =
+    (string * bool) * term -> thm -> (thm -> derivation) -> derivation =
   memoUtil.identity_memo rule_memo_size
     (Portable.pair_compare
        (Portable.pair_compare (String.compare, Portable.bool_compare),
         Term.compare))
 
-fun make_rule_decl spec (name, th) =
+fun rule_derivation spec th =
   let
     val kind = #kind spec
     fun derive th =
-      let
-        val orig = declared_rule_of spec th
-        val info = ext_info_of_canonical spec orig
+      let val orig = declared_rule_of spec th
       in
-        (subgoals_of (is_elim kind, #1 (#rl info)), info, orig)
+        (orig,
+         Portable.HOLSusp.delay (fn () =>
+           let val info = ext_info_of_canonical spec orig
+           in (subgoals_of (is_elim kind, #1 (#rl info)), info) end))
       end
-    val (subgoals, info, orig) =
-      rule_decl_memo ((kind_name kind, #safe spec), concl th) th derive
+  in
+    rule_decl_memo ((kind_name kind, #safe spec), concl th) th derive
+  end
+
+fun make_rule_decl spec (name, th) =
+  let
+    val (orig, rest) = rule_derivation spec th
+    val (subgoals, info) = Portable.HOLSusp.force rest
   in
     assemble_decl name spec subgoals info orig
   end
+
+fun declared_key spec th = canonical_key (#1 (rule_derivation spec th))
 
 fun get_decls (Decls {byconcl, ...}) th =
   case Termtab.lookup byconcl (canonical_key th) of
