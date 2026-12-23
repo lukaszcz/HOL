@@ -5179,6 +5179,16 @@ val _ =
          blast_fails (tableauLib.CS_BLAST_DEPTH_TAC cs 2) goal
        end)
 
+(* Given as an argument, such a rule is the tactic's like any other. *)
+val _ =
+  test
+    ("a rule declared notableau is offered when given as an argument",
+     fn () =>
+       blast_solves
+         (tableauLib.BLAST_TAC
+            [clasetLib.Intro (DB.fetch "blastSelftest" "notableau_rule")])
+         ([], ``notableau_q (a:'a) ==> notableau_p a``))
+
 val _ = Datatype.Datatype
   `blast_clash_narrow =
    BlastClashN0 | BlastClashN1 | BlastClashN2 | BlastClashN3 |

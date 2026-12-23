@@ -44,17 +44,118 @@ val tableau_claset_of =
          hidden
          (clasetLib.merge_cs (cs, blast_selims)))
 
+(* A tactic given facts searches its claset with the facts' rules added,
+   and the claset above is made afresh for that claset at every call.  It
+   is made once instead, for the claset the facts are added to, with the
+   elimination rules numbered [tableau_gap] below its next free index:
+   the facts' rules, numbered from that index, then rank between the
+   claset's rules and the tableau's own as they do when added first.
+   Such a claset is the tableau's already, which its elimination rule's
+   place below the next free index tells. *)
+val tableau_gap = 4096
+
+val tableau_rule_name = "blast_not_imp"
+
 fun tableau_claset ctxt cs =
-  tableau_claset_of (cs, #get_global_value_of notableau_data ctxt)
+  if clasetLib.declared_below_next tableau_rule_name cs then cs
+  else tableau_claset_of (cs, #get_global_value_of notableau_data ctxt)
+
+(* Made ahead, the claset takes the facts' rules after the tableau's
+   elimination rules are declared and the [notableau] rules taken out,
+   where the claset above takes them before.  The two agree when no
+   fact's rule meets those rules: a declaration is checked only against
+   the rules of its own statement, and a net retrieves in the order its
+   rules went in, so a fact's rule must have neither the statement nor
+   the nets of one of them.  An unsafe rule's nets are not a safe rule's,
+   and those rules are all safe.  A fact is an unsafe rule given as one;
+   a destruction rule the claset makes of an implication, whose
+   statement holds a negated implication or universal, as an
+   elimination rule's does, only if the implication's does; or an
+   assumption, as a fact with no type variable stays if it is no
+   implication.  The claset made ahead is used when every fact is one of
+   these, under no statement of those rules. *)
+type prepared =
+  {claset : clasetLib.claset, keys : term list, usable : bool}
+
+val prepared_of =
+  memoUtil.bounded_memo 4
+    (fn (cs, hidden) => fn (cs', hidden') =>
+       Portable.pointer_eq (cs, cs') andalso
+       Portable.pointer_eq (hidden, hidden'))
+    (fn (cs, hidden) =>
+       let
+         val merged = clasetLib.merge_cs_below tableau_gap (cs, blast_selims)
+         val tableau_rules =
+           map (fn (_, named) => named) (clasetLib.rules_of blast_selims)
+         fun entries (name, theorem) =
+           clasetLib.declaration_entries name theorem merged
+         val placed =
+           List.all
+             (fn (name, _) => clasetLib.declared_below_next name merged)
+             tableau_rules
+         val moved =
+           List.concat (map entries tableau_rules) @
+           Symtab.fold (fn named => fn rest => entries named @ rest) hidden
+             []
+       in
+         {claset =
+            Symtab.fold
+              (fn (name, theorem) =>
+                 clasetLib.remove_declaration name theorem)
+              hidden merged,
+          keys = map #2 moved,
+          usable =
+            placed andalso
+            List.all (fn ({safe, ...} : clasetLib.rulespec, _) => safe)
+              moved}
+       end)
+
+fun negated_step tm =
+  boolSyntax.is_neg tm andalso
+  let val negated = boolSyntax.dest_neg tm
+  in boolSyntax.is_imp_only negated orelse boolSyntax.is_forall negated end
+
+fun admissible keys theorem =
+  case clasetLib.marker_of theorem of
+      SOME {spec = SOME (spec as {kind, safe = false, ...}),
+            payload = clasetLib.Theorem rule, ...} =>
+        (case kind of
+             clasetRules.Intro => true
+           | clasetRules.Elim => true
+           | clasetRules.Dest => true
+           | _ => false) andalso
+        (let val key = clasetLib.declaration_key spec rule
+         in
+           not (List.exists (fn known => Term.compare (known, key) = EQUAL)
+                  keys)
+         end
+         handle HOL_ERR _ => false)
+    | SOME _ => false
+    | NONE =>
+        let val statement = concl theorem
+        in
+          List.null (type_vars_in_term statement) andalso
+          not (Lib.can (find_term negated_step) statement)
+        end
+
+fun prepare ctxt facts cs =
+  let
+    val {claset, keys, usable} =
+      prepared_of (cs, #get_global_value_of notableau_data ctxt)
+  in
+    if usable andalso length facts < tableau_gap andalso
+       List.all (admissible keys) facts
+    then claset
+    else cs
+  end
 
 (* Every tactic here closes the goal or fails, so it reads every set
    former. *)
-val invoke =
-  clasetFormer.with_context_claset clasetFormer.Everywhere
-    clasetLib.TableauFacts
 val invoke_with =
-  clasetFormer.with_given_claset clasetFormer.Everywhere
+  clasetFormer.with_prepared_claset prepare clasetFormer.Everywhere
     clasetLib.TableauFacts
+fun invoke body theorems goal ctxt =
+  invoke_with body (clasetLib.the_claset_of ctxt) theorems goal ctxt
 
 fun add_time elapsed accumulated =
   accumulated := Time.+ (!accumulated, elapsed)

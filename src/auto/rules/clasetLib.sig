@@ -41,6 +41,15 @@ sig
      leaves the rule as it was. *)
   val restate_rules : (thm -> thm option) -> claset -> claset
   val merge_cs : claset * claset -> claset
+  (* [merge_cs_below gap (cs, rules)] merges a claset of plain rules,
+     with no wrappers and no distinctness table, numbering its rules from
+     [gap] below cs's next free index, which stays as it was: up to [gap]
+     rules declared afterwards rank as if declared before the merge
+     ([clasetRules.merge_decls_below]). *)
+  val merge_cs_below : int -> claset * claset -> claset
+  (* Whether the claset holds the named rule below its next free index,
+     where only [merge_cs_below] declares. *)
+  val declared_below_next : string -> claset -> bool
 
   (* The claset of the context a tactic is run in; the_claset is that of
      the ambient context. *)
@@ -323,6 +332,13 @@ sig
   (* Removes a theorem's own rule and the rules an [iff] declaration of
      it derives. *)
   val remove_declaration : string -> thm -> claset -> claset
+  (* The spec and duplicate-recognition statement of each rule
+     [remove_declaration] would remove from the claset. *)
+  val declaration_entries :
+    string -> thm -> claset -> (rulespec * term) list
+  (* The statement a declaration of the theorem under the spec is
+     recognised as a duplicate by. *)
+  val declaration_key : rulespec -> thm -> term
 
   val claset_config : {hyp_subst_tac : tactic, size_of : goal -> int}
 end

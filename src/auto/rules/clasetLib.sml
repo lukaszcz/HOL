@@ -561,6 +561,25 @@ fun merge_cs
            index = index'}) distinct2
   end
 
+(* [merge_cs] for a right claset of plain rules, with no wrappers and no
+   distinctness table, numbered [gap] below the left's next free index
+   ([clasetRules.merge_decls_below]). *)
+fun merge_cs_below gap
+  (CS {decls, wrappers, index, distinct}, CS {decls = decls2, ...}) =
+  let
+    val (new_decls, decls') = merge_decls_below gap (decls, decls2)
+  in
+    CS {decls = decls', wrappers = wrappers, distinct = distinct,
+        index =
+          List.foldl (fn (decl, index) => add_decl decl index) index
+            new_decls}
+  end
+
+fun declared_below_next name (CS {decls, ...}) =
+  case find_decl decls name of
+      SOME decl => below_next decls decl
+    | NONE => false
+
 (* Replace an existing entry in place; put a new entry at the front. *)
 fun update_alist (entry as (key, _)) entries =
   let
@@ -1340,6 +1359,16 @@ fun declaration_names name theorem =
 fun remove_declaration name theorem cs =
   List.foldl (fn (rule, cs) => remove_rule rule cs) cs
     (declaration_names name theorem)
+
+fun declaration_entries name theorem (CS {decls, ...}) =
+  List.mapPartial
+    (fn rule =>
+       Option.map (fn decl => (#spec decl, decl_key decl))
+         (find_decl decls rule))
+    (declaration_names name theorem)
+
+fun declaration_key spec theorem =
+  decl_key (make_rule_decl spec ("", theorem))
 
 fun iff_rules name theorem =
   let

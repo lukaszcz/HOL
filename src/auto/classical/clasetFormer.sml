@@ -210,8 +210,9 @@ val read_claset =
    The clasimp and aesop tactics have their own invocations, whose
    simpset reads memberships in formers already and whose rules meet the
    formers as the user wrote them.  The claset is the one given, which
-   [with_context_claset] takes from the context. *)
-fun with_given_claset scope consumer =
+   [with_context_claset] takes from the context, as [prepare] makes it
+   ready for the facts once it is read. *)
+fun with_prepared_claset prepare scope consumer =
   let
     val options =
       {iff_prefix = "", extra_markers = clasetLib.no_extra_markers,
@@ -219,10 +220,11 @@ fun with_given_claset scope consumer =
   in
     fn body => fn cs => fn theorems => fn goal => fn ctxt =>
       let
-        fun invoke cs =
+        fun invoke cs facts goal ctxt =
           clasetLib.with_invocation_fact_env options
             (fn invocation_cs => fn _ => fn _ => fn _ => body invocation_cs)
-            cs (NONE : unit clasetLib.invocation_simpset option)
+            (prepare ctxt facts cs)
+            (NONE : unit clasetLib.invocation_simpset option) facts goal ctxt
       in
         case reading_of (#get_global_value_of set_former_data ctxt) of
             NONE => invoke cs theorems goal ctxt
@@ -251,6 +253,9 @@ fun with_given_claset scope consumer =
               end
       end
   end
+
+fun with_given_claset scope consumer =
+  with_prepared_claset (fn _ => fn _ => fn cs => cs) scope consumer
 
 fun with_context_claset scope consumer =
   let

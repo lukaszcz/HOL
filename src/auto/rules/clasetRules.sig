@@ -129,6 +129,16 @@ sig
   (* Insert into a list held in [decl_order]. *)
   val insert_in_decl_order : decl -> decl list -> decl list
   val merge_decls : decls * decls -> decl list * decls
+  (* [merge_decls_below gap (left, right)] merges as [merge_decls] does,
+     numbering the incoming declarations from [gap] below [left]'s next
+     free index and leaving that index unchanged, so that up to [gap]
+     declarations made afterwards rank as if made before the merge. *)
+  val merge_decls_below : int -> decls * decls -> decl list * decls
+  (* Whether a declaration's index lies below the next free index, as
+     only [merge_decls_below] places one. *)
+  val below_next : decls -> decl -> bool
+  (* The statement a declaration's duplicates are recognised by. *)
+  val decl_key : decl -> term
   (* A rule's weight under its spec, given its number of subgoals. *)
   val order_weight : rulespec -> int -> int
   (* Lower weight first, then more recent declarations. *)

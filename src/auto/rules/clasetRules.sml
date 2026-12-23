@@ -1051,6 +1051,23 @@ fun merge_decls (left, Decls {byconcl, ...}) =
     add incoming left []
   end
 
+fun with_next next (Decls {byconcl, byname, ordered, derived, ...}) =
+  Decls {next = next, byconcl = byconcl, byname = byname, ordered = ordered,
+         derived = derived}
+
+(* The merge numbers the incoming declarations from [gap] below the next
+   free index, and the next free index stays where it was: the [gap]
+   declarations made after the merge rank between the left's and the
+   incoming ones, as they would had they been made before the merge. *)
+fun merge_decls_below gap (left as Decls {next, ...}, right) =
+  let val (added, merged) = merge_decls (with_next (next - gap) left, right)
+  in (added, with_next next merged) end
+
+fun below_next (Decls {next, ...}) ({tag = {index, ...}, ...} : decl) =
+  index < next
+
+fun decl_key (decl : decl) = canonical_key (#orig decl)
+
 datatype looked_up =
     Found of thname * rulespec * thm
   | Missing of thname * rulespec
