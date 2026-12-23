@@ -1764,23 +1764,26 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                      decides the unknown at once ([decidesAtOnce]), as
                      [?x = c] does in [?x IN A /\ ?x = c]. *)
                   val goal_split = isGoal (trackedTerm formula)
+                  fun leads index =
+                    not goal_split orelse
+                    (rollbackAt unified;
+                     decidesAtOnce (List.nth (prems, index))
+                       (List.take (prems, index) @
+                        List.drop (prems, index + 1)))
+
                   fun retry _ [] = exhausted ()
                     | retry retry_lim (index :: rest) =
-                        (case blastRule.rotatePremises index rule of
-                             NONE => retry retry_lim rest
-                           | SOME variant =>
-                               (rollbackAt unified;
-                                if goal_split andalso
-                                   not (decidesAtOnce
-                                          (hd (#premises variant))
-                                          (tl (#premises variant)))
-                                then retry retry_lim rest
-                                else
-                                  preserve
-                                    (fn PRV =>
-                                          SOME (fn () => retry retry_lim rest)
-                                      | _ => NONE)
-                                    (fn () => descend retry_lim variant)))
+                        if not (leads index) then retry retry_lim rest
+                        else
+                          case blastRule.rotatePremises index rule of
+                              NONE => retry retry_lim rest
+                            | SOME variant =>
+                                (rollbackAt unified;
+                                 preserve
+                                   (fn PRV =>
+                                         SOME (fn () => retry retry_lim rest)
+                                     | _ => NONE)
+                                   (fn () => descend retry_lim variant))
 
                   (* A branch pays for reordering out of its remaining
                      depth, at the same price as an instantiating safe
