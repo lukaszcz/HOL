@@ -2471,6 +2471,34 @@ fun INSERT_FACTS_TAC facts =
 fun INSERT_FACTS_TAC_BUDGETED budget facts =
   insert_facts_tac_with (SOME budget) facts
 
+(* [retry goal] names a second reading of a goal [first] leaves open or
+   fails on; its answer is taken only where it closes the goal, and
+   otherwise the first answer, or failure, stands.  A spent budget is no
+   HOL_ERR and ends the call. *)
+fun closing_retry first retry goal ctxt =
+  let
+    val (result,failure) =
+      (SOME (first goal ctxt),NONE)
+      handle error as HOL_ERR _ => (NONE,SOME error)
+    fun standing () =
+      case (result,failure) of
+          (SOME answer,_) => answer
+        | (_,SOME error) => raise error
+        | _ => raise mk_HOL_ERR "clasetLib" "closing_retry"
+                       "missing result"
+  in
+    case result of
+        SOME (answer as ([],_)) => answer
+      | _ =>
+          case retry goal of
+              NONE => standing ()
+            | SOME tactic =>
+                (case tactic goal ctxt of
+                     answer as ([],_) => answer
+                   | _ => standing ())
+                handle HOL_ERR _ => standing ()
+  end
+
 (* For a search or tableau consumer, a supplied fact that is an
    implication is declared to the invocation claset and left out of the
    assumptions.  Isabelle's [using] chains a fact whose type variables
@@ -2492,7 +2520,16 @@ fun INSERT_FACTS_TAC_BUDGETED budget facts =
    keeps [~P] opaque, which leaves a negated fact where the tableau reads
    it as a literal.  A fact the claset declines -- an implication whose
    shape makes no destruction rule -- stays an assumption too, so no
-   fact is lost by the routing. *)
+   fact is lost by the routing.
+
+   The rule reads the implication forwards only, from an assumption
+   that matches its premise; Isabelle's [dest:] reads it so, and does
+   not prove [k c] from [sp 3] with [$? sp ==> k c].  [using] also
+   reads it backwards, as an assumption the search takes apart, which
+   proves the premise as a goal.  So a call the rules leave without a
+   proof is run again with the implications inserted, and that run is
+   taken where it closes the goal.  The order keeps the cheap reading
+   for every goal it proves. *)
 val invocation_fact_spec : rulespec =
   {kind = clasetRules.Dest, safe = false, prio = NONE}
 
@@ -2503,7 +2540,7 @@ datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
 (* Returns the claset the consumer runs against and the facts owed to
    the assumptions, in the order they were given. *)
 fun declare_invocation_facts_with_charge charge
-    consumer environment cs =
+    consumer as_rules environment cs =
   let
     fun step (entry, (cs, assumed, from)) =
       let
@@ -2523,7 +2560,7 @@ fun declare_invocation_facts_with_charge charge
           end
       in
         case
-          if consumer <> SafeFacts then
+          if as_rules andalso consumer <> SafeFacts then
             clasetFacts.implication_rule_view entry
           else NONE
         of
@@ -2613,13 +2650,24 @@ fun with_invocation_fact_env_using insert create_environment charge
     {iff_prefix=iff_prefix, extra_markers=extra_markers}
     (fn cs => fn ss => fn controls => fn environment =>
       let
-        val (search_cs, assumed) =
-          declare_invocation_facts_with_charge charge
-            consumer environment cs
+        fun reading as_rules =
+          let
+            val (search_cs, assumed) =
+              declare_invocation_facts_with_charge charge
+                consumer as_rules environment cs
+          in
+            (assumed,
+             Tactical.THEN
+               (insert assumed,
+                body search_cs ss controls environment))
+          end
+        val (assumed, rules) = reading true
       in
-        Tactical.THEN
-          (insert assumed,
-           body search_cs ss controls environment)
+        (* Every fact assumed: no implication became a rule, and the
+           second reading would be the first. *)
+        if length assumed = length (clasetFacts.facts environment) then
+          rules
+        else closing_retry rules (fn _ => SOME (#2 (reading false)))
       end)
     base_cs simpset
 

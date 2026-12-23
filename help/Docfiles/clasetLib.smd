@@ -121,9 +121,11 @@ their step forms, `CLARSIMP_TAC` and `AESOP_SAFE_TAC`) insert every fact
 into the goal as an assumption. The searching tactics instead declare a
 fact whose conclusion is an implication as an unsafe destruction rule for
 the call, inserting it only if it does not convert to one; other facts are
-inserted. The tableau tactics also offer a fact with type variables the
-goal does not fix as a safe introduction rule. Explicit rule roles
-therefore require a rule marker.
+inserted. A goal this leaves unproved is tried again with those
+implications inserted, as Isabelle's `using` gives them, and that attempt
+is kept only if it proves the goal. The tableau tactics also offer a fact
+with type variables the goal does not fix as a safe introduction rule.
+Explicit rule roles therefore require a rule marker.
 
 Insertion uses `ASSUME_TAC`, at the type instances the goal determines for
 a fact's type variables. A fact's hypotheses therefore reach the proved

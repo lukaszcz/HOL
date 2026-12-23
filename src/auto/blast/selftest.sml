@@ -7029,3 +7029,25 @@ val _ =
          (tableauLib.BLAST_TAC [clasetLib.Intro (Drule.ADD_ASSUM pair base)])
          goal)
 end
+
+(* Isabelle's blast proves [using_k] from [p 3] and [q 4] using
+   [p 3 /\ q 4 ==> using_k]: the inserted implication is taken apart and
+   its premise proved from the assumptions.  The destruction rule the
+   call makes of it first needs an assumption [p 3 /\ q 4], which the
+   goal does not have. *)
+val using_k_def =
+  Definition.new_definition ("using_k_def", ``using_k = T``)
+val _ =
+  tprint "BLAST_TAC proves an implication's premise as using does";
+val _ =
+  let
+    val implication =
+      Tactical.prove
+        (``(p:num -> bool) 3 /\ (q:num -> bool) 4 ==> using_k``,
+         Rewrite.REWRITE_TAC [using_k_def])
+  in
+    if blast_solves (tableauLib.BLAST_TAC [implication])
+         ([``(p:num -> bool) 3``, ``(q:num -> bool) 4``], ``using_k``)
+    then OK ()
+    else die "failed"
+  end

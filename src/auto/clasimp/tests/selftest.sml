@@ -1828,6 +1828,25 @@ val _ =
            (assumptions, target)
        end)
 
+(* Isabelle's auto, force and fastforce prove this goal [using] the
+   rule: the inserted implication is taken apart, and its premise proved
+   from the assumptions.  A destruction rule alone needs an assumption
+   [($? witness_sp) /\ ($? witness_sq)], which the goal never has. *)
+val _ =
+  check
+    ("a searching call proves an implication's premise as Isabelle's using",
+     fn () =>
+       let
+         val eta = rule ``($? witness_sp) /\ ($? witness_sq)``
+       in
+         List.all
+           (fn tactic =>
+              closes (tactic [eta])
+                ([``witness_sp 3 /\ witness_sq 4``], target))
+           [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+            clasimpLib.FASTFORCE_TAC]
+       end)
+
 val _ =
   check
     ("a condition under a disjunction is discharged from assumptions only",

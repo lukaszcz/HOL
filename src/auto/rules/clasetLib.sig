@@ -255,11 +255,19 @@ sig
 
   (* Safe consumers insert each literal fact.  Search consumers declare
      each implication's schematic view as an unsafe Dest rule and insert
-     only the other facts and the implications the claset declines.
-     Tableau consumers also declare a schematic safe Intro view of a
-     non-implication fact with loose type variables, and insert the fact
-     as well.  All routes share one invocation fact environment. *)
+     only the other facts and the implications the claset declines; a
+     goal that reading leaves open is read again with the implications
+     inserted (see closing_retry).  Tableau consumers also declare a
+     schematic safe Intro view of a non-implication fact with loose type
+     variables, and insert the fact as well.  All routes share one
+     invocation fact environment. *)
   datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
+
+  (* [closing_retry first retry] runs [first]; where it leaves goals or
+     fails with HOL_ERR, [retry goal] may name a second reading, whose
+     answer is taken only if it closes the goal.  Otherwise the first
+     answer or failure stands. *)
+  val closing_retry : tactic -> (goal -> tactic option) -> tactic
 
   (* The free variables of the hypotheses of the theorems an invocation
      was given: the parameters its search makes avoid them. *)

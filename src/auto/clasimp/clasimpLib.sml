@@ -6803,29 +6803,6 @@ fun premise_reading environment
       | sources => SOME (suspend_bound_sources sources state)
   end
 
-fun closing_retry first retry goal ctxt =
-  let
-    val (result,failure) =
-      (SOME (first goal ctxt),NONE)
-      handle error as HOL_ERR _ => (NONE,SOME error)
-    fun standing () =
-      case (result,failure) of
-          (SOME answer,_) => answer
-        | (_,SOME error) => raise error
-        | _ => raise ERR "closing_retry" "missing result"
-  in
-    case result of
-        SOME (answer as ([],_)) => answer
-      | _ =>
-          case retry goal of
-              NONE => standing ()
-            | SOME tactic =>
-                (case tactic goal ctxt of
-                     answer as ([],_) => answer
-                   | _ => standing ())
-                handle HOL_ERR _ => standing ()
-  end
-
 fun bound_fact_reading viewed consumer budget body base_cs
       bound cs environment goal ctxt =
       let
@@ -6872,7 +6849,7 @@ fun bound_fact_views viewed consumer budget body base_cs
       bound_fact_reading viewed consumer budget body base_cs
         state cs environment
   in
-    closing_retry (reading bound)
+    clasetLib.closing_retry (reading bound)
       (Option.map reading o premise_reading environment bound)
   end
 
