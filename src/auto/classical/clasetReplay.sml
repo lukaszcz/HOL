@@ -864,14 +864,16 @@ end
    pair, in an assumption or the conclusion, the subgoal is simplified
    with [case_prod_conv] before any safe rule is tried. *)
 local
-  fun is_split_redex term =
-    case total dest_comb term of
-        SOME (function, argument) =>
-          pairSyntax.is_pair argument andalso
-          (case total rator function of
-               SOME head => same_const head pairSyntax.uncurry_tm
-             | NONE => false)
-      | NONE => false
+  fun is_uncurried function =
+    is_comb function andalso same_const (rator function) pairSyntax.uncurry_tm
+
+  fun has_redex term =
+    case dest_term term of
+        COMB (function, argument) =>
+          (is_uncurried function andalso pairSyntax.is_pair argument) orelse
+          has_redex function orelse has_redex argument
+      | LAMB (_, body) => has_redex body
+      | _ => false
 
   val reduce =
     Conv.THENC
@@ -883,7 +885,7 @@ local
   val split_conv = Conv.TOP_DEPTH_CONV reduce
 in
   fun has_split_redex (asl, w) =
-    List.exists (can (find_term is_split_redex)) (w :: asl)
+    List.exists has_redex (w :: asl)
 
   val SPLIT_CONV_TAC =
     Tactical.THEN
