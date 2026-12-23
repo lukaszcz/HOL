@@ -2227,6 +2227,28 @@ val _ =
            (memberships @ builders)
        end)
 
+(* The reading changes what the simplifier changes and no more: a goal
+   simplified without the reading's fragment keeps its memberships. *)
+val _ =
+  check
+    ("a predicate's membership is read only where simp reads it",
+     fn () =>
+       let
+         val goal = ([``(x:'a) IN P``], ``P (y:'a) /\ y IN P \/ Q \/ F``)
+         fun simplified arguments =
+           residual
+             (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) arguments)
+             goal
+         fun is (assumption, conclusion) [(assumptions, result)] =
+               aconv result conclusion andalso
+               boolSyntax.tmem assumption assumptions
+           | is _ _ = false
+       in
+         is (``P (x:'a)``, ``P (y:'a) \/ Q``) (simplified []) andalso
+         is (``(x:'a) IN P``, ``P (y:'a) /\ y IN P \/ Q``)
+           (simplified [markerLib.ExclSF "PREDICATE_MEMBERSHIP"])
+       end)
+
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
 
