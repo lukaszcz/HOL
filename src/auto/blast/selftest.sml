@@ -5825,6 +5825,37 @@ val _ =
          #1 free andalso free = inferences posed
        end)
 
+(* An application of a free variable or a Skolem also meets a rule about
+   a membership in an abstraction, which the unifier unfolds: [h a b]
+   meets [x IN (\y. R y c)] as [R x c]. *)
+val lam_holds_def =
+  new_definition
+    ("lam_holds_def",
+     ``lam_holds (R:num -> num -> bool) x c <=> R x c``)
+
+val _ =
+  test
+    ("BLAST_TAC meets a free application with a rule on an abstraction",
+     fn () =>
+       let
+         fun rule statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC [SPECIFICATION, lam_holds_def] THEN
+              Tactical.TRY Tactic.BETA_TAC THEN Rewrite.REWRITE_TAC [])
+         val destruction =
+           rule ``!R c (x:num). x IN (\y. R y c) ==> lam_holds R x c``
+         val introduction =
+           rule ``!R c (x:num). lam_holds R x c ==> x IN (\y. R y c)``
+       in
+         blast_solves (tableauLib.BLAST_TAC [clasetLib.Dest destruction])
+           ([], ``(h:num -> num -> bool) a b ==> lam_holds h a b``) andalso
+         blast_solves (tableauLib.BLAST_TAC [clasetLib.Intro introduction])
+           ([], ``lam_holds (h:num -> num -> bool) a b ==> h a b``) andalso
+         blast_solves (tableauLib.BLAST_TAC [clasetLib.Dest destruction])
+           ([], ``~?h:num -> num -> bool. h a b /\ ~lam_holds h a b``)
+       end)
+
 val _ =
   test
     ("public blast calls do not leak claset theory or depth state",
