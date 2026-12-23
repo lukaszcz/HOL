@@ -1805,7 +1805,15 @@ val _ =
          val opened =
            [``witness_sq 4``, ``witness_sp 3``]
        in
+         (* As a rewrite only, the eta-short rule is not discharged.
+            Cited plainly it is a premise as well, which closes the
+            goal. *)
          leaves [(opened, target)]
+           (clasimpLib.CLARSIMP_TAC
+              [clasetLib.Simp (rule ``($? witness_sp) /\
+                                      ($? witness_sq)``)])
+           (assumptions, target) andalso
+         closes
            (clasimpLib.CLARSIMP_TAC
               [rule ``($? witness_sp) /\
                       ($? witness_sq)``])
@@ -2353,6 +2361,37 @@ val _ =
         clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())]
        read_in_rules)
 end
+
+(* A plain theorem the call inserts proves a goal as a premise, as
+   Isabelle's [using] makes it, where its rewrite, which takes the
+   inserted copy away, leaves the goal open.  Here the premise, read as
+   [!y. P y /\ ... ==> Q y], is what proves [Q a]; the rewrite of its
+   [y IN Q] meets no [Q a]. *)
+val _ =
+  check
+    ("a theorem the call inserts proves the goal as a premise",
+     fn () =>
+     let
+       val subset =
+         Tactical.prove
+           (``!y:num. y IN P /\ P SUBSET Q ==> y IN Q``,
+            Tactical.EVERY
+              [Rewrite.REWRITE_TAC [SUBSET_DEF],
+               Tactical.REPEAT Tactic.STRIP_TAC,
+               Tactical.FIRST_ASSUM Tactic.MATCH_MP_TAC,
+               Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC])
+       fun proved tactic goal =
+         null (residual (tactic [subset]) ([], goal))
+         handle HOL_ERR _ => false
+     in
+       List.all
+         (fn tactic =>
+            proved tactic
+              ``P SUBSET Q ==> P (b:num) ==> a IN P ==> Q a`` andalso
+            proved tactic ``P SUBSET Q ==> a IN P ==> (Q:num -> bool) a``)
+         [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
+          clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC]
+     end)
 
 (* An existential conclusion whose witness an assumption names is
    closed, what the assumptions do not state proved at that witness;

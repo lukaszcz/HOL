@@ -3602,14 +3602,14 @@ fun converse_sources caller_charge patterns sources =
     List.foldl (fn (source,found) => converse source found) no_sources sources
   end
 
+fun same_statement (theorem,other) =
+  Portable.pointer_eq (theorem,other) orelse
+  (aconv (concl theorem) (concl other) andalso
+   HOLset.equal (hypset theorem,hypset other))
+
 fun compatible_supplied_source (source,(old_name,old_theorem)) =
   let val (name,theorem) = simpLib.source_rewrite source
-  in
-    name = old_name andalso
-    (Portable.pointer_eq (theorem,old_theorem) orelse
-     (aconv (concl theorem) (concl old_theorem) andalso
-      HOLset.equal (hypset theorem,hypset old_theorem)))
-  end
+  in name = old_name andalso same_statement (theorem,old_theorem) end
 
 (* Derivation can invoke callers, which may themselves use the cache. *)
 fun store_supplied_memo memo scanned previous matches entry =
@@ -4558,11 +4558,6 @@ fun is_assumption_control theorem =
    invocation's, so that its decision base is derived too. *)
 val prepare_rewrite_arguments =
   let
-    fun same_statement (left, right) =
-      Portable.pointer_eq (left, right) orelse
-      Term.aconv (Thm.concl left) (Thm.concl right) andalso
-      ListPair.allEq (fn (a, b) => Term.aconv a b)
-        (Thm.hyp left, Thm.hyp right)
     fun same (ss, theorems) (ss', theorems') =
       Portable.pointer_eq (ss, ss') andalso
       ListPair.allEq same_statement (theorems, theorems')
@@ -6623,16 +6618,20 @@ fun add_bound_fact_aliases [] state = state
             written_out= #written_out data}
       end
 
-(* Fact aliases retain compiled origins; normalization cannot spend them. *)
-fun transport_bound_facts viewed
-      (state as BoundSimplification {rules=SuppliedRuleBinding data,
-                                    policy,...}) environment =
-  case clasetFacts.schematic_views environment of
-      [] => (state,[])
-    | views =>
+fun suspend_bound_sources sources (BoundSimplification data) =
+  let fun suspend ss = simpLib.suspend_rewrite_sources sources ss
+  in BoundSimplification
+       {rules= #rules data,policy= #policy data,
+        initial=suspend (#initial data),
+        viewed=Susp.delay (fn () => suspend (Susp.force (#viewed data))),
+        written_out= #written_out data}
+  end
+
+(* The rewrite sources the supplied rules compiled from these views. *)
+fun fact_rewrite_sources (SuppliedRuleBinding data) views =
   let
     fun same_fact theorem (view : clasetFacts.view) =
-      Portable.pointer_eq (theorem,#theorem view)
+      same_statement (theorem,#theorem view)
     val rules = simpLib.rewrite_bundle_rules (#bundle data)
     fun enough_sources 0 _ = true
       | enough_sources _ [] = false
@@ -6654,8 +6653,19 @@ fun transport_bound_facts viewed
           fn (theorem,_) => List.exists (same_fact theorem)
             (Termtab.lookup_list index (concl theorem))
         end
-    val sources = List.concat (map #2 (List.filter
+  in
+    List.concat (map #2 (List.filter
       (fn entry => not (null (#2 entry)) andalso is_fact entry) rules))
+  end
+
+(* Fact aliases retain compiled origins; normalization cannot spend them. *)
+fun transport_bound_facts viewed
+      (state as BoundSimplification {rules,policy,...}) environment =
+  case clasetFacts.schematic_views environment of
+      [] => (state,[])
+    | views =>
+  let
+    val sources = fact_rewrite_sources rules views
     val basis = simpLib.suspend_rewrite_sources sources
       (bound_simplification_simpset viewed state)
     val allowance = view_allowance (#charge policy)
@@ -6747,7 +6757,76 @@ fun add_transported_facts consumer budget transported cs =
   in if consumer <> clasetLib.SearchFacts then cs
      else #1 (List.foldl add (cs, 0) transported) end
 
-fun bound_fact_views viewed consumer budget body base_cs
+(* A plain theorem of the call is a rewrite and, where the consumer
+   inserts it, an assumption too, which its own rewrite then takes
+   away.  Isabelle's [using] makes it a premise only, and a goal can
+   need the premise: simplified in the goal's context, it is a rule
+   the goal reads as it reads its own predicates.  The two readings are
+   ordered.  The call's own comes first, and a goal it leaves open is
+   tried again with the rewrites of the theorems it inserted suspended;
+   that result is taken only where it closes the goal.  The retry is
+   charged to the invocation's budget, as every step of it is.
+
+   Two kinds of theorem have no second reading.  One with variables of
+   its own: the assumption, those variables fixed, does not state it.
+   And one that states an equation: its premise rewrites as its
+   citation does, at the goal's variables, and the citation's views
+   and transport already read it against the goal's assumptions; the
+   premise only loses the direction the citation keeps against an
+   ambient converse (see [bound_converses]), and loops on it. *)
+fun states_an_equation term =
+  let val body = #2 (boolSyntax.strip_forall term)
+  in
+    if boolSyntax.is_imp_only body then
+      states_an_equation (#2 (boolSyntax.dest_imp body))
+    else if boolSyntax.is_conj body then
+      states_an_equation (boolSyntax.lhand body) orelse
+      states_an_equation (Term.rand body)
+    else boolSyntax.is_eq body
+  end
+
+fun premise_reading environment
+      (state as BoundSimplification {rules,...}) (assumptions,_) =
+  let
+    fun inserted fact =
+      let val statement = Thm.concl (clasetFacts.source fact)
+      in
+        not (clasetFacts.has_schematic_variables fact) andalso
+        not (states_an_equation statement) andalso
+        List.exists (Term.aconv statement) assumptions
+      end
+  in
+    case fact_rewrite_sources rules
+           (map clasetFacts.schematic_view
+              (List.filter inserted (clasetFacts.facts environment))) of
+        [] => NONE
+      | sources => SOME (suspend_bound_sources sources state)
+  end
+
+fun closing_retry first retry goal ctxt =
+  let
+    val (result,failure) =
+      (SOME (first goal ctxt),NONE)
+      handle error as HOL_ERR _ => (NONE,SOME error)
+    fun standing () =
+      case (result,failure) of
+          (SOME answer,_) => answer
+        | (_,SOME error) => raise error
+        | _ => raise ERR "closing_retry" "missing result"
+  in
+    case result of
+        SOME (answer as ([],_)) => answer
+      | _ =>
+          case retry goal of
+              NONE => standing ()
+            | SOME tactic =>
+                (case tactic goal ctxt of
+                     answer as ([],_) => answer
+                   | _ => standing ())
+                handle HOL_ERR _ => standing ()
+  end
+
+fun bound_fact_reading viewed consumer budget body base_cs
       bound cs environment goal ctxt =
       let
         fun attempt state current =
@@ -6785,6 +6864,17 @@ fun bound_fact_views viewed consumer budget body base_cs
           end
       in case initial of (SOME ([],validate),_) => ([],validate)
            | _ => improve () end
+
+fun bound_fact_views viewed consumer budget body base_cs
+      bound cs environment =
+  let
+    fun reading state =
+      bound_fact_reading viewed consumer budget body base_cs
+        state cs environment
+  in
+    closing_retry (reading bound)
+      (Option.map reading o premise_reading environment bound)
+  end
 
 fun process_clasimp_bound_fact_views viewed consumer budget runtime body
       base_cs base_ss =
