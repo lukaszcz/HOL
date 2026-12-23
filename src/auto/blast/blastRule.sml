@@ -1313,14 +1313,19 @@ fun unknown_membership body =
    head does; the index reads both. *)
 fun rigid_arguments checkpoint body =
   let
-    fun collect (left $ right, args) =
-          (checkpoint (); collect (left, right :: args))
-      | collect result = (checkpoint (); result)
+    (* The head is read before any argument is collected: most bodies
+       have none of these heads.  The walk polls at each node of the
+       spine. *)
+    fun rigid (left $ _) = (checkpoint (); rigid left)
+      | rigid (Skolem _) = (checkpoint (); true)
+      | rigid (Fvar _) = (checkpoint (); true)
+      | rigid _ = (checkpoint (); false)
+    fun last_first (left $ right) = right :: last_first left
+      | last_first _ = []
   in
-    case collect (body, []) of
-        (Skolem _, args as _ :: _) => SOME (List.rev args)
-      | (Fvar _, args as _ :: _) => SOME (List.rev args)
-      | _ => NONE
+    case body of
+        _ $ _ => if rigid body then SOME (last_first body) else NONE
+      | _ => (checkpoint (); NONE)
   end
 
 (* The claset's candidates for [body] in [part], read at [position]. *)
