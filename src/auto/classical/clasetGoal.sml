@@ -669,10 +669,16 @@ fun lookup_spellings (node as Node {spellings, forms = known, ...}) pos =
 
 (* Whether the goal at [pos] holds a tupled abstraction applied to a
    pair ([clasetReplay.has_split_redex]), each formula decided once per
-   search. *)
+   search.  A connective is decided from its operands: a step leaves
+   most of a formula's operands as they were (a discharge, a conjunct
+   split), so a new formula costs only its new parts. *)
 fun has_split_redex (node as Node {redexes, ...}) pos =
   let
-    val (asl, w) = render node pos
+    fun operands tm =
+      if is_conj tm orelse is_disj tm orelse is_imp_only tm then
+        [rand (rator tm), rand tm]
+      else if is_neg tm then [rand tm]
+      else []
     fun holds tm =
       case dest_term tm of
           VAR _ => false
@@ -681,11 +687,16 @@ fun has_split_redex (node as Node {redexes, ...}) pos =
             case Termtab.lookup (!redexes) tm of
                 SOME found => found
               | NONE =>
-                  let val found = clasetReplay.has_split_redex tm
+                  let
+                    val found =
+                      case operands tm of
+                          [] => clasetReplay.has_split_redex tm
+                        | parts => List.exists holds parts
                   in
                     redexes := Termtab.update (tm, found) (!redexes);
                     found
                   end
+    val (asl, w) = render node pos
   in
     List.exists holds (w :: asl)
   end
