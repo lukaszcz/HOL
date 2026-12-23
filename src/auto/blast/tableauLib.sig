@@ -22,11 +22,15 @@ sig
      implication or a negated universal, a caller supplying only its own
      rules, and without the rules declared [notableau]. *)
   val CS_BLAST_DEPTH_TAC : clasetLib.claset -> int -> tactic
-  (* Fixed-depth search with an invocation-owned budget.  The successful
-     result has completed kernel replay in the supplied context.  A
-     yielded turn retains the fixed-depth tableau frontier and its
-     reconstruction continuation.  The caller extends the same budget
-     before resuming. *)
+  (* Fixed-depth search with an invocation-owned budget.  Unlike the
+     tactics above, it searches the goal as it stands, its leading
+     universals and implications taken apart by the search at every
+     depth; clasimp's tableau stage, its caller, passes goals its safe
+     steps have already taken apart.  The successful result has
+     completed kernel replay in the supplied context.  A yielded turn
+     retains the fixed-depth tableau frontier and its reconstruction
+     continuation.  The caller extends the same budget before
+     resuming. *)
   val CS_BLAST_DEPTH_RESUMABLE :
     searchBudget.budget -> clasetLib.claset -> int ->
     goal -> Context.t ->
