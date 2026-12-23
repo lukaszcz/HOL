@@ -266,8 +266,8 @@ New features
 
 Bugs fixed
 ----------
--   The real simplifier now terminates on comparisons containing division
-    by a unit fraction, such as `a / (1/3) <= x`.
+-   The real simplifier now terminates on comparisons such as
+    `a / (1/3) <= x` and `(1/3) pow 2 * a <= x`.
 
 -   SAT and SMT solvers that HOL runs now start with no signal blocked or
     ignored.  They used to ignore SIGPIPE, and on some systems SIGTERM,

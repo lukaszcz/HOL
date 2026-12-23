@@ -198,6 +198,7 @@ val _ = List.app nftest [
       ("MULCANON39", REALMULCANON, “x/-1r”, “-x:real”),
       ("MULCANON40", REALMULCANON, “x/-2r”, “-1/2 * x:real”),
       ("MULCANON41", REALMULCANON, “(a:real) / (1/3)”, “3 * a:real”),
+      ("MULCANON42", REALMULCANON, “(-1/1) * (x:real)”, “-x:real”),
 
       ("MULRELNORM01", simp,
        “z <> 0 ⇒ 2r * z pow 2 * inv yy = 5 * z pow 2 * inv y * a”,
@@ -262,6 +263,13 @@ val _ = List.app nftest [
       ("MULRELNORM36", simp, “(a:real) / ~(1/3) < x”, “a / (~1/3) < x”),
       ("MULRELNORM37", simp, “(a:real) / ~(1/3) = x”, “3 * a = -x:real”),
       ("MULRELNORM38", simp, “(3/1) * (a:real) <= x”, “3 * a <= x:real”),
+      ("MULRELNORM39", simp, “(1/3) pow 2 * (x:real) <= y”, “x <= 9 * y”),
+      ("MULRELNORM40", simp, “(1/3) pow 2 * (x:real) < y”, “x < 9 * y”),
+      ("MULRELNORM41", simp, “(1/3) pow 2 * (x:real) = y”, “x = 9 * y”),
+      ("MULRELNORM42", simp, “(1/3) pow 2 * x <= (1/2) pow 3 * y”,
+       “8 * x <= 9 * y:real”),
+      ("MULRELNORM43", simp, “(x:real) / (1/3) pow 2 <= y”,
+       “x / (1/9) <= y”),
       ("ADDCANON1", REALADDCANON, “10 + x * 2 + x * y + 6 + x”,
        “3 * x + x * y + 16”)
     ]

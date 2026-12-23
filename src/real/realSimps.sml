@@ -869,7 +869,7 @@ in
                      else raise UNCHANGED
 
   fun REALMULCANON0 leaveneg1 =
-      PURE_REWRITE_CONV [REAL_NEGNEG, pow0, POW_1] THENC
+      PURE_REWRITE_CONV [REAL_NEGNEG, pow0, POW_1, REAL_OVER1] THENC
       interesting_negation THENC
       REALMULCANON00 leaveneg1 THENC
       PURE_REWRITE_CONV [REAL_OVER1, REAL_MUL_LID]
@@ -1015,8 +1015,10 @@ fun mulrelnorm0 R Rthms solver0 stk t =
       val mkERR = mk_HOL_ERR "realSimps" "mulrelnorm"
       val mkERRm = mk_HOL_ERRm "realSimps" "mulrelnorm"
       val (l,r) = dest_binop R (mkERRm (Msg.txt "Not a " ^^ Msg.tm R)) t
+      (* Leave literal powers to arithmetic reduction. *)
+      fun movable (b,e) = e = Arbint.one orelse not (is_literalish b)
       val sorted_cbases = Listsort.sort (inv_img_cmp #1 litcompare) o
-                          map mul_termbase o strip_mult
+                          List.filter movable o map mul_termbase o strip_mult
       val ls = sorted_cbases l
       val rs = sorted_cbases r
       fun solver stk t =
