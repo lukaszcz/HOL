@@ -269,6 +269,10 @@ sig
      answer or failure stands. *)
   val closing_retry : tactic -> (goal -> tactic option) -> tactic
 
+  (* Whether the context is that of the second reading of the invocation
+     with this environment, which inserts its implications. *)
+  val reads_as_premises : clasetFacts.environment -> Context.t -> bool
+
   (* The free variables of the hypotheses of the theorems an invocation
      was given: the parameters its search makes avoid them. *)
   val fixed_variables : term list Context.Data.slot

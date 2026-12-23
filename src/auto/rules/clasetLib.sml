@@ -2642,6 +2642,20 @@ fun with_invocation_fact_env_raw create_environment
           (fixing theorems ctxt)
       end))
 
+(* The invocation whose second reading assumes the implications.  A
+   consumer that also reads its facts as rewrites has read them so in
+   the first reading, where a fact's rewrite takes away an inserted copy
+   of it; in the second it reads the inserted facts as premises only. *)
+val premise_reading_of : clasetFacts.environment option Context.Data.slot =
+  Context.Data.new
+    {name = "clasetLib.premise_reading_of", empty = NONE,
+     pp = fn _ => "<the invocation whose implications are assumed>"}
+
+fun reads_as_premises environment ctxt =
+  case Context.Data.get premise_reading_of ctxt of
+      SOME current => Portable.pointer_eq (current, environment)
+    | NONE => false
+
 fun with_invocation_fact_env_using insert create_environment charge
     {iff_prefix,extra_markers,consumer}
     body base_cs simpset =
@@ -2667,7 +2681,12 @@ fun with_invocation_fact_env_using insert create_environment charge
            second reading would be the first. *)
         if length assumed = length (clasetFacts.facts environment) then
           rules
-        else closing_retry rules (fn _ => SOME (#2 (reading false)))
+        else
+          closing_retry rules
+            (fn _ => SOME (fn goal => fn ctxt =>
+               #2 (reading false) goal
+                 (Context.Data.update premise_reading_of
+                    (K (SOME environment)) ctxt)))
       end)
     base_cs simpset
 

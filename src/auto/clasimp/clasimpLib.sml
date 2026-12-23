@@ -6842,15 +6842,23 @@ fun bound_fact_reading viewed consumer budget body base_cs
       in case initial of (SOME ([],validate),_) => ([],validate)
            | _ => improve () end
 
+(* In the invocation's second reading, which inserts its implications,
+   the facts are read as premises only: read with their rewrites as
+   well, which the first reading did, each would take its inserted copy
+   away. *)
 fun bound_fact_views viewed consumer budget body base_cs
-      bound cs environment =
+      bound cs environment goal ctxt =
   let
     fun reading state =
       bound_fact_reading viewed consumer budget body base_cs
         state cs environment
+    val premises = Option.map reading o premise_reading environment bound
   in
-    clasetLib.closing_retry (reading bound)
-      (Option.map reading o premise_reading environment bound)
+    if clasetLib.reads_as_premises environment ctxt then
+      (case premises goal of
+           SOME tactic => tactic
+         | NONE => reading bound) goal ctxt
+    else clasetLib.closing_retry (reading bound) premises goal ctxt
   end
 
 fun process_clasimp_bound_fact_views viewed consumer budget runtime body
