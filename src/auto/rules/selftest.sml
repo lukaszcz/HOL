@@ -5491,3 +5491,25 @@ val _ =
          check_fixed [] andalso check_fixed [shared] andalso
          check_fixed [shared, ``fact_fixed_p:bool``]
        end)
+
+(* A pattern holding a membership in an abstraction is entered as written
+   and as its reduct: a membership in an unknown set reaches the first, an
+   equation the second, and a query reaching both reports the value once. *)
+val _ =
+  test
+    ("clasetNet enters a membership in an abstraction in both spellings",
+     fn () =>
+       let
+         val x = ``x:num``
+         val net =
+           insert
+             ({pat = ``^x IN (\y. y = c)``,
+               patvars = HOLset.singleton Term.compare x}, 7) empty
+         fun unify_all q =
+           unify {q = q, qvars = Term.FVL [q] Term.empty_tmset} net
+       in
+         unify_all ``(t:num) IN u`` = [7] andalso
+         unifyMeasured listUtil.no_checkpoint (K false) ``(d:num) = c`` net
+           = [7] andalso
+         unify_all ``Q:bool`` = [7] andalso listItems net = [7]
+       end)

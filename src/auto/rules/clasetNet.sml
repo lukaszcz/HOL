@@ -41,9 +41,14 @@ datatype label =
   | Cnst of KernelSig.kernelname
   | Fvar of string
 
-datatype 'a net = NODE of 'a list * (label * 'a net) list
+datatype 'a node = NODE of 'a list * (label * 'a node) list
 
-val empty = NODE ([], [])
+(* [twins] are the values entered under two label sequences ([insert]),
+   which a lookup reports once. *)
+type 'a net = {root : 'a node, twins : 'a list}
+
+val empty_node = NODE ([], [])
+val empty = {root = empty_node, twins = []}
 
 fun const_label tm =
   let val {Name, Thy, ...} = dest_thy_const tm
@@ -80,18 +85,23 @@ fun eta_contract tm =
       else rebuild ()
     end
 
-(* A stored membership in an abstraction is labelled as its reduct, which
-   is how the unifiers meet it ([clasetUnify]'s crossing, blast's
-   [meeting]): [x IN (\y. P (SUC y))] is [P (SUC x)] to them, and a goal
-   never holds such a membership, since the engines reduce it away.
-   Labelled as written, the rule would be offered only to a query that
-   reads the set's position as schematic. *)
-fun stored_reading tm0 =
+(* A pattern holding a membership in an abstraction is entered twice:
+   as written, and as its reduct.  The unifiers meet the membership as
+   its reduct ([clasetUnify]'s crossing, blast's [meeting]), so
+   [x IN (\y. P (SUC y))] is [P (SUC x)] to them, and only the reduct
+   reaches an application [h (SUC a)] of a rigid head.  A query that
+   keeps a membership in an unknown set, [t IN ?S], reaches only the
+   membership as written, as it does in Isabelle, where such a set is a
+   [Collect] and the rule stays a membership. *)
+fun abstraction_membership tm =
+  is_comb tm andalso is_abs (rand tm) andalso is_comb (rator tm) andalso
+  same_const (rator (rator tm)) boolSyntax.IN_tm
+
+fun reduced_reading tm0 =
   let val tm = eta_contract tm0
   in
-    if is_comb tm andalso is_abs (rand tm) andalso is_comb (rator tm) andalso
-       same_const (rator (rator tm)) boolSyntax.IN_tm
-    then stored_reading (beta_conv (mk_comb (rand tm, rand (rator tm))))
+    if abstraction_membership tm then
+      reduced_reading (beta_conv (mk_comb (rand tm, rand (rator tm))))
     else tm
   end
 
@@ -107,16 +117,16 @@ fun stored_label patvars bvars tm =
 fun edge checkpoint label edges =
   Option.map #2 (findMeasured checkpoint (fn (l, _) => l = label) edges)
 
-fun update_edge label update [] = [(label, update empty)]
+fun update_edge label update [] = [(label, update empty_node)]
   | update_edge label update ((entry as (label', child)) :: rest) =
       if label = label' then (label, update child) :: rest
       else entry :: update_edge label update rest
 
-fun stored_labels patvars pat =
+fun stored_labels_with reading patvars pat =
   let
     fun labels bvars tm0 rest =
       let
-        val tm = stored_reading tm0
+        val tm = reading tm0
         val label = stored_label patvars bvars tm
       in
         case label of
@@ -134,18 +144,41 @@ fun stored_labels patvars pat =
     labels [] pat []
   end
 
-fun insert ({pat, patvars}, value) net =
+(* The label sequences a pattern is entered under: as written, and, where
+   it holds a membership in an abstraction, as its reduct. *)
+fun stored_forms patvars pat =
+  let
+    val holds_membership = ref false
+    fun literal tm0 =
+      let val tm = eta_contract tm0
+      in
+        if abstraction_membership tm then holds_membership := true else ();
+        tm
+      end
+    val written = stored_labels_with literal patvars pat
+  in
+    if !holds_membership then
+      [written, stored_labels_with reduced_reading patvars pat]
+    else [written]
+  end
+
+fun insert ({pat, patvars}, value) {root, twins} =
   let
     fun enter [] (NODE (tips, edges)) = NODE (value :: tips, edges)
       | enter (label :: labels) (NODE (tips, edges)) =
           NODE (tips, update_edge label (enter labels) edges)
   in
-    enter (stored_labels patvars pat) net
+    case stored_forms patvars pat of
+        [labels] => {root = enter labels root, twins = twins}
+      | forms =>
+          {root = List.foldl (fn (labels, node) => enter labels node) root
+                    forms,
+           twins = value :: twins}
   end
 
 fun is_empty (NODE (tips, edges)) = null tips andalso null edges
 
-fun filter_at {pat, patvars} keep net =
+fun filter_at {pat, patvars} keep {root, twins} =
   let
     fun filter [] (NODE (tips, edges)) =
           NODE (List.filter keep tips, edges)
@@ -163,8 +196,32 @@ fun filter_at {pat, patvars} keep net =
             NODE (tips, descend edges)
           end
   in
-    filter (stored_labels patvars pat) net
+    {root =
+       List.foldl (fn (labels, node) => filter labels node) root
+         (stored_forms patvars pat),
+     twins = twins}
   end
+
+(* A lookup's values with a twin's second report dropped.  Only a net
+   holding a twin pays, and it rebuilds the list only where one repeats. *)
+fun reported ({twins = [], ...} : 'a net) found = found
+  | reported {twins, ...} found =
+      let
+        fun member x = List.exists (fn y => Portable.pointer_eq (x, y))
+        fun repeats _ [] = false
+          | repeats seen (x :: rest) =
+              if member x twins then
+                member x seen orelse repeats (x :: seen) rest
+              else repeats seen rest
+        fun drop _ [] = []
+          | drop seen (x :: rest) =
+              if member x twins then
+                if member x seen then drop seen rest
+                else x :: drop (x :: seen) rest
+              else x :: drop seen rest
+      in
+        if repeats [] found then drop [] found else found
+      end
 
 (* A query with only one successful tip list can return it directly. *)
 fun join left [] = left
@@ -265,7 +322,7 @@ fun termView checkpoint schematic opaque (tm0, bvars) =
       end
   end
 
-fun match tm net =
+fun match tm (net : 'a net) =
   let
     val view = termView no_checkpoint (K false) false
     fun walk [] (NODE (tips, _)) suffix = join tips suffix
@@ -276,10 +333,10 @@ fun match tm net =
       | walk ((task, bvars) :: rest) node suffix =
           follow_plain walk (view (task, bvars)) rest node suffix
   in
-    walk [(tm, [])] net []
+    reported net (walk [(tm, [])] (#root net) [])
   end
 
-fun unify_view checkpoint measured view q net =
+fun unify_view checkpoint measured view q (net : 'a net) =
   let
     fun concat_map f items = concatMapMeasured checkpoint f items
 
@@ -343,7 +400,7 @@ fun unify_view checkpoint measured view q net =
               else follow_plain walk shape rest node suffix
       end
   in
-    walk [q] net []
+    reported net (walk [q] (#root net) [])
   end
 
 (* Eta contraction adds no free variables and the walk already excludes
@@ -365,7 +422,7 @@ fun unifyViewMeasured checkpoint view q net =
   unify_view checkpoint
     (not (Portable.pointer_eq (checkpoint, no_checkpoint))) view q net
 
-fun vfilter pred net =
+fun vfilter pred {root, twins} =
   let
     fun filt (NODE (tips, edges)) =
       let
@@ -380,10 +437,15 @@ fun vfilter pred net =
         NODE (List.filter pred tips, filt_edges edges)
       end
   in
-    filt net
+    {root = filt root, twins = List.filter pred twins}
   end
 
-fun listItems (NODE (tips, edges)) =
-  tips @ List.concat (map (listItems o #2) edges)
+fun listItems (net : 'a net) =
+  let
+    fun items (NODE (tips, edges)) =
+      tips @ List.concat (map (items o #2) edges)
+  in
+    reported net (items (#root net))
+  end
 
 end

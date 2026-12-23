@@ -8558,3 +8558,39 @@ val _ =
     ("hyp-subst keeps an equality while a shared unknown admits its \
      \variable",
      keeps_admitted_equalities)
+
+(* A rule about a membership in an abstraction is indexed as written as
+   well as unfolded: [?S] instantiated to the rule's set, [cc IN ?S] meets
+   [x IN (\y. y = cc)] as a membership.  Review rev10 A1c. *)
+fun instantiates_a_set_with_an_abstraction () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = Theory.new_theory "abstractionSetFixture"
+        val _ = new_constant ("abs_mem_cc", ``:num``)
+        val q_def =
+          new_definition
+            ("abs_mem_q_def", ``abs_mem_q (x:num) = (x = abs_mem_cc)``)
+        val rule =
+          Tactical.prove
+            (``!x. x IN (\y. y = abs_mem_cc) ==> abs_mem_q x``,
+             Tactical.EVERY
+               [Rewrite.REWRITE_TAC [boolTheory.IN_DEF, q_def],
+                Tactic.BETA_TAC, Rewrite.REWRITE_TAC []])
+        val goal =
+          ([], ``?S. abs_mem_cc IN S /\ !x. x IN S ==> abs_mem_q x``)
+      in
+        Timeout.apply (Time.fromSeconds 10)
+          (fn () => closes (clasimpLib.AUTO_TAC [clasetLib.Dest rule]) goal)
+          ()
+        handle Timeout.TIMEOUT _ => false
+      end
+  in
+    Portable.finally (fn () => Context.restore saved) run ()
+  end
+
+val _ =
+  check
+    ("AUTO_TAC instantiates a set with a rule's abstraction",
+     instantiates_a_set_with_an_abstraction)

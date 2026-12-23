@@ -5301,3 +5301,41 @@ val _ =
   skip_check
     ("aesop constructors rules refuse silently at aesop.trace 0",
      skip_trans_multi_rule, 0, [])
+
+(* A rule about a membership in an abstraction is indexed as written as
+   well as unfolded, so a set unknown meets it as a membership: [?S] is
+   instantiated to the rule's set.  Review rev10 A1c and A6c. *)
+val _ = new_constant ("abs_mem_cc", ``:num``)
+val _ = new_constant ("abs_mem_r", ``:num -> bool``)
+val _ = new_constant ("abs_mem_s", ``:num -> bool``)
+val abs_mem_q_def =
+  new_definition ("abs_mem_q_def", ``abs_mem_q (x:num) = (x = abs_mem_cc)``)
+val abs_mem_p_def =
+  new_definition ("abs_mem_p_def",
+                  ``abs_mem_p (x:num) = (abs_mem_r x /\ abs_mem_s x)``)
+fun abs_mem_rule statement =
+  Tactical.prove
+    (statement,
+     Tactical.EVERY
+       [Rewrite.REWRITE_TAC
+          [boolTheory.IN_DEF, abs_mem_q_def, abs_mem_p_def],
+        Tactic.BETA_TAC, Tactical.REPEAT Tactic.STRIP_TAC,
+        Rewrite.ASM_REWRITE_TAC []])
+val _ =
+  check
+    ("AESOP_TAC instantiates a set with a rule's abstraction",
+     fn () =>
+       let
+         val destruction =
+           abs_mem_rule ``!x. x IN (\y. y = abs_mem_cc) ==> abs_mem_q x``
+         val introduction =
+           abs_mem_rule
+             ``!x. abs_mem_p x ==> x IN (\y. abs_mem_r y /\ abs_mem_p y)``
+       in
+         closes_goal (aesopLib.AESOP_TAC [clasetLib.Dest destruction])
+           ([], ``?S. abs_mem_cc IN S /\ !x. x IN S ==> abs_mem_q x``)
+         andalso
+         closes_goal (aesopLib.AESOP_TAC [clasetLib.Intro introduction])
+           ([], ``abs_mem_p a ==>
+                  ?S. (a:num) IN S /\ !y. y IN S ==> abs_mem_r y``)
+       end)
