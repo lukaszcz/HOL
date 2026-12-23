@@ -2244,7 +2244,7 @@ val _ =
                boolSyntax.tmem assumption assumptions
            | is _ _ = false
        in
-         is (``P (x:'a)``, ``P (y:'a) \/ Q``) (simplified []) andalso
+         is (``(P:'a -> bool) x``, ``P (y:'a) \/ Q``) (simplified []) andalso
          is (``(x:'a) IN P``, ``P (y:'a) /\ y IN P \/ Q``)
            (simplified [markerLib.ExclSF "PREDICATE_MEMBERSHIP"])
        end)
