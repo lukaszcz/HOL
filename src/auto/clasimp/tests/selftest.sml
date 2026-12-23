@@ -2379,6 +2379,40 @@ val _ =
                ``?x. (f:'a -> 'b) a = f x /\ MEM x m``))
      end)
 
+(* A rule's statement read at a set the rule instantiates meets only
+   the goal's predicates, where the goal reads its memberships: it is
+   no reading of every set.  IN_GSPEC_IFF does not read [1 IN ovr_s] as
+   [ovr_s 1], which the rule about [x IN ovr_s] would then not meet,
+   and a rule about [ovr_f {x | P x}] does not meet [ovr_f {1}]. *)
+local
+  val ovr_s_def = new_definition ("ovr_s_def", ``ovr_s (x:num) <=> x < 3``)
+  val ovr_f_def =
+    new_definition
+      ("ovr_f_def", ``ovr_f (s:num -> bool) = if s = {} then 0 else 1``)
+  val ovr_g_def =
+    new_definition ("ovr_g_def", ``ovr_g (s:num -> bool) = ovr_f s``)
+  val membership =
+    Tactical.prove
+      (``!x. x IN ovr_s <=> x < 3``,
+       Rewrite.REWRITE_TAC [SPECIFICATION, ovr_s_def])
+  val builder =
+    Tactical.prove
+      (``!P. ovr_f {x | P x} = ovr_g P``,
+       Rewrite.REWRITE_TAC [ovr_g_def, GSPEC_ETA])
+  val empty =
+    Tactical.prove (``ovr_f {} = 0``, Rewrite.REWRITE_TAC [ovr_f_def])
+  val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+in
+val _ =
+  check
+    ("a rule read at a set it instantiates meets only the goal's predicates",
+     fn () =>
+       closes (simp [IN_GSPEC_IFF, membership]) ([], ``1 IN ovr_s``)
+       andalso
+       closes (simp [builder, empty, ovr_f_def])
+         ([], ``ovr_f {1} = 1``))
+end
+
 fun local_clasimp body base_cs base_ss controls =
   clasimpLib.process_clasimp_args body base_cs base_ss controls
 

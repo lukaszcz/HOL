@@ -1489,12 +1489,16 @@ end
    [gk {y | y IN Q /\ R y}].  Isabelle keeps [Collect Q] and matches it.
    So a rule made with this fragment's simpset gets a second statement
    too, its left-hand side read below its top: [CARD P = 7],
-   [gk {y | P y /\ R y} = 7].  A variable the rule instantiates is read
-   wherever it stands, since the second statement follows from the rule
-   for every [P]; one the rule fixes is read where the goal reads it,
-   and in a rule made outside a goal's simplification -- a supplied
-   rule is made once for every goal a tactic simplifies -- wherever it
-   stands.
+   [gk {y | P y /\ R y} = 7].  A variable the rule instantiates is read,
+   and the second statement holds for every [P], but it is to meet the
+   goal only where the goal reads [P]: at every [P], IN_GSPEC_IFF's
+   [y IN {x | P x} <=> P y] would read [y IN P] as [P y] for any set,
+   and [fk {x | P x} = gk P] would meet [fk {1}].  So the second
+   statement is conditional on [ReadSet P], which this fragment proves
+   only of one of the goal's predicates, as it reads only those.  A
+   variable the rule fixes is read where the goal reads it, and in a
+   rule made outside a goal's simplification -- a supplied rule is made
+   once for every goal a tactic simplifies -- wherever it stands.
    The second statement meets the read goal where the rule meets the
    unread one.  A left-hand side read to a variable or to a
    variable's application would match far more than the rule does, and
@@ -1568,6 +1572,39 @@ local
       (Conv.DEPTH_CONV (fn term =>
          if Option.isSome (membership_set term) then membership admitted term
          else builder admitted term))
+  (* The sets [read_below] reads in [term] that are not [fixed]. *)
+  fun pattern_sets fixed term =
+    let
+      fun set_of term =
+        case membership_set term of
+            SOME set => SOME set
+          | NONE => builder_set term
+      fun pattern term =
+        case set_of term of
+            SOME set => not (HOLset.member (fixed, set))
+          | NONE => false
+      val below =
+        if is_comb term then [rator term, rand term]
+        else if is_abs term then [#2 (dest_abs term)]
+        else []
+      val sets =
+        List.mapPartial set_of
+          (List.concat (map (HolKernel.find_terms pattern) below))
+    in
+      HOLset.listItems (HOLset.addList (Term.empty_tmset, sets))
+    end
+  val read_set_definition = clasetMarkerTheory.ReadSet_def
+  val read_set_pattern =
+    boolSyntax.lhs (Thm.concl (Drule.SPEC_ALL read_set_definition))
+  fun guarded set =
+    Term.mk_comb
+      (Term.inst [Type.alpha |-> #1 (Type.dom_rng (Term.type_of set))]
+         (Term.rator read_set_pattern),
+       set)
+  fun read_set term =
+    if goal_predicate (rand term) then
+      Drule.ISPEC (rand term) read_set_definition
+    else raise Conv.UNCHANGED
   fun read_rule (controlled as (theorem, control)) =
     let
       val (conditions, equation) =
@@ -1593,7 +1630,11 @@ local
               if is_var (#1 (boolSyntax.strip_comb read)) orelse
                  aconv read right
               then []
-              else [(viewed, control)]
+              else
+                [(List.foldr
+                    (fn (set, statement) => Thm.DISCH (guarded set) statement)
+                    viewed (pattern_sets fixed left),
+                  control)]
             end
         end
     in
@@ -1613,7 +1654,9 @@ in
            key = SOME ([], membership_pattern),
            conv = K (K (membership goal_predicate))},
           {name = "GSPEC_ETA", trace = 2, key = SOME ([], builder_pattern),
-           conv = K (K (builder goal_predicate))}]}
+           conv = K (K (builder goal_predicate))},
+          {name = "ReadSet", trace = 2, key = SOME ([], read_set_pattern),
+           conv = K (K read_set)}]}
 end
 
 (* The clasimp simpset in two layers.  [clasimp_core] is everything that
