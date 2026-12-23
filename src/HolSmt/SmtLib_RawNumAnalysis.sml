@@ -73,7 +73,8 @@ struct
                   (not (is_integer_coercion rator) orelse
                    is_unary_num_application rand)
               in
-                visit Unspecified rator;
+                visit (if expected = IntBacked then IntBacked
+                       else Unspecified) rator;
                 visit (if numeric_arg then OpaqueNum else Unspecified) rand;
                 if expected = OpaqueNum andalso (is_num_head rator orelse
                    is_bag_card_head rator orelse is_bag rator) then mark term
@@ -107,7 +108,7 @@ struct
                             visit (term_type binder) value) bindings;
                           visit (result_type expected body) body)
                      | NONE => ordinary ())
-                  else if term_type term = OpaqueNum then
+                  else if expected = IntBacked orelse term_type term = OpaqueNum then
                     let val (head,args) = boolSyntax.strip_comb term in
                       case args of
                         scrutinee :: branches =>

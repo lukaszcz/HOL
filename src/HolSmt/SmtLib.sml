@@ -1861,7 +1861,20 @@ local
           (SmtReplayImport.FVL_dag roots Term.empty_varset))))
     end
 
-  fun scope_bag_variables dialect (goal as (assumptions, conclusion)) =
+  fun number_sequence tm =
+    let
+      val ty = Term.type_of tm
+      fun children ty =
+        if Type.is_vartype ty then [] else #2 (Type.dest_type ty)
+    in
+      listSyntax.is_list_type ty andalso
+      Library.type_contains_pure_with children
+        (fn elem => Type.compare (elem,numSyntax.num) = EQUAL)
+        (listSyntax.dest_list_type ty)
+    end
+
+  fun scope_bag_variables scope_case_numbers dialect
+      (goal as (assumptions, conclusion)) =
     let
       val roots = conclusion :: assumptions
       val has_let =
@@ -1869,8 +1882,13 @@ local
       val scope_literals = (has_let orelse dialect = Standard27) andalso
         List.exists (Library.exists_shared_subterm
           (fn tm => Term.is_abs tm andalso is_parsed_bag_literal tm)) roots
+      val scope_scalar = scope_case_numbers andalso
+        List.exists (Library.exists_shared_atom (Lib.K false) datatype_case_head)
+          roots andalso
+        not (List.exists (Library.exists_shared_subterm number_sequence) roots)
     in
-      if has_let orelse scope_literals orelse function_binders_need_scope roots
+      if scope_scalar orelse has_let orelse scope_literals orelse
+         function_binders_need_scope roots
       then
         let
           val used = ref (HOLset.empty String.compare)
@@ -1905,7 +1923,8 @@ local
             in Term.mk_abs (variable, rename_body (!next_scope) body) end
           fun rename scope tm =
             if Term.is_abs tm then
-              open_abs (is_function_type (Term.type_of (Term.bvar tm)) orelse
+              open_abs (scope_scalar orelse
+                is_function_type (Term.type_of (Term.bvar tm)) orelse
                 (scope_literals andalso
                  (has_let orelse is_parsed_bag_literal tm))) rename tm
             else if Term.is_comb tm then
@@ -2300,6 +2319,7 @@ local
           val number = Type.compare (Term.type_of branch,numSyntax.num) = EQUAL
         in
           if Term.identical source branch andalso not number andalso
+             not (Redblackset.member (!(current_int_case_terms ()),case_term)) andalso
              Redblackset.isEmpty enclosing then work ()
           else
             let
@@ -6912,17 +6932,6 @@ local
     val _ = reject_bound bound_bag
     (* Keep the existing representation of numbers in list-containing goals
        until list element sorts can be carried through nested case lowering. *)
-    fun number_sequence tm =
-      let
-        val ty = Term.type_of tm
-        fun children ty =
-          if Type.is_vartype ty then [] else #2 (Type.dest_type ty)
-      in
-        listSyntax.is_list_type ty andalso
-        Library.type_contains_pure_with children
-          (fn elem => Type.compare (elem,numSyntax.num) = EQUAL)
-          (listSyntax.dest_list_type ty)
-      end
     val z3_num =
       (case target of SOME {solver="Z3",...} => true | _ => false)
       andalso not (List.exists number_sequence subterms)
@@ -8813,7 +8822,9 @@ in
   fun goal_to_SmtLib_translation_for_solver
       {policy, dialect, apply_operator, get_proof, target} input =
     let
-      val (goal as (asms, concl), scoped) = scope_bag_variables dialect input
+      val (goal as (asms, concl), scoped) = scope_bag_variables
+          (case target of SOME {solver="Z3",...} => true | _ => false)
+          dialect input
       fun inventory_of terms = Susp.delay (fn () => query_subterms terms)
       val inventory = inventory_of (concl :: asms)
       val sequence_emission = Susp.delay
@@ -9223,7 +9234,7 @@ end
   fun cvc_native_bag_goal input =
   let
     val (goal as (assumptions, conclusion), scoped) =
-      scope_bag_variables Standard27 input
+      scope_bag_variables false Standard27 input
     val roots = conclusion :: assumptions
     val inventory = Susp.delay (fn () => query_subterms roots)
     val {cvc5_native_bags,...} = new_term_backend_selection ()
@@ -9255,7 +9266,7 @@ end
       else
         let
           val (scoped_goal as (asms, concl), scoped) =
-            scope_bag_variables dialect g
+            scope_bag_variables false dialect g
           val roots = concl :: asms
           val bags = Susp.delay (fn () =>
             let

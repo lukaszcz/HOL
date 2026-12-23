@@ -5176,6 +5176,18 @@ val _ = block (fn () =>
     fun sequence_count script =
       count script andalso fragments
         ["(seq.unit (abs ", "(seq.unit (select "] script
+    val free_case = ``(case (u:int option) of NONE => Num i
+                       | SOME y => Num (i+1)) = Num k``
+    val bound_empty = ``case (w:int option) of NONE => T | SOME i =>
+      (case (u:int option) of NONE => Num i | SOME y => Num (i+1)) =
+        (EMPTY_BAG:int -> num) x``
+    val bound_bag = ``case (w:int option) of NONE => T | SOME i =>
+      (case (u:int option) of NONE => Num i | SOME y => Num (i+1)) =
+        (b:int -> num) x``
+    fun distinct_cases symbol script =
+      fragments ["(declare-sort ", "(Array Int Int)",
+        "(" ^ symbol ^ " v0) (" ^ symbol ^ " (+ v0 1))",
+        "(abs (sel_Option_Int_", "(abs (+ (sel_Option_Int_"] script
     val fixtures =
       [("case cast Num", [``case (u:int option) of NONE => T
           | SOME y => (&(Num y):int) = &(Num 1)``], opaque),
@@ -5196,6 +5208,31 @@ val _ = block (fn () =>
         fn script => count script andalso String.isSubstring
           "(assert (= (abs v0) (select ((as const (Array Int Int)) 0) v3)))"
           script),
+       ("case count with free and bound scalar", [free_case,bound_empty],
+        distinct_cases "v3"),
+       ("case count with free and bound scalar reversed", [bound_empty,free_case],
+        distinct_cases "v5"),
+       ("case count with renamed scalar", [free_case,
+          ``case (w:int option) of NONE => T | SOME q =>
+            (case (u:int option) of NONE => Num q | SOME y => Num (q+1)) =
+              (EMPTY_BAG:int -> num) x``], distinct_cases "v3"),
+       ("case count with marked bag and bound scalar", [member,free_case,bound_bag],
+        distinct_cases "v5"),
+       ("case count with ordinary number function and bound scalar",
+        [``(f:num -> int) (case (u:int option) of NONE => Num i
+                           | SOME y => Num (i+1)) = k``,bound_empty],
+        fn script => distinct_cases "v4" script andalso
+          String.isSubstring "(Array t0 Int)" script),
+       ("case bag result applied to index", [member,
+          ``(case (u:int option) of NONE => b | SOME y =>
+               (\k. Num (k+y))) x = (b:int -> num) x``],
+        fragments ["(Array Int Int)", "(select (ite ((_ is ctor_Option_Int_NONE)",
+                   "(lambda ((b0 Int)) (abs (+ b0 (sel_Option_Int_"]),
+       ("case count with pre-applied nullary sibling",
+        [``option_CASE (u:int option) ((\k:int. Num i) j) (\y. Num y) =
+             (EMPTY_BAG:int -> num) x``,``Num i = (EMPTY_BAG:int -> num) x``],
+        fragments ["(abs v0) (abs (sel_Option_Int_",
+          "(assert (= (abs v0) (select ((as const (Array Int Int)) 0) v3)))"]),
        ("case count in list equality",
         [member,``case (u:int option) of NONE => T
           | SOME y => [Num y] = [(b:int -> num) x]``], sequence_count),
