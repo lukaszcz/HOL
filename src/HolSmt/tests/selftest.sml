@@ -4303,31 +4303,58 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   let
-    val label = "CPC omitted conditional rewrites retain FORALL provenance"
-    val _ = testutils.tprint label
-    val assumption =
-      ``if T then
-          (if p then ~(!x:int. x = x) else ~(!x:int. x = x))
-        else F``
-    val steps = String.concat
-      ["(define @q () (forall ((x Int)) (= x x)))",
-       "(define @n () (not @q))",
-       "(define @r () (ite v0 @n @n))",
-       "(assume @a (ite true @r false))",
-       "(step @p1 :rule ite-true-cond :args (@r false))",
-       "(step @p2 :rule ite-eq-branch :args (v0 @n))",
-       "(step @p3 :rule trans :premises (@p1 @p2))",
-       "(step @p4 :rule eq_resolve :premises (@a @p3))",
-       "(step @p5 :rule skolemize :premises (@p4))",
-       "(step @p6 :rule refl :args ((@quantifiers_skolemize @q 0)))",
-       "(step @p7 false :rule contra :premises (@p5 @p6))"]
-    val goal = boolSyntax.F
-    val th = replay_cpc_fixture ([assumption], goal) (Lib.K steps)
-    val _ = check_oracle_tags label th
+    fun check label assumptions middle =
+      let
+        val _ = testutils.tprint label
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            fun name term = Redblackmap.find (names, (term, 0))
+          in
+            String.concat
+              (["(define @q () (forall ((x Int)) (= x x)))",
+                "(define @n () (not @q))"] @ middle name @
+               ["(step @sk :rule skolemize :premises (@negated))",
+                "(step @refl :rule refl :args ((@quantifiers_skolemize @q 0)))",
+                "(step @contra false :rule contra :premises (@sk @refl))"])
+          end
+        val goal = boolSyntax.F
+        val th = replay_cpc_fixture (assumptions, goal) steps
+        val _ = check_oracle_tags label th
+      in
+        if Term.aconv goal (Thm.concl th) andalso
+           HOLset.equal (Thm.hypset th,
+             HOLset.addList (Term.empty_tmset, assumptions))
+        then testutils.OK () else die ("unexpected CPC sequent for " ^ label)
+      end
+    val c = ``c:bool``
+    val d = ``d:bool``
+    val inner = ``if c then ~(!x:int. x = x) else (!x:int. x = x)``
   in
-    if Term.aconv goal (Thm.concl th) andalso
-       HOLset.equal (Thm.hypset th, HOLset.singleton Term.compare assumption)
-    then testutils.OK () else die "unexpected conditional skolemize sequent"
+    check "CPC omitted conditional rewrites retain FORALL provenance"
+      [``if T then
+          (if p then ~(!x:int. x = x) else ~(!x:int. x = x))
+        else F``]
+      (Lib.K
+        ["(define @r () (ite v0 @n @n))",
+         "(assume @a (ite true @r false))",
+         "(step @p1 :rule ite-true-cond :args (@r false))",
+         "(step @p2 :rule ite-eq-branch :args (v0 @n))",
+         "(step @p3 :rule trans :premises (@p1 @p2))",
+         "(step @negated :rule eq_resolve :premises (@a @p3))"]);
+    check "CPC omitted ite-neg-branch retains FORALL provenance"
+      [boolSyntax.mk_cond (d, inner, inner), c]
+      (fn name =>
+        ["(define @r () (ite " ^ name c ^ " @n @q))",
+         "(assume @a (ite " ^ name d ^ " @r @r))",
+         "(assume @c " ^ name c ^ ")",
+         "(step @p1 :rule ite-eq-branch :args (" ^ name d ^ " @r))",
+         "(step @p2 :rule refl :args (@n))",
+         "(step @p3 :rule ite-neg-branch :premises (@p2) :args (" ^
+           name c ^ " @n @q))",
+         "(step @p4 :rule trans :premises (@p1 @p3))",
+         "(step @p5 :rule eq_resolve :premises (@a @p4))",
+         "(step @negated :rule eq_resolve :premises (@c @p5))"])
   end)
 
 val _ = block (fn () =>

@@ -8254,10 +8254,13 @@ local
      themselves, is an instance of the law.  A premise of another shape,
      or over copies of the arguments, may relate to them only through
      their structure: the tautology checker sees that. *)
-  fun replay_ite_neg_branch args prems =
+  fun replay_ite_neg_branch (args : located_term list) prems =
     case args of
-      [condition, then_term, else_term] =>
+      [condition_arg, then_arg, else_arg] =>
         let
+          val condition = #term condition_arg
+          val then_term = #term then_arg
+          val else_term = #term else_arg
           val premise = expect_one_premise "ite-neg-branch" prems
           val rule_premise =
             case Lib.total boolSyntax.dest_eq (Thm.concl premise) of
@@ -8267,20 +8270,28 @@ local
                    SOME negated => Portable.pointer_eq (negated, else_term)
                  | NONE => false)
             | NONE => false
+          val theorem =
+            if rule_premise then
+              Thm.MP (Library.law_specl ite_neg_branch_law
+                [condition, then_term, else_term]) premise
+            else
+              let
+                val target = boolSyntax.mk_eq
+                  (boolSyntax.mk_cond (condition, then_term, else_term),
+                   boolSyntax.mk_eq (condition, then_term))
+              in
+                tautological_consequence premise target
+                handle Feedback.HOL_ERR _ =>
+                  raise ERR "ite-neg-branch"
+                    "premise does not establish complementary Boolean branches"
+              end
+          val c = #provenance condition_arg
+          val x = #provenance then_arg
+          val y = #provenance else_arg
         in
-          if rule_premise then
-            Thm.MP (Library.law_specl ite_neg_branch_law args) premise
-          else
-            let
-              val target = boolSyntax.mk_eq
-                (boolSyntax.mk_cond (condition, then_term, else_term),
-                 boolSyntax.mk_eq (condition, then_term))
-            in
-              tautological_consequence premise target
-              handle Feedback.HOL_ERR _ =>
-                raise ERR "ite-neg-branch"
-                  "premise does not establish complementary Boolean branches"
-            end
+          exact_result
+            (EqualityProvenance (ApplicationProvenance ("ite", [c, x, y]),
+               EqualityProvenance (c, x))) theorem
         end
     | _ => raise ERR "ite-neg-branch"
         "expected condition, then-branch, and else-branch arguments"
@@ -23254,7 +23265,7 @@ local
            | HArraysSelectConst => opaque ( replay_arrays_select_const args)
            | HArraysReadOverWrite => opaque (
                replay_arrays_read_over_write (#name rule) prems conclusion args)
-           | HIteNegBranch => opaque ( replay_ite_neg_branch args prems)
+           | HIteNegBranch => replay_ite_neg_branch located_args prems
            | HIteRewrite =>
                replay_ite_rewrite (#name rule) prems located_args
            | HTrust => opaque
