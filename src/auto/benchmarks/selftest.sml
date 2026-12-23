@@ -1713,6 +1713,29 @@ val _ =
        blast_gate_solves
          (benchLib.Invoke (benchLib.Blast, [blast_gate_rewrite])))
 
+(* Isabelle's [unfolding] applies a permutative equation only where it
+   makes the term smaller in its term order, so a commutation unfolds
+   both sides of the goal below to one term and comes back, where
+   rewriting with it unordered never does. *)
+val _ =
+  check
+    ("a blast unfolding with a permutative equation terminates",
+     fn () =>
+       let
+         val recipe =
+           benchLib.Invoke
+             (benchLib.Blast,
+              [benchLib.RewriteAdd
+                 {name = "pred_set$UNION_COMM",
+                  theorem = pred_setTheory.UNION_COMM}])
+       in
+         benchLib.outcome_solved
+           (benchLib.run_goal (Time.fromSeconds 5) recipe
+              (recipe_goal "unit-blast-permutative" recipe
+                 ``CARD ((bench_perm_s : 'a set) UNION bench_perm_t) =
+                   CARD (bench_perm_t UNION bench_perm_s)``))
+       end)
+
 (* Whether a recipe solves a goal, and the kernel inferences of its second
    run. *)
 fun recipe_inferences recipe id goal =

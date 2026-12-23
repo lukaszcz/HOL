@@ -2207,6 +2207,40 @@ fun is_class_premise term =
 fun sort_rewrites assumptions =
   map Thm.ASSUME (List.filter is_class_premise assumptions)
 
+(* Isabelle's [unfolding] rewrites with the method's equations to a
+   normal form, and its rewriter applies a permutative equation only
+   where the result is smaller in the term order; Rewrite's net applies
+   one forever.  A theorem stating a permutative equation is applied
+   through Cond_rewr, which orders it as the simplifier does; the rest
+   through the net, as PURE_REWRITE_CONV applies them. *)
+fun permutative theorem =
+  List.exists
+    (fn conjunct =>
+      let val equation = #2 (boolSyntax.strip_forall conjunct)
+      in
+        boolSyntax.is_eq equation andalso
+        Cond_rewr.is_var_perm (boolSyntax.dest_eq equation)
+      end)
+    (boolSyntax.strip_conj
+       (#2 (boolSyntax.strip_forall (Thm.concl theorem))))
+
+fun unfolding_conv rewrites =
+  let
+    val (ordered, plain) = List.partition permutative rewrites
+    val net =
+      Rewrite.REWRITES_CONV (Rewrite.add_rewrites Rewrite.empty_rewrites plain)
+    fun no_conditions _ _ = raise ERR "unfolding_conv" "a conditional rewrite"
+    fun ordered_conv rewrite =
+      Cond_rewr.COND_REWR_CONV ("unfolding", rewrite) false no_conditions []
+    val ordered_rewrites = List.concat (map Rewrite.mk_rewrites ordered)
+    val step =
+      if null ordered then net
+      else
+        Conv.ORELSEC (net, Conv.FIRST_CONV (map ordered_conv ordered_rewrites))
+  in
+    Conv.TOP_DEPTH_CONV step
+  end
+
 fun linarith_tac args =
   with_facts args (linarithLib.LINARITH_TAC (all_class_args args))
 
@@ -2298,8 +2332,7 @@ fun tactic_for simpset goal Simp _ args exclusions =
         fun unfolding rewrites =
           Conv.QCONV
             (Conv.THENC
-               (Rewrite.PURE_REWRITE_CONV
-                  (sort_rewrites assumptions @ rewrites),
+               (unfolding_conv (sort_rewrites assumptions @ rewrites),
                 Conv.REDEPTH_CONV Thm.BETA_CONV))
         (* Isabelle's [unfolding] rewrites the chained facts with the
            goal, and both forms reach the search.  A fact left among
