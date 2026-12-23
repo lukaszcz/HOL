@@ -203,7 +203,32 @@ fun diagnostic_output text =
 fun diagnostics_enabled () =
   Option.isSome (OS.Process.getEnv "HOLBENCHDIAGNOSTICS")
 
-fun claset_names name = name :: clasimpLib.installed_iff_rule_names name
+fun stored_theorem name =
+  case String.fields (equal #"$") name of
+      [theory, theorem] => Lib.total (DB.fetch theory) theorem
+    | _ => NONE
+
+(* The rules an [iff] declaration of the theorem under the name
+   derives. *)
+fun iff_derived name theorem =
+  clasetLib.iff_rule_names (clasetLib.iff_stem name) theorem
+
+(* Those of them the claset holds, for the theorem stored under the
+   name. *)
+fun held_iff_views claset name =
+  case stored_theorem name of
+      NONE => []
+    | SOME theorem =>
+        let val held = map (#1 o #2) (clasetLib.rules_of claset)
+        in
+          List.filter (fn rule => List.exists (equal rule) held)
+            (iff_derived name theorem)
+        end
+
+(* An exclusion deletes the theorem's own rule and its [iff] views. *)
+fun claset_names name =
+  name ::
+  held_iff_views (clasetLib.the_claset ()) (clasetLib.normalise_rule_name name)
 
 (* The view of the product type the translation needs: [prod.case],
    [prod.collapse], [split_paired_All] and [split_paired_Ex] are [simp]
@@ -1076,10 +1101,10 @@ fun ambient_claset_statements claset =
    the goal.  Its own statement does, and its name withholds both halves.
 
    The declarations are read off the claset: a derived rule is named
-   below its declaration's name ([clasetLib.iff_stem]), the declaration
-   counts where it is installed and derived that rule, and its theorem
-   is the one stored under the name.  Each statement is prepared once
-   for the theorem under its name. *)
+   below its declaration's name ([clasetLib.iff_stem]), and the
+   declaration counts where the theorem stored under the name derives
+   that rule.  Each statement is prepared once for the theorem under its
+   name. *)
 val iff_marker = clasetLib.iff_stem ""
 
 fun iff_declaration_name rule =
@@ -1090,24 +1115,19 @@ fun iff_declaration_name rule =
     if Substring.isEmpty rest then NONE else SOME (Substring.string prefix)
   end
 
-fun stored_theorem name =
-  case String.fields (equal #"$") name of
-      [theory, theorem] => Lib.total (DB.fetch theory) theorem
-    | _ => NONE
-
 fun claset_iff_declarations claset =
   let
     fun add ((_, (rule, _)), found) =
       case iff_declaration_name rule of
           NONE => found
         | SOME name =>
-            if Symtab.defined found name orelse
-               not (List.exists (equal rule)
-                      (clasimpLib.installed_iff_rule_names name))
-            then found
+            if Symtab.defined found name then found
             else
               case stored_theorem name of
-                  SOME theorem => Symtab.update (name, theorem) found
+                  SOME theorem =>
+                    if List.exists (equal rule) (iff_derived name theorem)
+                    then Symtab.update (name, theorem) found
+                    else found
                 | NONE => found
   in
     Symtab.dest (List.foldl add Symtab.empty (clasetLib.rules_of claset))

@@ -5771,17 +5771,6 @@ val remove_iff =
     {data = iff_data, label = "iff", caller = "remove_iff",
      apply_to_global = apply_iff_to_global}
 
-fun installed_iff_rule_names name =
-  let
-    val key = normalise_iff_name name
-    fun derived data =
-      case Symtab.lookup (#get_global_value data ()) key of
-          SOME theorem => clasetLib.iff_rule_names (iff_view_name key) theorem
-        | NONE => []
-  in
-    derived iff_data @ derived bottom_up_data
-  end
-
 (* A conditional rule whose conclusion is an equation between variables --
    [inj_onD] is the standard one -- is a rewrite in Isabelle:
    [Simplifier.mksimps] keeps the schematic left-hand side, and the
