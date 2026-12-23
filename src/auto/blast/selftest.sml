@@ -5776,6 +5776,45 @@ val _ =
          not (null posed_counts) andalso stated_counts = posed_counts
        end)
 
+(* Isabelle's blast keys a free variable as an atom, so an application
+   of one meets only the rules with a variable, or that free, at its
+   head.  Blast reads it so, and proves a goal about a free relation as
+   it proves the goal about a constant no rule mentions. *)
+val _ = Theory.new_constant ("rigid_rel", ``:'a -> 'a -> bool``)
+
+val _ =
+  test
+    ("BLAST_TAC proves a goal about a free relation as about a constant",
+     fn () =>
+       let
+         val stated =
+           ``P (f a b) (f b c) /\ P (f b c) (f a c) /\
+             (!x y z. P x y /\ P y z ==> P x z) ==> P (f a b) (f a c)``
+         val relation =
+           valOf
+             (List.find (fn v => #1 (dest_var v) = "P") (free_vars stated))
+         val constant =
+           mk_thy_const
+             {Thy = "blastSelftest", Name = "rigid_rel",
+              Ty = type_of relation}
+         fun inferences goal =
+           let
+             val _ = Count.counting_thms true
+             val _ = Count.reset_thm_count ()
+             val solved = blast_solves (tableauLib.BLAST_TAC []) goal
+             val total = #total (Count.thm_count ())
+             val _ = Count.counting_thms false
+           in
+             (solved, total)
+           end
+         val posed = ([], subst [relation |-> constant] stated)
+         (* The first proof in a session also prepares the claset. *)
+         val _ = inferences posed
+         val free = inferences ([], stated)
+       in
+         #1 free andalso free = inferences posed
+       end)
+
 val _ =
   test
     ("public blast calls do not leak claset theory or depth state",

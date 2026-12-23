@@ -1173,10 +1173,15 @@ fun equation_measured checkpoint term =
    opaque; an unknown, any other head, and whatever lies deeper are
    schematic.  Assignments are not followed, so a position an unknown
    holds is schematic whatever it has been given.  [applied] spells a
-   membership as the application it is ([compound_membership]). *)
+   membership as the application it is ([compound_membership]).  At the
+   top, an application of an atom is read with the atom opaque, its
+   arguments last first ([Rigid]), and as the membership it may spell
+   ([Crossing], [rigid_arguments]). *)
 datatype query_position =
     At of pterm * int * bool
   | Spine of KernelSig.kernelname * pterm list * int * bool
+  | Rigid of pterm list * int
+  | Crossing of pterm * pterm list * int
 
 fun query_view checkpoint position =
   let
@@ -1197,6 +1202,14 @@ fun query_view checkpoint position =
     checkpoint ();
     case position of
         Spine shape => spine shape
+      | Rigid ([], _) => clasetNet.Opaque
+      | Rigid (last :: front, level) =>
+          clasetNet.Application
+            (Rigid (front, level), At (last, level - 1, false))
+      | Crossing (item, front, level) =>
+          clasetNet.Application
+            (Spine (membership_name, [item], level, false),
+             Rigid (front, level - 1))
       | At (_, 0, _) => clasetNet.Schematic
       | At (term, level, applied) =>
           (case strip term of
@@ -1290,6 +1303,26 @@ fun unknown_membership body =
         (case membership_set negated of SOME (Var _) => true | _ => false)
     | _ => (case membership_set body of SOME (Var _) => true | _ => false)
 
+(* The arguments, last first, of an application of a Skolem or free
+   variable.  Read as schematic, it would retrieve every rule.  Isabelle's
+   blast keys the atom as a constant or a free, and so retrieves only the
+   rules with a variable there.  [unify] meets [h a1 ... an] as it stands,
+   where only a variable or [h] itself heads a pattern that unifies, and as
+   the membership [an IN h a1 ... a(n-1)] it may spell
+   ([blastTerm.meeting]), where only a set with a variable or [h] at its
+   head does; the index reads both. *)
+fun rigid_arguments checkpoint body =
+  let
+    fun collect (left $ right, args) =
+          (checkpoint (); collect (left, right :: args))
+      | collect result = (checkpoint (); result)
+  in
+    case collect (body, []) of
+        (Skolem _, args as _ :: _) => SOME (List.rev args)
+      | (Fvar _, args as _ :: _) => SOME (List.rev args)
+      | _ => NONE
+  end
+
 (* The claset's candidates for [body] in [part], read at [position]. *)
 fun select_candidates checkpoint goal part position pair_query =
   if goal then
@@ -1326,14 +1359,20 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
               SOME (pair_query_measured checkpoint measured normal)
             else NONE
           end
-      fun select_as applied part =
-        select_candidates checkpoint goal part (At (body, depth, applied))
-          pair_query
+      fun select_at position part =
+        select_candidates checkpoint goal part position pair_query
       val select =
-        if compound_membership body then
-          fn part =>
-            union_candidates (select_as false part) (select_as true part)
-        else select_as false
+        case rigid_arguments checkpoint body of
+            SOME (arguments as last :: front) =>
+              (fn part =>
+                 union_candidates (select_at (Rigid (arguments, depth)) part)
+                   (select_at (Crossing (last, front, depth)) part))
+          | _ =>
+              if compound_membership body then
+                fn part =>
+                  union_candidates (select_at (At (body, depth, false)) part)
+                    (select_at (At (body, depth, true)) part)
+              else select_at (At (body, depth, false))
       val initial = select first
       val order = clasetRules.candidate_order_measured checkpoint
     in
