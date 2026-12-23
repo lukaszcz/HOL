@@ -110,6 +110,7 @@ exception PROOF_FAILED
 exception PROVE
 exception DEST_EQ
 exception NEWBRANCHES
+exception LEVELS_TRIED
 
 (* Assumption tokens are local to one [runGoal] invocation.  Search queues
    may rotate, partition, normalize and deduplicate formulae, so neither a
@@ -1769,7 +1770,10 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                  that the search backtracks over resumes with the next
                  candidate.  A resumable search restarts a suspended
                  phase from its start, so the levels and the rules are
-                 each a phase of their own. *)
+                 each a phase of their own.  The levels leave theirs by
+                 raising [LEVELS_TRIED], so the rules, and the search they
+                 go on with, run outside it, and a backtrack passes no
+                 more handlers than the rules phase itself sets. *)
               fun attempt literal =
                 (checkpointAt mark;
                  noteLiteralAttempt ();
@@ -1798,7 +1802,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
 
               fun closeLits [] =
                     if resumable then
-                      preserve (fn _ => NONE)
+                      preserve
+                        (fn LEVELS_TRIED => SOME (fn () => deeper rules)
+                          | _ => NONE)
                         (fn () => closeLevels ((safe, unsafe) :: pairs))
                     else closeLevels ((safe, unsafe) :: pairs)
                 | closeLits (literal :: rest) =
@@ -1807,9 +1813,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                       | SOME step => closedBy step (fn () => closeLits rest)
 
               and closeLevels [] =
-                    if resumable then
-                      preserve (fn _ => NONE) (fn () => deeper rules)
-                    else deeper rules
+                    if resumable then raise LEVELS_TRIED else deeper rules
                 | closeLevels ((level_safe, level_unsafe) :: rest) =
                     (checkpointAt mark;
                      closeSafe level_safe level_unsafe rest)
