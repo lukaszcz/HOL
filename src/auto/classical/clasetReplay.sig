@@ -28,6 +28,9 @@ sig
       (* A universal over a product type replaced by one over each
          component, ahead of the universal's own introduction. *)
     | SplitPaired
+      (* A tupled abstraction applied to a pair reduced, in the assumptions
+         and the conclusion. *)
+    | SplitConv
     | HypSubst
     | SwappedBuiltin of int
     | Wrapper
@@ -111,6 +114,8 @@ sig
   val eta_forall_predicate : term -> (term * term) option
   val GEN_NAMED_TAC : string -> tactic
   val SPLIT_PAIRED_TAC : tactic
+  val has_split_redex : goal -> bool
+  val SPLIT_CONV_TAC : tactic
   val SPLIT_PAIRED_VAR_TAC :
     {variable : string, left : string, right : string} -> tactic
   val GOAL_NEGATION_TAC : tactic
@@ -140,6 +145,7 @@ sig
   val disch_action : replay_action
   val gen_action : string -> replay_action
   val split_paired_action : replay_action
+  val split_conv_action : replay_action
   val split_paired_var_action :
     {variable : string, left : string, right : string} -> replay_action
   val swapped_builtin_action : int -> replay_action

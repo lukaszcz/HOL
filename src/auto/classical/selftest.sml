@@ -2396,6 +2396,23 @@ val _ =
            | _ => false
        end)
 
+(* src/HOL/Product_Type.thy:659 @ Isabelle2025-2 installs [split_conv_tac]
+   as a safe claset wrapper: a tupled abstraction applied to a pair, in an
+   assumption or the conclusion, is reduced before any safe rule is tried.
+   Isabelle's safe_tac closes this goal; without the reduction the
+   equality substitutes the redex and the residue is left. *)
+val _ =
+  test
+    ("SAFE_TAC reduces a tupled abstraction applied to a pair",
+     fn () =>
+       let
+         val goal =
+           ([] : term list,
+            ``(\(a:num, b:num). a) (x, y) = z ==> x = z``)
+       in
+         null (#1 (Tactical.VALID (classicalLib.SAFE_TAC []) goal))
+       end)
+
 val _ =
   test
     ("SAFE_TAC discharges an assumption the caller posed contracted",

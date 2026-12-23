@@ -26,6 +26,7 @@ datatype step_kind =
   | Disch
   | Gen
   | SplitPaired
+  | SplitConv
   | HypSubst
   | SwappedBuiltin of int
   | Wrapper
@@ -858,6 +859,38 @@ in
   val SPLIT_PAIRED_TAC = Tactic.CONV_TAC (Conv.CHANGED_CONV split_conv)
 end
 
+(* src/HOL/Product_Type.thy:659 @ Isabelle2025-2 installs [split_conv_tac]
+   as a safe claset wrapper too: where a tupled abstraction is applied to a
+   pair, in an assumption or the conclusion, the subgoal is simplified
+   with [case_prod_conv] before any safe rule is tried. *)
+local
+  fun is_split_redex term =
+    case total dest_comb term of
+        SOME (function, argument) =>
+          pairSyntax.is_pair argument andalso
+          (case total rator function of
+               SOME head => same_const head pairSyntax.uncurry_tm
+             | NONE => false)
+      | NONE => false
+
+  val reduce =
+    Conv.THENC
+      (Conv.REWR_CONV pairTheory.UNCURRY_DEF,
+       Conv.THENC
+         (Conv.TRY_CONV (Conv.RATOR_CONV Thm.BETA_CONV),
+          Conv.TRY_CONV Thm.BETA_CONV))
+
+  val split_conv = Conv.TOP_DEPTH_CONV reduce
+in
+  fun has_split_redex (asl, w) =
+    List.exists (can (find_term is_split_redex)) (w :: asl)
+
+  val SPLIT_CONV_TAC =
+    Tactical.THEN
+      (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE split_conv),
+       Tactic.CONV_TAC split_conv)
+end
+
 (* The parameter case of the same step.  A product parameter reaches a
    subgoal already stripped -- a rule's own bound variable becomes an
    eigenvariable, never a universal the goal still carries -- so the
@@ -990,6 +1023,7 @@ fun blast_hyp_subst_action_at fields _ =
 val disch_action = fn _ => Tactic.DISCH_TAC
 fun gen_action name _ = GEN_NAMED_TAC name
 val split_paired_action = fn _ => SPLIT_PAIRED_TAC
+val split_conv_action = fn _ => SPLIT_CONV_TAC
 fun split_paired_var_action names _ = SPLIT_PAIRED_VAR_TAC names
 fun swapped_builtin_action pos store =
   NORMALIZED_SWAPPED_BUILTIN_TAC store pos
@@ -1125,6 +1159,7 @@ fun kind_name (Assumption pos) = "assumption " ^ Int.toString pos
   | kind_name Disch = "DISCH"
   | kind_name Gen = "GEN"
   | kind_name SplitPaired = "split-paired"
+  | kind_name SplitConv = "split-conv"
   | kind_name HypSubst = "hyp-subst"
   | kind_name (SwappedBuiltin pos) =
       "swapped-builtin " ^ Int.toString pos

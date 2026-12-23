@@ -1520,7 +1520,9 @@ fun forall_bound tm =
         Option.map (fn (bound, _) => mk_var ("x", type_of bound))
           (clasetReplay.eta_forall_predicate tm)
 
-fun builtin_results_in ctxt (node, pos) =
+(* Isabelle's safe wrappers act ahead of the safe steps, and blast uses
+   none: its implication step leaves a tupled redex as it stands. *)
+fun builtin_steps_in {split_conv} ctxt (node, pos) =
   let
     val rendered as (_, w) = clasetGoal.render node pos
 
@@ -1549,7 +1551,10 @@ fun builtin_results_in ctxt (node, pos) =
                    store = store})
             end
   in
-    if is_imp_only w then
+    if split_conv andalso clasetReplay.has_split_redex rendered then
+      make (clasetGoal.store node) SplitConv clasetReplay.split_conv_action
+        clasetReplay.SPLIT_CONV_TAC
+    else if is_imp_only w then
       make (clasetGoal.store node) Disch clasetReplay.disch_action
         Tactic.DISCH_TAC
     else if paired_forall w then
@@ -1586,6 +1591,8 @@ fun builtin_results_in ctxt (node, pos) =
               end
             | NONE => seq.empty
   end
+
+val builtin_results_in = builtin_steps_in {split_conv = true}
 
 fun swapped_builtin_results_in ctxt (node, pos) =
   list_seq
@@ -1749,7 +1756,7 @@ fun rendered_conclusion node pos = #2 (clasetGoal.render node pos)
 
 fun disch_results_in ctxt (input as (node, pos)) =
   if is_imp_only (rendered_conclusion node pos) then
-    builtin_results_in ctxt input
+    builtin_steps_in {split_conv = false} ctxt input
   else seq.empty
 
 fun gen_results_in ctxt (input as (node, pos)) =
