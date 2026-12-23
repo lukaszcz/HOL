@@ -2690,6 +2690,8 @@ in
   val _ = check "CVC_TAC nested lambda with free source name"
     [``(f:(int -> int) -> int) (\b:int. b0 + 1) = y``]
     ``(f:(int -> int) -> int) (\b:int. b0 + 1) <= y``
+  val _ = check "CVC_TAC real division with a symbolic divisor"
+    [``(a:real) / b < x``] ``(a:real) / b <= x``
 end
 
 (* The oracle tactic reports the goal's negation satisfiable. *)
