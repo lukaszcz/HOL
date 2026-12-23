@@ -149,6 +149,24 @@ val _ =
 
 val _ =
   check
+    ("a block of runs reports the outcome of each",
+     fn () =>
+       case benchLib.run_goal_block (Time.fromSeconds 5)
+              (benchLib.Invoke (benchLib.Simp, [])) solved_goal 3 of
+           outcomes as [_, _, _] => List.all benchLib.outcome_solved outcomes
+         | _ => false)
+
+val _ =
+  check
+    ("a block of runs enforces a zero time budget on every run",
+     fn () =>
+       case benchLib.run_goal_block Time.zeroTime
+              (benchLib.Invoke (benchLib.Simp, [])) solved_goal 2 of
+           [benchLib.TIMEOUT, benchLib.TIMEOUT] => true
+         | _ => false)
+
+val _ =
+  check
     ("benchmark harness accepts exact solved and shortfall sets",
      fn () =>
        let

@@ -160,6 +160,10 @@ swallows the interrupt; it then runs until it returns on its own and is
 reported as over budget.  A run that goes quiet after naming a goal is
 that goal still running.
 
+Each `Timeout.apply` wakes the event timer's thread twice, at 10-70us
+of process CPU, a fifth of a fast goal.  To time a goal by repeating
+it, `benchLib.run_goal_block` runs the repetitions under one budget.
+
 A goal's time depends on where it runs within its scope.  The first
 goal a scope's simpset rewrites builds the tables the simplifier finds
 its rewrites through, about 0.25 seconds of CPU time, and the goals

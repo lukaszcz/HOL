@@ -253,6 +253,12 @@ sig
   (* Runs the thunk under a budget that preempts it, NONE on expiry. *)
   val within_budget : Time.time -> (unit -> 'a) -> 'a option
   val run_goal : Time.time -> method_recipe -> corpus_goal -> outcome
+  (* [run_goal_block budget recipe goal n] is n runs of run_goal under
+     one preempting budget of n times [budget] rather than one each: the
+     outcomes of the runs, TIMEOUT for a run the block's budget cut off
+     and for those after it.  For timing a goal by repetition. *)
+  val run_goal_block :
+    Time.time -> method_recipe -> corpus_goal -> int -> outcome list
   (* Uses the same execution and timeout path as run_goal with a
      supplied clock and wrapper around simpset preparation, and also
      reports what the preparation before the clock took. *)

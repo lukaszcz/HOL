@@ -2776,8 +2776,9 @@ fun at_class_premises goal arguments =
 (* What is timed, and what the budget is spent on, is the tactic.
    Preparing the goal's simpset is neither: it asks the circularity
    guard about every ambient rewrite. It depends on the goal and the
-   ambient declarations and is done before the clock starts. *)
-fun run_goal_with_timing {now, prepare} budget recipe
+   ambient declarations and is done before the clock starts.  [guard]
+   enforces the budget on the tactic. *)
+fun run_goal_guarded guard {now, prepare} budget recipe
       (entry : corpus_goal) =
   let
     val ctxt = Context.snapshot ()
@@ -2821,7 +2822,7 @@ fun run_goal_with_timing {now, prepare} budget recipe
              false)
     val timed_out = ref false
     val solved =
-      (case within_budget budget run of
+      (case guard budget run of
            SOME outcome => outcome
          | NONE => (timed_out := true; false))
       handle Portable.Interrupt => raise Portable.Interrupt
@@ -2842,6 +2843,8 @@ fun run_goal_with_timing {now, prepare} budget recipe
            {outcome = FAILED (Feedback.exn_to_string exn),
             preparation = Time.zeroTime}
 
+fun run_goal_with_timing timing = run_goal_guarded within_budget timing
+
 fun uses_simpset Safe = false
   | uses_simpset Blast = false
   | uses_simpset Clarify = false
@@ -2851,17 +2854,44 @@ fun uses_simpset Safe = false
   | uses_simpset Presburger = false
   | uses_simpset _ = true
 
+fun measured_timing recipe =
+  {now = Time.now,
+   prepare =
+     if recipe_uses uses_simpset recipe then fn build => build ()
+     else fn _ => simpLib.empty_ss}
+
 fun run_goal_measured budget recipe =
-  let
-    val prepare =
-      if recipe_uses uses_simpset recipe then fn build => build ()
-      else fn _ => simpLib.empty_ss
-  in
-    run_goal_with_timing {now = Time.now, prepare = prepare} budget recipe
-  end
+  run_goal_with_timing (measured_timing recipe) budget recipe
 
 fun run_goal budget recipe goal =
   #outcome (run_goal_measured budget recipe goal)
+
+(* Each [within_budget] registers with the event timer and cancels, and
+   both wake the timer's manager thread: 10-70us of process CPU per
+   call around a 0.2ms goal, which a CPU timing of the goal counts.
+   Isabelle's reference timings run the method with no timeout.  A
+   block arms one budget for all its repetitions, so a runaway is still
+   cut off, and each run still reports TIMEOUT once it reaches its own
+   budget. *)
+fun run_goal_block budget recipe goal repetitions =
+  let
+    val outcomes = ref []
+    fun unguarded _ work = SOME (work ())
+    fun repeat 0 = ()
+      | repeat n =
+          (outcomes :=
+             #outcome
+               (run_goal_guarded unguarded (measured_timing recipe)
+                  budget recipe goal) :: !outcomes;
+           repeat (n - 1))
+    val block_budget =
+      Time.fromNanoseconds
+        (Int.toLarge repetitions * Time.toNanoseconds budget)
+  in
+    ignore (within_budget block_budget (fn () => repeat repetitions));
+    List.rev (!outcomes) @
+    List.tabulate (repetitions - length (!outcomes), fn _ => TIMEOUT)
+  end
 
 fun id_set ids = HOLset.fromList String.compare ids
 
