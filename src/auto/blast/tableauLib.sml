@@ -142,7 +142,7 @@ fun failed_stats summary search_time reconstruction_time =
      "; reconstruction " ^
      Time.toString reconstruction_time ^ "s")
 
-fun run_depths base_cs initial_depth next_depth goal ctxt =
+fun search_depths base_cs initial_depth next_depth goal ctxt =
   let
     val cs = tableau_claset ctxt base_cs
     (* Counters and timing are collected and reported only at blast.trace
@@ -211,6 +211,20 @@ fun run_depths base_cs initial_depth next_depth goal ctxt =
           raise mk_HOL_ERR "tableauLib" "run_depths"
             "blast search found no reconstructible proof"
   end
+
+(* Isabelle's blast takes a subgoal's parameters and premises into the
+   branch it starts from (blast.ML, fromSubgoal and initBranch), once
+   for the whole search.  A HOL goal states them as its leading
+   universals and implications. *)
+fun subgoal_parts (goal as (_, w)) =
+  if boolSyntax.is_forall w then Tactic.GEN_TAC goal
+  else if boolSyntax.is_imp_only w then Tactic.DISCH_TAC goal
+  else Tactical.NO_TAC goal
+
+fun run_depths base_cs initial_depth next_depth =
+  Tactical.THEN
+    (Tactical.REPEAT subgoal_parts,
+     search_depths base_cs initial_depth next_depth)
 
 fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
   run_depths cs (SOME depth) (fn _ => NONE) goal ctxt

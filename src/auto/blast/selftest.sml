@@ -5737,6 +5737,45 @@ val _ =
          contains "cumulative choices pruned 0"
        end)
 
+(* Isabelle's blast takes a subgoal's parameters and premises into the
+   branch it starts from; blast takes a goal's leading universals and
+   implications so, and searches as it does on the goal that assumes
+   them. *)
+val _ =
+  test
+    ("BLAST_TAC searches a goal's premises as the goal assuming them",
+     fn () =>
+       let
+         val x = mk_var ("premise_x", Type.alpha)
+         fun pred name = mk_var (name, Type.alpha --> bool)
+         val p = mk_comb (pred "premise_p", x)
+         val q = mk_comb (pred "premise_q", x)
+         val r = mk_comb (pred "premise_r", x)
+         val both = mk_conj (p, q)
+         val use = mk_imp (p, mk_imp (q, r))
+         val stated = mk_forall (x, mk_imp (both, mk_imp (use, r)))
+         fun counts goal =
+           let
+             val (solved, messages) =
+               blast_trace_messages 2 (tableauLib.BLAST_TAC []) goal
+             fun counters message =
+               List.filter
+                 (fn field =>
+                    not (String.isSubstring "search " field orelse
+                         String.isSubstring "reconstruction " field))
+                 (String.fields (fn c => c = #";") message)
+           in
+             (solved,
+              map counters
+                (List.filter (String.isSubstring "Blast stats:") messages))
+           end
+         val (stated_solved, stated_counts) = counts ([], stated)
+         val (posed_solved, posed_counts) = counts ([use, both], r)
+       in
+         stated_solved andalso posed_solved andalso
+         not (null posed_counts) andalso stated_counts = posed_counts
+       end)
+
 val _ =
   test
     ("public blast calls do not leak claset theory or depth state",
