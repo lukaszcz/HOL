@@ -1015,8 +1015,9 @@ fun mulrelnorm0 R Rthms solver0 stk t =
       val mkERR = mk_HOL_ERR "realSimps" "mulrelnorm"
       val mkERRm = mk_HOL_ERRm "realSimps" "mulrelnorm"
       val (l,r) = dest_binop R (mkERRm (Msg.txt "Not a " ^^ Msg.tm R)) t
-      (* Leave literal powers to arithmetic reduction. *)
-      fun movable (b,e) = e = Arbint.one orelse not (is_literalish b)
+      (* Moving only the denominator of a powered fraction can loop. *)
+      fun movable (b,e) =
+          Arbint.abs e = Arbint.one orelse not (is_div b andalso is_literalish b)
       val sorted_cbases = Listsort.sort (inv_img_cmp #1 litcompare) o
                           List.filter movable o map mul_termbase o strip_mult
       val ls = sorted_cbases l
