@@ -5737,10 +5737,10 @@ val _ =
          contains "cumulative choices pruned 0"
        end)
 
-(* Isabelle's blast takes a subgoal's parameters and premises into the
-   branch it starts from; blast takes a goal's leading universals and
-   implications so, and searches as it does on the goal that assumes
-   them. *)
+(* Blast takes a goal's leading universals and implications apart once,
+   not again at every depth, and then searches as on the goal assuming
+   the premises, queued as the introductions queue them: the latest
+   first. *)
 val _ =
   test
     ("BLAST_TAC searches a goal's premises as the goal assuming them",
@@ -5770,7 +5770,7 @@ val _ =
                 (List.filter (String.isSubstring "Blast stats:") messages))
            end
          val (stated_solved, stated_counts) = counts ([], stated)
-         val (posed_solved, posed_counts) = counts ([use, both], r)
+         val (posed_solved, posed_counts) = counts ([both, use], r)
        in
          stated_solved andalso posed_solved andalso
          not (null posed_counts) andalso stated_counts = posed_counts

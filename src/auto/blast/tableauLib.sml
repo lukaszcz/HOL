@@ -212,19 +212,38 @@ fun search_depths base_cs initial_depth next_depth goal ctxt =
             "blast search found no reconstructible proof"
   end
 
-(* Isabelle's blast takes a subgoal's parameters and premises into the
-   branch it starts from (blast.ML, fromSubgoal and initBranch), once
-   for the whole search.  A HOL goal states them as its leading
-   universals and implications. *)
-fun subgoal_parts (goal as (_, w)) =
+(* A goal's leading universals and implications are taken apart as the
+   search's introductions take them apart -- safe steps that instantiate
+   nothing -- but once for the whole search rather than again at every
+   depth.  The search queues an introduced premise ahead of the formulas
+   already on the branch, the latest first; it starts from the goal's
+   assumptions the oldest first ([blastRule.initialBranch]), so the
+   premises go to the oldest end, in the order the introductions queue
+   them. *)
+fun subgoal_part (goal as (_, w)) =
   if boolSyntax.is_forall w then Tactic.GEN_TAC goal
   else if boolSyntax.is_imp_only w then Tactic.DISCH_TAC goal
   else Tactical.NO_TAC goal
 
+fun subgoal_parts (goal as (assumptions, _)) =
+  let
+    fun queued (taken, w) _ =
+      let
+        val (premises, earlier) =
+          Lib.split_after (length taken - length assumptions) taken
+      in
+        ([(earlier @ List.rev premises, w)],
+         fn [theorem] => theorem
+          | _ => raise mk_HOL_ERR "tableauLib" "subgoal_parts"
+                   "one theorem expected")
+      end
+  in
+    Tactical.THEN (Tactical.REPEAT subgoal_part, queued) goal
+  end
+
 fun run_depths base_cs initial_depth next_depth =
   Tactical.THEN
-    (Tactical.REPEAT subgoal_parts,
-     search_depths base_cs initial_depth next_depth)
+    (subgoal_parts, search_depths base_cs initial_depth next_depth)
 
 fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
   run_depths cs (SOME depth) (fn _ => NONE) goal ctxt

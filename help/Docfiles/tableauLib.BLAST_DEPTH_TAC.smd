@@ -11,14 +11,13 @@ Solves a goal by classical tableau search at one fixed resource bound.
 
 `BLAST_DEPTH_TAC n thms` makes one tableau search with resource bound `n`
 and replays a proof it finds through the kernel; a proof that does not
-replay makes the search backtrack. The search starts from the goal with
-its leading universal quantifiers and implications taken as fresh variables
-and assumptions, as Isabelle's blast takes a subgoal's parameters and
-premises. The bound is not a formula depth: safe
-inferences that instantiate nothing are free, while unsafe and
-instantiating inferences consume it according to the tableau's branching
-penalty. With a negative bound the search finds nothing. The tracing and
-the limitations of the search are as described for
+replay makes the search backtrack. The goal's leading universal quantifiers
+and implications are taken apart before the search starts, and under
+[`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC) once for all bounds. The
+bound is not a formula depth: safe inferences that instantiate nothing are
+free, while unsafe and instantiating inferences consume it according to the
+tableau's branching penalty. With a negative bound the search finds
+nothing. The tracing and the limitations of the search are as described for
 [`tableauLib.BLAST_TAC`](#tableauLib.BLAST_TAC).
 
 Rule markers in `thms` change the claset for this call only. The other
