@@ -209,24 +209,31 @@ fun root_paths goals =
    posed by [clasetNorm.align_goal]. *)
 fun reduced term = rhs (concl (clasetNorm.goal_reduce_conv term))
 
-fun create_in context {goals, store, level} =
+fun create_avoiding fixed context {goals, store, level} =
   let val count = length goals
   in
     make_node (ref Termtab.empty, context) goals count
       (register_params goals store) (clasetReplay.empty count) level
       (root_paths goals) (fresh_marks goals)
-      (avoid_goals goals Term.empty_tmset)
+      (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
-val create = create_in []
+val create = create_avoiding [] []
 
-fun from_goal (asl, w) =
+fun from_goal_avoiding fixed (asl, w) =
   let val reduced_asl = map reduced asl
   in
-    create_in reduced_asl
+    create_avoiding fixed reduced_asl
       {goals = [{params = [], asl = reduced_asl, w = reduced w}],
        store = clasetMeta.empty, level = 0}
   end
+
+val from_goal = from_goal_avoiding []
+
+(* The parameters the search makes avoid the variables the invocation's
+   theorems fix ([clasetLib.fixed_variables]). *)
+fun from_goal_in ctxt =
+  from_goal_avoiding (Context.Data.get clasetLib.fixed_variables ctxt)
 
 fun goals (Node {goals, ...}) = goals
 fun goal_count (Node {goal_count, ...}) = goal_count

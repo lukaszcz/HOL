@@ -38,9 +38,9 @@ fun rule_source ctxt budget claset simpset simp_controls
      assumptions = asl, qvars = qvars_of store cgoal,
      simpset = simpset, simp_controls = simp_controls}
 
-fun initial_tree goal =
+fun initial_tree ctxt goal =
   aesopTree.create
-    {node = clasetGoal.from_goal goal, unsafe_cursor = []}
+    {node = clasetGoal.from_goal_in ctxt goal, unsafe_cursor = []}
 
 fun CS_AESOP_SESSION budget config claset simpset goal =
   let
@@ -49,7 +49,7 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
   in
     aesopSearch.new_budget_session_in ctxt budget config
       (fn owned => rule_source ctxt (SOME owned) claset simpset [])
-      (initial_tree goal)
+      (initial_tree ctxt goal)
   end
 
 fun close_raw function_name config claset simpset simp_controls goal ctxt =
@@ -58,7 +58,7 @@ fun close_raw function_name config claset simpset simp_controls goal ctxt =
     val source = rule_source ctxt NONE claset simpset simp_controls
   in
     case aesopSearch.search_in ctxt config source
-           (initial_tree goal) of
+           (initial_tree ctxt goal) of
         aesopSearch.SearchProved tree =>
           aesopSearch.REPLAY_TAC tree goal ctxt
       | aesopSearch.SearchFailed _ => Tactical.NO_TAC goal ctxt
@@ -120,7 +120,7 @@ fun safe_raw function_name config claset simpset simp_controls goal ctxt =
   let
     val _ = check_config function_name config
     val source = rule_source ctxt NONE claset simpset simp_controls
-    val tree = initial_tree goal
+    val tree = initial_tree ctxt goal
   in
     case
       aesopSearch.safe_saturate_in ctxt

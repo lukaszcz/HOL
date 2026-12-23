@@ -877,6 +877,22 @@ fun comes_back_unproved rules goal =
        | Feedback.HOL_ERR error =>
            Feedback.top_function_of error = "CHANGED_TAC"
 
+(* A fact's hypotheses fix its free variables, as a fact proved from a
+   context assumption fixes them in Isabelle, so the parameter AUTO_TAC
+   makes of a bound [x] is not the fact's [x], and [Rh x] says nothing
+   about it: the search leaves that goal open, where a proof of it from
+   the fact would generalise a variable the fact's hypothesis mentions. *)
+val _ =
+  check
+    ("a fact's fixed variable is not the goal's bound one",
+     fn () =>
+       case total
+              (fn () =>
+                 clasimpLib.AUTO_TAC [Thm.ASSUME ``Rh (x:num) : bool``]
+                   ([], ``!x:num. Rh x``) (Context.snapshot ())) () of
+           SOME (_ :: _, _) => true
+         | _ => false)
+
 val repeated_c_def =
   new_definition ("repeated_c_def",
                   ``repeated_c (n:num) (x:'a) = T``)

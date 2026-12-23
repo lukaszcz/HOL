@@ -2332,7 +2332,7 @@ fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
             seq.map remember (cascade cs (node, pos))
           else
             let
-              val temporary = clasetGoal.from_goal goal
+              val temporary = clasetGoal.from_goal_in ctxt goal
             in
               seq.map direct_result (cascade cs (temporary, 1))
             end

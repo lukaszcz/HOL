@@ -52,7 +52,7 @@ fun accept_safe_transition
 fun safe_saturate cs goal ctxt =
   let
     val initial =
-      {node = clasetGoal.from_goal goal,
+      {node = clasetGoal.from_goal_in ctxt goal,
        validation = initial_validation}
     val final =
       clasetStep.fold_safe_saturation (fn _ => ()) ctxt cs (#node initial)
@@ -65,7 +65,7 @@ fun safe_saturate cs goal ctxt =
 
 fun step_ntactic step cs goal ctxt =
   let
-    val node = clasetGoal.from_goal goal
+    val node = clasetGoal.from_goal_in ctxt goal
   in
     seq.map
       (fn (record, next) =>
@@ -105,7 +105,7 @@ fun replay_node original node ctxt =
     end
 
 fun replay_step step cs goal ctxt =
-  let val initial = clasetGoal.from_goal goal
+  let val initial = clasetGoal.from_goal_in ctxt goal
   in
     seq.bind (step ctxt cs (initial, 1))
       (fn (_, node) => replay_node goal node ctxt)
@@ -153,7 +153,7 @@ fun safe_saturate_node_in_with charge ctxt cs initial =
 fun solved node = List.null (clasetGoal.goals node)
 
 fun solve search goal ctxt =
-  let val initial = clasetGoal.from_goal goal
+  let val initial = clasetGoal.from_goal_in ctxt goal
   in
     seq.bind (search initial)
       (fn node =>
@@ -216,7 +216,7 @@ fun CS_FIRST_BEST_SESSION budget cs goal ctxt : budget_session =
           (clasetStep.step_in_with
              (fn () => searchBudget.charge budget searchBudget.Candidate)
              ctxt) cs)
-       (clasetGoal.from_goal goal),
+       (clasetGoal.from_goal_in ctxt goal),
    budget = budget, goal = goal, ctxt = ctxt, pending = ref NONE,
    terminal = ref NONE, aborted = ref false}
 
@@ -338,7 +338,7 @@ datatype depth_outcome =
        session : depth_session}
 
 fun CS_DEPTH_SESSION budget config bound cs goal ctxt : depth_session =
-  let val initial = clasetGoal.from_goal goal
+  let val initial = clasetGoal.from_goal_in ctxt goal
   in
     {cursor =
        ref

@@ -260,6 +260,10 @@ sig
      as well.  All routes share one invocation fact environment. *)
   datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
 
+  (* The free variables of the hypotheses of the theorems an invocation
+     was given: the parameters its search makes avoid them. *)
+  val fixed_variables : term list Context.Data.slot
+
   (* The fact environment belongs to the tactic application and retains
      the original theorems alongside lazily demanded schematic views. *)
   val with_invocation_fact_env :

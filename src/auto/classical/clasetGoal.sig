@@ -22,6 +22,9 @@ sig
      Assumptions, including markerLib labels and abbreviations, keep their
      order and get no special treatment. *)
   val from_goal : goal -> node
+  (* As [from_goal], with the parameters it makes fresh with respect to
+     the variables the context's invocation fixes. *)
+  val from_goal_in : Context.t -> goal -> node
   val create : {goals : cgoal list, store : store, level : int} -> node
 
   val goals : node -> cgoal list
