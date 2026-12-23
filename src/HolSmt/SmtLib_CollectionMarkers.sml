@@ -177,4 +177,23 @@ struct
     in
       (terms,parameters_for arguments marked)
     end
+  fun close_branch (operations : operations) share_symbol
+      {root,inventory,demanded,marked,represented_result} =
+    let
+      fun inherited term =
+        marked term orelse
+        let val (head,args) = boolSyntax.strip_comb term in
+          share_symbol head andalso represented_result (head,length args)
+        end
+      fun add term terms =
+        if #is_collection_type operations term andalso
+           not (List.exists (Term.aconv term) terms) then term :: terms
+        else terms
+      fun seed (term,terms) =
+        if inherited term then add term terms else terms
+      val initial = if demanded then add root [] else []
+      val seeds = collect operations
+        {propagate_bindings=false,visit_prefix=true} root
+        (List.foldl seed initial inventory)
+    in #1 (close_indexed operations share_symbol inventory seeds) end
 end

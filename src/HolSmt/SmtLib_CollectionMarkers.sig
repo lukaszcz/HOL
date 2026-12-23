@@ -27,4 +27,8 @@ sig
   val close_indexed : operations -> (Term.term -> bool) ->
     Term.term list -> Term.term list ->
     Term.term list * (Term.term * int * Term.term) list
+  val close_branch : operations -> (Term.term -> bool) ->
+    {root : Term.term, inventory : Term.term list, demanded : bool,
+     marked : Term.term -> bool, represented_result : Term.term * int -> bool} ->
+    Term.term list
 end

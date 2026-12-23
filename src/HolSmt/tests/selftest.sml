@@ -5125,6 +5125,174 @@ val _ = block (fn () =>
        ("cvc5",SmtLib.CVC_SIMP_TAC false)]
   end)
 
+val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  let
+    val guard = ``(i:int) < j``
+    val order = ``(i:int) <= j``
+    val member = ``BAG_IN (x:int) (b:int -> num)``
+    val direct = ``case (u:int option) of NONE => T
+      | SOME y => Num y = Num 1``
+    val bad = ``case (u:int option) of NONE => T
+      | SOME y => (f:int -> num) y = (b:int -> num) y``
+    val translate = Z3.goal_to_SmtLib_with_get_proof_translation_for_version
+      (SOME (Z3.version_string ()))
+    fun checked label input expected wire =
+      let
+        val result as (translation,query) = translate input
+        val (sent,conclusion) = SmtLib.sent_goal translation input
+        val script = String.concat query
+        val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
+            (sent,expected) andalso conclusion ~~ #2 input andalso
+            String.isSubstring "(ite ((_ is ctor_" script andalso wire script
+          then () else die script
+      in replay_z3_translation label input result end
+    fun proof label th goal hyps =
+      if Thm.concl th ~~ goal andalso HOLset.equal
+           (Thm.hypset th,HOLset.addList (Term.empty_tmset,hyps))
+      then (check_oracle_tags label th; testutils.OK ())
+      else die (Hol_pp.thm_to_string th)
+    fun refuse input =
+      (ignore (translate input); die "expected local sort refusal")
+      handle Feedback.HOL_ERR err =>
+        if String.isSubstring "SMT sort mismatch" (Feedback.message_of err)
+        then () else raise Feedback.HOL_ERR err
+    fun opaque script =
+      String.isSubstring "(declare-sort " script andalso
+      not (String.isSubstring "(abs " script)
+    fun count script =
+      String.isSubstring "(Array Int Int)" script andalso
+      String.isSubstring "(abs " script
+    val free_head = ``case (u:int option) of NONE => T
+      | SOME y => (b:int -> num) y = Num y``
+    fun scoped_count script = count script andalso
+      String.isSubstring "(exists ((" script andalso
+      String.isSubstring "(Array Int t" script
+    fun fragments parts script =
+      List.all (fn part => String.isSubstring part script) parts
+    fun cast_case script =
+      opaque script andalso fragments ["(declare-fun v2 (t0) Int)",
+        "(declare-fun v4 (Int) t0)", "(v2 (ite ((_ is ctor_"] script
+    fun sequence_count script =
+      count script andalso fragments
+        ["(seq.unit (abs ", "(seq.unit (select "] script
+    val fixtures =
+      [("case cast Num", [``case (u:int option) of NONE => T
+          | SOME y => (&(Num y):int) = &(Num 1)``], opaque),
+       ("case cast independent branches",
+        [``(&(case (u:int option) of NONE => Num i
+              | SOME (y:int) => Num j):int) = k``], cast_case),
+       ("case cast selector-dependent branch",
+        [``(&(case (u:int option) of NONE => Num i
+              | SOME y => Num y):int) = k``], cast_case),
+       ("case count with nullary sibling",
+        [member,``(case (u:int option) of NONE => Num i | SOME y => Num y) =
+             (b:int -> num) x``,``Num i = (b:int -> num) x``],
+        fn script => count script andalso String.isSubstring
+          "(assert (= (abs v0) (select v3 v2)))" script),
+       ("case EMPTY_BAG count with nullary sibling",
+        [``(case (u:int option) of NONE => Num i | SOME y => Num y) =
+            (EMPTY_BAG:int -> num) x``,``Num i = (EMPTY_BAG:int -> num) x``],
+        fn script => count script andalso String.isSubstring
+          "(assert (= (abs v0) (select ((as const (Array Int Int)) 0) v3)))"
+          script),
+       ("case count in list equality",
+        [member,``case (u:int option) of NONE => T
+          | SOME y => [Num y] = [(b:int -> num) x]``], sequence_count),
+       ("case count in list append",
+        [member,``case (u:int option) of NONE => T
+          | SOME y => [Num y] ++ [(b:int -> num) x] = [b x]``],
+        fn script => sequence_count script andalso
+          String.isSubstring "(seq.++ " script),
+       ("case with count list result",
+        [member,``(case (u:int option) of NONE => [(b:int -> num) x]
+          | SOME y => [Num y]) = [(b:int -> num) x]``], sequence_count),
+       ("renamed case with count list result",
+        [member,``(case (u:int option) of NONE => [(b:int -> num) x]
+          | SOME z => [Num z]) = [(b:int -> num) x]``], sequence_count),
+       ("nested scalar case in count list",
+        [member,``case (u:int option) of NONE => T | SOME y =>
+          [(case (v:int option) of NONE => Num y | SOME z => Num z)] =
+          [(b:int -> num) x]``],
+        fragments ["(seq.unit (ite", "(abs (sel_Option_Int_",
+                   "(seq.unit (select "]),
+       ("top-level scalar case in count list",
+        [member,``[sum_CASE (u:int + int) Num Num] = [(b:int -> num) x]``],
+        fragments ["(seq.unit (ite", "(abs (sel_Sum_Int_Int_",
+                   "(seq.unit (select "]),
+       ("nested sum case in count list",
+        [member,``case (u:int option) of NONE => T | SOME y =>
+          [sum_CASE (v:int + int) Num Num] = [(b:int -> num) x]``],
+        fragments ["(seq.unit (ite", "(abs (sel_Sum_Int_Int_",
+                   "(seq.unit (select "]),
+       ("case direct Num", [direct], opaque),
+       ("case eta-contracted Num", [``sum_CASE (u:int + int) Num Num =
+          sum_CASE u Num Num``], opaque),
+       ("case nullary pre-applied Num", [``option_CASE (u:int option)
+          ((\k:int -> num. k (-1) = k 1) Num) (\y:int. T)``], opaque),
+       ("case Num beside unrelated bag", [member,direct], opaque),
+       ("case marked bag lambda", [member,``case (u:int option) of NONE => T
+          | SOME y => BAG_IN (x:int) (\k:int. Num (k+y))``], count),
+       ("case Num compared with count", [member,``case (u:int option) of NONE
+          => T | SOME y => Num y = (b:int -> num) y``], count),
+       ("case Num key at two representations",
+        [member,direct,``case (u:int option) of NONE => T
+           | SOME y => Num 1 = (b:int -> num) y``],
+        fn script => count script andalso
+          String.isSubstring "(declare-sort " script),
+       ("case with bag result", [``BAG_IN (x:int)
+           (case (u:int option) of NONE => (EMPTY_BAG:int -> num)
+            | SOME y => (\k:int. Num (k+y)))``], count),
+       ("nested case count", [member,``case (u:int option) of NONE => T
+           | SOME y => (case (v:int option) of NONE => Num 1 = (b:int -> num) y
+                        | SOME z => Num z = b (y+z))``], count),
+       ("case with same-named free and bound counts", [member,free_head,
+          ``?b:int -> num. case (u:int option) of NONE => T
+             | SOME y => b y = Num y``], scoped_count),
+       ("case with renamed bound count", [member,free_head,
+          ``?r:int -> num. case (u:int option) of NONE => T
+             | SOME y => r y = Num y``], scoped_count)]
+    fun checks (mode,permissive) =
+      let
+        fun test name action = run_test (fn () =>
+          let val label = "Z3 " ^ name ^ " " ^ mode in
+            testutils.tprint label; action label
+          end)
+        fun test_fixture (name,premises,wire) = test name (fn label =>
+          let val premises = guard :: premises in
+            proof label (checked label (premises,order) premises wire)
+              order [guard]
+          end)
+      in
+        List.app test_fixture fixtures;
+        test "case with incompatible count" (fn label =>
+          let val input = ([guard,member,bad,direct],order) in
+            refuse ([guard,member,direct],bad);
+            if permissive then
+              proof label (checked label input [guard,member,direct] opaque)
+                order [guard]
+            else (refuse input; testutils.OK ())
+          end);
+        test "case natural subtraction saturates" (fn label =>
+          let
+            val smaller = ``(n:num) < m``
+            val goal = ``(case (u:int option) of NONE => (v:int)
+                          | SOME y => y + &(n-m)) =
+                         (case u of NONE => v | SOME y => y)``
+            val (input,validate) = SolverSpec.simplify
+              (SmtLib.Z3_CHECKED_SIMP_TAC SmtSeqProve.ground_last_indexof_conv)
+              ([smaller],goal)
+            val th = checked label input (#1 input) (fn script =>
+              String.isSubstring "sel_Option_Int_" script andalso
+              String.isSubstring ") 0 (- " script)
+          in proof label (validate [th]) goal [smaller] end)
+      end
+  in
+    List.app (fn pair as (_,permissive) =>
+      Thread_Data.setmp SmtLib.drop_untranslatable_assumptions (SOME permissive)
+        checks pair) [("strict",false),("permissive",true)]
+  end)
+
 val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)
 val _ = new_constant ("test_count_property", ``:int -> bool``)
 val _ = new_constant ("test_bag_indexed_set", ``:(int -> num) -> bool``)
