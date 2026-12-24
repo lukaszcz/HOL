@@ -373,7 +373,7 @@ struct
                    currents
                  val _ = List.app (check_type o G.type_of graph)
                    (G.reachable graph currents)
-                 fun identity {packed = row : E.definition,pairs,...} =
+                 fun identity {packed = row : E.definition,pairs,width,...} =
                    let
                      val current = R.node resolution (#stored row)
                      val word = R.node resolution (#variable row)
@@ -383,8 +383,14 @@ struct
                      val _ = require (Term.is_var original_word)
                        "packed template operand is not a compact variable"
                      val _ = raw (bitstringSyntax.mk_w2v original_word)
-                     val law = Thm.SYM
-                       (SmtListedBits.whole_word original_word)
+                     (* The per-bit definitions name the bits by
+                        [word_bit]. *)
+                     val law = Conv.CONV_RULE
+                       (Conv.RAND_CONV (simpLib.SIMP_CONV
+                          (simpLib.++ (boolSimps.bool_ss,numSimps.ARITH_ss))
+                          [fcpLib.DIMINDEX (Arbnum.fromInt width),
+                           wordsTheory.word_bit]))
+                       (Thm.SYM (SmtListedBits.whole_word original_word))
                      (* Genuine abstract obligations are kernel assumptions
                         only inside this small-variable local proof. DISCH
                         closes all of them before actual operands are inserted.

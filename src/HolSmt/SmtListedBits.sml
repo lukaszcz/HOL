@@ -14,7 +14,7 @@ struct
       Conv.THENC (Thm.BETA_CONV,
         simpLib.SIMP_CONV
           (simpLib.++ (boolSimps.bool_ss, numSimps.ARITH_ss))
-          [dimension, wordsTheory.word_bit]) term
+          [dimension]) term
     else raise Conv.UNCHANGED
 
   fun whole_word word =
