@@ -578,6 +578,10 @@ in
     (``(p ==> q) /\ (q ==> p) ==> (p = q)``, thm_all),
     (``(p ==> q) /\ (q ==> p) <=> (p = q)``, thm_all),
     (``p \/ q ==> p /\ q``, sat_all),
+    (* a conjunction or disjunction nested as a left operand is one
+       operand of the enclosing n-ary application *)
+    (``((p /\ q) /\ r ==> s) /\ p /\ q /\ r ==> s``, [thm_CVCp]),
+    (``((p \/ q) \/ r ==> s) /\ (p \/ q \/ r) ==> s``, [thm_CVCp]),
     (``if p then (q ==> p) else (p ==> q)``, thm_all),
     (``case p of T => p | F => ~ p``, thm_all),
     (``case p of T => (q ==> p) | F => (p ==> q)``, thm_all),
