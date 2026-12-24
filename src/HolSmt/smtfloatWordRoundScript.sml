@@ -377,3 +377,106 @@ Proof
      conj_tac >> first_assum ACCEPT_TAC) >>
   asm_rewrite_tac []
 QED
+
+(* rounding *)
+
+Theorem smtfp_word_round_sum[local]:
+  3 <= dimindex (:'d) /\ w2n (kept : 'd word) + 1 < dimword (:'d) ==>
+  w2n ((kept >>> 2) +
+       (if smtfp_word_round_increment mode sign (word_bit 2 kept)
+             (word_bit 1 kept) (word_bit 0 kept) then 1w else 0w)) =
+  smtfp_circuit_round mode sign (w2n kept DIV 4) (w2n kept MOD 4) 4
+Proof
+  strip_tac >>
+  qabbrev_tac `f = w2n kept` >>
+  `kept = n2w f` by simp [Abbr `f`] >>
+  `word_bit 0 kept = BIT 0 f /\ word_bit 1 kept = BIT 1 f /\
+   word_bit 2 kept = BIT 2 f` by
+    (asm_simp_tac bool_ss [word_bit_n2w] >> rpt conj_tac >>
+     `0 <= dimindex (:'d) - 1 /\ 1 <= dimindex (:'d) - 1 /\
+      2 <= dimindex (:'d) - 1` by decide_tac >>
+     asm_rewrite_tac []) >>
+  `smtfp_word_round_increment mode sign (BIT 2 f) (BIT 1 f) (BIT 0 f) <=>
+   smtfp_circuit_round_up mode sign (f DIV 4) (f MOD 4) 4` by
+    (`BIT 0 f = ODD (f MOD 4) /\ BIT 1 f = (2 <= f MOD 4) /\
+      BIT 2 f = ODD (f DIV 4)` by
+       (simp_tac std_ss [BIT_def, BITS_THM, ODD_MOD2_LEM] >>
+        intLib.ARITH_TAC) >>
+     `f MOD 4 < 4` by simp [] >>
+     `f MOD 4 = 0 \/ f MOD 4 = 1 \/ f MOD 4 = 2 \/ f MOD 4 = 3` by
+       decide_tac >>
+     Cases_on `mode` >>
+     asm_simp_tac bool_ss [smtfp_word_round_increment_def,
+       smtfp_circuit_round_up_def, TypeBase.case_def_of ``:smt_rounding``] >>
+     EVAL_TAC) >>
+  `w2n (kept >>> 2) = f DIV 4` by
+    (rewrite_tac [w2n_lsr] >> simp_tac arith_ss [Abbr `f`]) >>
+  `f DIV 4 + 1 < dimword (:'d)` by
+    (`f DIV 4 <= f` by simp [DIV_LESS_EQ] >> decide_tac) >>
+  `w2n (kept >>> 2 + 1w) = f DIV 4 + 1` by
+    (`w2n (1w : 'd word) = 1` by simp [] >>
+     `w2n (kept >>> 2) + w2n (1w : 'd word) < dimword (:'d)` by
+       asm_rewrite_tac [] >>
+     imp_res_tac w2n_add_2 >> asm_rewrite_tac []) >>
+  qpat_x_assum `_ <=> smtfp_circuit_round_up _ _ _ _ _` mp_tac >>
+  qpat_x_assum `word_bit 0 kept = _` (fn th => rewrite_tac [th]) >>
+  qpat_x_assum `word_bit 1 kept = _` (fn th => rewrite_tac [th]) >>
+  qpat_x_assum `word_bit 2 kept = _` (fn th => rewrite_tac [th]) >>
+  disch_then (fn th => rewrite_tac [th, smtfp_circuit_round_def]) >>
+  qpat_x_assum `kept = n2w f` kall_tac >>
+  IF_CASES_TAC >> asm_rewrite_tac [WORD_ADD_0, ADD_0]
+QED
+
+Theorem smtfp_circuit_round_scale[local]:
+  0 < c ==>
+  smtfp_circuit_round mode sign q r d =
+  smtfp_circuit_round mode sign q (c * r) (c * d)
+Proof
+  strip_tac >>
+  `2 * (c * r) = c * (2 * r)` by simp [] >>
+  Cases_on `mode` >>
+  asm_simp_tac bool_ss [smtfp_circuit_round_def,
+    smtfp_circuit_round_up_def, TypeBase.case_def_of ``:smt_rounding``] >>
+  simp []
+QED
+
+(* The scaled encoder rounds the same quotient, if its exponent [e] and
+   divisor give the shift of the circuit. *)
+Theorem smtfp_word_round_quotient[local]:
+  off + e + u = scale + m ==>
+  smtfp_mul_quotient off e scale n = n * 2 ** u DIV 2 ** m /\
+  smtfp_circuit_round mode sign (smtfp_mul_quotient off e scale n)
+    (smtfp_mul_remainder off e scale n) (smtfp_mul_divisor off e scale) =
+  smtfp_circuit_round mode sign (n * 2 ** u DIV 2 ** m)
+    (n * 2 ** u MOD 2 ** m) (2 ** m)
+Proof
+  strip_tac >>
+  simp_tac bool_ss [smtfp_mul_quotient_def, smtfp_mul_remainder_def,
+    smtfp_mul_divisor_def, smtfp_mul_shift_right_def] >>
+  Cases_on `off + e <= scale` >> asm_simp_tac bool_ss []
+  >- (`u = (scale - (off + e)) + m` by decide_tac >>
+      `n * 2 ** u = (n * 2 ** (scale - (off + e))) * 2 ** m` by
+        (qpat_x_assum `u = _` (fn th => CONV_TAC (LAND_CONV
+           (RAND_CONV (RAND_CONV (REWR_CONV th))))) >>
+         simp [EXP_ADD]) >>
+      `0 < 2 ** m` by simp [] >>
+      asm_simp_tac bool_ss [MULT_DIV, MOD_EQ_0, smtfp_circuit_round_exact]) >>
+  qabbrev_tac `k = off + e - scale` >>
+  `m = k + u` by (fs [Abbr `k`] >> decide_tac) >>
+  `0 < 2 ** k /\ 0 < 2 ** u` by simp [] >>
+  `2 ** (k + u) = 2 ** u * 2 ** k` by
+    simp [EXP_ADD] >>
+  `n * 2 ** u DIV (2 ** u * 2 ** k) = n DIV 2 ** k` by
+    (asm_simp_tac bool_ss [GSYM DIV_DIV_DIV_MULT, MULT_DIV]) >>
+  `n * 2 ** u MOD (2 ** u * 2 ** k) = 2 ** u * (n MOD 2 ** k)` by
+    (mp_tac (Q.SPECL [`2 ** u`, `n`, `2 ** k`] MOD_COMMON_FACTOR) >>
+     asm_rewrite_tac [] >> disch_then (mp_tac o SYM) >>
+     simp_tac bool_ss [AC MULT_ASSOC MULT_COMM]) >>
+  `2 ** m = 2 ** u * 2 ** k` by simp [EXP_ADD] >>
+  `n * 2 ** u DIV 2 ** m = n DIV 2 ** k /\
+   n * 2 ** u MOD 2 ** m = 2 ** u * (n MOD 2 ** k)` by
+    (qpat_x_assum `2 ** m = _` (fn th => PURE_REWRITE_TAC [th]) >>
+     conj_tac >> first_assum ACCEPT_TAC) >>
+  asm_simp_tac bool_ss [] >>
+  MATCH_MP_TAC smtfp_circuit_round_scale >> first_assum ACCEPT_TAC
+QED
