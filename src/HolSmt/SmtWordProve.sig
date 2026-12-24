@@ -26,10 +26,11 @@ sig
   val bv_resource_prove :
     string -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
-  (* Lifts conditionals out of the applications that BBLAST does not read,
-     no further than the nearest one it does.  Raises [Conv.UNCHANGED] where
-     there is none to lift. *)
-  val conditional_lift_conv : Conv.conv
+  (* [expose_conditionals prove t] is a theorem of [t] from [prove] applied
+     to a goal in which BBLAST can read every conditional: those in the
+     applications it takes as atoms are lifted out, and word conditionals
+     are then named.  It grows linearly in independent conditionals. *)
+  val expose_conditionals : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
   (* Bit-blasting, first with concatenation payloads abstracted. *)
   val prove : Term.term -> Thm.thm

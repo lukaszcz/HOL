@@ -55,9 +55,9 @@ struct
     (require_bv_family case_id target;
      bv_resource_prove_after_admission case_id prove target)
 
-  (* BBLAST reads a conditional where it is a word or a truth value and an
-     operand of a connective, a word equality or comparison, a word operator
-     or a conditional, and where it is a bit of a bit string. *)
+  (* Whether a conditional may stay as [operand] of [head]: BBLAST reads the
+     application, and the conditional either is a truth value or can be
+     named (see [name_conditionals]). *)
   fun bblast_reads application head operand =
     let
       fun word_or_bool tm =
@@ -95,6 +95,14 @@ struct
              not (bblast_reads tm head argument)) arguments)
     end
 
+  (* Takes a conditional on a condition whose [value], |- c = T or |- c = F,
+     is known to the branch of [clause]. *)
+  fun chosen (value, clause) =
+    Conv.THENC
+      (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RAND_CONV
+         (Conv.REWR_CONV value))),
+       Conv.REWR_CONV clause)
+
   (* [decided] pairs each condition assumed on the path with the conversion
      that takes a conditional on it to the branch chosen. *)
   fun branch_of decided tm =
@@ -131,11 +139,8 @@ struct
         let
           fun case_of (hypothesis, introduce, clause) =
             let
-              val value = introduce (Thm.ASSUME hypothesis)
-              val choose = Conv.THENC
-                (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RAND_CONV
-                   (Conv.REWR_CONV value))),
-                 Conv.REWR_CONV clause)
+              val choose =
+                chosen (introduce (Thm.ASSUME hypothesis), clause)
               val decided = (condition, choose) :: decided
               val resolved = apply_decided decided tm
               val result =
@@ -193,6 +198,104 @@ struct
       SOME theorem => theorem
     | NONE => raise Conv.UNCHANGED
 
+  (* A word conditional stands where BBLAST cannot read it, such as under
+     a word equality or an adder.  Name each one by a variable, inner ones
+     first, and assume each variable's two cases: BBLAST reads those.  The
+     result is the goal on the names, with the proof of [tm] from a theorem
+     of it; NONE where there is no word conditional.  Conditionals under a
+     binder within [tm] stay. *)
+  fun name_conditionals tm =
+    let
+      val (binders, body) = boolSyntax.strip_forall tm
+      (* each node with its conditionals named *)
+      val seen = SmtReplayCanon.new_pointer_table ()
+      (* equal conditionals share one name, so that the atoms around them
+         stay equal *)
+      val names = ref
+        (Redblackmap.mkDict Term.compare :
+          (Term.term, Term.term) Redblackmap.dict)
+      (* last named first: the conditional, its parts after naming *)
+      val named = ref []
+      fun name_of conditional parts =
+        case Redblackmap.peek (!names, conditional) of
+          SOME name => name
+        | NONE =>
+            let val name = Term.genvar (Term.type_of conditional)
+            in
+              names := Redblackmap.insert (!names, conditional, name);
+              named := (conditional, name, parts) :: !named;
+              name
+            end
+      fun visit tm =
+        case SmtPointerTable.probe seen tm of
+          SmtPointerTable.Bound renamed => renamed
+        | SmtPointerTable.Unbound place =>
+            let
+              val below =
+                if Term.is_comb tm then
+                  Term.mk_comb
+                    (visit (Term.rator tm), visit (Term.rand tm))
+                else tm
+              val renamed =
+                if boolSyntax.is_cond tm andalso
+                   wordsSyntax.is_word_type (Term.type_of tm)
+                then name_of tm (boolSyntax.dest_cond below)
+                else below
+            in SmtPointerTable.settle seen place tm renamed; renamed end
+      val renamed = visit body
+      fun cases_of (_, name, (c, a, b)) =
+        boolSyntax.mk_conj
+          (boolSyntax.mk_imp (c, boolSyntax.mk_eq (name, a)),
+           boolSyntax.mk_imp
+             (boolSyntax.mk_neg c, boolSyntax.mk_eq (name, b)))
+      (* |- the two cases, for the conditional itself *)
+      fun cases_hold (conditional, _, _) =
+        let
+          val (condition, _, _) = boolSyntax.dest_cond conditional
+          val clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
+          fun case_holds (hypothesis, introduce, clause) =
+            Thm.DISCH hypothesis
+              (chosen (introduce (Thm.ASSUME hypothesis), clause)
+                 conditional)
+        in
+          Thm.CONJ
+            (case_holds (condition, Drule.EQT_INTRO, Thm.CONJUNCT1 clauses))
+            (case_holds (boolSyntax.mk_neg condition, Drule.EQF_INTRO,
+                         Thm.CONJUNCT2 clauses))
+        end
+    in
+      if List.null (!named) then NONE
+      else
+        let
+          val inner_first = List.rev (!named)
+          val goal = boolSyntax.mk_imp
+            (boolSyntax.list_mk_conj (List.map cases_of inner_first),
+             renamed)
+          val theta = List.map
+            (fn (conditional, name, _) => {redex = name, residue = conditional})
+            inner_first
+          fun justify theorem =
+            List.foldr (Lib.uncurry Thm.GEN)
+              (Thm.MP (Thm.INST theta theorem)
+                 (Drule.LIST_CONJ (List.map cases_hold inner_first)))
+              binders
+        in
+          SOME (goal, justify)
+        end
+    end
+
+  fun expose_conditionals prove tm =
+    let
+      val lifting = Conv.QCONV conditional_lift_conv tm
+      val lifted = boolSyntax.rhs (Thm.concl lifting)
+      val theorem =
+        case name_conditionals lifted of
+          NONE => prove lifted
+        | SOME (goal, justify) => justify (prove goal)
+    in
+      Thm.EQ_MP (Thm.SYM lifting) theorem
+    end
+
   val bv_th_lemma_prove_raw =
   let
     val converter = blastLib.BBLAST_CONV_WITH_PROFILES
@@ -202,22 +305,8 @@ struct
     (* BBLAST_CONV looks for no counterexample, so declining is cheap and
        silent. *)
     fun prove t = Drule.EQT_ELIM (Conv.QCONV converter t)
-    (* BBLAST treats an application it does not read as an atom, hiding
-       the conditionals in it.  Lift those out if it cannot decide [t] as it
-       stands. *)
-    fun decide t =
-      prove t
-      handle failure as Feedback.HOL_ERR _ =>
-        let
-          val lifting = profile "th_lemma[bv](3)(COND_BBLAST:lift)"
-              conditional_lift_conv t
-            handle Conv.UNCHANGED => raise failure
-          val t' = boolSyntax.rhs (Thm.concl lifting)
-        in
-          Thm.EQ_MP (Thm.SYM lifting) (prove t')
-        end
   in
-    profile "th_lemma[bv](3)(COND_BBLAST)" decide
+    profile "th_lemma[bv](3)(COND_BBLAST)" (expose_conditionals prove)
   end
 
   fun bv_concat_schema_prove target =
