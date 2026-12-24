@@ -133,7 +133,8 @@ val _ =
                  conclusion = ``p:bool``,
                  assumptions = [boolSyntax.mk_eq (x, y)],
                  qvars = HOLset.fromList Term.compare [x, y],
-                 simpset = simpLib.empty_ss, simp_controls = []}); false)
+                 negations = true, simpset = simpLib.empty_ss,
+                 simp_controls = []}); false)
              handle searchBudget.LimitReached
                (searchBudget.Candidate, usage) => #candidates usage = limit
            end
@@ -167,13 +168,14 @@ val _ =
          fun names rules = map (#name : aesopRule.rule -> string) rules
          fun retrieve budget assumptions =
            let
-             val {norm, safe, unsafe} =
+             val {norm, safe, unsafe, ...} =
                aesopRule.claset_rules_with budget
                  {ctxt = Context.snapshot (),
                   claset = claset, mode = clasetUnify.Unify,
                   conclusion = boolSyntax.T, assumptions = assumptions,
                   qvars = HOLset.fromList Term.compare [x, y],
-                  simpset = simpLib.empty_ss, simp_controls = []}
+                  negations = true, simpset = simpLib.empty_ss,
+                  simp_controls = []}
            in
              (names norm, names (aesopRule.safe_rules safe), names unsafe)
            end
@@ -1118,7 +1120,7 @@ val custom_norm_simp =
     {name = "simp",
      simpset =
        simpLib.++ (simpLib.empty_ss, simpLib.rewrites [norm_3_to_2]),
-     controls = []}
+     controls = [], negations = true}
 val negative_norm =
   norm_transition "negative" ~1 norm_4_to_3
 val norm_simp_tree0 =
@@ -2481,7 +2483,7 @@ fun search_source norm safe unsafe
      {closers = safe mode, safe0_claset = [], safe_forward = [],
       safep_claset = [], conclusion_splits = [],
       assumption_splits = []},
-   unsafe = unsafe}
+   unsafe = unsafe, withheld = false}
 
 fun search_tree outcome =
   case outcome of
@@ -2920,7 +2922,8 @@ fun transitivity_source
        {closers = [hd (aesopRule.closers ()), reflexivity],
         safe0_claset = [], safe_forward = [], safep_claset = [],
         conclusion_splits = [], assumption_splits = []},
-     unsafe = if aconv w transitivity_xz then [transitivity] else []}
+     unsafe = if aconv w transitivity_xz then [transitivity] else [],
+     withheld = false}
   end
 
 val transitivity_outcome =
@@ -3081,7 +3084,7 @@ fun replay_dropped_source
         safe0_claset = [all_elim], safe_forward = [],
         safep_claset = [], conclusion_splits = [],
         assumption_splits = []},
-     unsafe = [exists_intro]}
+     unsafe = [exists_intro], withheld = false}
   end
 
 val replay_dropped_goal =
@@ -3216,7 +3219,7 @@ val _ =
        case search_rapp_limit_outcome of
            aesopSearch.SearchFailed
              {tree, reason = aesopSearch.RappLimitReached,
-              safe_goals} =>
+              safe_goals, ...} =>
                 null (aesopTree.rapps tree) andalso
                 (case safe_goals () of
                      [(_, {w, ...})] => aconv w search_limit_goal
@@ -3301,7 +3304,7 @@ val _ =
        case search_depth_limit_outcome of
            aesopSearch.SearchFailed
              {tree, reason = aesopSearch.DepthLimitReached,
-              safe_goals} =>
+              safe_goals, ...} =>
                 length (aesopTree.rapps tree) = 1 andalso
                 (case safe_goals () of
                      [(_, {w, ...})] => aconv w search_depth_target
@@ -4916,7 +4919,8 @@ val _ =
               claset = elim_dest_cs, mode = clasetUnify.Match,
               conclusion = elim_q, assumptions = [elim_p],
               qvars = HOLset.empty Term.compare,
-              simpset = simpLib.empty_ss, simp_controls = []}
+              negations = true, simpset = simpLib.empty_ss,
+              simp_controls = []}
          val selected =
            List.filter
              (fn ({name, ...} : aesopRule.rule) =>
@@ -5441,3 +5445,39 @@ val _ =
      fn () =>
        closes_goal (aesopLib.AESOP_TAC [clasetLib.Intro neg_asm_intro])
          ([``~neg_asm_R``], ``neg_asm_P 3 ==> F``))
+
+(* The rules for a negated assumption are kept for a second search: in
+   one search with the others they would use up its rule applications. *)
+val _ =
+  check
+    ("AESOP_TAC finds a proof within its limit beside a negated assumption",
+     fn () =>
+       let
+         fun chained index =
+           mk_var ("chained" ^ Int.toString index, bool)
+         fun assumed_rule (premise, conclusion) =
+           ASSUME (boolSyntax.mk_imp (premise, conclusion))
+         val chain =
+           List.tabulate (3, fn index =>
+             assumed_rule (chained (index + 1), chained index))
+         val others =
+           List.tabulate (6, fn index =>
+             assumed_rule
+               (mk_var ("other" ^ Int.toString index, bool),
+                ``neg_asm_R``))
+         val rules = chain @ others
+         val claset =
+           List.foldl
+             (fn ((name, rule), current) =>
+                clasetLib.add_rule
+                  {kind = clasetRules.Intro, safe = false, prio = NONE}
+                  (name, rule) current)
+             clasetLib.empty_cs
+             (Lib.mapi (fn index => fn rule =>
+                          ("rule" ^ Int.toString index, rule)) rules)
+       in
+         closes_goal
+           (aesopLib.CS_AESOP_TAC {max_rapps = 4, max_depth = 10}
+              claset simpLib.empty_ss)
+           (chained 3 :: ``~neg_asm_R`` :: map concl rules, chained 0)
+       end)

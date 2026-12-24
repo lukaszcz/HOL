@@ -33,8 +33,12 @@ sig
      conclusion_splits : rule list,
      assumption_splits : rule list}
 
+  (* [withheld]: an introduction rule applies, in its swapped form, to a
+     negated assumption of the goal, and the call did not ask for such
+     rules. *)
   type ruleset =
-    {norm : rule list, safe : safe_scaffold, unsafe : rule list}
+    {norm : rule list, safe : safe_scaffold, unsafe : rule list,
+     withheld : bool}
 
   val apply_rule :
     {name : string, phase : rphase, theorem : thm,
@@ -100,7 +104,7 @@ sig
     {conclusion : rule, assumption : rule}
   val simp_rule_with :
     {name : string, simpset : simpLib.simpset,
-     controls : thm list} -> rule
+     controls : thm list, negations : bool} -> rule
   val simp_rule : thm list -> rule
 
   (* The penalty-zero built-ins have this fixed order: implication
@@ -118,7 +122,8 @@ sig
      permits the index to match.
      The unsafe phase holds claset candidates and the registered unsafe
      tactic rules in one order of decreasing success percentage; at equal
-     percentage claset candidates precede tactic rules. *)
+     percentage claset candidates precede tactic rules.  The rules for
+     negated assumptions are included. *)
   val claset_rules :
     {ctxt : Context.t,
      claset : clasetLib.claset,
@@ -131,7 +136,10 @@ sig
   (* Explicit-context callers have already assembled their invocation
      simpset.  This form preserves that simpset and forwards only the
      generic simplifier controls to the built-in normalisation rule.
-     Candidate retrieval charges [budget] when one is given. *)
+     Candidate retrieval charges [budget] when one is given.  [negations]
+     asks for the introduction rules that apply to negated assumptions,
+     after the others, and for a simplifier that leaves the assumptions of
+     a goal [F] where they are. *)
   val claset_rules_with :
     searchBudget.budget option ->
     {ctxt : Context.t,
@@ -140,6 +148,7 @@ sig
      conclusion : term,
      assumptions : term list,
      qvars : term HOLset.set,
+     negations : bool,
      simpset : simpLib.simpset,
      simp_controls : thm list} -> ruleset
 end

@@ -20,7 +20,8 @@ sig
 
   (* A resumable search under an invocation-owned operational budget.  The
      session runs in the context current when it is created, including
-     that context's [split] rules. *)
+     that context's [split] rules.  It leaves out the rules for negated
+     assumptions, which the tactics keep for a second search. *)
   val CS_AESOP_SESSION :
     searchBudget.budget -> aesop_config ->
     clasetLib.claset -> simpLib.simpset -> Abbrev.goal ->

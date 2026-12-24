@@ -16,12 +16,13 @@ Each goal is normalised (by the built-in introduction of implications and
 universals, hypothesis substitution and simplification, together with the
 claset's normalisation rules), then the safe rules are applied without
 backtracking, and the unsafe rules are explored best-first in order of
-their success percentages. An introduction rule also applies, in its
-swapped form, to a negated assumption, after the rules for the goal as
-stated. Goals that share a metavariable are kept
+their success percentages. Goals that share a metavariable are kept
 together, and a successful proof is replayed through the kernel. The
 default limits are 200 rule applications and depth 30
-([`aesopLib.default_config`](#aesopLib.default_config)).
+([`aesopLib.default_config`](#aesopLib.default_config)). An introduction
+rule also applies, in its swapped form, to a negated assumption, but only
+in a second search with the same limits, made where the first finds no
+proof and the second can differ from it.
 
 Rule markers in `thms`, including the Aesop-only `Norm`, `Forward` and
 `SForward`, change the claset for this call; `Simp th` and `Iff th` add a

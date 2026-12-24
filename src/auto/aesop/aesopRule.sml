@@ -30,7 +30,8 @@ type safe_scaffold =
    assumption_splits : rule list}
 
 type ruleset =
-  {norm : rule list, safe : safe_scaffold, unsafe : rule list}
+  {norm : rule list, safe : safe_scaffold, unsafe : rule list,
+   withheld : bool}
 
 val ERR = mk_HOL_ERR "aesopRule"
 val default_percent = 50
@@ -339,17 +340,20 @@ fun is_no_asms theorem =
       SOME markerLib.DNoAsms => true
     | _ => false
 
-fun simp_rule_with {name, simpset, controls} : rule =
+fun simp_rule_with {name, simpset, controls, negations} : rule =
   let
-    (* cascade_asm_full_simp also rewrites the assumptions; a NoAsms
-       control selects the safe conclusion-only GEN_SIMP_TAC instead.  The
-       plain safe form would turn [p |- F] back into the [~p] that the
-       search's negation introduction made it from. *)
+    (* The assumptions are rewritten too, unless a NoAsms control selects
+       the safe conclusion-only GEN_SIMP_TAC.  The plain safe form turns
+       [p |- F] back into the [~p] that the search's negation introduction
+       made it from, where the rules for [~p] apply again; a search that
+       applies them to negated assumptions leaves [p] where it is. *)
     val tactic =
       if List.exists is_no_asms controls then
         simpLib.GEN_SIMP_TAC {safe = true} simpset controls
-      else
+      else if negations then
         clasimpLib.cascade_asm_full_simp simpset controls
+      else
+        clasimpLib.safe_asm_full_simp simpset controls
   in
     {name = name, phase = RNorm 0,
      apply = RenderedTactic (NTactical.LIFT tactic),
@@ -366,7 +370,7 @@ fun simp_rule arguments =
   in
     simp_rule_with
       {name = "simp", simpset = invocation_ss,
-       controls = simp_controls}
+       controls = simp_controls, negations = true}
   end
 
 fun norm_builtins_with simp : rule list =
@@ -425,7 +429,8 @@ fun unique_candidates candidates =
 
 (* Classifying and building rules uses canonical forms the claset
    already derived when the declarations were installed. *)
-fun declaration_candidates budget claset conclusion assumptions qvars =
+fun declaration_candidates budget claset negations conclusion assumptions
+      qvars =
   let
     val checkpoint =
       case budget of
@@ -440,9 +445,8 @@ fun declaration_candidates budget claset conclusion assumptions qvars =
          flexible_type = clasetMeta.is_tymeta}
     (* A negated assumption is a second conclusion: the introduction rules
        for what it negates apply to it in their swapped form, as in the
-       classical tactics.  They come last, so that at equal percentages
-       the rules for the goal as stated are tried first. *)
-    fun swapped assumption =
+       classical tactics. *)
+    fun swapped_rules assumption =
       case Lib.total boolSyntax.dest_neg assumption of
           SOME negated =>
             List.mapPartial swapped_candidate (target_rules negated)
@@ -468,10 +472,15 @@ fun declaration_candidates budget claset conclusion assumptions qvars =
               List.mapPartial lookup assumptions
             end
         | _ => map hypothesis assumptions
+    val main =
+      map main_candidate (target_rules conclusion @ List.concat hypotheses)
   in
-    unique_candidates
-      (map main_candidate (target_rules conclusion @ List.concat hypotheses) @
-       List.concat (map swapped assumptions))
+    if negations then
+      (unique_candidates
+         (main @ List.concat (map swapped_rules assumptions)), false)
+    else
+      (unique_candidates main,
+       List.exists (not o null o swapped_rules) assumptions)
   end
 
 fun candidate_rule mode
@@ -535,10 +544,12 @@ fun order_unsafe rules =
   end
 
 fun claset_rules_core
-      {ctxt, claset, mode, conclusion, assumptions, qvars, simp, budget} =
+      {ctxt, claset, mode, conclusion, assumptions, qvars, negations, simp,
+       budget} =
   let
-    val candidates =
-      declaration_candidates budget claset conclusion assumptions qvars
+    val (candidates, withheld) =
+      declaration_candidates budget claset negations conclusion assumptions
+        qvars
     val (safe0_candidates, safep_candidates, forward_candidates,
          unsafe_candidates) = candidate_classes candidates
     val safe0 = map (candidate_rule mode) safe0_candidates
@@ -561,26 +572,27 @@ fun claset_rules_core
   in
     {norm = norm_builtins_with simp @ norm_declarations @ norm_tactics,
      safe = safe,
-     unsafe = order_unsafe (unsafe_claset @ unsafe_tactics)}
+     unsafe = order_unsafe (unsafe_claset @ unsafe_tactics),
+     withheld = withheld}
   end
 
 fun claset_rules
       {ctxt, claset, mode, conclusion, assumptions, qvars, simp_args} =
   claset_rules_core
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = conclusion,
-     assumptions = assumptions, qvars = qvars,
+     assumptions = assumptions, qvars = qvars, negations = true,
      simp = simp_rule simp_args, budget = NONE}
 
 fun claset_rules_with budget
-      {ctxt, claset, mode, conclusion, assumptions, qvars,
+      {ctxt, claset, mode, conclusion, assumptions, qvars, negations,
        simpset, simp_controls} =
   claset_rules_core
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = conclusion,
-     assumptions = assumptions, qvars = qvars,
+     assumptions = assumptions, qvars = qvars, negations = negations,
      simp =
        simp_rule_with
          {name = "simp", simpset = simpset,
-          controls = simp_controls},
+          controls = simp_controls, negations = negations},
      budget = budget}
 
 end

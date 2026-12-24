@@ -37,7 +37,7 @@ datatype search_outcome =
     SearchProved of tree
   | SearchFailed of
       {tree : tree, safe_goals : unit -> (gid * cgoal) list,
-       reason : failure_reason}
+       depth_limited : bool, reason : failure_reason}
 
 datatype safe_phase =
     Committed of tree
@@ -898,7 +898,7 @@ fun search_core_with ctxt budget
       (* [initial], not [tree]: the report is deliberately the safe-only
          frontier of the original goal, unpolluted by unsafe rapps and
          exhausted branches. *)
-      fun failed reason tree =
+      fun failed {depth_limited, rapp_limited = _} reason tree =
         let
           fun frontier () =
             safe_frontier
@@ -917,7 +917,8 @@ fun search_core_with ctxt budget
           val _ = report_failure level reason safe_goals
         in
           SearchFailed
-            {tree = tree, safe_goals = safe_goals, reason = reason}
+            {tree = tree, safe_goals = safe_goals,
+             depth_limited = depth_limited, reason = reason}
         end
 
       (* An exhausted search that had to step around a limit did not
@@ -962,7 +963,7 @@ fun search_core_with ctxt budget
               max_rapps max_depth rules tree
           of
               BoundedSafeRappLimit limited =>
-                failed RappLimitReached limited
+                failed limits RappLimitReached limited
             | BoundedSafe (QueueEmpty exhausted) =>
                 if
                   #state
@@ -970,7 +971,7 @@ fun search_core_with ctxt budget
                       (aesopTree.root exhausted)) =
                   aesopTree.Proved
                 then loop limits exhausted
-                else failed (exhausted_reason limits) exhausted
+                else failed limits (exhausted_reason limits) exhausted
             | BoundedSafe (DepthLimit {goal, tree = limited}) =>
                 (traceUtil.trace level 2
                    (fn () =>

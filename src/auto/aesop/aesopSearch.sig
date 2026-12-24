@@ -35,7 +35,7 @@ sig
       SearchProved of tree
     | SearchFailed of
         {tree : tree, safe_goals : unit -> (gid * cgoal) list,
-         reason : failure_reason}
+         depth_limited : bool, reason : failure_reason}
 
   type budget_session
   datatype resume_outcome =

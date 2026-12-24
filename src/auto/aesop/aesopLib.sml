@@ -29,13 +29,13 @@ fun qvars_of store ({asl, w, ...} : clasetGoal.cgoal) =
     else Term.empty_tmset
   end
 
-fun rule_source ctxt budget claset simpset simp_controls
+fun rule_source ctxt budget claset simpset simp_controls negations
       ({mode, cgoal = cgoal as {asl, w, ...}, store} :
        {mode : clasetUnify.mode, cgoal : clasetGoal.cgoal,
         store : clasetMeta.store}) =
   aesopRule.claset_rules_with budget
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = w,
-     assumptions = asl, qvars = qvars_of store cgoal,
+     assumptions = asl, qvars = qvars_of store cgoal, negations = negations,
      simpset = simpset, simp_controls = simp_controls}
 
 fun initial_tree ctxt goal =
@@ -48,20 +48,47 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
     val ctxt = Context.snapshot ()
   in
     aesopSearch.new_budget_session_in ctxt budget config
-      (fn owned => rule_source ctxt (SOME owned) claset simpset [])
+      (fn owned => rule_source ctxt (SOME owned) claset simpset [] false)
       (initial_tree ctxt goal)
   end
 
-fun close_raw function_name config claset simpset simp_controls goal ctxt =
+(* Closes the goal by one search, with the rules for negated assumptions
+   or without.  Where they might have helped the one without, it sets
+   [missed]: it withheld one, or its simplifier may have taken turns with
+   the negation introduction until the depth limit. *)
+fun close_raw function_name config {negations, missed} claset simpset
+      simp_controls goal ctxt =
   let
     val _ = check_config function_name config
-    val source = rule_source ctxt NONE claset simpset simp_controls
+    fun source input =
+      let
+        val rules =
+          rule_source ctxt NONE claset simpset simp_controls negations input
+      in
+        if #withheld rules then missed := true else ();
+        rules
+      end
   in
     case aesopSearch.search_in ctxt config source
            (initial_tree ctxt goal) of
         aesopSearch.SearchProved tree =>
           aesopSearch.REPLAY_TAC tree goal ctxt
-      | aesopSearch.SearchFailed _ => Tactical.NO_TAC goal ctxt
+      | aesopSearch.SearchFailed {depth_limited, ...} =>
+          (if depth_limited then missed := true else ();
+           Tactical.NO_TAC goal ctxt)
+  end
+
+(* The rules for negated assumptions are left out at first.  In one search
+   with the others they would use up the rule applications of a proof that
+   needs none of them. *)
+fun in_two_searches close goal ctxt =
+  let val missed = ref false
+  in
+    close {negations = false, missed = missed} goal ctxt
+    handle error as HOL_ERR _ =>
+      if !missed then
+        close {negations = true, missed = missed} goal ctxt
+      else raise error
   end
 
 fun singleton_replay store record =
@@ -119,7 +146,7 @@ fun safe_replay tree =
 fun safe_raw function_name config claset simpset simp_controls goal ctxt =
   let
     val _ = check_config function_name config
-    val source = rule_source ctxt NONE claset simpset simp_controls
+    val source = rule_source ctxt NONE claset simpset simp_controls true
     val tree = initial_tree ctxt goal
   in
     case
@@ -203,7 +230,8 @@ fun process_safe_args body =
   process_args_with clasetLib.SafeFacts body
 
 fun CS_AESOP_TAC config claset simpset =
-  close_raw "CS_AESOP_TAC" config claset simpset []
+  in_two_searches
+    (fn how => close_raw "CS_AESOP_TAC" config how claset simpset [])
 
 fun CS_AESOP_SAFE_TAC config claset simpset =
   changed (safe_raw "CS_AESOP_SAFE_TAC" config claset simpset [])
@@ -214,11 +242,13 @@ fun CS_AESOP_SAFE_TAC config claset simpset =
    still use the claset and the aesop simpset current where it is applied,
    not the ones current where it was bound. *)
 fun AESOP_TAC theorems goal ctxt =
-  process_args
-      (close_raw "AESOP_TAC" default_config)
-      (clasetLib.the_claset_of ctxt)
-      (aesopData.aesop_ss_of ctxt)
-      theorems
+  in_two_searches
+      (fn how =>
+        process_args
+          (close_raw "AESOP_TAC" default_config how)
+          (clasetLib.the_claset_of ctxt)
+          (aesopData.aesop_ss_of ctxt)
+          theorems)
     goal ctxt
 
 fun AESOP_SAFE_TAC theorems goal ctxt =
