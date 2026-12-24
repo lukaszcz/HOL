@@ -514,7 +514,12 @@ in
     (``(x : 'a) IN s DIFF t ==> x NOTIN t``, [thm_Z3p, thm_CVCp]),
     (``(x : 'a) IN s DELETE y ==> x <> y``, [thm_Z3p, thm_CVCp]),
     (``(x : 'a) IN y INSERT s /\ x <> y ==> x IN s``, [thm_Z3p, thm_CVCp]),
-    (* The first question proves this, the interpreted one does not. *)
+    (* The preprocessing exposes these applications below UNION and in the
+       extensionality of an equation. *)
+    (``(x : 'a) IN (s DIFF t) UNION u ==> x IN s \/ x IN u``,
+      [thm_Z3p, thm_CVCp]),
+    (``(x : 'a) NOTIN s ==> (s DELETE x = s)``, [thm_Z3p, thm_CVCp]),
+    (* Z3 proves this by the first question, cvc5 by the interpreted one. *)
     (``(x : 'a) IN s DELETE y /\ (s DELETE y = t) ==> x IN t``,
       [thm_Z3p, thm_CVCp]),
     (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp]),

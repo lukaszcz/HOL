@@ -9048,35 +9048,53 @@ in
 end
 
   (* The interpreted question.  [simp_tac] leaves these set operators
-     uninterpreted where a set is applied; here they are unfolded first.  It
-     is only asked after the first question, because an unfolded membership
-     is no longer connected to the same set elsewhere in the goal, as in an
-     equation. *)
+     uninterpreted where a set is applied; here such applications are
+     unfolded, before it and after it, since it exposes further ones below
+     UNION or INTER.  This is only asked after the first question, because
+     an unfolded membership is no longer connected to the same set elsewhere
+     in the goal, as in an equation. *)
   fun INTERPRET_SIMP_TAC simp_tac =
     let
       val thms = [pred_setTheory.SPECIFICATION, pred_setTheory.DIFF_applied,
         pred_setTheory.DELETE_applied, pred_setTheory.INSERT_applied]
-    in
-      Tactical.THEN (Tactical.THEN
+      val unfold = Tactical.THEN
         (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE pureSimps.pure_ss thms),
-         simpLib.SIMP_TAC pureSimps.pure_ss thms), simp_tac)
+         simpLib.SIMP_TAC pureSimps.pure_ss thms)
+    in
+      Tactical.THEN (Tactical.THEN (unfold, simp_tac), unfold)
     end
 
   local
-    val interpreted_operators =
-      [pred_setSyntax.diff_tm, pred_setSyntax.delete_tm,
-       pred_setSyntax.insert_tm]
-    val has_interpreted_operator =
-      Library.exists_shared_subterm (fn tm =>
-        List.exists (same_const tm) interpreted_operators)
+    fun same_goal ((assumptions, conclusion), (assumptions', conclusion')) =
+      Term.aconv conclusion conclusion' andalso
+      ListPair.allEq (fn (a, b) => Term.aconv a b) (assumptions, assumptions')
   in
-    (* The retry of a checked prover with the interpreted question.  [prover]
-       takes the preprocessing tactic, [simp_tac] is its ordinary one. *)
-    fun interpreted_retry prover simp_tac : SolverSpec.retry =
-      {after = [SolverSpec.Unknown, SolverSpec.Sat],
-       applies = fn (asms, concl) =>
-         List.exists has_interpreted_operator (concl :: asms),
-       prover = prover (INTERPRET_SIMP_TAC simp_tac)}
+    (* The retry of a checked prover with the interpreted question, if that
+       differs from the first one.  [prover] takes the preprocessing tactic,
+       [simp_tac] is its ordinary one. *)
+    fun interpreted_retry prover simp_tac =
+      let
+        fun prepare goal =
+          let
+            val (query, validation) =
+              SolverSpec.simplify (INTERPRET_SIMP_TAC simp_tac) goal
+            val (first_query, _) = SolverSpec.simplify simp_tac goal
+          in
+            if same_goal (query, first_query) then NONE
+            else SOME (query, validation)
+          end
+        fun ask (query, validation) goal =
+          prover (fn _ => fn _ => ([query], validation)) goal
+          handle Feedback.HOL_ERR holerr =>
+            raise Feedback.mk_HOL_ERR (Feedback.top_structure_of holerr)
+              (Feedback.top_function_of holerr)
+              ("in the interpreted question (set operators unfolded): " ^
+               Feedback.message_of holerr)
+      in
+        SolverSpec.prepared_retry
+          {after = [SolverSpec.Unknown, SolverSpec.Sat], prepare = prepare,
+           ask = ask}
+      end
   end
 
   (* Preserve equality on native collections.  FUN_EQ_THM would turn it into
