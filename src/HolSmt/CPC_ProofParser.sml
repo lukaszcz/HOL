@@ -671,15 +671,48 @@ local
   (* These compact constructors are emitted by cvc5's CPC printer, not by
      SMT-LIB source files.  They are definitional presentations of ordinary
      HOL bit-vector terms. *)
+  (* A width in [(@bv n w)] is a closed integer expression. *)
+  fun cpc_bv_width width =
+    numeral_of_term "@bv width" (boolSyntax.rhs (Thm.concl
+      (Conv.QCONV intLib.REDUCE_CONV width)))
+
+  (* [(@bv n w)]: a word literal for a literal [n >= 0], otherwise the
+     conversion of the integer term [n]. *)
+  fun cpc_mk_bv (value, width) =
+    let
+      val width = cpc_bv_width width
+      val natural = numSyntax.is_numeral value orelse
+        (intSyntax.is_int_literal value andalso
+         not (Arbint.< (intSyntax.int_of_term value, Arbint.zero)))
+    in
+      if natural then
+        wordsSyntax.mk_word (numeral_of_term "@bv value" value, width)
+      else
+        let
+          val word_ty =
+            wordsSyntax.mk_word_type (fcpSyntax.mk_numeric_type width)
+          val int2bv = Term.mk_thy_const
+            {Thy = "HolSmt", Name = "smt_int2bv",
+             Ty = Type.--> (intSyntax.int_ty, word_ty)}
+        in
+          Term.mk_comb (int2bv, value)
+        end
+    end
+
+  val cpc_bit_one = wordsSyntax.mk_word (Arbnum.one, Arbnum.one)
+  val cpc_bit_zero = wordsSyntax.mk_word (Arbnum.zero, Arbnum.one)
+
+  (* The one-bit word that is set iff [condition] holds. *)
+  fun cpc_mk_bit condition =
+    boolSyntax.mk_cond (condition, cpc_bit_one, cpc_bit_zero)
+
   fun cpc_bv_parsefn token indices args =
     if not (List.null indices) then
       SmtLib_Theories.decline "<cpc_bv_parsefn>"
         "unexpected indexed CPC bit-vector term"
     else
       case (token, args) of
-        ("@bv", [value, width]) =>
-          wordsSyntax.mk_word (numeral_of_term "@bv value" value,
-            numeral_of_term "@bv width" width)
+        ("@bv", [value, width]) => cpc_mk_bv (value, width)
       | ("@bvsize", [word]) =>
           intSyntax.mk_injected
             (numSyntax.mk_numeral
@@ -689,15 +722,18 @@ local
             (numSyntax.mk_numeral (numeral_of_term "@bit index" index), word)
       | ("@from_bools", bits) => SmtLib_Theories.mk_bbterm bits
       | ("bvsltbv", [left, right]) =>
-          boolSyntax.mk_cond
-            (wordsSyntax.mk_word_lt (left, right),
-             wordsSyntax.mk_word (Arbnum.one, Arbnum.one),
-             wordsSyntax.mk_word (Arbnum.zero, Arbnum.one))
+          cpc_mk_bit (wordsSyntax.mk_word_lt (left, right))
       | ("bvultbv", [left, right]) =>
+          cpc_mk_bit (wordsSyntax.mk_word_lo (left, right))
+      | ("bvredand", [word]) =>
+          cpc_mk_bit (boolSyntax.mk_eq
+            (word, wordsSyntax.mk_word_T (wordsSyntax.dim_of word)))
+      | ("bvredor", [word]) =>
           boolSyntax.mk_cond
-            (wordsSyntax.mk_word_lo (left, right),
-             wordsSyntax.mk_word (Arbnum.one, Arbnum.one),
-             wordsSyntax.mk_word (Arbnum.zero, Arbnum.one))
+            (boolSyntax.mk_eq
+               (word, wordsSyntax.mk_n2w
+                  (numSyntax.zero_tm, wordsSyntax.dim_of word)),
+             cpc_bit_zero, cpc_bit_one)
       | ("concat", first :: rest) =>
           if List.null rest then
             SmtLib_Theories.decline "<cpc_bv_parsefn>"
@@ -707,6 +743,11 @@ local
             first rest
       | _ => SmtLib_Theories.decline "<cpc_bv_parsefn>"
           "malformed CPC bit-vector term"
+
+  val smt_int_log2_tm = Term.prim_mk_const
+    {Thy = "HolSmt", Name = "smt_int_log2"}
+  val smt_int_ispow2_tm = Term.prim_mk_const
+    {Thy = "HolSmt", Name = "smt_int_ispow2"}
 
   (* A linear-integer source proof can introduce real-valued rational
      coefficients.  cvc5 writes the corresponding floor/coercion operators
@@ -723,6 +764,15 @@ local
           intSyntax.mk_exp
             (intSyntax.term_of_int (Arbint.fromInt 2),
              intSyntax.mk_Num exponent)
+      | ("int.log2", [integer]) => Term.mk_comb (smt_int_log2_tm, integer)
+      | ("int.ispow2", [integer]) =>
+          Term.mk_comb (smt_int_ispow2_tm, integer)
+      (* Integer [abs] is the SMT-LIB entry. *)
+      | ("abs", [real]) =>
+          if Type.compare (Term.type_of real, realSyntax.real_ty) = EQUAL
+          then realSyntax.mk_absval real
+          else SmtLib_Theories.decline "<cpc_intreal_parsefn>"
+            "not a real argument"
       | _ => SmtLib_Theories.decline "<cpc_intreal_parsefn>"
           "malformed CPC arithmetic term"
 
@@ -1151,10 +1201,31 @@ local
       | _ => cpc_arith_total_error
         ("unsupported totalized arithmetic symbol " ^ token)
 
-  (* cvc5 uses unary variadic aggregates as compact list substitutions in
-     RARE annotations.  They are proof metadata, not accepted benchmark
-     syntax; interpret a singleton as itself and retain the standard
-     left-associative meaning for longer lists. *)
+  (* [^], [**] and [**_total] with a non-negative constant exponent, the
+     only exponents that cvc5 accepts. *)
+  fun cpc_pow_parsefn token indices args =
+    case (indices, args) of
+      ([], [base, exponent]) =>
+        let
+          fun unsupported () = raise ERR "cpc_pow_parsefn"
+            (token ^ ": the exponent is not a non-negative constant: " ^
+             Hol_pp.term_to_string exponent)
+          val value =
+            if intSyntax.is_int_literal exponent then
+              intSyntax.int_of_term exponent
+            else if realSyntax.is_real_literal exponent then
+              realSyntax.int_of_term exponent
+            else unsupported ()
+          val _ = not (Arbint.< (value, Arbint.zero)) orelse unsupported ()
+          val n = numSyntax.mk_numeral (Arbint.toNat value)
+        in
+          if Type.compare (Term.type_of base, intSyntax.int_ty) = EQUAL then
+            intSyntax.mk_exp (base, n)
+          else realSyntax.mk_pow (base, n)
+        end
+    | _ => raise ERR "cpc_pow_parsefn" (token ^ " expects two arguments")
+
+  (* String and regular-language operators, left-associated. *)
   fun cpc_concat_parsefn theory_name token indices args =
     if not (List.null indices) then
       raise ERR "cpc_concat_parsefn" "unexpected concat indices"
@@ -1813,6 +1884,13 @@ local
          rationals and their Real coercions, so add the mixed arithmetic
          overloads only while reading the proof. *)
       val tmdict = with_cpc_deindexed_entries tmdict
+      (* cvc5 defines these as synonyms of the SMT-LIB conversions. *)
+      val tmdict = List.foldl
+        (fn ((synonym, name), dict) =>
+          case Redblackmap.peek (dict, name) of
+            SOME entries => Redblackmap.insert (dict, synonym, entries)
+          | NONE => dict)
+        tmdict [("int2bv", "int_to_bv"), ("bv2nat", "ubv_to_int")]
       val tmdict = Library.extend_dict (("String", string_sort_marker),
         Library.extend_dict (("Bool", bool_sort_marker),
           Library.extend_dict (("Bag", bag_sort_marker),
@@ -1827,33 +1905,23 @@ local
         Library.extend_dict (("distinct", cpc_distinct_parsefn), tmdict))
     in
     (Library.extend_dict (("->", cpc_function_sort), tydict),
-      Library.extend_dict (("str.++",
-        cpc_concat_parsefn "smtstr_concat"),
-      Library.extend_dict (("re.++",
-        cpc_concat_parsefn "reglan_concat"),
-      Library.extend_dict (("re.union",
-        cpc_concat_parsefn "reglan_union"),
-      Library.extend_dict (("re.inter",
-        cpc_concat_parsefn "reglan_inter"),
-      Library.extend_dict (("to_int", cpc_intreal_parsefn),
-      Library.extend_dict (("to_real", cpc_intreal_parsefn),
-      Library.extend_dict (("int.pow2", cpc_intreal_parsefn),
-      Library.extend_dict (("div_total", cpc_arith_total_parsefn),
-      Library.extend_dict (("mod_total", cpc_arith_total_parsefn),
-      Library.extend_dict (("/_total", cpc_arith_total_parsefn),
-      Library.extend_dict (("@int_div_by_zero", cpc_arith_total_parsefn),
-      Library.extend_dict (("@mod_by_zero", cpc_arith_total_parsefn),
-      Library.extend_dict (("@div_by_zero", cpc_arith_total_parsefn),
-      Library.extend_dict (("**_total", cpc_arith_total_parsefn),
-      Library.extend_dict (("bvsltbv", cpc_bv_parsefn),
-      Library.extend_dict (("bvultbv", cpc_bv_parsefn),
-      Library.extend_dict (("concat", cpc_bv_parsefn),
-      Library.extend_dict (("@bit", cpc_bv_parsefn),
-      Library.extend_dict (("@from_bools", cpc_bv_parsefn),
-      Library.extend_dict (("@bvsize", cpc_bv_parsefn),
-        Library.extend_dict (("@bv", cpc_bv_parsefn),
-          Library.extend_dict (("_", cpc_literal_parsefn),
-            with_cpc_fp_entries tmdict)))))))))))))))))))))))
+      List.foldl Library.extend_dict (with_cpc_fp_entries tmdict)
+        (("_", cpc_literal_parsefn) ::
+         ("str.++", cpc_concat_parsefn "smtstr_concat") ::
+         ("re.++", cpc_concat_parsefn "reglan_concat") ::
+         ("re.union", cpc_concat_parsefn "reglan_union") ::
+         ("re.inter", cpc_concat_parsefn "reglan_inter") ::
+         List.map (fn name => (name, cpc_intreal_parsefn))
+           ["to_int", "to_real", "int.pow2", "int.log2", "int.ispow2",
+            "abs"] @
+         List.map (fn name => (name, cpc_arith_total_parsefn))
+           ["div_total", "mod_total", "/_total", "@int_div_by_zero",
+            "@mod_by_zero", "@div_by_zero"] @
+         List.map (fn name => (name, cpc_pow_parsefn))
+           ["^", "**", "**_total"] @
+         List.map (fn name => (name, cpc_bv_parsefn))
+           ["bvsltbv", "bvultbv", "bvredand", "bvredor", "concat", "@bit",
+            "@from_bools", "@bvsize", "@bv"]))
     end
 
   fun cpc_indexed_identifier declared name =
