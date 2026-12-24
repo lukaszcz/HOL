@@ -5391,7 +5391,7 @@ val _ =
 (* The normalising simplification that spends its budget fails, and the
    search goes on without it.  Each application of the rule takes a
    premise that the rule rewrites in turn, so the nested assumption
-   doubles the work at every level.  Review rev12 H7. *)
+   doubles the work at every level. *)
 val costly_f_def = new_definition ("costly_f_def", ``costly_f (x:num) = x``)
 val costly_p_def = new_definition ("costly_p_def", ``costly_p (x:num) = T``)
 val costly_rule =

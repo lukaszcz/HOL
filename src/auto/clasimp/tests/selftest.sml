@@ -5394,8 +5394,7 @@ val _ =
 
 (* Each application of the rule takes a premise that the rule rewrites in
    turn, so the nested subject doubles the work at every level and spends
-   the budget the simplifying tactics allocate for themselves.  Review
-   rev12 H7. *)
+   the budget the simplifying tactics allocate for themselves. *)
 val costly_f_def = new_definition ("costly_f_def", ``costly_f (x:num) = x``)
 val costly_p_def = new_definition ("costly_p_def", ``costly_p (x:num) = T``)
 val costly_rule =
