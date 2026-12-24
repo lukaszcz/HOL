@@ -467,10 +467,10 @@ in
        residual_nat_uf (if x < y then 0 else 1) = residual_nat_uf (n + m) ==>
        residual_nat_uf 0 = residual_nat_uf (n + m)``, residual_num_tests),
     (``!n m. residual_nat_uf (n + m) = 0 ==> "abc" <> "ab"``,
-      [residual_num_cvc]),
+      [residual_num_cvc, thm_Z3p]),
 
 
-    (``(~P (s:'a) \/ ((x:'b) = y)) ==> P s ==> (y = x)``, [thm_CVCp]),
+    (``(~P (s:'a) \/ ((x:'b) = y)) ==> P s ==> (y = x)``, [thm_Z3p, thm_CVCp]),
 
     (* propositional logic *)
     (* A wide clause with a repeated literal and permuted units. Leaving
@@ -491,10 +491,11 @@ in
        (~a \/ p) /\ (~b \/ p) ==> p``, [thm_CVCp, thm_Z3p]),
     (``((a \/ b) <=> r) /\ (r \/ s) /\ (r \/ ~s) /\
        (~a \/ p) ==> p``, [sat_CVCp, sat_Z3p]),
-    (``!w:word16. w && 0xFFF8w = word_lsl (word_lsr w 3) 3``, [thm_CVCp]),
-    (``!w:word16. word_1comp w = 0w ==> w = -1w``, [thm_CVCp]),
+    (``!w:word16. w && 0xFFF8w = word_lsl (word_lsr w 3) 3``,
+      [thm_Z3p, thm_CVCp]),
+    (``!w:word16. word_1comp w = 0w ==> w = -1w``, [thm_Z3p, thm_CVCp]),
     (``LENGTH (xs:word8 list) <= 19 ==> 4 * LENGTH xs < 65536``,
-      [thm_CVCp]),
+      [thm_Z3p, thm_CVCp]),
     (``T``, thm_all),
 
     (* Seq/Set/Bag checked-replay smoke tests.  `bool` has finite carrier,
@@ -507,7 +508,8 @@ in
     (* Set preprocessing smoke tests. *)
     (``(x : bool) IN (s UNION t) <=> x IN (t UNION s)``,
       [thm_Z3p_v4, thm_CVCp]),
-    (``(x : int) IN (s UNION t) <=> x IN s \/ x IN t``, [thm_CVC, thm_CVCp]),
+    (``(x : int) IN (s UNION t) <=> x IN s \/ x IN t``,
+      [thm_CVC, thm_Z3p, thm_CVCp]),
     (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp]),
     (``!(a:'a) b c. CARD {a; b; c} = 3 <=>
         a <> b /\ a <> c /\ b <> c``, [thm_CVCp]),
@@ -524,23 +526,24 @@ in
     (* Sets in cvc5's array encoding: a singleton, an applied set and an
        applied bound set must all stay Arrays, in the assumptions too. *)
     (``(x : num) = y /\ P {x} ==> (P : (num -> bool) -> bool) {y}``,
-      [thm_CVC, thm_CVCp]),
-    (``(a : num) IN s ==> s a``, [thm_CVC, thm_CVCp]),
-    (``(!x : num. x IN s ==> x IN t) /\ s b ==> t b``, [thm_CVC, thm_CVCp]),
+      [thm_CVC, thm_Z3p, thm_CVCp]),
+    (``(a : num) IN s ==> s a``, [thm_CVC, thm_Z3p, thm_CVCp]),
+    (``(!x : num. x IN s ==> x IN t) /\ s b ==> t b``,
+      [thm_CVC, thm_Z3p, thm_CVCp]),
     (``(a : num) IN (if c then s else t) /\ c ==> a IN s``,
-      [thm_CVC, thm_CVCp]),
+      [thm_CVC, thm_Z3p, thm_CVCp]),
     (* A shared collection argument keeps UPDATE as an Array under 2.7. *)
     (``(s:bool set) = t /\ f s /\ f (\x:bool. x) /\
-       f ((T =+ T) s) ==> f ((T =+ T) t)``, [thm_CVC, thm_CVCp]),
+       f ((T =+ T) s) ==> f ((T =+ T) t)``, [thm_CVC, thm_Z3p, thm_CVCp]),
     (* The conditional marks UPDATE's result without a separate base use. *)
     (``P (if c then ((0 =+ T) s) else ({}:int set)) /\ ~c ==> P {}``,
-      [thm_CVC, thm_CVCp_ho]),
+      [thm_CVC, thm_Z3p, thm_CVCp_ho]),
     (* A record selector and EMPTY must share the conditional's Array sort;
        checked replay reconstructs the normalized selector under the UF. *)
     (``(r : smt_set_rec) = q /\
        P (if p then r.smt_set else {}) ==>
        (P : (int -> bool) -> bool) (if p then q.smt_set else {})``,
-      [thm_CVC, thm_CVCp_ho]),
+      [thm_CVC, thm_Z3p, thm_CVCp_ho]),
 
     (``F``, sat_all),
     (``p = (p:bool)``, thm_all),
@@ -563,7 +566,7 @@ in
     (``IS_SUBLIST (STRCAT (STRCAT (s:string) t) u) t``,
       [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``IS_SUFFIX (STRCAT (s:string) (STRCAT t u)) (STRCAT t u)``,
-      [thm_CVCp]),
+      [thm_Z3p, thm_CVCp]),
     (``~IS_SUFFIX "abc" "ab"``, [thm_Z3p, thm_CVCp]),
     (``~IS_SUBLIST "abc" "ac"``, [thm_Z3p, thm_CVCp]),
     (``IS_SUBLIST "abc" "b"``, [thm_Z3p, thm_CVCp]),
@@ -693,7 +696,8 @@ in
 
     (* Rational-bound normalization can eliminate every integer-to-real
        cast before the arithmetic replay step abstracts its atoms. *)
-    (``LENGTH (xs:bool list) < 10 ==> 7 * LENGTH xs < 100``, [thm_CVCp]),
+    (``LENGTH (xs:bool list) < 10 ==> 7 * LENGTH xs < 100``,
+      [thm_Z3p, thm_CVCp]),
 
     (``(x:num) - 0 = x``, thm_all_v4),
     (``(x:num) - y = y - x``, sat_all),
@@ -784,11 +788,7 @@ in
     (``(z:num) > x /\ z > y ==> z > MAX x y``, thm_all_v4),
     (``MAX (x:num) y > x``, sat_all),
     (``MAX (x:num) 0 = x``, thm_all_v4),
-    (``MAX (x:num) y = a ==> x <= MAX a z``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_CVCp
-       (*, thm_Z3p_v4: Z3 4.11 proof replay can leave ite-expansion
-          definition hypotheses after the num-to-int MAX lowering. *)
-       ]),
+    (``MAX (x:num) y = a ==> x <= MAX a z``, thm_no_yices),
 
     (* int *)
 
@@ -882,19 +882,13 @@ in
     (``(0:int) / 0 = 1 / 0``, sat_all),
     (``(x:int) / 0 = x / 0``, thm_all),
 
-    (* cf. integerTheory.int_div; checked replay is omitted because the
-       bounded Z3/CVC replay spends minutes on the 42-denominator clauses:
-       ``(x:int) < 0 ==>
-         (x / 42 = ~(~x / 42) + if ~x % 42 = 0 then 0 else ~1)`` and
-       ``0 <= (x:int) ==>
-         (x / ~42 = ~(x / 42) + if x % 42 = 0 then 0 else ~1)``.
-       The oracle rows above still cover the same arithmetic path. *)
+    (* cf. integerTheory.int_div *)
     (``(x:int) < 0 ==> (x / 1 = ~(~x / 1) + if ~x % 1 = 0 then 0 else ~1)``,
       thm_all_v4),
     (``(x:int) < 0 ==> (x / 42 = ~(~x / 42) + if ~x % 42 = 0 then 0 else ~1)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp]),
+      thm_all),
     (``0 <= (x:int) ==> (x / ~42 = ~(x / 42) + if x % 42 = 0 then 0 else ~1)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp]),
+      thm_all),
     (``0 <= (x:int) ==> (x / ~1 = ~(x / 1) + if x % 1 = 0 then 0 else ~1)``,
       thm_all_v4),
     (``(x:int) < 0 ==> (x / ~42 = ~x / 42)``, thm_all_v4),
@@ -1020,10 +1014,10 @@ in
     (``(x:int) ** 0 = 1``, thm_no_yices_v4),
     (``(x:int) ** 0 = 0``, sat_no_yices),
     (``(x:int) ** 1 = x``,
-      [(*thm_AUTO,*) thm_Z3(*, thm_Z3p*), thm_CVC, thm_CVCp]),
+      [(*thm_AUTO,*) thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(0:int) ** 1 = 1``, sat_no_yices),
     (``(1:int) ** x = 1``,
-      [thm_AUTO, thm_CVC, thm_CVCp (*, thm_Z3, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp (*, thm_Z3*)]),
     (``(1:int) ** x = 0``, sat_no_yices),
     (``(-1:int) ** 1 = -1``,
       [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
@@ -1032,15 +1026,15 @@ in
       [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
     (``(-3:int) ** 2 = 9``, [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
     (``(x:int) ** 2 = x * x``,
-      [(*thm_AUTO,*) thm_Z3(*, thm_Z3p*), thm_CVC, thm_CVCp]),
+      [(*thm_AUTO,*) thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(x:int) ** 2 = 2``, sat_no_yices),
     (``(x:int) ** 3 = x * x * x``,
-      [(*thm_AUTO,*) thm_Z3(*, thm_Z3p*), thm_CVC, thm_CVCp]),
+      [(*thm_AUTO,*) thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(x:int) ** 3 = 4``, sat_no_yices),
     (``0 < (x:int) ** y``, sat_no_yices),
     (``0 <= (x:int) ** y``, sat_no_yices),
     (``0 < (1:int) ** y``,
-      [thm_AUTO, thm_CVC, thm_CVCp (*, thm_Z3, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp (*, thm_Z3*)]),
     (* thm_CVCp omitted after CPC failures on ``0 < (2:int) ** y`` and
        ``0 < (42:int) ** y``. *)
     (``0 < (2:int) ** y``, [thm_AUTO(*, thm_CVC, thm_Z3, thm_Z3p*)]),
@@ -1159,8 +1153,7 @@ in
     (``realinv (-x) = -1 / x``,
       [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
     (``realinv (1 / x) = x``, [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
-    (``realinv (abs x) = 1 / (abs x)``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
+    (``realinv (abs x) = 1 / (abs x)``, thm_no_yices),
     (``realinv (abs x) = abs (1 / x)``,
       [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
 
@@ -1223,9 +1216,7 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (* NIA: bounded product *)
     (``(x:int) >= 5 /\ (y:int) >= 5 ==> x * y >= 25``,
-      [thm_Z3, thm_CVCp
-       (*, thm_Z3p_v4: Z3 4.11 emits an arithmetic th-lemma proof step
-          outside the checked nonlinear replay fragment. *)]),
+      [thm_Z3, thm_Z3p, thm_CVCp]),
     (* NRA: product of nonneg *)
     (``(x:real) >= 0 /\ (y:real) >= 0 ==> x * y >= 0``,
       [thm_Z3, thm_Z3p_v4, thm_CVCp]),
@@ -1343,29 +1334,27 @@ in
       [thm_AUTO, thm_CVC, thm_Z3, thm_CVCp (*, thm_Z3p_v4*)
        ]),
     (``(42:int) < x ==> (42:num) < Num x``,
-      [thm_AUTO, thm_CVC, thm_CVCp
-       (*, thm_Z3, thm_Z3p_v4: after retiring the num bridge axioms,
-          Z3 no longer receives enough local facts about integer Num. *)]),
+      [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(x:int) < 42 ==> real_of_int x < (42:real)``,
       [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p*), thm_CVCp]),
     (``(x:int) < -42 ==> real_of_int x < (-42:real)``,
       [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p*), thm_CVCp]),
 
-    (``flr (42:real) = (42:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
-    (``flr (-42:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
-    (``flr (4/3:real) = (1:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
-    (``flr (-4/3:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
-    (``flr (0:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
+    (``flr (42:real) = (42:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``flr (-42:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``flr (4/3:real) = (1:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``flr (-4/3:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``flr (0:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(x:real) < 0 ==> flr x = (0:num)``,
       [(*thm_AUTO,*) thm_CVC, thm_CVCp]),
     (``(x:real) <= 0 ==> flr x = (0:num)``,
       [(*thm_AUTO,*) thm_CVC, thm_CVCp]),
 
-    (``clg (42:real) = (42:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
-    (``clg (-42:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
-    (``clg (4/3:real) = (2:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
-    (``clg (-4/3:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
-    (``clg (0:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_CVCp]),
+    (``clg (42:real) = (42:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``clg (-42:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``clg (4/3:real) = (2:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``clg (-4/3:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``clg (0:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(x:real) < 0 ==> clg x = (0:num)``,
       [(*thm_AUTO,*) thm_CVC, thm_CVCp]),
     (``(x:real) <= 0 ==> clg x = (0:num)``,
@@ -1415,16 +1404,16 @@ in
     (* A nonzero-arity declaration may consume or return an array sort. *)
     (``array_result_f (n:int) = array_result_g n /\
         (a:int) <= b /\ b <= c ==> a <= c``,
-      [thm_CVCp_declaration_logic
+      [thm_Z3p, thm_CVCp_declaration_logic
         ("AUFDTLIA", "(Int) (Array Bool (Array Bool Option_Int))")]),
     (``array_argument (array_result_f (n:int)) =
         array_argument (array_result_g n) /\
         (a:int) <= b /\ b <= c ==> a <= c``,
-      [thm_CVCp_declaration_logic
+      [thm_Z3p, thm_CVCp_declaration_logic
         ("AUFDTLIA", "((Array Bool (Array Bool Option_Int))) Int")]),
     (``array_result_f (n:int) p q = array_result_g n p q /\
         (a:int) <= b /\ b <= c ==> a <= c``,
-      [thm_CVCp_declaration_logic
+      [thm_Z3p, thm_CVCp_declaration_logic
         ("QF_UFDTLIA", "(Int Bool Bool) Option_Int")]),
 
     (* arrays as function updates *)
@@ -1467,10 +1456,10 @@ in
     (``~(?x. P x ==> Q) <=> ~?x. ~P x \/ Q``, thm_no_yices_v4),
     (* D15: cvc5 skolems for a multi-binder negated goal must use the same
        whole-block choice terms in the CPC parser and checked replay. *)
-    (``!x y:int. x <= (if x < y then y else x)``, [thm_CVCp]),
+    (``!x y:int. x <= (if x < y then y else x)``, [thm_Z3p, thm_CVCp]),
     (``!x y:int.
         x <= (if x < y then y else x) /\
-        y <= (if x < y then y else x)``, [thm_CVCp]),
+        y <= (if x < y then y else x)``, [thm_Z3p, thm_CVCp]),
 
     (* let binders *)
 
@@ -1484,7 +1473,7 @@ in
 
     (* Equal predicates are equal sets. *)
     (``(!x. f x = g x) ==> ((\x:bool. f x) = (\x. g x))``,
-      [thm_CVC, thm_CVCp]),
+      [thm_CVC, thm_Z3p, thm_CVCp]),
 
     (``(\x. x) = (\y. y)``, thm_all),
     (``(\x. \x. x) x x = (\y. \y. y) y x``, thm_all),
@@ -1669,7 +1658,7 @@ in
     (``(x:word32 <<~ 31w = 0w) \/ (x <<~ 31w = 1w <<~ 31w)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``(x:word32 <<~ x) && 1w = 0w``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
     (``x:word32 <<~ y = y <<~ x``, sat_all),
     (``(x:word32 <<~ y) <<~ z = x <<~ (y <<~ z)``, sat_all),
 
@@ -1685,8 +1674,7 @@ in
     (``x:word32 >>>~ 31w = 0w``, sat_all),
     (``(x:word32 >>>~ 31w = 0w) \/ (x >>>~ 31w = 1w)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
-    (``(x:word32 >>>~ x) = 0w``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_CVCp(*, thm_Z3p*)]),
+    (``(x:word32 >>>~ x) = 0w``, thm_no_yices),
     (``x:word32 >>>~ y = y >>>~ x``,
       [sat_CVC, (*sat_YO,*) sat_Z3, sat_Z3p, sat_CVCp]),
     (``(x:word32 >>>~ y) >>>~ z = x >>>~ (y >>>~ z)``,
@@ -1713,35 +1701,35 @@ in
     (* Yices does not support bit-vector rotation *)
 
     (``x:word32 #<< 0 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #<< 32 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #<< 64 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #<< 1 <> x``, sat_all),
 
     (``x:word32 #<<~ 0w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #<<~ 32w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #<<~ 64w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #<<~ 1w = x``, sat_all),
 
     (``x:word32 #>> 0 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #>> 32 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #>> 64 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #>> 1 <> x``, sat_all),
 
     (``x:word32 #>>~ 0w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #>>~ 32w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #>>~ 64w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 #>>~ 1w = x``, sat_all),
 
     (``1w:word2 @@ 1w:word2 = 5w:word4``, thm_all),
@@ -1758,23 +1746,15 @@ in
     (``(x:word2 = y) <=> (x ' 0 = y ' 0) /\ (x ' 1 = y ' 1)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
 
-    (``0w:word32 = w2w (0w:word16)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
-    (``0w:word32 = w2w (0w:word32)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
-    (``0w:word32 = w2w (0w:word64)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
-    (``x:word32 = w2w x``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
+    (``0w:word32 = w2w (0w:word16)``, thm_all),
+    (``0w:word32 = w2w (0w:word32)``, thm_all),
+    (``0w:word32 = w2w (0w:word64)``, thm_all),
+    (``x:word32 = w2w x``, thm_all),
 
-    (``0w:word32 = sw2sw (0w:word16)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
-    (``0w:word32 = sw2sw (0w:word32)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
-    (``0w:word32 = sw2sw (0w:word64)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
-    (``x:word32 = sw2sw x``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
+    (``0w:word32 = sw2sw (0w:word16)``, thm_all),
+    (``0w:word32 = sw2sw (0w:word32)``, thm_all),
+    (``0w:word32 = sw2sw (0w:word64)``, thm_all),
+    (``x:word32 = sw2sw x``, thm_all),
 
     (``(x:word32) + x = x``, sat_all),
     (``(x:word32) + y = y + x``, thm_all),
@@ -1805,7 +1785,7 @@ in
 
     (``0w <= 1w:word32``, thm_all),
     (``x <= y:word32 <=> x < y \/ (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
     (``~ 0w <= 0w:word32``, thm_all),
 
     (``1w > 0w:word32``, thm_all),
@@ -1813,7 +1793,7 @@ in
 
     (``1w >= 0w:word32``, thm_all),
     (``x >= y:word32 <=> x > y \/ (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
     (``0w >= ~ 0w:word32``, thm_all),
 
     (``0w <+ 1w:word32``, thm_all),
@@ -1821,7 +1801,7 @@ in
 
     (``0w <=+ 1w:word32``, thm_all),
     (``x <=+ y:word32 <=> x <+ y \/ (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
     (``0w <=+ ~ 0w:word32``, thm_all),
 
     (``1w >+ 0w:word32``, thm_all),
@@ -1829,7 +1809,7 @@ in
 
     (``1w >=+ 0w:word32``, thm_all),
     (``x >=+ y:word32 <=> x >+ y \/ (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
     (``~ 0w >=+ 0w:word32``, thm_all),
 
     (* The oracles translate the Int/bit-vector conversions natively. *)
@@ -1843,10 +1823,10 @@ in
       [thm_CVC, thm_Z3, thm_Z3p,
        thm_CVCp]),
     (``x = n2w (w2n (x:256 word)) ==> w2n x MOD 32 <= w2n x``,
-      [thm_CVC, thm_Z3, thm_CVCp]),
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``(x:256 word) &&
          0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE0w =
-       word_lsl (word_lsr x 5) 5``, [thm_CVC, thm_Z3, thm_CVCp]),
+       word_lsl (word_lsr x 5) 5``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* A word atom must not stop the num-to-int transfer when the naturals it
        guards never meet the word theory: `DIV` is only in the SMT-LIB
@@ -1912,12 +1892,12 @@ in
      (b <=+ a /\ a <> b <=> b <+ a) /\ (a <> b /\ b <=+ a <=> b <+ a) /\
      (b <= a /\ a <> b <=> b < a) /\ (a <> b /\ b <= a <=> b < a) /\
      (((v:word32) - w = 0w) <=> (v = w)) /\ (w - 0w = w)``,
-      [(*thm_AUTO,*) thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
 
     (* from Yogesh Mahajan *)
     (``!(w: 18 word). (sw2sw w): 32 word = w2w ((16 >< 0) w: 17 word) +
      0xfffe0000w + ((0 >< 0) (~(17 >< 17) w: bool[unit]) << 17): 32 word``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
 
     (* The Yices translation currently rejects polymorphic-width bit
        vectors; the SMT-LIB translation treats their type -- and
@@ -1937,7 +1917,7 @@ in
     (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
     (``(x::xs = y::ys) <=> (x = y) /\ (xs = ys)``,
       [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``(SOME x = SOME y) <=> (x = y)``, [thm_AUTO, thm_CVCp]),
+    (``(SOME x = SOME y) <=> (x = y)``, [thm_AUTO, thm_Z3p, thm_CVCp]),
     (* Z3 rewrites an equation between one-field constructor applications
        to a unary conjunction in its proof. *)
     (``SOME (0 + x:int) = SOME x``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
@@ -2085,10 +2065,10 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_Z3p_v4, thm_CVCp]),
-    (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_CVCp]),
+    (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_Z3p, thm_CVCp]),
     (* The binary32 comparison needs the large word-circuit path even
        though both FP operands are variables. *)
-    (``smtfp_lt (x : (23,8) smtfp) y ==> ~smtfp_lt y x``, [thm_CVCp]),
+    (``smtfp_lt (x : (23,8) smtfp) y ==> ~smtfp_lt y x``, [thm_Z3p, thm_CVCp]),
     (``!x : (4,3) smtfp. ~smtfp_lt x x``, [thm_Z3p_v4, thm_CVCp]),
 
     (* Tiny symbolic add/sub uses the checked Tier-3 circuit rung.  The add
@@ -2211,9 +2191,9 @@ in
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
-      [thm_CVCp_ho]),
+      [thm_Z3p, thm_CVCp_ho]),
     (``(r:smt_fun_rec).smt_fun a b = 1 ==> r = q ==>
-       (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho]),
+       (q:smt_fun_rec).smt_fun a b = 1``, [thm_Z3p, thm_CVCp_ho]),
 
     (* CPC congruence under a binder block: the kernel's binder lift. *)
     (``!(a:'a) b s. a <> b /\ b IN s ==>
@@ -2221,14 +2201,14 @@ in
 
     (* Checked cvc5 on small arithmetic, record, datatype and word goals. *)
     (``(cpc_x : int) = cpc_x``, [thm_CVCp]),
-    (``((x : person) with age := 7).age = 7``, [thm_CVCp]),
+    (``((x : person) with age := 7).age = 7``, [thm_Z3p, thm_CVCp]),
     (``(r:smt_rec) = s <=>
         r.smt_count = s.smt_count /\ (r.smt_flag <=> s.smt_flag)``,
-      [thm_CVCp]),
+      [thm_Z3p, thm_CVCp]),
     (``(case light of
           SmtRed => (0:int)
         | SmtAmber => 1
-        | SmtGreen => 2) <= 2``, [thm_CVCp]),
+        | SmtGreen => 2) <= 2``, [thm_Z3p, thm_CVCp]),
     (``(option_CASE (value:int option) n s <=> n) ==>
         value = NONE \/ ?x. value = SOME x``, [thm_CVCp]),
     (``((x : word32) || y) || z = x || y || z``, [thm_CVCp]),
@@ -2237,7 +2217,7 @@ in
     (``!x y z : word16. x && (y ?? z) = (x && y) ?? (x && z)``,
       [thm_CVCp]),
     (``!x : bool[13]. (x && 31w = 0w) <=> ((x >>> 5) << 5 = x)``,
-      [thm_CVCp]),
+      [thm_Z3p, thm_CVCp]),
     (``((p : bool) ==> q) /\ (q ==> p) ==> (p = q)``, [thm_CVCp]),
     (``MAX (x : num) y >= y``, [thm_CVCp]),
 
