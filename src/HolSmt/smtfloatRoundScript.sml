@@ -998,7 +998,7 @@ Proof
 QED
 
 (* The quotient has at most [m] bits exactly if the value has. *)
-Theorem smtfp_mul_quotient_lt[local]:
+Theorem smtfp_mul_quotient_lt:
   0 < n ==>
   (smtfp_mul_quotient off e scale n < 2 ** m <=>
    LOG2 n + scale < m + off + e)
@@ -1021,7 +1021,9 @@ Proof
   decide_tac
 QED
 
-Theorem smtfp_mul_division[local]:
+(* The quotient and remainder are those of the division of [n], shifted to the
+   left, by the divisor. *)
+Theorem smtfp_mul_division:
   smtfp_mul_quotient off e scale n * smtfp_mul_divisor off e scale +
     smtfp_mul_remainder off e scale n =
   n * 2 ** (scale - (off + e)) /\
@@ -1037,6 +1039,24 @@ Proof
   drule DIVISION >> disch_then (qspec_then `n` strip_assume_tac) >>
   asm_simp_tac bool_ss [EXP, MULT_CLAUSES] >>
   qpat_x_assum `n = _` (ACCEPT_TAC o SYM)
+QED
+
+(* The encoded exponent is in range, and it is the least one exactly as long
+   as the quotient has no hidden bit. *)
+Theorem smtfp_mul_encoded_exponent_bounds:
+  1 <= maximum_exponent /\ 0 < n /\
+  e = smtfp_mul_encoded_exponent maximum_exponent fraction_width off
+        scale n ==>
+  1 <= e /\ e <= maximum_exponent /\
+  (smtfp_mul_quotient off e scale n < 2 ** fraction_width ==> e = 1) /\
+  (e < maximum_exponent ==>
+   smtfp_mul_quotient off e scale n < 2 ** (fraction_width + 1))
+Proof
+  strip_tac >>
+  asm_simp_tac bool_ss [smtfp_mul_quotient_lt] >>
+  simp [smtfp_mul_encoded_exponent_def, smtfp_mul_wanted_exponent_def,
+    MIN_DEF, MAX_DEF] >>
+  rw []
 QED
 
 (* A rest that is the remainder [r], or lies closer than 1 to an odd [r]
@@ -1342,17 +1362,11 @@ Proof
      simp [Abbr `rounded`, Abbr `q`, Abbr `r`, Abbr `d`, Abbr `e`,
        Abbr `m`]) >>
   pop_assum SUBST1_TAC >>
-  `1 <= e /\ e <= m` by
-    (simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
-       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
-  `q < 2 ** dimindex (:'t) ==> e = 1` by
-    (asm_simp_tac bool_ss [Abbr `q`, smtfp_mul_quotient_lt] >>
-     simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
-       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
-  `e < m ==> q < 2 ** (dimindex (:'t) + 1)` by
-    (asm_simp_tac bool_ss [Abbr `q`, smtfp_mul_quotient_lt] >>
-     simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
-       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
+  `1 <= e /\ e <= m /\ (q < 2 ** dimindex (:'t) ==> e = 1) /\
+   (e < m ==> q < 2 ** (dimindex (:'t) + 1))` by
+    (qunabbrev_tac `q` >>
+     match_mp_tac smtfp_mul_encoded_exponent_bounds >>
+     asm_simp_tac arith_ss [Abbr `e`]) >>
   `q <= rounded /\ rounded <= q + 1` by
     simp [Abbr `rounded`, smtfp_circuit_round_bounds] >>
   qabbrev_tac `cell : real = 2 pow (e - 1) * ulp (:'t # 'w)` >>
