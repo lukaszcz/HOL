@@ -375,16 +375,39 @@ fun contextual_witness charge =
    IN_GSPEC_IFF's would read [1 IN s] as [s 1], which the rule about
    [x IN s] then no longer meets, and [fk {x | P x} = gk P]'s would
    meet [fk {1}] before [fk]'s definition does.  So it meets a term only
-   where no other rewrite does: the subgoaler proves [ReadAt t] where
-   simplifying [t] changes nothing, the read statements at [t] kept out
-   of that simplification. *)
+   where no other rewrite does.
+
+   The simplifier takes the rules at a term in an order of its own, so
+   the subgoaler refuses [ReadAt t] and notes [t].  A decision procedure
+   gets [t] once every rule at it has failed.  It simplifies [t] again,
+   first with the guard still refused, for the procedures after it, and
+   then with the guard proved.  What either simplification rewrites is
+   kept: one done only to see whether [t] changes would use up the
+   bounded rewrites (Once, Ntimes) it applied. *)
 local
-  val checking : term list ThreadLocal.t = ThreadLocal.new ()
-  fun pending () = Option.getOpt (ThreadLocal.get checking, [])
+  (* A term the procedure is simplifying: the number of theorems in its
+     context, the number of conditions it is under, and whether its
+     guard is proved. *)
+  type reading =
+    {term : term, context : int, conditions : int, admitted : bool}
+  type refusal = {term : term, context : int, size : int}
+  val readings : reading list ThreadLocal.t = ThreadLocal.new ()
+  val refusals : refusal list ThreadLocal.t = ThreadLocal.new ()
+  fun current state = Option.getOpt (ThreadLocal.get state, [])
+  fun within state value f =
+    let val outer = current state
+    in
+      Portable.finally (fn () => ThreadLocal.set (state, outer))
+        (fn () => (ThreadLocal.set (state, value); f ())) ()
+    end
   val read_at_definition = clasetMarkerTheory.ReadAt_def
   val read_at_constant =
     #1 (strip_comb (boolSyntax.lhs
           (Thm.concl (Drule.SPEC_ALL read_at_definition))))
+  val refused = ERR "read_at" "other rewrites come first"
+  val nothing_to_read =
+    ERR "read_statement_reducer" "no read statement meets the term"
+  exception read_statement_context
 in
   fun read_at_guard term =
     Term.mk_comb
@@ -393,30 +416,87 @@ in
   fun is_read_at term =
     is_comb term andalso same_const (rator term) read_at_constant
 
-  fun read_at recurse term =
+  (* The terms still waiting for the procedure contain the one being
+     simplified, so a refusal drops those that are no larger.  The parts
+     of a term the procedure has are simplified already. *)
+  fun read_at context_thms term =
     let
       val instance = rand term
-      val outer = pending ()
-    in
-      if boolSyntax.tmem instance outer then
-        raise ERR "read_at" "a read statement at its own instance"
-      else
+      val context = length context_thms
+      val here =
+        List.filter (fn reading : reading => #context reading = context)
+          (current readings)
+      fun note () =
         let
-          val changed =
-            Portable.finally
-              (fn () => ThreadLocal.set (checking, outer))
-              (fn () =>
-                 (ThreadLocal.set (checking, instance :: outer);
-                  not (Term.aconv
-                         (boolSyntax.rhs (Thm.concl (recurse instance)))
-                         instance)
-                  handle Conv.UNCHANGED => false))
-              ()
+          val size = Term.term_size instance
+          fun larger (refusal : refusal) = #size refusal > size
         in
-          if changed then raise ERR "read_at" "another rewrite meets it"
-          else Drule.ISPEC instance read_at_definition
+          ThreadLocal.set
+            (refusals,
+             {term = instance, context = context, size = size} ::
+             List.filter larger (current refusals))
         end
+    in
+      case List.find
+             (fn reading : reading => Term.aconv instance (#term reading))
+             here of
+          SOME {admitted = true, ...} =>
+            Drule.ISPEC instance read_at_definition
+        | SOME _ => raise refused
+        | NONE =>
+            (if List.exists
+                  (fn reading : reading =>
+                     Term.free_in instance (#term reading)) here
+             then ()
+             else note ();
+             raise refused)
     end
+
+  (* The conditions of the rules at a term come between its refusal and
+     the procedure. *)
+  fun keeping_refusals f =
+    if null (current refusals) then f () else within refusals [] f
+
+  (* A term met while another is simplified is left to the traversal,
+     which returns to the result, unless a condition needs it: a chain of
+     read statements does not nest. *)
+  val read_statement_reducer =
+    Traverse.REDUCER
+      {name = SOME "read statements",
+       initial = read_statement_context,
+       addcontext = fn (context, _) => context,
+       apply = fn {conv, stack, ...} => fn term =>
+         let
+           fun waiting [] = raise nothing_to_read
+             | waiting ((refusal : refusal) :: larger) =
+                 if Term.aconv term (#term refusal) then
+                   (#context refusal, larger)
+                 else waiting larger
+           val (context, larger) = waiting (current refusals)
+           val _ = ThreadLocal.set (refusals, larger)
+           val outer = current readings
+           val conditions = length stack
+           val nested =
+             case outer of
+                 [] => false
+               | (reading : reading) :: _ => #conditions reading = conditions
+           fun simplify admitted =
+             let
+               val theorem =
+                 within readings
+                   ({term = term, context = context,
+                     conditions = conditions, admitted = admitted} :: outer)
+                   (fn () => conv stack term)
+             in
+               if Term.aconv (boolSyntax.rhs (Thm.concl theorem)) term then
+                 raise nothing_to_read
+               else theorem
+             end
+             handle Conv.UNCHANGED => raise nothing_to_read
+         in
+           if nested then raise nothing_to_read
+           else simplify false handle HOL_ERR _ => simplify true
+         end}
 end
 
 fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
@@ -527,56 +607,57 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
         List.exists (fn condition => restates condition term) pending
         andalso restated pending
       end
-  in
-    fn (prover_ctxt as {recurse, context_thms, stack}
-          : Traverse.simp_prover_ctxt) =>
-      fn term =>
-        if is_read_at term then read_at recurse term
-        else if regrows context_thms stack term orelse
-           speculative context_thms stack term
-        then
-          case contextual_witness charge NONE context_thms term of
-              SOME theorem => Drule.EQT_INTRO theorem
-            | NONE =>
-                raise ERR "witness_subgoaler"
-                  "condition regrows or awaits a pending one"
+    fun discharge (prover_ctxt as {recurse, context_thms, stack}
+                     : Traverse.simp_prover_ctxt) term =
+      if regrows context_thms stack term orelse
+         speculative context_thms stack term
+      then
+        case contextual_witness charge NONE context_thms term of
+            SOME theorem => Drule.EQT_INTRO theorem
+          | NONE =>
+              raise ERR "witness_subgoaler"
+                "condition regrows or awaits a pending one"
+      else
+      let
+        val reduction = recurse term
+        val reduced = boolSyntax.rhs (Thm.concl reduction)
+        fun simplify condition =
+          let
+            val _ = charge searchBudget.Normalization
+            val theorem = recurse condition
+          in
+            if Term.aconv (boolSyntax.rhs (Thm.concl theorem))
+                 boolSyntax.T
+            then SOME (Drule.EQT_ELIM theorem)
+            else NONE
+          end
+          handle Portable.Interrupt => raise Portable.Interrupt
+               | e as searchBudget.LimitReached _ => raise e
+               | HOL_ERR _ => NONE
+      in
+        if Term.aconv reduced boolSyntax.T then reduction
         else
-        let
-          val reduction = recurse term
-          val reduced = boolSyntax.rhs (Thm.concl reduction)
-          fun simplify condition =
-            let
-              val _ = charge searchBudget.Normalization
-              val theorem = recurse condition
-            in
-              if Term.aconv (boolSyntax.rhs (Thm.concl theorem))
-                   boolSyntax.T
-              then SOME (Drule.EQT_ELIM theorem)
-              else NONE
-            end
-            handle Portable.Interrupt => raise Portable.Interrupt
-                 | e as searchBudget.LimitReached _ => raise e
-                 | HOL_ERR _ => NONE
-        in
-          if Term.aconv reduced boolSyntax.T then reduction
-          else
-            case contextual_witness charge (SOME simplify) context_thms
-                   reduced of
-                SOME theorem =>
-                  Thm.TRANS reduction (Drule.EQT_INTRO theorem)
-              | NONE =>
-                  (* An arithmetic literal that simplification took out
-                     of arithmetic -- [0 < LENGTH l] to [l <> []] -- is
-                     offered to the arithmetic solver as it stands, which
-                     can still decide it from the context; the solvers
-                     get the reduced condition if it cannot. *)
-                  if linarithDecomp.is_relevant term andalso
-                     not (linarithDecomp.is_relevant reduced)
-                  then
-                    (Drule.EQT_INTRO (#solve arithmetic prover_ctxt term)
-                     handle HOL_ERR _ => reduction)
-                  else reduction
-        end
+          case contextual_witness charge (SOME simplify) context_thms
+                 reduced of
+              SOME theorem =>
+                Thm.TRANS reduction (Drule.EQT_INTRO theorem)
+            | NONE =>
+                (* An arithmetic literal that simplification took out
+                   of arithmetic -- [0 < LENGTH l] to [l <> []] -- is
+                   offered to the arithmetic solver as it stands, which
+                   can still decide it from the context; the solvers
+                   get the reduced condition if it cannot. *)
+                if linarithDecomp.is_relevant term andalso
+                   not (linarithDecomp.is_relevant reduced)
+                then
+                  (Drule.EQT_INTRO (#solve arithmetic prover_ctxt term)
+                   handle HOL_ERR _ => reduction)
+                else reduction
+      end
+  in
+    fn (prover_ctxt : Traverse.simp_prover_ctxt) => fn term =>
+      if is_read_at term then read_at (#context_thms prover_ctxt) term
+      else keeping_refusals (fn () => discharge prover_ctxt term)
   end
 
 val witness_subgoaler : Traverse.subgoaler =
@@ -1730,7 +1811,8 @@ local
 in
   val predicate_membership_ss =
     simpLib.SSFRAG
-      {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [], dprocs = [],
+      {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [],
+       dprocs = [read_statement_reducer],
        filter = SOME read_rule, rewrs = [],
        convs =
          [{name = "mem_Collect_eq", trace = 2,

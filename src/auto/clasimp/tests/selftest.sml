@@ -2624,6 +2624,24 @@ local
        Rewrite.REWRITE_TAC [ovr_g_def, GSPEC_ETA])
   val empty =
     Tactical.prove (``ovr_f {} = 0``, Rewrite.REWRITE_TAC [ovr_f_def])
+  val ovr_h_def =
+    new_definition ("ovr_h_def", ``ovr_h (s:num -> bool) = ovr_f s``)
+  val renamed = Conv.GSYM ovr_h_def
+  val ovr_small_def =
+    new_definition
+      ("ovr_small_def", ``ovr_small (s:num -> bool) <=> ovr_f s <= 3``)
+  val bound =
+    Tactical.prove
+      (``!P. ovr_f {x | P x} <= 3 <=> ovr_small P``,
+       Rewrite.REWRITE_TAC [ovr_small_def, GSPEC_ETA])
+  val ovr_k_def = new_definition ("ovr_k_def", ``ovr_k (s:num -> bool) = s``)
+  val ovr_l_def = new_definition ("ovr_l_def", ``ovr_l (s:num -> bool) = s``)
+  val ovr_c_def =
+    new_definition ("ovr_c_def", ``ovr_c (s:num -> bool) <=> 0 IN s``)
+  val conditional =
+    Tactical.prove
+      (``!P. ovr_c P ==> (ovr_k {x | P x} = ovr_l P)``,
+       Rewrite.REWRITE_TAC [ovr_k_def, ovr_l_def, GSPEC_ETA])
   val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
 in
 val _ =
@@ -2648,6 +2666,47 @@ val _ =
                ``ovr_f {x | x IN EVEN} = ovr_g EVEN``])
          [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
           clasimpLib.FASTFORCE_TAC, clasimpLib.CLARSIMP_TAC, simp])
+
+(* A bounded rewrite comes before the read statement, however often its
+   bound lets it, and so does a decision procedure. *)
+val _ =
+  check
+    ("a rule read at a set leaves a bounded rewrite its applications",
+     fn () =>
+       List.all
+         (fn (bounded, target) =>
+            closes (simp [builder, bounded]) ([], target) andalso
+            closes (simp [bounded, builder]) ([], target))
+         [(BoundedRewrites.Once renamed,
+           ``(ovr_h ovr_t = n) ==> (ovr_f ovr_t = n)``),
+          (BoundedRewrites.Ntimes renamed 2,
+           ``(ovr_h ovr_t = m) /\ (ovr_h ovr_u = n) ==>
+             (ovr_f ovr_t = m) /\ (ovr_f ovr_u = n)``)])
+
+val _ =
+  check
+    ("a rule read at a set defers to a decision procedure",
+     fn () =>
+       closes (simp [bound]) ([``ovr_f ovr_t <= 2``], ``ovr_f ovr_t <= 3``))
+
+(* The cost of a read statement whose own condition fails must not double
+   with every such term around it: Isabelle's simp leaves this goal at
+   once. *)
+val _ =
+  check
+    ("a rule read at a set fails its condition once at each nested term",
+     fn () =>
+       let
+         fun nest 0 = ``ovr_t:num -> bool``
+           | nest n = mk_comb (``ovr_k``, nest (n - 1))
+         val goal = ([], mk_comb (``ovr_z:(num -> bool) -> bool``, nest 16))
+       in
+         case autoTestTimeout.apply (Time.fromSeconds 5)
+                (outcome (simp [conditional])) goal of
+             Leaves [_] => true
+           | _ => false
+       end
+       handle autoTestTimeout.TIMEOUT _ => false)
 end
 
 fun local_clasimp body base_cs base_ss controls =
