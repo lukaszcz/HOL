@@ -8388,8 +8388,8 @@ end
 
 (* A rule stated about a membership in an abstraction, [x IN (\y. P (SUC
    y))], meets the applied atom [h (SUC a)] as the unifier reads it,
-   [P (SUC x)], and the index has to offer it there.  Review rev8 found
-   FAST failing here. *)
+   [P (SUC x)], and the index has to offer it there; FAST failed here
+   before it did. *)
 val in_abs_R_def =
   new_definition ("in_abs_R_def", ``in_abs_R (x:num) = (x = x)``)
 val _ =

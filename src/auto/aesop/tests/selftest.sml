@@ -5301,7 +5301,7 @@ val _ =
 
 (* A rule about a membership in an abstraction is indexed as written as
    well as unfolded, so a set unknown meets it as a membership: [?S] is
-   instantiated to the rule's set.  Review rev10 A1c and A6c. *)
+   instantiated to the rule's set. *)
 val _ = new_constant ("abs_mem_cc", ``:num``)
 val _ = new_constant ("abs_mem_r", ``:num -> bool``)
 val _ = new_constant ("abs_mem_s", ``:num -> bool``)

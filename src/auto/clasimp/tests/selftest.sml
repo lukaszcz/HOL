@@ -1334,8 +1334,8 @@ end
 
 (* A premise that restates the pending one at a larger term is
    simplified once: [Q1 (g y) y'] is [Q1 x y] at [x := g y], and the
-   last rule proves it, as Isabelle's simp proves [C] here
-   (rev4 D3-mem).  The restatement of that one is what is cut. *)
+   last rule proves it, as Isabelle's simp proves [C] here.  The
+   restatement of that one is what is cut. *)
 local
   val rules =
     [``!x:num. restate_p x ==> (restate_c:bool)``,
@@ -8657,7 +8657,7 @@ val _ =
          [([], ``(s:num set) INTER t = s``),
           ([], ``(f:num -> num) = g``)])
 
-(* rev5's U1-U3: a rule whose premise quantifies an unknown, [!x. ?Q x],
+(* A rule whose premise quantifies an unknown, [!x. ?Q x],
    closed by an instance at a constant, at a variable, or with two
    binders.  FORCE's first-best search finds the proofs, which replay
    kernel-checked; Isabelle's force and fast_force prove all three. *)
@@ -8743,7 +8743,7 @@ val _ =
 
 (* A rule about a membership in an abstraction is indexed as written as
    well as unfolded: [?S] instantiated to the rule's set, [cc IN ?S] meets
-   [x IN (\y. y = cc)] as a membership.  Review rev10 A1c.  FORCE_TAC's
+   [x IN (\y. y = cc)] as a membership.  FORCE_TAC's
    best-first strand meets an unknown applied to a parameter, which allI
    answers with one more parameter at every step; it closes the goal in
    well under a second only because a parameter counts towards a state's
@@ -8786,7 +8786,7 @@ val _ =
 (* A deferred goal in an unknown set, [~(a IN ?S)], meets the swapped
    rule's [~(x IN (\y. B y))] in the tableau as a membership, [?S] taking
    the rule's set, as Isabelle's blast does: auto's tableau stage proves
-   the goal.  Review rev10 A6c. *)
+   the goal. *)
 fun instantiates_a_set_by_an_introduction () =
   let
     val saved = Context.snapshot ()
