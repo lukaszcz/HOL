@@ -675,42 +675,49 @@ local
     else SmtLib_Theories.decline "<cpc_literal_parsefn>"
       "not a CPC rational literal"
 
+  (* The value of a numeral, or of an [Int] or [Real] literal, that is not
+     negative. *)
+  fun cpc_natural_literal tm =
+    let
+      fun natural value =
+        if Arbint.< (value, Arbint.zero) then NONE
+        else SOME (Arbint.toNat value)
+    in
+      if numSyntax.is_numeral tm then SOME (numSyntax.dest_numeral tm)
+      else if intSyntax.is_int_literal tm then
+        natural (intSyntax.int_of_term tm)
+      else if realSyntax.is_real_literal tm then
+        natural (realSyntax.int_of_term tm)
+      else NONE
+    end
+
   fun numeral_of_term where_ tm =
-    numSyntax.dest_numeral tm
-    handle Feedback.HOL_ERR _ =>
-      Arbint.toNat (intSyntax.int_of_term tm)
-      handle Feedback.HOL_ERR _ =>
-        raise ERR where_ "expected a CPC natural-number argument"
+    case cpc_natural_literal tm of
+      SOME n => n
+    | NONE => raise ERR where_
+        ("expected a CPC natural-number argument: " ^
+         Hol_pp.term_to_string tm)
 
   (* These compact constructors are emitted by cvc5's CPC printer, not by
      SMT-LIB source files.  They are definitional presentations of ordinary
      HOL bit-vector terms. *)
   (* A width in [(@bv n w)] is a closed integer expression. *)
   fun cpc_bv_width width =
-    numeral_of_term "@bv width" (boolSyntax.rhs (Thm.concl
-      (Conv.QCONV intLib.REDUCE_CONV width)))
+    case cpc_natural_literal width of
+      SOME n => n
+    | NONE => numeral_of_term "@bv width" (boolSyntax.rhs (Thm.concl
+        (Conv.QCONV intLib.REDUCE_CONV width)))
 
-  (* [(@bv n w)]: a word literal for a literal [n >= 0], otherwise the
-     conversion of the integer term [n]. *)
+  (* [(@bv n w)]: a word literal for a literal [n >= 0], otherwise [i2w n],
+     as for [int_to_bv]. *)
   fun cpc_mk_bv (value, width) =
     let
       val width = cpc_bv_width width
-      val natural = numSyntax.is_numeral value orelse
-        (intSyntax.is_int_literal value andalso
-         not (Arbint.< (intSyntax.int_of_term value, Arbint.zero)))
     in
-      if natural then
-        wordsSyntax.mk_word (numeral_of_term "@bv value" value, width)
-      else
-        let
-          val word_ty =
-            wordsSyntax.mk_word_type (fcpSyntax.mk_numeric_type width)
-          val int2bv = Term.mk_thy_const
-            {Thy = "HolSmt", Name = "smt_int2bv",
-             Ty = Type.--> (intSyntax.int_ty, word_ty)}
-        in
-          Term.mk_comb (int2bv, value)
-        end
+      case cpc_natural_literal value of
+        SOME n => wordsSyntax.mk_word (n, width)
+      | NONE => integer_wordSyntax.mk_i2w
+          (value, fcpSyntax.mk_numeric_type width)
     end
 
   val cpc_bit_one = wordsSyntax.mk_word (Arbnum.one, Arbnum.one)
@@ -1228,28 +1235,13 @@ local
       | _ => cpc_arith_total_error
         ("unsupported totalized arithmetic symbol " ^ token)
 
-  (* The numeral of an [Int] or [Real] literal that is not negative. *)
-  fun cpc_natural_literal tm =
-    let
-      val value =
-        if intSyntax.is_int_literal tm then SOME (intSyntax.int_of_term tm)
-        else if realSyntax.is_real_literal tm then
-          SOME (realSyntax.int_of_term tm)
-        else NONE
-    in
-      case value of
-        SOME n =>
-          if Arbint.< (n, Arbint.zero) then NONE
-          else SOME (numSyntax.mk_numeral (Arbint.toNat n))
-      | NONE => NONE
-    end
-
   (* [^], [**] and [**_total] with a non-negative constant exponent, the
      only exponents that cvc5 accepts. *)
   fun cpc_pow_parsefn token indices args =
     case (indices, args) of
       ([], [base, exponent]) =>
-        (case cpc_natural_literal exponent of
+        (case Option.map numSyntax.mk_numeral
+                (cpc_natural_literal exponent) of
            SOME n =>
              if Type.compare (Term.type_of base, intSyntax.int_ty) = EQUAL
              then intSyntax.mk_exp (base, n)
@@ -1270,7 +1262,7 @@ local
           val (applied, _) = Term.dest_comb relation
           val (operator, x) = Term.dest_comb applied
           val k = case cpc_natural_literal index of
-              SOME k => k
+              SOME k => numSyntax.mk_numeral k
             | NONE => raise ERR "cpc_root_predicate_parsefn"
                 (token ^ ": the root index is not a numeral")
           val bound = Term.variant (Term.free_vars polynomial)
