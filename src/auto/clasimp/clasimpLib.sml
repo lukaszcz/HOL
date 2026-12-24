@@ -7634,9 +7634,13 @@ fun restore_normalized_target target validation theorems =
 fun deferred_bound_driver make state cs =
   deferred_view_tactic state (fn viewed => make viewed state cs)
 
-fun public_bound_using_unchecked budget consumer body cs ss theorems
+(* [start] gives the claset and the simpset the call runs with, from the
+   context it is applied in: the context's own for the context entries,
+   the caller's for the explicit ones. *)
+fun public_bound_using_unchecked budget consumer body start theorems
       (goal as (_,target)) ctxt =
   let
+    val (cs,ss) = start ctxt
     fun runtime ss = simpLib.set_subgoaler
       (witness_subgoaler_budgeted ctxt budget)
       (budgeted_decisions ctxt budget ss)
@@ -7648,20 +7652,23 @@ fun public_bound_using_unchecked budget consumer body cs ss theorems
 (* The call's plain theorems enter the goal as assumptions, so a driver
    that spends them and leaves the caller's goal as it was has changed
    the goal it was given: the call is held to the caller's goal. *)
-fun public_bound_using_budgeted budget consumer body cs ss theorems =
+fun public_bound_using_budgeted budget consumer body start theorems =
   Tactical.CHANGED_TAC
-    (public_bound_using_unchecked budget consumer body cs ss theorems)
+    (public_bound_using_unchecked budget consumer body start theorems)
 
-fun public_bound_using_with name allocate consumer make_body cs ss
+fun public_bound_using_with name allocate consumer make_body start
       arguments =
   failing_when_spent name
     (fn goal => fn ctxt =>
        let val budget = allocate ()
        in public_bound_using_budgeted budget consumer (make_body budget)
-            cs ss arguments goal ctxt end)
+            start arguments goal ctxt end)
 
 fun public_bound_using name consumer body =
   public_bound_using_with name normalization_budget consumer (fn _ => body)
+
+fun in_context ctxt = (clasetLib.the_claset_of ctxt, clasimp_ss_of ctxt)
+fun explicit cs ss _ = (cs, ss)
 
 fun auto_depth name bounds =
   public_bound_using name clasetLib.SearchFacts
@@ -7671,10 +7678,6 @@ fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts
     (fn budget => deferred_bound_driver (force_bound budget))
 
-fun force_budgeted budget =
-  public_bound_using_budgeted budget clasetLib.SearchFacts
-    (deferred_bound_driver (force_bound budget))
-
 fun search name bound =
   public_bound_using name clasetLib.SearchFacts (deferred_bound_driver bound)
 
@@ -7682,36 +7685,37 @@ fun clarsimp name =
   public_bound_using_with name normalization_budget clasetLib.SafeFacts
     (fn budget => deferred_bound_driver (clarsimp_bound budget))
 
-fun clarsimp_budgeted budget =
-  public_bound_using_budgeted budget clasetLib.SafeFacts
-    (deferred_bound_driver (clarsimp_bound budget))
+fun CS_AUTO_USING_TAC bounds cs ss =
+  auto_depth "CS_AUTO_USING_TAC" bounds (explicit cs ss)
+fun CS_FORCE_USING_TAC cs ss =
+  force "CS_FORCE_USING_TAC" (explicit cs ss)
+fun CS_FASTFORCE_USING_TAC cs ss =
+  search "CS_FASTFORCE_USING_TAC" fastforce_bound (explicit cs ss)
+fun CS_SLOWSIMP_USING_TAC cs ss =
+  search "CS_SLOWSIMP_USING_TAC" slowsimp_bound (explicit cs ss)
+fun CS_BESTSIMP_USING_TAC cs ss =
+  search "CS_BESTSIMP_USING_TAC" bestsimp_bound (explicit cs ss)
+fun CS_CLARSIMP_USING_TAC cs ss =
+  clarsimp "CS_CLARSIMP_USING_TAC" (explicit cs ss)
 
-val CS_AUTO_USING_TAC = auto_depth "CS_AUTO_USING_TAC"
-val CS_FORCE_USING_TAC = force "CS_FORCE_USING_TAC"
-val CS_FASTFORCE_USING_TAC = search "CS_FASTFORCE_USING_TAC" fastforce_bound
-val CS_SLOWSIMP_USING_TAC = search "CS_SLOWSIMP_USING_TAC" slowsimp_bound
-val CS_BESTSIMP_USING_TAC = search "CS_BESTSIMP_USING_TAC" bestsimp_bound
-val CS_CLARSIMP_USING_TAC = clarsimp "CS_CLARSIMP_USING_TAC"
-
-(* The context's claset and clasimpset, read where the tactic is applied. *)
-fun in_context explicit theorems goal ctxt =
-  explicit (clasetLib.the_claset_of ctxt) (clasimp_ss_of ctxt) theorems
-    goal ctxt
-
-fun AUTO_DEPTH_TAC bounds = in_context (auto_depth "AUTO_DEPTH_TAC" bounds)
+fun AUTO_DEPTH_TAC bounds = auto_depth "AUTO_DEPTH_TAC" bounds in_context
 
 fun AUTO_TAC theorems =
-  in_context (auto_depth "AUTO_TAC" {blast=4,depth=2}) theorems
+  auto_depth "AUTO_TAC" {blast=4,depth=2} in_context theorems
 
-val FORCE_TAC = in_context (force "FORCE_TAC")
+fun FORCE_TAC theorems = force "FORCE_TAC" in_context theorems
 
-fun FORCE_TAC_BUDGETED budget = in_context (force_budgeted budget)
+fun FORCE_TAC_BUDGETED budget =
+  public_bound_using_budgeted budget clasetLib.SearchFacts
+    (deferred_bound_driver (force_bound budget)) in_context
 
-val FASTFORCE_TAC = in_context (search "FASTFORCE_TAC" fastforce_bound)
-val SLOWSIMP_TAC = in_context (search "SLOWSIMP_TAC" slowsimp_bound)
-val BESTSIMP_TAC = in_context (search "BESTSIMP_TAC" bestsimp_bound)
-val CLARSIMP_TAC = in_context (clarsimp "CLARSIMP_TAC")
+val FASTFORCE_TAC = search "FASTFORCE_TAC" fastforce_bound in_context
+val SLOWSIMP_TAC = search "SLOWSIMP_TAC" slowsimp_bound in_context
+val BESTSIMP_TAC = search "BESTSIMP_TAC" bestsimp_bound in_context
+val CLARSIMP_TAC = clarsimp "CLARSIMP_TAC" in_context
 
-fun CLARSIMP_TAC_BUDGETED budget = in_context (clarsimp_budgeted budget)
+fun CLARSIMP_TAC_BUDGETED budget =
+  public_bound_using_budgeted budget clasetLib.SafeFacts
+    (deferred_bound_driver (clarsimp_bound budget)) in_context
 
 end
