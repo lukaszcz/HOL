@@ -9302,9 +9302,17 @@ local
       ((state, SmtStepProve.prove premises target)
        handle Feedback.HOL_ERR _ => raise failure)
 
-  fun z3_rewrite_step (state, target) =
-    with_step_prover [] target state
-      (fn () => z3_rewrite_entry (state, target))
+  (* A rewrite over a variable that Z3 introduced may be what defines the
+     variable, and is then not provable from its statement alone, which is
+     all the step prover is given. *)
+  fun z3_rewrite_step (state : state, target) =
+    let
+      fun introduced variable = HOLset.member (#var_set state, variable)
+      fun replay () = z3_rewrite_entry (state, target)
+    in
+      if List.exists introduced (Term.free_vars target) then replay ()
+      else with_step_prover [] target state replay
+    end
 
   fun z3_th_lemma_step handler (state, premises, target) =
     with_step_prover premises target state
