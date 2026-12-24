@@ -267,6 +267,10 @@ fun mk_CVCp expect_fun =
 val thm_CVCp = mk_CVCp (expect_thm true)
 val sat_CVCp = mk_CVCp expect_sat
 
+(* For a goal that only a retry proves: the first call runs out of time. *)
+val thm_CVCp_retry =
+  Lib.with_flag (SolverSpec.timeout_milliseconds, 5000) thm_CVCp
+
 fun thm_CVCp_declaration_logic (logic, declaration_sorts) t =
   if CVC.is_configured () then
     let
@@ -510,6 +514,18 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``(x : int) IN (s UNION t) <=> x IN s \/ x IN t``,
       [thm_CVC, thm_Z3p, thm_CVCp]),
+    (* Checked tactics prove these by their second, interpreted question. *)
+    (``(x : 'a) IN s DIFF t ==> x NOTIN t``, [thm_Z3p, thm_CVCp]),
+    (``(x : 'a) IN s DELETE y ==> x <> y``, [thm_Z3p, thm_CVCp]),
+    (``(x : 'a) IN y INSERT s /\ x <> y ==> x IN s``, [thm_Z3p, thm_CVCp]),
+    (* The preprocessing exposes these applications below UNION and in the
+       extensionality of an equation. *)
+    (``(x : 'a) IN (s DIFF t) UNION u ==> x IN s \/ x IN u``,
+      [thm_Z3p, thm_CVCp]),
+    (``(x : 'a) NOTIN s ==> (s DELETE x = s)``, [thm_Z3p, thm_CVCp]),
+    (* Z3 proves this by the first question, cvc5 by the interpreted one. *)
+    (``(x : 'a) IN s DELETE y /\ (s DELETE y = t) ==> x IN t``,
+      [thm_Z3p, thm_CVCp]),
     (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp]),
     (``!(a:'a) b c. CARD {a; b; c} = 3 <=>
         a <> b /\ a <> c /\ b <> c``, [thm_CVCp]),
@@ -711,6 +727,8 @@ in
     (``1 * (x:num) = x``, thm_all_v4),
     (``(x:num) * 42 = 42 * x``, thm_all_v4),
 
+    (* Z3 gives this proof only after quantifier elimination. *)
+    (``(m:num) < n <=> ?d. n = m + SUC d``, [thm_Z3p]),
     (``(0:num) DIV 1 = 0``, thm_all),
     (``(1:num) DIV 1 = 1``, thm_all),
     (``(42:num) DIV 1 = 42``, thm_all),
@@ -2035,9 +2053,16 @@ in
     (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_Z3p, thm_CVCp]),
+    (* cvc5 gives this proof only with another decision heuristic. *)
+    (``smtfp_lt (x : (10,5) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
+      [thm_CVCp_retry]),
     (* The binary32 comparison needs the large word-circuit path even
        though both FP operands are variables. *)
     (``smtfp_lt (x : (23,8) smtfp) y ==> ~smtfp_lt y x``, [thm_Z3p, thm_CVCp]),
+    (``smtfp_max (x : (10,5) smtfp) x = x``, [thm_CVCp]),
+    (``~smtfp_lt (smtfp_min x x) (x : (4,3) smtfp)``, [thm_CVCp]),
+    (``smtfp_is_nan (x : (4,3) smtfp) /\ smtfp_is_nan y ==>
+       smtfp_is_nan (smtfp_min x y)``, [thm_Z3p_v4]),
     (``!x : (4,3) smtfp. ~smtfp_lt x x``, [thm_Z3p_v4, thm_CVCp]),
 
     (* Tiny symbolic add/sub uses the checked Tier-3 circuit rung.  The add

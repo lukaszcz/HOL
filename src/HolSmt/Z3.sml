@@ -232,18 +232,21 @@ structure Z3 = struct
 
   val plain_check_sat_command = "(check-sat)\n"
   val quantified_proof_check_sat_command = "(check-sat-using smt)\n"
+  (* Z3 gives some proofs only after quantifier elimination. *)
+  val eliminating_proof_check_sat_command =
+    "(check-sat-using (then qe smt))\n"
 
   (* This policy is intentionally a function of translation metadata, not of
      rendered SMT-LIB text.  LogicFeatures combines a structural scan of the
      translated HOL terms with exact provenance from generated-forall emitters,
-     without inspecting comments, symbols, or String literals. *)
-  fun proof_check_sat_command quantifiers =
-    if quantifiers then
-      quantified_proof_check_sat_command
-    else
-      plain_check_sat_command
+     without inspecting comments, symbols, or String literals.
+     [quantified_command] checks a query that has quantifiers. *)
+  fun proof_check_sat_command quantified_command quantifiers =
+    if quantifiers then quantified_command else plain_check_sat_command
 
-  fun goal_to_SmtLib_with_get_proof_translation_for_version version goal =
+  (* The translation with the plain check command, and whether the query has
+     quantifiers. *)
+  fun proof_translation version goal =
     let
       val has_quantifiers = ref false
       fun policy (selection as
@@ -251,12 +254,22 @@ structure Z3 = struct
         (has_quantifiers := quantifiers; z3_414_logic_policy version selection)
       val (translation, strings) =
         z3_translation_with_policy policy true version goal
-      val selected_check_sat = proof_check_sat_command (!has_quantifiers)
-      fun select_check_sat command =
-        if command = plain_check_sat_command then selected_check_sat
-        else command
     in
-      (translation, List.map select_check_sat strings)
+      (translation, strings, !has_quantifiers)
+    end
+
+  fun with_check_sat_command selected =
+    List.map (fn command =>
+      if command = plain_check_sat_command then selected else command)
+
+  fun goal_to_SmtLib_with_get_proof_translation_for_version version goal =
+    let
+      val (translation, strings, quantifiers) = proof_translation version goal
+    in
+      (translation,
+       with_check_sat_command
+         (proof_check_sat_command quantified_proof_check_sat_command
+            quantifiers) strings)
     end
 
   (* Z3 (Linux/Unix), SMT-LIB file format, no proofs *)
@@ -301,11 +314,15 @@ structure Z3 = struct
 
   val hol_err_string = SolverSpec.hol_err_string
 
-  fun raise_with_context function phase cmd_stem holerr =
+  fun call_context cmd_stem check_sat =
+    "Z3 version: " ^ version_string () ^ "\n" ^
+    "Z3 command: " ^ command_string cmd_stem ^ "\n" ^
+    "Z3 check command: " ^ check_sat
+
+  fun raise_with_context function phase cmd_stem check_sat holerr =
     raise Feedback.mk_HOL_ERR "Z3" function
       ("Z3 " ^ phase ^ " failed\n" ^
-       "Z3 version: " ^ version_string () ^ "\n" ^
-       "Z3 command: " ^ command_string cmd_stem ^ "\n" ^
+       call_context cmd_stem check_sat ^
        "underlying HOL_ERR: " ^ hol_err_string holerr)
 
   fun quiet f = SolverSpec.quiet f ()
@@ -331,22 +348,24 @@ structure Z3 = struct
       raise Feedback.HOL_ERR holerr
 
   (* Z3 (Linux/Unix), SMT-LIB file format, with proofs *)
-  val z3_smt_prover =
+  (* One checked call: [simp_tac] preprocesses the goal, and
+     [check_command] gives the check command from whether the query has
+     quantifiers. *)
+  fun z3_smt_prover_with check_command simp_tac =
     mk_Z3_fun "Z3_SMT_Prover"
       (fn goal =>
         let
-          val (goal, validation) = SolverSpec.simplify
-            (SmtLib.Z3_CHECKED_SIMP_TAC SmtSeqProve.ground_last_indexof_conv)
-            goal
-          val (translation, strings) =
-            goal_to_SmtLib_with_get_proof_translation_for_version
-              (configured_version ()) goal
+          val (goal, validation) = SolverSpec.simplify simp_tac goal
+          val (translation, strings, quantifiers) =
+            proof_translation (configured_version ()) goal
+          val check_sat = check_command quantifiers
           val goal = SmtLib.sent_goal translation goal
         in
-          (((goal, validation), translation), strings)
+          (((goal, validation), translation, check_sat),
+           with_check_sat_command check_sat strings)
         end)
       proof_cmd_stem
-      (fn ((goal, validation), translation) =>
+      (fn ((goal, validation), translation, check_sat) =>
         fn outfile =>
           let
             fun contextualize_parse exn =
@@ -357,13 +376,11 @@ structure Z3 = struct
                     (classify_proof_parse_error holerr
                      handle Feedback.HOL_ERR classified =>
                        raise_with_context "Z3_SMT_Prover" "proof parse"
-                         (current_proof_cmd_stem ()) classified)
+                         (current_proof_cmd_stem ()) check_sat classified)
                 | _ =>
                     raise Feedback.mk_HOL_ERR "Z3" "Z3_SMT_Prover"
                       ("Z3 proof parse failed\n" ^
-                       "Z3 version: " ^ version_string () ^ "\n" ^
-                       "Z3 command: " ^
-                       command_string (current_proof_cmd_stem ()) ^ "\n" ^
+                       call_context (current_proof_cmd_stem ()) check_sat ^
                        "underlying exception: " ^ General.exnMessage exn)
             fun parse_proof instream =
               Z3_ProofParser.parse_stream_with_version
@@ -391,7 +408,7 @@ structure Z3 = struct
                         (As, g, proof))
                       handle Feedback.HOL_ERR holerr =>
                         raise_with_context "Z3_SMT_Prover" "proof replay"
-                          (current_proof_cmd_stem ()) holerr
+                          (current_proof_cmd_stem ()) check_sat holerr
                   in
                     SolverSpec.finish_refutation "Z3_SMT_Prover"
                       validation g thm
@@ -402,11 +419,13 @@ structure Z3 = struct
             SolverSpec.with_input_file outfile work
           end)
 
-  (* Keep the ordinary query first. On UNKNOWN, reduce executable regex
-     replacements and ask Z3 again about the resulting query: a checked
+  (* After UNKNOWN, reduce executable regex replacements, if the goal has
+     any that can be, and ask Z3 again about the resulting query: a checked
      prover's certificate, which SolverSpec.simplify transports to the
-     original HOL goal, or an oracle's verdict. *)
-  fun retry_ground_regex_replace prover goal original =
+     original HOL goal, or an oracle's verdict.  Its SAT is about the reduced
+     query, so it counts only if the original goal is satisfiable by
+     evaluation. *)
+  fun reduce_ground_regex_replace goal =
     let
       fun ground_replace tm =
         SmtStringProve.ground_regex_replace_conv tm
@@ -417,33 +436,61 @@ structure Z3 = struct
       val rewrite = Tactical.CHANGED_TAC (Tactical.THEN
         (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE bounded),
          Tactic.CONV_TAC bounded))
-      val normalized =
-        SOME (SolverSpec.simplify rewrite goal)
-        handle Feedback.HOL_ERR _ => NONE
-             | Conv.UNCHANGED => NONE
     in
-      case normalized of
-        NONE => original
-      | SOME (query, validate) =>
-          case (prover query handle Feedback.HOL_ERR _ => original) of
-            SolverSpec.UNSAT (SOME theorem) =>
-              SolverSpec.UNSAT (SOME (validate [theorem]))
-          | result as SolverSpec.UNSAT NONE => result
-          | result as SolverSpec.SAT _ =>
-              (case SmtSeqProve.ground_seq_regex_satisfiable goal of
-                 SOME _ => result
-               | NONE => original)
-          | _ => original
+      SOME (SolverSpec.simplify rewrite goal)
+      handle Feedback.HOL_ERR _ => NONE
+           | Conv.UNCHANGED => NONE
     end
 
-  fun with_ground_regex_retry prover goal =
-    case prover goal of
-      original as SolverSpec.UNKNOWN _ =>
-        retry_ground_regex_replace prover goal original
-    | result => result
+  fun ask_reduced_query prover (query, validate) goal =
+    let val no_answer = SolverSpec.UNKNOWN NONE
+    in
+      case (prover query handle Feedback.HOL_ERR _ => no_answer) of
+        SolverSpec.UNSAT (SOME theorem) =>
+          SolverSpec.UNSAT (SOME (validate [theorem]))
+      | result as SolverSpec.UNSAT NONE => result
+      | result as SolverSpec.SAT _ =>
+          (case SmtSeqProve.ground_seq_regex_satisfiable goal of
+             SOME _ => result
+           | NONE => no_answer)
+      | _ => no_answer
+    end
 
-  val Z3_SMT_Oracle = with_ground_regex_retry z3_smt_oracle
+  fun ground_regex_retry prover =
+    SolverSpec.prepared_retry
+      {after = [SolverSpec.Unknown], prepare = reduce_ground_regex_replace,
+       ask = ask_reduced_query prover}
 
-  val Z3_SMT_Prover = with_ground_regex_retry z3_smt_prover
+  fun checked_simp_tac goal =
+    SmtLib.Z3_CHECKED_SIMP_TAC SmtSeqProve.ground_last_indexof_conv goal
+
+  val usual_check_command =
+    proof_check_sat_command quantified_proof_check_sat_command
+
+  val z3_smt_prover = z3_smt_prover_with usual_check_command checked_simp_tac
+
+  fun Z3_SMT_Oracle goal =
+    SolverSpec.with_retries [ground_regex_retry z3_smt_oracle] z3_smt_oracle
+      goal
+
+  fun Z3_SMT_Prover goal =
+    let
+      (* what the first call learns about its query *)
+      val quantified = ref false
+      fun first_check_command quantifiers =
+        (quantified := quantifiers; usual_check_command quantifiers)
+      val quantifier_elimination_retry : SolverSpec.retry =
+        {after = [SolverSpec.Unknown], applies = fn _ => !quantified,
+         prover = z3_smt_prover_with
+           (proof_check_sat_command eliminating_proof_check_sat_command)
+           checked_simp_tac}
+    in
+      SolverSpec.with_retries
+        [SmtLib.interpreted_retry
+           (z3_smt_prover_with usual_check_command) checked_simp_tac,
+         ground_regex_retry z3_smt_prover,
+         quantifier_elimination_retry]
+        (z3_smt_prover_with first_check_command checked_simp_tac) goal
+    end
 
 end
