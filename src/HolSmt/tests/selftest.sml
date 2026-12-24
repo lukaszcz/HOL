@@ -376,8 +376,6 @@ val thm_all = [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]
 val thm_all_v4 = [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]
 val thm_no_yices = [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]
 val thm_no_yices_v4 = [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp]
-val thm_no_cpc_v4 = [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4]
-val thm_z3_replay_v4 = [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4]
 val sat_all = [sat_CVC, sat_YO, sat_Z3, sat_Z3p, sat_CVCp]
 val sat_no_yices = [sat_CVC, sat_Z3, sat_Z3p, sat_CVCp]
 
@@ -529,7 +527,8 @@ in
       [thm_CVC, thm_CVCp]),
     (``(a : num) IN s ==> s a``, [thm_CVC, thm_CVCp]),
     (``(!x : num. x IN s ==> x IN t) /\ s b ==> t b``, [thm_CVC, thm_CVCp]),
-    (``(a : num) IN (if c then s else t) /\ c ==> a IN s``, [thm_CVC]),
+    (``(a : num) IN (if c then s else t) /\ c ==> a IN s``,
+      [thm_CVC, thm_CVCp]),
     (* A shared collection argument keeps UPDATE as an Array under 2.7. *)
     (``(s:bool set) = t /\ f s /\ f (\x:bool. x) /\
        f ((T =+ T) s) ==> f ((T =+ T) t)``, [thm_CVC, thm_CVCp]),
@@ -598,7 +597,7 @@ in
     (* Native SMT-LIB Unicode strings exercise checked Z3 replay end to end. *)
     (``~((smtstring$smtstr_concat x y = smtstring$SmtStr [97; 98; 99] /\
           smtstring$smtstr_len x = 2) /\ smtstring$smtstr_len y = 2)``,
-      [thm_Z3p_v4]),
+      [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_len
          (smtstring$smtstr_concat
             (smtstring$SmtStr [97]) (smtstring$SmtStr [98])) =
@@ -615,7 +614,7 @@ in
          ~smtstring$smt_in_re (smtstring$SmtStr [97]) r)``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_to_int (smtstring$SmtStr [49; 50]) = 12``,
-      [thm_Z3p_v4]),
+      [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_lt
          (smtstring$SmtStr [97; 98]) (smtstring$SmtStr [97; 99])``,
       [thm_Z3p_v4, thm_CVCp]),
@@ -623,7 +622,7 @@ in
     (``smtstring$smtstr_replace_re (smtstring$SmtStr [97; 98; 99])
          (smtstring$reglan_to_re (smtstring$SmtStr [98]))
          (smtstring$SmtStr [88]) =
-       smtstring$SmtStr [97; 88; 99]``, [thm_Z3_v4, thm_Z3p_v4]),
+       smtstring$SmtStr [97; 88; 99]``, [thm_Z3_v4, thm_Z3p_v4, thm_CVCp]),
 
     (* numerals *)
 
@@ -653,7 +652,8 @@ in
     (* Live D3 regression: checked Z3 must replay the full quant-intro chain
        through relation complementation, ite polarity, and additive order. *)
     (``(!a:int. f a = if a < 30 then p (a + 1) else q a) =
-       (!a. f a = if 30 <= a then q a else p (1 + a))``, [thm_Z3p_v4]),
+       (!a. f a = if 30 <= a then q a else p (1 + a))``,
+      [thm_Z3p_v4, thm_CVCp]),
 
     (* real *)
 
@@ -709,12 +709,10 @@ in
     (``1 * (x:num) = x``, thm_all_v4),
     (``(x:num) * 42 = 42 * x``, thm_all_v4),
 
-    (* thm_CVCp omitted: bounded checked replay times out on
-       ``(0:num) DIV 1 = 0`` and ``(0:num) DIV 42 = 0``. *)
-    (``(0:num) DIV 1 = 0``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+    (``(0:num) DIV 1 = 0``, thm_all),
     (``(1:num) DIV 1 = 1``, thm_all),
     (``(42:num) DIV 1 = 42``, thm_all),
-    (``(0:num) DIV 42 = 0``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+    (``(0:num) DIV 42 = 0``, thm_all),
     (``(1:num) DIV 42 = 0``, thm_all),
     (``(42:num) DIV 42 = 1``, thm_all),
     (``((v:num) = v DIV 1 * 1 + v MOD 1) /\ v MOD 1 < 1``,
@@ -772,7 +770,7 @@ in
 
     (``MIN (x:num) y <= x``, thm_all_v4),
     (``MIN (x:num) y <= y``, thm_all_v4),
-    (``(z:num) < x /\ z < y ==> z < MIN x y``, thm_no_cpc_v4),
+    (``(z:num) < x /\ z < y ==> z < MIN x y``, thm_all_v4),
     (``MIN (x:num) y < x``, sat_all),
     (``MIN (x:num) 0 = 0``, thm_all_v4),
     (``MIN (x:num) y = a ==> MIN a z <= x``,
@@ -816,7 +814,7 @@ in
     (* Z3 is sent AUFNIRA (quantifier, arrays, 3 * a); its proof's Int
        sums and products must parse as Int, not reach the Real sugar. *)
     (``(!x. 0 <= (f:int -> int) x) /\ 3 * (a:int) + 2 * b = 12 /\
-       b = a + 1 ==> (g:int -> 'a) a = g 2``, [thm_Z3p]),
+       b = a + 1 ==> (g:int -> 'a) a = g 2``, [thm_Z3p, thm_CVCp]),
 
     (``(x:int) - 0 = x``, thm_all),
     (``(x:int) - y = y - x``, sat_all),
@@ -850,29 +848,24 @@ in
     (``ediv (~7) (~2) = (4:int)``, [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``emod (~7) (~2) = (1:int)``, [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
 
-    (* thm_CVCp omitted after bounded probes:
-       timeouts on ``(0:int) / ~42 = 0``, ``(0:int) / ~1 = 0``,
-       ``(0:int) / 1 = 0``, and ``(0:int) / 42 = 0``;
-       CPC replay failures on ``(1:int) / ~1 = ~1`` and
-       ``(~1:int) / 42 = ~1``. *)
     (``(~42:int) / ~42 = 1``, thm_all_v4),
     (``(~1:int) / ~42 = 0``, thm_all_v4),
-    (``(0:int) / ~42 = 0``, thm_no_cpc_v4),
+    (``(0:int) / ~42 = 0``, thm_all_v4),
     (``(1:int) / ~42 = ~1``, thm_all_v4),
     (``(42:int) / ~42 = ~1``, thm_all_v4),
     (``(~42:int) / ~1 = 42``, thm_all_v4),
     (``(~1:int) / ~1 = 1``, thm_all_v4),
-    (``(0:int) / ~1 = 0``, thm_no_cpc_v4),
-    (``(1:int) / ~1 = ~1``, thm_no_cpc_v4),
+    (``(0:int) / ~1 = 0``, thm_all_v4),
+    (``(1:int) / ~1 = ~1``, thm_all_v4),
     (``(42:int) / ~1 = ~42``, thm_all_v4),
     (``(~42:int) / 1 = ~42``, thm_all_v4),
     (``(~1:int) / 1 = ~1``, thm_all_v4),
-    (``(0:int) / 1 = 0``, thm_no_cpc_v4),
+    (``(0:int) / 1 = 0``, thm_all_v4),
     (``(1:int) / 1 = 1``, thm_all_v4),
     (``(42:int) / 1 = 42``, thm_all_v4),
     (``(~42:int) / 42 = ~1``, thm_all_v4),
-    (``(~1:int) / 42 = ~1``, thm_no_cpc_v4),
-    (``(0:int) / 42 = 0``, thm_no_cpc_v4),
+    (``(~1:int) / 42 = ~1``, thm_all_v4),
+    (``(0:int) / 42 = 0``, thm_all_v4),
     (``(1:int) / 42 = 0``, thm_all_v4),
     (``(42:int) / 42 = 1``, thm_all_v4),
     (``(x:int) / 1 = x``, thm_all_v4),
@@ -899,42 +892,36 @@ in
     (``(x:int) < 0 ==> (x / 1 = ~(~x / 1) + if ~x % 1 = 0 then 0 else ~1)``,
       thm_all_v4),
     (``(x:int) < 0 ==> (x / 42 = ~(~x / 42) + if ~x % 42 = 0 then 0 else ~1)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp]),
     (``0 <= (x:int) ==> (x / ~42 = ~(x / 42) + if x % 42 = 0 then 0 else ~1)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp]),
     (``0 <= (x:int) ==> (x / ~1 = ~(x / 1) + if x % 1 = 0 then 0 else ~1)``,
       thm_all_v4),
     (``(x:int) < 0 ==> (x / ~42 = ~x / 42)``, thm_all_v4),
     (``(x:int) < 0 ==> (x / ~1 = ~x / 1)``, thm_all_v4),
 
-    (* thm_CVCp omitted after bounded probes:
-       timeouts on ``(0:int) quot ~42 = 0``,
-       ``(0:int) quot ~1 = 0``, ``(0:int) quot 1 = 0``, and
-       ``(0:int) quot 42 = 0``; CPC replay failures on
-       ``(1:int) quot ~1 = ~1``, ``(x:int) quot 1 = x``, and
-       ``(x:int) quot ~1 = ~x``. *)
     (``(~42:int) quot ~42 = 1``, thm_no_yices_v4),
     (``(~1:int) quot ~42 = 0``, thm_no_yices_v4),
-    (``(0:int) quot ~42 = 0``, thm_z3_replay_v4),
+    (``(0:int) quot ~42 = 0``, thm_no_yices_v4),
     (``(1:int) quot ~42 = 0``, thm_no_yices_v4),
     (``(42:int) quot ~42 = ~1``, thm_no_yices_v4),
     (``(~42:int) quot ~1 = 42``, thm_no_yices_v4),
     (``(~1:int) quot ~1 = 1``, thm_no_yices_v4),
-    (``(0:int) quot ~1 = 0``, thm_z3_replay_v4),
-    (``(1:int) quot ~1 = ~1``, thm_z3_replay_v4),
+    (``(0:int) quot ~1 = 0``, thm_no_yices_v4),
+    (``(1:int) quot ~1 = ~1``, thm_no_yices_v4),
     (``(42:int) quot ~1 = ~42``, thm_no_yices_v4),
     (``(~42:int) quot 1 = ~42``, thm_no_yices_v4),
     (``(~1:int) quot 1 = ~1``, thm_no_yices_v4),
-    (``(0:int) quot 1 = 0``, thm_z3_replay_v4),
+    (``(0:int) quot 1 = 0``, thm_no_yices_v4),
     (``(1:int) quot 1 = 1``, thm_no_yices_v4),
     (``(42:int) quot 1 = 42``, thm_no_yices_v4),
     (``(~42:int) quot 42 = ~1``, thm_no_yices_v4),
     (``(~1:int) quot 42 = 0``, thm_no_yices_v4),
-    (``(0:int) quot 42 = 0``, thm_z3_replay_v4),
+    (``(0:int) quot 42 = 0``, thm_no_yices_v4),
     (``(1:int) quot 42 = 0``, thm_no_yices_v4),
     (``(42:int) quot 42 = 1``, thm_no_yices_v4),
-    (``(x:int) quot 1 = x``, thm_z3_replay_v4),
-    (``(x:int) quot ~1 = ~x``, thm_z3_replay_v4),
+    (``(x:int) quot 1 = x``, thm_no_yices_v4),
+    (``(x:int) quot ~1 = ~x``, thm_no_yices_v4),
     (``(x:int) quot 42 <= x``, sat_no_yices),
     (``(x:int) quot 42 <= ABS x``,
       [thm_AUTO, thm_CVC, thm_Z3_v4, thm_Z3p_v4, thm_CVCp]),
@@ -947,40 +934,33 @@ in
     (``(0:int) quot 0 = 1 quot 0``, sat_no_yices),
     (``(x:int) quot 0 = x quot 0``, thm_no_yices),
 
-    (* cf. integerTheory.int_quot; thm_CVCp omitted after CPC failures on
-       ``(x:int) < 0 ==> (x quot 1 = ~(~x quot 1))``,
-       ``0 <= (x:int) ==> (x quot ~1 = ~(x quot 1))``, and
-       ``(x:int) < 0 ==> (x quot ~1 = ~x quot 1)``. *)
-    (``(x:int) < 0 ==> (x quot 1 = ~(~x quot 1))``, thm_z3_replay_v4),
+    (* cf. integerTheory.int_quot *)
+    (``(x:int) < 0 ==> (x quot 1 = ~(~x quot 1))``, thm_no_yices_v4),
     (``(x:int) < 0 ==> (x quot 42 = ~(~x quot 42))``, thm_no_yices_v4),
     (``0 <= (x:int) ==> (x quot ~42 = ~(x quot 42))``, thm_no_yices_v4),
-    (``0 <= (x:int) ==> (x quot ~1 = ~(x quot 1))``, thm_z3_replay_v4),
+    (``0 <= (x:int) ==> (x quot ~1 = ~(x quot 1))``, thm_no_yices_v4),
     (``(x:int) < 0 ==> (x quot ~42 = ~x quot 42)``, thm_no_yices_v4),
-    (``(x:int) < 0 ==> (x quot ~1 = ~x quot 1)``, thm_z3_replay_v4),
+    (``(x:int) < 0 ==> (x quot ~1 = ~x quot 1)``, thm_no_yices_v4),
 
-    (* thm_CVCp omitted after CPC replay failures on
-       ``(~1:int) % ~42 = ~1``, ``(0:int) % ~42 = 0``,
-       ``(0:int) % ~1 = 0``, ``(0:int) % 1 = 0``,
-       ``(0:int) % 42 = 0``, and ``(1:int) % 42 = 1``. *)
     (``(~42:int) % ~42 = 0``, thm_all_v4),
-    (``(~1:int) % ~42 = ~1``, thm_no_cpc_v4),
-    (``(0:int) % ~42 = 0``, thm_no_cpc_v4),
+    (``(~1:int) % ~42 = ~1``, thm_all_v4),
+    (``(0:int) % ~42 = 0``, thm_all_v4),
     (``(1:int) % ~42 = ~41``, thm_all_v4),
     (``(42:int) % ~42 = 0``, thm_all_v4),
     (``(~42:int) % ~1 = 0``, thm_all_v4),
     (``(~1:int) % ~1 = 0``, thm_all_v4),
-    (``(0:int) % ~1 = 0``, thm_no_cpc_v4),
+    (``(0:int) % ~1 = 0``, thm_all_v4),
     (``(1:int) % ~1 = 0``, thm_all_v4),
     (``(42:int) % ~1 = 0``, thm_all_v4),
     (``(~42:int) % 1 = 0``, thm_all_v4),
     (``(~1:int) % 1 = 0``, thm_all_v4),
-    (``(0:int) % 1 = 0``, thm_no_cpc_v4),
+    (``(0:int) % 1 = 0``, thm_all_v4),
     (``(1:int) % 1 = 0``, thm_all_v4),
     (``(42:int) % 1 = 0``, thm_all_v4),
     (``(~42:int) % 42 = 0``, thm_all_v4),
     (``(~1:int) % 42 = 41``, thm_all_v4),
-    (``(0:int) % 42 = 0``, thm_no_cpc_v4),
-    (``(1:int) % 42 = 1``, thm_no_cpc_v4),
+    (``(0:int) % 42 = 0``, thm_all_v4),
+    (``(1:int) % 42 = 1``, thm_all_v4),
     (``(42:int) % 42 = 0``, thm_all_v4),
     (``(x:int) % 1 = 0``, thm_all_v4),
     (``(x:int) % ~1 = 0``, thm_all_v4),
@@ -999,55 +979,43 @@ in
     (``(x:int) % 1 = x - x / 1 * 1``, thm_all_v4),
     (``(x:int) % 42 = x - x / 42 * 42``, thm_all_v4),
 
-    (* thm_CVCp omitted after CPC replay failures on
-       ``(~1:int) rem ~42 = ~1``, ``(0:int) rem ~42 = 0``,
-       ``(1:int) rem ~42 = 1``, ``(0:int) rem ~1 = 0``,
-       ``(0:int) rem 1 = 0``, ``(~1:int) rem 42 = ~1``,
-       ``(0:int) rem 42 = 0``, ``(1:int) rem 42 = 1``,
-       ``(x:int) rem 1 = 0``, ``(x:int) rem ~1 = 0``,
-       ``(x:int) rem 42 < 42``, and
-       ``((x:int) rem 42 = x) <=> (-42 < x) /\ (x < 42)``. *)
     (``(~42:int) rem ~42 = 0``, thm_no_yices_v4),
-    (``(~1:int) rem ~42 = ~1``, thm_z3_replay_v4),
-    (``(0:int) rem ~42 = 0``, thm_z3_replay_v4),
-    (``(1:int) rem ~42 = 1``, thm_z3_replay_v4),
+    (``(~1:int) rem ~42 = ~1``, thm_no_yices_v4),
+    (``(0:int) rem ~42 = 0``, thm_no_yices_v4),
+    (``(1:int) rem ~42 = 1``, thm_no_yices_v4),
     (``(42:int) rem ~42 = 0``, thm_no_yices_v4),
     (``(~42:int) rem ~1 = 0``, thm_no_yices_v4),
     (``(~1:int) rem ~1 = 0``, thm_no_yices_v4),
-    (``(0:int) rem ~1 = 0``, thm_z3_replay_v4),
+    (``(0:int) rem ~1 = 0``, thm_no_yices_v4),
     (``(1:int) rem ~1 = 0``, thm_no_yices_v4),
     (``(42:int) rem ~1 = 0``, thm_no_yices_v4),
     (``(~42:int) rem 1 = 0``, thm_no_yices_v4),
     (``(~1:int) rem 1 = 0``, thm_no_yices_v4),
-    (``(0:int) rem 1 = 0``, thm_z3_replay_v4),
+    (``(0:int) rem 1 = 0``, thm_no_yices_v4),
     (``(1:int) rem 1 = 0``, thm_no_yices_v4),
     (``(42:int) rem 1 = 0``, thm_no_yices_v4),
     (``(~42:int) rem 42 = 0``, thm_no_yices_v4),
-    (``(~1:int) rem 42 = ~1``, thm_z3_replay_v4),
-    (``(0:int) rem 42 = 0``, thm_z3_replay_v4),
-    (``(1:int) rem 42 = 1``, thm_z3_replay_v4),
+    (``(~1:int) rem 42 = ~1``, thm_no_yices_v4),
+    (``(0:int) rem 42 = 0``, thm_no_yices_v4),
+    (``(1:int) rem 42 = 1``, thm_no_yices_v4),
     (``(42:int) rem 42 = 0``, thm_no_yices_v4),
-    (``(x:int) rem 1 = 0``, thm_z3_replay_v4),
-    (``(x:int) rem ~1 = 0``, thm_z3_replay_v4),
-    (``(x:int) rem 42 < 42``, thm_z3_replay_v4),
+    (``(x:int) rem 1 = 0``, thm_no_yices_v4),
+    (``(x:int) rem ~1 = 0``, thm_no_yices_v4),
+    (``(x:int) rem 42 < 42``, thm_no_yices_v4),
     (``((x:int) rem 42 = x) = (x < 42)``, sat_no_yices),
     (``((x:int) rem 42 = x) <=> (0 <= x) /\ (x < 42)``, sat_no_yices),
-    (``((x:int) rem 42 = x) <=> (-42 < x) /\ (x < 42)``, thm_z3_replay_v4),
+    (``((x:int) rem 42 = x) <=> (-42 < x) /\ (x < 42)``, thm_no_yices_v4),
     (``(x:int) rem 0 = x``, sat_no_yices),
     (``(x:int) rem 0 = 0``, sat_no_yices),
     (``(0:int) rem 0 = 0``, sat_no_yices),
     (``(0:int) rem 0 = 1``, sat_no_yices),
     (``(x:int) rem 0 = x rem 0``, thm_no_yices),
 
-    (* cf. integerTheory.int_rem; thm_CVCp omitted after CPC failures on
-       ``(x:int) rem ~42 = x - x quot ~42 * ~42``,
-       ``(x:int) rem ~1 = x - x quot ~1 * ~1``,
-       ``(x:int) rem 1 = x - x quot 1 * 1``, and
-       ``(x:int) rem 42 = x - x quot 42 * 42``. *)
-    (``(x:int) rem ~42 = x - x quot ~42 * ~42``, thm_z3_replay_v4),
-    (``(x:int) rem ~1 = x - x quot ~1 * ~1``, thm_z3_replay_v4),
-    (``(x:int) rem 1 = x - x quot 1 * 1``, thm_z3_replay_v4),
-    (``(x:int) rem 42 = x - x quot 42 * 42``, thm_z3_replay_v4),
+    (* cf. integerTheory.int_rem *)
+    (``(x:int) rem ~42 = x - x quot ~42 * ~42``, thm_no_yices_v4),
+    (``(x:int) rem ~1 = x - x quot ~1 * ~1``, thm_no_yices_v4),
+    (``(x:int) rem 1 = x - x quot 1 * 1``, thm_no_yices_v4),
+    (``(x:int) rem 42 = x - x quot 42 * 42``, thm_no_yices_v4),
 
     (``(x:int) ** 0 = 1``, thm_no_yices_v4),
     (``(x:int) ** 0 = 0``, sat_no_yices),
@@ -1186,33 +1154,32 @@ in
     (* cvc5: realinv is uninterpreted, returns wrong model *)
     (``realinv (1 / 42) = 42``,
       [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
-    (``realinv (-1 / 42) = -42``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+    (``realinv (-1 / 42) = -42``, thm_no_yices_v4),
     (``realinv x = 1 / x``, thm_no_yices_v4),
     (``realinv (-x) = -1 / x``,
       [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
     (``realinv (1 / x) = x``, [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
     (``realinv (abs x) = 1 / (abs x)``,
-      [thm_AUTO, thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
+      [thm_AUTO, thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
     (``realinv (abs x) = abs (1 / x)``,
       [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
 
     (``(x:real) pow 0 = 1``, thm_no_yices_v4),
     (``(x:real) pow 0 = 0``, sat_no_yices),
     (``(x:real) pow 1 = x``,
-      [thm_AUTO, (*thm_CVC,*) thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+      [thm_AUTO, (*thm_CVC,*) thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (``(0:real) pow 1 = 1``, sat_no_yices),
     (``(1:real) pow x = 1``, thm_no_yices_v4),
     (``(1:real) pow x = 0``, sat_no_yices),
     (``(-1:real) pow 1 = -1``,
-      [thm_AUTO, (*thm_CVC,*) thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+      [thm_AUTO, (*thm_CVC,*) thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (``(-1:real) pow 2 = 1``, thm_no_yices_v4),
     (``(-3:real) pow 1 = -3``,
-      [thm_AUTO, (*thm_CVC,*) thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+      [thm_AUTO, (*thm_CVC,*) thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (``(-3:real) pow 2 = 9``, thm_no_yices_v4),
     (``(x:real) pow 2 = x * x``, thm_no_yices_v4),
     (``(x:real) pow 3 = x * x * x``,
-      [thm_AUTO, (*thm_CVC,*) thm_Z3_v4, thm_Z3p_v4 (*, thm_CVCp *)]),
+      [thm_AUTO, (*thm_CVC,*) thm_Z3_v4, thm_Z3p_v4, thm_CVCp]),
     (``0 < (x:real) pow y``, sat_no_yices),
     (``0 <= (x:real) pow y``, sat_no_yices),
     (``0 < (1:real) pow y``, thm_no_yices_v4),
@@ -1278,26 +1245,22 @@ in
     (``1n < 0n``, sat_all),
     (``(x:num) < x``, sat_all),
     (``(x:num) < y ==> 42 * x < 42 * y``,
-      (* thm_CVCp: cvc5 proof generation very slow for num multiplication *)
-      thm_no_cpc_v4),
+      thm_all_v4),
 
     (``0n <= 1n``, thm_all),
     (``1n <= 0n``, sat_all),
     (``(x:num) <= x``, thm_all_v4),
-    (``(x:num) <= y ==> 42 * x <= 42 * y``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+    (``(x:num) <= y ==> 42 * x <= 42 * y``, thm_all_v4),
 
     (``1n > 0n``, thm_all),
     (``0n > 1n``, sat_all),
     (``(x:num) > x``, sat_all),
-    (``(x:num) > y ==> 42 * x > 42 * y``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+    (``(x:num) > y ==> 42 * x > 42 * y``, thm_all_v4),
 
     (``1n >= 0n``, thm_all),
     (``0n >= 1n``, sat_all),
     (``(x:num) >= x``, thm_all_v4),
-    (``(x:num) >= y ==> 42 * x >= 42 * y``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+    (``(x:num) >= y ==> 42 * x >= 42 * y``, thm_all_v4),
 
     (``((x:num) < y) = (y > x)``, thm_all_v4),
     (``((x:num) <= y) = (y >= x)``, thm_all_v4),
@@ -1417,9 +1380,9 @@ in
       [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
        ]),
     (``0 < (x:real) ==> ((flrtoks x): int) = &((flr x): num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
     (``0 <= (x:real) ==> ((flrtoks x): int) = &((flr x): num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
 
     (``clgtoks (42:real) = (42:int)``, thm_no_yices_v4),
     (``clgtoks (-42:real) = (-42:int)``, thm_no_yices_v4),
@@ -1430,9 +1393,9 @@ in
       [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
        ]),
     (``0 < (x:real) ==> ((clgtoks x): int) = &((clg x): num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
     (``0 <= (x:real) ==> ((clgtoks x): int) = &((clg x): num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
 
     (* uninterpreted functions *)
 
@@ -1520,7 +1483,8 @@ in
     (* lambda abstractions *)
 
     (* Equal predicates are equal sets. *)
-    (``(!x. f x = g x) ==> ((\x:bool. f x) = (\x. g x))``, [thm_CVC]),
+    (``(!x. f x = g x) ==> ((\x:bool. f x) = (\x. g x))``,
+      [thm_CVC, thm_CVCp]),
 
     (``(\x. x) = (\y. y)``, thm_all),
     (``(\x. \x. x) x x = (\y. \y. y) y x``, thm_all),
@@ -1565,9 +1529,9 @@ in
 
     (``(FST (x, y) = SND (x, y)) = (x = y)``, thm_all),
     (``(FST p = SND p) = (p = (SND p, FST p))``,
-      [thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``((\p. FST p) (x, y) = (\p. SND p) (x, y)) = (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3p, thm_Z3p_v4]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
 
     (* Symbolic list destruction must use native datatype selectors rather
        than an unconstrained unary HD symbol. *)
@@ -1616,10 +1580,7 @@ in
     (``x:word32 ?? 0w = 0w``, sat_all),
     (``x:word32 ?? 0w = x``, thm_all),
 
-    (* CVC5's proof for this bit-vector complement identity is
-       pathologically large; the checked Z3 proof row above supplies the
-       proof-replay coverage while the CVC oracle remains exercised. *)
-    (``~ ~ x:word32 = x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+    (``~ ~ x:word32 = x``, thm_all),
     (``~ 0w = 0w:word32``, sat_all),
 
     (* Yices does not support bit-vector division *)
@@ -1652,7 +1613,7 @@ in
     (``y:word8 <> 0w ==> (x = x // y * y + word_mod x y)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> word_mod x y <+ y``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
 
     (``y:word8 <> 0w ==> (x = x / y * y + word_rem x y)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
@@ -1684,14 +1645,15 @@ in
     (``word_smod (w:word8) 0w = w``, sat_no_yices),
     (``(w:word8) // 0w = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``word_quot (w:word8) 0w = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
-    (``(y = 0w) ==> ((x:word8) // y = 0w)``, [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(y = 0w) ==> ((x:word8) // y = 0w)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``(y = 0w) ==> (word_quot (x:word8) y = 0w)``,
-      [thm_CVC, thm_Z3, thm_Z3p]),
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (``x:word32 << 0 = x``, thm_all),
     (``x:word32 << 31 = 0w``, sat_all),
     (``(x:word32 << 31 = 0w) \/ (x << 31 = 1w << 31)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
 
     (* Yices does not support shifting by more than the word length *)
 
@@ -1705,7 +1667,7 @@ in
     (``x:word32 <<~ 0w = x``, thm_all),
     (``x:word32 <<~ 31w = 0w``, sat_all),
     (``(x:word32 <<~ 31w = 0w) \/ (x <<~ 31w = 1w <<~ 31w)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``(x:word32 <<~ x) && 1w = 0w``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
     (``x:word32 <<~ y = y <<~ x``, sat_all),
@@ -1714,7 +1676,7 @@ in
     (``x:word32 >>> 0 = x``, thm_all),
     (``x:word32 >>> 31 = 0w``, sat_all),
     (``(x:word32 >>> 31 = 0w) \/ (x >>> 31 = 1w)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
 
     (* Yices does not support right-shift by a (non-constant) bit-vector
        amount *)
@@ -1722,9 +1684,9 @@ in
     (``x:word32 >>>~ 0w = x``, thm_all),
     (``x:word32 >>>~ 31w = 0w``, sat_all),
     (``(x:word32 >>>~ 31w = 0w) \/ (x >>>~ 31w = 1w)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``(x:word32 >>>~ x) = 0w``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``x:word32 >>>~ y = y >>>~ x``,
       [sat_CVC, (*sat_YO,*) sat_Z3, sat_Z3p, sat_CVCp]),
     (``(x:word32 >>>~ y) >>>~ z = x >>>~ (y >>>~ z)``,
@@ -1744,7 +1706,7 @@ in
     (``(x:word32 >>~ 31w = 0w) \/ (x >>~ 31w = 0xFFFFFFFFw)``,
       [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
     (``(x:word32 >>~ x = 0w) \/ (x >>~ x = 0xFFFFFFFFw)``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``x:word32 >>~ y = y >>~ x``, sat_all),
     (``(x:word32 >>~ y) >>~ z = x >>~ (y >>~ z)``, sat_all),
 
@@ -1784,8 +1746,7 @@ in
 
     (``1w:word2 @@ 1w:word2 = 5w:word4``, thm_all),
     (``((x @@ y):word32 = y @@ x) = (x:word16 = y)``,
-      (* thm_CVCp: @bit_of parse error *)
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      thm_all),
 
     (``(31 >< 0) x:word32 = x``, thm_all),
     (``(1 >< 0) (0w:word32) = 0w:word2``, thm_all),
@@ -1795,23 +1756,25 @@ in
       [thm_AUTO, (*thm_CVC,*) thm_YO(*, thm_Z3, thm_Z3p*)]),
 
     (``(x:word2 = y) <=> (x ' 0 = y ' 0) /\ (x ' 1 = y ' 1)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
 
     (``0w:word32 = w2w (0w:word16)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``0w:word32 = w2w (0w:word32)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``0w:word32 = w2w (0w:word64)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
-    (``x:word32 = w2w x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
+    (``x:word32 = w2w x``,
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
 
     (``0w:word32 = sw2sw (0w:word16)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``0w:word32 = sw2sw (0w:word32)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``0w:word32 = sw2sw (0w:word64)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
-    (``x:word32 = sw2sw x``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3(*, thm_Z3p*)]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
+    (``x:word32 = sw2sw x``,
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
 
     (``(x:word32) + x = x``, sat_all),
     (``(x:word32) + y = y + x``, thm_all),
@@ -1880,10 +1843,10 @@ in
       [thm_CVC, thm_Z3, thm_Z3p,
        thm_CVCp]),
     (``x = n2w (w2n (x:256 word)) ==> w2n x MOD 32 <= w2n x``,
-      [thm_CVC, thm_Z3]),
+      [thm_CVC, thm_Z3, thm_CVCp]),
     (``(x:256 word) &&
          0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE0w =
-       word_lsl (word_lsr x 5) 5``, [thm_CVC, thm_Z3]),
+       word_lsl (word_lsr x 5) 5``, [thm_CVC, thm_Z3, thm_CVCp]),
 
     (* A word atom must not stop the num-to-int transfer when the naturals it
        guards never meet the word theory: `DIV` is only in the SMT-LIB
@@ -1965,32 +1928,38 @@ in
     (* data types: constructors *)
 
     (``foo <> bar``, [thm_AUTO, thm_CVCp, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``foo <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``bar <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``foo <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+    (``bar <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``[] <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``NONE <> SOME (x:'a)``, [thm_AUTO, thm_Z3p, thm_Z3p_v4]),
+    (``NONE <> SOME (x:'a)``, [thm_AUTO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``h::l <> l``, [thm_Z3p, thm_Z3p_v4]),
-    (``dtConsF t f <> f``, [thm_Z3p, thm_Z3p_v4]),
+    (``dtConsF t f <> f``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
     (``(x::xs = y::ys) <=> (x = y) /\ (xs = ys)``,
       [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``(SOME x = SOME y) <=> (x = y)``, [thm_AUTO]),
+    (``(SOME x = SOME y) <=> (x = y)``, [thm_AUTO, thm_CVCp]),
     (* Z3 rewrites an equation between one-field constructor applications
        to a unary conjunction in its proof. *)
-    (``SOME (0 + x:int) = SOME x``, [thm_Z3p, thm_Z3p_v4]),
+    (``SOME (0 + x:int) = SOME x``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
 
     (* data types: case constants *)
 
-    (``dt1_CASE foo f b z = f``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``dt1_CASE bar f b z = b``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``dt1_CASE baz f b z = z``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``dt1_CASE x c c c = c``, [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``dt1_CASE foo f b z = f``,
+      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+    (``dt1_CASE bar f b z = b``,
+      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+    (``dt1_CASE baz f b z = z``,
+      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+    (``dt1_CASE x c c c = c``,
+      [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``!d. flc (flc d) = d``, [thm_flc_Z3p, thm_flc_CVCp]),
-    (``list_CASE [] n c = n``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``list_CASE [] n c = n``,
+      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``list_CASE (x::xs) n c = c x xs``,
-      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
-    (``option_CASE (SOME x) n s = s x``, [thm_AUTO, thm_Z3p, thm_Z3p_v4]),
-    (``option_CASE NONE n s = n``, [thm_AUTO, thm_Z3p, thm_Z3p_v4]),
+      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+    (``option_CASE (SOME x) n s = s x``,
+      [thm_AUTO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+    (``option_CASE NONE n s = n``, [thm_AUTO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
 
     (* Z3 4.14.x array+datatype compatibility coverage.  The SAT siblings
        ensure the version policy cannot accidentally collapse these queries
@@ -2000,7 +1969,7 @@ in
     (``option_CASE (SOME x) (n:bool) s = n``, [sat_Z3, sat_Z3p]),
     (``option_CASE NONE (n:bool) s = s x``, [sat_Z3, sat_Z3p]),
     (``option_CASE ov (n:bool) s = n ==>
-       ov = NONE \/ ?x. ov = SOME x``, [thm_Z3, thm_Z3p]),
+       ov = NONE \/ ?x. ov = SOME x``, [thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* ALL_DISTINCT over a non-literal list is an ordinary predicate
        application, not an n-ary distinct *)
@@ -2024,18 +1993,18 @@ in
     (* records: field selectors *)
 
     (``(x = y) <=> (x.employed = y.employed) /\ (x.age = y.age)``,
-      [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4]),
+      [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
 
     (* records: field updates *)
 
     (``(x with employed := e).employed = e``,
-      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``(x with age := a).employed = x.employed``,
-      [thm_AUTO, thm_Z3p, thm_Z3p_v4]),
+      [thm_AUTO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
 
     (``x with <| employed := e; age := a |> =
      y with <| employed := e; age := a |>``,
-      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+      [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
 
     (* records: literals *)
 
@@ -2071,43 +2040,45 @@ in
     (``smtfp_add RNE
          (smtfp_bits 0w 3w 0w : (4,3) smtfp)
          (smtfp_bits 0w 3w 0w : (4,3) smtfp) =
-       smtfp_bits 0w 4w 0w``, [thm_Z3p_v4]),
+       smtfp_bits 0w 4w 0w``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_sub RNE
          (smtfp_bits 0w 4w 0w : (4,3) smtfp)
          (smtfp_bits 0w 3w 0w : (4,3) smtfp) =
-       smtfp_bits 0w 3w 0w``, [thm_Z3p_v4]),
+       smtfp_bits 0w 3w 0w``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_mul RNE
          (smtfp_bits 0w 4w 0w : (4,3) smtfp)
          (smtfp_bits 0w 4w 0w : (4,3) smtfp) =
-       smtfp_bits 0w 5w 0w``, [thm_Z3p_v4]),
+       smtfp_bits 0w 5w 0w``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_div RNE
          (smtfp_bits 0w 4w 0w : (4,3) smtfp)
          (smtfp_bits 0w 4w 0w : (4,3) smtfp) =
-       smtfp_bits 0w 3w 0w``, [thm_Z3p_v4]),
+       smtfp_bits 0w 3w 0w``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_sqrt RNE (smtfp_bits 0w 5w 0w : (4,3) smtfp) =
-       smtfp_bits 0w 4w 0w``, [thm_Z3p_v4]),
+       smtfp_bits 0w 4w 0w``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_fma RNE
          (smtfp_bits 0w 3w 0w : (4,3) smtfp)
          (smtfp_bits 0w 3w 0w : (4,3) smtfp)
          (smtfp_bits 0w 3w 0w : (4,3) smtfp) =
-       smtfp_bits 0w 4w 0w``, [thm_Z3p_v4]),
+       smtfp_bits 0w 4w 0w``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_rem
          (smtfp_bits 0w 5w 4w : (4,3) smtfp)
          (smtfp_bits 0w 4w 0w : (4,3) smtfp) =
-       smtfp_bits 0w 3w 0w``, [thm_Z3p_v4]),
+       smtfp_bits 0w 3w 0w``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_round_to_integral RNA
          (smtfp_bits 1w 4w 4w : (4,3) smtfp) =
-       smtfp_bits 1w 4w 8w``, [thm_Z3p_v4]),
+       smtfp_bits 1w 4w 8w``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_round_to_integral RNE
          (smtfp_bits 0w 14w 0w : (3,5) smtfp) = smtfp_pzero``, [thm_Z3p_v4]),
     (``smtfp_round_to_integral RNE
          (smtfp_bits 1w 14w 0w : (3,5) smtfp) = smtfp_nzero``, [thm_Z3p_v4]),
     (``smtfp_lt
          (smtfp_bits 0w 3w 0w : (4,3) smtfp)
-         (smtfp_bits 0w 4w 0w : (4,3) smtfp)``, [thm_Z3p_v4]),
-    (``(smtfp_bits 1w 7w 1w : (4,3) smtfp) = smtfp_nan``, [thm_Z3p_v4]),
+         (smtfp_bits 0w 4w 0w : (4,3) smtfp)``, [thm_Z3p_v4, thm_CVCp]),
+    (``(smtfp_bits 1w 7w 1w : (4,3) smtfp) = smtfp_nan``,
+      [thm_Z3p_v4, thm_CVCp]),
     (``(smtfp_to_ubv RTZ
-         (smtfp_bits 0w 4w 8w : (4,3) smtfp) : word4) = 3w``, [thm_Z3p_v4]),
+         (smtfp_bits 0w 4w 8w : (4,3) smtfp) : word4) = 3w``,
+      [thm_Z3p_v4, thm_CVCp]),
     (* Comparison-only CPC proofs can omit the operands of private FP
        components and need not contain any classification predicates. *)
     (``smtfp_lt (x : (4,3) smtfp) y ==> ~smtfp_lt y x``,
@@ -2124,7 +2095,8 @@ in
        row exercises symbolic finite/exceptional dispatch against +0; the
        sub row covers symbolic exceptional dispatch. *)
     (``smtfp_add RTN (x : (1,2) smtfp) smtfp_pzero = x``, [thm_Z3p_v4]),
-    (``smtfp_sub RNA (x : (1,2) smtfp) smtfp_nan = smtfp_nan``, [thm_Z3p_v4]),
+    (``smtfp_sub RNA (x : (1,2) smtfp) smtfp_nan = smtfp_nan``,
+      [thm_Z3p_v4, thm_CVCp]),
 
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
@@ -2142,34 +2114,35 @@ in
     (* Each proved expansion/transfer family reaches a checked
        solver verdict through the public native-float preprocessing path. *)
     (``float_is_finite (x : (4,3) binary_ieee$float) <=>
-       ~float_is_nan x /\ ~float_is_infinite x``, [thm_Z3p_v4]),
+       ~float_is_nan x /\ ~float_is_infinite x``, [thm_Z3p_v4, thm_CVCp]),
     (``float_unordered (x : (4,3) binary_ieee$float) y <=>
-       float_is_nan x \/ float_is_nan y``, [thm_Z3p_v4]),
+       float_is_nan x \/ float_is_nan y``, [thm_Z3p_v4, thm_CVCp]),
     (``~float_is_signalling
-         (canon (x : (4,3) binary_ieee$float))``, [thm_Z3p_v4]),
+         (canon (x : (4,3) binary_ieee$float))``, [thm_Z3p_v4, thm_CVCp]),
     (``float_is_integral (x : (4,3) binary_ieee$float) <=>
        ((~smtfp_is_nan (smtfp_intro x) /\
          ~smtfp_is_infinite (smtfp_intro x)) /\
         smtfp_round_to_integral RTZ (smtfp_intro x) = smtfp_intro x)``,
-      [thm_Z3p_v4]),
+      [thm_Z3p_v4, thm_CVCp]),
     (``~float_is_zero
          (float_round_to_integral roundTowardZero
            (x : (4,3) binary_ieee$float)) ==>
        smtfp_intro (float_round_to_integral roundTowardZero x) =
        smtfp_round_to_integral RTZ (smtfp_intro x)``, [thm_Z3p_v4]),
     (``float_is_finite (x : (4,3) binary_ieee$float) ==>
-       float_to_real x = smtfp_to_real (smtfp_intro x)``, [thm_Z3p_v4]),
+       float_to_real x = smtfp_to_real (smtfp_intro x)``,
+      [thm_Z3p_v4, thm_CVCp]),
     (``(toneg <=> (r : real) < 0) ==>
        (smtfp_intro
           (float_round roundTowardZero toneg r) : (4,3) smtfp) =
-       smtfp_from_real RTZ r``, [thm_Z3p_v4]),
+       smtfp_from_real RTZ r``, [thm_Z3p_v4, thm_CVCp]),
     (``((roundTowardZero = roundTowardNegative) <=> (r : real) < 0) ==>
        (smtfp_intro (real_to_float roundTowardZero r) : (4,3) smtfp) =
-       smtfp_from_real RTZ r``, [thm_Z3p_v4]),
+       smtfp_from_real RTZ r``, [thm_Z3p_v4, thm_CVCp]),
     (``(smtfp_intro
           (float_round roundTowardZero T (3r / 2) :
             (3,5) binary_ieee$float)) =
-       (smtfp_from_real RTZ (3r / 2) : (3,5) smtfp)``, [thm_Z3p_v4]),
+       (smtfp_from_real RTZ (3r / 2) : (3,5) smtfp)``, [thm_Z3p_v4, thm_CVCp]),
     (``(smtfp_intro
           (float_round roundTowardZero F (-3r / 2) :
             (3,5) binary_ieee$float)) =
@@ -2177,22 +2150,23 @@ in
     (``(smtfp_intro
           (real_to_float roundTowardNegative (3r / 2) :
             (3,5) binary_ieee$float)) =
-       (smtfp_from_real RTN (3r / 2) : (3,5) smtfp)``, [thm_Z3p_v4]),
+       (smtfp_from_real RTN (3r / 2) : (3,5) smtfp)``, [thm_Z3p_v4, thm_CVCp]),
     (``(smtfp_intro
           (real_to_float roundTowardZero (-3r / 2) :
             (3,5) binary_ieee$float)) =
-       (smtfp_from_real RTZ (-3r / 2) : (3,5) smtfp)``, [thm_Z3p_v4]),
+       (smtfp_from_real RTZ (-3r / 2) : (3,5) smtfp)``,
+      [thm_Z3p_v4, thm_CVCp]),
     (``(smtfp_intro (float_min x y) : (4,3) smtfp) =
          smtfp_min (smtfp_intro x) (smtfp_intro y) /\
        smtfp_intro (float_max x y) =
          smtfp_max (smtfp_intro x) (smtfp_intro y) /\
        smtfp_intro (float_rem x y) =
-         smtfp_rem (smtfp_intro x) (smtfp_intro y)``, [thm_Z3p_v4]),
+         smtfp_rem (smtfp_intro x) (smtfp_intro y)``, [thm_Z3p_v4, thm_CVCp]),
     (``(smtfp_intro
           (float_from_ieee_bv (v : (1 + (3 + 4)) word)) : (4,3) smtfp) =
          smtfp_from_ieee_bv v /\
        float_pack_ieee_bv (canon (x : (4,3) binary_ieee$float)) =
-         smtfp_pack_ieee_bv (smtfp_intro x)``, [thm_Z3p_v4]),
+         smtfp_pack_ieee_bv (smtfp_intro x)``, [thm_Z3p_v4, thm_CVCp]),
     (``((float_to_ubv RTZ (x : (4,3) binary_ieee$float) : word8) =
           smtfp_to_ubv RTZ (smtfp_intro x)) /\
        ((float_to_sbv RTZ x : word8) =
@@ -2220,8 +2194,10 @@ in
     (* regression tests *)
 
     (* Z3 bv1-blast may visit fresh bits before their concat definition. *)
-    (``(w:word8) <> 0w /\ ~word_bit 0 w ==> w >>> 1 <> 0w``, [thm_Z3p_v4]),
-    (``(w:256 word) <> 0w /\ ~word_bit 0 w ==> w >>> 1 <> 0w``, [thm_Z3p_v4]),
+    (``(w:word8) <> 0w /\ ~word_bit 0 w ==> w >>> 1 <> 0w``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``(w:256 word) <> 0w /\ ~word_bit 0 w ==> w >>> 1 <> 0w``,
+      [thm_Z3p_v4, thm_CVCp]),
 
     (``!(n:num) z y a.
          (3 * n + 1) * z <= y * a ==> 3 * (n * z) <= 2 * (y * a)``,
@@ -2273,14 +2249,15 @@ in
     (smtlib_goal
       "(set-option :produce-proofs true)(set-logic QF_BV)\
       \(declare-const a (_ BitVec 8))\
-      \(assert (and (= a a) (not (= a a))))(check-sat)(get-proof)", [thm_Z3p]),
+      \(assert (and (= a a) (not (= a a))))(check-sat)(get-proof)",
+      [thm_Z3p, thm_CVCp]),
     (smtlib_goal
       "(set-logic QF_BV)(declare-const a (_ BitVec 8))\
       \(declare-const b (_ BitVec 8))\
       \(assert (or (bvumulo a b) (not (bvumulo a b))))(check-sat)", [sat_Z3p]),
     (smtlib_goal
       "(set-option :produce-proofs true)(set-logic QF_LIA)\
-      \(assert (not (= 1 1)))(check-sat)(get-proof)", [thm_Z3p]),
+      \(assert (not (= 1 1)))(check-sat)(get-proof)", [thm_Z3p, thm_CVCp]),
     (smtlib_goal "(set-logic QF_LIA)(assert (= (abs (- 7)) 7))(check-sat)",
      [sat_Z3p]),
     (smtlib_goal "(set-logic QF_LIA)(assert (= (div 7 3) 2))(check-sat)",
@@ -2313,12 +2290,12 @@ in
       "(set-logic QF_SLIA)(declare-const s String)\
       \(assert (= s (str.replace_re \"ababa\" \
       \(re.union (str.to_re \"ab\") (str.to_re \"aba\")) \"X\")))\
-      \(assert (not (= s \"Xaba\")))(check-sat)", [thm_Z3p]),
+      \(assert (not (= s \"Xaba\")))(check-sat)", [thm_Z3p, thm_CVCp]),
     (smtlib_goal
       "(set-logic QF_SLIA)(declare-const s String)\
       \(assert (= s (str.replace_re_all \"ababa\" \
       \(re.union (str.to_re \"ab\") (str.to_re \"aba\")) \"X\")))\
-      \(assert (not (= s \"XXa\")))(check-sat)", [thm_Z3p]),
+      \(assert (not (= s \"XXa\")))(check-sat)", [thm_Z3p, thm_CVCp]),
     (smtlib_goal
       "(set-logic ALL)(declare-const s (Seq Int))\
       \(assert (= s (str.replace_re_all \
