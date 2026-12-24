@@ -6293,63 +6293,58 @@ fun transport_claset_rules budget invocation_policy ss rules cs =
     fun rule_body theorem =
       boolSyntax.strip_imp_only (concl (Drule.SPEC_ALL theorem))
     fun equation theorem = boolSyntax.dest_eq (#2 (rule_body theorem))
-    (* The same raw fragment entries the history filter reads, each with
-       its equation, read once for all the rules. *)
-    val rewrites = Susp.delay (fn () =>
-      map (fn rewrite =>
-            (rewrite,
-             Susp.delay (fn () => SOME (equation rewrite)
-                                  handle HOL_ERR _ => NONE)))
-        (List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))))
-    fun index_rewrite ((rewrite, sides), (statements, directions)) =
+    (* The same raw fragment entries the history filter reads, indexed
+       once for all the rules by statement and by the two directions of
+       their equations, each with its position in the fragments. *)
+    val index = Susp.delay (fn () =>
       let
-        val statements = HOLset.add (statements, concl rewrite)
-        val directions =
-          case Susp.force sides of
-              SOME (left, right) =>
-                HOLset.add (HOLset.add (directions, (left, right)),
-                            (right, left))
-            | NONE => directions
+        val rewrites =
+          List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))
+        fun cons key entry table =
+          Redblackmap.insert
+            (table, key,
+             entry :: Option.getOpt (Redblackmap.peek (table, key), []))
+        fun add ((position, rewrite), (statements, directions)) =
+          let
+            val entry = (position, rewrite)
+            val directions =
+              case Lib.total equation rewrite of
+                  SOME (left, right) =>
+                    cons (left, right) entry
+                      (cons (right, left) entry directions)
+                | NONE => directions
+          in
+            (cons (concl rewrite) entry statements, directions)
+          end
       in
-        (statements, directions)
-      end
-    (* Most candidates have no source to exclude. *)
-    val inventory = Susp.delay (fn () =>
-      List.foldl index_rewrite
-        (Term.empty_tmset,
-         HOLset.empty (Lib.pair_compare (Term.compare, Term.compare)))
-        (Susp.force rewrites))
-    fun may_exclude statement result premises =
-      case rules of
-          _ :: _ :: _ =>
-            let val (statements, directions) = Susp.force inventory
-            in
-              HOLset.member (statements, statement) orelse
-              List.exists (fn premise =>
-                HOLset.member (directions, (result, premise))) premises
-            end
-        | _ => true
+        List.foldl add
+          (Redblackmap.mkDict Term.compare,
+           Redblackmap.mkDict (Lib.pair_compare (Term.compare, Term.compare)))
+          (Lib.enumerate 0 rewrites)
+      end)
     val ambient = Susp.delay (fn () => bound_rule_normal_form policy ss)
     (* The rewrites a rule leaves out of the simpset it is transported
-       in; none for the ambient simpset. *)
+       in, in their order in the fragments: its own statement, and an
+       equation of which the rule is one direction; none for the
+       ambient simpset. *)
     fun excluded_by theorem =
       let
-        val statement = concl theorem
+        val (statements, directions) = Susp.force index
         val (premises, result) = rule_body theorem
-        fun own_direction sides =
-          case Susp.force sides of
-              SOME (left, right) =>
-                (aconv result left andalso boolSyntax.tmem right premises)
-                orelse
-                (aconv result right andalso boolSyntax.tmem left premises)
-            | NONE => false
-        fun excludes (rewrite, sides) =
-          aconv (concl rewrite) statement orelse
-          (not (null premises) andalso own_direction sides)
+        fun entries table key =
+          Option.getOpt (Redblackmap.peek (table, key), [])
+        val found =
+          entries statements (concl theorem) @
+          List.concat
+            (map (fn premise => entries directions (result, premise))
+               premises)
+        fun position_order ((i, _), (j, _)) = Int.compare (i, j)
+        fun distinct ((i, rewrite) :: (rest as (j, _) :: _)) =
+              if i = j then distinct rest else rewrite :: distinct rest
+          | distinct [(_, rewrite)] = [rewrite]
+          | distinct [] = []
       in
-        if may_exclude statement result premises then
-          map #1 (List.filter excludes (Susp.force rewrites))
-        else []
+        distinct (Listsort.sort position_order found)
       end
     fun conversion [] = Susp.force ambient
       | conversion excluded =
