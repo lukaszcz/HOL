@@ -5991,13 +5991,13 @@ val _ =
   test
     ("blast does not retry a split to repeat its first attempt",
      fn () =>
-       Timeout.apply (Time.fromSeconds 5)
+       autoTestTimeout.apply (Time.fromSeconds 5)
          (fn () =>
             blast_fails (tableauLib.BLAST_DEPTH_TAC 16 [])
               ([], “(z:'a) IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
                     ?x. x IN B /\ x = c”))
          ()
-       handle Timeout.TIMEOUT _ => false)
+       handle autoTestTimeout.TIMEOUT _ => false)
 
 (* -------------------------------------------------------------------------
  * Pelletier 1--46, 52 and 62.
