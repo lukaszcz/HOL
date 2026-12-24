@@ -5432,3 +5432,12 @@ val _ =
      fn () =>
        closes_goal (aesopLib.AESOP_TAC [clasetLib.Intro neg_asm_intro])
          ([], ``neg_asm_P 3 ==> ~neg_asm_R ==> neg_asm_S``))
+
+(* Aesop introduces a negation, and its simplifier must not put the
+   negation back: the two would take turns until the depth limit. *)
+val _ =
+  check
+    ("AESOP_TAC reaches its unsafe rules on a goal stating a falsity",
+     fn () =>
+       closes_goal (aesopLib.AESOP_TAC [clasetLib.Intro neg_asm_intro])
+         ([``~neg_asm_R``], ``neg_asm_P 3 ==> F``))

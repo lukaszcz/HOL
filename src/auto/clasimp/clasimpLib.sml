@@ -5416,29 +5416,6 @@ val asm_full_simp_bound = instance_simp_bound ClosingInstances
 fun safe_asm_full_simp_bound viewed state =
   bound_global_simp asm_full_simp_config true viewed state []
 
-fun standalone_simp name use ss arguments =
-  failing_when_spent name (fn goal =>
-    let val budget = normalization_budget ()
-    in
-      markerLib.ABBRS_THEN (markerLib.LLABEL_RES_THEN
-        (fn resolved => fn current => fn ctxt =>
-          let val state = prepare_bound_simplification
-                (traceUtil.level_of tracer ctxt)
-                (budgeted_decisions ctxt budget)
-                (charge_normalization budget) ss resolved
-          in
-            deferred_view_tactic state
-              (fn viewed =>
-                case use of
-                    NONE => safe_asm_full_simp_bound viewed state
-                  | SOME use => instance_simp_bound use viewed state)
-              current ctxt
-          end)) arguments goal
-    end)
-
-val asm_full_simp = standalone_simp "asm_full_simp" (SOME ClosingInstances)
-val safe_asm_full_simp = standalone_simp "safe_asm_full_simp" NONE
-
 (* Inside the classical cascade the split between assumptions and
    conclusion is the cascade's own: its negation introduction strips a
    goal [~p] to [p |- F], and an implication rebuild re-forms [p ==> F]
@@ -5457,6 +5434,28 @@ val cascade_simp_config : simpLib.xsimptac_config =
 
 fun cascade_safe_simp_bound viewed state =
   bound_global_simp cascade_simp_config true viewed state []
+
+fun standalone_simp name bound ss arguments =
+  failing_when_spent name (fn goal =>
+    let val budget = normalization_budget ()
+    in
+      markerLib.ABBRS_THEN (markerLib.LLABEL_RES_THEN
+        (fn resolved => fn current => fn ctxt =>
+          let val state = prepare_bound_simplification
+                (traceUtil.level_of tracer ctxt)
+                (budgeted_decisions ctxt budget)
+                (charge_normalization budget) ss resolved
+          in
+            deferred_view_tactic state (fn viewed => bound viewed state)
+              current ctxt
+          end)) arguments goal
+    end)
+
+val asm_full_simp = standalone_simp "asm_full_simp" asm_full_simp_bound
+val safe_asm_full_simp =
+  standalone_simp "safe_asm_full_simp" safe_asm_full_simp_bound
+val cascade_asm_full_simp =
+  standalone_simp "cascade_asm_full_simp" cascade_safe_simp_bound
 
 fun cascade_safe_simp policy ss arguments =
   with_goal_predicates
@@ -5544,8 +5543,8 @@ fun add_safe_simp_wrapper_bound viewed state =
 fun add_simp_wrapper ss simp_args =
   simp_wrapper
     (asm_full_simp ss simp_args,
-     standalone_simp "add_simp_wrapper" (SOME CommutedInstances) ss
-       simp_args)
+     standalone_simp "add_simp_wrapper"
+       (instance_simp_bound CommutedInstances) ss simp_args)
 
 fun add_safe_simp_wrapper ss simp_args =
   let

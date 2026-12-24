@@ -341,13 +341,15 @@ fun is_no_asms theorem =
 
 fun simp_rule_with {name, simpset, controls} : rule =
   let
-    (* safe_asm_full_simp also rewrites the assumptions; a NoAsms
-       control selects the safe conclusion-only GEN_SIMP_TAC instead. *)
+    (* cascade_asm_full_simp also rewrites the assumptions; a NoAsms
+       control selects the safe conclusion-only GEN_SIMP_TAC instead.  The
+       plain safe form would turn [p |- F] back into the [~p] that the
+       search's negation introduction made it from. *)
     val tactic =
       if List.exists is_no_asms controls then
         simpLib.GEN_SIMP_TAC {safe = true} simpset controls
       else
-        clasimpLib.safe_asm_full_simp simpset controls
+        clasimpLib.cascade_asm_full_simp simpset controls
   in
     {name = name, phase = RNorm 0,
      apply = RenderedTactic (NTactical.LIFT tactic),

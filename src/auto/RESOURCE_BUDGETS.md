@@ -108,7 +108,7 @@ slice, so a small slice cannot restart it.
 - Public tactics allocate one budget per invocation: `FORCE_TAC`
   100000 candidates, 10000 applications, 100000 normalization; AUTO,
   FASTFORCE, SLOWSIMP, BESTSIMP, CLARSIMP, `asm_full_simp` and
-  `safe_asm_full_simp` 1000000 normalization, the rest unbounded.
+  its safe and cascade forms 1000000 normalization, the rest unbounded.
   Spending it fails the tactic with `HOL_ERR`.  The steps installed by
   `add_simp_wrapper` and `add_safe_simp_wrapper` allocate one per
   application, and spending it fails that step only.
