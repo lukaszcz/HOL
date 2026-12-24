@@ -9047,6 +9047,38 @@ in
       PREDICATE_SET_SIMP_TAC g
 end
 
+  (* The interpreted question.  [simp_tac] leaves these set operators
+     uninterpreted where a set is applied; here they are unfolded first.  It
+     is only asked after the first question, because an unfolded membership
+     is no longer connected to the same set elsewhere in the goal, as in an
+     equation. *)
+  fun INTERPRET_SIMP_TAC simp_tac =
+    let
+      val thms = [pred_setTheory.SPECIFICATION, pred_setTheory.DIFF_applied,
+        pred_setTheory.DELETE_applied, pred_setTheory.INSERT_applied]
+    in
+      Tactical.THEN (Tactical.THEN
+        (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE pureSimps.pure_ss thms),
+         simpLib.SIMP_TAC pureSimps.pure_ss thms), simp_tac)
+    end
+
+  local
+    val interpreted_operators =
+      [pred_setSyntax.diff_tm, pred_setSyntax.delete_tm,
+       pred_setSyntax.insert_tm]
+    val has_interpreted_operator =
+      Library.exists_shared_subterm (fn tm =>
+        List.exists (same_const tm) interpreted_operators)
+  in
+    (* The retry of a checked prover with the interpreted question.  [prover]
+       takes the preprocessing tactic, [simp_tac] is its ordinary one. *)
+    fun interpreted_retry prover simp_tac : SolverSpec.retry =
+      {after = [SolverSpec.Unknown, SolverSpec.Sat],
+       applies = fn (asms, concl) =>
+         List.exists has_interpreted_operator (concl :: asms),
+       prover = prover (INTERPRET_SIMP_TAC simp_tac)}
+  end
+
   (* Preserve equality on native collections.  FUN_EQ_THM would turn it into
      a predicate equality before collection discovery can select Set or Bag. *)
   fun fun_eq_preprocess_conv preserve_native_collections tm =

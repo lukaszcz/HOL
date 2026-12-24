@@ -212,7 +212,7 @@ structure CVC = struct
   val CVC_SMT_Oracle =
     SmtLib.with_native_int_bv cvc_smt_oracle_with SmtLib.CVC_SIMP_TAC
 
-  fun proof_pre goal =
+  fun proof_pre simp_tac goal =
     let
       (* CVC_SIMP_TAC removes these transfer assumptions before translation,
          but CPC's symbolic cardinality rules need them during reconstruction.
@@ -220,7 +220,7 @@ structure CVC = struct
          replay context. *)
       val finite_hyps =
         List.filter (Lib.can pred_setSyntax.dest_finite) (Lib.fst goal)
-      val (goal, validation) = SolverSpec.simplify (SmtLib.CVC_SIMP_TAC true) goal
+      val (goal, validation) = SolverSpec.simplify simp_tac goal
       val (translation, strings) =
         goal_to_SmtLib_with_get_proof_translation goal
       val goal = SmtLib.sent_goal translation goal
@@ -307,13 +307,21 @@ structure CVC = struct
   fun cpc_command (_, (_, arrays_exp)) =
     cpc_proof_cmd ^ arrays_exp_option arrays_exp
 
-  val CVC_SMT_CPC_Prover =
-    mk_CVC_CPC_fun "CVC_SMT_CPC_Prover" proof_pre cpc_command
+  (* One checked call, with [simp_tac] to preprocess the goal. *)
+  fun cpc_prover simp_tac =
+    mk_CVC_CPC_fun "CVC_SMT_CPC_Prover" (proof_pre simp_tac) cpc_command
       (fn data => CPC_ProofParser.with_cpc_checked_post_scope
         (checked_post "CVC_SMT_CPC_Prover" cpc_command
           (fn dicts => CPC_ProofParser.parse_stream_with_version dicts
             (version_string ()))
           CPC_ProofReplay.check_proof_for_translation data))
+
+  fun checked_simp_tac goal = SmtLib.CVC_SIMP_TAC true goal
+
+  val CVC_SMT_CPC_Prover =
+    SolverSpec.with_retries
+      [SmtLib.interpreted_retry cpc_prover checked_simp_tac]
+      (cpc_prover checked_simp_tac)
 
   (* cvc5, SMT-LIB file format, checked proofs. *)
   val CVC_SMT_Prover = CVC_SMT_CPC_Prover

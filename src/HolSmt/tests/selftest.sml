@@ -537,6 +537,13 @@ in
     (``(x : bool) IN (s UNION t) <=> x IN (t UNION s)``,
       [thm_Z3p_v4, thm_CVCp]),
     (``(x : int) IN (s UNION t) <=> x IN s \/ x IN t``, [thm_CVC, thm_CVCp]),
+    (* Checked tactics prove these by their second, interpreted question. *)
+    (``(x : 'a) IN s DIFF t ==> x NOTIN t``, [thm_Z3p, thm_CVCp]),
+    (``(x : 'a) IN s DELETE y ==> x <> y``, [thm_Z3p, thm_CVCp]),
+    (``(x : 'a) IN y INSERT s /\ x <> y ==> x IN s``, [thm_Z3p, thm_CVCp]),
+    (* The first question proves this, the interpreted one does not. *)
+    (``(x : 'a) IN s DELETE y /\ (s DELETE y = t) ==> x IN t``,
+      [thm_Z3p, thm_CVCp]),
     (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp_all]),
     (``!(a:'a) b c. CARD {a; b; c} = 3 <=>
         a <> b /\ a <> c /\ b <> c``, [thm_CVCp_all]),
