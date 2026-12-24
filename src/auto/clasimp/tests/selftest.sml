@@ -2752,6 +2752,41 @@ val _ =
        in
          closes (simp [base, step]) ([], ``ovr_n [5; 4; 3; 2; 1] ovr_t``)
        end)
+
+(* The procedure is asked while the outer goal's term is being read, and
+   simplifies a goal that needs a read statement itself. *)
+val _ =
+  check
+    ("a decision procedure's own simplification reads rules at sets",
+     fn () =>
+       let
+         val inner =
+           Tactical.prove
+             (``!P. ovr_k {x | P x} = ovr_l P``,
+              Rewrite.REWRITE_TAC [ovr_k_def, ovr_l_def, GSPEC_ETA])
+         val from_inner =
+           Tactical.prove
+             (``(ovr_k ovr_t = ovr_l ovr_t) ==> (ovr_f ovr_t = ovr_h ovr_t)``,
+              Rewrite.REWRITE_TAC [ovr_h_def])
+         fun apply _ term =
+           if aconv term ``ovr_f ovr_t`` then
+             Drule.MATCH_MP from_inner
+               (Tactical.prove (``ovr_k ovr_t = ovr_l ovr_t``, simp [inner]))
+           else raise mk_HOL_ERR "selftest" "own_goal" "another term"
+         exception no_context
+         val procedure =
+           simpLib.SSFRAG
+             {name = NONE, ac = [], congs = [], convs = [], filter = NONE,
+              rewrs = [],
+              dprocs =
+                [Traverse.REDUCER
+                   {name = SOME "own goal", initial = no_context,
+                    addcontext = fn (context, _) => context, apply = apply}]}
+         val ss = simpLib.++ (clasimpLib.clasimp_ss (), procedure)
+       in
+         closes (clasimpLib.asm_full_simp ss [builder])
+           ([], ``ovr_f ovr_t = ovr_h ovr_t``)
+       end)
 end
 
 fun local_clasimp body base_cs base_ss controls =

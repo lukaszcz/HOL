@@ -522,9 +522,14 @@ in
     end
 
   (* The conditions of the rules at a term come between its refusal and
-     the procedure, so each keeps its own refusals.  So does a goal: an
-     exception that ends its simplification leaves none for the next. *)
+     the procedure, so each keeps its own refusals. *)
   fun with_own_refusals f = within refusals [] f
+
+  (* A goal's simplification starts with neither: an exception that ends
+     one leaves no refusal for the next, and a decision procedure may
+     simplify a goal of its own while a term is read in the outer one. *)
+  fun with_own_reading f =
+    within readings [] (fn () => with_own_refusals f)
 
   (* A term met while another is simplified is left to the traversal,
      which returns to the result, unless a condition needs it: a chain of
@@ -742,8 +747,8 @@ fun witness_subgoaler_budgeted ctxt budget =
    application, as Isabelle reads [Collect P], whose builder [{y | P y}]
    is the set [P]; a variable the goal only uses as a set keeps its
    memberships.  The goal is the simplified one:
-   [with_goal_predicates] names its predicates, and keeps its refusals
-   (see read_at) apart, per thread, for the duration of its
+   [with_goal_predicates] names its predicates, and keeps the terms it
+   reads (see read_at) apart, per thread, for the duration of its
    simplification. *)
 local
   (* NONE outside a goal's simplification. *)
@@ -786,7 +791,7 @@ in
       ThreadLocal.set (predicates, SOME (applied_predicates goal));
       Portable.finally
         (fn () => ThreadLocal.set (predicates, outer))
-        (fn () => with_own_refusals (fn () => tactic goal ctxt)) ()
+        (fn () => with_own_reading (fn () => tactic goal ctxt)) ()
     end
 end
 
