@@ -1819,11 +1819,10 @@ fun goal_named id goals =
    split_tupled_all], which takes the lemma's [!!p] apart.  The
    citation becomes a rule about the parameters, applied to the goal's
    outermost [!] and to no variable the statement fixes: Isabelle's
-   simp leaves a fixed pair alone (checked in Isabelle2025-2,
-   .agent-files/evidence/parity-2026-12-16/rev3-simp/probes/bench/isa/
-   R3P5.thy).  The seed that reads a paired abstraction as a statement
-   about every pair is withheld, as the corpus goal withholds it: with
-   it the simp closes either goal whatever the citation does. *)
+   simp leaves a fixed pair alone (checked in Isabelle2025-2).  The
+   seed that reads a paired abstraction as a statement about every pair
+   is withheld, as the corpus goal withholds it: with it the simp
+   closes either goal whatever the citation does. *)
 val _ =
   check
     ("a cited split_tupled_all splits the lemma's parameter only",
@@ -1855,9 +1854,7 @@ val _ =
 (* Option.thy's [split_option_all] is an object-level equation about a
    quantifier, which simp applies where a quantifier stands; it makes
    no variable a parameter.  Isabelle's [simp add: split_option_all]
-   fails on this goal (checked in Isabelle2025-2,
-   .agent-files/evidence/parity-2026-12-16/rev3-simp/probes/bench/isa/
-   R3P4.thy). *)
+   fails on this goal (checked in Isabelle2025-2). *)
 val _ =
   check
     ("an object-level quantifier rule splits no variable",
