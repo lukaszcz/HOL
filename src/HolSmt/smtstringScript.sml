@@ -5960,6 +5960,23 @@ Proof
   simp [reglan_equiv_def, re_lang_def, smtstr_rep_def]
 QED
 
+(* Character sets are unions of disjoint, non-adjacent ranges. *)
+
+Theorem reglan_equiv_union_ranges:
+  c <= b + 1 /\ a <= d + 1 /\ a <= b /\ c <= d /\
+  b <= 196607 /\ d <= 196607 /\ lo = MIN a c /\ hi = MAX b d ==>
+  reglan_equiv
+    (reglan_union (reglan_range (SmtStr [a]) (SmtStr [b]))
+       (reglan_range (SmtStr [c]) (SmtStr [d])))
+    (reglan_range (SmtStr [lo]) (SmtStr [hi]))
+Proof
+  strip_tac >>
+  `a <= 196607 /\ c <= 196607 /\ lo <= 196607 /\ hi <= 196607` by
+    fs [arithmeticTheory.MIN_DEF, arithmeticTheory.MAX_DEF] >>
+  gvs [reglan_equiv_def, re_lang_def, smtstr_rep_def] >>
+  rw [EQ_IMP_THM] >> gvs [arithmeticTheory.MIN_DEF, arithmeticTheory.MAX_DEF]
+QED
+
 (* Union and intersection. *)
 
 Theorem reglan_equiv_union_left_comm:
@@ -5975,21 +5992,16 @@ Proof
   simp [reglan_equiv_def, re_lang_def]
 QED
 
-Theorem reglan_equiv_union_absorb_left:
-  reglan_equiv (reglan_union r (reglan_union r s)) (reglan_union r s)
+Theorem reglan_equiv_union_gather:
+  reglan_equiv (reglan_union (reglan_union a b) (reglan_union c d))
+    (reglan_union (reglan_union (reglan_union a c) b) d)
 Proof
   simp [reglan_equiv_def, re_lang_def] >> metis_tac []
 QED
 
-Theorem reglan_equiv_union_absorb_right:
-  reglan_equiv (reglan_union (reglan_union r s) r) (reglan_union r s)
-Proof
-  simp [reglan_equiv_def, re_lang_def] >> metis_tac []
-QED
-
-Theorem reglan_equiv_union_merge:
-  reglan_equiv (reglan_union (reglan_union r s) (reglan_union r t))
-    (reglan_union r (reglan_union s t))
+Theorem reglan_equiv_union_gather_left:
+  reglan_equiv (reglan_union (reglan_union a b) c)
+    (reglan_union (reglan_union a c) b)
 Proof
   simp [reglan_equiv_def, re_lang_def] >> metis_tac []
 QED
@@ -6031,21 +6043,16 @@ Proof
   simp [reglan_equiv_def, re_lang_def]
 QED
 
-Theorem reglan_equiv_inter_absorb_left:
-  reglan_equiv (reglan_inter r (reglan_inter r s)) (reglan_inter r s)
+Theorem reglan_equiv_inter_gather:
+  reglan_equiv (reglan_inter (reglan_inter a b) (reglan_inter c d))
+    (reglan_inter (reglan_inter (reglan_inter a c) b) d)
 Proof
   simp [reglan_equiv_def, re_lang_def] >> metis_tac []
 QED
 
-Theorem reglan_equiv_inter_absorb_right:
-  reglan_equiv (reglan_inter (reglan_inter r s) r) (reglan_inter r s)
-Proof
-  simp [reglan_equiv_def, re_lang_def] >> metis_tac []
-QED
-
-Theorem reglan_equiv_inter_merge:
-  reglan_equiv (reglan_inter (reglan_inter r s) (reglan_inter r t))
-    (reglan_inter r (reglan_inter s t))
+Theorem reglan_equiv_inter_gather_left:
+  reglan_equiv (reglan_inter (reglan_inter a b) c)
+    (reglan_inter (reglan_inter a c) b)
 Proof
   simp [reglan_equiv_def, re_lang_def] >> metis_tac []
 QED
@@ -6182,6 +6189,50 @@ Proof
   qexists `j` >> simp []
 QED
 
+(* A loop of a star is that star, and of two loops of one expression from
+   zero, the longer one accepts what the shorter one does. *)
+
+Theorem reglan_equiv_loop_star:
+  0 < n /\ i <= n ==>
+  reglan_equiv (reglan_loop (reglan_star r) i n) (reglan_star r)
+Proof
+  strip_tac >>
+  `(\x. re_lang (reglan_star r) x) = reglan_kstar (\x. re_lang r x)` by
+    (rewrite_tac [FUN_EQ_THM] >> gen_tac >>
+     simp_tac bool_ss [re_lang_def] >> CONV_TAC (DEPTH_CONV ETA_CONV) >>
+     rewrite_tac []) >>
+  rewrite_tac [reglan_equiv_def] >> gen_tac >>
+  once_rewrite_tac [re_lang_def] >>
+  asm_rewrite_tac [reglan_loop_lang_bounds] >>
+  qpat_x_assum `_ = reglan_kstar _` kall_tac >> eq_tac >> strip_tac
+  >- (fs [reglan_repeat_def] >> rw [] >> irule reglan_kstar_flat >>
+      simp []) >>
+  `reglan_repeat (reglan_kstar (\x. re_lang r x)) 1 u` by
+    (rewrite_tac [arithmeticTheory.ONE, reglan_repeat_one] >>
+     first_assum ACCEPT_TAC) >>
+  `1 <= n` by decide_tac >>
+  qexists `n` >> asm_rewrite_tac [arithmeticTheory.LESS_EQ_REFL] >>
+  metis_tac [reglan_repeat_pad, reglan_kstar_nil]
+QED
+
+Theorem reglan_equiv_union_loop:
+  i <= k ==>
+  reglan_equiv (reglan_union (reglan_loop r 0 i) (reglan_loop r 0 k))
+    (reglan_loop r 0 k) /\
+  !t. reglan_equiv
+        (reglan_union (reglan_concat (reglan_loop r 0 i) t)
+           (reglan_concat (reglan_loop r 0 k) t))
+        (reglan_concat (reglan_loop r 0 k) t)
+Proof
+  strip_tac >>
+  `!u. re_lang (reglan_loop r 0 i) u ==> re_lang (reglan_loop r 0 k) u` by
+    (simp [re_lang_def, reglan_loop_lang_bounds] >> rpt strip_tac >>
+     qexists `j` >> simp []) >>
+  simp [reglan_equiv_def] >>
+  simp [Once re_lang_def] >> conj_tac >- metis_tac [] >>
+  simp [re_lang_def, reglan_dot_def] >> fs [re_lang_def] >> metis_tac []
+QED
+
 (* Derivatives, one law for each shape of a normal form. *)
 
 Theorem reglan_deriv_none:
@@ -6216,22 +6267,44 @@ Proof
   simp [re_deriv_def, reglan_equiv_refl]
 QED
 
-Theorem reglan_deriv_range_in:
-  a <= 196607 /\ b <= 196607 /\ c <= 196607 /\ reglan_char_in a b c ==>
+(* A character set has one derivative for the characters in it and one for
+   the others. *)
+
+Theorem reglan_deriv_range:
+  a <= 196607 /\ b <= 196607 ==>
   reglan_equiv (re_deriv c (reglan_range (SmtStr [a]) (SmtStr [b])))
-    (reglan_to_re (SmtStr []))
+    (if reglan_char_in a b c then reglan_to_re (SmtStr [])
+     else reglan_none)
 Proof
-  simp [re_deriv_def, reglan_char_in_def, smtstr_rep_def,
-        reglan_equiv_refl]
+  strip_tac >>
+  `reglan_char_in a b c ==> c <= 196607` by
+    simp [reglan_char_in_def] >>
+  rw [re_deriv_def, reglan_char_in_def, smtstr_rep_def] >>
+  fs [reglan_equiv_refl, reglan_char_in_def]
 QED
 
-Theorem reglan_deriv_range_out:
-  a <= 196607 /\ b <= 196607 /\ ~reglan_char_in a b c ==>
-  reglan_equiv (re_deriv c (reglan_range (SmtStr [a]) (SmtStr [b])))
-    reglan_none
+Theorem reglan_deriv_chars:
+  reglan_equiv (re_deriv c r)
+    (if p then reglan_to_re (SmtStr []) else reglan_none) /\
+  reglan_equiv (re_deriv c s)
+    (if q then reglan_to_re (SmtStr []) else reglan_none) ==>
+  reglan_equiv (re_deriv c (reglan_union r s))
+    (if p \/ q then reglan_to_re (SmtStr []) else reglan_none)
 Proof
-  rw [re_deriv_def, reglan_char_in_def, smtstr_rep_def] >>
-  fs [reglan_equiv_refl]
+  Cases_on `p` >> Cases_on `q` >>
+  simp [re_deriv_def, reglan_equiv_def, re_lang_def]
+QED
+
+Theorem reglan_equiv_chosen:
+  reglan_equiv r (if p then s else t) /\ p ==> reglan_equiv r s
+Proof
+  rw []
+QED
+
+Theorem reglan_equiv_rejected:
+  reglan_equiv r (if p then s else t) /\ ~p ==> reglan_equiv r t
+Proof
+  rw []
 QED
 
 Theorem reglan_deriv_concat_nullable:

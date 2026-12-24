@@ -9,7 +9,10 @@ signature SmtRegLanDecide =
 sig
   include Abbrev
 
-  (* |- reglan_equiv r r', where r' is the normal form of r *)
+  (* |- reglan_equiv r r', where r' is the normal form of r.  Expressions that
+     differ only in the order, grouping and repetition of the operands of
+     their unions and intersections have the same normal form, in this call
+     and any other. *)
   val normal_conv : term -> thm
 
   (* |- reglan_equiv r s *)

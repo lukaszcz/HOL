@@ -2,10 +2,12 @@
 
 (* Regular expressions are mirrored in a private datatype of hash-consed normal
    forms.  Its constructors apply the laws that identify derivatives:
-   concatenations nest to the right and never have a union on their left,
-   unions and intersections are sorted and without duplicates.  Modulo those
-   laws an expression has only finitely many derivatives (Brzozowski), so
-   exploring derivatives ends without any bound on their number.
+   concatenations nest to the right and have no union on their left, other
+   than a character set; unions and intersections are sorted and without
+   duplicates.  The ranges in a union form one character set, a sorted list
+   of disjoint, non-adjacent intervals.  Modulo those laws an expression has
+   only finitely many derivatives (Brzozowski), so exploring derivatives ends
+   without any bound on their number.
 
    Exploration builds no theorems: each normal form carries a suspended proof,
    which is forced only for results that a theorem needs. *)
@@ -77,6 +79,13 @@ struct
   (* A ground formula over numerals. *)
   fun ground_prove tm = EQT_ELIM (reduceLib.REDUCE_CONV tm)
 
+  (* th, weakened to the disjunction of t and the terms of rest, one of which
+     it proves *)
+  fun one_of (_, []) th = th
+    | one_of (t, u :: rest) th =
+        if aconv t (concl th) then DISJ1 th (list_mk_disj (u :: rest))
+        else DISJ2 t (one_of (u, rest) th)
+
   (* -------------------------------------------------------------------- *)
   (* Equivalence steps                                                    *)
   (* -------------------------------------------------------------------- *)
@@ -107,14 +116,16 @@ struct
 
   datatype re =
     Re of {id : int, shape : shape, term : term, nullable : bool,
+           (* the intervals, if the expression is a character set *)
+           chars : interval list option,
            (* the character sets that a derivative depends on *)
-           ranges : interval list,
+           ranges : interval list list,
            nullable_thm : thm Susp.susp}
   and shape =
       Empty
     | Universal
     | Nil                              (* the empty word only *)
-    | Range of int * int               (* one character *)
+    | Range of int * int               (* one character of an interval *)
     | Concat of re * re
     | Union of re * re                 (* head, then larger members *)
     | Inter of re * re
@@ -126,6 +137,7 @@ struct
   fun shape_of (Re {shape, ...}) = shape
   fun term_of (Re {term, ...}) = term
   fun nullable (Re {nullable, ...}) = nullable
+  fun chars_of (Re {chars, ...}) = chars
   fun ranges_of (Re {ranges, ...}) = ranges
   fun nullable_thm (Re {nullable_thm, ...}) = Susp.force nullable_thm
 
@@ -146,13 +158,17 @@ struct
 
   val interval_compare = Lib.pair_compare (Int.compare, Int.compare)
 
+  val set_compare = Lib.list_compare interval_compare
+
   fun merge_ranges ([], rs) = rs
     | merge_ranges (rs, []) = rs
     | merge_ranges (all_r as r :: rs, all_s as s :: ss) =
-        case interval_compare (r, s) of
+        case set_compare (r, s) of
           LESS => r :: merge_ranges (rs, all_s)
         | GREATER => s :: merge_ranges (all_r, ss)
         | EQUAL => r :: merge_ranges (rs, ss)
+
+  fun covers code (a, b) = a <= code andalso code <= b
 
   type key = int list * Arbnum.num list
 
@@ -176,7 +192,8 @@ struct
   (* The tables of one call. *)
   type session =
     {nodes : (key, re) Redblackmap.dict ref,
-     (* concatenations, unions and intersections of two normal forms *)
+     (* concatenations, unions and intersections of two normal forms, keyed
+        by the operation: a tag of a semilattice, or 2 for concatenation *)
      pairs : (key, normal) Redblackmap.dict ref,
      (* derivatives, keyed by membership in the character sets *)
      derivs : (key, normal) Redblackmap.dict ref,
@@ -223,128 +240,367 @@ struct
       let
         fun app1 c r = mk_comb (c, term_of r)
         fun app2 c (r, t) = list_mk_comb (c, [term_of r, term_of t])
-        val (tm, empty_word, ranges, children) =
+        val (tm, empty_word, children) =
           case shape of
-            Empty => (none_tm, false, [], [])
-          | Universal => (all_tm, true, [], [])
-          | Nil => (mk_comb (to_re_tm, mk_string []), true, [], [])
+            Empty => (none_tm, false, [])
+          | Universal => (all_tm, true, [])
+          | Nil => (mk_comb (to_re_tm, mk_string []), true, [])
           | Range (a, b) =>
               (if a = 0 andalso b = max_code then allchar_tm
-               else mk_range_tm (a, b), false, [(a, b)], [])
+               else mk_range_tm (a, b), false, [])
           | Concat (r, t) =>
-              (app2 concat_tm (r, t), nullable r andalso nullable t,
-               if nullable r then merge_ranges (ranges_of r, ranges_of t)
-               else ranges_of r, [r, t])
+              (app2 concat_tm (r, t), nullable r andalso nullable t, [r, t])
           | Union (r, t) =>
-              (app2 union_tm (r, t), nullable r orelse nullable t,
-               merge_ranges (ranges_of r, ranges_of t), [r, t])
+              (app2 union_tm (r, t), nullable r orelse nullable t, [r, t])
           | Inter (r, t) =>
-              (app2 inter_tm (r, t), nullable r andalso nullable t,
-               merge_ranges (ranges_of r, ranges_of t), [r, t])
-          | Comp r =>
-              (app1 comp_tm r, not (nullable r), ranges_of r, [r])
-          | Star r => (app1 star_tm r, true, ranges_of r, [r])
+              (app2 inter_tm (r, t), nullable r andalso nullable t, [r, t])
+          | Comp r => (app1 comp_tm r, not (nullable r), [r])
+          | Star r => (app1 star_tm r, true, [r])
           | Loop (r, i, n) =>
               (list_mk_comb (loop_tm,
                  [term_of r, numSyntax.mk_numeral i, numSyntax.mk_numeral n]),
-               is_number Arbnum.zero i orelse nullable r, ranges_of r, [r])
+               is_number Arbnum.zero i orelse nullable r, [r])
+        val chars =
+          case shape of
+            Range interval => SOME [interval]
+          | Union (r, t) =>
+              (case (shape_of r, chars_of t) of
+                 (Range interval, SOME intervals) =>
+                   SOME (interval :: intervals)
+               | _ => NONE)
+          | _ => NONE
+        val ranges =
+          case (chars, shape) of
+            (SOME intervals, _) => [intervals]
+          | (NONE, Concat (r, t)) =>
+              if nullable r then merge_ranges (ranges_of r, ranges_of t)
+              else ranges_of r
+          | _ =>
+              List.foldl (fn (r, sets) => merge_ranges (ranges_of r, sets))
+                [] children
       in
         Re {id = Redblackmap.numItems (!(#nodes s)), shape = shape, term = tm,
-            nullable = empty_word, ranges = ranges,
+            nullable = empty_word, chars = chars, ranges = ranges,
             nullable_thm = Susp.delay (nullability tm children)}
       end)
+
+  (* -------------------------------------------------------------------- *)
+  (* The order of operands                                                *)
+  (* -------------------------------------------------------------------- *)
+
+  (* The body, upper bound and continuation of L{0,k} or L{0,k} . t *)
+  fun bounded_loop r =
+    let
+      fun from_zero r =
+        case shape_of r of
+          Loop (body, i, k) =>
+            if is_number Arbnum.zero i then SOME (body, k) else NONE
+        | _ => NONE
+    in
+      case shape_of r of
+        Concat (h, t) =>
+          Option.map (fn (body, k) => (body, k, SOME t)) (from_zero h)
+      | _ => Option.map (fn (body, k) => (body, k, NONE)) (from_zero r)
+    end
+
+  (* The factor of a normal form that two unions are merged by, and what
+     follows it.  A character set or a loop from zero counts as followed by
+     nothing, so that all of them come first. *)
+  fun parts r : re option * re option =
+    case shape_of r of
+      Concat (h, t) => (SOME t, SOME h)
+    | _ =>
+        if Option.isSome (chars_of r) orelse Option.isSome (bounded_loop r)
+        then (NONE, SOME r)
+        else (SOME r, NONE)
+
+  (* What a factor is compared by: kind, intervals, operands, numbers. *)
+  fun view r : int * interval list * re list * Arbnum.num list =
+    case (chars_of r, bounded_loop r) of
+      (SOME intervals, _) => (0, intervals, [], [])
+    | (NONE, SOME (body, k, NONE)) => (1, [], [body], [k])
+    | _ =>
+        case shape_of r of
+          Empty => (2, [], [], [])
+        | Universal => (3, [], [], [])
+        | Nil => (4, [], [], [])
+        | Range interval => (0, [interval], [], [])
+        | Concat (h, t) => (5, [], [h, t], [])
+        | Union (h, t) => (6, [], [h, t], [])
+        | Inter (h, t) => (7, [], [h, t], [])
+        | Comp y => (8, [], [y], [])
+        | Star y => (9, [], [y], [])
+        | Loop (y, i, n) => (10, [], [y], [i, n])
+
+  (* A total order that depends on the expressions only.  Expressions are
+     compared by what follows their first factor and then by that factor, so
+     that x . t comes next to t, and L{0,i} . t next to L{0,k} . t: the
+     operands of a union that combine are neighbours, and meet when two unions
+     are merged.  Larger numbers come first.  Normal forms are shared, so a
+     comparison follows one path down to the first difference. *)
+  fun compare_normal (r, t) =
+    if same r t then EQUAL
+    else
+      case (parts r, parts t) of
+        ((SOME _, NONE), (SOME _, NONE)) => compare_factor (r, t)
+      | ((rest1, first1), (rest2, first2)) =>
+          (case Portable.option_compare compare_normal (rest1, rest2) of
+             EQUAL => Portable.option_compare compare_factor (first1, first2)
+           | order => order)
+
+  and compare_factor (r, t) =
+    if same r t then EQUAL
+    else
+      let
+        val (kind1, sets1, operands1, numbers1) = view r
+        val (kind2, sets2, operands2, numbers2) = view t
+        fun next EQUAL compare = compare ()
+          | next order _ = order
+      in
+        next (Int.compare (kind1, kind2)) (fn () =>
+          next (set_compare (sets1, sets2)) (fn () =>
+            next (Lib.list_compare compare_normal (operands1, operands2))
+              (fn () => Lib.list_compare Arbnum.compare (numbers2, numbers1))))
+      end
 
   (* -------------------------------------------------------------------- *)
   (* Constructors                                                         *)
   (* -------------------------------------------------------------------- *)
 
-  (* Union and intersection are the two instances of one semilattice. *)
-  type semilattice =
-    {tag : int, operator : term, join : re * re -> shape,
-     split : re -> re * re option, unit : shape, zero : shape,
-     cong : thm, assoc : thm, comm : thm, left_comm : thm, idem : thm,
-     absorb_left : thm, absorb_right : thm, merge : thm,
-     unit_left : thm, unit_right : thm, zero_left : thm, zero_right : thm}
+  fun range s (a, b) : normal =
+    let
+      val raw = mk_range_tm (a, b)
+      fun bound c = numSyntax.mk_leq (code_tm c, max_code_tm)
+    in
+      if b < a then
+        proved (node s Empty, fn () =>
+          mp reglan_equiv_range_reversed
+            (ground_prove
+               (list_mk_conj
+                  [numSyntax.mk_less (code_tm b, code_tm a), bound a,
+                   bound b])))
+      else if a = 0 andalso b = max_code then
+        by_law (node s (Range (a, b)), reglan_equiv_range_full, raw)
+      else unchanged (node s (Range (a, b)))
+    end
 
-  val union_lattice : semilattice =
-    {tag = 0, operator = union_tm, join = Union,
-     split = fn r =>
-       case shape_of r of Union (h, t) => (h, SOME t) | _ => (r, NONE),
-     unit = Empty, zero = Universal,
-     cong = reglan_union_equiv, assoc = reglan_equiv_union_assoc,
-     comm = reglan_equiv_union_comm,
-     left_comm = reglan_equiv_union_left_comm,
-     idem = reglan_equiv_union_idem,
-     absorb_left = reglan_equiv_union_absorb_left,
-     absorb_right = reglan_equiv_union_absorb_right,
-     merge = reglan_equiv_union_merge,
-     unit_left = reglan_equiv_union_none_left,
-     unit_right = reglan_equiv_union_none_right,
-     zero_left = reglan_equiv_union_universal_left,
-     zero_right = reglan_equiv_union_universal_right}
-
-  val inter_lattice : semilattice =
-    {tag = 1, operator = inter_tm, join = Inter,
-     split = fn r =>
-       case shape_of r of Inter (h, t) => (h, SOME t) | _ => (r, NONE),
-     unit = Universal, zero = Empty,
-     cong = reglan_inter_equiv, assoc = reglan_equiv_inter_assoc,
-     comm = reglan_equiv_inter_comm,
-     left_comm = reglan_equiv_inter_left_comm,
-     idem = reglan_equiv_inter_idem,
-     absorb_left = reglan_equiv_inter_absorb_left,
-     absorb_right = reglan_equiv_inter_absorb_right,
-     merge = reglan_equiv_inter_merge,
-     unit_left = reglan_equiv_inter_universal_left,
-     unit_right = reglan_equiv_inter_universal_right,
-     zero_left = reglan_equiv_inter_none_left,
-     zero_right = reglan_equiv_inter_none_right}
+  (* Unions, intersections and character sets are sorted operand lists, built
+     from the right by join.  split takes the first operand off a list, and
+     two operands for which join gives one normal form are combined. *)
+  datatype semilattice =
+    Semilattice of
+      {tag : int, operator : term, join_shape : re * re -> shape,
+       split : re -> re * re option,
+       join : session -> re * re -> normal option,
+       unit : shape, zero : shape,
+       cong : thm, assoc : thm, comm : thm, left_comm : thm, idem : thm,
+       gather : thm, gather_left : thm,
+       unit_left : thm, unit_right : thm, zero_left : thm, zero_right : thm}
 
   (* The union or intersection of two normal forms: a merge of their sorted
-     member lists. *)
-  fun combine s (lattice : semilattice) (x, y) : normal =
-    memo (#pairs s) ([#tag lattice, id_of x, id_of y], []) (fn () =>
+     operand lists. *)
+  fun combine s (lattice as Semilattice l) (x, y) : normal =
+    memo (#pairs s) ([#tag l, id_of x, id_of y], []) (fn () =>
       let
-        fun mk (a, b) = list_mk_comb (#operator lattice, [a, b])
+        fun mk (a, b) = list_mk_comb (#operator l, [a, b])
         val raw = mk (term_of x, term_of y)
-        val unit = node s (#unit lattice)
-        val zero = node s (#zero lattice)
+        val unit = node s (#unit l)
+        val zero = node s (#zero l)
         fun law (r, th) = by_law (r, th, raw)
-        (* h joined to the result of merging the rest, after the step *)
-        fun below step h (rest, rest') =
-          let val tail as (m, _) = combine s lattice (rest, rest')
-          in
-            proved (node s (#join lattice (h, m)), fn () =>
-              trans (rewr step raw)
-                (cong2 (#cong lattice) (refl (term_of h)) (proof_of tail)))
-          end
       in
-        if same x unit then law (y, #unit_left lattice)
-        else if same y unit then law (x, #unit_right lattice)
-        else if same x zero then law (zero, #zero_left lattice)
-        else if same y zero then law (zero, #zero_right lattice)
+        if same x unit then law (y, #unit_left l)
+        else if same y unit then law (x, #unit_right l)
+        else if same x zero then law (zero, #zero_left l)
+        else if same y zero then law (zero, #zero_right l)
         else
           let
-            val (hx, tx) = #split lattice x
-            val (hy, ty) = #split lattice y
+            val (hx, tx) = #split l x
+            val (hy, ty) = #split l y
+            (* the list q, extended by the operands of t *)
+            fun extend ((q, q_proof : unit -> thm), NONE) = (q, q_proof)
+              | extend ((q, q_proof), SOME t) =
+                  let val r = combine s lattice (q, t)
+                  in
+                    (#1 r, fn () =>
+                      trans
+                        (cong2 (#cong l) (q_proof ()) (refl (term_of t)))
+                        (proof_of r))
+                  end
+            (* the first operands give m: gather them, then add the rest *)
+            fun joined (m : normal) =
+              let
+                val rearrange =
+                  case (tx, ty) of
+                    (NONE, NONE) => NONE
+                  | (SOME _, NONE) =>
+                      SOME (fn () => rewr (#gather_left l) raw)
+                  | (NONE, SOME t) =>
+                      SOME (fn () =>
+                        mp reglan_equiv_sym
+                          (rewr (#assoc l)
+                             (mk (mk (term_of hx, term_of hy), term_of t))))
+                  | (SOME _, SOME _) => SOME (fn () => rewr (#gather l) raw)
+                val (r, r_proof) =
+                  extend (extend ((#1 m, fn () => proof_of m), tx), ty)
+              in
+                case rearrange of
+                  NONE => proved (r, r_proof)
+                | SOME step =>
+                    proved (r, fn () => trans (step ()) (r_proof ()))
+              end
+            (* h joined to the result of merging the rest, after the step *)
+            fun below step h (rest, rest') =
+              let val tail as (m, _) = combine s lattice (rest, rest')
+              in
+                proved (node s (#join_shape l (h, m)), fn () =>
+                  trans (rewr step raw)
+                    (cong2 (#cong l) (refl (term_of h)) (proof_of tail)))
+              end
+            val first =
+              if same hx hy then
+                SOME (by_law (hx, #idem l, mk (term_of hx, term_of hx)))
+              else #join l s (hx, hy)
           in
-            case Int.compare (id_of hx, id_of hy) of
-              LESS =>
-                (case tx of
-                   NONE => unchanged (node s (#join lattice (x, y)))
-                 | SOME tx => below (#assoc lattice) hx (tx, y))
-            | GREATER =>
-                (case ty of
-                   NONE => law (node s (#join lattice (y, x)), #comm lattice)
-                 | SOME ty => below (#left_comm lattice) hy (x, ty))
-            | EQUAL =>
-                (case (tx, ty) of
-                   (NONE, NONE) => law (x, #idem lattice)
-                 | (NONE, SOME _) => law (y, #absorb_left lattice)
-                 | (SOME _, NONE) => law (x, #absorb_right lattice)
-                 | (SOME tx, SOME ty) => below (#merge lattice) hx (tx, ty))
+            case first of
+              SOME m => joined m
+            | NONE =>
+                if compare_normal (hx, hy) = LESS then
+                  case tx of
+                    NONE => unchanged (node s (#join_shape l (x, y)))
+                  | SOME tx => below (#assoc l) hx (tx, y)
+                else
+                  case ty of
+                    NONE =>
+                      law (node s (#join_shape l (y, x)), #comm l)
+                  | SOME ty => below (#left_comm l) hy (x, ty)
           end
       end)
+
+  fun split_union r =
+    case shape_of r of Union (h, t) => (h, SOME t) | _ => (r, NONE)
+
+  fun union_like (tag, split, join) =
+    Semilattice
+      {tag = tag, operator = union_tm, join_shape = Union, split = split,
+       join = join, unit = Empty, zero = Universal,
+       cong = reglan_union_equiv, assoc = reglan_equiv_union_assoc,
+       comm = reglan_equiv_union_comm,
+       left_comm = reglan_equiv_union_left_comm,
+       idem = reglan_equiv_union_idem,
+       gather = reglan_equiv_union_gather,
+       gather_left = reglan_equiv_union_gather_left,
+       unit_left = reglan_equiv_union_none_left,
+       unit_right = reglan_equiv_union_none_right,
+       zero_left = reglan_equiv_union_universal_left,
+       zero_right = reglan_equiv_union_universal_right}
+
+  (* Two intervals that overlap or touch are one. *)
+  fun join_ranges s (x, y) : normal option =
+    case (shape_of x, shape_of y) of
+      (Range (a, b), Range (c, d)) =>
+        if c > b + 1 orelse a > d + 1 then NONE
+        else
+          let
+            val (lo, hi) = (Int.min (a, c), Int.max (b, d))
+            val m = range s (lo, hi)
+            (* the full set is written reglan_allchar *)
+            fun as_range r (a, b) =
+              if a = 0 andalso b = max_code then
+                mp reglan_equiv_sym reglan_equiv_range_full
+              else refl (term_of r)
+            fun leq (i, j) = numSyntax.mk_leq (code_tm i, code_tm j)
+            fun successor i =
+              numSyntax.mk_plus (code_tm i, numSyntax.term_of_int 1)
+          in
+            SOME (proved (#1 m, fn () =>
+              trans
+                (cong2 reglan_union_equiv (as_range x (a, b))
+                   (as_range y (c, d)))
+                (trans
+                   (mp reglan_equiv_union_ranges
+                      (ground_prove
+                         (list_mk_conj
+                            [numSyntax.mk_leq (code_tm c, successor b),
+                             numSyntax.mk_leq (code_tm a, successor d),
+                             leq (a, b), leq (c, d),
+                             leq (b, max_code), leq (d, max_code),
+                             mk_eq (code_tm lo,
+                                    numSyntax.mk_min (code_tm a, code_tm c)),
+                             mk_eq (code_tm hi,
+                                    numSyntax.mk_max (code_tm b,
+                                                      code_tm d))])))
+                   (proof_of m))))
+          end
+    | _ => NONE
+
+  val chars_lattice = union_like (3, split_union, join_ranges)
+
+  (* Of two loops of one expression from zero, followed by the same, the
+     longer one absorbs the shorter one. *)
+  fun join_loops (x, y) : normal option =
+    case (bounded_loop x, bounded_loop y) of
+      (SOME (body, i, t), SOME (body', k, t')) =>
+        if same body body' andalso
+           (case (t, t') of
+              (NONE, NONE) => true
+            | (SOME t, SOME t') => same t t'
+            | _ => false)
+        then
+          let
+            fun absorb (shorter, longer) (i, k) () =
+              let
+                val laws =
+                  mp reglan_equiv_union_loop
+                    (ground_prove
+                       (numSyntax.mk_leq
+                          (numSyntax.mk_numeral i, numSyntax.mk_numeral k)))
+                val law =
+                  if Option.isSome t then SPEC_ALL (CONJUNCT2 laws)
+                  else CONJUNCT1 laws
+              in
+                rewr law
+                  (list_mk_comb (union_tm, [term_of shorter, term_of longer]))
+              end
+          in
+            SOME
+              (if Arbnum.<= (i, k) then proved (y, absorb (x, y) (i, k))
+               else
+                 proved (x, fn () =>
+                   trans
+                     (rewr reglan_equiv_union_comm
+                        (list_mk_comb (union_tm, [term_of x, term_of y])))
+                     (absorb (y, x) (k, i) ())))
+          end
+        else NONE
+    | _ => NONE
+
+  (* The ranges of a union are one operand of it, a character set. *)
+  val union_lattice =
+    union_like
+      (0,
+       fn r =>
+         if Option.isSome (chars_of r) then (r, NONE) else split_union r,
+       fn s => fn (x, y) =>
+         if Option.isSome (chars_of x) andalso Option.isSome (chars_of y) then
+           SOME (combine s chars_lattice (x, y))
+         else join_loops (x, y))
+
+  val inter_lattice =
+    Semilattice
+      {tag = 1, operator = inter_tm, join_shape = Inter,
+       split = fn r =>
+         case shape_of r of Inter (h, t) => (h, SOME t) | _ => (r, NONE),
+       join = fn _ => fn _ => NONE, unit = Universal, zero = Empty,
+       cong = reglan_inter_equiv, assoc = reglan_equiv_inter_assoc,
+       comm = reglan_equiv_inter_comm,
+       left_comm = reglan_equiv_inter_left_comm,
+       idem = reglan_equiv_inter_idem,
+       gather = reglan_equiv_inter_gather,
+       gather_left = reglan_equiv_inter_gather_left,
+       unit_left = reglan_equiv_inter_universal_left,
+       unit_right = reglan_equiv_inter_universal_right,
+       zero_left = reglan_equiv_inter_none_left,
+       zero_right = reglan_equiv_inter_none_right}
 
   fun union s = combine s union_lattice
   fun inter s = combine s inter_lattice
@@ -384,11 +640,14 @@ struct
                      (proof_of outer)))
             end
         | (Union (h, t), _) =>
-            let val split = union_of s (concat s (h, y), concat s (t, y))
-            in
-              proved (#1 split, fn () =>
-                trans (rewr reglan_equiv_concat_union raw) (proof_of split))
-            end
+            if Option.isSome (chars_of x) then
+              unchanged (node s (Concat (x, y)))
+            else
+              let val split = union_of s (concat s (h, y), concat s (t, y))
+              in
+                proved (#1 split, fn () =>
+                  trans (rewr reglan_equiv_concat_union raw) (proof_of split))
+              end
         | _ => unchanged (node s (Concat (x, y)))
       end)
 
@@ -435,6 +694,12 @@ struct
             [ground_prove (numSyntax.mk_less (n_tm, i_tm))])
       else if is_number Arbnum.zero n then
         law (node s Nil, reglan_equiv_loop_zero)
+      else if (case shape_of x of Star _ => true | _ => false) then
+        proved (x, fn () =>
+          apply reglan_equiv_loop_star raw
+            [ground_prove
+               (numSyntax.mk_less (numSyntax.term_of_int 0, n_tm)),
+             ground_prove (numSyntax.mk_leq (i_tm, n_tm))])
       else if nullable x andalso not (is_number Arbnum.zero i) then
         let val lower = loop s (x, Arbnum.zero, n)
         in
@@ -448,23 +713,6 @@ struct
       else if is_number Arbnum.one i andalso is_number Arbnum.one n then
         law (x, reglan_equiv_loop_once)
       else unchanged (node s (Loop (x, i, n)))
-    end
-
-  fun range s (a, b) : normal =
-    let
-      val raw = mk_range_tm (a, b)
-      fun bound c = numSyntax.mk_leq (code_tm c, max_code_tm)
-    in
-      if b < a then
-        proved (node s Empty, fn () =>
-          mp reglan_equiv_range_reversed
-            (ground_prove
-               (list_mk_conj
-                  [numSyntax.mk_less (code_tm b, code_tm a), bound a,
-                   bound b])))
-      else if a = 0 andalso b = max_code then
-        by_law (node s (Range (a, b)), reglan_equiv_range_full, raw)
-      else unchanged (node s (Range (a, b)))
     end
 
   (* -------------------------------------------------------------------- *)
@@ -611,6 +859,8 @@ struct
 
   val valid_char = numSyntax.mk_leq (char_var, max_code_tm)
 
+  fun char_set intervals = list_mk_disj (List.map char_in intervals)
+
   (* The derivative of x by a character c <= max_code that lies in the sets
      for which member holds.  The proof has those facts about c among its
      hypotheses. *)
@@ -638,90 +888,106 @@ struct
           after (build (#1 p, #1 q))
             (fn () => apply lemma raw [proof_of p, proof_of q])
         end
-    in
-      case shape_of x of
-        Empty => law (x, reglan_deriv_none)
-      | Universal =>
-          proved (x, fn () => apply reglan_deriv_universal raw
-                                [ASSUME valid_char])
-      | Nil => law (node s Empty, reglan_deriv_to_re_nil)
-      | Range (a, b) =>
-          let
-            val full = a = 0 andalso b = max_code
-            val inside = member (a, b)
-            fun bound c =
-              ground_prove (numSyntax.mk_leq (code_tm c, max_code_tm))
-          in
-            proved (node s (if inside then Nil else Empty), fn () =>
-              if full andalso inside then
-                apply reglan_deriv_allchar raw [ASSUME valid_char]
-              else if inside then
-                apply reglan_deriv_range_in raw
-                  [bound a, bound b, ASSUME valid_char,
-                   ASSUME (char_in (a, b))]
-              else
-                apply reglan_deriv_range_out raw
-                  [bound a, bound b, ASSUME (mk_neg (char_in (a, b)))])
-          end
-      | Concat (h, t) =>
-          let
-            val dh = d h
-            val left = concat s (#1 dh, t)
-          in
-            if nullable h then
-              let
-                val dt = d t
-                val sum = union s (#1 left, #1 dt)
-              in
-                after sum (fn () =>
-                  trans
-                    (apply reglan_deriv_concat_nullable raw
-                       [EQT_ELIM (nullable_thm h), proof_of dh, proof_of dt])
-                    (cong2 reglan_union_equiv (proof_of left)
-                       (refl (term_of (#1 dt)))))
-              end
+      (* |- the derivative of the union of the intervals is the empty word
+         if c is in one of them, else nothing *)
+      fun of_intervals ((a, b), []) =
+            apply reglan_deriv_range
+              (list_mk_comb (deriv_tm, [char_var, mk_range_tm (a, b)]))
+              [ground_prove (numSyntax.mk_leq (code_tm a, max_code_tm)),
+               ground_prove (numSyntax.mk_leq (code_tm b, max_code_tm))]
+        | of_intervals (interval, next :: rest) =
+            mp reglan_deriv_chars
+              (CONJ (of_intervals (interval, []))
+                 (of_intervals (next, rest)))
+      fun of_chars intervals =
+        let
+          val whole = (hd intervals, tl intervals)
+          val inside = member intervals
+          val condition = char_set intervals
+        in
+          proved (node s (if inside then Nil else Empty), fn () =>
+            (* every character is in the full set *)
+            if intervals = [(0, max_code)] then
+              apply reglan_deriv_allchar raw [ASSUME valid_char]
+            else if inside then
+              mp reglan_equiv_chosen
+                (CONJ (of_intervals whole) (ASSUME condition))
             else
-              after left (fn () =>
-                apply reglan_deriv_concat_strict raw
-                  [EQF_ELIM (nullable_thm h), proof_of dh])
-          end
-      | Union (y, z) => both (union s) reglan_deriv_union (y, z)
-      | Inter (y, z) => both (inter s) reglan_deriv_inter (y, z)
-      | Comp y =>
-          let val p = d y
-          in
-            after (comp s (#1 p)) (fn () =>
-              apply reglan_deriv_comp raw [ASSUME valid_char, proof_of p])
-          end
-      | Star y =>
-          let val p = d y
-          in
-            after (concat s (#1 p, x))
-              (fn () => apply reglan_deriv_star raw [proof_of p])
-          end
-      | Loop (y, i, n) =>
-          let
-            val m = Arbnum.less1 n
-            val k =
-              if is_number Arbnum.zero i then i else Arbnum.less1 i
-            val p = d y
-            val rest = loop s (y, k, m)
-            val whole = concat s (#1 p, #1 rest)
-            val num = numSyntax.mk_numeral
-          in
-            after whole (fn () =>
-              trans
-                (apply reglan_deriv_loop raw
-                   [ground_prove
-                      (mk_eq (num n, numSyntax.mk_suc (num m))),
-                    ground_prove
-                      (mk_eq
-                         (numSyntax.mk_minus (num i, numSyntax.term_of_int 1),
-                          num k)),
-                    proof_of p])
-                (cong2 reglan_concat_equiv (refl (term_of (#1 p)))
-                   (proof_of rest)))
-          end
+              mp reglan_equiv_rejected
+                (CONJ (of_intervals whole) (ASSUME (mk_neg condition))))
+        end
+      fun of_shape () =
+        case shape_of x of
+          Empty => law (x, reglan_deriv_none)
+        | Universal =>
+            proved (x, fn () => apply reglan_deriv_universal raw
+                                  [ASSUME valid_char])
+        | Nil => law (node s Empty, reglan_deriv_to_re_nil)
+        | Range interval => of_chars [interval]
+        | Concat (h, t) =>
+            let
+              val dh = d h
+              val left = concat s (#1 dh, t)
+            in
+              if nullable h then
+                let
+                  val dt = d t
+                  val sum = union s (#1 left, #1 dt)
+                in
+                  after sum (fn () =>
+                    trans
+                      (apply reglan_deriv_concat_nullable raw
+                         [EQT_ELIM (nullable_thm h), proof_of dh, proof_of dt])
+                      (cong2 reglan_union_equiv (proof_of left)
+                         (refl (term_of (#1 dt)))))
+                end
+              else
+                after left (fn () =>
+                  apply reglan_deriv_concat_strict raw
+                    [EQF_ELIM (nullable_thm h), proof_of dh])
+            end
+        | Union (y, z) => both (union s) reglan_deriv_union (y, z)
+        | Inter (y, z) => both (inter s) reglan_deriv_inter (y, z)
+        | Comp y =>
+            let val p = d y
+            in
+              after (comp s (#1 p)) (fn () =>
+                apply reglan_deriv_comp raw [ASSUME valid_char, proof_of p])
+            end
+        | Star y =>
+            let val p = d y
+            in
+              after (concat s (#1 p, x))
+                (fn () => apply reglan_deriv_star raw [proof_of p])
+            end
+        | Loop (y, i, n) =>
+            let
+              val m = Arbnum.less1 n
+              val k =
+                if is_number Arbnum.zero i then i else Arbnum.less1 i
+              val p = d y
+              val rest = loop s (y, k, m)
+              val whole = concat s (#1 p, #1 rest)
+              val num = numSyntax.mk_numeral
+            in
+              after whole (fn () =>
+                trans
+                  (apply reglan_deriv_loop raw
+                     [ground_prove
+                        (mk_eq (num n, numSyntax.mk_suc (num m))),
+                      ground_prove
+                        (mk_eq
+                           (numSyntax.mk_minus
+                              (num i, numSyntax.term_of_int 1),
+                            num k)),
+                      proof_of p])
+                  (cong2 reglan_concat_equiv (refl (term_of (#1 p)))
+                     (proof_of rest)))
+            end
+    in
+      case chars_of x of
+        SOME intervals => of_chars intervals
+      | NONE => of_shape ()
     end
 
   (* -------------------------------------------------------------------- *)
@@ -729,25 +995,25 @@ struct
   (* -------------------------------------------------------------------- *)
 
   type char_class =
-    {member : interval -> bool,
+    {member : interval list -> bool,
      intervals : interval list}        (* sorted *)
 
   (* The coarsest partition of 0..max_code by which of the sets in ranges
      contain a code point. *)
-  fun partition (ranges : interval list) : char_class list =
+  fun partition (ranges : interval list list) : char_class list =
     let
       val starts =
         Lib.sort (Lib.curry (op <=))
           (Lib.mk_set
              (0 :: List.concat
                      (List.map (fn (a, b) =>
-                        if b < max_code then [a, b + 1] else [a]) ranges)))
+                        if b < max_code then [a, b + 1] else [a])
+                        (List.concat ranges))))
       fun elementary (lo :: (rest as next :: _)) =
             (lo, next - 1) :: elementary rest
         | elementary [lo] = [(lo, max_code)]
         | elementary [] = []
-      fun membership (lo, _) =
-        List.map (fn (a, b) => a <= lo andalso lo <= b) ranges
+      fun membership (lo, _) = List.map (List.exists (covers lo)) ranges
       val compare_membership = Lib.list_compare Lib.bool_compare
       val classes =
         List.foldr (fn (interval, classes) =>
@@ -760,7 +1026,7 @@ struct
       fun class (bits, intervals) =
         let val table = ListPair.zip (ranges, bits)
         in
-          {member = fn r => Lib.assoc r table, intervals = intervals}
+          {member = fn set => Lib.assoc set table, intervals = intervals}
         end
     in
       List.map class (Redblackmap.listItems classes)
@@ -912,13 +1178,6 @@ struct
 
   fun name_of s r = lhs (concl (naming s r))
 
-  (* th, weakened to the disjunction of t and the terms of rest, one of which
-     it proves *)
-  fun one_of (_, []) th = th
-    | one_of (t, u :: rest) th =
-        if aconv t (concl th) then DISJ1 th (list_mk_disj (u :: rest))
-        else DISJ2 t (one_of (u, rest) th)
-
   (* |- the pair (x, y) is trivial or in the relation, by name *)
   fun successor_related s relation (x, y) =
     let
@@ -984,23 +1243,48 @@ struct
                    (ground_prove
                       (numSyntax.mk_leq (code_tm hi, max_code_tm))))
                 (ASSUME inside))
-          fun membership (a, b) =
-            fact (1, [a, b]) (fn () =>
-              if member (a, b) then
-                mp
-                  (mp reglan_char_in_within
-                     (ground_prove
-                        (mk_conj (numSyntax.mk_leq (code_tm a, code_tm lo),
-                                  numSyntax.mk_leq (code_tm hi, code_tm b)))))
-                  (ASSUME inside)
-              else
-                mp
-                  (mp reglan_char_in_outside
-                     (ground_prove
-                        (mk_disj (numSyntax.mk_less (code_tm hi, code_tm a),
-                                  numSyntax.mk_less (code_tm b,
-                                                     code_tm lo)))))
-                  (ASSUME inside))
+          (* |- c is in the set, or |- it is not *)
+          fun membership set =
+            fact (1, List.concat (List.map (fn (a, b) => [a, b]) set))
+              (fn () =>
+                 if member set then
+                   let
+                     val (a, b) = valOf (List.find (covers lo) set)
+                     val within =
+                       mp
+                         (mp reglan_char_in_within
+                            (ground_prove
+                               (mk_conj
+                                  (numSyntax.mk_leq (code_tm a, code_tm lo),
+                                   numSyntax.mk_leq (code_tm hi,
+                                                     code_tm b)))))
+                         (ASSUME inside)
+                   in
+                     one_of (char_in (hd set), List.map char_in (tl set))
+                       within
+                   end
+                 else
+                   let
+                     fun outside (a, b) =
+                       mp
+                         (mp reglan_char_in_outside
+                            (ground_prove
+                               (mk_disj
+                                  (numSyntax.mk_less (code_tm hi, code_tm a),
+                                   numSyntax.mk_less (code_tm b,
+                                                      code_tm lo)))))
+                         (ASSUME inside)
+                     fun none_of (interval, []) = outside interval
+                       | none_of (interval, next :: rest) =
+                           EQ_MP
+                             (SYM (CONJUNCT2
+                                (SPECL [char_in interval,
+                                        char_set (next :: rest)]
+                                   boolTheory.DE_MORGAN_THM)))
+                             (CONJ (outside interval) (none_of (next, rest)))
+                   in
+                     none_of (hd set, tl set)
+                   end)
         in
           List.foldl (fn (r, th) => PROVE_HYP (membership r) th)
             (PROVE_HYP valid th) ranges
@@ -1256,7 +1540,7 @@ struct
       (* |- the derivative of x by the character code is d *)
       fun concrete x code =
         let
-          fun member (a, b) = a <= code andalso code <= b
+          val member = List.exists (covers code)
           val d = deriv s member x
           val instance =
             INST [char_var |-> code_tm code] (proof_of d)
