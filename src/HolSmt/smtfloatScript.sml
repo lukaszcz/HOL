@@ -4278,6 +4278,147 @@ Proof
 QED
 
 (* -------------------------------------------------------------------------
+   fp.min and fp.max on fields.  The sign of the zero that each returns for
+   zeros of opposite sign is fixed per format but unspecified.
+   ------------------------------------------------------------------------- *)
+
+Definition smtfp_min_zero_sign_def[nocompute]:
+  smtfp_min_zero_sign (index : ('t # 'w) itself) =
+    (float_min_zero_choice index : ('t,'w) float).Sign
+End
+
+Theorem float_min_zero_choice_fields[local]:
+  float_min_zero_choice (:'t # 'w) : ('t,'w) float =
+  <|Sign := smtfp_min_zero_sign (:'t # 'w);
+    Exponent := 0w; Significand := 0w|>
+Proof
+  STRIP_ASSUME_TAC (Q.SPEC `(:'t # 'w)` float_min_zero_choice_spec) >>
+  fs [smtfp_min_zero_sign_def, binary_ieeeTheory.float_plus_zero_def,
+      binary_ieeeTheory.float_minus_zero_def,
+      binary_ieeeTheory.float_component_equality]
+QED
+
+Definition smtfp_max_zero_sign_def[nocompute]:
+  smtfp_max_zero_sign (index : ('t # 'w) itself) =
+    (float_max_zero_choice index : ('t,'w) float).Sign
+End
+
+Theorem float_max_zero_choice_fields[local]:
+  float_max_zero_choice (:'t # 'w) : ('t,'w) float =
+  <|Sign := smtfp_max_zero_sign (:'t # 'w);
+    Exponent := 0w; Significand := 0w|>
+Proof
+  STRIP_ASSUME_TAC (Q.SPEC `(:'t # 'w)` float_max_zero_choice_spec) >>
+  fs [smtfp_max_zero_sign_def, binary_ieeeTheory.float_plus_zero_def,
+      binary_ieeeTheory.float_minus_zero_def,
+      binary_ieeeTheory.float_component_equality]
+QED
+
+Theorem smtfp_min_bits:
+  smtfp_min (smtfp_bits sx ex fx : ('t,'w) smtfp) (smtfp_bits sy ey fy) =
+  smtfp_bits
+    (if smtfp_nan_pattern ex fx then sy
+     else if smtfp_nan_pattern ey fy then sx
+     else if ex = 0w /\ fx = 0w /\ ey = 0w /\ fy = 0w /\ sx <> sy then
+       smtfp_min_zero_sign (:'t # 'w)
+     else if smtfp_word_lt sx ex fx sy ey fy then sx else sy)
+    (if smtfp_nan_pattern ex fx then ey
+     else if smtfp_nan_pattern ey fy then ex
+     else if ex = 0w /\ fx = 0w /\ ey = 0w /\ fy = 0w /\ sx <> sy then
+       0w
+     else if smtfp_word_lt sx ex fx sy ey fy then ex else ey)
+    (if smtfp_nan_pattern ex fx then fy
+     else if smtfp_nan_pattern ey fy then fx
+     else if ex = 0w /\ fx = 0w /\ ey = 0w /\ fy = 0w /\ sx <> sy then
+       0w
+     else if smtfp_word_lt sx ex fx sy ey fy then fx else fy)
+Proof
+  Cases_on `smtfp_nan_pattern ex fx`
+  >- simp [smtfp_min_max_nan_left, smtfp_is_nan_bits] >>
+  Cases_on `smtfp_nan_pattern ey fy`
+  >- simp [smtfp_min_max_nan_right, smtfp_is_nan_bits] >>
+  `!s e (f : 't word). ~smtfp_nan_pattern e (f : 't word) ==>
+      smtfp_rep (smtfp_bits s e f : ('t,'w) smtfp) =
+      <|Sign := s; Exponent := (e : 'w word); Significand := f|>`
+     by simp [canon_def] >>
+  `float_less_than <|Sign := sx; Exponent := ex; Significand := fx|>
+      (<|Sign := sy; Exponent := ey; Significand := fy|> : ('t,'w) float) <=>
+    smtfp_word_lt sx ex fx sy ey fy`
+     by simp [GSYM smtfp_lt_bits, smtfp_lt_def, canon_def] >>
+  `float_min <|Sign := sx; Exponent := ex; Significand := fx|>
+     (<|Sign := sy; Exponent := ey; Significand := fy|> : ('t,'w) float) =
+    if ex = 0w /\ fx = 0w /\ ey = 0w /\ fy = 0w /\ sx <> sy then
+      <|Sign := smtfp_min_zero_sign (:'t # 'w);
+        Exponent := 0w; Significand := 0w|>
+    else if smtfp_word_lt sx ex fx sy ey fy then
+      <|Sign := sx; Exponent := ex; Significand := fx|>
+    else <|Sign := sy; Exponent := ey; Significand := fy|>`
+     by simp [float_min_def, binary_ieeeTheory.float_is_zero,
+              float_min_zero_choice_fields, CONJ_ASSOC] >>
+  simp [smtfp_min_def] >>
+  rpt IF_CASES_TAC >>
+  fs [smtfp_bits_def, canon_def, float_bits_is_nan, smtfp_nan_pattern_def]
+QED
+
+Theorem smtfp_max_bits:
+  smtfp_max (smtfp_bits sx ex fx : ('t,'w) smtfp) (smtfp_bits sy ey fy) =
+  smtfp_bits
+    (if smtfp_nan_pattern ex fx then sy
+     else if smtfp_nan_pattern ey fy then sx
+     else if ex = 0w /\ fx = 0w /\ ey = 0w /\ fy = 0w /\ sx <> sy then
+       smtfp_max_zero_sign (:'t # 'w)
+     else if smtfp_word_gt sx ex fx sy ey fy then sx else sy)
+    (if smtfp_nan_pattern ex fx then ey
+     else if smtfp_nan_pattern ey fy then ex
+     else if ex = 0w /\ fx = 0w /\ ey = 0w /\ fy = 0w /\ sx <> sy then
+       0w
+     else if smtfp_word_gt sx ex fx sy ey fy then ex else ey)
+    (if smtfp_nan_pattern ex fx then fy
+     else if smtfp_nan_pattern ey fy then fx
+     else if ex = 0w /\ fx = 0w /\ ey = 0w /\ fy = 0w /\ sx <> sy then
+       0w
+     else if smtfp_word_gt sx ex fx sy ey fy then fx else fy)
+Proof
+  Cases_on `smtfp_nan_pattern ex fx`
+  >- simp [smtfp_min_max_nan_left, smtfp_is_nan_bits] >>
+  Cases_on `smtfp_nan_pattern ey fy`
+  >- simp [smtfp_min_max_nan_right, smtfp_is_nan_bits] >>
+  `!s e (f : 't word). ~smtfp_nan_pattern e (f : 't word) ==>
+      smtfp_rep (smtfp_bits s e f : ('t,'w) smtfp) =
+      <|Sign := s; Exponent := (e : 'w word); Significand := f|>`
+     by simp [canon_def] >>
+  `float_greater_than <|Sign := sx; Exponent := ex; Significand := fx|>
+      (<|Sign := sy; Exponent := ey; Significand := fy|> : ('t,'w) float) <=>
+    smtfp_word_gt sx ex fx sy ey fy`
+     by simp [GSYM smtfp_gt_bits, smtfp_gt_def, canon_def] >>
+  `float_max <|Sign := sx; Exponent := ex; Significand := fx|>
+     (<|Sign := sy; Exponent := ey; Significand := fy|> : ('t,'w) float) =
+    if ex = 0w /\ fx = 0w /\ ey = 0w /\ fy = 0w /\ sx <> sy then
+      <|Sign := smtfp_max_zero_sign (:'t # 'w);
+        Exponent := 0w; Significand := 0w|>
+    else if smtfp_word_gt sx ex fx sy ey fy then
+      <|Sign := sx; Exponent := ex; Significand := fx|>
+    else <|Sign := sy; Exponent := ey; Significand := fy|>`
+     by simp [float_max_def, binary_ieeeTheory.float_is_zero,
+              float_max_zero_choice_fields, CONJ_ASSOC] >>
+  simp [smtfp_max_def] >>
+  rpt IF_CASES_TAC >>
+  fs [smtfp_bits_def, canon_def, float_bits_is_nan, smtfp_nan_pattern_def]
+QED
+
+Theorem smtfp_min_idem:
+  smtfp_min x x = x
+Proof
+  simp [smtfp_min_def, float_min_def]
+QED
+
+Theorem smtfp_max_idem:
+  smtfp_max x x = x
+Proof
+  simp [smtfp_max_def, float_max_def]
+QED
+
+(* -------------------------------------------------------------------------
    Tier-3 add/sub reference circuit
 
    This is an independently computed integer datapath.  A finite operand is
