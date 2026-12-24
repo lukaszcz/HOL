@@ -100,8 +100,9 @@ sig
      unknown is assigned only a value whose type unifies with its own,
      on the same terms. *)
   val unify : state -> var list * term * term -> bool
-  (* Whether [unify] could succeed on the two terms: false only where
-     their rigid structure differs, so a true can still fail. *)
+  (* Whether [unify] could succeed on the two terms, as they are or once
+     their unknowns have values: false only where their rigid structure
+     differs, so a true can still fail. *)
   val mightUnify : term * term -> bool
   val mightUnifyMeasured : (unit -> unit) -> term * term -> bool
   val unifyMeasuredWith :

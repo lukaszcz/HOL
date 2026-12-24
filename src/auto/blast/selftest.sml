@@ -5979,39 +5979,98 @@ val _ =
              ([], proposition)))
     shared_metavariable_splits
 
-(* A goal's split is retried with a follower leading when that follower
-   decides the shared unknown at once: below, [?x IN A] closes against
-   [z IN A], and [z = c ==> c IN A] then substitutes [z].  The leader
-   [?x = c ==> c IN A] decides nothing that the follower can use.
-   Isabelle's blast proves neither this goal nor the one above it. *)
-val _ =
-  test
-    ("blast retries a goal's split with a follower that decides at once",
-     fn () =>
-       blast_solves (tableauLib.BLAST_DEPTH_TAC 2 [])
-         ([], “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ x IN A”))
+(* A split is retried with a follower leading when a value of the shared
+   unknown could have served the leader better than the unknown open.  In
+   most goals below, [?x = c] in the leader [?x = c ==> c IN A] needs the
+   value [z] to be substituted, and a follower that reaches [?x IN A], by
+   whatever rules, gives it.  In "a substitution", the leader's branch
+   substitutes [z] for [c] with the unknown open, which then can no longer
+   be given the value [c] that its sibling needs.  Isabelle's blast,
+   retrying no split, proves none of these goals. *)
+fun solves_soon tactic goal =
+  autoTestTimeout.apply (Time.fromSeconds 10)
+    (fn () => blast_solves tactic goal) ()
+  handle autoTestTimeout.TIMEOUT _ => false
 
-(* The follower decides at once through its own introductions: below,
-   [x IN A /\ x IN A] closes against [z IN A], and [~(x = c) ==> x = d]
-   by reflexivity.  Isabelle's blast proves neither goal. *)
 val _ =
   List.app
-    (fn (name, goal) =>
+    (fn (name, depth, goal) =>
        test
-         ("blast retries a goal's split with a follower that decides \
-          \at once " ^ name,
-          fn () => blast_solves (tableauLib.BLAST_DEPTH_TAC 2 []) ([], goal)))
-    [("beneath a conjunction",
+         ("blast retries a split whose leader a value serves: " ^ name,
+          fn () =>
+            solves_soon (tableauLib.BLAST_DEPTH_TAC depth []) ([], goal)))
+    [("a literal follower", 2,
+      “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ x IN A”),
+     ("a conjunction", 2,
       “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ x IN A /\ x IN A”),
-     ("beneath an implication",
-      “(d:'a) IN A ==> ?x. (x = c ==> c IN A) /\ (~(x = c) ==> x = d)”)]
+     ("an implication", 2,
+      “(d:'a) IN A ==> ?x. (x = c ==> c IN A) /\ (~(x = c) ==> x = d)”),
+     ("a disjunction", 3,
+      “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ (x IN A \/ x IN B)”),
+     ("a double negation", 3,
+      “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ ~~(x IN A)”),
+     ("an equivalence", 3,
+      “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ (x IN A <=> T)”),
+     ("a quantifier", 3,
+      “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ !y:'b. x IN A”),
+     ("an instantiation", 4,
+      “(z:'a) IN A ==>
+       ?x. (x = c ==> c IN A) /\ ?y. y IN A /\ x = y”),
+     ("an unknown inside an equation", 2,
+      “(c:'a) IN A ==> ?x. (c = f x ==> f x IN A) /\ x = z”),
+     ("a substitution", 3,
+      “(!y:'a. ((f c:'b) = f y <=> c = z) <=> y IN A ==> R y c) ==>
+       c IN A ==> z IN A ==>
+       ?x. (c = x ==> x IN A) /\ (R x x <=> z = x)”)]
 
-(* A goal's split whose follower needs a search of its own to close is
-   not retried with it leading: each existential instance below splits
-   [sp ?n /\ sp (?n + 1)], and retrying the split with [sp (?n + 1)]
-   leading searched that hopeless subgoal again under every split nested
-   in it.  Isabelle's blast fails the goal at depth 16 in 0.6 s.  The
-   bytecode interpreter is some thirty times slower on this search. *)
+(* The step that needs the value can be hidden: a cited rule or a
+   definition opens [split_guard c ?x] to the equation, and a rule gives
+   the leader a [P ?x], which closes against [?x IN P] only once [?x] has a
+   value. *)
+val split_guard_def =
+  Definition.new_definition
+    ("split_guard_def",
+     “split_guard r (c:'a) x <=> (x = c ==> r c)”)
+val split_app_def =
+  Definition.new_definition
+    ("split_app_def", “split_app (p:'a -> bool) x <=> p x”)
+
+val _ =
+  let
+    fun halves definition =
+      Thm.EQ_IMP_RULE (Drule.SPEC_ALL definition)
+    val guard = Drule.GEN_ALL (#2 (halves split_guard_def))
+    val app = Drule.GEN_ALL (#1 (halves split_app_def))
+    val goal_split = “r (d:'a) ==> ?x. split_guard r c x /\ x = d”
+    val elimination_split =
+      “r (d:'a) ==>
+       (!x. split_guard r c x ==> x = d ==> q x) ==> q d”
+  in
+    List.app
+      (fn (name, depth, rules, goal) =>
+         test
+           ("blast retries a split whose leader needs a value in " ^ name,
+            fn () =>
+              solves_soon (tableauLib.BLAST_DEPTH_TAC depth rules)
+                ([], goal) andalso
+              solves_soon (tableauLib.BLAST_TAC rules) ([], goal)))
+      [("an unsafe rule's premise", 3, [clasetLib.Intro guard], goal_split),
+       ("a safe rule's premise", 3, [clasetLib.SIntro guard], goal_split),
+       ("a definition", 5, [split_guard_def], goal_split),
+       ("an elimination's premise", 3, [clasetLib.Intro guard],
+        elimination_split),
+       ("a closing", 2, [clasetLib.SDest app],
+        “?x:'a. (split_app P x ==> x IN P) /\ z = x”),
+       ("a closing after an elimination", 2, [clasetLib.SDest app],
+        “(!x:'a. (split_app P x ==> x IN P) ==> z = x ==> q x) ==> q z”)]
+  end
+
+(* A split is not retried to search a hopeless follower again under every
+   split nested in it: each existential instance below splits
+   [split_sp ?n /\ split_sp (?n + 1)], and no step of the leader needs a
+   value of [?n].  Isabelle's blast fails the goal at depth 16 in
+   0.6 s.  The bytecode interpreter is some thirty times slower on this
+   search. *)
 val undecided_split_budget_seconds =
   if Systeml.ML_SYSNAME = "mosml" then 120 else 5
 val _ = Theory.new_constant ("split_sp", ``:num -> bool``)
@@ -6019,8 +6078,7 @@ val _ = Theory.new_constant ("split_k", ``:bool``)
 
 val _ =
   test
-    ("blast does not retry a goal's split with a follower that cannot \
-     \decide",
+    ("blast does not retry a split whose leader no value serves",
      fn () =>
        autoTestTimeout.apply
          (Time.fromSeconds (Int.toLarge undecided_split_budget_seconds))
@@ -6031,23 +6089,30 @@ val _ =
          ()
        handle autoTestTimeout.TIMEOUT _ => false)
 
-(* A split is not retried to repeat its first attempt: below, [?x IN B]
-   leading fails with [?x] open and needs no value of it, so [?x = c]
-   leading would only search [c IN B] again, and wherever [?x IN B]
-   closes it gives [?x] the value [c] that [?x = c] would.  Retrying it
-   grew the search by 2.5 a depth (16 s at depth 16); Isabelle's blast
-   fails the goal at depth 16 in 0.015 s. *)
+(* A split is not retried to repeat its first attempt.  In the first goal
+   below, each instance of the assumption splits [?y IN A] from
+   [?y = c ==> c IN B].  [?y IN A] closes against [z IN A]; when [z = c]
+   then fails, it is searched on with [?y] open, which covers the [c IN A]
+   that a retry would search.  [?x IN B /\ ?x = c] splits alike.  Retrying
+   either grew the search by more than 2 a depth, to 55 s for BLAST_TAC;
+   Isabelle's blast fails the goal in 0.2 s.  In the second, a retry with
+   [split_z ?x] leading, which nothing decides, would search it again under
+   every split nested in it. *)
 val _ =
-  test
-    ("blast does not retry a split to repeat its first attempt",
-     fn () =>
-       autoTestTimeout.apply (Time.fromSeconds 5)
-         (fn () =>
-            blast_fails (tableauLib.BLAST_DEPTH_TAC 16 [])
-              ([], “(z:'a) IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
-                    ?x. x IN B /\ x = c”))
-         ()
-       handle autoTestTimeout.TIMEOUT _ => false)
+  List.app
+    (fn (name, goal) =>
+       test
+         ("blast does not retry a split to repeat its first attempt" ^ name,
+          fn () =>
+            autoTestTimeout.apply
+              (Time.fromSeconds (Int.toLarge undecided_split_budget_seconds))
+              (fn () => blast_fails (tableauLib.BLAST_TAC []) ([], goal)) ()
+            handle autoTestTimeout.TIMEOUT _ => false))
+    [("",
+      “(z:'a) IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
+       ?x. x IN B /\ x = c”),
+     (" when nothing decides the unknown",
+      “?x:'a. (x = c ==> r c) /\ split_z x”)]
 
 (* -------------------------------------------------------------------------
  * Pelletier 1--46, 52 and 62.

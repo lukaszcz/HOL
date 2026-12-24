@@ -784,12 +784,17 @@ struct
      neither term holds an unknown: an instantiation has built [S t], and
      whether it states [t IN S] is a question with one answer, which
      assigns nothing.  With an unknown there, as [?x IN S] against
-     [S ?y], they meet only as they stand, as they do where both heads
-     are rigid but differ or both terms are memberships.  Elsewhere the
+     [S ?y], they are [Awaiting] its value and meet only as they stand,
+     as they do, [Positional], where both heads are rigid but differ or
+     both terms are memberships.  Elsewhere the
      membership is [Unfolded].  Either way the two are compared unfolded
      where they fail as they stand.
      [unfold] gives the pair with the membership unfolded. *)
-  datatype meeting = Positional | Crossed | Unfolded
+  datatype meeting = Positional | Awaiting | Crossed | Unfolded
+
+  fun meets_as_it_stands Positional = true
+    | meets_as_it_stands Awaiting = true
+    | meets_as_it_stands _ = false
 
   (* [meet] also gives the set weak normal, and [meetingWithSet] which
      side's set it is, for a caller that reads the set next and has
@@ -808,7 +813,7 @@ struct
            | _ =>
                if free_of_unknowns membership andalso free_of_unknowns other
                then Crossed
-               else Positional
+               else Awaiting
        else if other_membership orelse
                (rigid set_head andalso rigid other_head)
        then Positional
@@ -868,9 +873,10 @@ struct
     | unfold_right _ = raise Fail "blastTerm.unfold: no membership"
 
   (* Whether [unify] could succeed on the two terms, read without
-     assigning anything or reading types: an unassigned variable, or an
-     application of one, could become anything, and so could a
-     membership that meets an application [Unfolded].  Below the root, an
+     assigning anything or reading types, or could once their unknowns
+     have values: an unassigned variable, or an application of one, could
+     become anything, and so could a membership that meets an application
+     [Unfolded] or [Awaiting].  Below the root, an
      assignment made in an earlier argument can also reduce a membership
      whose set has a variable head to anything else, so it might meet an
      atom or an abstraction there too; at the root nothing is assigned
@@ -914,7 +920,7 @@ struct
                     | (Crossed, side) =>
                         (functions (f, g) andalso arguments (t', u') side)
                         orelse might nested (unfold (nt, nu))
-                    | (Unfolded, _) => true)
+                    | _ => true)
              | _ =>
                  same (nt, nu) orelse
                  nested andalso (flexible_set nt orelse flexible_set nu))
@@ -1106,23 +1112,22 @@ struct
                a = b andalso unifysAux (ats, bts)
            | (Abs (_, t'), Abs (_, u')) => unifyAux (t', u')
            | (nt as f $ t', nu as g $ u') =>
-               (case meeting (nt, nu) of
-                    Positional =>
-                      unifyAt (true, f, g) andalso unifyAux (t', u')
-                  | _ =>
-                      let
-                        val trail_mark = !ntrail
-                        val local_mark = !local_list
-                        val _ = guards := !guards + 1
-                        val as_they_stand =
-                          unifyAt (true, f, g) andalso unifyAux (t', u')
-                      in
-                        guards := !guards - 1;
-                        as_they_stand orelse
-                        (clearTo state trail_mark;
-                         undo_locals local_list local_mark;
-                         unifyAux (unfold (nt, nu)))
-                      end)
+               if meets_as_it_stands (meeting (nt, nu)) then
+                 unifyAt (true, f, g) andalso unifyAux (t', u')
+               else
+                 let
+                   val trail_mark = !ntrail
+                   val local_mark = !local_list
+                   val _ = guards := !guards + 1
+                   val as_they_stand =
+                     unifyAt (true, f, g) andalso unifyAux (t', u')
+                 in
+                   guards := !guards - 1;
+                   as_they_stand orelse
+                   (clearTo state trail_mark;
+                    undo_locals local_list local_mark;
+                    unifyAux (unfold (nt, nu)))
+                 end
            | (nt, nu) => aconv (nt, nu))
 
       and unifysAux ([], []) = true
@@ -1210,31 +1215,30 @@ struct
                 if a = b then unifysAux (ats, bts) else raise UNIFY
             | (Abs (_, t'), Abs (_, u')) => unifyAux (true, t', u')
             | (nt as f $ t', nu as g $ u') =>
-                (case meeting (nt, nu) of
-                     Positional =>
-                       (unifyAt (true, true, f, g); unifyAux (true, t', u'))
-                   | _ =>
-                       let
-                         val trail_mark = !ntrail
-                         val local_mark = !local_list
-                       in
-                         (guards := !guards + 1;
-                          unifyAt (true, true, f, g);
-                          unifyAux (true, t', u');
-                          guards := !guards - 1)
-                         handle UNIFY =>
-                           (* An interrupted rollback is finished
-                              by the cleanup below. *)
-                           (guards := !guards - 1;
-                            clearTrail
-                              (checkpoint, noHook,
-                               "blastTerm.unifyMeasuredWith: " ^
-                               "invalid trail mark")
-                              state trail_mark;
-                            undo_locals local_list local_mark;
-                            let val (t'', u'') = unfold (nt, nu)
-                            in unifyAux (true, t'', u'') end)
-                       end)
+                if meets_as_it_stands (meeting (nt, nu)) then
+                  (unifyAt (true, true, f, g); unifyAux (true, t', u'))
+                else
+                  let
+                    val trail_mark = !ntrail
+                    val local_mark = !local_list
+                  in
+                    (guards := !guards + 1;
+                     unifyAt (true, true, f, g);
+                     unifyAux (true, t', u');
+                     guards := !guards - 1)
+                    handle UNIFY =>
+                      (* An interrupted rollback is finished
+                         by the cleanup below. *)
+                      (guards := !guards - 1;
+                       clearTrail
+                         (checkpoint, noHook,
+                          "blastTerm.unifyMeasuredWith: " ^
+                          "invalid trail mark")
+                         state trail_mark;
+                       undo_locals local_list local_mark;
+                       let val (t'', u'') = unfold (nt, nu)
+                       in unifyAux (true, t'', u'') end)
+                  end
             | (nt, nu) =>
                 if aconvMeasured checkpoint (nt, nu) then ()
                 else raise UNIFY)

@@ -658,6 +658,135 @@ fun pruneMeasured checkpoint state pruned arguments =
 
 fun nextVars ({vars, ...} : search_branch) = vars
 
+(* Whether an unknown occurs in a term, through the values of the
+   unknowns assigned. *)
+fun reaches unknown =
+  let
+    fun inVar variable =
+      variable = unknown orelse
+      (case !variable of SOME value => inTerm value | NONE => false)
+    and inTerm term =
+      case term of
+          Var (variable, _) => inVar variable
+        | Skolem (_, variables, _) => List.exists inVar variables
+        | Const (_, terms) => List.exists inTerm terms
+        | Abs (_, body) => inTerm body
+        | left $ right => inTerm left orelse inTerm right
+        | _ => false
+  in
+    inTerm
+  end
+
+(* The open unknowns whose value a formula needs before the search can do
+   all with it that it could with the value.  An open unknown unifies with
+   whatever its value would, and the nets retrieve for it every rule they
+   retrieve for the value.  But an equation substitutes a side that is a
+   Skolem term or a free variable, never an unknown, and only if no
+   unknown in the other side may yet be given that side; a formula headed
+   by an unknown takes no rules; and a membership in an unknown set only
+   closes. *)
+fun unknownsNeeded formula =
+  let
+    fun unknown (Var (variable, _)) = [variable]
+      | unknown _ = []
+    fun inAtom term =
+      case term of
+          (Const ({Thy = "bool", Name = "IN"}, _) $ _) $ set => unknown set
+        | Const ({Thy = "bool", Name = "~"}, _) $ body => inAtom body
+        | _ => unknown (head_of term)
+  in
+    case formula of
+        (Const ({Thy = "min", Name = "="}, _) $ left) $ right =>
+          add_terms_vars ([left, right], [])
+      | Goal $ body => inAtom body
+      | _ => inAtom formula
+  end
+
+(* A split being attempted with its premises in order, until its follower
+   begins, and whether searching the leader showed that a value of an
+   unknown they share could serve it better than the unknown open.  It
+   does if the search met one of these:
+   - a formula that needs the value ([unknownsNeeded]);
+   - a unification that failed for its unknowns ([noteRefused]);
+   - a rule step that instantiated the unknown and opened branches, at a
+     price in depth that a value given would have saved;
+   - an equation substituted with the unknown open.  Substituting [z] for
+     [c] turns the value [c] into [z] in the leader's branch, and only
+     there; the unknown, left open, can no longer be given [c], which its
+     siblings may need. *)
+type attempted_split =
+  {follower : search_branch, leader : pterm list,
+   siblings : pterm list list, value_serves : bool ref,
+   led : term option ref list, mark : int, finish : search_branch list}
+
+fun splitShares ({leader, siblings, ...} : attempted_split) unknown =
+  List.exists (reaches unknown) leader andalso
+  List.exists (List.exists (reaches unknown)) siblings
+
+fun openShared (leader :: siblings) =
+      let val vars = List.foldl add_terms_vars [] siblings
+      in
+        List.filter (fn variable => mem_var (variable, vars))
+          (add_terms_vars (leader, []))
+      end
+  | openShared [] = []
+
+fun sharesOpen ({leader, siblings, ...} : attempted_split) =
+  not (null (openShared (leader :: siblings)))
+
+(* Whether retrying a split would only repeat a search under way: a split
+   around it is being retried ([led]), its lead has yet to decide any
+   unknown it was put in the lead for, and the split mentions none of
+   them.  What is found without the lead was found, or missed, with the
+   first leader in its place. *)
+fun repeatsRetry splits premises =
+  let
+    fun repeats ({led, ...} : attempted_split) =
+      not (null led) andalso
+      List.all (fn variable => not (Option.isSome (!variable))) led andalso
+      not (List.exists
+             (fn variable =>
+                List.exists (List.exists (reaches variable)) premises)
+             led)
+  in
+    List.exists repeats splits
+  end
+
+fun noteSubstitution splits =
+  List.app
+    (fn split as {value_serves, ...} : attempted_split =>
+       if !value_serves then ()
+       else value_serves := sharesOpen split)
+    splits
+
+(* A split whose siblings are being searched, with the unknowns the leader
+   decided: an equation substituted there reorders the branch, which it
+   may not have done with an unknown open. *)
+fun noteDecided state splits =
+  List.app
+    (fn split as {value_serves, mark, ...} : attempted_split =>
+       if !value_serves then ()
+       else
+         value_serves :=
+           List.exists (splitShares split)
+             (List.take (trailVars state, trailSize state - mark)))
+    splits
+
+fun noteValueServes splits unknowns =
+  List.app
+    (fn split as {value_serves, ...} : attempted_split =>
+       if !value_serves then ()
+       else value_serves := List.exists (splitShares split) unknowns)
+    splits
+
+(* Two terms that failed to unify, though not for their rigid structure:
+   given values, their unknowns might let them. *)
+fun noteRefused splits terms =
+  if List.all (fn {value_serves, ...} : attempted_split => !value_serves)
+       splits
+  then ()
+  else noteValueServes splits (add_terms_vars (terms, []))
+
 fun remainingVars [] = []
   | remainingVars (branch :: _) = nextVars branch
 
@@ -923,6 +1052,20 @@ fun closeStep function assumptions (formula, literal) =
         "a successful literal close has no supported polarity"
   end
 
+(* The two terms that must unify for a formula and a literal to close a
+   branch. *)
+fun contradictory (formula, literal) =
+  let
+    val formula_term = trackedTerm formula
+    val literal_term = trackedTerm literal
+  in
+    if isGoal formula_term then SOME (rand formula_term, literal_term)
+    else if isGoal literal_term then SOME (formula_term, rand literal_term)
+    else if isNot formula_term then SOME (rand formula_term, literal_term)
+    else if isNot literal_term then SOME (formula_term, rand literal_term)
+    else NONE
+  end
+
 fun tryTrackedCloseWith unifier function assumptions (formula, literal) =
   let
     val formula_term = trackedTerm formula
@@ -939,16 +1082,14 @@ fun tryTrackedCloseWith unifier function assumptions (formula, literal) =
         SOME (closeStep function assumptions (formula, literal))
       else NONE
   in
-    if isGoal formula_term then
-      close (rand formula_term, literal_term)
-    else if isGoal literal_term then
-      close (formula_term, rand literal_term)
-    else if isNot formula_term then
-      close (rand formula_term, literal_term)
-    else if isNot literal_term then
-      close (formula_term, rand literal_term)
-    else NONE
+    Option.mapPartial close (contradictory (formula, literal))
   end
+
+(* Whether the two could close a branch once their unknowns have values. *)
+fun mightClose arguments =
+  case contradictory arguments of
+      SOME terms => mightUnify terms
+    | NONE => false
 
 fun tryTrackedClose state assumptions arguments =
   tryTrackedCloseWith (unify state) "tryTrackedClose" assumptions
@@ -1064,11 +1205,13 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     val closed = ref 0
     val created = ref 1
     val pruned = ref 0
-    (* The first followers of the splits being attempted first whose
-       search has not begun, innermost first, each with what to note when
-       it begins.  A split's follower begins only once every branch its
-       leader opened has closed, so it is the innermost one then. *)
-    val followers = ref ([] : (search_branch * (int -> unit)) list)
+    (* The splits whose leader is being searched, and those whose siblings
+       are, innermost first.  A split's follower begins only once every
+       branch its leader opened has closed, so its split is the innermost
+       one attempted then.  Backtracking into a leader puts back both
+       lists as they were there. *)
+    val attempted = ref ([] : attempted_split list)
+    val followed = ref ([] : attempted_split list)
     val next_token = ref 0
     fun freshToken () =
       (next_token := !next_token + 1; !next_token)
@@ -1526,13 +1669,22 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                        (attempting (fn () =>
                           unifyAt mark
                             (rule_vars, pattern, trackedTerm formula))) then
-                    (if resumable then forget () else (); deeper other)
+                    (noteRefused (!attempted) [trackedTerm formula];
+                     if resumable then forget () else ();
+                     deeper other)
                   else
                     attempting (fn () =>
                     let
                       val _ = noteUnificationSuccess ()
                       val _ = checkpointAt mark
                       val updated = mark < trailSize state
+                      val _ =
+                        if updated andalso not (null (#premises rule))
+                           andalso not (null (!attempted)) then
+                          noteValueServes (!attempted)
+                            (List.take
+                               (trailVars state, trailSize state - mark))
+                        else ()
                       fun limAfter unchanged =
                         if updated then
                           lim - instantiationPenalty (rule_count ()) -
@@ -1594,13 +1746,23 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     fun prv (tacs, trace, choices, open_count, brs) =
       let
         val entry_mark = if resumable then trailSize state else 0
-        val entry_followers = !followers
+        val entry_attempted = !attempted
+        val entry_followed = !followed
+        (* The splits whose last sibling has not yet closed. *)
+        fun leave (stack as ({finish, ...} : attempted_split) :: rest) =
+              (case (finish, brs) of
+                   (next :: _, current :: _) =>
+                     if Portable.pointer_eq (next, current) then leave rest
+                     else stack
+                 | _ => stack)
+          | leave [] = []
       in
       (instrumentEntry brs;
-       (case (!followers, brs) of
-            ((follower, note) :: rest, current :: _) =>
+       (if null entry_followed then () else followed := leave entry_followed);
+       (case (entry_attempted, brs) of
+            ((split as {follower, ...}) :: rest, current :: _) =>
               if Portable.pointer_eq (follower, current) then
-                (followers := rest; note entry_mark)
+                (attempted := rest; followed := split :: !followed)
               else ()
           | _ => ());
        case brs of
@@ -1689,14 +1851,11 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         ((formula, md) :: safe', unsafe') :: rest
                     | restore [] = []
 
-                  val goal_split = isGoal (trackedTerm formula)
-                  (* Whether the first attempt's follower began, the
-                     values the unknowns of a goal split's follower had
-                     when it did, and the watched followers before this
-                     split's. *)
-                  val began = ref false
-                  val seen = ref ([] : (term option ref * term) list)
-                  val around = !followers
+                  (* The splits attempted around this one, and whether a
+                     value would have served this one's leader. *)
+                  val around = !attempted
+                  val around_followed = !followed
+                  val value_serves = ref false
 
                   fun descend limit variant =
                     let
@@ -1741,25 +1900,17 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                           val count = lengthAt mark prems'
                           val _ =
                             case (prems', children) of
-                                (_ :: second :: _, _ :: follower :: _) =>
-                                  if Portable.pointer_eq (variant, rule) then
-                                    let
-                                      fun value v =
-                                        Option.map
-                                          (fn bound => (v, norm bound)) (!v)
-                                      fun note entry_mark =
-                                        (began := true;
-                                         if goal_split then
-                                           seen :=
-                                             List.mapPartial value
-                                               (foldPremVarsAt entry_mark
-                                                  [second] [])
-                                         else ())
-                                    in
-                                      followers :=
-                                        (follower, note) :: around
-                                    end
-                                  else ()
+                                (leader :: (siblings as _ :: _),
+                                 _ :: follower :: _) =>
+                                  attempted :=
+                                    {follower = follower, leader = leader,
+                                     siblings = siblings,
+                                     value_serves = value_serves,
+                                     mark = unified, finish = brs,
+                                     led =
+                                       if Portable.pointer_eq
+                                            (variant, rule) then []
+                                       else openShared prems'} :: around
                               | _ => ()
                         in
                           noteRuleInference limit;
@@ -1770,163 +1921,40 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     end
 
                   fun exhausted () =
-                    if updated then next () else backtrack choices
-
-                  (* Whether a premise, leading, closes at once and so
-                     decides an unknown it shares with its siblings, to
-                     other values than the first attempt's: a subgoal its
-                     safe introductions of implications and conjunctions
-                     reach closes against a literal, or is an equation
-                     that closes by reflexivity.  Read after the rule
-                     fired, and undone. *)
-                  fun decidesAtOnce (premise as goal :: _) siblings =
-                        let
-                          val others = foldPremVarsAt mark siblings []
-                          val shared =
-                            List.filter (fn v => mem_var (v, others))
-                              (foldPremVarsAt mark [premise] [])
-                          fun repeats assigned =
-                            List.all
-                              (fn v =>
-                                 case List.find (fn (w, _) => w = v) (!seen)
-                                 of
-                                     SOME (_, value) =>
-                                       aconv (value, norm (valOf (!v)))
-                                   | NONE => false)
-                              assigned
-                          fun decided closes =
-                            (closes () andalso
-                             let
-                               val assigned =
-                                 List.filter (fn v => Option.isSome (!v))
-                                   shared
-                             in
-                               not (null assigned) andalso
-                               not (!began andalso repeats assigned)
-                             end)
-                            before rollbackAt unified
-                          fun subgoals body =
-                            case wkNorm body of
-                                (Const ({Thy = "min", Name = "==>"}, _)
-                                   $ _) $ conclusion => subgoals conclusion
-                              | (Const ({Thy = "bool", Name = "/\\"}, _)
-                                   $ left) $ right =>
-                                  subgoals left @ subgoals right
-                              | subgoal => [subgoal]
-                          fun closesWith body literal () =
-                            (checkpointAt mark;
-                             Option.isSome
-                               (tryCloseAt mark assumptions
-                                  (Tracked {term = Goal $ body, token = NONE},
-                                   literal)))
-                          fun reflexive body () =
-                            case body of
-                                (Const ({Thy = "min", Name = "="}, _)
-                                   $ left) $ right =>
-                                  unifyAt mark ([], left, right)
-                              | _ => false
-                          fun decides body =
-                            decided (reflexive body) orelse
-                            List.exists (decided o closesWith body) lits
-                        in
-                          isGoal goal andalso not (null shared) andalso
-                          List.exists decides (subgoals (rand goal))
-                        end
-                    | decidesAtOnce [] _ = false
+                    (attempted := around; followed := around_followed;
+                     if updated then next () else backtrack choices)
 
                   (* Sibling branches that share an unbound variable are
                      not independent: whichever is attempted first decides
                      the variable and the other inherits that decision.
                      Both orders are equally safe, so which sibling leads
                      is a genuine choice, and on failure the split is
-                     retried with each of the others leading.  A goal's
-                     split is a conjunction of subgoals, and a subgoal
-                     that leads decides the unknown through its own
-                     search; retried with every follower leading, that
-                     search is repeated under every split nested in it,
-                     which Isabelle's blast, retrying no split, never does
-                     ([((?n. sp n /\ sp (n + 1)) ==> k c) ==> sp 3 ==> k c]
-                     grew by 2.4 a depth against Isabelle's 2).  So a
-                     goal's split is retried only with a follower that
-                     decides the unknown at once ([decidesAtOnce]), as
-                     [?x = c] does in [?x IN A /\ ?x = c], or
-                     [~(?x = c) ==> f ?x = f d] in
-                     [(?x = c ==> P) /\ (~(?x = c) ==> f ?x = f d)], and
-                     to a value other than the one the leader gave it
-                     before the follower began.  A split of either kind
-                     whose leader failed with the unknown open is retried
-                     only if the leader needs its value
-                     ([leaderNeedsValue]).  Otherwise the retry repeats
-                     the first attempt's search:
-                     [z IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
-                     ?x. x IN B /\ x = c] grew by 2.5 a depth against
-                     Isabelle's 1.4. *)
-                  fun leads index =
-                    let
-                      val premise = List.nth (prems, index)
-                      val siblings =
-                        List.take (prems, index) @
-                        List.drop (prems, index + 1)
-                    in
-                      rollbackAt unified;
-                      not goal_split orelse decidesAtOnce premise siblings
-                    end
+                     retried with each of the others leading.
 
+                     It is retried only if a value of the unknown could
+                     have served the leader better than the unknown open
+                     ([value_serves]).  Otherwise the leader, searched on
+                     with the unknown open after each closing the
+                     follower failed, has tried all that a retry would
+                     try with a value, and retrying would repeat that
+                     search under every split nested in it, which
+                     Isabelle's blast, retrying no split, never does:
+                     [z IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
+                     ?x. x IN B /\ x = c] took 55 s to depth 20 against
+                     Isabelle's 0.2 s. *)
                   fun retry _ [] = exhausted ()
                     | retry retry_lim (index :: rest) =
-                        if not (leads index) then retry retry_lim rest
-                        else
-                          case blastRule.rotatePremises index rule of
-                              NONE => retry retry_lim rest
-                            | SOME variant =>
-                                (rollbackAt unified;
-                                 preserve entry_mark
-                                   (fn PRV =>
-                                         SOME (fn () => retry retry_lim rest)
-                                     | _ => NONE)
-                                   (fn () => descend retry_lim variant))
-
-                  (* Whether the leader can do with a value of an unknown
-                     it shares what it cannot with the unknown open.  An
-                     open unknown unifies with whatever its value would,
-                     and the nets retrieve for it every rule they
-                     retrieve for the value; only three steps need the
-                     value itself: an equation substitutes a side that is
-                     a Skolem term or a free variable, never an unknown;
-                     a formula headed by an unknown takes no rules; and a
-                     membership in an unknown set only closes. *)
-                  fun leaderNeedsValue () =
-                    case prems of
-                        leader :: siblings =>
-                          let
-                            val others = foldPremVarsAt mark siblings []
-                            val shared =
-                              List.filter (fn v => mem_var (v, others))
-                                (foldPremVarsAt mark [leader] [])
-                            fun sharedVar term =
-                              case wkNorm term of
-                                  Var (v, _) => mem_var (v, shared)
-                                | _ => false
-                            fun needsValue term =
-                              case wkNorm term of
-                                  (Const ({Thy = "min", Name = "="}, _)
-                                     $ left) $ right =>
-                                    sharedVar left orelse
-                                    sharedVar right orelse
-                                    needsValue left orelse needsValue right
-                                | (Const ({Thy = "bool", Name = "IN"}, _)
-                                     $ item) $ set =>
-                                    sharedVar set orelse needsValue item orelse
-                                    needsValue set
-                                | application as f $ x =>
-                                    sharedVar (head_of application) orelse
-                                    needsValue f orelse needsValue x
-                                | Abs (_, body) => needsValue body
-                                | _ => false
-                          in
-                            List.exists needsValue leader
-                          end
-                      | [] => false
+                        case blastRule.rotatePremises index rule of
+                            NONE => retry retry_lim rest
+                          | SOME variant =>
+                              (rollbackAt unified;
+                               attempted := around;
+                               followed := around_followed;
+                               preserve entry_mark
+                                 (fn PRV =>
+                                       SOME (fn () => retry retry_lim rest)
+                                   | _ => NONE)
+                                 (fn () => descend retry_lim variant))
 
                   (* A branch pays for reordering out of its remaining
                      depth, at the same price as an instantiating safe
@@ -1937,10 +1965,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         lim' - instantiationPenalty (rule_count ())
                     in
                       rollbackAt unified;
-                      followers := around;
-                      if retry_lim < 0 orelse
-                         not (!began orelse leaderNeedsValue ())
-                      then exhausted ()
+                      if retry_lim < 0 orelse not (!value_serves) orelse
+                         repeatsRetry around prems then
+                        exhausted ()
                       else retry retry_lim (sharedLeads prems)
                     end
                 in
@@ -1978,10 +2005,21 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               fun attempt literal =
                 (checkpointAt mark;
                  noteLiteralAttempt ();
-                 tryCloseAt mark assumptions (formula, literal))
+                 case tryCloseAt mark assumptions (formula, literal) of
+                     NONE =>
+                       (if not (null (!attempted)) andalso
+                           mightClose (formula, literal)
+                        then
+                          noteRefused (!attempted)
+                            [trackedTerm formula, trackedTerm literal]
+                        else ();
+                        NONE)
+                   | step => step)
 
               fun closedBy step resume =
                 let
+                  val around = !attempted
+                  val around_followed = !followed
                   val _ = noteLiteralSuccess ()
                   val _ = checkpointAt mark
                   val choices' =
@@ -1993,7 +2031,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   closed := !closed + 1;
                   preserve entry_mark
                     (fn PRV =>
-                          SOME (fn () => (rollbackAt mark; resume ()))
+                          SOME (fn () =>
+                            (rollbackAt mark; attempted := around;
+                             followed := around_followed; resume ()))
                       | _ => NONE)
                     (fn () =>
                       prv
@@ -2044,6 +2084,11 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     (fn () =>
                       let
                         val _ = checkpointAt mark
+                        val _ =
+                          if null (!attempted) then ()
+                          else
+                            noteValueServes (!attempted)
+                              (unknownsNeeded (trackedTerm formula))
                         val _ = noteEqualityAttempt ()
                         val (equality, changed, side, substituted) =
                           equalSubstAt mark
@@ -2051,6 +2096,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                              {pairs = (safe, unsafe) :: pairs,
                               lits = lits, vars = vars, lim = lim,
                               assumptions = assumptions})
+                        val _ = noteSubstitution (!attempted)
+                        val _ = noteDecided state (!followed)
                         val _ = noteEqualitySuccess ()
                         val _ = noteInference ()
                       in
@@ -2156,6 +2203,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   val new_vars = foldPremVarsAt mark prems old_vars
                   val duplicate = md
                   val lim' = limAfter (lim - 1)
+                  val around = !attempted
+                  val around_followed = !followed
                   val undo =
                     mayUndoAt mark
                       {other_rules = not (seq.null other),
@@ -2220,7 +2269,10 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     preserve entry_mark
                       (fn PRV =>
                             SOME (fn () =>
-                              if undo then next () else backtrack choices)
+                              (attempted := around;
+                               followed := around_followed;
+                               if undo then next ()
+                               else backtrack choices))
                         | _ => NONE)
                       descend
                 end
@@ -2253,7 +2305,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
            suspended_limit := SOME (kind, usage);
            suspended :=
              SOME (fn () =>
-               (followers := entry_followers;
+               (attempted := entry_attempted;
+                followed := entry_followed;
                 prv (tacs, trace, choices, open_count, brs)));
            raise YIELDED)
         else raise searchBudget.LimitReached (kind, usage)
