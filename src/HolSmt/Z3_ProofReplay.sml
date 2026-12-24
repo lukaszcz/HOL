@@ -6274,19 +6274,54 @@ local
     end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
-  fun concat_word_prove context target =
+  (* A list of all bits of a word, most significant first, is that word.
+     This is what a stated link of fresh Booleans becomes once they have
+     their definitions; the word-graph prover does not look into [v2w]. *)
+  fun listed_word_conv term =
     let
-      val normalized = if SmtResource.contains
-          wordsSyntax.is_word_concat target then
-        SmtReplayCanon.dag_rewrite_conv concat_compact_conv target
+      val (list, _) = bitstringSyntax.dest_v2w term
+      val (bits, _) = listSyntax.dest_list list
+      val (word, _) = fcpSyntax.dest_fcp_index (List.last bits)
+      val variable = Term.genvar (Term.type_of word)
+      val _ = Term.type_of term = Term.type_of word andalso
+        wordsSyntax.size_of word = Arbnum.fromInt (List.length bits)
+        orelse raise Conv.UNCHANGED
+      val listed = List.tabulate (List.length bits, fn i =>
+        List.length bits - 1 - i)
+      val _ = ListPair.allEq (fn (bit, i) => Term.aconv bit
+          (fcpSyntax.mk_fcp_index (word, numSyntax.term_of_int i)))
+        (bits, listed) orelse raise Conv.UNCHANGED
+      val schema = boolSyntax.mk_eq
+        (bitstringSyntax.mk_v2w
+           (listSyntax.mk_list (List.map (fn i =>
+              fcpSyntax.mk_fcp_index (variable, numSyntax.term_of_int i))
+              listed, Type.bool), wordsSyntax.dim_of term),
+         variable)
+    in
+      Thm.INST [{redex = variable, residue = word}]
+        (blastLib.BBLAST_PROVE schema)
+    end
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
+  fun fresh_word_compact_conv term =
+    if bitstringSyntax.is_v2w term then listed_word_conv term
+    else concat_compact_conv term
+
+  fun fresh_word_prove context target =
+    let
+      val normalized = if SmtResource.contains (fn subterm =>
+          wordsSyntax.is_word_concat subterm orelse
+          bitstringSyntax.is_v2w subterm) target then
+        SmtReplayCanon.dag_rewrite_conv fresh_word_compact_conv target
       else Thm.REFL target
       val theorem = SmtWordGraph.prove_in context
         (boolSyntax.rhs (Thm.concl normalized))
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
 
+  (* Proves [equation] from the definitions of the fresh bits in it. *)
   fun bit_definition_prove context definitions equation =
     SmtFpProve.definition_bitblast_prove_with
-      (concat_word_prove context) definitions equation
+      (fresh_word_prove context) definitions equation
     handle HolSatLib.SAT_cex _ =>
         raise ERR "bit_definition_prove" "bit identity is false"
       | HolSatLib.SAT_satisfiable _ =>
@@ -6297,7 +6332,7 @@ local
     bv_rewrite_prove_with_word_prover
       (if HOLset.isEmpty (#fresh_bits state) then
          SmtWordGraph.prove_in (#word_context state)
-       else concat_word_prove (#word_context state)) word_arithmetic
+       else fresh_word_prove (#word_context state)) word_arithmetic
       rewrite_profile has_word_atom (has_allocated_fp_bv_atom state) pre_bblast
       (#translation_definitions state)
 
@@ -7821,7 +7856,12 @@ local
       val _ = List.exists
           (fn var => HOLset.member (free_vars, var)) packed_vars orelse
         raise ERR "z3_rewrite" "no packed word or fresh bit in rewrite"
-      val definitions = fp_per_bit_definitions state @
+      (* A name has one definition: a stated one takes precedence. *)
+      val definitions = List.filter
+          (fn definition =>
+            not (HOLset.member
+              (#fresh_bits state, boolSyntax.lhs definition)))
+          (fp_per_bit_definitions state) @
         HOLset.listItems (#definition_hyps state)
       (* E1(a): checked definitions reduce this fragment to BV blasting. *)
       val thm =
@@ -7829,11 +7869,12 @@ local
            (fn () =>
              rewrite_profile "floating-point/bit-vectors"
                "rewrite(15)(fp-packed-bits)"
-               (SmtFpProve.definition_bitblast_prove_with
-                 (if has_fresh_bit then
-                    concat_word_prove (#word_context state)
-                  else SmtWordGraph.prove_in (#word_context state))
-                 definitions) t)
+               (if has_fresh_bit then
+                  bit_definition_prove (#word_context state) definitions
+                else
+                  SmtFpProve.definition_bitblast_prove_with
+                    (SmtWordGraph.prove_in (#word_context state))
+                    definitions) t)
            (fn () =>
              rewrite_profile "bit-vectors"
                "rewrite(15a)(conditional-BBLAST)"
@@ -10996,7 +11037,10 @@ in
     (* Skip the pass over a proof that declares no variable for a bit. *)
     case HOLset.find
         (fn variable =>
-           Term.type_of variable = wordsSyntax.mk_int_word_type 1)
+           let val ty = Term.type_of variable
+           in
+             ty = Type.bool orelse ty = wordsSyntax.mk_int_word_type 1
+           end)
         (#flexible_vars state) of
       NONE => state
     | SOME _ =>
