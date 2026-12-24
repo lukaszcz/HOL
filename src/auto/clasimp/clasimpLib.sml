@@ -453,9 +453,9 @@ in
     end
 
   (* The conditions of the rules at a term come between its refusal and
-     the procedure. *)
-  fun keeping_refusals f =
-    if null (current refusals) then f () else within refusals [] f
+     the procedure, so each keeps its own refusals.  So does a goal: an
+     exception that ends its simplification leaves none for the next. *)
+  fun with_own_refusals f = within refusals [] f
 
   (* A term met while another is simplified is left to the traversal,
      which returns to the result, unless a condition needs it: a chain of
@@ -657,7 +657,7 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
   in
     fn (prover_ctxt : Traverse.simp_prover_ctxt) => fn term =>
       if is_read_at term then read_at (#context_thms prover_ctxt) term
-      else keeping_refusals (fn () => discharge prover_ctxt term)
+      else with_own_refusals (fn () => discharge prover_ctxt term)
   end
 
 val witness_subgoaler : Traverse.subgoaler =
@@ -677,9 +677,10 @@ fun witness_subgoaler_budgeted ctxt budget =
    applies is a predicate, and a membership in it is read as its
    application, as Isabelle reads [Collect P], whose builder [{y | P y}]
    is the set [P]; a variable the goal only uses as a set keeps its
-   memberships.  The goal is the simplified
-   one: [with_goal_predicates] names its predicates, per thread, for
-   the duration of its simplification. *)
+   memberships.  The goal is the simplified one:
+   [with_goal_predicates] names its predicates, and keeps its refusals
+   (see read_at) apart, per thread, for the duration of its
+   simplification. *)
 local
   (* NONE outside a goal's simplification. *)
   val predicates : term list option ThreadLocal.t = ThreadLocal.new ()
@@ -721,7 +722,7 @@ in
       ThreadLocal.set (predicates, SOME (applied_predicates goal));
       Portable.finally
         (fn () => ThreadLocal.set (predicates, outer))
-        (fn () => tactic goal ctxt) ()
+        (fn () => with_own_refusals (fn () => tactic goal ctxt)) ()
     end
 end
 
