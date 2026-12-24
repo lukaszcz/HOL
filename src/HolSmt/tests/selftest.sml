@@ -467,7 +467,7 @@ in
        residual_nat_uf (if x < y then 0 else 1) = residual_nat_uf (n + m) ==>
        residual_nat_uf 0 = residual_nat_uf (n + m)``, residual_num_tests),
     (``!n m. residual_nat_uf (n + m) = 0 ==> "abc" <> "ab"``,
-      [residual_num_cvc, thm_Z3p]),
+      residual_num_tests),
 
 
     (``(~P (s:'a) \/ ((x:'b) = y)) ==> P s ==> (y = x)``, [thm_Z3p, thm_CVCp]),
@@ -702,10 +702,8 @@ in
     (``(x:num) - 0 = x``, thm_all_v4),
     (``(x:num) - y = y - x``, sat_all),
     (``(x:num) - y - z = x - (y + z)``, thm_all_v4),
-    (``(x:num) <= y ==> (x - y = 0)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]),
-    (``((x:num) - y = 0) \/ (y - x = 0)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]),
+    (``(x:num) <= y ==> (x - y = 0)``, thm_all_v4),
+    (``((x:num) - y = 0) \/ (y - x = 0)``, thm_all_v4),
 
     (``(x:num) * 0 = 0``, thm_all_v4),
     (``0 * (x:num) = 0``, thm_all_v4),
@@ -721,12 +719,9 @@ in
     (``(42:num) DIV 42 = 1``, thm_all),
     (``((v:num) = v DIV 1 * 1 + v MOD 1) /\ v MOD 1 < 1``,
       [thm_Z3p, thm_CVC, thm_CVCp]),
-    (``(x:num) DIV 1 = x``,
-      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
-    (``(x:num) DIV 42 <= x``,
-      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
-    (``((x:num) DIV 42 = x) = (x = 0)``,
-      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
+    (``(x:num) DIV 1 = x``, thm_all_v4),
+    (``(x:num) DIV 42 <= x``, thm_all_v4),
+    (``((x:num) DIV 42 = x) = (x = 0)``, thm_all_v4),
     (``(x:num) DIV 0 = x``, sat_all),
     (``(x:num) DIV 0 = 0``, thm_no_yices_v4),
     (``(0:num) DIV 0 = 0``, thm_no_yices_v4),
@@ -739,13 +734,10 @@ in
     (``(0:num) MOD 42 = 0``, thm_all),
     (``(1:num) MOD 42 = 1``, thm_all),
     (``(42:num) MOD 42 = 0``, thm_all),
-    (``(x:num) MOD 1 = 0``,
-      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
-    (``(x:num) MOD 42 < 42``,
-      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
-    (``((x:num) MOD 42 = x) = (x < 42)``,
-      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
-    (``(x:num) MOD 0 = x``, [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
+    (``(x:num) MOD 1 = 0``, thm_all_v4),
+    (``(x:num) MOD 42 < 42``, thm_all_v4),
+    (``((x:num) MOD 42 = x) = (x < 42)``, thm_all_v4),
+    (``(x:num) MOD 0 = x``, thm_no_yices_v4),
     (``(x:num) MOD 0 = 0``, sat_all),
     (``(0:num) MOD 0 = 0``, thm_no_yices_v4),
     (``(0:num) MOD 0 = 1``, sat_all),
@@ -761,8 +753,7 @@ in
     (``(0:num) ** 1 = 1``, sat_no_yices),
     (``(1:num) ** x = 1``, thm_no_yices_v4),
     (``(1:num) ** x = 0``, sat_no_yices),
-    (``(x:num) ** 2 = x * x``,
-      [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
+    (``(x:num) ** 2 = x * x``, thm_no_yices_v4),
     (``(x:num) ** 2 = 2``, sat_no_yices),
     (``(x:num) ** 3 = x * x * x``, [(*thm_AUTO, thm_CVC, thm_Z3, thm_Z3p*)]),
     (``(x:num) ** 3 = 4``, sat_no_yices),
@@ -1016,15 +1007,12 @@ in
     (``(x:int) ** 1 = x``,
       [(*thm_AUTO,*) thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(0:int) ** 1 = 1``, sat_no_yices),
-    (``(1:int) ** x = 1``,
-      [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp (*, thm_Z3*)]),
+    (``(1:int) ** x = 1``, thm_no_yices),
     (``(1:int) ** x = 0``, sat_no_yices),
-    (``(-1:int) ** 1 = -1``,
-      [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
-    (``(-1:int) ** 2 = 1``, [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
-    (``(-3:int) ** 1 = -3``,
-      [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
-    (``(-3:int) ** 2 = 9``, [thm_AUTO, thm_Z3, thm_Z3p_v4, thm_CVC, thm_CVCp]),
+    (``(-1:int) ** 1 = -1``, thm_no_yices_v4),
+    (``(-1:int) ** 2 = 1``, thm_no_yices_v4),
+    (``(-3:int) ** 1 = -3``, thm_no_yices_v4),
+    (``(-3:int) ** 2 = 9``, thm_no_yices_v4),
     (``(x:int) ** 2 = x * x``,
       [(*thm_AUTO,*) thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(x:int) ** 2 = 2``, sat_no_yices),
@@ -1033,8 +1021,7 @@ in
     (``(x:int) ** 3 = 4``, sat_no_yices),
     (``0 < (x:int) ** y``, sat_no_yices),
     (``0 <= (x:int) ** y``, sat_no_yices),
-    (``0 < (1:int) ** y``,
-      [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp (*, thm_Z3*)]),
+    (``0 < (1:int) ** y``, thm_no_yices),
     (* thm_CVCp omitted after CPC failures on ``0 < (2:int) ** y`` and
        ``0 < (42:int) ** y``. *)
     (``0 < (2:int) ** y``, [thm_AUTO(*, thm_CVC, thm_Z3, thm_Z3p*)]),
@@ -1060,9 +1047,7 @@ in
     (``int_min (x:int) y < x``, sat_all),
     (``int_min (x:int) 0 = 0``, sat_all),
     (``(x:int) >= 0 ==> (int_min x 0 = 0)``, thm_all_v4),
-    (``int_min (x:int) y = a ==> int_min a z <= x``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
-       ]),
+    (``int_min (x:int) y = a ==> int_min a z <= x``, thm_no_yices_v4),
 
     (``int_max (x:int) y >= x``, thm_all_v4),
     (``int_max (x:int) y >= y``, thm_all_v4),
@@ -1201,9 +1186,7 @@ in
     (``(z:real) > x /\ z > y ==> z > max x y``, thm_all_v4),
     (``max (x:real) y > x``, sat_all),
     (``(x:real) >= 0 ==> (max x 0 = x)``, thm_all_v4),
-    (``max (x:real) y = a ==> x <= max a z``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
-       ]),
+    (``max (x:real) y = a ==> x <= max a z``, thm_no_yices_v4),
 
     (* nonlinear arithmetic *)
 
@@ -1362,12 +1345,8 @@ in
 
     (``flrtoks (42:real) = (42:int)``, thm_no_yices),
     (``flrtoks (-42:real) = (-42:int)``, thm_no_yices),
-    (``flrtoks (4/3:real) = (1:int)``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
-       ]),
-    (``flrtoks (-4/3:real) = (-2:int)``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
-       ]),
+    (``flrtoks (4/3:real) = (1:int)``, thm_no_yices_v4),
+    (``flrtoks (-4/3:real) = (-2:int)``, thm_no_yices_v4),
     (``0 < (x:real) ==> ((flrtoks x): int) = &((flr x): num)``,
       [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
     (``0 <= (x:real) ==> ((flrtoks x): int) = &((flr x): num)``,
@@ -1375,12 +1354,8 @@ in
 
     (``clgtoks (42:real) = (42:int)``, thm_no_yices_v4),
     (``clgtoks (-42:real) = (-42:int)``, thm_no_yices_v4),
-    (``clgtoks (4/3:real) = (2:int)``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
-       ]),
-    (``clgtoks (-4/3:real) = (-1:int)``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
-       ]),
+    (``clgtoks (4/3:real) = (2:int)``, thm_no_yices_v4),
+    (``clgtoks (-4/3:real) = (-1:int)``, thm_no_yices_v4),
     (``0 < (x:real) ==> ((clgtoks x): int) = &((clg x): num)``,
       [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
     (``0 <= (x:real) ==> ((clgtoks x): int) = &((clg x): num)``,
@@ -1562,8 +1537,7 @@ in
     (``x:word32 || 0w = 0w``, sat_all),
     (``x:word32 || 0w = x``, thm_all),
 
-    (``x:word32 ?? x = 0w``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``x:word32 ?? x = 0w``, thm_all),
     (``x:word32 ?? y = y ?? x``, thm_all),
     (``(x:word32 ?? y) ?? z = x ?? (y ?? z)``, thm_all),
     (``x:word32 ?? 0w = 0w``, sat_all),
@@ -1619,7 +1593,7 @@ in
     (``x:word8 < 0w /\ y < 0w  ==> (word_smod x y = -word_mod (-x) (-y))``,
       [(*thm_AUTO, thm_YO,*)thm_CVC, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 < 0w /\ y >= 0w ==> (word_smod x y = -word_mod (-x) y + y)``,
-      [sat_CVC, (*sat_YO,*) sat_Z3, sat_Z3p, sat_CVCp]),
+      sat_no_yices),
     (``x:word8 >= 0w /\ y < 0w ==> (word_smod x y = word_mod x (-y) + y)``,
       [sat_CVC, (*sat_YO,*) sat_Z3_v4, sat_Z3p_v4, sat_CVCp]),
     (* word_smod x 0w is unspecified in HOL *)
@@ -1646,12 +1620,11 @@ in
 
     (* Yices does not support shifting by more than the word length *)
 
-    (``x:word32 << 99 = 0w``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
+    (``x:word32 << 99 = 0w``, thm_no_yices),
 
     (* Yices does not support shifting by a non-constant *)
 
-    (``x:word32 << n = x``, [sat_CVC, (*sat_YO,*) sat_Z3, sat_Z3p, sat_CVCp]),
+    (``x:word32 << n = x``, sat_no_yices),
 
     (``x:word32 <<~ 0w = x``, thm_all),
     (``x:word32 <<~ 31w = 0w``, sat_all),
@@ -1675,21 +1648,17 @@ in
     (``(x:word32 >>>~ 31w = 0w) \/ (x >>>~ 31w = 1w)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``(x:word32 >>>~ x) = 0w``, thm_no_yices),
-    (``x:word32 >>>~ y = y >>>~ x``,
-      [sat_CVC, (*sat_YO,*) sat_Z3, sat_Z3p, sat_CVCp]),
-    (``(x:word32 >>>~ y) >>>~ z = x >>>~ (y >>>~ z)``,
-      [sat_CVC, (*sat_YO,*) sat_Z3, sat_Z3p, sat_CVCp]),
+    (``x:word32 >>>~ y = y >>>~ x``, sat_no_yices),
+    (``(x:word32 >>>~ y) >>>~ z = x >>>~ (y >>>~ z)``, sat_no_yices),
 
     (* Yices does not support arithmetical shift-right *)
 
-    (``x:word32 >> 0 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
+    (``x:word32 >> 0 = x``, thm_no_yices),
     (``x:word32 >> 31 = 0w``, sat_all),
     (``(x:word32 >> 31 = 0w) \/ (x >> 31 = 0xFFFFFFFFw)``,
       [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
 
-    (``x:word32 >>~ 0w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
+    (``x:word32 >>~ 0w = x``, thm_no_yices),
     (``x:word32 >>~ 31w = 0w``, sat_all),
     (``(x:word32 >>~ 31w = 0w) \/ (x >>~ 31w = 0xFFFFFFFFw)``,
       [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3(*, thm_Z3p*)]),
