@@ -1122,13 +1122,17 @@ struct
      member = List.exists (covers code),
      holds = EQT_ELIM o given_conv}
 
+  (* x, and which of its character sets a character lies in: the derivative
+     of x depends on nothing else about the character *)
+  fun class_of member x =
+    id_of x :: List.map (fn r => if member r then 1 else 0) (ranges_of x)
+
   (* The derivative of x by a character c <= max_code.  For the variable
      char_var the facts about it are among the hypotheses of the proof. *)
   fun deriv (s : session) (c : character) x : normal =
     let
       val key =
-        (id_of x :: List.map (fn r => if #member c r then 1 else 0)
-                      (ranges_of x),
+        (class_of (#member c) x,
          if is_var (#term c) then []
          else [numSyntax.dest_numeral (#term c)])
     in
@@ -1761,6 +1765,87 @@ struct
         (expand s (DISCH assumption (EQ_MP (SYM (semantics y)) step)))
     end
 
+  (* |- !c. facts about c ==> reglan_equiv (re_deriv c x) y, from the proof at
+     char_var.  Quantifying traverses the hypothesis about the definitions;
+     specialising does not. *)
+  fun quantified (derivative : normal) =
+    let
+      val th = proof_of derivative
+      (* the definitions are an equation or a conjunction, the facts not *)
+      val facts =
+        List.filter (fn h => not (is_eq h orelse is_conj h)) (hyp th)
+    in
+      GEN char_var (List.foldl (fn (h, th) => DISCH h th) th facts)
+    end
+
+  (* |- reglan_equiv (re_deriv code x) y, from the quantified theorem *)
+  fun at_code theorem code =
+    let
+      fun discharge th =
+        if is_imp_only (concl th) then
+          let val (fact, _) = dest_imp (concl th)
+          in discharge (MP th (EQT_ELIM (given_conv fact))) end
+        else th
+    in
+      discharge (SPEC (code_tm code) theorem)
+    end
+
+  (* The derivative proofs that read the codes from the expression start, one
+     for each code, and the expression reached.  A state and class read by one
+     character code are derived at that code.  For more codes, deriving for
+     each would repeat the whole proof: it is made once at a variable and
+     quantified, which traverses the definitions, and then specialised to
+     each. *)
+  fun derivatives s codes start =
+    let
+      (* for each class: the derivative at its first code, and whether other
+         codes are in it *)
+      val classes = ref (Redblackmap.mkDict key_compare)
+      fun step (code, (x, steps)) =
+        let
+          val member = List.exists (covers code)
+          val class = (class_of member x, [])
+          fun record entry =
+            classes := Redblackmap.insert (!classes, class, entry)
+          val d =
+            case Redblackmap.peek (!classes, class) of
+              NONE =>
+                let val d = deriv s (given_character code) x
+                in record (code, d, false); d end
+            | SOME (first, d, several) =>
+                (if several orelse code = first then ()
+                 else record (first, d, true);
+                 d)
+        in
+          (#1 d, (code, x, class) :: steps)
+        end
+      val (last, reversed) = List.foldl step (start, []) codes
+      val theorems = ref (Redblackmap.mkDict key_compare)
+      val instances = ref (Redblackmap.mkDict key_compare)
+      fun proof (code, x, class as (names, _)) =
+        let val (_, d : normal, several) = Redblackmap.find (!classes, class)
+        in
+          if not several then d
+          else
+            let
+              val member = List.exists (covers code)
+              (* derived here, so that all nodes exist before the first
+                 proof *)
+              val general =
+                memo theorems class (fn () =>
+                  Susp.delay
+                    (let val g = deriv s (any_character member) x
+                     in fn () => quantified g end))
+            in
+              memo instances (names, [Arbnum.fromInt code]) (fn () =>
+                proved (#1 d, fn () =>
+                  at_code (Susp.force general) code))
+            end
+        end
+    in
+      (last, List.map proof (List.rev reversed))
+    end
+
   fun member_conv tm =
     let
       val (head, args) = strip_comb tm
@@ -1774,11 +1859,7 @@ struct
       val start = convert s regex
       val (codes, rep) = literal string
       (* every derivative, so that all nodes exist before the first proof *)
-      val (last, reversed) =
-        List.foldl (fn (code, (x, steps)) =>
-          let val d = deriv s (given_character code) x
-          in (#1 d, d :: steps) end)
-          (#1 start, []) codes
+      val (last, steps) = derivatives s codes (#1 start)
       (* |- smt_in_re string regex = re_lang regex codes *)
       val opening =
         CONV_RULE (RHS_CONV (RAND_CONV (REWR_CONV rep)))
@@ -1802,7 +1883,7 @@ struct
         in
           TRANS th (MP (INST ((u |-> rest) :: theta) law) step)
         end
-      val th = List.foldl read opening (List.rev reversed)
+      val th = List.foldl read opening steps
       val nullability =
         TRANS
           (SYM (INST [expression_var |-> term_of last] re_nullable_lang))
