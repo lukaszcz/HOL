@@ -5355,3 +5355,36 @@ val _ =
          List.null residues andalso aconv (concl theorem) goal andalso
          ListPair.allEq (Lib.uncurry aconv) (hyp theorem, [hypothesis])
        end)
+
+(* A parameter Aesop makes below its root is fresh with respect to the
+   variables the given theorems' hypotheses fix, as the root's are.  The
+   rule [Intro hyp_fix_wider] leaves !y. hyp_fix_s y ==> hyp_fix_q y to a
+   child; were its parameter [y], the theorem [hyp_fix_q y |- hyp_fix_q y]
+   would close it, and the proof could not generalise [y]. *)
+val _ = new_constant ("hyp_fix_q", ``:num -> bool``)
+val hyp_fix_s_def =
+  new_definition ("hyp_fix_s_def", ``hyp_fix_s (y:num) = hyp_fix_q y``)
+val hyp_fix_w_def =
+  new_definition ("hyp_fix_w_def",
+                  ``hyp_fix_w = !y:num. hyp_fix_s y ==> hyp_fix_q y``)
+val _ =
+  check
+    ("AESOP_TAC makes a parameter below its root apart from fixed variables",
+     fn () =>
+       let
+         val wider =
+           Tactical.prove
+             (``(!y:num. hyp_fix_s y ==> hyp_fix_q y) ==> hyp_fix_w``,
+              Rewrite.REWRITE_TAC [hyp_fix_w_def])
+         val fixed = ASSUME ``hyp_fix_q (y:num)``
+         val bridge =
+           Tactical.prove
+             (``!z:num. hyp_fix_s z ==> hyp_fix_q z``,
+              Rewrite.REWRITE_TAC [hyp_fix_s_def])
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+              [clasetLib.Intro wider, clasetLib.Intro fixed,
+               clasetLib.Intro bridge])
+           ([], ``hyp_fix_w``)
+       end)
