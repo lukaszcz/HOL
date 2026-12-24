@@ -369,7 +369,7 @@ fun contextual_witness charge =
   end
 
 (* A rule's statement read below its top (see predicate_membership_ss)
-   is conditional on [ReadAt l], [l] its read left-hand side.  It
+   is conditional on [ReadAt (l, sets)], [l] its read left-hand side.  It
    stands for the rule meeting a term whose parts the simplifier has
    read already, and it is more general than the rule: at any set,
    IN_GSPEC_IFF's would read [1 IN s] as [s 1], which the rule about
@@ -383,7 +383,49 @@ fun contextual_witness charge =
    first with the guard still refused, for the procedures after it, and
    then with the guard proved.  What either simplification rewrites is
    kept: one done only to see whether [t] changes would use up the
-   bounded rewrites (Once, Ntimes) it applied. *)
+   bounded rewrites (Once, Ntimes) it applied.
+
+   The guard carries the sets the statement reads through builders alone,
+   and [()] if it reads any otherwise.  Where each of them is a builder
+   itself, the rule meets the term as it stands, and its read statement
+   would only repeat it on a wrapped builder, [{x | {y | Q y} x}], which
+   the simplifier's loop check takes for another condition.
+
+   A condition may hold the statement's left-hand side at a larger term,
+   as [Zs (hs (hs P))] does under [hs P], and that one's condition a
+   larger one again.  As with a condition that regrows (see
+   witness_subgoaler_with), the first such term is read, and a larger
+   one while two are pending is not.  Only a term with no smaller
+   argument counts as larger: a rule may well recurse on a list while
+   its set grows. *)
+
+(* [larger smaller bigger] on some earlier entry of [pending], latest
+   first, for [term] and already for one of the entries. *)
+fun grows_again larger pending term =
+  let
+    fun grown [] = false
+      | grown (entry :: older) =
+          List.exists (fn oldest => larger oldest entry) older orelse
+          grown older
+  in
+    List.exists (fn earlier => larger earlier term) pending andalso
+    grown pending
+  end
+
+fun dest_builder term =
+  if is_comb term andalso same_const (rator term) pred_setSyntax.gspec_tm
+     andalso is_abs (rand term)
+  then
+    let val (variable, body) = dest_abs (rand term)
+    in
+      case Lib.total pairSyntax.dest_pair body of
+          SOME (element, membership) =>
+            if aconv element variable then SOME (variable, membership)
+            else NONE
+        | NONE => NONE
+    end
+  else NONE
+
 local
   (* A term the procedure is simplifying: the number of theorems in its
      context, the number of conditions it is under, and whether its
@@ -404,14 +446,32 @@ local
   val read_at_constant =
     #1 (strip_comb (boolSyntax.lhs
           (Thm.concl (Drule.SPEC_ALL read_at_definition))))
+  (* [bigger] applies the operator of [smaller] to arguments that hold
+     the arguments of [smaller], each in its place. *)
+  fun holds_arguments smaller bigger =
+    let
+      val (operator, arguments) = strip_comb smaller
+      val (operator', arguments') = strip_comb bigger
+    in
+      (same_const operator operator' orelse aconv operator operator') andalso
+      Term.term_size smaller < Term.term_size bigger andalso
+      ListPair.allEq (fn (argument, argument') =>
+                        Term.free_in argument argument')
+        (arguments, arguments')
+    end
   val refused = ERR "read_at" "other rewrites come first"
   val nothing_to_read =
     ERR "read_statement_reducer" "no read statement meets the term"
   exception read_statement_context
 in
-  fun read_at_guard term =
-    Term.mk_comb
-      (Term.inst [Type.alpha |-> Term.type_of term] read_at_constant, term)
+  fun read_at_guard term sets =
+    let
+      val through_builders =
+        if null sets then oneSyntax.one_tm else pairSyntax.list_mk_pair sets
+    in
+      boolSyntax.mk_icomb
+        (read_at_constant, pairSyntax.mk_pair (term, through_builders))
+    end
 
   fun is_read_at term =
     is_comb term andalso same_const (rator term) read_at_constant
@@ -421,7 +481,9 @@ in
      of a term the procedure has are simplified already. *)
   fun read_at context_thms term =
     let
-      val instance = rand term
+      val (instance, sets) = pairSyntax.dest_pair (rand term)
+      val repeats_rule =
+        List.all (Option.isSome o dest_builder) (pairSyntax.strip_pair sets)
       val context = length context_thms
       val here =
         List.filter (fn reading : reading => #context reading = context)
@@ -437,16 +499,23 @@ in
              List.filter larger (current refusals))
         end
     in
+      if repeats_rule then raise refused
+      else
       case List.find
              (fn reading : reading => Term.aconv instance (#term reading))
              here of
           SOME {admitted = true, ...} =>
-            Drule.ISPEC instance read_at_definition
+            Drule.ISPEC (rand term) read_at_definition
         | SOME _ => raise refused
         | NONE =>
             (if List.exists
                   (fn reading : reading =>
-                     Term.free_in instance (#term reading)) here
+                     Term.free_in instance (#term reading)) here orelse
+                grows_again holds_arguments
+                  (List.mapPartial
+                     (fn {term, admitted, ...} : reading =>
+                        if admitted then SOME term else NONE)
+                     (current readings)) instance
              then ()
              else note ();
              raise refused)
@@ -526,15 +595,10 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
           boolSyntax.is_exists smaller andalso
           Term.term_size smaller < Term.term_size bigger andalso
           Lib.can (Term.match_terml [] fixed smaller) bigger
-        fun regrown [] = false
-          | regrown (pending :: older) =
-              List.exists (fn oldest => larger oldest pending) older orelse
-              regrown older
         (* Cond_rewr puts the condition itself on the stack it hands on *)
         val pending = List.filter (fn p => not (Term.aconv p term)) stack
       in
-        List.exists (fn earlier => larger earlier term) pending andalso
-        regrown pending
+        grows_again larger pending term
       end
     (* Simplifying an existential condition simplifies its conjuncts at
        the variable it binds, and a rule firing there brings a condition
@@ -1692,23 +1756,13 @@ local
       SOME (rand term)
     else NONE
   fun builder_set term =
-    if is_comb term andalso same_const (rator term) pred_setSyntax.gspec_tm
-       andalso is_abs (rand term)
-    then
-      let val (variable, body) = dest_abs (rand term)
-      in
-        if pairSyntax.is_pair body then
-          let val (element, membership) = pairSyntax.dest_pair body
-          in
-            if aconv element variable andalso is_comb membership andalso
-               aconv (rand membership) variable andalso
-               is_var (rator membership)
-            then SOME (rator membership)
-            else NONE
-          end
-        else NONE
-      end
-    else NONE
+    case dest_builder term of
+        SOME (variable, membership) =>
+          if is_comb membership andalso aconv (rand membership) variable
+             andalso is_var (rator membership)
+          then SOME (rator membership)
+          else NONE
+      | NONE => NONE
   fun reading theorem set_of =
     let
       val statement = Drule.SPEC_ALL theorem
@@ -1773,6 +1827,18 @@ local
     in
       HOLset.listItems (HOLset.addList (Term.empty_tmset, sets))
     end
+  (* Those of [sets] or, if [term] has one of them outside a builder, none. *)
+  fun builder_sets sets term =
+    let
+      fun hide builder =
+        builder |-> Term.genvar (Term.type_of builder)
+      val rest =
+        Term.subst
+          (map hide (HolKernel.find_terms (Option.isSome o builder_set) term))
+          term
+    in
+      if List.exists (fn set => Term.free_in set rest) sets then [] else sets
+    end
   fun read_rule (controlled as (theorem, control)) =
     let
       val (conditions, equation) =
@@ -1798,8 +1864,13 @@ local
               if is_var (#1 (boolSyntax.strip_comb read)) orelse
                  aconv read right
               then []
-              else if null (pattern_sets fixed left) then [(viewed, control)]
-              else [(Thm.DISCH (read_at_guard read) viewed, control)]
+              else
+                case pattern_sets fixed left of
+                    [] => [(viewed, control)]
+                  | sets =>
+                      [(Thm.DISCH
+                          (read_at_guard read (builder_sets sets left)) viewed,
+                        control)]
             end
         end
     in

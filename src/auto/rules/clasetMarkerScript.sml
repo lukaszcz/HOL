@@ -19,8 +19,9 @@ val SForward_def =
 val Del_def = new_definition("Del_def", ``Del (x:'a) = T``);
 
 (* Not a modifier: the guard of a rule's statement read below its top,
-   [ReadAt l] for its read left-hand side [l], which clasimpLib's
-   subgoaler proves only of a term no other rewrite meets. *)
+   [ReadAt (l, sets)] for its read left-hand side [l] and the sets it
+   reads, which clasimpLib's subgoaler proves only of a term no other
+   rewrite meets. *)
 val ReadAt_def = new_definition("ReadAt_def", ``ReadAt (x:'a) = T``);
 
 val _ = OpenTheoryMap.OpenTheory_const_name

@@ -2707,6 +2707,51 @@ val _ =
            | _ => false
        end
        handle autoTestTimeout.TIMEOUT _ => false)
+
+(* A condition about a larger term of the statement's own holds a larger
+   one each time.  Isabelle's simp leaves these goals. *)
+val _ =
+  check
+    ("a rule read at a set leaves a goal whose condition grows its term",
+     fn () =>
+       let
+         val growing =
+           Tactical.prove
+             (``!P. ovr_c (ovr_k (ovr_k {x | P x})) ==>
+                    (ovr_k {x | P x} = ovr_l P)``,
+              Rewrite.REWRITE_TAC [ovr_k_def, ovr_l_def, GSPEC_ETA])
+         fun nest 0 set = set
+           | nest n set = mk_comb (``ovr_k``, nest (n - 1) set)
+         fun leaves (depth, set) =
+           case outcome (simp [growing])
+                  ([], mk_comb (``ovr_z:(num -> bool) -> bool``,
+                                nest depth set)) of
+               Leaves [_] => true
+             | _ => false
+       in
+         List.all leaves
+           [(1, ``ovr_t:num -> bool``), (1, ``{x | x < 3n}``),
+            (12, ``ovr_t:num -> bool``)]
+       end)
+
+(* The set may grow at every step where another argument gets smaller. *)
+val _ =
+  check
+    ("a rule read at a set recurses along a list while the set grows",
+     fn () =>
+       let
+         val ovr_n_def =
+           new_definition
+             ("ovr_n_def", ``ovr_n (l:num list) (s:num -> bool) = T``)
+         fun prove statement =
+           Tactical.prove (statement, Rewrite.REWRITE_TAC [ovr_n_def])
+         val base = prove ``!s. ovr_n [] s``
+         val step =
+           prove ``!h t P. ovr_n t (h INSERT {x | P x}) ==>
+                           ovr_n (h::t) {x | P x}``
+       in
+         closes (simp [base, step]) ([], ``ovr_n [5; 4; 3; 2; 1] ovr_t``)
+       end)
 end
 
 fun local_clasimp body base_cs base_ss controls =
