@@ -9293,6 +9293,23 @@ local
         ("HolSmtLib: " ^ name ^ " proved: " ^ Library.thm_to_string thm)
     else ()
 
+  (* The shared step prover is the last method of a rewrite or th-lemma
+     step.  If it declines too, the step fails with the diagnostic of the
+     rule's own handler. *)
+  fun with_step_prover premises target state replay =
+    replay ()
+    handle failure as Feedback.HOL_ERR _ =>
+      ((state, SmtStepProve.prove premises target)
+       handle Feedback.HOL_ERR _ => raise failure)
+
+  fun z3_rewrite_step (state, target) =
+    with_step_prover [] target state
+      (fn () => z3_rewrite_entry (state, target))
+
+  fun z3_th_lemma_step handler (state, premises, target) =
+    with_step_prover premises target state
+      (fn () => handler (state, premises, target))
+
   fun zero_prems (state : state, proof : proof)
       (name : string)
       (z3_rule_fn : state * Term.term -> state * Thm.thm)
@@ -9529,7 +9546,7 @@ local
     | thm_of_proofterm (state_proof, REFL x) continuation =
         zero_prems state_proof "refl" z3_refl x continuation
     | thm_of_proofterm (state_proof, REWRITE x) continuation =
-        zero_prems state_proof "rewrite" z3_rewrite_entry x continuation
+        zero_prems state_proof "rewrite" z3_rewrite_step x continuation
     | thm_of_proofterm (state_proof, SKOLEM x) continuation =
         zero_prems state_proof "skolem" z3_skolem x continuation
     | thm_of_proofterm (state_proof, SYMM x) continuation =
@@ -9537,35 +9554,38 @@ local
     | thm_of_proofterm (state_proof, TH_LEMMA_ARITH (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_arith (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_arith) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_ARRAY (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_array (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_array) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_BASIC (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_basic (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_basic) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_BV (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_bv (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_bv) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_DATATYPE
         (metadata, pts, concl)) continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_datatype (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_datatype) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_SEQ (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_seq metadata) (pts, concl) continuation []
+          (z3_th_lemma_step (z3_th_lemma_seq metadata))
+          (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_CHAR (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_char metadata) (pts, concl) continuation []
+          (z3_th_lemma_step (z3_th_lemma_char metadata))
+          (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_ADVANCED (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_advanced metadata) (pts, concl) continuation []
+          (z3_th_lemma_step (z3_th_lemma_advanced metadata))
+          (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TRANS x) continuation =
         two_prems state_proof "trans" z3_trans x continuation
     | thm_of_proofterm (state_proof, TRANS_STAR x) continuation =

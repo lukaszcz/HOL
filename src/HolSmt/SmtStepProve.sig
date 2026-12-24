@@ -1,0 +1,16 @@
+(* Copyright (c) 2026 The HOL4 contributors. *)
+
+(* The general prover for one proof step of either solver. *)
+
+signature SmtStepProve =
+sig
+
+  (* [prove premises target] is a theorem with conclusion [target] whose
+     hypotheses are among those of [premises].  The implication from the
+     premises' conclusions to [target] is proved by the propositional
+     skeleton, skeleton reduction with arithmetic atoms, and the provers
+     of the theories that occur in it, and then again after
+     normalisation.  A HOL_ERR means that every method declined. *)
+  val prove : Thm.thm list -> Term.term -> Thm.thm
+
+end

@@ -23,12 +23,17 @@ SmtLib_Parser.sml       Parsing of SMT-LIB 2 benchmarks.
 SmtLib_String_Literal.sml Unicode-string literal parsing and validation.
 SmtLib_Theories.sml     SMT-LIB 2 theories.
 SmtLib.sml              Translation of HOL terms into SMT-LIB 2 format.
+SmtArithProve.{sig,sml} Checked proofs of integer, real and num arithmetic.
 SmtArrayProve.sml       Checked proofs for SMT-LIB Array and Set operations.
 SmtBagProve.{sig,sml}   Checked proofs for SMT-LIB Bag operations.
 SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
+SmtStepProve.{sig,sml}  The general prover for one proof step of either
+                        solver: propositional skeleton, then the provers of
+                        the theories that occur.
 SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
+SmtWordProve.{sig,sml}  Checked proofs of bit-vector goals.
 SmtResource.sml         Budgets of ordered replay alternatives; term measures.
 SolverSpec.sml          Definition of SMT solvers.
 TRUSTED_CODE_BASE.md    Higher-order trusted-translation note.
