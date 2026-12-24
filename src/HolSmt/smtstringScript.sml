@@ -3362,6 +3362,189 @@ Proof
   metis_tac [smtstr_contains_preserves_digits]
 QED
 
+(* cvc5's [str.to_lower] and [str.to_upper] change only the ASCII
+   letters. *)
+
+Definition smtstr_lower_code_def:
+  smtstr_lower_code (c : num) = if 65 <= c /\ c <= 90 then c + 32 else c
+End
+
+Definition smtstr_upper_code_def:
+  smtstr_upper_code (c : num) = if 97 <= c /\ c <= 122 then c - 32 else c
+End
+
+Definition smtstr_to_lower_def:
+  smtstr_to_lower s = SmtStr (MAP smtstr_lower_code (smtstr_rep s))
+End
+
+Definition smtstr_to_upper_def:
+  smtstr_to_upper s = SmtStr (MAP smtstr_upper_code (smtstr_rep s))
+End
+
+Theorem smtstr_rep_to_lower:
+  smtstr_rep (smtstr_to_lower s) = MAP smtstr_lower_code (smtstr_rep s)
+Proof
+  simp [smtstr_to_lower_def] >>
+  irule smtstr_rep_def >>
+  simp [listTheory.EVERY_MAP] >>
+  irule listTheory.EVERY_MONOTONIC >>
+  qexists_tac `\c. c <= 196607` >>
+  rw [smtstr_lower_code_def]
+QED
+
+Theorem smtstr_rep_to_upper:
+  smtstr_rep (smtstr_to_upper s) = MAP smtstr_upper_code (smtstr_rep s)
+Proof
+  simp [smtstr_to_upper_def] >>
+  irule smtstr_rep_def >>
+  simp [listTheory.EVERY_MAP] >>
+  irule listTheory.EVERY_MONOTONIC >>
+  qexists_tac `\c. c <= 196607` >>
+  rw [smtstr_upper_code_def]
+QED
+
+Theorem smtstr_len_to_lower:
+  smtstr_len (smtstr_to_lower s) = smtstr_len s
+Proof
+  simp [smtstr_len_def, smtstr_rep_to_lower]
+QED
+
+Theorem smtstr_len_to_upper:
+  smtstr_len (smtstr_to_upper s) = smtstr_len s
+Proof
+  simp [smtstr_len_def, smtstr_rep_to_upper]
+QED
+
+Theorem smtstr_to_lower_concat:
+  smtstr_to_lower (smtstr_concat s t) =
+  smtstr_concat (smtstr_to_lower s) (smtstr_to_lower t)
+Proof
+  irule (iffLR smtstr_rep_11) >>
+  REWRITE_TAC [smtstr_rep_to_lower, smtstr_rep_concat, listTheory.MAP_APPEND]
+QED
+
+Theorem smtstr_to_upper_concat:
+  smtstr_to_upper (smtstr_concat s t) =
+  smtstr_concat (smtstr_to_upper s) (smtstr_to_upper t)
+Proof
+  irule (iffLR smtstr_rep_11) >>
+  REWRITE_TAC [smtstr_rep_to_upper, smtstr_rep_concat, listTheory.MAP_APPEND]
+QED
+
+Theorem smtstr_to_lower_idem:
+  smtstr_to_lower (smtstr_to_lower s) = smtstr_to_lower s
+Proof
+  irule (iffLR smtstr_rep_11) >>
+  REWRITE_TAC [smtstr_rep_to_lower, listTheory.MAP_MAP_o] >>
+  irule listTheory.MAP_CONG >>
+  rw [smtstr_lower_code_def]
+QED
+
+Theorem smtstr_to_upper_idem:
+  smtstr_to_upper (smtstr_to_upper s) = smtstr_to_upper s
+Proof
+  irule (iffLR smtstr_rep_11) >>
+  REWRITE_TAC [smtstr_rep_to_upper, listTheory.MAP_MAP_o] >>
+  irule listTheory.MAP_CONG >>
+  rw [smtstr_upper_code_def]
+QED
+
+Theorem smtstr_to_lower_upper:
+  smtstr_to_lower (smtstr_to_upper s) = smtstr_to_lower s
+Proof
+  irule (iffLR smtstr_rep_11) >>
+  REWRITE_TAC [smtstr_rep_to_lower, smtstr_rep_to_upper,
+               listTheory.MAP_MAP_o] >>
+  irule listTheory.MAP_CONG >>
+  rw [smtstr_lower_code_def, smtstr_upper_code_def]
+QED
+
+Theorem smtstr_to_upper_lower:
+  smtstr_to_upper (smtstr_to_lower s) = smtstr_to_upper s
+Proof
+  irule (iffLR smtstr_rep_11) >>
+  REWRITE_TAC [smtstr_rep_to_lower, smtstr_rep_to_upper,
+               listTheory.MAP_MAP_o] >>
+  irule listTheory.MAP_CONG >>
+  rw [smtstr_lower_code_def, smtstr_upper_code_def]
+QED
+
+Theorem smtstr_to_lower_digits:
+  smtstr_digits s ==> smtstr_to_lower s = s
+Proof
+  rw [smtstr_digits_def, listTheory.EVERY_MEM] >>
+  irule (iffLR smtstr_rep_11) >>
+  REWRITE_TAC [smtstr_rep_to_lower] >>
+  irule EQ_TRANS >>
+  qexists_tac `MAP I (smtstr_rep s)` >>
+  conj_tac >- (
+    irule listTheory.MAP_CONG >>
+    rw [smtstr_lower_code_def] >>
+    rpt strip_tac >> res_tac >> decide_tac) >>
+  simp []
+QED
+
+Theorem smtstr_to_upper_digits:
+  smtstr_digits s ==> smtstr_to_upper s = s
+Proof
+  rw [smtstr_digits_def, listTheory.EVERY_MEM] >>
+  irule (iffLR smtstr_rep_11) >>
+  REWRITE_TAC [smtstr_rep_to_upper] >>
+  irule EQ_TRANS >>
+  qexists_tac `MAP I (smtstr_rep s)` >>
+  conj_tac >- (
+    irule listTheory.MAP_CONG >>
+    rw [smtstr_upper_code_def] >>
+    rpt strip_tac >> res_tac >> decide_tac) >>
+  simp []
+QED
+
+Theorem smtstr_to_lower_from_int:
+  smtstr_to_lower (smtstr_from_int n) = smtstr_from_int n
+Proof
+  simp [smtstr_to_lower_digits, smtstr_from_int_digits]
+QED
+
+Theorem smtstr_to_upper_from_int:
+  smtstr_to_upper (smtstr_from_int n) = smtstr_from_int n
+Proof
+  simp [smtstr_to_upper_digits, smtstr_from_int_digits]
+QED
+
+(* cvc5's [str.indexof_re]: the least position from [n] on at which a match
+   of [r], possibly empty, starts. *)
+
+Definition smtstr_indexof_re_def:
+  smtstr_indexof_re s r (n : int) : int =
+    if n < 0 \/ smtstr_len s < n then -1
+    else
+      case smtstr_find_re T r (DROP (Num n) (smtstr_rep s)) of
+        NONE => -1
+      | SOME (i, m) => n + &i
+End
+
+Theorem smtstr_indexof_re_none:
+  smtstr_indexof_re s reglan_none n = -1
+Proof
+  simp [smtstr_indexof_re_def, smtstr_find_re_def, smtstr_find_re_none]
+QED
+
+Theorem smtstr_indexof_re_nullable:
+  smt_in_re (SmtStr []) r /\ -1 <= n /\ n <= smtstr_len s ==>
+  smtstr_indexof_re s r n = n
+Proof
+  strip_tac >>
+  Cases_on `n < 0`
+  >- (simp [smtstr_indexof_re_def] >> intLib.ARITH_TAC) >>
+  `~(smtstr_len s < n)` by intLib.ARITH_TAC >>
+  `!u. smtstr_shortest_re T r u = SOME 0` by
+    (gen_tac >> Cases_on `u` >>
+     simp [smtstr_shortest_re_def, smtstr_shortest_re_aux_def]) >>
+  simp [smtstr_indexof_re_def, smtstr_find_re_def] >>
+  Cases_on `DROP (Num n) (smtstr_rep s)` >>
+  simp [smtstr_find_re_aux_def]
+QED
+
 (* Replay algebra.  The TASK_02 draft_length recording rewrites "abc" to a
    seq.unit/Char chain and uses concat unit, associativity, and length. *)
 
