@@ -964,40 +964,11 @@ local
 
   val type_contains = Library.type_contains  (* shared, see Library.sml *)
 
-  fun term_contains_measure pred tm =
-    let
-      val seen = ref Term.empty_tmset
-      val visited = ref 0
-      fun visit subterm =
-        if HOLset.member (!seen, subterm) then false
-        else
-          (visited := !visited + 1;
-           seen := HOLset.add (!seen, subterm);
-           pred subterm orelse
-           case Term.dest_term subterm of
-             Term.COMB (rator, rand) => visit rator orelse visit rand
-           | Term.LAMB (_, body) => visit body
-           | _ => false)
-      val found = visit tm
-    in
-      {found = found, visited = !visited}
-    end
-
-  fun term_contains_type_measure pred =
-    term_contains_measure
-      (fn subterm => type_contains pred (Term.type_of subterm))
-
-  fun term_contains_type pred tm =
-    #found (term_contains_type_measure pred tm)
-
   fun has_arith_atom tm =
-    term_contains_type
+    Library.term_contains_type
       (fn ty =>
         Type.compare (ty, intSyntax.int_ty) = EQUAL orelse
         Type.compare (ty, realSyntax.real_ty) = EQUAL) tm
-
-  fun has_word_atom tm =
-    term_contains_type wordsSyntax.is_word_type tm
 
   fun exact_decimal_index function_name text =
     let
@@ -1122,7 +1093,7 @@ local
         List.map (Lib.fst o boolSyntax.dest_eq) definitions)
     in
       not (List.null definitions) andalso
-      #found (term_contains_measure
+      #found (Library.term_contains_measure
         (fn subterm => Term.is_var subterm andalso
           HOLset.member (allocated, subterm)) target)
     end
@@ -1130,10 +1101,6 @@ local
   fun has_allocated_fp_bv_atom (state : state) target =
     has_allocated_fp_bv_atom_in (#z3_version state)
       (fp_packed_vars state) (#var_set state) target
-
-  fun require_bv_family function_name target =
-    if has_word_atom target then ()
-    else raise ERR function_name "goal is outside the bit-vector family"
 
   fun is_function_type ty =
     Lib.can Type.dom_rng ty
@@ -2666,7 +2633,7 @@ local
          This helper is a small finite-word rewrite rung; larger shared
          character DAGs stay on their dedicated bounded routes. *)
       val maximum = 128
-      val _ = has_word_atom target orelse
+      val _ = SmtWordProve.has_word_atom target orelse
         raise ERR "bounded_conditional_word_prove"
           "goal is outside the finite-word fragment"
       val _ = not (has_arith_atom target) orelse
@@ -2677,10 +2644,10 @@ local
         Arbnum.toInt (wordsSyntax.size_of subterm) > 8
         handle Overflow => true
       val _ = not (#found
-          (term_contains_measure oversized_word target)) orelse
+          (Library.term_contains_measure oversized_word target)) orelse
         raise ERR "bounded_conditional_word_prove"
           "conditional word width exceeds the admission bound"
-      val _ = #found (term_contains_measure boolSyntax.is_cond target)
+      val _ = #found (Library.term_contains_measure boolSyntax.is_cond target)
         orelse raise ERR "bounded_conditional_word_prove"
           "finite-word goal contains no conditional"
       val observed = SmtResource.dag_nodes_up_to maximum target
@@ -3923,7 +3890,7 @@ local
       val maximum = SmtResource.max_skeleton_replay_dag_nodes
       val nodes = SmtResource.dag_nodes_up_to (maximum + 1) target
       val _ = nodes <= maximum andalso
-        term_contains_type wordsSyntax.is_word_type target orelse
+        Library.term_contains_type wordsSyntax.is_word_type target orelse
         raise ERR "def_axiom_word_circuit"
           "goal is outside the bounded word-circuit domain"
     in
@@ -5313,54 +5280,13 @@ local
     Drule.EQT_ELIM (wordsLib.WORD_ARITH_CONV target)
       handle Conv.UNCHANGED => raise ERR "word_arith_prove" "unchanged"
 
-  (* A counterexample means only that this decision procedure cannot prove
-     the current rewrite.  Normalize that signal to the ladder's ordinary
-     HOL_ERR failure so the next procedure (and, after BBLAST, the existing
-     arithmetic route) still gets a chance. *)
-  fun word_decider_attempt name prove target =
-    prove target
-      handle HolSatLib.SAT_cex _ =>
-        raise ERR name "word decision procedure found a counterexample"
-           | HolSatLib.SAT_satisfiable _ =>
-        raise ERR name "word decision procedure found a counterexample"
-
-  (* A BV method among several: in the first pass its own size and time
-     limits steer the current rung. A worker timeout retains its diagnostic
-     without recording a breach of this envelope. *)
-  fun bv_resource_prove_after_admission case_id prove target =
-    case SmtResource.current_budget () of
-      SmtResource.Unbudgeted => prove target
-    | SmtResource.Budgeted =>
-        let
-          fun work target =
-            let
-              val maximum = SmtResource.max_bv_replay_term_nodes
-              val observed = SmtResource.term_nodes_up_to maximum target
-              val _ = if observed <= maximum then ()
-                      else SmtResource.budget_breached ()
-              val _ = SmtResource.check_limit case_id maximum observed
-            in prove target end
-        in
-          case SmtResource.try_resource_step_time "BitVector" case_id
-                 work target of
-            SOME theorem => theorem
-          | NONE =>
-              (SmtResource.budget_breached ();
-               SmtResource.raise_step_time_limit "BitVector" case_id
-                 SmtResource.max_bv_replay_step_time)
-        end
-
-  fun bv_resource_prove case_id prove target =
-    (require_bv_family case_id target;
-     bv_resource_prove_after_admission case_id prove target)
-
   fun bv_next_rung first second target =
     SmtResource.or_else (fn () => first target) (fn () => second target)
 
   fun word_decide_raw target =
     (* E1(a): BBLAST decides the finite bit-vector fragment. *)
     profile "word-decide(1)(BBLAST)"
-      (word_decider_attempt "word_decide(BBLAST)"
+      (SmtWordProve.word_decider_attempt "word_decide(BBLAST)"
         (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
           Library.replay_bblast_prove)) target
 
@@ -5375,7 +5301,7 @@ local
             else
               subterm ~~ head
         in
-          #found (term_contains_measure matches target)
+          #found (Library.term_contains_measure matches target)
         end)
       definitions
 
@@ -5384,7 +5310,7 @@ local
      occurring in the target is not enough: integer totalizations, for
      example, are emitted definitions but do not make an integer goal BV. *)
   fun definition_exposes_bv_family definition =
-    has_word_atom (Thm.concl
+    SmtWordProve.has_word_atom (Thm.concl
       (SmtLib.emitted_definition_theorem definition))
 
   datatype bv_rewrite_route =
@@ -5423,7 +5349,7 @@ local
       val _ = not (Term.aconv target normalized) orelse
         raise ERR "rewrite17_under_budget"
           "translation definitions did not occur in rewrite"
-      val _ = require_bv_family "rewrite17_under_budget" normalized
+      val _ = SmtWordProve.require_bv_family "rewrite17_under_budget" normalized
       val _ = SmtResource.check_nodes "rewrite17_under_budget"
         SmtResource.term_nodes_up_to
         SmtResource.max_bv_replay_term_nodes normalized
@@ -5456,14 +5382,14 @@ local
     end
 
   fun rewrite17 normalize decide definitions target =
-    bv_resource_prove_after_admission "rewrite(17)"
+    SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
       (rewrite17_under_budget normalize decide definitions) target
 
   fun rewrite16 rewrite_profile target =
-    bv_resource_prove_after_admission "rewrite(16)"
+    SmtWordProve.bv_resource_prove_after_admission "rewrite(16)"
       (Library.require_fastpath "Z3 rewrite WORD_ARITH_CONV" target
         (rewrite_profile "rewrite(16)(WORD_ARITH_CONV)"
-          (word_decider_attempt "z3_rewrite(WORD_ARITH_CONV)"
+          (SmtWordProve.word_decider_attempt "z3_rewrite(WORD_ARITH_CONV)"
             word_arith_prove))) target
 
   fun budgeted_rewrite pending run =
@@ -5496,7 +5422,7 @@ local
               (rewrite_profile "rewrite(18)(word-graph)"
                 (SmtResource.with_resource_step_time
                   "BitVector" "word-circuit-replay"
-                  (word_decider_attempt "z3_rewrite(word-graph)"
+                  (SmtWordProve.word_decider_attempt "z3_rewrite(word-graph)"
                     word_prover))) legacy target
           in
             (* SAT observes quantified formulas as opaque atoms.  First
@@ -5506,7 +5432,7 @@ local
                reaches the complete circuit path. *)
             if SmtResource.contains Term.is_abs target then
               bv_next_rung
-                (bv_resource_prove_after_admission
+                (SmtWordProve.bv_resource_prove_after_admission
                   "rewrite(18)(binder-congruence)" decompose_once)
                 circuit target
             else circuit target
@@ -5517,7 +5443,7 @@ local
             definitions)
           target
       fun rewrite18 case_id boolean_residue target =
-        bv_resource_prove_after_admission case_id
+        SmtWordProve.bv_resource_prove_after_admission case_id
           (fn target =>
             let
               (* A Boolean consequence of lowered word atoms can be proved
@@ -5543,7 +5469,7 @@ local
                  shared application skeleton.  BBLAST remains complete. *)
               val word_route = bv_next_rung decompose_once
                 (rewrite_profile "rewrite(18)(BBLAST)"
-                  (word_decider_attempt "z3_rewrite(BBLAST)"
+                  (SmtWordProve.word_decider_attempt "z3_rewrite(BBLAST)"
                     (HOLFlags.with_bflags
                        [(blastLib.print_counterexamples, false)]
                       Library.replay_bblast_prove)))
@@ -5631,7 +5557,8 @@ local
       (if HOLset.isEmpty (#concat_bits state) then
          SmtWordGraph.prove_in (#word_context state)
        else concat_word_prove (#word_context state)) word_arithmetic
-      rewrite_profile has_word_atom (has_allocated_fp_bv_atom state) pre_bblast
+      rewrite_profile SmtWordProve.has_word_atom
+      (has_allocated_fp_bv_atom state) pre_bblast
       (#translation_definitions state)
 
   fun fp_bit_decompositions (state : state) =
@@ -8147,7 +8074,7 @@ local
               profile "th_lemma[bv](retained-word-binders)"
                 (SmtResource.with_resource_step_time "BitVector"
                   "z3-bv-retained-word-binders"
-                  (word_decider_attempt "bv_retained_word_binders"
+                  (SmtWordProve.word_decider_attempt "bv_retained_word_binders"
                     (SmtWordGraph.prove_retained_binders_in
                       (#word_context state)))) target
             fun accept theorem = (state_cache_thm state theorem,theorem)
@@ -8156,7 +8083,7 @@ local
                  Feedback.top_function_of error = "bv-th-lemma" then
                 (accept
                   (profile "th_lemma[bv](retained-circuit)"
-                    (word_decider_attempt "bv_retained_circuit"
+                    (SmtWordProve.word_decider_attempt "bv_retained_circuit"
                       (SmtWordGraph.prove_retained_in (#word_context state)))
                     target
                     handle Feedback.HOL_ERR refusal =>
@@ -8219,133 +8146,14 @@ local
       (state_cache_thm state thm, thm)
     end)
 
-  val bv_th_lemma_prove_raw =
-  let
-    (* Keep SIMP_TAC for conditional rewrites.  A 2026-07-08 Poly/ML 5.9.2
-       retry with PURE_REWRITE_TAC did not reproduce the old segfault in the
-       unit phase, but the full selftest run did not finish promptly after
-       entering functional tests. *)
-    val COND_REWRITE_TAC = simpLib.SIMP_TAC
-      simpLib.empty_ss [boolTheory.COND_RAND, boolTheory.COND_RATOR]
-    val PROFILED_BBLAST_CONV =
-      blastLib.BBLAST_CONV_WITH_PROFILES
-        (profile "th_lemma[bv](3)(COND_BBLAST:WORD_SIMP_CONV)"
-           WordCancelLiteral.WORD_SIMP_CONV)
-        (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)")
-  in
-    fn t =>
-      (* E1(a): conditional normalization plus BBLAST decides BV.  Profile
-         the actual simplification and propositional phases inside the
-         complete converter; no speculative word-equality shortcut
-         precedes this route. *)
-      profile "th_lemma[bv](3)(COND_BBLAST)" Tactical.default_prover (t,
-        Tactical.THEN
-          (COND_REWRITE_TAC, Tactic.CONV_TAC PROFILED_BBLAST_CONV))
-  end
-
-  fun bv_concat_schema_prove target =
-    let
-      val _ = boolSyntax.is_eq target orelse
-        raise ERR "bv_concat_schema_prove"
-          "not a word equality"
-      val (left, _) = boolSyntax.dest_eq target
-      val _ = wordsSyntax.is_word_type (Term.type_of left) orelse
-        raise ERR "bv_concat_schema_prove"
-          "equality is not over words"
-      val substitutions = ref
-        ([] : {redex : Term.term, residue : Term.term} list)
-      val sources = ref ([] : (Term.term * Term.term) list)
-      val memo = ref
-        (Redblackmap.mkDict Term.compare :
-          (Term.term, Term.term) Redblackmap.dict)
-      fun payload term =
-        if wordsSyntax.is_word_literal term then term
-        else
-          case List.find (fn (source, _) => Term.aconv source term)
-              (!sources) of
-            SOME (_, variable) => variable
-          | NONE =>
-              let
-                val variable = Term.genvar (Term.type_of term)
-                val _ = sources := (term, variable) :: !sources
-                val _ = substitutions :=
-                  {redex = variable, residue = term} :: !substitutions
-              in variable end
-      fun abstract term =
-        case Redblackmap.peek (!memo, term) of
-          SOME result => result
-        | NONE =>
-            let
-              val result =
-                if wordsSyntax.is_word_concat term then
-                  let
-                    val (first, second) =
-                      wordsSyntax.dest_word_concat term
-                    fun argument part =
-                      if wordsSyntax.is_word_concat part then
-                        abstract part
-                      else payload part
-                  in wordsSyntax.mk_word_concat
-                    (argument first, argument second) end
-                else if Term.is_comb term then
-                  Term.mk_comb
-                    (abstract (Term.rator term),
-                     abstract (Term.rand term))
-                else term
-              val _ = memo := Redblackmap.insert (!memo, term, result)
-            in result end
-      val schematic = abstract target
-      val _ = List.null (!substitutions) andalso
-        raise ERR "bv_concat_schema_prove"
-          "no concatenation payload to abstract"
-      val _ = if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-        (Feedback.HOL_MESG
-          ("Z3 BV concat schema: payloads=" ^
-           Int.toString (List.length (!substitutions)) ^
-           " nodes=" ^
-           Int.toString (SmtResource.dag_nodes_up_to 10001 schematic));
-         TextIO.flushOut TextIO.stdOut)
-        else ()
-      val law = Library.replay_BBLAST_PROVE schematic
-        handle Feedback.HOL_ERR holerr =>
-          (if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-             (Feedback.HOL_MESG
-               ("Z3 BV concat schema: declined=" ^
-                Feedback.message_of holerr);
-              TextIO.flushOut TextIO.stdOut)
-           else ();
-           raise Feedback.HOL_ERR holerr)
-             | HolSatLib.SAT_cex _ =>
-          raise ERR "bv_concat_schema_prove"
-            "schematic word lemma has a counterexample"
-      val _ = if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-        (Feedback.HOL_MESG "Z3 BV concat schema: proved";
-         TextIO.flushOut TextIO.stdOut)
-        else ()
-      val theorem = Thm.INST (!substitutions) law
-      val _ = Term.aconv (Thm.concl theorem) target orelse
-        raise ERR "bv_concat_schema_prove"
-          "schema endpoint mismatch"
-    in theorem end
-
-  fun bv_th_lemma_prove target =
-    (require_bv_family "bv-th-lemma" target;
-     SmtResource.or_else
-       (fn () =>
-         bv_resource_prove_after_admission
-           "bv-th-lemma" bv_concat_schema_prove target)
-       (fn () =>
-         bv_resource_prove_after_admission
-           "bv-th-lemma" bv_th_lemma_prove_raw target))
-
   fun bv_th_lemma_basic_branch prove decline fallback target =
-    if has_word_atom target then
+    if SmtWordProve.has_word_atom target then
       bv_next_rung prove fallback target
     else
       decline target
 
   fun arith_bv_fallback t fallback holerr =
-    if has_word_atom t then fallback t
+    if SmtWordProve.has_word_atom t then fallback t
     else raise Feedback.HOL_ERR holerr
 
   (* The single production entry for TASK_19's propositionally-valid modulo
@@ -8679,7 +8487,7 @@ local
           (* E1(a): legacy arith-tagged BV failures end in complete
              BBLAST. *)
           arith_bv_fallback normalized
-            (profile "th_lemma[arith](4)(bv)" bv_th_lemma_prove) holerr
+            (profile "th_lemma[arith](4)(bv)" SmtWordProve.prove) holerr
       fun denied_closed_threshold antecedent =
         let
           val inequality = boolSyntax.dest_neg antecedent
@@ -8815,7 +8623,7 @@ local
       fun bv attempts =
         bv_th_lemma_basic_branch
           (* E1(a): the terminal BBLAST route decides bit-vectors. *)
-          (profile "th_lemma[basic](4)(bv)" bv_th_lemma_prove)
+          (profile "th_lemma[basic](4)(bv)" SmtWordProve.prove)
           (fn _ => array attempts)
           (fn _ => array ("bv" :: attempts)) t
 
@@ -8840,7 +8648,7 @@ local
   val z3_th_lemma_bv =
     th_lemma_wrapper D1PerformanceCache "bv" (fn (state, t) =>
       let
-        val thm = bv_th_lemma_prove t
+        val thm = SmtWordProve.prove t
       in
         (* cache 'thm' *)
         (state_cache_thm state thm, thm)
@@ -9866,8 +9674,9 @@ local
                if Term.is_var rhs andalso rhs ~~ lhs then
                  Thm.REFL lhs
                else
-                 bv_resource_prove "remove-definitions-self-word-identity"
-                   (word_decider_attempt
+                 SmtWordProve.bv_resource_prove
+                   "remove-definitions-self-word-identity"
+                   (SmtWordProve.word_decider_attempt
                      "remove_definitions:self-word-identity"
                      (HOLFlags.with_bflags
                         [(blastLib.print_counterexamples, false)]

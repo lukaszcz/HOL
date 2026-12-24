@@ -1658,6 +1658,32 @@ struct
   fun exact_inst thm t =
     Drule.INST_TY_TERM (Term.match_term (Thm.concl thm) t) thm
 
+  fun term_contains_measure pred tm =
+    let
+      val seen = ref Term.empty_tmset
+      val visited = ref 0
+      fun visit subterm =
+        if HOLset.member (!seen, subterm) then false
+        else
+          (visited := !visited + 1;
+           seen := HOLset.add (!seen, subterm);
+           pred subterm orelse
+           case Term.dest_term subterm of
+             Term.COMB (rator, rand) => visit rator orelse visit rand
+           | Term.LAMB (_, body) => visit body
+           | _ => false)
+      val found = visit tm
+    in
+      {found = found, visited = !visited}
+    end
+
+  fun term_contains_type_measure pred =
+    term_contains_measure
+      (fn subterm => type_contains pred (Term.type_of subterm))
+
+  fun term_contains_type pred tm =
+    #found (term_contains_type_measure pred tm)
+
   (* 'tm' is exactly the constant 'c' (same name and theory) *)
   fun same_const c tm = Term.is_const tm andalso Term.same_const tm c
 
