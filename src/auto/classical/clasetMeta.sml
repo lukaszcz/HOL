@@ -585,19 +585,28 @@ fun eigen_allowed store allow variable =
   let val normalized = inst_types store variable
   in List.exists (same_var normalized o inst_types store) allow end
 
-fun allowance (store : store) meta =
-  valOf (Redblackmap.peek (#allows store, valOf (meta_name meta)))
+fun allowance (store : store) name =
+  valOf (Redblackmap.peek (#allows store, name))
 
-fun admits store meta term =
-  List.all (eigen_allowed store (allowance store meta))
+fun term_allowed store name term =
+  List.all (eigen_allowed store (allowance store name))
     (free_vars (norm store term))
 
-fun binding_respects_allow (store : store) (name, residue) =
+fun admits store meta term = term_allowed store (valOf (meta_name meta)) term
+
+fun binding_respects_allow store (name, residue) =
+  term_allowed store name residue
+
+fun may_be (store : store) meta eigen =
   let
-    val allow = valOf (Redblackmap.peek (#allows store, name))
+    fun permits (name, residue) =
+      not (List.exists (same_meta meta) (metas_of store residue)) orelse
+      term_allowed store name eigen
   in
-    List.all (eigen_allowed store allow)
-      (free_vars (norm store residue))
+    admits store meta eigen andalso
+    (not (Redblackset.member (#occurring store, valOf (meta_name meta)))
+     orelse
+     List.all permits (Redblackmap.listItems (#tm_bindings store)))
   end
 
 fun register_eigen eigen (store : store) =
@@ -765,15 +774,6 @@ fun type_residue (store : store) meta =
     (Option.mapPartial (fn name => Redblackmap.peek (#ty_bindings store, name))
       (tymeta_name meta))
 
-fun restricted store meta =
-  case term_residue store meta of
-      NONE => []
-    | SOME residue =>
-        List.filter
-          (fn other =>
-            not (List.all (admits store meta) (allowance store other)))
-          (metas_of store residue)
-
 fun bindings (store : store) =
   let
     fun term_binding (name, residue) =
@@ -825,6 +825,18 @@ fun exists_new_binding {term, ty} old new =
     exists_added #ty_bindings
       (fn (name, (tymeta, _)) =>
         not (Redblackmap.inDomain (#ty_bindings old, name)) andalso ty tymeta)
+  end
+
+fun denies_since selected old new =
+  let
+    fun denied meta =
+      selected meta andalso
+      List.exists
+        (fn eigen => may_be old meta eigen andalso not (may_be new meta eigen))
+        (allowance old (valOf (meta_name meta)))
+    fun held binder = metas_of new (valOf (term_residue new binder))
+  in
+    List.exists (List.exists denied o held) (#terms (new_bindings old new))
   end
 
 (* A theorem's instantiation needs only the bindings of the metavariables

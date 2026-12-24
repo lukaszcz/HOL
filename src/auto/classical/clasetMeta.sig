@@ -44,6 +44,10 @@ sig
   (* Whether every eigenvariable of the term is one the metavariable may
      be bound to a term holding. *)
   val admits : store -> meta -> term -> bool
+  (* Whether the unbound metavariable may still be bound to the
+     eigenvariable: it admits it, and so does every bound metavariable
+     whose value holds the unbound one. *)
+  val may_be : store -> meta -> term -> bool
   val ground : store -> store
 
   (* Persistent bindings support search-subtree diffs.  Each residue is
@@ -55,16 +59,16 @@ sig
   (* Direct residues retain dependencies on metavariables bound later. *)
   val term_residue : store -> meta -> term option
   val type_residue : store -> tymeta -> hol_type option
-  (* The unbound metavariables in a bound one's value that admit an
-     eigenvariable it does not admit: its binding denies them that
-     eigenvariable without binding them. *)
-  val restricted : store -> meta -> meta list
   (* [new_bindings old new] returns the metavariables bound in [new]
      whose names had no binding in [old]. *)
   val new_bindings : store -> store -> {terms : meta list, types : tymeta list}
   (* Test for a newly bound metavariable satisfying either predicate. *)
   val exists_new_binding : {term : meta -> bool, ty : tymeta -> bool} ->
                            store -> store -> bool
+  (* [denies_since selected old new]: a binding made since [old] leaves a
+     selected metavariable of [old] unbound, but keeps from it an
+     eigenvariable it could be bound to ([may_be]). *)
+  val denies_since : (meta -> bool) -> store -> store -> bool
   (* Instantiate a theorem through the store's bindings. *)
   val instantiate_thm : store -> thm -> thm
 end

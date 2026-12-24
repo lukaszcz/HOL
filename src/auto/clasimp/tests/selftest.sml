@@ -8977,7 +8977,9 @@ val _ =
    other rule.  In the third and fourth, a safe rule replaces
    [choice_e ?x ?u] by a goal without [?x] before [choice_g] is closed.  In
    the fifth, [choice_e ?y ?x] may be closed by [?y := ?x], which keeps [z]
-   from [?x].  Either rule may be tried first.  Not corpus entries. *)
+   from [?x].  In the sixth, [?y := ?x] is the only way, and [?x := ?w] then
+   keeps [z] from [?w].  Either rule may be tried first.  Not corpus
+   entries. *)
 fun keeps_choices_beside () =
   let
     val definitions =
@@ -8990,7 +8992,8 @@ fun keeps_choices_beside () =
          ("choice_j_def", ``choice_j = T``),
          ("choice_d_def", ``choice_d (x:num) = T``),
          ("choice_e_def", ``choice_e (x:num) (y:num) = T``),
-         ("choice_f_def", ``choice_f (x:num) (y:num) = T``)]
+         ("choice_f_def", ``choice_f (x:num) (y:num) = T``),
+         ("choice_c_def", ``choice_c (x:num) (y:num) = T``)]
     fun rule quotation =
       Tactical.prove (Parse.Term quotation, Rewrite.REWRITE_TAC definitions)
     val intro = clasetLib.Intro o rule
@@ -9024,6 +9027,10 @@ fun keeps_choices_beside () =
        `?x u. (choice_h x ==> choice_g) /\ choice_e x u`] andalso
     closes_either_way ([], `?y. !z. ?x. choice_e y x /\ choice_f x z`)
       [intro `!z. choice_f z z`]
+      (intro `!x. choice_e x x`, intro `!x. choice_e 0 x`) andalso
+    closes_either_way
+      ([], `?y. !z. ?x w. choice_c y x /\ choice_e x w /\ choice_f w z`)
+      [intro `!x. choice_c x x`, intro `!z. choice_f z z`]
       (intro `!x. choice_e x x`, intro `!x. choice_e 0 x`)
   end
 
