@@ -4,7 +4,10 @@
    values.  A cell is the distance between the two neighbours, and the rest is
    the distance of the number's magnitude from the neighbour closer to zero.
    The number need not be a multiple of the least ULP, so these results apply
-   to products, quotients and roots as well as to sums. *)
+   to products, quotients and roots as well as to sums.
+
+   They give the correctness of the encoder for a number held as an integer
+   that rounds to odd, and of the multiplication circuit of [smtfloat]. *)
 Theory smtfloatRound
 Ancestors
   arithmetic binary_ieee smtfloat smtfloatReplay
@@ -1373,4 +1376,80 @@ Proof
    (rounded = 2 ** (dimindex (:'t) + 1) ==> e < m)` by
     (rpt conj_tac >> decide_tac) >>
   simp [smtfp_circuit_pack_endpoint, smtfp_circuit_endpoint_def]
+QED
+
+(* special operands *)
+Theorem smtfp_mul_special[local]:
+  (smtfp_rep x).Exponent = UINT_MAXw \/
+  (smtfp_rep y).Exponent = UINT_MAXw ==>
+  smtfp_mul mode x y = SND (smtfp_mul_circuit mode x (y : ('t,'w) smtfp))
+Proof
+  strip_tac >>
+  Cases_on `(smtfp_rep x).Exponent = UINT_MAXw` >>
+  Cases_on `(smtfp_rep y).Exponent = UINT_MAXw` >> fs [] >>
+  Cases_on `(smtfp_rep x).Significand = 0w` >>
+  Cases_on `(smtfp_rep y).Significand = 0w` >>
+  Cases_on `mode` >>
+  asm_simp_tac (srw_ss()) [smtfp_mul_def, smtfp_mul_circuit_def,
+    smtfp_circuit_infinity_def, smt_float_mul_def, to_binary_rounding_def,
+    float_mul_def, float_value_def, LET_THM, smtfp_nan_def, smtfp_bits_def,
+    GSYM float_is_zero_to_real, float_is_zero] >>
+  rw [canon_def, smtfp_nan_pattern_def, float_is_nan_def, float_value_def,
+    some_nan_properties, float_canon_qnan_def, float_plus_infinity_def,
+    float_minus_infinity_def, float_negate_def, float_component_equality] >>
+  fs [] >> rewrite_tac [wordsLib.WORD_DECIDE ``-1w = 1w : word1``]
+QED
+
+Theorem smtfp_mul_circuit_correspondence:
+  2 <= dimindex (:'w) ==>
+  smtfp_mul mode x y = SND (smtfp_mul_circuit mode x (y : ('t,'w) smtfp))
+Proof
+  strip_tac >>
+  Cases_on `(smtfp_rep x).Exponent = UINT_MAXw \/
+            (smtfp_rep y).Exponent = UINT_MAXw`
+  >- metis_tac [smtfp_mul_special] >>
+  pop_assum (strip_assume_tac o REWRITE_RULE [DE_MORGAN_THM]) >>
+  `SND (smtfp_mul_circuit mode x y) =
+   smtfp_mul_encode mode x (smtfp_mul_sign x y)
+     (smtfp_mul_exponent_sum x y) (smtfp_mul_product x y)` by
+    simp [smtfp_mul_circuit_def, smtfp_mul_trace_components, LET_THM] >>
+  `((smtfp_rep x).Sign <> (smtfp_rep y).Sign) =
+   ((smtfp_mul_sign x y : word1) = 1w)` by
+    (simp [smtfp_mul_trace_components] >> rw [] >>
+     wordsLib.WORD_DECIDE_TAC) >>
+  asm_simp_tac bool_ss [smtfp_mul_def, smt_float_mul_finite_round,
+    INST_TYPE [alpha |-> ``:unit``] smtfp_mul_exact_value] >>
+  Cases_on `smtfp_mul_product x y = 0`
+  >- (asm_rewrite_tac [smtfp_mul_encode_def, realTheory.REAL_NEG_0,
+        COND_ID, realTheory.REAL_MUL_LZERO, smtfp_SmtFp_round_zero] >>
+      rewrite_tac [smtfp_mul_trace_components] >>
+      Cases_on `(smtfp_rep x).Sign = (smtfp_rep y).Sign` >>
+      asm_simp_tac (srw_ss()) []) >>
+  qabbrev_tac `p = smtfp_mul_product x y` >>
+  qabbrev_tac `s = smtfp_mul_exponent_sum x y` >>
+  qabbrev_tac `sign : word1 = smtfp_mul_sign x y` >>
+  qabbrev_tac `bias = INT_MAX (:'w) + dimindex (:'t)` >>
+  qabbrev_tac `v : real = &p * (2 pow s / 2 pow (2 * bias))` >>
+  `0 < v` by
+    simp [Abbr `v`, realTheory.REAL_LT_MUL, realTheory.REAL_LT_DIV] >>
+  `(if sign = 0w then &p else -&p) * (2 pow s / 2 pow (2 * bias)) =
+   (if sign = 0w then v else -v)` by
+    (rw [Abbr `v`, realTheory.REAL_MUL_LNEG]) >>
+  pop_assum SUBST1_TAC >>
+  `v * 2 pow (bias + INT_MAX (:'w) + dimindex (:'t)) / 2 pow s = &p` by
+    (`bias + INT_MAX (:'w) + dimindex (:'t) = 2 * bias` by
+       simp [Abbr `bias`] >>
+     pop_assum SUBST1_TAC >> qunabbrev_tac `v` >>
+     `~((2 : real) pow s = 0) /\ ~((2 : real) pow (2 * bias) = 0)` by
+       simp [] >>
+     simp [realTheory.real_div, AC realTheory.REAL_MUL_COMM
+       realTheory.REAL_MUL_ASSOC, realTheory.REAL_MUL_LINV,
+       realTheory.REAL_MUL_RINV]) >>
+  `smt_float_round mode (sign = 1w) (if sign = 0w then v else -v) =
+   smtfp_rep
+     (smtfp_scaled_encode mode x sign bias s p)` by
+    (irule smtfp_scaled_encode_correct >>
+     asm_simp_tac bool_ss [smtfp_round_to_odd_def]) >>
+  asm_rewrite_tac [smtfp_mul_encode_scaled] >>
+  qunabbrev_tac `bias` >> simp []
 QED
