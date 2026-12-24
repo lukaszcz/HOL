@@ -307,7 +307,7 @@ structure CVC = struct
   fun cpc_command_with options (_, (_, arrays_exp)) =
     cpc_proof_cmd ^ options ^ arrays_exp_option arrays_exp
 
-  val cpc_command = cpc_command_with ""
+  fun cpc_command data = cpc_command_with "" data
 
   (* One checked call: [simp_tac] preprocesses the goal, [options] are
      added to cvc5's command line. *)
