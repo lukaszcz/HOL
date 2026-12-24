@@ -393,11 +393,14 @@ fun contextual_witness charge =
 
    A condition may hold the statement's left-hand side at a larger term,
    as [Zs (hs (hs P))] does under [hs P], and that one's condition a
-   larger one again.  As with a condition that regrows (see
-   witness_subgoaler_with), the first such term is read, and a larger
-   one while two are pending is not.  Only a term with no smaller
-   argument counts as larger: a rule may well recurse on a list while
-   its set grows. *)
+   larger one again.  A fact may end such a chain at any depth, so it is
+   followed as far as the simplifier's condition depth goes.  Where the
+   call's own work budget ends first, the call is run again with the
+   chains cut (see cutting_growth_when_spent): the first larger term is
+   read, as with a condition that regrows (see witness_subgoaler_with),
+   and a larger one while two are pending is not.  Only a term with no
+   smaller argument counts as larger: a rule may well recurse on a list
+   while its set grows. *)
 
 (* [larger smaller bigger] on some earlier entry of [pending], latest
    first, for [term] and already for one of the entries. *)
@@ -459,6 +462,12 @@ local
                         Term.free_in argument argument')
         (arguments, arguments')
     end
+  datatype growth = Unmet | Met | Cut
+  val growth : growth ThreadLocal.t = ThreadLocal.new ()
+  fun current_growth () = Option.getOpt (ThreadLocal.get growth, Unmet)
+  (* Whether to refuse a term that grows again. *)
+  fun growth_is_cut () =
+    current_growth () = Cut orelse (ThreadLocal.set (growth, Met); false)
   val refused = ERR "read_at" "other rewrites come first"
   val nothing_to_read =
     ERR "read_statement_reducer" "no read statement meets the term"
@@ -511,14 +520,34 @@ in
             (if List.exists
                   (fn reading : reading =>
                      Term.free_in instance (#term reading)) here orelse
-                grows_again holds_arguments
-                  (List.mapPartial
-                     (fn {term, admitted, ...} : reading =>
-                        if admitted then SOME term else NONE)
-                     (current readings)) instance
+                (grows_again holds_arguments
+                   (List.mapPartial
+                      (fn {term, admitted, ...} : reading =>
+                         if admitted then SOME term else NONE)
+                      (current readings)) instance andalso
+                 growth_is_cut ())
              then ()
              else note ();
              raise refused)
+    end
+
+  (* [run ()], which allocates the work budget it runs under, and if it
+     spends that and met a growing term, [run ()] with such terms cut. *)
+  fun cutting_growth_when_spent run =
+    let
+      val outer = current_growth ()
+      fun leave () =
+        ThreadLocal.set
+          (growth, if current_growth () = Unmet then outer else Met)
+      fun attempt () =
+        (ThreadLocal.set (growth, Unmet);
+         run ()
+         handle spent as searchBudget.LimitReached _ =>
+           if current_growth () = Met then
+             (ThreadLocal.set (growth, Cut); run ())
+           else raise spent)
+    in
+      if outer = Cut then run () else Portable.finally leave attempt ()
     end
 
   (* The conditions of the rules at a term come between its refusal and
@@ -4743,7 +4772,7 @@ fun normalization_budget () =
    caller's TRY or ORELSE goes on.  The _BUDGETED entry points charge the
    caller's budget, and its exhaustion is the caller's to see. *)
 fun failing_when_spent name tactic goal ctxt =
-  tactic goal ctxt
+  cutting_growth_when_spent (fn () => tactic goal ctxt)
   handle searchBudget.LimitReached _ =>
     raise ERR name "work budget spent without a proof"
 

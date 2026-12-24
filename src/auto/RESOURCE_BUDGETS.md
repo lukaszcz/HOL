@@ -118,6 +118,10 @@ slice, so a small slice cannot restart it.
   they raise its `LimitReached` at the end, unless the goal is proved.
   A call whose own budget ends in the second reading of its facts
   (`clasetLib.closing_retry`) answers as the first reading did.
+  A rule about a set builder is also read at other sets, and its
+  condition may be about a larger set each time.  A call whose own
+  budget ends after it met such a chain is run once more, on a new
+  budget, with the chain cut after its first larger set.
 - That budget's `Normalization` charge is the child-first policy charge
   for the whole invocation: mutual simplification, search wrappers,
   extensional steps, FORCE's initial simplification and target

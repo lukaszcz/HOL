@@ -2734,6 +2734,26 @@ val _ =
             (12, ``ovr_t:num -> bool``)]
        end)
 
+(* A fact may end the growth at any depth. *)
+val _ =
+  check
+    ("a rule read at a set grows its term until a fact proves the condition",
+     fn () =>
+       let
+         val growing =
+           Tactical.prove
+             (``!P. ovr_c (ovr_k P) ==> ovr_c {x | P x}``,
+              Rewrite.REWRITE_TAC [ovr_k_def, GSPEC_ETA])
+         fun nest 0 = ``ovr_t:num -> bool``
+           | nest n = mk_comb (``ovr_k``, nest (n - 1))
+         fun holds n = mk_comb (``ovr_c``, nest n)
+       in
+         List.all
+           (fn tactic => closes (tactic [growing]) ([holds 8], holds 0))
+           [simp, clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+            clasimpLib.FASTFORCE_TAC, clasimpLib.CLARSIMP_TAC]
+       end)
+
 (* The set may grow at every step where another argument gets smaller. *)
 val _ =
   check
