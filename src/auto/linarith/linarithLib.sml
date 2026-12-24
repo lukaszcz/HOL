@@ -1920,7 +1920,7 @@ fun linarith_reducer conv =
 val linarith_fragment_name = "LINARITH"
 val linarith_solver_name = "lin_arith"
 
-fun linarith_ss reducer =
+fun LINARITH_ss_by reducer =
   simpLib.named_merge_ss linarith_fragment_name
     [simpLib.SSFRAG
        {name = SOME "LINARITH_DP",
@@ -1932,15 +1932,15 @@ fun LINARITH_REDUCER_BUDGETED ctxt budget =
     (ladder reducer_failure o memo_budgeted_with_arith ctxt budget)
 
 fun LINARITH_ss_budgeted ctxt budget =
-  linarith_ss (LINARITH_REDUCER_BUDGETED ctxt budget)
+  LINARITH_ss_by (LINARITH_REDUCER_BUDGETED ctxt budget)
 
 val LINARITH_REDUCER =
   linarith_reducer (cached_decide_with reducer_failure global_envelope)
 
-val LINARITH_ss = linarith_ss LINARITH_REDUCER
+val LINARITH_ss = LINARITH_ss_by LINARITH_REDUCER
 
 fun LINARITH_ss_with facts =
-  linarith_ss
+  LINARITH_ss_by
     (linarith_reducer
        (cached_decide_with reducer_failure (fixed_envelope facts)))
 

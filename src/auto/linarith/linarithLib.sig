@@ -49,6 +49,8 @@ sig
   val LINARITH_REDUCER : Traverse.reducer
   val LINARITH_ss : simpLib.ssfrag
   val LINARITH_ss_with : thm list -> simpLib.ssfrag
+  (* LINARITH_ss with the given reducer in the place of its own. *)
+  val LINARITH_ss_by : Traverse.reducer -> simpLib.ssfrag
   (* The solver searches the facts among the conjuncts of the
      simplifier's context theorems -- assumptions and the theorems the
      simplifier was given.  A rule is not searched: a theorem with a

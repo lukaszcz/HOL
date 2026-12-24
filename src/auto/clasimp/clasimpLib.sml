@@ -379,11 +379,12 @@ fun contextual_witness charge =
 
    The simplifier takes the rules at a term in an order of its own, so
    the subgoaler refuses [ReadAt t] and notes [t].  A decision procedure
-   gets [t] once every rule at it has failed.  It simplifies [t] again,
-   first with the guard still refused, for the procedures after it, and
-   then with the guard proved.  What either simplification rewrites is
-   kept: one done only to see whether [t] changes would use up the
-   bounded rewrites (Once, Ntimes) it applied.
+   gets [t] once every rule at it has failed, and simplifies it again
+   with the guard proved.  Unless it is the last procedure of its
+   simpset, it first does so with the guard still refused, for the
+   procedures after it.  What either simplification rewrites is kept: one
+   done only to see whether [t] changes would use up the bounded rewrites
+   (Once, Ntimes) it applied.
 
    The guard carries the sets the statement reads through builders alone,
    and [()] if it reads any otherwise.  Where each of them is a builder
@@ -563,43 +564,71 @@ in
   (* A term met while another is simplified is left to the traversal,
      which returns to the result, unless a condition needs it: a chain of
      read statements does not nest. *)
-  val read_statement_reducer =
-    Traverse.REDUCER
-      {name = SOME "read statements",
-       initial = read_statement_context,
-       addcontext = fn (context, _) => context,
-       apply = fn {conv, stack, ...} => fn term =>
-         let
-           fun waiting [] = raise nothing_to_read
-             | waiting ((refusal : refusal) :: larger) =
-                 if Term.aconv term (#term refusal) then
-                   (#context refusal, larger)
-                 else waiting larger
-           val (context, larger) = waiting (current refusals)
-           val _ = ThreadLocal.set (refusals, larger)
-           val outer = current readings
-           val conditions = length stack
-           val nested =
-             case outer of
-                 [] => false
-               | (reading : reading) :: _ => #conditions reading = conditions
-           fun simplify admitted =
-             let
-               val theorem =
-                 within readings
-                   ({term = term, context = context,
-                     conditions = conditions, admitted = admitted} :: outer)
-                   (fn () => conv stack term)
-             in
-               if Term.aconv (boolSyntax.rhs (Thm.concl theorem)) term then
-                 raise nothing_to_read
-               else theorem
-             end
-             handle Conv.UNCHANGED => raise nothing_to_read
-         in
-           if nested then raise nothing_to_read
-           else simplify false handle HOL_ERR _ => simplify true
-         end}
+  val read_statements_name = "READ_STATEMENTS"
+
+  fun read_waiting {last} (conv : term list -> conv) stack term =
+    let
+      fun waiting [] = raise nothing_to_read
+        | waiting ((refusal : refusal) :: larger) =
+            if Term.aconv term (#term refusal) then
+              (#context refusal, larger)
+            else waiting larger
+      val (context, larger) = waiting (current refusals)
+      val _ = ThreadLocal.set (refusals, larger)
+      val outer = current readings
+      val conditions = length stack
+      val nested =
+        case outer of
+            [] => false
+          | (reading : reading) :: _ => #conditions reading = conditions
+      fun simplify admitted =
+        let
+          val theorem =
+            within readings
+              ({term = term, context = context,
+                conditions = conditions, admitted = admitted} :: outer)
+              (fn () => conv stack term)
+        in
+          if Term.aconv (boolSyntax.rhs (Thm.concl theorem)) term then
+            raise nothing_to_read
+          else theorem
+        end
+        handle Conv.UNCHANGED => raise nothing_to_read
+    in
+      if nested then raise nothing_to_read
+      else if last then simplify true
+      else simplify false handle HOL_ERR _ => simplify true
+    end
+
+  fun read_statements_ss position =
+    simpLib.dproc_ss
+      (Traverse.REDUCER
+         {name = SOME "read statements",
+          initial = read_statement_context,
+          addcontext = fn (context, _) => context,
+          apply = fn {conv, stack, ...} => read_waiting position conv stack})
+    |> simpLib.name_ss read_statements_name
+
+  (* The simplifier charges each procedure for each term it is asked
+     about, and few terms wait: asked in the turn of [reducer], the last
+     one, the read statements cost nothing where none does. *)
+  fun then_reading reducer =
+    let
+      val {name, initial, addcontext, apply} = Traverse.dest_reducer reducer
+    in
+      Traverse.REDUCER
+        {name = name, initial = initial, addcontext = addcontext,
+         apply = fn arguments =>
+           let
+             val decide = apply arguments
+             val {conv, stack, ...} = arguments
+           in
+             fn term =>
+               decide term
+               handle HOL_ERR _ =>
+                 read_waiting {last = true} conv stack term
+           end}
+    end
 end
 
 fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
@@ -1920,7 +1949,7 @@ in
   val predicate_membership_ss =
     simpLib.SSFRAG
       {name = SOME "PREDICATE_MEMBERSHIP", ac = [], congs = [],
-       dprocs = [read_statement_reducer],
+       dprocs = [],
        filter = SOME read_rule, rewrs = [],
        convs =
          [{name = "mem_Collect_eq", trace = 2,
@@ -2029,6 +2058,9 @@ fun clasimp_core_before_order ss =
 fun add_ambient_order ss =
   simpLib.++ (ss, orderLib.ORDER_ss_leaving linarithLib.decides_relation)
 
+fun add_ambient_procedures ss =
+  add_ambient_order (simpLib.++ (ss, read_statements_ss {last = false}))
+
 fun clasimp_core_after_order ss =
   ss
   (* The other half of the arithmetic layer.  HOL4's own arithmetic
@@ -2046,14 +2078,15 @@ fun clasimp_core_after_order ss =
   |> simpLib.set_safe_solvers [safe_solver]
   |> simpLib.set_subgoaler witness_subgoaler
 
-(* The core and, delayed, the core without its order procedure: the
-   decision base (see [decision_base]) of every simpset the core and the
-   facts layer make, built by leaving the procedure out rather than by
-   taking it out of the history and replaying the rest. *)
+(* The core and, delayed, the core without its order procedure and its
+   read statements: the decision base (see [decision_base]) of every
+   simpset the core and the facts layer make, built by leaving them out
+   rather than by taking them out of the history and replaying the
+   rest. *)
 fun clasimp_cores ss =
   let val unordered = clasimp_core_before_order ss
   in
-    (clasimp_core_after_order (add_ambient_order unordered),
+    (clasimp_core_after_order (add_ambient_procedures unordered),
      Susp.delay (fn () => clasimp_core_after_order unordered))
   end
 
@@ -2290,13 +2323,14 @@ fun abstraction_policy charge ss arguments =
       (positions_of_sources sources) supplied
   in position_policy charge positions end
 
-(* A simpset with its static ORDER and LINARITH decision procedures and
-   its context-free arithmetic solver removed, and which of the three it
-   carried.  The solver is looked for on its own: a simpset can carry it
-   without the fragment, as aesop's does. *)
+(* A simpset with its static ORDER and LINARITH decision procedures, its
+   read statements' (see [read_at]) and its context-free arithmetic
+   solver removed, and which of the four it carried.  The solver is
+   looked for on its own: a simpset can carry it without the fragment, as
+   aesop's does. *)
 type decision_base =
   {stripped : simpLib.simpset, order : bool, linarith : bool,
-   solver : bool}
+   reads : bool, solver : bool}
 
 (* A source has no LHS view when it is unconditional and the pre-test
    (may_reduce_arguments of simpLib's prepare_child_first) rules out
@@ -2395,11 +2429,12 @@ val declared_reads =
 fun declare_context_reads (name, reads) =
   declared_reads := Binarymap.insert (!declared_reads, name, reads)
 
-(* The bottom-up layer's procedures read no context, and neither does
-   patternMatchesLib's PMATCH simplification, whose context function
-   keeps none: what it asks the simplifier is a recursion the
-   derivation observes. *)
+(* The bottom-up layer's procedures read no context, and neither do the
+   read statements or patternMatchesLib's PMATCH simplification, whose
+   context functions keep none: what they ask the simplifier is a
+   recursion the derivation observes. *)
 val _ = declare_context_reads (bottom_up_fragment_name, K [])
+val _ = declare_context_reads (read_statements_name, K [])
 val _ = declare_context_reads ("patternMatchesSimp", K [])
 
 (* orderLib's ORDER_DP decides a literal of an order from the contexts
@@ -2885,7 +2920,8 @@ fun replayed_decision_base ss =
   let
     val present = frag_present ss
     val removed =
-      remove_present_frags ["ORDER", linarithLib.linarith_fragment_name] ss
+      remove_present_frags
+        ["ORDER", linarithLib.linarith_fragment_name, read_statements_name] ss
     (* remove_solver gives back the simpset it was given when that has no
        solver of the name, so a change means the solver was there *)
     val stripped =
@@ -2894,6 +2930,7 @@ fun replayed_decision_base ss =
     {stripped = stripped,
      order = present "ORDER",
      linarith = present linarithLib.linarith_fragment_name,
+     reads = present read_statements_name,
      solver = not (Portable.pointer_eq (stripped, removed))}
   end
 
@@ -2902,6 +2939,7 @@ fun replayed_decision_base ss =
 fun carries_decisions ss =
   frag_present ss "ORDER" orelse
   frag_present ss linarithLib.linarith_fragment_name orelse
+  frag_present ss read_statements_name orelse
   not (Portable.pointer_eq
          (simpLib.remove_solver linarithLib.linarith_solver_name ss, ss))
 
@@ -4601,7 +4639,7 @@ fun derive_clasimp_value core plain base facts =
            case Susp.force plain of
                SOME stripped =>
                  {stripped = stripped, order = true, linarith = true,
-                  solver = true}
+                  reads = true, solver = true}
              | NONE => replayed_decision_base full))
   in {full = full,
       positions = positions_of_sources
@@ -4703,8 +4741,8 @@ fun record_derivation derive ss derived =
         case Lib.total derive stripped of
             NONE => replayed_decision_base derived
           | SOME derived_base =>
-            if frag_present derived_base "ORDER" orelse
-               frag_present derived_base linarith
+            if List.exists (frag_present derived_base)
+                 ["ORDER", linarith, read_statements_name]
             then replayed_decision_base derived
             else
               let
@@ -4717,6 +4755,7 @@ fun record_derivation derive ss derived =
                    simpLib.remove_solver linarithLib.linarith_solver_name
                      derived_base,
                  order = present "ORDER", linarith = present linarith,
+                 reads = present read_statements_name,
                  solver =
                    not (Portable.pointer_eq (without_solver, derived))}
               end
@@ -4785,7 +4824,7 @@ fun charge_normalization budget () =
    copies that charge the invocation's budget and read the given
    context; the simpset itself keeps the static ones. *)
 fun budgeted_decisions_of ctxt budget
-      ({stripped, order, linarith, solver} : decision_base) =
+      ({stripped, order, linarith, reads, solver} : decision_base) =
   let
     val with_order =
       if order then
@@ -4795,8 +4834,15 @@ fun budgeted_decisions_of ctxt budget
       else stripped
     val with_linarith =
       if linarith then
-        simpLib.++
-          (with_order, linarithLib.LINARITH_ss_budgeted ctxt budget)
+        let val reducer = linarithLib.LINARITH_REDUCER_BUDGETED ctxt budget
+        in
+          simpLib.++
+            (with_order,
+             linarithLib.LINARITH_ss_by
+               (if reads then then_reading reducer else reducer))
+        end
+      else if reads then
+        simpLib.++ (with_order, read_statements_ss {last = true})
       else with_order
   in
     if linarith orelse solver then

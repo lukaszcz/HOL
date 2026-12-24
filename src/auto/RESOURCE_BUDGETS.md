@@ -61,14 +61,16 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   and fact reduction, conjunct splitting, goal reduction.
 - Linarith (`LINARITH_TAC_BUDGETED`, `CFG_LINARITH_TAC_BUDGETED`,
   `SIMPLE_LINARITH_TAC_BUDGETED`, `LINARITH_PROVE_BUDGETED_IN`,
-  `LINARITH_ss_budgeted`).  C: coefficient, atom, row, disjunction and
-  case scans; the budgeted reducer charges its question and each
-  context theorem only after the arithmetic applicability check.  A:
-  row-pair eliminations, disequality branches, search nodes.  N:
-  decomposition, row construction, preprocessing, augmentation,
-  justification replay.
+  `LINARITH_REDUCER_BUDGETED`, `LINARITH_ss_budgeted`).  C: coefficient,
+  atom, row, disjunction and case scans; the budgeted reducer charges its
+  question and each context theorem only after the arithmetic
+  applicability check.  A: row-pair eliminations, disequality branches,
+  search nodes.  N: decomposition, row construction, preprocessing,
+  augmentation, justification replay.
 - Clasimp child-first traversal (the `charge` of a
-  `Traverse.child_first_policy`).  N: each traversal step.
+  `Traverse.child_first_policy`).  N: each traversal step, one of them
+  for each decision procedure asked about a term.  Whether a read
+  statement waits at the term is looked up in the last one's.
 - Clasimp witness subgoaler (the budgeted form of
   `clasimpLib.witness_subgoaler`).  C: each context-theorem match.
   A: each proof construction.  N: each condition and its replay.

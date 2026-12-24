@@ -2793,6 +2793,79 @@ val _ =
            [simp, clasimpLib.AUTO_TAC, clasimpLib.FASTFORCE_TAC]
        end)
 
+(* The simplifier charges each decision procedure for every term it is
+   asked about, and FORCE_TAC's normalization budget is the smallest: a
+   read statement must not be paid for where none waits. *)
+val _ =
+  check
+    ("force reads a rule at a set through nested images within its budget",
+     fn () =>
+       let
+         val ovr_i_def =
+           new_definition ("ovr_i_def", ``ovr_i (s:num -> bool) = T``)
+         fun settled statement =
+           Tactical.prove (statement, Rewrite.REWRITE_TAC [ovr_i_def])
+         val image =
+           settled ``!P. ovr_i (IMAGE SUC {x | P x}) ==> ovr_i {x | P x}``
+         fun image_of body =
+           mk_comb (``IMAGE SUC``, pred_setSyntax.mk_set_spec (``x:num``, body))
+         fun images 1 body = image_of body
+           | images n body =
+               image_of (mk_comb (images (n - 1) body, ``x:num``))
+         fun holds set = mk_comb (``ovr_i``, set)
+         fun proves (depth, set, body) =
+           closes
+             (clasimpLib.FORCE_TAC [image, settled (holds (images depth body))])
+             ([], holds set)
+       in
+         List.all proves
+           [(3, ``{x | x < 3n}``, ``x < 3n``),
+            (6, ``ovr_t:num -> bool``, ``(ovr_t:num -> bool) x``)]
+       end)
+
+(* Whichever decision procedures a simpset has, and in whatever order. *)
+val _ =
+  check
+    ("a rule is read at a set whatever decision procedures there are",
+     fn () =>
+       let
+         exception no_context
+         val procedure =
+           simpLib.SSFRAG
+             {name = NONE, ac = [], congs = [], convs = [], filter = NONE,
+              rewrs = [],
+              dprocs =
+                [Traverse.REDUCER
+                   {name = SOME "refuses", initial = no_context,
+                    addcontext = fn (context, _) => context,
+                    apply = fn _ => fn _ =>
+                      raise mk_HOL_ERR "selftest" "refuses" "any term"}]}
+         val full = clasimpLib.clasimp_ss ()
+         fun without names = simpLib.remove_ssfrags names full
+         val simpsets =
+           [without ["LINARITH"], without ["ORDER"],
+            without ["LINARITH", "ORDER"]]
+         val target = ([], ``ovr_f ovr_t = ovr_g ovr_t``)
+         fun reads ss =
+           closes (clasimpLib.asm_full_simp ss [builder]) target andalso
+           closes
+             (clasimpLib.CS_CLARSIMP_TAC (clasetLib.the_claset ())
+                (simpLib.++ (ss, simpLib.rewrites [builder])))
+             target
+         fun reads_without exclusion =
+           List.all
+             (fn tactic => closes (tactic [builder, exclusion]) target)
+             [simp, clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+              clasimpLib.CLARSIMP_TAC]
+       in
+         List.all
+           (fn ss => reads ss andalso reads (simpLib.++ (ss, procedure)))
+           (full :: simpsets) andalso
+         List.all reads_without
+           [markerLib.Excl "LINARITH_DP", markerLib.Excl "ORDER_DP",
+            markerLib.ExclSF "LINARITH", markerLib.ExclSF "ORDER"]
+       end)
+
 (* A statement may name a set former any number of times.  It is read at
    the goal's sets, and one the goal does not need is no hindrance. *)
 val _ =
