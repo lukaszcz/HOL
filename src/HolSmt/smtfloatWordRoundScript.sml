@@ -526,40 +526,29 @@ Proof
     (`LOG2 (2 ** (t + 3)) <= LOG2 n` by
        (irule bitTheory.LOG2_LE_MONO >> simp []) >>
      fs [bitTheory.LOG2_TWOEXP]) >>
+  `t + 1 + off + 2 * B <= LOG2 n + scale` by
+    (qpat_x_assum `_ \/ _` strip_assume_tac
+     >- (rpt (qpat_x_assum `&B < E0` mp_tac) >>
+         rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
+         rpt (qpat_x_assum `t + 3 <= LOG2 n` mp_tac) >>
+         intLib.ARITH_TAC) >>
+     `t + 4 <= LOG2 n` by
+       (`LOG2 (2 ** (t + 4)) <= LOG2 n` by
+          (irule bitTheory.LOG2_LE_MONO >> simp []) >>
+        fs [bitTheory.LOG2_TWOEXP]) >>
+     rpt (qpat_x_assum `E0 = &B` mp_tac) >>
+     rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
+     rpt (qpat_x_assum `t + 4 <= LOG2 n` mp_tac) >>
+     intLib.ARITH_TAC) >>
   `smtfp_mul_encoded_exponent (2 * B) t off scale n = 2 * B` by
     (simp [smtfp_mul_encoded_exponent_def, smtfp_mul_wanted_exponent_def,
        MIN_DEF, MAX_DEF] >>
-     `2 * B <= LOG2 n + scale - off - t` by
-       (rpt (qpat_x_assum `_ <= E0` mp_tac) >>
-        rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
-        rpt (qpat_x_assum `t + 3 <= LOG2 n` mp_tac) >>
-        intLib.ARITH_TAC) >>
+     `2 * B <= LOG2 n + scale - off - t` by decide_tac >>
      rw [] >> decide_tac) >>
   `2 ** (t + 1) <= smtfp_mul_quotient off (2 * B) scale n` by
-    (simp_tac bool_ss [smtfp_mul_quotient_def] >> IF_CASES_TAC
-     >- (`2 ** (t + 1) <= 2 ** (t + 3)` by simp [EXP_BASE_LE_MONO] >>
-         `n <= n * 2 ** (scale - (off + 2 * B))` by simp [] >>
-         decide_tac) >>
-     `2 ** (t + 1) * 2 ** (off + 2 * B - scale) <= n` by
-       (rewrite_tac [GSYM EXP_ADD] >>
-        qpat_x_assum `_ \/ _` strip_assume_tac
-        >- (`t + 1 + (off + 2 * B - scale) <= t + 3` by
-              (rpt (qpat_x_assum `&B < E0` mp_tac) >>
-               rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
-               intLib.ARITH_TAC) >>
-            MATCH_MP_TAC LESS_EQ_TRANS >> qexists_tac `2 ** (t + 3)` >>
-            conj_tac >- simp [EXP_BASE_LE_MONO] >>
-            first_assum ACCEPT_TAC) >>
-        `t + 1 + (off + 2 * B - scale) <= t + 4` by
-          (rpt (qpat_x_assum `E0 = &B` mp_tac) >>
-           rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
-           intLib.ARITH_TAC) >>
-        MATCH_MP_TAC LESS_EQ_TRANS >> qexists_tac `2 ** (t + 4)` >>
-        conj_tac >- simp [EXP_BASE_LE_MONO] >>
-        first_assum ACCEPT_TAC) >>
-     `0 < 2 ** (off + 2 * B - scale)` by simp [] >>
-     asm_simp_tac bool_ss [smtfp_mul_divisor_def, smtfp_mul_shift_right_def,
-       X_LE_DIV]) >>
+    (`~(smtfp_mul_quotient off (2 * B) scale n < 2 ** (t + 1))` suffices_by
+       decide_tac >>
+     asm_simp_tac bool_ss [smtfp_mul_quotient_lt] >> decide_tac) >>
   `2 ** (t + 1) <=
    smtfp_circuit_round mode sign (smtfp_mul_quotient off (2 * B) scale n)
      (smtfp_mul_remainder off (2 * B) scale n)
