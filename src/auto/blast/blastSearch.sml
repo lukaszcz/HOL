@@ -1758,6 +1758,54 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         end
                     | decidesAtOnce [] _ = false
 
+                  (* Whether a premise, leading, can give its siblings a
+                     search they could not have with the unknowns they
+                     share left open.  An open unknown unifies with
+                     whatever its value would, and the nets retrieve for
+                     it every rule they retrieve for the value, so the
+                     siblings' search with it open already meets every
+                     closing the value leads to, and backtracking tries
+                     them.  Only three steps need the value itself: an
+                     equation substitutes a side that is a Skolem term
+                     or a free variable, never an unknown; a formula
+                     headed by an unknown takes no rules; and a
+                     membership in an unknown set only closes.  So the
+                     split is retried with this premise leading only if
+                     a sibling has an equation with the shared unknown
+                     as a side, or applies it, or is a membership in it
+                     ([z IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
+                     ?x. x IN B /\ x = c] grew by 2.5 a depth against
+                     Isabelle's 1.4, retrying [?x = c] and [?y = c ==>
+                     c IN B] to repeat the search for [c IN B]). *)
+                  fun bindingMatters premise siblings =
+                    let
+                      val others = foldPremVarsAt mark siblings []
+                      val shared =
+                        List.filter (fn v => mem_var (v, others))
+                          (foldPremVarsAt mark [premise] [])
+                      fun sharedVar term =
+                        case wkNorm term of
+                            Var (v, _) => mem_var (v, shared)
+                          | _ => false
+                      fun needsValue term =
+                        case wkNorm term of
+                            (Const ({Thy = "min", Name = "="}, _)
+                               $ left) $ right =>
+                              sharedVar left orelse sharedVar right orelse
+                              needsValue left orelse needsValue right
+                          | (Const ({Thy = "bool", Name = "IN"}, _)
+                               $ item) $ set =>
+                              sharedVar set orelse needsValue item orelse
+                              needsValue set
+                          | application as f $ x =>
+                              sharedVar (head_of application) orelse
+                              needsValue f orelse needsValue x
+                          | Abs (_, body) => needsValue body
+                          | _ => false
+                    in
+                      List.exists (List.exists needsValue) siblings
+                    end
+
                   (* Sibling branches that share an unbound variable are
                      not independent: whichever is attempted first decides
                      the variable and the other inherits that decision.
@@ -1775,14 +1823,22 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                      decides the unknown at once ([decidesAtOnce]), as
                      [?x = c] does in [?x IN A /\ ?x = c], or
                      [~(?x = c) ==> f ?x = f d] in
-                     [(?x = c ==> P) /\ (~(?x = c) ==> f ?x = f d)]. *)
+                     [(?x = c ==> P) /\ (~(?x = c) ==> f ?x = f d)].  A
+                     split of either kind is retried only with a premise
+                     whose decision its siblings can use
+                     ([bindingMatters]). *)
                   val goal_split = isGoal (trackedTerm formula)
                   fun leads index =
-                    not goal_split orelse
-                    (rollbackAt unified;
-                     decidesAtOnce (List.nth (prems, index))
-                       (List.take (prems, index) @
-                        List.drop (prems, index + 1)))
+                    let
+                      val premise = List.nth (prems, index)
+                      val siblings =
+                        List.take (prems, index) @
+                        List.drop (prems, index + 1)
+                    in
+                      rollbackAt unified;
+                      bindingMatters premise siblings andalso
+                      (not goal_split orelse decidesAtOnce premise siblings)
+                    end
 
                   fun retry _ [] = exhausted ()
                     | retry retry_lim (index :: rest) =

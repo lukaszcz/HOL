@@ -5981,6 +5981,24 @@ val _ =
          ()
        handle autoTestTimeout.TIMEOUT _ => false)
 
+(* A split is not retried with a premise whose decision its siblings
+   cannot use: below, [?x = c] leading leaves [c IN B] to the search that
+   [?x IN B] already made with [?x] open, and [?y = c ==> c IN B] leaves
+   [c IN A] to the one [?y IN A] made.  Retrying both repeated that
+   search at every depth (2.4 s at depth 14, growing by 2.5 a depth);
+   Isabelle's blast fails the goal in 0.17 s. *)
+val _ =
+  test
+    ("blast does not retry a split whose leader cannot use the decision",
+     fn () =>
+       Timeout.apply (Time.fromSeconds 5)
+         (fn () =>
+            blast_fails (tableauLib.BLAST_TAC [])
+              ([], “(z:'a) IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
+                    ?x. x IN B /\ x = c”))
+         ()
+       handle Timeout.TIMEOUT _ => false)
+
 (* -------------------------------------------------------------------------
  * Pelletier 1--46, 52 and 62.
  *
