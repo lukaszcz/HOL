@@ -323,7 +323,8 @@ fun stated_relation tm =
             (linarithData.instance_for (Term.type_of lhs))
   end
 
-fun decompose_relation (negated, rel, lhs, rhs, instance) =
+fun decompose_relation
+    (negated, rel, lhs, rhs, instance : linarithData.linarith_instance) =
   let
     val (lhs_atoms, lhs_const) = poly lhs
     val (rhs_atoms, rhs_const) = poly rhs
