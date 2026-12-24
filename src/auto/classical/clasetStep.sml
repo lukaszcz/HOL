@@ -2493,25 +2493,6 @@ fun safe_saturate_all_in ctxt cs node =
   fold_safe_saturation (fn _ => ()) ctxt cs node
     keep_last NONE
 
-(* The unknowns the node's goals still stand on.  A metavariable the store
-   has bound since is no longer one of them, and one reachable only through
-   such a binding is, so surface occurrences are read through the store. *)
-fun undetermined_metas node =
-  let val store = clasetGoal.store node
-  in
-    if clasetMeta.has_term_metas store then
-      let
-        fun goal_terms ({asl, w, ...} : clasetGoal.cgoal) = w :: asl
-        val surface =
-          clasetGoal.marked_terms
-            (List.concat (map goal_terms (clasetGoal.goals node)))
-      in
-        Lib.op_U clasetMeta.same_meta
-          (map (clasetMeta.metas_of store) surface)
-      end
-    else []
-  end
-
 (* Isabelle names the unsafe steps for what they may do: instantiate
    variables.  A step guesses when it leaves an unknown undetermined, and
    there are two ways to do that: it can leave an unknown the goal already
@@ -2590,7 +2571,7 @@ fun guesses_last metas sequence =
   else guesses_last_after metas [] sequence
 
 fun guess_free_first cascade cs (input as (node, _)) =
-  guesses_last (undetermined_metas node) (cascade cs input)
+  guesses_last (clasetGoal.undetermined_metas node) (cascade cs input)
 
 fun lazy_append left right =
   seq.append left (seq.delay right)
@@ -2621,11 +2602,11 @@ datatype unsafe_order = Appended | Cut | CutUnlessBound
 
 fun unsafe_rung derive order cs (input as (node, _)) =
   if order = Appended then
-    guesses_last (undetermined_metas node)
+    guesses_last (clasetGoal.undetermined_metas node)
       (append_results (inst_cascade derive cs) (unsafe_cascade cs) input)
   else
     let
-      val metas = undetermined_metas node
+      val metas = clasetGoal.undetermined_metas node
     in
       if List.null metas then
         first_nonempty [inst_cascade derive cs, unsafe_cascade cs] input
@@ -2679,17 +2660,35 @@ fun unsafe_rung derive order cs (input as (node, _)) =
             end)
     end
 
+(* The step at one goal of a node no safe step applies to. *)
+fun saturated_step_in derive ctxt order =
+  wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
+    (fn cs => fn input =>
+       lazy_append (unsafe_rung derive order cs input)
+         (fn () => closing_results cs input))
+
 fun general_step_in derive ctxt order cs (input as (node, _)) =
   case safe_saturate_all_in ctxt cs node of
       SOME result => seq.result result
-    | NONE =>
-        wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
-          (fn cs => fn input =>
-             lazy_append (unsafe_rung derive order cs input)
-               (fn () => closing_results cs input))
-          cs input
+    | NONE => saturated_step_in derive ctxt order cs input
 
 fun step_in_with derive ctxt cs = general_step_in derive ctxt Cut cs
+
+(* The safe steps are tried at every goal of the node whichever goal the
+   step is for, so they are tried once, and not again for each goal that
+   has no step. *)
+fun first_step_in_with derive ctxt cs node =
+  seq.delay
+    (fn () =>
+      case safe_saturate_all_in ctxt cs node of
+          SOME result => seq.result result
+        | NONE =>
+            first_nonempty
+              (List.tabulate (clasetGoal.goal_count node,
+                 fn index => fn node =>
+                   saturated_step_in derive ctxt Cut cs (node, index + 1)))
+              node)
+
 fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs
 fun fast_step_in ctxt cs =
   general_step_in listUtil.no_checkpoint ctxt CutUnlessBound cs

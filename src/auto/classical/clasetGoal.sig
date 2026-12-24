@@ -135,6 +135,11 @@ sig
      unknown set, which [lookup_spellings] asks for as a membership only;
      NONE when there is none.  See [clasetStep.held_back_results]. *)
   val held_back_spellings : node -> int -> spellings option
+  (* The unknowns the node's goals still stand on.  A metavariable the
+     store has bound since is no longer one of them, and one reachable
+     only through such a binding is, so surface occurrences are read
+     through the store. *)
+  val undetermined_metas : node -> meta list
   (* Whether the goal at a position holds a tupled abstraction applied to
      a pair ([clasetReplay.has_split_redex]). *)
   val has_split_redex : node -> int -> bool

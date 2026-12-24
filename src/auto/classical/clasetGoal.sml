@@ -35,6 +35,9 @@ datatype node =
               position. *)
            renders : (goal * wrapper_input option) Inttab.table ref,
            spellings : spellings Inttab.table ref,
+           (* [undetermined_metas], a pure function of them too, asked for
+              at every goal an expansion tries. *)
+           undetermined : meta list option ref,
            (* The spellings of each formula, shared by every node a search
               derives from one root.  A step replaces one goal and keeps
               the rest, and a goal keeps most of its assumptions, so most
@@ -216,8 +219,8 @@ fun make_node (forms, redexes, context) goals goal_count store replay level
         size = ref NONE, level = level, paths = paths, marks = marks,
         marks_aligned = true,
         avoids = avoids, rendering = ref NONE, renders = ref Inttab.empty,
-        spellings = ref Inttab.empty, forms = forms, redexes = redexes,
-        context = context}
+        spellings = ref Inttab.empty, undetermined = ref NONE,
+        forms = forms, redexes = redexes, context = context}
 
 fun root_paths goals =
   let
@@ -310,21 +313,21 @@ fun set_store store'
 
 fun set_level level'
   (Node {goals, goal_count, store, replay, size, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, forms, redexes,
-         context, ...}) =
+         marks_aligned, avoids, rendering, renders, spellings, undetermined,
+         forms, redexes, context, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = size, level = level', paths = paths, marks = marks,
         marks_aligned = marks_aligned,
         avoids = avoids, rendering = rendering, renders = renders,
-        spellings = spellings, forms = forms, redexes = redexes,
-        context = context}
+        spellings = spellings, undetermined = undetermined, forms = forms,
+        redexes = redexes, context = context}
 
 fun set_binding_marks marks'
   (Node {goals, goal_count, store, replay, size, level, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, forms,
-         redexes, context}) =
+         marks_aligned, avoids, rendering, renders, spellings, undetermined,
+         forms, redexes, context}) =
   let
     (* Search transitions only change a short prefix of an aligned list. *)
     fun same_length (left, right) =
@@ -341,20 +344,22 @@ fun set_binding_marks marks'
           replay = replay, size = size, level = level, paths = paths,
           marks = marks', marks_aligned = aligned, avoids = avoids,
           rendering = rendering, renders = renders, spellings = spellings,
-          forms = forms, redexes = redexes, context = context}
+          undetermined = undetermined, forms = forms, redexes = redexes,
+          context = context}
   end
 
 fun record_step record
   (Node {goals, goal_count, store, replay, size, level, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, forms,
-         redexes, context}) =
+         marks_aligned, avoids, rendering, renders, spellings, undetermined,
+         forms, redexes, context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
      level = level, paths = paths, marks = marks,
      marks_aligned = marks_aligned, avoids = avoids,
      rendering = rendering, renders = renders, spellings = spellings,
-     forms = forms, redexes = redexes, context = context}
+     undetermined = undetermined, forms = forms, redexes = redexes,
+     context = context}
 
 fun nth1 function_name =
   clasetNorm.nth1 ("clasetGoal", function_name)
@@ -753,6 +758,28 @@ fun held_back_spellings node pos =
 
 fun marked_terms terms =
   List.filter clasetMeta.is_meta (free_varsl terms)
+
+fun undetermined_metas (Node {goals, store, undetermined, ...}) =
+  case !undetermined of
+      SOME metas => metas
+    | NONE =>
+        let
+          fun goal_terms ({asl, w, ...} : cgoal) = w :: asl
+          fun add_metas (variable, found) =
+            if clasetMeta.is_meta variable then
+              HOLset.addList (found, clasetMeta.metas_of store variable)
+            else found
+          val metas =
+            if clasetMeta.has_term_metas store then
+              HOLset.listItems
+                (HOLset.foldl add_metas empty_tmset
+                   (Term.FVL (List.concat (map goal_terms goals))
+                      empty_tmset))
+            else []
+          val _ = undetermined := SOME metas
+        in
+          metas
+        end
 
 fun marked_types terms =
   List.filter clasetMeta.is_tymeta

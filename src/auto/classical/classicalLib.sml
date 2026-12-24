@@ -129,18 +129,8 @@ fun settled_position node =
   clasetGoal.first_settled_position node
     {start = 1, count = clasetGoal.goal_count node}
 
-fun expand_first step cs node =
-  let
-    fun first _ [] = seq.empty
-      | first pos (_ :: goals) =
-          seq.delay
-            (fn () =>
-              case seq.cases (expand_at step cs pos node) of
-                  NONE => first (pos + 1) goals
-                | SOME (result, rest) => seq.cons result rest)
-  in
-    first 1 (clasetGoal.goals node)
-  end
+fun expand_first derive ctxt cs node =
+  project_steps (clasetStep.first_step_in_with derive ctxt cs node)
 
 (* Isabelle's safe_depth_tac saturates the complete selected state before
    depth search.  Keeping the resulting goals visible to DEPTH_SOLVE also
@@ -185,7 +175,7 @@ fun CS_SLOW_BEST_TAC cs goal ctxt =
 fun first_best search cs goal ctxt =
   solve
     (search (classical_level ctxt) solved
-       (expand_first (clasetStep.step_in ctxt) cs))
+       (expand_first listUtil.no_checkpoint ctxt cs))
     goal ctxt
 
 fun CS_FIRST_BEST_TAC cs = first_best clasetSearch.BEST_FIRST cs
@@ -213,9 +203,8 @@ fun CS_FIRST_BEST_SESSION budget cs goal ctxt : budget_session =
   {frontier =
      clasetSearch.new_best_session (classical_level ctxt) budget solved
        (expand_first
-          (clasetStep.step_in_with
-             (fn () => searchBudget.charge budget searchBudget.Candidate)
-             ctxt) cs)
+          (fn () => searchBudget.charge budget searchBudget.Candidate)
+          ctxt cs)
        (clasetGoal.from_goal_in ctxt goal),
    budget = budget, goal = goal, ctxt = ctxt, pending = ref NONE,
    terminal = ref NONE, aborted = ref false}

@@ -8441,3 +8441,34 @@ val _ =
          ([], ``(!a b c d e f. par_P a b c d e f ==> par_Q f e d c b a) ==>
                 (!a b c d e f. par_P a b c d e f) ==>
                 !a b c d e f. ?x y z. par_Q a b c x y z``))
+
+(* What a search state computes of its open goals is kept with the state,
+   so a step that binds an unknown they share must not leave the new state
+   with its parent's. *)
+val _ =
+  test
+    ("a step that binds a shared unknown leaves none undetermined",
+     fn () =>
+       let
+         val ty = Type.ind
+         val (unknown, store) =
+           clasetMeta.new_meta {allow = [], ty = ty} clasetMeta.empty
+         fun holds name tm = mk_comb (mk_var (name, ty --> bool), tm)
+         fun goal asl name =
+           {params = [], asl = asl, w = holds name unknown}
+         val node =
+           create_node
+             {goals =
+                [goal [holds "shared_p" (boolSyntax.mk_arb ty)] "shared_p",
+                 goal [] "shared_q", goal [] "shared_r"],
+              store = store, level = 0}
+         val before_step = clasetGoal.undetermined_metas node
+         val (_, next) =
+           first_node_step (clasetStep.inst_step_in (Context.snapshot ()))
+             clasetLib.empty_cs node 1
+       in
+         aconv_list before_step [unknown] andalso
+         clasetGoal.goal_count next = 2 andalso
+         List.null (clasetGoal.undetermined_metas next) andalso
+         aconv_list (clasetGoal.undetermined_metas node) [unknown]
+       end)

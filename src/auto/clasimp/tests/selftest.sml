@@ -8892,3 +8892,36 @@ val _ =
   check
     ("AUTO_TAC instantiates a set with an introduction's abstraction",
      instantiates_a_set_by_an_introduction)
+
+(* The theorem applies to each goal it leaves, so the search ends with its
+   budget, and every step adds an open goal that has none.  The two
+   budgets end it after 55 and after 171 steps.  The longer search takes
+   about 6 times the processor time of three shorter ones, and over 40
+   times where each open goal is tried by looking at all of them again. *)
+val _ =
+  check
+    ("FORCE_TAC's step does not look at all goals again for each goal",
+     fn () =>
+       let
+         fun search candidates =
+           (test_valid
+              (clasimpLib.FORCE_TAC_BUDGETED
+                 (searchBudget.create
+                    {candidates = SOME candidates, applications = NONE,
+                     normalization = NONE}) [FINITE_SURJ])
+              ([], ``p ==> (q:bool)``);
+            false)
+           handle searchBudget.LimitReached _ => true
+         fun user_time searches =
+           let
+             val timer = Timer.startCPUTimer ()
+             val ended = List.all search searches
+           in
+             (ended, Time.toReal (#usr (Timer.checkCPUTimer timer)))
+           end
+         val _ = search 2000
+         val (short_ended, short) = user_time [2000, 2000, 2000]
+         val (long_ended, long) = user_time [3500]
+       in
+         short_ended andalso long_ended andalso long < 17.0 * short
+       end)

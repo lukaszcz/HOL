@@ -38,6 +38,11 @@ sig
      its safe0 lookup derives afresh, so a budget can meter it. *)
   val step_in_with :
     (unit -> unit) -> Context.t -> clasetLib.claset -> step
+  (* [first_step_in_with derive ctxt cs node] is [step_in_with] at the
+     first goal of [node] that has a step. *)
+  val first_step_in_with :
+    (unit -> unit) -> Context.t -> clasetLib.claset -> node ->
+    (step_record * node) seq.seq
   (* [fast_step_in] is [step_in] for a depth-first search: past a
      unifying step that binds an unknown of the goal, the unsafe steps
      remain alternatives. *)
