@@ -1631,6 +1631,16 @@ in
     (``(y = 0w) ==> (word_quot (x:word8) y = 0w)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (* constants that the translation states by other word operations *)
+    (``(x:word8) <> UINT_MAXw ==> x <+ x + 1w``, [thm_CVC, thm_Z3]),
+    (``(x:word8) <=+ saturate_add x y``, [thm_CVC, thm_Z3, thm_Z3p]),
+    (``word_abs (word_abs x) = word_abs (x:word8)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``signed_saturate_add (x:word8) 0w = x``, [thm_CVC, thm_Z3, thm_CVCp]),
+    (* a numeral above the largest word, and a shift past the top bit *)
+    (``(n2w 256 : word8) = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:word8) << 260 = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (``x:word32 << 0 = x``, thm_all),
     (``x:word32 << 31 = 0w``, sat_all),
     (``(x:word32 << 31 = 0w) \/ (x << 31 = 1w << 31)``,
