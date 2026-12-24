@@ -2384,6 +2384,15 @@ val _ =
        read_in_rules)
 end
 
+val subset_rule =
+  Tactical.prove
+    (``!y:num. y IN P /\ P SUBSET Q ==> y IN Q``,
+     Tactical.EVERY
+       [Rewrite.REWRITE_TAC [SUBSET_DEF],
+        Tactical.REPEAT Tactic.STRIP_TAC,
+        Tactical.FIRST_ASSUM Tactic.MATCH_MP_TAC,
+        Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC])
+
 (* A plain theorem the call inserts proves a goal as a premise, as
    Isabelle's [using] makes it, where its rewrite, which takes the
    inserted copy away, leaves the goal open.  Here the premise, read as
@@ -2394,16 +2403,8 @@ val _ =
     ("a theorem the call inserts proves the goal as a premise",
      fn () =>
      let
-       val subset =
-         Tactical.prove
-           (``!y:num. y IN P /\ P SUBSET Q ==> y IN Q``,
-            Tactical.EVERY
-              [Rewrite.REWRITE_TAC [SUBSET_DEF],
-               Tactical.REPEAT Tactic.STRIP_TAC,
-               Tactical.FIRST_ASSUM Tactic.MATCH_MP_TAC,
-               Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC])
        fun proved tactic goal =
-         null (residual (tactic [subset]) ([], goal))
+         null (residual (tactic [subset_rule]) ([], goal))
          handle HOL_ERR _ => false
      in
        List.all
@@ -2414,6 +2415,35 @@ val _ =
          [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
           clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC]
      end)
+
+(* Not corpus entries.  The rule's premise [a IN ?P] closes against the
+   assumption [a IN P], binding [?P], and the sibling [P SUBSET R] then
+   fails.  FAST's unsafe steps do not follow an assumption's binding, so
+   the rule is not applied to that premise again, and again: the calls
+   fail, whether the rule is given as an introduction or as a fact.
+   Isabelle2025-2's fast and fastforce run past 10 seconds on the first
+   goal; on the second its fast fails at once and its fastforce, given the
+   fact, runs past 10 seconds. *)
+val _ =
+  check
+    ("FAST and FASTFORCE fail where a rule would recur on its premise",
+     fn () =>
+       let
+         fun fails tactic goal =
+           (case Timeout.apply (Time.fromSeconds 10)
+                   (fn () => Tactical.VALID tactic goal) () of
+                _ => false)
+           handle HOL_ERR _ => true | Timeout.TIMEOUT _ => false
+       in
+         List.all
+           (fn tactic =>
+              fails tactic ([],``P SUBSET Q ==> a IN P ==> (a:num) IN R``)
+              andalso
+              fails tactic
+                ([],``P SUBSET Q ==> a IN P ==> (R:num -> bool) a``))
+           [classicalLib.FAST_TAC [clasetLib.Intro subset_rule],
+            clasimpLib.FASTFORCE_TAC [subset_rule]]
+       end)
 
 (* An existential conclusion whose witness an assumption names is
    closed, what the assumptions do not state proved at that witness;
