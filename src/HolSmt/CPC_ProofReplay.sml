@@ -317,12 +317,32 @@ local
                   | ApplicationProvenance (head, operands) =>
                       let
                         val summaries = List.map summarize operands
-                        val clear = List.all #2 summaries
+                        (* A disjunction whose last operand is one too
+                           keeps both operand counts: its right spine does
+                           not give them. *)
+                        val nested =
+                          if head <> "or" orelse List.null operands then NONE
+                          else
+                            case List.last operands of
+                              last as ApplicationProvenance ("or", inner) =>
+                                SOME (last, inner)
+                            | _ => NONE
+                        val children = List.map #1 summaries
+                        val children =
+                          case nested of
+                            NONE => children
+                          | SOME (last, inner) =>
+                              List.take (children, List.length children - 1) @
+                              [case #1 (summarize last) of
+                                 AtomicProvenance => ApplicationProvenance
+                                   ("or", List.map (#1 o summarize) inner)
+                               | kept => kept]
+                        val clear = not (Option.isSome nested) andalso
+                          List.all #2 summaries
                         val block = List.exists #3 summaries
                         val compact = if clear andalso not block then
                             AtomicProvenance
-                          else ApplicationProvenance
-                            (head, List.map #1 summaries)
+                          else ApplicationProvenance (head, children)
                       in (compact, clear, block) end
                   | BinderProvenance (head, body) =>
                       let
@@ -376,19 +396,6 @@ local
                 unshared [Term.body term] orelse visit pending
               else visit pending
       in visit [root] end
-
-  (* CPC's n-ary [and] elaborates to [list_mk_conj], hence to this
-     right-associated HOL shape.  Unlike source-occurrence provenance, these
-     operand boundaries are present in the checked theorem itself. *)
-  fun right_associated_conjunct term index =
-    let
-      val root = boolSyntax.dest_conj term
-      fun select 0 (left, _) = left
-        | select n (_, right) =
-            case Lib.total boolSyntax.dest_conj right of
-                SOME pair => select (n - 1) pair
-              | NONE => if n = 1 then right else raise Subscript
-    in if index < 0 then raise Subscript else select index root end
 
   (* Sharing in recovered metadata follows actual term pointers. For an
      atomic result there is no table to allocate. *)
@@ -1594,15 +1601,6 @@ local
         | OccurrenceBlocked of string
         | OccurrenceRewritten of located_term * Thm.thm
 
-      fun split_conjunction n term =
-        if n = 1 then [term]
-        else if n > 1 then
-          let val (left, right) = boolSyntax.dest_conj term in
-            left :: split_conjunction (n - 1) right
-          end
-        else raise ERR "cong_provenance"
-          "conjunction provenance has no operands"
-
       fun mk_conjunction terms =
         case terms of
           [] => raise ERR "cong_provenance"
@@ -1851,7 +1849,7 @@ local
           (case provenance of
              ConjunctionProvenance (_, operands) =>
                let
-                 val terms = split_conjunction
+                 val terms = split_right boolSyntax.dest_conj
                    (List.length operands) term
                in
                  rewrite_children term terms operands mk_conjunction
@@ -2164,7 +2162,7 @@ local
                 (case provenance of
                    ConjunctionProvenance (_, operands) =>
                      descend_list
-                       (split_conjunction (List.length operands) term)
+                       (split_right boolSyntax.dest_conj (List.length operands) term)
                        operands
                  | EqualityProvenance (left, right) =>
                      let val (left_term, right_term) = boolSyntax.dest_eq term
@@ -2384,12 +2382,6 @@ local
     let
       fun same left right = order (left,right) = EQUAL
       fun normalized_term term = boolSyntax.rhs (Thm.concl (canon term))
-      fun split_conjunction n term =
-        if n = 1 then [term]
-        else
-          let val (left, right) = boolSyntax.dest_conj term in
-            left :: split_conjunction (n - 1) right
-          end
       fun aligned_children originals normalizeds provenances =
         if List.length originals <> List.length normalizeds orelse
            List.length originals <> List.length provenances
@@ -2414,7 +2406,7 @@ local
            ConjunctionProvenance (source, operands) =>
              let
                val n = List.length operands
-               val originals = split_conjunction n original
+               val originals = split_right boolSyntax.dest_conj n original
              in
                if n > 1 andalso not (boolSyntax.is_conj normalized) then
                  (* Canonicalization may erase neutral conjuncts.  Retain the
@@ -2435,7 +2427,7 @@ local
                else
                  ConjunctionProvenance
                    (source, aligned_children originals
-                     (split_conjunction n normalized) operands)
+                     (split_right boolSyntax.dest_conj n normalized) operands)
              end
          | EqualityProvenance (left, right) =>
              let
@@ -3544,60 +3536,32 @@ local
     let
       val premise = step_theorem premise_step
       val conjunction = Thm.concl premise
+      val provenance = step_provenance premise_step
       val index =
         Arbnum.toInt (numSyntax.dest_numeral (intSyntax.dest_injected
           (expect_one_arg "and_elim" args)))
-      fun split n term =
-        if n = 1 then [term]
-        else if n > 1 then
-            let val (left, right) = boolSyntax.dest_conj term in
-              left :: split (n - 1) right
-            end
-        else raise ERR "and_elim"
-            "CPC conjunction provenance arity must be positive"
-      fun recover_without_provenance provenance =
-        let
-          val conjunct = right_associated_conjunct conjunction index
-            handle Feedback.HOL_ERR _ => raise ERR "and_elim"
-              ("CPC and_elim premise has no recoverable conjunction: " ^
-               provenance_shape provenance)
-              | Subscript => raise ERR "and_elim"
-              ("CPC conjunction index " ^ Int.toString index ^
-               " is outside the recovered arity for premise " ^
-               Library.term_to_string conjunction)
-          val theorem = Library.conj_elim (premise, conjunct)
-          val _ = profile_event "CPC(and_elim:recovered)"
-        in (theorem,
-            recovered_checked_provenance
-              "and_elim selected an operand after metadata compaction"
-              conjunct)
-        end
-      fun replay_with_provenance (source, conjunct_provenances) =
-        let
-          val arity = List.length conjunct_provenances
-          val _ = arity >= 2 orelse raise ERR "and_elim"
-            "CPC and_elim conjunction provenance has fewer than two operands"
-          val conjuncts = split arity conjunction
-            handle Feedback.HOL_ERR _ => raise ERR "and_elim"
-              ("CPC conjunction provenance arity " ^ Int.toString arity ^
-               " does not match premise " ^
-               Library.term_to_string conjunction)
-          val conjunct = List.nth (conjuncts, index)
-            handle Subscript => raise ERR "and_elim"
-              ("CPC conjunction index " ^ Int.toString index ^
-               " is outside parsed arity " ^ Int.toString arity ^
-               " for premise " ^ Library.term_to_string conjunction)
-          val selected_provenance = List.nth (conjunct_provenances, index)
-            handle Subscript => raise ERR "and_elim"
-              ("CPC conjunction provenance index " ^ Int.toString index ^
-               " is outside arity " ^ Int.toString arity)
-          val _ = profile_event ("CPC(and_elim:provenance/" ^
-            conjunction_source_name source ^ ")")
-        in (Library.conj_elim (premise, conjunct), selected_provenance) end
-      val (theorem, provenance) =
-        case step_provenance premise_step of
-          ConjunctionProvenance pair => replay_with_provenance pair
-        | unavailable => recover_without_provenance unavailable
+      val _ = boolSyntax.is_conj conjunction orelse raise ERR "and_elim"
+        ("CPC and_elim premise is no conjunction: " ^
+         Library.term_to_string conjunction)
+      fun nth items =
+        List.nth (items, index)
+        handle Subscript => raise ERR "and_elim"
+          ("CPC conjunction index " ^ Int.toString index ^
+           " is outside the premise " ^ Library.term_to_string conjunction)
+      val conjunct = nth (connective_operands
+        {term = conjunction, provenance = provenance})
+      val theorem = Library.conj_elim (premise, conjunct)
+      val conjunct_provenance =
+        case provenance of
+          ConjunctionProvenance (source, operands) =>
+            (profile_event ("CPC(and_elim:provenance/" ^
+               conjunction_source_name source ^ ")");
+             nth operands)
+        | _ =>
+            (profile_event "CPC(and_elim:recovered)";
+             recovered_checked_provenance
+               "and_elim selected an operand after metadata compaction"
+               conjunct)
       val _ = case conclusion of
           NONE => ()
         | SOME target =>
@@ -3605,7 +3569,7 @@ local
             else raise ERR "and_elim"
               "declared CPC result differs from its indexed conjunct"
     in
-      (theorem, provenance)
+      (theorem, conjunct_provenance)
     end
 
   (* TAUT_PROVE abstracts a non-Boolean equality as one Boolean variable. *)
@@ -9543,26 +9507,6 @@ local
   fun real_div_reordering_conv strong_canon = compose_normal_form_conv
     expand_real_div_conv strong_canon
 
-  datatype connective_branch = FromLeft of Term.term | FromRight of Term.term
-
-  (* The reverse path keeps only the siblings needed to rebuild a proof
-     from the selected leaf. The pending subtrees preserve leaf order. *)
-  fun indexed_connective_leaf dest tree index =
-    let
-      fun seek _ [] = raise Subscript
-        | seek remaining ((term, path) :: pending) =
-            case Lib.total dest term of
-              SOME (left, right) =>
-                seek remaining
-                  ((left, FromLeft right :: path) ::
-                   (right, FromRight left :: path) :: pending)
-            | NONE =>
-                if remaining = 0 then (term, path)
-                else seek (remaining - 1) pending
-    in
-      if index < 0 then raise Subscript else seek index [(tree, [])]
-    end
-
   fun cnf_index index_tm = Arbnum.toInt
     (numSyntax.dest_numeral (intSyntax.dest_injected index_tm))
 
@@ -9581,42 +9525,45 @@ local
         positive_case negative_case
     end
 
+  (* The disjunction [disjunction], with operands [operands], from the
+     operand [selected]. *)
+  fun disjunction_from_operand operands selected =
+    SmtClause.theorem (valOf (SmtClause.align operands
+      (SmtClause.from_literals [selected] (Thm.ASSUME selected))))
+
+  (* cnf_and_pos proves (~F \/ Fi) and cnf_or_neg (F \/ ~Fi). *)
   fun replay_indexed_cnf name is_conjunction args =
     let
-      val aggregate = List.hd args
       val connective = if is_conjunction then "conjunction" else "disjunction"
-      val index = case args of
-          [_, index_tm] => cnf_index index_tm
+      val (aggregate, index) = case args of
+          [aggregate, index_tm : located_term] =>
+            (aggregate, cnf_index (#term index_tm))
         | _ => raise ERR name ("expected " ^ connective ^ " and index")
-      val dest = if is_conjunction then boolSyntax.dest_conj
-                 else boolSyntax.dest_disj
-      val (selected, reverse_path) =
-        indexed_connective_leaf dest aggregate index
+      val operands = connective_operands aggregate
+      val aggregate = #term aggregate
+      val selected = List.nth (operands, index)
         handle Subscript => raise ERR name
           ("CPC " ^ name ^ " index is outside the " ^ connective)
-      fun project (FromLeft _, theorem) = Thm.CONJUNCT1 theorem
-        | project (FromRight _, theorem) = Thm.CONJUNCT2 theorem
-      fun introduce (FromLeft right, theorem) = Thm.DISJ1 theorem right
-        | introduce (FromRight left, theorem) = Thm.DISJ2 left theorem
-      val (inclusion, literals) =
-        if is_conjunction then
-          (Thm.DISCH aggregate (List.foldl project (Thm.ASSUME aggregate)
-             (List.rev reverse_path)),
-           [selected, boolSyntax.mk_neg aggregate])
-        else
-          (Thm.DISCH selected
-             (List.foldl introduce (Thm.ASSUME selected) reverse_path),
-           [aggregate, boolSyntax.mk_neg selected])
     in
-      (clause_from_implication inclusion, literals)
+      if is_conjunction then
+        (Conv.CONV_RULE (Conv.REWR_CONV boolTheory.IMP_DISJ_THM)
+           (Thm.DISCH aggregate
+              (Library.conj_elim (Thm.ASSUME aggregate, selected))),
+         [boolSyntax.mk_neg aggregate, selected])
+      else
+        (clause_from_implication
+           (Thm.DISCH selected
+              (disjunction_from_operand operands selected)),
+         [aggregate, boolSyntax.mk_neg selected])
     end
 
   fun replay_cnf_with_literals "cnf_and_pos" args =
         replay_indexed_cnf "cnf_and_pos" true args
     | replay_cnf_with_literals "cnf_or_neg" args =
         replay_indexed_cnf "cnf_or_neg" false args
-    | replay_cnf_with_literals name args =
+    | replay_cnf_with_literals name (located_args : located_term list) =
     let
+      val args = List.map #term located_args
       fun implication tm = boolSyntax.dest_imp tm
       fun equality tm = boolSyntax.dest_eq tm
       fun neg tm = boolSyntax.mk_neg tm
@@ -9632,29 +9579,29 @@ local
       val literals =
         case (name, args) of
           ("cnf_implies_neg1", [imp]) =>
-            let val (left, _) = implication imp in [left, imp] end
+            let val (left, _) = implication imp in [imp, left] end
         | ("cnf_implies_neg2", [imp]) =>
-            let val (_, right) = implication imp in [neg right, imp] end
+            let val (_, right) = implication imp in [imp, neg right] end
         | ("cnf_implies_pos", [imp]) =>
             let val (left, right) = implication imp
-            in [neg left, right, neg imp] end
+            in [neg imp, neg left, right] end
         | ("cnf_and_neg", [conjunction]) =>
-            (conjunction ::
-              List.map neg (boolSyntax.strip_conj conjunction))
+            conjunction ::
+              List.map neg (connective_operands (List.hd located_args))
         | ("cnf_or_pos", [disjunction]) =>
-            (boolSyntax.mk_neg disjunction :: boolSyntax.strip_disj disjunction)
+            neg disjunction :: connective_operands (List.hd located_args)
         | ("cnf_equiv_neg1", [eq]) =>
             let val (left, right) = equality eq
-            in [left, right, eq] end
+            in [eq, left, right] end
         | ("cnf_equiv_neg2", [eq]) =>
             let val (left, right) = equality eq
-            in [neg left, neg right, eq] end
+            in [eq, neg left, neg right] end
         | ("cnf_equiv_pos1", [eq]) =>
             let val (left, right) = equality eq
-            in [neg left, right, neg eq] end
+            in [neg eq, neg left, right] end
         | ("cnf_equiv_pos2", [eq]) =>
             let val (left, right) = equality eq
-            in [left, neg right, neg eq] end
+            in [neg eq, left, neg right] end
         | ("cnf_xor_pos1", [x]) =>
             let val (left, right) = xor x
             in [neg x, left, right] end
@@ -9698,40 +9645,30 @@ local
           Thm.INST
             [{redex = p, residue = left}, {redex = q, residue = right}] law
         end
-      fun schematic_tree_clause destructor constructor aggregate negated =
+      (* cnf_and_neg and cnf_or_pos, over one variable per operand: the
+         aggregate literal stays intact and its complement is spread. *)
+      fun schematic_nary_clause mk_connective negated =
         let
-          fun build term instances =
-            case Lib.total destructor term of
-              SOME (left, right) =>
-                let
-                  val (left_tree, instances) = build left instances
-                  val (right_tree, instances) = build right instances
-                in
-                  (constructor (left_tree, right_tree), instances)
-                end
-            | NONE =>
-                let val variable = Term.genvar Type.bool in
-                  (variable,
-                   {redex = variable, residue = term} :: instances)
-                end
-          val (tree, reverse_instances) = build aggregate []
-          val first = if negated then tree else boolSyntax.mk_neg tree
-          val law = Thm.SPEC first boolTheory.EXCLUDED_MIDDLE
-          (* Keep the aggregate literal intact; flatten only its complement. *)
+          val operands = connective_operands (List.hd located_args)
+          val variables =
+            List.map (fn _ => Term.genvar Type.bool) operands
+          val aggregate = mk_connective variables
+          val first = if negated then aggregate
+            else boolSyntax.mk_neg aggregate
           val law = Conv.CONV_RULE
             (Conv.RAND_CONV (Rewrite.PURE_REWRITE_CONV
               [boolTheory.DE_MORGAN_THM, boolTheory.NOT_CLAUSES,
-               Conv.GSYM boolTheory.DISJ_ASSOC])) law
+               Conv.GSYM boolTheory.DISJ_ASSOC]))
+            (Thm.SPEC first boolTheory.EXCLUDED_MIDDLE)
         in
-          observed_inst (List.rev reverse_instances) law
+          observed_inst (ListPair.map (fn (variable, operand) =>
+            {redex = variable, residue = operand}) (variables, operands)) law
         end
       val theorem =
       if name = "cnf_and_neg" then
-        schematic_tree_clause boolSyntax.dest_conj boolSyntax.mk_conj
-          (List.hd args) true
+        schematic_nary_clause boolSyntax.list_mk_conj true
       else if name = "cnf_or_pos" then
-        schematic_tree_clause boolSyntax.dest_disj boolSyntax.mk_disj
-          (List.hd args) false
+        schematic_nary_clause boolSyntax.list_mk_disj false
       else if String.isPrefix "cnf_equiv_" name then
         binary_clause equality
       else if String.isPrefix "cnf_xor_" name then
@@ -14099,9 +14036,12 @@ local
         process_scope_with_record strong_canon args prems record
     in {theorem = theorem,provenance = provenance} end
 
-  fun replay_not_and prems =
+  fun replay_not_and (premise_steps : replayed_step list) =
     let
-      val premise = expect_one_premise "not_and" prems
+      val premise_step = case premise_steps of
+          [premise_step] => premise_step
+        | _ => raise ERR "not_and" "expected exactly one CPC premise"
+      val premise = step_theorem premise_step
       val conjunction =
         (boolSyntax.dest_neg (Thm.concl premise)
          handle Feedback.HOL_ERR _ =>
@@ -14114,42 +14054,46 @@ local
         handle Feedback.HOL_ERR _ => raise ERR "not_and"
           ("premise is neither a negation nor an implication to false: " ^
            Library.term_to_string (Thm.concl premise))
-      val conjuncts = boolSyntax.strip_conj conjunction
+      val provenance = case step_provenance premise_step of
+          ApplicationProvenance (_, operand :: _) => operand
+        | other => other
+      val conjuncts = connective_operands
+        {term = conjunction, provenance = provenance}
       val target = mk_disj_terms (List.map boolSyntax.mk_neg conjuncts)
     in schematic_consequence conjuncts premise target end
 
-  local
-    val negate_disjunction = Conv.REWR_CONV
-      (Thm.CONJUNCT2 (Drule.SPEC_ALL boolTheory.DE_MORGAN_THM))
-  in
-  fun replay_not_or_elim args prems =
+  fun replay_not_or_elim args (premise_steps : replayed_step list) =
     let
-      val premise = expect_one_premise "not_or_elim" prems
+      val premise_step = case premise_steps of
+          [premise_step] => premise_step
+        | _ => raise ERR "not_or_elim" "expected exactly one CPC premise"
+      val premise = step_theorem premise_step
       val index_term = expect_one_arg "not_or_elim" args
       val index = Arbnum.toInt
         (numSyntax.dest_numeral index_term
          handle Feedback.HOL_ERR _ =>
            numSyntax.dest_numeral (intSyntax.dest_injected index_term))
       val disjunction = boolSyntax.dest_neg (Thm.concl premise)
-      fun outside () = raise ERR "not_or_elim"
-        "CPC disjunction index is outside the premise"
-      (* Match strip_disj's left-to-right leaf order and retain only the
-         path needed to project the selected negated leaf. *)
-      fun locate [] _ = outside ()
-        | locate ((term,path) :: pending) remaining =
-            case Lib.total boolSyntax.dest_disj term of
-              SOME (left,right) =>
-                locate ((left,Thm.CONJUNCT1 :: path) ::
-                        (right,Thm.CONJUNCT2 :: path) :: pending) remaining
-            | NONE => if remaining = 0 then List.rev path
-                      else locate pending (remaining - 1)
-      val path =
-        if index < 0 then outside () else locate [(disjunction,[])] index
-    in
-      List.foldl (fn (project,theorem) =>
-        project (Conv.CONV_RULE negate_disjunction theorem)) premise path
-    end
-  end
+      val provenance = case step_provenance premise_step of
+          ApplicationProvenance ("not", [operand]) => operand
+        | _ => UnavailableProvenance
+            "not_or_elim premise lacks exact negation syntax"
+      val operands = connective_operands
+        {term = disjunction, provenance = provenance}
+      fun nth items =
+        List.nth (items, index)
+        handle Subscript => raise ERR "not_or_elim"
+          "CPC disjunction index is outside the premise"
+      val selected = nth operands
+      val theorem = Thm.NOT_INTRO (Thm.DISCH selected
+        (Thm.MP premise (disjunction_from_operand operands selected)))
+      val selected_provenance =
+        case provenance of
+          ApplicationProvenance ("or", children) =>
+            ApplicationProvenance ("not", [nth children])
+        | _ => UnavailableProvenance
+            "not_or_elim selected an operand without exact syntax"
+    in (theorem, selected_provenance) end
 
   val double_negation = Thm.CONJUNCT1 boolTheory.NOT_CLAUSES
   fun replay_not_not_elim prems =
@@ -23242,7 +23186,7 @@ local
                     "split expects no premises and one Boolean argument")
            | HCnf =>
                let val (theorem, literals) =
-                 replay_cnf_with_literals (#name rule) args
+                 replay_cnf_with_literals (#name rule) located_args
                in clause_result "CPC CNF clause has explicit occurrences"
                  (SmtClause.from_literals literals theorem) end
            | HNotEquivElim1 =>
@@ -23313,8 +23257,12 @@ local
                          relaxed; actual clause/theorem identity is retained. *)
                       val _ = held := SOME result
                   in result end)
-           | HNotAnd => opaque ( replay_not_and prems)
-           | HNotOrElim => opaque ( replay_not_or_elim args prems)
+           | HNotAnd => opaque (replay_not_and premise_steps)
+           | HNotOrElim =>
+               let
+                 val (theorem, provenance) =
+                   replay_not_or_elim args premise_steps
+               in exact_result provenance theorem end
            | HNotNotElim =>
                let
                  val theorem = replay_not_not_elim prems
@@ -23506,8 +23454,9 @@ local
               val (target_disjunction, target_negated) =
                 boolSyntax.dest_disj target
               val target_selected = boolSyntax.dest_neg target_negated
-              val (selected, _) = indexed_connective_leaf boolSyntax.dest_disj
-                disjunction (cnf_index index_tm)
+              val selected = List.nth
+                (connective_operands (List.hd located_args),
+                 cnf_index index_tm)
             in
               Portable.pointer_eq (target_disjunction, disjunction) andalso
               Portable.pointer_eq (target_selected, selected)
