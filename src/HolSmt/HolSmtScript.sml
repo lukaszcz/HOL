@@ -2726,7 +2726,7 @@ QED
    the binary logarithm, and 0 for a non-positive argument; int.ispow2 holds
    for the positive powers of two. *)
 Definition smt_int_log2_def:
-  smt_int_log2 (x:int) = if x <= 0 then 0 else &(LOG2 (Num x))
+  smt_int_log2 (x:int) = if x <= 0 then 0:int else &(LOG2 (Num x))
 End
 
 Definition smt_int_ispow2_def:
