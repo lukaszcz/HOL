@@ -6155,29 +6155,32 @@ local
         if !decomposition_attempted then
           raise ERR "bv_rewrite_prove" "congruence already declined"
         else (decomposition_attempted := true; pre_bblast target)
+      (* The word-graph prover follows the other provers on a small goal and
+         precedes them on a large one. *)
       fun shared_circuit legacy target =
-        if SmtResource.term_nodes_up_to 257 target <= 256 then legacy target
-        else
-          let
-            fun circuit target = bv_next_rung
-              (rewrite_profile "rewrite(18)(word-graph)"
-                (SmtResource.with_resource_step_time
-                  "BitVector" "word-circuit-replay"
-                  (word_decider_attempt "z3_rewrite(word-graph)"
-                    word_prover))) legacy target
-          in
-            (* SAT observes quantified formulas as opaque atoms.  First
-               isolate checked body equalities by binder congruence rather
-               than expand their word circuits beneath the binder.  A decline,
-               or a breach of the congruence's size limit or budget, still
-               reaches the complete circuit path. *)
-            if SmtResource.contains Term.is_abs target then
-              bv_next_rung
-                (bv_resource_prove_after_admission
-                  "rewrite(18)(binder-congruence)" decompose_once)
-                circuit target
-            else circuit target
-          end
+        let
+          fun word_graph target =
+            rewrite_profile "rewrite(18)(word-graph)"
+              (SmtResource.with_resource_step_time
+                "BitVector" "word-circuit-replay"
+                (word_decider_attempt "z3_rewrite(word-graph)"
+                  word_prover)) target
+          fun circuit target = bv_next_rung word_graph legacy target
+        in
+          if SmtResource.term_nodes_up_to 257 target <= 256 then
+            bv_next_rung legacy word_graph target
+          (* SAT observes quantified formulas as opaque atoms.  First
+             isolate checked body equalities by binder congruence rather
+             than expand their word circuits beneath the binder.  A decline,
+             or a breach of the congruence's size limit or budget, still
+             reaches the complete circuit path. *)
+          else if SmtResource.contains Term.is_abs target then
+            bv_next_rung
+              (bv_resource_prove_after_admission
+                "rewrite(18)(binder-congruence)" decompose_once)
+              circuit target
+          else circuit target
+        end
       fun rewrite17_production definitions target =
         rewrite_profile "rewrite(17)(translator-definitions+word)"
           (rewrite17 unfold_translation_definitions word_decide_raw
