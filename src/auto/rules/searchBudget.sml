@@ -20,6 +20,8 @@ datatype budget = Budget of
    candidates : int ref,
    applications : int ref,
    normalization : int ref,
+   (* the charges this budget refused: their number and the last one *)
+   refused : (int * exn option) ref,
    parent : budget option}
 
 exception LimitReached of kind * usage
@@ -34,7 +36,7 @@ fun make parent (limits as {candidates, applications, normalization}) =
     Budget
       {limits = ref limits, candidates = ref 0,
        applications = ref 0, normalization = ref 0,
-       parent = parent}
+       refused = ref (0, NONE), parent = parent}
   else
     raise ERR "create" "work limits must not be negative"
 
@@ -64,6 +66,21 @@ fun counter (Budget {limits, candidates, applications,
     (used, limit)
   end
 
+fun refuse (budget as Budget {refused, ...}) kind =
+  let val limit = LimitReached (kind, usage budget)
+  in
+    refused := (#1 (!refused) + 1, SOME limit);
+    raise limit
+  end
+
+fun refused_since (Budget {refused, ...}) =
+  let val (before, _) = !refused
+  in
+    fn () =>
+      let val (now, last) = !refused
+      in if now = before then NONE else last end
+  end
+
 fun available budget kind =
   let
     val (used, limit) = counter budget kind
@@ -88,9 +105,7 @@ fun charge (budget as Budget {parent, ...}) kind =
       in
         (case limit of
              SOME maximum =>
-               if !used >= maximum then
-                 raise LimitReached (kind, usage current)
-               else ()
+               if !used >= maximum then refuse current kind else ()
            | NONE => ());
         used
       end

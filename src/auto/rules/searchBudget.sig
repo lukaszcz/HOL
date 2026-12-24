@@ -29,6 +29,12 @@ sig
      Raises LimitReached with the usage of the innermost exhausted budget,
      before any counter changes. *)
   val charge : budget -> kind -> unit
+  (* [refused_since budget] marks the present; the function it returns
+     gives the last LimitReached the budget has raised since, if any.  A
+     charge made inside a side condition's proof needs it: the simplifier
+     turns every exception raised there into a failure to prove the
+     condition. *)
+  val refused_since : budget -> unit -> exn option
   (* Equivalent to consecutive charges with no intervening work. *)
   val charge_many : budget -> kind -> int -> unit
   (* Add an allocation to a finite limit; an unbounded dimension remains

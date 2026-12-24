@@ -7660,6 +7660,23 @@ fun public_bound_using_budgeted budget consumer body start theorems =
   Tactical.CHANGED_TAC
     (public_bound_using_unchecked budget consumer body start theorems)
 
+(* A limit met in a side condition, which the simplifier reads as a
+   condition it cannot prove, is raised once the call is over, unless the
+   call proved its goal all the same. *)
+fun public_bound_using_callers budget consumer body start theorems
+      goal ctxt =
+  let
+    val refused = searchBudget.refused_since budget
+    fun unless_refused result =
+      case refused () of SOME limit => raise limit | NONE => result ()
+  in
+    (case public_bound_using_budgeted budget consumer body start theorems
+            goal ctxt of
+         proof as ([], _) => proof
+       | answer => unless_refused (fn () => answer))
+    handle e as HOL_ERR _ => unless_refused (fn () => raise e)
+  end
+
 fun public_bound_using_with name allocate consumer make_body start
       arguments =
   failing_when_spent name
@@ -7710,7 +7727,7 @@ fun AUTO_TAC theorems =
 fun FORCE_TAC theorems = force "FORCE_TAC" in_context theorems
 
 fun FORCE_TAC_BUDGETED budget =
-  public_bound_using_budgeted budget clasetLib.SearchFacts
+  public_bound_using_callers budget clasetLib.SearchFacts
     (deferred_bound_driver (force_bound budget)) in_context
 
 val FASTFORCE_TAC = search "FASTFORCE_TAC" fastforce_bound in_context
@@ -7719,7 +7736,7 @@ val BESTSIMP_TAC = search "BESTSIMP_TAC" bestsimp_bound in_context
 val CLARSIMP_TAC = clarsimp "CLARSIMP_TAC" in_context
 
 fun CLARSIMP_TAC_BUDGETED budget =
-  public_bound_using_budgeted budget clasetLib.SafeFacts
+  public_bound_using_callers budget clasetLib.SafeFacts
     (deferred_bound_driver (clarsimp_bound budget)) in_context
 
 end

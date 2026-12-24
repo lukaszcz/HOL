@@ -5514,6 +5514,35 @@ val _ =
          short clasimpLib.FORCE_TAC_BUDGETED
        end)
 
+(* The simplifier takes a charge refused while it proves a condition for
+   a condition it cannot prove, and goes on. *)
+val limited_g_def =
+  new_definition ("limited_g_def", ``limited_g (c:'a) (x:'a) = T``)
+val limited_rule =
+  Tactical.prove
+    (``!x:'a c. (x = c ==> limited_r c) ==> limited_g c x``,
+     Rewrite.REWRITE_TAC [limited_g_def])
+
+val _ =
+  check
+    ("a _BUDGETED tactic raises a LimitReached met in a rule's condition",
+     fn () =>
+       let
+         val goal : Abbrev.goal =
+           ([], ``limited_r (d:'a) ==> ?x. limited_g c x /\ x = d``)
+         fun spent limit =
+           (ignore
+              (test_valid
+                 (clasimpLib.CLARSIMP_TAC_BUDGETED
+                    (searchBudget.create
+                       {candidates = NONE, applications = limit,
+                        normalization = NONE}) [limited_rule]) goal);
+            false)
+           handle searchBudget.LimitReached _ => true
+       in
+         spent (SOME 0) andalso spent (SOME 1) andalso not (spent NONE)
+       end)
+
 val force_witness_goals : (string * tactic * Abbrev.goal) list =
   [("complement",
     clasimpLib.FORCE_TAC [],

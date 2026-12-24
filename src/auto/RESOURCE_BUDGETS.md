@@ -113,7 +113,9 @@ slice, so a small slice cannot restart it.
   `add_simp_wrapper` and `add_safe_simp_wrapper` allocate one per
   application, and spending it fails that step only.
   `FORCE_TAC_BUDGETED` and `CLARSIMP_TAC_BUDGETED` take a caller-owned
-  budget and propagate `LimitReached` rather than failing.
+  budget and propagate `LimitReached` rather than failing.  A charge
+  refused inside a side condition reaches them as a failed condition;
+  they raise its `LimitReached` at the end, unless the goal is proved.
 - That budget's `Normalization` charge is the child-first policy charge
   for the whole invocation: mutual simplification, search wrappers,
   extensional steps, FORCE's initial simplification and target
