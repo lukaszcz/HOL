@@ -4739,13 +4739,17 @@ val _ =
    assumptions; one that is not an implication is assumed and nothing is
    declared for it.  What the search receives is read off the body,
    which is handed the claset the invocation built, and what the goal
-   receives is read off the residual goal.  Neither theorem below is a
-   corpus entry. *)
+   receives is read off the residual goal.  The body leaves the goal
+   open, so the invocation reads it again with the implications assumed
+   and, that reading not closing it either, keeps the first; the first
+   claset is the one recorded.  Neither theorem below is a corpus
+   entry. *)
 fun invocation_run facts =
   let
-    val seen = ref ([] : (rulespec * (string * thm)) list)
+    val seen = ref (NONE : (rulespec * (string * thm)) list option)
     fun body cs _ _ _ =
-      (seen := rules_of cs; Tactical.ALL_TAC)
+      (if Option.isSome (!seen) then () else seen := SOME (rules_of cs);
+       Tactical.ALL_TAC)
     val tactic =
       with_invocation_fact_env
         {iff_prefix = "__selftest_invocation_iff_",
@@ -4755,7 +4759,7 @@ fun invocation_run facts =
     val (residual, _) =
       tactic ([] : term list, boolSyntax.T) (Context.snapshot())
   in
-    (!seen, residual)
+    (valOf (!seen), residual)
   end
 
 fun invocation_claset_rules facts = #1 (invocation_run facts)
@@ -4797,15 +4801,20 @@ val _ =
          val spec = {kind = clasetRules.Intro, safe = true, prio = NONE}
          val base = add_derived_rule spec (prefix ^ "0", boolTheory.TRUTH)
            (add_derived_rule spec (prefix ^ "2", boolTheory.TRUTH) empty_cs)
-         val installed = ref ([] : string list)
+         val installed = ref (NONE : string list option)
+         (* The first reading's rules; the body leaves the goal open, and
+            the second reading assumes the implications instead. *)
          val tactic =
            with_invocation_fact_env
              {iff_prefix = "__selftest_invocation_iff_",
               extra_markers = no_extra_markers, consumer = SearchFacts}
              (fn cs => fn _ => fn _ => fn _ =>
-               (installed := List.mapPartial
-                  (fn ({kind = clasetRules.Dest, ...}, (name, _)) => SOME name
-                    | _ => NONE) (rules_of cs);
+               (if Option.isSome (!installed) then ()
+                else
+                  installed := SOME (List.mapPartial
+                    (fn ({kind = clasetRules.Dest, ...}, (name, _)) =>
+                          SOME name
+                      | _ => NONE) (rules_of cs));
                 Tactical.ALL_TAC))
              base NONE
              [invocation_implication, boolTheory.TRUTH,
@@ -4813,7 +4822,7 @@ val _ =
          val (residual, _) =
            tactic ([], boolSyntax.T) (Context.snapshot ())
        in
-         !installed = map (fn suffix => prefix ^ suffix) ["4", "3", "1"]
+         !installed = SOME (map (fn suffix => prefix ^ suffix) ["4", "3", "1"])
          andalso
          (case residual of [([truth], _)] => aconv truth boolSyntax.T
                           | _ => false)

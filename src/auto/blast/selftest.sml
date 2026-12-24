@@ -5851,6 +5851,37 @@ val _ =
            ([], ``~?h:num -> num -> bool. h a b /\ ~lam_holds h a b``)
        end)
 
+(* A goal's membership in an unknown set, deferred as [~(a IN ?S)], meets
+   the swapped rule's [~(x IN (\y. B y))] as a membership, the abstraction
+   for the set, as Isabelle's blast meets [a : ?S] with [x : {y. B y}].
+   Unfolded, the two would meet only where the unknown applied to [a]
+   matches the abstraction's body.  Review rev10 A6c. *)
+val _ = Theory.new_constant ("abs_set_q", ``:num -> bool``)
+val abs_set_r_def =
+  new_definition ("abs_set_r_def", ``abs_set_r (x:num) <=> T``)
+
+val _ =
+  test
+    ("BLAST_TAC instantiates an unknown set with a rule's abstraction",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x:num.
+                  abs_set_q x ==> x IN (\y. abs_set_r y /\ abs_set_q y)``,
+              Rewrite.REWRITE_TAC [SPECIFICATION] THEN
+              Tactical.TRY Tactic.BETA_TAC THEN
+              Rewrite.REWRITE_TAC [abs_set_r_def])
+       in
+         autoTestTimeout.apply (Time.fromSeconds 10)
+           (fn () =>
+              blast_solves (tableauLib.BLAST_TAC [clasetLib.Intro rule])
+                ([], ``abs_set_q a ==>
+                       ?S. (a:num) IN S /\ !y. y IN S ==> abs_set_r y``))
+           ()
+         handle autoTestTimeout.TIMEOUT _ => false
+       end)
+
 val _ =
   test
     ("public blast calls do not leak claset theory or depth state",
@@ -5901,6 +5932,54 @@ val _ =
            blast_solves (tableauLib.BLAST_DEPTH_TAC 2 [])
              ([], proposition)))
     shared_metavariable_splits
+
+(* A goal's split is retried with a follower leading when that follower
+   decides the shared unknown at once: below, [?x IN A] closes against
+   [z IN A], and [z = c ==> c IN A] then substitutes [z].  The leader
+   [?x = c ==> c IN A] decides nothing that the follower can use.
+   Isabelle's blast proves neither this goal nor the one above it. *)
+val _ =
+  test
+    ("blast retries a goal's split with a follower that decides at once",
+     fn () =>
+       blast_solves (tableauLib.BLAST_DEPTH_TAC 2 [])
+         ([], “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ x IN A”))
+
+(* The follower decides at once through its own introductions: below,
+   [x IN A /\ x IN A] closes against [z IN A], and [~(x = c) ==> x = d]
+   by reflexivity.  Isabelle's blast proves neither goal. *)
+val _ =
+  List.app
+    (fn (name, goal) =>
+       test
+         ("blast retries a goal's split with a follower that decides \
+          \at once " ^ name,
+          fn () => blast_solves (tableauLib.BLAST_DEPTH_TAC 2 []) ([], goal)))
+    [("beneath a conjunction",
+      “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ x IN A /\ x IN A”),
+     ("beneath an implication",
+      “(d:'a) IN A ==> ?x. (x = c ==> c IN A) /\ (~(x = c) ==> x = d)”)]
+
+(* A goal's split whose follower needs a search of its own to close is
+   not retried with it leading: each existential instance below splits
+   [sp ?n /\ sp (?n + 1)], and retrying the split with [sp (?n + 1)]
+   leading searched that hopeless subgoal again under every split nested
+   in it.  Isabelle's blast fails the goal at depth 16 in 0.6 s. *)
+val _ = Theory.new_constant ("split_sp", ``:num -> bool``)
+val _ = Theory.new_constant ("split_k", ``:bool``)
+
+val _ =
+  test
+    ("blast does not retry a goal's split with a follower that cannot \
+     \decide",
+     fn () =>
+       autoTestTimeout.apply (Time.fromSeconds 5)
+         (fn () =>
+            blast_fails (tableauLib.BLAST_DEPTH_TAC 16 [])
+              ([], “((?n. split_sp n /\ split_sp (n + 1)) ==> split_k) ==>
+                    split_sp 3 ==> split_k”))
+         ()
+       handle autoTestTimeout.TIMEOUT _ => false)
 
 (* -------------------------------------------------------------------------
  * Pelletier 1--46, 52 and 62.
@@ -7028,3 +7107,25 @@ val _ =
          (tableauLib.BLAST_TAC [clasetLib.Intro (Drule.ADD_ASSUM pair base)])
          goal)
 end
+
+(* Isabelle's blast proves [using_k] from [p 3] and [q 4] using
+   [p 3 /\ q 4 ==> using_k]: the inserted implication is taken apart and
+   its premise proved from the assumptions.  The destruction rule the
+   call makes of it first needs an assumption [p 3 /\ q 4], which the
+   goal does not have. *)
+val using_k_def =
+  Definition.new_definition ("using_k_def", ``using_k = T``)
+val _ =
+  tprint "BLAST_TAC proves an implication's premise as using does";
+val _ =
+  let
+    val implication =
+      Tactical.prove
+        (``(p:num -> bool) 3 /\ (q:num -> bool) 4 ==> using_k``,
+         Rewrite.REWRITE_TAC [using_k_def])
+  in
+    if blast_solves (tableauLib.BLAST_TAC [implication])
+         ([``(p:num -> bool) 3``, ``(q:num -> bool) 4``], ``using_k``)
+    then OK ()
+    else die "failed"
+  end

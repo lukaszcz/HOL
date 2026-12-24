@@ -8393,3 +8393,25 @@ val _ =
            ([], ``(h:num -> bool) (SUC a) ==> in_abs_R a``)
        end
        handle HOL_ERR _ => false)
+
+(* Isabelle's fast and best prove [using_k] from [p 3] using
+   [(?n. p n) ==> using_k]: the inserted implication is taken apart and
+   its premise proved by [exI].  The destruction rule the call makes of
+   it first needs an assumption [?n. p n], which the goal never has. *)
+val using_k_def = new_definition ("using_k_def", ``using_k = T``)
+val _ =
+  test
+    ("FAST_TAC and BEST_TAC prove an implication's premise as using does",
+     fn () =>
+       let
+         val implication =
+           Tactical.prove
+             (``(?n:num. p n) ==> using_k``,
+              Rewrite.REWRITE_TAC [using_k_def])
+         val goal = ([``(p:num -> bool) 3``], ``using_k``)
+       in
+         List.all
+           (fn tactic => tactic_solves (tactic [implication]) goal)
+           [classicalLib.FAST_TAC, classicalLib.BEST_TAC]
+       end
+       handle HOL_ERR _ => false)

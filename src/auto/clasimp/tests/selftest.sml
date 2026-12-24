@@ -1823,6 +1823,25 @@ val _ =
            (assumptions, target)
        end)
 
+(* Isabelle's auto, force and fastforce prove this goal [using] the
+   rule: the inserted implication is taken apart, and its premise proved
+   from the assumptions.  A destruction rule alone needs an assumption
+   [($? witness_sp) /\ ($? witness_sq)], which the goal never has. *)
+val _ =
+  check
+    ("a searching call proves an implication's premise as Isabelle's using",
+     fn () =>
+       let
+         val eta = rule ``($? witness_sp) /\ ($? witness_sq)``
+       in
+         List.all
+           (fn tactic =>
+              closes (tactic [eta])
+                ([``witness_sp 3 /\ witness_sq 4``], target))
+           [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+            clasimpLib.FASTFORCE_TAC]
+       end)
+
 val _ =
   check
     ("a condition under a disjunction is discharged from assumptions only",
@@ -2070,6 +2089,27 @@ val _ =
        handle HOL_ERR error =>
                 Feedback.top_function_of error = "weaken_cond_congruence"
             | Conv.UNCHANGED => false)
+
+(* The core takes srw_ss's CONG fragment out and puts the weak
+   congruence in its place, but it does not exclude the name: a CONG
+   fragment added afterwards is a request for the strong congruence, and
+   the then-branch is simplified with the test assumed again. *)
+val _ =
+  check
+    ("a CONG fragment added to clasimp_ss is honoured",
+     fn () =>
+       let
+         val conditional = ``if cong_p then cong_p /\ cong_q else cong_r``
+         fun result ss =
+           boolSyntax.rhs
+             (Thm.concl (Conv.QCONV (simpLib.SIMP_CONV ss []) conditional))
+       in
+         aconv (result (simpLib.++ (clasimpLib.clasimp_ss (),
+                                    boolSimps.CONG_ss)))
+           ``if cong_p then cong_q else cong_r : bool`` andalso
+         not (aconv (result (clasimpLib.clasimp_ss ()))
+                ``if cong_p then cong_q else cong_r : bool``)
+       end)
 
 val mutual_goal =
   ([``P (a:'a) : bool``, ``a:'a = b``], ``mutual_q:bool``)
@@ -2360,6 +2400,15 @@ val _ =
        read_in_rules)
 end
 
+val subset_rule =
+  Tactical.prove
+    (``!y:num. y IN P /\ P SUBSET Q ==> y IN Q``,
+     Tactical.EVERY
+       [Rewrite.REWRITE_TAC [SUBSET_DEF],
+        Tactical.REPEAT Tactic.STRIP_TAC,
+        Tactical.FIRST_ASSUM Tactic.MATCH_MP_TAC,
+        Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC])
+
 (* A plain theorem the call inserts proves a goal as a premise, as
    Isabelle's [using] makes it, where its rewrite, which takes the
    inserted copy away, leaves the goal open.  Here the premise, read as
@@ -2370,16 +2419,8 @@ val _ =
     ("a theorem the call inserts proves the goal as a premise",
      fn () =>
      let
-       val subset =
-         Tactical.prove
-           (``!y:num. y IN P /\ P SUBSET Q ==> y IN Q``,
-            Tactical.EVERY
-              [Rewrite.REWRITE_TAC [SUBSET_DEF],
-               Tactical.REPEAT Tactic.STRIP_TAC,
-               Tactical.FIRST_ASSUM Tactic.MATCH_MP_TAC,
-               Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC])
        fun proved tactic goal =
-         null (residual (tactic [subset]) ([], goal))
+         null (residual (tactic [subset_rule]) ([], goal))
          handle HOL_ERR _ => false
      in
        List.all
@@ -2390,6 +2431,35 @@ val _ =
          [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
           clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC]
      end)
+
+(* Not corpus entries.  The rule's premise [a IN ?P] closes against the
+   assumption [a IN P], binding [?P], and the sibling [P SUBSET R] then
+   fails.  FAST's unsafe steps do not follow an assumption's binding, so
+   the rule is not applied to that premise again, and again: the calls
+   fail, whether the rule is given as an introduction or as a fact.
+   Isabelle2025-2's fast and fastforce run past 10 seconds on the first
+   goal; on the second its fast fails at once and its fastforce, given the
+   fact, runs past 10 seconds. *)
+val _ =
+  check
+    ("FAST and FASTFORCE fail where a rule would recur on its premise",
+     fn () =>
+       let
+         fun fails tactic goal =
+           (case autoTestTimeout.apply (Time.fromSeconds 10)
+                   (fn () => test_valid tactic goal) () of
+                _ => false)
+           handle HOL_ERR _ => true | autoTestTimeout.TIMEOUT _ => false
+       in
+         List.all
+           (fn tactic =>
+              fails tactic ([],``P SUBSET Q ==> a IN P ==> (a:num) IN R``)
+              andalso
+              fails tactic
+                ([],``P SUBSET Q ==> a IN P ==> (R:num -> bool) a``))
+           [classicalLib.FAST_TAC [clasetLib.Intro subset_rule],
+            clasimpLib.FASTFORCE_TAC [subset_rule]]
+       end)
 
 (* An existential conclusion whose witness an assumption names is
    closed, what the assumptions do not state proved at that witness;
@@ -3782,8 +3852,10 @@ val _ =
        end)
 
 (* A citation that is an implication takes the other route: it is a rule
-   of the claset the script is handed, and the goal it runs on does not
-   carry it as well. *)
+   of the claset the script is first handed, and the goal it runs on does
+   not carry it as well.  The script leaves the goal open, so the call
+   reads it again with the implication assumed, and keeps the first
+   residual. *)
 val _ =
   check
     ("a supplied implication reaches the script as a rule instead",
@@ -3793,7 +3865,9 @@ val _ =
          val fact = DISCH p (ASSUME p)
          val seen = ref ~1
          fun leave_residue cs _ _ =
-           (seen := length (clasetLib.rules_of cs); Tactical.ALL_TAC)
+           (if !seen < 0 then seen := length (clasetLib.rules_of cs)
+            else ();
+            Tactical.ALL_TAC)
          val tactic =
            local_clasimp leave_residue clasetLib.empty_cs
              simpLib.empty_ss [fact]
@@ -8559,7 +8633,11 @@ val _ =
 
 (* A rule about a membership in an abstraction is indexed as written as
    well as unfolded: [?S] instantiated to the rule's set, [cc IN ?S] meets
-   [x IN (\y. y = cc)] as a membership.  Review rev10 A1c. *)
+   [x IN (\y. y = cc)] as a membership.  Review rev10 A1c.  FORCE_TAC's
+   best-first strand meets an unknown applied to a parameter, which allI
+   answers with one more parameter at every step; it closes the goal in
+   well under a second only because a parameter counts towards a state's
+   size, as Isabelle's binder does. *)
 fun instantiates_a_set_with_an_abstraction () =
   let
     val saved = Context.snapshot ()
@@ -8578,9 +8656,49 @@ fun instantiates_a_set_with_an_abstraction () =
                 Tactic.BETA_TAC, Rewrite.REWRITE_TAC []])
         val goal =
           ([], ``?S. abs_mem_cc IN S /\ !x. x IN S ==> abs_mem_q x``)
+        fun closes_soon tactic =
+          autoTestTimeout.apply (Time.fromSeconds 10)
+            (fn () => closes (tactic [clasetLib.Dest rule]) goal) ()
+          handle autoTestTimeout.TIMEOUT _ => false
+      in
+        closes_soon clasimpLib.AUTO_TAC andalso
+        closes_soon clasimpLib.FORCE_TAC
+      end
+  in
+    Portable.finally (fn () => Context.restore saved) run ()
+  end
+
+val _ =
+  check
+    ("AUTO_TAC and FORCE_TAC instantiate a set with a rule's abstraction",
+     instantiates_a_set_with_an_abstraction)
+
+(* A deferred goal in an unknown set, [~(a IN ?S)], meets the swapped
+   rule's [~(x IN (\y. B y))] in the tableau as a membership, [?S] taking
+   the rule's set, as Isabelle's blast does: auto's tableau stage proves
+   the goal.  Review rev10 A6c. *)
+fun instantiates_a_set_by_an_introduction () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = Theory.new_theory "abstractionIntroFixture"
+        val _ = new_constant ("abs_intro_q", ``:num -> bool``)
+        val r_def =
+          new_definition ("abs_intro_r_def", ``abs_intro_r (x:num) = T``)
+        val rule =
+          Tactical.prove
+            (``!x. abs_intro_q x ==>
+                   x IN (\y. abs_intro_r y /\ abs_intro_q y)``,
+             Tactical.EVERY
+               [Rewrite.REWRITE_TAC [boolTheory.IN_DEF, r_def],
+                Tactic.BETA_TAC, Rewrite.REWRITE_TAC []])
+        val goal =
+          ([], ``abs_intro_q a ==>
+                 ?S. (a:num) IN S /\ !y. y IN S ==> abs_intro_r y``)
       in
         autoTestTimeout.apply (Time.fromSeconds 10)
-          (fn () => closes (clasimpLib.AUTO_TAC [clasetLib.Dest rule]) goal)
+          (fn () => closes (clasimpLib.AUTO_TAC [clasetLib.Intro rule]) goal)
           ()
         handle autoTestTimeout.TIMEOUT _ => false
       end
@@ -8590,5 +8708,5 @@ fun instantiates_a_set_with_an_abstraction () =
 
 val _ =
   check
-    ("AUTO_TAC instantiates a set with a rule's abstraction",
-     instantiates_a_set_with_an_abstraction)
+    ("AUTO_TAC instantiates a set with an introduction's abstraction",
+     instantiates_a_set_by_an_introduction)

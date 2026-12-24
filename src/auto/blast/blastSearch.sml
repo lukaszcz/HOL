@@ -1713,23 +1713,90 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   fun exhausted () =
                     if updated then next () else backtrack choices
 
+                  (* Whether a premise, leading, closes at once and so
+                     decides an unknown it shares with its siblings: a
+                     subgoal its safe introductions of implications and
+                     conjunctions reach closes against a literal, or is
+                     an equation that closes by reflexivity.  Read after
+                     the rule fired, and undone. *)
+                  fun decidesAtOnce (premise as goal :: _) siblings =
+                        let
+                          val others = foldPremVarsAt mark siblings []
+                          val shared =
+                            List.filter (fn v => mem_var (v, others))
+                              (foldPremVarsAt mark [premise] [])
+                          fun decided closes =
+                            (closes () andalso
+                             List.exists (fn v => Option.isSome (!v)) shared)
+                            before rollbackAt unified
+                          fun subgoals body =
+                            case wkNorm body of
+                                (Const ({Thy = "min", Name = "==>"}, _)
+                                   $ _) $ conclusion => subgoals conclusion
+                              | (Const ({Thy = "bool", Name = "/\\"}, _)
+                                   $ left) $ right =>
+                                  subgoals left @ subgoals right
+                              | subgoal => [subgoal]
+                          fun closesWith body literal () =
+                            (checkpointAt mark;
+                             Option.isSome
+                               (tryCloseAt mark assumptions
+                                  (Tracked {term = Goal $ body, token = NONE},
+                                   literal)))
+                          fun reflexive body () =
+                            case body of
+                                (Const ({Thy = "min", Name = "="}, _)
+                                   $ left) $ right =>
+                                  unifyAt mark ([], left, right)
+                              | _ => false
+                          fun decides body =
+                            decided (reflexive body) orelse
+                            List.exists (decided o closesWith body) lits
+                        in
+                          isGoal goal andalso not (null shared) andalso
+                          List.exists decides (subgoals (rand goal))
+                        end
+                    | decidesAtOnce [] _ = false
+
                   (* Sibling branches that share an unbound variable are
                      not independent: whichever is attempted first decides
                      the variable and the other inherits that decision.
                      Both orders are equally safe, so which sibling leads
                      is a genuine choice, and on failure the split is
-                     retried with each of the others leading. *)
+                     retried with each of the others leading.  A goal's
+                     split is a conjunction of subgoals, and a subgoal
+                     that leads decides the unknown through its own
+                     search; retried with every follower leading, that
+                     search is repeated under every split nested in it,
+                     which Isabelle's blast, retrying no split, never does
+                     ([((?n. sp n /\ sp (n + 1)) ==> k c) ==> sp 3 ==> k c]
+                     grew by 2.4 a depth against Isabelle's 2).  So a
+                     goal's split is retried only with a follower that
+                     decides the unknown at once ([decidesAtOnce]), as
+                     [?x = c] does in [?x IN A /\ ?x = c], or
+                     [~(?x = c) ==> f ?x = f d] in
+                     [(?x = c ==> P) /\ (~(?x = c) ==> f ?x = f d)]. *)
+                  val goal_split = isGoal (trackedTerm formula)
+                  fun leads index =
+                    not goal_split orelse
+                    (rollbackAt unified;
+                     decidesAtOnce (List.nth (prems, index))
+                       (List.take (prems, index) @
+                        List.drop (prems, index + 1)))
+
                   fun retry _ [] = exhausted ()
                     | retry retry_lim (index :: rest) =
-                        (case blastRule.rotatePremises index rule of
-                             NONE => retry retry_lim rest
-                           | SOME variant =>
-                               (rollbackAt unified;
-                                preserve
-                                  (fn PRV =>
-                                        SOME (fn () => retry retry_lim rest)
-                                    | _ => NONE)
-                                  (fn () => descend retry_lim variant)))
+                        if not (leads index) then retry retry_lim rest
+                        else
+                          case blastRule.rotatePremises index rule of
+                              NONE => retry retry_lim rest
+                            | SOME variant =>
+                                (rollbackAt unified;
+                                 preserve
+                                   (fn PRV =>
+                                         SOME (fn () => retry retry_lim rest)
+                                     | _ => NONE)
+                                   (fn () => descend retry_lim variant))
 
                   (* A branch pays for reordering out of its remaining
                      depth, at the same price as an instantiating safe

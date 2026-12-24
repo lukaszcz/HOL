@@ -1705,16 +1705,17 @@ in
            conv = K (K read_set)}]}
 end
 
-(* The clasimp simpset in two layers.  [clasimp_core] is everything that
-   does not depend on the [arith] facts of a context, and is derived once
-   for an srw_ss.  [clasimp_with_facts] adds the linear-arithmetic layer,
-   which is all the facts change, so a new fact list costs a fragment and
-   a solver rather than a derivation, and the LHS views, which are derived
-   from the core, are shared between fact lists (see [view_base]).  The
-   linear-arithmetic fragment is added last: the one fragment after it in
-   the original order, [ARITH_AC_ss], has no decision procedure, so the
-   decision procedures are in the same order either way. *)
-fun clasimp_core ss =
+(* The clasimp simpset in two layers.  The core ([clasimp_cores]) is
+   everything that does not depend on the [arith] facts of a context, and
+   is derived once for an srw_ss.  [clasimp_with_facts] adds the
+   linear-arithmetic layer, which is all the facts change, so a new fact
+   list costs a fragment and a solver rather than a derivation, and the
+   LHS views, which are derived from the core, are shared between fact
+   lists (see [view_base]).  The linear-arithmetic fragment is added last:
+   the one fragment after it in the original order, [ARITH_AC_ss], has no
+   decision procedure, so the decision procedures are in the same order
+   either way. *)
+fun clasimp_core_before_order ss =
   ss
   |> weaken_cond_congruence
   |> simpLib.set_cond_depth cond_depth
@@ -1786,22 +1787,25 @@ fun clasimp_core ss =
   (* The permutation decision, for the reason given at
      [permuted_equivalence_conv]. *)
   |> (fn ss' => simpLib.++ (ss', permuted_equivalence_ss))
-  (* HOL4 carries no order reasoning ambiently: a goal that supplies its
-     own order -- as a [WeakLinearOrder] premise, say -- has the axioms
-     and the steps in the assumptions and nothing chains them.  Isabelle
-     reads such a chain off the linorder class without naming it
-     (Provers/order_tac.ML, installed by Orderings.thy).  The decision
-     procedure covers both places a chain is wanted, since it is asked
-     about an atom wherever the traversal meets one: the atom the
-     rewriting has left standing, and the side condition of a conditional
-     rewrite, which is simplified with this same simpset.  It leaves alone
-     the orders of linarith's carriers, the num and int <= and < among
-     them: the arithmetic layer below decides every literal of those, and
-     a [WeakLinearOrder] instance at num the rewrites settle a premise
-     with is no chain to read. *)
-  |> (fn ss' =>
-        simpLib.++
-          (ss', orderLib.ORDER_ss_leaving linarithLib.decides_relation))
+
+(* HOL4 carries no order reasoning ambiently: a goal that supplies its
+   own order -- as a [WeakLinearOrder] premise, say -- has the axioms
+   and the steps in the assumptions and nothing chains them.  Isabelle
+   reads such a chain off the linorder class without naming it
+   (Provers/order_tac.ML, installed by Orderings.thy).  The decision
+   procedure covers both places a chain is wanted, since it is asked
+   about an atom wherever the traversal meets one: the atom the
+   rewriting has left standing, and the side condition of a conditional
+   rewrite, which is simplified with this same simpset.  It leaves alone
+   the orders of linarith's carriers, the num and int <= and < among
+   them: the arithmetic layer below decides every literal of those, and
+   a [WeakLinearOrder] instance at num the rewrites settle a premise
+   with is no chain to read. *)
+fun add_ambient_order ss =
+  simpLib.++ (ss, orderLib.ORDER_ss_leaving linarithLib.decides_relation)
+
+fun clasimp_core_after_order ss =
+  ss
   (* The other half of the arithmetic layer.  HOL4's own arithmetic
      simproc fragment normalises a linear term as well as deciding an
      atom -- [std_ss ++ numSimps.ARITH_DP_ss] answers [LENGTH l - 1 - n]
@@ -1816,6 +1820,17 @@ fun clasimp_core ss =
   |> (fn ss' => simpLib.++ (ss', assumed_emptiness_ss))
   |> simpLib.set_safe_solvers [safe_solver]
   |> simpLib.set_subgoaler witness_subgoaler
+
+(* The core and, delayed, the core without its order procedure: the
+   decision base (see [decision_base]) of every simpset the core and the
+   facts layer make, built by leaving the procedure out rather than by
+   taking it out of the history and replaying the rest. *)
+fun clasimp_cores ss =
+  let val unordered = clasimp_core_before_order ss
+  in
+    (clasimp_core_after_order (add_ambient_order unordered),
+     Susp.delay (fn () => clasimp_core_after_order unordered))
+  end
 
 (* The unsafe side-condition solver added here reaches this simpset only:
    the simplifier offers unsafe solvers to every traversal regardless of
@@ -2173,8 +2188,8 @@ val _ = declare_context_reads ("patternMatchesSimp", K [])
    part of that, and the relation a strict or reflexive spelling is
    of -- and the equations of [R]'s domain, which antisymmetry decides.
    A conjunct that is no binary application states no fact.  The
-   procedure leaves linarith's relations to it (see clasimp_core), so a
-   conjunct naming orders only of those is not read at all. *)
+   procedure leaves linarith's relations to it (see add_ambient_order),
+   so a conjunct naming orders only of those is not read at all. *)
 local
   val strord = prim_mk_const {Thy = "relation", Name = "STRORD"}
   val reflexive_closure = prim_mk_const {Thy = "relation", Name = "RC"}
@@ -2630,6 +2645,16 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
 val derived_decision_bases =
   ref ([] : (simpLib.simpset * decision_base Susp.susp) list)
 
+fun note_decision_base ss base =
+  derived_decision_bases :=
+    (ss, base) ::
+    List.take (!derived_decision_bases,
+               Int.min (31, length (!derived_decision_bases)))
+
+fun noted_decision_base ss =
+  List.exists (fn (derived, _) => Portable.pointer_eq (derived, ss))
+    (!derived_decision_bases)
+
 (* Decision-fragment replay must retain consumed native rewrite controls. *)
 fun replayed_decision_base ss =
   let
@@ -2646,6 +2671,14 @@ fun replayed_decision_base ss =
      linarith = present linarithLib.linarith_fragment_name,
      solver = not (Portable.pointer_eq (stripped, removed))}
   end
+
+(* Whether [ss] carries a decision procedure [replayed_decision_base] would
+   take out. *)
+fun carries_decisions ss =
+  frag_present ss "ORDER" orelse
+  frag_present ss linarithLib.linarith_fragment_name orelse
+  not (Portable.pointer_eq
+         (simpLib.remove_solver linarithLib.linarith_solver_name ss, ss))
 
 fun strip_decisions ss =
   case List.find (fn (derived, _) => Portable.pointer_eq (derived, ss))
@@ -4329,9 +4362,22 @@ fun same_rewrites (left, right) =
    bounds are small because each entry keeps a full simpset with its
    working state and view tables alive.  The views derive from the strip
    of the core with the bottom-up layer and the [clasimp_simp] rewrites,
-   so they follow the declarations and do not depend on arithmetic. *)
-fun derive_clasimp_value core base facts =
-  let val full = clasimp_with_facts (Susp.force core) facts
+   so they follow the declarations and do not depend on arithmetic.  The
+   decision base of each value is the core without its order procedure,
+   under the same layers and without the facts layer, built the first
+   time an invocation asks for it; an srw_ss that carries a decision
+   procedure of its own leaves the base to the replay. *)
+fun derive_clasimp_value core plain base facts =
+  let
+    val full = clasimp_with_facts (Susp.force core) facts
+    val _ =
+      note_decision_base full
+        (Susp.delay (fn () =>
+           case Susp.force plain of
+               SOME stripped =>
+                 {stripped = stripped, order = true, linarith = true,
+                  solver = true}
+             | NONE => replayed_decision_base full))
   in {full = full,
       positions = positions_of_sources
         (#1 (simpLib.rewrite_sources full [])),
@@ -4341,20 +4387,26 @@ fun derive_clasimp_value core base facts =
 val clasimp_value_of_srw =
   layered_srw_derivation
     {base = fn srw =>
-       let val core = clasimp_core srw
-       in (core, Susp.delay (fn () => strip_view_procedures core)) end,
+       let val (core, plain) = clasimp_cores srw
+       in
+         (core,
+          if carries_decisions srw then NONE else SOME plain,
+          Susp.delay (fn () => strip_view_procedures core))
+       end,
      layered = fn derived => fn add_layer =>
        memoUtil.bounded_memo 2 (Lib.curry same_rewrites)
          (fn rewrites =>
             let
               val add = clasimp_simp_layer rewrites o add_layer
               val core = Susp.delay (fn () => add (#1 (Susp.force derived)))
+              val plain = Susp.delay (fn () =>
+                Option.map (add o Susp.force) (#2 (Susp.force derived)))
               val base = Susp.delay (fn () =>
-                layered_view_base add (Susp.force (#2 (Susp.force derived))))
+                layered_view_base add (Susp.force (#3 (Susp.force derived))))
             in
               memoUtil.bounded_memo 4
                 (Lib.list_eq (Lib.curry Portable.pointer_eq))
-                (derive_clasimp_value core base)
+                (derive_clasimp_value core plain base)
             end)}
 
 val {get = _, get_of = clasimp_derived_of} =
@@ -4393,8 +4445,11 @@ fun working_simpset_of ss =
    stripped of its decision procedures once and [derive] is applied to
    that as well, so an invocation over a derived simpset finds its base
    by that, with no replay of its history.  The first derivation keeps
-   the replay: stripping [ss] and deriving from it costs a single simpset
-   more than replaying it.  [derive] reaches the stripped simpset only
+   the replay where stripping [ss] would itself replay: stripping and
+   deriving then cost a single simpset more than replaying.  A simpset
+   whose base is noted already -- clasimp_ss's, which is built rather
+   than stripped -- has its derivations derive from that base from the
+   first.  [derive] reaches the stripped simpset only
    when an invocation first forces the base, so one that fails there
    falls back to the replay rather than failing the invocation. *)
 val derivations = ref ([] : (simpLib.simpset * int ref) list)
@@ -4442,12 +4497,8 @@ fun record_derivation derive ss derived =
               end
       end
   in
-    if !count < 2 then ()
-    else
-      derived_decision_bases :=
-        (derived, Susp.delay base) ::
-        List.take (!derived_decision_bases,
-                   Int.min (31, length (!derived_decision_bases)))
+    if !count < 2 andalso not (noted_decision_base ss) then ()
+    else note_decision_base derived (Susp.delay base)
   end
 
 fun derive_simpset derive ss =
@@ -6243,63 +6294,58 @@ fun transport_claset_rules budget
     fun rule_body theorem =
       boolSyntax.strip_imp_only (concl (Drule.SPEC_ALL theorem))
     fun equation theorem = boolSyntax.dest_eq (#2 (rule_body theorem))
-    (* The same raw fragment entries the history filter reads, each with
-       its equation, read once for all the rules. *)
-    val rewrites = Susp.delay (fn () =>
-      map (fn rewrite =>
-            (rewrite,
-             Susp.delay (fn () => SOME (equation rewrite)
-                                  handle HOL_ERR _ => NONE)))
-        (List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))))
-    fun index_rewrite ((rewrite, sides), (statements, directions)) =
+    (* The same raw fragment entries the history filter reads, indexed
+       once for all the rules by statement and by the two directions of
+       their equations, each with its position in the fragments. *)
+    val index = Susp.delay (fn () =>
       let
-        val statements = HOLset.add (statements, concl rewrite)
-        val directions =
-          case Susp.force sides of
-              SOME (left, right) =>
-                HOLset.add (HOLset.add (directions, (left, right)),
-                            (right, left))
-            | NONE => directions
+        val rewrites =
+          List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))
+        fun cons key entry table =
+          Redblackmap.insert
+            (table, key,
+             entry :: Option.getOpt (Redblackmap.peek (table, key), []))
+        fun add ((position, rewrite), (statements, directions)) =
+          let
+            val entry = (position, rewrite)
+            val directions =
+              case Lib.total equation rewrite of
+                  SOME (left, right) =>
+                    cons (left, right) entry
+                      (cons (right, left) entry directions)
+                | NONE => directions
+          in
+            (cons (concl rewrite) entry statements, directions)
+          end
       in
-        (statements, directions)
-      end
-    (* Most candidates have no source to exclude. *)
-    val inventory = Susp.delay (fn () =>
-      List.foldl index_rewrite
-        (Term.empty_tmset,
-         HOLset.empty (Lib.pair_compare (Term.compare, Term.compare)))
-        (Susp.force rewrites))
-    fun may_exclude statement result premises =
-      case rules of
-          _ :: _ :: _ =>
-            let val (statements, directions) = Susp.force inventory
-            in
-              HOLset.member (statements, statement) orelse
-              List.exists (fn premise =>
-                HOLset.member (directions, (result, premise))) premises
-            end
-        | _ => true
+        List.foldl add
+          (Redblackmap.mkDict Term.compare,
+           Redblackmap.mkDict (Lib.pair_compare (Term.compare, Term.compare)))
+          (Lib.enumerate 0 rewrites)
+      end)
     val ambient = Susp.delay (fn () => bound_rule_normal_form policy ss)
     (* The rewrites a rule leaves out of the simpset it is transported
-       in; none for the ambient simpset. *)
+       in, in their order in the fragments: its own statement, and an
+       equation of which the rule is one direction; none for the
+       ambient simpset. *)
     fun excluded_by theorem =
       let
-        val statement = concl theorem
+        val (statements, directions) = Susp.force index
         val (premises, result) = rule_body theorem
-        fun own_direction sides =
-          case Susp.force sides of
-              SOME (left, right) =>
-                (aconv result left andalso boolSyntax.tmem right premises)
-                orelse
-                (aconv result right andalso boolSyntax.tmem left premises)
-            | NONE => false
-        fun excludes (rewrite, sides) =
-          aconv (concl rewrite) statement orelse
-          (not (null premises) andalso own_direction sides)
+        fun entries table key =
+          Option.getOpt (Redblackmap.peek (table, key), [])
+        val found =
+          entries statements (concl theorem) @
+          List.concat
+            (map (fn premise => entries directions (result, premise))
+               premises)
+        fun position_order ((i, _), (j, _)) = Int.compare (i, j)
+        fun distinct ((i, rewrite) :: (rest as (j, _) :: _)) =
+              if i = j then distinct rest else rewrite :: distinct rest
+          | distinct [(_, rewrite)] = [rewrite]
+          | distinct [] = []
       in
-        if may_exclude statement result premises then
-          map #1 (List.filter excludes (Susp.force rewrites))
-        else []
+        distinct (Listsort.sort position_order found)
       end
     fun conversion [] = Susp.force ambient
       | conversion excluded =
@@ -6804,29 +6850,6 @@ fun premise_reading environment
       | sources => SOME (suspend_bound_sources sources state)
   end
 
-fun closing_retry first retry goal ctxt =
-  let
-    val (result,failure) =
-      (SOME (first goal ctxt),NONE)
-      handle error as HOL_ERR _ => (NONE,SOME error)
-    fun standing () =
-      case (result,failure) of
-          (SOME answer,_) => answer
-        | (_,SOME error) => raise error
-        | _ => raise ERR "closing_retry" "missing result"
-  in
-    case result of
-        SOME (answer as ([],_)) => answer
-      | _ =>
-          case retry goal of
-              NONE => standing ()
-            | SOME tactic =>
-                (case tactic goal ctxt of
-                     answer as ([],_) => answer
-                   | _ => standing ())
-                handle HOL_ERR _ => standing ()
-  end
-
 fun bound_fact_reading viewed consumer budget body base_cs
       bound cs environment goal ctxt =
       let
@@ -6866,15 +6889,23 @@ fun bound_fact_reading viewed consumer budget body base_cs
       in case initial of (SOME ([],validate),_) => ([],validate)
            | _ => improve () end
 
+(* In the invocation's second reading, which inserts its implications,
+   the facts are read as premises only: read with their rewrites as
+   well, which the first reading did, each would take its inserted copy
+   away. *)
 fun bound_fact_views viewed consumer budget body base_cs
-      bound cs environment =
+      bound cs environment goal ctxt =
   let
     fun reading state =
       bound_fact_reading viewed consumer budget body base_cs
         state cs environment
+    val premises = Option.map reading o premise_reading environment bound
   in
-    closing_retry (reading bound)
-      (Option.map reading o premise_reading environment bound)
+    if clasetLib.reads_as_premises environment ctxt then
+      (case premises goal of
+           SOME tactic => tactic
+         | NONE => reading bound) goal ctxt
+    else clasetLib.closing_retry (reading bound) premises goal ctxt
   end
 
 fun process_clasimp_bound_fact_views viewed consumer budget runtime body

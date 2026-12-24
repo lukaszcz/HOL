@@ -20,7 +20,9 @@ datatype node =
            goal_count : int,
            store : store,
            replay : replay_script,
-           size : {total : int, changed : goal Inttab.table} option ref,
+           size :
+             {total : int, parameters : int, changed : goal Inttab.table}
+               option ref,
            level : int,
            paths : int list list,
            marks : binding_marks,
@@ -76,9 +78,19 @@ fun norm_term store tm =
 
 val term_size = HolKernel.term_size
 
+(* A goal's size is that of the subgoal Isabelle's proof state holds for
+   it, as best-first search weighs it (size_of_thm): each parameter is a
+   binder [!!x], a constant and an abstraction, so two.  Counted only
+   through its formulas, a goal that takes on a parameter at every step
+   -- an unknown applied to the parameters, met by allI -- stays the same
+   size, and best-first search follows it for ever. *)
+val parameter_size = 2
+
 fun goals_size store renders goals =
   let
     val total = ref 0
+    val parameters = ref 0
+    fun size_params params = parameters := !parameters + length params
     fun size_term tm =
       let
         val normalized = norm_term store tm
@@ -93,8 +105,9 @@ fun goals_size store renders goals =
           if Portable.pointer_eq (asm, normalized) then Lib.SAME
           else Lib.DIFF normalized
         end)
-    fun measure ({asl, w, ...} : cgoal, (pos, changed)) =
+    fun measure ({params, asl, w} : cgoal, (pos, changed)) =
       let
+        val _ = size_params params
         val w' = size_term w
         val changed' =
           case size_assumptions asl of
@@ -105,11 +118,12 @@ fun goals_size store renders goals =
       in
         (pos + 1, changed')
       end
-    fun reuse (goal as {asl, w, ...} : cgoal, state as (pos, changed)) =
+    fun reuse (goal as {params, asl, w} : cgoal, state as (pos, changed)) =
       case Inttab.lookup renders pos of
           NONE => measure (goal, state)
         | SOME (rendered as (asl', w'), _) =>
             let
+              val _ = size_params params
               val amount = List.foldl (fn (asm, sum) => term_size asm + sum)
                 (term_size w') asl'
               (* The size snapshot also serves later render cache misses. *)
@@ -125,7 +139,7 @@ fun goals_size store renders goals =
     val one = if Inttab.is_empty renders then measure else reuse
     val (_, changed) = List.foldl one (1, Inttab.empty) goals
   in
-    {total = !total, changed = changed}
+    {total = !total, parameters = !parameters, changed = changed}
   end
 
 val empty_mark = {terms = [], types = []}
@@ -252,16 +266,22 @@ fun level (Node {level, ...}) = level
 fun context (Node {context, ...}) = context
 fun goal_paths (Node {paths, ...}) = paths
 fun binding_marks (Node {marks, ...}) = marks
-fun size (Node {size, goals, store, renders, ...}) =
+fun sized (Node {size, goals, store, renders, ...}) =
   case !size of
-      SOME {total, ...} => total
+      SOME computed => computed
     | NONE =>
         let
           val computed = goals_size store (!renders) goals
           val _ = size := SOME computed
         in
-          #total computed
+          computed
         end
+
+fun size node =
+  let val {total, parameters, ...} = sized node
+  in total + parameter_size * parameters end
+
+fun formula_size node = #total (sized node)
 fun avoids (Node {avoids, ...}) = avoids
 
 fun fresh_eigen node bound =
