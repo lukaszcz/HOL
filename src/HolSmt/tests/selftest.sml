@@ -1191,7 +1191,10 @@ in
     (* Steps that only the general step prover replays: a Z3 rewrite of
        a shifted word, and a cvc5 trust step of nonlinear arithmetic. *)
     (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
-    (``(x:real) * x + y * y >= 2 * x * y``, [thm_CVCp_all]),
+    (* a word step that needs nested conditionals lifted *)
+    (``(if p then (if q then (a:word8) else b) else c) >>> 1 <=+ 127w``,
+      [thm_Z3p_v4]),
+    (``(x:real) * x + y * y >= 2 * x * y``, [thm_CVCp]),
 
     (* nonlinear arithmetic *)
 

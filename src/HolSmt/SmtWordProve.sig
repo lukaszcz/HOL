@@ -26,6 +26,10 @@ sig
   val bv_resource_prove :
     string -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
+  (* Lifts conditionals out of the operators around them; ends on nested
+     ones. *)
+  val conditional_lift_conv : Conv.conv
+
   (* Bit-blasting, first with concatenation payloads abstracted. *)
   val prove : Term.term -> Thm.thm
 

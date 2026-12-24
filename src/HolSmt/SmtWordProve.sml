@@ -55,28 +55,48 @@ struct
     (require_bv_family case_id target;
      bv_resource_prove_after_admission case_id prove target)
 
+  (* [f (if b then x else y)], unless [f] is a conditional missing an
+     argument: lifting out of one conditional's condition or branch exchanges
+     the two, so the rewriting would never end. *)
+  fun lift_from_operand tm =
+    if Term.same_const (Lib.fst (boolSyntax.strip_comb (Term.rator tm)))
+         boolSyntax.conditional then
+      Conv.NO_CONV tm
+    else
+      Conv.REWR_CONV boolTheory.COND_RAND tm
+
+  val conditional_lift_conv =
+    Conv.QCONV (Conv.TOP_DEPTH_CONV (Conv.ORELSEC
+      (Conv.REWR_CONV boolTheory.COND_RATOR, lift_from_operand)))
+
   val bv_th_lemma_prove_raw =
   let
-    (* Keep SIMP_TAC for conditional rewrites.  A 2026-07-08 Poly/ML 5.9.2
-       retry with PURE_REWRITE_TAC did not reproduce the old segfault in the
-       unit phase, but the full selftest run did not finish promptly after
-       entering functional tests. *)
-    val COND_REWRITE_TAC = simpLib.SIMP_TAC
-      simpLib.empty_ss [boolTheory.COND_RAND, boolTheory.COND_RATOR]
-    val PROFILED_BBLAST_CONV =
-      blastLib.BBLAST_CONV_WITH_PROFILES
+    val prove = blastLib.BBLAST_PROVE_WITH_CONVERSION
+      (blastLib.BBLAST_CONV_WITH_PROFILES
         (profile "th_lemma[bv](3)(COND_BBLAST:WORD_SIMP_CONV)"
            WordCancelLiteral.WORD_SIMP_CONV)
-        (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)")
+        (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)"))
+    (* BBLAST reads a conditional only at some positions.  Lift the others
+       out if it cannot decide [t] as it stands; a counterexample may be one
+       to its abstraction of them. *)
+    fun decide t =
+      let
+        fun lifted failure =
+          let
+            val lifting = conditional_lift_conv t
+            val t' = boolSyntax.rhs (Thm.concl lifting)
+          in
+            if Term.aconv t t' then raise failure
+            else Thm.EQ_MP (Thm.SYM lifting) (prove t')
+          end
+      in
+        prove t
+        handle failure as Feedback.HOL_ERR _ => lifted failure
+             | failure as HolSatLib.SAT_cex _ => lifted failure
+             | failure as HolSatLib.SAT_satisfiable _ => lifted failure
+      end
   in
-    fn t =>
-      (* E1(a): conditional normalization plus BBLAST decides BV.  Profile
-         the actual simplification and propositional phases inside the
-         complete converter; no speculative word-equality shortcut
-         precedes this route. *)
-      profile "th_lemma[bv](3)(COND_BBLAST)" Tactical.default_prover (t,
-        Tactical.THEN
-          (COND_REWRITE_TAC, Tactic.CONV_TAC PROFILED_BBLAST_CONV))
+    profile "th_lemma[bv](3)(COND_BBLAST)" decide
   end
 
   fun bv_concat_schema_prove target =
