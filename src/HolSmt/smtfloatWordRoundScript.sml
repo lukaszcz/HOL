@@ -104,3 +104,21 @@ Definition smtfp_word_round_capacity_def:
     integer_word$INT_MIN (:'c) <= w2i exp_in + &INT_MAX (:'w) - &lz /\
     w2i exp_in + &INT_MAX (:'w) - &lz <= integer_word$INT_MAX (:'c)
 End
+
+(* leading zeros *)
+
+Theorem smtfp_word_leading_zeros_value:
+  sig <> 0w ==>
+  (smtfp_word_leading_zeros (sig : 's word) : 'c word) =
+  n2w (dimindex (:'s) - 1 - LOG2 (w2n sig))
+Proof
+  strip_tac >>
+  `LOG2 (w2n sig) < dimindex (:'s)` by
+    (`w2n sig < dimword (:'s)` by MATCH_ACCEPT_TAC w2n_lt >>
+     `0 < w2n sig` by (Cases_on `sig` >> fs []) >>
+     `w2n sig <> 0` by decide_tac >>
+     fs [dimword_def, bitTheory.LT_TWOEXP]) >>
+  asm_simp_tac bool_ss [smtfp_word_leading_zeros_def, smtfp_word_priority] >>
+  `LOG2 (w2n sig) <= dimindex (:'s) - 1` by decide_tac >>
+  simp [n2w_sub]
+QED
