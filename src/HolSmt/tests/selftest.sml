@@ -267,6 +267,10 @@ fun mk_CVCp expect_fun =
 val thm_CVCp = mk_CVCp (expect_thm true)
 val sat_CVCp = mk_CVCp expect_sat
 
+(* For a goal that only a retry proves: the first call runs out of time. *)
+val thm_CVCp_retry =
+  Lib.with_flag (SolverSpec.timeout_milliseconds, 5000) thm_CVCp
+
 fun thm_CVCp_declaration_logic (logic, declaration_sorts) t =
   if CVC.is_configured () then
     let
@@ -2051,7 +2055,7 @@ in
     (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_Z3p, thm_CVCp]),
     (* cvc5 gives this proof only with another decision heuristic. *)
     (``smtfp_lt (x : (10,5) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
-      [thm_CVCp]),
+      [thm_CVCp_retry]),
     (* The binary32 comparison needs the large word-circuit path even
        though both FP operands are variables. *)
     (``smtfp_lt (x : (23,8) smtfp) y ==> ~smtfp_lt y x``, [thm_Z3p, thm_CVCp]),

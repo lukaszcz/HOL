@@ -217,17 +217,20 @@ Supported Z3 proof dialect and tested anchors:
   Proof/query class          Query command                   Support status
   Z3 4.x quantifier-free     (check-sat)                     v4 proof path
   Z3 4.x quantified          (check-sat-using smt)           v4 proof path
+  quantified, after unknown  (check-sat-using (then qe smt)) v4 proof path
 
-Both checked rows use `proof=true pp.simplify_implies=false`.  The configured
+All checked rows use `proof=true pp.simplify_implies=false`.  The configured
 executable comes from `HOL4_Z3_EXECUTABLE` when set.  An empty value
 disables Z3.  If unset, HolSmt tries `Z3` and then `z3` on `PATH`.
 Proof parse and replay diagnostics
-include the discovered Z3 version and command stem.
+include the discovered Z3 version, command stem and check command.
 The checked-in proof corpus, local contract, and version verifier use the
 exact tested anchors 4.11.2, 4.12.4, 4.13.0, 4.14.1, and 4.15.3.  On all five,
 the default proof-producing command can collapse the tested quantified
 context to `(asserted false)`, which does not identify an emitted assertion.
 Checked quantified translations therefore select Z3's explicit `smt` tactic.
+Z3 gives some proofs only after quantifier elimination, so after `unknown` the
+query is asked again with `(check-sat-using (then qe smt))`.
 The selection reads the `quantifiers` field in the translation's structured
 `LogicSelection`/`LogicFeatures` record.  That field combines a structural
 scan of translated HOL terms (covering both universal and existential
@@ -605,9 +608,12 @@ expired. A successful checked tactic returns a theorem for the original
 goal. Unsupported steps, solver `sat` and `unknown` results, and solver
 errors produce diagnostics. No checked path falls back to an oracle.
 
-A checked tactic may call the solver again with other options after
-`unknown`, and also after `sat` with a question that interprets more symbols.
-Each call has the full solver timeout.
+A checked tactic may call the solver again after `unknown`, with other options
+or another check command, and after `sat` or `unknown` with a question that
+interprets more symbols.  The first call has the full solver timeout.  The
+further calls that apply to the goal share one further timeout in equal parts,
+so a goal that no call proves spends at most twice the timeout in the solver.
+Replay time is not limited by this.
 
 The `smtreplayheap` built by `Holmake` preloads these replay libraries (not
 solver entry points or workload state) for drivers and the sharded
