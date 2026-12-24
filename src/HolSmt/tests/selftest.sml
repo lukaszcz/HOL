@@ -2046,6 +2046,10 @@ in
     (* The binary32 comparison needs the large word-circuit path even
        though both FP operands are variables. *)
     (``smtfp_lt (x : (23,8) smtfp) y ==> ~smtfp_lt y x``, [thm_Z3p, thm_CVCp]),
+    (``smtfp_max (x : (10,5) smtfp) x = x``, [thm_CVCp]),
+    (``~smtfp_lt (smtfp_min x x) (x : (4,3) smtfp)``, [thm_CVCp]),
+    (``smtfp_is_nan (x : (4,3) smtfp) /\ smtfp_is_nan y ==>
+       smtfp_is_nan (smtfp_min x y)``, [thm_Z3p_v4]),
     (``!x : (4,3) smtfp. ~smtfp_lt x x``, [thm_Z3p_v4, thm_CVCp]),
 
     (* Tiny symbolic add/sub uses the checked Tier-3 circuit rung.  The add
