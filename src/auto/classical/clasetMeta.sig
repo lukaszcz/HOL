@@ -55,6 +55,10 @@ sig
   (* Direct residues retain dependencies on metavariables bound later. *)
   val term_residue : store -> meta -> term option
   val type_residue : store -> tymeta -> hol_type option
+  (* The unbound metavariables in a bound one's value that admit an
+     eigenvariable it does not admit: its binding denies them that
+     eigenvariable without binding them. *)
+  val restricted : store -> meta -> meta list
   (* [new_bindings old new] returns the metavariables bound in [new]
      whose names had no binding in [old]. *)
   val new_bindings : store -> store -> {terms : meta list, types : tymeta list}

@@ -8974,7 +8974,10 @@ val _ =
    unknown.  In the first goal the search then closes [choice_p ?y], which
    must not discard the other rule for [choice_g].  In the second, the rule
    for [choice_g] binds [?x], to a value [choice_q ?x] has only with the
-   other rule.  Either rule may be tried first.  Not corpus entries. *)
+   other rule.  In the third and fourth, a safe rule replaces
+   [choice_e ?x ?u] by a goal without [?x] before [choice_g] is closed.  In
+   the fifth, [choice_e ?y ?x] may be closed by [?y := ?x], which keeps [z]
+   from [?x].  Either rule may be tried first.  Not corpus entries. *)
 fun keeps_choices_beside () =
   let
     val definitions =
@@ -8983,29 +8986,45 @@ fun keeps_choices_beside () =
          ("choice_p_def", ``choice_p (x:num) = T``),
          ("choice_h_def", ``choice_h (x:num) = T``),
          ("choice_i_def", ``choice_i (x:num) = T``),
-         ("choice_q_def", ``choice_q (x:num) = T``)]
-    fun intro quotation =
-      clasetLib.Intro
-        (Tactical.prove
-           (Parse.Term quotation, Rewrite.REWRITE_TAC definitions))
+         ("choice_q_def", ``choice_q (x:num) = T``),
+         ("choice_j_def", ``choice_j = T``),
+         ("choice_d_def", ``choice_d (x:num) = T``),
+         ("choice_e_def", ``choice_e (x:num) (y:num) = T``),
+         ("choice_f_def", ``choice_f (x:num) (y:num) = T``)]
+    fun rule quotation =
+      Tactical.prove (Parse.Term quotation, Rewrite.REWRITE_TAC definitions)
+    val intro = clasetLib.Intro o rule
     fun closes goal rules =
       List.all (fn tactic => closes_within 10 (tactic rules) goal)
         [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
          clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
-    fun closes_either_way (assumption, conclusion) others (first, second) =
-      let val goal = ([Parse.Term assumption], Parse.Term conclusion)
+    fun closes_either_way (assumptions, conclusion) others (first, second) =
+      let val goal = (map Parse.Term assumptions, Parse.Term conclusion)
       in
         closes goal (first :: second :: others) andalso
         closes goal (second :: first :: others)
       end
   in
-    closes_either_way (`choice_i u`, `?y. choice_p y /\ choice_g`)
+    closes_either_way ([`choice_i u`], `?y. choice_p y /\ choice_g`)
       [intro `!y. choice_p y`]
       (intro `!z. choice_h z ==> choice_g`,
        intro `!z. choice_i z ==> choice_g`) andalso
     closes_either_way
-      (`choice_q 1`, `?x. choice_q x /\ (choice_h x ==> choice_g)`) []
-      (intro `choice_h 0 ==> choice_g`, intro `choice_h 1 ==> choice_g`)
+      ([`choice_q 1`], `?x. choice_q x /\ (choice_h x ==> choice_g)`) []
+      (intro `choice_h 0 ==> choice_g`,
+       intro `choice_h 1 ==> choice_g`) andalso
+    List.all
+      (fn conclusion =>
+         closes_either_way ([`choice_i 0`], conclusion)
+           [clasetLib.SIntro (rule `!u. choice_d u ==> choice_e 0 u`),
+            intro `choice_e 1 5`, intro `choice_i 0 ==> choice_j`]
+           (intro `choice_h 0 ==> choice_j ==> choice_g`,
+            intro `choice_h 1 ==> choice_j ==> choice_g`))
+      [`?x u. choice_e x u /\ (choice_h x ==> choice_g)`,
+       `?x u. (choice_h x ==> choice_g) /\ choice_e x u`] andalso
+    closes_either_way ([], `?y. !z. ?x. choice_e y x /\ choice_f x z`)
+      [intro `!z. choice_f z z`]
+      (intro `!x. choice_e x x`, intro `!x. choice_e 0 x`)
   end
 
 val _ =

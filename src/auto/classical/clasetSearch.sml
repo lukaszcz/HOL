@@ -12,9 +12,9 @@
 
   DEPTH_SOLVE additionally implements dynamic, lossless commitment.  When
   the goal a choice point expanded disappears, the remaining alternatives
-  of that choice point are discarded exactly when no metavariable bound
-  since its source occurs in a remaining goal or in a binding reachable
-  from one.  This is the persistent-store counterpart of blast's
+  of that choice point are discarded exactly when nothing bound since its
+  source bears on a remaining goal ([discard_subtree] says when it does).
+  This is the persistent-store counterpart of blast's
   trail-based clashVar/prune test.  Frontier searches do not make per-goal
   commitments, so BEST_FIRST and ASTAR deliberately do not prune.
 
@@ -175,16 +175,21 @@ fun dependency_closure store goals =
     (terms, follow_types types (HOLset.empty Type.compare))
   end
 
-fun binding_clashes visible source child =
+(* Whether a binding made since the source binds an unknown of one of the
+   closures, or denies it a parameter it admits. *)
+fun binding_clashes closures source child =
   let
+    fun within select meta =
+      List.exists
+        (fn closure =>
+          HOLset.member (select (Portable.HOLSusp.force closure), meta))
+        closures
     fun term meta =
-      let val (terms, _) = Portable.HOLSusp.force visible
-      in HOLset.member (terms, meta) end
-    fun ty meta =
-      let val (_, types) = Portable.HOLSusp.force visible
-      in HOLset.member (types, meta) end
+      within #1 meta orelse
+      List.exists (within #1)
+        (clasetMeta.restricted (clasetGoal.store child) meta)
   in
-    clasetMeta.exists_new_binding {term = term, ty = ty}
+    clasetMeta.exists_new_binding {term = term, ty = within #2}
       (clasetGoal.store source) (clasetGoal.store child)
   end
 
@@ -222,16 +227,37 @@ fun active_completed active child =
     completed (clasetGoal.goal_paths child)
   end
 
+(* The goals of the source of which the child has something left. *)
+fun goals_left source child =
+  let
+    fun left ((goal, path) :: goals) (candidate :: candidates) =
+          (case compare_active_path path candidate of
+               LESS => left goals (candidate :: candidates)
+             | EQUAL => goal :: left goals (candidate :: candidates)
+             | GREATER => left ((goal, path) :: goals) candidates)
+      | left _ _ = []
+  in
+    left (ListPair.zipEq (clasetGoal.goals source,
+                          clasetGoal.goal_paths source))
+      (clasetGoal.goal_paths child)
+  end
+
 (* The choices of the goal that was closed, and of the goals beneath it on
-   the stack that are closed with it, are discarded, unless closing it
-   bound an unknown that a goal still open stands on: another choice may
-   then bind it to a value that goal can use. *)
+   the stack that are closed with it, are discarded, unless a binding made
+   since bears on a goal still open: another choice may then leave that
+   goal a value it can use.  What a goal stood on at the source counts as
+   well as what it stands on now, as a step may have replaced it, once the
+   unknown was bound, by goals that no longer show the unknown. *)
 fun discard_subtree child source frame rest =
   let
-    val visible =
+    fun closure node goals =
       Portable.HOLSusp.delay
-        (fn () =>
-          dependency_closure (clasetGoal.store child) (clasetGoal.goals child))
+        (fn () => dependency_closure (clasetGoal.store node) (goals ()))
+    val visible = closure child (fn () => clasetGoal.goals child)
+    fun bears_on_open source =
+      binding_clashes
+        [visible, closure source (fn () => goals_left source child)]
+        source child
     fun discard count [] = (count, [])
       | discard count ((frame : frame) :: rest) =
           (case #source frame of
@@ -240,11 +266,11 @@ fun discard_subtree child source frame rest =
                  if not (active_completed active child) then
                    (count, frame :: rest)
                  else
-                   if binding_clashes visible source child then
+                   if bears_on_open source then
                      (count, frame :: rest)
                    else discard (count + 1) rest)
   in
-    if binding_clashes visible source child then (0, frame :: rest)
+    if bears_on_open source then (0, frame :: rest)
     else discard 1 rest
   end
 

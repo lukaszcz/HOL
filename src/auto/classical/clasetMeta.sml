@@ -585,13 +585,12 @@ fun eigen_allowed store allow variable =
   let val normalized = inst_types store variable
   in List.exists (same_var normalized o inst_types store) allow end
 
-fun admits (store : store) meta term =
-  let
-    val allow =
-      valOf (Redblackmap.peek (#allows store, valOf (meta_name meta)))
-  in
-    List.all (eigen_allowed store allow) (free_vars (norm store term))
-  end
+fun allowance (store : store) meta =
+  valOf (Redblackmap.peek (#allows store, valOf (meta_name meta)))
+
+fun admits store meta term =
+  List.all (eigen_allowed store (allowance store meta))
+    (free_vars (norm store term))
 
 fun binding_respects_allow (store : store) (name, residue) =
   let
@@ -765,6 +764,15 @@ fun type_residue (store : store) meta =
   Option.map (#2 : tymeta * hol_type -> hol_type)
     (Option.mapPartial (fn name => Redblackmap.peek (#ty_bindings store, name))
       (tymeta_name meta))
+
+fun restricted store meta =
+  case term_residue store meta of
+      NONE => []
+    | SOME residue =>
+        List.filter
+          (fn other =>
+            not (List.all (admits store meta) (allowance store other)))
+          (metas_of store residue)
 
 fun bindings (store : store) =
   let
