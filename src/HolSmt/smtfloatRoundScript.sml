@@ -773,3 +773,94 @@ Proof
   wordsLib.Cases_on_word_value `sign` >>
   fs (smtfp_circuit_overflow_rep :: round_thms)
 QED
+
+(* A number [r] in units rounds to odd to [n] if [n] is [r], or an odd number
+   closer than 1 to [r] that is large enough to decide every rounding. *)
+Definition smtfp_round_to_odd_def:
+  smtfp_round_to_odd t (n : num) (r : real) <=>
+    r = &n \/
+    ODD n /\ &n - 1 < r /\ r < &n + 1 /\ 2 ** (t + 2) <= n
+End
+
+Theorem smtfp_round_to_odd_floor:
+  !t (r : real) n.
+    0 <= r /\ n = NUM_FLOOR r /\ (r = &n \/ 2 ** (t + 2) <= n) ==>
+    smtfp_round_to_odd t (if r = &n \/ ODD n then n else n + 1) r
+Proof
+  rpt gen_tac >>
+  disch_then (CONJUNCTS_THEN2 assume_tac
+    (CONJUNCTS_THEN2 assume_tac assume_tac)) >>
+  `&n <= r /\ r < &n + 1` by
+    (asm_rewrite_tac [GSYM realTheory.NUM_FLOOR_LET, LESS_EQ_REFL] >>
+     irule realTheory.NUM_FLOOR_LE >> first_assum ACCEPT_TAC) >>
+  (* [n = flr r] and [r = &n] would rewrite into each other *)
+  qpat_x_assum `n = _` kall_tac >>
+  Cases_on `r = &n` >- asm_simp_tac bool_ss [smtfp_round_to_odd_def] >>
+  `&n < r` by metis_tac [realTheory.REAL_LE_LT] >>
+  `2 ** (t + 2) <= n` by metis_tac [] >>
+  Cases_on `ODD n` >>
+  asm_simp_tac bool_ss [smtfp_round_to_odd_def, ODD_ADD,
+    EVAL ``ODD 1``, GSYM realTheory.REAL_OF_NUM_ADD] >>
+  rpt conj_tac >> TRY disj2_tac >> rpt conj_tac >> TRY decide_tac >>
+  qpat_x_assum `&n < r` mp_tac >> qpat_x_assum `r < _` mp_tac >>
+  realLib.REAL_ARITH_TAC
+QED
+
+Theorem smtfp_round_to_odd_jam:
+  !t m d (r : real).
+    r = &m / 2 pow d /\ (m MOD 2 ** d = 0 \/ 2 ** (t + 2 + d) <= m) ==>
+    smtfp_round_to_odd t (smtfp_jam m d) r
+Proof
+  rpt gen_tac >>
+  disch_then (CONJUNCTS_THEN2 assume_tac assume_tac) >>
+  `0 < 2 ** d /\ 0 < (2 : real) pow d` by simp [] >>
+  `m = m DIV 2 ** d * 2 ** d + m MOD 2 ** d /\ m MOD 2 ** d < 2 ** d` by
+    (MATCH_MP_TAC (Q.SPEC `2 ** d` DIVISION) >> simp []) >>
+  qabbrev_tac `q = m DIV 2 ** d` >>
+  qabbrev_tac `s = m MOD 2 ** d` >>
+  `r = &q + &s / 2 pow d` by
+    (`(&m : real) = &q * 2 pow d + &s` by
+       simp [realTheory.REAL_OF_NUM_POW, realTheory.REAL_OF_NUM_MUL,
+             realTheory.REAL_OF_NUM_ADD] >>
+     asm_simp_tac bool_ss [realTheory.real_div, realTheory.REAL_ADD_RDISTRIB,
+       GSYM realTheory.REAL_MUL_ASSOC] >>
+     simp [realTheory.REAL_MUL_RINV, realTheory.REAL_LT_IMP_NE]) >>
+  `smtfp_jam m d = if s <> 0 /\ EVEN q then q + 1 else q` by
+    (simp [smtfp_jam_def, Abbr `q`, Abbr `s`] >> rw []) >>
+  (* [m] and the abbreviations of [q] and [s] would rewrite each other *)
+  qpat_x_assum `m = _ + _` kall_tac >>
+  Cases_on `s = 0`
+  >- (`smtfp_jam m d = q` by
+        (qpat_x_assum `smtfp_jam _ _ = _` SUBST1_TAC >> asm_rewrite_tac []) >>
+      `r = &q` by
+        (qpat_x_assum `r = &q + _` SUBST1_TAC >>
+         asm_rewrite_tac [realTheory.real_div, realTheory.REAL_MUL_LZERO,
+           realTheory.REAL_ADD_RID]) >>
+      asm_rewrite_tac [smtfp_round_to_odd_def]) >>
+  `0 < (&s : real) / 2 pow d /\ (&s : real) / 2 pow d < 1` by
+    (`(&s : real) < 2 pow d /\ 0 < (&s : real)` by
+       (simp [realTheory.REAL_OF_NUM_POW] >> decide_tac) >>
+     simp [realTheory.REAL_LT_DIV, realTheory.REAL_LT_LDIV_EQ]) >>
+  `ODD (smtfp_jam m d) /\ q <= smtfp_jam m d /\ smtfp_jam m d <= q + 1` by
+    (qpat_x_assum `smtfp_jam _ _ = _` SUBST1_TAC >>
+     Cases_on `EVEN q` >>
+     asm_simp_tac arith_ss [ODD_EVEN, GSYM ADD1, EVEN]) >>
+  `&(smtfp_jam m d) = (&q : real) \/
+   &(smtfp_jam m d) = (&q : real) + 1` by
+    (simp_tac bool_ss [realTheory.REAL_OF_NUM_ADD, realTheory.REAL_OF_NUM_EQ]
+     >> decide_tac) >>
+  `&(smtfp_jam m d) - 1 < r /\ r < &(smtfp_jam m d) + 1` by
+    (qpat_x_assum `r = &q + _` mp_tac >>
+     qpat_x_assum `0 < &s / _` mp_tac >>
+     qpat_x_assum `&s / _ < 1` mp_tac >>
+     pop_assum mp_tac >> realLib.REAL_ARITH_TAC) >>
+  `2 ** (t + 2) <= smtfp_jam m d` by
+    (`EVEN (2 ** (t + 2))` by simp [EVEN_EXP] >>
+     `2 ** (t + 2 + d) <= m` by
+       (qpat_x_assum `s = 0 \/ _` mp_tac >> asm_rewrite_tac []) >>
+     qpat_x_assum `EVEN (2 ** _)` (fn even =>
+       rewrite_tac [GSYM NOT_LESS, MATCH_MP smtfp_jam_even_lt even]) >>
+     rewrite_tac [NOT_LESS, GSYM EXP_ADD] >> first_assum ACCEPT_TAC) >>
+  simp_tac bool_ss [smtfp_round_to_odd_def] >> disj2_tac >>
+  rpt conj_tac >> first_assum ACCEPT_TAC
+QED
