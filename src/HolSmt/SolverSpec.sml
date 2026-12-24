@@ -19,6 +19,61 @@ structure SolverSpec = struct
                   | UNSAT of Thm.thm option  (* assumptions |- conclusion *)
                   | UNKNOWN of string option  (* reason for failure *)
 
+  (* What a solver call that did not prove the goal came to: no verdict, a
+     model of the negated goal, or a HOL_ERR (for example in the replay). *)
+  datatype outcome = Unknown | Sat | Failed
+
+  (* Another solver call, made if the first one came to an outcome in [after]
+     and [applies] accepts the goal.  [Sat] belongs in [after] only if the
+     entry asks a question with more symbols interpreted than the first. *)
+  type retry = {after : outcome list, applies : Abbrev.goal -> bool,
+                prover : Abbrev.goal -> result}
+
+  (* Tries [prover] and then the retries, in order, until one proves the
+     goal.  If none does, the first HOL_ERR is raised.  Without one, the
+     answer is that of the last entry that either has [Sat] in [after] or
+     found a model, and else that of [prover].  A goal that [prover] proves
+     costs nothing extra. *)
+  fun with_retries (retries : retry list) prover goal =
+    let
+      (* HOL_ERR is an answer here; TIMEOUT and Interrupt pass through. *)
+      fun attempt call =
+        (SOME (call ()), NONE)
+        handle e as Feedback.HOL_ERR _ => (NONE, SOME e)
+      fun first_of (SOME e) _ = SOME e
+        | first_of NONE later = later
+      fun run outcome =
+        let
+          fun loop [] (answer, error) =
+                (case error of
+                   SOME e => raise e
+                 | NONE => Option.valOf answer)
+            | loop ({after, applies, prover} :: rest : retry list)
+                (answer, error) =
+                if not (Lib.mem outcome after) then loop rest (answer, error)
+                else
+                  case attempt (fn () =>
+                         if applies goal then SOME (prover goal) else NONE) of
+                    (SOME (SOME (result as UNSAT _)), _) => result
+                  | (SOME (SOME result), _) =>
+                      let
+                        val replaces = Lib.mem Sat after orelse
+                          (case result of SAT _ => true | _ => false)
+                      in
+                        loop rest
+                          (if replaces then SOME result else answer, error)
+                      end
+                  | (_, failure) =>
+                      loop rest (answer, first_of error failure)
+        in loop retries end
+    in
+      case attempt (fn () => prover goal) of
+        (SOME (result as UNSAT _), _) => result
+      | (answer as SOME (SAT _), error) => run Sat (answer, error)
+      | (answer as SOME (UNKNOWN _), error) => run Unknown (answer, error)
+      | (NONE, error) => run Failed (NONE, error)
+    end
+
   val timeout_milliseconds = ref 30000
 
   fun configured_timeout_milliseconds () =

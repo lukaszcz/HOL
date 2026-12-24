@@ -402,12 +402,14 @@ structure Z3 = struct
             SolverSpec.with_input_file outfile work
           end)
 
-  (* Keep the ordinary query first. On UNKNOWN, reduce executable regex
-     replacements and ask Z3 again about the resulting query: a checked
-     prover's certificate, which SolverSpec.simplify transports to the
-     original HOL goal, or an oracle's verdict. *)
-  fun retry_ground_regex_replace prover goal original =
+  (* After UNKNOWN, reduce executable regex replacements and ask Z3 again
+     about the resulting query: a checked prover's certificate, which
+     SolverSpec.simplify transports to the original HOL goal, or an oracle's
+     verdict.  Its SAT is about the reduced query, so it counts only if the
+     original goal is satisfiable by evaluation. *)
+  fun retry_ground_regex_replace prover goal =
     let
+      val no_answer = SolverSpec.UNKNOWN NONE
       fun ground_replace tm =
         SmtStringProve.ground_regex_replace_conv tm
         handle Conv.UNCHANGED => SmtSeqProve.ground_regex_replace_conv tm
@@ -423,27 +425,27 @@ structure Z3 = struct
              | Conv.UNCHANGED => NONE
     in
       case normalized of
-        NONE => original
+        NONE => no_answer
       | SOME (query, validate) =>
-          case (prover query handle Feedback.HOL_ERR _ => original) of
+          case (prover query handle Feedback.HOL_ERR _ => no_answer) of
             SolverSpec.UNSAT (SOME theorem) =>
               SolverSpec.UNSAT (SOME (validate [theorem]))
           | result as SolverSpec.UNSAT NONE => result
           | result as SolverSpec.SAT _ =>
               (case SmtSeqProve.ground_seq_regex_satisfiable goal of
                  SOME _ => result
-               | NONE => original)
-          | _ => original
+               | NONE => no_answer)
+          | _ => no_answer
     end
 
-  fun with_ground_regex_retry prover goal =
-    case prover goal of
-      original as SolverSpec.UNKNOWN _ =>
-        retry_ground_regex_replace prover goal original
-    | result => result
+  fun ground_regex_retry prover : SolverSpec.retry =
+    {after = [SolverSpec.Unknown], applies = Lib.K true,
+     prover = retry_ground_regex_replace prover}
 
-  val Z3_SMT_Oracle = with_ground_regex_retry z3_smt_oracle
+  val Z3_SMT_Oracle =
+    SolverSpec.with_retries [ground_regex_retry z3_smt_oracle] z3_smt_oracle
 
-  val Z3_SMT_Prover = with_ground_regex_retry z3_smt_prover
+  val Z3_SMT_Prover =
+    SolverSpec.with_retries [ground_regex_retry z3_smt_prover] z3_smt_prover
 
 end
