@@ -5,8 +5,9 @@
 signature SmtBagProve =
 sig
 
+  (* [has_bag_encoding t] means that [is_bag_encoding_node] holds of some
+     subterm of [t]. *)
   val has_bag_encoding : Term.term -> bool
-  (* what a term has_bag_encoding holds of has a subterm of *)
   val is_bag_encoding_node : Term.term -> bool
   val has_native_bag_encoding : Term.term -> bool
   val count_echo_conv : Conv.conv

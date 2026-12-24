@@ -66,15 +66,18 @@ struct
       (* String values are opened last: the lists inside them are not
          sequence terms, unless they also occur outside. *)
       val values = ref []
+      (* A node enters the table when it is left (see [SmtResource.scan]). *)
       fun walk in_value under subterm =
-        if SmtPointerTable.mark seen subterm then
-          (note in_value subterm;
-           if not in_value andalso SmtSeqProve.is_smtstr_value subterm then
-             values := subterm :: !values
-           else
-             List.app (walk in_value (under orelse Term.is_abs subterm))
-               (SmtResource.term_children_under under subterm))
-        else ()
+        case SmtPointerTable.probe seen subterm of
+          SmtPointerTable.Bound () => ()
+        | SmtPointerTable.Unbound place =>
+           (note in_value subterm;
+            if not in_value andalso SmtSeqProve.is_smtstr_value subterm then
+              values := subterm :: !values
+            else
+              List.app (walk in_value (under orelse Term.is_abs subterm))
+                (SmtResource.term_children_under under subterm);
+            SmtPointerTable.settle seen place subterm ())
       val () = walk false false t
       val () = List.app (fn value =>
         List.app (walk true false) (SmtResource.term_children value)) (!values)
@@ -151,7 +154,8 @@ struct
           (Conv.QCONV SmtReplayCanon.cpc_canon_conv) target
       val normalised = boolSyntax.rhs (Thm.concl normalisation)
       fun again () =
-        if Term.aconv target normalised then raise Feedback.HOL_ERR failure
+        if SmtReplayCanon.equality_operands_alpha_equal
+             (Thm.concl normalisation) then raise Feedback.HOL_ERR failure
         else ladder theories normalised
       val theorem =
         again ()

@@ -9,8 +9,9 @@ sig
      hypotheses are among those of [premises].  The implication from the
      premises' conclusions to [target] is proved by the propositional
      skeleton, skeleton reduction with arithmetic atoms, and the provers
-     of the theories that occur in it, and then again after
-     normalisation.  A HOL_ERR means that every method declined. *)
+     of the theories that occur in it, then again after normalisation,
+     and last, for strings, by bounded searches.  A HOL_ERR means that
+     every method declined. *)
   val prove : Thm.thm list -> Term.term -> Thm.thm
 
 end

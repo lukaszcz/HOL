@@ -55,46 +55,167 @@ struct
     (require_bv_family case_id target;
      bv_resource_prove_after_admission case_id prove target)
 
-  (* [f (if b then x else y)], unless [f] is a conditional missing an
-     argument: lifting out of one conditional's condition or branch exchanges
-     the two, so the rewriting would never end. *)
-  fun lift_from_operand tm =
-    if Term.same_const (Lib.fst (boolSyntax.strip_comb (Term.rator tm)))
-         boolSyntax.conditional then
-      Conv.NO_CONV tm
-    else
-      Conv.REWR_CONV boolTheory.COND_RAND tm
+  (* BBLAST reads a conditional where it is a word or a truth value and an
+     operand of a connective, a word equality or comparison, a word operator
+     or a conditional, and where it is a bit of a bit string. *)
+  fun bblast_reads application head operand =
+    let
+      fun word_or_bool tm =
+        Term.type_of tm = Type.bool orelse
+        wordsSyntax.is_word_type (Term.type_of tm)
+    in
+      Term.is_const head andalso
+      let val {Thy, Name, ...} = Term.dest_thy_const head
+      in
+        if Thy = "list" andalso Name = "CONS" then
+          Term.type_of operand = Type.bool
+        else
+          word_or_bool operand andalso word_or_bool application andalso
+          (Thy = "words" orelse Thy = "fcp" orelse
+           List.exists (Term.same_const head)
+             [boolSyntax.conjunction, boolSyntax.disjunction,
+              boolSyntax.negation, boolSyntax.implication,
+              boolSyntax.equality])
+      end
+    end
 
-  val conditional_lift_conv =
-    Conv.QCONV (Conv.TOP_DEPTH_CONV (Conv.ORELSEC
-      (Conv.REWR_CONV boolTheory.COND_RATOR, lift_from_operand)))
+  (* The condition on which to split [tm]: that of a conditional function
+     being applied, or of an argument BBLAST would not read. *)
+  fun unread_condition tm =
+    let
+      val (head, arguments) = boolSyntax.strip_comb tm
+      fun condition conditional = #1 (boolSyntax.dest_cond conditional)
+    in
+      if Term.same_const head boolSyntax.conditional then
+        if List.length arguments > 3 then SOME (List.hd arguments) else NONE
+      else
+        Option.map condition
+          (List.find (fn argument =>
+             boolSyntax.is_cond argument andalso
+             not (bblast_reads tm head argument)) arguments)
+    end
+
+  (* [decided] pairs each condition assumed on the path with the conversion
+     that takes a conditional on it to the branch chosen. *)
+  fun branch_of decided tm =
+    case Lib.total boolSyntax.dest_cond tm of
+      NONE => Thm.REFL tm
+    | SOME (condition, _, _) =>
+        case List.find (Term.aconv condition o Lib.fst) decided of
+          NONE => Thm.REFL tm
+        | SOME (_, choose) =>
+            let val chosen = choose tm
+            in Thm.TRANS chosen
+                 (branch_of decided (boolSyntax.rhs (Thm.concl chosen)))
+            end
+
+  (* [branch_of] on an application: its function part and its arguments. *)
+  fun apply_decided decided tm =
+    let
+      val chosen = branch_of decided tm
+      val tm' = boolSyntax.rhs (Thm.concl chosen)
+    in
+      if Term.is_comb tm' andalso not (boolSyntax.is_cond tm') then
+        Thm.TRANS chosen
+          (Thm.MK_COMB (apply_decided decided (Term.rator tm'),
+                        branch_of decided (Term.rand tm')))
+      else chosen
+    end
+
+  (* |- tm = if c then .. else .., until no argument needs splitting.  A
+     condition is split once on each path. *)
+  fun split decided tm =
+    case unread_condition tm of
+      NONE => NONE
+    | SOME condition =>
+        let
+          fun case_of (hypothesis, introduce, clause) =
+            let
+              val value = introduce (Thm.ASSUME hypothesis)
+              val choose = Conv.THENC
+                (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RAND_CONV
+                   (Conv.REWR_CONV value))),
+                 Conv.REWR_CONV clause)
+              val decided = (condition, choose) :: decided
+              val resolved = apply_decided decided tm
+              val result =
+                case split decided (boolSyntax.rhs (Thm.concl resolved)) of
+                  NONE => resolved
+                | SOME further => Thm.TRANS resolved further
+            in (result, choose) end
+          val clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
+          val (yes, choose_yes) =
+            case_of (condition, Drule.EQT_INTRO, Thm.CONJUNCT1 clauses)
+          val (no, choose_no) =
+            case_of (boolSyntax.mk_neg condition, Drule.EQF_INTRO,
+                     Thm.CONJUNCT2 clauses)
+          val lifted = boolSyntax.mk_cond
+            (condition, boolSyntax.rhs (Thm.concl yes),
+             boolSyntax.rhs (Thm.concl no))
+          fun joined (result, choose) =
+            Thm.TRANS result (Thm.SYM (choose lifted))
+        in
+          SOME (Thm.DISJ_CASES
+            (Thm.SPEC condition boolTheory.EXCLUDED_MIDDLE)
+            (joined (yes, choose_yes)) (joined (no, choose_no)))
+        end
+
+  (* NONE where there is nothing to lift. *)
+  fun lift_conditionals tm =
+    if Term.is_abs tm then
+      let val (variable, body) = Term.dest_abs tm
+      in Option.map (Thm.ABS variable) (lift_conditionals body) end
+    else if Term.is_comb tm then
+      let
+        val (head, arguments) = boolSyntax.strip_comb tm
+        val parts = List.map (fn part => (part, lift_conditionals part))
+                      (head :: arguments)
+        fun equation (part, NONE) = Thm.REFL part
+          | equation (_, SOME theorem) = theorem
+        val below =
+          if List.exists (Option.isSome o Lib.snd) parts then
+            SOME (List.foldl (fn (part, function) =>
+                    Thm.MK_COMB (function, equation part))
+                  (equation (List.hd parts)) (List.tl parts))
+          else NONE
+      in
+        case below of
+          NONE => split [] tm
+        | SOME theorem =>
+            case split [] (boolSyntax.rhs (Thm.concl theorem)) of
+              NONE => below
+            | SOME further => SOME (Thm.TRANS theorem further)
+      end
+    else NONE
+
+  fun conditional_lift_conv tm =
+    case lift_conditionals tm of
+      SOME theorem => theorem
+    | NONE => raise Conv.UNCHANGED
 
   val bv_th_lemma_prove_raw =
   let
-    val prove = blastLib.BBLAST_PROVE_WITH_CONVERSION
-      (blastLib.BBLAST_CONV_WITH_PROFILES
-        (profile "th_lemma[bv](3)(COND_BBLAST:WORD_SIMP_CONV)"
-           WordCancelLiteral.WORD_SIMP_CONV)
-        (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)"))
-    (* BBLAST reads a conditional only at some positions.  Lift the others
-       out if it cannot decide [t] as it stands; a counterexample may be one
-       to its abstraction of them. *)
+    val converter = blastLib.BBLAST_CONV_WITH_PROFILES
+      (profile "th_lemma[bv](3)(COND_BBLAST:WORD_SIMP_CONV)"
+         WordCancelLiteral.WORD_SIMP_CONV)
+      (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)")
+    (* BBLAST_CONV looks for no counterexample, so declining is cheap and
+       silent. *)
+    fun prove t = Drule.EQT_ELIM (Conv.QCONV converter t)
+    (* BBLAST treats an application it does not read as an atom, hiding
+       the conditionals in it.  Lift those out if it cannot decide [t] as it
+       stands. *)
     fun decide t =
-      let
-        fun lifted failure =
-          let
-            val lifting = conditional_lift_conv t
-            val t' = boolSyntax.rhs (Thm.concl lifting)
-          in
-            if Term.aconv t t' then raise failure
-            else Thm.EQ_MP (Thm.SYM lifting) (prove t')
-          end
-      in
-        prove t
-        handle failure as Feedback.HOL_ERR _ => lifted failure
-             | failure as HolSatLib.SAT_cex _ => lifted failure
-             | failure as HolSatLib.SAT_satisfiable _ => lifted failure
-      end
+      prove t
+      handle failure as Feedback.HOL_ERR _ =>
+        let
+          val lifting = profile "th_lemma[bv](3)(COND_BBLAST:lift)"
+              conditional_lift_conv t
+            handle Conv.UNCHANGED => raise failure
+          val t' = boolSyntax.rhs (Thm.concl lifting)
+        in
+          Thm.EQ_MP (Thm.SYM lifting) (prove t')
+        end
   in
     profile "th_lemma[bv](3)(COND_BBLAST)" decide
   end

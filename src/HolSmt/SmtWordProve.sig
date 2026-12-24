@@ -26,8 +26,9 @@ sig
   val bv_resource_prove :
     string -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
-  (* Lifts conditionals out of the operators around them; ends on nested
-     ones. *)
+  (* Lifts conditionals out of the applications that BBLAST does not read,
+     no further than the nearest one it does.  Raises [Conv.UNCHANGED] where
+     there is none to lift. *)
   val conditional_lift_conv : Conv.conv
 
   (* Bit-blasting, first with concatenation payloads abstracted. *)

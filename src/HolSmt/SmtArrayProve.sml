@@ -234,27 +234,26 @@ struct
   fun has_update_comb t =
     SmtResource.contains combinSyntax.is_update_comb t
 
-  (* Genuine array lemmas either contain an UPDATE (store) combinator, or are
-     extensionality equalities between function-typed terms.  Arithmetic goals
-     such as `... = 0` are equalities at a base type (:int/:real/:bool), for
-     which `Type.dom_rng (type_of lhs)` fails.  Gating on this predicate lets
-     array_prove fail fast on non-array goals, so its unbounded RW_TAC/METIS
-     tactics never run on arithmetic/word/boolean goals. *)
+  (* Whether some disjunct of [t] is an equality between functions, as in an
+     extensionality lemma. *)
   fun has_function_equality_disjunct t =
     let
       val seen = SmtReplayCanon.new_pointer_table ()
       fun visit tm =
-        SmtPointerTable.mark seen tm andalso
-        (case Lib.total boolSyntax.dest_disj tm of
-           SOME (left, right) => visit left orelse visit right
-         | NONE =>
-             case Lib.total boolSyntax.dest_eq tm of
-               SOME (left, _) => Lib.can Type.dom_rng (Term.type_of left)
-             | NONE => false)
+        case SmtPointerTable.probe seen tm of
+          SmtPointerTable.Bound () => false
+        | SmtPointerTable.Unbound place =>
+            let
+              val found =
+                case Lib.total boolSyntax.dest_disj tm of
+                  SOME (left, right) => visit left orelse visit right
+                | NONE =>
+                    case Lib.total boolSyntax.dest_eq tm of
+                      SOME (left, _) =>
+                        Lib.can Type.dom_rng (Term.type_of left)
+                    | NONE => false
+            in SmtPointerTable.settle seen place tm (); found end
     in visit t end
-
-  fun has_update_comb t =
-    SmtResource.contains combinSyntax.is_update_comb t
 
   (* Z3's array-map captures beta-reduce to base-typed equalities, while
      retaining their non-Boolean array variables. *)
@@ -281,6 +280,8 @@ struct
     Tactical.TAC_PROOF (([], t),
       bossLib.SIMP_TAC boolSimps.bool_ss [])
 
+  (* Lets [array_prove] fail at once on other goals, so that its RW_TAC and
+     METIS never run on arithmetic, word or Boolean ones. *)
   fun has_array_family t =
     has_function_equality_disjunct t orelse
     SmtResource.contains is_array_family_node t

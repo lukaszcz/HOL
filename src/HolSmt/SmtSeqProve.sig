@@ -9,8 +9,9 @@ sig
 
   val has_seq_type : Term.term -> bool
 
-  (* A term has_seq_type holds of has a subterm [is_sequence_head] holds
-     of, outside the string values [is_smtstr_value] holds of. *)
+  (* [has_seq_type t] means that [is_sequence_head] holds of some subterm
+     of [t], not counting the insides of string values, which are the terms
+     [is_smtstr_value] holds of. *)
   val is_sequence_head : Term.term -> bool
   val is_smtstr_value : Term.term -> bool
 
