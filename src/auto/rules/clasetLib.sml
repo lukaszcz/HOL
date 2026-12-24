@@ -2216,6 +2216,54 @@ fun maximal_type_joins_with budgeted charge ordered substitutions =
                 end
         end
 
+(* A substitution that leaves some of [loose] open gives a copy that is
+   more general than the goal can use.  Binding the variables [target]
+   binds, wherever they are open, turns a proof from the copies into one
+   from their images: the goal has none of these variables.  Where every
+   image is a copy already, the images alone are enough, and a search is
+   spared the general copies, which match next to nothing and are taken
+   apart all the same. *)
+fun without_general_copies charge loose substitutions =
+  let
+    val complete = length loose
+    fun is_open (types : (hol_type, hol_type) Lib.subst) =
+      length types < complete
+    fun binding (types : (hol_type, hol_type) Lib.subst) variable =
+      Option.map #residue
+        (List.find
+           (fn {redex, residue = _} =>
+             Type.compare (redex, variable) = EQUAL)
+           types)
+    fun added (target : (hol_type, hol_type) Lib.subst) types =
+      List.filter
+        (fn {redex, residue = _} => not (isSome (binding types redex)))
+        target
+    fun same left (right : (hol_type, hol_type) Lib.subst) =
+      (charge searchBudget.Candidate;
+       length left = length right andalso
+       List.all
+         (fn {redex, residue} =>
+           case binding left redex of
+               NONE => false
+             | SOME value => Type.compare (value, residue) = EQUAL)
+         right)
+    fun specialize (target, copies) =
+      let
+        val (general, others) =
+          List.partition
+            (fn types => is_open types andalso not (null (added target types)))
+            copies
+        fun has_image types =
+          List.exists (same (types @ added target types)) others
+      in
+        if List.all has_image general then others else copies
+      end
+  in
+    if List.exists is_open substitutions then
+      List.foldl specialize substitutions substitutions
+    else substitutions
+  end
+
 (* A fact reaches a goal as an assumption, and the kernel fixes an
    assumption's type variables.  The same statement declared to the
    claset is instantiated freely, so a fact stated at [:'a -> 'b] is
@@ -2398,18 +2446,18 @@ fun polymorphic_instances_with budgeted charge
             if HOLset.member (seen, key) then state
             else (HOLset.add (seen, key), instance :: kept)
           end
-        fun collect add initial =
-          let val singles = List.foldl add initial substitutions
-          in
-            (* Distinct proper substitutions for one type variable are
-               incompatible. Measured search still charges for the pairs. *)
-            case (budgeted, match_loose) of
-                (false, [_]) => singles
-              | _ =>
-                  List.foldl add singles
-                    (maximal_type_joins_with budgeted charge ordered
-                       substitutions)
-          end
+        val copies =
+          case (budgeted, match_loose) of
+              (* Distinct proper substitutions for one type variable are
+                 incompatible. Measured search still charges for the
+                 pairs. *)
+              (false, [_]) => substitutions
+            | _ =>
+                without_general_copies charge match_loose
+                  (substitutions @
+                   maximal_type_joins_with budgeted charge ordered
+                     substitutions)
+        fun collect add initial = List.foldl add initial copies
         val instances =
           if budgeted then collect add_measured_instance []
           else

@@ -4013,6 +4013,35 @@ val _ =
          stops_during_matching
        end)
 
+(* A copy at the goal's types says all that a copy with one of its types
+   left open can say there.  Where the open type has no copy of its own,
+   the general copies are all there is. *)
+val _ =
+  test
+    ("a fact is inserted at no type more general than another it takes",
+     fn () =>
+       let
+         val x = mk_var ("x", Type.alpha)
+         val y = mk_var ("y", Type.beta)
+         val z = mk_var ("z", Type.gamma)
+         val fact =
+           GENL [x, y, z]
+             (CONJ (REFL (pairSyntax.mk_pair (x, y)))
+                   (REFL (pairSyntax.mk_pair (y, z))))
+         fun inserted goal =
+           case #1
+                  (Tactical.VALID (INSERT_FACTS_TAC [fact]) ([], goal)
+                     (Context.snapshot ())) of
+               [(assumptions, _)] => assumptions
+             | _ => []
+         val at_num = concl (INST_TYPE
+           [alpha |-> ``:num``, beta |-> ``:num``, gamma |-> ``:num``] fact)
+       in
+         ListPair.allEq (fn (left, right) => aconv left right)
+           (inserted ``(0, 1) = (1, 0)``, [at_num]) andalso
+         length (inserted ``(0, T) = (1, F)``) = 2
+       end)
+
 val _ =
   test
     ("rule origins preserve declaration order across claset edits",
@@ -5263,21 +5292,12 @@ val joined_fixture_result =
            handle searchBudget.LimitReached
                     (searchBudget.Candidate, _) => true)
       in
-        two = [["fresh", "bool", "fresh"],
-                  ["num", "fresh", "fresh"],
-                  ["num", "bool", "fresh"]] andalso
-           three = [["fresh", "fresh", "num list"],
-                    ["fresh", "bool", "fresh"],
-                    ["num", "fresh", "fresh"],
-                    ["num", "bool", "num list"]] andalso
+        two = [["num", "bool", "fresh"]] andalso
+           three = [["num", "bool", "num list"]] andalso
            conflict = [["num", "fresh", "fresh"],
                        ["bool", "fresh", "fresh"]] andalso
            alternatives =
-             [["fresh", "fresh", "num list"],
-              ["fresh", "bool", "fresh"],
-              ["num", "fresh", "fresh"],
-              ["bool", "fresh", "fresh"],
-              ["num", "bool", "num list"],
+             [["num", "bool", "num list"],
               ["bool", "bool", "num list"]] andalso
            alternatives_ordinary = alternatives andalso
            repeated_ordinary = three andalso repeated_measured = three andalso
