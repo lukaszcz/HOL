@@ -3761,28 +3761,81 @@ fun with_witnessed_rewrites ss [] = ss
       simpLib.++ (ss, simpLib.name_ss "WITNESSED"
                         (simpLib.dproc_ss (witnessed_reducer rules)))
 
+fun same_statement (theorem,other) =
+  Portable.pointer_eq (theorem,other) orelse
+  (aconv (concl theorem) (concl other) andalso
+   HOLset.equal (hypset theorem,hypset other))
+
+(* Whether one of these theorems states what the given one does. *)
+fun stated_by theorems =
+  let
+    val index = List.foldl
+      (fn (theorem,index) =>
+        Termtab.cons_list (concl theorem,theorem) index)
+      Termtab.empty theorems
+  in
+    fn theorem => List.exists (Lib.curry same_statement theorem)
+      (Termtab.lookup_list index (concl theorem))
+  end
+
+(* [bundle] installs [pieces], the later ones in precedence; [rules] are
+   the rewrites they compiled, in the order the call gives them. *)
 datatype supplied_rule_binding = SuppliedRuleBinding of
-  {bundle : simpLib.rewrite_bundle,controls : thm list,originals : thm list,
+  {bundle : simpLib.rewrite_bundle,pieces : simpLib.rewrite_bundle list,
+   rules : (thm * simpLib.rewrite_source list) list,
+   controls : thm list,originals : thm list,
    positions : abstraction_position HOLset.set,
    witnessed : witnessed_rule list}
 
-(* Bind before any first pass; deferred views must retain these origins. *)
-fun prepare_supplied_rules ss arguments =
+(* Bind before any first pass; deferred views must retain these origins.
+   A rule that states one of the call's facts is a piece of its own, so
+   that the facts can be left out with no rule compiled again, which
+   would also grant it a fresh quota. *)
+fun prepare_supplied_rules ss facts arguments =
   let
     val (controls,originals) = List.partition marker_skip arguments
-    val bundle = simpLib.prepare_rewrite_bundle ss originals
+    val is_fact = stated_by facts
+    fun group (theorem,groups) =
+      if is_fact theorem then (true,[theorem]) :: groups
+      else
+        case groups of
+            (false,theorems) :: rest => (false,theorem :: theorems) :: rest
+          | _ => (false,[theorem]) :: groups
+    val compiled = map (simpLib.prepare_rewrite_bundle ss o #2)
+      (List.foldr group [] originals)
+    val rules = List.concat (map simpLib.rewrite_bundle_rules compiled)
+    val pieces = List.rev compiled
     val positions = List.foldl
       (fn ((_,sources),found) => List.foldl
         (fn (source,found) => rule_abstraction_positions
           (#2 (simpLib.source_rewrite source)) found) found sources)
-      no_positions (simpLib.rewrite_bundle_rules bundle)
+      no_positions rules
   in SuppliedRuleBinding
-       {bundle=bundle,controls=controls,originals=originals,
+       {bundle=simpLib.combine_rewrite_bundles pieces,pieces=pieces,
+        rules=rules,controls=controls,originals=originals,
         positions=positions,witnessed=[]}
   end
 
 fun supplied_rules_empty (SuppliedRuleBinding data) =
   null (#originals data) andalso null (#witnessed data)
+
+(* The binding without the rules that state these facts.  Their
+   abstraction positions stay. *)
+fun supplied_rules_without facts
+      (SuppliedRuleBinding {pieces,rules,controls,originals,positions,
+                            witnessed,...}) =
+  let
+    val left_out = stated_by facts
+    val pieces = List.filter
+      (not o List.exists (left_out o #1) o simpLib.rewrite_bundle_rules)
+      pieces
+  in SuppliedRuleBinding
+       {bundle=simpLib.combine_rewrite_bundles pieces,pieces=pieces,
+        rules=List.filter (not o left_out o #1) rules,controls=controls,
+        originals=List.filter (not o left_out) originals,
+        positions=positions,witnessed=witnessed}
+  end
+
 fun install_supplied_rules (SuppliedRuleBinding {bundle,witnessed,...}) ss =
   with_witnessed_rewrites (simpLib.install_rewrite_bundle bundle [] ss)
     witnessed
@@ -3898,11 +3951,6 @@ fun converse_sources caller_charge patterns sources =
     List.foldl (fn (source,found) => converse source found) no_sources sources
   end
 
-fun same_statement (theorem,other) =
-  Portable.pointer_eq (theorem,other) orelse
-  (aconv (concl theorem) (concl other) andalso
-   HOLset.equal (hypset theorem,hypset other))
-
 fun compatible_supplied_source (source,(old_name,old_theorem)) =
   let val (name,theorem) = simpLib.source_rewrite source
   in name = old_name andalso same_statement (theorem,old_theorem) end
@@ -3994,9 +4042,8 @@ fun make_supplied_converse_cache () =
               val kept = List.take (!masked,Int.min (4,length (!masked)))
             in masked := (#generation data,suspended,ss)::kept; ss end
     fun bind caller_charge ambient
-          (binding as SuppliedRuleBinding {bundle,positions,...}) =
+          (binding as SuppliedRuleBinding {rules,positions,...}) =
       let
-        val rules = simpLib.rewrite_bundle_rules bundle
         val has_sources = List.exists (not o null o #2) rules
         val input = if has_sources then SOME (inventory ambient) else NONE
         val initial_positions = joined_positions (positions,
@@ -4058,6 +4105,14 @@ fun supplied_converse_policy (SuppliedConverseBinding data) =
   position_policy (#charge data) (#positions data)
 fun supplied_converse_suspended (SuppliedConverseBinding data) =
   #suspended data
+
+(* The binding without the rules that state these facts.  The ambient
+   rewrites the facts suspended stay so. *)
+fun supplied_converse_without facts
+      (SuppliedConverseBinding {rules,working,positions,charge,suspended}) =
+  SuppliedConverseBinding
+    {rules=supplied_rules_without facts rules,working=working,
+     positions=positions,charge=charge,suspended=suspended}
 
 fun make_supplied_view_cache_after () =
   let
@@ -4132,10 +4187,9 @@ fun make_supplied_view_cache_after () =
        normalization= #normalization old}
     fun bind (SuppliedConverseBinding data) ambient =
       let
-        val SuppliedRuleBinding {bundle,positions=supplied_positions,...} =
+        val SuppliedRuleBinding {rules,positions=supplied_positions,...} =
           #rules data
         val charge = #charge data
-        val rules = simpLib.rewrite_bundle_rules bundle
         val suspended = HOLset.addList (no_sources,#suspended data)
         val effective as LHSViewTable working =
           working_table ambient suspended supplied_positions (#working data)
@@ -4271,18 +4325,41 @@ fun supplied_written_out ss (SuppliedRuleBinding {originals,...}) =
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
-   written_out : (term -> bool) option}
+   written_out : (term -> bool) option,
+   without_facts : thm list -> bound_simplification,
+   without_ambient : thm list -> bound_simplification}
 
 val bound_supplied_views = make_supplied_view_cache_after ()
 
-fun make_bound_simplification prepare_runtime provide_table early =
+val same_theorems = Lib.list_eq (Lib.curry Portable.pointer_eq)
+
+fun without_rewrites [] ss = ss
+  | without_rewrites rewrites ss =
+      simpLib.filter_rewrites_preserving_controls
+        (fn (_,rewrite) => not (List.exists
+          (Lib.curry Portable.pointer_eq rewrite) rewrites)) ss
+
+(* [#without_facts state facts] is [state] prepared without the rewrites
+   of these facts of the call, and [#without_ambient state rewrites]
+   without these rewrites of the ambient simpset, the policy as it was.
+   Taking rewrites out of a finished simpset replays the whole of its
+   history.  So the facts are left out by installing the other supplied
+   rules, and an invocation's states share the ambient simpsets that
+   lack the same rewrites.  The views of an invocation's facts and its
+   second reading ask for the same state, which is kept. *)
+fun bound_simplification_in ambient_without left_out provide_table early =
   let
-    val rules as SuppliedRuleBinding {bundle,...} =
+    val prepared = ambient_without left_out
+    val supplied as SuppliedRuleBinding {rules,...} =
       supplied_converse_rules early
-    val raw = supplied_converse_working early
-    val prepared = prepare_runtime raw
-    val initial = if supplied_rules_empty rules then prepared
-      else install_supplied_rules rules prepared
+    fun without_facts facts =
+      bound_simplification_in ambient_without left_out provide_table
+        (supplied_converse_without facts early)
+    fun without_ambient rewrites =
+      bound_simplification_in ambient_without (rewrites @ left_out)
+        provide_table early
+    val initial = if supplied_rules_empty supplied then prepared
+      else install_supplied_rules supplied prepared
     fun viewed () =
       let
         val binding = bound_supplied_views (provide_table ()) early
@@ -4295,16 +4372,28 @@ fun make_bound_simplification prepare_runtime provide_table early =
         val originals = if null ambient then [] else List.concat
           (map (fn (_,sources) => map
             (fn source => (source,#2 (simpLib.source_rewrite source))) sources)
-            (simpLib.rewrite_bundle_rules bundle))
+            rules)
         val ordered = case originals of [] => with_ambient
           | _ => simpLib.++
               (with_ambient,simpLib.name_ss "SUPPLIED_REWRITE_PRECEDENCE"
                 (simpLib.rewrite_views originals))
       in add_supplied_views binding ordered end
   in BoundSimplification
-       {rules=rules,policy=supplied_converse_policy early,initial=initial,
+       {rules=supplied,policy=supplied_converse_policy early,initial=initial,
         viewed=Susp.delay viewed,
-        written_out=supplied_written_out prepared rules}
+        written_out=supplied_written_out prepared supplied,
+        without_facts=memoUtil.keyed_memo same_theorems without_facts,
+        without_ambient=without_ambient}
+  end
+
+fun make_bound_simplification prepare_runtime provide_table early =
+  let
+    val prepared = prepare_runtime (supplied_converse_working early)
+    fun ambient_without rewrites = without_rewrites rewrites prepared
+  in
+    bound_simplification_in
+      (memoUtil.bounded_memo 4 same_theorems ambient_without) []
+      provide_table early
   end
 
 fun bound_simplification_simpset viewed (BoundSimplification data) =
@@ -4909,7 +4998,7 @@ val prepare_rewrite_arguments =
     Lib.curry (memoUtil.bounded_memo 4 same prepare)
   end
 
-fun prepare_invocation_rules ss arguments =
+fun prepare_invocation_rules ss facts arguments =
   let
     val controls = List.filter
       (fn theorem => is_requirement theorem orelse is_tactic_control theorem)
@@ -4922,9 +5011,11 @@ fun prepare_invocation_rules ss arguments =
     val (ambient,originals) = prepare_rewrite_arguments
       ss (List.mapPartial (fn (theorem, []) => SOME theorem | _ => NONE)
             served)
-    val SuppliedRuleBinding data = prepare_supplied_rules ambient originals
+    val SuppliedRuleBinding data =
+      prepare_supplied_rules ambient facts originals
     val rules = SuppliedRuleBinding
-      {bundle= #bundle data,controls=controls @ #controls data,
+      {bundle= #bundle data,pieces= #pieces data,rules= #rules data,
+       controls=controls @ #controls data,
        originals= #originals data,positions= #positions data,
        witnessed= List.concat (map #2 served)}
   in (ambient,rules) end
@@ -4938,8 +5029,8 @@ fun prepare_bound_rules level runtime charge ambient rules =
   in make_bound_simplification runtime
        (fn () => working_view_table working) early end
 
-fun prepare_bound_simplification level runtime charge ss arguments =
-  let val (ambient,rules) = prepare_invocation_rules ss arguments
+fun prepare_bound_simplification level runtime charge ss facts arguments =
+  let val (ambient,rules) = prepare_invocation_rules ss facts arguments
   in prepare_bound_rules level runtime charge ambient rules end
 
 (* A generic callback can pass its simpset to a CS tactic and discard its
@@ -5680,7 +5771,7 @@ fun standalone_simp name bound ss arguments =
           let val state = prepare_bound_simplification
                 (traceUtil.level_of tracer ctxt)
                 (budgeted_decisions ctxt budget)
-                (charge_normalization budget) ss resolved
+                (charge_normalization budget) ss [] resolved
           in
             deferred_view_tactic state (fn viewed => bound viewed state)
               current ctxt
@@ -6563,14 +6654,15 @@ fun support_preserved original derived =
    simpset's representation. Exclude a rule's own rewrite statement or
    an equivalence of which the rule is one direction.  The rules an [iff]
    declaration contributes all exclude its rewrites, so the simpset
-   without them, which filtering rebuilds from the whole history, is
-   built once for the rewrites it leaves out, not once per rule.  The
-   rules are converted group by group, so that one such simpset is alive
-   at a time, and admitted in their order.  A rule whose conversion
-   spends its view allowance keeps no view. *)
-fun transport_claset_rules budget
-    (invocation_policy : Traverse.child_first_policy) ss rules cs =
+   without them is built once for the rewrites it leaves out, not once
+   per rule: the rules are converted group by group and admitted in
+   their order.  A rule whose conversion spends its view allowance keeps
+   no view. *)
+fun transport_claset_rules budget viewed
+      (state as BoundSimplification {without_ambient,...}) rules cs =
   let
+    val invocation_policy = bound_simplification_policy state
+    val ss = bound_simplification_simpset viewed state
     val allowance = view_allowance (#charge invocation_policy)
     val policy =
       {charge = #charge allowance,
@@ -6634,10 +6726,9 @@ fun transport_claset_rules budget
     fun conversion [] = Susp.force ambient
       | conversion excluded =
           bound_rule_normal_form policy
-            (simpLib.filter_rewrites_preserving_controls
-              (fn (_, rewrite) =>
-                not (List.exists (Lib.curry Portable.pointer_eq rewrite)
-                       excluded)) ss)
+            (without_rewrites excluded
+              (bound_simplification_simpset viewed
+                (without_ambient excluded)))
     fun candidate (index, source) =
       (searchBudget.charge budget searchBudget.Candidate;
        let val theorem = clasetLib.transport_rule_theorem source
@@ -6646,7 +6737,7 @@ fun transport_claset_rules budget
     fun same_exclusion (_, (_, _, excluded)) (_, (_, _, excluded')) =
       Lib.list_eq (Lib.curry Portable.pointer_eq) excluded excluded'
     (* Each group of rules that leave out the same rewrites is converted
-       in one simpset, which is let go before the next group's. *)
+       in one simpset. *)
     fun derive [] derived = derived
       | derive (first :: rest) derived =
           let
@@ -6842,7 +6933,7 @@ fun transport_candidates budget ss goals candidates =
     List.filter related candidates
   end
 
-fun with_claset_transport budget policy ss get_candidates cs build initial
+fun with_claset_transport budget viewed state get_candidates cs build initial
       goal ctxt =
   let
     fun initial_result () =
@@ -6858,9 +6949,10 @@ fun with_claset_transport budget policy ss get_candidates cs build initial
               (SOME (goals, _), _) => goal :: goals
             | _ => [goal]
         val relevant =
-          transport_candidates budget ss sites candidates
+          transport_candidates budget
+            (bound_simplification_simpset viewed state) sites candidates
       in
-        case transport_claset_rules budget policy ss relevant cs of
+        case transport_claset_rules budget viewed state relevant cs of
           NONE => initial_result ()
         | SOME extended =>
           let
@@ -6883,6 +6975,10 @@ fun with_claset_transport budget policy ss get_candidates cs build initial
       | _ => improve (get_candidates ())
   end
 
+fun fact_theorems environment =
+  map (fn (view : clasetFacts.view) => #theorem view)
+    (clasetFacts.schematic_views environment)
+
 fun process_clasimp_args body base_cs base_ss =
   clasetLib.with_invocation_fact_env
     {iff_prefix="__clasimp_iff_arg_",extra_markers=clasetLib.no_extra_markers,
@@ -6896,7 +6992,7 @@ fun process_clasimp_args body base_cs base_ss =
                   val (ambient,rules) =
                     prepare_invocation_rules
                       (withhold_undone_clasimp_simps ctxt arguments ambient)
-                      arguments
+                      (fact_theorems environment) arguments
                   val ss = install_supplied_rules rules ambient
                   val binding =
                     {simpset=ss,ambient=ambient,rules=rules,
@@ -6904,8 +7000,7 @@ fun process_clasimp_args body base_cs base_ss =
                      controls=controls,active=ref NONE}
                 in with_callback_binding binding
                      (fn () => body cs ss controls goal ctxt) end)
-              (map #theorem
-                (clasetFacts.schematic_views environment) @ supplied)
+              (fact_theorems environment @ supplied)
         | NONE => raise ERR "process_clasimp_args"
             "simpset was not installed")
     base_cs (SOME
@@ -6928,10 +7023,9 @@ fun process_clasimp_bound_args consumer own_budget budget runtime body
                       (traceUtil.level_of tracer ctxt) runtime
                       (charge_normalization budget)
                       (withhold_undone_clasimp_simps ctxt arguments ambient)
-                      arguments
+                      (fact_theorems environment) arguments
                 in body bound cs environment goal ctxt end)
-              (controls @ map #theorem
-                (clasetFacts.schematic_views environment) @ supplied)
+              (controls @ fact_theorems environment @ supplied)
         | NONE => raise ERR "process_clasimp_bound_args"
             "simpset was not installed")
     base_cs (SOME
@@ -6947,59 +7041,35 @@ fun add_bound_fact_aliases [] state = state
            {rules= #rules data,policy= #policy data,
             initial=install (#initial data),
             viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
-            written_out= #written_out data}
+            written_out= #written_out data,
+            without_facts=
+              add_bound_fact_aliases aliases o #without_facts data,
+            without_ambient=
+              add_bound_fact_aliases aliases o #without_ambient data}
       end
 
-fun suspend_bound_sources sources (BoundSimplification data) =
-  let fun suspend ss = simpLib.suspend_rewrite_sources sources ss
-  in BoundSimplification
-       {rules= #rules data,policy= #policy data,
-        initial=suspend (#initial data),
-        viewed=Susp.delay (fn () => suspend (Susp.force (#viewed data))),
-        written_out= #written_out data}
-  end
-
-(* The rewrite sources the supplied rules compiled from these views. *)
-fun fact_rewrite_sources (SuppliedRuleBinding data) views =
+(* The supplied rules these views state, with the rewrite sources
+   compiled from each. *)
+fun fact_rewrites (SuppliedRuleBinding {rules,...}) views =
   let
-    fun same_fact theorem (view : clasetFacts.view) =
-      same_statement (theorem,#theorem view)
-    val rules = simpLib.rewrite_bundle_rules (#bundle data)
-    fun enough_sources 0 _ = true
-      | enough_sources _ [] = false
-      | enough_sources count ((_,sources) :: rest) =
-          enough_sources (if null sources then count else count - 1) rest
-    (* Scanning wins on small batches. Only index when there are many
-       fact views and many rules with rewrite sources to check. *)
-    val batch = 256
-    val is_fact =
-      if length views < batch orelse not (enough_sources batch rules) then
-        fn (theorem,_) => List.exists (same_fact theorem) views
-      else
-        let
-          val index = List.foldl
-            (fn (view : clasetFacts.view,index) =>
-              Termtab.cons_list (concl (#theorem view),view) index)
-            Termtab.empty views
-        in
-          fn (theorem,_) => List.exists (same_fact theorem)
-            (Termtab.lookup_list index (concl theorem))
-        end
+    val is_fact = stated_by
+      (map (fn (view : clasetFacts.view) => #theorem view) views)
   in
-    List.concat (map #2 (List.filter
-      (fn entry => not (null (#2 entry)) andalso is_fact entry) rules))
+    List.filter (fn (theorem,sources) =>
+      not (null sources) andalso is_fact theorem) rules
   end
 
 (* Fact aliases retain compiled origins; normalization cannot spend them. *)
 fun transport_bound_facts viewed
-      (state as BoundSimplification {rules,policy,...}) environment =
+      (state as BoundSimplification {rules,policy,without_facts,...})
+      environment =
   case clasetFacts.schematic_views environment of
       [] => (state,[])
     | views =>
   let
-    val sources = fact_rewrite_sources rules views
-    val basis = simpLib.suspend_rewrite_sources sources
-      (bound_simplification_simpset viewed state)
+    val (theorems,sources) = ListPair.unzip (fact_rewrites rules views)
+    val basis = bound_simplification_simpset viewed
+      (if null theorems then state else without_facts theorems)
     val allowance = view_allowance (#charge policy)
     val local_policy =
       {charge= #charge allowance,keep_abstraction= #keep_abstraction policy}
@@ -7066,7 +7136,8 @@ fun transport_bound_facts viewed
       handle HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
            | e => if #exhausted allowance e then NONE else raise e
   in
-    (add_bound_fact_aliases (List.mapPartial alias sources) state,
+    (add_bound_fact_aliases
+       (List.mapPartial alias (List.concat sources)) state,
      List.mapPartial transport views)
   end
 
@@ -7118,7 +7189,7 @@ fun states_an_equation term =
   end
 
 fun premise_reading environment
-      (state as BoundSimplification {rules,...}) (assumptions,_) =
+      (BoundSimplification {rules,without_facts,...}) (assumptions,_) =
   let
     fun inserted fact =
       let val statement = Thm.concl (clasetFacts.source fact)
@@ -7128,11 +7199,11 @@ fun premise_reading environment
         List.exists (Term.aconv statement) assumptions
       end
   in
-    case fact_rewrite_sources rules
+    case fact_rewrites rules
            (map clasetFacts.schematic_view
               (List.filter inserted (clasetFacts.facts environment))) of
         [] => NONE
-      | sources => SOME (suspend_bound_sources sources state)
+      | facts => SOME (without_facts (map #1 facts))
   end
 
 fun bound_fact_reading viewed consumer budget body base_cs
@@ -7151,15 +7222,13 @@ fun bound_fact_reading viewed consumer budget body base_cs
             val (next,transported) =
               transport_bound_facts viewed bound environment
             val fact_cs = add_transported_facts consumer budget transported cs
-            val policy = bound_simplification_policy next
-            val ss = bound_simplification_simpset viewed next
             val same = Portable.pointer_eq (bound,next) andalso
               Portable.pointer_eq (cs,fact_cs)
             val start = if same then initial else attempt next fact_cs
             val completed =
               SOME (with_claset_transport
-                budget policy ss (transport_rule_inventory consumer base_cs cs)
-                fact_cs
+                budget viewed next
+                (transport_rule_inventory consumer base_cs cs) fact_cs
                 (fn current => body next current environment)
                 start goal ctxt)
               handle HOL_ERR _ => NONE
@@ -7408,8 +7477,8 @@ fun auto_driver own_budget {blast, depth}
             plain
   end
 
-fun callback_bound_rules ambient rules [] goal ctxt = (ambient,rules)
-  | callback_bound_rules ambient (SuppliedRuleBinding supplied)
+fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
+  | callback_bound_rules facts ambient (SuppliedRuleBinding supplied)
       controls goal ctxt =
       let
         val resolved = ref []
@@ -7417,10 +7486,12 @@ fun callback_bound_rules ambient rules [] goal ctxt = (ambient,rules)
           (fn arguments => (resolved := arguments; Tactical.ALL_TAC))
           controls goal ctxt
         val (ambient,SuppliedRuleBinding additional) =
-          prepare_invocation_rules ambient (!resolved)
+          prepare_invocation_rules ambient facts (!resolved)
         val rules = SuppliedRuleBinding
           {bundle=simpLib.combine_rewrite_bundles
              [#bundle additional,#bundle supplied],
+           pieces= #pieces additional @ #pieces supplied,
+           rules= #rules additional @ #rules supplied,
            controls= #controls additional @ #controls supplied,
            originals= #originals additional @ #originals supplied,
            positions=HOLset.union
@@ -7448,8 +7519,9 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
               | NONE =>
                   let
                     val budget = allocate ()
-                    val (ambient,rules) = callback_bound_rules ambient rules
-                      controls goal ctxt
+                    val (ambient,rules) = callback_bound_rules
+                      (fact_theorems environment) ambient rules controls
+                      goal ctxt
                     val state = prepare_bound_rules
                       (traceUtil.level_of tracer ctxt)
                       (budgeted_decisions ctxt budget)
