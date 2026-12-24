@@ -8,9 +8,6 @@ fun test_valid tactic goal =
    with_arith_fact below is from there too. *)
 open linarithCorpus
 
-(* A node the tests build outside a tactic, where no variable is fixed. *)
-fun create_node spec = clasetGoal.create (Context.snapshot ()) spec
-
 fun rewrite_rhs ss tm =
   snd
     (boolSyntax.dest_eq
@@ -1001,8 +998,10 @@ val _ =
 fun tree_cgoal params assumptions target : clasetGoal.cgoal =
   {params = params, asl = assumptions, w = target}
 
+(* A node built outside a tactic, where no variable is fixed. *)
 fun tree_node store level goals =
-  create_node {goals = goals, store = store, level = level}
+  clasetGoal.create (Context.snapshot ())
+    {goals = goals, store = store, level = level}
 
 fun new_tree store cgoal unsafe =
   aesopTree.create
