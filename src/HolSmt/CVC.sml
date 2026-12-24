@@ -249,6 +249,13 @@ structure CVC = struct
     | NONE =>
       raise Feedback.mk_HOL_ERR "CVC" name error_msg
 
+  (* Skips white space; true if nothing follows. *)
+  fun at_end_of_text instream =
+    case TextIO.lookahead instream of
+      NONE => true
+    | SOME c => Char.isSpace c andalso
+        (ignore (TextIO.input1 instream); at_end_of_text instream)
+
   fun checked_post proof_name command_stem parse replay
       (data as ((goal, validation, finite_hyps),
         (translation, _))) outfile =
@@ -259,6 +266,12 @@ structure CVC = struct
         let val result = is_sat_stream instream
         in case result of
             SolverSpec.UNSAT NONE =>
+              (* cvc5 prints the verdict before it builds the proof, so a
+                 time limit can leave the verdict alone. *)
+              if at_end_of_text instream then
+                (SolverSpec.UNKNOWN
+                   (SOME "cvc5 was stopped while printing its proof"), NONE)
+              else
               let
                 val dicts = quiet (fn () =>
                   SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
