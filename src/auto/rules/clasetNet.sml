@@ -178,28 +178,50 @@ fun insert ({pat, patvars}, value) {root, twins} =
 
 fun is_empty (NODE (tips, edges)) = null tips andalso null edges
 
+(* A value entered under both of a pattern's label sequences and filtered
+   out there leaves [twins] once, as it entered it once. *)
 fun filter_at {pat, patvars} keep {root, twins} =
   let
+    (* The node with the values at [labels] filtered, and those dropped. *)
     fun filter [] (NODE (tips, edges)) =
-          NODE (List.filter keep tips, edges)
+          let val (kept, dropped) = List.partition keep tips
+          in (NODE (kept, edges), dropped)
+          end
       | filter (label :: labels) (NODE (tips, edges)) =
           let
-            fun descend [] = []
+            fun descend [] = ([], [])
               | descend ((entry as (key, child)) :: rest) =
                   if key = label then
-                    let val child' = filter labels child
+                    let val (child', dropped) = filter labels child
                     in
-                      if is_empty child' then rest else (key, child') :: rest
+                      (if is_empty child' then rest else (key, child') :: rest,
+                       dropped)
                     end
-                  else entry :: descend rest
+                  else
+                    let val (rest', dropped) = descend rest
+                    in (entry :: rest', dropped)
+                    end
+            val (edges', dropped) = descend edges
           in
-            NODE (tips, descend edges)
+            (NODE (tips, edges'), dropped)
           end
+    fun remove_one _ [] = []
+      | remove_one x (y :: rest) =
+          if Portable.pointer_eq (x, y) then rest else y :: remove_one x rest
   in
-    {root =
-       List.foldl (fn (labels, node) => filter labels node) root
-         (stored_forms patvars pat),
-     twins = twins}
+    case stored_forms patvars pat of
+        [labels] => {root = #1 (filter labels root), twins = twins}
+      | forms =>
+          let
+            val (root', dropped) =
+              List.foldl
+                (fn (labels, (node, _)) => filter labels node)
+                (root, []) forms
+          in
+            {root = root',
+             twins = List.foldl (fn (x, rest) => remove_one x rest) twins
+                       dropped}
+          end
   end
 
 (* A lookup's values with a twin's second report dropped.  Only a net
