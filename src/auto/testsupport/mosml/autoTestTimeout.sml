@@ -19,4 +19,22 @@ fun apply budget f x =
     result
   end
 
+(* A child process sends the SIGINT that Moscow ML raises as Interrupt.
+   A call that returns first waits for the signal, so that it cannot
+   arrive in a later test. *)
+fun preempt budget f x =
+  let
+    val timer = Timer.startRealTimer ()
+    val _ = Portable.catch_SIGINT ()
+    val _ = Process.system
+      ("(sleep " ^ Time.toString budget ^ "; kill -INT $PPID) &")
+    fun await () = (while true do ()) handle Portable.Interrupt => ()
+    val result = f x
+      handle Portable.Interrupt => raise TIMEOUT (Timer.checkRealTimer timer)
+           | e => (await (); raise e)
+  in
+    await ();
+    result
+  end
+
 end

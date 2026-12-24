@@ -4718,7 +4718,7 @@ val _ =
          val goal = ([], ``(p:'a -> bool) a ==> q b``)
          val timer = Timer.startRealTimer ()
          val timed_out =
-           autoTestTimeout.apply (Time.fromSeconds 2)
+           autoTestTimeout.preempt (Time.fromSeconds 2)
              (fn () =>
                 (test_valid (tableauLib.BLAST_TAC [step]) goal; false))
              ()
