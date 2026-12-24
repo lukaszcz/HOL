@@ -7347,7 +7347,8 @@ end
 (* The polymorphic fact is needed backwards, at a type only the other
    facts mention, so neither its destruction rule nor its instances at
    the goal's types prove the goal.  Isabelle's blast proves a goal of
-   this form using the facts. *)
+   this form using the facts.  The others can be rules of the call as
+   well. *)
 local
   val start_def =
     Definition.new_definition ("typed_use_start_def", ``typed_use_start = T``)
@@ -7364,19 +7365,48 @@ local
       (proposition,
        Rewrite.REWRITE_TAC
          [stop_def, low_def, high_def, FINITE_EMPTY, EMPTY_SUBSET])
-  val facts =
-    [SUBSET_FINITE_I,
-     fact ``typed_use_start ==> FINITE typed_use_high``,
+  val others =
+    [fact ``typed_use_start ==> FINITE typed_use_high``,
      fact ``typed_use_start ==> typed_use_low SUBSET typed_use_high``,
      fact ``FINITE typed_use_low ==> typed_use_stop``]
 in
 val _ =
-  test
-    ("BLAST_DEPTH_TAC proves a fact's premise at a type of another fact",
-     fn () =>
-       autoTestTimeout.apply (Time.fromSeconds 10)
-         (fn () =>
-            blast_solves (tableauLib.BLAST_DEPTH_TAC 2 facts)
-              ([], ``typed_use_start ==> typed_use_stop``)) ()
-       handle autoTestTimeout.TIMEOUT _ => false)
+  List.app
+    (fn (name, tactic) =>
+       test
+         (name,
+          fn () =>
+            autoTestTimeout.apply (Time.fromSeconds 10)
+              (fn () =>
+                 blast_solves tactic
+                   ([], ``typed_use_start ==> typed_use_stop``)) ()
+            handle autoTestTimeout.TIMEOUT _ => false))
+    [("BLAST_DEPTH_TAC proves a fact's premise at a type of another fact",
+      tableauLib.BLAST_DEPTH_TAC 2 (SUBSET_FINITE_I :: others)),
+     ("BLAST_TAC proves a fact's premise at a type of a rule",
+      tableauLib.BLAST_TAC (SUBSET_FINITE_I :: map clasetLib.Intro others))]
 end
+
+(* An implication that does not prove its own conclusion.  The search
+   meets it at the goal's type only, where it is inserted, and has to
+   give the goal up as it does with the implication as an assumption. *)
+val _ =
+  List.app
+    (fn (name, theorem) =>
+       test
+         ("BLAST_TAC gives up the conclusion of the implication " ^ name,
+          fn () =>
+            let
+              val types =
+                map (fn ty => ty |-> ``:num``)
+                  (type_vars_in_term (concl theorem))
+              val statement = concl (Drule.SPEC_ALL (INST_TYPE types theorem))
+            in
+              autoTestTimeout.apply (Time.fromSeconds 10)
+                (blast_fails (tableauLib.BLAST_TAC [theorem]))
+                ([], snd (dest_imp statement))
+              handle autoTestTimeout.TIMEOUT _ => false
+            end))
+    [("PREIMAGE_SUBSET", PREIMAGE_SUBSET),
+     ("disjoint_insert", disjoint_insert),
+     ("EQC_MONOTONE", relationTheory.EQC_MONOTONE)]

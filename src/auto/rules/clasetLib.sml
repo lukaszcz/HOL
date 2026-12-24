@@ -2583,12 +2583,20 @@ fun closing_retry {own_budget} first retry goal ctxt =
    reads it backwards, as an assumption the search takes apart, which
    proves the premise as a goal.  So a call the rules leave without a
    proof is run again with the implications inserted, and that run is
-   taken where it closes the goal.  There a tableau search also gets an
-   introduction view of an implication with loose type variables, an
-   unsafe one: its premises are new goals, which a transitive or
-   symmetric rule meets again, so each use has to count towards the
-   depth.  The order keeps the cheap reading
-   for every goal it proves. *)
+   taken where it closes the goal.  The order keeps the cheap reading
+   for every goal it proves.
+
+   An inserted implication has the types its copies have.  Where the
+   search can meet it at another (see [reaches_other_types]), a tableau
+   has a last reading, with an introduction view of each implication
+   with loose type variables as well.  It is an unsafe rule: its
+   premises are new goals, which a transitive or symmetric rule meets
+   again, so each use has to count towards the depth.  Beside a copy the
+   view is a second route to every step the copy takes, which is why it
+   is kept from the reading before. *)
+datatype fact_reading =
+  FactRules | FactPremises | FactPremisesAndRules
+
 val invocation_fact_spec : rulespec =
   {kind = clasetRules.Dest, safe = false, prio = NONE}
 
@@ -2599,7 +2607,7 @@ datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
 (* Returns the claset the consumer runs against and the facts owed to
    the assumptions, in the order they were given. *)
 fun declare_invocation_facts_with_charge charge
-    consumer as_rules environment cs =
+    consumer reading environment cs =
   let
     fun step (entry, (cs, assumed, from)) =
       let
@@ -2626,9 +2634,13 @@ fun declare_invocation_facts_with_charge charge
       in
         case implication of
             SOME view =>
-              if as_rules then install invocation_fact_spec view assumed
-              else if schematic then install intro_spec view (fact :: assumed)
-              else (cs, fact :: assumed, from)
+              (case reading of
+                   FactRules => install invocation_fact_spec view assumed
+                 | FactPremises => (cs, fact :: assumed, from)
+                 | FactPremisesAndRules =>
+                     if schematic then
+                       install intro_spec view (fact :: assumed)
+                     else (cs, fact :: assumed, from))
           | NONE =>
               if schematic then
                 install sintro_spec (clasetFacts.schematic_view entry)
@@ -2707,18 +2719,88 @@ fun with_invocation_fact_env_raw create_environment
           (assuming theorems ctxt)
       end))
 
-(* The invocation whose second reading assumes the implications.  A
-   consumer that also reads its facts as rewrites has read them so in
-   the first reading, where a fact's rewrite takes away an inserted copy
-   of it; in the second it reads the inserted facts as premises only. *)
-val premise_reading_of : clasetFacts.environment option Context.Data.slot =
+(* Whether the search can meet an implication of the invocation at types
+   that none of its [copies] has.  A formula it meets has the constants
+   of the implication, and these come from the goal, from another fact
+   or from a rule.  A constant of the goal or of a fact has the types it
+   is written with; a rule states its own at every instance.  The
+   quantifiers and equality are at every type and say nothing, so an
+   implication with a type that no other constant has counts as one the
+   search can meet anywhere. *)
+val at_every_type =
+  [boolSyntax.universal, boolSyntax.existential, boolSyntax.exists1,
+   boolSyntax.equality]
+
+fun constants_of terms =
+  List.filter
+    (fn atom =>
+      is_const atom andalso
+      not (List.exists (same_const atom) at_every_type))
+    (HOLset.listItems (Term.all_atomsl terms Term.empty_tmset))
+
+fun reaches_other_types environment cs copies (assumptions, target) =
+  let
+    val goal_constants = constants_of (target :: assumptions)
+    val rule_constants = Portable.HOLSusp.delay (fn () =>
+      constants_of (map (Thm.concl o #2 o #2) (rules_of cs)))
+    fun reaches fact (view : clasetFacts.view) =
+      let
+        val statement = Thm.concl (#theorem view)
+        val fixed = clasetFacts.fixed_types fact
+        fun loose ty = Lib.set_diff (Type.type_vars ty) fixed
+        val constants =
+          List.filter (not o null o loose o type_of) (constants_of [statement])
+        fun types_at copy =
+          Option.map #2 (Lib.total (Term.match_term statement) copy)
+        val (own, others) =
+          List.partition (isSome o types_at) copies
+        val instances = List.mapPartial types_at own
+        fun uncovered constant site =
+          same_const constant site andalso
+          Lib.can (Type.match_type (type_of constant)) (type_of site) andalso
+          not (List.exists
+                 (fn types =>
+                   Type.compare (Type.type_subst types (type_of constant),
+                                 type_of site) = EQUAL)
+                 instances)
+        fun stated constant site =
+          same_const constant site andalso
+          (not (null (Type.type_vars (type_of site))) orelse
+           uncovered constant site)
+        fun some_pair related sites =
+          List.exists
+            (fn constant => List.exists (related constant) sites) constants
+        val named = Lib.U (map (loose o type_of) constants)
+      in
+        List.exists (fn ty => not (Lib.mem ty named))
+          (Lib.set_diff (type_vars_in_term statement) fixed) orelse
+        some_pair uncovered goal_constants orelse
+        some_pair uncovered (constants_of others) orelse
+        some_pair stated (Portable.HOLSusp.force rule_constants)
+      end
+  in
+    List.exists
+      (fn fact =>
+        clasetFacts.has_schematic_types fact andalso
+        (case clasetFacts.implication_rule_view fact of
+             SOME view => reaches fact view
+           | NONE => false))
+      (clasetFacts.facts environment)
+  end
+
+(* The invocation whose implications are assumed, and the reading that
+   does so.  A consumer that also reads its facts as rewrites has read
+   them so in the first reading, where a fact's rewrite takes away an
+   inserted copy of it. *)
+val current_reading :
+    (clasetFacts.environment * fact_reading) option Context.Data.slot =
   Context.Data.new
-    {name = "clasetLib.premise_reading_of", empty = NONE,
+    {name = "clasetLib.current_reading", empty = NONE,
      pp = fn _ => "<the invocation whose implications are assumed>"}
 
 fun reads_as_premises environment ctxt =
-  case Context.Data.get premise_reading_of ctxt of
-      SOME current => Portable.pointer_eq (current, environment)
+  case Context.Data.get current_reading ctxt of
+      SOME (current, _) => Portable.pointer_eq (current, environment)
     | NONE => false
 
 fun with_invocation_fact_env_using ownership insert create_environment charge
@@ -2729,29 +2811,51 @@ fun with_invocation_fact_env_using ownership insert create_environment charge
     {iff_prefix=iff_prefix, extra_markers=extra_markers}
     (fn cs => fn ss => fn controls => fn environment =>
       let
-        fun reading as_rules =
+        fun reading how =
           let
             val (search_cs, assumed) =
               declare_invocation_facts_with_charge charge
-                consumer as_rules environment cs
+                consumer how environment cs
           in
-            (assumed,
+            (assumed, search_cs,
              Tactical.THEN
                (insert assumed,
                 body search_cs ss controls environment))
           end
-        val (assumed, rules) = reading true
+        fun assuming_facts how goal ctxt =
+          #3 (reading how) goal
+            (Context.Data.update current_reading
+               (K (SOME (environment, how))) ctxt)
+        (* The copies are the assumptions that [insert] adds. *)
+        fun last (goal as (assumptions, _)) ctxt =
+          let
+            val (assumed, search_cs, _) = reading FactPremises
+            val (inserted, _) =
+              case insert assumed goal ctxt of
+                  ([subgoal], _) => subgoal
+                | _ => goal
+            val copies =
+              List.take (inserted, length inserted - length assumptions)
+          in
+            if reaches_other_types environment search_cs copies goal then
+              assuming_facts FactPremisesAndRules goal ctxt
+            else
+              raise mk_HOL_ERR "clasetLib" "with_invocation_fact_env"
+                "the implications have a copy at every type they meet"
+          end
+        val (assumed, _, rules) = reading FactRules
+        val premises = assuming_facts FactPremises
+        val retry =
+          if consumer = TableauFacts then
+            closing_retry ownership premises (fn _ => SOME last)
+          else premises
       in
         (* Every fact assumed: no implication became a rule, and the
            second reading would be the first. *)
         if length assumed = length (clasetFacts.facts environment) then
           rules
         else
-          closing_retry ownership rules
-            (fn _ => SOME (fn goal => fn ctxt =>
-               #2 (reading false) goal
-                 (Context.Data.update premise_reading_of
-                    (K (SOME environment)) ctxt)))
+          closing_retry ownership rules (fn _ => SOME retry)
       end)
     base_cs simpset
 

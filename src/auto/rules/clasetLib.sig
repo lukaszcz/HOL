@@ -260,9 +260,9 @@ sig
      goal that reading leaves open is read again with the implications
      inserted (see closing_retry).  Tableau consumers also declare a
      schematic Intro view of an inserted fact with loose type variables:
-     an unsafe one of an implication, whose premises become goals, and a
-     safe one of any other fact.  All routes share one invocation fact
-     environment. *)
+     a safe one, or for an implication, whose premises become goals, an
+     unsafe one, in a last reading for the types the implication has no
+     copy at.  All routes share one invocation fact environment. *)
   datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
 
   (* [closing_retry {own_budget} first retry] runs [first]; where it
