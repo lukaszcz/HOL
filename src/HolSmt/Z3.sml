@@ -232,6 +232,9 @@ structure Z3 = struct
 
   val plain_check_sat_command = "(check-sat)\n"
   val quantified_proof_check_sat_command = "(check-sat-using smt)\n"
+  (* Z3 gives some proofs only after quantifier elimination. *)
+  val eliminating_proof_check_sat_command =
+    "(check-sat-using (then qe smt))\n"
 
   (* This policy is intentionally a function of translation metadata, not of
      rendered SMT-LIB text.  LogicFeatures combines a structural scan of the
@@ -459,6 +462,16 @@ structure Z3 = struct
   val z3_smt_prover =
     z3_smt_prover_with quantified_proof_check_sat_command checked_simp_tac
 
+  fun has_quantified_query goal =
+    quiet (fn () =>
+      let val (goal, _) = SolverSpec.simplify checked_simp_tac goal
+      in #3 (proof_translation (configured_version ()) goal) end)
+
+  val quantifier_elimination_retry : SolverSpec.retry =
+    {after = [SolverSpec.Unknown], applies = has_quantified_query,
+     prover = z3_smt_prover_with eliminating_proof_check_sat_command
+       checked_simp_tac}
+
   val Z3_SMT_Oracle =
     SolverSpec.with_retries [ground_regex_retry z3_smt_oracle] z3_smt_oracle
 
@@ -467,7 +480,8 @@ structure Z3 = struct
       [SmtLib.interpreted_retry
          (z3_smt_prover_with quantified_proof_check_sat_command)
          checked_simp_tac,
-       ground_regex_retry z3_smt_prover]
+       ground_regex_retry z3_smt_prover,
+       quantifier_elimination_retry]
       z3_smt_prover
 
 end

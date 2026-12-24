@@ -746,6 +746,8 @@ in
 
     (* thm_CVCp omitted: bounded checked replay times out on
        ``(0:num) DIV 1 = 0`` and ``(0:num) DIV 42 = 0``. *)
+    (* Z3 gives this proof only after quantifier elimination. *)
+    (``(m:num) < n <=> ?d. n = m + SUC d``, [thm_Z3p]),
     (``(0:num) DIV 1 = 0``, [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
     (``(1:num) DIV 1 = 1``, thm_all),
     (``(42:num) DIV 1 = 42``, thm_all),

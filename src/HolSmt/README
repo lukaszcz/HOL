@@ -604,6 +604,10 @@ expired. A successful checked tactic returns a theorem for the original
 goal. Unsupported steps, solver `sat` and `unknown` results, and solver
 errors produce diagnostics. No checked path falls back to an oracle.
 
+A checked tactic may call the solver again with other options after
+`unknown`, and also after `sat` with a question that interprets more symbols.
+Each call has the full solver timeout.
+
 The `smtreplayheap` built by `Holmake` preloads these replay libraries (not
 solver entry points or workload state) for drivers and the sharded
 selftest.
