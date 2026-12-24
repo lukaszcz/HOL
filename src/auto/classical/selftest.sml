@@ -7897,8 +7897,14 @@ val naming_theorems =
       Rewrite.REWRITE_TAC [gd_K_def])]
 val naming_rules = map clasetLib.Intro naming_theorems
 
+(* The bytecode interpreter is some thirty times slower: BEST_TAC's split
+   of a goal with many parameters below takes 21 s there. *)
+val closing_budget_seconds =
+  if Systeml.ML_SYSNAME = "mosml" then 120 else 20
+
 fun closes_in_time tactic goal =
-  (case autoTestTimeout.apply (Time.fromSeconds 20)
+  (case autoTestTimeout.apply
+          (Time.fromSeconds (Int.toLarge closing_budget_seconds))
           (total (test_valid tactic)) goal of
        SOME ([], _) => true
      | _ => false)
