@@ -598,11 +598,11 @@ struct
        smtfloatTheory.smtfp_nzero_bits]
     end
 
-  val mul_rewrites =
-    let open smtfloatTheory
-    in
-      [smtfloatTheory.smtfp_mul_one]
-    end
+  (* Laws by which an operation returns one of its operands. *)
+  val value_rewrites =
+    [smtfloatTheory.smtfp_mul_one,
+     smtfloatTheory.smtfp_min_idem,
+     smtfloatTheory.smtfp_max_idem]
 
   fun mul_one_prove t =
   let
@@ -675,7 +675,7 @@ struct
     val case_id = if has_mul then mul_case_id else addsub_case_id
     val width =
       if has_mul then mul_format_width t else addsub_format_width t
-    val rewrites = if has_mul then mul_rewrites else addsub_rewrites
+    val rewrites = if has_mul then value_rewrites else addsub_rewrites
     (* The two-operand circuit scales exponentially in the packed width.
        Refuse standard Float32 and larger formats before expanding it. *)
     val () = if width < SmtResource.max_fp_arithmetic_circuit_width then ()

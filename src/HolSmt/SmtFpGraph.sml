@@ -28,8 +28,8 @@ struct
 
   val unsupported_producers =
     ["smtfp_mul", "smtfp_div", "smtfp_fma",
-     "smtfp_sqrt", "smtfp_rem", "smtfp_round_to_integral", "smtfp_min",
-     "smtfp_max", "smtfp_to_fp", "smtfp_from_real", "smtfp_from_sbv",
+     "smtfp_sqrt", "smtfp_rem", "smtfp_round_to_integral",
+     "smtfp_to_fp", "smtfp_from_real", "smtfp_from_sbv",
      "smtfp_from_ubv"]
 
   fun registered_name names term =
@@ -691,6 +691,10 @@ struct
       represent = field_law smtfloatTheory.smtfp_abs_bits},
      {name = "smtfp_neg",
       represent = field_law smtfloatTheory.smtfp_neg_bits},
+     {name = "smtfp_min",
+      represent = field_law smtfloatTheory.smtfp_min_bits},
+     {name = "smtfp_max",
+      represent = field_law smtfloatTheory.smtfp_max_bits},
      {name = "smtfp_add", represent = arithmetic_representation false},
      {name = "smtfp_sub", represent = arithmetic_representation true},
      {name = "smtfp_pzero",
