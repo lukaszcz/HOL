@@ -2516,7 +2516,8 @@ fun closing_retry first retry goal ctxt =
    or occur under a connective.  Tableau search also gets a safe
    introduction view when such a fact has loose type variables, because
    an inserted assumption fixes them before a later goal exposes their
-   useful carrier.  A negation is not an implication here: [is_imp_only]
+   useful carrier.  The view is safe because it has no premise: it closes
+   the goal it meets.  A negation is not an implication here: [is_imp_only]
    keeps [~P] opaque, which leaves a negated fact where the tableau reads
    it as a literal.  A fact the claset declines -- an implication whose
    shape makes no destruction rule -- stays an assumption too, so no
@@ -2528,7 +2529,11 @@ fun closing_retry first retry goal ctxt =
    reads it backwards, as an assumption the search takes apart, which
    proves the premise as a goal.  So a call the rules leave without a
    proof is run again with the implications inserted, and that run is
-   taken where it closes the goal.  The order keeps the cheap reading
+   taken where it closes the goal.  There a tableau search also gets an
+   introduction view of an implication with loose type variables, an
+   unsafe one: its premises are new goals, which a transitive or
+   symmetric rule meets again, so each use has to count towards the
+   depth.  The order keeps the cheap reading
    for every goal it proves. *)
 val invocation_fact_spec : rulespec =
   {kind = clasetRules.Dest, safe = false, prio = NONE}
@@ -2558,16 +2563,20 @@ fun declare_invocation_facts_with_charge charge
                    (extended, keep_assumption, index))
               | NONE => (cs, fact :: assumed, index)
           end
+        val implication =
+          if consumer = SafeFacts then NONE
+          else clasetFacts.implication_rule_view entry
+        val schematic =
+          consumer = TableauFacts andalso
+          clasetFacts.has_schematic_types entry
       in
-        case
-          if as_rules andalso consumer <> SafeFacts then
-            clasetFacts.implication_rule_view entry
-          else NONE
-        of
-            SOME view => install invocation_fact_spec view assumed
+        case implication of
+            SOME view =>
+              if as_rules then install invocation_fact_spec view assumed
+              else if schematic then install intro_spec view (fact :: assumed)
+              else (cs, fact :: assumed, from)
           | NONE =>
-              if consumer = TableauFacts andalso
-                 clasetFacts.has_schematic_types entry then
+              if schematic then
                 install sintro_spec (clasetFacts.schematic_view entry)
                   (fact :: assumed)
               else (cs, fact :: assumed, from)

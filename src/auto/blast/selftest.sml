@@ -7175,3 +7175,83 @@ val _ =
     then OK ()
     else die "failed"
   end
+
+(* A plain fact's type variables stay open, so the tableau also reads it
+   as an introduction rule at any type.  A transitive or symmetric fact
+   read so meets the premise it leaves again, and the search has to end
+   at its depth all the same, as Isabelle's does. *)
+local
+  val goal = ([], ``(s:num set) SUBSET t /\ t SUBSET u ==> s SUBSET u``)
+  val unprovable = ([], ``p ==> (q:bool)``)
+  fun within tactic goal =
+    autoTestTimeout.apply (Time.fromSeconds 10) (tactic goal) ()
+    handle autoTestTimeout.TIMEOUT _ => false
+  fun solves tactic goal () = blast_solves tactic goal
+  fun fails tactic goal () = blast_fails tactic goal
+in
+val _ =
+  test
+    ("BLAST tactics prove an instance of a transitive polymorphic fact",
+     fn () =>
+       within (solves (tableauLib.BLAST_TAC [SUBSET_TRANS])) goal andalso
+       List.all
+         (fn depth =>
+            within
+              (solves (tableauLib.BLAST_DEPTH_TAC depth [SUBSET_TRANS]))
+              goal)
+         [4, 8])
+
+val _ =
+  List.app
+    (fn (name, theorem) =>
+       test
+         ("BLAST_DEPTH_TAC ends beside the polymorphic fact " ^ name,
+          fn () =>
+            within (fails (tableauLib.BLAST_DEPTH_TAC 2 [theorem]))
+              unprovable))
+    [("EQ_SYM", boolTheory.EQ_SYM),
+     ("EQ_SYM_EQ", boolTheory.EQ_SYM_EQ),
+     ("SUBSET_TRANS", SUBSET_TRANS),
+     ("FINITE_SURJ", FINITE_SURJ),
+     ("SUBSET_FINITE_I", SUBSET_FINITE_I),
+     ("BIJ_SYM_IMP", BIJ_SYM_IMP),
+     ("SUBSET_TRANS and EQ_SYM",
+      CONJ SUBSET_TRANS boolTheory.EQ_SYM)]
+end
+
+(* The polymorphic fact is needed backwards, at a type only the other
+   facts mention, so neither its destruction rule nor its instances at
+   the goal's types prove the goal.  Isabelle's blast proves a goal of
+   this form using the facts. *)
+local
+  val start_def =
+    Definition.new_definition ("typed_use_start_def", ``typed_use_start = T``)
+  val stop_def =
+    Definition.new_definition ("typed_use_stop_def", ``typed_use_stop = T``)
+  val low_def =
+    Definition.new_definition
+      ("typed_use_low_def", ``typed_use_low = ({} : num set)``)
+  val high_def =
+    Definition.new_definition
+      ("typed_use_high_def", ``typed_use_high = ({} : num set)``)
+  fun fact proposition =
+    prove
+      (proposition,
+       Rewrite.REWRITE_TAC
+         [stop_def, low_def, high_def, FINITE_EMPTY, EMPTY_SUBSET])
+  val facts =
+    [SUBSET_FINITE_I,
+     fact ``typed_use_start ==> FINITE typed_use_high``,
+     fact ``typed_use_start ==> typed_use_low SUBSET typed_use_high``,
+     fact ``FINITE typed_use_low ==> typed_use_stop``]
+in
+val _ =
+  test
+    ("BLAST_DEPTH_TAC proves a fact's premise at a type of another fact",
+     fn () =>
+       autoTestTimeout.apply (Time.fromSeconds 10)
+         (fn () =>
+            blast_solves (tableauLib.BLAST_DEPTH_TAC 2 facts)
+              ([], ``typed_use_start ==> typed_use_stop``)) ()
+       handle autoTestTimeout.TIMEOUT _ => false)
+end

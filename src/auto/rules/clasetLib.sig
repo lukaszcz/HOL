@@ -258,9 +258,10 @@ sig
      only the other facts and the implications the claset declines; a
      goal that reading leaves open is read again with the implications
      inserted (see closing_retry).  Tableau consumers also declare a
-     schematic safe Intro view of a non-implication fact with loose type
-     variables, and insert the fact as well.  All routes share one
-     invocation fact environment. *)
+     schematic Intro view of an inserted fact with loose type variables:
+     an unsafe one of an implication, whose premises become goals, and a
+     safe one of any other fact.  All routes share one invocation fact
+     environment. *)
   datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
 
   (* [closing_retry first retry] runs [first]; where it leaves goals or
