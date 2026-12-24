@@ -189,6 +189,31 @@ Proof
   Cases_on `sign = 0w` >> simp []
 QED
 
+Theorem smtfp_circuit_endpoint_cell_ULP[local]:
+  2 <= dimindex (:'w) /\ 1 <= e /\ e <= dimword (:'w) - 2 /\
+  r <= 2 ** (dimindex (:'t) + 1) /\
+  (r < 2 ** dimindex (:'t) ==> e = 1) /\
+  (r = 2 ** (dimindex (:'t) + 1) ==> e < dimword (:'w) - 2) ==>
+  ULP
+    ((smtfp_rep
+       (smtfp_circuit_endpoint (format : ('t,'w) smtfp) sign e r)).Exponent,
+     (:'t)) =
+  (if r = 2 ** (dimindex (:'t) + 1) then 2 else 1) *
+  (2 pow (e - 1) * ulp (:'t # 'w))
+Proof
+  strip_tac >>
+  mp_tac (Q.INST [`exponent` |-> `e`, `rounded` |-> `r`]
+    smtfp_circuit_endpoint_ULP) >>
+  impl_tac >- simp [] >>
+  disch_then SUBST1_TAC >>
+  `2 pow e = 2 pow (e - 1) * 2 pow 1` by
+    (rewrite_tac [GSYM realTheory.POW_ADD] >> simp []) >>
+  `2 pow (e + 1) = 2 * 2 pow e` by
+    rewrite_tac [GSYM ADD1, realTheory.pow] >>
+  Cases_on `r = 2 ** (dimindex (:'t) + 1)` >>
+  asm_rewrite_tac [ulp_def, ULP_def] >> simp [realTheory.real_div]
+QED
+
 (* A positive [x] between [q] and [q + 1] cells rounds to the endpoint of one
    of these two numbers, and similarly for [-x]. *)
 Theorem smt_float_round_cell:
@@ -310,6 +335,14 @@ Proof
       rpt conj_tac >> first_assum ACCEPT_TAC) >>
   `&q * cell < x /\ x - &q * cell <> 0` by
     (qpat_x_assum `x <> &q * cell` mp_tac >> linear_tac) >>
+  `abs (float_to_real lo - sx) = x - &q * cell /\
+   abs (float_to_real hi - sx) = &(q + 1) * cell - x` by
+    (qpat_x_assum `float_to_real lo = _` SUBST1_TAC >>
+     qpat_x_assum `float_to_real hi = _` SUBST1_TAC >>
+     qunabbrev_tac `sx` >>
+     wordsLib.Cases_on_word_value `sign` >>
+     simp_tac bool_ss [word1_distinct, realTheory.REAL_MUL_LNEG] >>
+     rpt conj_tac >> linear_tac) >>
   qabbrev_tac
     `r = if smtfp_real_round_up mode sign q (x - &q * cell) cell
          then q + 1 else q` >>
@@ -450,20 +483,10 @@ Resume smt_float_round_cell[RTZ]:
   first_x_assum drule >> strip_tac >>
   `ULP (lo.Exponent, (:'t)) = cell` by
     (qunabbrev_tac `lo` >>
-     mp_tac (Q.INST [`exponent` |-> `e`, `rounded` |-> `q`]
-       smtfp_circuit_endpoint_ULP) >>
+     mp_tac (Q.INST [`r` |-> `q`] smtfp_circuit_endpoint_cell_ULP) >>
      impl_tac >- simp [] >>
      disch_then SUBST1_TAC >>
-     `2 pow e = 2 pow (e - 1) * 2 pow 1` by
-       (rewrite_tac [GSYM realTheory.POW_ADD] >> simp []) >>
-     asm_rewrite_tac [ulp_def, ULP_def] >>
-     simp [realTheory.real_div]) >>
-  `abs (float_to_real lo - sx) = x - &q * cell` by
-    (qpat_x_assum `float_to_real lo = _` SUBST1_TAC >>
-     qunabbrev_tac `sx` >>
-     wordsLib.Cases_on_word_value `sign` >>
-     simp_tac bool_ss [word1_distinct, realTheory.REAL_MUL_LNEG] >>
-     linear_tac) >>
+     asm_simp_tac bool_ss [realTheory.REAL_MUL_LID]) >>
   irule round_roundTowardZero >> rpt conj_tac
   >- (qexists_tac `float_to_real lo` >> rpt conj_tac
       >- (irule smtfp_float_value_finite >> simp []) >>
@@ -472,14 +495,6 @@ Resume smt_float_round_cell[RTZ]:
 QED
 
 Resume smt_float_round_cell[RNA]:
-  `abs (float_to_real lo - sx) = x - &q * cell /\
-   abs (float_to_real hi - sx) = &(q + 1) * cell - x` by
-    (qpat_x_assum `float_to_real lo = _` SUBST1_TAC >>
-     qpat_x_assum `float_to_real hi = _` SUBST1_TAC >>
-     qunabbrev_tac `sx` >>
-     wordsLib.Cases_on_word_value `sign` >>
-     simp_tac bool_ss [word1_distinct, realTheory.REAL_MUL_LNEG] >>
-     rpt conj_tac >> linear_tac) >>
   Cases_on `cell <= 2 * (x - &q * cell)`
   >- (`round_tiesToAway sx = hi` suffices_by
         result_tac >>
@@ -539,25 +554,13 @@ Resume smt_float_round_cell[RNE]:
      qpat_x_assum `abs (float_to_real hi) = _` SUBST1_TAC >>
      qpat_x_assum `abs sx = _` SUBST1_TAC >>
      rpt conj_tac >> linear_tac) >>
-  `abs (float_to_real lo - sx) = x - &q * cell /\
-   abs (float_to_real hi - sx) = &(q + 1) * cell - x` by
-    (qpat_x_assum `float_to_real lo = _` SUBST1_TAC >>
-     qpat_x_assum `float_to_real hi = _` SUBST1_TAC >>
-     qunabbrev_tac `sx` >>
-     wordsLib.Cases_on_word_value `sign` >>
-     simp_tac bool_ss [word1_distinct, realTheory.REAL_MUL_LNEG] >>
-     rpt conj_tac >> linear_tac) >>
   `0 < ulp (:'t # 'w)` by simp [ulp_def] >>
   `ULP (lo.Exponent, (:'t)) = cell` by
     (qunabbrev_tac `lo` >>
-     mp_tac (Q.INST [`exponent` |-> `e`, `rounded` |-> `q`]
-       smtfp_circuit_endpoint_ULP) >>
+     mp_tac (Q.INST [`r` |-> `q`] smtfp_circuit_endpoint_cell_ULP) >>
      impl_tac >- simp [] >>
      disch_then SUBST1_TAC >>
-     `2 pow e = 2 pow (e - 1) * 2 pow 1` by
-       (rewrite_tac [GSYM realTheory.POW_ADD] >> simp []) >>
-     asm_rewrite_tac [ulp_def, ULP_def] >>
-     simp [realTheory.real_div]) >>
+     asm_simp_tac bool_ss [realTheory.REAL_MUL_LID]) >>
   Cases_on `cell < 2 * (x - &q * cell) \/
             cell = 2 * (x - &q * cell) /\ ODD q`
   >- (`round roundTiesToEven sx = hi` suffices_by
@@ -592,17 +595,15 @@ Resume smt_float_round_cell[RNE]:
                (qunabbrev_tac `hi` >>
                 simp [smtfp_circuit_endpoint_def,
                       smtfp_rep_finite_n2w_bits]) >>
-             asm_rewrite_tac [] >>
-             conj_tac
-             >- simp [wordsTheory.n2w_11, LESS_MOD] >>
-             simp [ULP_def, wordsTheory.w2n_n2w, LESS_MOD, wordsTheory.n2w_11,
-                   ulp_def] >>
-             `2 pow (e + 1) = 2 * (2 pow (e - 1) * 2 pow 1)` by
-               (rewrite_tac [GSYM realTheory.POW_ADD] >>
-                rewrite_tac [GSYM (CONJUNCT2 realTheory.pow)] >>
-                `e + 1 = SUC (e - 1 + 1)` by decide_tac >>
-                pop_assum (fn th => rewrite_tac [GSYM th])) >>
-             asm_rewrite_tac [] >> simp [realTheory.real_div]) >>
+             conj_tac >- first_assum ACCEPT_TAC >>
+             conj_tac >- simp [wordsTheory.n2w_11, LESS_MOD] >>
+             qunabbrev_tac `hi` >>
+             mp_tac (Q.INST [`r` |-> `q + 1`]
+               smtfp_circuit_endpoint_cell_ULP) >>
+             impl_tac
+             >- (rpt conj_tac >> TRY (simp [] >> NO_TAC) >>
+                 strip_tac >> first_x_assum drule >> decide_tac) >>
+             disch_then SUBST1_TAC >> asm_simp_tac bool_ss []) >>
           qspecl_then [`hi`, `sx`, `float_to_real hi`]
             mp_tac round_roundTiesToEven0 >>
           impl_tac
@@ -618,14 +619,11 @@ Resume smt_float_round_cell[RNE]:
          `q + 1 = 2 ** (dimindex (:'t) + 1) ==> e < dimword (:'w) - 2` by
            asm_rewrite_tac [] >>
          qunabbrev_tac `hi` >> rpt conj_tac
-         >- (mp_tac (Q.INST [`exponent` |-> `e`, `rounded` |-> `q + 1`]
-               smtfp_circuit_endpoint_ULP) >>
+         >- (mp_tac (Q.INST [`r` |-> `q + 1`]
+               smtfp_circuit_endpoint_cell_ULP) >>
              impl_tac >- simp [] >>
              disch_then SUBST1_TAC >>
-             `2 pow e = 2 pow (e - 1) * 2 pow 1` by
-               (rewrite_tac [GSYM realTheory.POW_ADD] >> simp []) >>
-             asm_rewrite_tac [ulp_def, ULP_def] >>
-             simp [realTheory.real_div])
+             asm_simp_tac bool_ss [realTheory.REAL_MUL_LID])
          >- (irule smtfp_circuit_endpoint_even_finite >> simp []) >>
          mp_tac (Q.INST [`r` |-> `q + 1`] smtfp_circuit_endpoint_binade) >>
          impl_tac >- simp [] >>
