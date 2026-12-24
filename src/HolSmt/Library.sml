@@ -1653,6 +1653,11 @@ struct
       hash
     end
 
+  (* Instantiate `thm` (types and free variables) so its conclusion becomes
+     `t`.  Fails if no such instantiation exists. *)
+  fun exact_inst thm t =
+    Drule.INST_TY_TERM (Term.match_term (Thm.concl thm) t) thm
+
   (* 'tm' is exactly the constant 'c' (same name and theory) *)
   fun same_const c tm = Term.is_const tm andalso Term.same_const tm c
 
