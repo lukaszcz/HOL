@@ -857,8 +857,9 @@ val waivers : waiver list =
       "Option.is_none_def)], which needs the unsafe [intro] [ext] " ^
       "(HOL.thy:898 in Isabelle2025-2): with [ext] withdrawn it leaves " ^
       "[(=) None = is_none]; rule ext, then simp, then safe, closes " ^
-      "it.  HOL4's claset takes extensionality as a safe step, which is " ^
-      "invertible, so the search has nothing left to do"},
+      "it (checked in Isabelle2025-2).  HOL4's claset takes " ^
+      "extensionality as a safe step, which is invertible, so the search " ^
+      "has nothing left to do"},
    {id = "list_L6847_sorted_list_of_set_nonempty",
     claim = NoSearchWork,
     date = "2026-12-21",
