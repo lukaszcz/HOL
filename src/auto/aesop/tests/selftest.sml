@@ -5387,3 +5387,22 @@ val _ =
                clasetLib.Intro bridge])
            ([], ``hyp_fix_w``)
        end)
+
+(* The normalising simplification that spends its budget fails, and the
+   search goes on without it.  Each application of the rule takes a
+   premise that the rule rewrites in turn, so the nested assumption
+   doubles the work at every level.  Review rev12 H7. *)
+val costly_f_def = new_definition ("costly_f_def", ``costly_f (x:num) = x``)
+val costly_p_def = new_definition ("costly_p_def", ``costly_p (x:num) = T``)
+val costly_rule =
+  Tactical.prove
+    (``!x. costly_p x ==> (costly_f x = x)``,
+     Rewrite.REWRITE_TAC [costly_f_def])
+val _ =
+  check
+    ("AESOP_TAC goes on when its simplifier spends its budget",
+     fn () =>
+       closes_goal (aesopLib.AESOP_TAC [costly_rule])
+         ([mk_comb (``costly_p``,
+                    funpow 18 (curry mk_comb ``costly_f``) ``a:num``)],
+          ``q ==> q``))

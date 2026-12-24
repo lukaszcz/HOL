@@ -4578,6 +4578,16 @@ fun normalization_budget () =
     {candidates = NONE, applications = NONE,
      normalization = SOME 1000000}
 
+(* A tactic that allocates the work budget it runs under, where Isabelle's
+   methods run without one, fails as any tactic does when the budget is
+   spent: spending it is the method failing to find a proof, and a
+   caller's TRY or ORELSE goes on.  The _BUDGETED entry points charge the
+   caller's budget, and its exhaustion is the caller's to see. *)
+fun failing_when_spent name tactic goal ctxt =
+  tactic goal ctxt
+  handle searchBudget.LimitReached _ =>
+    raise ERR name "work budget spent without a proof"
+
 fun charge_normalization budget () =
   searchBudget.charge budget searchBudget.Normalization
 
@@ -5406,27 +5416,28 @@ val asm_full_simp_bound = instance_simp_bound ClosingInstances
 fun safe_asm_full_simp_bound viewed state =
   bound_global_simp asm_full_simp_config true viewed state []
 
-fun standalone_simp use ss arguments goal =
-  let val budget = normalization_budget ()
-  in
-    markerLib.ABBRS_THEN (markerLib.LLABEL_RES_THEN
-      (fn resolved => fn current => fn ctxt =>
-        let val state = prepare_bound_simplification
-              (traceUtil.level_of tracer ctxt)
-              (budgeted_decisions ctxt budget) (charge_normalization budget)
-              ss resolved
-        in
-          deferred_view_tactic state
-            (fn viewed =>
-              case use of
-                  NONE => safe_asm_full_simp_bound viewed state
-                | SOME use => instance_simp_bound use viewed state)
-            current ctxt
-        end)) arguments goal
-  end
+fun standalone_simp name use ss arguments =
+  failing_when_spent name (fn goal =>
+    let val budget = normalization_budget ()
+    in
+      markerLib.ABBRS_THEN (markerLib.LLABEL_RES_THEN
+        (fn resolved => fn current => fn ctxt =>
+          let val state = prepare_bound_simplification
+                (traceUtil.level_of tracer ctxt)
+                (budgeted_decisions ctxt budget)
+                (charge_normalization budget) ss resolved
+          in
+            deferred_view_tactic state
+              (fn viewed =>
+                case use of
+                    NONE => safe_asm_full_simp_bound viewed state
+                  | SOME use => instance_simp_bound use viewed state)
+              current ctxt
+          end)) arguments goal
+    end)
 
-val asm_full_simp = standalone_simp (SOME ClosingInstances)
-val safe_asm_full_simp = standalone_simp NONE
+val asm_full_simp = standalone_simp "asm_full_simp" (SOME ClosingInstances)
+val safe_asm_full_simp = standalone_simp "safe_asm_full_simp" NONE
 
 (* Inside the classical cascade the split between assumptions and
    conclusion is the cascade's own: its negation introduction strips a
@@ -5528,11 +5539,13 @@ fun add_safe_simp_wrapper_bound viewed state =
   add_safe_simp_wrapper_tactic (cascade_safe_simp_bound viewed state)
 
 (* Each application of the wrapped simplification allocates its own
-   normalization budget. *)
+   normalization budget, and one that spends it fails alone: the search
+   goes on to its other steps. *)
 fun add_simp_wrapper ss simp_args =
   simp_wrapper
     (asm_full_simp ss simp_args,
-     standalone_simp (SOME CommutedInstances) ss simp_args)
+     standalone_simp "add_simp_wrapper" (SOME CommutedInstances) ss
+       simp_args)
 
 fun add_safe_simp_wrapper ss simp_args =
   let
@@ -5541,13 +5554,14 @@ fun add_safe_simp_wrapper ss simp_args =
         (step,
          NTactical.NCHANGED
            (NTactical.LIFT
-              (fn goal =>
-                 let val budget = normalization_budget ()
-                 in cascade_safe_simp
-                      (abstraction_policy
-                         (charge_normalization budget) ss simp_args)
-                      ss simp_args goal
-                 end)))
+              (failing_when_spent "add_safe_simp_wrapper"
+                 (fn goal =>
+                    let val budget = normalization_budget ()
+                    in cascade_safe_simp
+                         (abstraction_policy
+                            (charge_normalization budget) ss simp_args)
+                         ss simp_args goal
+                    end))))
   in
     clasetLib.add_safe_wrapper
       ("safe_asm_full_simp_tac", wrapper)
@@ -7174,16 +7188,6 @@ fun callback_bound_rules ambient rules [] goal ctxt = (ambient,rules)
              (#positions additional,#positions supplied),
            witnessed= #witnessed additional @ #witnessed supplied}
       in (ambient,rules) end
-
-(* A tactic that allocates the work budget it runs under, where Isabelle's
-   methods run without one, fails as any tactic does when the budget is
-   spent: spending it is the method failing to find a proof, and a
-   caller's TRY or ORELSE goes on.  The _BUDGETED entry points charge the
-   caller's budget, and its exhaustion is the caller's to see. *)
-fun failing_when_spent name tactic goal ctxt =
-  tactic goal ctxt
-  handle searchBudget.LimitReached _ =>
-    raise ERR name "work budget spent without a proof"
 
 fun CS_of_budget allocate safe_only body cs ss goal ctxt =
   let

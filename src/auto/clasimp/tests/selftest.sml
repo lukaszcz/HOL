@@ -5392,6 +5392,49 @@ val _ =
          tactic_fails (clasimpLib.SLOWSIMP_TAC rules) growing
        end)
 
+(* Each application of the rule takes a premise that the rule rewrites in
+   turn, so the nested subject doubles the work at every level and spends
+   the budget the simplifying tactics allocate for themselves.  Review
+   rev12 H7. *)
+val costly_f_def = new_definition ("costly_f_def", ``costly_f (x:num) = x``)
+val costly_p_def = new_definition ("costly_p_def", ``costly_p (x:num) = T``)
+val costly_rule =
+  Tactical.prove
+    (``!x. costly_p x ==> (costly_f x = x)``,
+     Rewrite.REWRITE_TAC [costly_f_def])
+val costly_subject =
+  mk_comb (``costly_p``, funpow 18 (curry mk_comb ``costly_f``) ``a:num``)
+
+val _ =
+  check
+    ("a simplification that spends its budget fails within TRY and ORELSE",
+     fn () =>
+       let
+         val goal : Abbrev.goal = ([], costly_subject)
+         fun kept simplify =
+           let val tactic = simplify boolSimps.bool_ss [costly_rule]
+           in
+             leaves [goal] (Tactical.TRY tactic) goal andalso
+             leaves [goal] (Tactical.ORELSE (tactic, Tactical.ALL_TAC)) goal
+           end
+       in
+         kept clasimpLib.asm_full_simp andalso
+         kept clasimpLib.safe_asm_full_simp
+       end)
+
+(* Only the wrapper's step fails; the search takes its others. *)
+val _ =
+  check
+    ("FAST goes on when a simp wrapper's step spends its budget",
+     fn () =>
+       closes
+         (NTactical.DETERM
+            (classicalLib.CS_FAST_TAC
+               (clasimpLib.add_simp_wrapper boolSimps.bool_ss [costly_rule]
+                  (clasetLib.the_claset ()))))
+         ([costly_subject, ``costly_q (a:num) : bool``],
+          ``?x:num. costly_q x``))
+
 (* A _BUDGETED tactic charges its caller's budget, and a budget that
    runs out is the caller's to see, wherever in the tactic it runs out:
    in the simplification that takes a goal's commuting instance too, and

@@ -109,6 +109,9 @@ slice, so a small slice cannot restart it.
   100000 candidates, 10000 applications, 100000 normalization; AUTO,
   FASTFORCE, SLOWSIMP, BESTSIMP, CLARSIMP, `asm_full_simp` and
   `safe_asm_full_simp` 1000000 normalization, the rest unbounded.
+  Spending it fails the tactic with `HOL_ERR`.  The steps installed by
+  `add_simp_wrapper` and `add_safe_simp_wrapper` allocate one per
+  application, and spending it fails that step only.
   `FORCE_TAC_BUDGETED` and `CLARSIMP_TAC_BUDGETED` take a caller-owned
   budget and propagate `LimitReached` rather than failing.
 - That budget's `Normalization` charge is the child-first policy charge
@@ -122,7 +125,7 @@ slice, so a small slice cannot restart it.
   the invocation's `LimitReached` propagates.  Known limitation: the
   cap bounds one source, not the invocation.  Every unit a rejected
   view spends is still charged, so about fifty rules whose transport
-  loops spend AUTO's 1000000 and end the call in `LimitReached`.
+  loops spend AUTO's 1000000 and fail the call.
 - The raw pass runs first; views are requested only if it leaves goals
   open, and the viewed pass shares the budget and the remaining
   `Once`/`Ntimes` allowances.  Building the cached ambient view tables
