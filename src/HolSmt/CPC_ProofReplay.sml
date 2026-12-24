@@ -239,14 +239,6 @@ local
     | definitely_no_conjunction root = not
         (provenance_exists PossiblyConjunction root)
 
-  fun has_binder_shell provenance =
-    case provenance of
-      BinderBlockProvenance _ => true
-    | BinderProvenance _ => true
-    | ApplicationProvenance ("not", [operand]) =>
-        has_binder_shell operand
-    | _ => false
-
   (* Live metadata retains equality endpoints and source binder blocks because
      semantic rules consume those exact boundaries even when no conjunction
      occurs below them.  Other conjunction-irrelevant application and binder
@@ -1192,59 +1184,6 @@ local
     | _ => raise ERR "ho_cong"
         "expected a function equality and at least one argument equality"
 
-  (* A CPC congruence step supplies the source term in :args and equality
-     premises for the subterms rewritten by cvc5.  Reconstruct its context as
-     a HOL lambda and use AP_TERM; this is the kernel congruence rule, not a
-     rewriting oracle. *)
-  fun replace_first_with_mode occurrence_only old replacement root =
-    let
-      val failed = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 4093}
-      fun search tm =
-        if Portable.pointer_eq (tm, old) orelse
-           (not occurrence_only andalso Term.aconv tm old) then
-          SOME (if occurrence_only orelse
-                    Portable.pointer_eq (old, replacement) then tm
-                else replacement)
-        else if not (Term.is_comb tm orelse Term.is_abs tm) then NONE
-        else if Option.isSome (SmtPointerTable.lookup failed tm) then NONE
-        else
-          let
-            val result =
-              if Term.is_abs tm then
-                if occurrence_only then NONE
-                else
-                  let val (variable, body) = Term.dest_abs tm in
-                    Option.map (fn body' => Term.mk_abs (variable, body'))
-                      (search body)
-                  end
-              else
-                let
-                  val (rator, rand) = Term.dest_comb tm
-                in
-                  case search rator of
-                    SOME rator' => SOME (if occurrence_only then rator'
-                      else Term.mk_comb (rator', rand))
-                  | NONE => Option.map
-                      (fn rand' => if occurrence_only then rand'
-                        else Term.mk_comb (rator, rand')) (search rand)
-                end
-                handle Feedback.HOL_ERR _ => NONE
-            val _ = case result of
-                NONE => SmtPointerTable.insert failed tm ()
-              | SOME _ => ()
-          in result end
-    in search root end
-
-  fun replace_first old replacement root =
-    replace_first_with_mode false old replacement root
-
-  (* Congruence's direct path needs an exact operand occurrence, not a
-     reconstructed copy of the whole source. Pointer-only lookup cannot
-     authorize a native comparison on an opaque operand. The existing
-     structural/targeted strategies still handle non-exact occurrences. *)
-  fun find_first old root = replace_first_with_mode true old old root
-
   fun is_reflexive_equality theorem =
     case Lib.total dest_reglan_equiv (Thm.concl theorem) of
       SOME (left, right) => Term.aconv left right
@@ -1265,1041 +1204,6 @@ local
     end
     handle Feedback.HOL_ERR _ => premise
 
-  fun replay_cong_with_retention retain conclusion args prems =
-    let
-      val source = expect_one_arg "cong" args
-      fun expose_congruence premise =
-        let val exposed = expose_true_equality premise in
-          if boolSyntax.is_eq (Thm.concl exposed) andalso
-             not (is_reflexive_equality exposed) then exposed
-          else premise
-        end
-      fun nontrivial premise =
-        if Term.aconv (Thm.concl premise) boolSyntax.T then
-          false
-        else
-          let val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
-          in not (Term.aconv left right) end
-          handle Feedback.HOL_ERR _ => true
-      val prems = List.filter nontrivial
-        (List.map expose_congruence prems)
-      fun apply premise current =
-        let
-          val premise =
-            let val (left, _) = boolSyntax.dest_eq (Thm.concl premise) in
-              case find_first left current of
-                SOME _ => premise
-              | NONE =>
-                  let
-                    val (_, right) = boolSyntax.dest_eq (Thm.concl premise)
-                  in
-                    case find_first right current of
-                      SOME _ => Thm.SYM premise
-                    | NONE => raise ERR "cong"
-                        "CPC congruence premise has no exact source occurrence"
-                  end
-            end
-          val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
-          val failed = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_code 4,
-             initial = 1, plateau = 4093}
-          fun anchor term theorem = retain
-            (if Portable.pointer_eq
-                 (boolSyntax.lhs (Thm.concl theorem), term) then theorem
-             else Thm.TRANS (Thm.REFL term) theorem)
-          fun lift term =
-            if Portable.pointer_eq (term, left) then
-              SOME (anchor term premise)
-            else if not (Term.is_comb term orelse Term.is_abs term) then NONE
-            else if Option.isSome (SmtPointerTable.lookup failed term) then
-              NONE
-            else
-              let
-                val result =
-                  if Term.is_abs term then
-                    let val (variable, body) = Term.dest_abs term in
-                      Option.map
-                        (fn theorem => anchor term (Thm.ABS variable theorem))
-                        (lift body)
-                    end
-                  else
-                    let
-                      val (operator, operand) = Term.dest_comb term
-                    in
-                      case lift operator of
-                        SOME theorem =>
-                          SOME (anchor term
-                            (Thm.MK_COMB (theorem, Thm.REFL operand)))
-                      | NONE => Option.map
-                          (fn theorem => anchor term
-                            (Thm.MK_COMB (Thm.REFL operator, theorem)))
-                          (lift operand)
-                    end
-                    handle Feedback.HOL_ERR _ => NONE
-                val _ = case result of
-                    NONE => SmtPointerTable.insert failed term ()
-                  | SOME _ => ()
-              in result end
-        in
-          case lift current of
-            SOME theorem => theorem
-          | NONE => raise ERR "cong"
-              "kernel congruence path did not contain the premise endpoint"
-        end
-      fun loop current accumulated [] = accumulated
-        | loop current accumulated (premise :: rest) =
-            let val next = apply premise current
-                val (_, next_current) = boolSyntax.dest_eq (Thm.concl next)
-                val accumulated = Thm.TRANS accumulated next
-                  handle Feedback.HOL_ERR _ =>
-                    raise ERR "cong"
-                      "CPC congruence rewrites do not compose"
-            in loop next_current accumulated rest end
-      fun quantified_cong () =
-        case prems of
-          [premise] =>
-            let
-              (* Stock strip_binder scans the residual body even with an
-                 empty prefix. Do not run it on an ordinary application. *)
-              val _ = if boolSyntax.is_forall source orelse
-                         boolSyntax.is_exists source then ()
-                else raise ERR "cong" "source is not quantified"
-              fun orient body =
-                let val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
-                in
-                  if Term.aconv body left then premise
-                  else if Term.aconv body right then Thm.SYM premise
-                  else raise ERR "cong"
-                    "quantified congruence premise does not rewrite its body"
-                end
-              val (forall_variables, forall_body) =
-                boolSyntax.strip_forall source
-            in
-              if List.null forall_variables then
-                let
-                  val (exists_variables, exists_body) =
-                    boolSyntax.strip_exists source
-                in
-                  if List.null exists_variables then
-                    raise ERR "cong" "source is not quantified"
-                  else List.foldr
-                    (fn (variable, theorem) =>
-                      Drule.EXISTS_EQ variable theorem)
-                    (orient exists_body) exists_variables
-                end
-              else List.foldr
-                (fn (variable, theorem) =>
-                  Drule.FORALL_EQ variable theorem)
-                (orient forall_body) forall_variables
-            end
-        | _ => raise ERR "cong"
-            "quantified congruence expects one nontrivial premise"
-      fun structural_cong () =
-        let
-          val consume_premises =
-            case conclusion of NONE => true | SOME _ => false
-          val remaining = ref prems
-          fun exact_rewrite tm =
-            let
-              fun search skipped premises =
-                case premises of
-                  [] => NONE
-                | premise :: rest =>
-                let
-                  val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
-                  fun matched theorem =
-                    let
-                      val _ =
-                        if consume_premises then
-                          remaining := List.revAppend (skipped, rest)
-                        else
-                          ()
-                    in
-                      SOME theorem
-                    end
-                in
-                  if Term.aconv tm left then
-                    matched premise
-                  else if Term.aconv tm right then
-                    matched (Thm.SYM premise)
-                  else
-                    search (premise :: skipped) rest
-                end
-            in
-              search [] (if consume_premises then !remaining else prems)
-            end
-          fun rewrite tm =
-            case exact_rewrite tm of
-              SOME theorem => theorem
-            | NONE =>
-                if Term.is_abs tm then
-                  let val (variable, body) = Term.dest_abs tm
-                  in Thm.ABS variable (rewrite body) end
-                else
-                  let val (rator, rand) = Term.dest_comb tm
-                  in retain (Thm.MK_COMB (rewrite rator, rewrite rand)) end
-                  handle Feedback.HOL_ERR _ => Thm.REFL tm
-          val result = rewrite source
-          val (left, right) = boolSyntax.dest_eq (Thm.concl result)
-          val _ = not (Term.aconv left right) orelse
-            raise ERR "cong" "structural congruence made no progress"
-          val _ =
-            case conclusion of
-              SOME _ => ()
-            | NONE =>
-                if List.null (!remaining) then
-                  ()
-                else
-                  raise ERR "cong"
-                    "structural congruence left an unused premise"
-        in
-          result
-        end
-      fun targeted_cong () =
-        let
-          val target =
-            case conclusion of
-              SOME target => target
-            | NONE => raise ERR "cong"
-                "target-guided congruence needs a certificate conclusion"
-          fun exact_rewrite left right premises =
-            case premises of
-              [] => NONE
-            | premise :: rest =>
-                let
-                  val (prem_left, prem_right) =
-                    boolSyntax.dest_eq (Thm.concl premise)
-                in
-                  if Term.aconv left prem_left andalso
-                     Term.aconv right prem_right
-                  then SOME premise
-                  else if Term.aconv left prem_right andalso
-                          Term.aconv right prem_left
-                  then SOME (Thm.SYM premise)
-                  else exact_rewrite left right rest
-                end
-          fun rewrite left right =
-            if Term.aconv left right then Thm.REFL left
-            else
-              case exact_rewrite left right prems of
-                SOME theorem => theorem
-              | NONE =>
-                  if Term.is_abs left andalso Term.is_abs right then
-                    let
-                      val (left_var, left_body) = Term.dest_abs left
-                      val (right_var, right_body) = Term.dest_abs right
-                      val _ = Term.aconv left_var right_var orelse
-                        raise ERR "cong"
-                          "target-guided congruence changed a binder"
-                    in
-                      Thm.ABS left_var (rewrite left_body right_body)
-                    end
-                  else
-                    let
-                      val (left_rator, left_rand) = Term.dest_comb left
-                      val (right_rator, right_rand) = Term.dest_comb right
-                    in
-                      retain (Thm.MK_COMB
-                        (rewrite left_rator right_rator,
-                         rewrite left_rand right_rand))
-                    end
-                    handle Feedback.HOL_ERR _ => raise ERR "cong"
-                      "target-guided congruence cannot reconstruct conclusion"
-          val (target_left, target_right) = boolSyntax.dest_eq target
-        in
-          if Term.aconv source target_left then
-            rewrite target_left target_right
-          else if Term.aconv source target_right then
-            Thm.SYM (rewrite target_right target_left)
-          else raise ERR "cong"
-            "certificate conclusion does not contain the congruence source"
-        end
-      fun sequential_cong () =
-        case prems of
-          [] => Thm.REFL source
-        | premise :: rest =>
-            let
-              val first = apply premise source
-              val (_, first_current) = boolSyntax.dest_eq (Thm.concl first)
-            in loop first_current first rest end
-      fun matches_conclusion replay =
-        let
-          val result = replay ()
-        in
-          case conclusion of
-            NONE => result
-          | SOME target =>
-              if Term.aconv (Thm.concl result) target then result
-              else raise ERR "cong"
-                "congruence strategy does not match certificate conclusion"
-        end
-      fun fallback_cong () =
-        SmtResource.or_else
-          (fn () => matches_conclusion sequential_cong)
-          (fn () => matches_conclusion structural_cong)
-    in
-      matches_conclusion quantified_cong
-      handle Feedback.HOL_ERR _ => matches_conclusion targeted_cong
-      handle Feedback.HOL_ERR _ => fallback_cong ()
-    end
-
-  (* Exact compatibility is about the erased syntax topology, never the
-     diagnostic source label carried by a conjunction.  Atomic nodes match
-     only when both sides prove that no conjunction boundary was erased. *)
-  fun provenance_topology_compatible left right =
-    let
-      fun lists [] [] = true
-        | lists (x :: xs) (y :: ys) =
-            provenance_topology_compatible x y andalso lists xs ys
-        | lists _ _ = false
-    in
-      case (left, right) of
-        (AtomicProvenance, other) =>
-          definitely_no_conjunction other
-      | (other, AtomicProvenance) =>
-          definitely_no_conjunction other
-      | (ApplicationProvenance (_, left_operands),
-         ApplicationProvenance (_, right_operands)) =>
-          (* Term.aconv at the candidate occurrence already proves that the
-             elaborated HOL operators agree.  Raw CPC aliases and semantic
-             replay constructors can give that same operator different
-             diagnostic names, so occurrence compatibility is deliberately
-             about retained child topology, not those source labels. *)
-          lists left_operands right_operands
-      | (BinderProvenance (_, left_body),
-         BinderProvenance (_, right_body)) =>
-          provenance_topology_compatible left_body right_body
-      | (BinderBlockProvenance (_, left_size, left_body),
-         BinderBlockProvenance (_, right_size, right_body)) =>
-          left_size = right_size andalso
-          provenance_topology_compatible left_body right_body
-      | (EqualityProvenance (left_lhs, left_rhs),
-         EqualityProvenance (right_lhs, right_rhs)) =>
-          provenance_topology_compatible left_lhs right_lhs andalso
-          provenance_topology_compatible left_rhs right_rhs
-      | (ConjunctionProvenance (_, left_operands),
-         ConjunctionProvenance (_, right_operands)) =>
-          lists left_operands right_operands
-      | _ => false
-    end
-
-  (* CPC congruence uses deterministic left-to-right preorder.  Resolve that
-     occurrence once over the exact located tree, and lift the selected
-     equality through the same path with kernel congruence.  Thus the theorem
-     and the replacement provenance cannot disagree about which
-     alpha-equivalent occurrence was rewritten. *)
-  fun replay_exact_cong_result conclusion
-      (source : located_term) (premise_steps : replayed_step list) =
-    let
-      (* Keep the parsed source's full occurrence tree.  Even a constructor
-         that is conjunction-free before rewriting can contain the exact
-         occurrence replaced by a conjunction-bearing endpoint.  Live step
-         results may compact proven conjunction-free shells, but parsed CONG
-         arguments must retain their constructor path to justify that lift. *)
-      datatype occurrence_rewrite =
-          OccurrenceAbsent
-        | OccurrenceBlocked of string
-        | OccurrenceRewritten of located_term * Thm.thm
-
-      fun mk_conjunction terms =
-        case terms of
-          [] => raise ERR "cong_provenance"
-              "empty conjunction occurrence"
-        | [term] => term
-        | term :: rest => boolSyntax.mk_conj
-            (term, mk_conjunction rest)
-
-      fun binder_body head term =
-        if head = "forall" then #2 (boolSyntax.dest_forall term)
-        else if head = "exists" then #2 (boolSyntax.dest_exists term)
-        else #2 (Term.dest_abs term)
-
-      fun rebuild_binder head term body =
-        if head = "forall" then
-          boolSyntax.mk_forall (#1 (boolSyntax.dest_forall term), body)
-        else if head = "exists" then
-          boolSyntax.mk_exists (#1 (boolSyntax.dest_exists term), body)
-        else Term.mk_abs (#1 (Term.dest_abs term), body)
-
-      fun dest_binder_block head size term =
-        let
-          fun dest 0 current variables = (List.rev variables, current)
-            | dest remaining current variables =
-                let
-                  val (variable, body) =
-                    if head = "forall" then boolSyntax.dest_forall current
-                    else if head = "exists" then
-                      boolSyntax.dest_exists current
-                    else Term.dest_abs current
-                in
-                  dest (remaining - 1) body (variable :: variables)
-                end
-        in
-          if size >= 0 then dest size term []
-          else raise ERR "cong_provenance" "negative binder-block size"
-        end
-
-      fun rebuild_binder_block head variables body =
-        if head = "forall" then boolSyntax.list_mk_forall (variables, body)
-        else if head = "exists" then
-          boolSyntax.list_mk_exists (variables, body)
-        else Term.list_mk_abs (variables, body)
-
-      fun lift_binder_block head variables theorem =
-        List.foldr
-          (fn (variable, lifted) =>
-            if head = "forall" then Drule.FORALL_EQ variable lifted
-            else if head = "exists" then Drule.EXISTS_EQ variable lifted
-            else Thm.ABS variable lifted)
-          theorem variables
-
-      fun checked_endpoints where_ theorem old replacement =
-        let
-          val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-            handle Feedback.HOL_ERR holerr =>
-              raise ERR "cong_provenance"
-                (where_ ^ " did not produce an equality theorem; theorem=" ^
-                 Library.term_to_string (Thm.concl theorem) ^ "; " ^
-                 Feedback.message_of holerr)
-        in
-          if Term.aconv left old andalso Term.aconv right replacement then
-            theorem
-          else raise ERR "cong_provenance"
-            (where_ ^ " produced endpoints different from its exact path; " ^
-             "source=" ^ Library.term_to_string old ^
-             "; replacement=" ^ Library.term_to_string replacement ^
-             "; theorem=" ^ Library.term_to_string (Thm.concl theorem))
-        end
-
-      fun lift_context parent rebuild child_theorem =
-        let
-          val (old_child, new_child) =
-            boolSyntax.dest_eq (Thm.concl child_theorem)
-          val hole = Term.variant
-            (Term.free_vars parent @
-             Term.free_vars (Thm.concl child_theorem))
-            (Term.mk_var ("cpc_cong_hole", Term.type_of old_child))
-          val old_parent = rebuild old_child
-          val _ = Term.aconv old_parent parent orelse
-            raise ERR "cong_provenance"
-              "occurrence context does not rebuild its source"
-          val context = Term.mk_abs (hole, rebuild hole)
-          val lifted = Conv.CONV_RULE
-            (Conv.TOP_DEPTH_CONV Thm.BETA_CONV)
-            (Thm.AP_TERM context child_theorem)
-        in
-          checked_endpoints "lifted occurrence" lifted parent
-            (rebuild new_child)
-        end
-
-      fun term_has_occurrence candidate term =
-        Option.isSome (replace_first candidate candidate term)
-
-      fun rewrite_atomic term candidate replacement replacement_provenance
-          oriented =
-        if definitely_no_conjunction replacement_provenance then
-          let
-            fun search current =
-              if Term.aconv current candidate then
-                OccurrenceRewritten
-                  ({term = replacement, provenance = AtomicProvenance},
-                   checked_endpoints "atomic root occurrence" oriented
-                     current replacement)
-              else if Term.is_abs current then
-                let
-                  val (variable, body) = Term.dest_abs current
-                in
-                  case search body of
-                    OccurrenceAbsent => OccurrenceAbsent
-                  | OccurrenceBlocked reason => OccurrenceBlocked reason
-                  | OccurrenceRewritten
-                      ({term = body', ...}, body_theorem) =>
-                      let
-                        val term' = Term.mk_abs (variable, body')
-                        val theorem = Thm.ABS variable body_theorem
-                          handle Feedback.HOL_ERR holerr =>
-                            raise ERR "cong_provenance"
-                              ("atomic binder lift failed; body=" ^
-                               Library.term_to_string
-                                 (Thm.concl body_theorem) ^ "; " ^
-                               Feedback.message_of holerr)
-                      in
-                        OccurrenceRewritten
-                          ({term = term', provenance = AtomicProvenance},
-                           checked_endpoints "atomic binder occurrence"
-                             theorem current term')
-                      end
-                end
-              else
-                (case Lib.total Term.dest_comb current of
-                   NONE => OccurrenceAbsent
-                 | SOME (operator, argument) =>
-                  case search operator of
-                    OccurrenceBlocked reason => OccurrenceBlocked reason
-                  | OccurrenceRewritten
-                      ({term = operator', ...}, operator_theorem) =>
-                      let
-                        val term' = Term.mk_comb (operator', argument)
-                        val theorem = Thm.MK_COMB
-                          (operator_theorem, Thm.REFL argument)
-                          handle Feedback.HOL_ERR holerr =>
-                            raise ERR "cong_provenance"
-                              ("atomic operator lift failed; operator=" ^
-                               Library.term_to_string
-                                 (Thm.concl operator_theorem) ^
-                               "; argument=" ^
-                               Library.term_to_string argument ^ "; " ^
-                               Feedback.message_of holerr)
-                      in
-                        OccurrenceRewritten
-                          ({term = term', provenance = AtomicProvenance},
-                           checked_endpoints "atomic operator occurrence"
-                             theorem current term')
-                      end
-                  | OccurrenceAbsent =>
-                      (case search argument of
-                         OccurrenceAbsent => OccurrenceAbsent
-                       | OccurrenceBlocked reason =>
-                           OccurrenceBlocked reason
-                       | OccurrenceRewritten
-                           ({term = argument', ...}, argument_theorem) =>
-                           let
-                             val term' = Term.mk_comb (operator, argument')
-                             val theorem = Thm.MK_COMB
-                               (Thm.REFL operator, argument_theorem)
-                               handle Feedback.HOL_ERR holerr =>
-                                 raise ERR "cong_provenance"
-                                   ("atomic argument lift failed; operator=" ^
-                                    Library.term_to_string operator ^
-                                    "; argument=" ^
-                                    Library.term_to_string
-                                      (Thm.concl argument_theorem) ^ "; " ^
-                                    Feedback.message_of holerr)
-                           in
-                             OccurrenceRewritten
-                               ({term = term',
-                                 provenance = AtomicProvenance},
-                                checked_endpoints
-                                  "atomic argument occurrence" theorem
-                                  current term')
-                           end))
-                handle Feedback.HOL_ERR holerr =>
-                  OccurrenceBlocked
-                    ("atomic traversal failed at " ^
-                     Library.term_to_string current ^ "; " ^
-                     Feedback.message_of holerr)
-          in
-            search term
-          end
-        else if term_has_occurrence candidate term then
-          OccurrenceBlocked
-            "opaque conjunction-free occurrence would gain a conjunction"
-        else OccurrenceAbsent
-
-      fun rewrite_children parent terms provenances rebuild_term
-          rebuild_provenance candidate candidate_provenance replacement
-          replacement_provenance oriented =
-        let
-          fun scan _ _ [] [] = OccurrenceAbsent
-            | scan term_prefix provenance_prefix
-                (term :: term_rest) (provenance :: provenance_rest) =
-                (case rewrite_occurrence term provenance candidate
-                    candidate_provenance replacement replacement_provenance
-                    oriented of
-                   OccurrenceAbsent =>
-                     scan (term :: term_prefix)
-                       (provenance :: provenance_prefix)
-                       term_rest provenance_rest
-                 | OccurrenceBlocked reason => OccurrenceBlocked reason
-                 | OccurrenceRewritten
-                     ({term = term', provenance = provenance'}, theorem) =>
-                     let
-                       val terms' = List.rev term_prefix @
-                         term' :: term_rest
-                       val provenances' = List.rev provenance_prefix @
-                         provenance' :: provenance_rest
-                       val parent' = rebuild_term terms'
-                       val lifted = lift_context parent
-                         (fn child => rebuild_term
-                           (List.rev term_prefix @ child :: term_rest))
-                         theorem
-                     in
-                       OccurrenceRewritten
-                         ({term = parent',
-                           provenance =
-                             rebuild_provenance provenances'},
-                          checked_endpoints "child occurrence" lifted parent
-                            parent')
-                     end)
-            | scan _ _ _ _ = OccurrenceBlocked
-                "occurrence children do not align with the elaborated term"
-        in
-          scan [] [] terms provenances
-        end
-
-      and rewrite_occurrence term provenance candidate
-          candidate_provenance replacement replacement_provenance oriented =
-        if Term.aconv term candidate andalso
-           provenance_topology_compatible provenance candidate_provenance
-        then
-          OccurrenceRewritten
-            ({term = replacement, provenance = replacement_provenance},
-             checked_endpoints "root occurrence" oriented term replacement)
-        else
-          (case provenance of
-             ConjunctionProvenance (_, operands) =>
-               let
-                 val terms = split_right boolSyntax.dest_conj
-                   (List.length operands) term
-               in
-                 rewrite_children term terms operands mk_conjunction
-                   (fn children =>
-                     ConjunctionProvenance
-                       (CongruenceConjunction, children))
-                   candidate candidate_provenance replacement
-                   replacement_provenance oriented
-               end
-           | EqualityProvenance (left, right) =>
-               let
-                 val (left_term, right_term) = boolSyntax.dest_eq term
-                 fun rebuild_term [left', right'] =
-                       boolSyntax.mk_eq (left', right')
-                   | rebuild_term _ = raise ERR "cong_provenance"
-                       "equality occurrence children are malformed"
-                 fun rebuild_provenance [left', right'] =
-                       EqualityProvenance (left', right')
-                   | rebuild_provenance _ =
-                       UnavailableProvenance
-                         "equality provenance children are malformed"
-               in
-                 rewrite_children term [left_term, right_term]
-                   [left, right] rebuild_term rebuild_provenance
-                   candidate candidate_provenance replacement
-                   replacement_provenance oriented
-               end
-           | ApplicationProvenance (head, operands) =>
-               let
-                 val (operator, arguments) = boolSyntax.strip_comb term
-                 fun rebuild_term children =
-                   Term.list_mk_comb (operator, children)
-                 fun rebuild_provenance children =
-                   ApplicationProvenance (head, children)
-                 fun arguments_result () =
-                     rewrite_children term arguments operands rebuild_term
-                       rebuild_provenance candidate candidate_provenance
-                       replacement replacement_provenance oriented
-               in
-                 if definitely_no_conjunction provenance andalso
-                    definitely_no_conjunction candidate_provenance andalso
-                    definitely_no_conjunction replacement_provenance andalso
-                    not (contains_binder_block provenance) andalso
-                    not (contains_binder_block candidate_provenance) andalso
-                    not (contains_binder_block replacement_provenance)
-                 then
-                   (* Raw CPC applications may be n-ary while their HOL
-                      elaboration is nested binary.  Once all three trees
-                      are proved conjunction-free, those erased boundaries
-                      are semantically irrelevant: use the kernel term's
-                      deterministic preorder and compact the rewritten
-                      application to Atomic.  A conjunction-bearing source
-                      or replacement still takes the exact structured path
-                      below, so this case cannot guess an and boundary. *)
-                   rewrite_atomic term candidate replacement
-                     replacement_provenance oriented
-                 else arguments_result ()
-               end
-           | BinderProvenance (head, body) =>
-               let
-                 val body_term = binder_body head term
-               in
-                 case rewrite_occurrence body_term body candidate
-                     candidate_provenance replacement
-                     replacement_provenance oriented of
-                   OccurrenceAbsent => OccurrenceAbsent
-                 | OccurrenceBlocked reason => OccurrenceBlocked reason
-                 | OccurrenceRewritten
-                     ({term = body', provenance = body_provenance}, theorem) =>
-                     let
-                       val term' = rebuild_binder head term body'
-                       val variable =
-                         if head = "forall" then
-                           #1 (boolSyntax.dest_forall term)
-                         else if head = "exists" then
-                           #1 (boolSyntax.dest_exists term)
-                         else #1 (Term.dest_abs term)
-                       (* Quantifier congruence must deliberately bind the
-                          free body variable on both sides.  A generic beta
-                          context is capture-avoiding and would rename the
-                          quantifier, leaving that variable free. *)
-                       val lifted =
-                         if head = "forall" then
-                           Drule.FORALL_EQ variable theorem
-                         else if head = "exists" then
-                           Drule.EXISTS_EQ variable theorem
-                         else Thm.ABS variable theorem
-                       val _ = profile_event
-                         ("CPC(cong:binder/" ^ head ^ ")")
-                     in
-                       OccurrenceRewritten
-                         ({term = term',
-                           provenance =
-                             BinderProvenance (head, body_provenance)},
-                          checked_endpoints "binder occurrence" lifted term
-                            term')
-                     end
-               end
-           | BinderBlockProvenance (head, size, body) =>
-               let
-                 val (variables, body_term) =
-                   dest_binder_block head size term
-               in
-                 case rewrite_occurrence body_term body candidate
-                     candidate_provenance replacement
-                     replacement_provenance oriented of
-                   OccurrenceAbsent => OccurrenceAbsent
-                 | OccurrenceBlocked reason => OccurrenceBlocked reason
-                 | OccurrenceRewritten
-                     ({term = body', provenance = body_provenance}, theorem) =>
-                     let
-                       val term' = rebuild_binder_block head variables body'
-                       val lifted = lift_binder_block head variables theorem
-                       val _ = profile_event
-                         ("CPC(cong:binder/" ^ head ^ ")")
-                     in
-                       OccurrenceRewritten
-                         ({term = term',
-                           provenance = BinderBlockProvenance
-                             (head, size, body_provenance)},
-                          checked_endpoints "binder-block occurrence" lifted
-                            term term')
-                     end
-               end
-           | AtomicProvenance =>
-               if definitely_no_conjunction candidate_provenance andalso
-                  not (contains_binder_block candidate_provenance) andalso
-                  not (contains_binder_block replacement_provenance)
-               then rewrite_atomic term candidate replacement
-                 replacement_provenance oriented
-               else OccurrenceAbsent
-           | UnavailableProvenance reason =>
-               if term_has_occurrence candidate term then
-                 OccurrenceBlocked
-                   ("source occurrence unavailable: " ^ reason)
-               else OccurrenceAbsent
-           | AmbiguousProvenance reason =>
-               if term_has_occurrence candidate term then
-                 OccurrenceBlocked
-                   ("source occurrence ambiguous: " ^ reason)
-               else OccurrenceAbsent)
-          handle Feedback.HOL_ERR holerr =>
-            OccurrenceBlocked
-              ("occurrence traversal failed at " ^
-               Library.term_to_string term ^ " [" ^
-               provenance_shape provenance ^ "]; " ^
-               Feedback.message_of holerr)
-
-      fun expose_step (premise_step : replayed_step) =
-        let
-          val theorem = step_theorem premise_step
-          val preserve_reflexive_occurrence =
-            case (Lib.total boolSyntax.dest_eq (Thm.concl theorem),
-                  step_provenance premise_step) of
-              (SOME (left, right),
-               EqualityProvenance
-                 (left_provenance, right_provenance)) =>
-                Term.aconv left right andalso
-                left_provenance <> right_provenance
-            | _ => false
-          val exposed = if preserve_reflexive_occurrence then theorem
-            else expose_true_equality theorem
-          val use_exposed = boolSyntax.is_eq (Thm.concl exposed) andalso
-            not (is_reflexive_equality exposed)
-          val provenance =
-            if not use_exposed then step_provenance premise_step
-            else
-              (case (Lib.total boolSyntax.dest_eq (Thm.concl theorem),
-                     step_provenance premise_step) of
-                 (SOME (left, right), EqualityProvenance
-                    (left_provenance, right_provenance)) =>
-                   if Term.aconv left boolSyntax.T then right_provenance
-                   else if Term.aconv right boolSyntax.T then left_provenance
-                   else step_provenance premise_step
-               | _ => step_provenance premise_step)
-        in
-          if use_exposed then
-            replayed_step (#rule_name premise_step)
-              (exact_result provenance exposed)
-          else premise_step
-        end
-
-      fun nontrivial (premise_step : replayed_step) =
-        if Term.aconv (Thm.concl (step_theorem premise_step))
-             boolSyntax.T then false
-        else
-          let val (left, right) = boolSyntax.dest_eq
-            (Thm.concl (step_theorem premise_step))
-          in
-            not (Term.aconv left right) orelse
-            (case step_provenance premise_step of
-               EqualityProvenance
-                 (left_provenance, right_provenance) =>
-                 left_provenance <> right_provenance
-             | _ => false)
-          end
-          handle Feedback.HOL_ERR _ => true
-
-      fun apply_premise
-          (premise_step : replayed_step, current : located_term) =
-        let
-          val theorem = step_theorem premise_step
-          val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-          val (left_provenance, right_provenance) =
-            case step_provenance premise_step of
-              EqualityProvenance pair => pair
-            | UnavailableProvenance reason =>
-                raise ERR "cong_provenance"
-                  ("congruence equality unavailable: " ^ reason)
-            | AmbiguousProvenance reason =>
-                raise ERR "cong_provenance"
-                  ("congruence equality ambiguous: " ^ reason)
-            | _ => raise ERR "cong_provenance"
-                "premise lacks equality occurrence provenance"
-          fun apply candidate candidate_provenance replacement
-              replacement_provenance oriented =
-            rewrite_occurrence (#term current) (#provenance current)
-              candidate candidate_provenance replacement
-              replacement_provenance oriented
-        in
-          case apply left left_provenance right right_provenance theorem of
-            OccurrenceRewritten result =>
-              (profile_event "CPC(cong:exact/rewrite)"; result)
-          | OccurrenceBlocked reason =>
-              raise ERR "cong_provenance"
-                ("left occurrence rewrite blocked for " ^
-                 Library.term_to_string (Thm.concl theorem) ^ "; " ^
-                 reason)
-          | OccurrenceAbsent =>
-              (case apply right right_provenance left left_provenance
-                  (Thm.SYM theorem) of
-                 OccurrenceRewritten result =>
-                   (profile_event "CPC(cong:exact/rewrite)"; result)
-               | OccurrenceBlocked reason =>
-                   raise ERR "cong_provenance"
-                     ("right occurrence rewrite blocked for " ^
-                      Library.term_to_string (Thm.concl theorem) ^ "; " ^
-                      reason)
-               | OccurrenceAbsent => raise ERR "cong_provenance"
-                   ("premise does not rewrite an exact source occurrence; " ^
-                    "source=" ^ Library.term_to_string (#term current) ^
-                    "; source-provenance=" ^
-                    provenance_shape (#provenance current) ^
-                    "; premise=" ^
-                    Library.term_to_string (Thm.concl theorem) ^
-                    "; premise-provenance=" ^
-                    provenance_shape (step_provenance premise_step)))
-        end
-
-      val rewrite_steps = List.filter nontrivial
-        (List.map expose_step premise_steps)
-      fun compose (premise_step, (current, accumulated)) =
-        let
-          val (next, rewrite_theorem) =
-            apply_premise (premise_step, current)
-          val theorem = Thm.TRANS accumulated rewrite_theorem
-            handle Feedback.HOL_ERR holerr =>
-              raise ERR "cong_provenance"
-                ("exact congruence rewrites do not compose: " ^
-                 Feedback.message_of holerr)
-        in
-          (next, theorem)
-        end
-
-      (* Structural CONG visits source occurrences in preorder and consumes
-         the first still-live premise matching each node.  Order the exact
-         premise applications by that same topology-aware traversal; the
-         subsequent rewrite and kernel lifting are still performed by the
-         single resolver above, so path selection cannot diverge. *)
-      fun structural_step current remaining =
-        let
-          fun root_match term provenance (_, premise_step) =
-            let
-              val (left, right) = boolSyntax.dest_eq
-                (Thm.concl (step_theorem premise_step))
-              val (left_provenance, right_provenance) =
-                case step_provenance premise_step of
-                  EqualityProvenance pair => pair
-                | _ => raise ERR "cong_provenance"
-                    "structural congruence premise lacks exact endpoints"
-            in
-              (Term.aconv term left andalso
-               provenance_topology_compatible provenance left_provenance)
-              orelse
-              (Term.aconv term right andalso
-               provenance_topology_compatible provenance right_provenance)
-            end
-            handle Feedback.HOL_ERR _ => false
-          fun atomic_match term (_, premise_step) =
-            let
-              val (left, right) = boolSyntax.dest_eq
-                (Thm.concl (step_theorem premise_step))
-              val (left_provenance, right_provenance) =
-                case step_provenance premise_step of
-                  EqualityProvenance pair => pair
-                | _ => raise ERR "cong_provenance"
-                    "structural congruence premise lacks exact endpoints"
-            in
-              (definitely_no_conjunction left_provenance andalso
-               definitely_no_conjunction right_provenance) andalso
-              (term_has_occurrence left term orelse
-               term_has_occurrence right term)
-            end
-            handle Feedback.HOL_ERR _ => false
-          fun first predicate = List.find predicate remaining
-          fun descend term provenance =
-            case first (root_match term provenance) of
-              SOME indexed => SOME indexed
-            | NONE =>
-                (case provenance of
-                   ConjunctionProvenance (_, operands) =>
-                     descend_list
-                       (split_right boolSyntax.dest_conj (List.length operands) term)
-                       operands
-                 | EqualityProvenance (left, right) =>
-                     let val (left_term, right_term) = boolSyntax.dest_eq term
-                     in descend_list [left_term, right_term] [left, right] end
-                 | ApplicationProvenance (_, operands) =>
-                     let
-                       val (operator, arguments) = boolSyntax.strip_comb term
-                     in
-                       (case first (atomic_match operator) of
-                          SOME indexed => SOME indexed
-                        | NONE => descend_list arguments operands)
-                     end
-                 | BinderProvenance (head, body) =>
-                     descend (binder_body head term) body
-                 | BinderBlockProvenance (head, size, body) =>
-                     descend (#2 (dest_binder_block head size term)) body
-                 | AtomicProvenance => first (atomic_match term)
-                 | UnavailableProvenance _ => NONE
-                 | AmbiguousProvenance _ => NONE)
-          and descend_list [] [] = NONE
-            | descend_list (term :: terms)
-                (provenance :: provenances) =
-                (case descend term provenance of
-                   SOME indexed => SOME indexed
-                 | NONE => descend_list terms provenances)
-            | descend_list _ _ = NONE
-        in
-          descend (#term current) (#provenance current)
-        end
-
-      fun remove_index wanted entries =
-        List.filter (fn (index, _) => index <> wanted) entries
-
-      fun structural_fold current accumulated remaining =
-        case remaining of
-          [] => (current, accumulated)
-        | _ =>
-            (case structural_step current remaining of
-               NONE => raise ERR "cong_provenance"
-                 "structural congruence left an exact premise unused"
-             | SOME (index, premise_step) =>
-                 let
-                   val (next, rewrite_theorem) =
-                     apply_premise (premise_step, current)
-                   val theorem = Thm.TRANS accumulated rewrite_theorem
-                 in
-                   structural_fold next theorem
-                     (remove_index index remaining)
-                 end)
-
-      fun positional_cong () =
-        let
-          val (operator, arguments) = boolSyntax.strip_comb (#term source)
-          val (children, rebuild) =
-            case #provenance source of
-              EqualityProvenance (left, right) =>
-                ([left, right], fn [left', right'] =>
-                    EqualityProvenance (left', right')
-                  | _ => raise ERR "cong_provenance"
-                      "positional equality has wrong arity")
-            | ApplicationProvenance (head, operands) =>
-                (operands, fn children => ApplicationProvenance
-                  (head, children))
-            | _ => ([], fn _ => #provenance source)
-          val aligned = not (List.null children) andalso
-            List.length arguments = List.length children andalso
-            List.length arguments = List.length premise_steps
-          fun orient (argument, provenance, premise_step) =
-            let
-              val theorem = step_theorem (expose_step premise_step)
-              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-              val (left_provenance, right_provenance) =
-                case step_provenance (expose_step premise_step) of
-                  EqualityProvenance pair => pair
-                | _ => raise ERR "cong_provenance"
-                    "positional premise lacks equality endpoints"
-              fun matches term endpoint = Term.aconv argument term andalso
-                provenance_topology_compatible provenance endpoint
-            in
-              if matches left left_provenance then
-                (SmtSkeletonProve.anchor_left argument theorem,
-                 right_provenance)
-              else if matches right right_provenance then
-                (SmtSkeletonProve.anchor_left argument (Thm.SYM theorem),
-                 left_provenance)
-              else raise ERR "cong_provenance"
-                "positional premise does not rewrite its immediate child"
-            end
-          fun pairs [] [] [] = []
-            | pairs (argument :: arguments) (child :: children)
-                (premise :: premises) =
-                orient (argument, child, premise) ::
-                  pairs arguments children premises
-            | pairs _ _ _ = raise ERR "cong_provenance"
-                "positional congruence has wrong arity"
-        in
-          if not aligned then NONE
-          else
-            let
-              val rewritten = pairs arguments children premise_steps
-              val theorem = List.foldl
-                (fn ((child, _), theorem) => Thm.MK_COMB (theorem, child))
-                (Thm.REFL operator) rewritten
-              val result = {term = boolSyntax.rhs (Thm.concl theorem),
-                provenance = rebuild (List.map #2 rewritten)}
-            in SOME (result, theorem) end
-            handle Feedback.HOL_ERR _ => NONE
-        end
-
-      val indexed_steps = ListPair.zip
-        (List.tabulate (List.length rewrite_steps, Lib.I), rewrite_steps)
-      val (result, theorem) =
-        case positional_cong () of
-          SOME result => result
-        | NONE =>
-        (structural_fold source (Thm.REFL (#term source)) indexed_steps
-         handle Feedback.HOL_ERR structural_error =>
-           (List.foldl compose
-              (source, Thm.REFL (#term source)) rewrite_steps
-            handle Feedback.HOL_ERR sequential_error =>
-              raise ERR "cong_provenance"
-                ("structural exact route: " ^
-                 Feedback.message_of structural_error ^
-                 "; sequential exact route: " ^
-                 Feedback.message_of sequential_error)))
-      val _ =
-        case conclusion of
-          NONE => ()
-        | SOME target =>
-            if Term.aconv (Thm.concl theorem) target then ()
-            else raise ERR "cong"
-              "exact congruence differs from the certificate conclusion"
-      val provenance = EqualityProvenance
-        (#provenance source, #provenance result)
-    in
-      exact_result provenance theorem
-    end
   (* Discharge [prems] against a theory prover by proving the implication
      they guard, then eliminating them. *)
   fun prove_from_prems prove prems target =
@@ -2343,8 +1247,6 @@ local
   fun canonical_operand target = boolSyntax.rhs
     (Thm.concl (SmtReplayCanon.cpc_operand_canon_conv target))
 
-  fun canonical_conclusion conclusion = Option.map canonical_term conclusion
-
   (* Normalize the certificate conclusion with 'canon', check that the
      replayed result matches it, and map the result back to the conclusion
      the certificate declared. Semantic validation and checked nodewise
@@ -2372,147 +1274,6 @@ local
 
   fun canonical_premises prems =
     List.map SmtReplayCanon.cpc_canon_rule prems
-
-  (* Transport an occurrence tree through the same canonical conversion used
-     by a semantic replay route.  A recorded boundary survives only when
-     canonicalizing each child independently produces the corresponding
-     child of the route's actual normalized term. *)
-  fun align_canonical_provenance_using order
-      canon original normalized provenance =
-    let
-      fun same left right = order (left,right) = EQUAL
-      fun normalized_term term = boolSyntax.rhs (Thm.concl (canon term))
-      fun aligned_children originals normalizeds provenances =
-        if List.length originals <> List.length normalizeds orelse
-           List.length originals <> List.length provenances
-        then raise ERR "canonical_provenance"
-          "canonical occurrence children do not align"
-        else ListPair.mapEq
-          (fn ((old_term, new_term), child_provenance) =>
-            let
-              val expected = normalized_term old_term
-              val _ = same expected new_term orelse
-                raise ERR "canonical_provenance"
-                  "canonical child differs from the semantic route"
-            in
-              align_canonical_provenance_using order
-                canon old_term new_term child_provenance
-            end)
-          (ListPair.zip (originals, normalizeds), provenances)
-    in
-      if same original normalized then provenance
-      else
-        (case provenance of
-           ConjunctionProvenance (source, operands) =>
-             let
-               val n = List.length operands
-               val originals = split_right boolSyntax.dest_conj n original
-             in
-               if n > 1 andalso not (boolSyntax.is_conj normalized) then
-                 (* Canonicalization may erase neutral conjuncts.  Retain the
-                    one surviving occurrence only when every other child
-                    independently normalizes to truth. *)
-                 (case List.filter
-                     (fn (child, _) =>
-                        not (Term.aconv (normalized_term child) boolSyntax.T))
-                     (ListPair.zip (originals, operands)) of
-                    [(child, occurrence)] =>
-                      if same (normalized_term child) normalized then
-                        align_canonical_provenance_using order
-                          canon child normalized occurrence
-                      else UnavailableProvenance
-                        "canonical surviving conjunct differs from result"
-                  | _ => UnavailableProvenance
-                      "canonical conjunction lost its occurrence boundary")
-               else
-                 ConjunctionProvenance
-                   (source, aligned_children originals
-                     (split_right boolSyntax.dest_conj n normalized) operands)
-             end
-         | EqualityProvenance (left, right) =>
-             let
-               val (original_left, original_right) =
-                 boolSyntax.dest_eq original
-               val (normalized_left, normalized_right) =
-                 boolSyntax.dest_eq normalized
-               val children =
-                 (aligned_children [original_left, original_right]
-                    [normalized_left, normalized_right] [left, right]
-                  handle Feedback.HOL_ERR _ =>
-                    (* cpc_canon_conv may deterministically orient an
-                       equality.  Transport the endpoints through that same
-                       swap instead of attaching the old order to the new
-                       theorem. *)
-                    aligned_children [original_right, original_left]
-                      [normalized_left, normalized_right] [right, left])
-             in
-               case children of
-                 [left', right'] => EqualityProvenance (left', right')
-               | _ => raise ERR "canonical_provenance"
-                   "canonical equality children are malformed"
-             end
-         | ApplicationProvenance (head, operands) =>
-             if definitely_no_conjunction provenance andalso
-                not (term_contains_conjunction normalized)
-             then AtomicProvenance
-             else let
-               val (original_operator, originals) =
-                 boolSyntax.strip_comb original
-               val (normalized_operator, normalizeds) =
-                 boolSyntax.strip_comb normalized
-               val _ = same original_operator normalized_operator orelse
-                 raise ERR "canonical_provenance"
-                   "canonical application operator changed"
-             in
-               ApplicationProvenance
-                 (head, aligned_children originals normalizeds operands)
-             end
-         | BinderProvenance _ =>
-             if definitely_no_conjunction provenance andalso
-                not (term_contains_conjunction normalized)
-             then AtomicProvenance
-             else UnavailableProvenance
-               "canonical binder transformation lacks exact child alignment"
-         | BinderBlockProvenance (kind, count, body) =>
-             let
-               val strip =
-                 if kind = "forall" then boolSyntax.strip_forall
-                 else if kind = "exists" then boolSyntax.strip_exists
-                 else if kind = "lambda" then Term.strip_abs
-                 else raise ERR "canonical_provenance"
-                   "unknown binder-block constructor"
-               val _ = List.app
-                 (SmtReplayTermBridge.admit_native "canonical-provenance")
-                 [original,normalized]
-               val (old_binders, old_body) = strip original
-               val (new_binders, new_body) = strip normalized
-               val _ = List.length old_binders = count andalso
-                 List.length new_binders = count andalso
-                 ListPair.allEq (fn (old,new) => same old new)
-                   (old_binders,new_binders) andalso
-                 same (normalized_term old_body) new_body orelse
-                   raise ERR "canonical_provenance"
-                     "canonical binder body does not align"
-             in
-               BinderBlockProvenance (kind, count,
-                 align_canonical_provenance_using order
-                   canon old_body new_body body)
-             end
-         | AtomicProvenance =>
-             if term_contains_conjunction normalized then
-               UnavailableProvenance
-                 "canonical atomic occurrence introduced a conjunction"
-             else AtomicProvenance
-         | UnavailableProvenance reason => UnavailableProvenance reason
-         | AmbiguousProvenance reason => AmbiguousProvenance reason)
-    end
-    handle Feedback.HOL_ERR holerr => UnavailableProvenance
-      ("canonical occurrence alignment failed: " ^
-       Feedback.message_of holerr)
-
-  fun align_canonical_provenance canon =
-    align_canonical_provenance_using
-      (SmtSkeletonProve.new_semantic_order ()) canon
 
   (* Relate integer and real atoms before abstracting casts.  The three
      parametric embedding theorems cover equality and both order relations;
@@ -2560,11 +1321,6 @@ local
       realTheory.REAL_MUL_RZERO,
       realTheory.REAL_ADD_LID,
       realTheory.REAL_ADD_RID])
-
-  val ground_neutral_arithmetic_conv = Rewrite.PURE_REWRITE_CONV
-    [integerTheory.INT_MUL_RZERO,
-     integerTheory.INT_ADD_LID,
-     integerTheory.INT_ADD_RID]
 
   (* cvc5 alternates between these definitionally equal integer spellings
      inside congruence sources and equality endpoints.  Keep one recursive,
@@ -4346,8 +3102,6 @@ local
          | error as Feedback.HOL_ERR detail =>
              if SmtResource.is_limit detail then theorem
              else raise error
-
-  val replay_cong = replay_cong_with_retention retain_application_endpoints
 
   (* Whether [terms] unfold to far more application nodes than they have
      distinct ones (SmtPointerTable.shared_enough from 16).  The fallback
@@ -8916,282 +7670,157 @@ local
     prove_word_graph_tautology_using
       prove_word_graph_tautology_uncached feature target
 
-  (* A CPC nary_cong certificate supplies one premise for each immediate
-     argument of its source application.  Reconstruct that application spine
-     directly: descending through each argument is both unnecessary and can
-     repeatedly traverse a shared bit-vector/FP circuit.  The fallback below
-     retains the general occurrence-based reconstruction for non-flat input. *)
-  fun replay_flat_nary_cong source prems =
+  (* cvc5's [cong] and [nary_cong]: premise i rewrites operand i of the
+     source. *)
+  fun replay_positional_cong (source : located_term)
+      (premise_steps : replayed_step list) =
     let
-      fun expose premise =
-        if boolSyntax.is_eq (Thm.concl premise) then premise
-        else Drule.EQT_INTRO premise
-      fun orient argument premise =
-        let
-          val premise = expose premise
-          val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
-        in
-          if Portable.pointer_eq (argument, left) then premise
-          else if Portable.pointer_eq (argument, right) then Thm.SYM premise
-          else if shared_aconv argument left then
-            SmtSkeletonProve.anchor_left argument premise
-          else if shared_aconv argument right then
-            SmtSkeletonProve.anchor_left argument (Thm.SYM premise)
-          else raise ERR "nary_cong"
-            "premise does not rewrite an immediate source argument"
-        end
-      fun orient_all [] [] = []
-        | orient_all (argument :: arguments) (premise :: premises) =
-            orient argument premise :: orient_all arguments premises
-        | orient_all _ _ = raise ERR "nary_cong"
-            "certificate premise count differs from source application arity"
-      val (head, arguments) = boolSyntax.strip_comb source
-      val argument_equalities = orient_all arguments prems
-      val theorem = List.foldl
-        (fn (argument_equality, application_equality) =>
-          Thm.MK_COMB (application_equality, argument_equality))
-        (Thm.REFL head) argument_equalities
-    in
-      retain_application_endpoints
-        (SmtSkeletonProve.anchor_left source theorem)
-    end
-
-  exception OwnedApplicationDeclined
-  (* Optional exact operand cuts, including ordinary CONG. Do not let a
-     context search use an operand equality backwards at an enclosing node.
-     All topology and primitive Type admission precede theorem effects. *)
-  fun replay_owned_application_cong source prems =
-    let
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      fun peel 0 _ _ = raise OwnedApplicationDeclined
-        | peel remaining term contexts =
-            if Term.is_comb term then
-              let val (operator,operand) = Term.dest_comb term in
-                peel (remaining-1) operator ((term,operand)::contexts)
-              end
-            else (term,contexts)
-      val (head,contexts) = peel maximum source []
-      fun prepare [] [] = []
-        | prepare ((application,argument)::contexts) (premise::prems) =
-            let
-              val (left,right) = boolSyntax.dest_eq (Thm.concl premise)
-              val reversed = if Portable.pointer_eq (argument,left) then false
-                else if Portable.pointer_eq (argument,right) then true
-                else raise OwnedApplicationDeclined
-            in (application,argument,left,right,premise,reversed) ::
-              prepare contexts prems end
-        | prepare _ _ = raise OwnedApplicationDeclined
-      val plan = prepare contexts prems
-      val admission = SmtWordGraph.new_type_admission ()
-      fun admit term =
-        SmtWordGraph.admit_primitive_type admission (Term.type_of term)
-      val _ = admit head
-      val _ = List.app (fn (_,argument,left,right,_,_) =>
-        List.app admit [argument,left,right]) plan
-      fun lift ((application,_,_,_,premise,reversed),theorem) =
-        SmtSkeletonProve.anchor_left application
-          (retain_application_endpoints (Thm.MK_COMB
-            (theorem,if reversed then Thm.SYM premise else premise)))
-    in List.foldl lift (Thm.REFL head) plan end
-    handle Conv.UNCHANGED => raise OwnedApplicationDeclined
-         | error as Feedback.HOL_ERR detail =>
-             if SmtResource.is_limit detail then
-               raise OwnedApplicationDeclined
-             else raise error
-
-  (* HOL encodes an n-ary Boolean application as a binary right spine.
-     Cut that spine at the recorded operand count BEFORE searching for any
-     premise. An operand equality's other endpoint may itself equal a whole
-     context node; matching it there would rewrite the context backwards and
-     silently leave the real operand premises unused. Each cut is opaque. *)
-  fun replay_boolean_nary_cong source prems =
-    let
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      fun count _ [] = 0
-        | count 0 _ = raise ERR "nary_cong" "too many Boolean operands"
-        | count remaining (_::rest) = 1 + count (remaining-1) rest
-      val arity = count maximum prems
-      val _ = if arity >= 2 then ()
-        else raise ERR "nary_cong" "not an n-ary Boolean application"
-      val conjunction = boolSyntax.is_conj source
-      val _ = if conjunction orelse boolSyntax.is_disj source then ()
-        else raise ERR "nary_cong" "not a Boolean and/or application"
-      val dest = if conjunction then boolSyntax.dest_conj
-                 else boolSyntax.dest_disj
-      datatype plan = Operand of Thm.thm * bool
-        | Branch of Term.term * Term.term * plan * plan
-      fun operand term premise =
-        let val (left,right) = boolSyntax.dest_eq (Thm.concl premise) in
-          if Portable.pointer_eq (term,left) then Operand (premise,false)
-          else if Portable.pointer_eq (term,right) then Operand (premise,true)
-          else raise ERR "nary_cong" "Boolean operand cut is not exact"
-        end
-      fun prepare term [premise] = operand term premise
-        | prepare term (premise::rest) =
-            let
-              val (left,right) = dest term
-              val head = Term.rator (Term.rator term)
-            in Branch (term,head,operand left premise,prepare right rest)
-            end
-        | prepare _ [] = raise ERR "nary_cong" "missing Boolean operands"
-      (* All cuts must be exact BEFORE any proof effect. An unrecognized
-         cut is not a request to search/transport its opaque operand. *)
-      val plan = prepare source prems
-      fun prove (Operand (premise,false)) = premise
-        | prove (Operand (premise,true)) = Thm.SYM premise
-        | prove (Branch (term,head,left,right)) =
-            retain_application_endpoints (SmtSkeletonProve.anchor_left term
-              (Thm.MK_COMB (Thm.MK_COMB (Thm.REFL head,prove left),
-                            prove right)))
-    in prove plan end
-
-  fun replay_nary_cong source prems =
-    SmtResource.or_else
-      (fn () => replay_flat_nary_cong source prems)
-      (fn () =>
-        SmtResource.or_else
-          (fn () => replay_boolean_nary_cong source prems)
-          (fn () => replay_direct_nary_cong source prems))
-
-  and replay_direct_nary_cong source prems =
-    let
-      fun expose premise =
-        if boolSyntax.is_eq (Thm.concl premise) then premise
-        else Drule.EQT_INTRO premise
-      fun keyed premise =
-        let
-          val premise = expose premise
-          val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
-          (* Prefer a source-left occurrence globally, not a backwards
-             match in an earlier unrelated context. This pointer-only DAG
-             lookup is metadata; it neither opens binders nor proves equality. *)
-          val left_occurs = Option.isSome (find_first left source)
-        in (premise,left,right,left_occurs) end
-      val remaining = ref (List.map keyed prems)
-      fun exact_rewrite term =
-        let
-          fun search skipped candidates =
-            case candidates of
-              [] => NONE
-            | candidate :: rest =>
-                let
-                  val (premise,left,right,left_occurs) = candidate
-                  fun found theorem =
-                    (remaining := List.revAppend (skipped, rest);
-                     SOME theorem)
-                  fun word_type value =
-                    wordsSyntax.is_word_type (Term.type_of value)
-                  fun same_head first second =
-                    let
-                      val (first_head, _) = boolSyntax.strip_comb first
-                      val (second_head, _) = boolSyntax.strip_comb second
-                    in Term.same_const first_head second_head end
-                    handle Feedback.HOL_ERR _ => false
-                  fun semantic endpoint theorem =
-                    if word_type term andalso same_head term endpoint andalso
-                       SmtResource.dag_nodes_up_to 200002 term > 200001 then
-                      let
-                        val bridge = prove_word_graph_tautology
-                          "cpc-cong-word" (boolSyntax.mk_eq (term, endpoint))
-                      in SOME (Thm.TRANS bridge theorem) end
-                      handle Feedback.HOL_ERR _ => NONE
-                           | HolSatLib.SAT_cex _ => NONE
-                    else NONE
-                in
-                  if Portable.pointer_eq (term, left) then found premise
-                  else if not left_occurs andalso
-                          Portable.pointer_eq (term, right) then
-                    found (Thm.SYM premise)
-                  else if shared_aconv term left then
-                    found (SmtSkeletonProve.anchor_left term premise)
-                  else if not left_occurs andalso shared_aconv term right then
-                    found (SmtSkeletonProve.anchor_left term
-                      (Thm.SYM premise))
-                  else
-                    (case semantic left premise of
-                       SOME theorem => found theorem
-                     | NONE =>
-                         (case (if left_occurs then NONE
-                                else semantic right (Thm.SYM premise)) of
-                            SOME theorem => found theorem
-                          | NONE => search (candidate :: skipped) rest))
-                end
-        in search [] (!remaining) end
-      val memo_bucket_count = 4093
-      val memo = Array.array
-        (memo_bucket_count, [] : (Term.term * Thm.thm) list)
-      fun memo_name_hash name =
-        let
-          fun loop index hash =
-            if index = String.size name then hash
-            else loop (index + 1)
-              ((hash * 33 + Char.ord (String.sub (name, index))) mod
-               memo_bucket_count)
-        in loop 0 5381 end
-      fun memo_hash term =
-        if Term.is_var term then memo_name_hash (#1 (Term.dest_var term))
-        else if Term.is_const term then
-          memo_name_hash (#Name (Term.dest_thy_const term))
-        else if Term.is_abs term then 17
-        else
-          let val (operator, _) = Term.dest_comb term in
-            (23 + (if Term.is_const operator then
-                     memo_name_hash (#Name (Term.dest_thy_const operator))
-                   else 29)) mod memo_bucket_count
+      val {term, provenance} = source
+      val prems = List.map step_theorem premise_steps
+      val endpoints =
+        List.map (boolSyntax.dest_eq o Thm.concl) prems
+      val rights = List.map (fn step =>
+        case step_provenance step of
+          EqualityProvenance (_, right) => right
+        | _ => UnavailableProvenance
+            "congruence premise lacks equality provenance") premise_steps
+      fun rewrites operands =
+        List.length operands = List.length prems andalso
+        ListPair.all (fn (operand, (left, _)) => Term.aconv operand left)
+          (operands, endpoints)
+      fun anchored (operand, premise) =
+        if Portable.pointer_eq (operand, boolSyntax.lhs (Thm.concl premise))
+        then premise
+        else SmtSkeletonProve.anchor_left operand premise
+      fun finish theorem right =
+        exact_result (EqualityProvenance (provenance, right))
+          (retain_application_endpoints
+             (SmtSkeletonProve.anchor_left term theorem))
+      fun operandwise () =
+        if boolSyntax.is_conj term orelse boolSyntax.is_disj term then
+          let
+            val operands = connective_operands source
+            val _ = rewrites operands orelse raise ERR "cong"
+              "premises do not rewrite the operands"
+            val connective = Term.rator (Term.rator term)
+            fun combine [premise] = premise
+              | combine (premise :: rest) = Thm.MK_COMB
+                  (Thm.MK_COMB (Thm.REFL connective, premise), combine rest)
+              | combine [] = raise ERR "cong" "expected premises"
+            val theorem =
+              combine (ListPair.map anchored (operands, prems))
+          in
+            finish theorem
+              (if boolSyntax.is_conj term then
+                 ConjunctionProvenance (CongruenceConjunction, rights)
+               else ApplicationProvenance ("or", rights))
           end
-          handle Feedback.HOL_ERR _ => 31
-      fun memo_peek term =
-        List.find (fn (saved, _) => Portable.pointer_eq (saved, term))
-          (Array.sub (memo, memo_hash term))
-      fun memo_insert term theorem =
-        let val index = memo_hash term in
-          Array.update
-            (memo, index, (term, theorem) :: Array.sub (memo, index))
-        end
-      fun anchor term theorem =
+        else
+          let
+            val (head, operands) = boolSyntax.strip_comb term
+            val _ = rewrites operands orelse raise ERR "cong"
+              "premises do not rewrite the operands"
+            val theorem = List.foldl (fn (argument, function) =>
+                Thm.MK_COMB (function, argument))
+              (Thm.REFL head) (ListPair.map anchored (operands, prems))
+          in
+            finish theorem
+              (case (provenance, rights) of
+                 (EqualityProvenance _, [left, right]) =>
+                   EqualityProvenance (left, right)
+               | (ApplicationProvenance (name, children), _) =>
+                   if List.length children = List.length rights then
+                     ApplicationProvenance (name, rights)
+                   else UnavailableProvenance
+                     "congruence source syntax differs in arity"
+               | _ => UnavailableProvenance
+                   "congruence source lacks application syntax")
+          end
+      (* A quantifier or abstraction has one premise, for the body below
+         its whole binder block. *)
+      fun under_binders () =
         let
-          val theorem = if Portable.pointer_eq
-              (boolSyntax.lhs (Thm.concl theorem),term) then theorem
-            else SmtSkeletonProve.anchor_left term theorem
+          val (premise, (body, _), right) =
+            case (prems, endpoints, rights) of
+              ([premise], [endpoint], [right]) => (premise, endpoint, right)
+            | _ => raise ERR "cong" "binder congruence expects one premise"
+          fun dest current =
+            if boolSyntax.is_forall current then
+              (Drule.FORALL_EQ, boolSyntax.dest_forall current)
+            else if boolSyntax.is_exists current then
+              (Drule.EXISTS_EQ, boolSyntax.dest_exists current)
+            else (Thm.ABS, Term.dest_abs current)
+          fun lift current =
+            let
+              val (bind, (variable, rest)) = dest current
+              val (theorem, size) =
+                if Term.aconv rest body then (anchored (rest, premise), 1)
+                else Lib.apsnd (fn size => size + 1) (lift rest)
+            in (bind variable theorem, size) end
+          val (theorem, size) = lift term
         in
-          if Portable.pointer_eq
-              (boolSyntax.rhs (Thm.concl theorem),term) then theorem
-          else retain_application_endpoints theorem
+          finish theorem
+            (case provenance of
+               BinderBlockProvenance (head, _, _) =>
+                 BinderBlockProvenance (head, size, right)
+             | BinderProvenance (head, _) => BinderProvenance (head, right)
+             | _ => UnavailableProvenance
+                 "congruence source lacks binder syntax")
         end
-      fun rewrite term =
-        case exact_rewrite term of
-          SOME theorem => anchor term theorem
-        | NONE =>
-            (case memo_peek term of
-               SOME (_, theorem) => theorem
-             | NONE =>
-                 let
-                   val rebuilt =
-                     if Term.is_abs term then
-                       let val (variable, body) = Term.dest_abs term
-                       in Thm.ABS variable (rewrite body) end
-                     else if Term.is_comb term then
-                       let val (operator, operand) = Term.dest_comb term
-                       in Thm.MK_COMB (rewrite operator, rewrite operand) end
-                     else Thm.REFL term
-                   val theorem = anchor term rebuilt
-                   val _ = memo_insert term theorem
-                 in theorem end)
-      val rewritten = rewrite source
-      val (left, right) = boolSyntax.dest_eq (Thm.concl rewritten)
-      val theorem =
-        if not (shared_aconv left right) then rewritten
-        else if not (List.null (!remaining)) andalso
-                wordsSyntax.is_word_type (Term.type_of source) then
-          SmtResource.with_bitblast_step_time
-            "cpc-cong-word-normalize"
-            (simpLib.SIMP_CONV simpLib.empty_ss
-              [wordsTheory.word_compare_def]) source
-        else rewritten
-      val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-      val _ = not (shared_aconv left right) orelse
-        raise ERR "nary_cong" "DAG congruence made no progress"
-    in theorem end
+      (* The parser translated the operator to a compound term, which may
+         hold the operands in another order: in one traversal from the left,
+         each occurrence of a premise's left side takes the first such
+         premise still unused.  A reflexive premise replaces nothing, so it
+         need not occur. *)
+      fun occurrences () =
+        let
+          val pending = ref prems
+          fun take current =
+            let
+              fun search _ [] = NONE
+                | search skipped (premise :: rest) =
+                    if Term.aconv current
+                         (boolSyntax.lhs (Thm.concl premise)) then
+                      (pending := List.revAppend (skipped, rest);
+                       SOME (anchored (current, premise)))
+                    else search (premise :: skipped) rest
+            in
+              search [] (!pending)
+            end
+          fun walk current =
+            if List.null (!pending) then NONE
+            else case take current of
+              SOME theorem => SOME theorem
+            | NONE =>
+                if Term.is_comb current then
+                  let
+                    val (operator, operand) = Term.dest_comb current
+                    val operator_step = walk operator
+                    val operand_step = walk operand
+                  in
+                    case (operator_step, operand_step) of
+                      (NONE, NONE) => NONE
+                    | _ => SOME (Thm.MK_COMB
+                        (Option.getOpt (operator_step, Thm.REFL operator),
+                         Option.getOpt (operand_step, Thm.REFL operand)))
+                  end
+                else if Term.is_abs current then
+                  let val (variable, body) = Term.dest_abs current
+                  in Option.map (Thm.ABS variable) (walk body) end
+                else NONE
+          val theorem = walk term
+          val _ = List.all is_reflexive_equality (!pending) orelse
+            raise ERR "cong" "a premise's left side does not occur in the source"
+        in
+          finish (Option.getOpt (theorem, Thm.REFL term))
+            (UnavailableProvenance
+               "congruence replaced occurrences in a compound term")
+        end
+    in
+      operandwise ()
+      handle Feedback.HOL_ERR _ =>
+        (under_binders () handle Feedback.HOL_ERR _ => occurrences ())
+    end
 
   fun replay_shared_trans_result premise_steps =
     let
@@ -22286,409 +20915,6 @@ local
           handle Feedback.HOL_ERR _ =>
             replay_normalized_reordering strong_canon prems target
         end
-      fun canonical_cong () =
-        restore_canonical_conclusion "cong" conclusion
-          (replay_cong (canonical_conclusion conclusion)
-            (List.map canonical_term args) (canonical_premises prems))
-      fun canonical_cong_result_with canon description =
-        case conclusion of
-          SOME _ => unavailable_result
-            ("declared " ^ description ^
-             " congruence uses its exact conclusion")
-            (canonical_cong ())
-        | NONE =>
-            let
-              (* Premises correspond to immediate children in source order.
-                 Canonicalizing the parent may swap an equality's children. *)
-              fun source_canon term =
-                let val (operator, operands) = boolSyntax.strip_comb term in
-                  if List.length operands <> List.length prems then canon term
-                  else List.foldl
-                    (fn (operand, theorem) =>
-                      Thm.MK_COMB (theorem, canon operand))
-                    (Thm.REFL operator) operands
-                end
-              val normalized_prems =
-                List.map (Conv.CONV_RULE canon) prems
-              fun normalized_step
-                  ((premise_step : replayed_step), normalized_theorem) =
-                let
-                  val original_theorem = step_theorem premise_step
-                  val normalized_provenance =
-                    align_canonical_provenance
-                      canon (Thm.concl original_theorem)
-                      (Thm.concl normalized_theorem)
-                      (step_provenance premise_step)
-                in
-                  replayed_step (#rule_name premise_step)
-                    (exact_result normalized_provenance normalized_theorem)
-                end
-              val normalized_steps = ListPair.mapEq normalized_step
-                (premise_steps, normalized_prems)
-              (* Every exact route rewrites a nontrivial equality premise
-                 through its equality endpoints, and alignment never
-                 recovers endpoints a premise lacks.  Fail before the
-                 source canonicalization and alignment, which can cost
-                 seconds on binder-heavy sources. *)
-              fun require_endpoints (step : replayed_step) =
-                case (step_provenance step,
-                      Lib.total boolSyntax.dest_eq
-                        (Thm.concl (step_theorem step))) of
-                  (EqualityProvenance _, _) => ()
-                | (_, SOME (left, right)) =>
-                    if Term.aconv left right orelse
-                       Term.aconv left boolSyntax.T orelse
-                       Term.aconv right boolSyntax.T then ()
-                    else raise ERR "cong_provenance"
-                      (description ^
-                       " congruence premise lacks equality endpoints")
-                | _ => ()
-              val _ = List.app require_endpoints normalized_steps
-              val source_normalizations = List.map source_canon args
-            in
-              case (located_args, source_normalizations) of
-                ([source], [source_normalization]) =>
-                  let
-                    val normalized_source =
-                      boolSyntax.rhs (Thm.concl source_normalization)
-                    val normalized_located = {
-                      term = normalized_source,
-                      provenance = align_canonical_provenance
-                        canon (#term source) normalized_source
-                        (#provenance source)
-                    }
-                    val exact = replay_exact_cong_result NONE
-                      normalized_located normalized_steps
-                    val theorem = Thm.TRANS source_normalization
-                      (result_theorem exact)
-                    val rewritten_provenance =
-                      case #provenance (result_located exact) of
-                        EqualityProvenance (_, right) => right
-                      | other => other
-                  in
-                    exact_result
-                      (EqualityProvenance
-                        (#provenance source, rewritten_provenance))
-                      theorem
-                  end
-              | _ => raise ERR "cong_provenance"
-                  (description ^
-                   " congruence lacks one exact source occurrence")
-            end
-      (* A congruence under a binder block with one body equation is the
-         kernel's binder lift of that equation, with the source's
-         occurrence structure around the premise's right-hand side.  A
-         canonicalizing fallback may instead return the body's normal
-         form, which later steps do not mention.  A negation over the
-         block lifts the same way. *)
-      fun binder_cong_result () =
-        case (conclusion, located_args, premise_steps) of
-          (NONE, [source], [premise_step]) =>
-            let
-              val premise = step_theorem premise_step
-              val body = boolSyntax.lhs (Thm.concl premise)
-              val right_provenance =
-                case step_provenance premise_step of
-                  EqualityProvenance (_, right) => right
-                | _ => UnavailableProvenance
-                    "binder congruence premise lacks equality provenance"
-              fun dest_binder term =
-                if boolSyntax.is_forall term then
-                  (Drule.FORALL_EQ, boolSyntax.dest_forall term)
-                else if boolSyntax.is_exists term then
-                  (Drule.EXISTS_EQ, boolSyntax.dest_exists term)
-                else raise ERR "cong" "no binder block over the premise"
-              (* Lift through [count] binders of [term]; [inner] lifts the
-                 body left after them. *)
-              fun under count term inner =
-                if count = 0 then inner term
-                else
-                  let
-                    val (bound, (variable, rest)) = dest_binder term
-                    val (theorem, provenance) = under (count - 1) rest inner
-                  in (bound variable theorem, provenance) end
-              fun lift term provenance =
-                if Term.aconv term body then (premise, right_provenance)
-                else
-                  case provenance of
-                    ApplicationProvenance ("not", [inner]) =>
-                      let
-                        val (theorem, inner') =
-                          lift (boolSyntax.dest_neg term) inner
-                      in
-                        (Thm.AP_TERM boolSyntax.negation theorem,
-                         ApplicationProvenance ("not", [inner']))
-                      end
-                  | BinderProvenance (head, inner) =>
-                      Lib.apsnd (fn inner' => BinderProvenance (head, inner'))
-                        (under 1 term (fn rest => lift rest inner))
-                  | BinderBlockProvenance (head, size, inner) =>
-                      Lib.apsnd (fn inner' =>
-                          BinderBlockProvenance (head, size, inner'))
-                        (under size term (fn rest => lift rest inner))
-                  | _ =>
-                      Lib.apsnd (fn _ => UnavailableProvenance
-                          "binder congruence source lacks binder provenance")
-                        (under 1 term (fn rest => lift rest provenance))
-              fun is_block term =
-                boolSyntax.is_forall term orelse boolSyntax.is_exists term
-              val _ = is_block (#term source) orelse
-                (boolSyntax.is_neg (#term source) andalso
-                 is_block (boolSyntax.dest_neg (#term source))) orelse
-                raise ERR "cong" "source is not a binder block"
-              val (theorem, right) = lift (#term source) (#provenance source)
-            in
-              exact_result (EqualityProvenance (#provenance source, right))
-                theorem
-            end
-        | _ => raise ERR "cong" "not a unary binder congruence"
-      (* The lift is a few kernel steps; the canonicalizing fallbacks
-         can take seconds on a large quantified source, so they run only
-         when there is no lift. *)
-      fun binder_checked_cong_result fallback =
-        case Lib.total binder_cong_result () of
-          SOME lifted => lifted
-        | NONE => fallback ()
-      fun canonical_cong_result () =
-        canonical_cong_result_with SmtReplayCanon.cpc_canon_conv
-          "canonical"
-      fun strong_canonical_cong_result () =
-        canonical_cong_result_with strong_canon
-          "strong canonical"
-      fun integer_spelling_cong_result () =
-        canonical_cong_result_with cpc_integer_normal_form_conv
-          "integer spelling canonical"
-      fun reducing_cong () =
-        let
-          val source = expect_one_arg "cong" args
-          val polynomial_normalization = Conv.QCONV
-            SmtReplayCanon.arith_poly_norm_conversion source
-          val polynomial_source =
-            boolSyntax.rhs (Thm.concl polynomial_normalization)
-          val ground_normalization =
-            Conv.QCONV ground_neutral_arithmetic_conv polynomial_source
-          val normalization =
-            Thm.TRANS polynomial_normalization ground_normalization
-          val normalized_source =
-            boolSyntax.rhs (Thm.concl normalization)
-          (* Once [normalization] is exactly the declared conclusion, an
-             unused premise is logically irrelevant, but still contributes
-             its hypotheses. *)
-          fun retained () = retain_all normalization prems
-          val theorem =
-            (Thm.TRANS normalization
-              (replay_cong NONE [normalized_source] prems)
-             handle Feedback.HOL_ERR _ => retained ())
-        in
-          require_declared "cong" theorem
-          handle Feedback.HOL_ERR _ =>
-            restore_canonical_conclusion "cong" conclusion
-              (SmtReplayCanon.cpc_canon_rule theorem)
-        end
-      fun reducing_cong_result () =
-        let
-          val source =
-            case located_args of
-              [located] => located
-            | _ => raise ERR "cong_provenance"
-                "reducing congruence lacks one exact source occurrence"
-          val polynomial_conv = Conv.QCONV
-            SmtReplayCanon.arith_poly_norm_conversion
-          val polynomial_normalization = polynomial_conv (#term source)
-          val polynomial_source = boolSyntax.rhs
-            (Thm.concl polynomial_normalization)
-          val polynomial_provenance = align_canonical_provenance
-            polynomial_conv (#term source) polynomial_source
-            (#provenance source)
-          val ground_conv = Conv.QCONV ground_neutral_arithmetic_conv
-          val ground_normalization = ground_conv polynomial_source
-          val normalization = Thm.TRANS polynomial_normalization
-            ground_normalization
-          val normalized_source = boolSyntax.rhs (Thm.concl normalization)
-          val normalized_provenance = align_canonical_provenance
-            ground_conv polynomial_source normalized_source
-            polynomial_provenance
-          val normalized_located = {
-            term = normalized_source,
-            provenance = normalized_provenance
-          }
-          fun normalize_step (premise_step : replayed_step) =
-            let
-              val original_theorem = step_theorem premise_step
-              val polynomial_theorem =
-                Conv.CONV_RULE polynomial_conv original_theorem
-              val polynomial_premise_provenance =
-                align_canonical_provenance polynomial_conv
-                  (Thm.concl original_theorem)
-                  (Thm.concl polynomial_theorem)
-                  (step_provenance premise_step)
-              val normalized_theorem =
-                Conv.CONV_RULE ground_conv polynomial_theorem
-              val normalized_premise_provenance =
-                align_canonical_provenance ground_conv
-                  (Thm.concl polynomial_theorem)
-                  (Thm.concl normalized_theorem)
-                  polynomial_premise_provenance
-            in
-              replayed_step (#rule_name premise_step)
-                (exact_result normalized_premise_provenance normalized_theorem)
-            end
-            handle Feedback.HOL_ERR holerr =>
-              raise ERR "cong_provenance"
-                ("reducing congruence could not normalize premise " ^
-                 Library.term_to_string
-                   (Thm.concl (step_theorem premise_step)) ^ "; " ^
-                 Feedback.message_of holerr)
-          val normalized_steps = List.map normalize_step premise_steps
-        in
-          let
-            val exact = replay_exact_cong_result NONE normalized_located
-              normalized_steps
-              handle Feedback.HOL_ERR holerr =>
-                raise ERR "cong_provenance"
-                  ("reducing congruence exact rewrite failed: " ^
-                   Feedback.message_of holerr ^ "; source=" ^
-                   Library.term_to_string normalized_source ^
-                   "; premises=" ^ String.concatWith "; "
-                     (List.map (fn premise =>
-                       Library.term_to_string
-                         (Thm.concl (step_theorem premise)) ^
-                       " [" ^ provenance_shape
-                         (step_provenance premise) ^ "]")
-                       normalized_steps))
-            val theorem = Thm.TRANS normalization (result_theorem exact)
-            val result = result_located exact
-          in
-            exact_result
-              (EqualityProvenance
-                (#provenance source,
-                 (case #provenance result of
-                    EqualityProvenance (_, right) => right
-                  | other => other)))
-              theorem
-          end
-        end
-      (* Exact CPC occurrence provenance is needed while a rewrite could
-         otherwise guess an erased conjunction boundary.  Once every
-         premise is an ordinary HOL equality, however, the kernel can lift
-         that equality through the elaborated source term directly.  This
-         final route is useful when an atomic Boolean consumer (for example
-         [smt_in_re]) is replaced by a conjunction: it consumes each premise
-         once, in CPC order, without treating RegLan language equivalence as
-         HOL equality. *)
-      fun ordinary_cong_result () =
-        let
-          val source = expect_one_arg "cong" args
-          val _ = List.all (boolSyntax.is_eq o Thm.concl) prems orelse
-            raise ERR "cong"
-              "ordinary congruence fallback requires equality premises"
-          fun replay source =
-            let
-              val theorem = replay_cong NONE [source] prems
-              fun endpoint_provenance () =
-                case (located_args, premise_steps) of
-                  ([located_source], [premise_step]) =>
-                    let
-                      val (theorem_left, theorem_right) =
-                        boolSyntax.dest_eq (Thm.concl theorem)
-                      val _ = Term.aconv theorem_left (#term located_source)
-                        orelse raise ERR "cong_provenance"
-                          "ordinary congruence source endpoint changed"
-                      val (premise_left, premise_right) = boolSyntax.dest_eq
-                        (Thm.concl (step_theorem premise_step))
-                      val (left_provenance, right_provenance) =
-                        case step_provenance premise_step of
-                          EqualityProvenance endpoints => endpoints
-                        | provenance =>
-                            (UnavailableProvenance
-                               ("congruence left endpoint inherited from " ^
-                                provenance_shape provenance),
-                             UnavailableProvenance
-                               ("congruence right endpoint inherited from " ^
-                                provenance_shape provenance))
-                      fun strip_binder destination term 0 = term
-                        | strip_binder destination term count =
-                            let
-                              val (_, body) =
-                                if destination = "forall" then
-                                  boolSyntax.dest_forall term
-                                else boolSyntax.dest_exists term
-                            in strip_binder destination body (count - 1) end
-                      fun rewrite_provenance source destination provenance =
-                        if Term.aconv source premise_left andalso
-                           Term.aconv destination premise_right then
-                          right_provenance
-                        else if Term.aconv source premise_right andalso
-                                Term.aconv destination premise_left then
-                          left_provenance
-                        else if Term.aconv source destination then provenance
-                        else
-                          case provenance of
-                            ApplicationProvenance (head, children) =>
-                              let
-                                val (source_head, source_arguments) =
-                                  boolSyntax.strip_comb source
-                                val (destination_head,
-                                     destination_arguments) =
-                                  boolSyntax.strip_comb destination
-                                val _ = Term.aconv source_head destination_head
-                                  orelse raise ERR "cong_provenance"
-                                    "ordinary congruence changed an operator"
-                                val _ =
-                                  List.length source_arguments =
-                                  List.length destination_arguments andalso
-                                  List.length source_arguments =
-                                  List.length children orelse
-                                  raise ERR "cong_provenance"
-                                    "ordinary congruence changed operator arity"
-                              in
-                                ApplicationProvenance
-                                  (head, ListPair.mapEq
-                                    (fn ((source_argument,
-                                          destination_argument), child) =>
-                                      rewrite_provenance source_argument
-                                        destination_argument child)
-                                    (ListPair.zip
-                                      (source_arguments,
-                                       destination_arguments), children))
-                              end
-                          | BinderBlockProvenance (head, size, body) =>
-                              BinderBlockProvenance
-                                (head, size,
-                                 rewrite_provenance
-                                   (strip_binder head source size)
-                                   (strip_binder head destination size) body)
-                          | BinderProvenance (head, body) =>
-                              let
-                                val source_body =
-                                  strip_binder head source 1
-                                val destination_body =
-                                  strip_binder head destination 1
-                              in
-                                BinderProvenance
-                                  (head, rewrite_provenance source_body
-                                    destination_body body)
-                              end
-                          | _ => raise ERR "cong_provenance"
-                              "ordinary congruence source shell is not exact"
-                      val result_provenance = rewrite_provenance
-                        (#term located_source) theorem_right
-                        (#provenance located_source)
-                    in
-                      EqualityProvenance
-                        (#provenance located_source, result_provenance)
-                    end
-                | _ => raise ERR "cong_provenance"
-                    "ordinary congruence is not unary"
-            in
-              exact_result (endpoint_provenance ()) theorem
-              handle Feedback.HOL_ERR holerr => unavailable_result
-                ("ordinary CPC congruence lifted by kernel equality: " ^
-                 Feedback.message_of holerr) theorem
-            end
-        in
-          replay source
-        end
       (* This rule-specific result validates every SKOLEMIZE premise,
          source boundary, and declared conclusion before a generic theorem
          with the same conclusion can be reused.  On a cache miss dispatch
@@ -22877,144 +21103,9 @@ local
                                 source prems)
                        end)
                 else
-               ((case (conclusion, located_args) of
-                   (NONE, [source]) =>
-                    let
-                      fun exact_small_term term =
-                        SmtResource.dag_nodes_up_to
-                          (max_exact_provenance_dag_nodes + 1) term <=
-                            max_exact_provenance_dag_nodes andalso
-                        Option.isSome (SmtReplayImport.bounded_raw_size
-                          (16 * max_exact_provenance_dag_nodes)
-                          term)
-                      val exact_small = exact_small_term (#term source)
-                      val owned_application =
-                        if #name rule <> "cong" orelse
-                           has_binder_shell (#provenance source) then NONE
-                        else
-                          (SOME (let
-                            (* Keep the checked operand-cut theorem and its
-                               canonical endpoints. Exact conjunction cuts
-                               are metadata, not a reason to rebuild that
-                               theorem through a native beta context. *)
-                            val theorem = replay_owned_application_cong
-                              (#term source) prems
-                            val raw = raw_unavailable_result
-                              "congruence checked at exact operand cuts"
-                              theorem
-                            (* Keep a source binder block too: SKOLEMIZE
-                               consumes it after eq_resolve and
-                               not_implies_elim2 even when no conjunction
-                               occurs. *)
-                            val keep = exact_small andalso
-                              List.all (exact_small_term o Thm.concl) prems
-                              andalso (contains_binder_block
-                                (#provenance source) orelse
-                              not (definitely_no_conjunction
-                                (#provenance source) andalso List.all
-                                  (definitely_no_conjunction o
-                                    step_provenance) premise_steps))
-                            fun retained () =
-                              SmtResource.or_else
-                                (fn () =>
-                                  let
-                                    val exact = replay_exact_cong_result NONE
-                                      source premise_steps
-                                  in
-                                    if shared_aconv (Thm.concl theorem)
-                                        (Thm.concl (#thm exact)) then
-                                      exact_result
-                                        (#provenance (#located exact)) theorem
-                                    else raw
-                                  end)
-                                (fn () => raw)
-                          in if keep then retained () else raw end)
-                           handle OwnedApplicationDeclined => NONE
-                                | Feedback.HOL_ERR _ => NONE)
-                    in
-                       case owned_application of SOME result => result
-                       | NONE =>
-                       if #name rule = "nary_cong" then
-                         (* NARY_CONG is an operandwise rule.  Rebuild its
-                            source application with checked kernel congruence
-                            at the immediate argument spine; non-flat inputs
-                            use the general DAG reconstruction. *)
-                         raw_unavailable_result
-                           "n-Cong n-ary congruence checked operandwise"
-                           (replay_nary_cong (#term source) prems)
-                       else if not exact_small andalso
-                               not (has_binder_shell (#provenance source)) then
-                         raw_unavailable_result
-                           "congruence checked operandwise"
-                           (replay_nary_cong (#term source) prems)
-                       else
-                         (SmtResource.or_else
-                            (fn () =>
-                              replay_exact_cong_result NONE source
-                                premise_steps)
-                            (fn () =>
-                              if #name rule = "nary_cong" then
-                                raw_unavailable_result
-                                  "n-Cong n-ary congruence checked directly"
-                                  (replay_direct_nary_cong
-                                     (#term source) prems)
-                              else if #name rule = "cong" andalso
-                                      not (has_binder_shell
-                                        (#provenance source)) then
-                                raw_unavailable_result
-                                  "congruence exact provenance unavailable"
-                                  (replay_nary_cong (#term source) prems)
-                              else raise ERR "cong"
-                                "exact congruence reconstruction failed"))
-                     end
-                | _ => unavailable_result
-                     "declared congruence uses its exact conclusion"
-                     (require_declared "cong"
-                       (replay_cong conclusion args prems)))
-                handle Feedback.HOL_ERR direct_error =>
-                  (binder_checked_cong_result (fn () =>
-                   canonical_cong_result ()
-                   handle Feedback.HOL_ERR canonical_error =>
-                     (integer_spelling_cong_result ()
-                      handle Feedback.HOL_ERR spelling_error =>
-                        (strong_canonical_cong_result ()
-                         handle Feedback.HOL_ERR strong_error =>
-                           (case conclusion of
-                              NONE =>
-                                (reducing_cong_result ()
-                                 handle Feedback.HOL_ERR reducing_error =>
-                                   (ordinary_cong_result ()
-                                    handle Feedback.HOL_ERR ordinary_error =>
-                                      raise ERR "cong_provenance"
-                                        ("direct: " ^
-                                         Feedback.message_of
-                                           direct_error ^
-                                         "; canonical: " ^
-                                         Feedback.message_of
-                                           canonical_error ^
-                                         "; integer spelling: " ^
-                                         Feedback.message_of
-                                           spelling_error ^
-                                         "; strong: " ^
-                                         Feedback.message_of
-                                           strong_error ^
-                                         "; reducing: " ^
-                                         Feedback.message_of
-                                           reducing_error ^
-                                         "; ordinary: " ^
-                                         Feedback.message_of
-                                           ordinary_error)))
-                            | SOME _ => unavailable_result
-                                ("congruence exact occurrence unavailable; " ^
-                                 "direct: " ^
-                                 Feedback.message_of direct_error ^
-                                 "; canonical: " ^
-                                 Feedback.message_of canonical_error ^
-                                 "; integer spelling: " ^
-                                 Feedback.message_of spelling_error ^
-                                 "; strong: " ^
-                                 Feedback.message_of strong_error)
-                                (reducing_cong ()))))))))
+                  case located_args of
+                    [source] => replay_positional_cong source premise_steps
+                  | _ => raise ERR "cong" "expected exactly one CPC :args term")
            | HHoCong => opaque ( replay_ho_cong prems)
            | HBetaReduce => opaque ( replay_beta_reduce args)
            | HLambdaElim => opaque ( replay_lambda_elim args)
@@ -24217,7 +22308,6 @@ local
              SmtSkeletonProve.new_sat_context ()));
      word_graph_tautology_cache () := new_word_graph_tautology_cache limit;
      SmtWordGraph.clear_shared_schemas ())
-
 
 in
 
