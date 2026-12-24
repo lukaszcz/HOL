@@ -2591,20 +2591,22 @@ type 'a invocation_simpset =
       claset : claset, simpset : 'a, context : Context.t} ->
      claset * 'a}
 
-(* A theorem's hypotheses fix their free variables, as a fact proved from
-   a context assumption fixes them in Isabelle's proof context.  A
-   parameter a tactic makes of a bound variable is fresh with respect to
-   them, so a fact about a fixed [x] says nothing about a bound one. *)
-val fixed_variables : term list Context.Data.slot =
+(* A theorem's hypotheses are what Isabelle's proof context assumes for a
+   fact proved from them: a step through the theorem keeps such a
+   hypothesis, and the hypothesis fixes its free variables.  A parameter a
+   tactic makes of a bound variable is fresh with respect to them, so a
+   fact about a fixed [x] says nothing about a bound one. *)
+val assumed_hypotheses : term list Context.Data.slot =
   Context.Data.new
-    {name = "clasetLib.fixed_variables", empty = [],
-     pp = fn _ => "<variables fixed by the given theorems' hypotheses>"}
+    {name = "clasetLib.assumed_hypotheses", empty = [],
+     pp = fn _ => "<the given theorems' hypotheses>"}
 
-fun fixing theorems ctxt =
-  case free_varsl (List.concat (map Thm.hyp theorems)) of
+fun assuming theorems ctxt =
+  case List.concat (map Thm.hyp theorems) of
       [] => ctxt
-    | fixed =>
-        Context.Data.update fixed_variables (Lib.op_union aconv fixed) ctxt
+    | hypotheses =>
+        Context.Data.update assumed_hypotheses
+          (Lib.op_union aconv hypotheses) ctxt
 
 (* The environment is scoped to the tactic application, where the goal and
    its fixed parameters are known.  Views are demanded by the consumer. *)
@@ -2639,7 +2641,7 @@ fun with_invocation_fact_env_raw create_environment
         val environment = create_environment goal facts
       in
         body invocation_cs invocation_ss simp_controls environment goal
-          (fixing theorems ctxt)
+          (assuming theorems ctxt)
       end))
 
 (* The invocation whose second reading assumes the implications.  A

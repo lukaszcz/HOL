@@ -5337,3 +5337,21 @@ val _ =
            ([], ``abs_mem_p a ==>
                   ?S. (a:num) IN S /\ !y. y IN S ==> abs_mem_r y``)
        end)
+
+(* A rule keeps a hypothesis the goal does not assume, as a fact keeps
+   its hyps in Isabelle2025-2's proof context: the proof keeps it too. *)
+val _ =
+  check
+    ("AESOP_TAC applies a rule whose hypothesis the goal does not assume",
+     fn () =>
+       let
+         val hypothesis = ``!y:'a. hyp_rule_p y ==> hyp_rule_q y``
+         val goal = ``hyp_rule_p (a:'a) ==> hyp_rule_q a``
+         val (residues, validation) =
+           aesopLib.AESOP_TAC [clasetLib.Intro (ASSUME hypothesis)]
+             ([], goal) (Context.snapshot ())
+         val theorem = validation []
+       in
+         List.null residues andalso aconv (concl theorem) goal andalso
+         ListPair.allEq (Lib.uncurry aconv) (hyp theorem, [hypothesis])
+       end)

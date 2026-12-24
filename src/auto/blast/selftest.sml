@@ -5578,6 +5578,16 @@ val _ =
            ([], conclusion)
        end)
 
+(* [body] with the ambient claset extended by [rules], the last tried
+   first. *)
+fun with_intros rules body =
+  clasetLib.with_claset (add_intros rules (clasetLib.the_claset ())) body ()
+
+(* A claset rule whose hypothesis [r] neither the goal nor a theorem the
+   invocation was given assumes: no proof through it is reconstructed. *)
+fun unreconstructible r =
+  ("bad-left", Drule.ADD_ASSUM r boolTheory.OR_INTRO_THM1)
+
 val _ =
   test
     ("tryIt records full search and skips reconstruction",
@@ -5586,18 +5596,19 @@ val _ =
          val p = mk_var ("debug_p", bool)
          val q = mk_var ("debug_q", bool)
          val r = mk_var ("debug_r", bool)
-         val bad = Drule.ADD_ASSUM r boolTheory.OR_INTRO_THM1
          val goal = ([p], mk_disj (p, q))
-         val rules =
-           [clasetLib.Del "clasetSeed$DISJ_CINTRO_THM",
-            clasetLib.Intro bad]
-         val debug = tableauLib.tryIt 1 rules goal
+         val rules = [clasetLib.Del "clasetSeed$DISJ_CINTRO_THM"]
        in
-         not (null (#fullTrace debug)) andalso
-         (case #result debug of
-              SOME proof => not (null (#script proof))
-            | NONE => false) andalso
-         blast_fails (tableauLib.BLAST_DEPTH_TAC 1 rules) goal
+         with_intros [unreconstructible r]
+           (fn () =>
+             let val debug = tableauLib.tryIt 1 rules goal
+             in
+               not (null (#fullTrace debug)) andalso
+               (case #result debug of
+                    SOME proof => not (null (#script proof))
+                  | NONE => false) andalso
+               blast_fails (tableauLib.BLAST_DEPTH_TAC 1 rules) goal
+             end)
        end)
 
 fun blast_trace_messages level tactic goal =
@@ -5622,21 +5633,17 @@ val _ =
          val p = mk_var ("trace_p", bool)
          val q = mk_var ("trace_q", bool)
          val r = mk_var ("trace_r", bool)
-         val bad = Drule.ADD_ASSUM r boolTheory.OR_INTRO_THM1
          val goal = ([p, q], mk_disj (p, q))
-         val rules =
-           [clasetLib.Del "clasetSeed$DISJ_CINTRO_THM",
-            clasetLib.Intro boolTheory.OR_INTRO_THM2,
-            clasetLib.Intro bad]
-         val (level1_ok, level1) =
-           blast_trace_messages 1
-             (tableauLib.BLAST_DEPTH_TAC 1 rules) goal
-         val (level2_ok, level2) =
-           blast_trace_messages 2
-             (tableauLib.BLAST_DEPTH_TAC 1 rules) goal
-         val (level3_ok, level3) =
-           blast_trace_messages 3
-             (tableauLib.BLAST_DEPTH_TAC 1 rules) goal
+         val rules = [clasetLib.Del "clasetSeed$DISJ_CINTRO_THM"]
+         fun at level =
+           with_intros
+             [("good-right", boolTheory.OR_INTRO_THM2), unreconstructible r]
+             (fn () =>
+               blast_trace_messages level
+                 (tableauLib.BLAST_DEPTH_TAC 1 rules) goal)
+         val (level1_ok, level1) = at 1
+         val (level2_ok, level2) = at 2
+         val (level3_ok, level3) = at 3
          fun contains text =
            List.exists (String.isSubstring text)
        in
@@ -5656,12 +5663,8 @@ val _ =
          val p = mk_var ("context_trace_p", bool)
          val q = mk_var ("context_trace_q", bool)
          val r = mk_var ("context_trace_r", bool)
-         val bad = Drule.ADD_ASSUM r boolTheory.OR_INTRO_THM1
          val goal = ([p, q], mk_disj (p, q))
-         val rules =
-           [clasetLib.Del "clasetSeed$DISJ_CINTRO_THM",
-            clasetLib.Intro boolTheory.OR_INTRO_THM2,
-            clasetLib.Intro bad]
+         val rules = [clasetLib.Del "clasetSeed$DISJ_CINTRO_THM"]
          fun messages_at ambient level =
            let
              val messages = ref ([] : string list)
@@ -5687,7 +5690,9 @@ val _ =
                (!messages) = (level >= 1)
            end
        in
-         messages_at 0 3 andalso messages_at 3 0
+         with_intros
+           [("good-right", boolTheory.OR_INTRO_THM2), unreconstructible r]
+           (fn () => messages_at 0 3 andalso messages_at 3 0)
        end)
 
 val _ =
@@ -7128,6 +7133,25 @@ val _ =
        blast_solves
          (tableauLib.BLAST_TAC [clasetLib.Intro (Drule.ADD_ASSUM pair base)])
          goal)
+
+(* One the goal does not assume holds all the same, as Isabelle2025-2's
+   blast applies a fact whatever hyps it carries: the proof keeps it. *)
+val _ =
+  test
+    ("BLAST_TAC applies a rule whose hypothesis the goal does not assume",
+     fn () =>
+       let
+         val (asl, w) = (tl (#1 goal), #2 goal)
+         val (residues, validation) =
+           tableauLib.BLAST_TAC
+             [clasetLib.Intro (Drule.ADD_ASSUM pair base)] (asl, w)
+             (Context.snapshot ())
+         val theorem = validation []
+       in
+         List.null residues andalso Term.aconv (concl theorem) w andalso
+         tmem pair (hyp theorem) andalso
+         List.all (fn h => tmem h (pair :: asl)) (hyp theorem)
+       end)
 end
 
 (* Isabelle's blast proves [using_k] from [p 3] and [q 4] using

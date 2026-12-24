@@ -1292,7 +1292,9 @@ fun replay_in ctxt
       (Grounded {store, script}) goal =
   let
     val (goals, validate_roots) =
-      replay_roots ctxt (#1 goal) store (materialize script) [goal]
+      replay_roots ctxt
+        (#1 goal @ Context.Data.get clasetLib.assumed_hypotheses ctxt)
+        store (materialize script) [goal]
     fun validation theorems =
       case validate_roots theorems of
           [theorem] => theorem

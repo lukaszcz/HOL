@@ -273,9 +273,10 @@ sig
      with this environment, which inserts its implications. *)
   val reads_as_premises : clasetFacts.environment -> Context.t -> bool
 
-  (* The free variables of the hypotheses of the theorems an invocation
-     was given: the parameters its search makes avoid them. *)
-  val fixed_variables : term list Context.Data.slot
+  (* The hypotheses of the theorems an invocation was given.  A step
+     through one of the theorems keeps them as hypotheses of the proof, and
+     the parameters the search makes avoid their free variables. *)
+  val assumed_hypotheses : term list Context.Data.slot
 
   (* The fact environment belongs to the tactic application and retains
      the original theorems alongside lazily demanded schematic views. *)

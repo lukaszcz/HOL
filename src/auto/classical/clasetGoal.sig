@@ -39,11 +39,11 @@ sig
   val replay_length : node -> int
   val record_step : clasetReplay.step_record -> node -> node
   val level : node -> int
-  (* The assumptions of the goal the caller posed, reduced; none for a
-     node [create] makes.  A rule hypothesis among them holds throughout
-     the search, as a fact proved in a context from one of its
-     assumptions does in Isabelle, whatever the steps do to the open
-     goals' assumptions. *)
+  (* The assumptions of the goal the caller posed (none for a node
+     [create] makes) and the hypotheses of the invocation's theorems,
+     reduced.  A rule hypothesis among them holds throughout the search,
+     as a fact proved in a context from one of its assumptions does in
+     Isabelle, whatever the steps do to the open goals' assumptions. *)
   val context : node -> term list
 
   (* Paths identify goal ancestry for per-subtree search commitment.

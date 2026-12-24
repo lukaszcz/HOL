@@ -80,7 +80,8 @@ sig
      classical-driver policy: it raises a diagnostic HOL_ERR.  Both use
      the supplied proof context for every action.  A step is valid if its
      proof's hypotheses are the step goal's or the replayed goal's
-     assumptions. *)
+     assumptions, or hypotheses of the invocation's theorems
+     ([clasetLib.assumed_hypotheses]). *)
   val replay_in : Context.t -> grounded_script -> goal -> replay_outcome
   val REPLAY_TAC : grounded_script -> tactic
 

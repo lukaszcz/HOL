@@ -133,12 +133,12 @@ theorem whether or not the search uses it: `FIRST_ASSUM (fn th =>
 AUTO_TAC [th])` is valid because its hypothesis is already an assumption,
 while a fact whose hypotheses are not assumptions of the goal makes the
 tactic invalid. Supply such a theorem under a rule marker instead; its
-hypotheses then reach the result only if the rule fires. A rule fires
-where each of its hypotheses is an assumption of the goal the tactic was
-given or of the subgoal the search has reached, as a fact proved from a
-context assumption applies anywhere in Isabelle. The hypotheses fix their
-free variables: a parameter the search makes of a bound variable is fresh
-with respect to them.
+hypotheses then reach the result only if the rule fires. Such a rule fires
+whatever its hypotheses, as a fact proved from context assumptions applies
+anywhere in Isabelle; one the goal assumes is discharged, any other stays
+a hypothesis of the result. The hypotheses fix their free variables: a
+parameter the search makes of a bound variable is fresh with respect to
+them.
 
 Classical and tableau tactics have no simpset: they reject the `Simp` and
 `Iff` markers, unwrap content-bearing simplifier wrappers such as

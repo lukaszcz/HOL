@@ -8365,12 +8365,25 @@ val _ =
               (goal_of hypothesis))
          [pair, zero])
 
+(* A hypothesis the goal does not assume is the context's all the same:
+   Isabelle2025-2's fast applies a fact whatever hyps it carries, and its
+   proof keeps them. *)
 val _ =
   test
-    ("FAST_TAC refuses a rule whose hypothesis the goal does not assume",
+    ("FAST_TAC applies a rule whose hypothesis the goal does not assume",
      fn () =>
-       tactic_fails (classicalLib.FAST_TAC (with_hypothesis pair))
-         (goal_of zero))
+       let
+         val (asl, w) = goal_of zero
+         val (residues, validation) =
+           classicalLib.FAST_TAC (with_hypothesis pair) (asl, w)
+             (Context.snapshot ())
+         val theorem = validation []
+       in
+         List.null residues andalso aconv (concl theorem) w andalso
+         boolSyntax.tmem pair (hyp theorem) andalso
+         List.all (fn h => boolSyntax.tmem h (pair :: asl))
+           (hyp theorem)
+       end)
 end
 
 (* A rule stated about a membership in an abstraction, [x IN (\y. P (SUC

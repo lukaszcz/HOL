@@ -307,11 +307,12 @@ fun perform ctxt goal
         (EQ_MP (SYM conclusion_spelling) spelt_theorem)
         (assumptions, spellings)
     (* A rule keeps a hypothesis its branch does not pose
-       ([clasetReplay.RULE_TAC]); the proof holds where the goal assumes
-       it. *)
+       ([clasetReplay.RULE_TAC]); the proof holds where the goal or the
+       invocation's theorems assume it. *)
+    val assumed =
+      assumptions @ Context.Data.get clasetLib.assumed_hypotheses ctxt
     val _ =
-      if List.all (fn hypothesis => tmem hypothesis assumptions)
-           (hyp theorem)
+      if List.all (fn hypothesis => tmem hypothesis assumed) (hyp theorem)
       then ()
       else failure "perform" "a rule hypothesis is not an assumption"
   in
