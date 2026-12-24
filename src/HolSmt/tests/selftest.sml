@@ -2001,6 +2001,9 @@ in
     (``h::l <> l``, [thm_Z3p, thm_Z3p_v4]),
     (``dtConsF t f <> f``, [thm_Z3p, thm_Z3p_v4]),
     (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (* cvc5 proves these with its sequence rewrites *)
+    (``isPREFIX (x:'a list) x``, [thm_CVCp_all]),
+    (``!x:int list. isPREFIX x x``, [thm_CVCp_all]),
     (``(x::xs = y::ys) <=> (x = y) /\ (xs = ys)``,
       [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
     (``(SOME x = SOME y) <=> (x = y)``, [thm_AUTO]),

@@ -19586,7 +19586,7 @@ local
       fun prefixof (prefix, sequence) =
         if is_string prefix then
           app "smtstring" "smtstr_prefixof" [prefix, sequence]
-        else app "rich_list" "IS_PREFIX" [sequence, prefix]
+        else listSyntax.mk_isprefix (prefix, sequence)
       fun substr (sequence, start, count) =
         if is_string sequence then
           app "smtstring" "smtstr_substr" [sequence, start, count]
