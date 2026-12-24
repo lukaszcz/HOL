@@ -4756,20 +4756,33 @@ val _ =
                   (linarithLib.CACHED_LINARITH interrupt_context
                      interrupt_goal)))])
 
+fun solver_stops_on_interrupt (solver : Traverse.ssolver) =
+  with_num_instances
+    [(interrupting_instance,
+      stops_on_interrupt
+        (fn () =>
+           ignore
+             (#solve solver
+                {stack = [],
+                 context_thms = interrupt_context,
+                 recurse = Conv.NO_CONV}
+                interrupt_goal)))]
+
 val _ =
   check
     ("the lin_arith solver does not answer an interrupt with a refusal",
+     fn () => solver_stops_on_interrupt linarithLib.linarith_solver)
+
+(* The cache reads the atoms of the context before it asks the search
+   anything, so the interrupt arrives outside the budgeted search. *)
+val _ =
+  check
+    ("the budgeted lin_arith solver does not answer an interrupt with a \
+     \refusal",
      fn () =>
-       with_num_instances
-         [(interrupting_instance,
-           stops_on_interrupt
-             (fn () =>
-                ignore
-                  (#solve linarithLib.linarith_solver
-                     {stack = [],
-                      context_thms = interrupt_context,
-                      recurse = Conv.NO_CONV}
-                     interrupt_goal)))])
+       solver_stops_on_interrupt
+         (linarithLib.linarith_solver_budgeted (Context.snapshot ())
+            (searchBudget.unbounded ())))
 
 (* The [arith] table refutes nothing on its own, so a context with no
    arithmetic in it cannot be refuted with the table's help either, and

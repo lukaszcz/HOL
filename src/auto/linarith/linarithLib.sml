@@ -1818,7 +1818,9 @@ fun budgeted_context_prove ctxt budget context tm =
    gates input-context charges, and a limit or interrupt is rethrown
    even when RCACHE's ordinary failed-conversion path catches the
    exception; the table is cleared then, since RCACHE has recorded the
-   interrupted question as a failure. *)
+   interrupted question as a failure.  An interrupt can also arrive in
+   RCACHE's own work, where no exception is deferred; it is no declined
+   question either. *)
 (* The table answers under the registries and the [arith_split] table
    its entries were proved under, as the static procedure's does. *)
 val discard_stale_budgeted =
@@ -1869,11 +1871,15 @@ fun memo_budgeted_with_arith ctxt budget =
                   combined
               val equation =
                 cached combined tm
-                handle error =>
-                  (case !deferred of
-                       SOME original =>
-                         (Cache.clear_cache budgeted_table; raise original)
-                     | NONE => decline "")
+                handle Portable.Interrupt =>
+                         (Cache.clear_cache budgeted_table;
+                          raise Portable.Interrupt)
+                     | error =>
+                         (case !deferred of
+                              SOME original =>
+                                (Cache.clear_cache budgeted_table;
+                                 raise original)
+                            | NONE => decline "")
             in
               case !deferred of
                   SOME original =>
