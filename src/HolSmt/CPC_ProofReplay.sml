@@ -20061,17 +20061,17 @@ local
 
   fun normalize_rare_source_arguments name formals located_args =
     let
-      fun is_string_sort_marker ({term, ...} : located_term) =
+      fun is_sequence_sort_argument ({term, ...} : located_term) =
         case Lib.total Term.dest_var term of
-          SOME (marker, ty) => marker = "@cpc.String" andalso
-            is_smtstr_type ty
+          SOME (marker, ty) => marker = "@cpc.sort" andalso
+            (is_smtstr_type ty orelse listSyntax.is_list_type ty)
         | NONE => false
       val has_sequence_formal = List.exists
         (fn (_, _, source) => source = RareSourceSeq) formals
       val located_args =
         if has_sequence_formal andalso
            List.length located_args = List.length formals + 1 andalso
-           is_string_sort_marker (List.last located_args)
+           is_sequence_sort_argument (List.last located_args)
         then List.take (located_args, List.length formals)
         else located_args
       val _ = List.length formals = List.length located_args orelse
@@ -20200,20 +20200,11 @@ local
             (listSyntax.is_list_type o Term.type_of) operands
         in
           if not seq then operator
-          else case operator of
-            "str.++" => "seq.++"
-          | "str.len" => "seq.len"
-          | "str.contains" => "seq.contains"
-          | "str.substr" => "seq.extract"
-          | "str.at" => "seq.at"
-          | "str.indexof" => "seq.indexof"
-          | "str.replace" => "seq.replace"
-          | "str.replace_all" => "seq.replace_all"
-          | "str.update" => "seq.update"
-          | "str.prefixof" => "seq.prefixof"
-          | "str.suffixof" => "seq.suffixof"
-          | "str.rev" => "seq.rev"
-          | other => other
+          else
+            case Lib.assoc1 operator
+                   SmtLib_Theories.Seq_Extensions.string_sequence_names of
+              SOME (_, sequence_operator) => sequence_operator
+            | NONE => operator
         end
       fun list_parts formal =
         let val (_, _, argument) = lookup formal in

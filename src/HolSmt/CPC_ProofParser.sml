@@ -531,6 +531,21 @@ local
       val _ = Library.expect_token ")" (get_token ())
     in cpc_source_variable (cpc_source_variables ()) (name, ty) end
 
+  (* cvc5's private FP bit-blaster symbols: a sort, then at most one
+     floating-point operand. *)
+  val cpc_fp_private_names =
+    ["@fp.SIGN", "@fp.EXPONENT", "@fp.SIGNIFICAND", "@fp.ZERO", "@fp.NAN",
+     "@fp.INF"]
+
+  (* The CPC operators that have a sort among their operands, with the number
+     of term operands before it. *)
+  fun cpc_sort_operand "as" = SOME 1
+    | cpc_sort_operand "@const" = SOME 1
+    | cpc_sort_operand "@witness_string_length" = SOME 0
+    | cpc_sort_operand token =
+        if List.exists (Lib.equal token) cpc_fp_private_names then SOME 0
+        else NONE
+
   val cpc_cfg : SmtLib_Parser.parser_cfg = {
     mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
     mk_let = SmtLib_Parser.smtlib_mk_let,
@@ -544,7 +559,7 @@ local
     type_symbol_key = quoted_symbol_key,
     parse_choice = false,
     parse_lambda = true,
-    parse_cpc_const = true
+    sort_operand = cpc_sort_operand
   }
 
   (* Source terms are supplied by the caller, not recovered by probing
@@ -888,41 +903,6 @@ local
         SmtLib_Theories.FloatingPoint.to_fp [eb, sb] rest
     | _ => raise ERR "cpc_to_fp_bv_parsefn"
         "to_fp_bv expects two FP format indices"
-
-  (* cvc5's FP bit-blaster uses sort expressions as proof-term metadata,
-     for example `(@fp.SIGN (_ BitVec 1))`.  HOL has no terms denoting
-     types, so retain only the marker's HOL type.  The internal @fp names
-     then become ordinary free HOL variables of that type; a later `trust`
-     step must still prove every relationship between them and the source FP
-     term.  This interpretation therefore grants no theorem. *)
-  fun cpc_sort_marker_parsefn token indices args =
-    let
-      fun marker name ty = Term.mk_var (name, ty)
-      fun width index = fcpLib.index_type (numeral_of_term token index)
-    in
-      case (token, indices, args) of
-        ("Int", [], []) => marker "@cpc.Int" intSyntax.int_ty
-      | ("BitVec", [bits], []) =>
-          marker "@cpc.BitVec" (wordsSyntax.mk_word_type (width bits))
-      | ("FloatingPoint", [eb, sb], []) =>
-          marker "@cpc.FloatingPoint"
-            (SmtLib_Theories.smtfp_type
-              (numeral_of_term token eb, numeral_of_term token sb))
-      | ("->", [], domain :: rest) =>
-          if List.null rest then
-            raise ERR "cpc_sort_marker_parsefn"
-              "CPC function-sort marker needs a range"
-          else
-            let
-              val (domains, range) = Lib.front_last (domain :: rest)
-            in
-              marker "@cpc.function"
-                (boolSyntax.list_mk_fun
-                  (List.map Term.type_of domains, Term.type_of range))
-            end
-      | _ => raise ERR "cpc_sort_marker_parsefn"
-          ("malformed CPC sort marker " ^ token)
-    end
 
   type cpc_fp_private_binding = {
     marker : Term.term,
@@ -1299,14 +1279,8 @@ local
     let
       val tmdict = List.foldl
         (fn (name, dict) => Library.extend_dict
-          ((name, cpc_sort_marker_parsefn), dict))
-        tmdict ["Int", "BitVec", "FloatingPoint", "->"]
-      val tmdict = List.foldl
-        (fn (name, dict) => Library.extend_dict
           ((name, cpc_fp_private_parsefn), dict))
-        tmdict
-        ["@fp.SIGN", "@fp.EXPONENT", "@fp.SIGNIFICAND", "@fp.ZERO",
-         "@fp.NAN", "@fp.INF"]
+        tmdict cpc_fp_private_names
       val tmdict = Library.extend_dict
         (("@fp.RMBITBLAST", cpc_fp_rounding_parsefn), tmdict)
       val tmdict = Library.extend_dict
@@ -1324,11 +1298,6 @@ local
     Type.mk_thy_type {Thy = "smtstring", Tyop = "smtstr", Args = []}
 
   fun cpc_skolem_error where_ message = raise ERR where_ message
-
-  fun cpc_exact_args where_ arity args =
-    if List.length args = arity then args
-    else cpc_skolem_error where_
-      ("expected " ^ Int.toString arity ^ " explicit argument(s)")
 
   (* Parameterized CPC skolems are authoritative typed symbols, not an
      invitation to synthesize a fresh UF at whatever types happen to parse.
@@ -1442,7 +1411,7 @@ local
         boolSyntax.list_mk_fun (List.map Term.type_of args, result_ty)), args)
 
   fun cpc_purify_parsefn token indices args =
-    case (token, indices, cpc_exact_args "cpc_purify_parsefn" 1 args) of
+    case (token, indices, args) of
       ("@purify", [], [term]) => term
     | _ => cpc_skolem_error "cpc_purify_parsefn"
         "malformed @purify application"
@@ -1465,8 +1434,7 @@ local
     end
 
   fun cpc_array_deq_diff_parsefn token indices args =
-    case (token, indices,
-        cpc_exact_args "cpc_array_deq_diff_parsefn" 2 args) of
+    case (token, indices, args) of
       ("@array_deq_diff", [], [left, right]) =>
         let
           val _ = cpc_function_types token left
@@ -1484,8 +1452,7 @@ local
         "source FORALL binder-block metadata is unavailable"
 
   fun cpc_quantifiers_skolemize_parsefn token indices args =
-    case (token, indices,
-        cpc_exact_args "cpc_quantifiers_skolemize_parsefn" 2 args) of
+    case (token, indices, args) of
       ("@quantifiers_skolemize", [], [quantified, index_term]) =>
         let
           val where_ = "cpc_quantifiers_skolemize_parsefn"
@@ -1521,7 +1488,7 @@ local
         "malformed @quantifiers_skolemize application"
 
   fun cpc_sets_deq_diff_parsefn token indices args =
-    case (token, indices, cpc_exact_args "cpc_sets_deq_diff_parsefn" 2 args) of
+    case (token, indices, args) of
       ("@sets_deq_diff", [], [left, right]) =>
         let
           val (_, range) = cpc_function_types token left
@@ -1762,24 +1729,6 @@ local
       cpc_skolem_error "cpc_string_skolem_parsefn"
         (token ^ " does not accept indices")
     else
-      let
-        val arity =
-          case token of
-            "@re_unfold_pos_component" => 3
-          | "@strings_deq_diff" => 2
-          | "@strings_stoi_result" => 1
-          | "@strings_stoi_non_digit" => 1
-          | "@strings_itos_result" => 1
-          | "@strings_num_occur" => 2
-          | "@strings_num_occur_re" => 2
-          | "@strings_occur_index" => 2
-          | "@strings_occur_index_re" => 2
-          | "@strings_replace_all_result" => 1
-          | "@witness_string_length" => 1
-          | _ => cpc_skolem_error "cpc_string_skolem_parsefn"
-              ("unknown parameterized String skolem " ^ token)
-        val args = cpc_exact_args "cpc_string_skolem_parsefn" arity args
-      in
       case (token, args) of
         ("@re_unfold_pos_component", [string, regex, index]) =>
           (cpc_expect_smtstr token string;
@@ -1828,50 +1777,67 @@ local
                 Term.type_of sort_marker)) args)
       | _ => cpc_skolem_error "cpc_string_skolem_parsefn"
           ("malformed parameterized String skolem " ^ token)
-      end
 
+  (* [parse] takes the [parameters] parameters of the skolem.  A skolem whose
+     value is a function is printed applied to further arguments. *)
   type cpc_skolem_entry = {
     name: string,
+    parameters: int,
     parse: string -> Term.term list -> Term.term list -> Term.term
   }
 
-  fun cpc_skolem_entry parse name : cpc_skolem_entry =
-    {name = name, parse = parse}
+  fun cpc_skolem_entry parse (name, parameters) : cpc_skolem_entry =
+    {name = name, parameters = parameters, parse = parse}
+
+  fun cpc_skolem_parsefn ({parameters, parse, ...} : cpc_skolem_entry) token
+      indices args =
+    let
+      val _ = List.length args >= parameters orelse cpc_skolem_error token
+        (token ^ " expects " ^ Int.toString parameters ^ " parameter(s)")
+      val (params, operands) =
+        (List.take (args, parameters), List.drop (args, parameters))
+      fun apply (operand, function) =
+        Term.mk_comb (function, operand)
+        handle Feedback.HOL_ERR _ => cpc_skolem_error token
+          (token ^ " cannot be applied to " ^ Hol_pp.term_to_string operand)
+    in
+      List.foldl apply (parse token indices params) operands
+    end
 
   (* The closed opaque-skolem inventory in cvc5 1.3.4's safe CPC
      signature: Cpc.eo plus Arrays/Builtin/Quantifiers/Sets/Strings and the
      seven Bag skolems from the expert signature. *)
   val cpc_parameterized_skolem_registry : cpc_skolem_entry list =
-    [cpc_skolem_entry cpc_purify_parsefn "@purify",
-     cpc_skolem_entry cpc_array_deq_diff_parsefn "@array_deq_diff",
-     cpc_skolem_entry cpc_private_const_parsefn "@const",
+    [cpc_skolem_entry cpc_purify_parsefn ("@purify", 1),
+     cpc_skolem_entry cpc_array_deq_diff_parsefn ("@array_deq_diff", 2),
+     cpc_skolem_entry cpc_private_const_parsefn ("@const", 2),
      cpc_skolem_entry cpc_string_skolem_parsefn
-       "@re_unfold_pos_component",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@strings_deq_diff",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@strings_stoi_result",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@strings_stoi_non_digit",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@strings_itos_result",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@strings_num_occur",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@strings_num_occur_re",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@strings_occur_index",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@strings_occur_index_re",
+       ("@re_unfold_pos_component", 3),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@strings_deq_diff", 2),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@strings_stoi_result", 1),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@strings_stoi_non_digit", 1),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@strings_itos_result", 1),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@strings_num_occur", 2),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@strings_num_occur_re", 2),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@strings_occur_index", 2),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@strings_occur_index_re", 2),
      cpc_skolem_entry cpc_string_skolem_parsefn
-       "@strings_replace_all_result",
-     cpc_skolem_entry cpc_string_skolem_parsefn "@witness_string_length",
-     cpc_skolem_entry cpc_sets_deq_diff_parsefn "@sets_deq_diff",
+       ("@strings_replace_all_result", 1),
+     cpc_skolem_entry cpc_string_skolem_parsefn ("@witness_string_length", 1),
+     cpc_skolem_entry cpc_sets_deq_diff_parsefn ("@sets_deq_diff", 2),
      cpc_skolem_entry cpc_quantifiers_skolemize_parsefn
-       "@quantifiers_skolemize",
-     cpc_skolem_entry cpc_bag_skolem_parsefn "@bags_deq_diff",
-     cpc_skolem_entry cpc_bag_skolem_parsefn "@tables_group_part",
+       ("@quantifiers_skolemize", 2),
+     cpc_skolem_entry cpc_bag_skolem_parsefn ("@bags_deq_diff", 2),
+     cpc_skolem_entry cpc_bag_skolem_parsefn ("@tables_group_part", 1),
      cpc_skolem_entry cpc_bag_skolem_parsefn
-       "@tables_group_part_element",
-     cpc_skolem_entry cpc_bag_skolem_parsefn "@bags_map_sum",
+       ("@tables_group_part_element", 2),
+     cpc_skolem_entry cpc_bag_skolem_parsefn ("@bags_map_sum", 3),
      cpc_skolem_entry cpc_bag_skolem_parsefn
-       "@bags_distinct_elements",
+       ("@bags_distinct_elements", 1),
      cpc_skolem_entry cpc_bag_skolem_parsefn
-       "@bags_distinct_elements_size",
+       ("@bags_distinct_elements_size", 1),
      cpc_skolem_entry cpc_bag_skolem_parsefn
-       "@bags_map_preimage_injective"]
+       ("@bags_map_preimage_injective", 3)]
 
   val _ =
     let val names = List.map #name cpc_parameterized_skolem_registry
@@ -1884,8 +1850,8 @@ local
 
   fun with_cpc_parameterized_skolems tmdict =
     List.foldl
-      (fn ({name, parse}: cpc_skolem_entry, dict) =>
-        Library.extend_dict ((name, parse), dict))
+      (fn (entry as {name, ...}: cpc_skolem_entry, dict) =>
+        Library.extend_dict ((name, cpc_skolem_parsefn entry), dict))
       tmdict cpc_parameterized_skolem_registry
 
   fun cpc_function_sort token indices args =
@@ -1897,41 +1863,57 @@ local
     else raise ERR "function_sort"
       "expected a function sort with a domain and range"
 
+  fun cpc_tuple_parsefn token indices args =
+    raise ERR "cpc_tuple_parsefn"
+      ("cvc5 tuples are not supported: " ^ token)
+
+  (* [(update (sel x) v)], the normal form of cvc5's datatype update. *)
+  fun cpc_update_parsefn token indices args =
+    case (indices, args) of
+      ([], [selected, value]) => SmtLib.datatype_update_term selected value
+    | _ => raise ERR "cpc_update_parsefn"
+        (token ^ " expects a selector and two arguments")
+
+  (* Sorts that a proof can name although the logic of the goal does not have
+     them.  [Char] is the element sort of [String] in cvc5's signature. *)
+  fun with_cpc_sorts tydict =
+    let
+      fun add (name, parsefns, dict) =
+        if Option.isSome (Redblackmap.peek (dict, name)) then dict
+        else Redblackmap.insert (dict, name, parsefns)
+      val tydict = List.foldl
+        (fn (theory, dict) => Redblackmap.foldl add dict theory) tydict
+        [SmtLib_Theories.Core.tydict, SmtLib_Theories.Ints.tydict,
+         SmtLib_Theories.Reals.tydict,
+         SmtLib_Theories.Fixed_Size_BitVectors.tydict,
+         SmtLib_Theories.FloatingPoint.tydict,
+         SmtLib_Theories.UnicodeStrings.tydict]
+      fun sort ty token indices args =
+        if List.null indices andalso List.null args then ty
+        else raise ERR "with_cpc_sorts" (token ^ " takes no arguments")
+      fun string_of_chars token indices args =
+        case (indices, args) of
+          ([], [_]) => cpc_smtstr_ty
+        | _ => raise ERR "with_cpc_sorts" "malformed (Seq Char)"
+      fun tuple token indices args =
+        raise ERR "with_cpc_sorts"
+          ("cvc5 tuples are not supported: " ^ token)
+    in
+      List.foldl Library.extend_dict tydict
+        [("->", cpc_function_sort), ("Char", sort numSyntax.num),
+         ("Seq Char", string_of_chars), ("Tuple", tuple),
+         ("UnitTuple", tuple)]
+    end
+
   fun with_cpc_literals (tydict, tmdict) =
     let
-      (* cvc5 writes [Bag Bool] in qualified bag literals.  A proof sort is
-         parsed through the term dictionary, so retain Bool only as a marker. *)
-      fun bool_sort_marker token indices args =
-        if token = "Bool" andalso List.null indices andalso List.null args then
-          boolSyntax.T
-        else raise ERR "bool_sort_marker" "expected the Bool sort marker"
-      fun string_sort_marker token indices args =
-        if token = "String" andalso List.null indices andalso
-           List.null args then
-          Term.mk_var ("@cpc.String", cpc_smtstr_ty)
-        else raise ERR "string_sort_marker"
-          "expected the String sort marker"
-      fun bag_sort_marker token indices args =
-        case (token, indices, args) of
-          ("Bag", [], [element]) => Term.mk_var ("@cpc.Bag",
-            Type.--> (Term.type_of element, numSyntax.num))
-        | _ => raise ERR "bag_sort_marker" "expected a Bag sort marker"
-      fun set_sort_marker token indices args =
-        case (token, indices, args) of
-          ("Set", [], [element]) =>
-            if Type.compare (Term.type_of element, intSyntax.int_ty) = EQUAL
-            then raise ERR "set_sort_marker"
-              "integer Set sort is metadata, not an object term"
-            else Term.mk_var ("@cpc.Set",
-              Type.--> (Term.type_of element, Type.bool))
-        | _ => raise ERR "set_sort_marker" "expected a Set sort marker"
-      fun as_sort_marker token indices args =
+      fun ascription_parsefn token indices args =
         case (token, indices, args) of
           ("as", [], [term, sort]) =>
             if Type.compare (Term.type_of term, Term.type_of sort) = EQUAL
             then term
-            else raise ERR "as_sort_marker" "qualification sort mismatch"
-        | _ => raise ERR "as_sort_marker" "expected a qualified term"
+            else raise ERR "ascription_parsefn" "qualification sort mismatch"
+        | _ => raise ERR "ascription_parsefn" "expected a qualified term"
       (* The source translation dictionary is deliberately as narrow as its
          declared logic.  CPC arithmetic lemmas may nevertheless contain
          rationals and their Real coercions, so add the mixed arithmetic
@@ -1944,23 +1926,32 @@ local
             SOME entries => Redblackmap.insert (dict, synonym, entries)
           | NONE => dict)
         tmdict [("int2bv", "int_to_bv"), ("bv2nat", "ubv_to_int")]
-      val tmdict = Library.extend_dict (("String", string_sort_marker),
-        Library.extend_dict (("Bool", bool_sort_marker),
-          Library.extend_dict (("Bag", bag_sort_marker),
-            Library.extend_dict (("Set", set_sort_marker),
-              Library.extend_dict (("as", as_sort_marker),
-                Library.union_dict tmdict
-                  SmtLib_Theories.Reals_Ints.tmdict)))))
+      val tmdict = Library.extend_dict (("as", ascription_parsefn),
+        Library.union_dict tmdict SmtLib_Theories.Reals_Ints.tmdict)
+      (* Both spellings of a sequence operator take strings and other
+         sequences. *)
+      val tmdict = List.foldl
+        (fn ((string_name, sequence_name), dict) =>
+          case Redblackmap.peek (dict, sequence_name) of
+            SOME entries => Redblackmap.insert (dict, string_name, entries)
+          | NONE => dict)
+        tmdict SmtLib_Theories.Seq_Extensions.string_sequence_names
+      val empty_word_language = Term.mk_comb
+        (Term.prim_mk_const {Thy = "smtstring", Name = "reglan_to_re"},
+         SmtLib_String_Literal.mk_string_term "")
       val tmdict = with_cpc_parameterized_skolems tmdict
       val tmdict = Library.extend_dict
         (("@", SmtLib_Theories.apply_operator "@"), tmdict)
       val tmdict = Library.extend_dict (("=", cpc_equality_parsefn),
         Library.extend_dict (("distinct", cpc_distinct_parsefn), tmdict))
     in
-    (Library.extend_dict (("->", cpc_function_sort), tydict),
+    (with_cpc_sorts tydict,
       List.foldl Library.extend_dict (with_cpc_fp_entries tmdict)
         (("_", cpc_literal_parsefn) ::
-         ("str.++", cpc_concat_parsefn "smtstr_concat") ::
+         ("@re.empty", SmtLib_Theories.K_zero_zero empty_word_language) ::
+         ("update", cpc_update_parsefn) ::
+         List.map (fn name => (name, cpc_tuple_parsefn))
+           ["tuple", "tuple.unit", "tuple.select", "tuple.update"] @
          ("re.++", cpc_concat_parsefn "reglan_concat") ::
          ("re.union", cpc_concat_parsefn "reglan_union") ::
          ("re.inter", cpc_concat_parsefn "reglan_inter") ::
@@ -2142,7 +2133,11 @@ local
     | raw_to_string (RawList entries) =
         "(" ^ String.concatWith " " (List.map raw_to_string entries) ^ ")"
 
-  (* CPC represents a datatype tester as the parameterized application
+  (* CPC writes a datatype update as [(update selector record value)] or
+     [((_ update selector) record value)]; both become
+     [(update (selector record) value)].
+
+     CPC represents a datatype tester as the parameterized application
        (is Constructor scrutinee)
      even when it occurs below equality or another proof argument.  The
      shared SMT-LIB parser deliberately accepts only the standard indexed
@@ -2172,9 +2167,14 @@ local
         let
           fun normalize raw = case raw of
               RawList [RawAtom "is", RawAtom constructor, scrutinee] =>
-                Lib.DIFF (RawList
-                  [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
-                   normalized scrutinee])
+                tester constructor scrutinee
+            | RawList [RawAtom "is",
+                RawList [RawAtom "as", RawAtom constructor, _], scrutinee] =>
+                tester constructor scrutinee
+            | RawList [RawAtom "update", selector, record, value] =>
+                update selector record value
+            | RawList [RawList [RawAtom "_", RawAtom "update", selector],
+                record, value] => update selector record value
             | RawList [RawAtom "set.insert",
                 RawList (RawAtom "@list" :: (elements as _ :: _)), set] =>
                 (* CPC packs the variadic element operands in a syntax-only
@@ -2216,6 +2216,13 @@ local
                    HOLset.member (empty, provenance_key token)
                 then Lib.DIFF raw_bv_empty
                 else Lib.SAME
+          and tester constructor scrutinee =
+            Lib.DIFF (RawList
+              [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
+               normalized scrutinee])
+          and update selector record value =
+            Lib.DIFF (RawList [RawAtom "update",
+              RawList [selector, normalized record], normalized value])
           (* The operands of [concat] and [@from_bools], which conses bits
              onto a bit-vector. *)
           and normalize_bits head operands =
@@ -2638,12 +2645,20 @@ local
                  [RawAtom name, sort] => validate_cpc_var name sort
                | _ => raw_error "@var expects a name and sort")
             else if special_head "is" then
-              (case rest of
-                 [RawAtom constructor, scrutinee] =>
-                   (validate_symbol "tester constructor" constructor;
-                    validate_raw scrutinee)
-               | _ => raw_error
-                   "CPC datatype tester expects a constructor and scrutinee")
+              let
+                fun tester constructor scrutinee =
+                  (validate_symbol "tester constructor" constructor;
+                   validate_raw scrutinee)
+              in
+                case rest of
+                  [RawAtom constructor, scrutinee] =>
+                    tester constructor scrutinee
+                | [RawList [RawAtom "as", RawAtom constructor, sort],
+                   scrutinee] =>
+                    (validate_sort sort; tester constructor scrutinee)
+                | _ => raw_error
+                    "CPC datatype tester expects a constructor and scrutinee"
+              end
             else
               (validate_identifier_symbol "application head" marked_head;
                if special then validate_application_arity head rest else
@@ -2770,10 +2785,8 @@ local
           [provenance_of_raw_in environment binders,
            provenance_of_raw_in environment body]
     | RawList (RawAtom head :: operands) =>
-        if List.exists (fn private_name => private_name = head)
-             ["@fp.SIGN", "@fp.EXPONENT", "@fp.SIGNIFICAND",
-              "@fp.ZERO", "@fp.NAN", "@fp.INF",
-              "@fp.RMBITBLAST"] then
+        if List.exists (Lib.equal head)
+             ("@fp.RMBITBLAST" :: cpc_fp_private_names) then
           AtomicProvenance
         else if head = "match" orelse head = "par" then
           UnavailableProvenance
@@ -3710,14 +3723,6 @@ local
     else raise ERR "parse_step"
       ("unknown premise ID '" ^ premise ^ "' in CPC step " ^ id)
 
-  fun is_set_sort_metadata rule_name position =
-    case rule_name of
-      "sets-card-emp" => position = 2
-    | "sets-is-empty-elim" => position = 2
-    | "sets-member-emp" => position = 3
-    | "sets-minus-self" => position = 2
-    | _ => false
-
   fun parse_step dicts_ref version known_ids record_unsupported id get_token =
     let
       val first = get_token ()
@@ -4025,19 +4030,49 @@ local
                     "CPC exists-elim argument reconstructed from metadata"
                     (boolSyntax.mk_eq (lhs, rhs))]
                 end
-              (* CPC Set rules carry their set sort as an argument, e.g.
-                 [(Set Int)].  This is proof metadata, not a HOL term; retain
-                 it only as a variable of the parsed sort so rule-specific
-                 replay can ignore it without rejecting a recorded proof. *)
-              fun sort_marker tokens =
-                let val (tydict, _) = !dicts_ref in
-                  Term.mk_var ("@cpc.sort",
-                    parse_cpc_type
-                      (Library.undo_look_ahead tokens get_token) tydict)
+              (* Some rules take a sort as an argument, e.g. [(Seq Int)].
+                 It is proof metadata, not a HOL term; keep it only as a
+                 variable [@cpc.sort] of that type. *)
+              fun names_sort name =
+                let
+                  val (tydict, tmdict) = !dicts_ref
+                  val key = quoted_symbol_key name
+                in
+                  Option.isSome (Redblackmap.peek (tydict, key)) andalso
+                  not (Option.isSome (Redblackmap.peek (tmdict, key)))
                 end
-              fun set_sort_position [_] = is_set_sort_metadata rule_name 2
-                | set_sort_position [_, _] = is_set_sort_metadata rule_name 3
-                | set_sort_position _ = false
+              fun sort_argument tokens =
+                unavailable_term "CPC sort argument" (Term.mk_var
+                  ("@cpc.sort", parse_cpc_type
+                     (Library.undo_look_ahead tokens get_token)
+                     (#1 (!dicts_ref))))
+                handle Feedback.HOL_ERR holerr =>
+                  raise ERR "parse_step"
+                    ("could not parse a sort argument of CPC step " ^ id ^
+                     " (rule " ^ rule_name ^ "): " ^
+                     Feedback.message_of holerr)
+              fun term_argument tokens =
+                parse_argument dicts_ref
+                  (Library.undo_look_ahead tokens get_token)
+                handle Feedback.HOL_ERR holerr =>
+                  raise ERR "parse_step"
+                    ("could not parse :args for CPC step " ^ id ^
+                     " (rule " ^ rule_name ^ "): " ^
+                     Feedback.message_of holerr)
+              fun compound_argument head =
+                if head = "_" then
+                  let
+                    val name = get_token ()
+                    val tokens = ["(", head, name]
+                  in
+                    if names_sort name then sort_argument tokens
+                    else term_argument tokens
+                  end
+                else if names_sort head then sort_argument ["(", head]
+                else term_argument ["(", head]
+              fun atom_argument token =
+                if names_sort token then sort_argument [token]
+                else term_argument [token]
               fun terms acc =
                 let val token = get_token () in
                   if token = ")" then List.rev acc
@@ -4051,27 +4086,7 @@ local
                           (List.map (unavailable_term
                             "expanded CPC argument-list syntax")
                             (list_terms []), acc))
-                      else if head = "Set" andalso set_sort_position acc then
-                        let
-                          val tm = sort_marker ["(", head]
-                            handle Feedback.HOL_ERR holerr =>
-                              raise ERR "parse_step"
-                                ("could not parse Set sort metadata for CPC " ^
-                                 "step " ^ id ^ " (rule " ^ rule_name ^ "): " ^
-                                 Feedback.message_of holerr)
-                        in terms
-                          (unavailable_term "CPC Set sort metadata" tm :: acc)
-                        end
-                      else
-                        let
-                          val tm = parse_argument dicts_ref
-                            (Library.undo_look_ahead ["(", head] get_token)
-                            handle Feedback.HOL_ERR holerr =>
-                              raise ERR "parse_step"
-                                ("could not parse :args for CPC step " ^ id ^
-                                 " (rule " ^ rule_name ^ "): " ^
-                                 Feedback.message_of holerr)
-                        in terms (tm :: acc) end
+                      else terms (compound_argument head :: acc)
                     end
                   else
                     (case lookup_cpc_list token of
@@ -4080,16 +4095,7 @@ local
                            (List.map (unavailable_term
                              "expanded CPC argument-list alias") listed_terms,
                             acc))
-                     | NONE =>
-                         let
-                           val tm = parse_argument dicts_ref
-                             (Library.undo_look_ahead [token] get_token)
-                             handle Feedback.HOL_ERR holerr =>
-                               raise ERR "parse_step"
-                                 ("could not parse :args for CPC step " ^ id ^
-                                  " (rule " ^ rule_name ^ "): " ^
-                                  Feedback.message_of holerr)
-                         in terms (tm :: acc) end)
+                     | NONE => terms (atom_argument token :: acc))
                 end
               and list_terms acc =
                 let val token = get_token () in
@@ -4140,12 +4146,7 @@ local
                         structured_terms
                           (unavailable_term "CPC structured-list metadata"
                             (cpc_list_term (list_terms [])) :: acc)
-                      else
-                        let
-                          val tm = parse_argument dicts_ref
-                            (Library.undo_look_ahead ["(", head]
-                              get_token)
-                        in structured_terms (tm :: acc) end
+                      else structured_terms (compound_argument head :: acc)
                     end
                   else
                     (case lookup_cpc_list token of
@@ -4153,10 +4154,7 @@ local
                          (unavailable_term "CPC structured-list alias"
                            (cpc_list_term listed_terms) :: acc)
                      | NONE =>
-                         let
-                           val tm = parse_argument dicts_ref
-                             (Library.undo_look_ahead [token] get_token)
-                         in structured_terms (tm :: acc) end)
+                         structured_terms (atom_argument token :: acc))
                 end
               val handler = #replay_handler rule
             in

@@ -1448,7 +1448,7 @@ local
     type_symbol_key = Lib.I,
     parse_choice = false,
     parse_lambda = true,
-    parse_cpc_const = false
+    sort_operand = fn _ => NONE
   }
 
   fun unknown_proof_rule token _ args =

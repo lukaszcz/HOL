@@ -1237,6 +1237,17 @@ in
     val suffixof = string_or_seq_two "smtstr_suffixof"
       (fn (suffix, sequence) => rich_list_app "IS_SUFFIX" [sequence, suffix])
 
+    (* The operators that cvc5 spells [str.] on [String] and [seq.] on other
+       sequences, as (String name, sequence name). *)
+    val string_sequence_names =
+      [("str.++", "seq.++"), ("str.len", "seq.len"),
+       ("str.substr", "seq.extract"), ("str.at", "seq.at"),
+       ("str.contains", "seq.contains"), ("str.indexof", "seq.indexof"),
+       ("str.replace", "seq.replace"),
+       ("str.replace_all", "seq.replace_all"),
+       ("str.prefixof", "seq.prefixof"), ("str.suffixof", "seq.suffixof"),
+       ("str.rev", "seq.rev"), ("str.update", "seq.update")]
+
     val tyentries = [
       extension_entry "shared" "Seq" (parametric_attributes ["Element"])
         ["(Seq Element)"] (K_zero_one sequence_ty)
@@ -1309,32 +1320,37 @@ in
 
     val holsmt_app = Seq_Extensions.holsmt_app
 
+    val update = K_zero_three (Seq_Extensions.string_or_seq_three
+      "smtstr_update"
+      (fn (s, i, t) => holsmt_app "smt_seq_update" [s, i, t]))
+    val replace_all = K_zero_three (Seq_Extensions.string_or_seq_three
+      "smtstr_replace_all"
+      (fn (s, t, u) => holsmt_app "smt_seq_replace_all" [s, t, u]))
+    val rev = K_zero_one (Seq_Extensions.string_or_seq_one "smtstr_rev"
+      listSyntax.mk_reverse)
+
     val tmentries = [
       cvc_term "seq.update" no_attributes
-        ["(seq.update (Seq A) Int (Seq A) (Seq A))"]
-        (K_zero_three (Seq_Extensions.string_or_seq_three "smtstr_update"
-          (fn (s, i, t) => holsmt_app "smt_seq_update" [s, i, t]))),
+        ["(seq.update (Seq A) Int (Seq A) (Seq A))"] update,
       cvc_term "seq.replace_all" no_attributes
-        ["(seq.replace_all (Seq A) (Seq A) (Seq A) (Seq A))"]
-        (K_zero_three (Seq_Extensions.string_or_seq_three
-          "smtstr_replace_all"
-          (fn (s, t, u) => holsmt_app "smt_seq_replace_all" [s, t, u]))),
+        ["(seq.replace_all (Seq A) (Seq A) (Seq A) (Seq A))"] replace_all,
       (* cvc5 accepts its String-spelled alias over arbitrary sequences. *)
       cvc_term "str.replace_all" no_attributes
-        ["(str.replace_all (Seq A) (Seq A) (Seq A) (Seq A))"]
-        (K_zero_three (Seq_Extensions.string_or_seq_three
-          "smtstr_replace_all"
-          (fn (s, t, u) => holsmt_app "smt_seq_replace_all" [s, t, u]))),
-      cvc_term "seq.rev" no_attributes ["(seq.rev (Seq A) (Seq A))"]
-        (K_zero_one (Seq_Extensions.string_or_seq_one "smtstr_rev"
-          listSyntax.mk_reverse)),
+        ["(str.replace_all (Seq A) (Seq A) (Seq A) (Seq A))"] replace_all,
+      cvc_term "seq.rev" no_attributes ["(seq.rev (Seq A) (Seq A))"] rev,
       cvc_term "str.update" no_attributes
-        ["(str.update String Int String String)"]
-        (K_zero_three (Seq_Extensions.string_or_seq_three "smtstr_update"
-          (fn (s, i, t) => holsmt_app "smt_seq_update" [s, i, t]))),
-      cvc_term "str.rev" no_attributes ["(str.rev String String)"]
-        (K_zero_one (Seq_Extensions.string_or_seq_one "smtstr_rev"
-          listSyntax.mk_reverse))
+        ["(str.update String Int String String)"] update,
+      cvc_term "str.rev" no_attributes ["(str.rev String String)"] rev,
+      cvc_term "str.to_lower" no_attributes
+        ["(str.to_lower String String)"]
+        (K_zero_one (fn s => smtstring_app "smtstr_to_lower" [s])),
+      cvc_term "str.to_upper" no_attributes
+        ["(str.to_upper String String)"]
+        (K_zero_one (fn s => smtstring_app "smtstr_to_upper" [s])),
+      cvc_term "str.indexof_re" no_attributes
+        ["(str.indexof_re String (RegLan String) Int Int)"]
+        (K_zero_three (fn (s, r, n) =>
+          smtstring_app "smtstr_indexof_re" [s, r, n]))
     ]
 
     val tydict :
