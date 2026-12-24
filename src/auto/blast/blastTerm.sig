@@ -49,6 +49,11 @@ sig
   (* Normal measured rollback polls before each trail item.  If a poll raises,
      the remaining rollback is completed without callbacks before the exact
      exception is propagated. *)
+  (* The assignments on the trail since a mark, and the trail put back to
+     that mark with those assignments made again. *)
+  val assignmentsSince : state -> int -> (var * term option) list
+  val restoreAssignments :
+    state -> int * (var * term option) list -> unit
   val clearToMeasured :
     (unit -> unit) -> state -> int -> unit
   (* Internal ownership-aware variant.  The cleanup callback receives the

@@ -5064,6 +5064,47 @@ val _ =
             | _ => false)
        end)
 
+(* Wherever a slice of a budget ends -- between a rule's unification and
+   the search of its premises, or while a split is retried -- the search
+   goes on from there with the unknowns it had. *)
+val _ =
+  test
+    ("a search cut into slices takes the steps of an uncut one",
+     fn () =>
+       let
+         val goal =
+           ([],
+            “(?y:'a. y IN A /\ c IN A ==> R y z ==> f c = c) ==>
+             (!y. y IN B /\ z IN A <=> y IN B) ==> c IN B ==>
+             ?x. (c = x \/ z IN A) /\ (x IN A \/ c IN A)”)
+         val ctxt = Context.snapshot ()
+         val cs = clasetLib.the_claset_of ctxt
+         fun search slice =
+           let
+             val budget =
+               searchBudget.create
+                 {candidates = slice, applications = NONE,
+                  normalization = NONE}
+             fun finish run =
+               case run of
+                   blastSearch.BudgetFinished {result, statistics} =>
+                     (isSome result, #inferences_performed statistics,
+                      #branches_created statistics,
+                      #branches_closed statistics)
+                 | blastSearch.BudgetYielded {kind, resume, ...} =>
+                     (searchBudget.extend budget kind (valOf slice);
+                      finish (resume ()))
+           in
+             finish
+               (tableauLib.CS_BLAST_DEPTH_RESUMABLE budget cs 3 goal ctxt)
+           end
+         val uncut = search NONE
+       in
+         #1 uncut andalso
+         List.all (fn n => search (SOME (2500 + 250 * n)) = uncut)
+           (List.tabulate (20, fn n => n))
+       end)
+
 val _ =
   test
     ("resumed public tableau validates in its explicit context",

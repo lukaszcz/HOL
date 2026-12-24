@@ -3678,6 +3678,49 @@ val _ =
 
 end
 
+(* The tableau search runs in slices of a budget, and a slice can end
+   while the search retries a split: it must go on from there, and a
+   failure must be an HOL_ERR, which a following tactic can take over. *)
+val _ = new_constant ("slice_pc", ``:num -> bool``)
+val _ =
+  check
+    ("FORCE_TAC leaves a goal it cannot prove to the next tactic",
+     fn () =>
+       let
+         val goal =
+           ([``slice_pc 0``, ``~slice_pc 5``, ``slice_pc 2 \/ slice_pc 3``],
+            ``?n. slice_pc n /\ slice_pc (n + 1) /\ n < 3``)
+       in
+         case residual
+                (Tactical.ORELSE (clasimpLib.FORCE_TAC [], Tactical.ALL_TAC))
+                goal of
+             [left] => same_goal (left, goal)
+           | _ => false
+       end)
+
+(* Irrelevant assumptions move the end of a slice about the search, and
+   the goal must be proved wherever it falls. *)
+val _ =
+  check
+    ("FORCE_TAC proves a goal wherever its tableau search is cut",
+     fn () =>
+       let
+         val goals =
+           [“(!y:'a. R c c ==> f z IN {s:'a | s IN B /\ s IN B} /\ z IN A) ==>
+             c IN A ==>
+             ?x. (x IN A ==> f x IN A) /\ (x IN A ==> z IN A)”,
+            “(!y:'a. (z IN B ==> y IN {s | s = z}) <=> y IN B) ==>
+             c IN B ==> c IN A ==> c IN A /\ z IN {s | s = c}”]
+         val z = mk_var ("z", alpha)
+         fun irrelevant i =
+           mk_comb (mk_var ("Z" ^ Int.toString i, alpha --> bool), z)
+         fun padded n goal = (List.tabulate (n, irrelevant), goal)
+         fun proves n =
+           List.all (closes (clasimpLib.FORCE_TAC []) o padded n) goals
+       in
+         List.all proves (List.tabulate (30, fn n => n))
+       end)
+
 (* The other half of an undetermined condition variable.  [EVERY2_LENGTH]
    does carry a left-hand side to match -- [LENGTH l1 = LENGTH l2] -- and
    only its relation is undetermined, so the prepared rewrite is one the

@@ -970,6 +970,20 @@ struct
          clearTo cleanup_state cleanup_mark)
       checkpoint state mark
 
+  fun assignmentsSince (State {trail, ntrail, ...}) mark =
+    List.map (fn variable => (variable, !variable))
+      (List.take (!trail, !ntrail - mark))
+
+  fun restoreAssignments (state as State {trail, ntrail, ...})
+        (mark, assignments) =
+    (clearTo state mark;
+     List.app
+       (fn (variable, value) =>
+          (variable := value;
+           trail := variable :: !trail;
+           ntrail := !ntrail + 1))
+       (List.rev assignments))
+
   fun typed Goal = false
     | typed _ = true
 

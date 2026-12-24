@@ -1068,7 +1068,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
        search has not begun, innermost first, each with what to note when
        it begins.  A split's follower begins only once every branch its
        leader opened has closed, so it is the innermost one then. *)
-    val followers = ref ([] : (search_branch * (unit -> unit)) list)
+    val followers = ref ([] : (search_branch * (int -> unit)) list)
     val next_token = ref 0
     fun freshToken () =
       (next_token := !next_token + 1; !next_token)
@@ -1433,8 +1433,11 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
 
     (* A yielded child keeps its backtracking handler when resumed.  The
        closure saved by the deepest prv call restarts only that call; each
-       enclosing handler wraps it on the way out. *)
-    fun preserve handler action =
+       enclosing handler wraps it on the way out.  A budget limit that
+       ends the search between two prv calls has rolled the trail back to
+       [mark], where the enclosing call was entered, so the work is
+       started again with the assignments it was started with. *)
+    fun preserve mark handler action =
       let
         fun suspend limit resume =
           (suspended_limit := SOME limit;
@@ -1446,24 +1449,24 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
             suspended := SOME (fn () => resume next);
             raise YIELDED
           end
-        fun run_work work =
-          ((work ()
-            handle YIELDED => continue_with run_work
+        fun restartable run work =
+          let val assignments = assignmentsSince state mark
+          in
+            work ()
+            handle YIELDED => continue_with run
                  | searchBudget.LimitReached limit =>
-                     if resumable then
-                       suspend limit (fn () => run_work work)
-                     else raise searchBudget.LimitReached limit)
-           handle exn =>
-             (case handler exn of
-                  SOME recover => run_recover recover
-                | NONE => raise exn))
-        and run_recover recover =
-          (recover ()
-           handle YIELDED => continue_with run_recover
-                | searchBudget.LimitReached limit =>
-                    if resumable then
-                      suspend limit (fn () => run_recover recover)
-                    else raise searchBudget.LimitReached limit)
+                     suspend limit
+                       (fn () =>
+                          (restoreAssignments state (mark, assignments);
+                           run work))
+          end
+        fun run_work work =
+          restartable run_work work
+          handle exn =>
+            (case handler exn of
+                 SOME recover => run_recover recover
+               | NONE => raise exn)
+        and run_recover recover = restartable run_recover recover
       in
         if resumable then run_work action
         else
@@ -1505,14 +1508,27 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     else []
                   val _ = checkpointAt mark
                   val _ = noteAttempt ()
+                  (* A resumable search copies a formula's rules once and
+                     can start this phase again, so an attempt that ends
+                     here leaves the rule as it found it. *)
+                  fun forget () =
+                    List.app (fn variable => variable := NONE) rule_vars
+                  fun attempting work =
+                    if resumable then
+                      work ()
+                      handle limit as searchBudget.LimitReached _ =>
+                        (forget (); raise limit)
+                    else work ()
                 in
                   if not compatible then
                     deeper other
                   else if not
-                       (unifyAt mark
-                         (rule_vars, pattern, trackedTerm formula)) then
-                    deeper other
+                       (attempting (fn () =>
+                          unifyAt mark
+                            (rule_vars, pattern, trackedTerm formula))) then
+                    (if resumable then forget () else (); deeper other)
                   else
+                    attempting (fn () =>
                     let
                       val _ = noteUnificationSuccess ()
                       val _ = checkpointAt mark
@@ -1526,7 +1542,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                       fire {rule = rule, other = other, updated = updated,
                             limAfter = limAfter,
                             next = fn () => (rollbackAt mark; deeper other)}
-                    end
+                    end)
                 end
       in
         deeper
@@ -1578,17 +1594,18 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     fun prv (tacs, trace, choices, open_count, brs) =
       let
         val entry_mark = if resumable then trailSize state else 0
+        val entry_followers = !followers
       in
       (instrumentEntry brs;
        (case (!followers, brs) of
             ((follower, note) :: rest, current :: _) =>
               if Portable.pointer_eq (follower, current) then
-                (followers := rest; note ())
+                (followers := rest; note entry_mark)
               else ()
           | _ => ());
        case brs of
           [] =>
-            preserve
+            preserve entry_mark
               (fn PROOF_FAILED =>
                     SOME (fn () =>
                       (traceUtil.trace trace_level 1
@@ -1679,7 +1696,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                      split's. *)
                   val began = ref false
                   val seen = ref ([] : (term option ref * term) list)
-                  val below = ref NONE
+                  val around = !followers
 
                   fun descend limit variant =
                     let
@@ -1730,18 +1747,17 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                       fun value v =
                                         Option.map
                                           (fn bound => (v, norm bound)) (!v)
-                                      fun note () =
+                                      fun note entry_mark =
                                         (began := true;
                                          if goal_split then
                                            seen :=
                                              List.mapPartial value
-                                               (foldPremVarsAt mark
+                                               (foldPremVarsAt entry_mark
                                                   [second] [])
                                          else ())
                                     in
-                                      below := SOME (!followers);
                                       followers :=
-                                        (follower, note) :: !followers
+                                        (follower, note) :: around
                                     end
                                   else ()
                               | _ => ()
@@ -1864,7 +1880,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                               NONE => retry retry_lim rest
                             | SOME variant =>
                                 (rollbackAt unified;
-                                 preserve
+                                 preserve entry_mark
                                    (fn PRV =>
                                          SOME (fn () => retry retry_lim rest)
                                      | _ => NONE)
@@ -1920,7 +1936,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                       val retry_lim =
                         lim' - instantiationPenalty (rule_count ())
                     in
-                      Option.app (fn stack => followers := stack) (!below);
+                      rollbackAt unified;
+                      followers := around;
                       if retry_lim < 0 orelse
                          not (!began orelse leaderNeedsValue ())
                       then exhausted ()
@@ -1936,7 +1953,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                           restore = restore, vars = vars, lim = lim,
                           assumptions = assumptions} :: brs)
                   else
-                    preserve
+                    preserve entry_mark
                       (fn PRV => SOME retry_split
                         | _ => NONE)
                       (fn () => descend lim' rule)
@@ -1974,7 +1991,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                 in
                   noteInference ();
                   closed := !closed + 1;
-                  preserve
+                  preserve entry_mark
                     (fn PRV =>
                           SOME (fn () => (rollbackAt mark; resume ()))
                       | _ => NONE)
@@ -1986,7 +2003,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
 
               fun closeLits [] =
                     if resumable then
-                      preserve
+                      preserve entry_mark
                         (fn LEVELS_TRIED => SOME (fn () => deeper rules)
                           | _ => NONE)
                         (fn () => closeLevels ((safe, unsafe) :: pairs))
@@ -2021,7 +2038,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               fun cascade () =
                 if lim < 0 then backtrack choices
                 else
-                  preserve
+                  preserve entry_mark
                     (fn DEST_EQ => SOME (fn () => closeLits lits)
                       | _ => NONE)
                     (fn () =>
@@ -2080,7 +2097,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   end
 
             in
-              preserve
+              preserve entry_mark
                 (fn NEWBRANCHES => SOME fallback | _ => NONE)
                 cascade
             end
@@ -2200,7 +2217,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                           vars = vars, lim = lim,
                           assumptions = assumptions} :: brs)
                   else
-                    preserve
+                    preserve entry_mark
                       (fn PRV =>
                             SOME (fn () =>
                               if undo then next () else backtrack choices)
@@ -2217,7 +2234,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
             in
               if lim < 1 then backtrack choices
               else
-                preserve
+                preserve entry_mark
                   (fn NEWBRANCHES =>
                         SOME (fn () =>
                           prv
@@ -2235,7 +2252,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
           (clearTo state entry_mark;
            suspended_limit := SOME (kind, usage);
            suspended :=
-             SOME (fn () => prv (tacs, trace, choices, open_count, brs));
+             SOME (fn () =>
+               (followers := entry_followers;
+                prv (tacs, trace, choices, open_count, brs)));
            raise YIELDED)
         else raise searchBudget.LimitReached (kind, usage)
       end
