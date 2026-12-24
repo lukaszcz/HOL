@@ -153,7 +153,16 @@ fun solve search goal ctxt =
 fun depth_driver step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
     {select = settled_position,
-     expand = fn pos => expand_at (step ctxt) cs pos}
+     expand = fn pos => fn node =>
+       let val {steps, passed_over} = step ctxt cs (node, pos)
+       in
+         {states = project_steps steps,
+          passed_over = project_steps o passed_over}
+       end}
+
+fun slow_steps ctxt cs input =
+  {steps = clasetStep.slow_step_in ctxt cs input,
+   passed_over = fn () => seq.empty}
 
 fun best_driver step ctxt cs =
   clasetSearch.BEST_FIRST (classical_level ctxt) solved
@@ -166,7 +175,7 @@ fun astar_driver step ctxt cs =
 fun CS_FAST_TAC cs goal ctxt =
   solve (depth_driver clasetStep.fast_step_in ctxt cs) goal ctxt
 fun CS_SLOW_TAC cs goal ctxt =
-  solve (depth_driver clasetStep.slow_step_in ctxt cs) goal ctxt
+  solve (depth_driver slow_steps ctxt cs) goal ctxt
 fun CS_BEST_TAC cs goal ctxt =
   solve (best_driver clasetStep.step_in ctxt cs) goal ctxt
 fun CS_SLOW_BEST_TAC cs goal ctxt =

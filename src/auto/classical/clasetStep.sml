@@ -2188,28 +2188,31 @@ fun goal_driven results (node, pos) =
       end)
 
 (* Only safe0 carries the lazy constructor pairs, so only its lookup
-   takes [derive].  [rules] is applied to what the safe rules' steps
-   offer, and not to the closings by an assumption or a contradiction. *)
-fun inst0_cascade_marking rules derive cs input =
+   takes [derive].  [closings] is applied to what the closings by an
+   assumption or a contradiction offer, and [rules] to what the safe
+   rules' steps offer. *)
+fun inst0_cascade_marking {closings, rules} derive cs input =
   append_many
-    [goal_driven unifying_assumption_results,
-     goal_driven unifying_contradiction_results,
+    [closings o goal_driven unifying_assumption_results,
+     closings o goal_driven unifying_contradiction_results,
      rules o
      rule_results_with derive no_note clasetUnify.Unify cs false
        (clasetLib.safe0_part cs) all_tags]
     input
 
-fun inst0_cascade derive = inst0_cascade_marking Lib.I derive
+val unmarked = {closings = Lib.I, rules = Lib.I}
+
+fun inst0_cascade derive = inst0_cascade_marking unmarked derive
 
 fun instp_cascade cs =
   rule_results no_note clasetUnify.Unify cs false
     (clasetLib.safep_part cs) all_tags
 
-fun inst_cascade_marking rules derive cs input =
-  append_results (inst0_cascade_marking rules derive cs)
+fun inst_cascade_marking (marking as {rules, ...}) derive cs input =
+  append_results (inst0_cascade_marking marking derive cs)
     (rules o instp_cascade cs) input
 
-fun inst_cascade derive = inst_cascade_marking Lib.I derive
+fun inst_cascade derive = inst_cascade_marking unmarked derive
 
 fun unsafe_candidates cs =
   rule_candidates listUtil.no_checkpoint clasetUnify.Unify
@@ -2593,21 +2596,24 @@ fun lazy_append left right =
    there.  A depth-first search draws a step's alternatives one at a
    time, so it reaches past such a binding at the cost of the failure
    that sends it back: there, once a safe rule's step has bound one, the
-   unsafe steps follow the unifying ones.  A closing by an assumption or
-   a contradiction stays a cut: an unsafe rule that concludes the premise
-   it closed would follow it into that premise again, without end.  A
-   search that draws every alternative of the node it expands would pay
-   for the unsafe steps at every binding, and keeps the cut. *)
-datatype unsafe_order = Appended | Cut | CutUnlessBound
+   unsafe steps follow the unifying ones.  Past a closing by an assumption
+   or a contradiction that bound unknowns, the search is told of the
+   unsafe steps that give one of them another value: an assumption
+   [r a c] closes [r ?x c] where a sibling needs the [?x = f a] of the
+   rule [r x y ==> r (f x) y].  An unsafe step that leaves them all open,
+   as a transitivity rule's, would only lead to the same premise again,
+   without end, and there the closing stays a cut.  A search that draws
+   every alternative of the node it expands would pay for the unsafe
+   steps at every binding, and keeps the cut. *)
+datatype unsafe_order =
+    Appended
+  | Cut
+  | CutUnlessBound of node -> (unit -> direct seq.seq) -> unit
 
 fun unsafe_rung derive order cs (input as (node, _)) =
-  if order = Appended then
-    guesses_last (clasetGoal.undetermined_metas node)
-      (append_results (inst_cascade derive cs) (unsafe_cascade cs) input)
-  else
-    let
-      val metas = clasetGoal.undetermined_metas node
-    in
+  let
+    val metas = clasetGoal.undetermined_metas node
+    fun cut_unless_bound pass_over =
       if List.null metas then
         first_nonempty [inst_cascade derive cs, unsafe_cascade cs] input
       else
@@ -2615,20 +2621,41 @@ fun unsafe_rung derive order cs (input as (node, _)) =
           (fn () =>
             let
               val bound = ref false
+              val closed = ref ([] : clasetMeta.meta list)
               fun binds direct meta =
                 Option.isSome
                   (clasetMeta.term_residue (direct_store direct) meta)
-              fun note direct =
+              fun note_rule direct =
                 (if not (!bound) andalso List.exists (binds direct) metas
                  then bound := true
                  else ();
                  direct)
+              fun note_closing direct =
+                (closed :=
+                   List.filter
+                     (fn meta =>
+                        List.exists
+                          (fn old => clasetMeta.same_meta old meta) (!closed)
+                        orelse binds direct meta) metas;
+                 direct)
+              fun gives_value direct =
+                List.exists
+                  (fn meta =>
+                     not (clasetMeta.is_meta
+                            (clasetMeta.norm (direct_store direct) meta)))
+                  (!closed)
+              fun unsafe_steps () =
+                guesses_last metas (unsafe_cascade cs input)
               val unifying_steps =
-                if order = Cut then inst_cascade derive cs
-                else inst_cascade_marking (seq.map note) derive cs
+                case pass_over of
+                    NONE => inst_cascade derive cs
+                  | SOME _ =>
+                      inst_cascade_marking
+                        {closings = seq.map note_closing,
+                         rules = seq.map note_rule} derive cs
             in
               case first_guess_free metas [] (unifying_steps input) of
-                  (NONE, []) => guesses_last metas (unsafe_cascade cs input)
+                  (NONE, []) => unsafe_steps ()
                 | (NONE, deferred) =>
                     let
                       (* The two passes use the same unsafe rule order.
@@ -2649,16 +2676,30 @@ fun unsafe_rung derive order cs (input as (node, _)) =
                       val unifying =
                         seq.cons first (guesses_last_after metas deferred rest)
                     in
-                      if order = Cut then unifying
-                      else
-                        lazy_append unifying
-                          (fn () =>
-                             if !bound then
-                               guesses_last metas (unsafe_cascade cs input)
-                             else seq.empty)
+                      case pass_over of
+                          NONE => unifying
+                        | SOME pass_over =>
+                            lazy_append unifying
+                              (fn () =>
+                                 if !bound then unsafe_steps ()
+                                 else
+                                   (if List.null (!closed) then ()
+                                    else
+                                      pass_over node
+                                        (fn () =>
+                                           seq.filter gives_value
+                                             (unsafe_steps ()));
+                                    seq.empty))
                     end
             end)
-    end
+  in
+    case order of
+        Appended =>
+          guesses_last metas
+            (append_results (inst_cascade derive cs) (unsafe_cascade cs) input)
+      | Cut => cut_unless_bound NONE
+      | CutUnlessBound pass_over => cut_unless_bound (SOME pass_over)
+  end
 
 (* The step at one goal of a node no safe step applies to. *)
 fun saturated_step_in derive ctxt order =
@@ -2690,8 +2731,76 @@ fun first_step_in_with derive ctxt cs node =
               node)
 
 fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs
-fun fast_step_in ctxt cs =
-  general_step_in listUtil.no_checkpoint ctxt CutUnlessBound cs
+
+(* Whether the goal has a step, or may get one at a value of its unknowns.
+   Rules are unified, so one that fits an instance fits the goal.  The
+   steps that read a formula need its unknown's value first: where the
+   formula is an unknown, or a side of the equation or the membership it
+   states is one.  What a wrapper does at a value is not known. *)
+fun may_step_in ctxt cs (input as (node, pos)) =
+  let
+    val (asl, w) = clasetGoal.render node pos
+    fun is_unknown tm =
+      clasetMeta.is_meta (fst (boolSyntax.strip_comb tm))
+    fun waits tm =
+      case total boolSyntax.dest_neg tm of
+          SOME body => waits body
+        | NONE =>
+            is_unknown tm orelse
+            (case total boolSyntax.dest_eq tm of
+                 SOME (left, right) => is_unknown left orelse is_unknown right
+               | NONE => clasetNorm.has_unknown_membership tm)
+  in
+    (clasetLib.has_unsafe_wrappers cs andalso has_metavariables node pos)
+    orelse
+    List.exists waits (w :: asl) orelse
+    List.exists (fn step => not (seq.null (step input)))
+      [safe_step_in ctxt cs,
+       saturated_step_in listUtil.no_checkpoint ctxt Cut cs]
+  end
+
+(* A wrapper may run the step at another node; what is passed over there
+   is no step of this one.
+
+   The value a step passed over gives an unknown is another guess, and one
+   that leads on to further ones: [r x y ==> r (f x) y] gives [?x = f ?y],
+   then [?y = f ?z], without end.  So the step is taken only where every
+   other goal it changes, by that value, has a step or may still get one:
+   the others cannot be solved at any value the guesses come to. *)
+fun fast_step_in ctxt cs (input as (node, pos)) =
+  let
+    val passed_over = ref (NONE : (unit -> direct seq.seq) option)
+    fun keeps_others (_, next) =
+      let
+        val shift = clasetGoal.child_count node next - 1
+        fun kept index =
+          let
+            val before' = index + 1
+            val after = if before' < pos then before' else before' + shift
+          in
+            before' = pos orelse
+            boolSyntax.goal_eq (clasetGoal.render node before')
+              (clasetGoal.render next after) orelse
+            may_step_in ctxt cs (next, after)
+          end
+      in
+        Lib.all kept (List.tabulate (clasetGoal.goal_count node, Lib.I))
+      end
+    fun pass_over at steps =
+      if Portable.pointer_eq (at, node) then passed_over := SOME steps else ()
+  in
+    {steps =
+       general_step_in listUtil.no_checkpoint ctxt (CutUnlessBound pass_over)
+         cs input,
+     passed_over = fn () =>
+       case !passed_over of
+           NONE => seq.empty
+         | SOME steps =>
+             seq.filter keeps_others
+               (wrapped_step_in ctxt no_wrappers
+                  (fn _ => fn _ => steps ()) cs input)}
+  end
+
 fun slow_step_in ctxt cs =
   general_step_in listUtil.no_checkpoint ctxt Appended cs
 

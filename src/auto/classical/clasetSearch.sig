@@ -16,10 +16,14 @@ sig
      one that bound the unknown side of the equation it expanded to
      something other than the other side
      ([clasetGoal.rebinds_equation_side]), is put back until the rest of
-     the search is exhausted. *)
+     the search is exhausted.  So are the states [passed_over] offers: the
+     search asks for them when an expansion's [states] are exhausted. *)
   val CHECKED_DEPTH_SOLVE :
     traceUtil.level ->
-    {select : node -> int, expand : int -> expansion} -> expansion
+    {select : node -> int,
+     expand : int -> node ->
+              {states : node seq.seq, passed_over : unit -> node seq.seq}} ->
+    expansion
   val BEST_FIRST : traceUtil.level -> (node -> bool) -> expansion -> expansion
   val ASTAR : traceUtil.level -> (node -> bool) -> expansion -> expansion
 

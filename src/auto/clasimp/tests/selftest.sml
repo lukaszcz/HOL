@@ -2486,9 +2486,10 @@ val _ =
 
 (* Not corpus entries.  The rule's premise [a IN ?P] closes against the
    assumption [a IN P], binding [?P], and the sibling [P SUBSET R] then
-   fails.  FAST's unsafe steps do not follow an assumption's binding, so
-   the rule is not applied to that premise again, and again: the calls
-   fail, whether the rule is given as an introduction or as a fact.
+   fails.  FAST's unsafe steps follow an assumption's binding only to give
+   the unknown another value, and this one leaves it open, so the rule is
+   not applied to that premise again, and again: the calls fail, whether
+   the rule is given as an introduction or as a fact.
    Isabelle2025-2's fast and fastforce run past 10 seconds on the first
    goal; on the second its fast fails at once and its fastforce, given the
    fact, runs past 10 seconds. *)
@@ -9077,6 +9078,103 @@ val _ =
   check
     ("endless choices at a goal that cannot be solved are left for last",
      in_new_theory "endlessChoicesFixture" leaves_endless_choices)
+
+(* The assumption [later_r 0 0] closes the first conjunct with [x = 0]; the
+   other needs the value the rule for [later_r] gives [x] when it is used
+   again. *)
+fun after_an_assumption test () =
+  let
+    val definitions =
+      map new_definition
+        [("later_r_def", ``later_r (x:num) (y:num) = T``),
+         ("later_p_def", ``later_p (x:num) (y:num) = T``),
+         ("later_q_def", ``later_q (x:num) = T``),
+         ("later_c_def", ``later_c = 0``),
+         ("later_f_def", ``later_f (x:num) = x``),
+         ("later_g_def", ``later_g (x:num) = x``)]
+    val rule = opaque_rule definitions
+    val intro = clasetLib.Intro o rule
+    val step = intro `!x y. later_r x y ==> later_r (later_f x) y`
+    val assumptions = [``later_r 0 1``, ``later_r 0 0``]
+  in
+    test {intro = intro, simp = clasetLib.Simp o rule,
+          step = step, assumptions = assumptions}
+  end
+
+val another_value = `?x. later_r x 0 /\ later_q x`
+
+val _ =
+  check
+    ("an unsafe rule gives an unknown another value than an assumption did",
+     in_new_theory "ruleAfterAssumptionFixture"
+       (after_an_assumption
+          (fn {intro, step, assumptions, ...} =>
+             let
+               val value = intro `later_q (later_f (later_f 0))`
+             in
+               List.all
+                 (depth_searches_close
+                    (assumptions, Parse.Term another_value))
+                 [[step, value], [value, step]]
+             end)))
+
+(* The conjunct gets its step only at that value. *)
+val _ =
+  let
+    fun closes (name, make_rules, extra, conclusion) =
+      check
+        ("FASTFORCE gives an unknown another value where " ^ name,
+         in_new_theory "ruleAfterAssumptionFixture"
+           (after_an_assumption
+              (fn args as {step, assumptions, ...} =>
+                 closes_within 10
+                   (clasimpLib.FASTFORCE_TAC (step :: make_rules args))
+                   (map Parse.Term extra @ assumptions,
+                    Parse.Term conclusion))))
+  in
+    List.app closes
+      [("a rewrite closes the other goal",
+        fn {simp, ...} => [simp `later_q (later_f 0)`], [],
+        another_value),
+       ("a rewrite closes the other goal two uses on",
+        fn {simp, ...} => [simp `later_q (later_f (later_f 0))`], [],
+        another_value),
+       ("a rewrite leads to an assumption",
+        fn {simp, ...} => [simp `later_f (later_f 0) = later_c`],
+        [`later_q later_c`],
+        another_value),
+       ("a rewrite applies below a function",
+        fn {simp, ...} => [simp `later_g (later_f (later_f 0)) = later_c`],
+        [`later_q later_c`],
+        `?x. later_r x 0 /\ later_q (later_g x)`),
+       ("the other goal is an equation",
+        fn {simp, ...} => [simp `later_f (later_f 0) = later_c`], [],
+        `?x. later_r x 0 /\ (x = later_c)`),
+       ("a third goal gives the other its unknown",
+        fn {intro, ...} =>
+          [intro `later_p (later_f (later_f 0)) later_c`,
+           intro `later_q later_c`], [],
+        `?x z. later_r x 0 /\ later_p x z /\ later_q z`)]
+  end
+
+(* No rule for [later_q] fits a value the rule for [later_r] gives, and
+   that rule would go on giving values without end. *)
+val _ =
+  check
+    ("FAST and FASTFORCE end where no value can close the other goal",
+     in_new_theory "ruleAfterAssumptionFixture"
+       (after_an_assumption
+          (fn {intro, step, assumptions, ...} =>
+             let
+               fun ends rules =
+                 List.all
+                   (fn tactic =>
+                      terminates_within 10 (tactic rules)
+                        (assumptions, Parse.Term another_value))
+                   [classicalLib.FAST_TAC, clasimpLib.FASTFORCE_TAC]
+             in
+               List.all ends [[step], [step, intro `later_q 1`]]
+             end)))
 
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the

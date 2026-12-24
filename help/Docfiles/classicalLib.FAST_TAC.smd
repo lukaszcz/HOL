@@ -18,13 +18,16 @@ ancestors is dropped. A state that closes an equation with an unknown
 side by binding the unknown to something other than the other side is put
 back beneath the rest of its line of search; a state that poses an
 ancestor's goals again about larger terms is put back and taken up after
-a doubling amount of other work. The search is fair: past a first work
-bound the depth-first search takes turns of equal, doubling work with a
-search of the alternatives it left in rounds under a doubling bound, so
-the order of the rules does not decide whether a proof in the search is
-found, and a proof costs at most three times what the search that finds
-it would spend alone. There is no depth or node bound, so the search can
-diverge. The tactic succeeds only with a complete proof.
+a doubling amount of other work. Where an assumption or a contradiction
+closed a goal by binding an unknown, unsafe rules that give the unknown
+another value are tried once the rest of the search is exhausted, unless
+no value they lead to can solve another goal. The search is fair: past a
+first work bound the depth-first search takes turns of equal, doubling
+work with a search of the alternatives it left in rounds under a doubling
+bound, so the order of the rules does not decide whether a proof in the
+search is found, and a proof costs at most three times what the search
+that finds it would spend alone. There is no depth or node bound, so the
+search can diverge. The tactic succeeds only with a complete proof.
 
 Rule markers in `thms` change the claset for this call only; the other
 theorems are facts, inserted as assumptions or, if implications, used as

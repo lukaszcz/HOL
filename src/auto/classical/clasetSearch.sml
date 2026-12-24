@@ -180,10 +180,14 @@ fun dependency_closure store goals =
    expand it at.  [rebound] tells a child of a checked search that bound the
    unknown side of the equation its source expanded to something other than
    the other side; [resumed] marks a state a checked search put back and now
-   takes up. *)
+   takes up.  [passed_over] holds the states the expansion leaves for last,
+   and is asked for them when [states] is exhausted. *)
 type frame =
   {source : (node * int list) option, states : node seq.seq,
-   ancestors : node_set, rebound : node -> bool, resumed : bool}
+   passed_over : unit -> node seq.seq, ancestors : node_set,
+   rebound : node -> bool, resumed : bool}
+
+fun nothing_passed_over () = seq.empty
 
 (* Compare as paths, treating the active subtree as one interval. *)
 fun compare_active_path [] _ = EQUAL
@@ -355,9 +359,12 @@ fun depth_search level {checked, select, expand} initial =
       let
         val pos = select source
         val active = List.nth (clasetGoal.goal_paths source, pos - 1)
+        val {states, passed_over} = expand pos source
       in
         {source = SOME (source, active),
-         states = seq.map (note_transition source) (expand pos source),
+         states = seq.map (note_transition source) states,
+         passed_over =
+           fn () => seq.map (note_transition source) (passed_over ()),
          ancestors = node_set_add source ancestors,
          rebound =
            if checked then clasetGoal.rebinds_equation_side source pos
@@ -370,7 +377,8 @@ fun depth_search level {checked, select, expand} initial =
         (fn ancestor => clasetGoal.grows_over (ancestor, current)) ancestors
 
     fun resumption current ancestors =
-      {source = NONE, states = seq.result current, ancestors = ancestors,
+      {source = NONE, states = seq.result current,
+       passed_over = nothing_passed_over, ancestors = ancestors,
        rebound = fn _ => false, resumed = true}
 
     (* [queue] holds this round's frames in order, [next] the next
@@ -378,7 +386,10 @@ fun depth_search level {checked, select, expand} initial =
        done, [grown] holds the states put back for growing, oldest first,
        and the oldest is taken up once [since] expansions reach
        [allowance].  [last] holds the choices left for last, a stack for
-       each time some were, oldest first. *)
+       each time some were, oldest first.  Once the stack is exhausted they
+       go before the grown states: a line that grows for ever always leaves
+       another grown state, while the allowance is counted beside the
+       choices too. *)
     type rounds =
       {bound : int, spent : int, queue : frame list, next : frame list,
        grown : frame list, allowance : int, since : int,
@@ -394,6 +405,8 @@ fun depth_search level {checked, select, expand} initial =
                    : rounds) last =
       {bound = bound, spent = spent, queue = queue, next = next,
        grown = grown, allowance = allowance, since = since, last = last}
+    fun leave_for_last (rounds : rounds) frames =
+      with_last rounds (#last rounds @ [frames])
     fun expanded work ({bound, spent, queue, next, grown, allowance, since,
                         last} : rounds) =
       {bound = bound, spent = spent + work, queue = queue, next = next,
@@ -423,12 +436,12 @@ fun depth_search level {checked, select, expand} initial =
           start used turn (task (2 * bound) (List.rev next) [])
       | start used turn {bound, queue = frame :: queue, next, ...} =
           depth used turn (task bound queue next) [frame]
-    and depth used turn (rounds as {grown = oldest :: grown, ...} : rounds)
+    and depth used turn (rounds as {last = oldest :: last, ...} : rounds) [] =
+          depth used turn (with_last rounds last) oldest
+      | depth used turn (rounds as {grown = oldest :: grown, ...} : rounds)
           [] =
           depth used turn (with_grown rounds grown (#allowance rounds) 0)
             [oldest]
-      | depth used turn (rounds as {last = oldest :: last, ...} : rounds) [] =
-          depth used turn (with_last rounds last) oldest
       | depth used turn rounds [] = start used turn rounds
       | depth used turn (rounds as {grown = oldest :: grown, allowance,
                                     since, ...} : rounds) stack =
@@ -451,11 +464,32 @@ fun depth_search level {checked, select, expand} initial =
           seq.delay
             (fn () =>
               case seq.cases (#states frame) of
-                  NONE => depth used turn rounds rest
+                  NONE =>
+                    let
+                      val passed_over = #passed_over frame ()
+                    in
+                      case seq.cases passed_over of
+                          NONE => depth used turn rounds rest
+                        | SOME _ =>
+                            (traceUtil.trace level 2
+                               (fn () =>
+                                 "depth-solve left passed-over steps for \
+                                 \last");
+                             depth used turn
+                               (leave_for_last rounds
+                                  [{source = #source frame,
+                                    states = passed_over,
+                                    passed_over = nothing_passed_over,
+                                    ancestors = #ancestors frame,
+                                    rebound = #rebound frame,
+                                    resumed = #resumed frame}])
+                               rest)
+                    end
                 | SOME (current, siblings) =>
                     let
                       val next_frame =
                         {source = #source frame, states = siblings,
+                         passed_over = #passed_over frame,
                          ancestors = #ancestors frame,
                          rebound = #rebound frame, resumed = #resumed frame}
                       val (discarded, last, rest1) =
@@ -475,13 +509,14 @@ fun depth_search level {checked, select, expand} initial =
                                "dynamic pruning left " ^
                                Int.toString (length last) ^
                                " choice points for last");
-                           with_last rounds (#last rounds @ [last]))
+                           leave_for_last rounds last)
                       (* A state taken up again passed these checks when it
                          was put back. *)
                       val fresh = not (#resumed frame)
                       (* The stack with [current] still to expand. *)
                       fun held () =
                         {source = #source frame, states = seq.result current,
+                         passed_over = nothing_passed_over,
                          ancestors = #ancestors frame,
                          rebound = #rebound frame,
                          resumed = #resumed frame} :: rest1
@@ -559,13 +594,16 @@ fun depth_search level {checked, select, expand} initial =
       (fn () =>
         depth [] Alone (task first_bound [] [])
           [{source = NONE, states = seq.result initial,
+            passed_over = nothing_passed_over,
             ancestors = no_ancestors, rebound = fn _ => false,
             resumed = false}])
   end
 
 fun DEPTH_SOLVE level expand =
   depth_search level
-    {checked = false, select = fn _ => 1, expand = fn _ => expand}
+    {checked = false, select = fn _ => 1,
+     expand = fn _ => fn node =>
+       {states = expand node, passed_over = nothing_passed_over}}
 fun CHECKED_DEPTH_SOLVE level {select, expand} =
   depth_search level {checked = true, select = select, expand = expand}
 
