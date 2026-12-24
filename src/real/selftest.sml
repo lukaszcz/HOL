@@ -138,7 +138,8 @@ val simp = simpl []
 val _ = List.app (shouldfail {testfn = simp, printresult = thm_to_string,
                               printarg = term_to_string, checkexn = isunch})
                  [“(a:real) / (1/3) <= x”, “(a:real) / (1/3) < x”,
-                  “(a:real) / (1/3) = x”]
+                  “(a:real) / (1/3) = x”,
+                  “(inv 3) pow 2 * (x:real) = 3 * y”]
 val _ = List.app nftest [
       ("MULCANON01", REALMULCANON, “x:real * y * x”, “x pow 2 * y”),
       ("MULCANON02", REALMULCANON, “x:real * y * x * 2”, “2 * (x pow 2 * y)”),
