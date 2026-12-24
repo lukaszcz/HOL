@@ -1262,8 +1262,9 @@ local
                 (token ^ ": the root index is not a numeral")
           val bound = Term.variant (Term.free_vars polynomial)
             (Term.mk_var ("x", Term.type_of x))
+          val body = Term.subst [{redex = x, residue = bound}] polynomial
           val root = Term.list_mk_comb (smt_real_root_tm,
-            [k, Term.mk_abs (bound, Term.subst [{redex = x, residue = bound}] polynomial)])
+            [k, Term.mk_abs (bound, body)])
         in
           Term.list_mk_comb (operator, [x, root])
         end
