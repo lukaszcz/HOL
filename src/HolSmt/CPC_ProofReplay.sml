@@ -2270,7 +2270,7 @@ local
 
   fun replay_evaluate conclusion args =
     let val arg = expect_one_arg "evaluate" args
-        val th = bossLib.EVAL arg
+        val th = SmtReplayCanon.ground_evaluate_conv arg
     in
       case conclusion of
         NONE => th

@@ -879,8 +879,13 @@ in
       [thm_CVC, thm_CVCp_all, thm_Z3, thm_Z3p]),
     (``(y:real) <> 0 ==> ((x:real) / y) * y = x``,
       [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
-    (``ediv (~7) (~2) = (4:int)``, [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
-    (``emod (~7) (~2) = (1:int)``, [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
+    (``ediv (~7) (~2) = (4:int)``,
+      [thm_CVC, thm_CVCp_all, thm_Z3, thm_Z3p]),
+    (``emod (~7) (~2) = (1:int)``,
+      [thm_CVC, thm_CVCp_all, thm_Z3, thm_Z3p]),
+    (* cvc5 reduces a ground real division to a literal, then rewrites with
+       the equation between them *)
+    (``(13:real) / 2 + 1 = 15 / 2``, [thm_CVCp_all]),
 
     (* thm_CVCp omitted after bounded probes:
        timeouts on ``(0:int) / ~42 = 0``, ``(0:int) / ~1 = 0``,
