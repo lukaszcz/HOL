@@ -122,3 +122,258 @@ Proof
   `LOG2 (w2n sig) <= dimindex (:'s) - 1` by decide_tac >>
   simp [n2w_sub]
 QED
+
+(* the shift *)
+
+(* The shifted word with its lower [k] bits gathered into the sticky bit. *)
+Theorem smtfp_word_sticky_shift[local]:
+  0 < k /\ k < dimindex (:'a) ==>
+  w2n ((w : 'a word) >>> k || (if (k - 1 -- 0) w = 0w then 0w else 1w)) =
+  smtfp_jam (w2n w) k
+Proof
+  strip_tac >>
+  `(k - 1 -- 0) w = 0w <=> w2n w MOD 2 ** k = 0` by
+    (`(k - 1 -- 0) w = (n2w (w2n w MOD 2 ** k) : 'a word)` by
+       (`MIN (k - 1) (dimindex (:'a) - 1) = k - 1 /\ SUC (k - 1) = k` by
+          (simp [MIN_DEF] >> decide_tac) >>
+        `(k - 1 -- 0) (n2w (w2n w) : 'a word) = n2w (w2n w MOD 2 ** k)` by
+          asm_simp_tac bool_ss [word_bits_n2w, BITS_ZERO3] >>
+        metis_tac [n2w_w2n]) >>
+     `w2n w MOD 2 ** k < dimword (:'a)` by
+       (`w2n w MOD 2 ** k <= w2n w` by simp [MOD_LESS_EQ] >>
+        metis_tac [w2n_lt, LESS_EQ_LESS_TRANS]) >>
+     simp []) >>
+  `w2n (w >>> k) = w2n w DIV 2 ** k` by simp [w2n_lsr] >>
+  Cases_on `w2n w MOD 2 ** k = 0`
+  >- asm_simp_tac bool_ss [WORD_OR_CLAUSES, smtfp_jam_def, LET_THM,
+       ADD_CLAUSES] >>
+  `(w >>> k) || 1w =
+   if ODD (w2n (w >>> k)) then w >>> k else w >>> k + 1w` by
+    (`word_lsb (w >>> k) <=> ODD (w2n (w >>> k))` by
+       (`word_lsb (n2w (w2n (w >>> k)) : 'a word) = ODD (w2n (w >>> k))` by
+          rewrite_tac [word_lsb_n2w] >>
+        metis_tac [n2w_w2n]) >>
+     IF_CASES_TAC
+     >- (rw [fcpTheory.CART_EQ, word_or_def, fcpTheory.FCP_BETA] >>
+         Cases_on `i = 0` >> fs [word_lsb_def, word_index] >>
+         fs [word_index]) >>
+     `(w >>> k) && 1w = 0w` by
+       (rw [fcpTheory.CART_EQ, word_and_def, fcpTheory.FCP_BETA,
+          word_0, word_index] >>
+        Cases_on `i = 0` >> fs [word_lsb_def, word_index]) >>
+     asm_simp_tac bool_ss [WORD_ADD_OR]) >>
+  `w2n w DIV 2 ** k <= w2n w DIV 2` by
+    (`0 < 2 ** (k - 1) /\ 0 < 2n` by simp [] >>
+     `2 * 2 ** (k - 1) = 2 ** k` by
+       (`SUC (k - 1) = k` by decide_tac >> metis_tac [EXP]) >>
+     `w2n w DIV 2 DIV 2 ** (k - 1) = w2n w DIV 2 ** k` by
+       metis_tac [DIV_DIV_DIV_MULT] >>
+     metis_tac [DIV_LESS_EQ]) >>
+  `w2n w DIV 2 ** k + 1 < dimword (:'a)` by
+    (`w2n w < dimword (:'a)` by MATCH_ACCEPT_TAC w2n_lt >>
+     `1 < dimword (:'a)` by MATCH_ACCEPT_TAC ONE_LT_dimword >>
+     `dimword (:'a) = 2 * INT_MIN (:'a)` by
+       MATCH_ACCEPT_TAC dimword_IS_TWICE_INT_MIN >>
+     `w2n w DIV 2 < INT_MIN (:'a)` by
+       (simp_tac bool_ss [DIV_LT_X, DECIDE ``0 < 2n``] >> decide_tac) >>
+     decide_tac) >>
+  `w2n (w >>> k + 1w) = w2n w DIV 2 ** k + 1` by
+    (`w2n (1w : 'a word) = 1` by simp [] >>
+     `w2n (w >>> k) + w2n (1w : 'a word) < dimword (:'a)` by
+       asm_rewrite_tac [] >>
+     imp_res_tac w2n_add_2 >> asm_rewrite_tac []) >>
+  Cases_on `ODD (w2n w DIV 2 ** k)` >>
+  asm_simp_tac bool_ss [smtfp_jam_def, LET_THM, EVEN_ODD, ADD_CLAUSES] >>
+  asm_simp_tac std_ss [smtfp_jam_def, LET_THM, EVEN_ODD]
+QED
+
+Theorem smtfp_jam_mult[local]:
+  smtfp_jam (n * 2 ** k) (d + k) = smtfp_jam n d
+Proof
+  `0 < 2 ** k /\ 0 < 2 ** d` by simp [] >>
+  `n * 2 ** k DIV (2 ** d * 2 ** k) = n DIV 2 ** d` by
+    (once_rewrite_tac [MULT_COMM] >>
+     asm_simp_tac bool_ss [GSYM DIV_DIV_DIV_MULT] >>
+     once_rewrite_tac [MULT_COMM] >> asm_simp_tac bool_ss [MULT_DIV]) >>
+  `n * 2 ** k MOD (2 ** d * 2 ** k) = n MOD 2 ** d * 2 ** k` by
+    (mp_tac (Q.SPECL [`2 ** k`, `n`, `2 ** d`] MOD_COMMON_FACTOR) >>
+     asm_rewrite_tac [] >> disch_then (mp_tac o SYM) >>
+     simp_tac bool_ss [AC MULT_ASSOC MULT_COMM]) >>
+  `n MOD 2 ** d * 2 ** k = 0 <=> n MOD 2 ** d = 0` by
+    (rewrite_tac [MULT_EQ_0, EXP_EQ_0] >> simp []) >>
+  simp_tac bool_ss [smtfp_jam_def, LET_THM] >> BETA_TAC >>
+  asm_rewrite_tac [EXP_ADD]
+QED
+
+Theorem smtfp_jam_small[local]:
+  0 < n /\ n < 2 ** d ==> smtfp_jam n d = 1
+Proof
+  strip_tac >>
+  simp [smtfp_jam_def, LESS_DIV_EQ_ZERO]
+QED
+
+(* The kept significand for the shift [u - d]: the extended significand
+   shifted left by [u] or right by [d]. *)
+Theorem smtfp_word_round_shift[local]:
+  dimindex (:'d) = 2 * dimindex (:'s) /\ dimindex (:'s) = t + 5 /\
+  sig <> 0w /\ (u = 0 \/ d = 0) /\
+  w2n (sig : 's word) * 2 ** u < 2 ** dimindex (:'s) /\
+  u <= INT_MAX (:'c) /\ d <= INT_MIN (:'c) /\ t + 3 <= INT_MAX (:'c) /\
+  sigma = (i2w (&u - &d) : 'c word) /\ cap = (n2w (t + 3) : 'c word) /\
+  extended = (w2w sig : 'd word) << dimindex (:'s) /\
+  shifted =
+    (if sigma < 0w then
+       smtfp_word_lsr_bv extended (if -sigma <=+ cap then -sigma else cap)
+     else smtfp_word_lsl_bv extended sigma) ==>
+  w2n (shifted >>> (dimindex (:'s) + 2) ||
+       (if (dimindex (:'s) + 1 -- 0) shifted = 0w then 0w else 1w)) =
+  smtfp_jam (w2n sig * 2 ** u) (d + 2)
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  qabbrev_tac `n = w2n sig` >>
+  `n < 2 ** dimindex (:'s)` by
+    (simp [Abbr `n`, GSYM dimword_def, w2n_lt]) >>
+  `w2n extended = n * 2 ** dimindex (:'s)` by
+    (`extended = (n2w (n * 2 ** dimindex (:'s)) : 'd word)` by
+       (qpat_x_assum `extended = _` (fn th => rewrite_tac [th]) >>
+        simp [w2w_def, WORD_MUL_LSL, word_mul_n2w, Abbr `n`]) >>
+     `n * 2 ** dimindex (:'s) < dimword (:'d)` by
+       (`dimword (:'d) = 2 ** dimindex (:'s) * 2 ** dimindex (:'s)` by
+          simp [dimword_def, GSYM EXP_ADD] >>
+        qpat_x_assum `dimword (:'d) = _` (fn th => rewrite_tac [th]) >>
+        rewrite_tac [EXP_2, LT_MULT_RCANCEL, ZERO_LT_EXP] >>
+        conj_tac >- simp [] >> first_assum ACCEPT_TAC) >>
+     qpat_x_assum `extended = n2w _` (fn th =>
+       rewrite_tac [th, w2n_n2w]) >>
+     MATCH_MP_TAC LESS_MOD >> first_assum ACCEPT_TAC) >>
+  `0 < INT_MIN (:'c) /\ dimword (:'c) = 2 * INT_MIN (:'c) /\
+   words$INT_MAX (:'c) = words$INT_MIN (:'c) - 1` by
+    rewrite_tac [ZERO_LT_INT_MIN, dimword_IS_TWICE_INT_MIN,
+      wordsTheory.INT_MAX_def] >>
+  `integer_word$INT_MIN (:'c) <= &u - &d /\
+   &u - &d <= integer_word$INT_MAX (:'c)` by
+    (rewrite_tac [integer_wordTheory.INT_MIN_def,
+       integer_wordTheory.INT_MAX_def] >>
+     rpt (qpat_x_assum `_ <= INT_MAX (:'c)` mp_tac) >>
+     rpt (qpat_x_assum `_ <= INT_MIN (:'c)` mp_tac) >>
+     qpat_x_assum `words$INT_MAX (:'c) = _` (fn th => rewrite_tac [th]) >>
+     qpat_x_assum `0 < INT_MIN (:'c)` mp_tac >> intLib.ARITH_TAC) >>
+  `w2i sigma = &u - &d` by
+    (qpat_x_assum `sigma = _` (fn th => rewrite_tac [th]) >>
+     MATCH_MP_TAC integer_wordTheory.w2i_i2w >>
+     conj_tac >> first_assum ACCEPT_TAC) >>
+  `sigma < 0w <=> d <> 0` by
+    (rewrite_tac [GSYM integer_wordTheory.w2i_lt_0] >>
+     qpat_x_assum `w2i sigma = _` (fn th => rewrite_tac [th]) >>
+     qpat_x_assum `u = 0 \/ d = 0` mp_tac >> intLib.ARITH_TAC) >>
+  Cases_on `d = 0`
+  >- (`sigma = n2w u` by simp [i2w_pos] >>
+      `w2n sigma = u` by simp [] >>
+      `n * 2 ** u * 2 ** dimindex (:'s) < dimword (:'d)` by
+        (`dimword (:'d) = 2 ** dimindex (:'s) * 2 ** dimindex (:'s)` by
+           simp [dimword_def, GSYM EXP_ADD] >>
+         qpat_x_assum `dimword (:'d) = _` (fn th => rewrite_tac [th]) >>
+        rewrite_tac [EXP_2, LT_MULT_RCANCEL, ZERO_LT_EXP] >> simp []) >>
+      `w2n shifted = n * 2 ** u * 2 ** dimindex (:'s)` by
+        (`shifted = (n2w (n * 2 ** u * 2 ** dimindex (:'s)) : 'd word)` by
+           (`~(sigma < 0w)` by
+              (qpat_x_assum `sigma < 0w <=> d <> 0` (fn th =>
+                 rewrite_tac [th]) >>
+               qpat_x_assum `d = 0` mp_tac >> decide_tac) >>
+            `shifted = extended << u` by
+              (qpat_x_assum `shifted = _` (fn th => rewrite_tac [th]) >>
+               qpat_x_assum `~(sigma < 0w)` (fn th => rewrite_tac [th]) >>
+               rewrite_tac [smtfp_word_lsl_bv_exact] >>
+               qpat_x_assum `w2n sigma = u` (fn th => rewrite_tac [th])) >>
+            `extended = n2w (n * 2 ** dimindex (:'s))` by
+              (qpat_x_assum `w2n extended = _` (fn th =>
+                 rewrite_tac [GSYM th, n2w_w2n])) >>
+            qpat_x_assum `shifted = extended << u` (fn th =>
+              rewrite_tac [th]) >>
+            qpat_x_assum `extended = n2w _` (fn th => rewrite_tac [th]) >>
+            rewrite_tac [WORD_MUL_LSL, word_mul_n2w] >>
+            AP_TERM_TAC >> CONV_TAC (AC_CONV (MULT_ASSOC, MULT_COMM))) >>
+         qpat_x_assum `shifted = n2w _` (fn th =>
+           rewrite_tac [th, w2n_n2w]) >>
+         MATCH_MP_TAC LESS_MOD >> first_assum ACCEPT_TAC) >>
+      `0 < dimindex (:'s) + 2 /\ dimindex (:'s) + 2 < dimindex (:'d) /\
+       dimindex (:'s) + 2 - 1 = dimindex (:'s) + 1` by decide_tac >>
+      `w2n (shifted >>> (dimindex (:'s) + 2) ||
+            (if (dimindex (:'s) + 1 -- 0) shifted = 0w then 0w else 1w)) =
+       smtfp_jam (w2n shifted) (dimindex (:'s) + 2)` by
+        (qpat_x_assum `_ - 1 = _` (fn th => rewrite_tac [GSYM th]) >>
+         MATCH_MP_TAC smtfp_word_sticky_shift >>
+         conj_tac >> first_assum ACCEPT_TAC) >>
+      `dimindex (:'s) + 2 = 2 + dimindex (:'s)` by decide_tac >>
+      qpat_x_assum `w2n (_ >>> _ || _) = _` (fn th => rewrite_tac [th]) >>
+      qpat_x_assum `w2n shifted = _` (fn th => rewrite_tac [th]) >>
+      qpat_x_assum `_ + 2 = 2 + _` (fn th => once_rewrite_tac [th]) >>
+      simp_tac bool_ss [smtfp_jam_mult, ADD_CLAUSES] >>
+      qpat_x_assum `d = 0` (fn th => rewrite_tac [th, ADD_CLAUSES])) >>
+  `u = 0` by
+    (qpat_x_assum `u = 0 \/ d = 0` mp_tac >> decide_tac) >>
+  `sigma = -(n2w d)` by
+    (`(&u : int) - &d = -&d` by
+       (qpat_x_assum `u = 0` (fn th => rewrite_tac [th]) >>
+        intLib.ARITH_TAC) >>
+     asm_rewrite_tac [] >> rw [integer_wordTheory.i2w_def] >> gs []) >>
+  `t + 3 < dimword (:'c) /\ d < dimword (:'c)` by decide_tac >>
+  qabbrev_tac `a = MIN d (t + 3)` >>
+  `shifted = extended >>> a` by
+    (`(if -sigma <=+ cap then -sigma else cap) = (n2w a : 'c word)` by
+       (`-sigma = (n2w d : 'c word)` by
+          (qpat_x_assum `sigma = -(n2w d)` (fn th => rewrite_tac [th]) >>
+           rewrite_tac [WORD_NEG_NEG]) >>
+        asm_simp_tac bool_ss [WORD_LS, w2n_n2w, LESS_MOD] >>
+        rw [Abbr `a`, MIN_DEF]) >>
+     `w2n (n2w a : 'c word) = a` by
+       (`a < dimword (:'c)` by (simp [Abbr `a`] >> decide_tac) >>
+        simp []) >>
+     qpat_x_assum `shifted = _` (fn th => rewrite_tac [th]) >>
+     qpat_x_assum `sigma < 0w <=> d <> 0` (fn th => rewrite_tac [th]) >>
+     qpat_x_assum `_ = (n2w a : 'c word)` (fn th =>
+       qpat_x_assum `w2n (n2w a) = a` (fn th' =>
+         qpat_x_assum `d <> 0` (fn d0 =>
+           rewrite_tac [d0, th, smtfp_word_lsr_bv_exact, th'])))) >>
+  `a <= dimindex (:'s)` by (simp [Abbr `a`] >> decide_tac) >>
+  `w2n shifted = n * 2 ** (dimindex (:'s) - a)` by
+    (`2 ** dimindex (:'s) = 2 ** (dimindex (:'s) - a) * 2 ** a` by
+       simp [GSYM EXP_ADD] >>
+     `0 < 2 ** a` by simp [] >>
+     qpat_x_assum `shifted = _` (fn th => rewrite_tac [th]) >>
+     rewrite_tac [w2n_lsr] >>
+     qpat_x_assum `w2n extended = _` (fn th => rewrite_tac [th]) >>
+     qpat_x_assum `2 ** dimindex (:'s) = _` (fn th => rewrite_tac [th]) >>
+     rewrite_tac [MULT_ASSOC] >> MATCH_MP_TAC MULT_DIV >>
+     first_assum ACCEPT_TAC) >>
+  `0 < dimindex (:'s) + 2 /\ dimindex (:'s) + 2 < dimindex (:'d) /\
+   dimindex (:'s) + 2 - 1 = dimindex (:'s) + 1` by decide_tac >>
+  `w2n (shifted >>> (dimindex (:'s) + 2) ||
+        (if (dimindex (:'s) + 1 -- 0) shifted = 0w then 0w else 1w)) =
+   smtfp_jam (w2n shifted) (dimindex (:'s) + 2)` by
+    (qpat_x_assum `_ - 1 = _` (fn th => rewrite_tac [GSYM th]) >>
+     MATCH_MP_TAC smtfp_word_sticky_shift >>
+     conj_tac >> first_assum ACCEPT_TAC) >>
+  `dimindex (:'s) + 2 = (a + 2) + (dimindex (:'s) - a)` by decide_tac >>
+  qpat_x_assum `w2n (_ >>> _ || _) = _` (fn th => rewrite_tac [th]) >>
+  qpat_x_assum `w2n shifted = _` (fn th => rewrite_tac [th]) >>
+  qpat_x_assum `_ + 2 = _ + 2 + _` (fn th => once_rewrite_tac [th]) >>
+  `n * 2 ** u = n` by
+    (qpat_x_assum `u = 0` (fn th => rewrite_tac [th, EXP, MULT_CLAUSES])) >>
+  qpat_x_assum `n * 2 ** u = n` (fn th => rewrite_tac [th]) >>
+  simp_tac bool_ss [smtfp_jam_mult] >>
+  Cases_on `d <= t + 3`
+  >- (`a = d` by simp [Abbr `a`, MIN_DEF] >>
+      qpat_x_assum `a = d` (fn th => rewrite_tac [th])) >>
+  `a + 2 = dimindex (:'s)` by (simp [Abbr `a`, MIN_DEF] >> decide_tac) >>
+  `0 < n` by (Cases_on `sig` >> fs [Abbr `n`]) >>
+  `n < 2 ** (d + 2)` by
+    (`2 ** dimindex (:'s) <= 2 ** (d + 2)` by
+       (simp [EXP_BASE_LE_MONO] >> decide_tac) >>
+     decide_tac) >>
+  qpat_x_assum `a + 2 = _` (fn th => rewrite_tac [th]) >>
+  `smtfp_jam n (dimindex (:'s)) = 1 /\ smtfp_jam n (d + 2) = 1` by
+    (conj_tac >> MATCH_MP_TAC smtfp_jam_small >>
+     conj_tac >> first_assum ACCEPT_TAC) >>
+  asm_rewrite_tac []
+QED
