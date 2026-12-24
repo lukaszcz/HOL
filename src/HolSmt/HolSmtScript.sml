@@ -2753,6 +2753,13 @@ Proof
   >> simp [int_two_exp, bitTheory.LOG2_TWOEXP]
 QED
 
+(* cvc5's [@indexed_root_predicate k (x ~ 0) p] states [x ~ r], where r is
+   the k-th smallest real root of the polynomial p in x, counted from 1. *)
+Definition smt_real_root_def:
+  smt_real_root (k:num) (p:real -> real) =
+    @r. (p r = 0:real) /\ (CARD {s | s < r /\ (p s = 0:real)} = k - 1)
+End
+
 Theorem smt_emod_ediv_neg:
   !a b. b < 0 ==> (emod a b = a - b * ediv a b)
 Proof

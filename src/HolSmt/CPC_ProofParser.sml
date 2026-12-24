@@ -1215,29 +1215,60 @@ local
       | _ => cpc_arith_total_error
         ("unsupported totalized arithmetic symbol " ^ token)
 
+  (* The numeral of an [Int] or [Real] literal that is not negative. *)
+  fun cpc_natural_literal tm =
+    let
+      val value =
+        if intSyntax.is_int_literal tm then SOME (intSyntax.int_of_term tm)
+        else if realSyntax.is_real_literal tm then
+          SOME (realSyntax.int_of_term tm)
+        else NONE
+    in
+      case value of
+        SOME n =>
+          if Arbint.< (n, Arbint.zero) then NONE
+          else SOME (numSyntax.mk_numeral (Arbint.toNat n))
+      | NONE => NONE
+    end
+
   (* [^], [**] and [**_total] with a non-negative constant exponent, the
      only exponents that cvc5 accepts. *)
   fun cpc_pow_parsefn token indices args =
     case (indices, args) of
       ([], [base, exponent]) =>
-        let
-          fun unsupported () = raise ERR "cpc_pow_parsefn"
-            (token ^ ": the exponent is not a non-negative constant: " ^
-             Hol_pp.term_to_string exponent)
-          val value =
-            if intSyntax.is_int_literal exponent then
-              intSyntax.int_of_term exponent
-            else if realSyntax.is_real_literal exponent then
-              realSyntax.int_of_term exponent
-            else unsupported ()
-          val _ = not (Arbint.< (value, Arbint.zero)) orelse unsupported ()
-          val n = numSyntax.mk_numeral (Arbint.toNat value)
-        in
-          if Type.compare (Term.type_of base, intSyntax.int_ty) = EQUAL then
-            intSyntax.mk_exp (base, n)
-          else realSyntax.mk_pow (base, n)
-        end
+        (case cpc_natural_literal exponent of
+           SOME n =>
+             if Type.compare (Term.type_of base, intSyntax.int_ty) = EQUAL
+             then intSyntax.mk_exp (base, n)
+             else realSyntax.mk_pow (base, n)
+         | NONE => raise ERR "cpc_pow_parsefn"
+             (token ^ ": the exponent is not a non-negative constant: " ^
+              Hol_pp.term_to_string exponent))
     | _ => raise ERR "cpc_pow_parsefn" (token ^ " expects two arguments")
+
+  (* [(@indexed_root_predicate k (x ~ 0) p)]: [x] stands in the relation to
+     the k-th root of [p], taken as a polynomial in [x]. *)
+  val smt_real_root_tm = Term.prim_mk_const
+    {Thy = "HolSmt", Name = "smt_real_root"}
+  fun cpc_root_predicate_parsefn token indices args =
+    case (indices, args) of
+      ([], [index, relation, polynomial]) =>
+        let
+          val (applied, _) = Term.dest_comb relation
+          val (operator, x) = Term.dest_comb applied
+          val k = case cpc_natural_literal index of
+              SOME k => k
+            | NONE => raise ERR "cpc_root_predicate_parsefn"
+                (token ^ ": the root index is not a numeral")
+          val bound = Term.variant (Term.free_vars polynomial)
+            (Term.mk_var ("x", Term.type_of x))
+          val root = Term.list_mk_comb (smt_real_root_tm,
+            [k, Term.mk_abs (bound, Term.subst [{redex = x, residue = bound}] polynomial)])
+        in
+          Term.list_mk_comb (operator, [x, root])
+        end
+    | _ => raise ERR "cpc_root_predicate_parsefn"
+        (token ^ " expects three arguments")
 
   (* String and regular-language operators, left-associated. *)
   fun cpc_concat_parsefn theory_name token indices args =
@@ -1933,6 +1964,7 @@ local
             "@mod_by_zero", "@div_by_zero"] @
          List.map (fn name => (name, cpc_pow_parsefn))
            ["^", "**", "**_total"] @
+         ("@indexed_root_predicate", cpc_root_predicate_parsefn) ::
          List.map (fn name => (name, cpc_bv_parsefn))
            ["bvsltbv", "bvultbv", "bvredand", "bvredor", "concat", "@bit",
             "@from_bools", "@bvsize", "@bv"]))
