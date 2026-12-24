@@ -171,7 +171,7 @@ fun register_eigens [] store = SOME store
             NONE => NONE
           | SOME next => register_eigens rest next
 
-fun register_params goals store =
+fun register_params (goals : cgoal list) store =
   case register_eigens (List.concat (map #params goals)) store of
       SOME store' => store'
     | NONE =>

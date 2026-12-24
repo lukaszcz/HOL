@@ -7,20 +7,44 @@ INCLUDES = .. ../../rules ../../classical ../../blast ../../linarith \
            ../../../real ../../../rational ../../../string ../../../sort \
            ../../../list/src ../../../simp/src
 
-all: $(DEFAULT_TARGETS) selftest.exe
+ifdef POLY
+INCLUDES += $(HOLDIR)/src/auto/testsupport/poly
+else
+INCLUDES += $(HOLDIR)/src/auto/testsupport/mosml
+INCLUDES += $(HOLDIR)/src/bag
+endif
+
+all: selftest.exe
 .PHONY: all
 
-selftest.uo: seedAudit.uo ../seedCollections.uo \
+selftest.uo: ../seedCollections.uo \
              ../autoSeedTheory.uo ../../linarith/instances/intLinarith.uo
 
-selftest.exe: selftest.uo seedAudit.uo ../seedCollections.uo
+selftest.exe: selftest.uo ../seedCollections.uo
 	$(HOLMOSMLC) -o $@ $<
+
+ifdef POLY
+all: auditSelftest.exe
+
+auditSelftest.uo: seedAudit.uo ../autoSeedTheory.uo \
+                  ../../linarith/instances/intLinarith.uo
+
+auditSelftest.exe: auditSelftest.uo seedAudit.uo
+	$(HOLMOSMLC) -o $@ $<
+endif
 
 ifdef HOLSELFTESTLEVEL
 all: seeds-selftest.log
 
 seeds-selftest.log: selftest.exe
 	$(tee ./selftest.exe 2>&1,$@)
+ifdef POLY
+all: seeds-audit-selftest.log
+
+seeds-audit-selftest.log: auditSelftest.exe
+	$(tee ./auditSelftest.exe 2>&1,$@)
+endif
 endif
 
-EXTRA_CLEANS = selftest.exe seeds-selftest.log
+EXTRA_CLEANS = selftest.exe seeds-selftest.log auditSelftest.exe \
+               seeds-audit-selftest.log

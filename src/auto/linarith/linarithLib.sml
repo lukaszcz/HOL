@@ -35,13 +35,38 @@ fun prove (term, tactic) =
 
 val same_type = linarithData.same_type
 
+fun is_abbrev_application tm =
+  Term.is_comb tm andalso
+  Term.same_const (Term.rator tm) markerSyntax.abbrev_tm
+
+fun strip_abbrev tm =
+  if is_abbrev_application tm then strip_abbrev (Term.rand tm) else tm
+
+fun strip_literal_abbrev tm =
+  let val body = strip_abbrev tm
+  in
+    case Lib.total boolSyntax.dest_neg body of
+        SOME inner =>
+          if is_abbrev_application inner then
+            boolSyntax.mk_neg (strip_abbrev inner)
+          else body
+      | NONE => body
+  end
+
 fun relation_carrier tm =
   let
-    val (_, body0) = boolSyntax.strip_forall tm
-    val (_, body1) = boolSyntax.strip_imp_only body0
+    fun strip dest t =
+      let val body = strip_abbrev t
+      in
+        case Lib.total dest body of
+            SOME (_, rest) => strip dest rest
+          | NONE => body
+      end
+    val body1 = strip boolSyntax.dest_imp_only
+                  (strip boolSyntax.dest_forall tm)
     val body =
       case Lib.total boolSyntax.dest_neg body1 of
-          SOME inner => inner
+          SOME inner => strip_abbrev inner
         | NONE => body1
   in
     case Lib.total boolSyntax.dest_eq body of
@@ -254,28 +279,31 @@ datatype shape =
   | EXISTS of term * term
   | ATOM
 
-fun shape_of tm =
-  case Lib.total boolSyntax.dest_neg tm of
-      SOME body => NEG body
-    | NONE =>
-  case Lib.total boolSyntax.dest_conj tm of
-      SOME sides => CONJ sides
-    | NONE =>
-  case Lib.total boolSyntax.dest_disj tm of
-      SOME sides => DISJ sides
-    | NONE =>
-  case Lib.total boolSyntax.dest_imp_only tm of
-      SOME sides => IMP sides
-    | NONE =>
-  case Lib.total boolSyntax.dest_forall tm of
-      SOME parts => FORALL parts
-    | NONE =>
-  case Lib.total boolSyntax.dest_exists tm of
-      SOME parts => EXISTS parts
-    | NONE =>
-  case Lib.total boolSyntax.dest_eq tm of
-      SOME sides => EQUIV sides
-    | NONE => ATOM
+fun shape_of formula =
+  let val tm = strip_abbrev formula
+  in
+    case Lib.total boolSyntax.dest_neg tm of
+        SOME body => NEG body
+      | NONE =>
+    case Lib.total boolSyntax.dest_conj tm of
+        SOME sides => CONJ sides
+      | NONE =>
+    case Lib.total boolSyntax.dest_disj tm of
+        SOME sides => DISJ sides
+      | NONE =>
+    case Lib.total boolSyntax.dest_imp_only tm of
+        SOME sides => IMP sides
+      | NONE =>
+    case Lib.total boolSyntax.dest_forall tm of
+        SOME parts => FORALL parts
+      | NONE =>
+    case Lib.total boolSyntax.dest_exists tm of
+        SOME parts => EXISTS parts
+      | NONE =>
+    case Lib.total boolSyntax.dest_eq tm of
+        SOME sides => EQUIV sides
+      | NONE => ATOM
+  end
 
 fun shell_relevant tm =
   linarithDecomp.is_relevant tm orelse
@@ -423,7 +451,7 @@ fun limit_exceeded (work : work) function limit =
 
 (* One theorem per conclusion, compared by Term.compare (that is, up
    to aconv), in order of first occurrence -- an order
-   compute_split_rules below depends on. *)
+   compute_splitter below depends on. *)
 fun distinct_thms_with work theorems =
   listUtil.distinct_by
     (fn pair => (candidate work; Term.compare pair))
@@ -433,18 +461,51 @@ fun distinct_thms_with work theorems =
 fun distinct_thms theorems =
   distinct_thms_with (free_work traceUtil.silent) theorems
 
-fun compute_split_rules extra splits =
+fun compute_splitter extra splits =
   let
     val seeds =
       List.concat (map #pre_split (linarithData.all_instances ()))
-    val source =
-      distinct_thms (splits @ extra @ seeds)
+    val source = distinct_thms (splits @ extra @ seeds)
+    val rules = List.concat (map splitLib.split_forms source)
+    (* split_forms has already validated the P-form here. *)
+    fun redex theorem =
+      let
+        val (_, body) = boolSyntax.strip_forall (Thm.concl theorem)
+        val (left, _) = boolSyntax.dest_eq body
+        val pattern = Term.rand left
+      in
+        (#1 (strip_comb pattern), pattern)
+      end
+    val patterns = map redex source
+    val keys = listUtil.distinct_by Term.compare I (map #1 patterns)
+    fun has_direct work atom =
+      if null patterns then false
+      else
+        let val (head, _) = strip_comb atom
+        in
+          candidate work;
+          Term.is_const head andalso
+          List.exists
+            (fn (key, pattern) =>
+              (candidate work;
+               Term.same_const key head andalso
+               Lib.can (Term.match_term pattern) atom)) patterns
+        end
+    fun mentions_split work tm =
+      if null keys then false
+      else
+        (candidate work;
+         if Term.is_const tm then
+           List.exists (fn key => Term.same_const key tm) keys
+         else if Term.is_comb tm then
+           mentions_split work (Term.rator tm) orelse
+           mentions_split work (Term.rand tm)
+         else if Term.is_abs tm then
+           mentions_split work (Term.body tm)
+         else false)
   in
-    (* splitLib.split_forms answers the rules already analysed, so a
-       source theorem is walked once here rather than once to ask
-       whether it splits an assumption, once again to derive the form
-       that does, and once more when the tactic below is built. *)
-    List.concat (map splitLib.split_forms source)
+    {tac = splitLib.SPLIT_RULE_TAC rules, has_direct = has_direct,
+     mentions_split = mentions_split}
   end
 
 (* Without caller-supplied rules the rules are a pure function of the
@@ -467,14 +528,11 @@ fun compute_split_rules extra splits =
    it a tactic applied to twenty subgoals derives and analyses the
    whole rule set twenty times, since the derivation has to happen
    where the tactic is applied rather than where it is built. *)
-val cached_split_tac =
-  linarithData.memo_with_splits
-    (splitLib.SPLIT_RULE_TAC o compute_split_rules [])
+val cached_splitter =
+  linarithData.memo_with_splits (compute_splitter [])
 
-fun split_tactic [] = cached_split_tac
-  | split_tactic extra =
-      linarithData.memo_with_splits
-        (splitLib.SPLIT_RULE_TAC o compute_split_rules extra)
+fun splitter [] = cached_splitter
+  | splitter extra = linarithData.memo_with_splits (compute_splitter extra)
 
 fun decomp_atoms tm =
   case linarithDecomp.decomp tm of
@@ -487,7 +545,7 @@ fun decomp_atoms tm =
    operator whose ordinary atoms already occur elsewhere is more likely
    to expose a contradiction before independent operators are split.  Ties
    retain the incoming order, and only the assumption order changes. *)
-fun connected_split_goal (assumptions, conclusion) =
+fun connected_split_entries assumptions =
   let
     fun atoms assumption =
       listUtil.distinct_by Term.compare I (decomp_atoms assumption)
@@ -506,13 +564,13 @@ fun connected_split_goal (assumptions, conclusion) =
            occurrence_count counts atom - 1 + total)
         0 entry_atoms
     val scored =
-      map (fn (i, entry) => (score entry, i, #1 entry))
+      map (fn (i, entry) => (score entry, i, entry))
         (Lib.enumerate 0 entries)
     fun compare ((s1, i1, _), (s2, i2, _)) =
       case Int.compare (s2, s1) of EQUAL => Int.compare (i1, i2) | ord => ord
     val ordered = Listsort.sort compare scored
   in
-    (map #3 ordered, conclusion)
+    map #3 ordered
   end
 
 (* A conditional is opaque to the decomposition: until the condition is
@@ -532,7 +590,7 @@ fun connected_split_goal (assumptions, conclusion) =
 
    Isabelle does not have this: Tools/lin_arith.ML splits the operators
    its is_split_thm lists, and a conditional is not among them. *)
-fun leq_operator instance =
+fun leq_operator (instance : linarithData.linarith_instance) =
   let
     fun operator_of theorem =
       Lib.total
@@ -545,7 +603,8 @@ fun leq_operator instance =
     Lib.get_first operator_of (#add_mono (#kit instance))
   end
 
-fun literal_bounds_with work instance operator tm (left, right) =
+fun literal_bounds_with work (instance : linarithData.linarith_instance)
+    operator tm (left, right) =
   let
     fun leq (l, r) = Term.list_mk_comb (operator, [l, r])
     val dest = #dest instance
@@ -920,7 +979,8 @@ fun complementary_implications_tac_with work config cache ctxt
 type search_branch =
   {splits : int, augmentations : int, processed : Termtab.set}
 
-fun split_on_demand_with work function config split_tac =
+fun split_on_demand_with work function config
+                         {tac = split_tac, has_direct, mentions_split} =
   let
     val limit = #split_limit config
     val _ = normalization work
@@ -956,36 +1016,58 @@ fun split_on_demand_with work function config split_tac =
            SOME split => expand node hint spent split ctxt
          | NONE =>
              (normalization work;
-              Tactical.THEN (flatten, branch hint spent) goal ctxt))
+              Tactical.THEN (flatten, decide hint spent) goal ctxt))
     and decide hint spent goal ctxt =
       case refutation_with work config goal of
           SOME tactic => tactic goal ctxt
         | NONE => branch hint spent goal ctxt
-    and branch hint (spent as {splits, augmentations, processed}) goal ctxt =
+    and branch hint (spent as {splits, augmentations, processed})
+               (goal as (assumptions, conclusion)) ctxt =
       let
-        val ordered_goal = connected_split_goal goal
+        val ordered = connected_split_entries assumptions
+        val ordered_goal = (map #1 ordered, conclusion)
       in
         case Lib.total (disj_elim_tac_with work config) ordered_goal of
             SOME split => expand node hint spent split ctxt
           | NONE =>
-              (case (candidate work;
-                     Lib.total
-                       (fn split_goal => split_tac split_goal ctxt))
-                      ordered_goal of
-                   SOME split =>
-                     if splits >= limit then limit_exceeded work function limit
-                     else
-                       let
-                         val continue =
-                           if has_successor_split ctxt split then open_node
-                           else node
-                       in
-                         expand continue hint
-                           {splits = splits + 1,
-                            augmentations = augmentations,
-                            processed = processed} split ctxt
-                       end
-                 | NONE => augment hint spent goal ctxt)
+              let
+                (* Move only the first direct split ahead of earlier buried
+                   candidates, preserving the remaining assumption order. *)
+                fun direct (_, atoms) = List.exists (has_direct work) atoms
+                fun take_direct _ [] = NONE
+                  | take_direct before_entry (entry :: rest) =
+                      if direct entry then
+                        SOME (entry, List.revAppend (before_entry, rest))
+                      else take_direct (entry :: before_entry) rest
+                fun prioritize _ [] = ordered
+                  | prioritize prefix (entry :: rest) =
+                      if direct entry then ordered
+                      else if mentions_split work (#1 entry) then
+                        (case take_direct [] rest of
+                             SOME (first, tail) =>
+                               List.revAppend (prefix, first :: entry :: tail)
+                           | NONE => ordered)
+                      else prioritize (entry :: prefix) rest
+                val priority_goal = (map #1 (prioritize [] ordered), conclusion)
+              in
+                case (candidate work;
+                      Lib.total (fn split_goal => split_tac split_goal ctxt))
+                       priority_goal of
+                    SOME split =>
+                      if splits >= limit then limit_exceeded work function limit
+                      else
+                        let
+                          val continue =
+                            if has_successor_split ctxt split then open_node
+                            else node
+                        in
+                          expand continue hint
+                            {splits = splits + 1,
+                             augmentations = augmentations,
+                             processed = processed} split ctxt
+                        end
+                  | NONE => augment hint spent goal ctxt
+              end
       end
     and augment hint {splits, augmentations, processed}
                 (goal as (assumptions, _)) ctxt =
@@ -1022,11 +1104,28 @@ fun split_on_demand_with work function config split_tac =
 type linarith_config = linarithData.linarith_config
 val default_config = linarithData.default_config
 
+val unabbrev_rule = Rewrite.PURE_REWRITE_RULE [markerTheory.Abbrev_def]
+
+fun unabbrev_assumptions work (goal as (assumptions, _)) ctxt =
+  if List.exists
+       (Lib.can (find_term (Term.same_const markerSyntax.abbrev_tm)))
+       assumptions
+  then
+    (normalization work;
+     Tactical.THEN (Tactic.RULE_L_ASSUM_TAC (fn th => [unabbrev_rule th]),
+                    Tactical.TRY opposite_tac) goal ctxt)
+  else Tactical.ALL_TAC goal ctxt
+
+fun full_search work search conclusion =
+  Tactical.EVERY
+    [Tactic.CCONTR_TAC, Tactical.TRY opposite_tac, unabbrev_assumptions work,
+     filter_relevant, search (unregistered_hint conclusion)]
+
 fun cfg_linarith_tac_with make_work function config arguments =
   let
     val (argument_facts, argument_splits) =
       full_arguments function arguments
-    val split_tac = split_tactic argument_splits
+    val split = splitter argument_splits
   in
     fn goal => fn ctxt =>
       let val work = make_work (traceUtil.level_of linarithData.tracer ctxt)
@@ -1037,16 +1136,10 @@ fun cfg_linarith_tac_with make_work function config arguments =
             (linarithData.arith_facts_of ctxt @ argument_facts),
           let
             val search =
-              split_on_demand_with work function config (split_tac ctxt)
+              split_on_demand_with work function config (split ctxt)
           in
             fn inner as (_, conclusion) =>
-              Tactical.THEN
-                (Tactic.CCONTR_TAC,
-                 Tactical.THEN
-                   (Tactical.TRY opposite_tac,
-                    Tactical.THEN
-                      (filter_relevant,
-                       search (unregistered_hint conclusion)))) inner
+              full_search work search conclusion inner
           end) goal ctxt
       end
   end
@@ -1081,14 +1174,9 @@ fun forward_search_with work ctxt conclusion =
     val _ = normalization work
     val search =
       split_on_demand_with work forward_search_name
-        linarithData.default_config (cached_split_tac ctxt)
+        linarithData.default_config (cached_splitter ctxt)
   in
-    Tactical.THEN
-      (Tactic.CCONTR_TAC,
-       Tactical.THEN
-         (Tactical.TRY opposite_tac,
-          Tactical.THEN
-            (filter_relevant, search (unregistered_hint conclusion))))
+    full_search work search conclusion
   end
 
 (* A search that found nothing raises under its own name; anything else
@@ -1308,27 +1396,30 @@ fun linarith_vars tm =
       List.foldl
         (fn ((atom, _), result) => add_atom bound atom result)
         collected items
-    fun recurse bound collected tm =
-      case linarithDecomp.decomp tm of
-          SOME (linarithSolve.Decomp {lhs, rhs, ...}) =>
-            add_side bound (rhs, add_side bound (lhs, collected))
-        | NONE =>
-            (case shape_of tm of
-                 NEG body => recurse bound collected body
-               | CONJ (left, right) =>
-                   recurse bound (recurse bound collected left) right
-               | DISJ (left, right) =>
-                   recurse bound (recurse bound collected left) right
-               | IMP (left, right) =>
-                   recurse bound (recurse bound collected left) right
-               | FORALL (variable, body) =>
-                   recurse (Termtab.insert_set variable bound) collected
-                     body
-               | EXISTS (variable, body) =>
-                   recurse (Termtab.insert_set variable bound) collected
-                     body
-               | EQUIV _ => collected
-               | ATOM => collected)
+    fun recurse bound collected formula =
+      let val tm = strip_abbrev formula
+      in
+        case linarithDecomp.decomp tm of
+            SOME (linarithSolve.Decomp {lhs, rhs, ...}) =>
+              add_side bound (rhs, add_side bound (lhs, collected))
+          | NONE =>
+              (case shape_of tm of
+                   NEG body => recurse bound collected body
+                 | CONJ (left, right) =>
+                     recurse bound (recurse bound collected left) right
+                 | DISJ (left, right) =>
+                     recurse bound (recurse bound collected left) right
+                 | IMP (left, right) =>
+                     recurse bound (recurse bound collected left) right
+                 | FORALL (variable, body) =>
+                     recurse (Termtab.insert_set variable bound) collected
+                       body
+                 | EXISTS (variable, body) =>
+                     recurse (Termtab.insert_set variable bound) collected
+                       body
+                 | EQUIV _ => collected
+                 | ATOM => collected)
+      end
   in
     List.rev (#2 (recurse Termtab.empty (Termtab.empty, []) tm))
   end
@@ -1489,7 +1580,7 @@ fun context_fact theorem =
     not (contains_forall true conclusion) andalso
     (not (null (Thm.hyp theorem)) orelse
      null (Term.free_vars conclusion) orelse
-     linarithDecomp.is_relevant conclusion)
+     linarithDecomp.is_relevant (strip_literal_abbrev conclusion))
   end
 
 (* The reducer's context is narrower: the context facts the procedure
@@ -1507,7 +1598,7 @@ fun admissible theorem =
     (not (null (Thm.hyp theorem)) orelse
      null (Term.free_vars conclusion)) andalso
     context_fact theorem andalso
-    linarithDecomp.is_relevant conclusion
+    linarithDecomp.is_relevant (strip_literal_abbrev conclusion)
   end
 
 (* A fact list split into literals, and each literal assumed.  The

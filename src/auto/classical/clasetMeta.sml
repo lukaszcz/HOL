@@ -194,7 +194,7 @@ fun fresh_tymeta () =
     mk_vartype (tymeta_prefix ^ suffix)
   end
 
-fun new_meta {allow, ty} store =
+fun new_meta {allow, ty} (store : store) =
   let
     fun add_eigen (eigen, eigens) =
       let
@@ -224,7 +224,7 @@ fun new_meta {allow, ty} store =
       occurring = #occurring store})
   end
 
-fun new_tymeta store =
+fun new_tymeta (store : store) =
   let
     val ty = fresh_tymeta ()
     val name = valOf (tymeta_name ty)
@@ -247,7 +247,7 @@ fun new_tymeta store =
    terms repeatedly -- a unification walks a pair node by node, a goal is
    rendered once per rule query -- so the terms that changed are the rare
    ones. *)
-fun norm_ty store ty =
+fun norm_ty (store : store) ty =
   let
     fun recurse current =
       case tymeta_name current of
@@ -279,7 +279,7 @@ fun norm_ty store ty =
 
 val norm_type = norm_ty
 
-fun registered_meta store name tm =
+fun registered_meta (store : store) name tm =
   case Redblackmap.peek (#metas store, name) of
       NONE => NONE
     | entry as SOME registered =>
@@ -295,7 +295,7 @@ fun owned_meta store tm =
     NONE => false
   | SOME name => owns_named_meta store name tm
 
-fun owned_tymeta store ty =
+fun owned_tymeta (store : store) ty =
   case tymeta_name ty of
     NONE => false
   | SOME name => Redblackmap.inDomain (#tymetas store, name)
@@ -305,7 +305,7 @@ fun owned_tymeta store ty =
    rebuilding a substitution for the complete historical store on every
    walk makes long proofs quadratic in dead bindings.  Instantiate exactly
    the type variables reachable from the term instead. *)
-fun inst_types store tm =
+fun inst_types (store : store) tm =
   let
     fun binding ty =
       case tymeta_name ty of
@@ -320,7 +320,7 @@ fun inst_types store tm =
     else Term.inst (List.mapPartial binding (type_vars_in_term tm)) tm
   end
 
-fun walk_with store instantiate tm =
+fun walk_with (store : store) instantiate tm =
   let
     fun recurse current =
       let
@@ -465,7 +465,7 @@ fun dependency_expander function_name
 (* Most metavariables a term holds are unbound, and the binding table
    answers that alone: the registration, which compares normalized
    types, is asked only of a bound one. *)
-fun ordinary_binding store variable =
+fun ordinary_binding (store : store) variable =
   case meta_name variable of
       NONE => NONE
     | SOME name =>
@@ -524,7 +524,7 @@ fun mentions_bound_meta (store : store) tm =
     recurse tm
   end
 
-fun instantiate_with function_name store tm =
+fun instantiate_with function_name (store : store) tm =
   if Redblackmap.numItems (#tm_bindings store) = 0 orelse
      not (mentions_bound_meta store tm)
   then inst_types store tm
@@ -568,7 +568,7 @@ fun occurs_unbound store tm =
 
 fun same_var left right = aconv left right
 
-fun is_eigen store variable =
+fun is_eigen (store : store) variable =
   if not (is_var variable) then false
   else
     case Redblackmap.peek (#eigens store, #1 (dest_var variable)) of
@@ -585,7 +585,7 @@ fun eigen_allowed store allow variable =
   let val normalized = inst_types store variable
   in List.exists (same_var normalized o inst_types store) allow end
 
-fun admits store meta term =
+fun admits (store : store) meta term =
   let
     val allow =
       valOf (Redblackmap.peek (#allows store, valOf (meta_name meta)))
@@ -593,7 +593,7 @@ fun admits store meta term =
     List.all (eigen_allowed store allow) (free_vars (norm store term))
   end
 
-fun binding_respects_allow store (name, residue) =
+fun binding_respects_allow (store : store) (name, residue) =
   let
     val allow = valOf (Redblackmap.peek (#allows store, name))
   in
@@ -601,7 +601,7 @@ fun binding_respects_allow store (name, residue) =
       (free_vars (norm store residue))
   end
 
-fun register_eigen eigen store =
+fun register_eigen eigen (store : store) =
   if not (is_var eigen) orelse is_meta eigen
   then NONE
   else
@@ -636,7 +636,7 @@ fun register_eigen eigen store =
         end
     end
 
-fun bind (m, tm) store =
+fun bind (m, tm) (store : store) =
   case meta_name m of
     NONE => NONE
   | SOME name =>
@@ -698,7 +698,7 @@ fun bind (m, tm) store =
             end
         end
 
-fun bind_ty (tymeta, ty) store =
+fun bind_ty (tymeta, ty) (store : store) =
   case tymeta_name tymeta of
     NONE => NONE
   | SOME name =>
@@ -732,7 +732,7 @@ fun bind_ty (tymeta, ty) store =
                occurring = #occurring store}
         end
 
-fun ground_types store =
+fun ground_types (store : store) =
   let
     fun ground_one ((name, tymeta), current) =
       if Redblackmap.inDomain (#ty_bindings current, name) then current
@@ -741,7 +741,7 @@ fun ground_types store =
     List.foldl ground_one store (Redblackmap.listItems (#tymetas store))
   end
 
-fun ground_terms store =
+fun ground_terms (store : store) =
   let
     fun ground_one ((name, m), current) =
       if Redblackmap.inDomain (#tm_bindings current, name) then current
@@ -766,7 +766,7 @@ fun type_residue (store : store) meta =
     (Option.mapPartial (fn name => Redblackmap.peek (#ty_bindings store, name))
       (tymeta_name meta))
 
-fun bindings store =
+fun bindings (store : store) =
   let
     fun term_binding (name, residue) =
       case Redblackmap.peek (#metas store, name) of
@@ -825,7 +825,7 @@ fun exists_new_binding {term, ty} old new =
    the store gives the same theorem, at the cost of the whole store: a
    branch's store keeps every binding its steps have made, and each rule
    application instantiates its rule. *)
-fun instantiate_thm store theorem =
+fun instantiate_thm (store : store) theorem =
   let
     val terms = concl theorem :: hyp theorem
     fun type_binding ty =

@@ -548,6 +548,10 @@ fun TRAVERSE_IN_CONTEXT (config : run_config) limit rewriters dprocs
              ((if plain then () else charge tm);
               FIRST_CONV (mapfilter apply_congproc weakenprocs') tm))
 
+      fun visit tm =
+        ((if plain then () else check_abort ());
+         trace(4,REDUCE ("Reducing",tm)))
+
       fun make_conversion loop =
         case policy of
             ParentFirst =>
@@ -570,21 +574,44 @@ fun TRAVERSE_IN_CONTEXT (config : run_config) limit rewriters dprocs
               end
           | ChildFirst child_policy =>
               let
-                val after_children =
-                  (high_priority ORELSEC low_priority ORELSEC weaken)
-                  THENCQC loop
-                val descend_first = descend IFCQC (fn _ => after_children)
+                val PREORDER (_, TRANS, _) = rel_info
+                val reduce_here =
+                  high_priority ORELSEC low_priority ORELSEC weaken
                 fun preserve_head t =
                   (charge t; eta_argument child_policy t)
-                val in_application =
-                  (preserve_head THENCQC loop) ORELSEC descend_first
+                fun step tm =
+                  let
+                    fun from_children () =
+                      case (SOME (descend tm) handle HOL_ERR _ => NONE) of
+                          SOME th =>
+                            ((TRANS th (reduce_here (rand (concl th))), true)
+                             handle HOL_ERR _ => (th, false))
+                        | NONE => (reduce_here tm, true)
+                  in
+                    if is_comb tm then
+                      case (SOME (preserve_head tm) handle HOL_ERR _ => NONE) of
+                          SOME th => (th, true)
+                        | NONE => from_children ()
+                    else from_children ()
+                  end
+                (* Long rewrite chains must reach the policy's limit without
+                   exhausting Moscow ML's stack.  Keep the recursive call
+                   outside the conversion-failure handler. *)
+                fun continue acc =
+                  case (let
+                          val next = rand (concl acc)
+                          val _ = visit next
+                          val (th, more) = step next
+                        in SOME (TRANS acc th, more) end
+                        handle HOL_ERR _ => NONE) of
+                      NONE => acc
+                    | SOME (result, true) => continue result
+                    | SOME (result, false) => result
               in
                 fn tm =>
-                  if is_comb tm then in_application tm else descend_first tm
+                  let val (th, more) = step tm
+                  in if more then continue th else th end
               end
-      fun visit tm =
-        ((if plain then () else check_abort ());
-         trace(4,REDUCE ("Reducing",tm)))
     in
       if select_root then high_priority ORELSEC low_priority
       else
@@ -696,16 +723,20 @@ fun NORMALIZE_ARGUMENTS (policy : child_first_policy) child tm =
                      RAND_CONV (TRY_CONV guarded_child)) tm
        else if is_abs tm then ABS_CONV (TRY_CONV guarded_child) tm
        else REFL tm)
-    fun normalize tm =
+    fun step tm =
       let
         val _ = #charge policy ()
         val eta = QCONV (TRY_CONV (eta_argument policy)) tm
-        val result = TRANS eta (QCONV arguments (rand (concl eta)))
-        val next = rand (concl result)
       in
-        if aconv tm next then result
-        else TRANS result (normalize next)
+        TRANS eta (QCONV arguments (rand (concl eta)))
       end
+    fun continue acc tm =
+      let val next = rand (concl acc)
+      in
+        if aconv tm next then acc
+        else continue (TRANS acc (step next)) next
+      end
+    fun normalize tm = continue (step tm) tm
   in
     with_callbacks aborted normalize tm
   end

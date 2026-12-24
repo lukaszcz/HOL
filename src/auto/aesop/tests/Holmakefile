@@ -10,6 +10,12 @@ INCLUDES = .. $(HOLDIR)/src/auto/rules \
            $(HOLDIR)/src/auto/linarith/tests \
            $(HOLDIR)/src/simp/src
 
+ifdef POLY
+INCLUDES += $(HOLDIR)/src/auto/testsupport/poly
+else
+INCLUDES += $(HOLDIR)/src/auto/testsupport/mosml
+endif
+
 all: $(DEFAULT_TARGETS) selftest.exe
 .PHONY: all
 

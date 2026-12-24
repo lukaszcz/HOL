@@ -27,7 +27,8 @@ src/auto/linarith/instances
 # source theories and linarith instances.  None of these directories
 # runs HOL_LNSIGOBJ under HOLBUILD.
 src/auto/seeds
-src/auto/benchmarks
+# Parity benchmarking requires Poly/ML timeouts and full GC.
+[poly]src/auto/benchmarks
 
 # User-level showcase theories for the layer's tactics.  Post-boss like
 # instances/ (they use bossLib and the int, real and rat instances), so

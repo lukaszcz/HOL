@@ -359,7 +359,7 @@ fun read_context decided theorems =
 (* Reading a fact                                                      *)
 (* ------------------------------------------------------------------ *)
 
-fun negated_rule_with meter rule {reflexive, total, ...} =
+fun negated_rule_with meter rule ({reflexive, total, ...} : axioms) =
   case (reflexive, total) of
       (SOME r, SOME t) =>
         let

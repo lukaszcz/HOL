@@ -5,6 +5,14 @@ INCLUDES = .. ../.. ../../tests ../../../../integer \
            ../../../../num/reduce/src ../../../../real ../../../../rational \
            ../../../../simp/src
 
+ifdef POLY
+INCLUDES += $(HOLDIR)/src/auto/testsupport/poly
+else
+INCLUDES += $(HOLDIR)/src/auto/testsupport/mosml
+# The Moscow ML linker needs the transitive integer/real units explicitly.
+INCLUDES += $(HOLDIR)/src/bag $(HOLDIR)/src/res_quan/src
+endif
+
 all: $(DEFAULT_TARGETS) selftest.exe
 .PHONY: all
 

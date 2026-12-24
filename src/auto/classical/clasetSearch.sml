@@ -230,7 +230,7 @@ fun discard_subtree child source frame rest =
         (fn () =>
           dependency_closure (clasetGoal.store child) (clasetGoal.goals child))
     fun discard count [] = (count, [])
-      | discard count (frame :: rest) =
+      | discard count ((frame : frame) :: rest) =
           (case #source frame of
                NONE => (count, frame :: rest)
              | SOME source =>

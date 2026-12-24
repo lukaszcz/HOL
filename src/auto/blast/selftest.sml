@@ -1,17 +1,12 @@
 open HolKernel boolSyntax testutils blastTerm
 open clasetSeedTheory pred_setTheory
 
-structure SelfTestTactical = Tactical
-structure Tactical =
-struct
-  open SelfTestTactical
-  fun VALID tactic goal =
-    SelfTestTactical.VALID tactic goal (Context.snapshot())
-  fun TAC_PROOF (goal, tactic) =
-    case SelfTestTactical.VALID tactic goal (Context.snapshot()) of
-        ([], validation) => validation []
-      | _ => raise Fail "test proof left goals"
-end
+fun test_valid tactic goal =
+  Tactical.VALID tactic goal (Context.snapshot())
+fun test_tac_proof (goal, tactic) =
+  case Tactical.VALID tactic goal (Context.snapshot()) of
+      ([], validation) => validation []
+    | _ => raise Fail "test proof left goals"
 
 (* Rule additions under one spec, as the tests below build clasets. *)
 val add_sintros =
@@ -22,7 +17,7 @@ val add_elims =
   clasetLib.add_rules {kind = clasetRules.Elim, safe = false, prio = NONE}
 
 fun prove (proposition, tactic) =
-  Tactical.TAC_PROOF (([], proposition), tactic)
+  test_tac_proof (([], proposition), tactic)
   handle error =>
     (print ("failed local rule: " ^ Parse.term_to_string proposition ^ "\n");
      raise error)
@@ -47,12 +42,12 @@ val no_provenance =
   blastRule.Converted {instance = NONE, eigens = []}
 
 fun blast_solves tactic goal =
-  case total (Tactical.VALID tactic) goal of
+  case total (test_valid tactic) goal of
       SOME ([], validation) => (ignore (validation []); true)
     | _ => false
 
 fun blast_fails tactic goal =
-  not (Option.isSome (total (Tactical.VALID tactic) goal))
+  not (Option.isSome (total (test_valid tactic) goal))
 
 (* Fixed-depth search and reconstruction as the tactics run them. *)
 fun search_goal ctxt cs depth goal cont =
@@ -718,14 +713,14 @@ val _ =
    that runs away on a renamed copy of them. *)
 fun closes_by_hypothesis_rule rule goal =
   (case
-     Timeout.apply (Time.fromSeconds 10)
+     autoTestTimeout.apply (Time.fromSeconds 10)
        (clasetLib.with_claset clasetLib.empty_cs
-          (fn () => Tactical.VALID (tableauLib.BLAST_TAC [rule]) goal)) ()
+          (fn () => test_valid (tableauLib.BLAST_TAC [rule]) goal)) ()
    of
        ([], _) => true
      | _ => false)
   handle HOL_ERR _ => false
-       | Timeout.TIMEOUT _ => false
+       | autoTestTimeout.TIMEOUT _ => false
 
 val hyp_rule_s = mk_var ("hyp_rule_s", ``:'a set``)
 val hyp_rule_t = mk_var ("hyp_rule_t", ``:'a set``)
@@ -4703,7 +4698,7 @@ val _ =
              (fn () =>
                 blast_error_message
                   (fn () =>
-                     Tactical.VALID
+                     test_valid
                        (tableauLib.BLAST_DEPTH_TAC 1
                           [listTheory.LIST_REL_CONS1]) goal)) ()
        in
@@ -4723,11 +4718,11 @@ val _ =
          val goal = ([], ``(p:'a -> bool) a ==> q b``)
          val timer = Timer.startRealTimer ()
          val timed_out =
-           Timeout.apply (Time.fromSeconds 2)
+           autoTestTimeout.apply (Time.fromSeconds 2)
              (fn () =>
-                (Tactical.VALID (tableauLib.BLAST_TAC [step]) goal; false))
+                (test_valid (tableauLib.BLAST_TAC [step]) goal; false))
              ()
-           handle Timeout.TIMEOUT _ => true
+           handle autoTestTimeout.TIMEOUT _ => true
        in
          timed_out andalso
          Time.< (Timer.checkRealTimer timer, Time.fromSeconds 5)
@@ -4815,8 +4810,8 @@ fun blast_exceeds budget tactic goal =
   let
     val started = Time.now ()
     val solved =
-      Timeout.apply budget (fn () => not (blast_fails tactic goal)) ()
-      handle Timeout.TIMEOUT _ => false
+      autoTestTimeout.apply budget (fn () => not (blast_fails tactic goal)) ()
+      handle autoTestTimeout.TIMEOUT _ => false
   in
     not (solved andalso Time.< (Time.- (Time.now (), started), budget))
   end
@@ -5243,7 +5238,7 @@ val _ =
      fn () => List.all (fn target =>
        let
          val (residues, validation) =
-           Tactical.VALID (tableauLib.BLAST_TAC []) ([], target)
+           test_valid (tableauLib.BLAST_TAC []) ([], target)
        in
          null residues andalso Term.aconv (concl (validation [])) target
        end)
@@ -5257,7 +5252,7 @@ val _ =
     ("BLAST refutes narrow and wide constructor clashes without hints",
      fn () => List.all (fn equality =>
        let
-         val (residues, validation) = Tactical.VALID
+         val (residues, validation) = test_valid
            (tableauLib.BLAST_TAC []) ([equality], ``p:bool``)
        in
          null residues andalso Term.aconv (concl (validation [])) ``p:bool``
@@ -5307,7 +5302,7 @@ val _ =
          val conclusion = mk_exists (x, mk_exists (y, body))
          val goal = ([], conclusion)
          val theorem =
-           Tactical.TAC_PROOF
+           test_tac_proof
              (goal, tableauLib.BLAST_DEPTH_TAC 2 [])
          val wrapped = clasetLib.SIntro theorem
          val raw =
@@ -5338,7 +5333,7 @@ val _ =
          val body = mk_conj (mk_eq (x, x), mk_eq (y, y))
          val goal = ([], mk_exists (x, mk_exists (y, body)))
          val theorem =
-           Tactical.TAC_PROOF
+           test_tac_proof
              (goal, tableauLib.BLAST_DEPTH_TAC 2 [])
          val delayed_deepen = tableauLib.BLAST_TAC []
          val delayed_fixed = tableauLib.BLAST_DEPTH_TAC 0 []
@@ -5419,7 +5414,7 @@ val _ =
          val conclusion = mk_exists (x, mk_exists (y, body))
          val goal = ([], conclusion)
          val theorem =
-           Tactical.TAC_PROOF
+           test_tac_proof
              (goal, tableauLib.BLAST_DEPTH_TAC 2 [])
          val generic =
            [markerLib.Cong boolTheory.TRUTH,
@@ -5674,7 +5669,7 @@ val _ =
                HOLFlags.set_flagC (traceUtil.flag blastRule.tracer, level)
                  (Context.snapshot ())
              fun run () =
-               SelfTestTactical.VALID
+               Tactical.VALID
                  (tableauLib.BLAST_DEPTH_TAC 1 rules) goal ctxt
              val (residues, _) =
                HOLFlags.with_flags
@@ -5878,13 +5873,13 @@ val _ =
               Tactical.TRY Tactic.BETA_TAC THEN
               Rewrite.REWRITE_TAC [abs_set_r_def])
        in
-         Timeout.apply (Time.fromSeconds 10)
+         autoTestTimeout.apply (Time.fromSeconds 10)
            (fn () =>
               blast_solves (tableauLib.BLAST_TAC [clasetLib.Intro rule])
                 ([], ``abs_set_q a ==>
                        ?S. (a:num) IN S /\ !y. y IN S ==> abs_set_r y``))
            ()
-         handle Timeout.TIMEOUT _ => false
+         handle autoTestTimeout.TIMEOUT _ => false
        end)
 
 val _ =
@@ -5978,13 +5973,13 @@ val _ =
     ("blast does not retry a goal's split with a follower that cannot \
      \decide",
      fn () =>
-       Timeout.apply (Time.fromSeconds 5)
+       autoTestTimeout.apply (Time.fromSeconds 5)
          (fn () =>
             blast_fails (tableauLib.BLAST_DEPTH_TAC 16 [])
               ([], “((?n. split_sp n /\ split_sp (n + 1)) ==> split_k) ==>
                     split_sp 3 ==> split_k”))
          ()
-       handle Timeout.TIMEOUT _ => false)
+       handle autoTestTimeout.TIMEOUT _ => false)
 
 (* -------------------------------------------------------------------------
  * Pelletier 1--46, 52 and 62.
@@ -6116,7 +6111,10 @@ val pelletier_corpus : (int * Term.term) list =
           (!x. (~p a \/ p x \/ p (f (f x))) /\
                (~p a \/ ~p (f x) \/ p (f (f x))))”)]
 
-val pelletier_budget = Time.fromSeconds 30
+(* The bytecode interpreter is slower on the Pelletier corpus. *)
+val pelletier_budget_seconds =
+  if Systeml.ML_SYSNAME = "mosml" then 240 else 30
+val pelletier_budget = Time.fromSeconds (Int.toLarge pelletier_budget_seconds)
 val pelletier_solved = ref 0
 
 (* Problems the tableau search does not yet solve within the budget.
@@ -6140,13 +6138,13 @@ fun run_pelletier (number, proposition) =
     val start = Time.now ()
     val timed_out = ref false
     val solved =
-      Timeout.apply pelletier_budget
+      autoTestTimeout.apply pelletier_budget
         (fn () =>
-          case Tactical.VALID (tableauLib.BLAST_TAC [])
+          case test_valid (tableauLib.BLAST_TAC [])
                  ([], proposition) of
               ([], validation) => (ignore (validation []); true)
             | _ => false) ()
-      handle Timeout.TIMEOUT _ => (timed_out := true; false)
+      handle autoTestTimeout.TIMEOUT _ => (timed_out := true; false)
            | HOL_ERR _ => false
     val elapsed = Time.- (Time.now (), start)
     val within = Time.< (elapsed, pelletier_budget)
@@ -6158,7 +6156,8 @@ fun run_pelletier (number, proposition) =
       else (pelletier_solved := !pelletier_solved + 1; OK ())
     else if expected then OK ()
     else if !timed_out orelse not within then
-      die (name ^ " exceeded its 30 second budget")
+      die (name ^ " exceeded its " ^ Int.toString pelletier_budget_seconds ^
+           " second budget")
     else
       die (name ^ " did not solve the goal")
   end
@@ -6185,9 +6184,9 @@ fun timed_blast name budget tactic goal =
     val started = Time.now ()
     val timed_out = ref false
     val solved =
-      Timeout.apply budget
+      autoTestTimeout.apply budget
         (fn () => blast_solves tactic goal) ()
-      handle Timeout.TIMEOUT _ => (timed_out := true; false)
+      handle autoTestTimeout.TIMEOUT _ => (timed_out := true; false)
            | HOL_ERR _ => false
     val elapsed = Time.- (Time.now (), started)
   in
@@ -6203,12 +6202,12 @@ fun timed_blast_result name budget tactic goal =
     val _ = tprint name
     val started = Time.now ()
     val solved =
-      Timeout.apply budget
+      autoTestTimeout.apply budget
         (fn () =>
           case total tactic goal of
               SOME ([], _) => true
             | _ => false) ()
-      handle Timeout.TIMEOUT _ => false
+      handle autoTestTimeout.TIMEOUT _ => false
   in
     if solved andalso Time.< (Time.- (Time.now (), started), budget) then
       OK ()
@@ -6747,11 +6746,11 @@ val _ =
          val goal = ([], “?f:'a -> 'a. f x = x”)
          val started = Time.now ()
          val failed =
-           Timeout.apply blast_regression_budget
+           autoTestTimeout.apply blast_regression_budget
              (fn () =>
                 blast_fails
                   (tableauLib.BLAST_DEPTH_TAC 2 []) goal) ()
-           handle Timeout.TIMEOUT _ => false
+           handle autoTestTimeout.TIMEOUT _ => false
        in
          failed andalso
          Time.< (Time.- (Time.now (), started),

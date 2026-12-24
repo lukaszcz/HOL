@@ -3466,8 +3466,8 @@ val _ =
   test
     ("claset records no delta for a refused TypeBase rule removal",
      fn () =>
-       let val before = claset_deltas ()
-       in ignore (delete_reserved_names ()); claset_deltas () = before end)
+       let val old_deltas = claset_deltas ()
+       in ignore (delete_reserved_names ()); claset_deltas () = old_deltas end)
 
 val _ =
   test

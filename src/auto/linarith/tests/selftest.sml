@@ -2308,6 +2308,81 @@ val _ =
        valid_closes (linarithLib.LINARITH_TAC [])
          ([iff_premise], public_x_le_y))
 
+val marked_subtraction = ``marker$Abbrev ((a:num) = b-c)``
+val marked_bound = ``(a:num) <= b``
+val marked_goal = ([marked_subtraction], marked_bound)
+val marked_implication = boolSyntax.mk_imp (marked_subtraction, marked_bound)
+
+val _ =
+  check
+    ("LINARITH uses arithmetic inside abbreviation markers",
+     fn () =>
+       valid_closes (linarithLib.LINARITH_TAC []) marked_goal andalso
+       valid_closes (linarithLib.LINARITH_TAC [])
+         ([``(a:num) <= b``, ``marker$Abbrev ((c:num) = b-a)``],
+          ``(a:num)+c=b``) andalso
+       valid_closes (linarithLib.LINARITH_TAC [])
+         ([``~marker$Abbrev ((a:num) <= b \/ (c:num) <= d)``],
+          ``(b:num)<a``) andalso
+       valid_closes (linarithLib.LINARITH_TAC [])
+         ([``marker$Abbrev ((a:num) <= b /\ b <= c)``],
+          ``marker$Abbrev ((a:num) <= c)``) andalso
+       tactic_fails (linarithLib.LINARITH_TAC [])
+         ([marked_subtraction], ``(b:num)<a``) andalso
+       tactic_fails (linarithLib.SIMPLE_LINARITH_TAC []) marked_goal)
+
+val _ =
+  check
+    ("marked contradictions precede relevance filtering",
+     fn () =>
+       valid_closes (linarithLib.LINARITH_TAC [])
+         ([``marker$Abbrev F``], ``(a:num)<0``) andalso
+       valid_closes (linarithLib.LINARITH_TAC [])
+         ([``marker$Abbrev (p:bool)``, ``~(p:bool)``], ``(a:num)<0``) andalso
+       let val hidden = ``marker$hide (tag:bool) (marker$Abbrev (p:bool))``
+       in
+         valid_closes (linarithLib.LINARITH_TAC [])
+           ([hidden, boolSyntax.mk_neg hidden], ``(a:num)<0``)
+       end)
+
+val _ =
+  check
+    ("marked hidden complements still match after NNF",
+     fn () =>
+       let
+         val hidden = ``marker$hide (tag:bool) (marker$Abbrev ((a:num) = b+1))``
+       in
+         valid_closes (linarithLib.LINARITH_TAC [])
+           ([hidden], boolSyntax.mk_disj (hidden, ``(a:num)<b``)) andalso
+         valid_closes (linarithLib.LINARITH_TAC [])
+           ([hidden, boolSyntax.mk_conj (boolSyntax.mk_neg hidden,
+                                         ``(c:num)<=d``)], boolSyntax.F)
+       end)
+
+val _ =
+  check
+    ("budgeted LINARITH handles abbreviation markers",
+     fn () =>
+       valid_closes
+         (linarithLib.LINARITH_TAC_BUDGETED (searchBudget.unbounded ()) [])
+         marked_goal)
+
+val _ =
+  check
+    ("full forward proofs retain marked premises",
+     fn () =>
+       let
+         fun original theorem =
+           null (Thm.hyp theorem) andalso
+           Term.aconv (Thm.concl theorem) marked_implication
+       in
+         original (linarithLib.LINARITH_PROVE marked_implication) andalso
+         (case linarithLib.LINARITH_PROVE_BUDGETED_IN (Context.snapshot ())
+                 (searchBudget.unbounded ()) marked_implication of
+              linarithLib.LinarithProved theorem => original theorem
+            | _ => false)
+       end)
+
 (* Relevance filtering drops every assumption the arithmetic has no row
    for, which is every assumption a purely propositional contradiction
    is made of.  So the immediate-contradiction step runs on the goal as
@@ -2638,6 +2713,96 @@ val zero_pipeline_rounds : linarithLib.linarith_config =
 val nine_pipeline_rounds : linarithLib.linarith_config =
   {neq_limit = 9, split_limit = 9}
 
+val sub_split_premises =
+  [``~(a:num < b)``, ``c = (a:num) - b``]
+val sub_split_target = ``(b:num) + (c+d) = d+a``
+val sub_split_predicate = ``P:num->bool``
+fun unrelated_subtraction i =
+  Term.mk_comb
+    (sub_split_predicate,
+     numSyntax.mk_minus
+       (``a:num``, Term.mk_var ("sub_split_x" ^ Int.toString i, numSyntax.num)))
+
+val _ =
+  check
+    ("refutation after a subtraction split precedes unrelated splits",
+     fn () =>
+       let
+         val noise = unrelated_subtraction 0
+         val goals = [(noise :: sub_split_premises, sub_split_target),
+                      (sub_split_premises @ [noise], sub_split_target)]
+         fun closes goal =
+           valid_closes
+             (linarithLib.CFG_LINARITH_TAC one_pipeline_round []) goal andalso
+           valid_closes
+             (linarithLib.CFG_LINARITH_TAC_BUDGETED (searchBudget.unbounded ())
+               one_pipeline_round []) goal
+       in
+         List.all closes goals
+       end)
+
+val _ =
+  check
+    ("full LINARITH closes before exhausting irrelevant subtraction splits",
+     fn () =>
+       let
+         val premises =
+           List.tabulate (10, unrelated_subtraction) @ sub_split_premises
+         val goal = (premises, sub_split_target)
+         val statement = boolSyntax.list_mk_imp goal
+         fun original theorem =
+           null (Thm.hyp theorem) andalso Term.aconv (Thm.concl theorem) statement
+       in
+         valid_closes (linarithLib.LINARITH_TAC []) goal andalso
+         original (linarithLib.LINARITH_PROVE statement) andalso
+         (case linarithLib.LINARITH_PROVE_BUDGETED_IN (Context.snapshot ())
+                 (searchBudget.unbounded ()) statement of
+              linarithLib.LinarithProved theorem => original theorem
+            | _ => false)
+       end)
+
+fun opaque_subtraction_pair i =
+  let
+    val z = Term.mk_var ("z" ^ Int.toString i, numSyntax.num)
+    val x = Term.mk_var ("x" ^ Int.toString i, numSyntax.num)
+    val atom = Term.mk_comb
+      (``f:num->num``, numSyntax.mk_minus (``a:num``, x))
+  in
+    [boolSyntax.mk_eq (z, atom),
+     numSyntax.mk_leq (``1:num``, numSyntax.mk_plus (z, atom))]
+  end
+
+val _ =
+  check
+    ("direct subtraction splits precede higher-frequency opaque atoms",
+     fn () =>
+       let
+         val noise = List.concat (List.tabulate (10, opaque_subtraction_pair))
+         val full_goal = (noise @ sub_split_premises, sub_split_target)
+         val statement = boolSyntax.list_mk_imp full_goal
+         val short_goal =
+           (opaque_subtraction_pair 0 @ sub_split_premises, sub_split_target)
+       in
+         valid_closes (linarithLib.LINARITH_TAC []) full_goal andalso
+         valid_closes (linarithLib.LINARITH_TAC [])
+           (sub_split_premises @ noise, sub_split_target) andalso
+         valid_closes (linarithLib.CFG_LINARITH_TAC one_pipeline_round [])
+           short_goal andalso
+         valid_closes
+           (linarithLib.CFG_LINARITH_TAC_BUDGETED (searchBudget.unbounded ())
+              one_pipeline_round []) short_goal andalso
+         Term.aconv
+           (Thm.concl (linarithLib.LINARITH_PROVE statement)) statement
+       end)
+
+val _ =
+  check
+    ("subtraction strictly inside a predicate is still split when needed",
+     fn () =>
+       valid_closes (linarithLib.CFG_LINARITH_TAC one_pipeline_round [])
+         ([``(P:num->bool) (a-b)``, ``~(P:num->bool) (0:num)``,
+           ``(a:num) < b``], ``F``))
+
 val _ =
   check
     ("default_config freezes both public limits at nine",
@@ -2911,6 +3076,17 @@ val _ =
           fn () => ignore (linarithLib.LINARITH_PROVE unregistered_goal),
           fn () => ignore (linarithLib.LINARITH_CONV unregistered_goal)])
 
+val _ =
+  check
+    ("markers between implications preserve the carrier hint",
+     fn () =>
+       has_unregistered_message
+         (fn () =>
+            ignore
+              (linarithLib.LINARITH_TAC []
+                ([], ``p ==> marker$Abbrev (q ==> (f:num->num) = g)``)
+                (Context.snapshot ()))))
+
 (* Reducer, solver, and cache integration. *)
 
 fun reducer_conversion theorems tm =
@@ -2930,6 +3106,70 @@ fun reducer_conversion theorems tm =
 fun reducer_succeeds theorems tm =
   ((ignore (reducer_conversion theorems tm); true)
    handle Feedback.HOL_ERR _ => false)
+
+val negated_marker = ``~marker$Abbrev ((a:num) <= b)``
+val negated_bound = ``(b:num)<a``
+val marked_context = [Thm.ASSUME marked_subtraction]
+val marked_equation = boolSyntax.mk_eq (marked_bound, boolSyntax.T)
+
+fun marked_result premise conclusion theorem =
+  Term.aconv (Thm.concl theorem) conclusion andalso
+  (case Thm.hyp theorem of [hyp] => Term.aconv hyp premise | _ => false)
+
+val _ =
+  check
+    ("CACHED_LINARITH retains marked context",
+     fn () =>
+       (linarithLib.clear_linarith_caches ();
+        marked_result marked_subtraction marked_equation
+          (linarithLib.CACHED_LINARITH marked_context marked_bound)))
+
+val _ =
+  check
+    ("lin_arith solvers retain marked context",
+     fn () =>
+       let
+         fun proves (solver : Traverse.ssolver) =
+           marked_result marked_subtraction marked_bound
+             (#solve solver
+                {stack = [], context_thms = marked_context,
+                 recurse = Conv.NO_CONV} marked_bound)
+       in
+         linarithLib.clear_linarith_caches ();
+         proves linarithLib.linarith_solver andalso
+         proves (linarithLib.linarith_solver_budgeted (Context.snapshot ())
+                   (searchBudget.unbounded ()))
+       end)
+
+val _ =
+  check
+    ("LINARITH_REDUCER admits marked literals",
+     fn () =>
+       (linarithLib.clear_linarith_caches ();
+        marked_result marked_subtraction marked_equation
+          (reducer_conversion marked_context marked_bound) andalso
+        (linarithLib.clear_linarith_caches ();
+         marked_result negated_marker
+           (boolSyntax.mk_eq (negated_bound, boolSyntax.T))
+           (reducer_conversion [Thm.ASSUME negated_marker] negated_bound))))
+
+val _ =
+  check
+    ("LINARITH_ss reduces with marked literals",
+     fn () =>
+       let
+         fun closes fragment goal =
+           (linarithLib.clear_linarith_caches ();
+            valid_closes
+              (simpLib.FULL_SIMP_TAC
+                 (simpLib.++ (simpLib.empty_ss, fragment)) []) goal)
+       in
+         closes linarithLib.LINARITH_ss marked_goal andalso
+         closes linarithLib.LINARITH_ss ([negated_marker], negated_bound) andalso
+         closes
+           (linarithLib.LINARITH_ss_budgeted (Context.snapshot ())
+              (searchBudget.unbounded ())) marked_goal
+       end)
 
 val _ =
   check
@@ -3352,6 +3592,26 @@ val _ =
                 {stack = [],
                  context_thms = [Drule.SPEC_ALL arithmeticTheory.ADD_EQ_0],
                  recurse = Conv.NO_CONV} public_p);
+            false)
+           handle Feedback.HOL_ERR _ => true
+       in
+         declined andalso #candidates (searchBudget.usage budget) = 0
+       end)
+
+val _ =
+  check
+    ("lin_arith solver declines a marked quantified rule",
+     fn () =>
+       let
+         val budget = searchBudget.unbounded ()
+         val {solve, ...} =
+           linarithLib.linarith_solver_budgeted (Context.snapshot ()) budget
+         val rule = Thm.ASSUME ``marker$Abbrev (!x:num. x<x)``
+         val declined =
+           (ignore
+              (solve
+                {stack = [], context_thms = [rule], recurse = Conv.NO_CONV}
+                public_p);
             false)
            handle Feedback.HOL_ERR _ => true
        in

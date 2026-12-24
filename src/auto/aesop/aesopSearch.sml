@@ -112,7 +112,7 @@ fun same_length (left, right) =
      | ([], []) => true
      | _ => false)
 
-fun forward_candidate parent node =
+fun forward_candidate (parent : clasetGoal.cgoal) node =
   case clasetGoal.goals node of
       [{asl = added :: rest, ...}] =>
         (* Engine forwards prepend to the parent's assumption list. *)
@@ -120,7 +120,7 @@ fun forward_candidate parent node =
         else NONE
     | _ => NONE
 
-fun admissible_forward goal rule node =
+fun admissible_forward (goal : aesopTree.goal) (rule : aesopRule.rule) node =
   if not (#once rule) then SOME NONE
   else
     case forward_candidate (aesopTree.active_cgoal goal) node of
@@ -139,7 +139,8 @@ fun copies_in tree ids =
       else count)
     0 ids
 
-fun trace_install level data result =
+fun trace_install level (data : aesopTree.rapp_data)
+    (result : {rapp : aesopTree.rid, goals : gid list, tree : tree}) =
   (traceUtil.trace level 2
      (fn () =>
        "installed " ^ #rule data ^ " below goal " ^
@@ -402,7 +403,7 @@ fun rule_input mode goal =
   {mode = mode, cgoal = aesopTree.active_cgoal goal,
    store = aesopTree.active_store goal}
 
-fun selected_mode goal =
+fun selected_mode (goal : aesopTree.goal) =
   if aesopTree.dependencies_empty (#deps goal) then
     clasetUnify.Match
   else
@@ -421,7 +422,7 @@ fun phase_rules source initial_rules initial_iterations goal mode =
       (0, clasetUnify.Match, SOME rules) => rules
     | _ => source (rule_input mode goal)
 
-fun unsafe_cursor_rules source rules goal mode =
+fun unsafe_cursor_rules source (rules : aesopRule.ruleset) goal mode =
   #unsafe
     (if mode = clasetUnify.Unify then rules
      else source (rule_input clasetUnify.Unify goal))
@@ -746,7 +747,8 @@ fun bounded_safe_phase ctxt level budget safe_cache
   handle SafeRappLimitReached limited =>
     BoundedSafeRappLimit limited
 
-fun unsafe_phase ctxt level budget cache {max_rapps, ...} id tree =
+fun unsafe_phase ctxt level budget cache
+    ({max_rapps, ...} : aesop_config) id tree =
   let val goal = aesopTree.goal tree id
   in
     case choose_unsafe goal of

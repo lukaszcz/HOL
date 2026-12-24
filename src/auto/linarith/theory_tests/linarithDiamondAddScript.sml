@@ -24,10 +24,9 @@ Proof
   simp[arith_split_diamond_add_def]
 QED
 
-(* The two contested declarations: the sibling branch retracts these by
-   name without having them in its own ancestry, so only the merge in
-   the common descendant can bring the retraction and the declaration
-   together. *)
+(* The sibling branch retracts these names without having the declarations
+   in its ancestry. Ordered replay tests that the persisted retractions
+   compose with the declarations. *)
 
 Definition arith_diamond_contested_def:
   arith_diamond_contested (p : bool) = p

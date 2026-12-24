@@ -7,6 +7,11 @@ all: $(DEFAULT_TARGETS) selftest.exe
 
 orderData.uo: orderRulesTheory.uo
 orderSolve.uo: orderData.uo
+
+ifndef POLY
+orderSolve.uo: orderSolve.sml orderSolve.ui $(dprot $(SIGOBJ)/Graph.ui)
+	$(HOLMOSMLC) Overlay.ui Graph.ui -c $<
+endif
 orderLib.uo: orderSolve.uo
 selftest.uo: orderLib.uo
 
