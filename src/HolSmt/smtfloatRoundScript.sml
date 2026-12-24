@@ -864,3 +864,74 @@ Proof
   simp_tac bool_ss [smtfp_round_to_odd_def] >> disj2_tac >>
   rpt conj_tac >> first_assum ACCEPT_TAC
 QED
+
+(* [smtfp_mul_encode] for a number given as [n] units of
+   [2 pow scale / 2 pow (off + INT_MAX (:'w) + dimindex (:'t))]. *)
+Definition smtfp_scaled_encode_def:
+  smtfp_scaled_encode mode (format : ('t,'w) smtfp) (sign : word1)
+      (off : num) (scale : num) (n : num) =
+    if n = 0 then smtfp_bits sign 0w 0w
+    else
+      let fraction_width = dimindex (:'t) in
+      let maximum_exponent = dimword (:'w) - 2 in
+      let exponent =
+        smtfp_mul_encoded_exponent maximum_exponent fraction_width
+          off scale n in
+      let divisor = smtfp_mul_divisor off exponent scale in
+      let quotient = smtfp_mul_quotient off exponent scale n in
+      let remainder = smtfp_mul_remainder off exponent scale n in
+      let rounded =
+        smtfp_circuit_round mode sign quotient remainder divisor in
+        smtfp_circuit_pack mode format sign maximum_exponent fraction_width
+          exponent rounded
+End
+
+Theorem smtfp_mul_encode_scaled:
+  smtfp_mul_encode mode (format : ('t,'w) smtfp) sign scale n =
+  smtfp_scaled_encode mode format sign (INT_MAX (:'w) + dimindex (:'t))
+    scale n
+Proof
+  simp [smtfp_mul_encode_def, smtfp_scaled_encode_def]
+QED
+
+Theorem smtfp_maximum_exponent_bound[local]:
+  2 <= dimindex (:'w) ==> 2 <= dimword (:'w) - 2
+Proof
+  strip_tac >>
+  `2 ** 2 <= 2 ** dimindex (:'w)` by simp [EXP_BASE_LE_MONO] >>
+  pop_assum mp_tac >> CONV_TAC (LAND_CONV (LAND_CONV EVAL)) >>
+  simp_tac bool_ss [wordsTheory.dimword_def] >> DECIDE_TAC
+QED
+
+Theorem smtfp_circuit_encode_scaled:
+  2 <= dimindex (:'w) /\ 0 < scale ==>
+  smtfp_circuit_encode mode (format : ('t,'w) smtfp) sign scale n =
+  smtfp_scaled_encode mode format sign 0 scale n
+Proof
+  strip_tac >>
+  drule smtfp_maximum_exponent_bound >> strip_tac >>
+  Cases_on `n = 0` >>
+  simp [smtfp_circuit_encode_def, smtfp_scaled_encode_def] >>
+  `smtfp_mul_encoded_exponent (dimword (:'w) - 2) (dimindex (:'t)) 0
+     scale n =
+   smtfp_circuit_encoded_exponent (dimword (:'w) - 2) (dimindex (:'t))
+     scale n` by
+    simp [smtfp_mul_encoded_exponent_def,
+          smtfp_mul_wanted_exponent_def,
+          smtfp_circuit_encoded_exponent_def,
+          smtfp_circuit_wanted_exponent_def] >>
+  pop_assum SUBST1_TAC >>
+  qabbrev_tac `e = smtfp_circuit_encoded_exponent (dimword (:'w) - 2)
+    (dimindex (:'t)) scale n` >>
+  `1 <= e` by
+    (simp [Abbr `e`, smtfp_circuit_encoded_exponent_def,
+           smtfp_circuit_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
+  `MAX 1 e = e` by rw [MAX_DEF] >>
+  simp [smtfp_circuit_rounded_def, smtfp_circuit_quotient_def,
+        smtfp_circuit_remainder_def, smtfp_circuit_divisor_def,
+        smtfp_circuit_shift_def, smtfp_circuit_effective_exponent_def,
+        smtfp_mul_quotient_def, smtfp_mul_remainder_def,
+        smtfp_mul_divisor_def, smtfp_mul_shift_right_def] >>
+  Cases_on `scale <= e` >> Cases_on `e <= scale` >> simp [] >>
+  `e = scale` by decide_tac >> simp []
+QED
