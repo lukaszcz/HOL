@@ -6274,37 +6274,65 @@ local
     end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
-  (* A list of all bits of a word, most significant first, is that word.
-     This is what a stated link of fresh Booleans becomes once they have
-     their definitions; the word-graph prover does not look into [v2w]. *)
-  fun listed_word_conv term =
+  (* The word-graph prover does not look into [v2w].  A list of all bits of
+     a word, most significant first, is that word; any other list is the
+     disjunction of the words that have one of its bits set.  A stated link
+     of fresh Booleans is such a list once they have their definitions. *)
+  fun listed_bits_conv term =
     let
       val (list, _) = bitstringSyntax.dest_v2w term
       val (bits, _) = listSyntax.dest_list list
-      val (word, _) = fcpSyntax.dest_fcp_index (List.last bits)
-      val variable = Term.genvar (Term.type_of word)
-      val _ = Term.type_of term = Term.type_of word andalso
-        wordsSyntax.size_of word = Arbnum.fromInt (List.length bits)
+      val width = List.length bits
+      val dim = wordsSyntax.dim_of term
+      val _ = not (List.null bits) andalso
+        wordsSyntax.size_of term = Arbnum.fromInt width
         orelse raise Conv.UNCHANGED
-      val listed = List.tabulate (List.length bits, fn i =>
-        List.length bits - 1 - i)
-      val _ = ListPair.allEq (fn (bit, i) => Term.aconv bit
-          (fcpSyntax.mk_fcp_index (word, numSyntax.term_of_int i)))
-        (bits, listed) orelse raise Conv.UNCHANGED
-      val schema = boolSyntax.mk_eq
-        (bitstringSyntax.mk_v2w
-           (listSyntax.mk_list (List.map (fn i =>
-              fcpSyntax.mk_fcp_index (variable, numSyntax.term_of_int i))
-              listed, Type.bool), wordsSyntax.dim_of term),
-         variable)
+      val variables =
+        List.tabulate (width, fn _ => Term.genvar Type.bool)
+      val positions = List.tabulate (width, fn i => width - 1 - i)
+      val listed = bitstringSyntax.mk_v2w
+        (listSyntax.mk_list (variables, Type.bool), dim)
+      fun projections word = List.map (fn i =>
+        fcpSyntax.mk_fcp_index (word, numSyntax.term_of_int i)) positions
+      val whole =
+        case Lib.total fcpSyntax.dest_fcp_index (List.last bits) of
+          NONE => NONE
+        | SOME (word, _) =>
+            if Term.type_of word = Term.type_of term andalso
+               ListPair.allEq (fn (bit, projection) =>
+                 Term.aconv bit projection) (bits, projections word)
+            then SOME word else NONE
+      val (schema, substitution) =
+        case whole of
+          SOME word =>
+          let val variable = Term.genvar (Term.type_of term)
+          in
+            (boolSyntax.mk_eq (bitstringSyntax.mk_v2w
+               (listSyntax.mk_list (projections variable, Type.bool), dim),
+               variable),
+             [variable |-> word])
+          end
+        | NONE =>
+          let
+            fun literal n = wordsSyntax.mk_n2w (numSyntax.mk_numeral n, dim)
+            val words = ListPair.mapEq (fn (variable, i) =>
+              boolSyntax.mk_cond (variable,
+                literal (Arbnum.pow (Arbnum.two, Arbnum.fromInt i)),
+                literal Arbnum.zero)) (variables, positions)
+          in
+            (boolSyntax.mk_eq (listed,
+               List.foldl (fn (next, rest) =>
+                 wordsSyntax.mk_word_or (rest, next))
+                 (List.hd words) (List.tl words)),
+             ListPair.mapEq (op |->) (variables, bits))
+          end
     in
-      Thm.INST [{redex = variable, residue = word}]
-        (blastLib.BBLAST_PROVE schema)
+      Thm.INST substitution (blastLib.BBLAST_PROVE schema)
     end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
   fun fresh_word_compact_conv term =
-    if bitstringSyntax.is_v2w term then listed_word_conv term
+    if bitstringSyntax.is_v2w term then listed_bits_conv term
     else concat_compact_conv term
 
   fun fresh_word_prove context target =
