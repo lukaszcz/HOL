@@ -2793,6 +2793,46 @@ val _ =
            [simp, clasimpLib.AUTO_TAC, clasimpLib.FASTFORCE_TAC]
        end)
 
+(* A statement may name a set former any number of times.  It is read at
+   the goal's sets, and one the goal does not need is no hindrance. *)
+val _ =
+  check
+    ("a rule may repeat a set former, a renamed copy or one it holds",
+     fn () =>
+       let
+         val ovr_e_def =
+           new_definition
+             ("ovr_e_def", ``ovr_e (s:num -> bool) (b:'a) = ovr_l s``)
+         fun rule statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC [ovr_e_def, ovr_k_def, ovr_l_def, GSPEC_ETA])
+         val goal = ``ovr_e ovr_t ovr_t = ovr_l ovr_t``
+         val rules =
+           [(rule ``!P. ovr_e {x | P x} {x | P x} = ovr_l P``, goal),
+            (rule ``!P. ovr_e {x | P x} {y | P y} = ovr_l P``, goal),
+            (rule ``!P a. ovr_e {x | P x} (a IN {x | P x}) = ovr_l P``,
+             ``ovr_e ovr_t (ovr_t 0) = ovr_l ovr_t``),
+            (rule ``!P. ovr_e {x | P x} (ovr_k {x | P x}) = ovr_l P``,
+             ``ovr_e ovr_t (ovr_k ovr_t) = ovr_l ovr_t``)]
+         val unneeded =
+           map rule
+             [``!P. ovr_e {x | P x} {z | z IN {y | P y}} = ovr_l P``,
+              ``!P. ovr_c {x | P x} ==>
+                    (ovr_e {x | P x} {x | P x} = ovr_l P)``]
+         val conjuncts = ``p /\ q ==> q /\ p``
+         fun proves tactic (theorem, target) =
+           closes (tactic [theorem]) ([], target)
+       in
+         List.all
+           (fn tactic =>
+              List.all (proves tactic) rules andalso
+              List.all (fn theorem => proves tactic (theorem, conjuncts))
+                (unneeded @ map #1 rules))
+           [simp, clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+            clasimpLib.FASTFORCE_TAC, clasimpLib.CLARSIMP_TAC]
+       end)
+
 (* The set may grow at every step where another argument gets smaller. *)
 val _ =
   check

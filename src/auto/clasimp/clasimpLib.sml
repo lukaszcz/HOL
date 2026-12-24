@@ -1864,12 +1864,14 @@ local
   (* Those of [sets] or, if [term] has one of them outside a builder, none. *)
   fun builder_sets sets term =
     let
+      (* A builder is found once for each place it stands in. *)
+      val builders =
+        HOLset.addList
+          (Term.empty_tmset,
+           HolKernel.find_terms (Option.isSome o builder_set) term)
       fun hide builder =
         builder |-> Term.genvar (Term.type_of builder)
-      val rest =
-        Term.subst
-          (map hide (HolKernel.find_terms (Option.isSome o builder_set) term))
-          term
+      val rest = Term.subst (map hide (HOLset.listItems builders)) term
     in
       if List.exists (fn set => Term.free_in set rest) sets then [] else sets
     end
