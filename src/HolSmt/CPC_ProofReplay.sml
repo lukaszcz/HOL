@@ -21508,29 +21508,11 @@ local
                 ") failed: " ^ Feedback.message_of holerr))
           in (state, result) end
       val theorem = result_theorem result
-      fun exact_cnf_or_neg_target target =
-        case args of
-          [disjunction, index_tm] =>
-            let
-              val (target_disjunction, target_negated) =
-                boolSyntax.dest_disj target
-              val target_selected = boolSyntax.dest_neg target_negated
-              val selected = List.nth
-                (connective_operands (List.hd located_args),
-                 cnf_index index_tm)
-            in
-              Portable.pointer_eq (target_disjunction, disjunction) andalso
-              Portable.pointer_eq (target_selected, selected)
-            end
-        | _ => false
-      fun conclusion_matches target =
-        (#name rule = "cnf_or_neg" andalso
-         exact_cnf_or_neg_target target) orelse
-        shared_aconv (Thm.concl theorem) target
       val _ = profile "CPC(check:step_conclusion)" (fn () =>
         case conclusion of
           NONE => ()
-        | SOME target => if conclusion_matches target then () else
+        | SOME target =>
+            if shared_aconv (Thm.concl theorem) target then () else
             raise ERR "replay_step" ("CPC rule " ^ #name rule ^
               " produced a conclusion different from its certificate")) ()
       val result =
