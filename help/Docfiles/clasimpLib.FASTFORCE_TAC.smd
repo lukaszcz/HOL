@@ -42,6 +42,7 @@ QED
 ### See also
 
 [`clasimpLib.CS_FASTFORCE_TAC`](#clasimpLib.CS_FASTFORCE_TAC),
+[`clasimpLib.CS_FASTFORCE_USING_TAC`](#clasimpLib.CS_FASTFORCE_USING_TAC),
 [`clasimpLib.FORCE_TAC`](#clasimpLib.FORCE_TAC),
 [`clasimpLib.SLOWSIMP_TAC`](#clasimpLib.SLOWSIMP_TAC),
 [`classicalLib.FAST_TAC`](#classicalLib.FAST_TAC)

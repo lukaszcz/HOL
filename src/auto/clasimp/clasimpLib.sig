@@ -274,6 +274,24 @@ sig
   val CS_CLARSIMP_TAC :
     clasetLib.claset -> simpLib.simpset -> tactic
 
+  (* AUTO_DEPTH_TAC, FORCE_TAC, FASTFORCE_TAC, SLOWSIMP_TAC, BESTSIMP_TAC
+     and CLARSIMP_TAC with the given claset and simpset in place of the
+     context's claset and clasimpset; each of those is its explicit form
+     applied to the context's. *)
+  val CS_AUTO_USING_TAC :
+    {blast : int, depth : int} ->
+    clasetLib.claset -> simpLib.simpset -> thm list -> tactic
+  val CS_FORCE_USING_TAC :
+    clasetLib.claset -> simpLib.simpset -> thm list -> tactic
+  val CS_FASTFORCE_USING_TAC :
+    clasetLib.claset -> simpLib.simpset -> thm list -> tactic
+  val CS_SLOWSIMP_USING_TAC :
+    clasetLib.claset -> simpLib.simpset -> thm list -> tactic
+  val CS_BESTSIMP_USING_TAC :
+    clasetLib.claset -> simpLib.simpset -> thm list -> tactic
+  val CS_CLARSIMP_USING_TAC :
+    clasetLib.claset -> simpLib.simpset -> thm list -> tactic
+
   val AUTO_DEPTH_TAC :
     {blast : int, depth : int} -> thm list -> tactic
   val AUTO_TAC : thm list -> tactic

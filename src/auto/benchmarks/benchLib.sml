@@ -1560,6 +1560,15 @@ fun invocation_start handed =
      (clasetLib.the_claset (), List.mapPartial ambient_rule handed),
    map #2 (List.filter (not o Option.isSome o ambient_rule) handed))
 
+(* A clasimp method with an explicit entry is applied as a user applies
+   it, to the invocation's claset and simpset and its arguments. *)
+fun clasimp_using simpset tactic handed controls =
+  let
+    val (claset, own) = invocation_start handed
+  in
+    tactic claset simpset (all_class_args own @ controls)
+  end
+
 fun processed_clasimp simpset body handed controls =
   let
     val (claset, own) = invocation_start handed
@@ -2297,8 +2306,8 @@ fun tactic_for simpset goal Simp _ args exclusions =
           (predicate_abstraction_tac,
            Tactical.THEN
              (set_equality_pass simpset (List.mapPartial simp_arg args),
-              processed_clasimp simpset
-                (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})
+              clasimp_using simpset
+                (clasimpLib.CS_AUTO_USING_TAC {blast = 4, depth = 2})
                 handed (simp_controls goal exclusions))))
   | tactic_for _ _ Blast handed args exclusions =
       (fn state as (assumptions, _) =>
@@ -2364,13 +2373,13 @@ fun tactic_for simpset goal Simp _ args exclusions =
       with_facts args
         (Tactical.THEN
           (set_equality_pass simpset (List.mapPartial simp_arg args),
-           processed_clasimp simpset clasimpLib.CS_FORCE_TAC
+           clasimp_using simpset clasimpLib.CS_FORCE_USING_TAC
              handed (simp_controls goal exclusions)))
   | tactic_for simpset goal Fastforce handed args exclusions =
       with_facts args
         (Tactical.THEN
           (set_equality_pass simpset (List.mapPartial simp_arg args),
-           processed_clasimp simpset clasimpLib.CS_FASTFORCE_TAC
+           clasimp_using simpset clasimpLib.CS_FASTFORCE_USING_TAC
              handed (simp_controls goal exclusions)))
   | tactic_for _ _ Safe _ args exclusions =
       with_facts args
@@ -2382,7 +2391,7 @@ fun tactic_for simpset goal Simp _ args exclusions =
           (all_classical_args args @ classical_controls exclusions))
   | tactic_for simpset goal Clarsimp handed args exclusions =
       with_facts args
-        (processed_clasimp simpset clasimpLib.CS_CLARSIMP_TAC
+        (clasimp_using simpset clasimpLib.CS_CLARSIMP_USING_TAC
           handed (simp_controls goal exclusions))
   | tactic_for simpset goal Aesop handed args exclusions =
       with_facts args

@@ -1,0 +1,27 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `CS_AUTO_USING_TAC`
+
+``` hol4
+clasimpLib.CS_AUTO_USING_TAC :
+  {blast : int, depth : int} ->
+  clasetLib.claset -> simpLib.simpset -> thm list -> tactic
+```
+
+------------------------------------------------------------------------
+
+Claset- and simpset-explicit form of `AUTO_DEPTH_TAC`.
+
+`CS_AUTO_USING_TAC bounds cs ss thms` is
+[`clasimpLib.AUTO_DEPTH_TAC`](#clasimpLib.AUTO_DEPTH_TAC) `bounds thms`
+with the claset `cs` and the simpset `ss` in place of the context's
+claset and clasimpset.
+
+### Failure
+
+As `AUTO_DEPTH_TAC`.
+
+### See also
+
+[`clasimpLib.AUTO_DEPTH_TAC`](#clasimpLib.AUTO_DEPTH_TAC),
+[`clasimpLib.AUTO_TAC`](#clasimpLib.AUTO_TAC),
+[`clasimpLib.CS_AUTO_TAC`](#clasimpLib.CS_AUTO_TAC)

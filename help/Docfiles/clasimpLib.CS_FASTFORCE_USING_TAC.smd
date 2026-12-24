@@ -1,0 +1,25 @@
+>>__ Parse.temp_set_grammars $ valOf $ grammarDB {thyname="hol"};
+## `CS_FASTFORCE_USING_TAC`
+
+``` hol4
+clasimpLib.CS_FASTFORCE_USING_TAC :
+  clasetLib.claset -> simpLib.simpset -> thm list -> tactic
+```
+
+------------------------------------------------------------------------
+
+Claset- and simpset-explicit form of `FASTFORCE_TAC`.
+
+`CS_FASTFORCE_USING_TAC cs ss thms` is
+[`clasimpLib.FASTFORCE_TAC`](#clasimpLib.FASTFORCE_TAC) `thms`
+with the claset `cs` and the simpset `ss` in place of the context's
+claset and clasimpset.
+
+### Failure
+
+As `FASTFORCE_TAC`.
+
+### See also
+
+[`clasimpLib.FASTFORCE_TAC`](#clasimpLib.FASTFORCE_TAC),
+[`clasimpLib.CS_FASTFORCE_TAC`](#clasimpLib.CS_FASTFORCE_TAC)

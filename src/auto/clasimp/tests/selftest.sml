@@ -605,6 +605,61 @@ val _ = (tprint "public tactics bind citations before converse reduction";
          if public_binding_fixture () then OK ()
          else die "public citation loses direction or compiles again");
 
+(* Each explicit entry, given the claset and simpset the context would
+   have after a rule declaration and a simpset extension, does what its
+   context entry does once the context has them, theorem arguments
+   included. *)
+fun explicit_entry_fixture () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = new_theory "explicitEntryFixture"
+        val p = new_definition ("ee_p_def", ``ee_p (x:bool) = T``)
+        val q = new_definition ("ee_q_def", ``ee_q (x:bool) = T``)
+        val r = new_definition ("ee_r_def", ``ee_r (x:bool) = T``)
+        val s = new_definition ("ee_s_def", ``ee_s (x:bool) = T``)
+        fun proof tm = Tactical.prove (tm,Rewrite.REWRITE_TAC [p,q,r,s])
+        val introduction = proof ``!x. ee_q x ==> ee_p x``
+        val rewrite = proof ``!x. ee_r x = ee_q x``
+        val argument = proof ``!x. ee_s x = ee_r x``
+        val goal = ([],``ee_s a ==> ee_p a``)
+        val spec = {kind=clasetRules.Intro,safe=true,prio=NONE}
+        val name = "explicit_entry_introduction"
+        val entries =
+          [(clasimpLib.AUTO_TAC,
+            clasimpLib.CS_AUTO_USING_TAC {blast=4,depth=2}),
+           (clasimpLib.FORCE_TAC,clasimpLib.CS_FORCE_USING_TAC),
+           (clasimpLib.FASTFORCE_TAC,clasimpLib.CS_FASTFORCE_USING_TAC),
+           (clasimpLib.SLOWSIMP_TAC,clasimpLib.CS_SLOWSIMP_USING_TAC),
+           (clasimpLib.BESTSIMP_TAC,clasimpLib.CS_BESTSIMP_USING_TAC),
+           (clasimpLib.CLARSIMP_TAC,clasimpLib.CS_CLARSIMP_USING_TAC)]
+        fun contextual () =
+          map (fn (entry,_) => outcome (entry [argument]) goal) entries
+        val unchanged = contextual ()
+        val claset =
+          clasetLib.add_rule spec (name,introduction) (clasetLib.the_claset ())
+        val simpset =
+          simpLib.++ (clasimpLib.clasimp_ss (),simpLib.rewrites [rewrite])
+        val explicit =
+          map (fn (_,entry) => outcome (entry claset simpset [argument]) goal)
+            entries
+        val _ = clasetLib.temp_add_rule spec (name,introduction)
+        val _ = BasicProvers.augment_srw_ss [simpLib.rewrites [rewrite]]
+        val changed = contextual ()
+        val _ = clasetLib.temp_delrule name
+      in
+        List.all (fn result => not (same_outcome (result,Leaves [])))
+          unchanged andalso
+        List.all (fn result => same_outcome (result,Leaves [])) changed andalso
+        ListPair.allEq same_outcome (changed,explicit)
+      end
+  in Portable.finally (fn () => Context.restore saved) run () end
+
+val _ = (tprint "explicit clasimp entries act as the context entries do";
+         if explicit_entry_fixture () then OK ()
+         else die "an explicit entry differs from its context entry");
+
 
 (* A selftest binary starts with no theory segment open, so a datatype
    has nowhere to be declared until one is. *)

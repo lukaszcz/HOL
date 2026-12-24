@@ -32,5 +32,6 @@ clasimpLib.AUTO_DEPTH_TAC {blast = 6, depth = 4} []
 
 [`clasimpLib.AUTO_TAC`](#clasimpLib.AUTO_TAC),
 [`clasimpLib.CS_AUTO_TAC`](#clasimpLib.CS_AUTO_TAC),
+[`clasimpLib.CS_AUTO_USING_TAC`](#clasimpLib.CS_AUTO_USING_TAC),
 [`classicalLib.CS_DEPTH_SOLVE_TAC`](#classicalLib.CS_DEPTH_SOLVE_TAC),
 [`tableauLib.CS_BLAST_DEPTH_TAC`](#tableauLib.CS_BLAST_DEPTH_TAC)

@@ -41,6 +41,7 @@ QED
 ### See also
 
 [`clasimpLib.CS_BESTSIMP_TAC`](#clasimpLib.CS_BESTSIMP_TAC),
+[`clasimpLib.CS_BESTSIMP_USING_TAC`](#clasimpLib.CS_BESTSIMP_USING_TAC),
 [`clasimpLib.FASTFORCE_TAC`](#clasimpLib.FASTFORCE_TAC),
 [`clasimpLib.SLOWSIMP_TAC`](#clasimpLib.SLOWSIMP_TAC),
 [`classicalLib.BEST_TAC`](#classicalLib.BEST_TAC)
