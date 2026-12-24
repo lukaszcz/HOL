@@ -1273,11 +1273,10 @@ in
       [thm_AUTO, thm_CVC, thm_Z3, thm_Z3p_v4, thm_CVCp
        ]),
 
-    (* Rewrite steps of Z3 whose statements only the general step prover
-       proves: antisymmetry of an unsigned word comparison, and a
-       propositional consequence over arithmetic atoms. *)
-    (``(x:word8) <=+ y /\ y <=+ x ==> x = y``, [thm_Z3p_v4]),
-    (``((x:int) < y \/ p /\ y < z) /\ ~(x < y) ==> y < z``, [thm_Z3p_v4]),
+    (* Steps that only the general step prover replays: a Z3 rewrite of
+       a shifted word, and a cvc5 trust step of nonlinear arithmetic. *)
+    (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
+    (``(x:real) * x + y * y >= 2 * x * y``, [thm_CVCp_all]),
 
     (* nonlinear arithmetic *)
 
