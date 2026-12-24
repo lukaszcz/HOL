@@ -6759,8 +6759,9 @@ fun process_clasimp_args body base_cs base_ss =
       {base=InvocationRewrites {ambient=base_ss,supplied=[]},
        extend=extend_bound_invocation})
 
-fun process_clasimp_bound_args consumer budget runtime body base_cs base_ss =
-  clasetLib.with_invocation_fact_env_budgeted budget
+fun process_clasimp_bound_args consumer own_budget budget runtime body
+      base_cs base_ss =
+  clasetLib.with_invocation_fact_env_budgeted {own_budget = own_budget} budget
     {iff_prefix="__clasimp_iff_arg_",extra_markers=clasetLib.no_extra_markers,
      consumer=consumer}
     (fn cs => fn simpset => fn controls => fn environment =>
@@ -7024,7 +7025,7 @@ fun bound_fact_reading viewed consumer budget body base_cs
    the facts are read as premises only: read with their rewrites as
    well, which the first reading did, each would take its inserted copy
    away. *)
-fun bound_fact_views viewed consumer budget body base_cs
+fun bound_fact_views viewed consumer own_budget budget body base_cs
       bound cs environment goal ctxt =
   let
     fun reading state =
@@ -7036,13 +7037,16 @@ fun bound_fact_views viewed consumer budget body base_cs
       (case premises goal of
            SOME tactic => tactic
          | NONE => reading bound) goal ctxt
-    else clasetLib.closing_retry (reading bound) premises goal ctxt
+    else
+      clasetLib.closing_retry {own_budget = own_budget} (reading bound)
+        premises goal ctxt
   end
 
-fun process_clasimp_bound_fact_views viewed consumer budget runtime body
+fun process_clasimp_bound_fact_views viewed consumer own_budget budget
+      runtime body
       base_cs base_ss =
-  process_clasimp_bound_args consumer budget runtime
-    (bound_fact_views viewed consumer budget body base_cs)
+  process_clasimp_bound_args consumer own_budget budget runtime
+    (bound_fact_views viewed consumer own_budget budget body base_cs)
     base_cs base_ss
 
 fun must_close name =
@@ -7282,7 +7286,7 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
     case callback_binding_for ss of
         NONE =>
           let val budget = allocate ()
-          in process_clasimp_bound_fact_views true consumer budget
+          in process_clasimp_bound_fact_views true consumer true budget
                (budgeted_decisions ctxt budget) (run budget)
                cs ss [] goal ctxt end
       | SOME {ambient,rules,environment,base_cs,controls,active,...} =>
@@ -7298,7 +7302,7 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
                       (budgeted_decisions ctxt budget)
                       (charge_normalization budget) ambient rules
                   in active := SOME (budget,state); (budget,state) end
-          in bound_fact_views true consumer budget (run budget)
+          in bound_fact_views true consumer true budget (run budget)
                base_cs
                state cs environment goal ctxt end
   end
@@ -7723,7 +7727,8 @@ fun deferred_bound_driver make state cs =
 (* [start] gives the claset and the simpset the call runs with, from the
    context it is applied in: the context's own for the context entries,
    the caller's for the explicit ones. *)
-fun public_bound_using_unchecked budget consumer body start theorems
+fun public_bound_using_unchecked own_budget budget consumer body start
+      theorems
       (goal as (_,target)) ctxt =
   let
     val (cs,ss) = start ctxt
@@ -7731,16 +7736,22 @@ fun public_bound_using_unchecked budget consumer body start theorems
       (witness_subgoaler_budgeted ctxt budget)
       (budgeted_decisions ctxt budget ss)
     val (goals,validation) =
-      process_clasimp_bound_fact_views true consumer budget runtime
-        (fn state => fn cs => fn _ => body state cs) cs ss theorems goal ctxt
+      process_clasimp_bound_fact_views true consumer own_budget budget
+        runtime (fn state => fn cs => fn _ => body state cs) cs ss theorems
+        goal ctxt
   in (goals,restore_normalized_target target validation) end
 
 (* The call's plain theorems enter the goal as assumptions, so a driver
    that spends them and leaves the caller's goal as it was has changed
    the goal it was given: the call is held to the caller's goal. *)
-fun public_bound_using_budgeted budget consumer body start theorems =
+fun public_bound_using_checked own_budget budget consumer body start
+      theorems =
   Tactical.CHANGED_TAC
-    (public_bound_using_unchecked budget consumer body start theorems)
+    (public_bound_using_unchecked own_budget budget consumer body start
+       theorems)
+
+fun public_bound_using_budgeted budget =
+  public_bound_using_checked false budget
 
 (* A limit met in a side condition, which the simplifier reads as a
    condition it cannot prove, is raised once the call is over, unless the
@@ -7764,7 +7775,7 @@ fun public_bound_using_with name allocate consumer make_body start
   failing_when_spent name
     (fn goal => fn ctxt =>
        let val budget = allocate ()
-       in public_bound_using_budgeted budget consumer (make_body budget)
+       in public_bound_using_checked true budget consumer (make_body budget)
             start arguments goal ctxt end)
 
 fun public_bound_using name consumer body =

@@ -116,6 +116,8 @@ slice, so a small slice cannot restart it.
   budget and propagate `LimitReached` rather than failing.  A charge
   refused inside a side condition reaches them as a failed condition;
   they raise its `LimitReached` at the end, unless the goal is proved.
+  A call whose own budget ends in the second reading of its facts
+  (`clasetLib.closing_retry`) answers as the first reading did.
 - That budget's `Normalization` charge is the child-first policy charge
   for the whole invocation: mutual simplification, search wrappers,
   extensional steps, FORCE's initial simplification and target

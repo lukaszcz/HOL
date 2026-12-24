@@ -2473,9 +2473,10 @@ fun INSERT_FACTS_TAC_BUDGETED budget facts =
 
 (* [retry goal] names a second reading of a goal [first] leaves open or
    fails on; its answer is taken only where it closes the goal, and
-   otherwise the first answer, or failure, stands.  A spent budget is no
-   HOL_ERR and ends the call. *)
-fun closing_retry first retry goal ctxt =
+   otherwise the first answer, or failure, stands.  So it does where the
+   retry spends [own_budget], the call's own work budget; a caller's
+   budget spent is the caller's to see. *)
+fun closing_retry {own_budget} first retry goal ctxt =
   let
     val (result,failure) =
       (SOME (first goal ctxt),NONE)
@@ -2497,6 +2498,8 @@ fun closing_retry first retry goal ctxt =
                      answer as ([],_) => answer
                    | _ => standing ())
                 handle HOL_ERR _ => standing ()
+                     | spent as searchBudget.LimitReached _ =>
+                         if own_budget then standing () else raise spent
   end
 
 (* For a search or tableau consumer, a supplied fact that is an
@@ -2667,7 +2670,7 @@ fun reads_as_premises environment ctxt =
       SOME current => Portable.pointer_eq (current, environment)
     | NONE => false
 
-fun with_invocation_fact_env_using insert create_environment charge
+fun with_invocation_fact_env_using ownership insert create_environment charge
     {iff_prefix,extra_markers,consumer}
     body base_cs simpset =
   with_invocation_fact_env_raw
@@ -2693,7 +2696,7 @@ fun with_invocation_fact_env_using insert create_environment charge
         if length assumed = length (clasetFacts.facts environment) then
           rules
         else
-          closing_retry rules
+          closing_retry ownership rules
             (fn _ => SOME (fn goal => fn ctxt =>
                #2 (reading false) goal
                  (Context.Data.update premise_reading_of
@@ -2702,12 +2705,13 @@ fun with_invocation_fact_env_using insert create_environment charge
     base_cs simpset
 
 fun with_invocation_fact_env options body base_cs simpset =
-  with_invocation_fact_env_using INSERT_FACTS_TAC
+  with_invocation_fact_env_using {own_budget = false} INSERT_FACTS_TAC
     clasetFacts.create (fn _ => ())
     options body base_cs simpset
 
-fun with_invocation_fact_env_budgeted budget options body base_cs simpset =
-  with_invocation_fact_env_using (INSERT_FACTS_TAC_BUDGETED budget)
+fun with_invocation_fact_env_budgeted ownership budget options body base_cs
+      simpset =
+  with_invocation_fact_env_using ownership (INSERT_FACTS_TAC_BUDGETED budget)
     (clasetFacts.create_with_charge (searchBudget.charge budget))
     (searchBudget.charge budget)
     options body base_cs simpset

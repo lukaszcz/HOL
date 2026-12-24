@@ -264,11 +264,15 @@ sig
      environment. *)
   datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
 
-  (* [closing_retry first retry] runs [first]; where it leaves goals or
-     fails with HOL_ERR, [retry goal] may name a second reading, whose
-     answer is taken only if it closes the goal.  Otherwise the first
-     answer or failure stands. *)
-  val closing_retry : tactic -> (goal -> tactic option) -> tactic
+  (* [closing_retry {own_budget} first retry] runs [first]; where it
+     leaves goals or fails with HOL_ERR, [retry goal] may name a second
+     reading, whose answer is taken only if it closes the goal.
+     Otherwise the first answer or failure stands.  A second reading that
+     spends the work budget is one that does not close the goal if the
+     call allocated the budget; LimitReached passes on if its caller
+     did. *)
+  val closing_retry :
+    {own_budget : bool} -> tactic -> (goal -> tactic option) -> tactic
 
   (* Whether the context is that of the second reading of the invocation
      with this environment, which inserts its implications. *)
@@ -289,7 +293,7 @@ sig
      clasetFacts.environment -> tactic) ->
     claset -> 'a invocation_simpset option -> thm list -> tactic
   val with_invocation_fact_env_budgeted :
-    searchBudget.budget ->
+    {own_budget : bool} -> searchBudget.budget ->
     {iff_prefix : string,
      extra_markers : thm list -> claset -> claset * thm list,
      consumer : fact_consumer} ->

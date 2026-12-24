@@ -5427,6 +5427,18 @@ val _ =
            | _ => false
        end)
 
+(* Assumed for the second reading, the induction rule rewrites without
+   end.  That reading may only close the goal, so the goal the first
+   leaves is the call's answer when the second spends the budget. *)
+val _ =
+  check
+    ("AUTO_TAC leaves the goal it reached when a fact's second reading \
+     \spends the budget",
+     fn () =>
+       leaves [([], ``spent_p 3:bool``)]
+         (clasimpLib.AUTO_TAC [FINITE_INDUCT])
+         ([], ``p ==> p /\ spent_p 3``))
+
 val _ =
   check
     ("FORCE_TAC solves translated force regressions and HOL4 goals",
@@ -5565,8 +5577,10 @@ val _ =
          fun spent tactic limit =
            (run (normalization limit) tactic; false)
            handle searchBudget.LimitReached _ => true
+         (* A first run pays for what it leaves cached for the others. *)
          fun short tactic =
            let
+             val _ = run (searchBudget.unbounded ()) tactic
              val funded = searchBudget.unbounded ()
              val _ = run funded tactic
              val needed = #normalization (searchBudget.usage funded)

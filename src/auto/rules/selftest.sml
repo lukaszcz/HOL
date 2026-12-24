@@ -4867,7 +4867,7 @@ val _ =
      fn () =>
        let
          fun run budget consumer =
-           with_invocation_fact_env_budgeted budget
+           with_invocation_fact_env_budgeted {own_budget = false} budget
              {iff_prefix = "__selftest_budget_iff_",
               extra_markers = fn theorems => fn cs => (cs, theorems),
               consumer = consumer}
