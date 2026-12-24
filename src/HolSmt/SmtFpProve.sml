@@ -681,7 +681,8 @@ struct
     val case_id = if has_mul then mul_case_id else addsub_case_id
     val width =
       if has_mul then mul_format_width t else addsub_format_width t
-    val rewrites = if has_mul then value_rewrites else addsub_rewrites
+    val rewrites =
+      if has_mul then value_rewrites else value_rewrites @ addsub_rewrites
     (* The two-operand circuit scales exponentially in the packed width.
        Refuse standard Float32 and larger formats before expanding it. *)
     val () = if width < SmtResource.max_fp_arithmetic_circuit_width then ()
