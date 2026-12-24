@@ -868,6 +868,64 @@ Proof
   rpt conj_tac >> first_assum ACCEPT_TAC
 QED
 
+(* Jamming keeps a number that is itself only rounded to odd: the sticky bit
+   may be set a second time, with fewer bits kept. *)
+Theorem smtfp_round_to_odd_jam_odd:
+  !t u n d r.
+    smtfp_round_to_odd u n r /\ 2 ** (t + 2 + d) <= n ==>
+    smtfp_round_to_odd t (smtfp_jam n d) (r / 2 pow d)
+Proof
+  rpt strip_tac >>
+  qpat_x_assum `smtfp_round_to_odd u n r`
+    (strip_assume_tac o REWRITE_RULE [smtfp_round_to_odd_def])
+  >- (irule smtfp_round_to_odd_jam >> simp []) >>
+  Cases_on `d = 0` >- fs [smtfp_round_to_odd_def] >>
+  `0 < 2 ** d /\ 0 < (2 : real) pow d` by simp [] >>
+  `2 ** (t + 2) <= n DIV 2 ** d` by
+    asm_simp_tac bool_ss [X_LE_DIV, GSYM EXP_ADD] >>
+  `n = n DIV 2 ** d * 2 ** d + n MOD 2 ** d /\ n MOD 2 ** d < 2 ** d` by
+    MATCH_ACCEPT_TAC (Q.INST [`magnitude` |-> `n`, `shift` |-> `d`]
+      smtfp_circuit_division) >>
+  qabbrev_tac `q = n DIV 2 ** d` >> qabbrev_tac `s = n MOD 2 ** d` >>
+  `smtfp_jam n d = if s <> 0 /\ EVEN q then q + 1 else q` by
+    (simp [smtfp_jam_def, Abbr `q`, Abbr `s`] >> rw []) >>
+  `n = q * 2 ** d + s` by first_assum ACCEPT_TAC >>
+  qpat_x_assum `n = _ + _` (fn th => assume_tac (SYM th)) >>
+  `EVEN (q * 2 ** d)` by simp [EVEN_MULT, EVEN_EXP] >>
+  `s <> 0` by
+    (strip_tac >> `n = q * 2 ** d` by decide_tac >> metis_tac [EVEN_ODD]) >>
+  `(q + 1) * 2 ** d = q * 2 ** d + 2 ** d` by
+    simp_tac bool_ss [RIGHT_ADD_DISTRIB, MULT_CLAUSES] >>
+  `q * 2 ** d + 1 <= n /\ n + 1 <= (q + 1) * 2 ** d` by decide_tac >>
+  `(&(q * 2 ** d) : real) + 1 <= &n /\
+   (&n : real) + 1 <= &((q + 1) * 2 ** d)` by
+    (rewrite_tac [realTheory.REAL_OF_NUM_ADD, realTheory.REAL_OF_NUM_LE] >>
+     conj_tac >> first_assum ACCEPT_TAC) >>
+  qpat_x_assum `(q + 1) * _ = _` kall_tac >>
+  `(&(q * 2 ** d) : real) = &q * 2 pow d /\
+   (&((q + 1) * 2 ** d) : real) = (&q + 1) * 2 pow d` by
+    simp_tac bool_ss [GSYM realTheory.REAL_OF_NUM_ADD,
+      GSYM realTheory.REAL_OF_NUM_MUL, GSYM realTheory.REAL_OF_NUM_POW] >>
+  `&q * 2 pow d < r /\ r < (&q + 1) * 2 pow d` by
+    (qpat_x_assum `_ + 1 <= &n` mp_tac >>
+     qpat_x_assum `&n + 1 <= _` mp_tac >>
+     qpat_x_assum `&n - 1 < r` mp_tac >> qpat_x_assum `r < &n + 1` mp_tac >>
+     asm_rewrite_tac [] >>
+     rpt (pop_assum kall_tac) >> realLib.REAL_ARITH_TAC) >>
+  `&q < r / 2 pow d /\ r / 2 pow d < &q + 1` by
+    asm_simp_tac bool_ss
+      [realTheory.REAL_LT_RDIV_EQ, realTheory.REAL_LT_LDIV_EQ] >>
+  `smtfp_jam n d = if EVEN q then q + 1 else q` by
+    (qpat_x_assum `smtfp_jam _ _ = _` SUBST1_TAC >> asm_rewrite_tac []) >>
+  simp_tac bool_ss [smtfp_round_to_odd_def] >> disj2_tac >>
+  Cases_on `EVEN q` >>
+  asm_simp_tac bool_ss [GSYM realTheory.REAL_OF_NUM_ADD, ODD_EVEN, EVEN_ADD,
+    EVAL ``EVEN 1``] >>
+  rpt conj_tac >> TRY (decide_tac >> NO_TAC) >>
+  qpat_x_assum `&q < _` mp_tac >> qpat_x_assum `_ < &q + 1` mp_tac >>
+  rpt (pop_assum kall_tac) >> realLib.REAL_ARITH_TAC
+QED
+
 (* [smtfp_mul_encode] for a number given as [n] units of
    [2 pow scale / 2 pow (off + INT_MAX (:'w) + dimindex (:'t))]. *)
 Definition smtfp_scaled_encode_def:
