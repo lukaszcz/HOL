@@ -2803,6 +2803,31 @@ val _ =
          ([``(P:num->bool) (a-b)``, ``~(P:num->bool) (0:num)``,
            ``(a:num) < b``], ``F``))
 
+(* An operator is split once however many assumptions it occurs in. *)
+fun repeated_subtraction n =
+  let
+    val bounded = List.tabulate (n, fn i =>
+      Term.mk_var ("c" ^ Int.toString i, numSyntax.num))
+    val zero = ``0:num``
+    val sum = List.foldl (fn (v, total) => numSyntax.mk_plus (total, v)) zero
+                bounded
+  in
+    (``(a:num) <= b`` ::
+       map (fn v => numSyntax.mk_leq (v, ``(a:num) - b``)) bounded,
+     boolSyntax.mk_eq (sum, zero))
+  end
+
+val _ =
+  check
+    ("one split covers every assumption the operator occurs in",
+     fn () =>
+       valid_closes (linarithLib.CFG_LINARITH_TAC one_pipeline_round [])
+         (repeated_subtraction 2) andalso
+       valid_closes
+         (linarithLib.CFG_LINARITH_TAC_BUDGETED (searchBudget.unbounded ())
+            one_pipeline_round []) (repeated_subtraction 2) andalso
+       valid_closes (linarithLib.LINARITH_TAC []) (repeated_subtraction 10))
+
 val _ =
   check
     ("default_config freezes both public limits at nine",

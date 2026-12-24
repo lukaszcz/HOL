@@ -491,6 +491,19 @@ fun compute_splitter extra splits =
                Term.same_const key head andalso
                Lib.can (Term.match_term pattern) atom)) patterns
         end
+    (* The outermost, then leftmost, splittable application of tm: the
+       one splitLib takes first.  Those below an abstraction are left to
+       splitLib, which checks that they do not depend on its variable. *)
+    fun redex_of work tm =
+      let
+        fun level [] = NONE
+          | level terms =
+              case List.find (has_direct work) terms of
+                  NONE => level (List.concat (map (#2 o strip_comb) terms))
+                | found => found
+      in
+        if null patterns then NONE else level [tm]
+      end
     fun mentions_split work tm =
       if null keys then false
       else
@@ -504,8 +517,53 @@ fun compute_splitter extra splits =
            mentions_split work (Term.body tm)
          else false)
   in
-    {tac = splitLib.SPLIT_RULE_TAC rules, has_direct = has_direct,
-     mentions_split = mentions_split}
+    {tac = splitLib.SPLIT_RULE_TAC rules, redex_of = redex_of,
+     has_direct = has_direct, mentions_split = mentions_split}
+  end
+
+(* Split the operator split_tac would split, in every assumption it
+   occurs in, as split_once_items of Isabelle's Tools/lin_arith.ML does.
+   Were only the first of them rewritten, the operator would stand in
+   the others and be split there again in every case, although the case
+   has already decided it.  Also answers whether several assumptions were
+   rewritten.
+
+   Several assumptions A1, ..., An are split as the one assumption
+   (\x. A1 x /\ ... /\ An x) redex.  Outside the abstraction it has no
+   applications but the redex and those inside it, so split_tac takes
+   this redex. *)
+fun split_everywhere_with work (split_tac : tactic) redex_of
+                          (goal as (assumptions, conclusion)) ctxt =
+  let
+    fun occurrences redex =
+      let
+        val hole = Term.genvar (Term.type_of redex)
+        fun abstract tm =
+          (candidate work; (tm, Term.subst [redex |-> hole] tm))
+        val (affected, others) =
+          List.partition (not o Lib.uncurry Term.aconv)
+            (map abstract assumptions)
+      in
+        (Term.mk_abs (hole, boolSyntax.list_mk_conj (map #2 affected)),
+         map #1 affected, map #1 others)
+      end
+  in
+    case Option.map (fn redex => (redex, occurrences redex))
+           (Lib.get_first (redex_of work) assumptions) of
+        SOME (redex, (abstraction, affected as _ :: _ :: _, others)) =>
+          let
+            val gathered = Term.mk_comb (abstraction, redex)
+            val (goals, validation) =
+              split_tac (gathered :: others, conclusion) ctxt
+            fun justify theorems =
+              PROVE_HYP
+                (EQ_MP (SYM (Thm.BETA_CONV gathered))
+                   (LIST_CONJ (map Thm.ASSUME affected)))
+                (validation theorems)
+          in
+            (true, (goals, justify))
+          end
+      | _ => (false, split_tac goal ctxt)
   end
 
 (* Without caller-supplied rules the rules are a pure function of the
@@ -980,7 +1038,8 @@ type search_branch =
   {splits : int, augmentations : int, processed : Termtab.set}
 
 fun split_on_demand_with work function config
-                         {tac = split_tac, has_direct, mentions_split} =
+                         {tac = split_tac, redex_of, has_direct,
+                          mentions_split} =
   let
     val limit = #split_limit config
     val _ = normalization work
@@ -996,7 +1055,9 @@ fun split_on_demand_with work function config
        first tries to branch directly on a complementary implication
        pair; flattening the pair would otherwise add a third live case
        before the next operator.  With one operator left there are no
-       later sign choices to multiply, and the ordinary node suffices. *)
+       later sign choices to multiply, and the ordinary node suffices --
+       unless the split rewrote several assumptions, whose instances
+       flattening would leave conjoined inside a disjunction. *)
     fun has_successor_split ctxt (goals, _) =
       List.exists
         (fn goal =>
@@ -1051,14 +1112,18 @@ fun split_on_demand_with work function config
                 val priority_goal = (map #1 (prioritize [] ordered), conclusion)
               in
                 case (candidate work;
-                      Lib.total (fn split_goal => split_tac split_goal ctxt))
+                      Lib.total
+                        (fn split_goal =>
+                          split_everywhere_with work split_tac redex_of
+                            split_goal ctxt))
                        priority_goal of
-                    SOME split =>
+                    SOME (several, split) =>
                       if splits >= limit then limit_exceeded work function limit
                       else
                         let
                           val continue =
-                            if has_successor_split ctxt split then open_node
+                            if several orelse has_successor_split ctxt split
+                            then open_node
                             else node
                         in
                           expand continue hint
