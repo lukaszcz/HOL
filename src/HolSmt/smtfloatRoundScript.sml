@@ -666,6 +666,14 @@ val round_thms =
    round_roundTowardNegative_top, round_roundTowardNegative_minus_infinity,
    round_roundTowardZero_top, round_roundTowardZero_bottom];
 
+Theorem smtfp_four_le_dimword[local]:
+  2 <= dimindex (:'w) ==> 4 <= dimword (:'w)
+Proof
+  strip_tac >>
+  `2 ** 2 <= 2 ** dimindex (:'w)` by simp [EXP_BASE_LE_MONO] >>
+  fs [wordsTheory.dimword_def]
+QED
+
 (* The top cell starts at the largest float; [e] is its biased exponent and
    [q] the largest significand.  Above the cell, and in it when rounding goes
    up, the result is the overflow value of the rounding mode. *)
@@ -686,9 +694,7 @@ Theorem smt_float_round_cell_overflow:
 Proof
   rpt strip_tac >>
   assume_tac word1_distinct >>
-  `4 <= dimword (:'w)` by
-    (`2 ** 2 <= 2 ** dimindex (:'w)` by simp [EXP_BASE_LE_MONO] >>
-     fs [wordsTheory.dimword_def]) >>
+  `4 <= dimword (:'w)` by simp [smtfp_four_le_dimword] >>
   `2 ** dimindex (:'t) <= q /\ q < 2 ** (dimindex (:'t) + 1) /\
    q + 1 = 2 ** (dimindex (:'t) + 1) /\ ODD q` by
     (`2 ** (dimindex (:'t) + 1) = 2 * 2 ** dimindex (:'t)` by
@@ -818,7 +824,8 @@ Proof
   disch_then (CONJUNCTS_THEN2 assume_tac assume_tac) >>
   `0 < 2 ** d /\ 0 < (2 : real) pow d` by simp [] >>
   `m = m DIV 2 ** d * 2 ** d + m MOD 2 ** d /\ m MOD 2 ** d < 2 ** d` by
-    (MATCH_MP_TAC (Q.SPEC `2 ** d` DIVISION) >> simp []) >>
+    MATCH_ACCEPT_TAC (Q.INST [`magnitude` |-> `m`, `shift` |-> `d`]
+      smtfp_circuit_division) >>
   qabbrev_tac `q = m DIV 2 ** d` >>
   qabbrev_tac `s = m MOD 2 ** d` >>
   `r = &q + &s / 2 pow d` by
@@ -868,6 +875,64 @@ Proof
   rpt conj_tac >> first_assum ACCEPT_TAC
 QED
 
+(* Jamming keeps a number that is itself only rounded to odd: the sticky bit
+   may be set a second time, with fewer bits kept. *)
+Theorem smtfp_round_to_odd_jam_odd:
+  !t u n d r.
+    smtfp_round_to_odd u n r /\ 2 ** (t + 2 + d) <= n ==>
+    smtfp_round_to_odd t (smtfp_jam n d) (r / 2 pow d)
+Proof
+  rpt strip_tac >>
+  qpat_x_assum `smtfp_round_to_odd u n r`
+    (strip_assume_tac o REWRITE_RULE [smtfp_round_to_odd_def])
+  >- (irule smtfp_round_to_odd_jam >> simp []) >>
+  Cases_on `d = 0` >- fs [smtfp_round_to_odd_def] >>
+  `0 < 2 ** d /\ 0 < (2 : real) pow d` by simp [] >>
+  `2 ** (t + 2) <= n DIV 2 ** d` by
+    asm_simp_tac bool_ss [X_LE_DIV, GSYM EXP_ADD] >>
+  `n = n DIV 2 ** d * 2 ** d + n MOD 2 ** d /\ n MOD 2 ** d < 2 ** d` by
+    MATCH_ACCEPT_TAC (Q.INST [`magnitude` |-> `n`, `shift` |-> `d`]
+      smtfp_circuit_division) >>
+  qabbrev_tac `q = n DIV 2 ** d` >> qabbrev_tac `s = n MOD 2 ** d` >>
+  `smtfp_jam n d = if s <> 0 /\ EVEN q then q + 1 else q` by
+    (simp [smtfp_jam_def, Abbr `q`, Abbr `s`] >> rw []) >>
+  `n = q * 2 ** d + s` by first_assum ACCEPT_TAC >>
+  qpat_x_assum `n = _ + _` (fn th => assume_tac (SYM th)) >>
+  `EVEN (q * 2 ** d)` by simp [EVEN_MULT, EVEN_EXP] >>
+  `s <> 0` by
+    (strip_tac >> `n = q * 2 ** d` by decide_tac >> metis_tac [EVEN_ODD]) >>
+  `(q + 1) * 2 ** d = q * 2 ** d + 2 ** d` by
+    simp_tac bool_ss [RIGHT_ADD_DISTRIB, MULT_CLAUSES] >>
+  `q * 2 ** d + 1 <= n /\ n + 1 <= (q + 1) * 2 ** d` by decide_tac >>
+  `(&(q * 2 ** d) : real) + 1 <= &n /\
+   (&n : real) + 1 <= &((q + 1) * 2 ** d)` by
+    (rewrite_tac [realTheory.REAL_OF_NUM_ADD, realTheory.REAL_OF_NUM_LE] >>
+     conj_tac >> first_assum ACCEPT_TAC) >>
+  qpat_x_assum `(q + 1) * _ = _` kall_tac >>
+  `(&(q * 2 ** d) : real) = &q * 2 pow d /\
+   (&((q + 1) * 2 ** d) : real) = (&q + 1) * 2 pow d` by
+    simp_tac bool_ss [GSYM realTheory.REAL_OF_NUM_ADD,
+      GSYM realTheory.REAL_OF_NUM_MUL, GSYM realTheory.REAL_OF_NUM_POW] >>
+  `&q * 2 pow d < r /\ r < (&q + 1) * 2 pow d` by
+    (qpat_x_assum `_ + 1 <= &n` mp_tac >>
+     qpat_x_assum `&n + 1 <= _` mp_tac >>
+     qpat_x_assum `&n - 1 < r` mp_tac >> qpat_x_assum `r < &n + 1` mp_tac >>
+     asm_rewrite_tac [] >>
+     rpt (pop_assum kall_tac) >> realLib.REAL_ARITH_TAC) >>
+  `&q < r / 2 pow d /\ r / 2 pow d < &q + 1` by
+    asm_simp_tac bool_ss
+      [realTheory.REAL_LT_RDIV_EQ, realTheory.REAL_LT_LDIV_EQ] >>
+  `smtfp_jam n d = if EVEN q then q + 1 else q` by
+    (qpat_x_assum `smtfp_jam _ _ = _` SUBST1_TAC >> asm_rewrite_tac []) >>
+  simp_tac bool_ss [smtfp_round_to_odd_def] >> disj2_tac >>
+  Cases_on `EVEN q` >>
+  asm_simp_tac bool_ss [GSYM realTheory.REAL_OF_NUM_ADD, ODD_EVEN, EVEN_ADD,
+    EVAL ``EVEN 1``] >>
+  rpt conj_tac >> TRY (decide_tac >> NO_TAC) >>
+  qpat_x_assum `&q < _` mp_tac >> qpat_x_assum `_ < &q + 1` mp_tac >>
+  rpt (pop_assum kall_tac) >> realLib.REAL_ARITH_TAC
+QED
+
 (* [smtfp_mul_encode] for a number given as [n] units of
    [2 pow scale / 2 pow (off + INT_MAX (:'w) + dimindex (:'t))]. *)
 Definition smtfp_scaled_encode_def:
@@ -897,50 +962,38 @@ Proof
   simp [smtfp_mul_encode_def, smtfp_scaled_encode_def]
 QED
 
-Theorem smtfp_maximum_exponent_bound[local]:
-  2 <= dimindex (:'w) ==> 2 <= dimword (:'w) - 2
-Proof
-  strip_tac >>
-  `2 ** 2 <= 2 ** dimindex (:'w)` by simp [EXP_BASE_LE_MONO] >>
-  pop_assum mp_tac >> CONV_TAC (LAND_CONV (LAND_CONV EVAL)) >>
-  simp_tac bool_ss [wordsTheory.dimword_def] >> DECIDE_TAC
-QED
-
 Theorem smtfp_circuit_encode_scaled:
   2 <= dimindex (:'w) /\ 0 < scale ==>
   smtfp_circuit_encode mode (format : ('t,'w) smtfp) sign scale n =
   smtfp_scaled_encode mode format sign 0 scale n
 Proof
   strip_tac >>
-  drule smtfp_maximum_exponent_bound >> strip_tac >>
-  Cases_on `n = 0` >>
-  simp [smtfp_circuit_encode_def, smtfp_scaled_encode_def] >>
+  `1 <= dimword (:'w) - 2` by
+    (drule smtfp_four_le_dimword >> decide_tac) >>
+  drule_then (qspecl_then [`scale`, `n`, `dimindex (:'t)`] strip_assume_tac)
+    (GEN_ALL smtfp_circuit_effective_encoded) >>
   `smtfp_mul_encoded_exponent (dimword (:'w) - 2) (dimindex (:'t)) 0
      scale n =
    smtfp_circuit_encoded_exponent (dimword (:'w) - 2) (dimindex (:'t))
      scale n` by
-    simp [smtfp_mul_encoded_exponent_def,
-          smtfp_mul_wanted_exponent_def,
+    simp [smtfp_mul_encoded_exponent_def, smtfp_mul_wanted_exponent_def,
           smtfp_circuit_encoded_exponent_def,
           smtfp_circuit_wanted_exponent_def] >>
-  pop_assum SUBST1_TAC >>
-  qabbrev_tac `e = smtfp_circuit_encoded_exponent (dimword (:'w) - 2)
-    (dimindex (:'t)) scale n` >>
-  `1 <= e` by
-    (simp [Abbr `e`, smtfp_circuit_encoded_exponent_def,
-           smtfp_circuit_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
-  `MAX 1 e = e` by rw [MAX_DEF] >>
-  simp [smtfp_circuit_rounded_def, smtfp_circuit_quotient_def,
+  Cases_on `n = 0` >>
+  simp [smtfp_circuit_encode_def, smtfp_scaled_encode_def,
+        smtfp_circuit_rounded_def, smtfp_circuit_quotient_def,
         smtfp_circuit_remainder_def, smtfp_circuit_divisor_def,
-        smtfp_circuit_shift_def, smtfp_circuit_effective_exponent_def,
+        smtfp_circuit_shift_def,
         smtfp_mul_quotient_def, smtfp_mul_remainder_def,
         smtfp_mul_divisor_def, smtfp_mul_shift_right_def] >>
+  qabbrev_tac `e = smtfp_circuit_encoded_exponent (dimword (:'w) - 2)
+    (dimindex (:'t)) scale n` >>
   Cases_on `scale <= e` >> Cases_on `e <= scale` >> simp [] >>
   `e = scale` by decide_tac >> simp []
 QED
 
 (* The quotient has at most [m] bits exactly if the value has. *)
-Theorem smtfp_mul_quotient_lt[local]:
+Theorem smtfp_mul_quotient_lt:
   0 < n ==>
   (smtfp_mul_quotient off e scale n < 2 ** m <=>
    LOG2 n + scale < m + off + e)
@@ -963,7 +1016,9 @@ Proof
   decide_tac
 QED
 
-Theorem smtfp_mul_division[local]:
+(* The quotient and remainder are those of the division of [n], shifted to the
+   left, by the divisor. *)
+Theorem smtfp_mul_division:
   smtfp_mul_quotient off e scale n * smtfp_mul_divisor off e scale +
     smtfp_mul_remainder off e scale n =
   n * 2 ** (scale - (off + e)) /\
@@ -979,6 +1034,24 @@ Proof
   drule DIVISION >> disch_then (qspec_then `n` strip_assume_tac) >>
   asm_simp_tac bool_ss [EXP, MULT_CLAUSES] >>
   qpat_x_assum `n = _` (ACCEPT_TAC o SYM)
+QED
+
+(* The encoded exponent is in range, and it is the least one exactly as long
+   as the quotient has no hidden bit. *)
+Theorem smtfp_mul_encoded_exponent_bounds:
+  1 <= maximum_exponent /\ 0 < n /\
+  e = smtfp_mul_encoded_exponent maximum_exponent fraction_width off
+        scale n ==>
+  1 <= e /\ e <= maximum_exponent /\
+  (smtfp_mul_quotient off e scale n < 2 ** fraction_width ==> e = 1) /\
+  (e < maximum_exponent ==>
+   smtfp_mul_quotient off e scale n < 2 ** (fraction_width + 1))
+Proof
+  strip_tac >>
+  asm_simp_tac bool_ss [smtfp_mul_quotient_lt] >>
+  simp [smtfp_mul_encoded_exponent_def, smtfp_mul_wanted_exponent_def,
+    MIN_DEF, MAX_DEF] >>
+  rw []
 QED
 
 (* A rest that is the remainder [r], or lies closer than 1 to an odd [r]
@@ -1018,7 +1091,7 @@ Proof
         simp [realTheory.REAL_OF_NUM_MUL] >>
       simp []) >>
   `?a. r = 2 * a + 1` by
-    (fs [ODD_EXISTS] >> qexists_tac `m` >> decide_tac) >>
+    (qpat_assum `ODD r` mp_tac >> metis_tac [ODD_EXISTS, ADD1]) >>
   `(&r : real) = 2 * &a + 1 /\ (&d : real) = 4 * &h` by
     simp [realTheory.REAL_OF_NUM_MUL, realTheory.REAL_OF_NUM_ADD] >>
   `0 <= (&a : real)` by simp [] >>
@@ -1061,11 +1134,11 @@ Theorem smtfp_round_to_odd_cell[local]:
   q = smtfp_mul_quotient off e scale n /\
   r = smtfp_mul_remainder off e scale n /\
   d = smtfp_mul_divisor off e scale ==>
-  &q * cell <= x /\ x < &(q + 1) * cell /\
-  (!mode sign. smtfp_real_round_up mode sign q (x - &q * cell) cell <=>
+  (&q * cell <= x /\ x < &(q + 1) * cell /\
+   !mode sign. smtfp_real_round_up mode sign q (x - &q * cell) cell <=>
                smtfp_circuit_round_up mode sign q r d) \/
-  2 ** (dimindex (:'t) + 1) <= q /\
-  &(2 ** (dimindex (:'t) + 1)) * cell <= x
+  (2 ** (dimindex (:'t) + 1) <= q /\
+   &(2 ** (dimindex (:'t) + 1)) * cell <= x)
 Proof
   strip_tac >>
   qabbrev_tac `t = dimindex (:'t)` >>
@@ -1254,6 +1327,10 @@ Proof
     realTheory.REAL_LE_RMUL) >>
   asm_simp_tac bool_ss []
 QED
+
+(* If [n] is a rounding to odd of the positive [x] expressed in units of
+   [2 pow scale / 2 pow (off + INT_MAX (:'w) + dimindex (:'t))], the encoder
+   returns the rounding of [x] with the sign [sign]. *)
 Theorem smtfp_scaled_encode_correct:
   2 <= dimindex (:'w) /\ 0 < x /\
   smtfp_round_to_odd (dimindex (:'t)) n
@@ -1264,7 +1341,8 @@ Theorem smtfp_scaled_encode_correct:
     (smtfp_scaled_encode mode (format : ('t,'w) smtfp) sign off scale n)
 Proof
   strip_tac >>
-  drule smtfp_maximum_exponent_bound >> strip_tac >>
+  `2 <= dimword (:'w) - 2` by
+    (drule smtfp_four_le_dimword >> decide_tac) >>
   `0 < n` by
     (CCONTR_TAC >> `n = 0` by decide_tac >>
      `0 < x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale` by
@@ -1284,17 +1362,11 @@ Proof
      simp [Abbr `rounded`, Abbr `q`, Abbr `r`, Abbr `d`, Abbr `e`,
        Abbr `m`]) >>
   pop_assum SUBST1_TAC >>
-  `1 <= e /\ e <= m` by
-    (simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
-       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
-  `q < 2 ** dimindex (:'t) ==> e = 1` by
-    (asm_simp_tac bool_ss [Abbr `q`, smtfp_mul_quotient_lt] >>
-     simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
-       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
-  `e < m ==> q < 2 ** (dimindex (:'t) + 1)` by
-    (asm_simp_tac bool_ss [Abbr `q`, smtfp_mul_quotient_lt] >>
-     simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
-       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
+  `1 <= e /\ e <= m /\ (q < 2 ** dimindex (:'t) ==> e = 1) /\
+   (e < m ==> q < 2 ** (dimindex (:'t) + 1))` by
+    (qunabbrev_tac `q` >>
+     match_mp_tac smtfp_mul_encoded_exponent_bounds >>
+     asm_simp_tac arith_ss [Abbr `e`]) >>
   `q <= rounded /\ rounded <= q + 1` by
     simp [Abbr `rounded`, smtfp_circuit_round_bounds] >>
   qabbrev_tac `cell : real = 2 pow (e - 1) * ulp (:'t # 'w)` >>
@@ -1365,7 +1437,9 @@ Proof
      `F` by decide_tac) >>
   mp_tac (Q.SPECL [`mode`, `format`, `sign`, `e`, `q`, `x`, `cell`]
     smt_float_round_cell) >>
-  impl_tac >- gvs [Abbr `cell`, Abbr `m`] >>
+  impl_tac
+  >- (qpat_x_assum `~(e = m /\ _)` kall_tac >> asm_simp_tac bool_ss [] >>
+      simp [Abbr `cell`, Abbr `m`]) >>
   disch_then SUBST1_TAC >> AP_TERM_TAC >>
   `(if smtfp_real_round_up mode sign q (x - &q * cell) cell
     then q + 1 else q) = rounded` by
@@ -1375,10 +1449,17 @@ Proof
   `m <> 0 /\ rounded <= 2 ** (dimindex (:'t) + 1) /\
    (rounded = 2 ** (dimindex (:'t) + 1) ==> e < m)` by
     (rpt conj_tac >> decide_tac) >>
-  simp [smtfp_circuit_pack_endpoint, smtfp_circuit_endpoint_def]
+  asm_simp_tac bool_ss [smtfp_circuit_pack_endpoint,
+    smtfp_circuit_endpoint_def]
 QED
 
-(* special operands *)
+val special_rws =
+  [smtfp_mul_def, smtfp_mul_circuit_def, smtfp_circuit_infinity_def,
+   smt_float_mul_def, to_binary_rounding_def, float_mul_def, float_value_def,
+   LET_THM, smtfp_nan_def, smtfp_bits_def, GSYM float_is_zero_to_real,
+   float_is_zero];
+
+(* NaN and infinity operands *)
 Theorem smtfp_mul_special[local]:
   (smtfp_rep x).Exponent = UINT_MAXw \/
   (smtfp_rep y).Exponent = UINT_MAXw ==>
@@ -1389,11 +1470,10 @@ Proof
   Cases_on `(smtfp_rep y).Exponent = UINT_MAXw` >> fs [] >>
   Cases_on `(smtfp_rep x).Significand = 0w` >>
   Cases_on `(smtfp_rep y).Significand = 0w` >>
+  (* unfold once before the split over the rounding modes *)
+  asm_simp_tac (srw_ss()) special_rws >>
   Cases_on `mode` >>
-  asm_simp_tac (srw_ss()) [smtfp_mul_def, smtfp_mul_circuit_def,
-    smtfp_circuit_infinity_def, smt_float_mul_def, to_binary_rounding_def,
-    float_mul_def, float_value_def, LET_THM, smtfp_nan_def, smtfp_bits_def,
-    GSYM float_is_zero_to_real, float_is_zero] >>
+  asm_simp_tac (srw_ss()) special_rws >>
   rw [canon_def, smtfp_nan_pattern_def, float_is_nan_def, float_value_def,
     some_nan_properties, float_canon_qnan_def, float_plus_infinity_def,
     float_minus_infinity_def, float_negate_def, float_component_equality] >>
