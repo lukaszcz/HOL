@@ -531,13 +531,13 @@ in
     (``(!x : num. x IN s ==> x IN t) /\ s b ==> t b``,
       [thm_CVC, thm_Z3p, thm_CVCp]),
     (``(a : num) IN (if c then s else t) /\ c ==> a IN s``,
-      [thm_CVC, thm_Z3p, thm_CVCp]),
+      [thm_CVC, thm_CVCp]),
     (* A shared collection argument keeps UPDATE as an Array under 2.7. *)
     (``(s:bool set) = t /\ f s /\ f (\x:bool. x) /\
-       f ((T =+ T) s) ==> f ((T =+ T) t)``, [thm_CVC, thm_Z3p, thm_CVCp]),
+       f ((T =+ T) s) ==> f ((T =+ T) t)``, [thm_CVC, thm_CVCp]),
     (* The conditional marks UPDATE's result without a separate base use. *)
     (``P (if c then ((0 =+ T) s) else ({}:int set)) /\ ~c ==> P {}``,
-      [thm_CVC, thm_Z3p, thm_CVCp_ho]),
+      [thm_CVC, thm_CVCp_ho]),
     (* A record selector and EMPTY must share the conditional's Array sort;
        checked replay reconstructs the normalized selector under the UF. *)
     (``(r : smt_set_rec) = q /\
@@ -2191,9 +2191,9 @@ in
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
-      [thm_Z3p, thm_CVCp_ho]),
+      [thm_CVCp_ho]),
     (``(r:smt_fun_rec).smt_fun a b = 1 ==> r = q ==>
-       (q:smt_fun_rec).smt_fun a b = 1``, [thm_Z3p, thm_CVCp_ho]),
+       (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho]),
 
     (* CPC congruence under a binder block: the kernel's binder lift. *)
     (``!(a:'a) b s. a <> b /\ b IN s ==>
