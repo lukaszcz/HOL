@@ -691,6 +691,8 @@ local
        side.  Its stored orientation is retained; when both sides are proof
        variables, the stored left side is the established definition name. *)
     definition_hyps : Term.term HOLset.set,
+    (* The equations of [definition_hyps], by their left sides. *)
+    definitions_by_lhs : (Term.term, Term.term HOLset.set) Redblackmap.dict,
     (* Ordered actual state_define occurrences, including duplicates. *)
     definition_occurrences_rev : Term.term list option,
     (* Proof variables still eligible for a definition.  [state_define]
@@ -709,6 +711,13 @@ local
     bit_decompositions : bit_decomposition list,
     (* Fresh names that [Z3_FreshDefinitions] has defined. *)
     fresh_bits : Term.term HOLset.set,
+    (* The packed words of the floating-point encoding and the definition of
+       each of their Boolean bits, by name. *)
+    fp_allocation :
+      {packed : Term.term list,
+       bit_definitions : (Term.term, Term.term) Redblackmap.dict} Susp.susp,
+    (* The list-of-bits schemas that replaying this proof has needed. *)
+    listed_bit_schemas : SmtListedBits.schemas,
     (* Exact per-translation operator provenance.  Only definitions selected
        by SmtLib's EncodedSymbol records may be unfolded during replay. *)
     translation_definitions : SmtLib.emitted_definition list,
@@ -735,6 +744,7 @@ local
       asserted_hyps = HOLset.add (#asserted_hyps s, t),
       fp_context = #fp_context s,
       definition_hyps = #definition_hyps s,
+      definitions_by_lhs = #definitions_by_lhs s,
       definition_occurrences_rev = #definition_occurrences_rev s,
       flexible_vars = #flexible_vars s,
       thm_cache = #thm_cache s,
@@ -742,6 +752,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = #fresh_bits s,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -766,6 +778,22 @@ local
   fun oriented_definition_name var_set definition =
     Option.map Lib.fst (oriented_definition_parts var_set definition)
 
+  fun index_definition (definition, index) =
+    case Lib.total boolSyntax.dest_eq definition of
+      NONE => index
+    | SOME (lhs, _) =>
+        Redblackmap.insert (index, lhs, HOLset.add
+          (Option.getOpt (Redblackmap.peek (index, lhs), Term.empty_tmset),
+           definition))
+
+  (* The proof-local definitions of the variables in [variables]. *)
+  fun definitions_of (state : state) variables =
+    List.concat (List.map (fn variable =>
+      case Redblackmap.peek (#definitions_by_lhs state, variable) of
+        NONE => []
+      | SOME definitions => HOLset.listItems definitions)
+      (HOLset.listItems variables))
+
   fun state_define_with_fresh_bits (s : state) terms fresh_bits : state =
     let
       val newly_rigid = List.mapPartial
@@ -778,6 +806,8 @@ local
       assertion_projections = #assertion_projections s,
       asserted_hyps = #asserted_hyps s,
       definition_hyps = HOLset.addList (#definition_hyps s, terms),
+      definitions_by_lhs =
+        List.foldl index_definition (#definitions_by_lhs s) terms,
       fp_context = #fp_context s,
       definition_occurrences_rev =
         case #definition_occurrences_rev s of NONE => NONE
@@ -789,6 +819,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = fresh_bits,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -813,6 +845,7 @@ local
       assertion_projections = #assertion_projections s,
       asserted_hyps = #asserted_hyps s,
       definition_hyps = #definition_hyps s,
+      definitions_by_lhs = #definitions_by_lhs s,
       definition_occurrences_rev = #definition_occurrences_rev s,
       flexible_vars = #flexible_vars s,
       datatype_services = #datatype_services s,
@@ -825,6 +858,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = #fresh_bits s,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -1107,40 +1142,38 @@ local
        | Overflow => []
        | Feedback.HOL_ERR _ => []
 
-  fun fp_packed_vars (state : state) =
-    case List.map
-        (fn ({bv_var, ...} : bit_decomposition) => bv_var)
-        (#bit_decompositions state) of
-      [] =>
-        fp_inferred_packed_vars_with_provenance
-          (#z3_version state) (#var_set state)
-          (HOLset.listItems (#allowed_asserted_hyps state))
-    | recorded => recorded
-
-  fun fp_per_bit_definitions (state : state) =
-    fp_per_bit_definitions_in (#z3_version state)
-      (fp_packed_vars state) (#var_set state)
+  fun allocate_fp_bits version decompositions registered assertions =
+    Susp.delay (fn () =>
+      let
+        val packed =
+          case List.map
+              (fn ({bv_var, ...} : bit_decomposition) => bv_var)
+              decompositions of
+            [] =>
+              fp_inferred_packed_vars_with_provenance version registered
+                (HOLset.listItems assertions)
+          | recorded => recorded
+        val bit_definitions = List.foldl (fn (definition, index) =>
+            Redblackmap.insert
+              (index, boolSyntax.lhs definition, definition))
+          (Redblackmap.mkDict Term.compare)
+          (fp_per_bit_definitions_in version packed registered)
+      in {packed = packed, bit_definitions = bit_definitions} end)
 
   (* A word can disappear syntactically after fpa2bv lowering while its
      validated per-bit skolems remain.  Only bits from a complete coherent
      allocation are provenance; a lone or merely name-shaped variable is
      not. *)
-  fun has_allocated_fp_bv_atom_in version packed registered target =
+  fun has_allocated_fp_bv_atom (state : state) target =
     let
-      val definitions = fp_per_bit_definitions_in
-        version packed registered
-      val allocated = HOLset.addList (Term.empty_tmset,
-        List.map (Lib.fst o boolSyntax.dest_eq) definitions)
+      val {bit_definitions, ...} = Susp.force (#fp_allocation state)
     in
-      not (List.null definitions) andalso
+      Redblackmap.numItems bit_definitions > 0 andalso
       #found (term_contains_measure
         (fn subterm => Term.is_var subterm andalso
-          HOLset.member (allocated, subterm)) target)
+          Option.isSome (Redblackmap.peek (bit_definitions, subterm)))
+        target)
     end
-
-  fun has_allocated_fp_bv_atom (state : state) target =
-    has_allocated_fp_bv_atom_in (#z3_version state)
-      (fp_packed_vars state) (#var_set state) target
 
   fun require_bv_family function_name target =
     if has_word_atom target then ()
@@ -6277,82 +6310,27 @@ local
     end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
-  (* The word-graph prover does not look into [v2w].  A list of all bits of
-     a word, most significant first, is that word; any other list is the
-     disjunction of the words that have one of its bits set.  A stated link
-     of fresh Booleans is such a list once they have their definitions. *)
-  fun listed_bits_conv term =
+  (* The word-graph prover does not look into [v2w], which is what a stated
+     link of fresh Booleans is once they have their definitions. *)
+  fun fresh_word_prove (state : state) target =
     let
-      val (list, _) = bitstringSyntax.dest_v2w term
-      val (bits, _) = listSyntax.dest_list list
-      val width = List.length bits
-      val dim = wordsSyntax.dim_of term
-      val _ = not (List.null bits) andalso
-        wordsSyntax.size_of term = Arbnum.fromInt width
-        orelse raise Conv.UNCHANGED
-      val variables =
-        List.tabulate (width, fn _ => Term.genvar Type.bool)
-      val positions = List.tabulate (width, fn i => width - 1 - i)
-      val listed = bitstringSyntax.mk_v2w
-        (listSyntax.mk_list (variables, Type.bool), dim)
-      fun projections word = List.map (fn i =>
-        fcpSyntax.mk_fcp_index (word, numSyntax.term_of_int i)) positions
-      val whole =
-        case Lib.total fcpSyntax.dest_fcp_index (List.last bits) of
-          NONE => NONE
-        | SOME (word, _) =>
-            if Term.type_of word = Term.type_of term andalso
-               ListPair.allEq (fn (bit, projection) =>
-                 Term.aconv bit projection) (bits, projections word)
-            then SOME word else NONE
-      val (schema, substitution) =
-        case whole of
-          SOME word =>
-          let val variable = Term.genvar (Term.type_of term)
-          in
-            (boolSyntax.mk_eq (bitstringSyntax.mk_v2w
-               (listSyntax.mk_list (projections variable, Type.bool), dim),
-               variable),
-             [variable |-> word])
-          end
-        | NONE =>
-          let
-            fun literal n = wordsSyntax.mk_n2w (numSyntax.mk_numeral n, dim)
-            val words = ListPair.mapEq (fn (variable, i) =>
-              boolSyntax.mk_cond (variable,
-                literal (Arbnum.pow (Arbnum.two, Arbnum.fromInt i)),
-                literal Arbnum.zero)) (variables, positions)
-          in
-            (boolSyntax.mk_eq (listed,
-               List.foldl (fn (next, rest) =>
-                 wordsSyntax.mk_word_or (rest, next))
-                 (List.hd words) (List.tl words)),
-             ListPair.mapEq (op |->) (variables, bits))
-          end
-    in
-      Thm.INST substitution (blastLib.BBLAST_PROVE schema)
-    end
-    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-
-  fun fresh_word_compact_conv term =
-    if bitstringSyntax.is_v2w term then listed_bits_conv term
-    else concat_compact_conv term
-
-  fun fresh_word_prove context target =
-    let
+      fun compact term =
+        if bitstringSyntax.is_v2w term then
+          SmtListedBits.conv (#listed_bit_schemas state) term
+        else concat_compact_conv term
       val normalized = if SmtResource.contains (fn subterm =>
           wordsSyntax.is_word_concat subterm orelse
           bitstringSyntax.is_v2w subterm) target then
-        SmtReplayCanon.dag_rewrite_conv fresh_word_compact_conv target
+        SmtReplayCanon.dag_rewrite_conv compact target
       else Thm.REFL target
-      val theorem = SmtWordGraph.prove_in context
+      val theorem = SmtWordGraph.prove_in (#word_context state)
         (boolSyntax.rhs (Thm.concl normalized))
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
 
   (* Proves [equation] from the definitions of the fresh bits in it. *)
-  fun bit_definition_prove context definitions equation =
+  fun bit_definition_prove state definitions equation =
     SmtFpProve.definition_bitblast_prove_with
-      (fresh_word_prove context) definitions equation
+      (fresh_word_prove state) definitions equation
     handle HolSatLib.SAT_cex _ =>
         raise ERR "bit_definition_prove" "bit identity is false"
       | HolSatLib.SAT_satisfiable _ =>
@@ -6363,7 +6341,7 @@ local
     bv_rewrite_prove_with_word_prover
       (if HOLset.isEmpty (#fresh_bits state) then
          SmtWordGraph.prove_in (#word_context state)
-       else fresh_word_prove (#word_context state)) word_arithmetic
+       else fresh_word_prove state) word_arithmetic
       rewrite_profile has_word_atom (has_allocated_fp_bv_atom state) pre_bblast
       (#translation_definitions state)
 
@@ -7880,20 +7858,19 @@ local
        which final replay eliminates as usual. *)
     let
       val free_vars = replay_free_variables t
-      val has_fresh_bit = not (HOLset.isEmpty
-        (HOLset.intersection (free_vars, #fresh_bits state)))
-      val packed_vars = fp_packed_vars state @
-        HOLset.listItems (#fresh_bits state)
-      val _ = List.exists
-          (fn var => HOLset.member (free_vars, var)) packed_vars orelse
+      val variables = HOLset.listItems free_vars
+      val has_fresh_bit = List.exists
+        (fn var => HOLset.member (#fresh_bits state, var)) variables
+      val {packed, bit_definitions} = Susp.force (#fp_allocation state)
+      val _ = has_fresh_bit orelse
+        List.exists (fn var => HOLset.member (free_vars, var)) packed orelse
         raise ERR "z3_rewrite" "no packed word or fresh bit in rewrite"
-      (* A name has one definition: a stated one takes precedence. *)
-      val definitions = List.filter
-          (fn definition =>
-            not (HOLset.member
-              (#fresh_bits state, boolSyntax.lhs definition)))
-          (fp_per_bit_definitions state) @
-        HOLset.listItems (#definition_hyps state)
+      (* The last definition of a name is used, so a proof-local one takes
+         precedence over the floating-point one. *)
+      val definitions =
+        List.mapPartial
+          (fn var => Redblackmap.peek (bit_definitions, var)) variables @
+        definitions_of state free_vars
       (* E1(a): checked definitions reduce this fragment to BV blasting. *)
       val thm =
         (SmtResource.or_else
@@ -7901,7 +7878,7 @@ local
              rewrite_profile "floating-point/bit-vectors"
                "rewrite(15)(fp-packed-bits)"
                (if has_fresh_bit then
-                  bit_definition_prove (#word_context state) definitions
+                  bit_definition_prove state definitions
                 else
                   SmtFpProve.definition_bitblast_prove_with
                     (SmtWordGraph.prove_in (#word_context state))
@@ -11049,20 +11026,35 @@ in
      for.  A link whose equation is not proved changes no state: the step
      keeps its ordinary replay path.  Soundness comes from the final
      definition elimination. *)
+  (* Define the names of [link] that have no definition yet, unless it would
+     give a defined name another one.  A link whose equation is not proved
+     defines nothing, so that a later one can. *)
   fun define_stated_bits
       (link : Z3_FreshDefinitions.link, state : state) =
     let
       val {definitions, equation, ...} = link
-      val theorem = profile "fresh-bits(definition-proof)"
-        (bit_definition_prove (#word_context state)
-           (definitions @ HOLset.listItems (#definition_hyps state)))
-        equation
-      val names = List.map boolSyntax.lhs definitions
+      fun defined definition =
+        HOLset.member (#fresh_bits state, boolSyntax.lhs definition)
+      fun conflicts definition =
+        defined definition andalso
+        not (HOLset.member (#definition_hyps state, definition))
+      val new = List.filter (not o defined) definitions
     in
-      state_define_with_fresh_bits (state_cache_thm state theorem)
-        definitions (HOLset.addList (#fresh_bits state, names))
+      if List.null new orelse List.exists conflicts definitions then state
+      else
+        let
+          val theorem = profile "fresh-bits(definition-proof)"
+            (bit_definition_prove state
+               (new @ definitions_of state
+                  (SmtReplayImport.free_variables_dag equation)))
+            equation
+        in
+          state_define_with_fresh_bits (state_cache_thm state theorem) new
+            (HOLset.addList
+               (#fresh_bits state, List.map boolSyntax.lhs new))
+        end
+        handle Feedback.HOL_ERR _ => state
     end
-    handle Feedback.HOL_ERR _ => state
 
   fun define_fresh_bits proof (state : state) =
     (* Skip the pass over a proof that declares no variable for a bit. *)
@@ -11084,6 +11076,7 @@ in
     assertion_projections = ref NONE,
     asserted_hyps = Term.empty_tmset,
     definition_hyps = Term.empty_tmset,
+    definitions_by_lhs = Redblackmap.mkDict Term.compare,
     definition_occurrences_rev = NONE,
     flexible_vars = proof_vars proof,
     thm_cache = Net.empty,
@@ -11091,6 +11084,10 @@ in
     var_set = proof_vars proof,
     bit_decompositions = proof_bit_decompositions proof,
     fresh_bits = Term.empty_tmset,
+    fp_allocation = allocate_fp_bits (proof_version proof)
+      (proof_bit_decompositions proof) (proof_vars proof)
+      allowed_asserted_hyps,
+    listed_bit_schemas = SmtListedBits.new_schemas (),
     translation_definitions = definitions,
     skeleton_context = SmtSkeletonDispatch.new_context arith_prove,
     word_context = SmtWordGraph.new_context (),

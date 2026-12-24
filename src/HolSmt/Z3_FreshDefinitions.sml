@@ -95,37 +95,34 @@ struct
           else define (bits, width - 1, Term.empty_tmset, [])
         end
 
+  (* The link that a rewrite to [equation] states, in either orientation. *)
+  fun link vars equation =
+    case Lib.total boolSyntax.dest_eq equation of
+      NONE => NONE
+    | SOME (left, right) =>
+        let
+          val (source, found) =
+            case bit_definitions vars (left, right) of
+              NONE => (right, bit_definitions vars (right, left))
+            | found => (left, found)
+        in
+          case found of
+            SOME (definitions as _ :: _) =>
+              SOME {source = source,
+                    definitions = List.map Lib.snd definitions,
+                    equation = equation}
+          | _ => NONE
+        end
+
   fun stated proof =
     let
       val vars = Z3_Proof.proof_vars proof
-      (* [linked] maps each name to its definition.  A name has one, so an
-         equation that would give it another one states no link. *)
-      fun add equation (linked, links) =
-        case Lib.total boolSyntax.dest_eq equation of
-          NONE => (linked, links)
-        | SOME (left, right) =>
-            let
-              val (source, found) =
-                case bit_definitions vars (left, right) of
-                  NONE => (right, bit_definitions vars (right, left))
-                | found => (left, found)
-              val definitions = Option.getOpt (found, [])
-              fun known (name, definition) =
-                case Redblackmap.peek (linked, name) of
-                  NONE => false
-                | SOME previous => Term.aconv previous definition
-              val new = List.filter (not o known) definitions
-              fun conflicts (name, _) =
-                Option.isSome (Redblackmap.peek (linked, name))
-            in
-              if List.null new orelse List.exists conflicts new then
-                (linked, links)
-              else
-                (List.foldl (fn ((name, definition), linked) =>
-                   Redblackmap.insert (linked, name, definition)) linked new,
-                 {source = source, definitions = List.map Lib.snd new,
-                  equation = equation} :: links)
-            end
+      fun add equation (seen, links) =
+        if HOLset.member (seen, equation) then (seen, links)
+        else
+          case link vars equation of
+            NONE => (seen, links)
+          | SOME found => (HOLset.add (seen, equation), found :: links)
       fun visit (node, found) =
         let
           val found =
@@ -137,7 +134,7 @@ struct
         end
       val (_, links) =
         Redblackmap.foldl (fn (_, node, found) => visit (node, found))
-          (Redblackmap.mkDict Term.compare, [])
+          (Term.empty_tmset, [])
           (Z3_Proof.proof_steps proof)
     in
       List.rev links
