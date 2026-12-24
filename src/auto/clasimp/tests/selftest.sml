@@ -2734,7 +2734,8 @@ val _ =
             (12, ``ovr_t:num -> bool``)]
        end)
 
-(* A fact may end the growth at any depth. *)
+(* A fact may end the growth at any depth, whether the goal assumes it or
+   the call cites it. *)
 val _ =
   check
     ("a rule read at a set grows its term until a fact proves the condition",
@@ -2744,14 +2745,52 @@ val _ =
            Tactical.prove
              (``!P. ovr_c (ovr_k P) ==> ovr_c {x | P x}``,
               Rewrite.REWRITE_TAC [ovr_k_def, GSPEC_ETA])
-         fun nest 0 = ``ovr_t:num -> bool``
-           | nest n = mk_comb (``ovr_k``, nest (n - 1))
-         fun holds n = mk_comb (``ovr_c``, nest n)
+         fun nest 0 set = set
+           | nest n set = mk_comb (``ovr_k``, nest (n - 1) set)
+         fun holds n set = mk_comb (``ovr_c``, nest n set)
+         val cited =
+           Tactical.prove
+             (holds 8 ``ovr_s``,
+              Tactical.THEN
+                (Rewrite.REWRITE_TAC [ovr_c_def, ovr_k_def, membership],
+                 numLib.DECIDE_TAC))
        in
          List.all
-           (fn tactic => closes (tactic [growing]) ([holds 8], holds 0))
+           (fn tactic =>
+              closes (tactic [growing])
+                ([holds 8 ``ovr_t:num -> bool``],
+                 holds 0 ``ovr_t:num -> bool``) andalso
+              closes (tactic [growing, cited]) ([], holds 0 ``ovr_s``))
            [simp, clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
             clasimpLib.FASTFORCE_TAC, clasimpLib.CLARSIMP_TAC]
+       end)
+
+val _ =
+  check
+    ("an equation's condition read at a set grows until a fact proves it",
+     fn () =>
+       let
+         val ovr_d_def =
+           new_definition ("ovr_d_def", ``ovr_d (s:num -> bool) = T``)
+         fun settled statement =
+           Tactical.prove (statement, Rewrite.REWRITE_TAC [ovr_d_def])
+         val growing =
+           Tactical.prove
+             (``!P. ovr_d (ovr_k (ovr_k P)) ==> (ovr_k {x | P x} = ovr_l P)``,
+              Rewrite.REWRITE_TAC [ovr_k_def, ovr_l_def, GSPEC_ETA])
+         val rules =
+           [growing, settled ``!P. ovr_d (ovr_k (ovr_l P))``,
+            settled ``!P. ovr_d (ovr_l P)``]
+         fun nest 0 = ``ovr_t:num -> bool``
+           | nest n = mk_comb (``ovr_k``, nest (n - 1))
+         val fact = mk_comb (``ovr_d``, nest 9)
+         val goal = ``ovr_k ovr_t = ovr_l ovr_t``
+       in
+         List.all
+           (fn tactic =>
+              closes (tactic rules) ([fact], goal) andalso
+              closes (tactic (settled fact :: rules)) ([], goal))
+           [simp, clasimpLib.AUTO_TAC, clasimpLib.FASTFORCE_TAC]
        end)
 
 (* The set may grow at every step where another argument gets smaller. *)
