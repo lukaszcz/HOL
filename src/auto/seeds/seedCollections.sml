@@ -14,7 +14,8 @@ fun register settype =
 val algebra_data = register "algebra_simps"
 val field_data = register "field_simps"
 
-fun table_entries data = Symtab.dest (#get_global_value data ())
+fun table_entries (data : thmTable.table thmTable.data) =
+  Symtab.dest (#get_global_value data ())
 fun persistent_to_name name =
   case String.fields (equal #"$") name of
       [thy, theorem] => {Thy = thy, Name = theorem}

@@ -245,7 +245,7 @@ fun numbering_relation_holds () =
   null (outside full_numbering core_numbering) andalso
   List.length (outside core_numbering full_numbering) = 20
 
-fun check_numbering {suite, numbering} goals =
+fun check_numbering {suite, numbering} (goals : strength_goal list) =
   let
     val actual = map #1 goals
     val repeated = duplicates actual
@@ -280,11 +280,11 @@ datatype attempt =
   | Exceeded
 
 fun attempt tactic (budget, _) proposition =
-  (if Timeout.apply budget
+  (if autoTestTimeout.apply budget
         (fn () => valid_closes (tactic ()) ([], proposition)) ()
    then Closed
    else Residual)
-  handle Timeout.TIMEOUT _ => Exceeded
+  handle autoTestTimeout.TIMEOUT _ => Exceeded
        | Feedback.HOL_ERR error =>
            Refused
              (Feedback.top_function_of error ^ ": " ^

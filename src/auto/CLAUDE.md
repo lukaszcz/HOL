@@ -32,7 +32,8 @@ with selftests.  Its real scope is wider than its entries: Holmake
 recurses from `linarith/instances/` into src/integer, src/real,
 src/rational and their closure, and a failure there is reported against
 the `src/auto/linarith/instances` entry.  The sequence then builds the
-post-boss `seeds/`, `benchmarks/` and `examples/`, in that order.
+post-boss `seeds/`, `benchmarks/` (Poly/ML only) and `examples/`, in
+that order.
 `bin/build -F -t` checks the full distribution except `benchmarks/`,
 `examples/` and `seeds/theory_tests/`.
 
@@ -55,6 +56,8 @@ its `tests/` subdirectory for `linarith/`, `linarith/instances/`,
 `ntactical-selftest.log` in `rules/`, `linarith-selftest.log` in
 `linarith/tests/`, `linarith-instances-selftest.log` in
 `linarith/instances/tests/`, `<dir>-selftest.log` elsewhere.
+The seed audit additionally builds `auditSelftest.exe` and
+`seeds-audit-selftest.log` under Poly/ML.
 Cross-theory persistence scenarios live in `theory_tests/`
 subdirectories with their own Holmakefiles: `rules/` (diamond merges,
 reload idempotence, batched delta replay), `linarith/` (round trips
@@ -101,8 +104,12 @@ Subtree layout:
   `seeds/`, `benchmarks/` and `examples/`; their `INCLUDES` provide the
   source theories and tactic backends needed by the opt-in corpus,
   parity suite and showcase.
-- **Portability**: the build entry is not `[poly]`-tagged — code must
-  be Moscow-ML-compatible SML (no Poly/ML-isms).
+- **Portability**: all tactic libraries, examples and theory tests must
+  be Moscow-ML-compatible SML. The parity benchmark harness and seed
+  inversion audit require Poly/ML preemptive timeouts. Portable tactic
+  selftests use `testsupport/` for time budgets, checked on return in
+  Moscow ML. The Pelletier corpus has a 240-second budget on Moscow ML
+  and 30 seconds on Poly/ML; other budgets are unchanged.
 - **No goal metavariables in HOL4**: safe steps run as genuine tactics
   on the goal state; unsafe search (rules needing undetermined
   witnesses) runs on an engine-internal proof-state representation

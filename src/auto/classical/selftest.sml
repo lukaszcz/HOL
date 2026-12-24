@@ -2,13 +2,8 @@ open HolKernel testutils searchHeap
 
 (* The tests call Tactical.VALID without a context; this shim supplies the
    current one. *)
-structure SelfTestTactical = Tactical
-structure Tactical =
-struct
-  open SelfTestTactical
-  fun VALID tactic goal =
-    SelfTestTactical.VALID tactic goal (Context.snapshot())
-end
+fun test_valid tactic goal =
+  Tactical.VALID tactic goal (Context.snapshot())
 
 (* A node the tests build outside a tactic, where no variable is fixed. *)
 fun create_node spec = clasetGoal.create (Context.snapshot ()) spec
@@ -222,8 +217,8 @@ val _ =
                  (clasetMeta.walk store boolSyntax.T) boolSyntax.T andalso
                walk (remaining - 1)
        in
-         Timeout.apply (Time.fromSeconds 3) walk 20000
-         handle Timeout.TIMEOUT _ => false
+         autoTestTimeout.apply (Time.fromSeconds 3) walk 20000
+         handle autoTestTimeout.TIMEOUT _ => false
        end)
 
 val _ =
@@ -1886,7 +1881,7 @@ fun valid_step goal (record, node) =
     val tactic =
       fn _ => fn _ =>
         (rendered_goals node, clasetStep.validation_of record)
-    val _ = Tactical.VALID tactic materialized
+    val _ = test_valid tactic materialized
   in
     true
   end
@@ -1933,7 +1928,7 @@ val _ =
          fun check node pos expected replay_length =
            let
              val result =
-               Tactical.VALID Tactic.DISCH_TAC (clasetGoal.render node pos)
+               test_valid Tactic.DISCH_TAC (clasetGoal.render node pos)
            in
              case clasetGoal.unrender node pos result of
                  NONE => false
@@ -2362,7 +2357,7 @@ val _ =
            ([], boolSyntax.mk_imp
              (goal_p, boolSyntax.mk_conj (goal_q, goal_r)))
          val (residues, _) =
-           Tactical.VALID
+           test_valid
              (classicalLib.SAFE_TAC
                [clasetLib.SIntro boolTheory.AND_INTRO_THM]) goal
          val expected = [([], goal_q), ([], goal_r)]
@@ -2383,7 +2378,7 @@ val _ =
            boolSyntax.mk_exists
              (bound, Term.mk_comb (predicate, bound))
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC []) ([major], target)
+           test_valid (classicalLib.SAFE_TAC []) ([major], target)
        in
          case residues of
              [([assumption], conclusion)] =>
@@ -2413,7 +2408,7 @@ val _ =
            ([] : term list,
             ``(\(a:num, b:num). a) (x, y) = z ==> x = z``)
        in
-         null (#1 (Tactical.VALID (classicalLib.SAFE_TAC []) goal))
+         null (#1 (test_valid (classicalLib.SAFE_TAC []) goal))
        end)
 
 val _ =
@@ -2436,7 +2431,7 @@ val _ =
             contracted; a validation that discharges only the spelling it
             entered with leaves the other one a hypothesis. *)
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC []) ([assumption], conclusion)
+           test_valid (classicalLib.SAFE_TAC []) ([assumption], conclusion)
        in
          length residues = 1
        end)
@@ -2449,7 +2444,7 @@ val _ =
          val conjunction = boolSyntax.mk_conj (goal_q, goal_r)
          val goal = ([], boolSyntax.mk_imp (goal_p, conjunction))
          val (residues, _) =
-           Tactical.VALID
+           test_valid
              (classicalLib.CLARIFY_TAC
                [clasetLib.SIntro boolTheory.AND_INTRO_THM]) goal
        in
@@ -2465,9 +2460,9 @@ val _ =
          val goal = ([], implication)
          val expected = [([goal_p], goal_q)]
          val (safe_goals, _) =
-           Tactical.VALID (classicalLib.SAFE_STEP_TAC []) goal
+           test_valid (classicalLib.SAFE_STEP_TAC []) goal
          val (clarify_goals, _) =
-           Tactical.VALID (classicalLib.CLARIFY_STEP_TAC []) goal
+           test_valid (classicalLib.CLARIFY_STEP_TAC []) goal
        in
          same_goals safe_goals expected andalso
          same_goals clarify_goals expected
@@ -2497,7 +2492,7 @@ val _ =
          val goal = ([], goal_p)
          val expected = [([concl theorem], goal_p)]
          fun residues tactic =
-           #1 (Tactical.VALID (tactic [theorem]) goal)
+           #1 (test_valid (tactic [theorem]) goal)
        in
          same_goals (residues classicalLib.SAFE_TAC) expected andalso
          same_goals (residues classicalLib.CLARIFY_TAC) expected
@@ -2512,7 +2507,7 @@ val _ =
          val theorem = boolTheory.TRUTH
          val goal = ([], boolSyntax.mk_conj (goal_p, goal_q))
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC [theorem]) goal
+           test_valid (classicalLib.SAFE_TAC [theorem]) goal
        in
          same_goals residues
            [([residue_fact], goal_p), ([residue_fact], goal_q)]
@@ -2537,7 +2532,7 @@ val _ =
          val marker = clasetLib.SIntro local_rule
          val success_goal = ([pa], disjunction)
          val _ =
-           Tactical.VALID (classicalLib.SAFE_TAC [marker]) success_goal
+           test_valid (classicalLib.SAFE_TAC [marker]) success_goal
          val _ =
            tactic_fails (classicalLib.SAFE_TAC [marker]) ([], goal_p)
        in
@@ -3034,7 +3029,7 @@ val _ =
          val target = boolSyntax.mk_conj (phase1_pa, phase1_qa)
          val goal = ([], target)
          val (residues, _) =
-           Tactical.VALID
+           test_valid
              (Tactical.TRY
                (classicalLib.CLARIFY_TAC
                  [clasetLib.SIntro boolTheory.AND_INTRO_THM]))
@@ -3052,7 +3047,7 @@ val _ =
        let
          val goal = ([], boolSyntax.mk_conj (phase1_pa, phase1_qa))
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC []) goal
+           test_valid (classicalLib.SAFE_TAC []) goal
        in
          same_goals residues [([], phase1_pa), ([], phase1_qa)]
        end)
@@ -3065,7 +3060,7 @@ val _ =
          val conjunction = boolSyntax.mk_conj (phase1_pa, phase1_qa)
          val goal = ([], boolSyntax.mk_imp (conjunction, phase1_ra))
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC []) goal
+           test_valid (classicalLib.SAFE_TAC []) goal
        in
          same_goals residues [([phase1_qa, phase1_pa], phase1_ra)]
        end)
@@ -3081,7 +3076,7 @@ val _ =
               mk_comb (phase1_p, phase1_x))
          val goal = ([], boolSyntax.mk_forall (phase1_x, body))
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC []) goal
+           test_valid (classicalLib.SAFE_TAC []) goal
        in
          List.null residues
        end)
@@ -3101,7 +3096,7 @@ val _ =
          fun every P = boolSyntax.mk_forall (x, mk_comb (P, x))
          val goal = ([], boolSyntax.mk_eq (every A, every B))
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC []) goal
+           test_valid (classicalLib.SAFE_TAC []) goal
        in
          length residues = 2 andalso
          List.all (fn (_, conclusion) => is_var (rator conclusion))
@@ -3116,7 +3111,7 @@ val _ =
          val target = boolSyntax.mk_disj (phase1_pa, phase1_qa)
          val goal = ([], target)
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC []) goal
+           test_valid (classicalLib.SAFE_TAC []) goal
        in
          same_goals residues
            [([boolSyntax.mk_neg phase1_qa], phase1_pa)]
@@ -3132,7 +3127,7 @@ val _ =
              (phase1_x, mk_comb (phase1_p, phase1_x))
          val goal = ([universal], phase1_pa)
          val (residues, _) =
-           Tactical.VALID
+           test_valid
              (Tactical.TRY (classicalLib.SAFE_TAC [])) goal
        in
          same_goals residues [goal]
@@ -3148,7 +3143,7 @@ val _ =
              (phase1_x, mk_comb (phase1_p, phase1_x))
          val goal = ([phase1_pa], existential)
          val (residues, _) =
-           Tactical.VALID
+           test_valid
              (Tactical.TRY (classicalLib.SAFE_TAC [])) goal
        in
          same_goals residues [goal]
@@ -3163,10 +3158,10 @@ val _ =
        let
          val goal = ([], phase1_pa)
          val (safe_goals, _) =
-           Tactical.VALID
+           test_valid
              (Tactical.TRY (classicalLib.SAFE_TAC [])) goal
          val (clarify_goals, _) =
-           Tactical.VALID
+           test_valid
              (Tactical.TRY (classicalLib.CLARIFY_TAC [])) goal
        in
          tactic_fails (classicalLib.SAFE_TAC []) goal andalso
@@ -3214,7 +3209,7 @@ val _ =
        let
          val goal = ([], boolSyntax.mk_conj (phase1_pa, phase1_qa))
          val (residues, _) =
-           Tactical.VALID
+           test_valid
              (classicalLib.SAFE_TAC
                [markerLib.Excl "bool$AND_INTRO_THM"])
              goal
@@ -3232,7 +3227,7 @@ val _ =
            [markerLib.Split boolTheory.OR_CLAUSES,
             markerLib.ExclX "rule:bool.AND_INTRO_THM"]
          val (residues, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC controls) goal
+           test_valid (classicalLib.SAFE_TAC controls) goal
        in
          same_goals residues [([], phase1_pa), ([], phase1_qa)]
        end)
@@ -3278,13 +3273,13 @@ val _ =
        let
          val goal = ([], boolSyntax.mk_conj (phase1_pa, phase1_qa))
          val (residues, _) =
-           Tactical.VALID
+           test_valid
              (Tactical.TRY
                (classicalLib.SAFE_TAC
                  [clasetLib.Del "bool$AND_INTRO_THM"]))
              goal
          val (after, _) =
-           Tactical.VALID (classicalLib.SAFE_TAC []) goal
+           test_valid (classicalLib.SAFE_TAC []) goal
        in
          same_goals residues [goal] andalso
          same_goals after [([], phase1_pa), ([], phase1_qa)]
@@ -3700,7 +3695,7 @@ val _ =
                    fn _ => fn _ =>
                      ([child], clasetStep.validation_of record)
                  val _ =
-                   Tactical.VALID tactic (clasetGoal.render node 1)
+                   test_valid tactic (clasetGoal.render node 1)
                in
                  (case clasetStep.kind_of record of
                       clasetStep.HypSubst => true
@@ -3895,7 +3890,7 @@ fun valid_grounded_replay original final_node =
       clasetReplay.ground (clasetGoal.store final_node)
         (clasetGoal.replay final_node)
     val (residues, _) =
-      Tactical.VALID (clasetReplay.REPLAY_TAC grounded) original
+      test_valid (clasetReplay.REPLAY_TAC grounded) original
   in
     List.null residues
   end
@@ -3921,7 +3916,7 @@ fun valid_open_replay goal (record, node) =
     val expected = map ground_goal (rendered_goals node)
     val grounded = clasetReplay.ground store (clasetGoal.replay node)
     val (actual, _) =
-      Tactical.VALID (clasetReplay.REPLAY_TAC grounded) goal
+      test_valid (clasetReplay.REPLAY_TAC grounded) goal
   in
     valid_step goal (record, node) andalso
     same_goals actual expected
@@ -4441,9 +4436,9 @@ val _ =
          val recovered =
            clasetReplay.assumption_action 1 clasetMeta.empty
          val strict_fails =
-           (ignore (Tactical.VALID strict goal); false)
+           (ignore (test_valid strict goal); false)
            handle HOL_ERR _ => true
-         val (residues, validate_recovered) = Tactical.VALID recovered goal
+         val (residues, validate_recovered) = test_valid recovered goal
          val bound = Term.mk_var ("replay_assumption_bound", Type.bool)
          val redex = mk_comb (mk_abs (bound, bound), phase1_pa)
          val preferred_goal = ([phase1_pa, redex], phase1_pa)
@@ -4471,7 +4466,7 @@ val _ =
          val move = clasetReplay.MOVE_ASSUMPTION_TO_BACK_TAC 1
          val tactic =
            Tactical.THEN (move, Tactical.THEN (move, move))
-         val (goals, _) = Tactical.VALID tactic original
+         val (goals, _) = test_valid tactic original
        in
          same_goals goals [original]
        end)
@@ -4530,7 +4525,7 @@ val _ =
                    clasetReplay.ground (clasetGoal.store lifted)
                      (clasetGoal.replay lifted)
                  val (replayed, validation) =
-                   Tactical.VALID (clasetReplay.REPLAY_TAC grounded)
+                   test_valid (clasetReplay.REPLAY_TAC grounded)
                      (clasetGoal.render node 1)
                  val theorem = validation [ASSUME meta, ASSUME meta]
                in
@@ -5187,7 +5182,7 @@ val _ =
            List.app
              (fn input =>
                ignore
-                 (Tactical.VALID
+                 (test_valid
                    (classicalLib.SAFE_STEP_TAC []) input))
              inputs
          val beta_p = Term.mk_var ("swapped_beta_p", Type.bool)
@@ -5200,7 +5195,7 @@ val _ =
              (boolSyntax.mk_neg beta_implication,
               boolSyntax.mk_imp (goal_q, goal_p)))
          val (residues, _) =
-           Tactical.VALID (classicalLib.FAST_TAC []) beta_goal
+           test_valid (classicalLib.FAST_TAC []) beta_goal
        in
          List.null residues
        end
@@ -5258,11 +5253,11 @@ fun run_pelletier_fast (number, proposition) =
     val timed_out = ref false
     val result =
       SOME
-        (Timeout.apply pelletier_fast_budget
+        (autoTestTimeout.apply pelletier_fast_budget
           (fn () =>
-            Tactical.VALID
+            test_valid
               (classicalLib.FAST_TAC []) ([], proposition)) ())
-      handle Timeout.TIMEOUT _ => (timed_out := true; NONE)
+      handle autoTestTimeout.TIMEOUT _ => (timed_out := true; NONE)
            | HOL_ERR _ => NONE
     val elapsed = Time.- (Time.now (), start)
     val solved =
@@ -5528,7 +5523,7 @@ val _ =
 (* Public and claset-explicit driver surfaces. *)
 
 fun tactic_solves tactic goal =
-  let val (residues, _) = Tactical.VALID tactic goal
+  let val (residues, _) = test_valid tactic goal
   in List.null residues end
 
 (* A membership in an unknown set is looked up applied too, after the
@@ -5633,11 +5628,11 @@ val _ =
          val goal = ([], implication)
          val expected = [([], goal_q)]
          val (step_goals, _) =
-           Tactical.VALID (classicalLib.STEP_TAC []) goal
+           test_valid (classicalLib.STEP_TAC []) goal
          val (slow_goals, _) =
-           Tactical.VALID (classicalLib.SLOW_STEP_TAC []) goal
+           test_valid (classicalLib.SLOW_STEP_TAC []) goal
          val (inst_goals, _) =
-           Tactical.VALID
+           test_valid
              (classicalLib.INST_STEP_TAC [])
              ([goal_p], goal_p)
        in
@@ -5935,7 +5930,7 @@ fun theorem_equal left right =
 
 fun solved_theorem tactic goal =
   let
-    val (residues, validation) = Tactical.VALID tactic goal
+    val (residues, validation) = test_valid tactic goal
   in
     if List.null residues then validation []
     else raise Fail "a complete driver left residual goals"
@@ -6209,7 +6204,7 @@ val _ =
            clasetReplay.ground (clasetGoal.store closed)
              (clasetGoal.replay closed)
          val (residuals, validation) =
-           Tactical.VALID (clasetReplay.REPLAY_TAC grounded) original
+           test_valid (clasetReplay.REPLAY_TAC grounded) original
        in
          order_ok andalso null residuals andalso
          (ignore (validation []); true)
@@ -6311,7 +6306,7 @@ val _ =
              (clasetGoal.replay closed)
        in
          case total
-           (Tactical.VALID (clasetReplay.REPLAY_TAC grounded)) goal of
+           (test_valid (clasetReplay.REPLAY_TAC grounded)) goal of
              SOME ([], validation) =>
                let
                  val theorem = validation []
@@ -6352,7 +6347,7 @@ val _ =
              (clasetGoal.replay closed)
        in
          case total
-           (Tactical.VALID (clasetReplay.REPLAY_TAC grounded)) goal of
+           (test_valid (clasetReplay.REPLAY_TAC grounded)) goal of
              SOME ([], validation) =>
                let
                  val theorem = validation []
@@ -6469,7 +6464,7 @@ val _ =
          val (solved, work) =
            searchWork.measure
              (fn () =>
-               case total (Tactical.VALID (classicalLib.BEST_TAC [])) goal of
+               case total (test_valid (classicalLib.BEST_TAC [])) goal of
                    SOME ([], validation) => (ignore (validation []); true)
                  | _ => false)
        in
@@ -6600,7 +6595,7 @@ local
          (boolSyntax.mk_eq (redex_g, mk_abs (redex_x, boolSyntax.T)),
           mk_comb (redex_g, redex_b))))
   fun closes tactic =
-    case SelfTestTactical.VALID tactic redex_goal (Context.snapshot()) of
+    case Tactical.VALID tactic redex_goal (Context.snapshot()) of
         ([], validation) => (ignore (validation []); true)
       | _ => false
 in
@@ -6624,7 +6619,7 @@ local
      boolSyntax.mk_forall
        (posed_b, mk_comb (mk_abs (posed_x, boolSyntax.T), posed_b)))
   fun closes tactic =
-    case SelfTestTactical.VALID tactic posed_goal (Context.snapshot()) of
+    case Tactical.VALID tactic posed_goal (Context.snapshot()) of
         ([], validation) => (ignore (validation []); true)
       | _ => false
 in
@@ -6674,7 +6669,7 @@ val _ =
     ("SAFE refutes narrow and wide constructor clashes without hints",
      fn () => List.all (fn equality =>
        let
-         val (residues, validation) = Tactical.VALID
+         val (residues, validation) = test_valid
            (classicalLib.SAFE_TAC []) ([equality], ``p:bool``)
        in
          null residues andalso Term.aconv (concl (validation [])) ``p:bool``
@@ -6690,7 +6685,7 @@ val _ =
      fn () => List.all (fn target =>
        let
          val (residues, validation) =
-           Tactical.VALID (classicalLib.FAST_TAC []) ([], target)
+           test_valid (classicalLib.FAST_TAC []) ([], target)
        in
          null residues andalso Term.aconv (concl (validation [])) target
        end)
@@ -6703,7 +6698,7 @@ val _ =
      fn () => List.all (fn target =>
        let
          val (residues, validation) =
-           Tactical.VALID (classicalLib.BEST_TAC []) ([], target)
+           test_valid (classicalLib.BEST_TAC []) ([], target)
        in
          null residues andalso Term.aconv (concl (validation [])) target
        end)
@@ -6715,7 +6710,7 @@ val _ =
     ("FAST refutes narrow and wide constructor clashes without hints",
      fn () => List.all (fn equality =>
        let
-         val (residues, validation) = Tactical.VALID
+         val (residues, validation) = test_valid
            (classicalLib.FAST_TAC []) ([equality], ``p:bool``)
        in
          null residues andalso Term.aconv (concl (validation [])) ``p:bool``
@@ -6730,7 +6725,7 @@ val _ =
     ("BEST refutes narrow and wide constructor clashes without hints",
      fn () => List.all (fn equality =>
        let
-         val (residues, validation) = Tactical.VALID
+         val (residues, validation) = test_valid
            (classicalLib.BEST_TAC []) ([equality], ``p:bool``)
        in
          null residues andalso Term.aconv (concl (validation [])) ``p:bool``
@@ -6785,7 +6780,7 @@ val _ =
          val t = mk_var ("every_view_t", listSyntax.mk_list_type alpha)
          val goal = ([], listSyntax.mk_every (p, listSyntax.mk_cons (h, t)))
          fun residues tactic weight =
-           #1 (Tactical.VALID (NTactical.DETERM (tactic (every_views weight)))
+           #1 (test_valid (NTactical.DETERM (tactic (every_views weight)))
                  goal)
          fun member_of list ([assumption], conclusion) =
                is_comb conclusion andalso aconv (rator conclusion) p andalso
@@ -6819,7 +6814,7 @@ val safe_fact_goal =
   ([``safe_fact_p (a:'a):bool``], ``safe_fact_q (a:'a)``)
 
 fun safe_fact_residual tactic =
-  SOME (#1 (Tactical.VALID tactic safe_fact_goal))
+  SOME (#1 (test_valid tactic safe_fact_goal))
     handle HOL_ERR _ => NONE
 
 val _ =
@@ -6890,7 +6885,7 @@ val _ =
          val target = ``safe_fact_q (a:'a)``
          val goal = ([], target)
          fun residual tactic =
-           SOME (#1 (Tactical.VALID tactic goal))
+           SOME (#1 (test_valid tactic goal))
              handle HOL_ERR _ => NONE
          fun open_target outcome =
            case outcome of
@@ -6921,7 +6916,7 @@ val _ =
                (concl safe_implication_fact, result)],
             result)
          fun closes tactic =
-           null (#1 (Tactical.VALID tactic goal))
+           null (#1 (test_valid tactic goal))
              handle HOL_ERR _ => false
        in
          not (closes (classicalLib.FAST_TAC [])) andalso
@@ -7032,7 +7027,7 @@ val _ =
                 | _ => false
          val funded = searchBudget.unbounded ()
          val (remaining, _) =
-           Tactical.VALID
+           test_valid
              (classicalLib.CS_DEPTH_SOLVE_TAC_BUDGETED funded
                 {dup = false} 1 clasetLib.empty_cs)
              goal
@@ -7193,7 +7188,7 @@ fun depth_usage goal =
   let
     val budget = candidate_budget NONE
     val (remaining, validate) =
-      Tactical.VALID
+      test_valid
         (classicalLib.CS_DEPTH_SOLVE_TAC_BUDGETED budget {dup = false} 2
            (clasetLib.the_claset ()))
         goal
@@ -7582,7 +7577,7 @@ val _ =
            clasetReplay.append (clasetReplay.empty 1) record
          val grounded = clasetReplay.ground clasetMeta.empty script
        in
-         case SelfTestTactical.VALID
+         case Tactical.VALID
                 (clasetReplay.REPLAY_TAC grounded)
                 ([], boolSyntax.T) ctxt of
              ([], validation) =>
@@ -7620,7 +7615,7 @@ val _ =
          val grounded = clasetReplay.ground clasetMeta.empty script
          val target = boolSyntax.mk_conj (boolSyntax.T, boolSyntax.T)
        in
-         case SelfTestTactical.VALID
+         case Tactical.VALID
                 (clasetReplay.REPLAY_TAC grounded) ([], target) ctxt of
              ([], validation) =>
                Term.aconv (Thm.concl (validation [])) target andalso
@@ -7778,7 +7773,7 @@ val _ =
            ([], ``!A B : 'a set. FINITE B ==> A SUBSET B ==>
                                  CARD A <= CARD B``)
          val (residues, _) =
-           Tactical.VALID
+           test_valid
              (classicalLib.FAST_TAC
                 [clasetLib.Intro pred_setTheory.CARD_SUBSET]) goal
        in
@@ -7810,11 +7805,11 @@ val _ =
        let
          val rules = [clasetLib.SIntro safe_nested_rule]
          fun closes tactic =
-           case total (Tactical.VALID tactic) safe_nested_goal of
+           case total (test_valid tactic) safe_nested_goal of
                SOME ([], _) => true
              | _ => false
          val no_false_residue =
-           case total (Tactical.VALID (classicalLib.SAFE_TAC rules))
+           case total (test_valid (classicalLib.SAFE_TAC rules))
                   safe_nested_goal of
                NONE => true
              | SOME (residues, _) =>
@@ -7870,11 +7865,11 @@ val _ =
      fn () =>
        let
          fun closes tactic goal =
-           (case Timeout.apply (Time.fromSeconds 20)
-                   (total (Tactical.VALID tactic)) goal of
+           (case autoTestTimeout.apply (Time.fromSeconds 20)
+                   (total (test_valid tactic)) goal of
                 SOME ([], _) => true
               | _ => false)
-           handle Timeout.TIMEOUT _ => false
+           handle autoTestTimeout.TIMEOUT _ => false
        in
          List.all
            (fn tactic => List.all (closes tactic) growing_goals)
@@ -7903,11 +7898,11 @@ val naming_theorems =
 val naming_rules = map clasetLib.Intro naming_theorems
 
 fun closes_in_time tactic goal =
-  (case Timeout.apply (Time.fromSeconds 20)
-          (total (Tactical.VALID tactic)) goal of
+  (case autoTestTimeout.apply (Time.fromSeconds 20)
+          (total (test_valid tactic)) goal of
        SOME ([], _) => true
      | _ => false)
-  handle Timeout.TIMEOUT _ => false
+  handle autoTestTimeout.TIMEOUT _ => false
 
 fun naming_goal premises : Abbrev.goal =
   ([], boolSyntax.list_mk_imp
@@ -7949,14 +7944,14 @@ val _ =
          fun proves () =
            List.all
              (fn goal =>
-                (case total (Tactical.VALID (classicalLib.FAST_TAC [])) goal
+                (case total (test_valid (classicalLib.FAST_TAC [])) goal
                  of
                      SOME ([], _) => true
                    | _ => false))
              [([], ``(x : 'a) IN cf_former p q ==> p x``),
               ([], ``cf_former (p : 'a -> bool) q x ==> q x``)]
          fun split () =
-           case total (Tactical.VALID (classicalLib.SAFE_TAC []))
+           case total (test_valid (classicalLib.SAFE_TAC []))
                   ([], ``(x : 'a) IN cf_former r r``)
            of
                SOME (residue, _) => length residue
@@ -8002,7 +7997,7 @@ val _ =
                  ("cf_variable_head[set_former]", cf_variable_head)
            in
              (case total
-                     (Tactical.VALID (classicalLib.FAST_TAC []))
+                     (test_valid (classicalLib.FAST_TAC []))
                      ([], ``(x : 'a) IN cf_former p q ==> p x``)
               of
                   SOME ([], _) => true
@@ -8282,7 +8277,7 @@ val _ =
              val _ = Count.reset_thm_count ()
              val outcome =
                total
-                 (Tactical.VALID
+                 (test_valid
                     (NTactical.DETERM (classicalLib.CS_FAST_TAC cs)))
                  goal
              val count = #total (Count.thm_count ())

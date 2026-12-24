@@ -955,7 +955,7 @@ fun decls_for_derived_concl (Decls {derived, ...}) conclusion =
   Option.getOpt
     (Termtab.lookup (Portable.HOLSusp.force derived) conclusion, [])
 
-fun duplicate decl ds =
+fun duplicate (decl : decl) (ds : decl list) =
   List.exists (fn old => same_kind (#spec decl) (#spec old)) ds
 
 fun rule_description ({kind, safe, ...} : rulespec) =

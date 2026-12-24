@@ -235,7 +235,7 @@ fun statistics_text (summary : run_statistics) =
     Int.toString (!(#cumulative_choices_pruned summary))
   end
 
-fun stats proof summary search_time reconstruction_time =
+fun stats (proof : proof) summary search_time reconstruction_time =
   Feedback.HOL_MESG
     ("Blast stats: depth " ^ Int.toString (#depth proof) ^
      "; " ^ statistics_text summary ^

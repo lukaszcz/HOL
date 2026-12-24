@@ -394,8 +394,7 @@ fun rule_tac_with function_name make_children
         end
       else ([], premises0, asl)
     val child_data = make_children parent_asl premises eigenvariables
-    val child_goals = map #1 child_data
-    val rebuild_data = map #2 child_data
+    val (child_goals, rebuild_data) = ListPair.unzip child_data
 
     fun validation child_thms =
       if length child_thms <> length premises then
@@ -733,7 +732,9 @@ fun blast_hyp_orientation_for recorded equality =
           end
   end
 
-fun blast_hyp_subst_tac_at position recorded (asl, w) ctxt =
+fun blast_hyp_subst_tac_at position
+    (recorded : {changed : bool list, side : hyp_subst_side} option)
+    (asl, w) ctxt =
   let
     val equality = nth1 "BLAST_HYP_SUBST_TAC_AT" asl position
     val recorded_changed = Option.map #changed recorded
