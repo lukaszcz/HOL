@@ -4650,6 +4650,10 @@ val _ =
                  cs ss)) goals
        end)
 
+(* The bytecode interpreter takes over 2 seconds here. *)
+val own_source_budget_seconds =
+  if Systeml.ML_SYSNAME = "mosml" then 40 else 5
+
 val _ =
   check
     ("an iff-derived rule cannot normalize using its own source",
@@ -4670,7 +4674,8 @@ val _ =
               simpLib.rewrites [source])
        in
          Lib.total
-           (autoTestTimeout.apply (Time.fromSeconds 5)
+           (autoTestTimeout.apply
+              (Time.fromSeconds (Int.toLarge own_source_budget_seconds))
               (tactic_fails
                  (clasimpLib.CS_AUTO_TAC {blast = 2, depth = 1}
                     cs ss)))
