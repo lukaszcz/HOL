@@ -4718,7 +4718,7 @@ val _ =
          val goal = ([], ``(p:'a -> bool) a ==> q b``)
          val timer = Timer.startRealTimer ()
          val timed_out =
-           autoTestTimeout.apply (Time.fromSeconds 2)
+           autoTestTimeout.preempt (Time.fromSeconds 2)
              (fn () =>
                 (test_valid (tableauLib.BLAST_TAC [step]) goal; false))
              ()
@@ -5964,7 +5964,10 @@ val _ =
    not retried with it leading: each existential instance below splits
    [sp ?n /\ sp (?n + 1)], and retrying the split with [sp (?n + 1)]
    leading searched that hopeless subgoal again under every split nested
-   in it.  Isabelle's blast fails the goal at depth 16 in 0.6 s. *)
+   in it.  Isabelle's blast fails the goal at depth 16 in 0.6 s.  The
+   bytecode interpreter is some thirty times slower on this search. *)
+val undecided_split_budget_seconds =
+  if Systeml.ML_SYSNAME = "mosml" then 120 else 5
 val _ = Theory.new_constant ("split_sp", ``:num -> bool``)
 val _ = Theory.new_constant ("split_k", ``:bool``)
 
@@ -5973,7 +5976,8 @@ val _ =
     ("blast does not retry a goal's split with a follower that cannot \
      \decide",
      fn () =>
-       autoTestTimeout.apply (Time.fromSeconds 5)
+       autoTestTimeout.apply
+         (Time.fromSeconds (Int.toLarge undecided_split_budget_seconds))
          (fn () =>
             blast_fails (tableauLib.BLAST_DEPTH_TAC 16 [])
               ([], “((?n. split_sp n /\ split_sp (n + 1)) ==> split_k) ==>

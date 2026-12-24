@@ -6319,7 +6319,8 @@ fun support_preserved original derived =
    rules are converted group by group, so that one such simpset is alive
    at a time, and admitted in their order.  A rule whose conversion
    spends its view allowance keeps no view. *)
-fun transport_claset_rules budget invocation_policy ss rules cs =
+fun transport_claset_rules budget
+    (invocation_policy : Traverse.child_first_policy) ss rules cs =
   let
     val allowance = view_allowance (#charge invocation_policy)
     val policy =
