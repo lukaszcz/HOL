@@ -74,11 +74,11 @@ fun refuse (budget as Budget {refused, ...}) kind =
   end
 
 fun refused_since (Budget {refused, ...}) =
-  let val (before, _) = !refused
+  let val (earlier, _) = !refused
   in
     fn () =>
       let val (now, last) = !refused
-      in if now = before then NONE else last end
+      in if now = earlier then NONE else last end
   end
 
 fun available budget kind =
