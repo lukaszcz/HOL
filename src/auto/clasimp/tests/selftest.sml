@@ -8980,6 +8980,14 @@ val _ =
    from [?x].  In the sixth, [?y := ?x] is the only way, and [?x := ?w] then
    keeps [z] from [?w].  Either rule may be tried first.  Not corpus
    entries. *)
+fun opaque_rule definitions quotation =
+  Tactical.prove (Parse.Term quotation, Rewrite.REWRITE_TAC definitions)
+
+fun depth_searches_close goal rules =
+  List.all (fn tactic => closes_within 10 (tactic rules) goal)
+    [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+     clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
+
 fun keeps_choices_beside () =
   let
     val definitions =
@@ -8994,18 +9002,13 @@ fun keeps_choices_beside () =
          ("choice_e_def", ``choice_e (x:num) (y:num) = T``),
          ("choice_f_def", ``choice_f (x:num) (y:num) = T``),
          ("choice_c_def", ``choice_c (x:num) (y:num) = T``)]
-    fun rule quotation =
-      Tactical.prove (Parse.Term quotation, Rewrite.REWRITE_TAC definitions)
+    val rule = opaque_rule definitions
     val intro = clasetLib.Intro o rule
-    fun closes goal rules =
-      List.all (fn tactic => closes_within 10 (tactic rules) goal)
-        [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
-         clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
     fun closes_either_way (assumptions, conclusion) others (first, second) =
       let val goal = (map Parse.Term assumptions, Parse.Term conclusion)
       in
-        closes goal (first :: second :: others) andalso
-        closes goal (second :: first :: others)
+        depth_searches_close goal (first :: second :: others) andalso
+        depth_searches_close goal (second :: first :: others)
       end
   in
     closes_either_way ([`choice_i u`], `?y. choice_p y /\ choice_g`)
@@ -9038,6 +9041,42 @@ val _ =
   check
     ("closing a goal keeps the choices left for the goals beside it",
      in_new_theory "choicesBesideFixture" keeps_choices_beside)
+
+(* The first rule for [endless_g] leaves [endless_l ?m] and a goal that
+   assumes it and cannot be solved.  The search expands the latter, whose
+   conclusion has no unknown, and every step at it gives [?m] a value that
+   closes the former.  There is always another value, so the second rule for
+   [endless_g] must be tried before them.  Not a corpus entry. *)
+fun leaves_endless_choices () =
+  let
+    val definitions =
+      map new_definition
+        [("endless_g_def", ``endless_g = T``),
+         ("endless_h_def", ``endless_h = T``),
+         ("endless_k_def", ``endless_k = T``),
+         ("endless_o_def", ``endless_o = T``),
+         ("endless_l_def", ``endless_l (m:num) = T``),
+         ("endless_f_def", ``endless_f (m:num) (n:num) = m``)]
+    val rule = opaque_rule definitions
+    val zero = clasetLib.Dest (rule `endless_l 0 ==> endless_o`)
+    val pair =
+      clasetLib.Dest
+        (rule `!m n. endless_l (endless_f m n) ==> endless_l m /\ endless_l n`)
+    val others =
+      map (clasetLib.Intro o rule)
+        [`!m. endless_l m ==> (endless_l m ==> endless_k) ==> endless_g`,
+         `endless_h ==> endless_h ==> endless_h ==> endless_g`,
+         `endless_h`, `endless_l 0`,
+         `!m n. endless_l m ==> endless_l n ==> endless_l (endless_f m n)`]
+  in
+    List.all (depth_searches_close ([], ``endless_g``))
+      [zero :: pair :: others, pair :: zero :: others]
+  end
+
+val _ =
+  check
+    ("endless choices at a goal that cannot be solved are left for last",
+     in_new_theory "endlessChoicesFixture" leaves_endless_choices)
 
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the

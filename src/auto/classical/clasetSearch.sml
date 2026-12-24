@@ -13,7 +13,8 @@
   DEPTH_SOLVE additionally implements dynamic, lossless commitment.  When
   the goal a choice point expanded disappears, the remaining alternatives
   of that choice point are discarded exactly when nothing bound since its
-  source bears on a remaining goal ([bears_on_open]).  This is the
+  source bears on a remaining goal ([bears_on_open]); some of those kept
+  are tried only when all else has failed ([settle_choices]).  This is the
   persistent-store counterpart of blast's trail-based clashVar/prune test.
   Frontier searches do not make per-goal commitments, so BEST_FIRST and
   ASTAR deliberately do not prune.
@@ -175,7 +176,6 @@ fun dependency_closure store goals =
     (terms, follow_types types (HOLset.empty Type.compare))
   end
 
-
 (* [source] is the node the states expand, with the path of the goal they
    expand it at.  [rebound] tells a child of a checked search that bound the
    unknown side of the equation its source expanded to something other than
@@ -195,7 +195,7 @@ fun compare_active_path [] _ = EQUAL
 
 (* Nothing is left in the child of the goal at the path: an instance of a
    goal keeps its path, and the goals it is split into extend it. *)
-fun active_completed active child =
+fun goal_completed active child =
   let
     (* Goal paths start ordered and replacing a goal splices its children in
        path order.  Earlier goals may still be present: a checked search
@@ -225,6 +225,15 @@ fun goals_left source child =
       (clasetGoal.goal_paths child)
   end
 
+fun within closure select meta =
+  HOLset.member (select (Portable.HOLSusp.force closure), meta)
+
+(* Whether an unknown of the closure was bound since the source. *)
+fun binds_since closure source child =
+  clasetMeta.exists_new_binding
+    {term = within closure #1, ty = within closure #2}
+    (clasetGoal.store source) (clasetGoal.store child)
+
 (* Whether a binding made since the source bears on a goal still open: it
    binds an unknown the goal stood on at the source, or denies it a
    parameter.  Those unknowns are enough.  A step changes the goals it is
@@ -240,34 +249,42 @@ fun bears_on_open source child =
     val stood_on =
       Portable.HOLSusp.delay
         (fn () => dependency_closure old (goals_left source child))
-    fun within select meta =
-      HOLset.member (select (Portable.HOLSusp.force stood_on), meta)
   in
-    clasetMeta.exists_new_binding {term = within #1, ty = within #2}
-      old new orelse
-    clasetMeta.denies_since (within #1) old new
+    binds_since stood_on source child orelse
+    clasetMeta.denies_since (within stood_on #1) old new
   end
 
-(* The choices of the goal that was closed, and of the goals beneath it on
-   the stack that are closed with it, are discarded, unless a binding made
-   since bears on a goal still open: another choice may then leave that
-   goal a value it can use. *)
-fun discard_subtree child source frame rest =
+(* What becomes of the choices beneath the child on the stack.  Those of a
+   goal that was closed are discarded, unless a binding made since bears on
+   a goal still open: another choice may then leave that goal a value it
+   can use.  The others wait for last when their source's first goal is
+   closed and no goal still open shows an unknown bound since.  They are
+   other steps at a goal still open, or other values for an unknown it no
+   longer shows.  Either may be needed, but where the goal cannot be solved
+   the values may never end: [?m] grows for ever in [p ?m] beside
+   [p ?m ==> q], with [q] false, while another rule proves the goal both
+   came from. *)
+fun settle_choices child frames =
   let
-    fun discard count [] = (count, [])
-      | discard count ((frame : frame) :: rest) =
+    val shown =
+      Portable.HOLSusp.delay
+        (fn () =>
+          dependency_closure (clasetGoal.store child) (clasetGoal.goals child))
+    fun settle discarded last ((frame : frame) :: rest) =
           (case #source frame of
-               NONE => (count, frame :: rest)
+               NONE => (discarded, List.rev last, frame :: rest)
              | SOME (source, active) =>
-                 if not (active_completed active child) then
-                   (count, frame :: rest)
-                 else
-                   if bears_on_open source child then
-                     (count, frame :: rest)
-                   else discard (count + 1) rest)
+                 if goal_completed active child andalso
+                    not (bears_on_open source child)
+                 then settle (discarded + 1) last rest
+                 else if goal_completed (hd (clasetGoal.goal_paths source))
+                           child andalso
+                         not (binds_since shown source child)
+                 then settle discarded (frame :: last) rest
+                 else (discarded, List.rev last, frame :: rest))
+      | settle discarded last [] = (discarded, List.rev last, [])
   in
-    if bears_on_open source child then (0, frame :: rest)
-    else discard 1 rest
+    settle 0 [] frames
   end
 
 (* A state identical to one of its own ancestors adds nothing: [expand] is a
@@ -360,26 +377,33 @@ fun depth_search level {checked, select, expand} initial =
        round's newest first.  Of the current task, [spent] is the work
        done, [grown] holds the states put back for growing, oldest first,
        and the oldest is taken up once [since] expansions reach
-       [allowance]. *)
+       [allowance].  [last] holds the choices left for last, a stack for
+       each time some were, oldest first. *)
     type rounds =
       {bound : int, spent : int, queue : frame list, next : frame list,
-       grown : frame list, allowance : int, since : int}
+       grown : frame list, allowance : int, since : int,
+       last : frame list list}
     fun task bound queue next : rounds =
       {bound = bound, spent = 0, queue = queue, next = next, grown = [],
-       allowance = first_allowance, since = 0}
-    fun with_grown ({bound, spent, queue, next, ...} : rounds) grown
+       allowance = first_allowance, since = 0, last = []}
+    fun with_grown ({bound, spent, queue, next, last, ...} : rounds) grown
           allowance since =
       {bound = bound, spent = spent, queue = queue, next = next,
-       grown = grown, allowance = allowance, since = since}
-    fun expanded work ({bound, spent, queue, next, grown, allowance, since}
-                       : rounds) =
+       grown = grown, allowance = allowance, since = since, last = last}
+    fun with_last ({bound, spent, queue, next, grown, allowance, since, ...}
+                   : rounds) last =
+      {bound = bound, spent = spent, queue = queue, next = next,
+       grown = grown, allowance = allowance, since = since, last = last}
+    fun expanded work ({bound, spent, queue, next, grown, allowance, since,
+                        last} : rounds) =
       {bound = bound, spent = spent + work, queue = queue, next = next,
-       grown = grown, allowance = allowance, since = since + 1}
+       grown = grown, allowance = allowance, since = since + 1, last = last}
     fun put_back_grown (rounds : rounds) frame =
       with_grown rounds (#grown rounds @ [frame]) (#allowance rounds)
         (#since rounds)
-    fun set_aside ({bound, queue, next, grown, ...} : rounds) frames =
-      task bound queue (List.revAppend (frames @ grown, next))
+    fun set_aside ({bound, queue, next, grown, last, ...} : rounds) frames =
+      task bound queue
+        (List.revAppend (frames @ grown @ List.concat last, next))
 
     (* Past the first bound the depth-first search and the fair one take
        turns: [fair] says which runs, [left] is the work left of its turn,
@@ -403,6 +427,8 @@ fun depth_search level {checked, select, expand} initial =
           [] =
           depth used turn (with_grown rounds grown (#allowance rounds) 0)
             [oldest]
+      | depth used turn (rounds as {last = oldest :: last, ...} : rounds) [] =
+          depth used turn (with_last rounds last) oldest
       | depth used turn rounds [] = start used turn rounds
       | depth used turn (rounds as {grown = oldest :: grown, allowance,
                                     since, ...} : rounds) stack =
@@ -432,27 +458,24 @@ fun depth_search level {checked, select, expand} initial =
                         {source = #source frame, states = siblings,
                          ancestors = #ancestors frame,
                          rebound = #rebound frame, resumed = #resumed frame}
-                      fun prune (source, active) =
-                        if active_completed active current then
-                          let
-                            val (discarded, kept) =
-                              discard_subtree current source next_frame rest
-                            val _ =
-                              if discarded = 0 then ()
-                              else
-                                traceUtil.trace level 2
-                                  (fn () =>
-                                    "dynamic pruning discarded " ^
-                                    Int.toString discarded ^
-                                    " choice points")
-                          in
-                            kept
-                          end
-                        else next_frame :: rest
-                      val rest1 =
-                        case #source frame of
-                            NONE => next_frame :: rest
-                          | SOME source => prune source
+                      val (discarded, last, rest1) =
+                        settle_choices current (next_frame :: rest)
+                      val _ =
+                        if discarded = 0 then ()
+                        else
+                          traceUtil.trace level 2
+                            (fn () =>
+                              "dynamic pruning discarded " ^
+                              Int.toString discarded ^ " choice points")
+                      val rounds =
+                        if List.null last then rounds
+                        else
+                          (traceUtil.trace level 2
+                             (fn () =>
+                               "dynamic pruning left " ^
+                               Int.toString (length last) ^
+                               " choice points for last");
+                           with_last rounds (#last rounds @ [last]))
                       (* A state taken up again passed these checks when it
                          was put back. *)
                       val fresh = not (#resumed frame)
