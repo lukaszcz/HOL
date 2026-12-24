@@ -78,19 +78,25 @@ fun norm_term store tm =
 
 val term_size = HolKernel.term_size
 
-(* A goal's size is that of the subgoal Isabelle's proof state holds for
-   it, as best-first search weighs it (size_of_thm): each parameter is a
-   binder [!!x], a constant and an abstraction, so two.  Counted only
-   through its formulas, a goal that takes on a parameter at every step
-   -- an unknown applied to the parameters, met by allI -- stays the same
-   size, and best-first search follows it for ever. *)
+(* A state's size is that of the proof state Isabelle holds for it, as
+   best-first search weighs it (size_of_thm): a parameter is a binder
+   [!!x], a constant and an abstraction, so two.  Counted only through
+   its formulas, a goal that takes on a parameter at every step -- an
+   unknown applied to the parameters, met by allI -- stays the same size,
+   and best-first search follows it for ever.  Isabelle repeats the
+   binders in every subgoal; here a state counts each parameter once,
+   however many goals share it.  Only the order of the search differs: a
+   rule that splits a goal takes on no parameter, and charging it for
+   those the goal has already puts the split after every other step on a
+   goal with many of them. *)
 val parameter_size = 2
 
 fun goals_size store renders goals =
   let
     val total = ref 0
-    val parameters = ref 0
-    fun size_params params = parameters := !parameters + length params
+    val parameters = ref Term.empty_tmset
+    fun size_params params =
+      parameters := HOLset.addList (!parameters, params)
     fun size_term tm =
       let
         val normalized = norm_term store tm
@@ -139,7 +145,8 @@ fun goals_size store renders goals =
     val one = if Inttab.is_empty renders then measure else reuse
     val (_, changed) = List.foldl one (1, Inttab.empty) goals
   in
-    {total = !total, parameters = !parameters, changed = changed}
+    {total = !total, parameters = HOLset.numItems (!parameters),
+     changed = changed}
   end
 
 val empty_mark = {terms = [], types = []}

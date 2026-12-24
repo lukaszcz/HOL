@@ -8428,3 +8428,16 @@ val _ =
            [classicalLib.FAST_TAC, classicalLib.BEST_TAC]
        end
        handle HOL_ERR _ => false)
+
+(* A split leaves both subgoals the parameters of the goal it divides.
+   Best-first search weighs a state's parameters, and one that weighed
+   them once for each subgoal took half a minute here: every split cost
+   as much as six new parameters, so the search tried all else first. *)
+val _ =
+  test
+    ("BEST_TAC splits a goal with many parameters",
+     fn () =>
+       closes_in_time (classicalLib.BEST_TAC [])
+         ([], ``(!a b c d e f. par_P a b c d e f ==> par_Q f e d c b a) ==>
+                (!a b c d e f. par_P a b c d e f) ==>
+                !a b c d e f. ?x y z. par_Q a b c x y z``))
