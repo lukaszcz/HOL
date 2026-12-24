@@ -6992,7 +6992,7 @@ local
     let
       (* E1(b): the general String/regex procedure has a loud boundary. *)
       val thm = rewrite_profile "strings/regex" "rewrite(12)(string)"
-        SmtStringProve.string_rewrite_prove t
+        SmtStringProve.string_rewrite_evaluation_prove t
     in
       (state_cache_thm state thm, thm)
     end
@@ -8960,7 +8960,7 @@ local
         string_th_lemma_wrapper "seq" SmtStringProve.check_seq_type
           metadata (fn observe => fn target => fn _ =>
             SOME (observe
-              (fn () => SmtStringProve.string_prove
+              (fn () => SmtStringProve.string_evaluation_prove
                  SmtArithProve.prove target) ()))
           args
       fun direct_head_tail theorem =

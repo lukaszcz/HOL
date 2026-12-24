@@ -1502,6 +1502,14 @@ struct
     string_rewrite_prove_with (with_string_budget "rewrite")
       (rewrite_symbolic symbolic_string_prove) t
 
+  (* [string_rewrite_prove] without its symbolic search, for a caller that
+     hands what remains to the general step prover, which searches. *)
+  fun no_search _ =
+    raise ERR "string_rewrite" "no rewrite closed the conclusion"
+
+  fun string_rewrite_evaluation_prove t =
+    string_rewrite_prove_with (with_string_budget "rewrite") no_search t
+
   (* Keep the old rewrite and contextual order at the caller. The shared
      normal form is used only after this String rewrite exhausted its own
      admission, and its unsuccessful retry keeps the original diagnostic. *)
@@ -1612,17 +1620,18 @@ struct
   fun string_prove arith_prove =
     on_canonical_target (string_prove_canonical arith_prove)
 
+  (* [string_prove] without its searches. *)
+  fun string_evaluation_prove arith_prove =
+    on_canonical_target (fn u =>
+      (check_seq_type u; evaluate_string arith_prove u))
+
   (* The methods for a general proof step, the bounded searches apart so
      that the caller runs them once, after every cheaper method. *)
-  fun no_search _ =
-    raise ERR "string_step" "no rewrite closed the conclusion"
-
   val string_step_rewrite_rung = rewrite_rung_with (no_search, no_search)
 
   fun string_step_evaluation_rung arith_prove t =
     SmtResource.budget_rung (fn () =>
-      on_canonical_target (fn u =>
-        (check_seq_type u; evaluate_string arith_prove u)) t)
+      string_evaluation_prove arith_prove t)
 
   fun string_step_search t =
     SmtResource.steering_rung_keep_error (fn () =>
