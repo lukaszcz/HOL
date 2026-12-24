@@ -56,17 +56,6 @@ struct
         unsupported_producers
     | _ => false
 
-  val supported_producers =
-    ["smtfp_bits", "smtfp_abs", "smtfp_neg", "smtfp_pzero",
-     "smtfp_nzero", "smtfp_pinf", "smtfp_ninf", "smtfp_nan",
-     "smtfp_add", "smtfp_sub"]
-
-  fun supported_producer term =
-    let val (head, _) = boolSyntax.strip_comb term
-    in Term.is_const head andalso
-      Option.isSome (registered_name supported_producers term)
-    end
-
   (* An injected native value is an opaque input, just like a variable
      or a Skolem term. Its fields come from the usual representation law. *)
   fun opaque_head term =
@@ -172,52 +161,6 @@ struct
       val premise_theorem = simpLib.SIMP_PROVE (bossLib.srw_ss ())
         [wordsTheory.word_T_not_zero] premise
     in Thm.MP instantiated premise_theorem end
-
-  fun constant_representation admission schema term =
-    let
-      val pattern = boolSyntax.lhs (Thm.concl schema)
-      val specialized = Drule.INST_TY_TERM
-        (Term.match_term pattern term) schema
-      val _ = admit_schema admission specialized
-    in Thm.TRANS (Thm.REFL term) specialized end
-
-  val constant_laws =
-    [("smtfp_pzero",
-      prepare_constant_schema smtfloatTheory.smtfp_pzero_bits false),
-     ("smtfp_nzero",
-      prepare_constant_schema smtfloatTheory.smtfp_nzero_bits false),
-     ("smtfp_pinf",
-      prepare_constant_schema smtfloatTheory.smtfp_pinf_bits false),
-     ("smtfp_ninf",
-      prepare_constant_schema smtfloatTheory.smtfp_ninf_bits false),
-     ("smtfp_nan",
-      prepare_constant_schema smtfloatTheory.smtfp_nan_bits true)]
-
-  fun constant_law name =
-    Option.map Lib.snd
-      (List.find (fn (saved, _) => name = saved) constant_laws)
-
-  fun preflight admission term =
-    let
-      val unsupported = ref false
-      fun inspect node =
-        (if Term.is_abs node then
-           #admit_abstraction admission "fp-graph-stage1" node
-         else ignore (#intern admission (Term.type_of node));
-         if is_fp_type (Term.type_of node) andalso
-            not (opaque_head node orelse supported_producer node) then
-           unsupported := true
-         else ())
-      val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
-        SmtResource.max_bv_replay_term_nodes term
-      (* A scan truncated at the DAG cap means more tree nodes than the
-         goal budget, so this check fails it: never read as "absent". *)
-      val _ = SmtResource.check_nodes "fp-graph-stage1"
-        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes term
-      val _ = if !unsupported then
-          raise Declined "unsupported floating-point producer"
-        else ()
-    in () end
 
   fun full_named thy name arity term =
     let val (head, arguments) = boolSyntax.strip_comb term
@@ -651,6 +594,146 @@ struct
           in theorem end
     end
 
+  val helper_definitions =
+    [smtfloatTheory.smtfp_nan_pattern_def,
+     smtfloatTheory.smtfp_mag_lt_def,
+     smtfloatTheory.smtfp_word_equal_def,
+     smtfloatTheory.smtfp_word_fp_eq_def,
+     smtfloatTheory.smtfp_word_lt_def,
+     smtfloatTheory.smtfp_word_le_def,
+     smtfloatTheory.smtfp_word_gt_def,
+     smtfloatTheory.smtfp_word_ge_def]
+
+  fun close_schema theorem = Conv.CONV_RULE
+    (Conv.RAND_CONV
+      (simpLib.SIMP_CONV simpLib.empty_ss helper_definitions)) theorem
+    handle Conv.UNCHANGED => theorem
+
+  fun arithmetic_representation subtract
+      {recurse, admission = _, word_admission, schema_cache} term =
+    let
+      val (head, arguments) = boolSyntax.strip_comb term
+      val (mode, left, right) = case arguments of
+        [mode, left, right] => (mode, left, right)
+      | _ => raise Declined "malformed floating-point add/sub"
+      val left_descriptor = recurse left
+      val right_descriptor = recurse right
+      val inverse = Thm.SYM smtfloatTheory.smtfp_unpack_pack_rounding
+      val mode_theorem = Drule.INST_TY_TERM
+        (Term.match_term (boolSyntax.lhs (Thm.concl inverse)) mode) inverse
+      val congruence = rebuild head
+        [mode_theorem, #representation left_descriptor,
+         #representation right_descriptor]
+      val actual = boolSyntax.rhs (Thm.concl congruence)
+      val (left_bits, _) = placeholder left_descriptor
+      val (right_bits, _) = placeholder right_descriptor
+      val schema = arithmetic_schema word_admission schema_cache
+        subtract head left_bits right_bits
+      val instantiated = Drule.INST_TY_TERM
+        (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema
+    in Thm.TRANS congruence instantiated end
+
+  (* The theorem that rewrites [head] applied to [arguments] by [law], after
+     each floating-point argument is replaced by its representation.
+     [instantiate] applies the law to the field placeholders. *)
+  fun law_at_fields recurse instantiate head arguments =
+    let
+      fun convert argument = if is_fp_type (Term.type_of argument) then
+          let
+            val descriptor = recurse argument
+            val (bits, substitution) = placeholder descriptor
+          in (#representation descriptor, bits, substitution) end
+        else (Thm.REFL argument, argument, [])
+      val converted = List.map convert arguments
+      val equality = List.foldl
+        (fn ((argument_equality, _, _), theorem) =>
+          Thm.MK_COMB (theorem, argument_equality))
+        (Thm.REFL head) converted
+      val actual = boolSyntax.rhs (Thm.concl equality)
+      val schematic = List.foldl
+        (fn ((_, argument, _), function) =>
+          Term.mk_comb (function, argument)) head converted
+      val substitution = List.concat
+        (List.map (fn (_, _, substitution) => substitution) converted)
+    in
+      Thm.TRANS equality (instantiate schematic actual substitution)
+    end
+
+  (* Producers.  [represent] gets the context and the term, and returns a
+     theorem that equates the term with smtfp_bits of three words. *)
+
+  (* [theorem] states the fields of the operation at operands given by
+     their fields. *)
+  fun field_law theorem =
+    let val law = close_schema theorem
+    in fn {recurse, admission, word_admission = _, schema_cache = _} =>
+      fn term =>
+        let val (head, arguments) = boolSyntax.strip_comb term
+        in law_at_fields recurse (instantiate_law admission law) head
+          arguments end
+    end
+
+  fun constant law nan =
+    let val schema = prepare_constant_schema law nan
+    in fn {recurse = _, admission, word_admission = _, schema_cache = _} =>
+      fn term =>
+        let
+          val pattern = boolSyntax.lhs (Thm.concl schema)
+          val specialized = Drule.INST_TY_TERM
+            (Term.match_term pattern term) schema
+          val _ = admit_schema admission specialized
+        in Thm.TRANS (Thm.REFL term) specialized end
+    end
+
+  val producers =
+    [{name = "smtfp_bits", represent = fn _ => Thm.REFL},
+     {name = "smtfp_abs",
+      represent = field_law smtfloatTheory.smtfp_abs_bits},
+     {name = "smtfp_neg",
+      represent = field_law smtfloatTheory.smtfp_neg_bits},
+     {name = "smtfp_add", represent = arithmetic_representation false},
+     {name = "smtfp_sub", represent = arithmetic_representation true},
+     {name = "smtfp_pzero",
+      represent = constant smtfloatTheory.smtfp_pzero_bits false},
+     {name = "smtfp_nzero",
+      represent = constant smtfloatTheory.smtfp_nzero_bits false},
+     {name = "smtfp_pinf",
+      represent = constant smtfloatTheory.smtfp_pinf_bits false},
+     {name = "smtfp_ninf",
+      represent = constant smtfloatTheory.smtfp_ninf_bits false},
+     {name = "smtfp_nan",
+      represent = constant smtfloatTheory.smtfp_nan_bits true}]
+
+  val supported_producers = List.map #name producers
+
+  fun supported_producer term =
+    let val (head, _) = boolSyntax.strip_comb term
+    in Term.is_const head andalso
+      Option.isSome (registered_name supported_producers term)
+    end
+
+  fun preflight admission term =
+    let
+      val unsupported = ref false
+      fun inspect node =
+        (if Term.is_abs node then
+           #admit_abstraction admission "fp-graph-stage1" node
+         else ignore (#intern admission (Term.type_of node));
+         if is_fp_type (Term.type_of node) andalso
+            not (opaque_head node orelse supported_producer node) then
+           unsupported := true
+         else ())
+      val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
+        SmtResource.max_bv_replay_term_nodes term
+      (* A scan truncated at the DAG cap means more tree nodes than the
+         goal budget, so this check fails it: never read as "absent". *)
+      val _ = SmtResource.check_nodes "fp-graph-stage1"
+        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes term
+      val _ = if !unsupported then
+          raise Declined "unsupported floating-point producer"
+        else ()
+    in () end
+
   fun represent_internal admission word_admission schema_cache memo term =
     case List.find (fn (saved, _) => Portable.pointer_eq (term, saved))
         (!memo) of
@@ -670,54 +753,17 @@ struct
           else List.app (fn dimension => #intern admission
             (wordsSyntax.mk_word_type dimension))
             (#Args (Type.dest_thy_typeid (Term.type_of term)))
+        val context =
+          {recurse = represent_internal admission word_admission
+             schema_cache memo,
+           admission = admission, word_admission = word_admission,
+           schema_cache = schema_cache}
         val equality =
           case head_name term of
-            SOME ("smtfloat", "smtfp_bits") => Thm.REFL term
-          | SOME ("smtfloat", "smtfp_abs") =>
-              let
-                val argument = case boolSyntax.strip_comb term of
-                    (_, [argument]) => argument
-                  | _ => raise Declined "malformed smtfp_abs"
-                val child = represent_internal admission word_admission
-                  schema_cache memo argument
-                val (head, _) = boolSyntax.strip_comb term
-                val congruence = Thm.MK_COMB
-                  (Thm.REFL head, #representation child)
-                val actual = boolSyntax.rhs (Thm.concl congruence)
-                val (bits, substitution) = placeholder child
-                val schematic = Term.mk_comb (head, bits)
-              in
-                Thm.TRANS congruence
-                  (instantiate_law admission smtfloatTheory.smtfp_abs_bits
-                    schematic actual substitution)
-              end
-          | SOME ("smtfloat", "smtfp_neg") =>
-              let
-                val argument = case boolSyntax.strip_comb term of
-                    (_, [argument]) => argument
-                  | _ => raise Declined "malformed smtfp_neg"
-                val child = represent_internal admission word_admission
-                  schema_cache memo argument
-                val (head, _) = boolSyntax.strip_comb term
-                val congruence = Thm.MK_COMB
-                  (Thm.REFL head, #representation child)
-                val actual = boolSyntax.rhs (Thm.concl congruence)
-                val (bits, substitution) = placeholder child
-                val schematic = Term.mk_comb (head, bits)
-              in
-                Thm.TRANS congruence
-                  (instantiate_law admission smtfloatTheory.smtfp_neg_bits
-                    schematic actual substitution)
-              end
-          | SOME ("smtfloat", "smtfp_add") =>
-              arithmetic_representation admission word_admission
-                schema_cache memo false term
-          | SOME ("smtfloat", "smtfp_sub") =>
-              arithmetic_representation admission word_admission
-                schema_cache memo true term
-          | SOME ("smtfloat", name) =>
-              (case constant_law name of
-                 SOME schema => constant_representation admission schema term
+            SOME ("smtfloat", name) =>
+              (case List.find (fn producer => #name producer = name)
+                   producers of
+                 SOME producer => #represent producer context term
                | NONE => expose_leaf term)
           | _ => expose_leaf term
         val equality = Thm.TRANS (Thm.REFL term) equality
@@ -730,32 +776,6 @@ struct
       in descriptor
       end
 
-  and arithmetic_representation admission word_admission schema_cache memo
-      subtract term =
-    let
-      val (head, arguments) = boolSyntax.strip_comb term
-      val (mode, left, right) = case arguments of
-        [mode, left, right] => (mode, left, right)
-      | _ => raise Declined "malformed floating-point add/sub"
-      val left_descriptor = represent_internal admission word_admission
-        schema_cache memo left
-      val right_descriptor = represent_internal admission word_admission
-        schema_cache memo right
-      val inverse = Thm.SYM smtfloatTheory.smtfp_unpack_pack_rounding
-      val mode_theorem = Drule.INST_TY_TERM
-        (Term.match_term (boolSyntax.lhs (Thm.concl inverse)) mode) inverse
-      val congruence = rebuild head
-        [mode_theorem, #representation left_descriptor,
-         #representation right_descriptor]
-      val actual = boolSyntax.rhs (Thm.concl congruence)
-      val (left_bits, _) = placeholder left_descriptor
-      val (right_bits, _) = placeholder right_descriptor
-      val schema = arithmetic_schema word_admission schema_cache
-        subtract head left_bits right_bits
-      val instantiated = Drule.INST_TY_TERM
-        (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema
-    in Thm.TRANS congruence instantiated end
-
   fun represent term =
     SmtResource.with_bitblast_step_time "fp-graph-stage1"
       (fn term =>
@@ -767,21 +787,6 @@ struct
           val memo = ref []
         in represent_internal admission word_admission schema_cache memo term end)
       term
-
-  val helper_definitions =
-    [smtfloatTheory.smtfp_nan_pattern_def,
-     smtfloatTheory.smtfp_mag_lt_def,
-     smtfloatTheory.smtfp_word_equal_def,
-     smtfloatTheory.smtfp_word_fp_eq_def,
-     smtfloatTheory.smtfp_word_lt_def,
-     smtfloatTheory.smtfp_word_le_def,
-     smtfloatTheory.smtfp_word_gt_def,
-     smtfloatTheory.smtfp_word_ge_def]
-
-  fun close_schema theorem = Conv.CONV_RULE
-    (Conv.RAND_CONV
-      (simpLib.SIMP_CONV simpLib.empty_ss helper_definitions)) theorem
-    handle Conv.UNCHANGED => theorem
 
   val atom_laws = List.map (fn (name, theorem) =>
     (name, close_schema theorem))
@@ -998,30 +1003,14 @@ struct
       else
     let
       val (head, arguments, law) = classify_atom term
-      fun convert argument = if is_fp_type (Term.type_of argument) then
-          let
-            val descriptor = SmtResource.with_bitblast_step_time
-              "fp-graph-stage1-argument"
-              (represent_internal admission word_admission schema_cache memo)
-              argument
-            val (bits, substitution) = placeholder descriptor
-          in (#representation descriptor, bits, substitution) end
-        else (Thm.REFL argument, argument, [])
-      val converted = List.map convert arguments
-      val equality = List.foldl
-        (fn ((argument_equality, _, _), theorem) =>
-          Thm.MK_COMB (theorem, argument_equality))
-        (Thm.REFL head) converted
-      val actual = boolSyntax.rhs (Thm.concl equality)
-      val schematic = List.foldl
-        (fn ((_, argument, _), function) =>
-          Term.mk_comb (function, argument)) head converted
-      val substitution = List.concat
-        (List.map (fn (_, _, substitution) => substitution) converted)
-      val result = Thm.TRANS equality
-        (SmtResource.with_bitblast_step_time "fp-graph-stage1-law"
+      val argument = SmtResource.with_bitblast_step_time
+        "fp-graph-stage1-argument"
+        (represent_internal admission word_admission schema_cache memo)
+      fun instantiate schematic actual substitution =
+        SmtResource.with_bitblast_step_time "fp-graph-stage1-law"
           (fn () => instantiate_law admission law schematic actual
-            substitution) ())
+            substitution) ()
+      val result = law_at_fields argument instantiate head arguments
     in Thm.TRANS (Thm.REFL term) result end
     end
 
