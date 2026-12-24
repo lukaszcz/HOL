@@ -6428,6 +6428,18 @@ fun terminates_within seconds tactic goal =
    true)
   handle autoTestTimeout.TIMEOUT _ => false
 
+fun closes_within seconds tactic goal =
+  autoTestTimeout.apply (Time.fromSeconds seconds)
+    (fn () => null (#1 (test_valid tactic goal)) handle HOL_ERR _ => false) ()
+  handle autoTestTimeout.TIMEOUT _ => false
+
+fun in_new_theory name run () =
+  let val saved = Context.snapshot ()
+  in
+    Portable.finally (fn () => Context.restore saved)
+      (fn () => (Theory.new_theory name; run ())) ()
+  end
+
 (* A case analysis on a walk leaves an equation that reproduces its own
    left-hand side among the assumptions.  Read as the invocation's own
    simpset reads it the pass stands it down, the canonicalisation
@@ -8924,12 +8936,6 @@ fun closes_in_every_premise_order () =
                    closing_order_qq x``,
              Rewrite.REWRITE_TAC [ff_def])
         val rules = [clasetLib.Intro rule]
-        fun closes tactic goal =
-          (autoTestTimeout.apply (Time.fromSeconds 20)
-             (fn () => null (#1 (test_valid tactic goal)))
-             ()
-           handle HOL_ERR _ => false)
-          handle autoTestTimeout.TIMEOUT _ => false
         fun orders [] = [[]]
           | orders values =
               List.concat
@@ -8952,7 +8958,7 @@ fun closes_in_every_premise_order () =
         val goals = map chain members @ map choice members
       in
         List.all
-          (fn tactic => List.all (closes tactic) goals)
+          (fn tactic => List.all (closes_within 20 tactic) goals)
           [classicalLib.FAST_TAC rules, clasimpLib.FASTFORCE_TAC rules]
       end
   in
@@ -8963,6 +8969,49 @@ val _ =
   check
     ("FAST_TAC and FASTFORCE_TAC close in every order of the premises",
      closes_in_every_premise_order)
+
+(* The search expands [choice_g] first, as the other goal stands on an
+   unknown.  In the first goal the search then closes [choice_p ?y], which
+   must not discard the other rule for [choice_g].  In the second, the rule
+   for [choice_g] binds [?x], to a value [choice_q ?x] has only with the
+   other rule.  Either rule may be tried first.  Not corpus entries. *)
+fun keeps_choices_beside () =
+  let
+    val definitions =
+      map new_definition
+        [("choice_g_def", ``choice_g = T``),
+         ("choice_p_def", ``choice_p (x:num) = T``),
+         ("choice_h_def", ``choice_h (x:num) = T``),
+         ("choice_i_def", ``choice_i (x:num) = T``),
+         ("choice_q_def", ``choice_q (x:num) = T``)]
+    fun intro quotation =
+      clasetLib.Intro
+        (Tactical.prove
+           (Parse.Term quotation, Rewrite.REWRITE_TAC definitions))
+    fun closes goal rules =
+      List.all (fn tactic => closes_within 10 (tactic rules) goal)
+        [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+         clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
+    fun closes_either_way (assumption, conclusion) others (first, second) =
+      let val goal = ([Parse.Term assumption], Parse.Term conclusion)
+      in
+        closes goal (first :: second :: others) andalso
+        closes goal (second :: first :: others)
+      end
+  in
+    closes_either_way (`choice_i u`, `?y. choice_p y /\ choice_g`)
+      [intro `!y. choice_p y`]
+      (intro `!z. choice_h z ==> choice_g`,
+       intro `!z. choice_i z ==> choice_g`) andalso
+    closes_either_way
+      (`choice_q 1`, `?x. choice_q x /\ (choice_h x ==> choice_g)`) []
+      (intro `choice_h 0 ==> choice_g`, intro `choice_h 1 ==> choice_g`)
+  end
+
+val _ =
+  check
+    ("closing a goal keeps the choices left for the goals beside it",
+     in_new_theory "choicesBesideFixture" keeps_choices_beside)
 
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the

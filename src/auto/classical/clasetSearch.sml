@@ -11,13 +11,12 @@
   first successful bound.
 
   DEPTH_SOLVE additionally implements dynamic, lossless commitment.  When
-  the first open goal of a choice point's source disappears, the
-  remaining alternatives of that choice point are discarded exactly when
-  no metavariable bound since the source occurs in a remaining goal or in
-  a binding reachable from one.  This is the persistent-store counterpart
-  of blast's trail-based clashVar/prune test.  Frontier searches do not
-  make per-goal commitments, so BEST_FIRST and ASTAR deliberately do not
-  prune.
+  the goal a choice point expanded disappears, the remaining alternatives
+  of that choice point are discarded exactly when no metavariable bound
+  since its source occurs in a remaining goal or in a binding reachable
+  from one.  This is the persistent-store counterpart of blast's
+  trail-based clashVar/prune test.  Frontier searches do not make per-goal
+  commitments, so BEST_FIRST and ASTAR deliberately do not prune.
 
   This dynamic test stands in for the static DETERM test of Isabelle's
   safe_depth_tac (src/Provers/classical.ML), which commits for any goal
@@ -189,13 +188,14 @@ fun binding_clashes visible source child =
       (clasetGoal.store source) (clasetGoal.store child)
   end
 
-(* [rebound] tells a child of a checked search that bound the unknown side
-   of the equation its source expanded to something other than the other
-   side; [resumed] marks a state a checked search put back and now takes
-   up. *)
+(* [source] is the node the states expand, with the path of the goal they
+   expand it at.  [rebound] tells a child of a checked search that bound the
+   unknown side of the equation its source expanded to something other than
+   the other side; [resumed] marks a state a checked search put back and now
+   takes up. *)
 type frame =
-  {source : node option, states : node seq.seq, ancestors : node_set,
-   rebound : node -> bool, resumed : bool}
+  {source : (node * int list) option, states : node seq.seq,
+   ancestors : node_set, rebound : node -> bool, resumed : bool}
 
 (* Compare as paths, treating the active subtree as one interval. *)
 fun compare_active_path [] _ = EQUAL
@@ -205,24 +205,27 @@ fun compare_active_path [] _ = EQUAL
           EQUAL => compare_active_path path candidate
         | order => order
 
-fun active_completed source child =
-  case clasetGoal.goal_paths source of
-      [] => false
-    | active :: _ =>
-        let
-          (* Goal paths start ordered and replacing a goal splices its
-             children in path order. Earlier goals may still be present
-             when an expansion constructs a fresh frontier. *)
-          fun completed [] = true
-            | completed (candidate :: rest) =
-                case compare_active_path active candidate of
-                    LESS => true
-                  | EQUAL => false
-                  | GREATER => completed rest
-        in
-          completed (clasetGoal.goal_paths child)
-        end
+(* Nothing is left in the child of the goal at the path: an instance of a
+   goal keeps its path, and the goals it is split into extend it. *)
+fun active_completed active child =
+  let
+    (* Goal paths start ordered and replacing a goal splices its children in
+       path order.  Earlier goals may still be present: a checked search
+       need not expand the first goal. *)
+    fun completed [] = true
+      | completed (candidate :: rest) =
+          case compare_active_path active candidate of
+              LESS => true
+            | EQUAL => false
+            | GREATER => completed rest
+  in
+    completed (clasetGoal.goal_paths child)
+  end
 
+(* The choices of the goal that was closed, and of the goals beneath it on
+   the stack that are closed with it, are discarded, unless closing it
+   bound an unknown that a goal still open stands on: another choice may
+   then bind it to a value that goal can use. *)
 fun discard_subtree child source frame rest =
   let
     val visible =
@@ -233,8 +236,8 @@ fun discard_subtree child source frame rest =
       | discard count ((frame : frame) :: rest) =
           (case #source frame of
                NONE => (count, frame :: rest)
-             | SOME source =>
-                 if not (active_completed source child) then
+             | SOME (source, active) =>
+                 if not (active_completed active child) then
                    (count, frame :: rest)
                  else
                    if binding_clashes visible source child then
@@ -310,9 +313,11 @@ fun depth_search level {checked, select, expand} initial =
     fun ancestors_of [] = no_ancestors
       | ancestors_of ((frame : frame) :: _) = #ancestors frame
     fun expansion_frame source ancestors =
-      let val pos = select source
+      let
+        val pos = select source
+        val active = List.nth (clasetGoal.goal_paths source, pos - 1)
       in
-        {source = SOME source,
+        {source = SOME (source, active),
          states = seq.map (note_transition source) (expand pos source),
          ancestors = node_set_add source ancestors,
          rebound =
@@ -405,8 +410,8 @@ fun depth_search level {checked, select, expand} initial =
                         {source = #source frame, states = siblings,
                          ancestors = #ancestors frame,
                          rebound = #rebound frame, resumed = #resumed frame}
-                      fun prune source =
-                        if active_completed source current then
+                      fun prune (source, active) =
+                        if active_completed active current then
                           let
                             val (discarded, kept) =
                               discard_subtree current source next_frame rest
