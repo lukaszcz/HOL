@@ -239,7 +239,11 @@ structure Z3 = struct
   (* This policy is intentionally a function of translation metadata, not of
      rendered SMT-LIB text.  LogicFeatures combines a structural scan of the
      translated HOL terms with exact provenance from generated-forall emitters,
-     without inspecting comments, symbols, or String literals. *)
+     without inspecting comments, symbols, or String literals.
+     [quantified_command] checks a query that has quantifiers. *)
+  fun proof_check_sat_command quantified_command quantifiers =
+    if quantifiers then quantified_command else plain_check_sat_command
+
   (* The translation with the plain check command, and whether the query has
      quantifiers. *)
   fun proof_translation version goal =
@@ -263,9 +267,9 @@ structure Z3 = struct
       val (translation, strings, quantifiers) = proof_translation version goal
     in
       (translation,
-       if quantifiers then
-         with_check_sat_command quantified_proof_check_sat_command strings
-       else strings)
+       with_check_sat_command
+         (proof_check_sat_command quantified_proof_check_sat_command
+            quantifiers) strings)
     end
 
   (* Z3 (Linux/Unix), SMT-LIB file format, no proofs *)
@@ -345,17 +349,16 @@ structure Z3 = struct
 
   (* Z3 (Linux/Unix), SMT-LIB file format, with proofs *)
   (* One checked call: [simp_tac] preprocesses the goal, and
-     [quantified_command] checks a query that has quantifiers. *)
-  fun z3_smt_prover_with quantified_command simp_tac =
+     [check_command] gives the check command from whether the query has
+     quantifiers. *)
+  fun z3_smt_prover_with check_command simp_tac =
     mk_Z3_fun "Z3_SMT_Prover"
       (fn goal =>
         let
           val (goal, validation) = SolverSpec.simplify simp_tac goal
           val (translation, strings, quantifiers) =
             proof_translation (configured_version ()) goal
-          val check_sat =
-            if quantifiers then quantified_command
-            else plain_check_sat_command
+          val check_sat = check_command quantifiers
           val goal = SmtLib.sent_goal translation goal
         in
           (((goal, validation), translation, check_sat),
@@ -416,14 +419,14 @@ structure Z3 = struct
             SolverSpec.with_input_file outfile work
           end)
 
-  (* After UNKNOWN, reduce executable regex replacements and ask Z3 again
-     about the resulting query: a checked prover's certificate, which
-     SolverSpec.simplify transports to the original HOL goal, or an oracle's
-     verdict.  Its SAT is about the reduced query, so it counts only if the
-     original goal is satisfiable by evaluation. *)
-  fun retry_ground_regex_replace prover goal =
+  (* After UNKNOWN, reduce executable regex replacements, if the goal has
+     any that can be, and ask Z3 again about the resulting query: a checked
+     prover's certificate, which SolverSpec.simplify transports to the
+     original HOL goal, or an oracle's verdict.  Its SAT is about the reduced
+     query, so it counts only if the original goal is satisfiable by
+     evaluation. *)
+  fun reduce_ground_regex_replace goal =
     let
-      val no_answer = SolverSpec.UNKNOWN NONE
       fun ground_replace tm =
         SmtStringProve.ground_regex_replace_conv tm
         handle Conv.UNCHANGED => SmtSeqProve.ground_regex_replace_conv tm
@@ -433,55 +436,61 @@ structure Z3 = struct
       val rewrite = Tactical.CHANGED_TAC (Tactical.THEN
         (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE bounded),
          Tactic.CONV_TAC bounded))
-      val normalized =
-        SOME (SolverSpec.simplify rewrite goal)
-        handle Feedback.HOL_ERR _ => NONE
-             | Conv.UNCHANGED => NONE
     in
-      case normalized of
-        NONE => no_answer
-      | SOME (query, validate) =>
-          case (prover query handle Feedback.HOL_ERR _ => no_answer) of
-            SolverSpec.UNSAT (SOME theorem) =>
-              SolverSpec.UNSAT (SOME (validate [theorem]))
-          | result as SolverSpec.UNSAT NONE => result
-          | result as SolverSpec.SAT _ =>
-              (case SmtSeqProve.ground_seq_regex_satisfiable goal of
-                 SOME _ => result
-               | NONE => no_answer)
-          | _ => no_answer
+      SOME (SolverSpec.simplify rewrite goal)
+      handle Feedback.HOL_ERR _ => NONE
+           | Conv.UNCHANGED => NONE
     end
 
-  fun ground_regex_retry prover : SolverSpec.retry =
-    {after = [SolverSpec.Unknown], applies = Lib.K true,
-     prover = retry_ground_regex_replace prover}
+  fun ask_reduced_query prover (query, validate) goal =
+    let val no_answer = SolverSpec.UNKNOWN NONE
+    in
+      case (prover query handle Feedback.HOL_ERR _ => no_answer) of
+        SolverSpec.UNSAT (SOME theorem) =>
+          SolverSpec.UNSAT (SOME (validate [theorem]))
+      | result as SolverSpec.UNSAT NONE => result
+      | result as SolverSpec.SAT _ =>
+          (case SmtSeqProve.ground_seq_regex_satisfiable goal of
+             SOME _ => result
+           | NONE => no_answer)
+      | _ => no_answer
+    end
+
+  fun ground_regex_retry prover =
+    SolverSpec.prepared_retry
+      {after = [SolverSpec.Unknown], prepare = reduce_ground_regex_replace,
+       ask = ask_reduced_query prover}
 
   fun checked_simp_tac goal =
     SmtLib.Z3_CHECKED_SIMP_TAC SmtSeqProve.ground_last_indexof_conv goal
 
-  val z3_smt_prover =
-    z3_smt_prover_with quantified_proof_check_sat_command checked_simp_tac
+  val usual_check_command =
+    proof_check_sat_command quantified_proof_check_sat_command
 
-  fun has_quantified_query goal =
-    quiet (fn () =>
-      let val (goal, _) = SolverSpec.simplify checked_simp_tac goal
-      in #3 (proof_translation (configured_version ()) goal) end)
+  val z3_smt_prover = z3_smt_prover_with usual_check_command checked_simp_tac
 
-  val quantifier_elimination_retry : SolverSpec.retry =
-    {after = [SolverSpec.Unknown], applies = has_quantified_query,
-     prover = z3_smt_prover_with eliminating_proof_check_sat_command
-       checked_simp_tac}
-
-  val Z3_SMT_Oracle =
+  fun Z3_SMT_Oracle goal =
     SolverSpec.with_retries [ground_regex_retry z3_smt_oracle] z3_smt_oracle
+      goal
 
-  val Z3_SMT_Prover =
-    SolverSpec.with_retries
-      [SmtLib.interpreted_retry
-         (z3_smt_prover_with quantified_proof_check_sat_command)
-         checked_simp_tac,
-       ground_regex_retry z3_smt_prover,
-       quantifier_elimination_retry]
-      z3_smt_prover
+  fun Z3_SMT_Prover goal =
+    let
+      (* what the first call learns about its query *)
+      val quantified = ref false
+      fun first_check_command quantifiers =
+        (quantified := quantifiers; usual_check_command quantifiers)
+      val quantifier_elimination_retry : SolverSpec.retry =
+        {after = [SolverSpec.Unknown], applies = fn _ => !quantified,
+         prover = z3_smt_prover_with
+           (proof_check_sat_command eliminating_proof_check_sat_command)
+           checked_simp_tac}
+    in
+      SolverSpec.with_retries
+        [SmtLib.interpreted_retry
+           (z3_smt_prover_with usual_check_command) checked_simp_tac,
+         ground_regex_retry z3_smt_prover,
+         quantifier_elimination_retry]
+        (z3_smt_prover_with first_check_command checked_simp_tac) goal
+    end
 
 end

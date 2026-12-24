@@ -352,12 +352,12 @@ structure CVC = struct
     {after = [SolverSpec.Unknown], applies = applies,
      prover = cpc_prover options checked_simp_tac}
 
-  val CVC_SMT_CPC_Prover =
+  fun CVC_SMT_CPC_Prover goal =
     SolverSpec.with_retries
       [SmtLib.interpreted_retry (cpc_prover "") checked_simp_tac,
        options_retry mentions_word "--solve-bv-as-int=sum ",
        options_retry (Lib.K true) "--decision=internal "]
-      (cpc_prover "" checked_simp_tac)
+      (cpc_prover "" checked_simp_tac) goal
 
   (* cvc5, SMT-LIB file format, checked proofs. *)
   val CVC_SMT_Prover = CVC_SMT_CPC_Prover

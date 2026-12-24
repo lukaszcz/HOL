@@ -19,6 +19,29 @@ structure SolverSpec = struct
                   | UNSAT of Thm.thm option  (* assumptions |- conclusion *)
                   | UNKNOWN of string option  (* reason for failure *)
 
+  (* The time limit of one solver call.  [with_retries] gives each further
+     call a share of it, so a goal that no call proves spends at most twice
+     this long in the solver.  Replay is not limited by it. *)
+  val timeout_milliseconds = ref 30000
+
+  (* The share of the further call that the thread is making. *)
+  val shared_timeout : int Thread_Data.var = Thread_Data.var ()
+
+  fun configured_timeout_milliseconds () =
+    let
+      val ms =
+        case Thread_Data.get shared_timeout of
+          SOME ms => ms
+        | NONE => !timeout_milliseconds
+    in
+      if ms <= 0 then
+        raise Feedback.mk_HOL_ERR "SolverSpec"
+          "configured_timeout_milliseconds"
+          "solver timeout must be a positive number of milliseconds"
+      else
+        ms
+    end
+
   (* What a solver call that did not prove the goal came to: no verdict, a
      model of the negated goal, or a HOL_ERR (for example in the replay). *)
   datatype outcome = Unknown | Sat | Failed
@@ -29,11 +52,25 @@ structure SolverSpec = struct
   type retry = {after : outcome list, applies : Abbrev.goal -> bool,
                 prover : Abbrev.goal -> result}
 
+  (* A retry whose test builds what its call needs, so that it is built
+     once: the entry applies if [prepare] gives something to [ask] about.
+     The entry remembers it, so make one for each goal. *)
+  fun prepared_retry {after, prepare : Abbrev.goal -> 'a option,
+                      ask : 'a -> Abbrev.goal -> result} : retry =
+    let val prepared = ref NONE
+    in
+      {after = after,
+       applies = fn goal =>
+         (prepared := quiet prepare goal; Option.isSome (!prepared)),
+       prover = fn goal => ask (Option.valOf (!prepared)) goal}
+    end
+
   (* Tries [prover] and then the retries, in order, until one proves the
-     goal.  If none does, the first HOL_ERR is raised.  Without one, the
-     answer is that of the last entry that either has [Sat] in [after] or
-     found a model, and else that of [prover].  A goal that [prover] proves
-     costs nothing extra. *)
+     goal.  The retries that apply after the outcome of [prover] share one
+     further timeout in equal parts.  If no call proves the goal, the first
+     HOL_ERR is raised.  Without one, the answer is that of the last entry
+     that either has [Sat] in [after] or found a model, and else that of
+     [prover].  A goal that [prover] proves costs nothing extra. *)
   fun with_retries (retries : retry list) prover goal =
     let
       (* HOL_ERR is an answer here; TIMEOUT and Interrupt pass through. *)
@@ -42,50 +79,55 @@ structure SolverSpec = struct
         handle e as Feedback.HOL_ERR _ => (NONE, SOME e)
       fun first_of (SOME e) _ = SOME e
         | first_of NONE later = later
-      fun run outcome =
+      fun run outcome (answer, error) =
         let
-          fun loop [] (answer, error) =
+          fun select ([], error) = ([], error)
+            | select ((retry as {after, applies, ...} : retry) :: rest,
+                      error) =
+                if not (Lib.mem outcome after) then select (rest, error)
+                else
+                  let
+                    val (applies, failure) = attempt (fn () => applies goal)
+                    val (selected, error) =
+                      select (rest, first_of error failure)
+                  in
+                    (if applies = SOME true then retry :: selected
+                     else selected, error)
+                  end
+          val (selected, error) = select (retries, error)
+          fun share () =
+            Int.max (1,
+              configured_timeout_milliseconds () div List.length selected)
+          fun loop _ [] (answer, error) =
                 (case error of
                    SOME e => raise e
                  | NONE => Option.valOf answer)
-            | loop ({after, applies, prover} :: rest : retry list)
+            | loop ms ({after, prover, ...} :: rest : retry list)
                 (answer, error) =
-                if not (Lib.mem outcome after) then loop rest (answer, error)
-                else
-                  case attempt (fn () =>
-                         if applies goal then SOME (prover goal) else NONE) of
-                    (SOME (SOME (result as UNSAT _)), _) => result
-                  | (SOME (SOME result), _) =>
-                      let
-                        val replaces = Lib.mem Sat after orelse
-                          (case result of SAT _ => true | _ => false)
-                      in
-                        loop rest
-                          (if replaces then SOME result else answer, error)
-                      end
-                  | (_, failure) =>
-                      loop rest (answer, first_of error failure)
-        in loop retries end
+                case attempt (fn () =>
+                       Thread_Data.setmp shared_timeout (SOME ms) prover
+                         goal) of
+                  (SOME (result as UNSAT _), _) => result
+                | (SOME result, _) =>
+                    let
+                      val replaces = Lib.mem Sat after orelse
+                        (case result of SAT _ => true | _ => false)
+                    in
+                      loop ms rest
+                        (if replaces then SOME result else answer, error)
+                    end
+                | (NONE, failure) =>
+                    loop ms rest (answer, first_of error failure)
+        in
+          loop (if List.null selected then 0 else share ()) selected
+            (answer, error)
+        end
     in
       case attempt (fn () => prover goal) of
         (SOME (result as UNSAT _), _) => result
       | (answer as SOME (SAT _), error) => run Sat (answer, error)
       | (answer as SOME (UNKNOWN _), error) => run Unknown (answer, error)
       | (NONE, error) => run Failed (NONE, error)
-    end
-
-  val timeout_milliseconds = ref 30000
-
-  fun configured_timeout_milliseconds () =
-    let
-      val ms = !timeout_milliseconds
-    in
-      if ms <= 0 then
-        raise Feedback.mk_HOL_ERR "SolverSpec"
-          "configured_timeout_milliseconds"
-          "solver timeout must be a positive number of milliseconds"
-      else
-        ms
     end
 
   fun wall_timeout_seconds () =
