@@ -49,7 +49,7 @@ struct
       SOME (candidate_tacs (dest_not_leq_mult tm))
       handle Feedback.HOL_ERR _ => NONE) asl)
     fun first [] _ = raise ERR "int_product_bound_tac"
-      ("failed: " ^ Hol_pp.term_to_string w)
+      ("failed: " ^ Library.term_to_string w)
       | first (tac :: tacs) goal =
           tac goal handle Feedback.HOL_ERR _ => first tacs goal
   in
@@ -469,7 +469,8 @@ struct
             (Traverse.REDUCER {name,initial,addcontext,apply}) =
         let
           type model = Term.term HOLset.set *
-            ((Arbint.int * (Term.term, Arbint.int) Redblackmap.dict) * bool) list
+            ((Arbint.int * (Term.term, Arbint.int) Redblackmap.dict) * bool)
+              list
           exception Context of {underlying : exn, variables : model option}
           fun unpack context = (raise context) handle Context fields => fields
           fun add (context,theorems) =
@@ -483,8 +484,8 @@ struct
                   | SOME variables => has_both_models variables term
             in
               if skip then Conv.NO_CONV term
-              else apply {solver=solver,conv=conv,context=underlying,stack=stack,
-                  relation=relation} term
+              else apply {solver=solver,conv=conv,context=underlying,
+                  stack=stack,relation=relation} term
             end
         in
           Traverse.REDUCER {name=name,initial=Context
@@ -497,8 +498,8 @@ struct
           val {name,rewrs,congs,ac,filter,dprocs,...} =
             simpLib.dest_ssfrag intSimps.INT_ARITH_ss
         in
-          simpLib.SSFRAG {name=name,rewrs=rewrs,ac=ac,filter=filter,congs=congs,
-            convs=[],dprocs=List.map reduce dprocs}
+          simpLib.SSFRAG {name=name,rewrs=rewrs,ac=ac,filter=filter,
+            congs=congs,convs=[],dprocs=List.map reduce dprocs}
         end
       val TRY = Tactical.TRY
       fun arithmetic tm =
@@ -520,30 +521,30 @@ struct
         else guarded_arithmetic omit_unconditional_failure
     in
       Tactical.TAC_PROOF (([], t),
-        (* E1(a): proved unfolding normalizes the integer div/mod syntax. *)
+        (* Proved unfolding normalizes the integer div/mod syntax. *)
         (* rewrite the `ediv` and `emod` symbols so that the arithmetic
            decision procedures can solve terms containing these functions *)
         profile_tactic "arith-linear(1)(unfold-div-mod)"
           (PURE_REWRITE_TAC[integerTheory.EDIV_DEF, integerTheory.EMOD_DEF])
         (* the next rewrites are a workaround for this issue:
            https://github.com/HOL-Theorem-Prover/HOL/issues/1207 *)
-        (* E1(a): proved alias rewriting preserves the linear fragment. *)
+        (* Proved alias rewriting preserves the linear fragment. *)
         >> profile_tactic "arith-linear(2)(normalize-aliases)"
           (PURE_REWRITE_TAC
             [integerTheory.INT_ABS, integerTheory.NUM_OF_INT])
         >> TRY arith_opaque_conditionals
-        (* E1(a): ARITH decides the normalized linear int/real fragment. *)
+        (* ARITH decides the normalized linear int/real fragment. *)
         >> TRY (arith_tactic "3")
-        (* E1(a): the arithmetic simpsets decide polynomial normalization,
+        (* The arithmetic simpsets decide polynomial normalization,
            case-splitting small targets only. *)
         >> profile_tactic "arith-linear(4)(polynomial-normalize)"
           (normalize_tac
             (bossLib.arith_ss ++ intSimps.INT_RWTS_ss ++
              int_arith ++ realSimps.REAL_ARITH_ss)
             [Conv.GSYM integerTheory.INT_NEG_MINUS1])
-        (* E1(a): bounded evaluation decides closed arithmetic subterms. *)
+        (* Bounded evaluation decides closed arithmetic subterms. *)
         >> TRY (Tactic.CONV_TAC profiled_ground_subterm_eval_conv)
-        (* E1(a): the final ARITH pass decides the remaining linear goal. *)
+        (* The final ARITH pass decides the remaining linear goal. *)
         >> TRY (arith_tactic "6"))
     end
 
@@ -640,44 +641,41 @@ struct
       Thm.EQ_MP (Thm.SYM normalization) proof
     end
 
-  (* Returns a proof of `t` using arithmetic decision procedures. This function
-     is used by both `z3_th_lemma_arith` and `z3_rewrite`. *)
-  fun arith_prove t =
-    (* E1(a): exact instantiation decides the rdiv intro-cancel clause. *)
+  (* Returns a proof of `t` using arithmetic decision procedures. *)
+  fun prove t =
+    (* Exact instantiation decides the rdiv intro-cancel clause. *)
     profile "arith(1)(rdiv-intro-cancel)"
       (Library.exact_inst SMT_RDIV_INTRO_CANCEL_CLAUSE) t
     handle Feedback.HOL_ERR _ =>
-    (* E1(a): exact instantiation decides the rdiv cancel clause. *)
+    (* Exact instantiation decides the rdiv cancel clause. *)
     profile "arith(2)(rdiv-cancel)"
       (Library.exact_inst SMT_RDIV_CANCEL_CLAUSE) t
     handle Feedback.HOL_ERR _ =>
-    (* E1(a): proved normalization followed by linear arithmetic.
+    (* Proved normalization followed by linear arithmetic.
        A failed diagnostic classification must not skip this rung. *)
     profile (if (Library.contains_const SmtReplayCanon.smt_rdiv_tm t
                  handle Feedback.HOL_ERR _ => false)
              then "arith(3)(rdiv-normalize)"
              else "arith(3)(srw-normalize)") arith_prove_after_simp t
     handle Feedback.HOL_ERR _ =>
-    (* E1(a): the nested procedure decides linear int/real arithmetic. *)
+    (* The nested procedure decides linear int/real arithmetic. *)
     profile "arith(4)(linear)" arith_prove_linear t
     handle Feedback.HOL_ERR _ =>
-    (* E1(b): div/mod replay is general with a loud two-divisor boundary. *)
+    (* Div/mod replay is general with a loud two-divisor boundary. *)
     profile "arith(5)(ediv-emod)" arith_prove_ediv_emod t
     handle Feedback.HOL_ERR _ =>
-    (* E1(b): this handles general matched nonlinear integer products. *)
+    (* This handles general matched nonlinear integer products. *)
     profile "arith(6)(integer-product-bounds)" int_product_prove t
     handle Feedback.HOL_ERR _ =>
-    (* E1(b): this handles the real zero-factor clause family. *)
+    (* This handles the real zero-factor clause family. *)
     profile "arith(7)(real-zero-factor)" real_zero_factor_clause_prove t
     handle Feedback.HOL_ERR _ =>
       (* nonlinear fallback: only after linear tactics fail, to avoid
          expensive SOS certificate search on goals linear tactics handle *)
       if Library.is_nonlinear t andalso
          not (Library.contains_nonpolynomial_arithmetic t) then
-        (* E1(b): the general NLA procedure fails loudly at its boundary. *)
+        (* The general NLA procedure fails loudly at its boundary. *)
         profile "arith(8)(nla)" Library.nla_prove t
-      else raise ERR "arith_prove" (Hol_pp.term_to_string t)
-
-  val prove = arith_prove
+      else raise ERR "prove" (Library.term_to_string t)
 
 end

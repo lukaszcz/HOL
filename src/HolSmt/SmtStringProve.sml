@@ -292,7 +292,7 @@ struct
          handle Feedback.HOL_ERR holerr =>
            raise ERR "length_arith_prove"
              ("arithmetic prover rejected normalized conclusion " ^
-              Parse.term_to_string t' ^ ": " ^
+              Library.term_to_string t' ^ ": " ^
               Feedback.message_of holerr))
     end
     handle Conv.UNCHANGED =>
@@ -1075,6 +1075,8 @@ struct
       fn term => not (SmtPointerTable.mark table term)
     end
 
+  fun is_string_theory_node term = is_named_const string_theory_names term
+
   fun scan_string_family maximum t =
     let
       fun scan target =
@@ -1453,7 +1455,7 @@ struct
       (* Regex constructor equalities are normalized structurally.  Sending
          them through CBV unfolds the derivative engine unnecessarily. *)
       rewrite_simp_prove t
-    else if List.null (Term.free_vars t) then
+    else if not (SmtReplayImport.has_free_variables_dag t) then
       ground_eval_prove t
     else
       raise ERR "rewrite_ground_eval_prove"
@@ -1485,23 +1487,25 @@ struct
            rewrite_simp_prove t)
         handle Feedback.HOL_ERR holerr =>
          SmtResource.or_else (fn () =>
-         (* The same bounded symbolic rung used by String th-lemmas closes
-            solver rewrite nodes involving concat/prefix/suffix/contains. *)
-          profile "string-rewrite(3)(symbolic)"
-            symbolic t)
+          symbolic t)
             (fn () =>
              (* Preserve the established unsupported-shape boundary when
                 neither rewrite procedure applies. *)
              raise Feedback.HOL_ERR holerr)) t
 
+  (* The same bounded symbolic search that String th-lemmas use closes
+     solver rewrite nodes involving concat/prefix/suffix/contains. *)
+  fun rewrite_symbolic prove t =
+    profile "string-rewrite(3)(symbolic)" prove t
+
   fun string_rewrite_prove t =
     string_rewrite_prove_with (with_string_budget "rewrite")
-      symbolic_string_prove t
+      (rewrite_symbolic symbolic_string_prove) t
 
   (* Keep the old rewrite and contextual order at the caller. The shared
      normal form is used only after this String rewrite exhausted its own
      admission, and its unsuccessful retry keeps the original diagnostic. *)
-  fun string_rewrite_rung t =
+  fun rewrite_rung_with (symbolic, unbounded_symbolic) t =
     let
       exception BudgetRefused of exn
       val refusal = ref (NONE : exn option)
@@ -1522,8 +1526,8 @@ struct
                  handle error as Feedback.HOL_ERR _ => raise BudgetRefused error)
         end
       fun prove_unbounded _ target =
-        string_rewrite_prove_with (fn prove => prove)
-          (symbolic_string_prove_with (fn prove => prove)) target
+        string_rewrite_prove_with (fn prove => prove) unbounded_symbolic
+          target
       fun shared () =
         let
           val rules = SmtSharedSimp.rules
@@ -1533,36 +1537,47 @@ struct
         in SmtSharedSimp.on_normal_form rules [] prove_unbounded t end
     in
       fn SmtResource.Budgeted =>
-           (SOME (string_rewrite_prove_with admitting symbolic_string_prove t)
+           (SOME (string_rewrite_prove_with admitting symbolic t)
             handle BudgetRefused error => (refusal := SOME error; NONE))
        | SmtResource.Unbudgeted =>
            (SOME (shared ()) handle error as Feedback.HOL_ERR _ =>
              raise Option.getOpt (!refusal,error))
     end
 
+  val string_rewrite_rung =
+    rewrite_rung_with
+      (rewrite_symbolic symbolic_string_prove,
+       rewrite_symbolic (symbolic_string_prove_with (fn prove => prove)))
+
+  (* CBV decides the closed executable String fragment. *)
+  fun evaluate_string arith_prove t =
+    SmtResource.or_else (fn () =>
+      profile "string(1)(ground-eval)" ground_eval_prove t)
+      (fn () =>
+       (* Length normalization followed by the supplied arithmetic
+          procedure is general for the selected length family. *)
+       profile "string(2)(length-arith)" (length_arith_prove arith_prove) t)
+
+  (* The symbolic sub-ladder is general for selected concat, prefix, suffix
+     and contains clauses, the regex one for selected membership and
+     aut.accept clauses, each with loud refusal. *)
+  fun search_string t =
+    let
+      fun symbolic () =
+        profile "string(3)(symbolic)" symbolic_string_prove t
+    in
+      if not (is_regex_goal t) then symbolic ()
+      else SmtResource.or_else symbolic (fn () =>
+        profile "string(4)(regex)" regex_prove t)
+    end
+
   fun string_prove_canonical arith_prove t =
     let val () = check_seq_type t in
-        (* E1(a): CBV decides the closed executable String fragment. *)
-        SmtResource.or_else (fn () =>
-        SmtResource.or_else (fn () =>
-        SmtResource.or_else (fn () =>
-        SmtResource.or_else (fn () =>
-        profile "string(1)(ground-eval)" ground_eval_prove t)
-          (fn () =>
-         (* E1(b): length normalization followed by the supplied arithmetic
-            procedure is general for the selected length family. *)
-         profile "string(2)(length-arith)"
-           (length_arith_prove arith_prove) t))
-          (fn () =>
-         (* E1(b): the symbolic sub-ladder is general for selected concat,
-            prefix, suffix and contains clauses, with loud refusal. *)
-         profile "string(3)(symbolic)" symbolic_string_prove t))
-          (fn () =>
-         (* E1(b): the regex sub-ladder is general for selected membership
-            and aut.accept clauses, with loud refusal. *)
-         profile "string(4)(regex)" regex_prove t))
-          (fn () =>
-         (* E1(b): terminal loud String/regex family boundary. *)
+      SmtResource.or_else (fn () =>
+      SmtResource.or_else (fn () => evaluate_string arith_prove t)
+        (fn () => search_string t))
+        (fn () =>
+         (* terminal loud String/regex family boundary *)
          profile "string(5)(unsupported)" (unsupported "seq") t)
     end
 
@@ -1570,7 +1585,7 @@ struct
      equality before selecting a prover rung.  Both conversions prove their
      equivalences; after replaying the canonical proposition, EQ_MP transports
      the theorem back to the exact proposition declared by the caller. *)
-  fun string_prove arith_prove target =
+  fun on_canonical_target prove target =
     with_string_budget "replay" (fn target =>
       let
         val seq_equality = Conv.QCONV
@@ -1590,10 +1605,28 @@ struct
         val _ = if Term.aconv equality_target canonical then ()
           else profile "string(entry)(equality-orientation)"
             (fn () => ()) ()
-        val theorem = string_prove_canonical arith_prove canonical
       in
-        Thm.EQ_MP (Thm.SYM normalization) theorem
+        Thm.EQ_MP (Thm.SYM normalization) (prove canonical)
       end) target
+
+  fun string_prove arith_prove =
+    on_canonical_target (string_prove_canonical arith_prove)
+
+  (* The methods for a general proof step, the bounded searches apart so
+     that the caller runs them once, after every cheaper method. *)
+  fun no_search _ =
+    raise ERR "string_step" "no rewrite closed the conclusion"
+
+  val string_step_rewrite_rung = rewrite_rung_with (no_search, no_search)
+
+  fun string_step_evaluation_rung arith_prove t =
+    SmtResource.budget_rung (fn () =>
+      on_canonical_target (fn u =>
+        (check_seq_type u; evaluate_string arith_prove u)) t)
+
+  fun string_step_search t =
+    SmtResource.steering_rung_keep_error (fn () =>
+      on_canonical_target (fn u => (check_seq_type u; search_string u)) t)
 
   (* Z3 shares each tail of its bitwise comparison through proof lets.
      Parsing expands those lets, so compact the Boolean recurrence

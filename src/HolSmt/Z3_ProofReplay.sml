@@ -9296,26 +9296,18 @@ local
   (* The shared step prover is the last method of a rewrite or th-lemma
      step.  If it declines too, the step fails with the diagnostic of the
      rule's own handler. *)
-  fun with_step_prover premises target state replay =
+  fun with_step_prover name premises target state replay =
     replay ()
     handle failure as Feedback.HOL_ERR _ =>
-      ((state, SmtStepProve.prove premises target)
+      ((state, profile name (SmtStepProve.prove premises) target)
        handle Feedback.HOL_ERR _ => raise failure)
 
-  (* A rewrite over a variable that Z3 introduced may be what defines the
-     variable, and is then not provable from its statement alone, which is
-     all the step prover is given. *)
-  fun z3_rewrite_step (state : state, target) =
-    let
-      fun introduced variable = HOLset.member (#var_set state, variable)
-      fun replay () = z3_rewrite_entry (state, target)
-    in
-      if List.exists introduced (Term.free_vars target) then replay ()
-      else with_step_prover [] target state replay
-    end
+  fun z3_rewrite_step (state, target) =
+    with_step_prover "rewrite(step)" [] target state
+      (fn () => z3_rewrite_entry (state, target))
 
   fun z3_th_lemma_step handler (state, premises, target) =
-    with_step_prover premises target state
+    with_step_prover "th_lemma(step)" premises target state
       (fn () => handler (state, premises, target))
 
   fun zero_prems (state : state, proof : proof)

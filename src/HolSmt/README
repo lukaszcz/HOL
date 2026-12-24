@@ -32,7 +32,9 @@ SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of
-                        the theories that occur.
+                        the theories that occur; if all decline, the same once
+                        more on the normalised goal and then the String
+                        searches there.
 SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
 SmtWordProve.{sig,sml}  Checked proofs of bit-vector goals.
 SmtResource.sml         Budgets of ordered replay alternatives; term measures.
