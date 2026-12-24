@@ -18,8 +18,7 @@ struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtRegLanDecide"
 
-  (* The largest SMT-LIB code point. *)
-  val max_code = 196607
+  val max_code = SmtLib_String_Literal.max_code_point
 
   (* -------------------------------------------------------------------- *)
   (* Terms                                                                *)
@@ -62,6 +61,17 @@ struct
   fun mk_range_tm (a, b) =
     list_mk_comb (range_tm, [mk_string [code_tm a], mk_string [code_tm b]])
 
+  (* Modus ponens with a law that has no hypotheses, instantiated by matching
+     its antecedent.  The expressions can be large: MATCH_MP would compute the
+     free variables of the instance at every step. *)
+  fun mp law =
+    let
+      val law = SPEC_ALL law
+      val (antecedent, _) = dest_imp (concl law)
+    in
+      fn th => MP (INST_TY_TERM (match_term antecedent (concl th)) law) th
+    end
+
   (* A ground formula over numerals. *)
   fun ground_prove tm = EQT_ELIM (reduceLib.REDUCE_CONV tm)
 
@@ -75,17 +85,17 @@ struct
 
   fun refl tm = INST [expression_var |-> tm] reglan_equiv_refl
 
-  fun trans th1 th2 = MATCH_MP reglan_equiv_trans (CONJ th1 th2)
+  fun trans th1 th2 = mp reglan_equiv_trans (CONJ th1 th2)
 
   (* A law |- reglan_equiv l r, or one with a single antecedent, instantiated
      so that l is the given term. *)
   fun rewr law tm = PART_MATCH equiv_lhs law tm
 
   fun apply law tm premises =
-    MATCH_MP (PART_MATCH (equiv_lhs o snd o dest_imp) law tm)
+    mp (PART_MATCH (equiv_lhs o snd o dest_imp) law tm)
       (LIST_CONJ premises)
 
-  fun cong2 law th1 th2 = MATCH_MP law (CONJ th1 th2)
+  fun cong2 law th1 th2 = mp law (CONJ th1 th2)
 
   (* -------------------------------------------------------------------- *)
   (* Normal forms                                                         *)
@@ -167,12 +177,15 @@ struct
      pairs : (key, normal) Redblackmap.dict ref,
      (* derivatives, keyed by membership in the character sets *)
      derivs : (key, normal) Redblackmap.dict ref,
+     (* facts about the characters of an interval, which pairs share *)
+     facts : (key, thm) Redblackmap.dict ref,
      converted : (term, normal) Redblackmap.dict ref}
 
   fun new_session () : session =
     {nodes = ref (Redblackmap.mkDict key_compare),
      pairs = ref (Redblackmap.mkDict key_compare),
      derivs = ref (Redblackmap.mkDict key_compare),
+     facts = ref (Redblackmap.mkDict key_compare),
      converted = ref (Redblackmap.mkDict Term.compare)}
 
   fun memo table key compute =
@@ -182,10 +195,22 @@ struct
         let val value = compute ()
         in table := Redblackmap.insert (!table, key, value); value end
 
+  (* |- re_nullable tm = T or F, from the theorems of the children of tm.
+     They are looked up, as rewriting with them would index the expressions
+     of the children. *)
   fun nullability tm children () =
-    (PURE_ONCE_REWRITE_CONV [re_nullable_def] THENC
-     PURE_REWRITE_CONV (REFL_CLAUSE :: List.map nullable_thm children) THENC
-     reduceLib.REDUCE_CONV) (mk_comb (nullable_tm, tm))
+    let
+      val facts = List.map nullable_thm children
+      fun child t =
+        case List.find (fn th => aconv (lhs (concl th)) t) facts of
+          SOME th => th
+        | NONE => raise ERR "nullability" "not a child"
+    in
+      (PURE_ONCE_REWRITE_CONV [re_nullable_def] THENC
+       ONCE_DEPTH_CONV child THENC
+       PURE_REWRITE_CONV [REFL_CLAUSE] THENC
+       reduceLib.REDUCE_CONV) (mk_comb (nullable_tm, tm))
+    end
 
   fun node (s : session) shape =
     memo (#nodes s) (key_of shape) (fn () =>
@@ -426,7 +451,7 @@ struct
     in
       if b < a then
         proved (node s Empty, fn () =>
-          MATCH_MP reglan_equiv_range_reversed
+          mp reglan_equiv_range_reversed
             (ground_prove
                (list_mk_conj
                   [numSyntax.mk_less (code_tm b, code_tm a), bound a,
@@ -455,10 +480,10 @@ struct
   fun word s (t, codes, rep) : normal =
     case codes of
       [] =>
-        proved (node s Nil, fn () => MATCH_MP reglan_equiv_to_re_nil rep)
+        proved (node s Nil, fn () => mp reglan_equiv_to_re_nil rep)
     | c :: rest =>
         let
-          val cons = MATCH_MP reglan_equiv_to_re_cons rep
+          val cons = mp reglan_equiv_to_re_cons rep
           val (step, facts) = CONJ_PAIR cons
           val tail_rep = CONJUNCT1 facts
           val next = word s (rand (lhs (concl tail_rep)), rest, tail_rep)
@@ -488,7 +513,7 @@ struct
           in
             proved (#1 bounds, fn () =>
               trans
-                (CONJUNCT1 (MATCH_MP reglan_equiv_range_literal
+                (CONJUNCT1 (mp reglan_equiv_range_literal
                               (CONJ lo_rep hi_rep)))
                 (proof_of bounds))
           end
@@ -755,10 +780,35 @@ struct
   fun agree Equivalence (x, y) = nullable x = nullable y
     | agree Inclusion (x, y) = not (nullable x) orelse nullable y
 
+  (* A word on one line, as a concatenation of SMT-LIB literals in which a
+     long run of one character is written once, with its length. *)
+  fun show_word codes =
+    let
+      fun literal codes =
+        "\"" ^ SmtLib_String_Literal.encode_string_literal codes ^ "\""
+      fun run c (d :: rest, n) =
+            if c = d then run c (rest, n + 1) else (n, d :: rest)
+        | run _ ([], n) = (n, [])
+      fun plain ([], parts) = parts
+        | plain (short, parts) = literal (List.rev short) :: parts
+      fun scan ([], short, parts) = List.rev (plain (short, parts))
+        | scan (c :: rest, short, parts) =
+            let val (n, rest) = run c (rest, 1)
+            in
+              if n <= 3 then
+                scan (rest, List.tabulate (n, fn _ => c) @ short, parts)
+              else
+                scan (rest, [],
+                      (literal [c] ^ " (" ^ Int.toString n ^ " times)") ::
+                      plain (short, parts))
+            end
+    in
+      if List.null codes then literal []
+      else String.concatWith " ^ " (scan (codes, [], []))
+    end
+
   fun separating relation (x, _) word =
     let
-      val codes =
-        "[" ^ String.concatWith ", " (List.map Int.toString word) ^ "]"
       val side =
         case relation of
           Inclusion => "in the first language but not in the second"
@@ -767,7 +817,7 @@ struct
             else "in the second language only"
     in
       ERR "explore"
-        ("the separating word " ^ codes ^ " (code points) is " ^ side)
+        ("the separating word " ^ show_word word ^ " is " ^ side)
     end
 
   (* All pairs that derivatives reach from the start pair, breadth first, so
@@ -868,7 +918,7 @@ struct
   fun witness relation goal (x, x_th) (y, y_th) =
     let
       fun named (r, th) =
-        trans th (MATCH_MP reglan_eq_imp_equiv (SYM (naming r)))
+        trans th (mp reglan_eq_imp_equiv (SYM (naming r)))
       val (a', inner) = dest_exists goal
       val inner = subst [a' |-> name_of x] inner
     in
@@ -898,29 +948,35 @@ struct
       (* discharge the memberships for a character of one interval *)
       fun in_interval ((lo, hi), member, th) =
         let
-          val inside = ASSUME (char_in (lo, hi))
+          val inside = char_in (lo, hi)
+          fun fact (tag, bounds) prove =
+            memo (#facts s) (tag :: lo :: hi :: bounds, []) prove
           val valid =
-            MATCH_MP
-              (MATCH_MP reglan_char_in_valid
-                 (ground_prove (numSyntax.mk_leq (code_tm hi, max_code_tm))))
-              inside
-          fun fact (a, b) =
-            if member (a, b) then
-              MATCH_MP
-                (MATCH_MP reglan_char_in_within
+            fact (0, []) (fn () =>
+              mp
+                (mp reglan_char_in_valid
                    (ground_prove
-                      (mk_conj (numSyntax.mk_leq (code_tm a, code_tm lo),
-                                numSyntax.mk_leq (code_tm hi, code_tm b)))))
-                inside
-            else
-              MATCH_MP
-                (MATCH_MP reglan_char_in_outside
-                   (ground_prove
-                      (mk_disj (numSyntax.mk_less (code_tm hi, code_tm a),
-                                numSyntax.mk_less (code_tm b, code_tm lo)))))
-                inside
+                      (numSyntax.mk_leq (code_tm hi, max_code_tm))))
+                (ASSUME inside))
+          fun membership (a, b) =
+            fact (1, [a, b]) (fn () =>
+              if member (a, b) then
+                mp
+                  (mp reglan_char_in_within
+                     (ground_prove
+                        (mk_conj (numSyntax.mk_leq (code_tm a, code_tm lo),
+                                  numSyntax.mk_leq (code_tm hi, code_tm b)))))
+                  (ASSUME inside)
+              else
+                mp
+                  (mp reglan_char_in_outside
+                     (ground_prove
+                        (mk_disj (numSyntax.mk_less (code_tm hi, code_tm a),
+                                  numSyntax.mk_less (code_tm b,
+                                                     code_tm lo)))))
+                  (ASSUME inside))
         in
-          List.foldl (fn (r, th) => PROVE_HYP (fact r) th)
+          List.foldl (fn (r, th) => PROVE_HYP (membership r) th)
             (PROVE_HYP valid th) ranges
         end
       val beyond =
@@ -936,14 +992,14 @@ struct
         end
       fun split _ [] = raise ERR "step_theorem" "no interval"
         | split above [last as ((lo, _), _, _)] =
-            DISJ_CASES (MATCH_MP reglan_char_in_split_last above)
+            DISJ_CASES (mp reglan_char_in_split_last above)
               (in_interval last) beyond
         | split above ((first as ((lo, hi), _, _)) :: rest) =
             let
               val next = code_tm (hi + 1)
               val cut =
-                MATCH_MP
-                  (MATCH_MP reglan_char_in_split
+                mp
+                  (mp reglan_char_in_split
                      (ground_prove
                         (mk_eq (numSyntax.mk_plus
                                   (code_tm hi, numSyntax.term_of_int 1),
@@ -1040,7 +1096,7 @@ struct
                 in DISCH p (ASSUME p) end
           val step =
             SPEC left_var
-              (MATCH_MP reglan_pair_diagonal (ASSUME diagonal_hyp))
+              (mp reglan_pair_diagonal (ASSUME diagonal_hyp))
           val at_left =
             CONJ first step
           val th =
@@ -1057,7 +1113,7 @@ struct
           val none_th = nullable_thm (node s Empty)
           val first = DISCH p (CONTR q (EQ_MP none_th (ASSUME p)))
           val step =
-            SPEC right_var (MATCH_MP reglan_pair_empty (ASSUME bottom_hyp))
+            SPEC right_var (mp reglan_pair_empty (ASSUME bottom_hyp))
           val th =
             SUBST [va |-> SYM empty]
               (subst [vb |-> right_var] template) (CONJ first step)
@@ -1177,7 +1233,7 @@ struct
       val th = relate s Equivalence (#1 x, #1 y)
     in
       trans (proof_of x)
-        (trans th (MATCH_MP reglan_equiv_sym (proof_of y)))
+        (trans th (mp reglan_equiv_sym (proof_of y)))
     end
 
   fun subset_prove (r, t) =
@@ -1241,7 +1297,7 @@ struct
         | run (x, code :: rest, th) =
             let
               val (y, step) = concrete x code
-              val move = MATCH_MP reglan_lang_step step
+              val move = mp reglan_lang_step step
             in
               run (y, rest,
                    TRANS th (PART_MATCH lhs move (rhs (concl th))))
