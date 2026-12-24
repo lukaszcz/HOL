@@ -763,6 +763,22 @@ local
   val smt_int_ispow2_tm = Term.prim_mk_const
     {Thy = "HolSmt", Name = "smt_int_ispow2"}
 
+  (* cvc5's [int.pow2] is 0 at a negative argument, where [Num] would give
+     its absolute value.  A literal argument selects its branch here. *)
+  fun cpc_mk_pow2 exponent =
+    let
+      val zero = intSyntax.zero_tm
+      val power = intSyntax.mk_exp
+        (intSyntax.term_of_int (Arbint.fromInt 2),
+         intSyntax.mk_Num exponent)
+    in
+      if intSyntax.is_int_literal exponent then
+        if Arbint.< (intSyntax.int_of_term exponent, Arbint.zero) then zero
+        else power
+      else
+        boolSyntax.mk_cond (intSyntax.mk_less (exponent, zero), zero, power)
+    end
+
   (* A linear-integer source proof can introduce real-valued rational
      coefficients.  cvc5 writes the corresponding floor/coercion operators
      even though the input logic did not need the mixed Int/Real dictionary. *)
@@ -774,10 +790,7 @@ local
       case (token, args) of
         ("to_int", [real]) => intrealSyntax.mk_INT_FLOOR real
       | ("to_real", [integer]) => intrealSyntax.mk_real_of_int integer
-      | ("int.pow2", [exponent]) =>
-          intSyntax.mk_exp
-            (intSyntax.term_of_int (Arbint.fromInt 2),
-             intSyntax.mk_Num exponent)
+      | ("int.pow2", [exponent]) => cpc_mk_pow2 exponent
       | ("int.log2", [integer]) => Term.mk_comb (smt_int_log2_tm, integer)
       | ("int.ispow2", [integer]) =>
           Term.mk_comb (smt_int_ispow2_tm, integer)
