@@ -5822,56 +5822,49 @@ Proof
   simp [reglan_equiv_def, re_deriv_lang]
 QED
 
+(* Equal expressions need not be in the relation, so a search can stop at
+   them. *)
+
 Theorem reglan_bisim:
   (!a b. R a b ==>
      (re_nullable a <=> re_nullable b) /\
-     !c. ?a' b'. R a' b' /\ reglan_equiv (re_deriv c a) a' /\
+     !c. ?a' b'. (a' = b' \/ R a' b') /\
+                 reglan_equiv (re_deriv c a) a' /\
                  reglan_equiv (re_deriv c b) b') ==>
-  !a b. R a b ==> reglan_equiv a b
+  !a b. a = b \/ R a b ==> reglan_equiv a b
 Proof
   strip_tac >>
-  `!u a b. R a b ==> (re_lang a u <=> re_lang b u)` suffices_by
+  `!u a b. a = b \/ R a b ==> (re_lang a u <=> re_lang b u)` suffices_by
     (simp [reglan_equiv_def] >> metis_tac []) >>
-  Induct >> rpt strip_tac >>
+  Induct >> rpt gen_tac >> strip_tac >> gvs [] >>
   qpat_x_assum `!x y. R x y ==> _ /\ _` drule >> strip_tac
   >- fs [re_nullable_lang] >>
   first_x_assum (qspec_then `h` strip_assume_tac) >>
-  imp_res_tac reglan_lang_step >> res_tac >> simp []
+  imp_res_tac reglan_lang_step >> res_tac >> gvs []
 QED
+
+(* For inclusion, a pair also needs no successor when its left side is empty
+   or its right side is universal. *)
 
 Theorem reglan_sim:
   (!a b. R a b ==>
      (re_nullable a ==> re_nullable b) /\
-     !c. ?a' b'. R a' b' /\ reglan_equiv (re_deriv c a) a' /\
+     !c. ?a' b'. (a' = b' \/ a' = reglan_none \/ b' = reglan_all \/
+                  R a' b') /\
+                 reglan_equiv (re_deriv c a) a' /\
                  reglan_equiv (re_deriv c b) b') ==>
-  !a b. R a b ==> !u. re_lang a u ==> re_lang b u
+  !a b. a = b \/ a = reglan_none \/ b = reglan_all \/ R a b ==>
+        !u. re_lang a u ==> re_lang b u
 Proof
   strip_tac >>
-  `!u a b. R a b ==> re_lang a u ==> re_lang b u` suffices_by
-    metis_tac [] >>
-  Induct >> rpt gen_tac >> strip_tac >>
+  `!u a b. a = b \/ a = reglan_none \/ b = reglan_all \/ R a b ==>
+           re_lang a u ==> re_lang b u` suffices_by metis_tac [] >>
+  Induct >> rpt gen_tac >> strip_tac >> strip_tac >> gvs [re_lang_def] >>
+  TRY (imp_res_tac re_lang_wf >> fs [] >> NO_TAC) >>
   qpat_x_assum `!x y. R x y ==> _ /\ _` drule >> strip_tac
   >- fs [re_nullable_lang] >>
-  strip_tac >> first_x_assum (qspec_then `h` strip_assume_tac) >>
-  imp_res_tac reglan_lang_step >> res_tac >> gvs []
-QED
-
-(* Pairs that need no exploration: a relation may contain all of them. *)
-
-Theorem reglan_pair_diagonal:
-  (!x. R x x) ==>
-  !a c. ?a' b'. R a' b' /\ reglan_equiv (re_deriv c a) a' /\
-                reglan_equiv (re_deriv c a) b'
-Proof
-  metis_tac [reglan_equiv_refl]
-QED
-
-Theorem reglan_pair_empty:
-  (!x. R reglan_none x) ==>
-  !b c. ?a' b'. R a' b' /\ reglan_equiv (re_deriv c reglan_none) a' /\
-                reglan_equiv (re_deriv c b) b'
-Proof
-  simp [re_deriv_def] >> metis_tac [reglan_equiv_refl]
+  first_x_assum (qspec_then `h` strip_assume_tac) >>
+  imp_res_tac reglan_lang_step >> res_tac >> gvs [re_lang_def]
 QED
 
 (* Character classes. *)

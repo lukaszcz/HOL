@@ -50,7 +50,9 @@ struct
   val in_re_tm = const "smt_in_re"
   val char_in_tm = const "reglan_char_in"
 
-  val char_var = mk_var ("c", numSyntax.num)
+  (* The variables of the proofs are generated, so that they differ from the
+     variables of the expressions. *)
+  val char_var = genvar numSyntax.num
 
   val code_tm = numSyntax.term_of_int
   val max_code_tm = code_tm max_code
@@ -129,6 +131,7 @@ struct
 
   fun same r s = id_of r = id_of s
   fun is_empty r = case shape_of r of Empty => true | _ => false
+  fun is_universal r = case shape_of r of Universal => true | _ => false
 
   (* A normal form together with the proof that it is equivalent to the
      expression it was built from. *)
@@ -179,6 +182,8 @@ struct
      derivs : (key, normal) Redblackmap.dict ref,
      (* facts about the characters of an interval, which pairs share *)
      facts : (key, thm) Redblackmap.dict ref,
+     (* the variables that stand for normal forms in the proof *)
+     names : (key, term) Redblackmap.dict ref,
      converted : (term, normal) Redblackmap.dict ref}
 
   fun new_session () : session =
@@ -186,6 +191,7 @@ struct
      pairs = ref (Redblackmap.mkDict key_compare),
      derivs = ref (Redblackmap.mkDict key_compare),
      facts = ref (Redblackmap.mkDict key_compare),
+     names = ref (Redblackmap.mkDict key_compare),
      converted = ref (Redblackmap.mkDict Term.compare)}
 
   fun memo table key compute =
@@ -773,9 +779,11 @@ struct
 
   fun pair_key (x, y) : key = ([id_of x, id_of y], [])
 
-  (* Pairs that are related whatever their derivatives are. *)
+  (* Pairs that are related whatever their derivatives are; the closure
+     theorems do not ask for them to be in the relation. *)
   fun trivial relation (x, y) =
-    same x y orelse (relation = Inclusion andalso is_empty x)
+    same x y orelse
+    (relation = Inclusion andalso (is_empty x orelse is_universal y))
 
   fun agree Equivalence (x, y) = nullable x = nullable y
     | agree Inclusion (x, y) = not (nullable x) orelse nullable y
@@ -866,65 +874,82 @@ struct
   (* -------------------------------------------------------------------- *)
 
   val relation_var =
-    mk_var ("R", list_mk_fun ([reglan_ty, reglan_ty], bool))
-  val left_var = mk_var ("a", reglan_ty)
-  val right_var = mk_var ("b", reglan_ty)
+    genvar (list_mk_fun ([reglan_ty, reglan_ty], bool))
+  val left_var = genvar reglan_ty
+  val right_var = genvar reglan_ty
 
-  fun related (x, y) = list_mk_comb (relation_var, [x, y])
-
-  val diagonal_hyp =
-    let val v = mk_var ("x", reglan_ty)
-    in mk_forall (v, related (v, v)) end
-
-  val bottom_hyp =
-    let val v = mk_var ("x", reglan_ty)
-    in mk_forall (v, related (none_tm, v)) end
-
-  (* The theorem that closes a relation, and what it asks of a pair. *)
+  (* The theorem that closes a relation. *)
   fun closure_theorem relation =
-    case relation of
-      Equivalence => reglan_bisim
-    | Inclusion => reglan_sim
+    INST [mk_var ("R", type_of relation_var) |-> relation_var]
+      (case relation of
+         Equivalence => reglan_bisim
+       | Inclusion => reglan_sim)
 
+  (* What the closure theorem asks of a pair, at left_var and right_var: the
+     condition on the empty word and on the successors by each c.  goal is
+     what it asks of the successors by char_var. *)
   fun obligation relation =
     let
       val (antecedent, _) = dest_imp (concl (closure_theorem relation))
       val (vars, body) = strip_forall antecedent
-      val property = snd (dest_imp body)
+      val property =
+        subst [el 1 vars |-> left_var, el 2 vars |-> right_var]
+          (snd (dest_imp body))
+      val (c, goal) = dest_forall (snd (dest_conj property))
     in
-      fn (x, y) => subst [el 1 vars |-> x, el 2 vars |-> y] property
+      {property = property, goal = subst [c |-> char_var] goal}
     end
 
   (* The expressions of a pair may be large and a relation has many pairs, so
      the relation speaks of a variable for each normal form, defined by a
      hypothesis.  |- v = term_of r *)
-  fun naming r =
+  fun naming (s : session) r =
     if is_empty r then REFL none_tm
     else
-      ASSUME (mk_eq (mk_var ("e" ^ Int.toString (id_of r), reglan_ty),
+      ASSUME (mk_eq (memo (#names s) ([id_of r], []) (fn () =>
+                       genvar reglan_ty),
                      term_of r))
 
-  fun name_of r = lhs (concl (naming r))
+  fun name_of s r = lhs (concl (naming s r))
 
-  (* |- R x y for a successor, by name *)
-  fun successor_related relation (x, y) =
-    if same x y then SPEC (name_of x) (ASSUME diagonal_hyp)
-    else if relation = Inclusion andalso is_empty x then
-      SPEC (name_of y) (ASSUME bottom_hyp)
-    else ASSUME (related (name_of x, name_of y))
+  (* th, weakened to the disjunction of t and the terms of rest, one of which
+     it proves *)
+  fun one_of (_, []) th = th
+    | one_of (t, u :: rest) th =
+        if aconv t (concl th) then DISJ1 th (list_mk_disj (u :: rest))
+        else DISJ2 t (one_of (u, rest) th)
 
-  (* |- ?a' b'. R a' b' /\ derivative equivalences, from the successor, given
-     for each side |- reglan_equiv (re_deriv c t) (term_of successor) *)
-  fun witness relation goal (x, x_th) (y, y_th) =
+  (* |- the pair (x, y) is trivial or in the relation, by name *)
+  fun successor_related s relation (x, y) =
+    let
+      val (a, b) = (name_of s x, name_of s y)
+      val in_relation = list_mk_comb (relation_var, [a, b])
+      val others =
+        (case relation of
+           Equivalence => []
+         | Inclusion => [mk_eq (a, none_tm), mk_eq (b, all_tm)]) @
+        [in_relation]
+    in
+      one_of (mk_eq (a, b), others)
+        (if same x y then REFL a
+         else if not (trivial relation (x, y)) then ASSUME in_relation
+         else if is_empty x then REFL none_tm
+         else naming s y)
+    end
+
+  (* |- ?a' b'. (a', b') is trivial or in the relation /\ derivative
+     equivalences, from the successor (x, y), given for each side
+     |- reglan_equiv (re_deriv c t) (term_of successor) *)
+  fun witness s relation goal (x, x_th) (y, y_th) =
     let
       fun named (r, th) =
-        trans th (mp reglan_eq_imp_equiv (SYM (naming r)))
+        trans th (mp reglan_eq_imp_equiv (SYM (naming s r)))
       val (a', inner) = dest_exists goal
-      val inner = subst [a' |-> name_of x] inner
+      val inner = subst [a' |-> name_of s x] inner
     in
-      EXISTS (goal, name_of x)
-        (EXISTS (inner, name_of y)
-           (LIST_CONJ [successor_related relation (x, y), named (x, x_th),
+      EXISTS (goal, name_of s x)
+        (EXISTS (inner, name_of s y)
+           (LIST_CONJ [successor_related s relation (x, y), named (x, x_th),
                        named (y, y_th)]))
     end
 
@@ -937,7 +962,8 @@ struct
       fun class_theorem ({member, intervals}, dx : normal, dy : normal) =
         let
           val th =
-            witness relation goal (#1 dx, proof_of dx) (#1 dy, proof_of dy)
+            witness s relation goal (#1 dx, proof_of dx)
+              (#1 dy, proof_of dy)
         in
           List.map (fn interval => (interval, member, th)) intervals
         end
@@ -988,7 +1014,7 @@ struct
                   (list_mk_comb (deriv_tm, [char_var, term_of z])))
                outside
         in
-          witness relation goal (empty, step x) (empty, step y)
+          witness s relation goal (empty, step x) (empty, step y)
         end
       fun split _ [] = raise ERR "step_theorem" "no interval"
         | split above [last as ((lo, _), _, _)] =
@@ -1014,13 +1040,13 @@ struct
         (split (SPEC char_var arithmeticTheory.ZERO_LESS_EQ) cases)
     end
 
-  (* |- the obligation of the pair, assuming the relation on successors *)
-  fun pair_theorem s relation (explored as {pair = (x, y), ...} : explored) =
+  (* |- left_var and right_var name the pair ==> the obligation, assuming the
+     relation on successors *)
+  fun pair_case s relation (explored as {pair = (x, y), ...} : explored) =
     let
-      val property = obligation relation (term_of x, term_of y)
-      val (empty_word, all_chars) = dest_conj property
-      val (c, goal) = dest_forall all_chars
-      val goal = subst [c |-> char_var] goal
+      val {property, goal} = obligation relation
+      val at_pair = [left_var |-> term_of x, right_var |-> term_of y]
+      val (empty_word, _) = dest_conj (subst at_pair property)
       val x_th = nullable_thm x
       val y_th = nullable_thm y
       val first =
@@ -1032,8 +1058,21 @@ struct
               if nullable x then DISCH p (EQT_ELIM y_th)
               else DISCH p (CONTR q (EQ_MP x_th (ASSUME p)))
             end
+      val th =
+        CONJ first
+          (step_theorem s relation (subst at_pair goal) explored)
+      val condition =
+        mk_conj (mk_eq (left_var, name_of s x),
+                 mk_eq (right_var, name_of s y))
+      val (a_eq, b_eq) = CONJ_PAIR (ASSUME condition)
+      val a = genvar reglan_ty
+      val b = genvar reglan_ty
+      val th =
+        SUBST [a |-> SYM (TRANS a_eq (naming s x)),
+               b |-> SYM (TRANS b_eq (naming s y))]
+          (subst [left_var |-> a, right_var |-> b] property) th
     in
-      CONJ first (step_theorem s relation goal explored)
+      (pair_key (x, y), DISCH condition th)
     end
 
   (* The relation is a disjunction of conditions on (a, b). *)
@@ -1074,89 +1113,48 @@ struct
           else DISJ2 l (inject r path th)
         end
 
+  (* The relation made of the explored pairs: |- condition ==> obligation,
+     with the path to the case of each pair in the condition. *)
+  fun relation_cases s relation explored =
+    let
+      (* a relation without pairs *)
+      fun none () =
+        [(([], []),
+          DISCH F (CONTR (#property (obligation relation)) (ASSUME F)))]
+      val cases =
+        case explored of
+          [] => none ()
+        | _ => List.map (pair_case s relation) explored
+      val (tree, paths) = balance cases
+    in
+      (cases_theorem tree,
+       List.foldl (fn ((key, path), table) =>
+         Redblackmap.insert (table, key, path))
+         (Redblackmap.mkDict key_compare) paths)
+    end
+
+  (* The names in the conclusion and in the hypotheses are defined by
+     hypotheses: replace all of them at once.  A name in the conclusion may
+     not occur in any pair. *)
+  fun expand_names s used th =
+    let
+      val th =
+        List.foldl (fn (r, th) =>
+          if is_empty r then th else ADD_ASSUM (concl (naming s r)) th)
+          th used
+      val definitions = List.map dest_eq (hyp th)
+      val th = INST (List.map (op |->) definitions) th
+    in
+      List.foldl (fn ((_, tm), th) => PROVE_HYP (REFL tm) th) th definitions
+    end
+
   (* Explore the pairs reachable from the start pair, then apply the closure
      theorem to the relation made of them: the theorem of the decision, in
      the normal forms of the start pair. *)
   fun relate s relation (start as (x0, y0)) =
     let
       val explored = explore s relation start
-      val property = obligation relation
-      val va = genvar reglan_ty
-      val vb = genvar reglan_ty
-      val template = property (va, vb)
-      val diagonal_case =
-        let
-          val equal = ASSUME (mk_eq (left_var, right_var))
-          val first =
-            case relation of
-              Equivalence =>
-                REFL (mk_comb (nullable_tm, left_var))
-            | Inclusion =>
-                let val p = mk_comb (nullable_tm, left_var)
-                in DISCH p (ASSUME p) end
-          val step =
-            SPEC left_var
-              (mp reglan_pair_diagonal (ASSUME diagonal_hyp))
-          val at_left =
-            CONJ first step
-          val th =
-            SUBST [vb |-> equal]
-              (subst [va |-> left_var] template) at_left
-        in
-          DISCH (concl equal) th
-        end
-      val bottom_case =
-        let
-          val empty = ASSUME (mk_eq (left_var, none_tm))
-          val p = mk_comb (nullable_tm, none_tm)
-          val q = mk_comb (nullable_tm, right_var)
-          val none_th = nullable_thm (node s Empty)
-          val first = DISCH p (CONTR q (EQ_MP none_th (ASSUME p)))
-          val step =
-            SPEC right_var (mp reglan_pair_empty (ASSUME bottom_hyp))
-          val th =
-            SUBST [va |-> SYM empty]
-              (subst [vb |-> right_var] template) (CONJ first step)
-        in
-          DISCH (concl empty) th
-        end
-      fun pair_case (explored as {pair = (x, y), ...} : explored) =
-        let
-          val condition =
-            mk_conj (mk_eq (left_var, name_of x),
-                     mk_eq (right_var, name_of y))
-          val (a_eq, b_eq) = CONJ_PAIR (ASSUME condition)
-          val th =
-            SUBST [va |-> SYM (TRANS a_eq (naming x)),
-                   vb |-> SYM (TRANS b_eq (naming y))]
-              template (pair_theorem s relation explored)
-        in
-          (pair_key (x, y), DISCH condition th)
-        end
-      val diagonal_key : key = ([], [])
-      val bottom_key : key = ([0], [])
-      val special =
-        (diagonal_key, diagonal_case) ::
-        (case relation of
-           Equivalence => []
-         | Inclusion => [(bottom_key, bottom_case)])
-      val (tree, paths) =
-        case explored of
-          [] => balance special
-        | _ =>
-            let
-              val (l, left) = balance special
-              val (r, right) = balance (List.map pair_case explored)
-              fun under side =
-                List.map (fn (key, path) => (key, side :: path))
-            in
-              (Cases (l, r), under true left @ under false right)
-            end
-      val paths =
-        List.foldl (fn ((key, path), table) =>
-          Redblackmap.insert (table, key, path))
-          (Redblackmap.mkDict key_compare) paths
-      val closed = cases_theorem tree
+      val (closed, paths) = relation_cases s relation explored
       val condition = fst (dest_imp (concl closed))
       val relation_tm = list_mk_abs ([left_var, right_var], condition)
       (* The relation stays a variable, so that the assumptions about it stay
@@ -1165,58 +1163,37 @@ struct
       (* |- R a b = the condition at a and b *)
       fun unfold (a, b) =
         CONV_RULE (RHS_CONV LIST_BETA_CONV) (AP_THM (AP_THM defined a) b)
-      (* |- R a b, given the proof of its case *)
-      fun holds (a, b) key case_proof =
-        let val th = unfold (a, b)
-        in
-          EQ_MP (SYM th)
-            (inject (rhs (concl th)) (Redblackmap.find (paths, key))
-               case_proof)
-        end
-      fun holds_diagonal v =
-        GEN v (holds (v, v) diagonal_key (REFL v))
-      fun holds_bottom v =
-        GEN v (holds (none_tm, v) bottom_key (REFL none_tm))
+      (* discharge the assumption that the pair is in the relation *)
       fun discharge ({pair = (x, y), ...} : explored, th) =
-        let val (a, b) = (name_of x, name_of y)
+        let
+          val (a, b) = (name_of s x, name_of s y)
+          val unfolded = unfold (a, b)
+          val member =
+            inject (rhs (concl unfolded))
+              (Redblackmap.find (paths, pair_key (x, y)))
+              (CONJ (REFL a) (REFL b))
         in
-          PROVE_HYP
-            (holds (a, b) (pair_key (x, y)) (CONJ (REFL a) (REFL b))) th
+          PROVE_HYP (EQ_MP (SYM unfolded) member) th
         end
       val premise =
         let
-          val applied = related (left_var, right_var)
+          val applied =
+            list_mk_comb (relation_var, [left_var, right_var])
           val th =
             MP closed (EQ_MP (unfold (left_var, right_var)) (ASSUME applied))
         in
           GENL [left_var, right_var] (DISCH applied th)
         end
       val conclusion =
-        SPECL [name_of x0, name_of y0]
+        SPECL [name_of s x0, name_of s y0]
           (MP (closure_theorem relation) premise)
-      val result = MP conclusion (successor_related relation start)
+      val result = MP conclusion (successor_related s relation start)
       val result = List.foldl discharge result explored
-      val result =
-        PROVE_HYP (holds_diagonal (mk_var ("x", reglan_ty))) result
-      val result =
-        case relation of
-          Equivalence => result
-        | Inclusion =>
-            PROVE_HYP (holds_bottom (mk_var ("x", reglan_ty))) result
       val result =
         PROVE_HYP (REFL relation_tm)
           (INST [relation_var |-> relation_tm] result)
-      (* What is left defines the names: replace all of them at once.  The
-         names in the conclusion may not occur in any pair. *)
-      val result =
-        List.foldl (fn (r, th) =>
-          if is_empty r then th else ADD_ASSUM (concl (naming r)) th)
-          result [x0, y0]
-      val definitions = List.map dest_eq (hyp result)
-      val result = INST (List.map (op |->) definitions) result
     in
-      List.foldl (fn ((_, tm), th) => PROVE_HYP (REFL tm) th) result
-        definitions
+      expand_names s [x0, y0] result
     end
 
   (* -------------------------------------------------------------------- *)
@@ -1242,7 +1219,9 @@ struct
       val x = convert s r
       val y = convert s t
       val th = relate s Inclusion (#1 x, #1 y)
-      val u = mk_var ("u", listSyntax.mk_list_type numSyntax.num)
+      val u =
+        variant (free_varsl [r, t])
+          (mk_var ("u", listSyntax.mk_list_type numSyntax.num))
       fun semantics p =
         SPEC u (PURE_ONCE_REWRITE_RULE [reglan_equiv_def] (proof_of p))
       val x_th = semantics x
