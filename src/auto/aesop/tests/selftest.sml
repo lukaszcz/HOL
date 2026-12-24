@@ -3687,29 +3687,27 @@ val surface_control_function =
     ("aesop_surface_control_function", Type.bool --> Type.bool)
 val surface_control_application =
   Term.mk_comb (surface_control_function, surface_p)
-val surface_control_equality =
-  boolSyntax.mk_eq (surface_control_application, boolSyntax.T)
+val surface_control_goal : Abbrev.goal =
+  ([``!x. ^surface_control_function x = surface_control_value``],
+   ``surface_control_q ==> surface_control_h ^surface_control_application``)
 
+(* The introduction of the implication keeps the call from failing. *)
 val surface_with_asms =
-  residual
-    (aesopLib.AESOP_SAFE_TAC [])
-    ([surface_control_equality], surface_control_application)
+  residual (aesopLib.AESOP_SAFE_TAC []) surface_control_goal
 val surface_without_asms =
-  SOME
-    (residual
-      (aesopLib.AESOP_SAFE_TAC [markerLib.NoAsms])
-      ([surface_control_equality], surface_control_application))
-  handle HOL_ERR _ => NONE
+  residual (aesopLib.AESOP_SAFE_TAC [markerLib.NoAsms]) surface_control_goal
 
 val _ =
   check
     ("AESOP_SAFE_TAC forwards generic simplifier controls",
      fn () =>
-       null surface_with_asms andalso
-       (case surface_without_asms of
-            SOME [(_, target)] =>
-              aconv target surface_control_application
-          | _ => false))
+       case (surface_with_asms, surface_without_asms) of
+           ([(_, rewritten)], [(_, target)]) =>
+             aconv rewritten
+               ``surface_control_h (surface_control_value : bool) : bool``
+             andalso
+             aconv target (rand (snd surface_control_goal))
+         | _ => false)
 
 val surface_explicit_simpset =
   simpLib.++
@@ -5406,3 +5404,31 @@ val _ =
          ([mk_comb (``costly_p``,
                     funpow 18 (curry mk_comb ``costly_f``) ``a:num``)],
           ``q ==> q``))
+
+(* A negated assumption is a second conclusion: the introduction rules
+   for what it negates apply to it, as in the classical tactics.  The
+   split of a cited implication leaves its premise so, and a premise
+   [?n. P n] is proved only by naming a witness. *)
+val _ = new_constant ("neg_asm_P", ``:num -> bool``)
+val neg_asm_Q_def = new_definition ("neg_asm_Q_def", ``neg_asm_Q = T``)
+val neg_asm_R_def = new_definition ("neg_asm_R_def", ``neg_asm_R = T``)
+val neg_asm_exists =
+  Tactical.prove
+    (``(?n. neg_asm_P n) ==> neg_asm_Q``,
+     Rewrite.REWRITE_TAC [neg_asm_Q_def])
+val neg_asm_intro =
+  Tactical.prove
+    (``!n. neg_asm_P n ==> neg_asm_R``,
+     Rewrite.REWRITE_TAC [neg_asm_R_def])
+val _ =
+  check
+    ("AESOP_TAC proves the existential premise of a cited implication",
+     fn () =>
+       closes_goal (aesopLib.AESOP_TAC [neg_asm_exists])
+         ([], ``neg_asm_P 3 ==> neg_asm_Q``))
+val _ =
+  check
+    ("AESOP_TAC applies an introduction rule to a negated assumption",
+     fn () =>
+       closes_goal (aesopLib.AESOP_TAC [clasetLib.Intro neg_asm_intro])
+         ([], ``neg_asm_P 3 ==> ~neg_asm_R ==> neg_asm_S``))

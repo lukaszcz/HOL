@@ -395,30 +395,56 @@ fun safe_rules
   closers @ safe0_claset @ safe_forward @ safep_claset @
   conclusion_splits @ assumption_splits
 
-type candidate = clasetLib.aesop_rule
+type declaration = clasetLib.aesop_rule
 
-(* Retrieval may offer one declaration through several index entries.  Keep
+(* A declaration as one of its canonical forms applies it.  [name] tells
+   the swapped form of an introduction rule from the rule itself. *)
+type candidate =
+  {name : string, declaration : declaration, theorem : thm, elim : bool}
+
+fun main_candidate (declaration as {name, spec, info, ...} : declaration) =
+  {name = name, declaration = declaration, theorem = #1 (#rl info),
+   elim =
+     #kind spec = clasetRules.Elim orelse #kind spec = clasetRules.Dest}
+  : candidate
+
+fun swapped_candidate (declaration as {name, info, ...} : declaration) =
+  Option.map
+    (fn theorem =>
+      {name = name ^ " (swapped)", declaration = declaration,
+       theorem = theorem, elim = true} : candidate)
+    (#2 (#rl info))
+
+(* Retrieval may offer one candidate through several index entries.  Keep
    the first occurrence of each name, in retrieval order. *)
-fun unique_declarations declarations =
+fun unique_candidates candidates =
   listUtil.distinct_by String.compare (#name : candidate -> string)
-    declarations
+    candidates
 
 (* Classifying and building rules uses canonical forms the claset
    already derived when the declarations were installed. *)
-fun candidate_declarations budget claset conclusion assumptions qvars =
+fun declaration_candidates budget claset conclusion assumptions qvars =
   let
     val checkpoint =
       case budget of
           NONE => listUtil.no_checkpoint
         | SOME meter =>
             fn () => searchBudget.charge meter searchBudget.Candidate
-    val target =
-      clasetLib.aesop_target_rules claset
-        {q = conclusion, qvars = qvars}
+    fun target_rules q =
+      clasetLib.aesop_target_rules claset {q = q, qvars = qvars}
     fun hypothesis assumption =
       clasetLib.aesop_hyp_rules_measured checkpoint claset
         {q = assumption, qvars = qvars,
          flexible_type = clasetMeta.is_tymeta}
+    (* A negated assumption is a second conclusion: the introduction rules
+       for what it negates apply to it in their swapped form, as in the
+       classical tactics.  They come last, so that at equal percentages
+       the rules for the goal as stated are tried first. *)
+    fun swapped assumption =
+      case Lib.total boolSyntax.dest_neg assumption of
+          SOME negated =>
+            List.mapPartial swapped_candidate (target_rules negated)
+        | NONE => []
     (* An unbudgeted query of eight or more assumptions skips repeats of
        an assumption that already produced candidates; recording only
        those keeps unrelated assumptions cheap.  Shorter lists and
@@ -441,35 +467,29 @@ fun candidate_declarations budget claset conclusion assumptions qvars =
             end
         | _ => map hypothesis assumptions
   in
-    unique_declarations (target @ List.concat hypotheses)
+    unique_candidates
+      (map main_candidate (target_rules conclusion @ List.concat hypotheses) @
+       List.concat (map swapped assumptions))
   end
 
-fun canonical_source ({info, ...} : candidate) = #1 (#rl info)
-
-fun declaration_rule mode
-      (candidate as {spec, name, thm, ...} : candidate) : rule =
-  let
-    val kind = #kind spec
-    val elim =
-      kind = clasetRules.Elim orelse kind = clasetRules.Dest
-  in
-    if kind = clasetRules.Forward then
-      forward_rule_with NONE
-        {name = name, phase = phase_of_spec spec,
-         theorem = thm, mode = mode}
-    else
+fun candidate_rule mode
+      ({name, declaration = {spec, thm, ...}, theorem, elim}
+       : candidate) : rule =
+  if #kind spec = clasetRules.Forward then
+    forward_rule_with NONE
       {name = name, phase = phase_of_spec spec,
-       apply =
-         ContextualStep
-           (supplied_step
-             {theorem = canonical_source candidate, elim = elim,
-              mode = mode}),
-       once = false}
-  end
+       theorem = thm, mode = mode}
+  else
+    {name = name, phase = phase_of_spec spec,
+     apply =
+       ContextualStep
+         (supplied_step {theorem = theorem, elim = elim, mode = mode}),
+     once = false}
 
-fun declaration_classes candidates =
+fun candidate_classes candidates =
   let
-    fun add (candidate as {spec, info, ...} : candidate,
+    fun add (candidate as {declaration = {spec, info, ...}, ...}
+               : candidate,
              classes as (safe0, safep, forwards, unsafe)) =
       if #kind spec = clasetRules.Norm then classes
       else if not (#safe spec) then
@@ -516,15 +536,15 @@ fun claset_rules_core
       {ctxt, claset, mode, conclusion, assumptions, qvars, simp, budget} =
   let
     val candidates =
-      candidate_declarations budget claset conclusion assumptions qvars
+      declaration_candidates budget claset conclusion assumptions qvars
     val (safe0_candidates, safep_candidates, forward_candidates,
-         unsafe_candidates) = declaration_classes candidates
-    val safe0 = map (declaration_rule mode) safe0_candidates
-    val safep = map (declaration_rule mode) safep_candidates
-    val forwards = map (declaration_rule mode) forward_candidates
-    val unsafe_claset = map (declaration_rule mode) unsafe_candidates
+         unsafe_candidates) = candidate_classes candidates
+    val safe0 = map (candidate_rule mode) safe0_candidates
+    val safep = map (candidate_rule mode) safep_candidates
+    val forwards = map (candidate_rule mode) forward_candidates
+    val unsafe_claset = map (candidate_rule mode) unsafe_candidates
     val norm_declarations =
-      map (declaration_rule clasetUnify.Match)
+      map (candidate_rule clasetUnify.Match o main_candidate)
         (clasetLib.norm_rules claset)
     val splits = split_rules ctxt
     val (norm_tactics, safe_tactics, unsafe_tactics) =
