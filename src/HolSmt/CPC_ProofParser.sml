@@ -1793,7 +1793,8 @@ local
       indices args =
     let
       val _ = List.length args >= parameters orelse cpc_skolem_error token
-        (token ^ " expects " ^ Int.toString parameters ^ " parameter(s)")
+        (token ^ ": expected " ^ Int.toString parameters ^
+         " explicit argument(s)")
       val (params, operands) =
         (List.take (args, parameters), List.drop (args, parameters))
       fun apply (operand, function) =
