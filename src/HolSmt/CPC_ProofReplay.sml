@@ -8527,44 +8527,33 @@ local
       end
   end
 
-  fun replay_factoring prems =
+  (* The premise's clause without the literals alpha-equivalent to an
+     earlier one. *)
+  fun replay_factoring (premise_steps : replayed_step list) =
     let
-      val premise = expect_one_premise "factoring" prems
-      fun same left right = Portable.pointer_eq (left, right)
+      val premise_step = case premise_steps of
+          [premise_step] => premise_step
+        | _ => raise ERR "factoring" "expected exactly one CPC premise"
+      val premise = case #clause (#result premise_step) of
+          SOME clause => clause
+        | NONE =>
+            let
+              val theorem = step_theorem premise_step
+              val term = Thm.concl theorem
+              val literals =
+                if boolSyntax.is_disj term then
+                  connective_operands
+                    {term = term,
+                     provenance = step_provenance premise_step}
+                else [term]
+            in SmtClause.from_literals literals theorem end
       fun unique [] = []
-        | unique (tm :: rest) =
-            tm :: unique (List.filter (fn other => not (same tm other)) rest)
-      fun mk_disj [tm] = tm
-        | mk_disj (tm :: rest) = boolSyntax.mk_disj (tm, mk_disj rest)
-        | mk_disj [] = raise ERR "factoring" "empty CPC factoring clause"
-      val conclusion = mk_disj
-        (unique (boolSyntax.strip_disj (Thm.concl premise)))
-      fun contains target literal =
-        same target literal orelse
-        (case Lib.total boolSyntax.dest_disj target of
-           SOME (left, right) =>
-             contains left literal orelse contains right literal
-         | NONE => false)
-      fun introduce theorem target =
-        if same (Thm.concl theorem) target then theorem
-        else
-          let val (left, right) = boolSyntax.dest_disj target in
-            if contains left (Thm.concl theorem) then
-              Thm.DISJ1 (introduce theorem left) right
-            else Thm.DISJ2 left (introduce theorem right)
-          end
-      fun derive theorem =
-        if contains conclusion (Thm.concl theorem) then
-          introduce theorem conclusion
-        else
-          let val (left, right) =
-            boolSyntax.dest_disj (Thm.concl theorem)
-          in
-            Thm.DISJ_CASES theorem
-              (derive (Thm.ASSUME left))
-              (derive (Thm.ASSUME right))
-          end
-    in derive premise end
+        | unique (literal :: rest) = literal ::
+            unique (List.filter (not o Term.aconv literal) rest)
+      val literals = SmtClause.literals premise
+    in
+      valOf (SmtClause.align (unique literals) premise)
+    end
 
   (* The laws are stated over p and q; replay instantiates both at once. *)
   val binary_clause_laws =
@@ -23121,27 +23110,8 @@ local
                in exact_result provenance theorem end
            | HImpliesElim => opaque ( replay_implies_elim prems)
            | HFactoring =>
-               let
-                 fun pointer_unique [] = []
-                   | pointer_unique (literal :: rest) = literal ::
-                       pointer_unique (List.filter (fn other =>
-                         not (Portable.pointer_eq (literal, other))) rest)
-                 val direct = case premise_steps of
-                     [premise] =>
-                       (case #clause (#result premise) of
-                          SOME clause =>
-                            if List.exists boolSyntax.is_disj
-                                (SmtClause.literals clause) then NONE
-                            else SmtClause.align
-                              (pointer_unique (SmtClause.literals clause))
-                              clause
-                        | NONE => NONE)
-                   | _ => NONE
-               in case direct of
-                   SOME clause => clause_result
-                     "factoring has explicit occurrences" clause
-                 | NONE => opaque (replay_factoring prems)
-               end
+               clause_result "factoring has explicit occurrences"
+                 (replay_factoring premise_steps)
            | HReordering =>
                let
                  val direct = case (premise_steps, located_args) of
