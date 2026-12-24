@@ -371,6 +371,7 @@ struct
     else tier2_bv_prove t
 
   val tier2_case_id = "tier2-atom"
+  val tier2_residue_id = "tier2-fp-residue"
   val packed_bits_case_id = "tier2-packed-bits"
 
   fun pure_word_definition tm =
@@ -439,6 +440,11 @@ struct
     val residue = boolSyntax.rhs (Thm.concl normalized)
     val () = SmtResource.check_nodes tier2_case_id
       SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes residue
+    (* The word prover has no laws for floating-point terms.  The retained
+       rung lowers the ones that the rewrites above leave. *)
+    val () = if has_fp_theory_term residue then
+        raise ERR tier2_residue_id "floating-point terms remain"
+      else ()
     val residue_thm =
       if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
       else tier2_bv_prove residue
@@ -768,7 +774,8 @@ struct
                     tier2_case_id
                     (SmtResource.max_step_time_for "FloatingPoint")))
             handle error as Feedback.HOL_ERR detail =>
-              (if SmtResource.is_limit detail andalso
+              (if Feedback.top_function_of detail = tier2_residue_id orelse
+                  SmtResource.is_limit detail andalso
                   Feedback.top_function_of detail = tier2_case_id then
                  retry_tier2 := true
                else ();
