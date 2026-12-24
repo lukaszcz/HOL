@@ -540,10 +540,14 @@ local
   (* The CPC operators that have a sort among their operands, with the number
      of term operands before it. *)
   fun cpc_sort_operand "as" = SOME 1
-    | cpc_sort_operand "@const" = SOME 1
-    | cpc_sort_operand "@witness_string_length" = SOME 0
     | cpc_sort_operand token =
-        if List.exists (Lib.equal token) cpc_fp_private_names then SOME 0
+        (* Asked for every application: one test settles the usual name,
+           which does not start with "@". *)
+        if not (String.isPrefix "@" token) then NONE
+        else if token = "@const" then SOME 1
+        else if token = "@witness_string_length" orelse
+                List.exists (Lib.equal token) cpc_fp_private_names
+        then SOME 0
         else NONE
 
   val cpc_cfg : SmtLib_Parser.parser_cfg = {
