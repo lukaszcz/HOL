@@ -1674,8 +1674,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
 
                   val goal_split = isGoal (trackedTerm formula)
                   (* Whether the first attempt's follower began, the
-                     values a goal split's unknowns had when it did, and
-                     the watched followers before this split's. *)
+                     values the unknowns of a goal split's follower had
+                     when it did, and the watched followers before this
+                     split's. *)
                   val began = ref false
                   val seen = ref ([] : (term option ref * term) list)
                   val below = ref NONE
@@ -1722,8 +1723,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                               brs prems'
                           val count = lengthAt mark prems'
                           val _ =
-                            case children of
-                                _ :: follower :: _ =>
+                            case (prems', children) of
+                                (_ :: second :: _, _ :: follower :: _) =>
                                   if Portable.pointer_eq (variant, rule) then
                                     let
                                       fun value v =
@@ -1734,7 +1735,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                          if goal_split then
                                            seen :=
                                              List.mapPartial value
-                                               (foldPremVarsAt mark prems' [])
+                                               (foldPremVarsAt mark
+                                                  [second] [])
                                          else ())
                                     in
                                       below := SOME (!followers);
