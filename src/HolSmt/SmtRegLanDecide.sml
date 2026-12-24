@@ -262,7 +262,16 @@ struct
      (* |- v = definition, by the node; built when a proof first needs one,
         when every node is made *)
      definitions : (key, thm) Redblackmap.dict option ref,
-     converted : (term, normal) Redblackmap.dict ref}
+     (* the conversions of the subterms of the input, by number *)
+     converted : (key, normal) Redblackmap.dict ref,
+     (* numbers of the regular expressions of the input, equal for equal
+        ones: by pointer, and behind that by the operator and arguments, the
+        expressions among these by number.  Comparing the expressions
+        themselves would walk down two chains of operations to their
+        end. *)
+     numbers : int SmtPointerTable.table,
+     atoms : (term, int) Redblackmap.dict ref,
+     applications : (key, int) Redblackmap.dict ref}
 
   fun new_session () : session =
     {nodes = ref (Redblackmap.mkDict key_compare),
@@ -271,7 +280,10 @@ struct
      derivs = ref (Redblackmap.mkDict key_compare),
      facts = ref (Redblackmap.mkDict key_compare),
      definitions = ref NONE,
-     converted = ref (Redblackmap.mkDict Term.compare)}
+     converted = ref (Redblackmap.mkDict key_compare),
+     numbers = SmtReplayCanon.new_pointer_table (),
+     atoms = ref (Redblackmap.mkDict Term.compare),
+     applications = ref (Redblackmap.mkDict key_compare)}
 
   fun memo table key compute =
     case Redblackmap.peek (!table, key) of
@@ -998,8 +1010,25 @@ struct
     handle HOL_ERR _ =>
       raise ERR "number" ("not a numeral: " ^ term_to_string t)
 
+  (* the number of a regular expression: its operator and arguments, the
+     expressions among them by number, decide it *)
+  fun number_of (s : session) tm =
+    SmtPointerTable.memo (#numbers s) tm (fn () =>
+      let
+        fun next () =
+          Redblackmap.numItems (!(#atoms s)) +
+          Redblackmap.numItems (!(#applications s))
+        fun part t =
+          if Type.compare (type_of t, reglan_ty) = EQUAL then number_of s t
+          else memo (#atoms s) t next
+        val (head, args) = strip_comb tm
+        val parts = memo (#atoms s) head next :: List.map part args
+      in
+        memo (#applications s) (parts, []) next
+      end)
+
   fun convert (s : session) tm : normal =
-    memo (#converted s) tm (fn () =>
+    memo (#converted s) ([number_of s tm], []) (fn () =>
       let
         val (head, args) = strip_comb tm
         fun is c = same_const head c
