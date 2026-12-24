@@ -368,6 +368,57 @@ fun contextual_witness charge =
     witness_proof
   end
 
+(* A rule's statement read below its top (see predicate_membership_ss)
+   is conditional on [ReadAt l], [l] its read left-hand side.  It
+   stands for the rule meeting a term whose parts the simplifier has
+   read already, and it is more general than the rule: at any set,
+   IN_GSPEC_IFF's would read [1 IN s] as [s 1], which the rule about
+   [x IN s] then no longer meets, and [fk {x | P x} = gk P]'s would
+   meet [fk {1}] before [fk]'s definition does.  So it meets a term only
+   where no other rewrite does: the subgoaler proves [ReadAt t] where
+   simplifying [t] changes nothing, the read statements at [t] kept out
+   of that simplification. *)
+local
+  val checking : term list ThreadLocal.t = ThreadLocal.new ()
+  fun pending () = Option.getOpt (ThreadLocal.get checking, [])
+  val read_at_definition = clasetMarkerTheory.ReadAt_def
+  val read_at_constant =
+    #1 (strip_comb (boolSyntax.lhs
+          (Thm.concl (Drule.SPEC_ALL read_at_definition))))
+in
+  fun read_at_guard term =
+    Term.mk_comb
+      (Term.inst [Type.alpha |-> Term.type_of term] read_at_constant, term)
+
+  fun is_read_at term =
+    is_comb term andalso same_const (rator term) read_at_constant
+
+  fun read_at recurse term =
+    let
+      val instance = rand term
+      val outer = pending ()
+    in
+      if boolSyntax.tmem instance outer then
+        raise ERR "read_at" "a read statement at its own instance"
+      else
+        let
+          val changed =
+            Portable.finally
+              (fn () => ThreadLocal.set (checking, outer))
+              (fn () =>
+                 (ThreadLocal.set (checking, instance :: outer);
+                  not (Term.aconv
+                         (boolSyntax.rhs (Thm.concl (recurse instance)))
+                         instance)
+                  handle Conv.UNCHANGED => false))
+              ()
+        in
+          if changed then raise ERR "read_at" "another rewrite meets it"
+          else Drule.ISPEC instance read_at_definition
+        end
+    end
+end
+
 fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
       : Traverse.subgoaler =
   let
@@ -480,7 +531,8 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
     fn (prover_ctxt as {recurse, context_thms, stack}
           : Traverse.simp_prover_ctxt) =>
       fn term =>
-        if regrows context_thms stack term orelse
+        if is_read_at term then read_at recurse term
+        else if regrows context_thms stack term orelse
            speculative context_thms stack term
         then
           case contextual_witness charge NONE context_thms term of
@@ -1214,7 +1266,10 @@ end
    HOL4 makes its context rules with the simpset's rule maker, so the
    orientation is a filter on that maker.  A rule with hypotheses comes
    from an assumption; the simpset's own rules are closed.  Schematic
-   variables are the free variables the hypotheses do not fix. *)
+   variables are the free variables the hypotheses do not fix.  The
+   [ReadAt] guard of a statement read below its top (see read_at) is no
+   condition of the assumption's: its left-hand side is the guard's
+   argument. *)
 
 (* Whether one of the terms occurs free in the term.  Directly recursive
    so that it stays out of line: Term.free_in inlines its traversal at
@@ -1237,7 +1292,8 @@ local
       List.exists (fn v => not (HOLset.member (bound, v)))
         (schematic (Term.free_vars right)) orelse
       (is_var head andalso not (HOLset.member (fixed, head))) orelse
-      List.exists (free_in_any [left]) (right :: conditions) orelse
+      List.exists (free_in_any [left])
+        (right :: List.filter (not o is_read_at) conditions) orelse
       (null conditions andalso
        Lib.can (Term.match_terml [] fixed left) right) orelse
       (is_const left andalso not (is_const right))
@@ -1536,12 +1592,8 @@ end
    So a rule made with this fragment's simpset gets a second statement
    too, its left-hand side read below its top: [CARD P = 7],
    [gk {y | P y /\ R y} = 7].  A variable the rule instantiates is read,
-   and the second statement holds for every [P], but it is to meet the
-   goal only where the goal reads [P]: at every [P], IN_GSPEC_IFF's
-   [y IN {x | P x} <=> P y] would read [y IN P] as [P y] for any set,
-   and [fk {x | P x} = gk P] would meet [fk {1}].  So the second
-   statement is conditional on [ReadSet P], which this fragment proves
-   only of one of the goal's predicates, as it reads only those.  A
+   and the second statement holds for every [P]; it meets a term only
+   where no other rewrite does, under [ReadAt] (see read_at).  A
    variable the rule fixes is read where the goal reads it, and in a
    rule made outside a goal's simplification -- a supplied rule is made
    once for every goal a tactic simplifies -- wherever it stands.
@@ -1639,18 +1691,6 @@ local
     in
       HOLset.listItems (HOLset.addList (Term.empty_tmset, sets))
     end
-  val read_set_definition = clasetMarkerTheory.ReadSet_def
-  val read_set_pattern =
-    boolSyntax.lhs (Thm.concl (Drule.SPEC_ALL read_set_definition))
-  fun guarded set =
-    Term.mk_comb
-      (Term.inst [Type.alpha |-> #1 (Type.dom_rng (Term.type_of set))]
-         (Term.rator read_set_pattern),
-       set)
-  fun read_set term =
-    if goal_predicate (rand term) then
-      Drule.ISPEC (rand term) read_set_definition
-    else raise Conv.UNCHANGED
   fun read_rule (controlled as (theorem, control)) =
     let
       val (conditions, equation) =
@@ -1676,11 +1716,8 @@ local
               if is_var (#1 (boolSyntax.strip_comb read)) orelse
                  aconv read right
               then []
-              else
-                [(List.foldr
-                    (fn (set, statement) => Thm.DISCH (guarded set) statement)
-                    viewed (pattern_sets fixed left),
-                  control)]
+              else if null (pattern_sets fixed left) then [(viewed, control)]
+              else [(Thm.DISCH (read_at_guard read) viewed, control)]
             end
         end
     in
@@ -1700,9 +1737,7 @@ in
            key = SOME ([], membership_pattern),
            conv = K (K (membership goal_predicate))},
           {name = "GSPEC_ETA", trace = 2, key = SOME ([], builder_pattern),
-           conv = K (K (builder goal_predicate))},
-          {name = "ReadSet", trace = 2, key = SOME ([], read_set_pattern),
-           conv = K (K read_set)}]}
+           conv = K (K (builder goal_predicate))}]}
 end
 
 (* The clasimp simpset in two layers.  The core ([clasimp_cores]) is

@@ -2548,11 +2548,13 @@ val _ =
          | _ => false
      end)
 
-(* A rule's statement read at a set the rule instantiates meets only
-   the goal's predicates, where the goal reads its memberships: it is
-   no reading of every set.  IN_GSPEC_IFF does not read [1 IN ovr_s] as
-   [ovr_s 1], which the rule about [x IN ovr_s] would then not meet,
-   and a rule about [ovr_f {x | P x}] does not meet [ovr_f {1}]. *)
+(* A rule's statement read at a set the rule instantiates meets a term
+   only where no other rewrite does.  IN_GSPEC_IFF does not read
+   [1 IN ovr_s] as [ovr_s 1], which the rule about [x IN ovr_s] would
+   then not meet, and a rule about [ovr_f {x | P x}] does not meet
+   [ovr_f {1}] before [ovr_f]'s definition does.  Where nothing else
+   meets the term it is read at any set: a variable the goal only uses
+   as a set, the set a builder of memberships names, or a constant. *)
 local
   val ovr_s_def = new_definition ("ovr_s_def", ``ovr_s (x:num) <=> x < 3``)
   val ovr_f_def =
@@ -2574,12 +2576,26 @@ local
 in
 val _ =
   check
-    ("a rule read at a set it instantiates meets only the goal's predicates",
+    ("a rule read at a set it instantiates defers to other rewrites",
      fn () =>
        closes (simp [IN_GSPEC_IFF, membership]) ([], ``1 IN ovr_s``)
        andalso
        closes (simp [builder, empty, ovr_f_def])
          ([], ``ovr_f {1} = 1``))
+
+val _ =
+  check
+    ("a rule read at a set it instantiates meets a set nothing else meets",
+     fn () =>
+       List.all
+         (fn tactic =>
+            List.all
+              (fn target => closes (tactic [builder]) ([], target))
+              [``ovr_f {x | x IN ovr_t} = ovr_g ovr_t``,
+               ``ovr_f ovr_t = ovr_g ovr_t``,
+               ``ovr_f {x | x IN EVEN} = ovr_g EVEN``])
+         [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+          clasimpLib.FASTFORCE_TAC, clasimpLib.CLARSIMP_TAC, simp])
 end
 
 fun local_clasimp body base_cs base_ss controls =

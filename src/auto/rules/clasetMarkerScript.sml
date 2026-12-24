@@ -18,10 +18,10 @@ val SForward_def =
   new_definition("SForward_def", ``SForward (x:bool) = x``);
 val Del_def = new_definition("Del_def", ``Del (x:'a) = T``);
 
-(* Not a modifier: the guard of a rule's statement read at a predicate's
-   set, which clasimpLib's predicate_membership_ss proves only of one of
-   the goal's predicates. *)
-val ReadSet_def = new_definition("ReadSet_def", ``ReadSet (P:'a -> bool) = T``);
+(* Not a modifier: the guard of a rule's statement read below its top,
+   [ReadAt l] for its read left-hand side [l], which clasimpLib's
+   subgoaler proves only of a term no other rewrite meets. *)
+val ReadAt_def = new_definition("ReadAt_def", ``ReadAt (x:'a) = T``);
 
 val _ = OpenTheoryMap.OpenTheory_const_name
   {const = {Thy = "clasetMarker", Name = "SIntro"},
