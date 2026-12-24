@@ -5981,19 +5981,19 @@ val _ =
          ()
        handle autoTestTimeout.TIMEOUT _ => false)
 
-(* A split is not retried with a premise whose decision its siblings
-   cannot use: below, [?x = c] leading leaves [c IN B] to the search that
-   [?x IN B] already made with [?x] open, and [?y = c ==> c IN B] leaves
-   [c IN A] to the one [?y IN A] made.  Retrying both repeated that
-   search at every depth (2.4 s at depth 14, growing by 2.5 a depth);
-   Isabelle's blast fails the goal in 0.17 s. *)
+(* A split is not retried to repeat its first attempt: below, [?x IN B]
+   leading fails with [?x] open and needs no value of it, so [?x = c]
+   leading would only search [c IN B] again, and wherever [?x IN B]
+   closes it gives [?x] the value [c] that [?x = c] would.  Retrying it
+   grew the search by 2.5 a depth (16 s at depth 16); Isabelle's blast
+   fails the goal at depth 16 in 0.015 s. *)
 val _ =
   test
-    ("blast does not retry a split whose leader cannot use the decision",
+    ("blast does not retry a split to repeat its first attempt",
      fn () =>
        Timeout.apply (Time.fromSeconds 5)
          (fn () =>
-            blast_fails (tableauLib.BLAST_TAC [])
+            blast_fails (tableauLib.BLAST_DEPTH_TAC 16 [])
               ([], “(z:'a) IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
                     ?x. x IN B /\ x = c”))
          ()
