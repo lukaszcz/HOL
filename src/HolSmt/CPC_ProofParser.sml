@@ -366,6 +366,15 @@ local
       cpc_list_names () := key :: !(cpc_list_names ())
     end
 
+  (* [@bv_empty] is the bit-vector of width 0, which HOL does not have.  It
+     is never elaborated; these are the names that a proof defines as it. *)
+  val cpc_bv_empty_names =
+    ThreadCell.new (fn () => (HOLset.empty String.compare))
+
+  fun add_bv_empty_name name =
+    cpc_bv_empty_names () :=
+      HOLset.add (!(cpc_bv_empty_names ()), provenance_key name)
+
   fun lookup_cpc_list name =
     SOME (Redblackmap.find
       (!(cpc_list_definitions ()), provenance_key name))
@@ -661,12 +670,54 @@ local
     else SmtLib_Theories.decline "<cpc_literal_parsefn>"
       "not a CPC rational literal"
 
+  (* The value of a numeral, or of an [Int] or [Real] literal, that is not
+     negative. *)
+  fun cpc_natural_literal tm =
+    let
+      fun natural value =
+        if Arbint.< (value, Arbint.zero) then NONE
+        else SOME (Arbint.toNat value)
+    in
+      if numSyntax.is_numeral tm then SOME (numSyntax.dest_numeral tm)
+      else if intSyntax.is_int_literal tm then
+        natural (intSyntax.int_of_term tm)
+      else if realSyntax.is_real_literal tm then
+        natural (realSyntax.int_of_term tm)
+      else NONE
+    end
+
   fun numeral_of_term where_ tm =
-    numSyntax.dest_numeral tm
-    handle Feedback.HOL_ERR _ =>
-      Arbint.toNat (intSyntax.int_of_term tm)
-      handle Feedback.HOL_ERR _ =>
-        raise ERR where_ "expected a CPC natural-number argument"
+    case cpc_natural_literal tm of
+      SOME n => n
+    | NONE => raise ERR where_
+        ("expected a CPC natural-number argument: " ^
+         Hol_pp.term_to_string tm)
+
+  (* A width in [(@bv n w)] is a closed integer expression. *)
+  fun cpc_bv_width width =
+    case cpc_natural_literal width of
+      SOME n => n
+    | NONE => numeral_of_term "@bv width" (boolSyntax.rhs (Thm.concl
+        (Conv.QCONV intLib.REDUCE_CONV width)))
+
+  (* [(@bv n w)]: a word literal for a literal [n >= 0], otherwise [i2w n],
+     as for [int_to_bv]. *)
+  fun cpc_mk_bv (value, width) =
+    let
+      val width = cpc_bv_width width
+    in
+      case cpc_natural_literal value of
+        SOME n => wordsSyntax.mk_word (n, width)
+      | NONE => integer_wordSyntax.mk_i2w
+          (value, fcpSyntax.mk_numeric_type width)
+    end
+
+  val cpc_bit_one = wordsSyntax.mk_word (Arbnum.one, Arbnum.one)
+  val cpc_bit_zero = wordsSyntax.mk_word (Arbnum.zero, Arbnum.one)
+
+  (* The one-bit word that is set iff [condition] holds. *)
+  fun cpc_mk_bit condition =
+    boolSyntax.mk_cond (condition, cpc_bit_one, cpc_bit_zero)
 
   (* These compact constructors are emitted by cvc5's CPC printer, not by
      SMT-LIB source files.  They are definitional presentations of ordinary
@@ -677,9 +728,7 @@ local
         "unexpected indexed CPC bit-vector term"
     else
       case (token, args) of
-        ("@bv", [value, width]) =>
-          wordsSyntax.mk_word (numeral_of_term "@bv value" value,
-            numeral_of_term "@bv width" width)
+        ("@bv", [value, width]) => cpc_mk_bv (value, width)
       | ("@bvsize", [word]) =>
           intSyntax.mk_injected
             (numSyntax.mk_numeral
@@ -689,24 +738,45 @@ local
             (numSyntax.mk_numeral (numeral_of_term "@bit index" index), word)
       | ("@from_bools", bits) => SmtLib_Theories.mk_bbterm bits
       | ("bvsltbv", [left, right]) =>
-          boolSyntax.mk_cond
-            (wordsSyntax.mk_word_lt (left, right),
-             wordsSyntax.mk_word (Arbnum.one, Arbnum.one),
-             wordsSyntax.mk_word (Arbnum.zero, Arbnum.one))
+          cpc_mk_bit (wordsSyntax.mk_word_lt (left, right))
       | ("bvultbv", [left, right]) =>
+          cpc_mk_bit (wordsSyntax.mk_word_lo (left, right))
+      | ("bvredand", [word]) =>
+          cpc_mk_bit (boolSyntax.mk_eq
+            (word, wordsSyntax.mk_word_T (wordsSyntax.dim_of word)))
+      | ("bvredor", [word]) =>
           boolSyntax.mk_cond
-            (wordsSyntax.mk_word_lo (left, right),
-             wordsSyntax.mk_word (Arbnum.one, Arbnum.one),
-             wordsSyntax.mk_word (Arbnum.zero, Arbnum.one))
+            (boolSyntax.mk_eq
+               (word, wordsSyntax.mk_n2w
+                  (numSyntax.zero_tm, wordsSyntax.dim_of word)),
+             cpc_bit_zero, cpc_bit_one)
       | ("concat", first :: rest) =>
-          if List.null rest then
-            SmtLib_Theories.decline "<cpc_bv_parsefn>"
-              "concat expects at least two words"
-          else List.foldl
+          List.foldl
             (fn (right, left) => wordsSyntax.mk_word_concat (left, right))
             first rest
       | _ => SmtLib_Theories.decline "<cpc_bv_parsefn>"
           "malformed CPC bit-vector term"
+
+  val smt_int_log2_tm = Term.prim_mk_const
+    {Thy = "HolSmt", Name = "smt_int_log2"}
+  val smt_int_ispow2_tm = Term.prim_mk_const
+    {Thy = "HolSmt", Name = "smt_int_ispow2"}
+
+  (* cvc5's [int.pow2] is 0 at a negative argument, where [Num] would give
+     its absolute value.  A literal argument selects its branch here. *)
+  fun cpc_mk_pow2 exponent =
+    let
+      val zero = intSyntax.zero_tm
+      val power = intSyntax.mk_exp
+        (intSyntax.term_of_int (Arbint.fromInt 2),
+         intSyntax.mk_Num exponent)
+    in
+      if intSyntax.is_int_literal exponent then
+        if Arbint.< (intSyntax.int_of_term exponent, Arbint.zero) then zero
+        else power
+      else
+        boolSyntax.mk_cond (intSyntax.mk_less (exponent, zero), zero, power)
+    end
 
   (* A linear-integer source proof can introduce real-valued rational
      coefficients.  cvc5 writes the corresponding floor/coercion operators
@@ -719,10 +789,16 @@ local
       case (token, args) of
         ("to_int", [real]) => intrealSyntax.mk_INT_FLOOR real
       | ("to_real", [integer]) => intrealSyntax.mk_real_of_int integer
-      | ("int.pow2", [exponent]) =>
-          intSyntax.mk_exp
-            (intSyntax.term_of_int (Arbint.fromInt 2),
-             intSyntax.mk_Num exponent)
+      | ("int.pow2", [exponent]) => cpc_mk_pow2 exponent
+      | ("int.log2", [integer]) => Term.mk_comb (smt_int_log2_tm, integer)
+      | ("int.ispow2", [integer]) =>
+          Term.mk_comb (smt_int_ispow2_tm, integer)
+      (* Integer [abs] is the SMT-LIB entry. *)
+      | ("abs", [real]) =>
+          if Type.compare (Term.type_of real, realSyntax.real_ty) = EQUAL
+          then realSyntax.mk_absval real
+          else SmtLib_Theories.decline "<cpc_intreal_parsefn>"
+            "not a real argument"
       | _ => SmtLib_Theories.decline "<cpc_intreal_parsefn>"
           "malformed CPC arithmetic term"
 
@@ -1151,10 +1227,58 @@ local
       | _ => cpc_arith_total_error
         ("unsupported totalized arithmetic symbol " ^ token)
 
-  (* cvc5 uses unary variadic aggregates as compact list substitutions in
-     RARE annotations.  They are proof metadata, not accepted benchmark
-     syntax; interpret a singleton as itself and retain the standard
-     left-associative meaning for longer lists. *)
+  (* [^], [**] and [**_total] whose exponent is written as a non-negative
+     literal.  cvc5 also accepts other constant exponents, such as a name
+     that the goal fixes to a numeral; those are rejected here. *)
+  fun cpc_pow_parsefn token indices args =
+    case (indices, args) of
+      ([], [base, exponent]) =>
+        (case Option.map numSyntax.mk_numeral
+                (cpc_natural_literal exponent) of
+           SOME n =>
+             if Type.compare (Term.type_of base, intSyntax.int_ty) = EQUAL
+             then intSyntax.mk_exp (base, n)
+             else realSyntax.mk_pow (base, n)
+         | NONE => raise ERR "cpc_pow_parsefn"
+             (token ^ ": the exponent is not a non-negative constant: " ^
+              Hol_pp.term_to_string exponent))
+    | _ => raise ERR "cpc_pow_parsefn" (token ^ " expects two arguments")
+
+  (* [(@indexed_root_predicate k (x ~ 0) p)]: [x] stands in the relation to
+     the k-th root of [p], taken as a polynomial in [x]. *)
+  val smt_real_root_tm = Term.prim_mk_const
+    {Thy = "HolSmt", Name = "smt_real_root"}
+  fun cpc_root_predicate_parsefn token indices args =
+    case (indices, args) of
+      ([], [index, relation, polynomial]) =>
+        let
+          fun fail problem tm = raise ERR "cpc_root_predicate_parsefn"
+            (token ^ ": " ^ problem ^ ": " ^ Hol_pp.term_to_string tm)
+          val (operator, x) =
+            let val (applied, _) = Term.dest_comb relation
+            in Term.dest_comb applied end
+            handle Feedback.HOL_ERR _ => fail "not a binary relation" relation
+          fun require_real tm =
+            if Type.compare (Term.type_of tm, realSyntax.real_ty) = EQUAL
+            then ()
+            else fail "not a real term" tm
+          val _ = List.app require_real [x, polynomial]
+          val k = case cpc_natural_literal index of
+              SOME k => numSyntax.mk_numeral k
+            | NONE => raise ERR "cpc_root_predicate_parsefn"
+                (token ^ ": the root index is not a numeral")
+          val bound = Term.variant (Term.free_vars polynomial)
+            (Term.mk_var ("x", Term.type_of x))
+          val body = Term.subst [{redex = x, residue = bound}] polynomial
+          val root = Term.list_mk_comb (smt_real_root_tm,
+            [k, Term.mk_abs (bound, body)])
+        in
+          Term.list_mk_comb (operator, [x, root])
+        end
+    | _ => raise ERR "cpc_root_predicate_parsefn"
+        (token ^ " expects three arguments")
+
+  (* String and regular-language operators, left-associated. *)
   fun cpc_concat_parsefn theory_name token indices args =
     if not (List.null indices) then
       raise ERR "cpc_concat_parsefn" "unexpected concat indices"
@@ -1813,6 +1937,13 @@ local
          rationals and their Real coercions, so add the mixed arithmetic
          overloads only while reading the proof. *)
       val tmdict = with_cpc_deindexed_entries tmdict
+      (* cvc5 defines these as synonyms of the SMT-LIB conversions. *)
+      val tmdict = List.foldl
+        (fn ((synonym, name), dict) =>
+          case Redblackmap.peek (dict, name) of
+            SOME entries => Redblackmap.insert (dict, synonym, entries)
+          | NONE => dict)
+        tmdict [("int2bv", "int_to_bv"), ("bv2nat", "ubv_to_int")]
       val tmdict = Library.extend_dict (("String", string_sort_marker),
         Library.extend_dict (("Bool", bool_sort_marker),
           Library.extend_dict (("Bag", bag_sort_marker),
@@ -1827,33 +1958,24 @@ local
         Library.extend_dict (("distinct", cpc_distinct_parsefn), tmdict))
     in
     (Library.extend_dict (("->", cpc_function_sort), tydict),
-      Library.extend_dict (("str.++",
-        cpc_concat_parsefn "smtstr_concat"),
-      Library.extend_dict (("re.++",
-        cpc_concat_parsefn "reglan_concat"),
-      Library.extend_dict (("re.union",
-        cpc_concat_parsefn "reglan_union"),
-      Library.extend_dict (("re.inter",
-        cpc_concat_parsefn "reglan_inter"),
-      Library.extend_dict (("to_int", cpc_intreal_parsefn),
-      Library.extend_dict (("to_real", cpc_intreal_parsefn),
-      Library.extend_dict (("int.pow2", cpc_intreal_parsefn),
-      Library.extend_dict (("div_total", cpc_arith_total_parsefn),
-      Library.extend_dict (("mod_total", cpc_arith_total_parsefn),
-      Library.extend_dict (("/_total", cpc_arith_total_parsefn),
-      Library.extend_dict (("@int_div_by_zero", cpc_arith_total_parsefn),
-      Library.extend_dict (("@mod_by_zero", cpc_arith_total_parsefn),
-      Library.extend_dict (("@div_by_zero", cpc_arith_total_parsefn),
-      Library.extend_dict (("**_total", cpc_arith_total_parsefn),
-      Library.extend_dict (("bvsltbv", cpc_bv_parsefn),
-      Library.extend_dict (("bvultbv", cpc_bv_parsefn),
-      Library.extend_dict (("concat", cpc_bv_parsefn),
-      Library.extend_dict (("@bit", cpc_bv_parsefn),
-      Library.extend_dict (("@from_bools", cpc_bv_parsefn),
-      Library.extend_dict (("@bvsize", cpc_bv_parsefn),
-        Library.extend_dict (("@bv", cpc_bv_parsefn),
-          Library.extend_dict (("_", cpc_literal_parsefn),
-            with_cpc_fp_entries tmdict)))))))))))))))))))))))
+      List.foldl Library.extend_dict (with_cpc_fp_entries tmdict)
+        (("_", cpc_literal_parsefn) ::
+         ("str.++", cpc_concat_parsefn "smtstr_concat") ::
+         ("re.++", cpc_concat_parsefn "reglan_concat") ::
+         ("re.union", cpc_concat_parsefn "reglan_union") ::
+         ("re.inter", cpc_concat_parsefn "reglan_inter") ::
+         List.map (fn name => (name, cpc_intreal_parsefn))
+           ["to_int", "to_real", "int.pow2", "int.log2", "int.ispow2",
+            "abs"] @
+         List.map (fn name => (name, cpc_arith_total_parsefn))
+           ["div_total", "mod_total", "/_total", "@int_div_by_zero",
+            "@mod_by_zero", "@div_by_zero"] @
+         List.map (fn name => (name, cpc_pow_parsefn))
+           ["^", "**", "**_total"] @
+         ("@indexed_root_predicate", cpc_root_predicate_parsefn) ::
+         List.map (fn name => (name, cpc_bv_parsefn))
+           ["bvsltbv", "bvultbv", "bvredand", "bvredor", "concat", "@bit",
+            "@from_bools", "@bvsize", "@bv"]))
     end
 
   fun cpc_indexed_identifier declared name =
@@ -2004,6 +2126,22 @@ local
       RawAtom of string
     | RawList of raw_term list
 
+  (* CPC operators that cvc5 declares variadic and whose list of one operand
+     is that operand.  [tuple] and [@from_bools] are declared variadic too,
+     but [(tuple x)] and [(@from_bools b)] are not [x] and [b]. *)
+  val cpc_nary_operators =
+    ["and", "or", "+", "*", "concat", "bvand", "bvor", "bvxor", "bvadd",
+     "bvmul", "str.++", "seq.++", "re.++", "re.union", "re.inter"]
+
+  val raw_bv_empty = RawAtom "@bv_empty"
+
+  fun is_raw_bv_empty (RawAtom "@bv_empty") = true
+    | is_raw_bv_empty _ = false
+
+  fun raw_to_string (RawAtom token) = token
+    | raw_to_string (RawList entries) =
+        "(" ^ String.concatWith " " (List.map raw_to_string entries) ^ ")"
+
   (* CPC represents a datatype tester as the parameterized application
        (is Constructor scrutinee)
      even when it occurs below equality or another proof argument.  The
@@ -2014,47 +2152,121 @@ local
      untouched and therefore retain the ordinary parser diagnostic.
      CPC also spells higher-order application (_ f x).  Normalize nested
      occurrences to the shared parser's @ spelling, retaining genuine
-     indexed identifiers and the heads of indexed operator applications. *)
-  fun normalize_cpc_testers indexed =
+     indexed identifiers and the heads of indexed operator applications.
+
+     cvc5 prints a list of one operand as [(op x)], which becomes [x] for the
+     operators of [cpc_nary_operators].  It prints the bit-vector of width 0
+     as [@bv_empty] or [(@bv n 0)].  The names defined as it, empty operands
+     of [concat] and [@from_bools] and empty [let] bindings are normalised
+     away, so that the atom [@bv_empty] remains only where the empty vector
+     itself is meant. *)
+  fun normalize_cpc_term {indexed, zero_width} =
     let
-      fun normalize raw = case raw of
-          RawList [RawAtom "is", RawAtom constructor, scrutinee] =>
-            Lib.DIFF (RawList
-              [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
-               normalized scrutinee])
-        | RawList [RawAtom "set.insert",
-            RawList (RawAtom "@list" :: (elements as _ :: _)), set] =>
-            (* CPC packs the variadic element operands in a syntax-only list. *)
-            Lib.DIFF (RawList (RawAtom "set.insert" ::
-              normalized_list (elements @ [set])))
-        | RawList [RawAtom "@purify", payload] =>
-            Lib.DIFF (normalized payload)
-        | RawList (RawAtom "@purify" :: (terms as _ :: _ :: _)) =>
-            Lib.DIFF (RawList (RawAtom "@" :: normalized_list terms))
-        | RawList [RawAtom "and"] => Lib.DIFF (RawAtom "true")
-        | RawList [RawAtom "or"] => Lib.DIFF (RawAtom "false")
-        | RawList [RawAtom "and", operand] =>
-            Lib.DIFF (normalized operand)
-        | RawList [RawAtom "or", operand] =>
-            Lib.DIFF (normalized operand)
-        | RawList (RawAtom "_" :: (operands as RawAtom name :: _)) =>
-            if indexed name then Lib.SAME
-            else Lib.DIFF (RawList (RawAtom "@" :: normalized_list operands))
-        | RawList (RawAtom "_" :: operands) =>
-            Lib.DIFF (RawList (RawAtom "@" :: normalized_list operands))
-        | RawList ((head as RawList (RawAtom "_" :: _)) :: operands) =>
-            (case Lib.delta_map normalize operands of
-               Lib.SAME => Lib.SAME
-             | Lib.DIFF operands => Lib.DIFF (RawList (head :: operands)))
-        | RawList entries =>
-            (case Lib.delta_map normalize entries of
-               Lib.SAME => Lib.SAME
-             | Lib.DIFF entries => Lib.DIFF (RawList entries))
-        | RawAtom _ => Lib.SAME
-      and normalized raw = Lib.delta_apply normalize raw
-      and normalized_list entries =
-        Lib.delta_apply (Lib.delta_map normalize) entries
-    in normalized end
+      fun nary name = List.exists (Lib.equal name) cpc_nary_operators
+      fun empty_width (width as RawAtom token) =
+            if List.all Char.isDigit (String.explode token) then token = "0"
+            else zero_width width
+        | empty_width width = zero_width width
+      (* [empty]: the names that stand for the empty bit-vector here. *)
+      fun normalizer empty =
+        let
+          fun normalize raw = case raw of
+              RawList [RawAtom "is", RawAtom constructor, scrutinee] =>
+                Lib.DIFF (RawList
+                  [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
+                   normalized scrutinee])
+            | RawList [RawAtom "set.insert",
+                RawList (RawAtom "@list" :: (elements as _ :: _)), set] =>
+                (* CPC packs the variadic element operands in a syntax-only
+                   list. *)
+                Lib.DIFF (RawList (RawAtom "set.insert" ::
+                  normalized_list (elements @ [set])))
+            | RawList [RawAtom "@purify", payload] =>
+                Lib.DIFF (normalized payload)
+            | RawList (RawAtom "@purify" :: (terms as _ :: _ :: _)) =>
+                Lib.DIFF (RawList (RawAtom "@" :: normalized_list terms))
+            | RawList [RawAtom "and"] => Lib.DIFF (RawAtom "true")
+            | RawList [RawAtom "or"] => Lib.DIFF (RawAtom "false")
+            | RawList ((head as RawAtom "concat") :: operands) =>
+                normalize_bits head operands
+            | RawList ((head as RawAtom "@from_bools") :: operands) =>
+                normalize_bits head operands
+            | RawList (entries as [RawAtom "@bv", _, width]) =>
+                if empty_width (normalized width) then Lib.DIFF raw_bv_empty
+                else normalize_entries entries
+            | RawList [RawAtom "let", RawList bindings, body] =>
+                normalize_let bindings body
+            | RawList (entries as [RawAtom operator, operand]) =>
+                if nary operator then Lib.DIFF (normalized operand)
+                else normalize_entries entries
+            | RawList (RawAtom "_" :: (operands as RawAtom name :: _)) =>
+                if indexed name then Lib.SAME
+                else Lib.DIFF
+                  (RawList (RawAtom "@" :: normalized_list operands))
+            | RawList (RawAtom "_" :: operands) =>
+                Lib.DIFF (RawList (RawAtom "@" :: normalized_list operands))
+            | RawList ((head as RawList (RawAtom "_" :: _)) :: operands) =>
+                (case Lib.delta_map normalize operands of
+                   Lib.SAME => Lib.SAME
+                 | Lib.DIFF operands =>
+                     Lib.DIFF (RawList (head :: operands)))
+            | RawList entries => normalize_entries entries
+            | RawAtom token =>
+                if not (HOLset.isEmpty empty) andalso
+                   HOLset.member (empty, provenance_key token)
+                then Lib.DIFF raw_bv_empty
+                else Lib.SAME
+          (* The operands of [concat] and [@from_bools], which conses bits
+             onto a bit-vector. *)
+          and normalize_bits head operands =
+            let
+              val values = normalized_list operands
+              val kept = List.filter (not o is_raw_bv_empty) values
+              fun rebuilt entries = Lib.DIFF (RawList (head :: entries))
+            in
+              case (head, kept, List.rev kept) of
+                (_, [], _) => Lib.DIFF raw_bv_empty
+              | (RawAtom "concat", [only], _) => Lib.DIFF only
+              | (RawAtom "@from_bools", _,
+                 RawList (RawAtom "@from_bools" :: tail) :: bits) =>
+                  rebuilt (List.revAppend (bits, tail))
+              | _ => rebuilt kept
+            end
+          and normalize_let bindings body =
+            let
+              fun bind (RawList [RawAtom name, value], (kept, inner)) =
+                    let
+                      val value = normalized value
+                      val key = provenance_key name
+                    in
+                      if is_raw_bv_empty value then
+                        (kept, HOLset.add (inner, key))
+                      else
+                        (RawList [RawAtom name, value] :: kept,
+                         if HOLset.member (inner, key) then
+                           HOLset.delete (inner, key)
+                         else inner)
+                    end
+                | bind (binding, (kept, inner)) = (binding :: kept, inner)
+              val (kept, inner) = List.foldr bind ([], empty) bindings
+              val body = Lib.delta_apply (normalizer inner) body
+            in
+              Lib.DIFF
+                (if List.null kept then body
+                 else RawList [RawAtom "let", RawList kept, body])
+            end
+          and normalize_entries entries =
+            case Lib.delta_map normalize entries of
+              Lib.SAME => Lib.SAME
+            | Lib.DIFF entries => Lib.DIFF (RawList entries)
+          and normalized raw = Lib.delta_apply normalize raw
+          and normalized_list entries =
+            Lib.delta_apply (Lib.delta_map normalize) entries
+        in normalize end
+    in
+      fn raw =>
+        Lib.delta_apply (normalizer (!(cpc_bv_empty_names ()))) raw
+    end
 
   fun read_raw_term get_token =
     let
@@ -2576,18 +2788,21 @@ local
   fun provenance_of_raw raw =
     provenance_of_raw_in (Redblackmap.mkDict String.compare) raw
 
-  fun normalize_located_term dicts_ref source =
-    normalize_cpc_testers
-      (cpc_indexed_identifier (fn name => Option.isSome
-        (Redblackmap.peek (#2 (!dicts_ref), name))))
-      source
-
   (* Stream tokens from the normalized tree's list tails. *)
   fun elaborate_normalized_term dicts_ref raw =
     let
+      fun needs_bv_empty term = raise ERR "parse_located_term"
+        ("HOL has no bit-vector of width 0, which the CPC term " ^
+         raw_to_string term ^ " needs")
       val contains_let = ref false
-      fun enter_list (RawAtom "let" :: _) = contains_let := true
-        | enter_list _ = ()
+      fun enter_list entries =
+        (case entries of
+           RawAtom "let" :: _ => contains_let := true
+         | _ => ();
+         if List.exists is_raw_bv_empty entries then
+           needs_bv_empty (RawList entries)
+         else ())
+      val _ = if is_raw_bv_empty raw then needs_bv_empty raw else ()
       val (next_token, finished) = raw_token_stream_using enter_list raw
         (fn () => raise ERR "parse_located_term"
           "internal CPC occurrence token stream exhausted")
@@ -2609,14 +2824,33 @@ local
       else parsed_term
     end
 
-  (* The raw occurrence tree retains each conjunction's operand boundaries. *)
-  fun elaborate_located_term dicts_ref source : located_term =
+  fun normalize_located_term dicts_ref source =
     let
-      val raw = normalize_located_term dicts_ref source
+      (* A width that does not elaborate here, such as one that uses a
+         bound name, is left to the elaboration of the whole term. *)
+      fun zero_width width =
+        not (Arbnum.< (Arbnum.zero,
+          cpc_bv_width (elaborate_normalized_term dicts_ref width)))
+        handle Feedback.HOL_ERR _ => false
+    in
+      normalize_cpc_term
+        {indexed = cpc_indexed_identifier (fn name => Option.isSome
+           (Redblackmap.peek (#2 (!dicts_ref), name))),
+         zero_width = zero_width}
+        source
+    end
+
+  (* The raw occurrence tree retains each conjunction's operand boundaries. *)
+  fun locate_normalized_term dicts_ref raw : located_term =
+    let
       val term = elaborate_normalized_term dicts_ref raw
     in
       {term = term, provenance = provenance_of_raw raw}
     end
+
+  fun elaborate_located_term dicts_ref source =
+    locate_normalized_term dicts_ref
+      (normalize_located_term dicts_ref source)
 
   fun parse_located_term dicts_ref get_token =
     elaborate_located_term dicts_ref (read_raw_term get_token)
@@ -2627,6 +2861,30 @@ local
 
   fun unavailable_term reason term : located_term =
     {term = term, provenance = UnavailableProvenance reason}
+
+  val empty_cpc_list =
+    listSyntax.mk_list ([], Type.mk_vartype "'cpc_list")
+
+  (* Where CPC gives an argument or a list element, the empty bit-vector is
+     the empty [:list]. *)
+  val empty_bv_argument =
+    unavailable_term "empty CPC bit-vector list" empty_cpc_list
+
+  fun parse_argument dicts_ref get_token =
+    let
+      val raw = normalize_located_term dicts_ref (read_raw_term get_token)
+    in
+      if is_raw_bv_empty raw then empty_bv_argument
+      else locate_normalized_term dicts_ref raw
+    end
+
+  fun parse_list_element dicts_ref get_token =
+    let
+      val raw = normalize_located_term dicts_ref (read_raw_term get_token)
+    in
+      if is_raw_bv_empty raw then empty_cpc_list
+      else elaborate_normalized_term dicts_ref raw
+    end
 
   fun skip_sexp get_token =
     let
@@ -3387,6 +3645,17 @@ local
               "CPC parameterized definitions are unsupported"
           end
         else definition_start
+      fun definition tokens =
+        let
+          val raw = normalize_located_term dicts_ref
+            (read_raw_term (Library.undo_look_ahead tokens get_token))
+        in
+          if is_raw_bv_empty raw then
+            (add_bv_empty_name key;
+             Library.expect_token ")" (get_token ());
+             NONE)
+          else SOME (locate_normalized_term dicts_ref raw)
+        end
       val defined_term =
         if first = "@list" then
           (* An unparenthesized @list is the same opaque resolution metadata
@@ -3399,7 +3668,7 @@ local
                 fun list_terms acc =
                   let val token = get_token () in
                     if token = ")" then List.rev acc
-                    else list_terms (parse_recorded_term dicts_ref
+                    else list_terms (parse_list_element dicts_ref
                       (Library.undo_look_ahead [token] get_token) :: acc)
                   end
                 val terms = list_terms []
@@ -3409,12 +3678,9 @@ local
             else if head = "@var" then
               SOME {term = parse_cpc_var get_token (#1 (!dicts_ref)),
                 provenance = AtomicProvenance}
-            else
-              SOME (parse_located_term dicts_ref
-                (Library.undo_look_ahead ["(", head] get_token))
+            else definition ["(", head]
           end
-        else SOME (parse_located_term dicts_ref
-          (Library.undo_look_ahead [first] get_token))
+        else definition [first]
       val _ = case defined_term of
           SOME ({term, provenance} : located_term) =>
             let
@@ -3775,11 +4041,6 @@ local
               fun terms acc =
                 let val token = get_token () in
                   if token = ")" then List.rev acc
-                  else if token = "@bv_empty" andalso
-                          rule_name = "bv-extract-concat-1" andalso
-                          (case acc of [_] => true | _ => false) then
-                    terms (unavailable_term "empty CPC bit-vector list"
-                      (listSyntax.mk_nil Type.bool) :: acc)
                   else if token = "(" then
                     let val head = get_token () in
                       if head = "@list" then
@@ -3803,7 +4064,7 @@ local
                         end
                       else
                         let
-                          val tm = parse_located_term dicts_ref
+                          val tm = parse_argument dicts_ref
                             (Library.undo_look_ahead ["(", head] get_token)
                             handle Feedback.HOL_ERR holerr =>
                               raise ERR "parse_step"
@@ -3821,7 +4082,7 @@ local
                             acc))
                      | NONE =>
                          let
-                           val tm = parse_located_term dicts_ref
+                           val tm = parse_argument dicts_ref
                              (Library.undo_look_ahead [token] get_token)
                              handle Feedback.HOL_ERR holerr =>
                                raise ERR "parse_step"
@@ -3833,12 +4094,13 @@ local
               and list_terms acc =
                 let val token = get_token () in
                   if token = ")" then List.rev acc
-                  else list_terms (parse_recorded_term dicts_ref
+                  else list_terms (parse_list_element dicts_ref
                     (Library.undo_look_ahead [token] get_token) :: acc)
                 end
-              fun cpc_list_term terms =
-                case terms of
-                  first :: rest =>
+              (* An empty bit-vector adds nothing to a list of operands. *)
+              fun cpc_list_term elements =
+                case List.filter (not o Term.aconv empty_cpc_list) elements of
+                  (operands as first :: rest) =>
                     let
                       val element_type = Term.type_of first
                       val _ = List.all (fn term =>
@@ -3848,10 +4110,9 @@ local
                           ("CPC structured list has mixed element types in " ^
                            "step " ^ id ^ " (rule " ^ rule_name ^ ")")
                     in
-                      listSyntax.mk_list (terms, element_type)
+                      listSyntax.mk_list (operands, element_type)
                     end
-                | [] => listSyntax.mk_list
-                    ([], Type.mk_vartype "'cpc_list")
+                | [] => empty_cpc_list
               fun validate_set_sort_metadata args =
                 let
                   fun check (set, marker) =
@@ -3881,7 +4142,7 @@ local
                             (cpc_list_term (list_terms [])) :: acc)
                       else
                         let
-                          val tm = parse_located_term dicts_ref
+                          val tm = parse_argument dicts_ref
                             (Library.undo_look_ahead ["(", head]
                               get_token)
                         in structured_terms (tm :: acc) end
@@ -3893,7 +4154,7 @@ local
                            (cpc_list_term listed_terms) :: acc)
                      | NONE =>
                          let
-                           val tm = parse_located_term dicts_ref
+                           val tm = parse_argument dicts_ref
                              (Library.undo_look_ahead [token] get_token)
                          in structured_terms (tm :: acc) end)
                 end
@@ -4130,7 +4391,8 @@ in
   datatype raw_term = datatype raw_term
   val read_raw_term = read_raw_term
   val raw_token_stream = raw_token_stream
-  val normalize_cpc_testers = normalize_cpc_testers
+  val cpc_nary_operators = cpc_nary_operators
+  val normalize_cpc_term = normalize_cpc_term
   val validate_raw_term = validate_raw_term
   val intern_cpc_term = intern_cpc_term
   val intern_cpc_shell = intern_cpc_shell
@@ -4173,6 +4435,7 @@ local
      command spine already retains its terms and occurrence provenance. *)
   fun clear_parse_tables () =
     (cpc_list_definitions () := Redblackmap.mkDict String.compare;
+     cpc_bv_empty_names () := HOLset.empty String.compare;
      cpc_list_names () := [];
      cpc_fp_private_parse_avoid () := [];
      cpc_fp_private_name_index () := HOLset.empty String.compare;

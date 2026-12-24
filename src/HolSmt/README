@@ -8,6 +8,7 @@ CVC.sml                 Functions to invoke the cvc5 SMT solver.
 CPC_Proof.sml           Version-gated cvc5 CPC proof-rule registry.
 CPC_ProofParser.sml     Parser for untrusted cvc5 CPC proof text.
 CPC_ProofReplay.sml     Kernel-checked replay of supported CPC rules.
+CPC_RareRules.sml       Generated table of cvc5's RARE rewrite rules.
 Holmakefile             Makefile for Holmake.  Also builds the smtheap HOL
                         heap, the preloaded smtreplayheap for proof drivers,
                         and smtfloat-diff.exe.
