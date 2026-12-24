@@ -304,24 +304,47 @@ structure CVC = struct
     " --quiet --produce-proofs --proof-format-mode=cpc " ^
     "--proof-granularity=dsl-rewrite --fp-exp --sets-exp --lang smt "
 
-  fun cpc_command (_, (_, arrays_exp)) =
-    cpc_proof_cmd ^ arrays_exp_option arrays_exp
+  fun cpc_command_with options (_, (_, arrays_exp)) =
+    cpc_proof_cmd ^ options ^ arrays_exp_option arrays_exp
 
-  (* One checked call, with [simp_tac] to preprocess the goal. *)
-  fun cpc_prover simp_tac =
-    mk_CVC_CPC_fun "CVC_SMT_CPC_Prover" (proof_pre simp_tac) cpc_command
+  val cpc_command = cpc_command_with ""
+
+  (* One checked call: [simp_tac] preprocesses the goal, [options] are
+     added to cvc5's command line. *)
+  fun cpc_prover options simp_tac =
+    mk_CVC_CPC_fun "CVC_SMT_CPC_Prover" (proof_pre simp_tac)
+      (cpc_command_with options)
       (fn data => CPC_ProofParser.with_cpc_checked_post_scope
-        (checked_post "CVC_SMT_CPC_Prover" cpc_command
+        (checked_post "CVC_SMT_CPC_Prover" (cpc_command_with options)
           (fn dicts => CPC_ProofParser.parse_stream_with_version dicts
             (version_string ()))
           CPC_ProofReplay.check_proof_for_translation data))
 
   fun checked_simp_tac goal = SmtLib.CVC_SIMP_TAC true goal
 
+  fun has_word_type ty =
+    wordsSyntax.is_word_type ty orelse
+    (case Lib.total Type.dest_type ty of
+       SOME (_, arguments) => List.exists has_word_type arguments
+     | NONE => false)
+
+  fun mentions_word (asms, concl) =
+    List.exists
+      (Library.exists_shared_subterm (has_word_type o Term.type_of))
+      (concl :: asms)
+
+  (* The options that make cvc5 find or print proofs that the default ones
+     do not give within the time limit. *)
+  fun options_retry applies options : SolverSpec.retry =
+    {after = [SolverSpec.Unknown], applies = applies,
+     prover = cpc_prover options checked_simp_tac}
+
   val CVC_SMT_CPC_Prover =
     SolverSpec.with_retries
-      [SmtLib.interpreted_retry cpc_prover checked_simp_tac]
-      (cpc_prover checked_simp_tac)
+      [SmtLib.interpreted_retry (cpc_prover "") checked_simp_tac,
+       options_retry mentions_word "--solve-bv-as-int=sum ",
+       options_retry (Lib.K true) "--decision=internal "]
+      (cpc_prover "" checked_simp_tac)
 
   (* cvc5, SMT-LIB file format, checked proofs. *)
   val CVC_SMT_Prover = CVC_SMT_CPC_Prover

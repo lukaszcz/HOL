@@ -2151,6 +2151,9 @@ in
     (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_CVCp]),
+    (* cvc5 gives this proof only with another decision heuristic. *)
+    (``smtfp_lt (x : (10,5) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
+      [thm_CVCp]),
     (* The binary32 comparison needs the large word-circuit path even
        though both FP operands are variables. *)
     (``smtfp_lt (x : (23,8) smtfp) y ==> ~smtfp_lt y x``, [thm_CVCp]),
