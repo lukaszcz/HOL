@@ -1620,18 +1620,14 @@ struct
   fun string_prove arith_prove =
     on_canonical_target (string_prove_canonical arith_prove)
 
-  (* [string_prove] without its searches. *)
-  fun string_evaluation_prove arith_prove =
-    on_canonical_target (fn u =>
-      (check_seq_type u; evaluate_string arith_prove u))
-
   (* The methods for a general proof step, the bounded searches apart so
      that the caller runs them once, after every cheaper method. *)
   val string_step_rewrite_rung = rewrite_rung_with (no_search, no_search)
 
   fun string_step_evaluation_rung arith_prove t =
     SmtResource.budget_rung (fn () =>
-      string_evaluation_prove arith_prove t)
+      on_canonical_target (fn u =>
+        (check_seq_type u; evaluate_string arith_prove u)) t)
 
   fun string_step_search t =
     SmtResource.steering_rung_keep_error (fn () =>

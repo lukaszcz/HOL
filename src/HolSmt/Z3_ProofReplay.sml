@@ -8897,10 +8897,9 @@ local
     val t' = boolSyntax.list_mk_imp (List.map Thm.concl thms, t)
     val context = HOLset.listItems (#asserted_hyps state)
     val () = gate t'
-    fun theory () =
+    fun theory make =
       (* E1(b): the general String/regex procedure gates its family. *)
-      make_theory_rung
-        (profile ("th_lemma[" ^ dispatch_theory ^ "](1)(theory)")) t'
+      make (profile ("th_lemma[" ^ dispatch_theory ^ "](1)(theory)")) t'
     fun contextual () =
       (* E1(b): contextual String/regex replay fails loudly at exit. *)
       SmtStringProve.string_contextual_rung_cached
@@ -8910,16 +8909,24 @@ local
       raise ERR ("z3_th_lemma_" ^ dispatch_theory)
         (unsupported_string_th_lemma_message dispatch_theory
           state metadata t')
+    (* Without a theory rung, only the hypotheses in scope give this handler
+       something that the general step prover, tried after it, lacks. *)
     fun legacy () =
-      let
-        val theory_rung = theory ()
-        val contextual_rung = contextual ()
-      in
-        if not (List.null context) andalso
-           SmtStringProve.has_contextual_index_target t'
-        then SmtResource.budget_ladder contextual_rung [theory_rung]
-        else SmtResource.budget_ladder theory_rung [contextual_rung]
-      end handle Feedback.HOL_ERR _ => unsupported ()
+      case make_theory_rung of
+        NONE =>
+          if List.null context then unsupported ()
+          else (SmtResource.budget_ladder (contextual ()) []
+                handle Feedback.HOL_ERR _ => unsupported ())
+      | SOME make =>
+          let
+            val theory_rung = theory make
+            val contextual_rung = contextual ()
+          in
+            if not (List.null context) andalso
+               SmtStringProve.has_contextual_index_target t'
+            then SmtResource.budget_ladder contextual_rung [theory_rung]
+            else SmtResource.budget_ladder theory_rung [contextual_rung]
+          end handle Feedback.HOL_ERR _ => unsupported ()
     val (general, thm) =
       case skeleton_general_attempt state t' of
         SmtSkeletonDispatch.Proved result =>
@@ -8958,11 +8965,7 @@ local
       val target = boolSyntax.list_mk_imp (List.map Thm.concl thms, t)
       fun string_route () =
         string_th_lemma_wrapper "seq" SmtStringProve.check_seq_type
-          metadata (fn observe => fn target => fn _ =>
-            SOME (observe
-              (fn () => SmtStringProve.string_evaluation_prove
-                 SmtArithProve.prove target) ()))
-          args
+          metadata NONE args
       fun direct_head_tail theorem =
         let
           fun attempt theorem =
@@ -9004,7 +9007,7 @@ local
 
   fun z3_th_lemma_char metadata =
     string_th_lemma_wrapper "char" (fn _ => ()) metadata
-      SmtStringProve.char_prove_rung
+      (SOME SmtStringProve.char_prove_rung)
 
   fun z3_trans (state, thm1, thm2, t) =
     (state, if SmtRegLanProve.is_equiv t then
