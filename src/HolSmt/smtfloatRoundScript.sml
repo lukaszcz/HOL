@@ -686,3 +686,260 @@ Resume smt_float_round_cell[RNE]:
 QED
 
 Finalise smt_float_round_cell
+
+(* The top cell starts at the largest float; the number [e] is its exponent
+   and [q] its last quotient.  Above the cell, and in it when rounding goes
+   up, the result is the overflow value of the rounding mode. *)
+Theorem smt_float_round_cell_overflow:
+  !mode (format : ('t,'w) smtfp) sign e q x cell.
+    2 <= dimindex (:'w) /\
+    e = dimword (:'w) - 2 /\
+    q = 2 ** (dimindex (:'t) + 1) - 1 /\
+    cell = 2 pow (e - 1) * ulp (:'t # 'w) /\
+    &q * cell <= x ==>
+    (smt_float_round mode (sign = 1w) (if sign = 0w then x else -x) :
+       ('t,'w) float) =
+    smtfp_rep
+      (if x < &(q + 1) * cell /\
+          ~smtfp_real_round_up mode sign q (x - &q * cell) cell
+       then smtfp_circuit_endpoint format sign e q
+       else smtfp_circuit_overflow mode format sign)
+Proof
+  rpt strip_tac >>
+  assume_tac word1_distinct >>
+  `4 <= dimword (:'w)` by
+    (`2 ** 2 <= 2 ** dimindex (:'w)` by simp [EXP_BASE_LE_MONO] >>
+     fs [wordsTheory.dimword_def]) >>
+  `2 ** dimindex (:'t) <= q /\ q < 2 ** (dimindex (:'t) + 1) /\
+   q + 1 = 2 ** (dimindex (:'t) + 1) /\ ODD q` by
+    (`2 ** (dimindex (:'t) + 1) = 2 * 2 ** dimindex (:'t)` by
+       simp [EXP_ADD] >>
+     `0 < 2 ** dimindex (:'t)` by simp [] >>
+     rpt conj_tac >> TRY (simp [EXP_ADD] >> NO_TAC) >>
+     `q = SUC (2 * (2 ** dimindex (:'t) - 1))` by simp [EXP_ADD] >>
+     pop_assum SUBST1_TAC >> simp [ODD_DOUBLE]) >>
+  `0 < cell` by
+    (`0 < ulp (:'t # 'w)` by simp [ulp_def] >>
+     asm_rewrite_tac [] >> irule realTheory.REAL_LT_MUL >> simp []) >>
+  `largest (:'t # 'w) = &q * cell /\
+   threshold (:'t # 'w) = largest (:'t # 'w) + cell / 2` by
+    (mp_tac (INST_TYPE [alpha |-> ``:'t``, beta |-> ``:'w``]
+       (GEN_ALL smtfp_circuit_largest_threshold_units)) >>
+     simp_tac pure_ss [LET_THM] >> BETA_TAC >>
+     disch_then drule >> strip_tac >>
+     `cell = &(2 ** (dimword (:'w) - 2 - 1)) *
+        (2 pow 1 / 2 pow (INT_MAX (:'w) + dimindex (:'t)))` by
+       (asm_rewrite_tac [ulp_def, ULP_def] >>
+        simp [realTheory.REAL_OF_NUM_POW]) >>
+     `&q * cell =
+      &(q * 2 ** (dimword (:'w) - 2 - 1)) *
+        (2 pow 1 / 2 pow (INT_MAX (:'w) + dimindex (:'t)))` by
+       (pop_assum SUBST1_TAC >>
+        rewrite_tac [GSYM realTheory.REAL_OF_NUM_MUL,
+                     realTheory.REAL_MUL_ASSOC]) >>
+     conj_tac
+     >- (qpat_x_assum `largest _ = _` SUBST1_TAC >>
+         qpat_x_assum `&q * cell = _` SUBST1_TAC >>
+         asm_rewrite_tac []) >>
+     qpat_x_assum `threshold _ = _` SUBST1_TAC >>
+     qpat_x_assum `largest _ = _` SUBST1_TAC >>
+     qpat_x_assum `cell = &_ * _` SUBST1_TAC >>
+     asm_rewrite_tac [] >> simp [realTheory.real_div]) >>
+  `&(q + 1) * cell = largest (:'t # 'w) + cell` by
+    (asm_rewrite_tac [GSYM realTheory.REAL_OF_NUM_ADD,
+       realTheory.REAL_ADD_RDISTRIB, realTheory.REAL_MUL_LID]) >>
+  `smtfp_rep (smtfp_circuit_endpoint format sign e q) =
+   if sign = 0w then float_top (:'t # 'w) else float_bottom (:'t # 'w)` by
+    (`smtfp_circuit_endpoint format sign e q =
+      smtfp_circuit_top format sign` by
+       (`~(q < 2 ** dimindex (:'t)) /\ q <> 2 ** (dimindex (:'t) + 1) /\
+         q - 2 ** dimindex (:'t) = 2 ** dimindex (:'t) - 1` by
+          (simp [EXP_ADD] >> fs [EXP_ADD]) >>
+        asm_simp_tac bool_ss
+          [smtfp_circuit_endpoint_def, smtfp_circuit_top_def]) >>
+     pop_assum SUBST1_TAC >>
+     wordsLib.Cases_on_word_value `sign` >>
+     asm_simp_tac bool_ss [smtfp_circuit_top_rep]) >>
+  `0 < largest (:'t # 'w)` by simp [largest_is_positive] >>
+  Cases_on `x = &q * cell`
+  >- (`smtfp_real_round_up mode sign q (x - &q * cell) cell = F` by
+        simp [smtfp_real_round_up_def, realTheory.REAL_SUB_REFL] >>
+      `x < &(q + 1) * cell` by linear_tac >>
+      `x < &(q + 1) * cell /\
+       ~smtfp_real_round_up mode sign q (x - &q * cell) cell` by
+        (qpat_assum `smtfp_real_round_up _ _ _ _ _ = F`
+           (fn th => rewrite_tac [th]) >>
+         first_assum ACCEPT_TAC) >>
+      pop_assum (fn th => rewrite_tac [th]) >>
+      qabbrev_tac `lo : ('t,'w) float =
+        smtfp_rep (smtfp_circuit_endpoint format sign e q)` >>
+      `float_is_finite lo` by
+        (qpat_x_assum `lo = _` SUBST1_TAC >>
+         wordsLib.Cases_on_word_value `sign` >>
+         asm_simp_tac bool_ss [] >>
+         simp [float_tests, float_bottom_def, float_is_finite_float_negate]) >>
+      `float_to_real lo = (if sign = 0w then &q else -&q) * cell` by
+        (`1 <= e /\ e <= dimword (:'w) - 2 /\
+          q <= 2 ** (dimindex (:'t) + 1) /\
+          ~(q < 2 ** dimindex (:'t)) /\ q <> 2 ** (dimindex (:'t) + 1)` by
+           decide_tac >>
+         qunabbrev_tac `lo` >> qpat_x_assum `cell = _` SUBST1_TAC >>
+         irule smtfp_circuit_endpoint_cell_value >> asm_rewrite_tac []) >>
+      `(if sign = 0w then &q * cell else -(&q * cell)) = float_to_real lo` by
+        (pop_assum SUBST1_TAC >>
+         wordsLib.Cases_on_word_value `sign` >>
+         simp_tac bool_ss [word1_distinct, realTheory.REAL_MUL_LNEG]) >>
+      qpat_x_assum `x = &q * cell` SUBST1_TAC >>
+      pop_assum SUBST1_TAC >>
+      `&q * cell < &(q + 1) * cell` by linear_tac >>
+      pop_assum (fn th => rewrite_tac [th]) >>
+      qpat_assum `Abbrev (lo = _)` (fn th =>
+        rewrite_tac [GSYM (REWRITE_RULE [markerTheory.Abbrev_def] th)]) >>
+      irule smt_float_round_representable_nonzero >>
+      rpt conj_tac >> TRY (first_assum ACCEPT_TAC) >>
+      qpat_x_assum `float_to_real lo = _` SUBST1_TAC >>
+      wordsLib.Cases_on_word_value `sign` >>
+      simp_tac bool_ss [word1_distinct, realTheory.REAL_MUL_LNEG,
+        realTheory.REAL_NEG_EQ0] >>
+      linear_tac) >>
+  `largest (:'t # 'w) < x /\ x - &q * cell <> 0` by
+    (qpat_x_assum `x <> &q * cell` mp_tac >> linear_tac) >>
+  `~float_is_zero (float_top (:'t # 'w)) /\
+   ~float_is_zero (float_bottom (:'t # 'w)) /\
+   ~float_is_zero (float_plus_infinity (:'t # 'w)) /\
+   ~float_is_zero (float_minus_infinity (:'t # 'w))` by
+    simp [float_top_def, float_bottom_def, float_negate_def,
+          float_is_zero_def, float_value_def, float_plus_infinity_def,
+          float_minus_infinity_def, wordsTheory.word_T_def,
+          wordsTheory.UINT_MAX_def, wordsTheory.dimword_def] >>
+  qabbrev_tac `output : ('t,'w) float =
+    smtfp_rep
+      (if x < &(q + 1) * cell /\
+          ~smtfp_real_round_up mode sign q (x - &q * cell) cell
+       then smtfp_circuit_endpoint format sign e q
+       else smtfp_circuit_overflow mode format sign)` >>
+  `smt_round mode (if sign = 0w then x else -x) = output /\
+   ~float_is_zero output` suffices_by
+    simp [smt_float_round_def] >>
+  qunabbrev_tac `output` >>
+  `x < &(q + 1) * cell <=> x < largest (:'t # 'w) + cell` by
+    asm_rewrite_tac [] >>
+  `x - &q * cell = x - largest (:'t # 'w)` by asm_rewrite_tac [] >>
+  (* keep [q], [e] and [cell] folded in the mode cases *)
+  qpat_x_assum `largest _ = &q * cell` kall_tac >>
+  qpat_x_assum `q = 2 ** _ - 1` kall_tac >>
+  qpat_x_assum `q + 1 = _` kall_tac >>
+  qpat_x_assum `e = dimword _ - 2` kall_tac >>
+  qpat_x_assum `cell = 2 pow _ * _` kall_tac >>
+  asm_rewrite_tac [COND_RAND] >>
+  reverse (wordsLib.Cases_on_word_value `sign`) >>
+  Cases_on `mode` >>
+  asm_simp_tac bool_ss
+    [smtfp_circuit_overflow_rep, smt_round_def, smtfp_real_round_up_def,
+     TypeBase.case_def_of ``:smt_rounding``]
+  >- suspend "RNE_positive"
+  >- suspend "RNA_positive"
+  >- suspend "RTP_positive"
+  >- suspend "RTN_positive"
+  >- suspend "RTZ_positive"
+  >- suspend "RNE_negative"
+  >- suspend "RNA_negative"
+  >- suspend "RTP_negative"
+  >- suspend "RTN_negative"
+  >- suspend "RTZ_negative"
+QED
+
+(* In the top cell the two rounding modes to nearest overflow exactly from
+   [threshold] on. *)
+val band_tac =
+  `x < largest (:'t # 'w) + cell /\
+   (x - largest (:'t # 'w) = 0 \/
+    ~(cell < 2 * (x - largest (:'t # 'w))) /\
+    cell <> 2 * (x - largest (:'t # 'w))) <=>
+   x < threshold (:'t # 'w)` by
+    (asm_rewrite_tac [] >> linear_tac) >>
+  `x < largest (:'t # 'w) + cell /\
+   (x - largest (:'t # 'w) = 0 \/
+    ~(cell <= 2 * (x - largest (:'t # 'w)))) <=>
+   x < threshold (:'t # 'w)` by
+    (asm_rewrite_tac [] >> linear_tac) >>
+  (* rewrite with the two equivalences without unfolding [threshold] *)
+  qpat_x_assum `threshold _ = _` (fn th =>
+    asm_simp_tac bool_ss [] >> assume_tac th);
+
+Resume smt_float_round_cell_overflow[RNE_positive]:
+  band_tac >>
+  Cases_on `x < threshold (:'t # 'w)` >> asm_rewrite_tac []
+  >- (irule smtfp_circuit_RNE_positive_overflow_band >> asm_rewrite_tac []) >>
+  `x >= threshold (:'t # 'w) /\ ~(x <= -threshold (:'t # 'w))` by
+    (mp_tac (INST_TYPE [alpha |-> ``:'t``, beta |-> ``:'w``]
+       threshold_is_positive) >>
+     linear_tac) >>
+  qpat_x_assum `threshold _ = _` kall_tac >> simp [round_def]
+QED
+
+Resume smt_float_round_cell_overflow[RNA_positive]:
+  band_tac >>
+  Cases_on `x < threshold (:'t # 'w)` >> asm_rewrite_tac []
+  >- (irule smtfp_circuit_RNA_positive_overflow_band >> asm_rewrite_tac []) >>
+  `x >= threshold (:'t # 'w) /\ ~(x <= -threshold (:'t # 'w))` by
+    (mp_tac (INST_TYPE [alpha |-> ``:'t``, beta |-> ``:'w``]
+       threshold_is_positive) >>
+     linear_tac) >>
+  qpat_x_assum `threshold _ = _` kall_tac >> simp [round_tiesToAway_def]
+QED
+
+(* A directed mode gives the overflow value or the largest float, according to
+   its direction and the sign. *)
+val directed_tac =
+  `~(x < -largest (:'t # 'w)) /\ x > largest (:'t # 'w) /\
+   -x < -largest (:'t # 'w) /\
+   x - largest (:'t # 'w) <> 0` by (rpt conj_tac >> linear_tac) >>
+  qpat_x_assum `threshold _ = _` kall_tac >>
+  asm_simp_tac bool_ss [round_def,
+    TypeBase.case_def_of ``:rounding``, LET_THM] >>
+  BETA_TAC >> simp [];
+
+Resume smt_float_round_cell_overflow[RTP_positive]:
+  directed_tac
+QED
+
+Resume smt_float_round_cell_overflow[RTN_positive]:
+  directed_tac
+QED
+
+Resume smt_float_round_cell_overflow[RTZ_positive]:
+  directed_tac
+QED
+
+Resume smt_float_round_cell_overflow[RNE_negative]:
+  band_tac >>
+  Cases_on `x < threshold (:'t # 'w)` >> asm_rewrite_tac []
+  >- (irule smtfp_circuit_RNE_negative_overflow_band >> asm_rewrite_tac [] >>
+      linear_tac) >>
+  `-x <= -threshold (:'t # 'w)` by linear_tac >>
+  qpat_x_assum `threshold _ = _` kall_tac >> simp [round_def]
+QED
+
+Resume smt_float_round_cell_overflow[RNA_negative]:
+  band_tac >>
+  Cases_on `x < threshold (:'t # 'w)` >> asm_rewrite_tac []
+  >- (irule smtfp_circuit_RNA_negative_overflow_band >> asm_rewrite_tac [] >>
+      linear_tac) >>
+  `-x <= -threshold (:'t # 'w)` by linear_tac >>
+  qpat_x_assum `threshold _ = _` kall_tac >> simp [round_tiesToAway_def]
+QED
+
+Resume smt_float_round_cell_overflow[RTP_negative]:
+  directed_tac
+QED
+
+Resume smt_float_round_cell_overflow[RTN_negative]:
+  directed_tac
+QED
+
+Resume smt_float_round_cell_overflow[RTZ_negative]:
+  directed_tac
+QED
+
+Finalise smt_float_round_cell_overflow
