@@ -604,11 +604,43 @@ struct
        smtfloatTheory.smtfp_nzero_bits]
     end
 
+  val idempotence_laws =
+    [smtfloatTheory.smtfp_min_idem, smtfloatTheory.smtfp_max_idem]
+
   (* Laws by which an operation returns one of its operands. *)
-  val value_rewrites =
-    [smtfloatTheory.smtfp_mul_one,
-     smtfloatTheory.smtfp_min_idem,
-     smtfloatTheory.smtfp_max_idem]
+  val value_rewrites = smtfloatTheory.smtfp_mul_one :: idempotence_laws
+
+  (* An equation whose sides the idempotence laws make equal.  A goal without
+     a multiplication is not simplified with these laws otherwise: where they
+     do not close it, the full circuit would be tried in vain. *)
+  local
+    val heads = List.map (fn law =>
+      Lib.fst (boolSyntax.strip_comb (boolSyntax.lhs
+        (#2 (boolSyntax.strip_forall (Thm.concl law)))))) idempotence_laws
+    fun is_head term =
+      Term.is_const term andalso
+      List.exists (fn head => Term.same_const head term) heads
+    val law_conv = Conv.FIRST_CONV (List.map Conv.REWR_CONV idempotence_laws)
+    fun collapse term =
+      if Term.is_comb term andalso Term.is_comb (Term.rator term) andalso
+         is_head (Term.rator (Term.rator term)) then
+        (law_conv term handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
+      else raise Conv.UNCHANGED
+  in
+    fun idempotence_prove t =
+      if not (boolSyntax.is_eq t andalso
+              dag_contains "fp-idempotence-domain" is_head t) then NONE
+      else
+        let
+          val collapsed = SmtReplayCanon.dag_orientation_conv collapse t
+          val (left, right) =
+            boolSyntax.dest_eq (boolSyntax.rhs (Thm.concl collapsed))
+        in
+          if Term.aconv left right then
+            SOME (Thm.EQ_MP (Thm.SYM collapsed) (Thm.REFL left))
+          else NONE
+        end
+  end
 
   fun mul_one_prove t =
   let
@@ -681,19 +713,20 @@ struct
     val case_id = if has_mul then mul_case_id else addsub_case_id
     val width =
       if has_mul then mul_format_width t else addsub_format_width t
-    val rewrites =
-      if has_mul then value_rewrites else value_rewrites @ addsub_rewrites
+    val rewrites = if has_mul then value_rewrites else addsub_rewrites
     (* The two-operand circuit scales exponentially in the packed width.
        Refuse standard Float32 and larger formats before expanding it. *)
     val () = if width < SmtResource.max_fp_arithmetic_circuit_width then ()
       else
       SmtResource.raise_limit case_id "packed width is 32 or more"
-    val direct_mul =
-      if allow_direct_mul andalso has_mul andalso is_mul_one_shape t then
+    (* The goals that need no circuit. *)
+    val direct =
+      if not has_mul then idempotence_prove t
+      else if allow_direct_mul andalso is_mul_one_shape t then
         SOME (mul_one_prove t)
       else NONE
     val normalized =
-      case direct_mul of
+      case direct of
         SOME theorem => Drule.EQT_INTRO theorem
       | NONE =>
           if SmtResource.dag_nodes_up_to 257 t > 256 then
