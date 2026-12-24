@@ -5985,8 +5985,10 @@ val _ =
    value [z] to be substituted, and a follower that reaches [?x IN A], by
    whatever rules, gives it.  In "a substitution", the leader's branch
    substitutes [z] for [c] with the unknown open, which then can no longer
-   be given the value [c] that its sibling needs.  Isabelle's blast,
-   retrying no split, proves none of these goals. *)
+   be given the value [c] that its sibling needs.  In "a split in the
+   follower", the leader fails before the second split is reached, which
+   then needs a retry of its own while the first is retried.  Isabelle's
+   blast, retrying no split, proves none of these goals. *)
 fun solves_soon tactic goal =
   autoTestTimeout.apply (Time.fromSeconds 10)
     (fn () => blast_solves tactic goal) ()
@@ -6021,7 +6023,10 @@ val _ =
      ("a substitution", 3,
       “(!y:'a. ((f c:'b) = f y <=> c = z) <=> y IN A ==> R y c) ==>
        c IN A ==> z IN A ==>
-       ?x. (c = x ==> x IN A) /\ (R x x <=> z = x)”)]
+       ?x. (c = x ==> x IN A) /\ (R x x <=> z = x)”),
+     ("a split in the follower", 4,
+      “r (d:'a) ==> q d ==>
+       ?x y. (x = c ==> r c) /\ ((y = c ==> r c) /\ q y) /\ q x”)]
 
 (* The step that needs the value can be hidden: a cited rule or a
    definition opens [split_guard c ?x] to the equation, and a rule gives
@@ -6034,6 +6039,10 @@ val split_guard_def =
 val split_app_def =
   Definition.new_definition
     ("split_app_def", “split_app (p:'a -> bool) x <=> p x”)
+val split_at_def =
+  Definition.new_definition
+    ("split_at_def", “split_at (e:'a) x <=> (x = e)”)
+val _ = Theory.new_constant ("split_r", “:'a -> bool”)
 
 val _ =
   let
@@ -6042,6 +6051,14 @@ val _ =
     val guard = Drule.GEN_ALL (#2 (halves split_guard_def))
     val app = Drule.GEN_ALL (#1 (halves split_app_def))
     val goal_split = “r (d:'a) ==> ?x. split_guard r c x /\ x = d”
+    (* The rule leads back to the split, now with a hypothesis that gives
+       [?x] its value. *)
+    val again =
+      prove
+        (“(split_at e e ==> (x = c ==> split_r (c:'a)) /\ split_at e x) ==>
+          split_at e x”,
+         Rewrite.REWRITE_TAC [split_at_def] THEN
+         Thm_cont.DISCH_THEN (Tactic.ACCEPT_TAC o Thm.CONJUNCT2))
     val elimination_split =
       “r (d:'a) ==>
        (!x. split_guard r c x ==> x = d ==> q x) ==> q d”
@@ -6059,6 +6076,8 @@ val _ =
        ("a definition", 5, [split_guard_def], goal_split),
        ("an elimination's premise", 3, [clasetLib.Intro guard],
         elimination_split),
+       ("a split with a hypothesis more", 4, [clasetLib.Intro again],
+        “split_r (e:'a) ==> ?x. (x = c ==> split_r c) /\ split_at e x”),
        ("a closing", 2, [clasetLib.SDest app],
         “?x:'a. (split_app P x ==> x IN P) /\ z = x”),
        ("a closing after an elimination", 2, [clasetLib.SDest app],

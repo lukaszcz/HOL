@@ -717,7 +717,10 @@ fun unknownsNeeded formula =
 type attempted_split =
   {follower : search_branch, leader : pterm list,
    siblings : pterm list list, value_serves : bool ref,
-   led : term option ref list, mark : int, finish : search_branch list}
+   retried :
+     {led : term option ref list, copied : pterm list list -> bool} option,
+   mark : int,
+   finish : search_branch list}
 
 fun splitShares ({leader, siblings, ...} : attempted_split) unknown =
   List.exists (reaches unknown) leader andalso
@@ -734,22 +737,116 @@ fun openShared (leader :: siblings) =
 fun sharesOpen ({leader, siblings, ...} : attempted_split) =
   not (null (openShared (leader :: siblings)))
 
-(* Whether retrying a split would only repeat a search under way: a split
-   around it is being retried ([led]), its lead has yet to decide any
-   unknown it was put in the lead for, and the split mentions none of
-   them.  What is found without the lead was found, or missed, with the
-   first leader in its place. *)
-fun repeatsRetry splits premises =
+(* The open unknowns of [old] paired with those in their places in [new],
+   added to [pairs], if the terms differ in no more than those. *)
+fun renaming (old, new, pairs) =
   let
-    fun repeats ({led, ...} : attempted_split) =
-      not (null led) andalso
-      List.all (fn variable => not (Option.isSome (!variable))) led andalso
-      not (List.exists
-             (fn variable =>
-                List.exists (List.exists (reaches variable)) premises)
-             led)
+    fun value (term as Var (variable, _)) =
+          (case !variable of SOME body => value body | NONE => term)
+      | value term = term
+    fun pair (left, right, pairs) =
+      case List.find (fn (variable, _) => variable = left) pairs of
+          SOME (_, other) => if other = right then SOME pairs else NONE
+        | NONE => SOME ((left, right) :: pairs)
+    fun all ([], [], pairs) = SOME pairs
+      | all (old :: olds, new :: news, pairs) =
+          Option.mapPartial (fn pairs => all (olds, news, pairs))
+            (renaming (old, new, pairs))
+      | all _ = NONE
+    fun fixed (variables, pairs) =
+      List.foldl
+        (fn (variable, found) =>
+           Option.mapPartial (fn pairs => pair (variable, variable, pairs))
+             found)
+        (SOME pairs) (vars_in_vars variables)
   in
-    List.exists repeats splits
+    case (value old, value new) of
+        (Var (left, left_type), Var (right, right_type)) =>
+          Option.mapPartial
+            (fn pairs => renaming (left_type, right_type, pairs))
+            (pair (left, right, pairs))
+      | (Const (left, olds), Const (right, news)) =>
+          if left = right then all (olds, news, pairs) else NONE
+      | (Skolem (left, variables, _), Skolem (right, _, _)) =>
+          if left = right then fixed (variables, pairs) else NONE
+      | (Abs (_, old), Abs (_, new)) => renaming (old, new, pairs)
+      | (left $ old, right $ new) =>
+          Option.mapPartial (fn pairs => renaming (old, new, pairs))
+            (renaming (left, right, pairs))
+      | (old, new) => if aconv (old, new) then SOME pairs else NONE
+  end
+
+(* Whether a split with the premises [new] is a copy of one with the
+   premises [old], but for unknowns that occur in no formula beside the
+   latter, in its [branches].  If the copy has no formula to use that is
+   made from the old split, the values that close it close the old split
+   without it. *)
+fun copiesSplit (old, branches) new =
+  let
+    fun premises ([], [], pairs) = SOME pairs
+      | premises ((old :: olds) :: olds', (new :: news) :: news', pairs) =
+          Option.mapPartial
+            (fn pairs => premises (olds :: olds', news :: news', pairs))
+            (renaming (old, new, pairs))
+      | premises ([] :: olds, [] :: news, pairs) =
+          premises (olds, news, pairs)
+      | premises _ = NONE
+    fun beside variable ({pairs, lits, ...} : search_branch) =
+      let
+        fun inFormula formula = reaches variable (trackedTerm formula)
+        fun inLevel (safe, unsafe) =
+          List.exists (inFormula o #1) safe orelse
+          List.exists (inFormula o #1) unsafe
+      in
+        List.exists inLevel pairs orelse List.exists inFormula lits
+      end
+  in
+    case premises (old, new, []) of
+        NONE => false
+      | SOME pairs =>
+          List.all
+            (fn (left, right) =>
+               left = right orelse
+               not (List.exists (beside left) branches))
+            pairs
+  end
+
+(* A split retried, while the search is on for its new leader and has not
+   used it: [led] are the unknowns the leader shares, and [copied] is
+   [copiesSplit] of the split. *)
+fun retriedSplit (premises, branches) (leader :: siblings) =
+      let val led = openShared (leader :: siblings)
+      in
+        if List.all
+             (fn formula => List.exists (fn v => reaches v formula) led)
+             leader
+        then
+          SOME {led = led, copied = copiesSplit (premises, branches)}
+        else NONE
+      end
+  | retriedSplit _ [] = NONE
+
+(* A rule, a closing or a substitution uses [formulas].  A formula made
+   from the leader of a retried split mentions an unknown the leader
+   shares until it is used, so what the search has made without the
+   leader is recognised by mentioning none. *)
+fun useLeaders formulas splits =
+  let
+    fun uses ({retried = SOME {led, ...}, ...} : attempted_split) =
+          List.exists
+            (fn formula => List.exists (fn v => reaches v formula) led)
+            formulas
+      | uses _ = false
+    fun mark
+          (split as {follower, leader, siblings, value_serves, retried = _,
+                     mark, finish} : attempted_split) =
+      if uses split then
+        {follower = follower, leader = leader, siblings = siblings,
+         value_serves = value_serves, retried = NONE, mark = mark,
+         finish = finish}
+      else split
+  in
+    if List.exists uses splits then map mark splits else splits
   end
 
 fun noteSubstitution splits =
@@ -1856,6 +1953,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   val around = !attempted
                   val around_followed = !followed
                   val value_serves = ref false
+                  val within = useLeaders [trackedTerm formula] around
 
                   fun descend limit variant =
                     let
@@ -1880,6 +1978,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                              (pruned := before_prune;
                               raise searchBudget.LimitReached work));
                           closed := !closed + 1;
+                          attempted := within;
                           prv (tacs', remember brs0 trace, choices'',
                                branches - 1, brs)
                         end
@@ -1907,11 +2006,21 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                      siblings = siblings,
                                      value_serves = value_serves,
                                      mark = unified, finish = brs,
-                                     led =
+                                     retried =
                                        if Portable.pointer_eq
-                                            (variant, rule) then []
-                                       else openShared prems'} :: around
-                              | _ => ()
+                                            (variant, rule)
+                                       then NONE
+                                       else
+                                         retriedSplit
+                                           (prems,
+                                            {pairs = (safe, unsafe) :: pairs,
+                                             lits = lits, vars = vars,
+                                             lim = lim,
+                                             assumptions = assumptions}
+                                            :: brs)
+                                           prems'}
+                                    :: within
+                              | _ => attempted := within
                         in
                           noteRuleInference limit;
                           created := !created + count - 1;
@@ -1941,7 +2050,13 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                      Isabelle's blast, retrying no split, never does:
                      [z IN A /\ (!y. y IN A ==> y = c ==> c IN B) ==>
                      ?x. x IN B /\ x = c] took 55 s to depth 20 against
-                     Isabelle's 0.2 s. *)
+                     Isabelle's 0.2 s.
+
+                     Nor is it retried if it only copies a split that is
+                     being retried ([copiesSplit]) and whose new leader is
+                     searched on, not yet used ([retriedSplit]): the values
+                     that would close this one then close that one, which is
+                     still to be tried with them at no less depth. *)
                   fun retry _ [] = exhausted ()
                     | retry retry_lim (index :: rest) =
                         case blastRule.rotatePremises index rule of
@@ -1966,7 +2081,10 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     in
                       rollbackAt unified;
                       if retry_lim < 0 orelse not (!value_serves) orelse
-                         repeatsRetry around prems then
+                         List.exists
+                           (fn {retried = SOME {copied, ...}, ...}
+                                 : attempted_split => copied prems
+                             | _ => false) within then
                         exhausted ()
                       else retry retry_lim (sharedLeads prems)
                     end
@@ -2016,7 +2134,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         NONE)
                    | step => step)
 
-              fun closedBy step resume =
+              fun closedBy (literal, step) resume =
                 let
                   val around = !attempted
                   val around_followed = !followed
@@ -2029,6 +2147,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                 in
                   noteInference ();
                   closed := !closed + 1;
+                  attempted :=
+                    useLeaders [trackedTerm formula, trackedTerm literal]
+                      around;
                   preserve entry_mark
                     (fn PRV =>
                           SOME (fn () =>
@@ -2051,7 +2172,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                 | closeLits (literal :: rest) =
                     case attempt literal of
                         NONE => closeLits rest
-                      | SOME step => closedBy step (fn () => closeLits rest)
+                      | SOME step =>
+                          closedBy (literal, step)
+                            (fn () => closeLits rest)
 
               and closeLevels [] =
                     if resumable then raise LEVELS_TRIED else deeper rules
@@ -2065,7 +2188,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     (case attempt queued of
                          NONE => closeSafe items level_unsafe rest
                        | SOME step =>
-                           closedBy step
+                           closedBy (queued, step)
                              (fn () => closeSafe items level_unsafe rest))
 
               and closeUnsafe [] rest = closeLevels rest
@@ -2073,7 +2196,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     (case attempt queued of
                          NONE => closeUnsafe items rest
                        | SOME step =>
-                           closedBy step (fn () => closeUnsafe items rest))
+                           closedBy (queued, step)
+                             (fn () => closeUnsafe items rest))
 
               fun cascade () =
                 if lim < 0 then backtrack choices
@@ -2096,6 +2220,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                              {pairs = (safe, unsafe) :: pairs,
                               lits = lits, vars = vars, lim = lim,
                               assumptions = assumptions})
+                        val _ =
+                          attempted :=
+                            useLeaders [trackedTerm formula] (!attempted)
                         val _ = noteSubstitution (!attempted)
                         val _ = noteDecided state (!followed)
                         val _ = noteEqualitySuccess ()
@@ -2247,6 +2374,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         val count = lengthAt mark prems
                       in
                         noteRuleInference lim';
+                        attempted := useLeaders [trackedTerm formula] around;
                         if null prems then closed := !closed + 1
                         else created := !created + count - 1;
                         prv
