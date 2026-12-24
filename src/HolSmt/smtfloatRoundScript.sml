@@ -935,3 +935,442 @@ Proof
   Cases_on `scale <= e` >> Cases_on `e <= scale` >> simp [] >>
   `e = scale` by decide_tac >> simp []
 QED
+
+(* The quotient has at most [m] bits exactly if the value has. *)
+Theorem smtfp_mul_quotient_lt[local]:
+  0 < n ==>
+  (smtfp_mul_quotient off e scale n < 2 ** m <=>
+   LOG2 n + scale < m + off + e)
+Proof
+  strip_tac >>
+  `n <> 0` by decide_tac >>
+  simp_tac bool_ss [smtfp_mul_quotient_def, smtfp_mul_divisor_def,
+    smtfp_mul_shift_right_def] >>
+  IF_CASES_TAC
+  >- (`n * 2 ** (scale - (off + e)) <> 0` by
+        asm_simp_tac arith_ss [MULT_EQ_0, EXP_EQ_0] >>
+      `0 < n` by decide_tac >>
+      `LOG2 (n * 2 ** (scale - (off + e))) = LOG2 n + (scale - (off + e))` by
+        asm_simp_tac bool_ss [bitTheory.LOG2_def,
+          logrootTheory.LOG2_MULT_EXP] >>
+      asm_simp_tac bool_ss [bitTheory.LT_TWOEXP] >>
+      decide_tac) >>
+  `0 < 2 ** (off + e - scale)` by simp [] >>
+  asm_simp_tac bool_ss [DIV_LT_X, GSYM EXP_ADD, bitTheory.LT_TWOEXP] >>
+  decide_tac
+QED
+
+Theorem smtfp_mul_division[local]:
+  smtfp_mul_quotient off e scale n * smtfp_mul_divisor off e scale +
+    smtfp_mul_remainder off e scale n =
+  n * 2 ** (scale - (off + e)) /\
+  smtfp_mul_remainder off e scale n < smtfp_mul_divisor off e scale
+Proof
+  simp_tac bool_ss [smtfp_mul_quotient_def, smtfp_mul_remainder_def,
+    smtfp_mul_divisor_def, smtfp_mul_shift_right_def] >>
+  IF_CASES_TAC
+  >- (`off + e - scale = 0` by decide_tac >>
+      asm_simp_tac arith_ss [EXP]) >>
+  `scale - (off + e) = 0` by decide_tac >>
+  `0 < 2 ** (off + e - scale)` by simp [] >>
+  drule DIVISION >> disch_then (qspec_then `n` strip_assume_tac) >>
+  asm_simp_tac bool_ss [EXP, MULT_CLAUSES] >>
+  qpat_x_assum `n = _` (ACCEPT_TAC o SYM)
+QED
+
+(* A rest that is the remainder [r], or lies closer than 1 to an odd [r]
+   while the borders and the midpoint of the cell are even, rounds as [r]
+   does. *)
+Theorem smtfp_real_round_up_units[local]:
+  0 < k /\ r < d /\
+  (s = &r \/ ODD r /\ (?h. d = 4 * h) /\ &r - 1 < s /\ s < &r + 1) ==>
+  0 <= s * k /\ s * k < &d * k /\
+  (smtfp_real_round_up mode sign q (s * k) (&d * k) <=>
+   smtfp_circuit_round_up mode sign q r d)
+Proof
+  strip_tac >>
+  `0 <= s /\ s < &d /\ (s = 0 <=> r = 0) /\ (&d < 2 * s <=> d < 2 * r) /\
+   (&d = 2 * s <=> d = 2 * r)`
+    suffices_by
+    (strip_tac >>
+     `&d * k < 2 * (s * k) <=> &d < 2 * s` by
+       (rewrite_tac [realTheory.REAL_MUL_ASSOC] >>
+        irule realTheory.REAL_LT_RMUL >> first_assum ACCEPT_TAC) >>
+     `&d * k = 2 * (s * k) <=> &d = 2 * s` by
+       (rewrite_tac [realTheory.REAL_MUL_ASSOC, realTheory.REAL_EQ_RMUL] >>
+        metis_tac [realTheory.REAL_LT_IMP_NE]) >>
+     `&d * k <= 2 * (s * k) <=> &d <= 2 * s` by
+       (rewrite_tac [realTheory.REAL_MUL_ASSOC] >>
+        irule realTheory.REAL_LE_RMUL >> first_assum ACCEPT_TAC) >>
+     `&d <= 2 * s <=> d <= 2 * r` by
+       asm_rewrite_tac [realTheory.REAL_LE_LT, LESS_OR_EQ] >>
+     rpt conj_tac
+     >- (irule realTheory.REAL_LE_MUL >> simp [realTheory.REAL_LT_IMP_LE])
+     >- asm_simp_tac bool_ss [realTheory.REAL_LT_RMUL] >>
+     Cases_on `mode` >>
+     asm_simp_tac (srw_ss())
+       [smtfp_real_round_up_def, smtfp_circuit_round_up_def,
+        realTheory.REAL_ENTIRE, realTheory.REAL_LT_IMP_NE])
+  >- (`2 * &r = (&(2 * r) : real)` by
+        simp [realTheory.REAL_OF_NUM_MUL] >>
+      simp []) >>
+  `?a. r = 2 * a + 1` by
+    (fs [ODD_EXISTS] >> qexists_tac `m` >> decide_tac) >>
+  `(&r : real) = 2 * &a + 1 /\ (&d : real) = 4 * &h` by
+    simp [realTheory.REAL_OF_NUM_MUL, realTheory.REAL_OF_NUM_ADD] >>
+  `0 <= (&a : real)` by simp [] >>
+  `a + 1 <= 2 * h` by decide_tac >>
+  `(&a : real) + 1 <= 2 * &h` by
+    asm_simp_tac bool_ss [realTheory.REAL_OF_NUM_MUL,
+      realTheory.REAL_OF_NUM_ADD, realTheory.REAL_OF_NUM_LE] >>
+  Cases_on `h <= a`
+  >- (`r <> 0 /\ d <> 2 * r /\ d < 2 * r` by decide_tac >>
+      `(&h : real) <= &a` by
+        asm_simp_tac bool_ss [realTheory.REAL_OF_NUM_LE] >>
+      asm_rewrite_tac [] >> RealArith.REAL_ASM_ARITH_TAC) >>
+  `r <> 0 /\ d <> 2 * r /\ ~(d < 2 * r)` by decide_tac >>
+  `a + 1 <= h` by decide_tac >>
+  `(&a : real) + 1 <= &h` by
+    asm_simp_tac bool_ss [realTheory.REAL_OF_NUM_ADD,
+      realTheory.REAL_OF_NUM_LE] >>
+  asm_rewrite_tac [] >> RealArith.REAL_ASM_ARITH_TAC
+QED
+
+Theorem smtfp_real_cross_multiply[local]:
+  0 < (c : real) /\ 0 < g /\ a * b * g = f * d * c ==>
+  a / c * b = f / g * d
+Proof
+  strip_tac >>
+  `a / c * b = a * b / c /\ f / g * d * c = f * d * c / g` by
+    simp_tac bool_ss [realTheory.real_div,
+      AC realTheory.REAL_MUL_ASSOC realTheory.REAL_MUL_COMM] >>
+  asm_simp_tac bool_ss [realTheory.REAL_EQ_LDIV_EQ] >>
+  asm_simp_tac bool_ss [realTheory.REAL_EQ_RDIV_EQ]
+QED
+
+(* The quotient and remainder of [n] describe the cell of a number [x] that
+   rounds to odd to [n] units, unless [x] is beyond the top binade. *)
+Theorem smtfp_round_to_odd_cell[local]:
+  smtfp_round_to_odd (dimindex (:'t)) n
+    (x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale) /\
+  0 < n /\ 1 <= e /\
+  cell = 2 pow (e - 1) * ulp (:'t # 'w) /\
+  q = smtfp_mul_quotient off e scale n /\
+  r = smtfp_mul_remainder off e scale n /\
+  d = smtfp_mul_divisor off e scale ==>
+  &q * cell <= x /\ x < &(q + 1) * cell /\
+  (!mode sign. smtfp_real_round_up mode sign q (x - &q * cell) cell <=>
+               smtfp_circuit_round_up mode sign q r d) \/
+  2 ** (dimindex (:'t) + 1) <= q /\
+  &(2 ** (dimindex (:'t) + 1)) * cell <= x
+Proof
+  strip_tac >>
+  qabbrev_tac `t = dimindex (:'t)` >>
+  qabbrev_tac `bias = off + INT_MAX (:'w) + t` >>
+  qabbrev_tac `unit : real = 2 pow scale / 2 pow bias` >>
+  `0 < unit` by simp [Abbr `unit`, realTheory.REAL_LT_DIV] >>
+  `x * 2 pow bias / 2 pow scale = x / unit` by
+    simp [Abbr `unit`, realTheory.real_div, realTheory.REAL_INV_MUL,
+          realTheory.REAL_INV_INV, AC realTheory.REAL_MUL_COMM
+          realTheory.REAL_MUL_ASSOC] >>
+  pop_assum (fn th => RULE_ASSUM_TAC (REWRITE_RULE [th])) >>
+  `0 < cell` by
+    simp [ulp_def, realTheory.REAL_LT_MUL] >>
+  `0 < d` by simp [smtfp_mul_divisor_def] >>
+  (* the unit of [n] and the cell differ by a power of two *)
+  `cell * &(2 ** (scale - (off + e))) = unit * &d` by
+    (`cell = 2 pow e / 2 pow (INT_MAX (:'w) + t)` by
+       (`2 pow e = 2 pow (e - 1) * 2 pow 1` by
+          (rewrite_tac [GSYM realTheory.POW_ADD] >> simp []) >>
+        asm_simp_tac bool_ss [ulp_def, ULP_def, realTheory.real_div,
+          realTheory.REAL_MUL_ASSOC, Abbr `t`]) >>
+     `&d = 2 pow (off + e - scale) /\
+      &(2 ** (scale - (off + e))) = 2 pow (scale - (off + e))` by
+       simp [smtfp_mul_divisor_def, smtfp_mul_shift_right_def,
+             realTheory.REAL_OF_NUM_POW] >>
+     `2 pow e * 2 pow (scale - (off + e)) * 2 pow bias =
+      2 pow scale * 2 pow (off + e - scale) * 2 pow (INT_MAX (:'w) + t)` by
+       (rewrite_tac [GSYM realTheory.POW_ADD] >> AP_TERM_TAC >>
+        simp [Abbr `bias`]) >>
+     qpat_x_assum `cell = _ / _` SUBST1_TAC >>
+     asm_rewrite_tac [] >> qunabbrev_tac `unit` >>
+     irule smtfp_real_cross_multiply >> asm_rewrite_tac [] >> simp []) >>
+  qabbrev_tac `k = cell / &d` >>
+  `0 < k` by simp [Abbr `k`, realTheory.REAL_LT_DIV] >>
+  `cell = &d * k` by simp [Abbr `k`, realTheory.REAL_DIV_LMUL] >>
+  `&(2 ** (scale - (off + e))) * k = unit` by
+    (`~(&d = (0 : real))` by simp [] >>
+     `&(2 ** (scale - (off + e))) * k * &d = unit * &d` by
+       (qpat_x_assum `_ * _ = unit * _` (SUBST1_TAC o SYM) >>
+        qpat_x_assum `cell = &d * k` (fn th => once_rewrite_tac [th]) >>
+        CONV_TAC (AC_CONV (realTheory.REAL_MUL_ASSOC,
+          realTheory.REAL_MUL_COMM))) >>
+     metis_tac [realTheory.REAL_EQ_RMUL]) >>
+  `r < d` by simp [smtfp_mul_division] >>
+  `&n * unit = (&(q * d) + &r) * k` by
+    (`q * d + r = n * 2 ** (scale - (off + e))` by
+       asm_rewrite_tac [smtfp_mul_division] >>
+     `(&(q * d) + &r : real) = &n * &(2 ** (scale - (off + e)))` by
+       asm_rewrite_tac [realTheory.REAL_OF_NUM_ADD,
+         realTheory.REAL_OF_NUM_MUL] >>
+     asm_simp_tac bool_ss [GSYM realTheory.REAL_MUL_ASSOC]) >>
+  `!s : real. x = (&(q * d) + s) * k /\
+     (s = &r \/
+      ODD r /\ (?h. d = 4 * h) /\ &r - 1 < s /\ s < &r + 1) ==>
+     &q * cell <= x /\ x < &(q + 1) * cell /\
+     (!mode sign. smtfp_real_round_up mode sign q (x - &q * cell) cell <=>
+                  smtfp_circuit_round_up mode sign q r d)` by
+    (gen_tac >> disch_then (CONJUNCTS_THEN2 assume_tac assume_tac) >>
+     `x = &q * cell + s * k` by
+       asm_simp_tac bool_ss [GSYM realTheory.REAL_OF_NUM_MUL,
+         realTheory.REAL_ADD_RDISTRIB, realTheory.REAL_MUL_ASSOC] >>
+     `&(q + 1) * cell = &q * cell + &d * k` by
+       asm_simp_tac bool_ss [GSYM realTheory.REAL_OF_NUM_ADD,
+         realTheory.REAL_ADD_RDISTRIB, realTheory.REAL_MUL_LID] >>
+     `!mode sign. 0 <= s * k /\ s * k < &d * k /\
+        (smtfp_real_round_up mode sign q (s * k) (&d * k) <=>
+         smtfp_circuit_round_up mode sign q r d)` by
+       (rpt gen_tac >> match_mp_tac smtfp_real_round_up_units >>
+        rpt conj_tac >> first_assum ACCEPT_TAC) >>
+     `x - &q * cell = s * k` by
+       asm_simp_tac bool_ss [realTheory.REAL_ADD_SUB] >>
+     qpat_x_assum `x - _ = _` SUBST1_TAC >>
+     qpat_x_assum `&(q + 1) * cell = _` SUBST1_TAC >>
+     qpat_x_assum `x = &q * cell + _` SUBST1_TAC >>
+     qpat_x_assum `cell = &d * k` SUBST1_TAC >>
+     simp_tac bool_ss [realTheory.REAL_LE_ADDR, realTheory.REAL_LT_LADD] >>
+     rpt conj_tac >> rpt gen_tac >>
+     first_x_assum (qspecl_then [`mode`, `sign`] strip_assume_tac) >>
+     first_assum ACCEPT_TAC) >>
+  Cases_on `x / unit = &n`
+  >- (disj1_tac >> first_x_assum (qspec_then `&r` irule) >>
+      reverse conj_tac >- (disj1_tac >> REFL_TAC) >>
+      `x = &n * unit` by
+        (`~(unit = 0)` by simp [realTheory.REAL_LT_IMP_NE] >>
+         metis_tac [realTheory.REAL_DIV_RMUL]) >>
+      pop_assum SUBST1_TAC >> first_assum ACCEPT_TAC) >>
+  `ODD n /\ &n - 1 < x / unit /\ x / unit < &n + 1 /\ 2 ** (t + 2) <= n` by
+    fs [smtfp_round_to_odd_def] >>
+  `x = x / unit * unit` by
+    (`~(unit = 0)` by simp [realTheory.REAL_LT_IMP_NE] >>
+     simp [realTheory.REAL_DIV_RMUL]) >>
+  qabbrev_tac `v = x / unit` >>
+  Cases_on `scale + 2 <= off + e`
+  >- (`?h. d = 4 * h` by
+        (qexists_tac `2 ** (off + e - (scale + 2))` >>
+         `off + e - scale = SUC (SUC (off + e - (scale + 2)))` by
+           decide_tac >>
+         qpat_x_assum `d = _` SUBST1_TAC >>
+         simp_tac bool_ss [smtfp_mul_divisor_def,
+           smtfp_mul_shift_right_def] >>
+         pop_assum SUBST1_TAC >> simp_tac bool_ss [EXP] >> decide_tac) >>
+      `scale - (off + e) = 0` by
+        (qpat_x_assum `scale + 2 <= off + e` mp_tac >>
+         simp_tac arith_ss []) >>
+      `k = unit` by
+        (qpat_x_assum `&(2 ** (scale - (off + e))) * k = unit` mp_tac >>
+         asm_simp_tac bool_ss [EXP, realTheory.REAL_MUL_LID]) >>
+      `q * d + r = n` by
+        (`q * d + r = n * 2 ** (scale - (off + e))` by
+           (qpat_x_assum `q = _` SUBST1_TAC >>
+            qpat_x_assum `r = _` SUBST1_TAC >>
+            qpat_x_assum `d = smtfp_mul_divisor _ _ _` SUBST1_TAC >>
+            MATCH_ACCEPT_TAC (CONJUNCT1 smtfp_mul_division)) >>
+         pop_assum mp_tac >>
+         asm_rewrite_tac [EXP, MULT_CLAUSES]) >>
+      `ODD r` by
+        (`~ODD (q * d)` by
+           (qpat_x_assum `d = 4 * h` SUBST1_TAC >>
+            simp_tac (srw_ss()) [ODD_MULT]) >>
+         `ODD (q * d + r)` by
+           (qpat_assum `q * d + r = n` (fn th => rewrite_tac [th]) >>
+            first_assum ACCEPT_TAC) >>
+         pop_assum mp_tac >> simp_tac bool_ss [ODD_ADD] >>
+         qpat_x_assum `~ODD (q * d)` (fn th => rewrite_tac [th])) >>
+      disj1_tac >> first_x_assum (mp_tac o Q.SPEC `&r + (v - &n)`) >>
+      impl_tac >- (
+        `(&n : real) = &(q * d) + &r` by
+          asm_simp_tac bool_ss [realTheory.REAL_OF_NUM_ADD] >>
+        conj_tac
+        >- (`&(q * d) + (&r + (v - &n)) = (v : real)` by
+              (qpat_x_assum `&n = _` SUBST1_TAC >> realLib.REAL_ARITH_TAC) >>
+            pop_assum SUBST1_TAC >>
+            qpat_x_assum `k = unit` SUBST1_TAC >> first_assum ACCEPT_TAC) >>
+        disj2_tac >>
+        `&r - 1 < &r + (v - &n) /\ &r + (v - &n) < &r + (1 : real)` by
+          (qpat_x_assum `&n - 1 < v` mp_tac >>
+           qpat_x_assum `v < &n + 1` mp_tac >> realLib.REAL_ARITH_TAC) >>
+        rpt conj_tac >> TRY (first_assum ACCEPT_TAC) >>
+        qexists_tac `h` >> first_assum ACCEPT_TAC) >>
+      disch_then ACCEPT_TAC) >>
+  disj2_tac >>
+  `~(n < 2 ** (t + 2))` by decide_tac >>
+  `t + 2 <= LOG2 n` by
+    (pop_assum mp_tac >> simp [bitTheory.LT_TWOEXP]) >>
+  conj_tac
+  >- (`~(q < 2 ** (t + 1))` by
+        (asm_simp_tac bool_ss [smtfp_mul_quotient_lt] >> decide_tac) >>
+      decide_tac) >>
+  `cell <= 2 * unit` by
+    (`1 <= (&(2 ** (scale - (off + e))) : real)` by simp [] >>
+     `(&d : real) <= 2` by
+       (simp [smtfp_mul_divisor_def, smtfp_mul_shift_right_def] >>
+        `off + e - scale <= 1` by decide_tac >>
+        `2 ** (off + e - scale) <= 2 ** 1` by
+          asm_simp_tac arith_ss [EXP_BASE_LE_MONO] >>
+        fs []) >>
+     irule realTheory.REAL_LE_TRANS >>
+     qexists_tac `cell * &(2 ** (scale - (off + e)))` >> conj_tac
+     >- (mp_tac (Q.SPECL [`cell`, `1`, `&(2 ** (scale - (off + e)))`]
+           realTheory.REAL_LE_LMUL) >>
+         asm_simp_tac bool_ss [realTheory.REAL_MUL_RID]) >>
+     asm_rewrite_tac [] >>
+     mp_tac (Q.SPECL [`unit`, `&d`, `2`] realTheory.REAL_LE_LMUL) >>
+     asm_simp_tac bool_ss [realTheory.REAL_MUL_COMM]) >>
+  `2 ** (t + 2) + 1 <= n` by
+    (`EVEN (2 ** (t + 2))` by simp [EVEN_EXP] >>
+     `n <> 2 ** (t + 2)` by metis_tac [EVEN_ODD] >>
+     decide_tac) >>
+  `&(2 ** (t + 2)) <= v` by
+    (`(&(2 ** (t + 2)) : real) + 1 <= &n` by
+       asm_simp_tac bool_ss [realTheory.REAL_OF_NUM_ADD,
+         realTheory.REAL_OF_NUM_LE] >>
+     qpat_x_assum `&n - 1 < v` mp_tac >> pop_assum mp_tac >>
+     realLib.REAL_ARITH_TAC) >>
+  irule realTheory.REAL_LE_TRANS >>
+  qexists_tac `&(2 ** (t + 1)) * (2 * unit)` >> conj_tac
+  >- (mp_tac (Q.SPECL [`&(2 ** (t + 1))`, `cell`, `2 * unit`]
+        realTheory.REAL_LE_LMUL) >>
+      impl_tac >- simp [] >> strip_tac >> asm_rewrite_tac []) >>
+  `&(2 ** (t + 1)) * (2 : real) = &(2 ** (t + 2))` by
+    (`t + 2 = SUC (t + 1)` by decide_tac >>
+     asm_simp_tac bool_ss [EXP, realTheory.REAL_OF_NUM_MUL, MULT_COMM]) >>
+  asm_rewrite_tac [realTheory.REAL_MUL_ASSOC] >>
+  qpat_x_assum `x = v * unit` (fn th => once_rewrite_tac [th]) >>
+  mp_tac (Q.SPECL [`&(2 ** (t + 2))`, `v`, `unit`]
+    realTheory.REAL_LE_RMUL) >>
+  asm_simp_tac bool_ss []
+QED
+Theorem smtfp_scaled_encode_correct:
+  2 <= dimindex (:'w) /\ 0 < x /\
+  smtfp_round_to_odd (dimindex (:'t)) n
+    (x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale) ==>
+  (smt_float_round mode (sign = 1w) (if sign = 0w then x else -x) :
+     ('t,'w) float) =
+  smtfp_rep
+    (smtfp_scaled_encode mode (format : ('t,'w) smtfp) sign off scale n)
+Proof
+  strip_tac >>
+  drule smtfp_maximum_exponent_bound >> strip_tac >>
+  `0 < n` by
+    (CCONTR_TAC >> `n = 0` by decide_tac >>
+     `0 < x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale` by
+       simp [realTheory.REAL_LT_DIV, realTheory.REAL_LT_MUL] >>
+     fs [smtfp_round_to_odd_def, realTheory.REAL_LT_IMP_NE]) >>
+  qabbrev_tac `m = dimword (:'w) - 2` >>
+  qabbrev_tac `e = smtfp_mul_encoded_exponent m (dimindex (:'t))
+    off scale n` >>
+  qabbrev_tac `q = smtfp_mul_quotient off e scale n` >>
+  qabbrev_tac `r = smtfp_mul_remainder off e scale n` >>
+  qabbrev_tac `d = smtfp_mul_divisor off e scale` >>
+  qabbrev_tac `rounded = smtfp_circuit_round mode sign q r d` >>
+  `smtfp_scaled_encode mode (format : ('t,'w) smtfp) sign off scale n =
+   smtfp_circuit_pack mode format sign m (dimindex (:'t)) e rounded` by
+    (`n <> 0` by decide_tac >>
+     asm_simp_tac bool_ss [smtfp_scaled_encode_def, LET_THM] >>
+     simp [Abbr `rounded`, Abbr `q`, Abbr `r`, Abbr `d`, Abbr `e`,
+       Abbr `m`]) >>
+  pop_assum SUBST1_TAC >>
+  `1 <= e /\ e <= m` by
+    (simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
+       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
+  `q < 2 ** dimindex (:'t) ==> e = 1` by
+    (asm_simp_tac bool_ss [Abbr `q`, smtfp_mul_quotient_lt] >>
+     simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
+       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
+  `e < m ==> q < 2 ** (dimindex (:'t) + 1)` by
+    (asm_simp_tac bool_ss [Abbr `q`, smtfp_mul_quotient_lt] >>
+     simp [Abbr `e`, smtfp_mul_encoded_exponent_def,
+       smtfp_mul_wanted_exponent_def, MIN_DEF, MAX_DEF] >> rw []) >>
+  `q <= rounded /\ rounded <= q + 1` by
+    simp [Abbr `rounded`, smtfp_circuit_round_bounds] >>
+  qabbrev_tac `cell : real = 2 pow (e - 1) * ulp (:'t # 'w)` >>
+  `0 < cell` by simp [Abbr `cell`, ulp_def, realTheory.REAL_LT_MUL] >>
+  Q.SUBGOAL_THEN `&q * cell <= x /\ x < &(q + 1) * cell /\
+   (!mode sign. smtfp_real_round_up mode sign q (x - &q * cell) cell <=>
+                smtfp_circuit_round_up mode sign q r d) \/
+   2 ** (dimindex (:'t) + 1) <= q /\
+   &(2 ** (dimindex (:'t) + 1)) * cell <= x` assume_tac
+  >- (irule smtfp_round_to_odd_cell >>
+     qexistsl_tac [`e`, `n`, `off`, `scale`] >>
+     simp [Abbr `cell`, Abbr `q`, Abbr `r`, Abbr `d`]) >>
+  `2 ** (dimindex (:'t) + 1) - 1 + 1 = 2 ** (dimindex (:'t) + 1) /\
+   2 ** dimindex (:'t) <= 2 ** (dimindex (:'t) + 1) - 1` by
+    (`0 < 2 ** dimindex (:'t)` by simp [] >>
+     simp [EXP_ADD]) >>
+  Cases_on `e = m /\ 2 ** (dimindex (:'t) + 1) - 1 <= q`
+  >- (qabbrev_tac `top = 2 ** (dimindex (:'t) + 1) - 1` >>
+      `&top * cell <= x /\
+       (x < &(top + 1) * cell /\
+        ~smtfp_real_round_up mode sign top (x - &top * cell) cell <=>
+        rounded = top)` by
+        (qpat_x_assum `_ \/ _` strip_assume_tac
+         >- (Cases_on `q = top`
+             >- (gvs [Abbr `rounded`, smtfp_circuit_round_def] >>
+                 rw []) >>
+             `&(top + 1) * cell <= &q * cell /\ &top * cell <= &q * cell` by
+               (conj_tac >> irule realTheory.REAL_LE_RMUL_IMP >>
+                simp [realTheory.REAL_LT_IMP_LE]) >>
+             conj_tac
+             >- metis_tac [realTheory.REAL_LE_TRANS] >>
+             `~(x < &(top + 1) * cell)` by
+               metis_tac [realTheory.REAL_NOT_LT,
+                          realTheory.REAL_LE_TRANS] >>
+             `rounded <> top` by decide_tac >>
+             asm_rewrite_tac []) >>
+         `&top * cell <= &(2 ** (dimindex (:'t) + 1)) * cell` by
+           (irule realTheory.REAL_LE_RMUL_IMP >>
+            simp [realTheory.REAL_LT_IMP_LE, Abbr `top`]) >>
+         conj_tac >- metis_tac [realTheory.REAL_LE_TRANS] >>
+         `~(x < &(top + 1) * cell)` by
+           asm_simp_tac bool_ss [realTheory.REAL_NOT_LT] >>
+         `rounded <> top` by (qunabbrev_tac `top` >> decide_tac) >>
+         asm_rewrite_tac []) >>
+      mp_tac (Q.SPECL [`mode`, `format`, `sign`, `e`, `top`, `x`, `cell`]
+        smt_float_round_cell_overflow) >>
+      impl_tac >- simp [Abbr `top`, Abbr `cell`, Abbr `m`] >>
+      disch_then SUBST1_TAC >> asm_rewrite_tac [] >> AP_TERM_TAC >>
+      Cases_on `rounded = top`
+      >- (`m <> 0 /\ rounded <= 2 ** (dimindex (:'t) + 1) /\
+           rounded <> 2 ** (dimindex (:'t) + 1)` by
+            (qunabbrev_tac `top` >> simp []) >>
+          simp [smtfp_circuit_pack_endpoint, smtfp_circuit_endpoint_def] >>
+          gvs []) >>
+      asm_rewrite_tac [] >> CONV_TAC SYM_CONV >>
+      irule smtfp_circuit_pack_overflow >>
+      qunabbrev_tac `top` >> simp []) >>
+  `q < 2 ** (dimindex (:'t) + 1)` by
+    (Cases_on `e < m` >- metis_tac [] >>
+     `e = m` by decide_tac >> gvs [] >> decide_tac) >>
+  `q + 1 = 2 ** (dimindex (:'t) + 1) ==> e < m` by
+    (strip_tac >> CCONTR_TAC >> `e = m` by decide_tac >> gvs []) >>
+  `&q * cell <= x /\ x < &(q + 1) * cell /\
+   (!mode sign. smtfp_real_round_up mode sign q (x - &q * cell) cell <=>
+                smtfp_circuit_round_up mode sign q r d)` by
+    (qpat_x_assum `_ \/ _` strip_assume_tac
+     >- (rpt conj_tac >> first_assum ACCEPT_TAC) >>
+     `F` by decide_tac) >>
+  mp_tac (Q.SPECL [`mode`, `format`, `sign`, `e`, `q`, `x`, `cell`]
+    smt_float_round_cell) >>
+  impl_tac >- gvs [Abbr `cell`, Abbr `m`] >>
+  disch_then SUBST1_TAC >> AP_TERM_TAC >>
+  `(if smtfp_real_round_up mode sign q (x - &q * cell) cell
+    then q + 1 else q) = rounded` by
+    (asm_simp_tac bool_ss [Abbr `rounded`, smtfp_circuit_round_def] >>
+     rw []) >>
+  pop_assum SUBST1_TAC >>
+  `m <> 0 /\ rounded <= 2 ** (dimindex (:'t) + 1) /\
+   (rounded = 2 ** (dimindex (:'t) + 1) ==> e < m)` by
+    (rpt conj_tac >> decide_tac) >>
+  simp [smtfp_circuit_pack_endpoint, smtfp_circuit_endpoint_def]
+QED
