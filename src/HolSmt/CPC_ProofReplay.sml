@@ -7692,10 +7692,30 @@ local
         if Portable.pointer_eq (operand, boolSyntax.lhs (Thm.concl premise))
         then premise
         else SmtSkeletonProve.anchor_left operand premise
+      (* Occurrence metadata is worth its traversal only for a small
+         result with a binder block or a possible conjunction. *)
+      fun small tm =
+        SmtResource.dag_nodes_up_to
+          (max_exact_provenance_dag_nodes + 1) tm <=
+          max_exact_provenance_dag_nodes andalso
+        Option.isSome (SmtReplayImport.bounded_raw_size
+          (16 * max_exact_provenance_dag_nodes) tm)
+      fun keeps_provenance () =
+        small term andalso List.all (small o Thm.concl) prems andalso
+        (contains_binder_block provenance orelse
+         not (definitely_no_conjunction provenance andalso
+              List.all (definitely_no_conjunction o step_provenance)
+                premise_steps))
+      fun checked theorem =
+        retain_application_endpoints
+          (SmtSkeletonProve.anchor_left term theorem)
+      val opaque_cong =
+        raw_unavailable_result "congruence checked by position" o checked
       fun finish theorem right =
-        exact_result (EqualityProvenance (provenance, right))
-          (retain_application_endpoints
-             (SmtSkeletonProve.anchor_left term theorem))
+        if keeps_provenance () then
+          exact_result (EqualityProvenance (provenance, right))
+            (checked theorem)
+        else opaque_cong theorem
       fun operandwise () =
         if boolSyntax.is_conj term orelse boolSyntax.is_disj term then
           let
@@ -7812,9 +7832,7 @@ local
           val _ = List.all is_reflexive_equality (!pending) orelse
             raise ERR "cong" "a premise's left side does not occur in the source"
         in
-          finish (Option.getOpt (theorem, Thm.REFL term))
-            (UnavailableProvenance
-               "congruence replaced occurrences in a compound term")
+          opaque_cong (Option.getOpt (theorem, Thm.REFL term))
         end
     in
       operandwise ()
