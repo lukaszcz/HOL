@@ -693,9 +693,6 @@ local
         ("expected a CPC natural-number argument: " ^
          Hol_pp.term_to_string tm)
 
-  (* These compact constructors are emitted by cvc5's CPC printer, not by
-     SMT-LIB source files.  They are definitional presentations of ordinary
-     HOL bit-vector terms. *)
   (* A width in [(@bv n w)] is a closed integer expression. *)
   fun cpc_bv_width width =
     case cpc_natural_literal width of
@@ -722,6 +719,9 @@ local
   fun cpc_mk_bit condition =
     boolSyntax.mk_cond (condition, cpc_bit_one, cpc_bit_zero)
 
+  (* These compact constructors are emitted by cvc5's CPC printer, not by
+     SMT-LIB source files.  They are definitional presentations of ordinary
+     HOL bit-vector terms. *)
   fun cpc_bv_parsefn token indices args =
     if not (List.null indices) then
       SmtLib_Theories.decline "<cpc_bv_parsefn>"
@@ -1227,8 +1227,9 @@ local
       | _ => cpc_arith_total_error
         ("unsupported totalized arithmetic symbol " ^ token)
 
-  (* [^], [**] and [**_total] with a non-negative constant exponent, the
-     only exponents that cvc5 accepts. *)
+  (* [^], [**] and [**_total] whose exponent is written as a non-negative
+     literal.  cvc5 also accepts other constant exponents, such as a name
+     that the goal fixes to a numeral; those are rejected here. *)
   fun cpc_pow_parsefn token indices args =
     case (indices, args) of
       ([], [base, exponent]) =>
@@ -1251,8 +1252,17 @@ local
     case (indices, args) of
       ([], [index, relation, polynomial]) =>
         let
-          val (applied, _) = Term.dest_comb relation
-          val (operator, x) = Term.dest_comb applied
+          fun fail problem tm = raise ERR "cpc_root_predicate_parsefn"
+            (token ^ ": " ^ problem ^ ": " ^ Hol_pp.term_to_string tm)
+          val (operator, x) =
+            let val (applied, _) = Term.dest_comb relation
+            in Term.dest_comb applied end
+            handle Feedback.HOL_ERR _ => fail "not a binary relation" relation
+          fun require_real tm =
+            if Type.compare (Term.type_of tm, realSyntax.real_ty) = EQUAL
+            then ()
+            else fail "not a real term" tm
+          val _ = List.app require_real [x, polynomial]
           val k = case cpc_natural_literal index of
               SOME k => numSyntax.mk_numeral k
             | NONE => raise ERR "cpc_root_predicate_parsefn"
