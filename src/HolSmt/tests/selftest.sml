@@ -260,39 +260,12 @@ val sat_Z3p_v411 =
   mk_test_fun (is_z3_411 ()) expect_sat
     "Z3 (proofs, 4.11)" HolSmtLib.Z3_TAC
 
-(* Whether a type, through function and list types, contains one that
-   satisfies p. *)
-fun type_contains p ty =
-  p ty orelse
-  (case Lib.total Type.dest_type ty of
-     SOME ("fun", args as [_, _]) => List.exists (type_contains p) args
-   | SOME ("list", [arg]) => type_contains p arg
-   | _ => false)
-
-fun numeric_type ty =
-  List.exists (fn numeric => Type.compare (ty, numeric) = EQUAL)
-    [intSyntax.int_ty, realSyntax.real_ty, numSyntax.num] orelse
-  wordsSyntax.is_word_type ty
-
 fun mk_CVCp expect_fun =
-  mk_test_fun (CVC.is_configured ())
-    (fn name => fn tac => fn goal =>
-      (* cvc5 CPC proofs for numeric and word goals are routinely much larger
-         than corresponding checked Z3 proofs and can spend minutes in
-         Poly/ML's replay engine.  CVC oracle rows still cover those goals;
-         retain checked CVC coverage for the remaining fragments. *)
-      if Lib.can (HolKernel.find_term
-          (type_contains numeric_type o Term.type_of)) goal then ()
-      else expect_fun name tac goal)
-    "cvc5 (proofs)" HolSmtLib.CVC_TAC
+  mk_test_fun (CVC.is_configured ()) expect_fun "cvc5 (proofs)"
+    HolSmtLib.CVC_TAC
 
 val thm_CVCp = mk_CVCp (expect_thm true)
 val sat_CVCp = mk_CVCp expect_sat
-
-(* Checked cvc5 without thm_CVCp's numeric filter, for small goals. *)
-val thm_CVCp_all =
-  mk_test_fun (CVC.is_configured ()) (expect_thm true)
-    "cvc5 (proofs)" HolSmtLib.CVC_TAC
 
 fun thm_CVCp_declaration_logic (logic, declaration_sorts) t =
   if CVC.is_configured () then
@@ -301,13 +274,13 @@ fun thm_CVCp_declaration_logic (logic, declaration_sorts) t =
       val text = String.concat script
     in
       if String.isSubstring ("(set-logic " ^ logic ^ ")") text andalso
-         String.isSubstring declaration_sorts text then thm_CVCp_all t
+         String.isSubstring declaration_sorts text then thm_CVCp t
       else die text
     end
   else ()
 
-(* These small higher-order regressions need checked replay even though
-   their function domains contain integers. *)
+(* Checked cvc5 on higher-order goals, with the quantifiers and premises
+   stripped. *)
 val thm_CVCp_ho =
   mk_test_fun (CVC.is_configured ()) (expect_thm true)
     "cvc5 (higher-order proofs)"
@@ -506,24 +479,24 @@ in
        one alternative open admits a counterexample. *)
     (``(p1 \/ p2 \/ p3 \/ p4 \/ p5 \/ p6 \/ p7 \/ p8 \/ p9 \/ p1 \/ q) /\
        ~p9 /\ ~p3 /\ ~p1 /\ ~p5 /\ ~p7 /\ ~p2 /\ ~p4 /\ ~p8 /\ ~p6
-       ==> q``, [thm_CVCp_all, thm_Z3p]),
+       ==> q``, [thm_CVCp, thm_Z3p]),
     (``(p1 \/ p2 \/ p3 \/ p4 \/ p5 \/ p6 \/ p7 \/ p8 \/ p9 \/ p1 \/ q) /\
        ~p9 /\ ~p3 /\ ~p1 /\ ~p5 /\ ~p7 /\ ~p2 /\ ~p4 /\ ~p8
        ==> q``, [sat_CVCp, sat_Z3p]),
     (``(p \/ q \/ p) /\ (~q \/ r) /\ (~p \/ s) ==> s \/ r``,
-      [thm_CVCp_all, thm_Z3p]),
+      [thm_CVCp, thm_Z3p]),
     (``((a \/ b) \/ p) /\ (~(a \/ b) \/ q) ==> q \/ p``,
-      [thm_CVCp_all, thm_Z3p]),
+      [thm_CVCp, thm_Z3p]),
     (* Use a disjunction both as a unit and through its two branches.
        Dropping one branch must leave a counterexample. *)
     (``((a \/ b) <=> r) /\ (r \/ s) /\ (r \/ ~s) /\
-       (~a \/ p) /\ (~b \/ p) ==> p``, [thm_CVCp_all, thm_Z3p]),
+       (~a \/ p) /\ (~b \/ p) ==> p``, [thm_CVCp, thm_Z3p]),
     (``((a \/ b) <=> r) /\ (r \/ s) /\ (r \/ ~s) /\
        (~a \/ p) ==> p``, [sat_CVCp, sat_Z3p]),
-    (``!w:word16. w && 0xFFF8w = word_lsl (word_lsr w 3) 3``, [thm_CVCp_all]),
-    (``!w:word16. word_1comp w = 0w ==> w = -1w``, [thm_CVCp_all]),
+    (``!w:word16. w && 0xFFF8w = word_lsl (word_lsr w 3) 3``, [thm_CVCp]),
+    (``!w:word16. word_1comp w = 0w ==> w = -1w``, [thm_CVCp]),
     (``LENGTH (xs:word8 list) <= 19 ==> 4 * LENGTH xs < 65536``,
-      [thm_CVCp_all]),
+      [thm_CVCp]),
     (``T``, thm_all),
 
     (* Seq/Set/Bag checked-replay smoke tests.  `bool` has finite carrier,
@@ -537,9 +510,9 @@ in
     (``(x : bool) IN (s UNION t) <=> x IN (t UNION s)``,
       [thm_Z3p_v4, thm_CVCp]),
     (``(x : int) IN (s UNION t) <=> x IN s \/ x IN t``, [thm_CVC, thm_CVCp]),
-    (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp_all]),
+    (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp]),
     (``!(a:'a) b c. CARD {a; b; c} = 3 <=>
-        a <> b /\ a <> c /\ b <> c``, [thm_CVCp_all]),
+        a <> b /\ a <> c /\ b <> c``, [thm_CVCp]),
     (* Z3 proves this through an array lemma outside its checked Bag replay
        ladder; cvc5 supplies the native checked Bag certificate. *)
     (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``, [thm_CVCp]),
@@ -582,46 +555,45 @@ in
     (``case p of T => p | F => ~ p``, thm_all),
     (``case p of T => (q ==> p) | F => (p ==> q)``, thm_all),
 
-    (* Native HOL strings use the proved injection. Use the unfiltered
-       cvc5 check even for STRLEN and literals containing CHR numerals. *)
+    (* Native HOL strings use the proved injection. *)
     (``STRCAT (STRCAT (s:string) t) u = STRCAT s (STRCAT t u)``,
-      [thm_Z3, thm_Z3p, thm_CVCp_all]),
-    (``isPREFIX (s:string) s``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_Z3p, thm_CVCp]),
+    (``isPREFIX (s:string) s``, [thm_Z3, thm_Z3p, thm_CVCp]),
     (``IS_SUFFIX (STRCAT (s:string) t) t``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``IS_SUBLIST (STRCAT (STRCAT (s:string) t) u) t``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``IS_SUFFIX (STRCAT (s:string) (STRCAT t u)) (STRCAT t u)``,
-      [thm_CVCp_all]),
-    (``~IS_SUFFIX "abc" "ab"``, [thm_Z3p, thm_CVCp_all]),
-    (``~IS_SUBLIST "abc" "ac"``, [thm_Z3p, thm_CVCp_all]),
-    (``IS_SUBLIST "abc" "b"``, [thm_Z3p, thm_CVCp_all]),
-    (``isPREFIX "a" (STRCAT "a" "b")``, [thm_Z3p, thm_CVCp_all]),
-    (``(s:string) > t <=> t < s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
-    (``(s:string) >= t <=> t <= s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
-    (``~((s:string) < s)``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
-    (``(s:string) <= s``, [thm_Z3, thm_Z3p, thm_CVCp_all]),
+      [thm_CVCp]),
+    (``~IS_SUFFIX "abc" "ab"``, [thm_Z3p, thm_CVCp]),
+    (``~IS_SUBLIST "abc" "ac"``, [thm_Z3p, thm_CVCp]),
+    (``IS_SUBLIST "abc" "b"``, [thm_Z3p, thm_CVCp]),
+    (``isPREFIX "a" (STRCAT "a" "b")``, [thm_Z3p, thm_CVCp]),
+    (``(s:string) > t <=> t < s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``(s:string) >= t <=> t <= s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``~((s:string) < s)``, [thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(s:string) <= s``, [thm_Z3, thm_Z3p, thm_CVCp]),
     (* A str_inj image of a bound string, or of a term mentioning one, is an
        application of str_inj as an uninterpreted function, so the bound
        string may also occur outside the injection. *)
-    (``!s:string. isPREFIX s s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+    (``!s:string. isPREFIX s s``, [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(!s:string t. P s /\ isPREFIX s t ==> P t) ==>
        !s t u. P s /\ isPREFIX s t /\ isPREFIX t u ==> P u``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``!s:string. P s ==> isPREFIX (f s) (STRCAT (f s) (g s))``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
 
     (``(s:string) = STRCAT t u ==> STRLEN s = STRLEN t + STRLEN u``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``STRLEN (STRCAT (s:string) t) = STRLEN s + STRLEN t``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(s:string) = "abc" ==> STRLEN s = 3``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``0 <= (&(STRLEN (s:string)) : int)``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(s:string) = STRCAT t u /\ P u ==>
         STRLEN s = STRLEN t + STRLEN u``,
-      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp_all]),
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
 
     (* Native SMT-LIB Unicode strings exercise checked Z3 replay end to end. *)
     (``~((smtstring$smtstr_concat x y = smtstring$SmtStr [97; 98; 99] /\
@@ -721,15 +693,15 @@ in
 
     (* Rational-bound normalization can eliminate every integer-to-real
        cast before the arithmetic replay step abstracts its atoms. *)
-    (``LENGTH (xs:bool list) < 10 ==> 7 * LENGTH xs < 100``, [thm_CVCp_all]),
+    (``LENGTH (xs:bool list) < 10 ==> 7 * LENGTH xs < 100``, [thm_CVCp]),
 
     (``(x:num) - 0 = x``, thm_all_v4),
     (``(x:num) - y = y - x``, sat_all),
     (``(x:num) - y - z = x - (y + z)``, thm_all_v4),
     (``(x:num) <= y ==> (x - y = 0)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp_all]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (``((x:num) - y = 0) \/ (y - x = 0)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp_all]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]),
 
     (``(x:num) * 0 = 0``, thm_all_v4),
     (``0 * (x:num) = 0``, thm_all_v4),
@@ -831,14 +803,14 @@ in
 
     (* Affine comparisons can be constant after cancellation, impossible
        by divisibility, or provable only with the surrounding premises. *)
-    (``3 * (x:int) - y < x + (2 * x - y) + 1``, [thm_Z3p, thm_CVCp_all]),
+    (``3 * (x:int) - y < x + (2 * x - y) + 1``, [thm_Z3p, thm_CVCp]),
     (* cvc5 emits the unsupported CPC rule arith-int-eq-conflict. *)
     (``~(6 * (x:int) - 4 * y = 3)``, [thm_Z3p]),
     (``6 * (x:int) - 4 * y = 2 /\ y <= 1 ==> x <= 1``,
-      [thm_Z3p, thm_CVCp_all]),
+      [thm_Z3p, thm_CVCp]),
     (* Clauses requiring arithmetic even though their Boolean atoms can
        consistently be assigned so as to falsify the conclusion. *)
-    (``(x:int) <= y /\ y <= z ==> x < z \/ x = z``, [thm_Z3p, thm_CVCp_all]),
+    (``(x:int) <= y /\ y <= z ==> x < z \/ x = z``, [thm_Z3p, thm_CVCp]),
     (``(x:int) <= y /\ y <= z ==> x < z \/ x = z + 1``, [sat_Z3p, sat_CVCp]),
 
     (* Z3 is sent AUFNIRA (quantifier, arrays, 3 * a); its proof's Int
@@ -870,9 +842,9 @@ in
        emod 0 y = 0``, [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (* Symbolic remainder bounds. *)
     (``(y:int) = 0 \/ emod x y >= 0``,
-      [thm_CVC, thm_CVCp_all, thm_Z3, thm_Z3p]),
+      [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``(y:int) = 0 \/ emod x y < ABS y``,
-      [thm_CVC, thm_CVCp_all, thm_Z3, thm_Z3p]),
+      [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``(y:real) <> 0 ==> ((x:real) / y) * y = x``,
       [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``ediv (~7) (~2) = (4:int)``, [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
@@ -1113,7 +1085,7 @@ in
     (``(ABS (x:int) = 0) = (x = 0)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3_v4, thm_Z3p_v4, thm_CVCp]),
     (``(x:int) >= 0 ==> (ABS x = x)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3_v4, thm_Z3p_v4, thm_CVCp_all]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3_v4, thm_Z3p_v4, thm_CVCp]),
     (``(x:int) <= 0 ==> (ABS x = ~x)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3_v4, thm_Z3p_v4, thm_CVCp]),
     (``ABS (ABS (x:int)) = ABS x``,
@@ -1281,7 +1253,7 @@ in
     (* NIA: square nonneg *)
     (``(x:int) * x >= 0``, [thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (``(x:int) >= 4 /\ x <= 4 ==> 37 * x - 6 * (x * x) >= -37``,
-      [thm_Z3p_v4, thm_CVCp_all]),
+      [thm_Z3p_v4, thm_CVCp]),
     (* NIA: bounded product *)
     (``(x:int) >= 5 /\ (y:int) >= 5 ==> x * y >= 25``,
       [thm_Z3, thm_CVCp
@@ -1496,12 +1468,11 @@ in
 
     (``i <> j ==> ((i =+ e) (a :int -> int)) j = a j``,
       [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (* Checked cvc5 replay runs here despite the integer domain: its
-       SKOLEMIZE step needs the binder block congruence keeps in
-       provenance. *)
+    (* The SKOLEMIZE step of cvc5's proof needs the binder block that
+       congruence keeps in provenance. *)
     (``i <> j ==>
         (j =+ f) ((i =+ e) (a :int -> int)) =
-        (i =+ e) ((j =+ f) a)``, [thm_Z3p, thm_Z3p_v4, thm_CVCp_all]),
+        (i =+ e) ((j =+ f) a)``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``(!i. (a :int -> int) i = b i) ==> (a = b)``,
       [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
 
@@ -1611,11 +1582,11 @@ in
     (``x:word6 = x``, thm_all),
     (``x:word7 = x``, thm_all),
     (``!x y:word7. x + y = (x ?? y) + ((x && y) << 1)``,
-      [thm_CVCp_all, thm_Z3p]),
+      [thm_CVCp, thm_Z3p]),
     (* Both unsigned comparisons use the same sum and carry chain. *)
-    (``!x y:bool[9]. (x + y <+ x) <=> (x + y <+ y)``, [thm_CVCp_all, thm_Z3p]),
+    (``!x y:bool[9]. (x + y <+ x) <=> (x + y <+ y)``, [thm_CVCp, thm_Z3p]),
     (``!x y z:word6. x <+ y ==> x + z <+ y + z \/ y + z <+ z``,
-      [thm_CVCp_all, thm_Z3p]),
+      [thm_CVCp, thm_Z3p]),
     (``x:word8 = x``, thm_all),
     (``x:word12 = x``, thm_all),
     (``x:word16 = x``, thm_all),
@@ -1639,7 +1610,7 @@ in
     (``x:word32 || 0w = x``, thm_all),
 
     (``x:word32 ?? x = 0w``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp_all]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 ?? y = y ?? x``, thm_all),
     (``(x:word32 ?? y) ?? z = x ?? (y ?? z)``, thm_all),
     (``x:word32 ?? 0w = 0w``, sat_all),
@@ -1907,7 +1878,7 @@ in
        Check CVC replay explicitly: this goal once failed to replay. *)
     (``w2i (w:256 word) = &w2n w ==> Num (w2i w) = w2n w``,
       [thm_CVC, thm_Z3, thm_Z3p,
-       thm_CVCp_all]),
+       thm_CVCp]),
     (``x = n2w (w2n (x:256 word)) ==> w2n x MOD 32 <= w2n x``,
       [thm_CVC, thm_Z3]),
     (``(x:256 word) &&
@@ -2035,7 +2006,7 @@ in
        application, not an n-ary distinct *)
 
     (``ALL_DISTINCT (s:string) /\ (STRLEN s = 2) ==> STRLEN s > 1``,
-      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp_all]),
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
 
     (* data types: theory sorts that only occur in constructor fields *)
 
@@ -2244,7 +2215,7 @@ in
          and r = emod m n
          in
            (m = n * q + r /\ 0 <= r /\ r <= (ABS n) - 1)``,
-      [(*thm_AUTO,*) thm_CVC, thm_CVCp_all, thm_Z3_v4, thm_Z3p_v4]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_Z3_v4, thm_Z3p_v4]),
 
     (* regression tests *)
 
@@ -2272,27 +2243,27 @@ in
     (``!(a:'a) b s. a <> b /\ b IN s ==>
        (s DELETE a) DIFF (s DELETE b) = {b}``, [thm_CVCp]),
 
-    (* Checked cvc5 on small goals that thm_CVCp's numeric filter skips. *)
-    (``(cpc_x : int) = cpc_x``, [thm_CVCp_all]),
-    (``((x : person) with age := 7).age = 7``, [thm_CVCp_all]),
+    (* Checked cvc5 on small arithmetic, record, datatype and word goals. *)
+    (``(cpc_x : int) = cpc_x``, [thm_CVCp]),
+    (``((x : person) with age := 7).age = 7``, [thm_CVCp]),
     (``(r:smt_rec) = s <=>
         r.smt_count = s.smt_count /\ (r.smt_flag <=> s.smt_flag)``,
-      [thm_CVCp_all]),
+      [thm_CVCp]),
     (``(case light of
           SmtRed => (0:int)
         | SmtAmber => 1
-        | SmtGreen => 2) <= 2``, [thm_CVCp_all]),
+        | SmtGreen => 2) <= 2``, [thm_CVCp]),
     (``(option_CASE (value:int option) n s <=> n) ==>
-        value = NONE \/ ?x. value = SOME x``, [thm_CVCp_all]),
-    (``((x : word32) || y) || z = x || y || z``, [thm_CVCp_all]),
+        value = NONE \/ ?x. value = SOME x``, [thm_CVCp]),
+    (``((x : word32) || y) || z = x || y || z``, [thm_CVCp]),
     (* CPC bit-blasting under quantifiers. Check mixed bitwise gates and
        the ordering of the bits across unequal slices. *)
     (``!x y z : word16. x && (y ?? z) = (x && y) ?? (x && z)``,
-      [thm_CVCp_all]),
+      [thm_CVCp]),
     (``!x : bool[13]. (x && 31w = 0w) <=> ((x >>> 5) << 5 = x)``,
-      [thm_CVCp_all]),
+      [thm_CVCp]),
     (``((p : bool) ==> q) /\ (q ==> p) ==> (p = q)``, [thm_CVCp]),
-    (``MAX (x : num) y >= y``, [thm_CVCp_all]),
+    (``MAX (x : num) y >= y``, [thm_CVCp]),
 
     (``(H:(int -> int) -> bool) (\x. x + 1) /\ p ==> H (\y. y + 1)``,
       [thm_Z3p]),
