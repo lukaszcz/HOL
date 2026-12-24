@@ -1714,9 +1714,11 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     if updated then next () else backtrack choices
 
                   (* Whether a premise, leading, closes at once and so
-                     decides an unknown it shares with its siblings:
-                     its goal against a literal, or an equation by
-                     reflexivity.  Read after the rule fired, and undone. *)
+                     decides an unknown it shares with its siblings: a
+                     subgoal its safe introductions of implications and
+                     conjunctions reach closes against a literal, or is
+                     an equation that closes by reflexivity.  Read after
+                     the rule fired, and undone. *)
                   fun decidesAtOnce (premise as goal :: _) siblings =
                         let
                           val others = foldPremVarsAt mark siblings []
@@ -1727,23 +1729,32 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                             (closes () andalso
                              List.exists (fn v => Option.isSome (!v)) shared)
                             before rollbackAt unified
-                          val body = rand goal
-                          val tracked = Tracked {term = goal, token = NONE}
-                          fun closesWith literal () =
+                          fun subgoals body =
+                            case wkNorm body of
+                                (Const ({Thy = "min", Name = "==>"}, _)
+                                   $ _) $ conclusion => subgoals conclusion
+                              | (Const ({Thy = "bool", Name = "/\\"}, _)
+                                   $ left) $ right =>
+                                  subgoals left @ subgoals right
+                              | subgoal => [subgoal]
+                          fun closesWith body literal () =
                             (checkpointAt mark;
                              Option.isSome
                                (tryCloseAt mark assumptions
-                                  (tracked, literal)))
-                          fun reflexive () =
+                                  (Tracked {term = Goal $ body, token = NONE},
+                                   literal)))
+                          fun reflexive body () =
                             case body of
                                 (Const ({Thy = "min", Name = "="}, _)
                                    $ left) $ right =>
                                   unifyAt mark ([], left, right)
                               | _ => false
+                          fun decides body =
+                            decided (reflexive body) orelse
+                            List.exists (decided o closesWith body) lits
                         in
                           isGoal goal andalso not (null shared) andalso
-                          (decided reflexive orelse
-                           List.exists (decided o closesWith) lits)
+                          List.exists decides (subgoals (rand goal))
                         end
                     | decidesAtOnce [] _ = false
 
@@ -1762,7 +1773,9 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                      grew by 2.4 a depth against Isabelle's 2).  So a
                      goal's split is retried only with a follower that
                      decides the unknown at once ([decidesAtOnce]), as
-                     [?x = c] does in [?x IN A /\ ?x = c]. *)
+                     [?x = c] does in [?x IN A /\ ?x = c], or
+                     [~(?x = c) ==> f ?x = f d] in
+                     [(?x = c ==> P) /\ (~(?x = c) ==> f ?x = f d)]. *)
                   val goal_split = isGoal (trackedTerm formula)
                   fun leads index =
                     not goal_split orelse

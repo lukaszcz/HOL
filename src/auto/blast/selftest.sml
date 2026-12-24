@@ -5950,6 +5950,21 @@ val _ =
        blast_solves (tableauLib.BLAST_DEPTH_TAC 2 [])
          ([], “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ x IN A”))
 
+(* The follower decides at once through its own introductions: below,
+   [x IN A /\ x IN A] closes against [z IN A], and [~(x = c) ==> x = d]
+   by reflexivity.  Isabelle's blast proves neither goal. *)
+val _ =
+  List.app
+    (fn (name, goal) =>
+       test
+         ("blast retries a goal's split with a follower that decides \
+          \at once " ^ name,
+          fn () => blast_solves (tableauLib.BLAST_DEPTH_TAC 2 []) ([], goal)))
+    [("beneath a conjunction",
+      “(z:'a) IN A ==> ?x. (x = c ==> c IN A) /\ x IN A /\ x IN A”),
+     ("beneath an implication",
+      “(d:'a) IN A ==> ?x. (x = c ==> c IN A) /\ (~(x = c) ==> x = d)”)]
+
 (* A goal's split whose follower needs a search of its own to close is
    not retried with it leading: each existential instance below splits
    [sp ?n /\ sp (?n + 1)], and retrying the split with [sp (?n + 1)]
