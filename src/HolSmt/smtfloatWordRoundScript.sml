@@ -480,3 +480,265 @@ Proof
   asm_simp_tac bool_ss [] >>
   MATCH_MP_TAC smtfp_circuit_round_scale >> first_assum ACCEPT_TAC
 QED
+
+(* words as integers *)
+
+Theorem smtfp_i2w_sub[local]:
+  (i2w i : 'a word) - i2w j = i2w (i - j)
+Proof
+  rewrite_tac [word_sub_def, WORD_NEG_MUL, MULT_MINUS_ONE, word_i2w_add,
+    int_sub]
+QED
+
+Theorem smtfp_i2w_lt_0[local]:
+  integer_word$INT_MIN (:'a) <= i /\ i <= integer_word$INT_MAX (:'a) ==>
+  ((i2w i : 'a word) < 0w <=> i < 0)
+Proof
+  strip_tac >> rewrite_tac [GSYM w2i_lt_0] >> simp [w2i_i2w]
+QED
+
+(* the encoder on a number whose exponent is too large before rounding *)
+Theorem smtfp_scaled_encode_too_large[local]:
+  1 <= B /\ dimword (:'w) - 2 = 2 * B /\
+  &off - &scale = 3 - &B - (E0 : int) /\ n < 2 ** (dimindex (:'t) + 5) /\
+  (&B < E0 /\ 2 ** (dimindex (:'t) + 3) <= n \/
+   E0 = &B /\ 2 ** (dimindex (:'t) + 4) <= n) ==>
+  smtfp_scaled_encode mode (format : ('t,'w) smtfp) sign off scale n =
+  smtfp_circuit_overflow mode format sign
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  qabbrev_tac `t = dimindex (:'t)` >>
+  `0 < 2 ** (t + 3) /\ 2 ** (t + 3) <= 2 ** (t + 4)` by
+    simp [EXP_BASE_LE_MONO] >>
+  `&B <= E0 /\ 2 ** (t + 3) <= n` by
+    (qpat_x_assum `_ \/ _` strip_assume_tac
+     >- (conj_tac
+         >- (MATCH_MP_TAC integerTheory.INT_LT_IMP_LE >>
+             first_assum ACCEPT_TAC) >>
+         first_assum ACCEPT_TAC) >>
+     conj_tac
+     >- (qpat_x_assum `E0 = &B` (fn th =>
+           rewrite_tac [th, integerTheory.INT_LE_REFL])) >>
+     MATCH_MP_TAC LESS_EQ_TRANS >> qexists_tac `2 ** (t + 4)` >>
+     conj_tac >> first_assum ACCEPT_TAC) >>
+  `0 < n` by decide_tac >>
+  `t + 3 <= LOG2 n` by
+    (`LOG2 (2 ** (t + 3)) <= LOG2 n` by
+       (irule bitTheory.LOG2_LE_MONO >> simp []) >>
+     fs [bitTheory.LOG2_TWOEXP]) >>
+  `smtfp_mul_encoded_exponent (2 * B) t off scale n = 2 * B` by
+    (simp [smtfp_mul_encoded_exponent_def, smtfp_mul_wanted_exponent_def,
+       MIN_DEF, MAX_DEF] >>
+     `2 * B <= LOG2 n + scale - off - t` by
+       (rpt (qpat_x_assum `_ <= E0` mp_tac) >>
+        rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
+        rpt (qpat_x_assum `t + 3 <= LOG2 n` mp_tac) >>
+        intLib.ARITH_TAC) >>
+     rw [] >> decide_tac) >>
+  `2 ** (t + 1) <= smtfp_mul_quotient off (2 * B) scale n` by
+    (simp_tac bool_ss [smtfp_mul_quotient_def] >> IF_CASES_TAC
+     >- (`2 ** (t + 1) <= 2 ** (t + 3)` by simp [EXP_BASE_LE_MONO] >>
+         `n <= n * 2 ** (scale - (off + 2 * B))` by simp [] >>
+         decide_tac) >>
+     `2 ** (t + 1) * 2 ** (off + 2 * B - scale) <= n` by
+       (rewrite_tac [GSYM EXP_ADD] >>
+        qpat_x_assum `_ \/ _` strip_assume_tac
+        >- (`t + 1 + (off + 2 * B - scale) <= t + 3` by
+              (rpt (qpat_x_assum `&B < E0` mp_tac) >>
+               rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
+               intLib.ARITH_TAC) >>
+            MATCH_MP_TAC LESS_EQ_TRANS >> qexists_tac `2 ** (t + 3)` >>
+            conj_tac >- simp [EXP_BASE_LE_MONO] >>
+            first_assum ACCEPT_TAC) >>
+        `t + 1 + (off + 2 * B - scale) <= t + 4` by
+          (rpt (qpat_x_assum `E0 = &B` mp_tac) >>
+           rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
+           intLib.ARITH_TAC) >>
+        MATCH_MP_TAC LESS_EQ_TRANS >> qexists_tac `2 ** (t + 4)` >>
+        conj_tac >- simp [EXP_BASE_LE_MONO] >>
+        first_assum ACCEPT_TAC) >>
+     `0 < 2 ** (off + 2 * B - scale)` by simp [] >>
+     asm_simp_tac bool_ss [smtfp_mul_divisor_def, smtfp_mul_shift_right_def,
+       X_LE_DIV]) >>
+  `2 ** (t + 1) <=
+   smtfp_circuit_round mode sign (smtfp_mul_quotient off (2 * B) scale n)
+     (smtfp_mul_remainder off (2 * B) scale n)
+     (smtfp_mul_divisor off (2 * B) scale)` by
+    (simp_tac bool_ss [smtfp_circuit_round_def] >> decide_tac) >>
+  `n <> 0 /\ 2 * B <> 0` by decide_tac >>
+  asm_simp_tac bool_ss [smtfp_scaled_encode_def, LET_THM] >> BETA_TAC >>
+  asm_simp_tac bool_ss [] >>
+  irule smtfp_circuit_pack_overflow >>
+  asm_simp_tac arith_ss []
+QED
+
+(* packing the rounded significand, held in a word, gives the fields of
+   [smtfp_circuit_pack] *)
+Theorem smtfp_word_round_pack[local]:
+  dimindex (:'t) + 2 <= dimindex (:'d) /\
+  dimindex (:'w) <= dimindex (:'c) /\ INT_MAX (:'w) = B /\ 0 < B /\
+  dimword (:'w) = 2 * B + 2 /\
+  w2n (acc : 'd word) <= 2 ** (dimindex (:'t) + 1) /\ E <= 2 * B /\
+  x = (i2w (&E - &B) : 'c word) /\
+  carry = word_bit (dimindex (:'t) + 1) acc /\
+  significand = (if carry then acc >>> 1 else acc) /\
+  biased = (w2w (if carry then x + 1w else x) : 'w word) + n2w B /\
+  (if carry /\ biased = UINT_MAXw then
+     smtfp_word_overflow_fields mode sign (format : ('t,'w) smtfp)
+   else if ~word_bit (dimindex (:'t)) significand then
+     (0w, w2w significand)
+   else (biased, w2w significand)) =
+  (exponent : 'w word, fraction : 't word) ==>
+  smtfp_bits sign exponent fraction =
+  smtfp_circuit_pack mode format sign (2 * B) (dimindex (:'t)) E (w2n acc)
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  qabbrev_tac `t = dimindex (:'t)` >>
+  qabbrev_tac `R = w2n acc` >>
+  `!k. (w2w (i2w (&k - &B) : 'c word) : 'w word) + n2w B = n2w k` by
+    (gen_tac >> `(n2w B : 'w word) = i2w (&B)` by rewrite_tac [i2w_pos] >>
+     asm_simp_tac bool_ss [integer_wordTheory.w2w_i2w,
+       integer_wordTheory.word_i2w_add] >>
+     `&k - &B + &B = (&k : int)` by intLib.ARITH_TAC >>
+     asm_rewrite_tac [i2w_pos]) >>
+  `(x + 1w : 'c word) = i2w (&(E + 1) - &B)` by
+    (`(1w : 'c word) = i2w 1` by rewrite_tac [i2w_pos] >>
+     `&E - &B + 1 = (&(E + 1) - &B : int)` by intLib.ARITH_TAC >>
+     qpat_x_assum `x = _` (fn th => rewrite_tac [th]) >>
+     asm_rewrite_tac [integer_wordTheory.word_i2w_add]) >>
+  `biased = n2w (if carry then E + 1 else E)` by
+    (qpat_x_assum `biased = _` (fn th => rewrite_tac [th]) >>
+     Cases_on `carry` >> rewrite_tac [] >>
+     TRY (qpat_x_assum `x + 1w = _` (fn th => rewrite_tac [th])) >>
+     TRY (qpat_x_assum `x = _` (fn th => rewrite_tac [th])) >>
+     first_assum MATCH_ACCEPT_TAC) >>
+  `t <= dimindex (:'d) - 1 /\ t + 1 <= dimindex (:'d) - 1` by decide_tac >>
+  `!b. b <= dimindex (:'d) - 1 ==>
+       (word_bit b acc <=> BIT b R)` by
+    (rpt strip_tac >> `acc = n2w R` by simp [Abbr `R`] >>
+     pop_assum (fn th => once_rewrite_tac [th]) >>
+     asm_simp_tac bool_ss [word_bit_n2w]) >>
+  `2 * B <> 0` by decide_tac >>
+  `0 < 2 ** t /\ 2 ** (t + 1) = 2 * 2 ** t` by simp [EXP_ADD] >>
+  `dimword (:'t) = 2 ** t` by simp [dimword_def, Abbr `t`] >>
+  Cases_on `R = 2 ** (t + 1)`
+  >- (`carry` by
+        (`BIT (t + 1) R` by
+           (qpat_x_assum `R = _` (fn th => rewrite_tac [th]) >>
+            rewrite_tac [bitTheory.BIT_B]) >>
+         `word_bit (t + 1) acc` by
+           (qpat_x_assum `!b. b <= _ ==> _` (qspec_then `t + 1` mp_tac) >>
+            disch_then (mp_tac o C MP (ASSUME
+              ``t + 1 <= dimindex (:'d) - 1``)) >>
+            disch_then (fn th => rewrite_tac [th]) >>
+            first_assum ACCEPT_TAC) >>
+         asm_rewrite_tac []) >>
+      `w2n (acc >>> 1) = 2 ** t` by simp [w2n_lsr, Abbr `R`] >>
+      `significand = acc >>> 1` by asm_rewrite_tac [] >>
+      `word_bit t significand` by
+        (`(acc >>> 1) = (n2w (2 ** t) : 'd word)` by
+           (qpat_x_assum `w2n (acc >>> 1) = _` (fn th =>
+              rewrite_tac [GSYM th, n2w_w2n])) >>
+         `BIT t (2 ** t)` by rewrite_tac [bitTheory.BIT_B] >>
+         asm_simp_tac bool_ss [word_bit_n2w]) >>
+      `(w2w significand : 't word) = 0w` by
+        (`w2n significand = dimword (:'t)` by
+           (qpat_x_assum `significand = acc >>> 1` (fn th =>
+              rewrite_tac [th]) >>
+            qpat_x_assum `w2n (acc >>> 1) = _` (fn th => rewrite_tac [th]) >>
+            qpat_x_assum `dimword (:'t) = _` (fn th => rewrite_tac [th])) >>
+         rewrite_tac [w2w_def] >>
+         qpat_x_assum `w2n significand = _` (fn th => rewrite_tac [th]) >>
+         rewrite_tac [n2w_dimword]) >>
+      `biased = UINT_MAXw <=> ~(E < 2 * B)` by
+        (`(UINT_MAXw : 'w word) = n2w (2 * B + 1)` by
+           (rewrite_tac [wordsTheory.word_T_def,
+              wordsTheory.UINT_MAX_def] >>
+            qpat_assum `dimword (:'w) = _` (fn th => rewrite_tac [th]) >>
+            AP_TERM_TAC >> decide_tac) >>
+         `E + 1 < dimword (:'w) /\ 2 * B + 1 < dimword (:'w)` by
+           decide_tac >>
+         `biased = n2w (E + 1)` by
+           (qpat_assum `biased = n2w _` (fn th => rewrite_tac [th]) >>
+            qpat_assum `carry` (fn th => rewrite_tac [th])) >>
+         pop_assum (fn th => rewrite_tac [th]) >>
+         qpat_assum `UINT_MAXw = _` (fn th => rewrite_tac [th]) >>
+         rewrite_tac [n2w_11,
+           MATCH_MP LESS_MOD (ASSUME ``E + 1 < dimword (:'w)``),
+           MATCH_MP LESS_MOD (ASSUME ``2 * B + 1 < dimword (:'w)``)] >>
+         decide_tac) >>
+      `smtfp_circuit_pack mode format sign (2 * B) t E R =
+       if E < 2 * B then smtfp_bits sign (n2w (E + 1)) 0w
+       else smtfp_circuit_overflow mode format sign` by
+        (qpat_x_assum `R = _` (fn th => rewrite_tac [th]) >>
+         asm_simp_tac bool_ss [smtfp_circuit_pack_def,
+           prim_recTheory.LESS_REFL]) >>
+      qpat_x_assum `(if _ then _ else _) = (exponent,fraction)` mp_tac >>
+      Cases_on `E < 2 * B`
+      >- (asm_simp_tac bool_ss [pairTheory.PAIR_EQ] >>
+          `biased = n2w (E + 1)` by
+            (qpat_x_assum `biased = n2w _` (fn th => rewrite_tac [th]) >>
+             qpat_x_assum `carry` (fn th => rewrite_tac [th])) >>
+          disch_then (CONJUNCTS_THEN2 (SUBST1_TAC o SYM)
+            (SUBST1_TAC o SYM)) >>
+          qpat_x_assum `biased = n2w (E + 1)` (fn th => rewrite_tac [th]) >>
+          qpat_x_assum `w2w significand = 0w` (fn th => rewrite_tac [th])) >>
+      asm_simp_tac bool_ss [pairTheory.PAIR_EQ] >>
+      disch_then (fn th =>
+        mp_tac (INST_TYPE [``:'e`` |-> ``:'w``]
+                  smtfp_word_overflow_fields_exact) >>
+        rewrite_tac [th]) >>
+      simp_tac bool_ss [pairTheory.pair_case_thm]) >>
+  `R < 2 ** (t + 1)` by decide_tac >>
+  `~carry` by
+    (`~BIT (t + 1) R` by
+       (MATCH_MP_TAC NOT_BIT_GT_TWOEXP >> first_assum ACCEPT_TAC) >>
+     qpat_assum `!b. b <= _ ==> _` (mp_tac o Q.SPEC `t + 1`) >>
+     (impl_tac >- first_assum ACCEPT_TAC) >>
+     disch_then (fn th =>
+       qpat_assum `carry <=> _` (fn c => rewrite_tac [c, th])) >>
+     first_assum ACCEPT_TAC) >>
+  `significand = acc` by asm_rewrite_tac [] >>
+  `(w2w significand : 't word) = n2w R` by
+    (qpat_assum `significand = acc` (fn th => rewrite_tac [th]) >>
+     simp_tac bool_ss [w2w_def, Abbr `R`]) >>
+  `biased = n2w E` by asm_rewrite_tac [] >>
+  `word_bit t significand <=> 2 ** t <= R` by
+    (`word_bit t significand <=> BIT t R` by
+       (qpat_assum `significand = acc` (fn th => rewrite_tac [th]) >>
+        qpat_assum `!b. b <= _ ==> _` (mp_tac o Q.SPEC `t`) >>
+        (impl_tac >- first_assum ACCEPT_TAC) >> simp_tac bool_ss []) >>
+     pop_assum (fn th => rewrite_tac [th]) >>
+     Cases_on `2 ** t <= R` >> asm_rewrite_tac []
+     >- (`R = 2 ** t + (R - 2 ** t) /\ R - 2 ** t < 2 ** t` by decide_tac >>
+         `(1 * 2 ** t + (R - 2 ** t)) DIV 2 ** t = 1` by
+           (MATCH_MP_TAC DIV_MULT >> first_assum ACCEPT_TAC) >>
+         `1 * 2 ** t + (R - 2 ** t) = R` by decide_tac >>
+         `R DIV 2 ** t = 1` by
+           (qpat_x_assum `_ DIV _ = 1` mp_tac >>
+            pop_assum (fn th => rewrite_tac [th])) >>
+         asm_simp_tac bool_ss [BIT_def, BITS_THM] >>
+         simp []) >>
+     MATCH_MP_TAC NOT_BIT_GT_TWOEXP >> decide_tac) >>
+  `smtfp_circuit_pack mode format sign (2 * B) t E R =
+   if R < 2 ** t then smtfp_bits sign 0w (n2w R)
+   else smtfp_bits sign (n2w E) (n2w (R - 2 ** t))` by
+    (`~(2 ** (t + 1) < R)` by decide_tac >>
+     asm_simp_tac bool_ss [smtfp_circuit_pack_def]) >>
+  qpat_x_assum `(if _ then _ else _) = (exponent,fraction)` mp_tac >>
+  Cases_on `R < 2 ** t`
+  >- (`~(2 ** t <= R)` by decide_tac >>
+      asm_simp_tac bool_ss [pairTheory.PAIR_EQ] >>
+      disch_then (CONJUNCTS_THEN2 (SUBST1_TAC o SYM)
+        (SUBST1_TAC o SYM)) >>
+      qpat_x_assum `w2w significand = n2w R` (fn th => rewrite_tac [th])) >>
+  `2 ** t <= R` by decide_tac >>
+  `(n2w R : 't word) = n2w (R - 2 ** t)` by
+    (`R = (R - 2 ** t) + dimword (:'t)` by
+       (qpat_x_assum `dimword (:'t) = _` (fn th => rewrite_tac [th]) >>
+        decide_tac) >>
+     pop_assum (fn th =>
+       CONV_TAC (LAND_CONV (RAND_CONV (REWR_CONV th)))) >>
+     rewrite_tac [GSYM word_add_n2w, n2w_dimword, WORD_ADD_0]) >>
+  asm_simp_tac bool_ss [pairTheory.PAIR_EQ]
+QED
