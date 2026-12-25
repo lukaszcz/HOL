@@ -30,8 +30,8 @@ struct
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
       | HQuantRewrite | HQuantUnusedVars | HRareInventory | HRefl
       | HReordering | HResolution | HRewrite | HScope | HSeqRewrite | HSets
-      | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HString | HSymm
-      | HTrans
+      | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HStepProve | HString
+      | HSymm | HTrans
       | HTrueElim | HTrueIntro | HTrust
 
   fun handler_name h =
@@ -125,6 +125,7 @@ struct
     | HSetsRewrite => "sets_rewrite"
     | HSkolemize => "skolemize"
     | HSplit => "split"
+    | HStepProve => "step_prove"
     | HString => "string"
     | HSymm => "symm"
     | HTrans => "trans"
@@ -1697,8 +1698,9 @@ struct
 
   (* This is deliberately a registry, rather than a catch-all replay case.
      Entries are promoted from the recorded CPC corpus.  The initial list is
-     the cvc5 1.3.4 dsl-rewrite seed inventory; an unlisted rule is a checked
-     replay failure, never an implicit trust step. *)
+     the cvc5 1.3.4 dsl-rewrite seed inventory.  A rewrite rule of
+     CPC_RareRules without an entry gets HStepProve; any other unlisted rule
+     is a checked replay failure, never an implicit trust step. *)
   val proof_rule_registry : proof_rule list = [
     mk_rule ProofRule ("refl", HRefl),
     mk_rule ProofRule ("eq-refl", HEqRefl),
@@ -1974,8 +1976,15 @@ struct
       | NONE => Redblackmap.peek (rule_index, name)
   end
 
+  (* A rewrite rule of cvc5 that has no handler of its own is proved from
+     its conclusion alone. *)
   fun lookup_rule version name =
-    case find_registered_rule name of
+    case (case find_registered_rule name of
+            SOME rule => SOME rule
+          | NONE =>
+              if CPC_RareInstance.is_rule name then
+                SOME (mk_rule RareRewrite (name, HStepProve))
+              else NONE) of
       SOME rule => if version_supported version rule then SOME rule else NONE
     | NONE => NONE
 
@@ -2001,6 +2010,10 @@ struct
   datatype term_provenance =
       AtomicProvenance
     | ApplicationProvenance of string * term_provenance list
+    (* A leading operand of an application that belongs to the operator: an
+       index, the selector of a datatype update, or the constructor of a
+       tester, as the proof writes it. *)
+    | ParameterProvenance of string
     | BinderProvenance of string * term_provenance
     | BinderBlockProvenance of string * int * term_provenance
     | EqualityProvenance of term_provenance * term_provenance
@@ -2014,39 +2027,81 @@ struct
     provenance : term_provenance
   }
 
+  (* The [count] operands of a right-associated application of the binary
+     operator that [dest] destructs. *)
+  fun split_right dest count tm =
+    if count <= 1 then [tm]
+    else
+      let val (first, rest) = dest tm
+      in first :: split_right dest (count - 1) rest end
+
+  (* The operands of the conjunction or disjunction [term], in source order.
+     Provenance records how many the source application has, so that an
+     operand which is itself such a connective stays one operand.  Without
+     it the operands are those of the right spine.  A term that is neither
+     connective is its only operand. *)
+  fun connective_operands ({term, provenance} : located_term) =
+    let
+      val (dest, arity) =
+        if boolSyntax.is_conj term then
+          (boolSyntax.dest_conj,
+           case provenance of
+             ConjunctionProvenance (_, operands) =>
+               SOME (List.length operands)
+           | _ => NONE)
+        else
+          (boolSyntax.dest_disj,
+           case provenance of
+             ApplicationProvenance ("or", operands) =>
+               SOME (List.length operands)
+           | _ => NONE)
+      fun right_spine tm =
+        case Lib.total dest tm of
+          SOME (first, rest) => first :: right_spine rest
+        | NONE => [tm]
+    in
+      case arity of
+        SOME count => split_right dest count term
+      | NONE => right_spine term
+    end
+
   (* The Core parser right-associates exactly the operands of each source
      OR application.  Split only that recorded arity; an operand which is
      itself a disjunction remains one occurrence.  Unavailable provenance
      never authorizes flattening the already elaborated HOL term. *)
   fun source_clause_literals ({term, provenance} : located_term) =
-    let
-      fun operands 1 tm = SOME [tm]
-        | operands count tm =
-            if count < 2 then NONE
-            else case Lib.total boolSyntax.dest_disj tm of
-              SOME (left, right) => Option.map (fn rest => left :: rest)
-                (operands (count - 1) right)
-            | NONE => NONE
-    in
       if Term.type_of term <> Type.bool then NONE
       else case provenance of
         ApplicationProvenance ("or", children) =>
-          operands (List.length children) term
+          Lib.total
+            (split_right boolSyntax.dest_disj (List.length children)) term
       | UnavailableProvenance _ => NONE
       | AmbiguousProvenance _ => NONE
       | AtomicProvenance =>
           if boolSyntax.is_disj term then NONE
           else SOME (if Term.aconv term boolSyntax.F then [] else [term])
       | _ => SOME [term]
-    end
 
   type step = {
     id : string,
     conclusion : located_term option,
+    (* what the rule states, for a step of a rewrite rule that prints no
+       conclusion *)
+    instance : located_term Susp.susp option,
     rule : proof_rule,
     premises : string list,
-    args : located_term list
+    args : located_term list,
+    (* why [args] is empty, for a step of a rewrite rule whose arguments the
+       parser could not read as terms *)
+    args_error : string option
   }
+
+  (* What a step says its rule proves: the printed conclusion, else the
+     instance of a rewrite rule. *)
+  fun stated_conclusion ({conclusion, instance, ...} : step) =
+    case conclusion of
+      SOME _ => conclusion
+    | NONE => Option.map Susp.force instance
 
   datatype command = ASSUME of string * located_term
                    | ASSUME_PUSH of string * located_term

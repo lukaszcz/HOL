@@ -398,8 +398,8 @@ struct
       raise ERR "definition_bitblast_prove" "no packed word in conclusion"
     val free_vars = SmtReplayImport.free_variables_dag t
     fun relevant definition =
-      pure_word_definition definition andalso
       HOLset.member (free_vars, Lib.fst (boolSyntax.dest_eq definition))
+      andalso pure_word_definition definition
     val definitions = List.filter relevant definitions
     val _ = if List.null definitions then
         raise ERR "definition_bitblast_prove" "no packed-bit definition"
