@@ -59,7 +59,7 @@ struct
   fun int_product_prove t =
     Tactical.TAC_PROOF (([], t),
       PURE_REWRITE_TAC [integerTheory.INT_GE] THEN
-      ((if SmtDatatypeProve.metis_admits t then
+      ((if SmtResource.metis_admits t then
           metisLib.METIS_TAC
             [integerTheory.INT_LE_MUL, integerTheory.INT_LE_SQUARE,
              INT_LE_MUL2]
