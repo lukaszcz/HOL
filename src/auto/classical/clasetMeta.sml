@@ -515,16 +515,12 @@ fun ordinary_expander function_name normalize store =
    them is most of what it would do: the engines instantiate the same
    goal terms at every step, and most of them hold no bound
    metavariable. *)
-fun mentions_bound_meta (store : store) tm =
+fun mentions wanted tm =
   let
-    val bindings = #tm_bindings store
     fun recurse tm =
       if is_var tm then
         let val name = #1 (dest_var tm)
-        in
-          marked meta_prefix name andalso
-          Redblackmap.inDomain (bindings, name)
-        end
+        in marked meta_prefix name andalso wanted name end
       else if is_comb tm then
         let val (rator, rand) = dest_comb tm
         in recurse rator orelse recurse rand end
@@ -532,6 +528,18 @@ fun mentions_bound_meta (store : store) tm =
       else false
   in
     recurse tm
+  end
+
+fun mentions_bound_meta ({tm_bindings, ...} : store) =
+  mentions (fn name => Redblackmap.inDomain (tm_bindings, name))
+
+fun mentions_any metas =
+  let
+    val names =
+      HOLset.addList
+        (HOLset.empty String.compare, List.mapPartial meta_name metas)
+  in
+    mentions (fn name => HOLset.member (names, name))
   end
 
 fun unbound (store : store) tm =

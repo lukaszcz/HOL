@@ -38,6 +38,8 @@ sig
      lookup keyed on metavariable identity must use this order. *)
   val meta_compare : meta * meta -> order
   val same_meta : meta -> meta -> bool
+  (* Whether a term names one of these unknowns. *)
+  val mentions_any : meta list -> term -> bool
   (* The term with its unknowns, of terms and of types, numbered as they
      are met, whatever their names were, and its term unknowns in that
      order. *)

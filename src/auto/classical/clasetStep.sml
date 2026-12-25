@@ -2039,7 +2039,8 @@ fun unifying_contradiction_results (node, pos) =
    loses no proof.  The others keep the order offered, oldest assumption
    first, except that an instance another one stands in for comes after
    them.  A goal with one closing instance, or with no unknown another
-   goal carries, keeps the order offered.
+   goal carries, keeps the order offered.  The other goals are looked at
+   last, as a state can have very many of them.
 
    Instance [t] stands in for instance [v] when the two bind the unknowns
    alike but for [t] in place of the variable [v], [v] is named by no
@@ -2056,25 +2057,24 @@ fun goal_driven results (node, pos) =
       let
         val (asl, w) = clasetGoal.render node pos
         val unknowns = clasetGoal.marked_terms (w :: asl)
-        fun carries (asl', w') =
-          List.exists
-            (fn unknown => List.exists (free_in unknown) (w' :: asl'))
-            unknowns
-        val others =
-          if List.null unknowns then []
-          else
+        fun carrying () =
+          let
+            val mentions = clasetMeta.mentions_any unknowns
+            fun carries (asl', w') = List.exists mentions (w' :: asl')
+          in
             List.filter carries
               (List.mapPartial
                  (fn other =>
                    if other = pos then NONE
                    else SOME (clasetGoal.render node other))
                  (List.tabulate (clasetGoal.goal_count node, fn i => i + 1)))
+          end
         val offered = results (node, pos)
         fun all sequence =
           case seq.cases sequence of
               NONE => []
             | SOME (direct, rest) => direct :: all rest
-        fun settles direct =
+        fun settles others direct =
           let
             val store = direct_store direct
             fun closed (asl', w') =
@@ -2168,18 +2168,29 @@ fun goal_driven results (node, pos) =
             map replaceable numbered
           end
       in
-        if List.null others then offered
+        if List.null unknowns orelse clasetGoal.goal_count node = 1 then
+          offered
         else
-          case all offered of
-              (candidates as _ :: _ :: _) =>
-                let
-                  val (first, rest) = List.partition settles candidates
-                  val (later, kept) =
-                    List.partition #1 (ListPair.zip (stood_in_for rest, rest))
-                in
-                  seq.fromList (first @ map #2 kept @ map #2 later)
-                end
-            | candidates => seq.fromList candidates
+          case seq.cases offered of
+              NONE => seq.empty
+            | SOME (one, more) =>
+                (case seq.cases more of
+                     NONE => seq.result one
+                   | SOME (two, more) =>
+                       (case carrying () of
+                            [] => seq.cons one (seq.cons two more)
+                          | others =>
+                              let
+                                val (first, rest) =
+                                  List.partition (settles others)
+                                    (one :: two :: all more)
+                                val (later, kept) =
+                                  List.partition #1
+                                    (ListPair.zip (stood_in_for rest, rest))
+                              in
+                                seq.fromList
+                                  (first @ map #2 kept @ map #2 later)
+                              end))
       end)
 
 (* Only safe0 carries the lazy constructor pairs, so only its lookup
