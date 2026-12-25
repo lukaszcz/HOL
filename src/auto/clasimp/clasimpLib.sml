@@ -430,6 +430,40 @@ fun dest_builder term =
     end
   else NONE
 
+(* The membership of a bounded existential that no rule stated of the
+   quantifier took.  [bex_cong_simp], among [bounded_exists_congs], leaves
+   it standing; once the traversal's rules at the quantifier have been
+   tried, it is rewritten here, and the existential the rewrite leaves is
+   the traversal's again.  A body the congruence settled to a truth value
+   is taken with its membership, so that the conjunction it leaves is
+   simplified too.  Every node the traversal's rules leave is asked about,
+   so the test fails without raising on any other. *)
+fun bounded_membership term =
+  boolSyntax.is_exists term andalso
+  let
+    val (variable, node) = boolSyntax.dest_exists term
+  in
+    boolSyntax.is_conj node andalso
+    case boolSyntax.strip_comb (#1 (boolSyntax.dest_conj node)) of
+        (membership, [member, container]) =>
+          Term.same_const membership boolSyntax.IN_tm andalso
+          Term.aconv member variable andalso
+          not (Term.free_in variable container)
+      | _ => false
+  end
+
+fun rewrite_bounded_membership conv term =
+  let
+    val body = Term.rand (#2 (boolSyntax.dest_exists term))
+    val settled =
+      Term.aconv body boolSyntax.T orelse Term.aconv body boolSyntax.F
+  in
+    Conv.BINDER_CONV
+      ((if settled then I else Conv.LAND_CONV) conv) term
+    handle Conv.UNCHANGED =>
+      raise ERR "rewrite_bounded_membership" "unchanged"
+  end
+
 local
   (* A term the procedure is simplifying: the number of theorems in its
      context, the number of conditions it is under, and whether its
@@ -600,18 +634,26 @@ in
       else simplify false handle HOL_ERR _ => simplify true
     end
 
+  fun read_or_rewrite position conv stack term =
+    if bounded_membership term then
+      rewrite_bounded_membership (conv stack) term
+      handle HOL_ERR _ => read_waiting position conv stack term
+    else read_waiting position conv stack term
+
   fun read_statements_ss position =
     simpLib.dproc_ss
       (Traverse.REDUCER
          {name = SOME "read statements",
           initial = read_statement_context,
           addcontext = fn (context, _) => context,
-          apply = fn {conv, stack, ...} => read_waiting position conv stack})
+          apply = fn {conv, stack, ...} =>
+            read_or_rewrite position conv stack})
     |> simpLib.name_ss read_statements_name
 
   (* The simplifier charges each procedure for each term it is asked
      about, and few terms wait: asked in the turn of [reducer], the last
-     one, the read statements cost nothing where none does. *)
+     one, the read statements and the memberships cost nothing where none
+     does. *)
   fun then_reading reducer =
     let
       val {name, initial, addcontext, apply} = Traverse.dest_reducer reducer
@@ -626,7 +668,7 @@ in
              fn term =>
                decide term
                handle HOL_ERR _ =>
-                 read_waiting {last = true} conv stack term
+                 read_or_rewrite {last = true} conv stack term
            end}
     end
 end
@@ -1147,50 +1189,6 @@ val bounded_exists_congs =
        (membership_bounds element))
 end
 
-(* The membership of a bounded existential that no rule stated of the
-   quantifier took.  [bex_cong_simp] above leaves it standing; once the
-   traversal's rules at the quantifier have been tried, it is rewritten
-   here, and the existential the rewrite leaves is the traversal's again.
-   A body the congruence settled to a truth value is taken with its
-   membership, so that the conjunction it leaves is simplified too. *)
-exception bounded_membership_context
-
-(* Every node the traversal's rules leave is offered to the reducer, so
-   the test fails without raising on any other. *)
-fun bounded_membership term =
-  boolSyntax.is_exists term andalso
-  let
-    val (variable, node) = boolSyntax.dest_exists term
-  in
-    boolSyntax.is_conj node andalso
-    case boolSyntax.strip_comb (#1 (boolSyntax.dest_conj node)) of
-        (membership, [member, container]) =>
-          Term.same_const membership boolSyntax.IN_tm andalso
-          Term.aconv member variable andalso
-          not (Term.free_in variable container)
-      | _ => false
-  end
-
-val bounded_membership_reducer =
-  Traverse.REDUCER
-    {name = SOME "bounded membership",
-     initial = bounded_membership_context,
-     addcontext = fn (context, _) => context,
-     apply = fn {conv, stack, ...} => fn term =>
-       if not (bounded_membership term) then
-         raise ERR "bounded_membership_reducer" "not a bounded existential"
-       else
-         let
-           val body = Term.rand (#2 (boolSyntax.dest_exists term))
-           val settled =
-             Term.aconv body boolSyntax.T orelse Term.aconv body boolSyntax.F
-         in
-           Conv.BINDER_CONV
-             ((if settled then I else Conv.LAND_CONV) (conv stack)) term
-           handle Conv.UNCHANGED =>
-             raise ERR "bounded_membership_reducer" "unchanged"
-         end}
-
 val weak_cong_ss = simpLib.named_merge_ss "CONGWEAK"
   [simpLib.SSFRAG
      {name = NONE,
@@ -1200,8 +1198,7 @@ val weak_cong_ss = simpLib.named_merge_ss "CONGWEAK"
          cond_weak_cong,
          boolTheory.RES_FORALL_CONG,
          boolTheory.RES_EXISTS_CONG],
-      convs = [], rewrs = [], filter = NONE, ac = [],
-      dprocs = [bounded_membership_reducer]},
+      convs = [], rewrs = [], filter = NONE, ac = [], dprocs = []},
    (* Later premises use the functions computed by earlier premises.
       The ordinary congruence opener cannot thread these instantiations. *)
    simpLib.threaded_cong_ss bounded_exists_congs]

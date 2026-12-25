@@ -9659,6 +9659,50 @@ val _ =
     ("a reading whose search does not end leaves the others their turn",
      in_new_theory "searchTurnsFixture" searches_take_turns)
 
+(* Three rules at each of seven levels, of which only the last leads on to
+   the assumption: BESTSIMP_TAC simplifies some 3000 small states before it
+   comes to that one. *)
+fun many_small_states () =
+  let
+    fun define (name, tm) = new_definition (name ^ "_def", tm)
+    fun constant ty name = Term.mk_const (name, ty)
+    val steps = ["maze_a", "maze_b", "maze_c"]
+    val places = List.tabulate (8, fn n => "maze_" ^ Int.toString n)
+    val definitions =
+      new_definition ("maze_level_def", ``maze_level (n:num) (x:num) = T``) ::
+      map (fn name =>
+             define (name, ``^(Term.mk_var (name, ``:num -> num``)) x = x``))
+        steps @
+      map (fn name => define (name, ``^(Term.mk_var (name, ``:num``)) = 0``))
+        places
+    val rule = opaque_rule definitions
+    fun at n tm =
+      Term.list_mk_comb
+        (constant ``:num -> num -> bool`` "maze_level",
+         [constant ``:num`` (List.nth (places, n)), tm])
+    fun step name tm = Term.mk_comb (constant ``:num -> num`` name, tm)
+    val x = ``x:num``
+    fun rules n =
+      map (fn name =>
+             clasetLib.Intro
+               (rule
+                  [ANTIQUOTE
+                     (boolSyntax.mk_forall
+                        (x, boolSyntax.mk_imp
+                              (at (n + 1) (step name x), at n x)))]))
+        steps
+    val zero = constant ``:num`` "maze_0"
+  in
+    closes_within (if Systeml.ML_SYSNAME = "mosml" then 120 else 20)
+      (clasimpLib.BESTSIMP_TAC (List.concat (List.tabulate (7, rules))))
+      ([at 7 (Lib.funpow 7 (step "maze_c") zero)], at 0 zero)
+  end
+
+val _ =
+  check
+    ("BESTSIMP_TAC proves a goal among some 3000 small states",
+     in_new_theory "manyStatesFixture" many_small_states)
+
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the
    argument where the abstraction's body uses it.  Body first, the
