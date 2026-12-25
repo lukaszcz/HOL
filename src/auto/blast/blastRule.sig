@@ -96,6 +96,9 @@ sig
     cache -> clasetLib.claset -> var list -> pterm -> offer
   val hasUnsafeRules :
     cache -> clasetLib.claset -> var list -> pterm -> bool
+  (* Whether the rules for a formula include the search's own step for a
+     universal or an implication to prove, which safe rules do. *)
+  val has_pseudo_rules : bool -> pterm -> bool
 
   (* Search monitoring is deliberately confined to these measured rule
      acquisition entry points.  candidate records a tagged rule presented

@@ -5909,6 +5909,35 @@ val _ =
         “!w:'b. whole_o ==> whole_rel w (a:'a)”)]
   end
 
+(* Such a rule may ask for what has no proof, and the search's own step
+   for the universal lead to one. *)
+val _ =
+  let
+    val whole_no_def =
+      Definition.new_definition ("whole_no_def", “whole_no <=> F”)
+    val whole_t_def =
+      Definition.new_definition ("whole_t_def", “whole_t (x:'a) <=> T”)
+    fun prove statement =
+      Tactical.prove
+        (statement, Rewrite.REWRITE_TAC [whole_no_def, whole_t_def])
+    val asks_too_much =
+      clasetLib.SIntro (prove “whole_no ==> !w:'a. whole_p w”)
+  in
+    List.app
+      (fn (name, rules, goal) =>
+         test
+           ("BLAST_TAC takes a universal apart where a safe rule fails: " ^
+            name,
+            fn () => blast_solves (tableauLib.BLAST_TAC rules) goal))
+      [("assumptions", [asks_too_much],
+        ([“!x:'a. whole_o ==> whole_p x”, “whole_o”],
+         “!w:'a. whole_p w”)),
+       ("a rule",
+        [clasetLib.SIntro (prove “whole_no ==> !w:'a. whole_t w”),
+         clasetLib.Intro (prove “!x:'a. whole_t x”)],
+        ([], “!w:'a. whole_t w”))]
+  end
+
 (* A universal or an implication closes with an equal one, however much
    search its parts would need. *)
 val _ =

@@ -533,6 +533,12 @@ fun requeueGamma (formula, md) remaining duplicate =
          (map untracked remaining) duplicate)
   end
 
+(* The search's own step for a universal or an implication to prove. *)
+fun own_step (rule : tableau_rule) =
+  case #origin rule of
+      blastRule.Stored _ => false
+    | _ => true
+
 fun killsAllAlternatives limit prems =
   limit < 0 andalso not (null prems)
 
@@ -2034,9 +2040,25 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         end
                     end
 
+                  (* A safe rule that instantiated nothing is not taken
+                     back, except where it was used for a universal or an
+                     implication the goal starts with: [CC ==> !w. Bb w]
+                     may ask for what has no proof where the search's own
+                     step leads to one, [!x. Bb x] being a rule or an
+                     assumption.  Below another step the alternatives of
+                     nested universals would multiply. *)
+                  fun other_way () =
+                    updated orelse
+                    not (own_step rule) andalso
+                    blastRule.has_pseudo_rules true
+                      (trackedTerm formula) andalso
+                    List.all
+                      (fn SafeRule {rule, ...} => own_step rule
+                        | _ => false) tacs
+
                   fun exhausted () =
                     (attempted := around; followed := around_followed;
-                     if updated then next () else backtrack choices)
+                     if other_way () then next () else backtrack choices)
 
                   (* Sibling branches that share an unbound variable are
                      not independent: whichever is attempted first decides
