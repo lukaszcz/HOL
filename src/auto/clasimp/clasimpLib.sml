@@ -8524,14 +8524,12 @@ fun search_driver name engine
 
    A search can go on for ever and simplify next to nothing: a safe step
    may restate its goal, or give an unknown a larger value each time.  So
-   the call has a second budget, of the size of the states its searches
-   expand and their safe steps make: a unit is a constant, a variable or
-   the value of an unknown.  A state that is simplified costs several
-   normalizations for each, so with as many units as normalizations this
-   budget ends only the searches that the other one does not. *)
+   the call has a second budget, for the work of its searches' steps (see
+   [classicalLib.cost_at]).  The largest goals that searches prove within
+   the normalizations of a call take about half of this. *)
 fun search_budget () =
   searchBudget.create
-    {candidates = NONE, applications = SOME 1000000, normalization = NONE}
+    {candidates = NONE, applications = SOME 2000000, normalization = NONE}
 
 fun searching_in_turns name body =
   failing_when_spent name

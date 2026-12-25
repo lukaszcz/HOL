@@ -7434,7 +7434,7 @@ val _ =
            (ignore
               (seq.cases
                  (clasetStep.step_in_with
-                    {derive = charge_candidate zero, made = ignore} ctxt cs
+                    {derive = charge_candidate zero, taken = ignore} ctxt cs
                     (node, 1)));
             false)
            handle searchBudget.LimitReached

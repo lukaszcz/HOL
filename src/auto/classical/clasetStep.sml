@@ -2468,7 +2468,7 @@ fun charge_growth NONE _ = (fn _ => ())
 fun charge_if NONE _ = ()
   | charge_if (SOME charge) kind = charge kind
 
-fun safe_steps_at_with charge made step collect cs node pos initial =
+fun safe_steps_at_with charge taken step collect cs node pos initial =
   let
     val initial_count = clasetGoal.goal_count node
 
@@ -2483,12 +2483,12 @@ fun safe_steps_at_with charge made step collect cs node pos initial =
        case first_result (step cs (current, pos)) of
            NONE => NONE
          | SOME result =>
-             (charge_if charge searchBudget.Application; SOME result))
+             (charge_if charge searchBudget.Application;
+              taken (current, pos);
+              SOME result))
 
     fun repeat (record, current) acc =
-      let
-        val _ = made current
-        val collected = collect ((pos, record, current), acc)
+      let val collected = collect ((pos, record, current), acc)
       in
         if clasetGoal.goal_count current < initial_count then
           (collected, current)
@@ -2529,9 +2529,9 @@ fun safe_saturation_with steps cs node initial =
     saturate node initial
   end
 
-fun fold_safe_saturation_with charge made ctxt cs node collect initial =
+fun fold_safe_saturation_with charge taken ctxt cs node collect initial =
   safe_saturation_with
-    (safe_steps_at_with charge made (safe_step_in ctxt) collect)
+    (safe_steps_at_with charge taken (safe_step_in ctxt) collect)
     cs node initial
 
 fun fold_safe_saturation charge = fold_safe_saturation_with charge ignore
@@ -2562,8 +2562,8 @@ fun safe_steps_at_in charge ctxt cs node pos =
     (safe_steps_at_with charge ignore (safe_step_in ctxt) keep_last
       cs node pos NONE)
 
-fun safe_saturate_all_in charge made ctxt cs node =
-  fold_safe_saturation_with charge made ctxt cs node
+fun safe_saturate_all_in charge taken ctxt cs node =
+  fold_safe_saturation_with charge taken ctxt cs node
     keep_last NONE
 
 (* Isabelle names the unsafe steps for what they may do: instantiate
@@ -2828,11 +2828,11 @@ fun saturated_step_in derive ctxt order =
             lazy_append (closing_results cs input)
               (fn () => split_unknown_results derive input)))
 
-type charges = {derive : unit -> unit, made : node -> unit}
+type charges = {derive : unit -> unit, taken : node * int -> unit}
 
-fun general_step_in ({derive, made} : charges) ctxt order cs
+fun general_step_in ({derive, taken} : charges) ctxt order cs
       (input as (node, _)) =
-  case safe_saturate_all_in NONE made ctxt cs node of
+  case safe_saturate_all_in NONE taken ctxt cs node of
       SOME result => seq.result result
     | NONE => saturated_step_in derive ctxt order cs input
 
@@ -2858,7 +2858,7 @@ fun first_step_in_with charge ctxt cs node =
                 node)
   end
 
-val uncharged : charges = {derive = listUtil.no_checkpoint, made = ignore}
+val uncharged : charges = {derive = listUtil.no_checkpoint, taken = ignore}
 
 fun step_in ctxt cs = step_in_with uncharged ctxt cs
 

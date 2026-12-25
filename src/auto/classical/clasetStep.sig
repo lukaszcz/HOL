@@ -36,8 +36,8 @@ sig
   val step_in : Context.t -> clasetLib.claset -> step
   (* What a step reports to the budget it runs under: [derive] is called
      before each lazy constructor pair its safe0 lookup derives afresh, and
-     [made] with each state a safe step makes. *)
-  type charges = {derive : unit -> unit, made : node -> unit}
+     [taken] for each safe step, with the state and the goal it is at. *)
+  type charges = {derive : unit -> unit, taken : node * int -> unit}
   val step_in_with : charges -> Context.t -> clasetLib.claset -> step
   (* [first_step_in_with charge ctxt cs node] is [step_in_with] at the
      first goal of [node] that has a step.  [charge] is charged a candidate

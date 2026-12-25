@@ -17,18 +17,26 @@ sig
      all have ended.  [body] is run again only to use a proof: it must make
      the same searches again up to there, and each is answered by what is
      known of it.  A search that ends within the first share runs as it
-     would alone.
+     would alone.  While the steps of a reading cost just what those of an
+     earlier one did, its share buys a quarter of the work.
 
      [charge] is told of the work of all the searches before they do it,
      and an exception it raises ends the call. *)
   val taking_turns : (int -> unit) -> (turns -> tactic) -> tactic
 
-  (* [search turns engine] is the first result of [engine spend], which is
-     to call [spend] with the work a state is, before it expands it and
-     when a safe step has made it: safe steps may go on for ever.
-     [spend] may raise an exception to stop the search there: forced once
-     more, the engine's sequence must go on from there.  Each
-     application to [turns] and [engine] is a reading, whose searches the
-     tactic makes for the goals it is applied to. *)
-  val search : turns -> ((int -> unit) -> NTactical.ntactic) -> tactic
+  (* A share is of the [size]s of the steps: the searches share the call's
+     normalizations, and a state takes them by its size.  [work] stands
+     for the time of a step. *)
+  type cost = {work : int, size : int}
+
+  (* [search turns engine] is the first result of [engine meter], which is
+     to call [#expanding meter] with the cost of each expansion of a state,
+     before it, and [#stepping meter] with that of each safe step in it:
+     safe steps may go on for ever.  Both may raise an exception to stop
+     the search there: forced once more, the engine's sequence must go on
+     with that expansion, from its beginning.  Each application to [turns]
+     and [engine] is a reading, whose searches the tactic makes for the
+     goals it is applied to. *)
+  type meter = {expanding : cost -> unit, stepping : cost -> unit}
+  val search : turns -> (meter -> NTactical.ntactic) -> tactic
 end

@@ -7,8 +7,17 @@ open Abbrev HolKernel
    has had as much again, before another reading begins.  Often the fair
    search finds a proof as soon as it begins.  The bound is on the size of
    the states expanded; the last third is for the values of their unknowns
-   and for the states safe steps make. *)
+   and for safe steps. *)
 val first_share = 3 * clasetSearch.first_bound
+
+(* A later reading often changes nothing for the goal at hand, and then its
+   search repeats an earlier one step by step.  So as long as their steps
+   have cost the same, its share runs out this many times as fast.  A
+   reading that parts from the others later still gets there. *)
+val repeating = 4
+
+(* The work of each step of a search, as far as it has gone. *)
+datatype trace = End | Step of int * trace ref
 
 type proof = goal list * validation
 
@@ -17,9 +26,12 @@ datatype progress =
   | Failed of exn
   | Stopped of proof seq.seq
 
+type cost = {work : int, size : int}
+type meter = {expanding : cost -> unit, stepping : cost -> unit}
+
 type search =
   {reading : int, goal : goal, ctxt : Context.t, left : int ref,
-   progress : progress ref}
+   trace : trace ref, progress : progress ref}
 
 (* [readings] counts the readings of this run of the body; [searches] holds
    the searches of all runs, newest first. *)
@@ -53,6 +65,19 @@ fun advance ({share, ...} : turns)
          else ())
     | _ => ()
 
+(* The rest of the trace after a step of this [work]; [extend] writes the
+   step down unless the search made it before it was stopped. *)
+fun follow work trace =
+  case !trace of
+      Step (done, rest) => if done = work then SOME rest else NONE
+    | End => NONE
+fun extend work trace =
+  case !trace of
+      Step (_, rest) => rest
+    | End =>
+        let val rest = ref End
+        in trace := Step (work, rest); rest end
+
 fun search (turns as {charge, readings, searches, ...} : turns) engine =
   let
     val reading = !readings
@@ -61,13 +86,34 @@ fun search (turns as {charge, readings, searches, ...} : turns) engine =
     fun start goal ctxt =
       let
         val left = ref 0
-        fun spend work =
+        val trace = ref End
+        (* Where the search stands in its own trace, and in those of the
+           earlier searches whose steps were the same work so far. *)
+        val place = ref (trace, List.map #trace (!searches))
+        val expansion = ref (!place)
+        fun spend ({work, size} : cost) =
           if !left <= 0 then raise ShareSpent
-          else (charge work; left := !left - work)
+          else
+            let
+              val _ = charge work
+              val (own, others) = !place
+              val same = List.mapPartial (follow work) others
+            in
+              place := (extend work own, same);
+              left :=
+                !left - (if List.null same then size else repeating * size)
+            end
+        fun expanding cost = (expansion := !place; spend cost)
+        (* The expansion is made again from its beginning. *)
+        fun stepping cost =
+          spend cost
+          handle ShareSpent => (place := !expansion; raise ShareSpent)
+        val meter = {expanding = expanding, stepping = stepping}
         val made =
           {reading = reading, goal = goal, ctxt = ctxt, left = left,
+           trace = trace,
            progress =
-             ref (Stopped (seq.delay (fn () => engine spend goal ctxt)))}
+             ref (Stopped (seq.delay (fn () => engine meter goal ctxt)))}
       in
         searches := made :: !searches;
         advance turns made;

@@ -9804,7 +9804,8 @@ val _ =
 (* Safe steps may go on for ever: the first rule restates the goal the fact
    leaves, the second gives its unknown a larger value at every step.  The
    goal stays as small as it was, so the steps spend the call's budget by
-   what they make. *)
+   what they make.  The time limit is for calls that never end: these need
+   a few seconds. *)
 fun searches_end_safe_steps () =
   let
     val definitions =
@@ -9814,7 +9815,7 @@ fun searches_end_safe_steps () =
          ("unending_c_def", ``unending_c = T``)]
     val rule = opaque_rule definitions
     val fact = rule `!x:'a. unending_g x ==> unending_c`
-    val limit = if Systeml.ML_SYSNAME = "mosml" then 120 else 20
+    val limit = if Systeml.ML_SYSNAME = "mosml" then 600 else 60
   in
     List.all
       (fn unending =>
@@ -9833,6 +9834,76 @@ val _ =
   check
     ("a search ends where its safe steps do not",
      in_new_theory "unendingSafeFixture" searches_end_safe_steps)
+
+(* Each step works on one conjunct, and what lies beside it costs it
+   nothing.  Counted with all the conjuncts at every step, the work of the
+   search went far past what a call may spend. *)
+fun search_with_many_conjuncts () =
+  let
+    val definitions =
+      map new_definition
+        [("conjuncts_p_def", ``conjuncts_p (x:num) = T``),
+         ("conjuncts_q_def", ``conjuncts_q (x:num) = T``),
+         ("conjuncts_s_def", ``conjuncts_s (x:num) = x``)]
+    val rule = opaque_rule definitions
+    fun argument i =
+      Lib.funpow 40 (fn tm => Term.mk_comb (``conjuncts_s``, tm))
+        (Term.mk_var ("x" ^ Int.toString i, numSyntax.num))
+    val arguments = List.tabulate (25, argument)
+    val goal =
+      (map (fn x => Term.mk_comb (``conjuncts_p``, x)) arguments,
+       boolSyntax.list_mk_conj
+         (map (fn x => Term.mk_comb (``conjuncts_q``, x)) arguments))
+  in
+    List.all
+      (fn tactic =>
+        closes
+          (tactic
+             [clasetLib.Intro (rule `!x. conjuncts_p x ==> conjuncts_q x`)])
+          goal)
+      [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC,
+       clasimpLib.BESTSIMP_TAC]
+  end
+
+val _ =
+  check
+    ("a search proves many conjuncts from as many assumptions",
+     in_new_theory "manyConjunctsFixture" search_with_many_conjuncts)
+
+(* The simplifier reads the rule for [parting_c] at a variable only in the
+   reading with its views.  Up to there the two readings make the same
+   steps, and then the first goes on for ever with the last rule.
+   BESTSIMP_TAC is not among these: its first turn can take all of the
+   call's normalizations, as each of its goals is larger than the last. *)
+fun readings_part_later () =
+  let
+    val definitions =
+      map new_definition
+        [("parting_p_def", ``parting_p (x:num) = T``),
+         ("parting_c_def", ``parting_c (x:num) = T``),
+         ("parting_k_def", ``parting_k (x:num) = T``),
+         ("parting_s_def", ``parting_s (x:num) = x``)]
+    val rule = opaque_rule definitions
+    val facts =
+      [clasetLib.Simp (rule `!x. parting_c (0 + x) <=> parting_k x`),
+       rule `!x. parting_k x`,
+       clasetLib.Intro (rule `!x. parting_p x ==> parting_p (parting_s x)`),
+       clasetLib.Intro (rule `!x. parting_c x ==> parting_p x`),
+       clasetLib.Intro (rule `!x. parting_c (parting_s x) ==> parting_c x`)]
+    val goal =
+      Term.mk_comb
+        (``parting_p``,
+         Lib.funpow 10 (fn tm => Term.mk_comb (``parting_s``, tm)) ``v:num``)
+    val limit = if Systeml.ML_SYSNAME = "mosml" then 120 else 20
+  in
+    List.all (fn tactic => closes_within limit (tactic facts) ([], goal))
+      [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
+  end
+
+val _ =
+  check
+    ("a reading that parts from an endless one only later has its turn",
+     in_new_theory "partingReadingsFixture" readings_part_later)
 
 (* Three rules at each of seven levels, of which only the last leads on to
    the assumption: BESTSIMP_TAC simplifies some 3000 small states before it

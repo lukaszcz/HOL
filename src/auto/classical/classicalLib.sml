@@ -220,20 +220,26 @@ fun solve search goal ctxt =
         if solved node then replay_node goal node ctxt else seq.empty)
   end
 
-(* [spend] is told of each state that is to be expanded and of each that a
-   safe step has made: safe steps may go on for ever. *)
-fun unmetered (_ : clasetGoal.node) = ()
+(* What a search tells of its work: [expanding] is called before a state is
+   expanded, and [stepping] for each safe step, since safe steps may go on
+   for ever, both with the state and the goal they are at. *)
+type meter =
+  {expanding : clasetGoal.node * int -> unit,
+   stepping : clasetGoal.node * int -> unit}
 
-fun metered spend expand node = (spend node; expand node)
+val unmetered : meter = {expanding = ignore, stepping = ignore}
 
-fun charging spend =
-  {derive = listUtil.no_checkpoint, made = spend} : clasetStep.charges
+fun metered ({expanding, ...} : meter) pos expand node =
+  (expanding (node, pos); expand node)
 
-fun depth_driver spend step ctxt cs =
+fun charging ({stepping, ...} : meter) =
+  {derive = listUtil.no_checkpoint, taken = stepping} : clasetStep.charges
+
+fun depth_driver meter step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
     {select = settled_position,
-     expand = fn pos => metered spend (fn node =>
-       let val {steps, passed_over} = step (charging spend) ctxt cs (node, pos)
+     expand = fn pos => metered meter pos (fn node =>
+       let val {steps, passed_over} = step (charging meter) ctxt cs (node, pos)
        in
          {states = project_steps steps,
           passed_over =
@@ -249,20 +255,20 @@ fun slow_steps charges ctxt cs input =
   {steps = clasetStep.slow_step_in_with charges ctxt cs input,
    passed_over = fn () => {valued = seq.empty, open_steps = seq.empty}}
 
-fun best_driver spend step ctxt cs =
+fun best_driver meter step ctxt cs =
   clasetSearch.BEST_FIRST (classical_level ctxt) solved
-    (metered spend (expand_at (step (charging spend) ctxt) cs 1))
+    (metered meter 1 (expand_at (step (charging meter) ctxt) cs 1))
 
 fun astar_driver step ctxt cs =
   clasetSearch.ASTAR (classical_level ctxt) solved
     (expand_at (step ctxt) cs 1)
 
-fun fast_with spend cs goal ctxt =
-  solve (depth_driver spend clasetStep.fast_step_in ctxt cs) goal ctxt
-fun slow_with spend cs goal ctxt =
-  solve (depth_driver spend slow_steps ctxt cs) goal ctxt
-fun best_with spend cs goal ctxt =
-  solve (best_driver spend clasetStep.step_in_with ctxt cs) goal ctxt
+fun fast_with meter cs goal ctxt =
+  solve (depth_driver meter clasetStep.fast_step_in ctxt cs) goal ctxt
+fun slow_with meter cs goal ctxt =
+  solve (depth_driver meter slow_steps ctxt cs) goal ctxt
+fun best_with meter cs goal ctxt =
+  solve (best_driver meter clasetStep.step_in_with ctxt cs) goal ctxt
 
 val CS_FAST_TAC = fast_with unmetered
 val CS_SLOW_TAC = slow_with unmetered
@@ -270,16 +276,47 @@ val CS_BEST_TAC = best_with unmetered
 fun CS_SLOW_BEST_TAC cs goal ctxt =
   solve (best_driver unmetered clasetStep.slow_step_in_with ctxt cs) goal ctxt
 
-(* What a state costs grows with the bindings its line has made too.  A turn
-   has to count what it spends, or a reading whose states stay small while
-   their unknowns' values grow uses up the whole budget before the next
-   reading gets a turn. *)
-fun state_work node =
-  clasetGoal.formula_size node +
-  clasetMeta.binding_count (clasetGoal.store node)
+(* The cost of a step at a goal.  Its work is a part that any step has, the
+   size of the goal, the number of the values its line has given to unknowns
+   and the number of goals the state holds.  The other goals' sizes do not
+   count: a goal with many conjuncts would be charged the square of what is
+   done for it.  Measured on searches that do not end, which restate a goal,
+   make it larger or give unknowns ever larger values, a unit of work is
+   one to three microseconds.  Simplification goes by the whole state, and
+   so does the size of the step. *)
+val step_work = 50
+
+fun cost_at (node, pos) : searchTurns.cost =
+  let
+    val {asl, w, ...} = clasetGoal.goal_at node pos
+    val values = clasetMeta.binding_count (clasetGoal.store node)
+  in
+    {work =
+       step_work + clasetGoal.goal_size (asl, w) + values +
+       clasetGoal.goal_count node,
+     size = clasetGoal.formula_size node + values}
+  end
+
+(* Safe steps take a state apart, so an expansion has about as many of them
+   as the state's size, and a large goal needs them all.  These are charged
+   as steps only.  Those that come after them are likely not to end, and
+   are charged their whole cost. *)
+fun charging_cost ({expanding, stepping} : searchTurns.meter) : meter =
+  let
+    val expected = ref 0
+    fun expand (input as (node, _)) =
+      (expected := clasetGoal.formula_size node; expanding (cost_at input))
+    fun step input =
+      if !expected > 0 then
+        (expected := !expected - 1;
+         stepping {work = step_work, size = 0})
+      else stepping (cost_at input)
+  in
+    {expanding = expand, stepping = step}
+  end
 
 fun in_turns engine turns cs =
-  searchTurns.search turns (fn spend => engine (spend o state_work) cs)
+  searchTurns.search turns (fn meter => engine (charging_cost meter) cs)
 fun CS_FAST_TAC_IN_TURNS turns = in_turns fast_with turns
 fun CS_SLOW_TAC_IN_TURNS turns = in_turns slow_with turns
 fun CS_BEST_TAC_IN_TURNS turns = in_turns best_with turns

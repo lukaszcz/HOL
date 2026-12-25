@@ -199,14 +199,20 @@ the total, so the second can overdraw it.
   former ones, so both numbers were multiplied by 0.88.
   The searches of FASTFORCE, SLOWSIMP and BESTSIMP, one for each reading
   of the goal and the facts, take turns on the one budget of the call
-  (`searchTurns`).  A search that has done 98304 units of work is
-  stopped; when the other readings have failed too, the stopped searches
-  go on where they were, with twice that each round.  A unit is a
-  constant, a variable or an unknown's value in a state that is expanded
-  or that a safe step has made.  The call has a second budget for the
-  work of all its searches, 1000000 units: safe steps need not end, and
-  they spend no normalization.  AUTO's and CLARSIMP's safe steps are not
-  charged so.
+  (`searchTurns`).  A turn is 98304, and an expansion takes from it the
+  size of the state and the number of the unknowns' values.  When the
+  other readings have failed too, the searches stopped at the end of their
+  turn go on where they were, with twice that each round.  A search whose
+  steps have cost the same as an earlier reading's gets a quarter of each
+  turn until they differ.
+  The call has a second budget for the work of all its searches, 2000000
+  units: safe steps need not end, and they spend no normalization.  The
+  work of an expansion is 50 units, the size of the goal it is at, the
+  number of the unknowns' values and the number of goals
+  (`classicalLib.cost_at`).  Of the safe steps in it, as many as the size
+  of the state are 50 units each and take nothing from the turn; those
+  after them count as an expansion does.  AUTO's and CLARSIMP's safe
+  steps are not charged so.
   A rule about a set builder is also read at other sets, and its
   condition may be about a larger set each time.  A call whose own
   budget ends after it met such a chain is run once more, on a new
