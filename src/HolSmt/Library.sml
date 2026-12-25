@@ -1583,6 +1583,13 @@ struct
     fun failed function message =
       raise Feedback.mk_HOL_ERR "Library" function message
 
+    val (shift_left, shift_arithmetic, shift_right) =
+      case Drule.CONJUNCTS HolSmtTheory.word_shifts_smt of
+        [a, b, c] => (a, b, c)
+      | _ => raise Match
+    val (rotate_right, rotate_left) =
+      Drule.CONJ_PAIR HolSmtTheory.word_rotates_smt
+
     (* UINT_MAXw, INT_MAXw and INT_MINw *)
     fun width_constant tm =
       (ignore (word_width tm); wordsLib.WORD_EVAL_CONV tm)
@@ -1631,6 +1638,55 @@ struct
        (REWR_CONV HolSmtTheory.word_reverse_bits THENC
         RAND_CONV wordsLib.SIZES_CONV THENC unroll_reverse) tm)
 
+    (* A bit field with a bound that is not a literal; one with literal
+       bounds is translated as an extraction. *)
+    fun variable_bounds theorem tm =
+      let
+        val (field, _) = Term.dest_comb tm
+        val (field, l) = Term.dest_comb field
+        val h = Term.rand field
+      in
+        if numSyntax.is_numeral h andalso numSyntax.is_numeral l
+        then failed "variable_bounds" "literal bounds"
+        else REWR_CONV theorem tm
+      end
+
+    (* A shift or rotation by an amount that is not a literal *)
+    fun variable_shift theorem tm =
+      if numSyntax.is_numeral (Term.rand tm)
+      then failed "variable_shift" "literal amount"
+      else REWR_CONV theorem tm
+
+    (* word_modify f w at a numeral width *)
+    fun unroll_modify tm =
+      if numSyntax.dest_numeral (Term.rand tm) = Arbnum.zero then
+        REWR_CONV (Thm.CONJUNCT1 HolSmtTheory.smt_word_modify_def) tm
+      else
+        (RAND_CONV numLib.num_CONV THENC
+         REWR_CONV (Thm.CONJUNCT2 HolSmtTheory.smt_word_modify_def) THENC
+         FORK_CONV (unroll_modify, ALL_CONV)) tm
+
+    fun word_modify tm =
+      (ignore (word_width (Term.rand tm));
+       (REWR_CONV HolSmtTheory.word_modify_smt THENC
+        RAND_CONV wordsLib.SIZES_CONV THENC unroll_modify) tm)
+
+    (* word_reduce f w at a numeral width *)
+    fun unroll_fold tm =
+      if numSyntax.dest_numeral (Term.rand tm) = Arbnum.zero then
+        REWR_CONV (Thm.CONJUNCT1 HolSmtTheory.smt_word_fold_def) tm
+      else
+        (RAND_CONV numLib.num_CONV THENC
+         REWR_CONV (Thm.CONJUNCT2 HolSmtTheory.smt_word_fold_def) THENC
+         unroll_fold) tm
+
+    fun word_reduce tm =
+      (ignore (word_width (Term.rand tm));
+       (REWR_CONV HolSmtTheory.word_reduce_smt THENC
+        DEPTH_CONV wordsLib.SIZES_CONV THENC
+        reduceLib.REDUCE_CONV THENC
+        RATOR_CONV (RATOR_CONV (RAND_CONV unroll_fold))) tm)
+
     (* saturate_mul a b, through a product of twice the width *)
     fun saturate_mul tm =
       let
@@ -1666,6 +1722,17 @@ struct
        (wordsSyntax.bit_count_upto_tm, bit_count_upto),
        (wordsSyntax.bit_count_tm, bit_count),
        (wordsSyntax.word_reverse_tm, word_reverse),
+       (wordsSyntax.word_bits_tm,
+        variable_bounds HolSmtTheory.word_bits_shifts),
+       (wordsSyntax.word_extract_tm,
+        variable_bounds HolSmtTheory.word_extract_shifts),
+       (wordsSyntax.word_lsl_tm, variable_shift shift_left),
+       (wordsSyntax.word_asr_tm, variable_shift shift_arithmetic),
+       (wordsSyntax.word_lsr_tm, variable_shift shift_right),
+       (wordsSyntax.word_ror_tm, variable_shift rotate_right),
+       (wordsSyntax.word_rol_tm, variable_shift rotate_left),
+       (wordsSyntax.word_modify_tm, word_modify),
+       (wordsSyntax.word_reduce_tm, word_reduce),
        (wordsSyntax.saturate_mul_tm, saturate_mul),
        (integer_wordSyntax.word_sdiv_tm, sdiv)]
   end

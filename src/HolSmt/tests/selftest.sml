@@ -2030,6 +2030,128 @@ in
     (``((f:smtstring$reglan -> int) r = 1) ==> f r <> 2``,
       [thm_Z3p, thm_CVCp]),
 
+    (* one HOL type of sets or functions gets one sort *)
+    (``!(a:int,b:int). b = b``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(g:int->int->bool) = (\a:int. UNIV:int->bool) ==> 5 IN g 0``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(g:int->int->bool) = (\a:int. {}) ==> 5 NOTIN g 0``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(p:(int->bool)#int) = (UNIV, 3) ==> SND p IN FST p``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(l:(int->bool) list) = [{1}; UNIV] ==> 1 IN HD l``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(g:int->int->bool) = (\a. IMAGE (\y. y + a) {0}) ==> 5 IN g 5``,
+      [thm_CVC, thm_Z3]),
+    (``(u:(int->int->bool)->bool) (\a b. T) /\ s = (UNIV:int->bool) ==> u
+      (\a b. T) /\ 3 IN s``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+
+    (* facts about finite sets *)
+    (``FINITE {x:int}``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``FINITE (s:int->bool) ==> FINITE (x INSERT s) /\ FINITE (IMAGE f s) /\
+      FINITE (s DIFF t)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``FINITE (t:int->bool) /\ s SUBSET t ==> FINITE s``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``FINITE (s:int set) /\ FINITE t ==> FINITE (s UNION t)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* unique existence of a predicate that is no abstraction *)
+    (``$?! (P:int->bool) ==> ?x. P x``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``$?! (\x:int. x = 0)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* constants stated by case analysis, lambdas and other constants *)
+    (``SUM_REL (\x y. x < y) (\x y. x < y) (INL (x:int) : int + int) (INL y
+      : int + int) ==> x < y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``SUM_FIN s t (INL (x:int) : int + int) ==> x IN s``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``sum_case (\a:int. a) (\b:int. b) (INL x) = x``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``measure (f:int->num) x y /\ (f y = 0) ==> F``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:int) IN REST s ==> x IN s``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``SET_REL (\x y. F) s (t:int set) ==> (s = {}) ==> (t = t)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``p IN common_prefixes {l:int list} ==> p <<= l``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(DEST_STRING s = NONE) ==> (s = "")``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``TOCHAR [c] = c:char``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(char_compare a b = EQUAL) ==> (a = b)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STR c = [c:char]``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``SOME (s UNION {}) = SOME (s:int set)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``s UNION {} IN P ==> (s:int set) IN P``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``COMPL (COMPL s) = (s:int set)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(P:(int->bool)->bool) partitions s ==> ?R. P = partition R s``,
+      [thm_Z3]),
+    (``OPTION_APPLY NONE (x:int option) = (NONE:int option)``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+    (``OPTION_IGNORE_BIND (NONE:int option) y = (NONE:int option)``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+    (``(list_CASE (s:string) 0 (\c r. 1) = 0n) ==> (s = "")``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* word operations with bounds and amounts that are variables *)
+    (``(n -- 0) (x:word8) <=+ x``, [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(7 '' n) (x:word8) <=+ x``, [thm_CVC, thm_Z3]),
+    (``7 <= h ==> ((h -- 0) (x:word8) = x)``, [thm_CVC, thm_Z3]),
+    (``7 <= h ==> ((h --- 0) (x:word8) = x)``, [thm_CVC, thm_Z3]),
+    (``7 <= h ==> (((h >< 0) (x:word8)) : word8 = x)``, [thm_CVC, thm_Z3]),
+    (``8 <= n ==> ((x:word8) << n = 0w)``, [thm_CVC, thm_Z3]),
+    (``8 <= n ==> ((x:word8) >>> n = 0w)``, [thm_CVC, thm_Z3]),
+    (``8 <= n ==> ((x:word8) >> n = if word_msb x then UINT_MAXw else 0w)``,
+      [thm_CVC, thm_Z3]),
+    (``(x:word8) #>> (8 * n) = x``, [thm_CVC, thm_Z3]),
+    (``(x:word8) #<< (8 * n) = x``, [thm_CVC, thm_Z3]),
+    (``word_modify (\i b. ~b) (x:word4) = ~x``, [thm_CVC, thm_Z3, thm_CVCp]),
+    (``word_reduce (\a b. a \/ b) (x:word4) = reduce_or x``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(word_reduce (\a b. a <> b) (x:word8) = 1w) ==> x <> 0w``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+    (``reduce_nand (0w:word8) = 1w``, [thm_CVC, thm_Z3, thm_Z3p]),
+
+    (* a value of type num that data holds is arithmetic as any other *)
+    (``((if b then 1 else 0) = 0n) ==> ~b``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``((if b then 7 else 0n) = 0) ==> ~b``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(SOME 1n = SOME x) ==> (x = 1)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``([1n;2] = [x;y]) ==> x <> y``, [thm_CVC, thm_Z3]),
+    (``((1n,2n) = p) ==> (FST p <> SND p)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(SOME (x:num) = SOME y) ==> (x = y)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(SOME (n+1) = SOME (2:num)) ==> (n = 1)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(g:num option->bool) (SOME (n+1)) ==> g (SOME (1+n))``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(MAP SUC [1;2] = [x;y]) ==> (y = 3)``, [thm_Z3]),
+    (``MAP (ABS_DIFF 3) [1;5] = [2;2]``, [thm_Z3]),
+    (``(ABS_DIFF 3 = g) ==> (ABS_DIFF 3 x = g x)``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+
+    (* an equation with a lambda that binds a num holds pointwise *)
+    (``(f = (\n:num. n + 1)) ==> (f 1 = 2)``, [thm_CVC, thm_Z3]),
+    (``(f = (\n:num. n * 2)) ==> (f 3 = 6)``, [thm_CVC, thm_Z3]),
+    (``MAP ($+ (1n)) [1;5] = [2;x] ==> x = 6``, [thm_Z3]),
+
+    (* a solver that lacks an operator leaves it uninterpreted *)
+    (``(s = t) /\ (g (smtstring$smtstr_to_lower s) = (1:int)) ==> (g
+      (smtstring$smtstr_to_lower t) = 1)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(s = t) /\ (g (smtstring$smtstr_to_upper s) = (1:int)) ==> (g
+      (smtstring$smtstr_to_upper t) = 1)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(s = t) /\ (smtstring$smtstr_indexof_re s re 0 = i) /\
+      (smtstring$smtstr_indexof_re t re 0 = j) ==> (i = j)``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``float_is_zero (x:(10,5) float) /\ (P:'a->bool) y ==> ~float_is_nan
+      x``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* case branches that do not depend on the constructor's argument *)
     (``option_CASE (x:int option) T (\a. T)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),

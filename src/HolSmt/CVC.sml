@@ -357,6 +357,7 @@ structure CVC = struct
     SolverSpec.with_retries
       [SmtLib.interpreted_retry SmtLib.NativeSetAlgebra (cpc_prover "")
          checked_simp_tac,
+       SmtLib.predicate_sets_retry (cpc_prover "") checked_simp_tac,
        options_retry mentions_word "--solve-bv-as-int=sum ",
        options_retry (Lib.K true) "--decision=internal "]
       (cpc_prover "" checked_simp_tac) goal

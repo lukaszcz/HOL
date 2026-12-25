@@ -2175,11 +2175,20 @@ local
           | HigherOrder _ => Term.is_const head andalso
               List.length args = declared_const_arity head)
 
+  (* String operators that Z3 does not have: they stay uninterpreted in its
+     queries. *)
+  val cvc5_string_operators = List.map smtstring_const
+    ["smtstr_to_lower", "smtstr_to_upper", "smtstr_indexof_re"]
+
   fun guard_builtin current head =
     if same_const head intSyntax.Num_tm andalso is_marked_raw_number current
     then
       raise ERR "builtin_symbol"
         "Num retains its opaque result sort"
+    else if !(current_set_backend ()) = Z3Set andalso
+            List.exists (same_const head) cvc5_string_operators
+    then
+      raise ERR "builtin_symbol" "Z3 has no such string operator"
     else ()
 
   fun equality_operands head arguments =
@@ -5618,10 +5627,6 @@ local
       in
         (acc, (List.concat declss, builtin_expression acc name names))
       end
-    fun translate_lambda acc =
-      let val (v, body) = dest_abs tm in
-        emit_binder {head = "lambda", nest_errors = true} acc [v] body
-      end
     (* Standard27 emits abstractions, selectors and partially applied
        constants as functions, but the Array backends give a marked
        collection an Array sort. *)
@@ -5631,6 +5636,22 @@ local
        is_marked_set_term t orelse
        !(current_bag_backend ()) = CVC5ArrayBag andalso
        is_marked_bag_term t)
+    (* A curried abstraction of a function is one lambda with all the
+       variables: cvc5 1.3.4 answers sat to unsatisfiable scripts with nested
+       lambdas. *)
+    fun translate_lambda acc =
+      let
+        fun collect vars body =
+          if regime = HigherOrder Standard27 andalso Term.is_abs body andalso
+             not (array_collection body) then
+            let val (v, inner) = dest_abs body
+            in collect (v :: vars) inner end
+          else (List.rev vars, body)
+        val (v, body) = dest_abs tm
+        val (vars, body) = collect [v] body
+      in
+        emit_binder {head = "lambda", nest_errors = true} acc vars body
+      end
     fun partial_array_collection () =
       let val (rator, rands) = boolSyntax.strip_comb tm in
         array_collection tm andalso Term.is_const rator andalso
@@ -7699,6 +7720,8 @@ local
     smtstringTheory.str_inj_isPREFIX,
     smtstringTheory.str_inj_IS_SUFFIX,
     smtstringTheory.str_inj_IS_SUBLIST,
+    (* A string is not a datatype for a solver. *)
+    HolSmtTheory.string_case_smt,
     stringTheory.string_gt_def,
     stringTheory.string_ge_def,
     smtstringTheory.str_inj_string_lt,
@@ -8869,10 +8892,7 @@ in
      (smt_seq_update_tm, "seq.update"),
      (smt_seq_replace_all_tm, "seq.replace_all"),
      (seq_lupdate_tm, "seq.update"), (seq_reverse_tm, "seq.rev"),
-     (smtstr_update_tm, "str.update"), (smtstr_rev_tm, "str.rev"),
-     (smtstring_const "smtstr_to_lower", "str.to_lower"),
-     (smtstring_const "smtstr_to_upper", "str.to_upper"),
-     (smtstring_const "smtstr_indexof_re", "str.indexof_re")]
+     (smtstr_update_tm, "str.update"), (smtstr_rev_tm, "str.rev")]
 
   (* Z3 accepts these higher-order Seq combinators at every supported anchor;
      cvc5 accepts neither.  The printer deliberately uses only `seq.foldl`:
@@ -9037,6 +9057,138 @@ in
       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE DATATYPE_TO_SMT_CONV),
        Tactic.CONV_TAC DATATYPE_TO_SMT_CONV)
 
+  (* Where [missing] says that a constant lacks arguments, it is stated as
+     a function of them. *)
+  fun expand_partial_conv missing tm =
+    if Term.is_abs tm then Conv.ABS_CONV (expand_partial_conv missing) tm
+    else
+      let
+        val (head, arguments) = boolSyntax.strip_comb tm
+        val head_theorem =
+          if Term.is_abs head then expand_partial_conv missing head
+          else Thm.REFL head
+        val theorem = List.foldl (fn (argument, theorem) =>
+          Thm.MK_COMB (theorem, expand_partial_conv missing argument))
+          head_theorem arguments
+        fun eta 0 function = Thm.REFL function
+          | eta count function =
+              let
+                val x = Term.genvar
+                  (Lib.fst (Type.dom_rng (Term.type_of function)))
+                val expanded = Thm.SYM (Drule.ETA_CONV
+                  (Term.mk_abs (x, Term.mk_comb (function, x))))
+              in
+                Conv.RIGHT_CONV_RULE (Conv.ABS_CONV (eta (count - 1)))
+                  expanded
+              end
+      in
+        if Term.is_const head then
+          Conv.RIGHT_CONV_RULE (eta (missing head arguments)) theorem
+        else theorem
+      end
+
+  (* The operations on num are arithmetic only where they are applied to all
+     their arguments. *)
+  fun missing_num_arguments head arguments =
+    let
+      fun lacks arity operation =
+        if same_const head operation then
+          SOME (Int.max (0, arity - List.length arguments))
+        else NONE
+      val operations =
+        lacks 1 numSyntax.suc_tm ::
+        List.map (lacks 2)
+          [numSyntax.plus_tm, numSyntax.minus_tm, numSyntax.mult_tm,
+           numSyntax.div_tm, numSyntax.mod_tm, numSyntax.exp_tm,
+           numSyntax.min_tm, numSyntax.max_tm]
+    in
+      case List.mapPartial Lib.I operations of
+        missing :: _ => missing
+      | [] => 0
+    end
+
+  (* Arithmetic of type num that no transfer reaches, as a term that is
+     equated, that is a branch or the body of an abstraction, or that a
+     constructor or a set holds, is stated as the image of its integer value:
+     the solver knows neither the numerals nor the operations of num. *)
+  fun data_num_conv entangled tm =
+    let
+      fun arithmetic t =
+        Type.compare (Term.type_of t, numSyntax.num) = EQUAL andalso
+        (numSyntax.is_numeral t orelse
+         not entangled andalso
+         is_num_transfer_const (Lib.fst (boolSyntax.strip_comb t)) andalso
+         not (intSyntax.is_Num t))
+      fun image t =
+        if arithmetic t then
+          let
+            val theorem = Thm.SYM (Thm.SPEC t integerTheory.NUM_OF_INT)
+          in
+            if numSyntax.is_numeral t then theorem
+            else
+              Conv.RIGHT_CONV_RULE (Conv.RAND_CONV
+                (simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites))
+                theorem
+          end
+        else Thm.REFL t
+    in
+      if Term.is_abs tm then
+        if arithmetic (Lib.snd (Term.dest_abs tm)) then Conv.ABS_CONV image tm
+        else raise Conv.UNCHANGED
+      else
+        let
+          val (head, arguments) = boolSyntax.strip_comb tm
+          val holds_data =
+            boolSyntax.is_eq tm orelse boolSyntax.is_cond tm orelse
+            pred_setSyntax.is_insert tm orelse
+            (Term.is_const head andalso TypeBase.is_constructor head andalso
+             #Thy (Term.dest_thy_const head) <> "num")
+          val _ =
+            if holds_data andalso List.exists arithmetic arguments then ()
+            else raise Conv.UNCHANGED
+        in
+          List.foldl (fn (argument, theorem) =>
+            Thm.MK_COMB (theorem, image argument)) (Thm.REFL head) arguments
+        end
+    end
+
+  (* What relates int to num is assumed for each argument of a [Num] that is
+     left: a value of type num that data holds. *)
+  fun DATA_NUM_TAC goal =
+    let
+      val entangled = goal_entangles_num_and_word goal
+      val data = Conv.DEPTH_CONV (data_num_conv entangled)
+      val conv =
+        if entangled then data
+        else Conv.THENC
+          (Conv.TRY_CONV (Conv.CHANGED_CONV
+             (expand_partial_conv missing_num_arguments)), data)
+      fun num_facts (goal as (assumptions, conclusion)) =
+        let
+          val terms = conclusion :: assumptions
+          val variables = Term.FVL terms Term.empty_tmset
+          val arguments = Lib.op_mk_set Term.aconv
+            (List.map Term.rand (List.concat (List.map
+              (HolKernel.find_terms intSyntax.is_Num) terms)))
+          fun free argument =
+            List.all (fn v => HOLset.member (variables, v))
+              (Term.free_vars argument)
+          val (ground, bound) = List.partition free arguments
+          (* Under a binder there is no instance to assume. *)
+          val facts =
+            List.map (fn argument =>
+              Thm.SPEC argument integerTheory.INT_OF_NUM) ground @
+            (if List.null bound then [] else [integerTheory.INT_OF_NUM])
+        in
+          Tactical.MAP_EVERY Tactic.ASSUME_TAC facts goal
+        end
+    in
+      Tactical.THEN
+        (Tactical.THEN
+           (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv),
+         num_facts) goal
+    end
+
   (* This tactic calls ASSUME_TAC on theorems that are deemed necessary for SMT
      solvers to solve the goal (but only if `include_theorems` is true) *)
   fun ADD_THEOREMS_TAC g =
@@ -9160,20 +9312,37 @@ in
     end
 
   (* The predicate encoding of checked mode, on the assumptions as well.
-     Applied EMPTY and UNIV unfold, but the sets themselves stay (and
-     constant predicates become) EMPTY and UNIV: {e} stays e INSERT EMPTY,
-     because an SMT Array store cannot take a lambda. *)
+     Applied EMPTY and UNIV unfold.  The sets themselves stay EMPTY and UNIV,
+     and a constant predicate that is the operand of a set operation or of an
+     equation becomes one of them: {e} stays e INSERT EMPTY, because an SMT
+     Array store cannot take a lambda.  A constant predicate anywhere else
+     stays a function. *)
   val PREDICATE_SET_SIMP_TAC =
     let
       val ss = simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss]
       val thms = [pred_setTheory.SPECIFICATION, pred_setTheory.GSPEC_ETA,
         pred_setTheory.EMPTY_applied,
         Drule.EQT_INTRO (Drule.SPEC_ALL pred_setTheory.UNIV_applied),
-        Conv.GSYM pred_setTheory.EMPTY_DEF, Conv.GSYM pred_setTheory.UNIV_DEF,
         pred_setTheory.UNION_DEF, pred_setTheory.INTER_DEF]
+      val named_set_conv = Conv.ORELSEC
+        (Conv.REWR_CONV (Conv.GSYM pred_setTheory.EMPTY_DEF),
+         Conv.REWR_CONV (Conv.GSYM pred_setTheory.UNIV_DEF))
+      fun operand_conv tm =
+        let val (head, _) = boolSyntax.strip_comb (Term.rator tm) in
+          if same_const boolSyntax.equality head orelse
+             is_native_set_head head orelse
+             same_const pred_setSyntax.finite_tm head then
+            Conv.RAND_CONV named_set_conv tm
+          else raise ERR "operand_conv" "not a set operation"
+        end
+      val conv = Conv.DEPTH_CONV operand_conv
     in
-      Tactical.THEN (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE ss thms),
-        simpLib.SIMP_TAC ss thms)
+      Tactical.THEN
+        (Tactical.THEN
+           (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE ss thms),
+            simpLib.SIMP_TAC ss thms),
+         Tactical.THEN
+           (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv))
     end
 
   fun CHECKED_SET_SIMP_TAC preserve_native_card g =
@@ -9199,10 +9368,16 @@ end
      arguments than its equation takes stays uninterpreted. *)
   val definition_rewrites =
     let open arithmeticTheory in
-      [PRE_SUB1, ODD_EVEN, EVEN_MOD2, DIV2_def, ABS_DIFF_def,
+      [pred_setTheory.FINITE_EMPTY, pred_setTheory.FINITE_INSERT,
+       pred_setTheory.FINITE_UNION, pred_setTheory.FINITE_DELETE,
+       PRE_SUB1, ODD_EVEN, EVEN_MOD2, DIV2_def, ABS_DIFF_def,
        num_case_compute, CEILING_DIV_def, CEILING_MOD_def, bool_to_bit_def,
        HolSmtTheory.MODEQ_MOD, HolSmtTheory.divides_MOD,
-       intExtensionTheory.SGN_def, realTheory.real_sgn,
+       prim_recTheory.measure_thm, prim_recTheory.wellfounded_def,
+       pred_setTheory.REST_DEF, pred_setTheory.partitions_def,
+       pred_setTheory.countable_def, boolTheory.EXISTS_UNIQUE_DEF,
+       intExtensionTheory.SGN_def,
+       realTheory.real_sgn,
        realTheory.nonzerop_def, intrealTheory.frac_def,
        integerTheory.INT_DIVIDES_MOD0]
     end @
@@ -9211,7 +9386,8 @@ end
        OPTION_APPLY_smt, OPTION_BIND_smt, OPTION_CHOICE_smt,
        OPTION_GUARD_smt, OPTION_IGNORE_BIND_smt, OPTION_JOIN_smt,
        OPTION_MAP_smt, OPTION_MAP2_smt, optionTheory.OPTION_MCOMP_def,
-       OPTREL_smt, ISL_smt, ISR_smt, SUM_ALL_smt, SUM_MAP_smt]
+       OPTREL_smt, ISL_smt, ISR_smt, SUM_ALL_smt, SUM_MAP_smt,
+       sumTheory.old_sum_case_def, SUM_REL_smt]
     end @
     let open pairTheory in
       [UNCURRY, HolSmtTheory.FORALL_UNCURRY_smt,
@@ -9225,18 +9401,22 @@ end
     end @
     [boolTheory.RES_FORALL_THM, boolTheory.RES_EXISTS_THM] @
     [listTheory.NULL_EQ, listTheory.SNOC_APPEND, listTheory.LIST_GUARD_def,
-     HolSmtTheory.oHD_smt] @
+     listTheory.UNIQUE_DEF, listTheory.SET_REL_def,
+     rich_listTheory.common_prefixes_def, HolSmtTheory.oHD_smt] @
+    [ternaryComparisonsTheory.num_compare_def] @
     let open stringTheory in
       [isLower_def, isUpper_def, isDigit_def, isAlpha_def, isHexDigit_def,
        isAlphaNum_def, isPrint_def, isSpace_def, isGraph_def, isPunct_def,
        isAscii_def, isCntrl_def, toLower_def, toUpper_def, char_lt_def,
        char_le_def, char_gt_def, char_ge_def, char_size_def, STR_def,
        IMPLODE_EXPLODE_I, ORD_11, CHR_ORD, ORD_CHR_RWT,
-       HolSmtTheory.char_eq_ORD]
+       HolSmtTheory.char_eq_ORD, TOCHAR_def, char_compare_def,
+       HolSmtTheory.DEST_STRING_smt]
     end @
     let open smtstringTheory in
       [smtstr_lower_code_def, smtstr_upper_code_def, smtstr_size_def, wfstr,
-       re_nullable_correct, smtstr_digits_re]
+       re_nullable_correct,
+       Conv.GSYM smtstringTheory.smt_in_re_star_digit]
     end
 
   (* The condition under which a character literal has its code. *)
@@ -9246,9 +9426,13 @@ end
        numSyntax.term_of_int 256)),
      conv = Lib.K (Lib.K reduceLib.LT_CONV)}
 
-  (* Whether the solver has the union, intersection and difference of two
-     sets as operators on sets that are equated or included. *)
-  datatype set_algebra = NativeSetAlgebra | UninterpretedSetAlgebra
+  (* How the solver has sets.  [NativeSetAlgebra] and
+     [UninterpretedSetAlgebra] tell whether it has the union, intersection and
+     difference of two sets as operators on sets that are equated or included.
+     With [PredicateSets] a set is nothing but a function to bool: every set
+     operation is unfolded, so that each type has one SMT sort. *)
+  datatype set_algebra =
+    NativeSetAlgebra | UninterpretedSetAlgebra | PredicateSets
 
   (* The interpreted question.  [simp_tac] leaves these constants
      uninterpreted; here they are unfolded by their definitions before it,
@@ -9261,12 +9445,16 @@ end
 
     val applied = Rewrite.PURE_REWRITE_RULE [SPECIFICATION]
 
+    (* membership in the sets that only these equations interpret *)
+    val derived_sets = [IN_IMAGE, IN_BIGUNION, IN_BIGINTER, IN_CROSS,
+      IN_PREIMAGE, IN_COUNT, IN_POW, IN_disjUNION, IN_FUNSET, IN_DFUNSET,
+      HolSmtTheory.IN_setFST_smt, HolSmtTheory.IN_setSND_smt,
+      HolSmtTheory.IN_SUM_FIN_smt,
+       HolSmtTheory.IN_setL_smt, HolSmtTheory.IN_setR_smt]
+
     val membership = [SPECIFICATION, DIFF_applied, DELETE_applied,
-      INSERT_applied] @ List.map applied [IN_UNION, IN_INTER, IN_COMPL,
-      IN_IMAGE, IN_BIGUNION, IN_BIGINTER, IN_CROSS, IN_PREIMAGE, IN_COUNT,
-      IN_POW, IN_disjUNION, IN_FUNSET, IN_DFUNSET, HolSmtTheory.IN_setFST_smt,
-      HolSmtTheory.IN_setSND_smt, HolSmtTheory.IN_setL_smt,
-      HolSmtTheory.IN_setR_smt]
+      INSERT_applied] @
+      List.map applied ([IN_UNION, IN_INTER, IN_COMPL] @ derived_sets)
 
     val definitions = [DISJOINT_DEF, PSUBSET_DEF, INJ_DEF,
       SURJ_DEF, BIJ_DEF, SING_DEF, HAS_SIZE, pairwise_def, disjoint,
@@ -9286,21 +9474,55 @@ end
     val pred_set_const = List.map (fn name =>
       Term.prim_mk_const {Thy = "pred_set", Name = name})
 
+    (* the operator of a theorem about membership *)
+    fun set_of theorem =
+      let
+        val clause = List.hd (boolSyntax.strip_conj (Lib.snd
+          (boolSyntax.strip_forall (Thm.concl theorem))))
+        val member = boolSyntax.lhs (Lib.snd (boolSyntax.strip_forall clause))
+      in
+        Lib.fst (boolSyntax.strip_comb (Term.rand member))
+      end
+
     val unfolded_sets =
-      List.map (fn (thy, name) => Term.prim_mk_const {Thy = thy, Name = name})
-        [("pair", "setFST"), ("pair", "setSND"), ("sum", "setL"),
-         ("sum", "setR")] @
-      pred_set_const
-        ["IMAGE", "BIGUNION", "BIGINTER", "CROSS", "PREIMAGE", "count", "POW",
-         "disjUNION", "FUNSET", "DFUNSET", "GSPEC"]
+      pred_set_const ["GSPEC"] @ List.map set_of derived_sets
 
     fun mentions operators tm =
       Lib.can (HolKernel.find_term (fn t => Term.is_const t andalso
         List.exists (Term.same_const t) operators)) tm
 
-    fun unfold_relation operators theorem tm =
-      if mentions operators tm then Conv.REWR_CONV theorem tm
+    fun unfold_relation relation_unfolds theorem tm =
+      if relation_unfolds tm then Conv.REWR_CONV theorem tm
       else raise ERR "unfold_relation" "no operator to unfold"
+
+    (* A set that no element is applied to, stated by the function that it
+       is. *)
+    val gspec_tm =
+      Term.prim_mk_const {Thy = "pred_set", Name = "GSPEC"}
+
+    val set_function_conv =
+      let
+        val rewrite_conv = Conv.FIRST_CONV (List.map Conv.REWR_CONV
+          ([EMPTY_applied,
+            Drule.EQT_INTRO (Drule.SPEC_ALL UNIV_applied)] @
+           List.concat (List.map Drule.BODY_CONJUNCTS (List.tl membership))))
+        fun applied_conv set application =
+          if Term.is_comb set andalso
+             same_const gspec_tm (Term.rator set) then
+            comprehension_conv application
+          else rewrite_conv application
+      in
+        fn tm =>
+          let
+            val (dom, _) = Type.dom_rng (Term.type_of tm)
+            val x = Term.variant (Term.free_vars tm) (Term.mk_var ("x", dom))
+            val application = Term.mk_comb (tm, x)
+            val unfolded = Thm.ABS x (applied_conv tm application)
+            val eta = Drule.ETA_CONV (Term.mk_abs (x, application))
+          in
+            Thm.TRANS (Thm.SYM eta) unfolded
+          end
+      end
 
     val membership_ss = simpLib.++ (pureSimps.pure_ss, simpLib.conv_ss
       {name = "HolSmt set comprehension", trace = 2,
@@ -9310,24 +9532,25 @@ end
          Term.mk_var ("x", Type.alpha)])),
        conv = Lib.K (Lib.K comprehension_conv)})
 
-    fun definition_ss operators = List.foldl (simpLib.++ o Lib.swap)
+    fun definition_ss relation_unfolds = List.foldl (simpLib.++ o Lib.swap)
       membership_ss
       [character_code_ss, Library.word_definition_ss, simpLib.std_conv_ss
       {name = "HolSmt set inclusion",
        pats = [pred_setSyntax.mk_subset
          (Term.mk_var ("s", Type.--> (Type.alpha, Type.bool)),
           Term.mk_var ("t", Type.--> (Type.alpha, Type.bool)))],
-       conv = unfold_relation operators SUBSET_DEF},
+       conv = unfold_relation relation_unfolds SUBSET_DEF},
        simpLib.conv_ss
       {name = "HolSmt set equation", trace = 2,
        key = SOME ([], boolSyntax.mk_eq (Term.mk_var ("s",
          Type.--> (Type.alpha, Type.bool)), Term.mk_var ("t",
          Type.--> (Type.alpha, Type.bool)))),
-       conv = Lib.K (Lib.K (unfold_relation operators EXTENSION))}]
+       conv = Lib.K (Lib.K (unfold_relation relation_unfolds EXTENSION))}]
 
-    val native_algebra_ss = definition_ss unfolded_sets
-    val uninterpreted_algebra_ss = definition_ss
-      (pred_set_const ["UNION", "INTER", "DIFF"] @ unfolded_sets)
+    val native_algebra_ss = definition_ss (mentions unfolded_sets)
+    val uninterpreted_algebra_ss = definition_ss (mentions
+      (pred_set_const ["UNION", "INTER", "DIFF"] @ unfolded_sets))
+    val predicate_sets_ss = definition_ss (Lib.K true)
 
     fun unfold ss thms = Tactical.THEN
       (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE ss thms),
@@ -9342,15 +9565,185 @@ end
           (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
       end
 
+    (* FINITE is inductive, so the solver keeps it uninterpreted: what is
+       true of the sets that the goal applies it, or SUBSET, to is assumed.
+       The equations for the other set operations are among
+       [definition_rewrites]. *)
+    local
+      val finite_tm = pred_setSyntax.finite_tm
+      fun is_app name arity tm =
+        let val (head, arguments) = boolSyntax.strip_comb tm in
+          Term.is_const head andalso
+          #Thy (Term.dest_thy_const head) = "pred_set" andalso
+          #Name (Term.dest_thy_const head) = name andalso
+          List.length arguments = arity
+        end
+      (* [!s. FINITE s ==> !x. P] at [s] and [x], as an implication *)
+      fun implication theorem set argument =
+        let val at_set = Drule.ISPEC set theorem
+        in
+          Thm.DISCH (Lib.fst (boolSyntax.dest_imp (Thm.concl at_set)))
+            (Drule.ISPEC argument (Drule.UNDISCH at_set))
+        end
+      fun inter_right set other =
+        Conv.CONV_RULE
+          (Conv.RAND_CONV (Conv.RAND_CONV (Conv.REWR_CONV
+            (Drule.ISPECL [set, other] pred_setTheory.INTER_COMM))))
+          (implication pred_setTheory.INTER_FINITE set other)
+      fun set_facts set =
+        let
+          val arguments = Lib.snd (boolSyntax.strip_comb set)
+          fun first () = List.hd arguments
+          fun second () = List.nth (arguments, 1)
+        in
+          if is_app "IMAGE" 2 set then
+            implication pred_setTheory.IMAGE_FINITE (second ()) (first ()) ::
+            set_facts (second ())
+          else if is_app "DIFF" 2 set then
+            implication pred_setTheory.FINITE_DIFF (first ()) (second ()) ::
+            set_facts (first ())
+          else if is_app "INTER" 2 set then
+            implication pred_setTheory.INTER_FINITE (first ()) (second ()) ::
+            inter_right (second ()) (first ()) ::
+            set_facts (first ()) @ set_facts (second ())
+          else if is_app "UNION" 2 set then
+            set_facts (first ()) @ set_facts (second ())
+          else if is_app "INSERT" 2 set then set_facts (second ())
+          else if is_app "DELETE" 2 set then set_facts (first ())
+          else []
+        end
+      fun subset_fact inclusion =
+        let val (subset, set) = pred_setSyntax.dest_subset inclusion
+        in implication pred_setTheory.SUBSET_FINITE set subset end
+    in
+      fun finite_facts_tac (goal as (assumptions, conclusion)) =
+        let
+          val terms = conclusion :: assumptions
+          fun found predicate =
+            Lib.op_mk_set Term.aconv
+              (List.concat (List.map (HolKernel.find_terms predicate) terms))
+          val applications = found (fn tm =>
+            Term.is_comb tm andalso same_const finite_tm (Term.rator tm))
+          val facts =
+            if List.null applications then []
+            else
+              List.concat (List.map (set_facts o Term.rand) applications) @
+              List.map subset_fact (found pred_setSyntax.is_subset)
+          (* an occurrence under a binder has no instance *)
+          val variables = Term.FVL terms Term.empty_tmset
+          fun usable fact =
+            List.all (fn v => HOLset.member (variables, v))
+              (Term.free_vars (Thm.concl fact))
+        in
+          Tactical.MAP_EVERY Tactic.ASSUME_TAC (List.filter usable facts) goal
+        end
+    end
+
+    (* The number of arguments of each constant that the equations above
+       define. *)
+    val defined_arities =
+      let
+        fun arity (theorem, arities) =
+          List.foldl (fn (clause, arities) =>
+            let
+              val body = Lib.snd (boolSyntax.strip_forall
+                (Lib.snd (boolSyntax.strip_imp_only
+                  (Lib.snd (boolSyntax.strip_forall clause)))))
+              val (head, arguments) =
+                boolSyntax.strip_comb (boolSyntax.lhs body)
+            in
+              if Term.is_const head andalso not (List.null arguments) andalso
+                 not (Lib.mem (#Thy (Term.dest_thy_const head))
+                   ["bool", "min"])
+              then
+                (head, List.length arguments) :: arities
+              else arities
+            end
+            handle Feedback.HOL_ERR _ => arities)
+            arities (boolSyntax.strip_conj
+              (Lib.snd (boolSyntax.strip_forall (Thm.concl theorem))))
+      in
+        List.foldl arity [] (definition_rewrites @ definitions)
+      end
+
+    (* the arguments that a defined constant lacks *)
+    fun missing_arguments head arguments =
+      case List.find (same_const head o Lib.fst) defined_arities of
+        SOME (_, arity) => Int.max (0, arity - List.length arguments)
+      | NONE => 0
+
+    fun is_partial_application tm =
+      let val (head, arguments) = boolSyntax.strip_comb tm in
+        Term.is_const head andalso missing_arguments head arguments > 0
+      end
+
+    (* No transfer reaches a num that a lambda binds, so an equation with a
+       lambda of that domain is stated pointwise. *)
+    fun is_num_lambda_equation tm =
+      boolSyntax.is_eq tm andalso
+      let val (left, right) = boolSyntax.dest_eq tm in
+        (Term.is_abs left orelse Term.is_abs right) andalso
+        Type.compare
+          (Lib.fst (Type.dom_rng (Term.type_of left)), numSyntax.num) = EQUAL
+      end
+
+    fun pointwise_conv tm =
+      if is_num_lambda_equation tm then
+        Conv.THENC (Conv.FUN_EQ_CONV,
+          Conv.STRIP_QUANT_CONV
+            (Conv.BINOP_CONV (Conv.TRY_CONV Thm.BETA_CONV))) tm
+      else raise Feedback.mk_HOL_ERR "SmtLib" "pointwise_conv" ""
+
     fun INTERPRET_SIMP_TAC set_algebra simp_tac =
-      Tactical.THEN
-        (Tactical.THEN
-           (Tactical.THEN (literal_divides_tac, unfold
-              (case set_algebra of
-                 NativeSetAlgebra => native_algebra_ss
-               | UninterpretedSetAlgebra => uninterpreted_algebra_ss)
-              (definition_rewrites @ definitions @ membership)), simp_tac),
-         unfold membership_ss membership)
+      let
+        val rewrites = definition_rewrites @ definitions @ membership
+        val definitions_tac =
+          case set_algebra of
+            NativeSetAlgebra => unfold native_algebra_ss rewrites
+          | UninterpretedSetAlgebra =>
+              unfold uninterpreted_algebra_ss rewrites
+          | PredicateSets =>
+              let val conv = Conv.TOP_DEPTH_CONV
+                    (Conv.ORELSEC (set_function_conv, Thm.BETA_CONV))
+              in
+                Tactical.THEN
+                  (unfold predicate_sets_ss rewrites,
+                   Tactical.THEN
+                     (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv),
+                      Tactic.CONV_TAC conv))
+              end
+        (* The equations come first, so that those that are about a partial
+           application, as for a predicate on the characters of a string,
+           still find it. *)
+        val expand = expand_partial_conv missing_arguments
+        fun contains property (assumptions, conclusion) =
+          List.exists (Lib.can (HolKernel.find_term property))
+            (conclusion :: assumptions)
+        fun convert conv =
+          Tactical.THEN
+            (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+        fun partial_applications_tac goal =
+          if contains is_partial_application goal then
+            Tactical.THEN (convert expand, definitions_tac) goal
+          else Tactical.ALL_TAC goal
+        fun pointwise_tac goal =
+          if contains is_num_lambda_equation goal then
+            convert (Conv.TRY_CONV (Conv.DEPTH_CONV pointwise_conv)) goal
+          else Tactical.ALL_TAC goal
+      in
+        Tactical.THEN
+          (Tactical.THEN
+             (Tactical.THEN
+                (literal_divides_tac,
+                 Tactical.THEN
+                   (finite_facts_tac,
+                    Tactical.THEN
+                      (definitions_tac,
+                       Tactical.THEN
+                         (partial_applications_tac, pointwise_tac)))),
+              simp_tac),
+           unfold membership_ss membership)
+      end
   end
 
   local
@@ -9387,6 +9780,27 @@ end
          prepare = interpreted_query
            (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac,
          ask = ask}
+    end
+
+  (* Whether a goal has a set operation, whose translation may need a set
+     sort where the same type is a function elsewhere in the goal. *)
+  fun has_set_constant (assumptions, conclusion) =
+    List.exists
+      (Library.exists_shared_subterm (fn tm =>
+         Term.is_const tm andalso
+         #Thy (Term.dest_thy_const tm) = "pred_set"))
+      (conclusion :: assumptions)
+
+  (* The retry of a checked prover that failed on a goal with sets, in
+     particular because the goal has no translation with a set sort. *)
+  fun predicate_sets_retry prover simp_tac =
+    let
+      val {prover = ask, applies, ...} =
+        interpreted_retry PredicateSets prover simp_tac
+    in
+      {after = [SolverSpec.Failed],
+       applies = fn goal => has_set_constant goal andalso applies goal,
+       prover = ask} : SolverSpec.retry
     end
 
   (* Preserve equality on native collections.  FUN_EQ_THM would turn it into
@@ -9681,6 +10095,7 @@ end
     CLEANUP_ASSUMPTIONS_TAC THEN
     HOL_STRING_TO_SMT_TAC THEN
     DATATYPE_TO_SMT_TAC THEN
+    DATA_NUM_TAC THEN
     residual_ranges
   end
 
@@ -9699,9 +10114,23 @@ end
      &w2n. *)
   fun NATIVE_INT_BV_SIMP_TAC simp_tac =
     let
-      val conv = simpLib.SIMP_CONV pureSimps.pure_ss
-        [HolSmtTheory.w2i_smt_bv2nat, Conv.GSYM HolSmtTheory.smt_bv2nat_def,
-         Conv.GSYM HolSmtTheory.smt_int2bv_def]
+      (* [n2w] of a term that is not a numeral, at a numeric width *)
+      fun n2w_conv tm =
+        let val (n, width) = wordsSyntax.dest_n2w tm
+        in
+          if numSyntax.is_numeral n orelse
+             not (fcpSyntax.is_numeric_type width)
+          then raise Conv.UNCHANGED
+          else Conv.REWR_CONV HolSmtTheory.n2w_smt_int2bv tm
+        end
+        handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+      val conv =
+        Conv.THENC
+          (Conv.DEPTH_CONV n2w_conv,
+           simpLib.SIMP_CONV pureSimps.pure_ss
+             [HolSmtTheory.w2i_smt_bv2nat,
+              Conv.GSYM HolSmtTheory.smt_bv2nat_def,
+              Conv.GSYM HolSmtTheory.smt_int2bv_def])
       val INT_BV_TAC = Tactical.THEN
         (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
     in
@@ -9712,18 +10141,37 @@ end
      constants of the interpreted question uninterpreted.  That abstraction
      is often much easier to solve (wide native conversions are not), and its
      unsat answer holds for the goal.  Otherwise it asks the interpreted
-     question, with the conversions translated natively. *)
+     question, with the conversions translated natively.  A solver with
+     native sets is asked once more, with every set as a function, if the
+     goal has sets: it refuses a goal that has one type both as a set and as
+     a function, and its set operators do not reach a set that is a value.
+     The further questions share one further time limit, and one that fails
+     leaves the first answer. *)
   fun with_interpreted_question set_algebra oracle simp_tac goal =
-    case oracle (simp_tac false) goal of
-      result as SolverSpec.UNSAT _ => result
-    | result =>
-        (case interpreted_query
-           (INTERPRET_SIMP_TAC set_algebra
-              (NATIVE_INT_BV_SIMP_TAC simp_tac))
-           (simp_tac false) goal of
-           NONE => result
-         | SOME (query, validation) =>
-             oracle (fn _ => fn _ => ([query], validation)) goal)
+    let
+      val first_answer = ref NONE
+      fun first goal =
+        let val result = oracle (simp_tac false) goal
+        in first_answer := SOME result; result end
+      fun question algebra =
+        SolverSpec.prepared_retry
+          {after = [SolverSpec.Sat, SolverSpec.Unknown, SolverSpec.Failed],
+           prepare = interpreted_query
+             (INTERPRET_SIMP_TAC algebra (NATIVE_INT_BV_SIMP_TAC simp_tac))
+             (simp_tac false),
+           ask = fn (query, validation) => fn goal =>
+             oracle (fn _ => fn _ => ([query], validation)) goal
+             handle e as Feedback.HOL_ERR _ =>
+               case !first_answer of
+                 SOME answer => answer
+               | NONE => raise e}
+      val algebras =
+        if set_algebra = NativeSetAlgebra andalso has_set_constant goal then
+          [set_algebra, PredicateSets]
+        else [set_algebra]
+    in
+      SolverSpec.with_retries (List.map question algebras) first goal
+    end
 
   datatype z3_roundtrip_expansion =
       Z3Inverse of Term.term
