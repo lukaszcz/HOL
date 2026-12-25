@@ -137,7 +137,8 @@ sig
      success means unification found a closer, whether or not later
      backtracking retains it.  cooperative_checkpoints is exactly the number
      of stop-predicate calls.  Unmeasured search (searchGoalForReplay)
-     reports zero for these fields.  An attempt is
+     reports zero for these fields, unless it runs on the budget of a
+     second reading (clasetLib.closing_retry).  An attempt is
      recorded only after its immediately preceding cooperative poll
      succeeds, just before the candidate conversion, rule unification,
      equality substitution, or literal-close operation starts.

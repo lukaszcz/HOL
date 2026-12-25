@@ -2636,9 +2636,9 @@ fun recharged charge =
 
 fun again recharge = Option.map (fn forcing => forcing ()) recharge
 
-fun safe_steps_at_in charge ctxt cs node pos =
+fun safe_steps_at_in charge taken ctxt cs node pos =
   Option.mapPartial #1
-    (safe_steps_at_with charge ignore (safe_step_in ctxt) keep_last
+    (safe_steps_at_with charge taken (safe_step_in ctxt) keep_last
       cs node pos NONE)
 
 fun safe_saturate_all_in charge taken ctxt cs node =
@@ -2920,20 +2920,22 @@ fun step_in_with charges ctxt cs = general_step_in charges ctxt Cut cs
 (* The safe steps are tried at every goal of the node whichever goal the
    step is for, so they are tried once, and not again for each goal that
    has no step. *)
-fun first_step_in_with charge ctxt cs node =
+fun first_step_in_with charge tried ctxt cs node =
   let
     val recharge = Option.map recharged charge
     fun derive () = charge_if charge searchBudget.Candidate
   in
     seq.delay
       (fn () =>
-        case safe_saturate_all_in (again recharge) ignore ctxt cs node of
+        case safe_saturate_all_in (again recharge) tried ctxt cs node of
             SOME result => seq.result result
           | NONE =>
               first_nonempty
                 (List.tabulate (clasetGoal.goal_count node,
                    fn index => fn node =>
-                     saturated_step_in derive ctxt Cut cs (node, index + 1)))
+                     (tried (node, index + 1);
+                      saturated_step_in derive ctxt Cut cs
+                        (node, index + 1))))
                 node)
   end
 
@@ -3137,7 +3139,7 @@ fun slow_step_in ctxt cs = slow_step_in_with uncharged ctxt cs
    premise until one happens to fit a sibling.  Every child is solved
    either way and each is offered all of its solutions, so this is an
    order and not a choice. *)
-fun depth_step_in_with charge ctxt cs part bound (node, pos) =
+fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
   let
     fun derive () = charge_if charge searchBudget.Candidate
 
@@ -3162,7 +3164,8 @@ fun depth_step_in_with charge ctxt cs part bound (node, pos) =
       in
         seq.delay
           (fn () =>
-            case safe_steps_at_in (again recharge) ctxt cs current target of
+            case safe_steps_at_in (again recharge) tried ctxt cs current
+                   target of
                 SOME (result as (_, safe_node)) =>
                   solve_many m target
                     (clasetGoal.child_count current safe_node) result
@@ -3171,6 +3174,7 @@ fun depth_step_in_with charge ctxt cs part bound (node, pos) =
 
     and solve_unsafe m (current, target) =
       let
+        val _ = tried (current, target)
         val closers = inst0_step_with derive cs (current, target)
         val branching =
           if m <= 0 then seq.empty

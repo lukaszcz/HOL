@@ -278,12 +278,30 @@ sig
   (* [closing_retry {own_budget} first retry] runs [first]; where it
      leaves goals or fails with HOL_ERR, [retry goal] may name a second
      reading, whose answer is taken only if it closes the goal.
-     Otherwise the first answer or failure stands.  A second reading that
-     spends the work budget is one that does not close the goal if the
-     call allocated the budget; LimitReached passes on if its caller
-     did. *)
+     Otherwise the first answer or failure stands.  The second reading has
+     a work budget of its own, fixed in size, and one that spends it does
+     not close the goal.  Nor does one that spends [own_budget], the
+     budget the call has allocated.  LimitReached of any other budget,
+     the call's caller's, passes on. *)
   val closing_retry :
-    {own_budget : bool} -> tactic -> (goal -> tactic option) -> tactic
+    {own_budget : searchBudget.budget option} ->
+    tactic -> (goal -> tactic option) -> tactic
+
+  (* The budget of the second reading a search belongs to: a search that
+     has no limit of its own is to charge it.  A search the user asked
+     for has none. *)
+  val reading_budget : Context.t -> searchBudget.budget option
+  (* Charges that budget, if there is one, this many normalizations of
+     the simplifier. *)
+  val charge_reading_simplification : Context.t -> int -> unit
+  (* [simplifying_in_reading budget f ctxt] is [f ctxt], whose
+     normalizations are charged to [budget], and which also charges them
+     to the budget of the reading and ends when that is spent.  A call
+     within [f] adds no second charge. *)
+  val simplifying_in_reading :
+    searchBudget.budget -> (Context.t -> 'a) -> Context.t -> 'a
+  (* Whether that budget has refused a charge. *)
+  val reading_ended : Context.t -> bool
 
   (* How the invocation with this environment reads its implications in
      this context: as rules, inserted as premises only, or inserted and

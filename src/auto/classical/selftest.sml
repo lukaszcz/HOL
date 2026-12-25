@@ -3989,14 +3989,14 @@ val _ =
 
          val _ =
            seq.length
-             (clasetStep.depth_step_in_with NONE
+             (clasetStep.depth_step_in_with NONE ignore
                 (Context.snapshot ()) cs (clasetLib.unsafe_part cs) 1
                 (node, 1))
          val unsafe_runs = !observations
          val _ = observations := []
          val _ =
            seq.length
-             (clasetStep.depth_step_in_with NONE
+             (clasetStep.depth_step_in_with NONE ignore
                 (Context.snapshot ()) cs (clasetLib.dup_part cs) 1
                 (node, 1))
          val dup_runs = !observations
@@ -6192,7 +6192,7 @@ fun depth_solves cs bound node =
   List.exists
     (List.null o clasetGoal.goals o #2)
     (drain_steps
-      (clasetStep.depth_step_in_with NONE
+      (clasetStep.depth_step_in_with NONE ignore
          (Context.snapshot ()) cs (clasetLib.dup_part cs) bound (node, 1)))
 
 val _ =
@@ -8650,6 +8650,25 @@ val _ =
            [classicalLib.FAST_TAC, classicalLib.BEST_TAC]
        end
        handle HOL_ERR _ => false)
+
+(* An inserted induction theorem applies to every goal it leaves, and the
+   search with it need not end.  The user has not asked for that search,
+   so it has a budget. *)
+val _ =
+  test
+    ("the closing tactics fail with an induction theorem cited in vain",
+     fn () =>
+       List.all
+         (fn (tactic, theorem) =>
+            autoTestTimeout.apply (Time.fromSeconds 60)
+              (tactic_fails (tactic [theorem])) ([], ``p ==> (q:bool)``)
+            handle autoTestTimeout.TIMEOUT _ => false)
+         ((classicalLib.DEEPEN_TAC, numTheory.INDUCTION) ::
+          map (fn tactic => (tactic, relationTheory.TC_STRONG_INDUCT))
+            [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+             classicalLib.BEST_TAC, classicalLib.SLOW_BEST_TAC,
+             classicalLib.FIRST_BEST_TAC, classicalLib.ASTAR_TAC,
+             classicalLib.SLOW_ASTAR_TAC, classicalLib.DEEPEN_TAC]))
 
 (* A split leaves both subgoals the parameters of the goal it divides.
    Best-first search weighs a state's parameters, and one that weighed

@@ -5034,6 +5034,51 @@ val _ =
 
 val _ =
   test
+    ("a budget's limit is lowered for a part of the work",
+     fn () =>
+       let
+         val budget =
+           searchBudget.create
+             {candidates = SOME 5, applications = NONE,
+              normalization = NONE}
+         fun charge units =
+           (searchBudget.charge_many budget searchBudget.Candidate units;
+            true)
+           handle searchBudget.LimitReached _ => false
+         fun with_at_most units =
+           searchBudget.with_at_most budget searchBudget.Candidate units
+             charge
+       in
+         charge 1 andalso with_at_most 2 2 andalso
+         not (with_at_most 1 2) andalso charge 1 andalso
+         not (with_at_most 2 1) andalso
+         #candidates (searchBudget.usage budget) = 5
+       end)
+
+(* A search in turns gets back what a step it repeats was charged, which
+   can be more than it makes in the same turn. *)
+val _ =
+  test
+    ("a second reading goes on after more is given back than it makes",
+     fn () =>
+       let
+         val budget = searchBudget.unbounded ()
+         fun turn work =
+           clasetLib.simplifying_in_reading budget
+             (fn _ => work budget searchBudget.Normalization 3)
+         fun reading goal ctxt =
+           (turn searchBudget.charge_many ctxt;
+            turn searchBudget.refund_many ctxt;
+            Tactic.ACCEPT_TAC boolTheory.TRUTH goal ctxt)
+       in
+         null
+           (#1 (clasetLib.closing_retry {own_budget = NONE} Tactical.NO_TAC
+                  (fn _ => SOME reading) ([], boolSyntax.T)
+                  (Context.snapshot ())))
+       end)
+
+val _ =
+  test
     ("child turns retain usage and charge the invocation once",
      fn () =>
        let

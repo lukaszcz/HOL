@@ -39,14 +39,15 @@ sig
      [taken] for each safe step, with the state and the goal it is at. *)
   type charges = {derive : unit -> unit, taken : node * int -> unit}
   val step_in_with : charges -> Context.t -> clasetLib.claset -> step
-  (* [first_step_in_with charge ctxt cs node] is [step_in_with] at the
+  (* [first_step_in_with charge tried ctxt cs node] is [step_in_with] at the
      first goal of [node] that has a step.  [charge] is charged a candidate
      for each such pair, and safe steps as in [fold_safe_saturation].  A
      result cut off by [charge] may be asked for again, and only the rest
-     of its work is charged then. *)
+     of its work is charged then.  [tried] is run for each safe step and
+     before the unsafe steps of a goal, with the state and the goal. *)
   val first_step_in_with :
-    (searchBudget.kind -> unit) option -> Context.t ->
-    clasetLib.claset -> node ->
+    (searchBudget.kind -> unit) option -> (node * int -> unit) ->
+    Context.t -> clasetLib.claset -> node ->
     (step_record * node) seq.seq
   (* [fast_step_in] is [step_in] for a depth-first search: past a safe
      rule's unifying step that binds an unknown of the goal, the unsafe
@@ -70,6 +71,12 @@ sig
   val fold_safe_saturation :
     (searchBudget.kind -> unit) option -> Context.t ->
     clasetLib.claset -> node ->
+    ((goalpos * step_record * node) * 'a -> 'a) -> 'a -> 'a
+  (* The same, and [taken] is run for each safe step, with the state and
+     the goal it is at. *)
+  val fold_safe_saturation_with :
+    (searchBudget.kind -> unit) option -> (node * int -> unit) ->
+    Context.t -> clasetLib.claset -> node ->
     ((goalpos * step_record * node) * 'a -> 'a) -> 'a -> 'a
 
   (* [charge_growth charge first now] charges the normalizations for a safe
@@ -120,11 +127,11 @@ sig
   val blast_gen_step_in : Context.t -> step
   val blast_hyp_subst_step_in : Context.t -> step
 
-  (* [depth_step_in_with charge ctxt cs part m] selects the duplicating or
-     non-duplicating unsafe net through [part], and charges as
-     [first_step_in_with] does.  Safe and inst0 inferences cost nothing; an
-     instp/part inference costs one unit. *)
+  (* [depth_step_in_with charge tried ctxt cs part m] selects the duplicating
+     or non-duplicating unsafe net through [part], and charges and runs
+     [tried] as [first_step_in_with] does.  Safe and inst0 inferences cost
+     nothing; an instp/part inference costs one unit. *)
   val depth_step_in_with :
-    (searchBudget.kind -> unit) option -> Context.t -> clasetLib.claset ->
-    clasetLib.claset_part -> int -> step
+    (searchBudget.kind -> unit) option -> (node * int -> unit) ->
+    Context.t -> clasetLib.claset -> clasetLib.claset_part -> int -> step
 end

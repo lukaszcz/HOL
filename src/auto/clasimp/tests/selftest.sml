@@ -1916,6 +1916,32 @@ val _ =
             clasimpLib.FASTFORCE_TAC]
        end)
 
+(* The simplification of the goal with an inserted induction theorem need
+   not end either.  The user has not asked for it, so it has a budget.
+   With option_Induct each step of the search is dear for its size. *)
+val _ =
+  check
+    ("the searching calls fail with an induction theorem cited in vain",
+     fn () =>
+       let
+         fun fails theorem tactic =
+           autoTestTimeout.apply (Time.fromSeconds 60)
+             (fn () =>
+                (ignore
+                   (tactic [theorem] ([], ``p ==> (q:bool)``)
+                      (Context.snapshot ()));
+                 false)
+                handle HOL_ERR _ => true) ()
+           handle autoTestTimeout.TIMEOUT _ => false
+       in
+         List.all
+           (fn theorem =>
+              List.all (fails theorem)
+                [clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC,
+                 clasimpLib.SLOWSIMP_TAC, clasimpLib.BESTSIMP_TAC])
+           [relationTheory.TC_STRONG_INDUCT, optionTheory.option_Induct]
+       end)
+
 val _ =
   check
     ("a condition under a disjunction is discharged from assumptions only",

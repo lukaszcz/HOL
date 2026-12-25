@@ -123,7 +123,10 @@ fact whose conclusion is an implication as an unsafe destruction rule for
 the call, inserting it only if it does not convert to one; other facts are
 inserted. A goal this leaves unproved is tried again with those
 implications inserted, as Isabelle's `using` gives them, and that attempt
-is kept only if it proves the goal. The tableau tactics also offer a fact
+is kept only if it proves the goal. It has a fixed budget of work, even
+where the tactic's own search has none, so it can miss a long proof. To
+search without that limit, assume the theorem before the call, as in
+`ASSUME_TAC th THEN FAST_TAC []`. The tableau tactics also offer a fact
 with type variables the goal does not fix as a safe introduction rule. If
 rules or rewrites can bring in an implication at types it is not inserted
 at, the second attempt also has it as an unsafe introduction rule in the

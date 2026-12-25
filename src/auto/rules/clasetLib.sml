@@ -2609,12 +2609,114 @@ fun INSERT_FACTS_TAC facts =
 fun INSERT_FACTS_TAC_BUDGETED budget facts =
   insert_facts_tac_with (SOME budget) facts
 
+(* A second reading is a search that the user has not asked for, and most
+   often there is no proof to find.  So its searches end, those also that
+   have no limit where the user asks for them: they charge this budget,
+   the classical engines the work of their steps as applications (see
+   [classicalLib.cost_at]) and the tableau what it does.  The
+   simplification does so too, beside the budget of the call if there is
+   one.  A normalization of the simplifier takes several times as long as
+   one of the tableau.  RESOURCE_BUDGETS.md tells what proofs need. *)
+val reading_normalizations = 600000
+val reading_limits : searchBudget.limits =
+  {candidates = SOME 10000000, applications = SOME 300000,
+   normalization = SOME reading_normalizations}
+
+(* What a normalization charges, where the call may make [limit]: a
+   reading may make half of them at most. *)
+fun simplifier_weight limit =
+  case limit of
+      NONE => 4
+    | SOME limit =>
+        Int.max (4, reading_normalizations div Int.max (1, limit div 2))
+
+(* The budget of the reading under way, whether it has refused a charge,
+   and whether [simplifying_in_reading] is at work for it. *)
+val current_budget :
+    {budget : searchBudget.budget, refused : unit -> exn option,
+     simplifying : bool ref} option Context.Data.slot =
+  Context.Data.new
+    {name = "clasetLib.current_budget", empty = NONE,
+     pp = fn _ => "<the work budget of a second reading>"}
+
+fun reading_budget ctxt =
+  case Context.Data.get current_budget ctxt of
+      SOME {budget, ...} => SOME budget
+    | NONE => NONE
+
+fun reading_ended ctxt =
+  case Context.Data.get current_budget ctxt of
+      SOME {refused, ...} => Option.isSome (refused ())
+    | NONE => false
+
+fun charge_simplification weight ctxt units =
+  Option.app
+    (fn budget =>
+       searchBudget.charge_many budget searchBudget.Normalization
+         (weight * units))
+    (reading_budget ctxt)
+
+val charge_reading_simplification =
+  charge_simplification (simplifier_weight NONE)
+
+fun within_reading_budget ctxt =
+  let val budget = searchBudget.create reading_limits
+  in
+    Context.Data.update current_budget
+      (K (SOME {budget = budget,
+                refused = searchBudget.refused_since budget,
+                simplifying = ref false})) ctxt
+  end
+
+(* The normalizations are charged to the reading at the end.  So [f] may
+   make one more than the reading has left, and the charge is refused. *)
+fun simplifying_in_reading budget f ctxt =
+  let
+    fun made budget = #normalization (searchBudget.usage budget)
+    fun within reading simplifying =
+      let
+        val already = made budget
+        val weight =
+          simplifier_weight (#normalization (searchBudget.limits budget))
+        val left = (reading_normalizations - made reading) div weight
+        (* A search in turns may get back what it was charged for before
+           this turn (see [searchTurns]), and then more than it makes. *)
+        fun settle () =
+          let val units = made budget - already
+          in
+            simplifying := false;
+            if units < 0 then
+              searchBudget.refund_many reading searchBudget.Normalization
+                (weight * ~units)
+            else charge_simplification weight ctxt units
+          end
+        val _ = simplifying := true
+        val result =
+          searchBudget.with_at_most budget searchBudget.Normalization
+            (left + 1) f ctxt
+          handle error => (settle (); raise error)
+      in
+        settle () handle searchBudget.LimitReached _ => ();
+        result
+      end
+  in
+    case Context.Data.get current_budget ctxt of
+        SOME {budget = reading, simplifying as ref false, ...} =>
+          within reading simplifying
+      | _ => f ctxt
+  end
+
+fun retried NONE tactic goal ctxt = tactic goal ctxt
+  | retried (SOME budget) tactic goal ctxt =
+      simplifying_in_reading budget (tactic goal) ctxt
+
 (* [retry goal] names a second reading of a goal [first] leaves open or
    fails on; its answer is taken only where it closes the goal, and
    otherwise the first answer, or failure, stands.  So it does where the
-   retry spends [own_budget], the call's own work budget; a caller's
-   budget spent is the caller's to see. *)
-fun closing_retry {own_budget} first retry goal ctxt =
+   retry spends its own budget or [own_budget], the one the call has
+   allocated; a caller's budget spent is the caller's to see. *)
+fun closing_retry {own_budget : searchBudget.budget option} first retry
+      goal ctxt =
   let
     val (result,failure) =
       (SOME (first goal ctxt),NONE)
@@ -2632,12 +2734,18 @@ fun closing_retry {own_budget} first retry goal ctxt =
           case retry goal of
               NONE => standing ()
             | SOME tactic =>
-                (case tactic goal ctxt of
-                     answer as ([],_) => answer
-                   | _ => standing ())
-                handle HOL_ERR _ => standing ()
-                     | spent as searchBudget.LimitReached _ =>
-                         if own_budget then standing () else raise spent
+                let val ctxt = within_reading_budget ctxt
+                in
+                  (case retried own_budget tactic goal ctxt of
+                       answer as ([],_) => answer
+                     | _ => standing ())
+                  handle HOL_ERR _ => standing ()
+                       | spent as searchBudget.LimitReached _ =>
+                           if Option.isSome own_budget orelse
+                              reading_ended ctxt then
+                             standing ()
+                           else raise spent
+                end
   end
 
 (* For a search or tableau consumer, a supplied fact that is an
@@ -2935,13 +3043,15 @@ fun with_invocation_fact_env_using ownership insert create_environment charge
     base_cs simpset
 
 fun with_invocation_fact_env options body base_cs simpset =
-  with_invocation_fact_env_using {own_budget = false} INSERT_FACTS_TAC
+  with_invocation_fact_env_using {own_budget = NONE} INSERT_FACTS_TAC
     clasetFacts.create (fn _ => ())
     options body base_cs simpset
 
-fun with_invocation_fact_env_budgeted ownership budget options body base_cs
-      simpset =
-  with_invocation_fact_env_using ownership (INSERT_FACTS_TAC_BUDGETED budget)
+fun with_invocation_fact_env_budgeted {own_budget} budget options body
+      base_cs simpset =
+  with_invocation_fact_env_using
+    {own_budget = if own_budget then SOME budget else NONE}
+    (INSERT_FACTS_TAC_BUDGETED budget)
     (clasetFacts.create_with_charge (searchBudget.charge budget))
     (searchBudget.charge budget)
     options body base_cs simpset

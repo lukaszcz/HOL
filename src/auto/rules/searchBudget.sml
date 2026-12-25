@@ -49,6 +49,8 @@ fun unbounded () =
     {candidates = NONE, applications = NONE,
      normalization = NONE}
 
+fun limits (Budget {limits, ...}) = !limits
+
 fun usage (Budget {candidates, applications, normalization, ...}) =
   {candidates = !candidates,
    applications = !applications,
@@ -207,6 +209,36 @@ fun extend (Budget {limits, ...}) kind extra =
                 applications = applications,
                 normalization = grow normalization})
     end
+
+(* The limit left at the end is the one before, also where [f] extended
+   the budget: what the extension admitted is used up. *)
+fun with_at_most (budget as Budget {limits, ...}) kind units f x =
+  let
+    val (used, limit) = counter budget kind
+    fun set limit =
+      let val {candidates, applications, normalization} = !limits
+      in
+        limits :=
+          (case kind of
+               Candidate =>
+                 {candidates = limit, applications = applications,
+                  normalization = normalization}
+             | Application =>
+                 {candidates = candidates, applications = limit,
+                  normalization = normalization}
+             | Normalization =>
+                 {candidates = candidates, applications = applications,
+                  normalization = limit})
+      end
+    val lower =
+      case limit of SOME maximum => units < maximum - !used | NONE => true
+  in
+    if lower then
+      (set (SOME (!used + units));
+       let val result = f x handle error => (set limit; raise error)
+       in set limit; result end)
+    else f x
+  end
 
 type charger =
   {candidate : unit -> unit,

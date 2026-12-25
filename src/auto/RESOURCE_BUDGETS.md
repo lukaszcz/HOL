@@ -161,8 +161,32 @@ the total, so the second can overdraw it.
   budget and propagate `LimitReached` rather than failing.  A charge
   refused inside a side condition reaches them as a failed condition;
   they raise its `LimitReached` at the end, unless the goal is proved.
-  A call whose own budget ends in the second reading of its facts
-  (`clasetLib.closing_retry`) answers as the first reading did.
+  The second reading of a call's facts (`clasetLib.closing_retry`) has a
+  budget of its own (`reading_limits`), since the user has not asked for
+  its search and most often there is no proof to find: 10000000
+  candidates, 300000 applications and 600000 normalizations.
+  Searches that have no limit where the user asks for them charge it: the
+  tableau what it charges in a turn, for all depths together, and the
+  classical engines the work of their steps (see below) as applications,
+  those of FASTFORCE, SLOWSIMP and BESTSIMP four times, since the
+  simplifier looks at the goal in each step.  A normalization of the
+  simplifier counts for at least four, and for more where the reading
+  could otherwise make more than half of those the call may make: for 12
+  in FORCE_TAC.  It is charged beside the budget of the call, or alone in
+  AESOP_TAC, where the call has none.
+  The sizes come from the proofs that only the second reading finds
+  (2026-12-25).  The candidates are set by BLAST_TAC, which takes 1043502
+  for TC_STRONG_INDUCT from itself.  The applications are twice what the
+  classical engines need: FAST_TAC takes 144545 units of work for
+  equiv_class_eq from itself, and BESTSIMP_TAC 159772 for a goal with
+  equations between truth values.  The normalizations are set by the
+  simplifier in FASTFORCE_TAC, which makes 76609 for such a goal, and in
+  FORCE_TAC, which makes 11675 for a goal with case expressions.
+  Most calls with nothing to find end within a second.  The classical
+  engines' first safe steps at a goal are charged alike whatever its size,
+  so a search with large goals can go on for several seconds.
+  A call that spends either budget in the second reading answers as the
+  first reading did.
   AUTO's search for a goal of that reading, tableau and classical
   stages together, has an allowance of its own, which is not charged to
   the call: 10000000 candidates, and FORCE_TAC's 10000 applications and

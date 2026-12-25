@@ -6117,7 +6117,9 @@ fun remembered_simplification simplify =
    for, where the search comes to that.  The [whole_budgets] of a call are
    what its long simplifications may use in all, but for those that prove
    their goal.  Once they are spent no goal can have its long
-   simplification, and the allowance is smaller. *)
+   simplification, and the allowance is smaller.  In a second reading of
+   the goal every simplification that does not prove its goal charges the
+   budget of that reading. *)
 val goal_allowance = 30000
 val spent_allowance = 3000
 type whole_budgets = int ref
@@ -6165,7 +6167,8 @@ fun search_simp {cascade, budgets, spent} ss arguments =
         fun count () =
           let val units = used () - before_goal
           in
-            if units > goal_allowance then budgets := !budgets - units else ()
+            if units > goal_allowance then budgets := !budgets - units else ();
+            clasetLib.charge_reading_simplification ctxt units
           end
         val outcome =
           keeping_answers_unless (isSome o refused)
@@ -6188,10 +6191,12 @@ fun search_simp {cascade, budgets, spent} ss arguments =
       end
     fun within units goal ctxt =
       cutting_growth_when_spent (fn () => attempt units goal ctxt)
-      handle searchBudget.LimitReached _ =>
-        (spent ();
-         too_long := HOLset.add (!too_long, goal);
-         raise ERR "search_simp" "work budget spent without a proof")
+      handle limit as searchBudget.LimitReached _ =>
+        if clasetLib.reading_ended ctxt then raise limit
+        else
+          (spent ();
+           too_long := HOLset.add (!too_long, goal);
+           raise ERR "search_simp" "work budget spent without a proof")
     fun simplify goal =
       within (if !budgets > 0 then goal_allowance else spent_allowance) goal
     fun long goal = !budgets > 0 andalso HOLset.member (!too_long, goal)
@@ -7679,7 +7684,8 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
   in
     case clasetLib.fact_reading environment ctxt of
         clasetLib.FactRules =>
-          clasetLib.closing_retry {own_budget = own_budget}
+          clasetLib.closing_retry
+            {own_budget = if own_budget then SOME budget else NONE}
             (reading_as NONE facts bound) premises goal ctxt
       | clasetLib.FactPremises =>
           let

@@ -65,9 +65,19 @@ fun advance ({share, budget, since, ...} : turns)
         (left := !share;
          since := normalizations budget - !pending;
          progress :=
-           (Proved (NTactical.DETERM (fn _ => fn _ => sequence) goal ctxt)
+           (Proved
+              (clasetLib.simplifying_in_reading budget
+                 (NTactical.DETERM (fn _ => fn _ => sequence) goal) ctxt)
             handle ShareSpent => Stopped sequence
-                 | error as HOL_ERR _ => Failed error);
+                 | error as HOL_ERR _ => Failed error
+                 | spent as searchBudget.LimitReached _ =>
+                     (* A second reading has a budget of its own, and the
+                        others go on without it. *)
+                     if clasetLib.reading_ended ctxt then
+                       Failed
+                         (mk_HOL_ERR "searchTurns" "search"
+                            "work budget of the reading spent")
+                     else raise spent);
          pending := normalizations budget - !since;
          if is_stopped search then
            report ctxt "search stopped for the other readings' turn"

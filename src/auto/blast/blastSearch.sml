@@ -2556,7 +2556,11 @@ fun searchGoalForReplay ctxt claset depth goal cont =
   let
     val report =
       runGoal (traceUtil.level_of blastRule.tracer ctxt)
-        {keep_history = false, resumable = false} Restore Stats
+        {keep_history = false, resumable = false} Restore
+        (case clasetLib.reading_budget ctxt of
+             NONE => Stats
+           | budget =>
+               On {debug = false, stop = fn () => false, budget = budget})
         claset depth goal cont
   in
     case report of

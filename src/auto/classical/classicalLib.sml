@@ -198,15 +198,15 @@ fun settled_position node =
   clasetGoal.first_settled_position node
     {start = 1, count = clasetGoal.goal_count node}
 
-fun expand_first charge ctxt cs node =
-  project_steps (clasetStep.first_step_in_with charge ctxt cs node)
+fun expand_first charge tried ctxt cs node =
+  project_steps (clasetStep.first_step_in_with charge tried ctxt cs node)
 
 (* Isabelle's safe_depth_tac saturates the complete selected state before
    depth search.  Keeping the resulting goals visible to DEPTH_SOLVE also
    lets its dynamic commitment test run between safely generated
    siblings. *)
-fun safe_saturate_node_in_with charge ctxt cs initial =
-  clasetStep.fold_safe_saturation charge ctxt cs initial
+fun safe_saturate_node_in_with charge taken ctxt cs initial =
+  clasetStep.fold_safe_saturation_with charge taken ctxt cs initial
     (fn ((_, _, next), _) => next) initial
 
 fun solved node = List.null (clasetGoal.goals node)
@@ -221,15 +221,24 @@ fun solve search goal ctxt =
 
 (* What a search tells of its work: [expanding] is called before a state is
    expanded, and [stepping] for each safe step, since safe steps may go on
-   for ever, both with the state and the goal they are at. *)
+   for ever, both with the state and the goal they are at.  A search that
+   keeps a frontier makes all the states an expansion leads to at once, and
+   a rule with a function unknown can lead to very many: [reaching] is
+   called for each of them. *)
 type meter =
   {expanding : clasetGoal.node * int -> unit,
-   stepping : clasetGoal.node * int -> unit}
+   stepping : clasetGoal.node * int -> unit,
+   reaching : clasetGoal.node * int -> unit}
 
-val unmetered : meter = {expanding = ignore, stepping = ignore}
+val unmetered : meter =
+  {expanding = ignore, stepping = ignore, reaching = ignore}
 
 fun metered ({expanding, ...} : meter) pos expand node =
   (expanding (node, pos); expand node)
+
+fun metered_frontier (meter as {reaching, ...} : meter) expand =
+  metered meter 1
+    (seq.map (fn node => (reaching (node, 1); node)) o expand)
 
 fun charging ({stepping, ...} : meter) =
   {derive = listUtil.no_checkpoint, taken = stepping} : clasetStep.charges
@@ -256,11 +265,13 @@ fun slow_steps charges ctxt cs input =
 
 fun best_driver meter step ctxt cs =
   clasetSearch.BEST_FIRST (classical_level ctxt) solved
-    (metered meter 1 (expand_at (step (charging meter) ctxt) cs 1))
+    (metered_frontier meter
+       (expand_at (step (charging meter) ctxt) cs 1))
 
-fun astar_driver step ctxt cs =
+fun astar_driver meter step ctxt cs =
   clasetSearch.ASTAR (classical_level ctxt) solved
-    (expand_at (step ctxt) cs 1)
+    (metered_frontier meter
+       (expand_at (step (charging meter) ctxt) cs 1))
 
 fun fast_with meter cs goal ctxt =
   solve (depth_driver meter clasetStep.fast_step_in ctxt cs) goal ctxt
@@ -268,12 +279,6 @@ fun slow_with meter cs goal ctxt =
   solve (depth_driver meter slow_steps ctxt cs) goal ctxt
 fun best_with meter cs goal ctxt =
   solve (best_driver meter clasetStep.step_in_with ctxt cs) goal ctxt
-
-val CS_FAST_TAC = fast_with unmetered
-val CS_SLOW_TAC = slow_with unmetered
-val CS_BEST_TAC = best_with unmetered
-fun CS_SLOW_BEST_TAC cs goal ctxt =
-  solve (best_driver unmetered clasetStep.slow_step_in_with ctxt cs) goal ctxt
 
 (* The cost of a step at a goal.  Its work is a part that any step has, the
    size of the goal, the number of the values its line has given to unknowns
@@ -311,20 +316,66 @@ fun charging_cost ({expanding, stepping} : searchTurns.meter) : meter =
          stepping {work = step_work, size = 0})
       else stepping (cost_at input)
   in
-    {expanding = expand, stepping = step}
+    {expanding = expand, stepping = step, reaching = ignore}
   end
 
+(* A search in a second reading of the goal charges the budget of that
+   reading, each unit of its work [weight] times, and one the user asked
+   for has no limit. *)
+fun weighed_meter_in weight ctxt : meter =
+  case clasetLib.reading_budget ctxt of
+      NONE => unmetered
+    | SOME budget =>
+        let
+          fun charge ({work, ...} : searchTurns.cost) =
+            searchBudget.charge_many budget searchBudget.Application
+              (weight * work)
+          val {expanding, stepping, ...} =
+            charging_cost {expanding = charge, stepping = charge}
+        in
+          {expanding = expanding, stepping = stepping, reaching = stepping}
+        end
+
+val meter_in = weighed_meter_in 1
+
+fun CS_FAST_TAC cs goal ctxt = fast_with (meter_in ctxt) cs goal ctxt
+fun CS_SLOW_TAC cs goal ctxt = slow_with (meter_in ctxt) cs goal ctxt
+fun CS_BEST_TAC cs goal ctxt = best_with (meter_in ctxt) cs goal ctxt
+fun CS_SLOW_BEST_TAC cs goal ctxt =
+  solve
+    (best_driver (meter_in ctxt) clasetStep.slow_step_in_with ctxt cs)
+    goal ctxt
+
+fun both ({expanding, stepping, reaching} : meter) (other : meter) : meter =
+  {expanding = fn input => (expanding input; #expanding other input),
+   stepping = fn input => (stepping input; #stepping other input),
+   reaching = fn input => (reaching input; #reaching other input)}
+
+(* The searches in turns have the simplifier among their safe steps.  Its
+   look at a goal takes a few times as long as another step, also where it
+   changes nothing. *)
+val simplifying_weight = 4
+
 fun in_turns engine turns cs =
-  searchTurns.search turns (fn meter => engine (charging_cost meter) cs)
+  searchTurns.search turns
+    (fn meter => fn goal => fn ctxt =>
+       engine
+         (both (charging_cost meter)
+            (weighed_meter_in simplifying_weight ctxt))
+         cs goal ctxt)
 fun CS_FAST_TAC_IN_TURNS turns = in_turns fast_with turns
 fun CS_SLOW_TAC_IN_TURNS turns = in_turns slow_with turns
 fun CS_BEST_TAC_IN_TURNS turns = in_turns best_with turns
 
 fun first_best search cs goal ctxt =
-  solve
-    (search (classical_level ctxt) solved
-       (expand_first NONE ctxt cs))
-    goal ctxt
+  let val meter = meter_in ctxt
+  in
+    solve
+      (search (classical_level ctxt) solved
+         (metered_frontier meter
+            (expand_first NONE (#stepping meter) ctxt cs)))
+      goal ctxt
+  end
 
 fun CS_FIRST_BEST_TAC cs = first_best clasetSearch.BEST_FIRST cs
 
@@ -350,7 +401,7 @@ datatype budget_outcome =
 fun CS_FIRST_BEST_SESSION budget cs goal ctxt : budget_session =
   {frontier =
      clasetSearch.new_best_session (classical_level ctxt) budget solved
-       (expand_first (SOME (searchBudget.charge budget)) ctxt cs)
+       (expand_first (SOME (searchBudget.charge budget)) ignore ctxt cs)
        (clasetGoal.from_goal_in ctxt goal),
    budget = budget, goal = goal, ctxt = ctxt, pending = ref NONE,
    terminal = ref NONE, aborted = ref false}
@@ -417,32 +468,34 @@ fun RESUME_FIRST_BEST_SESSION
   end
 
 fun CS_ASTAR_TAC cs goal ctxt =
-  solve (astar_driver clasetStep.step_in ctxt cs) goal ctxt
+  solve (astar_driver (meter_in ctxt) clasetStep.step_in_with ctxt cs)
+    goal ctxt
 fun CS_SLOW_ASTAR_TAC cs goal ctxt =
-  solve (astar_driver clasetStep.slow_step_in ctxt cs) goal ctxt
+  solve (astar_driver (meter_in ctxt) clasetStep.slow_step_in_with ctxt cs)
+    goal ctxt
 
-fun bounded_depth_in_with charge ctxt {dup} cs bound initial =
+fun bounded_depth_in_with charge (meter : meter) ctxt {dup} cs bound initial =
   let
     val part =
       if dup then clasetLib.dup_part cs else clasetLib.unsafe_part cs
     val saturated =
-      safe_saturate_node_in_with charge ctxt cs initial
+      safe_saturate_node_in_with charge (#stepping meter) ctxt cs initial
     val search =
       clasetSearch.DEPTH_SOLVE (classical_level ctxt)
-        (fn node =>
+        (metered meter 1 (fn node =>
           (clasetStep.charge_if charge searchBudget.Application;
            seq.map
              (fn child =>
                (clasetStep.charge_if charge searchBudget.Candidate; child))
              (project_steps
-                (clasetStep.depth_step_in_with charge ctxt cs part bound
-                   (node, 1)))))
+                (clasetStep.depth_step_in_with charge (#stepping meter)
+                   ctxt cs part bound (node, 1))))))
   in
     search saturated
   end
 
 fun bounded_depth_in ctxt config cs bound initial =
-  bounded_depth_in_with NONE ctxt config cs bound initial
+  bounded_depth_in_with NONE (meter_in ctxt) ctxt config cs bound initial
 
 fun CS_DEPTH_SOLVE_TAC config bound cs goal ctxt =
   solve (bounded_depth_in ctxt config cs bound) goal ctxt
@@ -452,7 +505,7 @@ fun CS_DEPTH_SOLVE_TAC_BUDGETED budget config bound cs =
     (fn goal => fn ctxt =>
       solve
         (bounded_depth_in_with (SOME (searchBudget.charge budget))
-           ctxt config cs bound)
+           unmetered ctxt config cs bound)
         goal ctxt)
 
 type depth_session =
@@ -479,7 +532,7 @@ fun CS_DEPTH_SESSION budget config bound cs goal ctxt : depth_session =
          (seq.delay
            (fn () =>
              bounded_depth_in_with (SOME (searchBudget.charge budget))
-               ctxt config cs bound initial)),
+               unmetered ctxt config cs bound initial)),
      pending = ref NONE, budget = budget, goal = goal,
      ctxt = ctxt, aborted = ref false}
   end

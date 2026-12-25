@@ -7552,6 +7552,19 @@ val _ =
     else die "failed"
   end
 
+(* An inserted induction theorem applies to every goal it leaves, and the
+   search with it goes on at every depth.  The user has not asked for that
+   search, so it has a budget. *)
+val _ =
+  tprint "BLAST_TAC fails with an induction theorem cited in vain";
+val _ =
+  if autoTestTimeout.apply (Time.fromSeconds 60)
+       (blast_fails (tableauLib.BLAST_TAC [numTheory.INDUCTION]))
+       ([], ``p ==> (q:bool)``)
+     handle autoTestTimeout.TIMEOUT _ => false
+  then OK ()
+  else die "failed"
+
 (* A plain fact's type variables stay open, so the tableau also reads it
    as an introduction rule at any type.  A transitive or symmetric fact
    read so meets the premise it leaves again, and the search has to end

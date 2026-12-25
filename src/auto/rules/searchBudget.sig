@@ -24,6 +24,7 @@ sig
      exhausted. *)
   val child : budget -> limits -> budget
   val usage : budget -> usage
+  val limits : budget -> limits
   val available : budget -> kind -> bool
   (* Charge before work starts.  A zero limit rejects its first unit.
      Raises LimitReached with the usage of the innermost exhausted budget,
@@ -44,6 +45,9 @@ sig
      unbounded.  Usage is kept, so a suspended invocation can resume with
      its existing cursors. *)
   val extend : budget -> kind -> int -> unit
+  (* [with_at_most budget kind units f x] is [f x], with the limit lowered
+     meanwhile so that no more than [units] are admitted. *)
+  val with_at_most : budget -> kind -> int -> ('a -> 'b) -> 'a -> 'b
 
   (* One charge callback per kind; [free_charger] charges nothing. *)
   type charger =
