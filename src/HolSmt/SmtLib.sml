@@ -9258,14 +9258,23 @@ end
       (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE ss thms),
        simpLib.SIMP_TAC ss thms)
   in
+    (* Divisibility by a literal is stated as in the first question, and not
+       by the definition with its [%] by a variable divisor. *)
+    val literal_divides_tac =
+      let val conv = Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV
+      in
+        Tactical.THEN
+          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+      end
+
     fun INTERPRET_SIMP_TAC set_algebra simp_tac =
       Tactical.THEN
         (Tactical.THEN
-           (unfold
+           (Tactical.THEN (literal_divides_tac, unfold
               (case set_algebra of
                  NativeSetAlgebra => native_algebra_ss
                | UninterpretedSetAlgebra => uninterpreted_algebra_ss)
-              (definition_rewrites @ definitions @ membership), simp_tac),
+              (definition_rewrites @ definitions @ membership)), simp_tac),
          unfold membership_ss membership)
   end
 
