@@ -409,8 +409,8 @@ Set and bag replay harvests facts from operator-keyed tables whose keys are
 checked against every operator the translation can emit.
 An arithmetic step is evaluated at a few values of its variables before any
 search, and declined if it is false at one of them.  The method of
-SmtNonlinearProve comes before the linear procedures for products and
-symbolic divisors, and after them for literal divisors.
+SmtNonlinearProve comes before the linear procedures for products of
+variables, and after them for other steps with a division.
 Definitions for translator-emitted operators are selected from the exact
 `EncodedSymbol` records of the current translation, never from constant
 names.  In particular, `bvcomp` replay unfolds its recorded definition and

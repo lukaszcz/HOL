@@ -772,17 +772,6 @@ struct
 
   val has_division = SmtResource.exists_dag is_division
 
-  val has_symbolic_divisor =
-    SmtResource.exists_dag (fn tm =>
-      is_division tm andalso
-      not (intSyntax.is_int_literal (Term.rand tm)))
-
-  (* The linear rungs are complete for linear arithmetic with literal
-     divisors.  On other goals their case splits need not end, so the method
-     for products and divisions comes first there. *)
-  fun is_beyond_linear t =
-    Library.is_nonlinear t orelse has_symbolic_divisor t
-
   (* An equivalence is proved as two implications, up to the first that
      [prover] declines. *)
   fun by_directions prover t =
@@ -842,7 +831,9 @@ struct
     handle Feedback.HOL_ERR _ =>
     (* The remaining rungs search. *)
     (check_at_points t;
-     if is_beyond_linear t then
+     (* The case splits of the linear rungs need not end on goals with
+        products, so the method for them comes first there. *)
+     if Library.is_nonlinear t then
        nonlinear_method t
        handle Feedback.HOL_ERR _ =>
          linear_rungs t handle Feedback.HOL_ERR _ => nla_rung t
