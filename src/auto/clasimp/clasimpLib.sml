@@ -3917,15 +3917,14 @@ fun stated_by theorems =
 (* [bundle] installs [pieces], the later ones in precedence; [rules] are
    the rewrites they compiled, in the order the call gives them.
    [states_fact] says that one of the call's rules states a fact, though
-   the binding may have been taken without it.  [witnessed] are the rules
-   the witnessed reducer serves, which are not in [rules]. *)
+   the binding may have been taken without it. *)
 datatype supplied_rule_binding = SuppliedRuleBinding of
   {bundle : simpLib.rewrite_bundle,pieces : simpLib.rewrite_bundle list,
    rules : (thm * simpLib.rewrite_source list) list,
    states_fact : bool,
    controls : thm list,originals : thm list,
    positions : abstraction_position HOLset.set,
-   witnessed : (thm * witnessed_rule list) list}
+   witnessed : witnessed_rule list}
 
 (* Bind before any first pass; deferred views must retain these origins.
    A rule that states one of the call's facts is a piece of its own, so
@@ -3975,13 +3974,12 @@ fun supplied_rules_without facts
         rules=List.filter (not o left_out o #1) rules,
         states_fact=states_fact,controls=controls,
         originals=List.filter (not o left_out) originals,
-        positions=positions,
-        witnessed=List.filter (not o left_out o #1) witnessed}
+        positions=positions,witnessed=witnessed}
   end
 
 fun install_supplied_rules (SuppliedRuleBinding {bundle,witnessed,...}) ss =
   with_witnessed_rewrites (simpLib.install_rewrite_bundle bundle [] ss)
-    (List.concat (map #2 witnessed))
+    witnessed
 
 datatype supplied_view_binding = SuppliedViewBinding of
   {entries : lhs_view_entry list,table : lhs_view_table,
@@ -5243,7 +5241,7 @@ fun prepare_invocation_rules ss facts arguments =
       {bundle= #bundle data,pieces= #pieces data,rules= #rules data,
        states_fact= #states_fact data,controls=controls @ #controls data,
        originals= #originals data,positions= #positions data,
-       witnessed=List.filter (not o null o #2) served}
+       witnessed= List.concat (map #2 served)}
   in (ambient,rules) end
 
 fun prepare_bound_rules level runtime charge ambient rules =
@@ -7505,13 +7503,12 @@ fun add_bound_fact_aliases [] state = state
               #without_ambient data}
       end
 
-fun stated_in_views views =
-  stated_by (map (fn (view : clasetFacts.view) => #theorem view) views)
-
 (* The supplied rules these views state, with the rewrite sources
    compiled from each. *)
 fun fact_rewrites (SuppliedRuleBinding {rules,...}) views =
-  let val is_fact = stated_in_views views
+  let
+    val is_fact = stated_by
+      (map (fn (view : clasetFacts.view) => #theorem view) views)
   in
     List.filter (fn (theorem,sources) =>
       not (null sources) andalso is_fact theorem) rules
@@ -7659,21 +7656,11 @@ fun stated_premises environment (assumptions,_) =
     List.filter inserted (clasetFacts.facts environment)
   end
 
-(* The rewrites of a fact include those the witnessed reducer serves.
-   Left in force beside the fact's inserted copy, they would find their
-   witnesses under its own conditions: with an ambient [MAP f [] = []],
-   [!f. p f ==> [] = MAP f []] would be rewritten to and fro for ever. *)
 fun without_rewrites_of facts
       (BoundSimplification {rules,without_facts,...}) =
-  let
-    val views = map clasetFacts.schematic_view facts
-    val SuppliedRuleBinding {witnessed,...} = rules
-    val served = List.filter (stated_in_views views o #1) witnessed
-  in
-    case map #1 (fact_rewrites rules views) @ map #1 served of
-        [] => NONE
-      | theorems => SOME (without_facts theorems)
-  end
+  case fact_rewrites rules (map clasetFacts.schematic_view facts) of
+      [] => NONE
+    | rewrites => SOME (without_facts (map #1 rewrites))
 
 (* [facts] are the facts that may give the goal's normal forms new rules
    and rewrites. *)

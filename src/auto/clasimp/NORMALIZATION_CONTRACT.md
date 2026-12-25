@@ -59,8 +59,8 @@ described in `../RESOURCE_BUDGETS.md`.
   equation chooses.  The right-hand side is simplified at once, and the
   rewrite is not made where the left-hand side comes back in the result,
   as it would be made again without end.
-  In a reading that inserts the rule as an assumption, the
-  reducer does not serve it, as its other rewrites are not used either.
+  In a reading that inserts the rule as an assumption, whose other
+  rewrites are left out, the reducer still serves it.
 - **Assumption orientation** (`assumption_orientation_ss`).  Rules with
   hypotheses, as assumptions make, are oriented as Isabelle's
   `orient_rrule` orients them: one that is not a usable rewrite as

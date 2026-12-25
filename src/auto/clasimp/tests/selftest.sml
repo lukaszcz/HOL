@@ -1968,11 +1968,10 @@ val _ =
        end)
 
 (* [idle] is a rewrite whose condition names its variable.  Its inserted
-   copy meets that condition, and [MAP f [] = []] undoes the rewrite, so
-   a call that still rewrote with [idle] there would never end. *)
+   copy meets that condition, and [MAP f [] = []] undoes the rewrite. *)
 val _ =
   check
-    ("a call that inserts a theorem does not rewrite with it as well",
+    ("a call ends that inserts a theorem whose rewrite is undone",
      fn () =>
        let
          val eta = rule ``($? witness_sp) /\ ($? witness_sq)``
@@ -1987,6 +1986,39 @@ val _ =
                 ([``witness_sp 3 /\ witness_sq 4``], target))
            [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
             clasimpLib.FASTFORCE_TAC]
+       end)
+
+(* The conditions of [chain] name the variables of its right-hand side.
+   The call needs the rewrite and, for the other conjunct, a reading that
+   inserts the cited theorems. *)
+val _ =
+  check
+    ("a call that inserts a theorem still rewrites with it",
+     fn () =>
+       let
+         val _ = new_constant ("witness_sl", ``:num -> num -> bool``)
+         val _ = new_constant ("witness_sx", ``:num -> bool``)
+         val source_def =
+           new_definition ("witness_sf_def", ``witness_sf (x : num) = 0``)
+         val result_def =
+           new_definition
+             ("witness_sg_def", ``witness_sg (y : num) (z : num) = 0``)
+         val eta = rule ``($? witness_sp) /\ ($? witness_sq)``
+         val chain =
+           Tactical.prove
+             (``!x y z.
+                  witness_sl x y /\ witness_sl y z ==>
+                  (witness_sf x = witness_sg y z)``,
+              Rewrite.REWRITE_TAC [source_def, result_def])
+         val goal =
+           ([``witness_sl a b``, ``witness_sl b c``,
+             ``witness_sp 3 /\ witness_sq 4``,
+             ``witness_sx (witness_sg b c)``],
+            boolSyntax.mk_conj (``witness_sx (witness_sf a)``, target))
+       in
+         List.all (fn tactic => closes (tactic [eta, chain]) goal)
+           [clasimpLib.AUTO_TAC, clasimpLib.FASTFORCE_TAC,
+            clasimpLib.SLOWSIMP_TAC]
        end)
 
 (* The simplification of the goal with an inserted induction theorem need
