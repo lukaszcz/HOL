@@ -11,18 +11,6 @@ struct
 
   val with_metis_limit = SmtResource.with_metis_limit
 
-  (* The total cap on one exhaustiveness proof attempt's datatype case
-     splits (see datatype_split_fixpoint_tac).  Every split simplifies its
-     branches of the goal again, so the cap shrinks with the initial
-     target's size: 256 splits up to 256-node targets, 65536 div the
-     target's nodes beyond. *)
-  val max_exhaustiveness_splits = 256
-  val max_exhaustiveness_split_nodes = 65536
-  fun exhaustiveness_split_cap t =
-    Int.min (max_exhaustiveness_splits,
-      Int.max (1, max_exhaustiveness_split_nodes div
-        SmtResource.term_nodes_up_to max_exhaustiveness_split_nodes t))
-
   fun unsupported t =
     raise ERR "datatype_prove"
       ("unsupported th-lemma shape: theory=datatype; checked replay is only " ^
@@ -1033,29 +1021,6 @@ struct
   fun datatype_simp_prove t =
     datatype_simp_with_rewrites (fn () => datatype_rewrite_thms t) true t
 
-  fun compare_term_size (left, right) =
-    Int.compare (Term.term_size left, Term.term_size right)
-
-  fun datatype_split_terms t =
-    let
-      val goal_vars = Term.free_vars t
-      fun is_goal_var variable =
-        List.exists (Term.aconv variable) goal_vars
-      fun datatype_term tm =
-        let val ty = Term.type_of tm
-        in
-          ty <> Type.bool andalso has_constructors ty andalso
-          not (constructor_headed tm) andalso
-          List.all is_goal_var (Term.free_vars tm)
-        end
-      fun add_tm (tm, acc) =
-        if List.exists (fn tm' => Term.aconv tm' tm) acc then acc
-        else tm :: acc
-    in
-      Listsort.sort compare_term_size
-        (List.foldl add_tm [] (List.filter datatype_term (subterms t)))
-    end
-
   fun nchotomy_for_term tm =
     let
       val _ = admit tm
@@ -1071,92 +1036,6 @@ struct
       val target = Term.subst [{redex=variable,residue=tm}] body
       val _ = admit target
     in Drule.ISPEC tm pattern end
-
-  fun split_terms_of_goal (assumptions, conclusion) =
-    let
-      val target = boolSyntax.list_mk_conj (conclusion :: assumptions)
-      val candidates = datatype_split_terms target
-      val scrutinees = List.mapPartial
-        (fn term => Option.map (fn (_, scrutinee, _) => scrutinee)
-          (Lib.total TypeBase.dest_case term)) (subterms target)
-      fun is_scrutinee candidate =
-        List.exists (Term.aconv candidate) scrutinees
-      val (active, other) = List.partition is_scrutinee candidates
-    in
-      active @ other
-    end
-
-  (* Rediscover after every substitution: splitting an innermost application
-     changes each enclosing datatype application, so a precomputed list is
-     stale immediately.  The initial candidate count is a per-branch depth
-     budget; recursive datatypes can introduce fresh constructor fields, but
-     no branch can case-split more often than that original finite count.
-     The depth budget still allows exponentially many branches, so the
-     splits of one proof attempt are also capped in total: past the cap the
-     attempt fails and the caller's next replay route runs. *)
-  fun admit_goal (assumptions,conclusion) =
-    (List.app admit assumptions;admit conclusion)
-
-  fun admit_split_substitutions term (assumptions,conclusion) =
-    let
-      fun branch constructor =
-        let
-          val (domains,_) = boolSyntax.strip_fun (Term.type_of constructor)
-          val pattern = Term.list_mk_comb
-            (constructor,List.map Term.genvar domains)
-          val _ = admit pattern
-          val _ = admit (boolSyntax.mk_eq (term,pattern))
-          val substitution = [{redex=term,residue=pattern}]
-        in List.app (admit o Term.subst substitution)
-             (conclusion :: assumptions) end
-    in List.app branch (constructors_of (Term.type_of term)) end
-
-  fun datatype_split_fixpoint_tac ss thms cap splits budget goal =
-    (admit_goal goal;
-     Tactical.THEN
-      (bossLib.FULL_SIMP_TAC ss thms,
-       fn simplified =>
-         (admit_goal simplified;
-          if budget = 0 then Tactical.ALL_TAC simplified
-         else
-           case split_terms_of_goal simplified of
-             [] => Tactical.ALL_TAC simplified
-           | split_term :: _ =>
-               if !splits >= cap then
-                 raise ERR "exhaustiveness_prove"
-                   ("more than " ^ Int.toString cap ^
-                    " datatype case splits")
-               else
-               (splits := !splits + 1;
-                admit_split_substitutions split_term simplified;
-                Tactical.THEN
-                 (profile "datatype(split)"
-                    Tactic.FULL_STRUCT_CASES_TAC
-                    (nchotomy_for_term split_term),
-                  datatype_split_fixpoint_tac ss thms cap splits (budget - 1))
-                 simplified))) goal)
-
-  fun exhaustiveness_with_rewrites rewrites fallback t =
-    let
-      val _ = admit t
-      val thms = rewrites ()
-      val budget = List.length (datatype_split_terms t)
-      val cap = exhaustiveness_split_cap t
-    in
-      if budget = 0 then unsupported t
-      (* Retry simplification, never an entire split search: each branch
-         must retain its original initial-subterm split budget. *)
-      else if fallback then with_exported_rewrites (fn ss =>
-        Tactical.default_prover (t,
-          datatype_split_fixpoint_tac ss thms cap (ref 0) budget))
-      else Tactical.default_prover (t,
-        datatype_split_fixpoint_tac numLib.std_ss thms cap (ref 0) budget)
-    end
-
-  fun exhaustiveness_with_fallback fallback t =
-    exhaustiveness_with_rewrites (fn () => datatype_rewrite_thms t) fallback t
-
-  fun exhaustiveness_prove t = exhaustiveness_with_fallback true t
 
   (* The procedures below refute the negated target.  The assumptions of the
      goal are facts, all of them but the newest ones simplified already. *)
@@ -1244,9 +1123,12 @@ struct
       Tactical.THEN (Tactic.CCONTR_TAC,
         Tactical.THEN (saturate_tac conv 1, search)))
 
+  (* The rewrites are added to [ss] once: a split search simplifies many
+     facts. *)
   fun simplification ss rewrites =
-    simpLib.SIMP_CONV ss
-      (boolTheory.DE_MORGAN_THM :: boolTheory.NOT_IMP :: rewrites)
+    simpLib.SIMP_CONV
+      (simpLib.++ (ss, simpLib.rewrites
+         (boolTheory.DE_MORGAN_THM :: boolTheory.NOT_IMP :: rewrites))) []
 
   (* A term that a case split can replace by constructor terms: a datatype
      term no constructor heads, over the variables in [free]. *)
@@ -1419,6 +1301,108 @@ struct
     (admit t;
      refute_cycle t handle Feedback.HOL_ERR _ => refute_cyclic_equations t)
 
+  fun finite_type seen ty =
+    ty = Type.bool orelse
+    (has_constructors ty andalso
+     not (List.exists (Lib.equal ty) seen) andalso
+     List.all (fn constructor =>
+       List.all (finite_type (ty :: seen))
+         (#1 (boolSyntax.strip_fun (Term.type_of constructor))))
+       (constructors_of ty))
+
+  (* The terms among [facts] that a case split can decide something about:
+     the arguments of case expressions, selectors and testers, the terms
+     compared with a constructor term, and, of a type with finitely many
+     values, the variables compared with each other.  The second result
+     counts the case, selector, tester and constructor terms. *)
+  fun inspection inspectors facts =
+    let
+      val free = free_set facts
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val found = ref []
+      val sites = ref 0
+      fun add tm =
+        if splittable free tm andalso
+           not (List.exists (Term.aconv tm) (!found))
+        then found := tm :: !found else ()
+      fun site () = sites := !sites + 1
+      fun compared (tm,other) =
+        if (constructor_headed other andalso
+            not (HolKernel.free_in tm other)) orelse
+           (Term.is_var tm andalso Term.is_var other andalso
+            finite_type [] (Term.type_of tm))
+        then add tm else ()
+      fun note tm =
+        case Lib.total TypeBase.dest_case tm of
+          SOME (_,scrutinee,_) => (site (); add scrutinee)
+        | NONE =>
+            if boolSyntax.is_eq tm then
+              let val (l,r) = boolSyntax.dest_eq tm
+              in compared (l,r); compared (r,l) end
+            else if constructor_headed tm then site ()
+            else if Term.is_comb tm andalso
+                List.exists (Term.same_const (Term.rator tm)) inspectors
+            then (site (); add (Term.rand tm))
+            else ()
+      fun walk tm =
+        if not (SmtPointerTable.mark seen tm) then ()
+        else
+          (note tm;
+           if Term.is_comb tm then
+             (walk (Term.rator tm); walk (Term.rand tm))
+           else if Term.is_abs tm then walk (Term.body tm)
+           else ())
+      val _ = List.app walk facts
+    in (List.rev (!found), !sites) end
+
+  (* Fewest constructors first, so that the branches stay few. *)
+  fun first_split terms =
+    let
+      fun measure tm =
+        (List.length (constructors_of (Term.type_of tm)), Term.term_size tm)
+      val compare = Lib.pair_compare (Int.compare, Int.compare)
+      fun better (tm, best as (least, _)) =
+        let val here = measure tm
+        in if compare (here, least) = LESS then (here, tm) else best end
+    in
+      case terms of
+        [] => NONE
+      | first :: rest =>
+          SOME (#2 (List.foldl better (measure first, first) rest))
+    end
+
+  (* Exhaustiveness: case split until every branch of the negated target is
+     contradictory.  Each split removes its term from the branch and only the
+     facts about that term are simplified again; the number of splits of a
+     branch is bounded by the inspected and constructor terms of the target,
+     which makes the search finite, and the first branch that stays open ends
+     it. *)
+  fun exhaustiveness_with_rewrites rewrites fallback t =
+    let
+      val _ = admit t
+      val (thms, inspectors) = inspection_rewrites rewrites t
+      val (candidates, sites) = inspection inspectors [t]
+      val _ = not (List.null candidates) orelse unsupported t
+      fun search ss =
+        let val conv = simplification ss thms
+        in
+          refute conv (split_search conv
+            (first_split o #1 o inspection inspectors)
+            (Tactical.THEN
+              (bossLib.FULL_SIMP_TAC ss thms, Tactical.NO_TAC))
+            (List.length candidates + sites)) t
+        end
+    in
+      (* [fallback] adds the exported rewrites to the one search. *)
+      if fallback then with_exported_rewrites search
+      else search numLib.std_ss
+    end
+
+  fun exhaustiveness_with_fallback fallback t =
+    exhaustiveness_with_rewrites (fn () => datatype_rewrite_thms t) fallback t
+
+  fun exhaustiveness_prove t = exhaustiveness_with_fallback true t
+
   datatype metis_mode = NoMetis | BoundedMetis | SharedMetis
 
   fun metis_datatype_prove mode t =
@@ -1482,7 +1466,7 @@ struct
      [x = SOME (THE x) \/ ~IS_SOME x] or record eta for a large conditional
      [x], holds for every value of [x]: split each outermost such scrutinee
      as a fresh variable, then instantiate back.  Smallest-first splitting
-     of [x]'s inner scrutinees exhausts the split cap. *)
+     of [x]'s inner scrutinees multiplies the branches. *)
   fun generalized_exhaustiveness fallback t =
     let
       val goal_vars = Term.free_vars t
@@ -1575,7 +1559,6 @@ struct
      exhaustiveness=protect exhaustiveness_prove,
      acyclicity=protect acyclicity_prove,
      consequence=protect datatype_consequence_prove,
-     split_terms=protect datatype_split_terms,
      rewrites=protect datatype_rewrite_thms,
      fragment=protect datatype_fragment_admits,
      metis=protect (metis_datatype_prove SharedMetis),
