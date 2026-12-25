@@ -7760,10 +7760,22 @@ val _ =
       ("once_first_def", ``once_first x = once_bad x``)
     val path = Definition.new_definition
       ("once_path_def", ``once_path (x : num) = !y z. once_step y z``)
+    val fork = Definition.new_definition
+      ("once_fork_def", ``once_fork x = (once_side x \/ once_good x)``)
+    val either = Definition.new_definition
+      ("once_either_def", ``once_either x = (once_side x \/ once_good x)``)
+    val rank = Definition.new_definition
+      ("once_rank_def", ``once_rank (n : num) x = once_side x``)
+    val zero = Definition.new_definition
+      ("once_zero_def", ``once_zero x = (x = 0n)``)
+    val pair = Definition.new_definition
+      ("once_pair_def", ``once_pair x = (once_side x /\ once_good x)``)
     fun fact term =
       prove (term,
              Tactical.THEN
-               (Rewrite.REWRITE_TAC [still, bad, idle, alike, first, path],
+               (Rewrite.REWRITE_TAC
+                  [still, bad, idle, alike, first, path, fork, either,
+                   zero, pair, rank],
                 metisLib.METIS_TAC []))
     (* The rules of [iff] declarations beside those of the context. *)
     fun iff terms =
@@ -7856,6 +7868,86 @@ val _ =
         ``!x. once_still x ==> !y. ~once_step x y``,
         [``once_still 1``, ``once_still 2``, ``once_still 3``,
          ``once_still 4``, ``once_still 5``])];
+    (* A formula opened for nothing that splits the branch, or rewrites
+       it, must still be undone. *)
+    List.app
+      (fn (name, openings) =>
+         test
+           ("BLAST_DEPTH_TAC reaches a proof past formulas that split " ^ name,
+            fn () =>
+              List.all
+                (fn (count, depth) =>
+                   ends
+                     (blast_solves
+                        (tableauLib.BLAST_DEPTH_TAC depth
+                           (openings @
+                            map (clasetLib.Dest o fact)
+                              [``!x. once_first x ==> once_bad x``,
+                               ``!x. once_bad x ==>
+                                     ~once_good (once_tag x)``])))
+                     (``once_first 0`` ::
+                      List.tabulate
+                        (count, fn n =>
+                           Term.mk_comb
+                             (``once_fork``, numSyntax.term_of_int (n + 1))),
+                      ``~once_good (once_tag 0)``))
+                [(5, 4), (10, 4), (18, 2), (18, 3), (18, 4)]))
+      [("at once",
+        [clasetLib.Dest
+           (fact ``!x. once_fork x ==> once_side x \/ once_good x``)]),
+       ("below an existential",
+        [clasetLib.Dest
+           (fact ``!x. once_fork x ==> ?y. once_side y \/ once_good y``)]),
+       ("by another safe rule",
+        [clasetLib.Dest (fact ``!x. once_fork x ==> once_either x``),
+         clasetLib.SDest
+           (fact ``!x. once_either x ==> once_side x \/ once_good x``)])];
+    (* Each step gives three formulas for one, which must not all be opened
+       before the chain that is needed. *)
+    List.app
+      (fn steps =>
+         test
+           ("BLAST_DEPTH_TAC follows a chain of " ^ Int.toString steps ^
+            " beside formulas that multiply",
+            fn () =>
+              let
+                fun ranked n =
+                  Term.mk_comb (``once_rank``, numSyntax.term_of_int n)
+                fun link n =
+                  boolSyntax.mk_forall
+                    (``x : num``,
+                     boolSyntax.mk_imp
+                       (Term.mk_comb (ranked n, ``x : num``),
+                        Term.mk_comb (ranked (n + 1), ``x : num``)))
+              in
+                ends
+                  (blast_solves
+                     (tableauLib.BLAST_DEPTH_TAC 8
+                        (map (clasetLib.Dest o fact)
+                           (``!x. once_path x ==>
+                                  once_path (x + 1) /\ once_path (x + 2) /\
+                                  once_path (x + 3)`` ::
+                            List.tabulate (steps, link)))))
+                  ([Term.mk_comb (ranked 0, ``0n``), ``once_path 0``],
+                   Term.mk_comb (ranked steps, ``0n``))
+              end))
+      [5, 7];
+    test
+      ("BLAST_TAC undoes an equation that takes a variable from a rule",
+       fn () =>
+         List.all
+           (fn assumptions =>
+              ends
+                (blast_solves
+                   (tableauLib.BLAST_TAC
+                      [clasetLib.Dest (fact ``!x. once_zero x ==> (x = 0)``),
+                       clasetLib.Dest
+                         (Drule.UNDISCH
+                            (fact ``once_side v ==>
+                                    once_good v ==> once_pair v``))]))
+                (assumptions, ``once_pair v``))
+           [[``once_side v``, ``once_good v``, ``once_zero v``],
+            [``once_zero v``, ``once_good v``, ``once_side v``]]);
     List.app
       (fn (steps, goal) =>
          test
