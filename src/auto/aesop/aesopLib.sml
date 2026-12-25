@@ -59,8 +59,7 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
    or without.  Where they might have helped the one without, it sets
    [missed]: it withheld one, or its simplifier may have taken turns with
    the negation introduction until the depth limit.  So it does where a
-   simplification used up its allowance, for which only the other search has
-   a reserve. *)
+   simplification used up its allowance: in the other search it has more. *)
 fun close_raw function_name config {negations, missed} claset simpset
       simp_controls goal ctxt =
   let

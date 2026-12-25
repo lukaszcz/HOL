@@ -146,9 +146,10 @@ sig
   val safe_asm_full_simp : simpLib.simpset -> thm list -> tactic
 
   (* The safe form for the goals of one search, prepared once.  Each goal is
-     sure of a small work allowance, and with [reserve] they share the
-     budget that each application of the other forms has; [spent] is called
-     where a goal fails by using up its work.  The [cascade] form is for a
+     sure of a small work allowance, and with [reserve] it has the budget of
+     an application of the other forms, until several goals have used theirs
+     up to no effect; [spent] is called where a goal fails by using up its
+     work.  The [cascade] form is for a
      search that introduces negations and implications itself: it neither
      moves an assumption into the conclusion nor assumes an antecedent. *)
   val search_simp :

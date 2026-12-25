@@ -23,8 +23,8 @@ default limits are 200 rule applications and depth 30
 rule also applies, in its swapped form, to a negated assumption, but only
 in a second search with the same limits, made where the first finds no
 proof and the second can differ from it. The simplification of a goal has
-a small work limit, and the goals of the second search also share a large
-one.
+a small work limit in the first search and a large one in the second, until
+several goals of the second have reached it to no effect.
 
 Rule markers in `thms`, including the Aesop-only `Norm`, `Forward` and
 `SForward`, change the claset for this call; `Simp th` and `Iff th` add a

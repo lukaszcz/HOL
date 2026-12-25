@@ -5459,42 +5459,39 @@ fun long_simp_assumption size =
      funpow size (curry mk_comb ``long_simp_f``) ``a:num``)
 val long_simp_ss =
   simpLib.++ (boolSimps.bool_ss, simpLib.rewrites [long_simp_rule])
+val long_simp_R_def =
+  new_definition ("long_simp_R_def", ``long_simp_R (x:num) = T``)
+val long_simp_step =
+  Tactical.prove
+    (``!x. long_simp_R (SUC x) ==> long_simp_R x``,
+     Rewrite.REWRITE_TAC [long_simp_R_def])
 val _ =
   check
     ("AESOP does not spend a whole budget on each goal of a search",
      fn () =>
        let
-         fun chained index =
-           mk_var ("chained" ^ Int.toString index, bool)
-         fun cost length =
+         fun after steps =
+           mk_comb
+             (``long_simp_R``, funpow steps (curry mk_comb ``SUC``) ``a:num``)
+         val claset =
+           clasetLib.add_rule
+             {kind = clasetRules.Intro, safe = false, prio = NONE}
+             ("long_simp_step", long_simp_step) clasetLib.empty_cs
+         val goal = ([long_simp_assumption 18, after 14], after 0)
+         fun cost tactic =
            let
-             val rules =
-               List.tabulate (length, fn index =>
-                 boolSyntax.mk_imp (chained (index + 1), chained index))
-             val claset =
-               List.foldl
-                 (fn ((name, rule), current) =>
-                    clasetLib.add_rule
-                      {kind = clasetRules.Intro, safe = false, prio = NONE}
-                      (name, ASSUME rule) current)
-                 clasetLib.empty_cs
-                 (Lib.mapi (fn index => fn rule =>
-                              ("rule" ^ Int.toString index, rule)) rules)
-             fun run () =
-               closes_goal
-                 (aesopLib.CS_AESOP_TAC aesopLib.default_config claset
-                    long_simp_ss)
-                 (long_simp_assumption 18 :: rules, chained 0)
-             val _ = run ()
              val meter = Count.mk_meter ()
-             val _ = run () handle e => (Count.counting_thms false; raise e)
-             val {prims, ...} = Count.read meter
-             val _ = Count.counting_thms false
+             val _ =
+               Portable.finally (fn () => Count.counting_thms false)
+                 (ignore o residual tactic) goal
            in
-             prims
+             #prims (Count.read meter)
            end
+         val search =
+           aesopLib.CS_AESOP_TAC aesopLib.default_config claset long_simp_ss
        in
-         cost 14 < 5 * cost 1
+         closes_goal search goal andalso
+         cost search < 10 * cost (clasimpLib.asm_full_simp long_simp_ss [])
        end)
 val _ =
   check
@@ -5508,6 +5505,27 @@ val _ =
          ([``long_simp_Q (a:num) = T``],
           boolSyntax.mk_disj
             (``long_simp_Q (a:num) : bool``, long_simp_assumption 15)))
+(* The conjunction uses a budget up, and each of its halves needs about
+   half of one. *)
+val long_simp_S_def =
+  new_definition
+    ("long_simp_S_def", ``long_simp_S (x:num) = long_simp_Q (x:num)``)
+val _ =
+  check
+    ("AESOP proves the parts of a goal that takes too long as a whole",
+     fn () =>
+       let
+         fun half name =
+           boolSyntax.mk_disj
+             (mk_comb (``long_simp_S``, name),
+              subst [``a:num`` |-> name] (long_simp_assumption 14))
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC (map clasetLib.Simp
+              [long_simp_rule, long_simp_S_def]))
+           ([``long_simp_Q (a:num)``, ``long_simp_Q (b:num)``],
+            boolSyntax.mk_conj (half ``a:num``, half ``b:num``))
+       end)
 
 (* The goals of a search share what its simplifications found out, but one
    goal's result is not another's under other assumptions. *)

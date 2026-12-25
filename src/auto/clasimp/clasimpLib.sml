@@ -5952,9 +5952,12 @@ fun remembered_simplification simplify =
    its goals, and each of them would spend a whole normalization budget and
    be left as it was.  So a goal has a small allowance, which is more than
    nearly every simplification that ends takes; [spent] hears of a goal that
-   uses it up.  With [reserve] the search has a whole budget besides, which
-   its goals use up in turn. *)
+   uses it up.  With [reserve] each goal has a whole budget, since the parts
+   of a goal that is too long as a whole need not be.  Only when
+   [spent_budgets] of them have been used up, and none was of use in
+   between, do the goals to come have to do with the allowance. *)
 val goal_allowance = 30000
+val spent_budgets = 12
 
 fun search_simp {cascade, reserve, spent} ss arguments =
   let
@@ -5963,18 +5966,19 @@ fun search_simp {cascade, reserve, spent} ss arguments =
     fun same (ctxt, theorems) (ctxt', theorems') =
       Portable.pointer_eq (ctxt, ctxt') andalso
       same_theorems theorems theorems'
+    val whole_budgets = ref (if reserve then spent_budgets else 0)
     fun prepare () =
       let
         val budget =
-          if reserve then normalization_budget ()
-          else searchBudget.create
-                 {candidates = NONE, applications = NONE,
-                  normalization = SOME 0}
-        val limit = ref (if reserve then normalization_limit else 0)
+          searchBudget.create
+            {candidates = NONE, applications = NONE, normalization = SOME 0}
+        val limit = ref 0
         fun renew () =
           let
             val {normalization = used, ...} = searchBudget.usage budget
-            val least = used + goal_allowance
+            val least =
+              used + (if !whole_budgets > 0 then normalization_limit
+                      else goal_allowance)
           in
             if least <= !limit then ()
             else
@@ -5995,34 +5999,41 @@ fun search_simp {cascade, reserve, spent} ss arguments =
       let
         val {budget, renew, state} =
           if cutting_growth () then cut else growing
+        fun used () = #normalization (searchBudget.usage budget)
         val _ = renew ()
+        val before_goal = used ()
         val refused = searchBudget.refused_since budget
         fun simplify resolved current ctxt =
           simp_with_state bound (state (ctxt, resolved)) current ctxt
-        val (result, failure) =
+        val outcome =
           keeping_answers_unless (isSome o refused)
             (fn () =>
-               (SOME (resolved_simp simplify arguments goal ctxt), NONE)
-               handle error as HOL_ERR _ => (NONE, SOME error))
-      in
+               Simplified (resolved_simp simplify arguments goal ctxt)
+               handle error as HOL_ERR _ => Unchanged error)
         (* A simplification can end, having taken for unprovable a condition
            that the budget cut off. *)
-        case (result, refused (), failure) of
-            (SOME (answer as ([], _)), _, _) => answer
-          | (_, SOME limit, _) => raise limit
-          | (_, _, SOME error) => raise error
-          | (SOME answer, _, _) => answer
-          | _ => raise ERR "search_simp" "missing result"
+        val cut_off =
+          case outcome of
+              Simplified ([], _) => NONE
+            | _ => refused ()
+        val _ =
+          if reserve andalso not (isSome cut_off) andalso
+             used () - before_goal > goal_allowance
+          then whole_budgets := spent_budgets
+          else ()
+      in
+        case (cut_off, outcome) of
+            (SOME limit, _) => raise limit
+          | (NONE, Simplified answer) => answer
+          | (NONE, Unchanged error) => raise error
       end
-    val simplify =
-      remembered_simplification (fn goal => fn ctxt =>
-        cutting_growth_when_spent (fn () => attempt goal ctxt))
   in
-    fn goal => fn ctxt =>
-      simplify goal ctxt
+    remembered_simplification (fn goal => fn ctxt =>
+      cutting_growth_when_spent (fn () => attempt goal ctxt)
       handle searchBudget.LimitReached _ =>
-        (spent ();
-         raise ERR "search_simp" "work budget spent without a proof")
+        (whole_budgets := !whole_budgets - 1;
+         spent ();
+         raise ERR "search_simp" "work budget spent without a proof"))
   end
 
 (* [commuted] is the alternative a goal's commuting instances give: see
