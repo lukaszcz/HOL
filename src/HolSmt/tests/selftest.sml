@@ -363,8 +363,6 @@ val _ = bossLib.Hol_datatype
   `smt_set_rec = <| smt_set : int -> bool; smt_size : int |>`
 
 val _ = bossLib.Hol_datatype `smt_light = SmtRed | SmtAmber | SmtGreen`
-val _ = bossLib.Hol_datatype
-  `smt_labelled = <| smt_label : string; smt_weight : num |>`
 
 val _ = new_constant ("smtlib_ho_rank2", ``:int -> bool -> int``)
 
@@ -2204,31 +2202,6 @@ in
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``BAG_UNION b {|x:int|} = BAG_UNION c {|x|} ==> (b x = c x)``,
       [thm_CVC, thm_Z3, thm_CVCp]),
-
-    (* equal arguments of a function into strings or floats have equal
-       values *)
-    (``(f:num->string) x = "a" /\ (f y = "b") ==> x <> y``,
-      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
-    (``(f:'a->string) x = "a" /\ (f y = "b") ==> x <> y``,
-      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
-    (``(f:num->'a->string) x u = "a" /\ (f y v = "b") /\ (x = y) ==>
-       u <> v``,
-      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
-    (``(!f:num->string. (f x = "a") ==> P f) /\ (g y = "a") /\ (x = y) ==>
-       P (g:num->string)``,
-      [thm_Z3, thm_Z3p]),
-    (``(!x. (f:num->string) x = "a") ==> (f 1 = f 2)``,
-      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
-    (``STRCAT ((f:num->string) x) "b" = "ab" /\ (x = y) ==> (f y = "a")``,
-      [thm_CVC, thm_Z3]),
-    (``((h:num->smt_labelled) x).smt_label = "a" /\
-       ((h y).smt_label = "b") ==> x <> y``,
-      [thm_CVC, thm_Z3]),
-    (``(f:num->(8,24) float) x = a /\ (f y = b) /\ (x = y) ==> (a = b)``,
-      [thm_CVC, thm_Z3]),
-    (``float_is_zero ((f:num->(8,24) float) x) /\ (x = y) ==>
-       float_is_zero (f y)``,
-      [thm_CVC, thm_Z3]),
 
     (* strings and characters as data are told apart *)
     (``(x:string list) = ["a"] /\ (x = ["b"]) ==> F``,

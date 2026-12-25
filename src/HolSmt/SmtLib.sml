@@ -2814,9 +2814,7 @@ local
         "smtfp_mul_encoded_exponent", "smtfp_mul_shift_right",
         "smtfp_mul_divisor", "smtfp_mul_quotient",
         "smtfp_mul_remainder", "smtfp_mul_encode",
-        "smtfp_mul_circuit",
-        (* the carrier injection of a float that is no atom *)
-        "smtfp_intro"])
+        "smtfp_mul_circuit"])
 
   fun reject_unsupported_smtfloat_constant rator =
     if not (Term.is_const rator) then ()
@@ -3334,9 +3332,9 @@ local
           translate = true,
           notes =
             "HOL strings are rewritten through the proved str_inj transfer " ^
-            "kit; literals retain their content, closed injected " ^
-            "variables and constants are generalized to SMT-LIB String, " ^
-            "and other injected terms apply str_inj as an uninterpreted " ^
+            "kit; literals retain their content, other closed injected " ^
+            "occurrences are generalized to SMT-LIB String, and " ^
+            "bound-dependent ones apply str_inj as an uninterpreted " ^
             "function into String.  " ^
             "The HOL :string type itself is not the SMT String sort: a " ^
             "residual occurrence is emitted as an uninterpreted sort.  " ^
@@ -5617,12 +5615,6 @@ local
     fun mentions_bound_variable t =
       List.exists (fn v => Option.isSome (Redblackmap.peek (bounds, v)))
         (Term.free_vars t)
-    (* An image of a variable or a constant may be replaced by a fresh
-       constant of the solver.  Any other argument, such as an application,
-       is kept: equal arguments have equal images. *)
-    fun is_atomic_image argument =
-      Term.is_var argument orelse Term.is_const argument orelse
-      stringSyntax.is_string_literal argument
     fun translate_injected_string acc image =
       case Redblackmap.peek (tmdict, (image, 0)) of
         SOME declaration => (acc, ([], symbol declaration))
@@ -5646,19 +5638,28 @@ local
             raise ERR "translate_injected_float"
               "injected float binder was not transferred"
         | NONE =>
-          (case Redblackmap.peek (tmdict, (image, 0)) of
-             SOME declaration => (acc, ([], symbol declaration))
-           | NONE =>
-             let
-               val name =
-                 tm_prefix ^ Int.toString (Redblackmap.numItems tmdict)
-               val tmdict = Redblackmap.insert (tmdict, (image, 0),
-                 (name,([],sort)))
-               val declaration =
-                 output_term_declaration regime name [] sort
-             in
-               ((tydict, tmdict), ([declaration], atom sort name))
-             end)
+          let
+            val _ =
+              if mentions_bound_variable float then
+                raise ERR "translate_injected_float"
+                  "non-atomic injected term depends on a bound variable"
+              else
+                ()
+          in
+            case Redblackmap.peek (tmdict, (image, 0)) of
+              SOME declaration => (acc, ([], symbol declaration))
+            | NONE =>
+              let
+                val name =
+                  tm_prefix ^ Int.toString (Redblackmap.numItems tmdict)
+                val tmdict = Redblackmap.insert (tmdict, (image, 0),
+                  (name,([],sort)))
+                val declaration =
+                  output_term_declaration regime name [] sort
+              in
+                ((tydict, tmdict), ([declaration], atom sort name))
+              end
+          end
       end
     fun translate_injected_string_operation acc =
       let
@@ -6013,32 +6014,27 @@ local
                in atom sort name end))
     handle Redblackmap.NotFound =>
 
-    (* The str_inj image of a variable or a constant is generalized to an
-       SMT String value.  Proving the strengthened SMT formula over every
-       Unicode string and then using the tactic validation at this image is
-       the sound direction.  Any other image is left to the application
-       case below, which emits str_inj as an uninterpreted function from
-       the argument's sort to String. *)
+    (* Each closed str_inj image is generalized to an SMT String value.
+       Proving the strengthened SMT formula over every Unicode string and
+       then using the tactic validation at this image is the sound
+       direction.  An image whose argument mentions a bound variable is
+       left to the application case below, which emits str_inj as an
+       uninterpreted function from the argument's sort to String. *)
     (if is_injected_string tm then
-       let
-         val image = normalize_image tm
-         val argument = dest_injected_string image
-       in
-         if is_atomic_image argument andalso
-            not (mentions_bound_variable argument)
+       let val image = normalize_image tm in
+         if not (mentions_bound_variable (dest_injected_string image))
          then translate_injected_string acc image
               handle DispatchFailure e => raise NestedTranslation e
-         else raise ERR "translate_term" "not an atomic injected string"
+         else raise ERR "translate_term" "not a closed injected string"
        end
      else raise ERR "translate_term" "not an injected string")
     handle DispatchFailure _ =>
 
-    (* The smtfp_intro image of a variable or a constant is generalized to
-       an SMT FloatingPoint value.  The carrier theorem proves surjectivity,
-       while the preprocessing homomorphisms ensure that only intro-invariant
-       native operations reach this branch. *)
-    (if is_injected_float tm andalso
-        is_atomic_image (dest_injected_float (normalize_image tm)) then
+    (* Each smtfp_intro image is generalized to an SMT FloatingPoint value.
+       The carrier theorem proves surjectivity, while the preprocessing
+       homomorphisms ensure that only intro-invariant native operations reach
+       this branch. *)
+    (if is_injected_float tm then
        translate_injected_float acc
        handle DispatchFailure e => raise NestedTranslation e
      else
