@@ -1788,6 +1788,79 @@ val _ =
            ``witnessed_f B = witnessed_g b``),
           ([], ``b IN (B : num set) ==> a IN B ==>
                  witnessed_f B = witnessed_g b``)])
+
+(* Such a rewrite that another rule undoes is not made: the simplifier
+   turns [MAP f []] back to [[]], and a cited rule [g x] to [f s].  The
+   rest of the goal is simplified all the same. *)
+val _ =
+  check
+    ("CLARSIMP leaves out a rewrite the simplifier undoes",
+     fn () =>
+       leaves [([``(Q : num -> bool) 2``, ``(P : num -> bool) 1``],
+                ``r : bool``)]
+         (clasimpLib.CLARSIMP_TAC
+            [Tactical.prove
+               (``!f : num -> num. ONE_ONE f ==> [] = MAP f []``,
+                Rewrite.REWRITE_TAC [listTheory.MAP])])
+         ([``(P : num -> bool) 1 /\ (Q : num -> bool) 2``], ``r : bool``))
+val _ =
+  let
+    val witnessed_s_def =
+      new_definition ("witnessed_s_def", ``witnessed_s = {0n}``)
+    val back =
+      Tactical.prove
+        (``!x. witnessed_g x = witnessed_f witnessed_s``,
+         Rewrite.REWRITE_TAC [witnessed_f_def, witnessed_g_def])
+  in
+    check
+      ("CLARSIMP leaves out a rewrite a cited rule undoes",
+       fn () =>
+         leaves
+           [([``(P : num -> bool) (witnessed_f witnessed_s)``,
+              ``y IN witnessed_s``], ``r : bool``)]
+           (clasimpLib.CLARSIMP_TAC [witnessed_rule, back])
+           ([``(P : num -> bool) (witnessed_g y)``,
+             ``y IN witnessed_s``], ``r : bool``))
+  end
+
+(* A rewrite left out does not keep another rule for the same term from
+   being used, in either order. *)
+val _ =
+  let
+    val undone =
+      Tactical.prove
+        (``!A x. x IN A ==>
+                 witnessed_f A = witnessed_g x + witnessed_f A``,
+         Rewrite.REWRITE_TAC
+           [witnessed_f_def, witnessed_g_def, arithmeticTheory.ADD_CLAUSES])
+    val goal =
+      ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``],
+       ``(P : num -> bool) (witnessed_f B)``)
+  in
+    check
+      ("a rule for a term is used where another one's rewrite is left out",
+       fn () =>
+         List.all
+           (fn rules => valid_closes (clasimpLib.CLARSIMP_TAC rules) goal)
+           [[undone, witnessed_rule], [witnessed_rule, undone]])
+  end
+
+(* The left-hand side in the right-hand side does no harm where
+   simplification removes it. *)
+val _ =
+  check
+    ("a witnessed rewrite is made where its left-hand side does not stay",
+     fn () =>
+       valid_closes
+         (clasimpLib.CLARSIMP_TAC
+            [Tactical.prove
+               (``!A x. x IN A ==>
+                        witnessed_f A =
+                        if x IN A then witnessed_g x else witnessed_f A``,
+                Rewrite.REWRITE_TAC
+                  [witnessed_f_def, witnessed_g_def, boolTheory.COND_ID])])
+         ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``],
+          ``(P : num -> bool) (witnessed_f B)``))
 end
 
 (* Naming three variables from ten members, under a further condition

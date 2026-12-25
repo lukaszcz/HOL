@@ -949,14 +949,23 @@ in
       | NONE => true
 end
 
-fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
-    : Traverse.subgoaler =
+(* A table of answers for each of the 8 contexts most recently asked
+   about. *)
+fun answers_in_context () =
   let
     val tables =
       memoUtil.answer_tables 8
         (fn (predicates, statements) => fn (predicates', statements') =>
            Lib.list_eq Term.aconv predicates predicates' andalso
            memoUtil.same_statements statements statements')
+  in
+    fn theorems => tables (goal_predicates (), theorems)
+  end
+
+fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
+    : Traverse.subgoaler =
+  let
+    val tables = answers_in_context ()
     fun question term =
       case Lib.total boolSyntax.dest_eq term of
           SOME (left, right) =>
@@ -995,7 +1004,7 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
     fn (prover as {stack, context_thms, ...} : Traverse.simp_prover_ctxt) =>
       fn term =>
         let
-          val table = tables (goal_predicates (), context_thms)
+          val table = tables context_thms
           val asked = question term
           val conditions = above asked stack
           fun recorded () =
@@ -3791,6 +3800,48 @@ fun witnessed_rewrite (rule : witnessed_rule) simplify stack context term =
 
 val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
 
+(* A rewrite that another rule undoes would be made again without end:
+   with [!f. ONE_ONE f ==> [] = MAP f []] and [ONE_ONE f] in the context,
+   [[]] becomes [MAP f []], which the simplifier turns back.  So the
+   right-hand side is simplified at once, and the rewrite is made, with
+   that result, only where the left-hand side is not in it.
+     Meanwhile the left-hand side is on the stack of pending conditions,
+   as a function so that it is not taken for one, and is not rewritten
+   again: that would only try all its rules once more.  What was not made
+   is not tried again under the same conditions and context. *)
+fun settled_rewrites () =
+  let
+    val answers = answers_in_context ()
+    fun pending term = combinSyntax.mk_K_1 (term, oneSyntax.one_ty)
+    fun undone () = raise ERR "settled_rewrite" "the rewrite is undone"
+  in
+    {is_pending = fn stack => fn term =>
+       not (null stack) andalso
+       Lib.op_mem Term.aconv (pending term) stack,
+     settle = fn simplify => fn stack => fn context => fn theorem =>
+       let
+         val equation = Thm.concl theorem
+         val (left, right) = boolSyntax.dest_eq equation
+         val table = answers context
+         fun not_made () =
+           Option.getOpt (Termtab.lookup (!table) equation, [])
+         val _ =
+           if Lib.op_mem (Lib.list_eq Term.aconv) stack (not_made ()) then
+             undone ()
+           else ()
+         val settled =
+           Thm.TRANS theorem (simplify (pending left :: stack) right)
+           handle HOL_ERR _ => theorem
+                | Conv.UNCHANGED => theorem
+       in
+         if Term.free_in left (boolSyntax.rhs (Thm.concl settled)) then
+           (table :=
+              Termtab.update (equation, stack :: not_made ()) (!table);
+            undone ())
+         else settled
+       end}
+  end
+
 (* The context is split into conjuncts only where a rule applies. *)
 fun witnessed_reducer (rules : witnessed_rule list) =
   let
@@ -3799,6 +3850,7 @@ fun witnessed_reducer (rules : witnessed_rule list) =
         (fn (rule, net) =>
            Ho_Net.enter ([], #left rule, rule) net)
         Ho_Net.empty rules
+    val {is_pending, settle} = settled_rewrites ()
   in
     Traverse.REDUCER
       {name = SOME "witnessed rewrites",
@@ -3811,10 +3863,11 @@ fun witnessed_reducer (rules : witnessed_rule list) =
              [] => raise no_witnessed_rule
            | candidates =>
              let
-               val theorems =
+               val given =
                  case context of
-                     witnessed_context theorems => context_conjuncts theorems
+                     witnessed_context theorems => theorems
                    | _ => []
+               val theorems = context_conjuncts given
                fun attempt [] = raise no_witnessed_rule
                  | attempt ((rule : witnessed_rule) :: rest) =
                      let
@@ -3822,11 +3875,15 @@ fun witnessed_reducer (rules : witnessed_rule list) =
                          witnessed_rewrite rule conv stack theorems term
                      in
                        if #fact rule then Drule.EQT_INTRO theorem
-                       else theorem
+                       else settle conv stack given theorem
                      end
                      handle HOL_ERR _ => attempt rest
              in
-               attempt candidates
+               attempt
+                 (if is_pending stack term then
+                    List.filter (fn rule : witnessed_rule => #fact rule)
+                      candidates
+                  else candidates)
              end}
   end
 
