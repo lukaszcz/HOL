@@ -1073,7 +1073,10 @@ fun accepts variables (goals, validation) =
    validation may discharge them.  These are the variables not in
    [recorded], the goal the wrapper was given, but for those that the
    hypotheses of the invocation's theorems fix: [clasetGoal.unrender]
-   keeps them too, and a child's theorem may hold only for them. *)
+   keeps them too, and a child's theorem may hold only for them.  The
+   children are handed out in normal form, where the schema assumes them
+   as the wrapper spelt them, [?x. P x] for [$? P], so a child's theorem
+   may have to be restated before it is of use. *)
 fun grounded_fixed_action ctxt (recorded_asl, recorded_w)
       (goals, validation) store =
   let
@@ -1093,6 +1096,10 @@ fun grounded_fixed_action ctxt (recorded_asl, recorded_w)
         (map (fn child => assume_package (introduced child) child) goals)
     val grounded_schema =
       clasetMeta.instantiate_thm store validation_schema
+    val assumptions = hypset grounded_schema
+    fun assumed child =
+      concl (clasetMeta.instantiate_thm store
+               (ASSUME (package_term (introduced child) child)))
     val grounded_goals = map ground_goal goals
 
     fun ground_validation theorems =
@@ -1101,13 +1108,16 @@ fun grounded_fixed_action ctxt (recorded_asl, recorded_w)
           GENL (map (clasetMeta.norm store) (introduced child))
             (List.foldr (fn (asm, result) => DISCH asm result)
                theorem child_asl)
+        fun discharge (child, theorem, result) =
+          Drule.PROVE_HYP
+            (if HOLset.member (assumptions, concl theorem) then theorem
+             else clasetNorm.align_conclusion (assumed child) theorem)
+            result
         val packaged =
           ListPair.map package_theorem
             (ListPair.zip (goals, grounded_goals), theorems)
       in
-        List.foldl
-          (fn (theorem, result) => Drule.PROVE_HYP theorem result)
-          grounded_schema packaged
+        ListPair.foldl discharge grounded_schema (goals, packaged)
       end
   in
     (grounded_goals, ground_validation)

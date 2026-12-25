@@ -5607,3 +5607,22 @@ val _ =
               claset simpLib.empty_ss)
            (chained 3 :: ``~neg_asm_R`` :: map concl rules, chained 0)
        end)
+
+(* The search reduces the goal it is given, so the simplifier's step is
+   replayed on another goal than the one it was recorded on, and what it
+   leaves holds a quantifier that contracts. *)
+val redex_set_def = new_definition ("redex_set_def", ``redex_set = {3 : num}``)
+val redex_p_def = new_definition ("redex_p_def", ``redex_p (n : num) = T``)
+val redex_rule =
+  Tactical.prove
+    (``!n. n IN redex_set ==> redex_p n``, Rewrite.REWRITE_TAC [redex_p_def])
+val _ =
+  check
+    ("AESOP_TAC replays a member taken from a set in a goal with a redex",
+     fn () =>
+       closes_goal
+         (aesopLib.AESOP_TAC
+            [clasetLib.Simp (Conv.GSYM pred_setTheory.MEMBER_NOT_EMPTY),
+             clasetLib.Intro redex_rule])
+         ([``redex_set <> {}``, ``redex_q (FST (m : num, n : num)) : bool``],
+          ``?n. redex_p n``))

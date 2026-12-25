@@ -10283,7 +10283,22 @@ val _ =
     each " takes a member of a set beside a hypothesis about an x"
       [clasetLib.Simp (Conv.GSYM MEMBER_NOT_EMPTY),
        clasetLib.Intro (ASSUME ``!y : num. y IN gf_set ==> gf_m y (x : num)``)]
-      ([``gf_set <> {} : num -> bool``], ``?y z : num. gf_m (y : num) z``)
+      ([``gf_set <> {} : num -> bool``], ``?y z : num. gf_m (y : num) z``);
+    (* Replay may meet the simplifier's step on a goal in another spelling:
+       the step that closes a conjunct leaves [$? P] for [?z. P z], and a
+       goal posed with a redex was searched reduced. *)
+    each " replays a member taken from a set once a conjunct is closed"
+      [clasetLib.Simp (Conv.GSYM MEMBER_NOT_EMPTY),
+       clasetLib.Intro
+         (ASSUME ``!y z : num. y IN gf_set ==> gf_m (y : num) z``)]
+      ([``gf_set <> {} : num -> bool``, ``gf_r (gf_n : num) : bool``],
+       ``gf_r (gf_n : num) /\ ?y z : num. gf_m (y : num) z``);
+    each " replays a member taken from a set in a goal with a redex"
+      [clasetLib.Simp (Conv.GSYM MEMBER_NOT_EMPTY),
+       clasetLib.Intro (ASSUME ``!y : num. y IN gf_set ==> gf_p y``)]
+      ([``gf_set <> {} : num -> bool``,
+        ``gf_r (FST (gf_n : num, gf_k : num)) : bool``],
+       ``?y : num. gf_p y``)
   end
 
 (* The rule leaves the type of [i] open, and with it the type of the member
