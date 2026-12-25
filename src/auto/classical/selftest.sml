@@ -2271,11 +2271,12 @@ val _ =
      fn () =>
        let
          val negative = boolSyntax.mk_neg goal_p
-         val rule = DISCH negative (ASSUME negative)
+         val target = boolSyntax.mk_disj (negative, goal_q)
+         val rule = DISCH negative (DISJ1 (ASSUME negative) goal_q)
          val cs =
            add_sintros [("negative", rule)]
              clasetLib.empty_cs
-         val goal = ([], negative)
+         val goal = ([], target)
        in
          case first_step safe_step cs goal of
              NONE => false
