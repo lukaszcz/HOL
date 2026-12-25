@@ -1259,13 +1259,14 @@ struct
 
   (* Refute an equation that holds only of a cyclic value: the equations
      that follow from the negated target, taken together.  A tester among
-     the facts gives the constructor of its argument. *)
+     the facts gives the constructor of its argument.  A sequence, which is
+     a list, states its constructor as an append. *)
   fun refute_cycle t =
     let
       val (rewrites, inspectors) =
         inspection_rewrites (fn () => datatype_rewrite_thms t) t
       val size_thms = datatype_size_thms t
-      val conv = simplification numLib.std_ss rewrites
+      val conv = simplification numLib.std_ss (listTheory.APPEND :: rewrites)
       val testers = List.length (List.filter
         (fn tm => Option.isSome (tested inspectors tm))
         (subterms t))

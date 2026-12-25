@@ -8953,7 +8953,11 @@ local
           (fn budget =>
             profile "th_lemma[seq](2)(seq_prove)"
               (SmtSeqProve.seq_rung (datatype_admit state) budget) t)
-          [fn budget =>
+          [profile "th_lemma[seq](acyclicity)"
+             (SmtResource.budget_rung (fn () =>
+                SmtDatatypeProve.acyclicity_prove_with_admission
+                  (datatype_admit state) t)),
+           fn budget =>
             (* E1(b): contextual Seq replay fails loudly at its boundary. *)
             profile "th_lemma[seq](3)(contextual)"
               (SmtSeqProve.contextual_rung (datatype_admit state) budget
