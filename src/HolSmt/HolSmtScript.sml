@@ -2377,6 +2377,20 @@ Proof
              rich_listTheory.IS_SUFFIX_EQ_DROP']
 QED
 
+Theorem smt_seq_prefix_extract:
+  isPREFIX (s : 'a list) t <=> (s = smt_seq_extract t 0 (&(LENGTH s)))
+Proof
+  Cases_on `s = []` >- simp [smt_seq_extract_def] >>
+  `0 < LENGTH s` by (Cases_on `s` >> fs []) >>
+  Cases_on `t = []` >- simp [smt_seq_extract_def] >>
+  `0 < LENGTH t` by (Cases_on `t` >> fs []) >>
+  simp [smt_seq_extract_def] >>
+  eq_tac
+  >- metis_tac [rich_listTheory.IS_PREFIX_IMP_TAKE]
+  >- (disch_then (fn th => ONCE_REWRITE_TAC [th]) >>
+      metis_tac [rich_listTheory.IS_PREFIX_APPEND, listTheory.TAKE_DROP])
+QED
+
 Theorem smt_seq_suffix_extract:
   IS_SUFFIX (t : 'a list) s <=>
   (s = smt_seq_extract t (&(LENGTH t) - &(LENGTH s)) (&(LENGTH s)))

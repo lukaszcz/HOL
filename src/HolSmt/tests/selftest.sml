@@ -1905,6 +1905,8 @@ in
     (* cvc5 proves these with its sequence rewrites *)
     (``isPREFIX (x:'a list) x``, [thm_CVCp]),
     (``!x:int list. isPREFIX x x``, [thm_CVCp]),
+    (``isPREFIX (x:'a list) y /\ LENGTH x = LENGTH y ==> x = y``,
+      [thm_CVCp]),
     (``(x::xs = y::ys) <=> (x = y) /\ (xs = ys)``,
       [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
     (``(SOME x = SOME y) <=> (x = y)``, [thm_AUTO, thm_Z3p, thm_CVCp]),

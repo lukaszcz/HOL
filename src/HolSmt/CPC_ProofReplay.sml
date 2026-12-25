@@ -19821,14 +19821,17 @@ local
            " premises do not match its exact argument recipe")
       val context = List.map Thm.concl prems
       val theorem =
-        if SmtSeqProve.has_seq_type target then
+        if name = "str-prefixof-elim" then
+          Drule.PART_MATCH Lib.I
+            (if SmtSeqProve.has_seq_type target
+             then HolSmtTheory.smt_seq_prefix_extract
+             else smtstringTheory.smtstr_prefixof_substr) target
+        else if SmtSeqProve.has_seq_type target then
           (SmtResource.or_else
              (fn () => SmtSeqProve.seq_prove_with_admission admit target)
              (fn () =>
                SmtSeqProve.seq_contextual_prove_with_admission
                  admit context target))
-        else if name = "str-prefixof-elim" then
-          Drule.PART_MATCH Lib.I smtstringTheory.smtstr_prefixof_substr target
         else
           SmtResource.budget_ladder
             (SmtStringProve.string_rewrite_rung target)
