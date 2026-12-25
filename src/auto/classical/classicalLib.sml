@@ -70,7 +70,7 @@ fun safe_saturate saturation successor charge cs goal ctxt =
     val initial =
       {node = clasetGoal.from_goal_in ctxt goal,
        validation = initial_validation}
-    val final =
+    val final : run_state =
       saturation charge ctxt cs (#node initial) accept_safe_transition initial
     val node = #node final
     val goals = map (left_goal successor node) (positions node)
