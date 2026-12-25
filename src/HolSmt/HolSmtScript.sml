@@ -4546,3 +4546,124 @@ Theorem smt_seq_in_to_re:
 Proof
   simp [smt_seq_in_re_def, smt_seq_to_re_def]
 QED
+
+(* ---------------------------------------------------------------------- *)
+(* Nonlinear arithmetic replay                                             *)
+(* ---------------------------------------------------------------------- *)
+
+Theorem smt_int_le_real:
+  !a b:int. a <= b ==> 0 <= real_of_int b - real_of_int a
+Proof
+  simp [realTheory.REAL_SUB_LE]
+QED
+
+Theorem smt_int_lt_real:
+  !a b:int. a < b ==> 0 <= real_of_int b - real_of_int a - 1
+Proof
+  rpt strip_tac >>
+  `a + 1 <= b` by intLib.ARITH_TAC >>
+  `real_of_int (a + 1) <= real_of_int b`
+    by ASM_REWRITE_TAC [intrealTheory.real_of_int_le] >>
+  full_simp_tac bool_ss
+    [intrealTheory.real_of_int_add, intrealTheory.real_of_int_num] >>
+  ntac 2 (pop_assum mp_tac) >> RealArith.REAL_ARITH_TAC
+QED
+
+Theorem smt_int_eq_le:
+  !a b:int. (a = b) ==> a <= b /\ b <= a
+Proof
+  simp [integerTheory.INT_LE_REFL]
+QED
+
+Theorem smt_real_eq_by_bounds:
+  !c x y:real. c <> 0 ==> 0 <= c * (x - y) ==> 0 <= -(c * (x - y)) ==> (x = y)
+Proof
+  rpt strip_tac >>
+  `c * (x - y) = 0`
+    by (rpt (pop_assum mp_tac) >> RealArith.REAL_ARITH_TAC) >>
+  `(c = 0) \/ (x - y = 0)`
+    by ASM_REWRITE_TAC [GSYM realTheory.REAL_ENTIRE] >>
+  pop_assum mp_tac >> ASM_REWRITE_TAC [realTheory.REAL_SUB_0]
+QED
+
+Theorem real_of_int_pow:
+  !x n. real_of_int (x ** n) = real_of_int x pow n
+Proof
+  gen_tac >> Induct >>
+  simp [integerTheory.INT_POW, realTheory.pow, intrealTheory.real_of_int_mul]
+QED
+
+Theorem smt_int_neq:
+  !a b:int. a <> b <=> a < b \/ b < a
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_real_neq:
+  !a b:real. a <> b <=> a < b \/ b < a
+Proof
+  RealArith.REAL_ARITH_TAC
+QED
+
+(* the spellings of the absolute value in solver output *)
+Theorem smt_int_abs_spellings:
+  !i:int.
+    ((if i < 0 then -i else i) = ABS i) /\
+    ((if i < 0 then -1 * i else i) = ABS i) /\
+    ((if i <= 0 then -i else i) = ABS i) /\
+    ((if i <= 0 then -1 * i else i) = ABS i) /\
+    ((if 0 <= i then i else -i) = ABS i) /\
+    ((if 0 <= i then i else -1 * i) = ABS i) /\
+    ((if 0 < i then i else -i) = ABS i) /\
+    ((if 0 < i then i else -1 * i) = ABS i) /\
+    (ABS (-1 * i) = ABS i)
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_int_sign:
+  !d:int. 0 <= d \/ d < 0
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_int_abs_sign:
+  (!d:int. 0 <= d ==> (ABS d = d)) /\ (!d:int. d < 0 ==> (ABS d = -d))
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_emod_neg:
+  !a b. emod a b = emod a (-b)
+Proof
+  simp [integerTheory.EMOD_DEF, integerTheory.INT_ABS_NEG]
+QED
+
+Theorem smt_ediv_neg:
+  !a b. b <> 0 ==> (ediv a b = -ediv a (-b))
+Proof
+  rpt strip_tac >>
+  Cases_on `0 < b` >>
+  `if 0 < b then ~(0 < -b) else 0 < -b` by intLib.ARITH_TAC >>
+  pop_assum mp_tac >>
+  ASM_REWRITE_TAC [integerTheory.EDIV_DEF] >>
+  simp [integerTheory.INT_NEGNEG]
+QED
+
+(* a negative divisor, or argument of the absolute value *)
+Theorem smt_int_negative_divisor:
+  !d:int. d < 0 ==>
+    (ABS d = -d) /\ (!a. emod a d = emod a (-d)) /\
+    (!a. ediv a d = -ediv a (-d))
+Proof
+  rpt strip_tac
+  >- (pop_assum mp_tac >> intLib.ARITH_TAC)
+  >- MATCH_ACCEPT_TAC smt_emod_neg >>
+  MATCH_MP_TAC smt_ediv_neg >> pop_assum mp_tac >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_cofactor_split:
+  !q:int. q <= -1 \/ (q = 0) \/ 1 <= q
+Proof
+  intLib.ARITH_TAC
+QED

@@ -12748,6 +12748,11 @@ local
       (SmtDatatypeProve.datatype_prove_with_admission admit)
       (expect_one_arg "datatype_eq" args)
 
+  fun replay_dt_cycle admit args =
+    profile "CPC(rung:datatype/cycle)"
+      (SmtDatatypeProve.acyclicity_prove_with_admission admit)
+      (expect_one_arg "dt_cycle" args)
+
   val resolution_literal_normalizations = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Term.compare :
       (Term.term, Thm.thm) Redblackmap.dict))
@@ -19893,6 +19898,7 @@ local
            | HDatatype => opaque ( replay_datatype datatype_admit args)
            | HDtSplit => opaque
                (replay_dt_split_with_admission datatype_admit args)
+           | HDtCycle => opaque (replay_dt_cycle datatype_admit args)
            | HDatatypeEq =>
                let
                  val theorem = replay_datatype_eq datatype_admit args

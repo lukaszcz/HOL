@@ -936,6 +936,14 @@ struct
      inferences either. *)
   val max_metis_time = Time.fromSeconds 1
 
+  (* Clausification is exponential in the nesting of conditionals and case
+     expressions, so a replay rung gives METIS only targets up to this many
+     nodes rather than spend its second of CPU time clausifying; the bound
+     is above every target METIS proves in HolSmt's tests and examples. *)
+  val metis_max_target_nodes = 1000
+  fun metis_admits t =
+    term_nodes_up_to metis_max_target_nodes t <= metis_max_target_nodes
+
   (* metisTools.limit is global: while any thread is in a timed rung,
      METIS calls on other threads run without a limit their caller set.
      A per-thread limit needs a change in src/metis. *)

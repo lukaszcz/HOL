@@ -34,6 +34,9 @@ SmtCongruence.{sig,sml} Equality reasoning written into a goal for provers:
                         congruence, symmetry and transitivity.
 SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
+SmtNonlinearProve.{sig,sml} Checked proofs about products and integer
+                        division: case splits, linear arithmetic over
+                        monomials and products of pairs of facts.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
@@ -58,7 +61,8 @@ Z3.sml                  Functions to invoke the Z3 SMT solver.
 Z3_FreshDefinitions.{sig,sml}
                         Proof reconstruction for Z3: what the fresh variables
                         of a proof stand for, read from the terms that the
-                        proof states.
+                        proof states, or else proposed from the numbers in
+                        their names; replay proves or rejects each proposal.
 Z3_ProformaThms.sml     Proforma theorems, used for Z3 proof reconstruction.
 Z3_Proof.sml            Proof reconstruction for Z3: SML type of Z3 proofs.
 Z3_ProofParser.sml      Proof reconstruction for Z3: parsing of Z3's proofs.
@@ -415,9 +419,10 @@ concat-split refutation by literal length.  Sequence replay normalizes numeral
 spellings and searches append-boundary witnesses.
 Set and bag replay harvests facts from operator-keyed tables whose keys are
 checked against every operator the translation can emit.
-The totalized integer div/mod replay rung accepts arbitrary dividend and
-denominator expressions, with at most two distinct divisors in one replay
-goal; larger goals fail closed before sign-case expansion.
+An arithmetic step is evaluated at a few values of its variables before any
+search, and declined if it is false at one of them.  The method of
+SmtNonlinearProve comes before the linear procedures for products of
+variables, and after them for other steps with a division.
 Definitions for translator-emitted operators are selected from the exact
 `EncodedSymbol` records of the current translation, never from constant
 names.  In particular, `bvcomp` replay unfolds its recorded definition and
