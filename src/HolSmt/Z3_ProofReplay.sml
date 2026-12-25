@@ -5422,8 +5422,9 @@ local
               (rewrite_profile "rewrite(18)(word-graph)"
                 (SmtResource.with_resource_step_time
                   "BitVector" "word-circuit-replay"
-                  (SmtWordProve.word_decider_attempt "z3_rewrite(word-graph)"
-                    word_prover))) legacy target
+                  (SmtNonlinearAbstract.prove
+                    (SmtWordProve.word_decider_attempt
+                      "z3_rewrite(word-graph)" word_prover)))) legacy target
           in
             (* SAT observes quantified formulas as opaque atoms.  First
                isolate checked body equalities by binder congruence rather

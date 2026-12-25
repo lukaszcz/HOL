@@ -2557,6 +2557,60 @@ Proof
   rw [smt_bvsmod_def]
 QED
 
+(* The facts that tie a quotient to its remainder and its dividend, for the
+   abstraction of products and quotients (SmtNonlinearAbstract). *)
+Theorem word_div_mod_division:
+  !a b : 'a word.
+    b <> 0w ==> word_mod a b <+ b /\ (a = word_div a b * b + word_mod a b)
+Proof
+  rpt gen_tac >> strip_tac >>
+  `0 < w2n b` by (Cases_on `b` >> fs []) >>
+  mp_tac (Q.SPEC `w2n (b : 'a word)` arithmeticTheory.DIVISION) >>
+  impl_tac >- first_assum ACCEPT_TAC >>
+  disch_then (qspec_then `w2n (a : 'a word)` strip_assume_tac) >>
+  conj_tac
+  >- (`w2n b < dimword (:'a)` by simp [wordsTheory.w2n_lt] >>
+      `w2n a MOD w2n b < dimword (:'a)` by decide_tac >>
+      simp [wordsTheory.word_mod_def, wordsTheory.word_lo_n2w,
+            wordsTheory.WORD_LO]) >>
+  `word_div a b * b + word_mod a b =
+   n2w (w2n a DIV w2n b * w2n b + w2n a MOD w2n b)` by
+    rewrite_tac [wordsTheory.word_div_def, wordsTheory.word_mod_def,
+      GSYM wordsTheory.word_add_n2w, GSYM wordsTheory.word_mul_n2w,
+      wordsTheory.n2w_w2n] >>
+  pop_assum SUBST1_TAC >>
+  qpat_x_assum `w2n a = _` (fn th => rewrite_tac [SYM th]) >>
+  rewrite_tac [wordsTheory.n2w_w2n]
+QED
+
+Theorem word_div_ls_dividend:
+  !a b : 'a word. b <> 0w ==> word_div a b <=+ a
+Proof
+  rpt gen_tac >> strip_tac >>
+  `0 < w2n b` by (Cases_on `b` >> fs []) >>
+  `w2n a DIV w2n b <= w2n a` by simp [arithmeticTheory.DIV_LESS_EQ] >>
+  `w2n a < dimword (:'a)` by simp [wordsTheory.w2n_lt] >>
+  `w2n a DIV w2n b < dimword (:'a)` by decide_tac >>
+  simp [wordsTheory.word_div_def, wordsTheory.WORD_LS]
+QED
+
+Theorem smt_bvudiv_mod_division:
+  !a b : 'a word.
+    (b <> 0w ==> word_mod a b <+ b) /\
+    (a = smt_bvudiv a b * b + word_mod a b)
+Proof
+  rpt gen_tac >> Cases_on `b = 0w`
+  >- simp [wordsTheory.word_mod_def] >>
+  mp_tac (SPEC_ALL word_div_mod_division) >>
+  asm_simp_tac bool_ss [smt_bvudiv_def]
+QED
+
+Theorem smt_bvudiv_ls_dividend:
+  !a b : 'a word. b <> 0w ==> smt_bvudiv a b <=+ a
+Proof
+  rpt strip_tac >> asm_simp_tac bool_ss [smt_bvudiv_def, word_div_ls_dividend]
+QED
+
 (* The definitions above agree with the SMT-LIB standard: bvudiv and bvurem
    as given by the FixedSizeBitVectors theory
    (https://smt-lib.org/theories-FixedSizeBitVectors.shtml), bvsdiv, bvsrem

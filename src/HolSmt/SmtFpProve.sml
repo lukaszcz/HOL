@@ -310,8 +310,16 @@ struct
   (* Shared word circuits must not be unfolded by BBLAST's tree visitor.
      Normalize the entire circuit in one checked word-graph invocation, so
      operators shared by different atoms share their projection proofs too.
-     Discharge the resulting Boolean graph by checked CNF/SAT replay. *)
-  val tier2_word_graph_prove = SmtWordGraph.prove
+     Discharge the resulting Boolean graph by checked CNF/SAT replay.  A
+     circuit that the word graph refuses for its size is replayed with its
+     operands retained. *)
+  fun tier2_word_graph_prove t =
+    SmtWordGraph.prove t
+    handle error as Feedback.HOL_ERR detail =>
+      if SmtResource.is_limit detail andalso
+         Feedback.top_function_of detail = "word-graph-input" then
+        SmtWordGraph.prove_retained_in (SmtWordGraph.new_context ()) t
+      else raise error
 
   fun word_circuit_prove_with word_prover t =
     if Term.aconv t boolSyntax.T then boolTheory.TRUTH

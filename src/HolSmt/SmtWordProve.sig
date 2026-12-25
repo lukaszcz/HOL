@@ -32,7 +32,8 @@ sig
      are then named.  It grows linearly in independent conditionals. *)
   val expose_conditionals : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
-  (* Bit-blasting, first with concatenation payloads abstracted. *)
+  (* Bit-blasting, first with concatenation payloads abstracted, and with
+     products and quotients abstracted by [SmtNonlinearAbstract]. *)
   val prove : Term.term -> Thm.thm
 
 end

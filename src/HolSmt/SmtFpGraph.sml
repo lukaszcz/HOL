@@ -265,10 +265,26 @@ struct
   fun word_type width =
     wordsSyntax.mk_word_type (fcpLib.index_type width)
 
-  fun format_widths admission exponent fraction =
+  (* The format of an operand or of a result: a floating-point number by its
+     widths of exponent and fraction, or a bit-vector by its width. *)
+  datatype format =
+      Float of Arbnum.num * Arbnum.num
+    | Bits of Arbnum.num
+
+  (* The formats of the operands of an operation, in their order and without
+     its rounding mode, and that of its result. *)
+  type formats = {operands : format list, result : format}
+
+  fun float_format admission ty =
     let
-      val e = admitted_width admission (Term.type_of exponent)
-      val f = admitted_width admission (Term.type_of fraction)
+      val (fraction, exponent) =
+        case Type.dest_thy_type ty of
+          {Args = [fraction, exponent], ...} => (fraction, exponent)
+        | _ => raise Declined "malformed floating-point type"
+      fun width dimension =
+        admitted_width admission (wordsSyntax.mk_word_type dimension)
+      val e = width exponent
+      val f = width fraction
       val packed = Arbnum.+ (Arbnum.one, Arbnum.+ (e, f))
       val _ = if Arbnum.< (e, Arbnum.fromInt 2) then
           raise Declined "floating-point exponent width is below two"
@@ -276,6 +292,14 @@ struct
           raise Declined "floating-point arithmetic width is at least 32"
         else ()
     in (e, f) end
+
+  fun format_of admission ty =
+    if is_fp_type ty then Float (float_format admission ty)
+    else Bits (admitted_width admission ty)
+
+  (* The widths of exponent and fraction of a floating-point result. *)
+  fun float_result ({result = Float format, ...} : formats) = format
+    | float_result _ = raise Declined "the result is not floating-point"
 
   (* The least number of bits that count to [n]. *)
   fun bits_for n = Arbnum.plus1 (Arbnum.log2 (Arbnum.less1 n))
@@ -293,8 +317,9 @@ struct
           Type.mk_vartype name |-> wordsSyntax.dest_word_type ty
         end) widths) theorem
 
-  fun addsub_widths (e, f) =
+  fun addsub_widths formats =
     let
+      val (e, f) = float_result formats
       val d = Arbnum.+ (f, Arbnum.fromInt 5)
       val maximum = Arbnum.-
         (Arbnum.pow (Arbnum.two, e), Arbnum.fromInt 2)
@@ -317,8 +342,9 @@ struct
 
   (* The unpacked significands, their product, and a bound of twice the sum of
      the largest exponent and the number of bits of fraction. *)
-  fun mul_widths (e, f) =
+  fun mul_widths formats =
     let
+      val (e, f) = float_result formats
       val m = Arbnum.plus1 f
       val largest = Arbnum.less1 (Arbnum.pow (Arbnum.two, Arbnum.less1 e))
     in
@@ -343,25 +369,29 @@ struct
         theorem
     in simpLib.SIMP_RULE bossLib.pure_ss [boolTheory.COND_CLAUSES] instance end
 
+  val rounding_mode_type = Lib.snd (Type.dom_rng (Term.type_of
+    (Term.prim_mk_const
+      {Thy = "smtfloat", Name = "smtfp_unpack_rounding"})))
+
   (* An operation whose circuit ends in a rounding step.  Under conditions on
      the widths of the auxiliary words, [law] equates the circuit at the
      fields of the operands with the operation; [widths] gives these widths
-     for the format of the operands, and [circuit] is the definition that
+     for the formats of the operation, and [circuit] is the definition that
      packs the fields that the circuit computes. *)
-  type rounded =
-    {law : thm, circuit : thm, widths : Arbnum.num * Arbnum.num -> widths}
+  type rounded = {law : thm, circuit : thm, widths : formats -> widths}
 
-  (* [operation] is the operation applied to the rounding mode and to
-     operands given by their fields. *)
+  (* [operation] is the operation applied to its operands, floating-point ones
+     given by their fields. *)
   fun build_rounded_schema admission ({law, circuit, widths} : rounded)
       operation =
     let
-      val operand = case boolSyntax.strip_comb operation of
-          (_, _ :: operand :: _) => operand
-        | _ => raise Declined "malformed floating-point operation"
-      val (_, exponent, fraction) = bits_fields operand
+      val format = format_of admission o Term.type_of
+      val operands = List.filter
+        (fn argument => Term.type_of argument <> rounding_mode_type)
+        (Lib.snd (boolSyntax.strip_comb operation))
       val law = instantiate_widths admission
-        (widths (format_widths admission exponent fraction)) law
+        (widths {operands = List.map format operands,
+                 result = format operation}) law
       val (_, equation) = boolSyntax.dest_imp (Thm.concl law)
       val specialized = Drule.INST_TY_TERM
         (Term.match_term (boolSyntax.rhs equation) operation) law
@@ -420,10 +450,6 @@ struct
     (Conv.RAND_CONV
       (simpLib.SIMP_CONV simpLib.empty_ss common_definitions)) theorem
     handle Conv.UNCHANGED => theorem
-
-  val rounding_mode_type = Lib.snd (Type.dom_rng (Term.type_of
-    (Term.prim_mk_const
-      {Thy = "smtfloat", Name = "smtfp_unpack_rounding"})))
 
   val pack_mode_laws =
     List.map (fn mode => bossLib.EVAL (Term.mk_comb
@@ -1059,7 +1085,6 @@ struct
       val actual = boolSyntax.rhs (Thm.concl atom_equality)
       val (left_bits, _) = placeholder left_descriptor
       val (right_bits, _) = placeholder right_descriptor
-      val (_, exponent, fraction) = bits_fields left_bits
       val law =
         if observation = "smtfp_is_zero" then
           smtfloatReplayAddSubWordTheory.smtfp_addsub_is_zero_word_trace
@@ -1067,7 +1092,10 @@ struct
           smtfloatReplayAddSubWordTheory.smtfp_addsub_is_nan_word_fields
       val law2 = addsub_law subtract (instantiate_widths word_admission
         (addsub_widths
-          (format_widths word_admission exponent fraction)) law)
+          {operands = List.map
+             (format_of word_admission o Term.type_of)
+             [left_bits, right_bits],
+           result = format_of word_admission (Term.type_of left_bits)}) law)
       val (_, equation) = boolSyntax.dest_imp (Thm.concl law2)
       (* Discharge and close the bounded observation over field holes, not
          the already represented operands in [actual]. *)

@@ -45,8 +45,16 @@ struct
      and whether a string atom occurs, from one walk that visits each shared
      subterm once.  Datatypes, words and arithmetic are read off the types of
      the subterms; lists belong to the sequence prover, and [one] has no
-     facts to use.  A word literal is not opened: the number inside it is
-     no arithmetic. *)
+     facts to use.  A word literal is not opened, and a numeral that is an
+     argument of a word operation or of an index into a word is passed
+     over: these numbers are no arithmetic. *)
+  fun index_numeral tm =
+    Term.is_comb tm andalso numSyntax.is_numeral (Term.rand tm) andalso
+    let val head = #1 (boolSyntax.strip_comb tm) in
+      Term.is_const head andalso
+      Lib.mem (#Thy (Term.dest_thy_const head)) ["words", "fcp"]
+    end
+
   fun theories_of t =
     let
       val floating_point = ref false
@@ -93,7 +101,8 @@ struct
               values := subterm :: !values
             else
               List.app (walk in_value (under orelse Term.is_abs subterm))
-                (SmtResource.term_children_under under subterm);
+                (if index_numeral subterm then [Term.rator subterm]
+                 else SmtResource.term_children_under under subterm);
             SmtPointerTable.settle seen place subterm ())
       val () = walk false false t
       val () = List.app (fn value =>
