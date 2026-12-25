@@ -719,6 +719,54 @@ fun ext_info spec th =
 fun stated_rule (spec as {kind, ...} : rulespec) th =
   applied_form kind (declared_rule_of spec th)
 
+(* A formula that meets every formula of its head, giving none of the
+   other's unknowns a value: a constant at its most general type, or a
+   variable the rule does not bind, applied to distinct variables of the
+   rule.  A variable of the rule alone meets every formula. *)
+fun most_general bound tm =
+  let
+    val (head, args) = strip_comb (if is_neg tm then dest_neg tm else tm)
+    fun distinct_bound [] = true
+      | distinct_bound (arg :: rest) =
+          tmem arg bound andalso not (tmem arg rest) andalso
+          distinct_bound rest
+    fun general_type () =
+      not (is_const head) orelse
+      let
+        val {Name, Thy, Ty} = dest_thy_const head
+        val generic = type_of (prim_mk_const {Name = Name, Thy = Thy})
+      in
+        can (Type.match_type Ty) generic
+      end
+  in
+    distinct_bound args andalso
+    (null args orelse not (tmem head bound)) andalso general_type ()
+  end
+
+fun restates_goal ({kind, ...} : rulespec) ({rl = (th, _), ...} : info) =
+  let
+    val (bound, body) = strip_forall (concl th)
+    val (prems, cncl) = strip_imp_only body
+  in
+    case (kind, prems) of
+        (Intro, _) =>
+          List.exists (aconv cncl) prems andalso most_general bound cncl
+      | (Forward, _) => false
+      | (Norm, _) => false
+      | (_, []) => false
+      | (_, major :: rest) =>
+          let
+            fun keeps_major prem =
+              case total dest_imp_only prem of
+                  SOME (assumed, proved) =>
+                    aconv assumed major andalso aconv proved cncl
+                | NONE => false
+          in
+            List.exists keeps_major rest andalso tmem cncl bound andalso
+            not (free_in cncl major) andalso most_general bound major
+          end
+  end
+
 datatype safe_class = Safe0 | SafeP
 
 fun subgoals_of_form is_elim ({prems, ...} : canonical) =

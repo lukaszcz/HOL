@@ -9444,6 +9444,64 @@ val _ =
     ("FORCE_TAC ends where safe steps do not",
      in_new_theory "safeAgainFixture" force_ends_safe_steps)
 
+(* A rule that states its own goal again is of no use, and a search that
+   applied it would not end.  One about a given number is of use: it gives
+   an unknown that number, at which the simplifier closes the goal. *)
+fun restating_rules () =
+  let
+    val definitions =
+      map new_definition
+        [("restate_p_def", ``restate_p (x:num) = T``),
+         ("restate_q_def", ``restate_q (x:num) = T``),
+         ("restate_r_def", ``restate_r (x:num) = T``)]
+    val rule = opaque_rule definitions
+    val link = rule `!x. restate_p x ==> restate_q x`
+    val restating =
+      [clasetLib.SDest (rule `!x. restate_p x ==> restate_p x`),
+       clasetLib.SElim (rule `!x r. restate_p x ==> (restate_p x ==> r) ==> r`),
+       clasetLib.SIntro (rule `!x. restate_q x ==> restate_q x`),
+       clasetLib.SIntro
+         (rule `!x. restate_r x ==> restate_q x ==> restate_q x`),
+       clasetLib.Dest (rule `!x. restate_p x ==> restate_p x`),
+       clasetLib.Intro (rule `!x. restate_q x ==> restate_q x`),
+       clasetLib.SDest (rule `!p. p ==> p`),
+       clasetLib.Intro (rule `!p. p ==> p`)]
+    val simp_searches =
+      [clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC,
+       clasimpLib.SLOWSIMP_TAC, clasimpLib.BESTSIMP_TAC]
+    val searches =
+      [classicalLib.FAST_TAC, classicalLib.SLOW_TAC, classicalLib.BEST_TAC,
+       tableauLib.BLAST_TAC, clasimpLib.AUTO_TAC] @ simp_searches
+    val others =
+      [classicalLib.SAFE_TAC, classicalLib.CLARIFY_TAC,
+       clasimpLib.CLARSIMP_TAC]
+    val open_goal = ([``restate_p 0``], ``restate_r 0``)
+    val given =
+      [clasetLib.Intro (rule `restate_r 3 ==> restate_r 3`),
+       clasetLib.Simp (rule `restate_r 3 <=> T`)]
+  in
+    List.all
+      (fn facts =>
+        List.all
+          (fn tactic =>
+            closes_within 10 (tactic facts)
+              ([``restate_p 0``], ``restate_q 0``))
+          searches)
+      [link :: restating, restating @ [link]] andalso
+    List.all
+      (fn tactic => terminates_within 10 (tactic restating) open_goal)
+      (searches @ others) andalso
+    List.all
+      (fn tactic =>
+        closes_within 10 (tactic given) ([], ``?x. restate_r x``))
+      simp_searches
+  end
+
+val _ =
+  check
+    ("a rule that restates its goal is passed over unless it gives a value",
+     in_new_theory "restatingRulesFixture" restating_rules)
+
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the
    argument where the abstraction's body uses it.  Body first, the

@@ -92,6 +92,11 @@ sig
      premise leaves. *)
   val stated_rule : rulespec -> thm -> thm
 
+  (* One of the rule's subgoals is always the goal it is applied to, and
+     applying it gives no unknown of that goal a value, as with
+     [!x. P x ==> P x] of any kind. *)
+  val restates_goal : rulespec -> info -> bool
+
   datatype safe_class = Safe0 | SafeP
   val subgoals_of_form : bool -> canonical -> int
   val subgoals_of : brl -> int

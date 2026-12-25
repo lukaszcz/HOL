@@ -200,7 +200,8 @@ fun delete_norm_decl (decl : decl) decls =
   end
 
 (* Use the subgoal count recorded at declaration time for safe rule
-   routing. *)
+   routing.  A rule that restates its goal enters no classical net: no
+   proof needs it, and a search could apply it for ever. *)
 fun update_decl update_rl update_aesop update_norm (decl : decl)
   ({safe0, safep, unsafe, dup, aesop_index, norm_decls} : cs_index) =
   let
@@ -214,7 +215,7 @@ fun update_decl update_rl update_aesop update_norm (decl : decl)
       let
         val aesop_index = update_aesop decl aesop_index
       in
-        if kind = Forward then
+        if kind = Forward orelse restates_goal spec info then
           {safe0 = safe0, safep = safep, unsafe = unsafe, dup = dup,
            aesop_index = aesop_index, norm_decls = norm_decls}
         else if not (#safe spec) then
