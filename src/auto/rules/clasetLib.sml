@@ -2694,7 +2694,7 @@ fun simplifying_in_reading budget f ctxt =
         val result =
           searchBudget.with_at_most budget searchBudget.Normalization
             (left + 1) f ctxt
-          handle error => (settle (); raise error)
+          handle error => searchBudget.raise_after settle error
       in
         settle () handle searchBudget.LimitReached _ => ();
         result

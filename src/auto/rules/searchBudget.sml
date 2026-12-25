@@ -240,6 +240,9 @@ fun with_at_most (budget as Budget {limits, ...}) kind units f x =
     else f x
   end
 
+fun raise_after charge error =
+  (charge () handle LimitReached _ => (); raise error)
+
 type charger =
   {candidate : unit -> unit,
    application : unit -> unit,

@@ -6233,7 +6233,7 @@ fun search_simp {cascade, budgets, spent} ss arguments =
                giving_back budget (fn () =>
                  Simplified (resolved_simp simplify arguments goal ctxt)
                  handle error as HOL_ERR _ => Unchanged error))
-          handle error => (count (); raise error)
+          handle error => searchBudget.raise_after count error
         (* A simplification can end, having taken for unprovable a condition
            that the budget cut off. *)
         val cut_off =

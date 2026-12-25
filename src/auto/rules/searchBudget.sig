@@ -49,6 +49,12 @@ sig
      meanwhile so that no more than [units] are admitted. *)
   val with_at_most : budget -> kind -> int -> ('a -> 'b) -> 'a -> 'b
 
+  (* [raise_after charge error] runs [charge], which charges what was done
+     until [error] was raised, and raises [error].  So it does where the
+     charge is refused: a refusal in place of [error] would hide an
+     interrupt or a time limit, and the next charge is refused as well. *)
+  val raise_after : (unit -> unit) -> exn -> 'a
+
   (* One charge callback per kind; [free_charger] charges nothing. *)
   type charger =
     {candidate : unit -> unit,

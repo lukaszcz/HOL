@@ -5077,6 +5077,39 @@ val _ =
                   (Context.snapshot ())))
        end)
 
+(* A second reading charges its simplifications when they end, also where an
+   interrupt or a time limit ends one, and that one goes on although the
+   charge is refused.  The first of these readings makes all that it may
+   before the interrupt comes. *)
+val _ =
+  test
+    ("an interrupt of a second reading outlives the reading's budget",
+     fn () =>
+       let
+         fun interrupted own_budget reading =
+           (ignore
+              (clasetLib.closing_retry {own_budget = own_budget}
+                 Tactical.NO_TAC (fn _ => SOME (K reading)) ([], boolSyntax.T)
+                 (Context.snapshot ()));
+            false)
+           handle Portable.Interrupt => true
+                | HOL_ERR _ => false
+         val budget = searchBudget.unbounded ()
+         val more = 1000000
+       in
+         interrupted (SOME budget)
+           (fn _ =>
+              (searchBudget.charge_many budget searchBudget.Normalization
+                 more
+               handle searchBudget.LimitReached _ => ();
+               raise Portable.Interrupt)) andalso
+         interrupted NONE
+           (fn ctxt =>
+              searchBudget.raise_after
+                (fn () => clasetLib.charge_reading_simplification ctxt more)
+                Portable.Interrupt)
+       end)
+
 val _ =
   test
     ("child turns retain usage and charge the invocation once",
