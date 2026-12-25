@@ -1319,7 +1319,17 @@ fun iff_rule_name stem kind =
             | clasetRules.Dest => "_dest"
             | _ => "_elim")
 
-(* The introduction of [P] that [~P <=> Q] gives, from [Q ==> F]. *)
+(* [~P <=> Q] also gives the introduction of [P] from [Q ==> F]
+   ([iff_contrary_name]).  Not where [P] is a variable, as in
+   [~p <=> (p = F)], or a variable applied: that rule opens every goal, and
+   gives it no assumption but its own refutation, so the search goes round
+   in it for ever. *)
+fun iff_contrary left =
+  case total boolSyntax.dest_neg left of
+      SOME positive =>
+        if is_var (#1 (strip_comb positive)) then NONE else SOME positive
+    | NONE => NONE
+
 fun iff_contrary_name stem = stem ^ "_contrary"
 
 fun iff_conjunct_stem stem index = stem ^ "_" ^ Int.toString index
@@ -1355,7 +1365,7 @@ fun iff_statement_names stem statement =
           conjunct_names 0 left @ conjunct_names 1 right
       | IffEquation (left, _) =>
           map (iff_rule_name stem) [clasetRules.Intro, clasetRules.Dest] @
-          (if boolSyntax.is_neg left then [iff_contrary_name stem] else [])
+          (if isSome (iff_contrary left) then [iff_contrary_name stem] else [])
       | IffNegation _ => [iff_rule_name stem clasetRules.Elim]
       | IffStatement => [iff_rule_name stem clasetRules.Intro]
   end
@@ -1444,7 +1454,7 @@ fun iff_rules name theorem =
           (iff_rule_name name clasetRules.Intro, intro)),
          (spec clasetRules.Dest,
           (iff_rule_name name clasetRules.Dest, dest))] @
-        (case total boolSyntax.dest_neg left of
+        (case iff_contrary left of
              SOME positive =>
                [({kind = clasetRules.Intro, safe = false, prio = NONE},
                  (iff_contrary_name name, contrary positive))]

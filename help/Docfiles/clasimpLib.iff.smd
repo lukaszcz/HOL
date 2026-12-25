@@ -23,8 +23,9 @@ and derives classical rules according to its conclusion:
 The source theorem is universally specialized before classification. A
 derived rule is safe exactly when the source conclusion has no implication
 antecedents; otherwise it is unsafe. The introduction of `A` from `B ==> F`
-is always unsafe. For an equivalence, the major premise is placed before the
-source antecedents.
+is always unsafe, and is left out where `A` is a variable or a variable
+applied, since it would open every goal. For an equivalence, the major premise
+is placed before the source antecedents.
 
 The declaration is inherited through theory ancestry. Because `[intro]`
 and `[iff]` use separate declaration streams, their relative recency can

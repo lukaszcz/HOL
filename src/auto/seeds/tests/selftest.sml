@@ -986,6 +986,24 @@ val _ =
          [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
           classicalLib.BEST_TAC, tableauLib.BLAST_TAC])
 
+(* Where the negation is of a variable, that introduction would open every
+   goal, and a goal without a proof would be opened for ever. *)
+val _ =
+  check
+    ("an [iff] about a negated variable leaves a goal without a proof alone",
+     fn () =>
+       let
+         val negated =
+           Tactical.prove (``!p. ~p <=> (p = F)``, boolLib.REWRITE_TAC [])
+       in
+         List.all
+           (fn tactic =>
+             terminates_within 20 (tactic [clasetLib.Iff negated])
+               ([], ``(seed_iff_p : num -> bool) seed_iff_n``))
+           [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC,
+            clasimpLib.BESTSIMP_TAC, clasimpLib.AUTO_TAC]
+       end)
+
 (* src/HOL/Set.thy:19 @ f7e02b7e.  None is a corpus entry.
    [mem_Collect_eq] is [iff], so every method reads a membership in a
    set former both ways: the plain former, the former of an expression
