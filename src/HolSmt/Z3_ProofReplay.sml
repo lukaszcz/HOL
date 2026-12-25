@@ -6177,6 +6177,21 @@ local
              raise error)
         in SmtResource.scoped_rung refused run SmtResource.Budgeted end
 
+  (* Whether [target] has at most [limit] nodes, a word literal being one:
+     its digits add nothing to the circuit that the target denotes. *)
+  fun circuit_nodes_within limit target =
+    let
+      fun walk _ [] = true
+        | walk 0 _ = false
+        | walk left (term :: rest) =
+            walk (left - 1)
+              (if wordsSyntax.is_word_literal term then rest
+               else if Term.is_comb term then
+                 Term.rator term :: Term.rand term :: rest
+               else if Term.is_abs term then Term.body term :: rest
+               else rest)
+    in walk limit [target] end
+
   fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
       pre_bblast definitions target =
@@ -6198,8 +6213,11 @@ local
                  (boolSyntax.rhs (Thm.concl evaluation)) then raise Refuted
             else raise e
       (* The word-graph prover follows the other provers on a small goal and
-         precedes them on a large one. *)
-      fun shared_circuit legacy target =
+         precedes them on a large one.  [arithmetic], if any, is tried first
+         where the goal is large only by the digits of its literals: it
+         normalizes a few operators over wide words at once, where the
+         circuits are wide. *)
+      fun shared_circuit arithmetic rest target =
         let
           fun word_graph target =
             rewrite_profile "rewrite(18)(word-graph)"
@@ -6207,7 +6225,19 @@ local
                 "BitVector" "word-circuit-replay"
                 (word_decider_attempt "z3_rewrite(word-graph)"
                   word_prover)) target
+          val legacy =
+            case arithmetic of
+              NONE => rest
+            | SOME first => bv_next_rung first rest
           fun circuit target = bv_next_rung word_graph legacy target
+          (* [circuit], but for a goal of few operators over wide literals *)
+          fun large target =
+            case arithmetic of
+              SOME first =>
+                if circuit_nodes_within 256 target then
+                  bv_next_rung first (bv_next_rung word_graph rest) target
+                else circuit target
+            | NONE => circuit target
         in
           (if SmtResource.term_nodes_up_to 257 target <= 256 then
              bv_next_rung legacy word_graph target
@@ -6221,7 +6251,7 @@ local
                (bv_resource_prove_after_admission
                  "rewrite(18)(binder-congruence)" decompose_once)
                circuit target
-           else circuit target)
+           else large target)
           handle Refuted =>
             raise ERR "z3_rewrite(BBLAST)"
               "word decision procedure found a counterexample"
@@ -6270,16 +6300,16 @@ local
     in
       case route of
         DirectBV occurring =>
-          shared_circuit (bv_next_rung (word_arithmetic rewrite_profile)
+          shared_circuit (SOME (word_arithmetic rewrite_profile))
             (if List.null occurring then
                rewrite18 "rewrite(18)" false
              else
                bv_next_rung (rewrite17_production occurring)
-                 (rewrite18 "rewrite(18)" false))) target
+                 (rewrite18 "rewrite(18)" false)) target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses inapplicable WORD_ARITH and
              definition scans, but uses the same gated complete BBLAST. *)
-          shared_circuit
+          shared_circuit NONE
             (rewrite18 "rewrite(18)(lowered-bv)" true) target
       | DefinedBV occurring => rewrite17_production occurring target
       | OutsideBV =>

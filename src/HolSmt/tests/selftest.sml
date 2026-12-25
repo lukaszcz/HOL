@@ -1753,6 +1753,7 @@ in
     (``(x:word32) - x = 0w``, thm_all),
     (``(x:word32) - y = y - x``, sat_all),
     (``((x:word32) - y) - z = x - (y - z)``, sat_all),
+    (``(x:word64) - (y + z) = (x - y) - z``, thm_all),
     (``(x:word32) - 0w = 0w``, sat_all),
     (``(x:word32) - 0w = x``, thm_all),
 
