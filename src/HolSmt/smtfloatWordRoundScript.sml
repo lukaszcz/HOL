@@ -3,9 +3,14 @@
 (* The rounder of a floating-point operation as a word circuit, with the steps
    of the function [round] of Z3's [fpa2bv_converter].  An operation gives it
    the sign, a significand of [t + 5] bits read as [2 bits].[t + 3 bits], whose
-   lowest bit is sticky, and a signed unbiased exponent.  It returns the
-   correctly rounded float for every format and every width of the exponent
-   word that can hold the intermediate values. *)
+   lowest bit is sticky, and a signed unbiased exponent.
+
+   The theorems give its result for every input: the correctly rounded value of
+   the significand and exponent, an overflow if the exponent is too large, and
+   a zero for a zero significand.  They hold for every format and every width
+   of the exponent word that can hold the intermediate values.  The theorems
+   [smtfp_round_alike], [smtfp_round_alike_scaled] and [smtfp_round_alike_fine]
+   say when an exact result rounds like the value of the significand. *)
 Theory smtfloatWordRound
 Ancestors
   integer integer_word real binary_ieee smtfloat smtfloatReplay
@@ -18,7 +23,8 @@ val _ = intLib.deprecate_int ();
 
 Definition smtfp_word_leading_zeros_def:
   smtfp_word_leading_zeros (sig : 's word) : 'c word =
-    n2w (dimindex (:'s) - 1) - smtfp_word_priority (dimindex (:'s)) sig
+    if sig = 0w then n2w (dimindex (:'s))
+    else n2w (dimindex (:'s) - 1) - smtfp_word_priority (dimindex (:'s)) sig
 End
 
 (* Whether rounding goes away from zero, from the lowest bit of the kept
@@ -57,7 +63,7 @@ Definition smtfp_word_round_fields_def:
     let emin = 1w - emax in
     let ovf1 = (emax < exp_in \/ exp_in = emax /\ word_msb sig) in
     let lz = smtfp_word_leading_zeros sig : 'c word in
-    let tiny = (exp_in + 1w - lz - emin < 0w) in
+    let tiny = (exp_in - lz + 1w - emin < 0w) in
     let sigma = if tiny then exp_in - emin + 1w else lz in
     let cap = n2w (dimindex (:'t) + 3) : 'c word in
     let extended = (w2w sig : 'd word) << dimindex (:'s) in
@@ -74,7 +80,7 @@ Definition smtfp_word_round_fields_def:
     let sum = (kept >>> 2) + (if inc then 1w else 0w) in
     let carry = word_bit (dimindex (:'t) + 1) sum in
     let significand = if carry then sum >>> 1 else sum in
-    let exponent = if tiny then emin else exp_in + 1w - lz in
+    let exponent = if tiny then emin else exp_in - lz + 1w in
     let rounded_exponent = if carry then exponent + 1w else exponent in
     let biased = (w2w rounded_exponent : 'w word) + n2w (INT_MAX (:'w)) in
     let ovf2 = (carry /\ biased = UINT_MAXw) in
@@ -93,16 +99,16 @@ Definition smtfp_word_round_def:
       smtfp_bits sign (exponent : 'w word) (fraction : 't word)
 End
 
-(* The signed range of [:'c] holds the largest exponent, the largest right
-   shift, the leading zeros and the value whose sign says that the result is
-   tiny; [lz] is the number of leading zeros of the significand. *)
+(* The signed range of [:'c] holds twice the largest exponent and the value
+   [exp_in + INT_MAX (:'w) - lz] whose sign says that the result is tiny, and
+   its unsigned range holds the cap of the right shift; [lz] is the number of
+   leading zeros of the significand.  Without the first condition that value
+   can wrap around to a negative word. *)
 Definition smtfp_word_round_capacity_def:
   smtfp_word_round_capacity (:'t # 'w) (exp_in : 'c word) (lz : num) <=>
-    INT_MAX (:'w) <= INT_MAX (:'c) /\
-    dimindex (:'t) + 3 <= INT_MAX (:'c) /\
-    lz <= INT_MAX (:'c) /\
-    integer_word$INT_MIN (:'c) <= w2i exp_in + &INT_MAX (:'w) - &lz /\
-    w2i exp_in + &INT_MAX (:'w) - &lz <= integer_word$INT_MAX (:'c)
+    2 * INT_MAX (:'w) <= INT_MAX (:'c) /\
+    dimindex (:'t) + 3 < dimword (:'c) /\
+    integer_word$INT_MIN (:'c) <= w2i exp_in + &INT_MAX (:'w) - &lz
 End
 
 (* leading zeros *)
@@ -218,7 +224,7 @@ Theorem smtfp_word_round_shift[local]:
   dimindex (:'d) = 2 * dimindex (:'s) /\ dimindex (:'s) = t + 5 /\
   sig <> 0w /\ (u = 0 \/ d = 0) /\
   w2n (sig : 's word) * 2 ** u < 2 ** dimindex (:'s) /\
-  u <= INT_MAX (:'c) /\ d <= INT_MIN (:'c) /\ t + 3 <= INT_MAX (:'c) /\
+  u <= INT_MAX (:'c) /\ d <= INT_MIN (:'c) /\ t + 3 < dimword (:'c) /\
   sigma = (i2w (&u - &d) : 'c word) /\ cap = (n2w (t + 3) : 'c word) /\
   extended = (w2w sig : 'd word) << dimindex (:'s) /\
   shifted =
@@ -497,47 +503,24 @@ Proof
   strip_tac >> rewrite_tac [GSYM w2i_lt_0] >> simp [w2i_i2w]
 QED
 
-(* the encoder on a number whose exponent is too large before rounding *)
+(* the encoder on a number of at least 2.0 at the largest exponent *)
 Theorem smtfp_scaled_encode_too_large[local]:
   1 <= B /\ dimword (:'w) - 2 = 2 * B /\
-  &off - &scale = 3 - &B - (E0 : int) /\ n < 2 ** (dimindex (:'t) + 5) /\
-  (&B < E0 /\ 2 ** (dimindex (:'t) + 3) <= n \/
-   E0 = &B /\ 2 ** (dimindex (:'t) + 4) <= n) ==>
+  &off - &scale = 3 - &B - (&B : int) /\
+  2 ** (dimindex (:'t) + 4) <= n ==>
   smtfp_scaled_encode mode (format : ('t,'w) smtfp) sign off scale n =
   smtfp_circuit_overflow mode format sign
 Proof
   disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
   qabbrev_tac `t = dimindex (:'t)` >>
-  `0 < 2 ** (t + 3) /\ 2 ** (t + 3) <= 2 ** (t + 4)` by
-    simp [EXP_BASE_LE_MONO] >>
-  `&B <= E0 /\ 2 ** (t + 3) <= n` by
-    (qpat_x_assum `_ \/ _` strip_assume_tac
-     >- (conj_tac
-         >- (MATCH_MP_TAC integerTheory.INT_LT_IMP_LE >>
-             first_assum ACCEPT_TAC) >>
-         first_assum ACCEPT_TAC) >>
-     conj_tac
-     >- (qpat_x_assum `E0 = &B` (fn th =>
-           rewrite_tac [th, integerTheory.INT_LE_REFL])) >>
-     MATCH_MP_TAC LESS_EQ_TRANS >> qexists_tac `2 ** (t + 4)` >>
-     conj_tac >> first_assum ACCEPT_TAC) >>
+  `0 < 2 ** (t + 4)` by simp [] >>
   `0 < n` by decide_tac >>
-  `t + 3 <= LOG2 n` by
-    (`LOG2 (2 ** (t + 3)) <= LOG2 n` by
+  `t + 4 <= LOG2 n` by
+    (`LOG2 (2 ** (t + 4)) <= LOG2 n` by
        (irule bitTheory.LOG2_LE_MONO >> simp []) >>
      fs [bitTheory.LOG2_TWOEXP]) >>
   `t + 1 + off + 2 * B <= LOG2 n + scale` by
-    (qpat_x_assum `_ \/ _` strip_assume_tac
-     >- (rpt (qpat_x_assum `&B < E0` mp_tac) >>
-         rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
-         rpt (qpat_x_assum `t + 3 <= LOG2 n` mp_tac) >>
-         intLib.ARITH_TAC) >>
-     `t + 4 <= LOG2 n` by
-       (`LOG2 (2 ** (t + 4)) <= LOG2 n` by
-          (irule bitTheory.LOG2_LE_MONO >> simp []) >>
-        fs [bitTheory.LOG2_TWOEXP]) >>
-     rpt (qpat_x_assum `E0 = &B` mp_tac) >>
-     rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
+    (rpt (qpat_x_assum `&off - &scale = _` mp_tac) >>
      rpt (qpat_x_assum `t + 4 <= LOG2 n` mp_tac) >>
      intLib.ARITH_TAC) >>
   `smtfp_mul_encoded_exponent (2 * B) t off scale n = 2 * B` by
@@ -737,7 +720,7 @@ Theorem smtfp_word_round_fields_scaled[local]:
   dimindex (:'d) = 2 * dimindex (:'s) /\ sig <> 0w /\
   smtfp_word_round_capacity (:'t # 'w) (exp_in : 'c word)
     (dimindex (:'s) - 1 - LOG2 (w2n (sig : 's word))) /\
-  (&INT_MAX (:'w) < w2i exp_in ==> 2 ** (dimindex (:'t) + 3) <= w2n sig) /\
+  w2i exp_in <= &INT_MAX (:'w) /\
   &off - &scale = 3 - &INT_MAX (:'w) - w2i exp_in /\
   smtfp_word_round_fields mode sign sig exp_in (shape : 'd word) =
     (exponent : 'w word, fraction : 't word) ==>
@@ -757,6 +740,10 @@ Proof
      qpat_assum `words$INT_MAX (:'w) = B` (fn th => rewrite_tac [th]) >>
      qpat_assum `w2i exp_in = E0` (fn th => rewrite_tac [th])) >>
   qpat_x_assum `_ = 3 - &words$INT_MAX (:'w) - _` kall_tac >>
+  `E0 <= &B` by
+    (qpat_x_assum `w2i exp_in <= _` mp_tac >>
+     qpat_assum `words$INT_MAX (:'w) = B` (fn th => rewrite_tac [th]) >>
+     qpat_assum `w2i exp_in = E0` (fn th => rewrite_tac [th])) >>
   `n <> 0` by (Cases_on `sig` >> fs []) >>
   `0 < n` by decide_tac >>
   `n < 2 ** (t + 5)` by
@@ -827,7 +814,15 @@ Proof
     (rpt (qpat_x_assum `~(_ /\ _)` mp_tac) >>
      rpt (qpat_x_assum `&u - &d = _` mp_tac) >>
      COND_CASES_TAC >> pop_assum mp_tac >> intLib.ARITH_TAC) >>
-  `u <= words$INT_MAX (:'c)` by decide_tac >>
+  `u <= words$INT_MAX (:'c)` by
+    (`(&lz : int) <= E0 + &B \/ E0 + &B - &lz < 0` by
+       (qpat_x_assum `E0 <= &B` kall_tac >> intLib.ARITH_TAC) >>
+     `2 * B <= words$INT_MAX (:'c)` by decide_tac >>
+     rpt (qpat_x_assum `~(_ /\ _)` mp_tac) >>
+     rpt (qpat_x_assum `&u - &d = _` mp_tac) >>
+     qpat_x_assum `E0 <= &B` mp_tac >>
+     pop_assum mp_tac >> pop_assum mp_tac >>
+     COND_CASES_TAC >> pop_assum mp_tac >> intLib.ARITH_TAC) >>
   `d <= words$INT_MIN (:'c)` by
     (rpt (qpat_x_assum `~(_ /\ _)` mp_tac) >>
      rpt (qpat_x_assum `&u - &d = _` mp_tac) >>
@@ -858,12 +853,19 @@ Proof
        rewrite_tac [th, i2w_pos])) >>
   `integer_word$INT_MIN (:'c) <= &B /\ &B <= integer_word$INT_MAX (:'c)` by
     (asm_rewrite_tac [] >>
-     qpat_x_assum `B <= words$INT_MAX (:'c)` mp_tac >>
+     qpat_x_assum `2 * B <= words$INT_MAX (:'c)` mp_tac >>
      qpat_x_assum `words$INT_MAX (:'c) = _` (fn th => rewrite_tac [th]) >>
      intLib.ARITH_TAC) >>
-  `(exp_in + 1w - smtfp_word_leading_zeros sig - (1w - n2w B) < 0w) <=>
+  `E0 + &B - &lz <= integer_word$INT_MAX (:'c)` by
+    (`(&(2 * B) : int) <= &words$INT_MAX (:'c)` by
+       asm_rewrite_tac [integerTheory.INT_LE] >>
+     pop_assum mp_tac >> qpat_x_assum `E0 <= &B` mp_tac >>
+     qpat_x_assum `integer_word$INT_MAX (:'c) = _` (fn th =>
+       rewrite_tac [th]) >>
+     intLib.ARITH_TAC) >>
+  `(exp_in - smtfp_word_leading_zeros sig + 1w - (1w - n2w B) < 0w) <=>
    E0 + &B - &lz < (0 : int)` by
-    (`exp_in + 1w - smtfp_word_leading_zeros sig - (1w - n2w B) =
+    (`exp_in - smtfp_word_leading_zeros sig + 1w - (1w - n2w B) =
       (i2w (E0 + &B - &lz) : 'c word)` by
        (qpat_x_assum `_ = i2w (&lz)` (fn th => rewrite_tac [th]) >>
         qpat_x_assum `exp_in = _` (fn th => once_rewrite_tac [th]) >>
@@ -957,7 +959,7 @@ Proof
      decide_tac) >>
   (* the two cases of the exponent *)
   qmatch_goalsub_abbrev_tac `if ovf \/ _ then _ else _` >>
-  `ovf <=> &B < E0 \/ E0 = &B /\ 2 ** (t + 4) <= n` by
+  `ovf <=> E0 = &B /\ 2 ** (t + 4) <= n` by
     (qunabbrev_tac `ovf` >>
      `w2i (n2w B : 'c word) = &B` by
        (qpat_x_assum `n2w B = _` (fn th => rewrite_tac [th]) >>
@@ -972,33 +974,22 @@ Proof
         pop_assum mp_tac >> pop_assum mp_tac >>
         qpat_x_assum `sig = n2w n` (fn th => rewrite_tac [th]) >>
         simp [word_msb_n2w_numeric]) >>
+     `~(&B < E0)` by
+       (qpat_x_assum `E0 <= &B` mp_tac >> intLib.ARITH_TAC) >>
      asm_rewrite_tac [integer_wordTheory.WORD_LTi,
        GSYM integer_wordTheory.w2i_11]) >>
   Cases_on `ovf`
   >- (`smtfp_scaled_encode mode format sign off scale n =
        smtfp_circuit_overflow mode format sign` by
         (MATCH_MP_TAC (GEN_ALL smtfp_scaled_encode_too_large) >>
-         MAP_EVERY qexists_tac [`E0`, `B`] >>
-         `&B < E0 ==> 2 ** (dimindex (:'t) + 3) <= n` by
-           (qpat_assum `&INT_MAX (:'w) < w2i exp_in ==> _` mp_tac >>
-            qpat_assum `words$INT_MAX (:'w) = B` (fn th =>
-              rewrite_tac [th]) >>
-            qpat_assum `w2i exp_in = E0` (fn th => rewrite_tac [th]) >>
-            qpat_assum `w2n sig = n` (fn th => rewrite_tac [th])) >>
-         `n < 2 ** (dimindex (:'t) + 5)` by
+         qexists_tac `B` >>
+         `2 ** (dimindex (:'t) + 4) <= n /\ E0 = &B` by
            (qpat_assum `dimindex (:'t) = t` (fn th => rewrite_tac [th]) >>
-            first_assum ACCEPT_TAC) >>
-         qpat_assum `T <=> _` (strip_assume_tac o REWRITE_RULE [])
-         >- (`2 ** (dimindex (:'t) + 3) <= n` by
-               (qpat_assum `&B < E0 ==> _` (fn th =>
-                  MATCH_MP_TAC th >> first_assum ACCEPT_TAC)) >>
-             rpt conj_tac >> TRY (first_assum ACCEPT_TAC) >>
-             DISJ1_TAC >> conj_tac >> first_assum ACCEPT_TAC) >>
-         `2 ** (dimindex (:'t) + 4) <= n` by
-           (qpat_assum `dimindex (:'t) = t` (fn th => rewrite_tac [th]) >>
-            first_assum ACCEPT_TAC) >>
+            qpat_assum `T <=> _` (strip_assume_tac o REWRITE_RULE []) >>
+            conj_tac >> first_assum ACCEPT_TAC) >>
          rpt conj_tac >> TRY (first_assum ACCEPT_TAC) >>
-         DISJ2_TAC >> conj_tac >> first_assum ACCEPT_TAC) >>
+         qpat_assum `&off - &scale = _` mp_tac >>
+         qpat_assum `E0 = &B` (fn th => rewrite_tac [th])) >>
       `smtfp_word_overflow_fields mode sign (ARB : ('t,'w) smtfp) =
        smtfp_word_overflow_fields mode sign (format : ('t,'w) smtfp)` by
         simp_tac bool_ss [smtfp_word_overflow_fields_def] >>
@@ -1011,11 +1002,8 @@ Proof
                   smtfp_word_overflow_fields_exact) >>
         rewrite_tac [th]) >>
       simp_tac bool_ss [pairTheory.pair_case_thm]) >>
-  `E0 <= &B /\ (E0 = &B ==> 0 < lz)` by
-    (qpat_x_assum `_ <=> _` mp_tac >> asm_rewrite_tac [] >> strip_tac >>
-     conj_tac >- (CCONTR_TAC >> `&B < E0` by intLib.ARITH_TAC >>
-                  metis_tac []) >>
-     strip_tac >> `~(2 ** (t + 4) <= n)` by metis_tac [] >>
+  `E0 = &B ==> 0 < lz` by
+    (strip_tac >> `~(2 ** (t + 4) <= n)` by metis_tac [] >>
      `LOG2 n < t + 4` by
        (CCONTR_TAC >>
         `2 ** (t + 4) <= 2 ** LOG2 n` by simp [EXP_BASE_LE_MONO] >>
@@ -1088,7 +1076,7 @@ Proof
      qpat_assum `smtfp_circuit_round _ _ _ _ _ = R` (fn th =>
        rewrite_tac [th])) >>
   `?x. (if E0 + &B - &lz < (0 : int) then 1w - n2w B
-        else exp_in + 1w - smtfp_word_leading_zeros sig) = (x : 'c word)` by
+        else exp_in - smtfp_word_leading_zeros sig + 1w) = (x : 'c word)` by
     metis_tac [] >>
   `x = i2w (&E - &B)` by
     (qpat_assum `_ = x` (SUBST1_TAC o SYM) >>
@@ -1102,7 +1090,7 @@ Proof
          qpat_assum `1w = _` (fn th => once_rewrite_tac [th]) >>
          rewrite_tac [smtfp_i2w_sub]) >>
      qpat_assum `~(_ + _ - _ < 0)` (fn th => rewrite_tac [th]) >>
-     `&E - &B = E0 + 1 - (&lz : int)` by
+     `&E - &B = E0 - (&lz : int) + 1` by
        (qpat_assum `&E = _` mp_tac >>
         qpat_assum `~(_ + _ - _ < 0)` (fn th => rewrite_tac [th]) >>
         intLib.ARITH_TAC) >>
@@ -1134,79 +1122,50 @@ Proof
   rpt conj_tac >> TRY (first_assum ACCEPT_TAC) >> decide_tac
 QED
 
-Theorem smtfp_word_round_scale[local]:
-  a + c = d + b ==>
-  (x : real) * 2 pow a / 2 pow b = x * 2 pow d / 2 pow c
+Theorem smtfp_word_round_units[local]:
+  (&n : real) * 2 pow a / 2 pow c * 2 pow (c + B) / 2 pow (B + a) = &n
 Proof
-  strip_tac >>
-  `(2 : real) pow a * 2 pow c = 2 pow d * 2 pow b` by
-    asm_rewrite_tac [GSYM realTheory.REAL_POW_ADD] >>
-  `(2 : real) pow b <> 0 /\ (2 : real) pow c <> 0` by simp [] >>
-  `0 < (2 : real) pow b /\ 0 < (2 : real) pow c` by simp [] >>
-  asm_simp_tac bool_ss [realTheory.REAL_EQ_LDIV_EQ] >>
-  once_rewrite_tac [realTheory.REAL_MUL_COMM] >>
-  simp [realTheory.REAL_EQ_RDIV_EQ]
+  `(2 : real) pow c <> 0` by simp [] >>
+  `0 < (2 : real) pow (B + a)` by simp [] >>
+  asm_simp_tac bool_ss [realTheory.REAL_EQ_LDIV_EQ, realTheory.REAL_POW_ADD,
+    realTheory.REAL_MUL_ASSOC, realTheory.REAL_DIV_RMUL] >>
+  CONV_TAC (AC_CONV (realTheory.REAL_MUL_ASSOC, realTheory.REAL_MUL_COMM))
 QED
 
 (* the rounder *)
 
-(* [sig] is [x * 2 pow (t + 3) / 2 pow (w2i exp_in)] rounded to odd.  Above
-   the largest exponent the rounder returns an overflow without looking at the
-   leading zeros, so there [sig] must be at least 1.0. *)
-Theorem smtfp_word_round_correct:
+(* Up to the largest exponent the rounder rounds the value of [sig], which is
+   [w2n sig] units of [2 pow (w2i exp_in - (t + 3))]. *)
+Theorem smtfp_word_round_exact:
   2 <= dimindex (:'w) /\ dimindex (:'s) = dimindex (:'t) + 5 /\
   dimindex (:'d) = 2 * dimindex (:'s) /\ sig <> 0w /\
   smtfp_word_round_capacity (:'t # 'w) (exp_in : 'c word)
     (dimindex (:'s) - 1 - LOG2 (w2n (sig : 's word))) /\
-  (&INT_MAX (:'w) < w2i exp_in ==> 2 ** (dimindex (:'t) + 3) <= w2n sig) /\
-  0 < x /\
-  smtfp_round_to_odd (dimindex (:'t)) (w2n sig)
-    (if 0 <= w2i exp_in then
-       x * 2 pow (dimindex (:'t) + 3) / 2 pow Num (w2i exp_in)
-     else x * 2 pow (dimindex (:'t) + 3) * 2 pow Num (-w2i exp_in)) ==>
+  w2i exp_in <= &INT_MAX (:'w) /\ w2i exp_in = &a - &b ==>
   smtfp_word_round mode sign sig exp_in (shape : 'd word) =
   (SmtFp (canon (smt_float_round mode (sign = 1w)
-     (if sign = 0w then x else -x))) : ('t,'w) smtfp)
+     (if sign = 0w then
+        &(w2n sig) * 2 pow a / 2 pow (b + dimindex (:'t) + 3)
+      else -(&(w2n sig) * 2 pow a / 2 pow (b + dimindex (:'t) + 3))))) :
+     ('t,'w) smtfp)
 Proof
   disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
-  `?off scale. &off - &scale = 3 - &INT_MAX (:'w) - w2i exp_in` by
-    (qspec_then `3 - &INT_MAX (:'w) - w2i exp_in`
-       strip_assume_tac integerTheory.INT_NUM_CASES
-     >- (MAP_EVERY qexists_tac [`n`, `0`] >> asm_rewrite_tac [] >>
-         intLib.ARITH_TAC)
-     >- (MAP_EVERY qexists_tac [`0`, `n`] >> asm_rewrite_tac [] >>
-         intLib.ARITH_TAC) >>
-     MAP_EVERY qexists_tac [`0`, `0`] >> asm_rewrite_tac [] >>
-     intLib.ARITH_TAC) >>
-  `smtfp_round_to_odd (dimindex (:'t)) (w2n sig)
-     (x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale)` by
-    (qpat_x_assum `smtfp_round_to_odd _ _ _` mp_tac >>
-     COND_CASES_TAC
-     >- (`?k. w2i exp_in = &k` by
-           (qexists_tac `Num (w2i exp_in)` >>
-            pop_assum mp_tac >> intLib.ARITH_TAC) >>
-         `dimindex (:'t) + 3 + scale =
-          off + INT_MAX (:'w) + dimindex (:'t) + k` by
-           (qpat_x_assum `&off - &scale = _` mp_tac >>
-            asm_rewrite_tac [] >> intLib.ARITH_TAC) >>
-         asm_rewrite_tac [integerTheory.NUM_OF_INT] >>
-         pop_assum (fn th =>
-           rewrite_tac [MATCH_MP smtfp_word_round_scale th])) >>
-     `?k. w2i exp_in = -&k` by
-       (qexists_tac `Num (-w2i exp_in)` >>
-        pop_assum mp_tac >> intLib.ARITH_TAC) >>
-     `dimindex (:'t) + 3 + Num (-w2i exp_in) + scale =
-      off + INT_MAX (:'w) + dimindex (:'t) + 0` by
-       (qpat_x_assum `&off - &scale = _` mp_tac >>
-        asm_rewrite_tac [integerTheory.INT_NEGNEG,
-          integerTheory.NUM_OF_INT] >>
-        intLib.ARITH_TAC) >>
-     pop_assum (fn th =>
-       mp_tac (Q.INST [`x` |-> `x`]
-         (MATCH_MP smtfp_word_round_scale th))) >>
-     rewrite_tac [realTheory.pow, realTheory.REAL_OVER1,
-       realTheory.REAL_POW_ADD, realTheory.REAL_MUL_ASSOC] >>
-     disch_then (fn th => rewrite_tac [th])) >>
+  qabbrev_tac `v : real =
+    &(w2n sig) * 2 pow a / 2 pow (b + dimindex (:'t) + 3)` >>
+  `0 < w2n sig` by
+    (Cases_on `sig` >> fs [] >> Cases_on `n` >> fs []) >>
+  `0 < v` by
+    simp [Abbr `v`, realTheory.REAL_LT_DIV, realTheory.REAL_LT_MUL] >>
+  `&(b + 3) - &(words$INT_MAX (:'w) + a) =
+   3 - &words$INT_MAX (:'w) - w2i exp_in` by
+    (qpat_assum `w2i exp_in = &a - &b` (fn th => rewrite_tac [th]) >>
+     rewrite_tac [GSYM integerTheory.INT_ADD] >> intLib.ARITH_TAC) >>
+  `v * 2 pow (b + 3 + words$INT_MAX (:'w) + dimindex (:'t)) /
+     2 pow (words$INT_MAX (:'w) + a) = &(w2n sig)` by
+    (`b + 3 + words$INT_MAX (:'w) + dimindex (:'t) =
+      (b + dimindex (:'t) + 3) + words$INT_MAX (:'w)` by simp [] >>
+     pop_assum (fn th => rewrite_tac [th]) >>
+     qunabbrev_tac `v` >> MATCH_ACCEPT_TAC smtfp_word_round_units) >>
   `?exponent fraction. smtfp_word_round_fields mode sign sig exp_in
      (shape : 'd word) = (exponent : 'w word, fraction : 't word)` by
     metis_tac [pairTheory.PAIR] >>
@@ -1215,18 +1174,51 @@ Proof
     asm_simp_tac bool_ss [smtfp_word_round_def, LET_THM,
       pairTheory.UNCURRY_DEF] >>
   `smtfp_bits sign exponent fraction =
-   smtfp_scaled_encode mode (ARB : ('t,'w) smtfp) sign off scale
-     (w2n sig)` by
+   smtfp_scaled_encode mode (ARB : ('t,'w) smtfp) sign (b + 3)
+     (words$INT_MAX (:'w) + a) (w2n sig)` by
     (MATCH_MP_TAC (GEN_ALL smtfp_word_round_fields_scaled) >>
      MAP_EVERY qexists_tac [`shape`, `exp_in`] >>
      asm_rewrite_tac []) >>
-  `smt_float_round mode (sign = 1w) (if sign = 0w then x else -x) =
-   smtfp_rep (smtfp_scaled_encode mode (ARB : ('t,'w) smtfp) sign off scale
-     (w2n sig))` by
+  `smt_float_round mode (sign = 1w) (if sign = 0w then v else -v) =
+   smtfp_rep (smtfp_scaled_encode mode (ARB : ('t,'w) smtfp) sign (b + 3)
+     (words$INT_MAX (:'w) + a) (w2n sig))` by
     (MATCH_MP_TAC smtfp_scaled_encode_correct >>
-     rpt conj_tac >> first_assum ACCEPT_TAC) >>
+     asm_rewrite_tac [smtfp_round_to_odd_def]) >>
   qpat_x_assum `smtfp_word_round _ _ _ _ _ = _` (fn th => rewrite_tac [th]) >>
   qpat_x_assum `smtfp_bits _ _ _ = _` (fn th => rewrite_tac [th]) >>
   qpat_x_assum `smt_float_round _ _ _ = _` (fn th => rewrite_tac [th]) >>
   simp_tac std_ss [canon_smtfp_rep, SmtFp_smtfp_rep]
+QED
+
+(* Above the largest exponent the rounder returns an overflow without looking
+   at the significand, so there the operation must know that its exact result
+   overflows. *)
+Theorem smtfp_word_round_overflow:
+  (n2w (INT_MAX (:'w)) : 'c word) < exp_in ==>
+  smtfp_word_round mode sign (sig : 's word) exp_in (shape : 'd word) =
+  smtfp_circuit_overflow mode (format : ('t,'w) smtfp) sign
+Proof
+  strip_tac >>
+  `smtfp_word_overflow_fields mode sign (ARB : ('t,'w) smtfp) =
+   smtfp_word_overflow_fields mode sign (format : ('t,'w) smtfp)` by
+    simp_tac bool_ss [smtfp_word_overflow_fields_def] >>
+  mp_tac (INST_TYPE [``:'e`` |-> ``:'w``] smtfp_word_overflow_fields_exact) >>
+  asm_simp_tac bool_ss [smtfp_word_round_def, smtfp_word_round_fields_def,
+    LET_THM] >>
+  Cases_on `smtfp_word_overflow_fields mode sign (format : ('t,'w) smtfp)` >>
+  simp []
+QED
+
+Theorem smtfp_word_round_zero:
+  ~((n2w (INT_MAX (:'w)) : 'c word) < exp_in) ==>
+  smtfp_word_round mode sign (0w : 's word) exp_in (shape : 'd word) =
+  (smtfp_bits sign 0w 0w : ('t,'w) smtfp)
+Proof
+  strip_tac >>
+  `!m. smtfp_word_round_increment m sign F F F = F` by
+    (Cases >> simp [smtfp_word_round_increment_def]) >>
+  `!k. word_bit k (0w : 'd word) = F` by simp [word_bit_def, word_0] >>
+  `word_msb (0w : 's word) = F` by simp [word_msb_def, word_0] >>
+  asm_simp_tac (srw_ss()) [smtfp_word_round_def, smtfp_word_round_fields_def,
+    LET_THM, smtfp_word_lsr_bv_exact, smtfp_word_lsl_bv_exact]
 QED
