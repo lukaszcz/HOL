@@ -2139,34 +2139,16 @@ local
         end
     end
 
-  datatype raw_term =
-      RawAtom of string
-    | RawList of raw_term list
+  datatype raw_term = datatype CPC_RareInstance.raw_term
 
-  (* CPC operators that cvc5 declares variadic and whose list of one operand
-     is that operand.  [tuple] and [@from_bools] are declared variadic too,
-     but [(tuple x)] and [(@from_bools b)] are not [x] and [b]. *)
-  val cpc_nary_operators =
-    ["and", "or", "+", "*", "concat", "bvand", "bvor", "bvxor", "bvadd",
-     "bvmul", "str.++", "seq.++", "re.++", "re.union", "re.inter"]
+  val read_raw_term = CPC_RareInstance.read_raw_term
+
+  val cpc_nary_operators = CPC_RareInstance.cpc_nary_operators
 
   val raw_bv_empty = RawAtom "@bv_empty"
 
   fun is_raw_bv_empty (RawAtom "@bv_empty") = true
     | is_raw_bv_empty _ = false
-
-  fun read_raw_term get_token =
-    let
-      fun read "(" =
-            let
-              fun entries acc =
-                case get_token () of
-                  ")" => RawList (List.rev acc)
-                | token => entries (read token :: acc)
-            in entries [] end
-        | read ")" = raise ERR "read_raw_term" "unexpected closing parenthesis"
-        | read token = RawAtom token
-    in read (get_token ()) end
 
   (* Replay a buffered tree without allocating a flat list of its tokens. *)
   fun raw_token_stream_using enter_list raw exhausted =
@@ -4411,10 +4393,7 @@ local
            SmtLib_Parser.proof_symbol_text other ^ "'")
     end
 in
-  datatype raw_term = datatype raw_term
-  val read_raw_term = read_raw_term
   val raw_token_stream = raw_token_stream
-  val cpc_nary_operators = cpc_nary_operators
   val validate_raw_term = validate_raw_term
   val intern_cpc_term = intern_cpc_term
   val intern_cpc_shell = intern_cpc_shell
