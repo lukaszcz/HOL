@@ -8915,8 +8915,12 @@ local
       case make_theory_rung of
         NONE =>
           if List.null context then unsupported ()
-          else (SmtResource.budget_ladder (contextual ()) []
-                handle Feedback.HOL_ERR _ => unsupported ())
+          else
+            (* The second rung only declines: a sole rung would run without
+               its budget. *)
+            (SmtResource.budget_ladder (contextual ())
+               [fn _ => raise ERR "string_th_lemma_wrapper" "declined"]
+             handle Feedback.HOL_ERR _ => unsupported ())
       | SOME make =>
           let
             val theory_rung = theory make
