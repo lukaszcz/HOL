@@ -267,6 +267,45 @@ struct
       raise ERR "ground_eval_prove"
         ("ground evaluation failed: " ^ message)
 
+  (* Evaluates the maximal closed subterms with [evaluate], each distinct one
+     once; open terms are not unfolded.  Functions and regular languages are
+     left as written, and so are equations between regular languages, which
+     evaluation would unfold into automata. *)
+  fun evaluate_closed_conv evaluate tm =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun closed tm =
+        case SmtPointerTable.probe seen tm of
+          SmtPointerTable.Bound result => result
+        | SmtPointerTable.Unbound place =>
+            let
+              val result =
+                if Term.is_comb tm then
+                  let val (function, argument) = Term.dest_comb tm
+                  in closed function andalso closed argument end
+                else Term.is_const tm
+            in SmtPointerTable.settle seen place tm result; result end
+      fun is_reglan tm =
+        case Lib.total Type.dest_thy_type (Term.type_of tm) of
+          SOME {Thy = "smtstring", Tyop = "reglan", ...} => true
+        | _ => false
+      fun written tm =
+        Lib.can Type.dom_rng (Term.type_of tm) orelse is_reglan tm orelse
+        (boolSyntax.is_eq tm andalso is_reglan (boolSyntax.lhs tm))
+      fun whole tm =
+        if Term.is_comb tm andalso not (written tm) andalso closed tm then
+          SOME (SOME (Conv.CHANGED_CONV evaluate tm)
+                handle Feedback.HOL_ERR _ => NONE
+                     | Conv.UNCHANGED => NONE
+                     | Fail _ => NONE)
+        else NONE
+    in
+      case SmtReplayCanon.rewrite_shared
+             {whole = whole, node = fn _ => NONE} tm of
+        SOME theorem => theorem
+      | NONE => raise Conv.UNCHANGED
+    end
+
   val length_arith_rewrites = [
     smtstringTheory.smtstr_len_concat,
     smtstringTheory.smtstr_len_substr,
@@ -283,9 +322,11 @@ struct
   fun length_arith_prove arith_prove t =
     let
       val normalized =
-        simpLib.SIMP_CONV
-          (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-          length_arith_rewrites t
+        Conv.THENC
+          (simpLib.SIMP_CONV
+             (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+             length_arith_rewrites,
+           evaluate_closed_conv ground_eval_conv) t
       val t' = boolSyntax.rhs (Thm.concl normalized)
       val _ = if Term.aconv t t' then
           raise ERR "length_arith_prove"
@@ -299,7 +340,8 @@ struct
         else raise ERR "length_arith_prove" "no number in the conclusion"
     in
       Thm.EQ_MP (Thm.SYM normalized)
-        (arith_prove t'
+        ((if Term.aconv t' boolSyntax.T then boolTheory.TRUTH
+          else arith_prove t')
          handle Feedback.HOL_ERR holerr =>
            raise ERR "length_arith_prove"
              ("arithmetic prover rejected normalized conclusion " ^
@@ -423,7 +465,7 @@ struct
       val congruences =
         List.concat (List.map (List.map length_equality o
           Drule.CONJUNCTS o Thm.ASSUME) antecedents)
-      val normalize_length = simpLib.SIMP_RULE
+      val simplify = simpLib.SIMP_RULE
         (simpLib.++ (simpLib.++ (bossLib.srw_ss(), numSimps.REDUCE_ss),
                      wordsLib.WORD_ss))
         [smtstringz3Theory.char_word18_w2n_n2w,
@@ -431,6 +473,10 @@ struct
          smtstringz3Theory.seq_nth_i_bound,
          smtstringz3Theory.seq_unit_length,
          smtstringTheory.smtstr_len_concat]
+      (* The length of a literal is computed. *)
+      val normalize_length =
+        simplify o Conv.CONV_RULE
+          (Conv.TRY_CONV (evaluate_closed_conv ground_eval_conv))
       val length_equalities = List.map normalize_length congruences
       val contradiction = Tactical.TAC_PROOF
         ((List.map Thm.concl length_equalities, boolSyntax.F),
@@ -743,7 +789,11 @@ struct
                        (simpLib.++
                          (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
                        symbolic_normalizations,
-                     bossLib.METIS_TAC symbolic_lemmas))) ())) t)) t
+                     Tactical.THEN
+                       (Tactic.CONV_TAC
+                          (Conv.TRY_CONV
+                             (evaluate_closed_conv ground_eval_conv)),
+                        bossLib.METIS_TAC symbolic_lemmas)))) ())) t)) t
 
   fun symbolic_string_prove t =
     symbolic_string_prove_with (with_string_budget "symbolic") t
@@ -1574,6 +1624,17 @@ struct
       (rewrite_symbolic symbolic_string_prove,
        rewrite_symbolic (symbolic_string_prove_with (fn prove => prove)))
 
+  (* A literal piece of a concatenation can settle a containment. *)
+  fun contains_piece_prove t =
+    Drule.EQT_ELIM
+      (Conv.THENC
+         (Rewrite.PURE_REWRITE_CONV [smtstringTheory.smtstr_contains_concat],
+          Conv.THENC
+            (evaluate_closed_conv ground_eval_conv,
+             Rewrite.REWRITE_CONV [])) t)
+    handle Conv.UNCHANGED =>
+      raise ERR "contains_piece_prove" "no literal piece settles it"
+
   (* CBV decides the closed executable String fragment. *)
   fun evaluate_string arith_prove t =
     SmtResource.or_else (fn () =>
@@ -1581,7 +1642,10 @@ struct
       (fn () =>
        (* Length normalization followed by the supplied arithmetic
           procedure is general for the selected length family. *)
-       profile "string(2)(length-arith)" (length_arith_prove arith_prove) t)
+       SmtResource.or_else (fn () =>
+         profile "string(2)(length-arith)" (length_arith_prove arith_prove) t)
+         (fn () =>
+          profile "string(2a)(contains-piece)" contains_piece_prove t))
 
   (* The symbolic sub-ladder is general for selected concat, prefix, suffix
      and contains clauses, the regex one for selected membership and
