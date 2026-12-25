@@ -19,7 +19,9 @@ clasetStep.uo: clasetNorm.uo clasetMeta.uo clasetUnify.uo \
                clasetReplay.uo clasetGoal.uo
 clasetSearch.uo: clasetNorm.uo clasetMeta.uo clasetGoal.uo searchHeap.uo
 clasetFormer.uo: clasetNorm.uo
-classicalLib.uo: clasetGoal.uo clasetStep.uo clasetSearch.uo clasetFormer.uo
+searchTurns.uo: clasetSearch.uo
+classicalLib.uo: clasetGoal.uo clasetStep.uo clasetSearch.uo clasetFormer.uo \
+                 searchTurns.uo
 
 selftest.uo: clasetNorm.uo clasetMeta.uo clasetUnify.uo clasetReplay.uo \
               clasetGoal.uo clasetStep.uo clasetSearch.uo classicalLib.uo \
@@ -28,7 +30,7 @@ selftest.uo: clasetNorm.uo clasetMeta.uo clasetUnify.uo clasetReplay.uo \
 selftest.exe: selftest.uo clasetNorm.uo clasetMeta.uo clasetUnify.uo \
               clasetReplay.uo \
               clasetGoal.uo clasetStep.uo clasetSearch.uo classicalLib.uo \
-              clasetFormer.uo searchHeap.uo
+              clasetFormer.uo searchHeap.uo searchTurns.uo
 	$(HOLMOSMLC) -o $@ $<
 
 ifdef HOLSELFTESTLEVEL

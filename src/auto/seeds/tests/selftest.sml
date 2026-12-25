@@ -2546,3 +2546,25 @@ val _ =
            ([], ``A SUBSET B ==>
                   IMAGE (f:'a -> 'b) A SUBSET IMAGE f B``)
        end)
+
+val seed_turns_def = new_definition
+  ("seed_turns_def", ``seed_turns (y:num) (w:num) = T``)
+
+(* The first two readings of this call give the unknown set finite values
+   from the seeded rules for ever, and none of them is a proof.  The third
+   has the cited rule about a set builder at an unknown set. *)
+val _ =
+  check
+    ("FASTFORCE comes to a set builder rule read at an unknown set",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x z. p x z ==> (x,z) IN {(y,w) | seed_turns y w /\ p y w}``,
+              simpLib.SIMP_TAC (BasicProvers.srw_ss ()) [seed_turns_def])
+       in
+         closes_within (if Systeml.ML_SYSNAME = "mosml" then 300 else 30)
+           (clasimpLib.FASTFORCE_TAC [clasetLib.Intro rule])
+           ([], ``p a b ==>
+                  ?s. (a,b) IN s /\ !y w. (y,w) IN s ==> seed_turns y w``)
+       end)

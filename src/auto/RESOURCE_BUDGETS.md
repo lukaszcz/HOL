@@ -133,6 +133,12 @@ slice, so a small slice cannot restart it.
   100000 normalization units.  Spending it ends the reading in the same
   way, as does any goal that stays open, so at most one allowance is
   spent in vain.
+  The searches of FASTFORCE, SLOWSIMP and BESTSIMP, one for each reading
+  of the goal and the facts, take turns on the one budget of the call
+  (`searchTurns`).  A search that has expanded states of 65536 constants
+  and variables in all is stopped; when the other readings have failed
+  too, the stopped searches go on where they were, with twice that each
+  round.
   A rule about a set builder is also read at other sets, and its
   condition may be about a larger set each time.  A call whose own
   budget ends after it met such a chain is run once more, on a new

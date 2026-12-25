@@ -346,10 +346,10 @@ fun settle_choices child frames =
    times what that search would spend alone.  A search that finds its
    proof within the first bound is the depth-first search it was, and
    one the fair search finds within its first turn is the fair search it
-   was.  Either search exhausted has seen the whole tree.  The goals of
-   the corpus whose FAST, SLOW or FASTFORCE search reaches a proof spend
-   at most 23161 before the first (list_L8999; the next most, 2581), and
-   [first_bound] is above that. *)
+   was.  Either search exhausted has seen the whole tree.  The proofs
+   that the depth-first search finds for goals of the corpus take at most
+   23161 (list_L8999; the next most, 2581), and [first_bound] is above
+   that. *)
 val first_bound = 32768
 val first_allowance = 16
 
@@ -692,7 +692,12 @@ fun frontier_search {driver, compare, remove_minimum, limit}
         else seq.fromList solutions
       end
 
+    (* Delayed, so that a search stopped by an exception from [expand] goes
+       on from that state when it is forced again. *)
     and next (heap, count, seen) =
+      seq.delay (fn () => expand_next (heap, count, seen))
+
+    and expand_next (heap, count, seen) =
       if searchHeap.is_empty heap then
         (last_node_count := count;
          traceUtil.trace level 1 (fn () => driver ^ " search exhausted");

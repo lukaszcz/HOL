@@ -9541,6 +9541,44 @@ val _ =
     ("FORCE_TAC proves a small goal that a safe rule opens into many parts",
      in_new_theory "smallOpenedFixture" force_opens_small_goal)
 
+(* A cited fact is read as a rule first, and as an assumption where that
+   fails.  Only the assumption proves the first goal: the fact's premise is
+   an implication, which the rule for [turns_q] proves.  Transitivity as an
+   introduction rule goes on for ever, so the search of the first reading
+   does not end, and the second had no turn.  The second goal is proved in
+   the first reading, but only by the fair search that begins once the
+   depth-first one has spent its bound: the other readings must not have
+   their turn before that. *)
+fun searches_take_turns () =
+  let
+    val definitions =
+      map new_definition
+        [("turns_p_def", ``turns_p (x:num) = T``),
+         ("turns_q_def", ``turns_q (x:num) = T``),
+         ("turns_r_def", ``turns_r (x:num) (y:num) = T``)]
+    val rule = opaque_rule definitions
+    val transitive =
+      rule `!x y z. turns_r x y ==> turns_r y z ==> turns_r x z`
+    val limit = if Systeml.ML_SYSNAME = "mosml" then 120 else 20
+    fun close tactics facts goal =
+      List.all (fn tactic => closes_within limit (tactic facts) goal) tactics
+    val depth_first = [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
+  in
+    close (clasimpLib.BESTSIMP_TAC :: depth_first)
+      [rule `(!x. turns_p x ==> turns_q x) ==> turns_r 1 0`,
+       clasetLib.Intro (rule `!x. turns_p x ==> turns_q x`),
+       clasetLib.Intro transitive]
+      ([], ``turns_r 1 0``) andalso
+    close depth_first [transitive]
+      ([``turns_r a b``, ``turns_r b c``, ``turns_q c``, ``turns_r a d``],
+       ``?x. turns_r a x /\ turns_q x``)
+  end
+
+val _ =
+  check
+    ("a reading whose search does not end leaves the others their turn",
+     in_new_theory "searchTurnsFixture" searches_take_turns)
+
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the
    argument where the abstraction's body uses it.  Body first, the

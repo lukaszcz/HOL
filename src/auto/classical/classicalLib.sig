@@ -45,6 +45,14 @@ sig
   val CS_FAST_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_SLOW_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_BEST_TAC : clasetLib.claset -> NTactical.ntactic
+  (* The first result of the same searches, taking turns with the other
+     searches of the invocation. *)
+  val CS_FAST_TAC_IN_TURNS :
+    searchTurns.turns -> clasetLib.claset -> tactic
+  val CS_SLOW_TAC_IN_TURNS :
+    searchTurns.turns -> clasetLib.claset -> tactic
+  val CS_BEST_TAC_IN_TURNS :
+    searchTurns.turns -> clasetLib.claset -> tactic
   val CS_SLOW_BEST_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_FIRST_BEST_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_ASTAR_TAC : clasetLib.claset -> NTactical.ntactic

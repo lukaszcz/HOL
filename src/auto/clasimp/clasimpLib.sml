@@ -7687,11 +7687,13 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
 fun CS_of_readings name allocate safe_only body cs ss =
   failing_when_spent name (CS_of_budget allocate safe_only body cs ss)
 
+(* [body] on the simplifier without its views, then with them. *)
+fun viewed_reading body budget _ state cs =
+  deferred_view_tactic state (fn viewed =>
+    body budget (bound_simplification_driver viewed state) cs)
+
 fun CS_of_with name allocate safe_only body =
-  CS_of_readings name allocate safe_only
-    (fn budget => fn _ => fn state => fn cs =>
-      deferred_view_tactic state (fn viewed =>
-        body budget (bound_simplification_driver viewed state) cs))
+  CS_of_readings name allocate safe_only (viewed_reading body)
 
 fun CS_of name safe_only body =
   CS_of_with name normalization_budget safe_only (fn _ => body)
@@ -7941,23 +7943,34 @@ fun search_driver name engine
       [Tactical.TRY clarify,
        Tactical.TRY
          (extensional_normalize_with (#charge policy) inventory written_out),
-       NTactical.DETERM (engine (add_simp cs))]
+       engine (add_simp cs)]
   end
 
-val simp_search =
-  (classicalLib.CS_FAST_TAC, classicalLib.CS_SLOW_TAC,
-   classicalLib.CS_BEST_TAC)
-val (fast_search, slow_search, best_search) = simp_search
+(* The readings of a call -- without and with the simplifier's views, then
+   with facts or rules in other forms, then with the facts assumed -- are
+   each tried when those before have failed, and a search need not end.  So
+   their searches take turns, on the one budget of the call. *)
+fun searching_in_turns name body =
+  failing_when_spent name
+    (fn goal => fn ctxt =>
+       let val budget = normalization_budget ()
+       in
+         searchTurns.taking_turns (fn turns => body turns budget) goal ctxt
+       end)
 
-val CS_FASTFORCE_TAC =
-  CS_of "CS_FASTFORCE_TAC" false
-    (search_driver "CS_FASTFORCE_TAC" fast_search)
-val CS_SLOWSIMP_TAC =
-  CS_of "CS_SLOWSIMP_TAC" false
-    (search_driver "CS_SLOWSIMP_TAC" slow_search)
-val CS_BESTSIMP_TAC =
-  CS_of "CS_BESTSIMP_TAC" false
-    (search_driver "CS_BESTSIMP_TAC" best_search)
+fun CS_search name engine cs ss =
+  searching_in_turns name
+    (fn turns => fn budget =>
+       CS_of_budget (fn () => budget) false
+         (viewed_reading (fn _ => search_driver name (engine turns))) cs ss)
+
+val fast_search = classicalLib.CS_FAST_TAC_IN_TURNS
+val slow_search = classicalLib.CS_SLOW_TAC_IN_TURNS
+val best_search = classicalLib.CS_BEST_TAC_IN_TURNS
+
+val CS_FASTFORCE_TAC = CS_search "CS_FASTFORCE_TAC" fast_search
+val CS_SLOWSIMP_TAC = CS_search "CS_SLOWSIMP_TAC" slow_search
+val CS_BESTSIMP_TAC = CS_search "CS_BESTSIMP_TAC" best_search
 
 (* An existential conclusion whose witnesses the assumptions name is
    closed: the conclusion is matched against the assumptions as a rule's
@@ -8070,10 +8083,6 @@ fun force_bound budget viewed state =
 fun search_bound name engine viewed state =
   search_driver name engine (bound_simplification_driver viewed state)
 
-val fastforce_bound = search_bound "FASTFORCE_TAC" fast_search
-val slowsimp_bound = search_bound "SLOWSIMP_TAC" slow_search
-val bestsimp_bound = search_bound "BESTSIMP_TAC" best_search
-
 fun clarsimp_bound budget viewed state =
   clarsimp_driver budget (bound_simplification_driver viewed state)
 
@@ -8167,8 +8176,12 @@ fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts
     (fn budget => deferred_bound_driver (force_bound budget))
 
-fun search name bound =
-  public_bound_using name clasetLib.SearchFacts (deferred_bound_driver bound)
+fun search name engine start arguments =
+  searching_in_turns name
+    (fn turns => fn budget =>
+       public_bound_using_checked true budget clasetLib.SearchFacts
+         (deferred_bound_driver (search_bound name (engine turns))) start
+         arguments)
 
 fun clarsimp name =
   public_bound_using_with name normalization_budget clasetLib.SafeFacts
@@ -8179,11 +8192,11 @@ fun CS_AUTO_USING_TAC bounds cs ss =
 fun CS_FORCE_USING_TAC cs ss =
   force "CS_FORCE_USING_TAC" (explicit cs ss)
 fun CS_FASTFORCE_USING_TAC cs ss =
-  search "CS_FASTFORCE_USING_TAC" fastforce_bound (explicit cs ss)
+  search "CS_FASTFORCE_USING_TAC" fast_search (explicit cs ss)
 fun CS_SLOWSIMP_USING_TAC cs ss =
-  search "CS_SLOWSIMP_USING_TAC" slowsimp_bound (explicit cs ss)
+  search "CS_SLOWSIMP_USING_TAC" slow_search (explicit cs ss)
 fun CS_BESTSIMP_USING_TAC cs ss =
-  search "CS_BESTSIMP_USING_TAC" bestsimp_bound (explicit cs ss)
+  search "CS_BESTSIMP_USING_TAC" best_search (explicit cs ss)
 fun CS_CLARSIMP_USING_TAC cs ss =
   clarsimp "CS_CLARSIMP_USING_TAC" (explicit cs ss)
 
@@ -8198,9 +8211,9 @@ fun FORCE_TAC_BUDGETED budget =
   public_bound_using_callers budget clasetLib.SearchFacts
     (deferred_bound_driver (force_bound budget)) in_context
 
-val FASTFORCE_TAC = search "FASTFORCE_TAC" fastforce_bound in_context
-val SLOWSIMP_TAC = search "SLOWSIMP_TAC" slowsimp_bound in_context
-val BESTSIMP_TAC = search "BESTSIMP_TAC" bestsimp_bound in_context
+val FASTFORCE_TAC = search "FASTFORCE_TAC" fast_search in_context
+val SLOWSIMP_TAC = search "SLOWSIMP_TAC" slow_search in_context
+val BESTSIMP_TAC = search "BESTSIMP_TAC" best_search in_context
 val CLARSIMP_TAC = clarsimp "CLARSIMP_TAC" in_context
 
 fun CLARSIMP_TAC_BUDGETED budget =

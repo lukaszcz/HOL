@@ -11,6 +11,9 @@ sig
      at; a tactic reads it from its context with traceUtil.level_of
      clasetReplay.tracer. *)
   val DEPTH_SOLVE : traceUtil.level -> expansion -> expansion
+  (* The size of the states a depth search expands before a fair search of
+     what it has left begins beside it. *)
+  val first_bound : int
   (* As DEPTH_SOLVE, expanding the goal at the position [select] picks.  A
      state grown over one of its ancestors ([clasetGoal.grows_over]), or
      one that bound the unknown side of the equation it expanded to

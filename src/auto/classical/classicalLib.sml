@@ -220,10 +220,16 @@ fun solve search goal ctxt =
         if solved node then replay_node goal node ctxt else seq.empty)
   end
 
-fun depth_driver step ctxt cs =
+(* [spend] is told the size of each state that is to be expanded. *)
+fun unmetered (_ : int) = ()
+
+fun metered spend expand node =
+  (spend (clasetGoal.formula_size node); expand node)
+
+fun depth_driver spend step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
     {select = settled_position,
-     expand = fn pos => fn node =>
+     expand = fn pos => metered spend (fn node =>
        let val {steps, passed_over} = step ctxt cs (node, pos)
        in
          {states = project_steps steps,
@@ -234,28 +240,38 @@ fun depth_driver step ctxt cs =
                 {valued = project_steps valued,
                  open_steps = project_steps open_steps}
               end}
-       end}
+       end)}
 
 fun slow_steps ctxt cs input =
   {steps = clasetStep.slow_step_in ctxt cs input,
    passed_over = fn () => {valued = seq.empty, open_steps = seq.empty}}
 
-fun best_driver step ctxt cs =
+fun best_driver spend step ctxt cs =
   clasetSearch.BEST_FIRST (classical_level ctxt) solved
-    (expand_at (step ctxt) cs 1)
+    (metered spend (expand_at (step ctxt) cs 1))
 
 fun astar_driver step ctxt cs =
   clasetSearch.ASTAR (classical_level ctxt) solved
     (expand_at (step ctxt) cs 1)
 
-fun CS_FAST_TAC cs goal ctxt =
-  solve (depth_driver clasetStep.fast_step_in ctxt cs) goal ctxt
-fun CS_SLOW_TAC cs goal ctxt =
-  solve (depth_driver slow_steps ctxt cs) goal ctxt
-fun CS_BEST_TAC cs goal ctxt =
-  solve (best_driver clasetStep.step_in ctxt cs) goal ctxt
+fun fast_with spend cs goal ctxt =
+  solve (depth_driver spend clasetStep.fast_step_in ctxt cs) goal ctxt
+fun slow_with spend cs goal ctxt =
+  solve (depth_driver spend slow_steps ctxt cs) goal ctxt
+fun best_with spend cs goal ctxt =
+  solve (best_driver spend clasetStep.step_in ctxt cs) goal ctxt
+
+val CS_FAST_TAC = fast_with unmetered
+val CS_SLOW_TAC = slow_with unmetered
+val CS_BEST_TAC = best_with unmetered
 fun CS_SLOW_BEST_TAC cs goal ctxt =
-  solve (best_driver clasetStep.slow_step_in ctxt cs) goal ctxt
+  solve (best_driver unmetered clasetStep.slow_step_in ctxt cs) goal ctxt
+
+fun in_turns engine turns cs =
+  searchTurns.search turns (fn spend => engine spend cs)
+fun CS_FAST_TAC_IN_TURNS turns = in_turns fast_with turns
+fun CS_SLOW_TAC_IN_TURNS turns = in_turns slow_with turns
+fun CS_BEST_TAC_IN_TURNS turns = in_turns best_with turns
 
 fun first_best search cs goal ctxt =
   solve
