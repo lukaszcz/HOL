@@ -1122,7 +1122,7 @@ val _ =
        let
          val p = mk_var ("p", bool)
          val double_negation =
-           GEN p (#1 (EQ_IMP_RULE (SPEC p (CONJUNCT1 NOT_CLAUSES))))
+           GEN p (#1 (EQ_IMP_RULE (SPEC p (CONJUNCT1 boolTheory.NOT_CLAUSES))))
          val claset =
            add_sintros [("double_negation", double_negation)]
              clasetLib.empty_cs
