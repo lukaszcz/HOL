@@ -21,8 +21,13 @@ sig
      earlier one did, its share buys a quarter of the work.
 
      [charge] is told of the work of all the searches before they do it,
-     and an exception it raises ends the call. *)
-  val taking_turns : (int -> unit) -> (turns -> tactic) -> tactic
+     and an exception it raises ends the call.  [budget] is the one their
+     normalizations are charged to.  For as long as a reading's search
+     repeats an earlier one's of the same goal, it has back what it is
+     charged for a step, but no more than the earlier search was. *)
+  val taking_turns :
+    {charge : int -> unit, budget : searchBudget.budget} ->
+    (turns -> tactic) -> tactic
 
   (* A share is of the [size]s of the steps: the searches share the call's
      normalizations, and a state takes them by its size.  [work] stands

@@ -9870,6 +9870,43 @@ val _ =
     ("a search proves many conjuncts from as many assumptions",
      in_new_theory "manyConjunctsFixture" search_with_many_conjuncts)
 
+(* The first reading proves the goal, but not before the others have had
+   their turns.  Until then these repeat its steps: the view of the cited
+   fact is a rule that no goal here meets.  What they simplify over again
+   took the call past its budget. *)
+fun repeating_readings () =
+  let
+    val definitions =
+      map new_definition
+        [("repeated_p_def", ``repeated_p (x:num) = T``),
+         ("repeated_q_def", ``repeated_q (x:num) = T``),
+         ("repeated_r_def", ``repeated_r (x:num) = T``),
+         ("repeated_t_def", ``repeated_t (x:num) = T``),
+         ("repeated_s_def", ``repeated_s (x:num) = x``)]
+    val rule = opaque_rule definitions
+    fun argument i =
+      Lib.funpow 20 (fn tm => Term.mk_comb (``repeated_s``, tm))
+        (Term.mk_var ("x" ^ Int.toString i, numSyntax.num))
+    val arguments = List.tabulate (14, argument)
+  in
+    List.all
+      (fn tactic =>
+        closes
+          (tactic
+             [clasetLib.Elim
+                (rule `!x c. repeated_p x ==> (repeated_q x ==> c) ==> c`),
+              rule `!x. repeated_r (x + 0) ==> repeated_t x`])
+          (map (fn x => Term.mk_comb (``repeated_p``, x)) arguments,
+           boolSyntax.list_mk_conj
+             (map (fn x => Term.mk_comb (``repeated_q``, x)) arguments)))
+      [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
+  end
+
+val _ =
+  check
+    ("a reading that repeats another's steps does not use up the budget",
+     in_new_theory "repeatingReadingsFixture" repeating_readings)
+
 (* The simplifier reads the rule for [parting_c] at a variable only in the
    reading with its views.  Up to there the two readings make the same
    steps, and then the first goes on for ever with the last rule.

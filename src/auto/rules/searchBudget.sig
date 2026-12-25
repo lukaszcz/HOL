@@ -39,6 +39,7 @@ sig
   val refund : budget -> kind -> unit
   (* Equivalent to consecutive charges with no intervening work. *)
   val charge_many : budget -> kind -> int -> unit
+  val refund_many : budget -> kind -> int -> unit
   (* Add an allocation to a finite limit; an unbounded dimension remains
      unbounded.  Usage is kept, so a suspended invocation can resume with
      its existing cursors. *)

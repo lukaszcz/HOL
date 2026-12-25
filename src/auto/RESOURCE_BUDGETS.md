@@ -204,7 +204,9 @@ the total, so the second can overdraw it.
   other readings have failed too, the searches stopped at the end of their
   turn go on where they were, with twice that each round.  A search whose
   steps have cost the same as an earlier reading's gets a quarter of each
-  turn until they differ.
+  turn until they differ, and until then the call has the normalizations
+  back that the earlier reading made too: a proof of a large goal should
+  not cost more because another reading had a turn.
   The call has a second budget for the work of all its searches, 2000000
   units: safe steps need not end, and they spend no normalization.  The
   work of an expansion is 50 units, the size of the goal it is at, the

@@ -8542,8 +8542,10 @@ fun searching_in_turns name body =
        let val budget = normalization_budget ()
        in
          searchTurns.taking_turns
-           (searchBudget.charge_many (search_budget ())
-              searchBudget.Application)
+           {charge =
+              searchBudget.charge_many (search_budget ())
+                searchBudget.Application,
+            budget = budget}
            (fn turns => body turns budget) goal ctxt
        end)
 

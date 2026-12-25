@@ -16,8 +16,11 @@ val first_share = 3 * clasetSearch.first_bound
    reading that parts from the others later still gets there. *)
 val repeating = 4
 
-(* The work of each step of a search, as far as it has gone. *)
-datatype trace = End | Step of int * trace ref
+(* The steps of a search, as far as it has gone: the work of each, and the
+   normalizations made before it since the last. *)
+datatype trace =
+    End
+  | Step of {work : int, normalizations : int, rest : trace ref}
 
 type proof = goal list * validation
 
@@ -31,13 +34,17 @@ type meter = {expanding : cost -> unit, stepping : cost -> unit}
 
 type search =
   {reading : int, goal : goal, ctxt : Context.t, left : int ref,
-   trace : trace ref, progress : progress ref}
+   trace : trace ref, pending : int ref, progress : progress ref}
 
 (* [readings] counts the readings of this run of the body; [searches] holds
-   the searches of all runs, newest first. *)
+   the searches of all runs, newest first.  [since] is what the budget had
+   been charged at the last step of the search whose turn it is; [pending]
+   of a stopped search are the normalizations made since its last step. *)
 type turns =
-  {charge : int -> unit, share : int ref, readings : int ref,
-   searches : search list ref}
+  {charge : int -> unit, budget : searchBudget.budget, share : int ref,
+   readings : int ref, searches : search list ref, since : int ref}
+
+fun normalizations budget = #normalization (searchBudget.usage budget)
 
 exception ShareSpent
 
@@ -51,34 +58,47 @@ fun is_proved (search : search) =
   case !(#progress search) of Proved _ => true | _ => false
 
 (* Goes on with a stopped search for one share. *)
-fun advance ({share, ...} : turns)
-      (search as {goal, ctxt, left, progress, ...} : search) =
+fun advance ({share, budget, since, ...} : turns)
+      (search as {goal, ctxt, left, pending, progress, ...} : search) =
   case !progress of
       Stopped sequence =>
         (left := !share;
+         since := normalizations budget - !pending;
          progress :=
            (Proved (NTactical.DETERM (fn _ => fn _ => sequence) goal ctxt)
             handle ShareSpent => Stopped sequence
                  | error as HOL_ERR _ => Failed error);
+         pending := normalizations budget - !since;
          if is_stopped search then
            report ctxt "search stopped for the other readings' turn"
          else ())
     | _ => ()
 
-(* The rest of the trace after a step of this [work]; [extend] writes the
-   step down unless the search made it before it was stopped. *)
-fun follow work trace =
+(* The rest of the trace after a step of this [work].  [follow] takes a
+   search's trace with whether the search is for the goal at hand, and also
+   gives the normalizations that such a search made for the step. *)
+fun follow work (same_goal, trace) =
   case !trace of
-      Step (done, rest) => if done = work then SOME rest else NONE
+      Step {work = done, normalizations, rest} =>
+        if done = work then
+          SOME (if same_goal then normalizations else 0, (same_goal, rest))
+        else NONE
     | End => NONE
-fun extend work trace =
+
+(* Writes the step down unless the search made it before it was stopped. *)
+fun extend work normalizations trace =
   case !trace of
-      Step (_, rest) => rest
+      Step {rest, ...} => rest
     | End =>
         let val rest = ref End
-        in trace := Step (work, rest); rest end
+        in
+          trace := Step {work = work, normalizations = normalizations,
+                         rest = rest};
+          rest
+        end
 
-fun search (turns as {charge, readings, searches, ...} : turns) engine =
+fun search (turns as {charge, budget, readings, searches, since, ...}
+              : turns) engine =
   let
     val reading = !readings
     val _ = readings := reading + 1
@@ -89,7 +109,13 @@ fun search (turns as {charge, readings, searches, ...} : turns) engine =
         val trace = ref End
         (* Where the search stands in its own trace, and in those of the
            earlier searches whose steps were the same work so far. *)
-        val place = ref (trace, List.map #trace (!searches))
+        val place =
+          ref (trace,
+               List.map
+                 (fn earlier : search =>
+                    (boolSyntax.goals_eq [#goal earlier] [goal],
+                     #trace earlier))
+                 (!searches))
         val expansion = ref (!place)
         fun spend ({work, size} : cost) =
           if !left <= 0 then raise ShareSpent
@@ -97,9 +123,19 @@ fun search (turns as {charge, readings, searches, ...} : turns) engine =
             let
               val _ = charge work
               val (own, others) = !place
-              val same = List.mapPartial (follow work) others
+              val (repeated, same) =
+                ListPair.unzip (List.mapPartial (follow work) others)
+              val spent = normalizations budget - !since
             in
-              place := (extend work own, same);
+              (* A step made a second time by this search stays charged. *)
+              case !own of
+                  Step _ => ()
+                | End =>
+                    searchBudget.refund_many budget
+                      searchBudget.Normalization
+                      (Int.min (spent, List.foldl Int.max 0 repeated));
+              since := normalizations budget;
+              place := (extend work spent own, same);
               left :=
                 !left - (if List.null same then size else repeating * size)
             end
@@ -111,7 +147,7 @@ fun search (turns as {charge, readings, searches, ...} : turns) engine =
         val meter = {expanding = expanding, stepping = stepping}
         val made =
           {reading = reading, goal = goal, ctxt = ctxt, left = left,
-           trace = trace,
+           trace = trace, pending = ref 0,
            progress =
              ref (Stopped (seq.delay (fn () => engine meter goal ctxt)))}
       in
@@ -138,11 +174,11 @@ fun search (turns as {charge, readings, searches, ...} : turns) engine =
       end
   end
 
-fun taking_turns charge body goal ctxt =
+fun taking_turns {charge, budget} body goal ctxt =
   let
     val turns as {share, readings, searches, ...} : turns =
-      {charge = charge, share = ref first_share, readings = ref 0,
-       searches = ref []}
+      {charge = charge, budget = budget, share = ref first_share,
+       readings = ref 0, searches = ref [], since = ref 0}
 
     fun run () = (readings := 0; body turns goal ctxt)
 

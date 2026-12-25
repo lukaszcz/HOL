@@ -142,12 +142,14 @@ fun charge (budget as Budget {parent, ...}) kind =
     end
   end
 
-fun refund (budget as Budget {parent, ...}) kind =
+fun refund_many (budget as Budget {parent, ...}) kind units =
   let val (used, _) = counter budget kind
   in
-    used := !used - 1;
-    Option.app (fn ancestor => refund ancestor kind) parent
+    used := !used - units;
+    Option.app (fn ancestor => refund_many ancestor kind units) parent
   end
+
+fun refund budget kind = refund_many budget kind 1
 
 fun charge_many budget kind units =
   if units < 0 then raise ERR "charge_many" "work must not be negative"
