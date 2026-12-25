@@ -2396,7 +2396,7 @@ Theorem smt_seq_extract_reduction:
      (&(LENGTH (smt_seq_extract s 0 i)) = i) /\
      ((&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) =
          &(LENGTH s) - (i + n)) \/
-      (&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) = 0)) /\
+      (&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) = 0i)) /\
      &(LENGTH (smt_seq_extract s i n)) <= n
    else (smt_seq_extract s i n = [])) /\
   (smt_seq_extract s i n = smt_seq_extract s i n)

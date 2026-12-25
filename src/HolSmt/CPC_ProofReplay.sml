@@ -1319,13 +1319,6 @@ local
   val cpc_integer_normal_form_conv = compose_normal_form_conv
     SmtReplayCanon.cpc_canon_conv cpc_integer_spelling_conv
 
-  (* CPC's total-division bounds theorem contains positive- and
-     negative-divisor implications.  Ground divisor guards are semantic
-     arithmetic, not definition unfolding; normalize them in their own rung
-     so an omitted-conclusion EQ_RESOLVE need not weaken strong provenance. *)
-  val cpc_ground_arithmetic_guard_conv = Conv.QCONV
-    (bossLib.SIMP_CONV (bossLib.srw_ss ()) [])
-
   (* The only definition identities in the strong canonicalizer come from
      this proof's emitted-symbol records.  Build the rewrite net from that
      closed table, and record consumption only when one of its definitions
@@ -1783,34 +1776,16 @@ local
           (step_theorem first, step_provenance first) rest
     end
 
+  (* cvc5's eq_resolve: the premises F and F = G, in this order *)
   fun replay_eq_resolve prems =
-    let
-    in case prems of
-      [left, right] =>
-        if Term.aconv (Thm.concl left) boolSyntax.F then left
-        else if Term.aconv (Thm.concl right) boolSyntax.F then right
-        else if is_reflexive_boolean_equality right then
-          retain_support left right
-        else
-          (Thm.EQ_MP right left
-           handle Feedback.HOL_ERR _ =>
-           if is_reflexive_boolean_equality left then
-             retain_support right left
-           else
-             (Thm.EQ_MP (Thm.SYM right) left
-              handle Feedback.HOL_ERR _ =>
-                (Thm.EQ_MP left right
-                handle Feedback.HOL_ERR _ =>
-                  (Thm.EQ_MP (Thm.SYM left) right
-                   handle Feedback.HOL_ERR _ =>
-                     raise ERR "eq_resolve"
-                       ("canonical premises do not rewrite one another; " ^
-                        "left=" ^
-                       Library.term_to_string (Thm.concl left) ^
-                       "; right=" ^
-                       Library.term_to_string (Thm.concl right))))))
+    case prems of
+      [proposition, equality] =>
+        (Thm.EQ_MP equality proposition
+         handle Feedback.HOL_ERR _ => raise ERR "eq_resolve"
+           ("the premise is not the left side of the equation; premise=" ^
+            Library.term_to_string (Thm.concl proposition) ^ "; equation=" ^
+            Library.term_to_string (Thm.concl equality)))
     | _ => raise ERR "eq_resolve" "expected two CPC premises"
-    end
 
   fun eq_resolve_result_provenance provenance =
     case provenance of
@@ -1830,9 +1805,9 @@ local
     | _ => UnavailableProvenance
         "eq_resolve premise lacks equality occurrence provenance"
 
-  (* Mirror the kernel EQ_MP orientation exactly.  This is semantic
-     propagation from the equality side actually selected, not a lookup by
-     the result term. *)
+  (* The result is the right side of the equation, so its provenance is
+     that side's.  Where the equation is reflexive the first premise is the
+     result, with its own provenance. *)
   fun replay_eq_resolve_with_provenance
       ([left_step, right_step] : replayed_step list) =
     let
@@ -1843,119 +1818,16 @@ local
           EqualityProvenance (left, right) => left = right
         | _ => true
     in
-      if Term.aconv (Thm.concl left) boolSyntax.F then
-        (left, step_provenance left_step)
-      else if Term.aconv (Thm.concl right) boolSyntax.F then
-        (right, step_provenance right_step)
-      else if is_reflexive_boolean_equality right andalso
-              occurrence_reflexive right_step then
+      if is_reflexive_boolean_equality right andalso
+         occurrence_reflexive right_step then
         (retain_support left right, step_provenance left_step)
       else
-        ((Thm.EQ_MP right left,
-          equality_side_provenance 1 (step_provenance right_step))
-         handle Feedback.HOL_ERR _ =>
-         if is_reflexive_boolean_equality left andalso
-            occurrence_reflexive left_step then
-           (retain_support right left, step_provenance right_step)
-         else
-           ((Thm.EQ_MP (Thm.SYM right) left,
-             equality_side_provenance 0 (step_provenance right_step))
-            handle Feedback.HOL_ERR _ =>
-              ((Thm.EQ_MP left right,
-                equality_side_provenance 1 (step_provenance left_step))
-               handle Feedback.HOL_ERR _ =>
-                 (Thm.EQ_MP (Thm.SYM left) right,
-                  equality_side_provenance 0
-                    (step_provenance left_step)))))
+        (replay_eq_resolve [left, right],
+         equality_side_provenance 1 (step_provenance right_step))
     end
     | replay_eq_resolve_with_provenance _ =
         raise ERR "eq_resolve" "expected two CPC premises"
 
-  (* EQ_RESOLVE sometimes connects propositions only after datatype/record
-     canonicalization.  Keep the conversion equalities so the normalized
-     proposition can be transported back to the exact side consumed by
-     EQ_MP; normalizing both premise theorems would discard that link. *)
-  fun replay_canonical_eq_resolve strong_canon prems =
-    let
-      fun attempt work = SOME (work ()) handle Feedback.HOL_ERR _ => NONE
-      fun stage name work =
-        work () handle Feedback.HOL_ERR holerr =>
-          raise ERR "eq_resolve"
-            (name ^ " failed: " ^ Feedback.message_of holerr)
-      fun resolve canon proposition equality =
-        let
-          val (left, right) = stage "equality decomposition"
-            (fn () => boolSyntax.dest_eq (Thm.concl equality))
-          val proposition_norm =
-            stage "proposition canonicalization" (fn () =>
-              canon (Thm.concl proposition))
-          val normalized_proposition =
-            stage "normalized proposition extraction" (fn () =>
-              boolSyntax.rhs (Thm.concl proposition_norm))
-          val normalized_proof = stage "proposition transport" (fn () =>
-            Thm.EQ_MP proposition_norm proposition)
-          fun prove_side side =
-            let
-              val side_norm = canon side
-              val normalized_side = boolSyntax.rhs (Thm.concl side_norm)
-              val _ = Term.aconv normalized_proposition normalized_side orelse
-                raise ERR "eq_resolve"
-                  ("canonical proposition does not match equality side; " ^
-                   "proposition=" ^
-                   Library.term_to_string normalized_proposition ^
-                   "; side=" ^ Library.term_to_string normalized_side)
-            in
-              Thm.EQ_MP (Thm.SYM side_norm) normalized_proof
-            end
-        in
-          case attempt (fn () => Thm.EQ_MP equality (prove_side left)) of
-            SOME theorem => theorem
-          | NONE => Thm.EQ_MP (Thm.SYM equality) (prove_side right)
-        end
-    in
-      case prems of
-        [proposition, equality] =>
-          (resolve SmtReplayCanon.cpc_operand_canon_conv
-           proposition equality
-           handle Feedback.HOL_ERR _ =>
-             (resolve cpc_integer_normal_form_conv proposition equality
-              handle Feedback.HOL_ERR _ =>
-                (resolve cpc_ground_arithmetic_guard_conv
-                   proposition equality
-                 handle Feedback.HOL_ERR _ =>
-                   resolve strong_canon proposition equality)))
-      | _ => raise ERR "eq_resolve" "expected two CPC premises"
-    end
-
-  fun replay_canonical_eq_resolve_with_provenance canon
-      ([proposition_step, equality_step] : replayed_step list) =
-    let
-      val proposition = step_theorem proposition_step
-      val equality = step_theorem equality_step
-      val (left, right) = boolSyntax.dest_eq (Thm.concl equality)
-      val proposition_norm = canon (Thm.concl proposition)
-      val normalized_proposition = boolSyntax.rhs
-        (Thm.concl proposition_norm)
-      val normalized_proof = Thm.EQ_MP proposition_norm proposition
-      fun prove_side side =
-        let
-          val side_norm = canon side
-          val normalized_side = boolSyntax.rhs (Thm.concl side_norm)
-          val _ = Term.aconv normalized_proposition normalized_side orelse
-            raise ERR "eq_resolve"
-              "canonical proposition does not match equality side"
-        in
-          Thm.EQ_MP (Thm.SYM side_norm) normalized_proof
-        end
-    in
-      ((Thm.EQ_MP equality (prove_side left),
-        equality_side_provenance 1 (step_provenance equality_step))
-       handle Feedback.HOL_ERR _ =>
-         (Thm.EQ_MP (Thm.SYM equality) (prove_side right),
-          equality_side_provenance 0 (step_provenance equality_step)))
-    end
-    | replay_canonical_eq_resolve_with_provenance _ _ =
-        raise ERR "eq_resolve" "expected two CPC premises"
   (* |- ~reglan_equiv s r ==> ~reglan_equiv r s, for Library.law_specl:
      MATCH_MP would walk the operands for their free variables. *)
   val reglan_disequality_sym_law =
@@ -8427,91 +8299,6 @@ local
       end
 
   val arith_prove_from_prems = prove_from_prems arith_prove
-
-  fun replay_arithmetic_eq_resolve_pair proposition equality =
-    let
-      val (left, right) = boolSyntax.dest_eq (Thm.concl equality)
-      fun prove_side premise side =
-        arith_prove_from_prems [premise] side
-      val simplified =
-        bossLib.SIMP_RULE (bossLib.srw_ss ()) [] proposition
-      fun resolve_simplified () =
-        Thm.EQ_MP equality simplified
-        handle Feedback.HOL_ERR _ =>
-          Thm.EQ_MP (Thm.SYM equality) simplified
-      fun prove side =
-        prove_side proposition side
-        handle Feedback.HOL_ERR _ =>
-          (* arith_reduction states both positive- and negative-divisor
-             bounds as guarded implications.  Discharge literal guards in
-             this semantic arithmetic rung, independently of strong
-             definition canonicalization. *)
-          prove_side simplified side
-    in
-      resolve_simplified ()
-      handle Feedback.HOL_ERR _ => Thm.EQ_MP equality (prove left)
-      handle Feedback.HOL_ERR _ =>
-        Thm.EQ_MP (Thm.SYM equality) (prove right)
-    end
-
-  fun replay_arithmetic_eq_resolve prems =
-    case prems of
-      [left, right] =>
-        (replay_arithmetic_eq_resolve_pair left right
-         handle Feedback.HOL_ERR _ =>
-           replay_arithmetic_eq_resolve_pair right left)
-    | _ => raise ERR "eq_resolve" "expected two CPC premises"
-
-  datatype eq_resolve_preflight_route =
-      EqResolveCanonicalLarge
-    | EqResolveCanonicalTrueHyp
-    | EqResolveCanonicalReal
-    | EqResolveArithmetic
-
-  (* E1(c): this preflight chooses only the cheaper route to try first.  The
-     unit pins exercise both reconstruction procedures for every branch, so
-     none of these syntactic cost checks is allowed to decide coverage. *)
-  fun eq_resolve_preflight_route prems =
-    if List.exists (fn theorem =>
-         SmtResource.term_nodes_up_to 1000 (Thm.concl theorem) > 1000)
-         prems then
-      EqResolveCanonicalLarge
-    else if List.exists (fn theorem =>
-         HOLset.member (Thm.hypset theorem, boolSyntax.T)) prems then
-      EqResolveCanonicalTrueHyp
-    else if List.exists (fn theorem =>
-         not (List.null (HolKernel.find_terms (fn tm =>
-           Type.compare (Term.type_of tm, realSyntax.real_ty) = EQUAL)
-           (Thm.concl theorem)))) prems then
-      EqResolveCanonicalReal
-    else EqResolveArithmetic
-
-  fun enabled_eq_resolve_preflight_route prems =
-    let
-      val target = boolSyntax.list_mk_conj
-        (case List.map Thm.concl prems of [] => [boolSyntax.T] | terms => terms)
-    in
-      Library.optional_fastpath "CPC eq_resolve arithmetic preflight"
-        target eq_resolve_preflight_route prems
-    end
-
-  fun eq_resolve_preflight_name route =
-    case route of
-      EqResolveCanonicalLarge => "canonical-large"
-    | EqResolveCanonicalTrueHyp => "canonical-true-hyp"
-    | EqResolveCanonicalReal => "canonical-real"
-    | EqResolveArithmetic => "arithmetic"
-
-  fun eq_resolve_preflight_diagnostic route =
-    case route of
-      EqResolveCanonicalLarge =>
-        "large arithmetic equality uses canonical replay first"
-    | EqResolveCanonicalTrueHyp =>
-        "arithmetic preflight retains a trivial scope hypothesis"
-    | EqResolveCanonicalReal =>
-        "mixed real arithmetic uses canonical replay first"
-    | EqResolveArithmetic =>
-        "arithmetic eq_resolve route selected"
 
   fun replay_arith_abs_eq args =
     case args of
@@ -20393,35 +20180,6 @@ local
             [] => raise ERR "trans" "expected CPC equality premises"
           | first :: rest => List.foldl compose first rest
         end
-      fun normalized_proposition_eq_resolve () =
-        let
-          fun normalize theorem =
-            Conv.CONV_RULE strong_canon theorem
-        in
-          case prems of
-            [left, right] =>
-              (replay_arithmetic_eq_resolve_pair (normalize left) right
-               handle Feedback.HOL_ERR _ =>
-                 replay_arithmetic_eq_resolve_pair (normalize right) left)
-          | _ => raise ERR "eq_resolve" "expected two CPC premises"
-        end
-      fun eq_resolve_from_scope_hypotheses target =
-        let
-          val hypotheses = HOLset.listItems
-            (HOLset.fromList Term.compare
-              (List.concat (List.map Thm.hyp prems)))
-          val _ = List.null hypotheses andalso
-            raise ERR "eq_resolve" "premises have no scope hypotheses"
-          val assumptions = List.map Thm.ASSUME hypotheses
-        in
-          arith_prove_from_prems assumptions target
-          handle Feedback.HOL_ERR holerr =>
-            raise ERR "eq_resolve"
-              ("scope-hypothesis arithmetic failed for " ^
-               Library.term_to_string
-                 (boolSyntax.list_mk_imp (hypotheses, target)) ^ "; " ^
-               Feedback.message_of holerr)
-        end
       fun canonical_trans () =
         let
           fun direct () = require_declared "trans" (replay_trans prems)
@@ -20476,80 +20234,6 @@ local
           attempt direct (fn () =>
             attempt evaluated_arithmetic (fn () =>
               attempt canonical fallback))
-        end
-      fun canonical_eq_resolve () =
-        let
-          fun direct () =
-            require_declared "eq_resolve" (replay_eq_resolve prems)
-          fun ground_false () =
-            let
-              fun prove_false theorem =
-                let
-                  val proposition = Thm.concl theorem
-                  val _ = List.null (Term.free_vars proposition) orelse
-                    raise ERR "eq_resolve"
-                      "ground contradiction premise has free variables"
-                  val evaluation = bossLib.EVAL proposition
-                  val normalized = boolSyntax.rhs (Thm.concl evaluation)
-                  val _ = Term.aconv normalized boolSyntax.F orelse
-                    raise ERR "eq_resolve"
-                      "closed premise does not evaluate to false"
-                in
-                  Thm.EQ_MP evaluation theorem
-                end
-              val contradiction = Lib.tryfind prove_false prems
-              val with_support = retain_all contradiction prems
-            in
-              require_declared "eq_resolve" with_support
-            end
-          fun arithmetic () =
-            case (conclusion, enabled_eq_resolve_preflight_route prems) of
-              (SOME _, SOME route) =>
-                let
-                  val () = profile_event
-                    ("CPC(eq_resolve:preflight/" ^
-                     eq_resolve_preflight_name route ^ ")")
-                in
-                  case route of
-                    EqResolveArithmetic => require_declared "eq_resolve"
-                      (replay_arithmetic_eq_resolve prems)
-                  | _ => raise ERR "eq_resolve"
-                      (eq_resolve_preflight_diagnostic route)
-                end
-            | (NONE, _) => raise ERR "eq_resolve"
-                "arithmetic preflight requires a declared conclusion"
-            | (_, NONE) => raise ERR "eq_resolve"
-                "arithmetic preflight fast path is disabled"
-          fun canonical () =
-            canonical_rung "eq_resolve"
-              (replay_canonical_eq_resolve strong_canon)
-          fun normalized () =
-            require_declared "eq_resolve"
-              (normalized_proposition_eq_resolve ())
-          fun fallbacks () =
-            case conclusion of
-              SOME target =>
-                (arith_prove_from_prems prems target
-                 handle Feedback.HOL_ERR _ =>
-                   (eq_resolve_from_scope_hypotheses target
-                    handle Feedback.HOL_ERR scope_error =>
-                      (prove_cast_arithmetic prems target
-                       handle Feedback.HOL_ERR cast_error =>
-                         raise ERR "eq_resolve"
-                           ("scope fallback: " ^
-                            Feedback.message_of scope_error ^
-                            "; cast fallback: " ^
-                            Feedback.message_of cast_error))))
-            | NONE => raise ERR "eq_resolve"
-                ("canonical premises do not rewrite one another; " ^
-                 "premises=" ^ String.concatWith "; "
-                   (List.map (Library.term_to_string o Thm.concl) prems))
-        in
-          attempt direct (fn () =>
-            attempt ground_false (fn () =>
-              attempt arithmetic (fn () =>
-                attempt canonical (fn () =>
-                  attempt normalized fallbacks))))
         end
       fun checked_resolution () =
         let
@@ -20997,33 +20681,12 @@ local
            | HLambdaElim => opaque ( replay_lambda_elim args)
            | HEqResolve =>
                (case conclusion of
-                  SOME _ => opaque (canonical_eq_resolve ())
+                  SOME _ => opaque
+                    (require_declared "eq_resolve" (replay_eq_resolve prems))
                 | NONE =>
                     let
                       val (theorem, provenance) =
-                        (replay_eq_resolve_with_provenance premise_steps
-                         handle Feedback.HOL_ERR _ =>
-                           (replay_canonical_eq_resolve_with_provenance
-                              SmtReplayCanon.cpc_operand_canon_conv
-                              premise_steps
-                            handle Feedback.HOL_ERR _ =>
-                              (replay_canonical_eq_resolve_with_provenance
-                                 cpc_integer_normal_form_conv premise_steps
-                               handle Feedback.HOL_ERR _ =>
-                                 (replay_canonical_eq_resolve_with_provenance
-                                    cpc_ground_arithmetic_guard_conv
-                                    premise_steps
-                                  handle Feedback.HOL_ERR _ =>
-                                    (replay_canonical_eq_resolve_with_provenance
-                                       strong_canon premise_steps
-                                     handle Feedback.HOL_ERR _ =>
-                                       let
-                                         val fallback =
-                                           canonical_eq_resolve ()
-                                       in
-                                         (fallback, UnavailableProvenance
-                                           "eq_resolve used reconstruction without an exact equality-side occurrence")
-                                       end)))))
+                        replay_eq_resolve_with_provenance premise_steps
                     in exact_result provenance theorem end)
            | HContra => opaque ( canonical_handler "contra" replay_contra)
            | HFalseIntro => opaque ( replay_false_intro prems)
