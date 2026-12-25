@@ -7692,8 +7692,16 @@ local
         if Portable.pointer_eq (operand, boolSyntax.lhs (Thm.concl premise))
         then premise
         else SmtSkeletonProve.anchor_left operand premise
-      (* Occurrence metadata is worth its traversal only for a small
-         result with a binder block or a possible conjunction. *)
+      (* Occurrence metadata is worth its traversal for a source that
+         shows its binder at the top, which skolemize consumes, and
+         otherwise only for a small result with a binder block or a
+         possible conjunction. *)
+      fun binder_shell item =
+        case item of
+          BinderBlockProvenance _ => true
+        | BinderProvenance _ => true
+        | ApplicationProvenance ("not", [operand]) => binder_shell operand
+        | _ => false
       fun small tm =
         SmtResource.dag_nodes_up_to
           (max_exact_provenance_dag_nodes + 1) tm <=
@@ -7701,6 +7709,7 @@ local
         Option.isSome (SmtReplayImport.bounded_raw_size
           (16 * max_exact_provenance_dag_nodes) tm)
       fun keeps_provenance () =
+        binder_shell provenance orelse
         small term andalso List.all (small o Thm.concl) prems andalso
         (contains_binder_block provenance orelse
          not (definitely_no_conjunction provenance andalso
