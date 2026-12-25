@@ -86,7 +86,9 @@ fun close_raw function_name config {negations, missed} claset simpset
 
 (* The rules for negated assumptions are left out at first.  In one search
    with the others they would use up the rule applications of a proof that
-   needs none of them. *)
+   needs none of them.  Each reading of the supplied facts has its own two
+   searches, so that the second is made only for a reading that missed
+   something. *)
 fun in_two_searches close goal ctxt =
   let val missed = ref false
   in
@@ -252,14 +254,15 @@ fun CS_AESOP_SAFE_TAC config claset simpset =
    still use the claset and the aesop simpset current where it is applied,
    not the ones current where it was bound. *)
 fun AESOP_TAC theorems goal ctxt =
-  in_two_searches
-      (fn how =>
-        process_args
-          (close_raw "AESOP_TAC" default_config how)
-          (clasetLib.the_claset_of ctxt)
-          (aesopData.aesop_ss_of ctxt)
-          theorems)
-    goal ctxt
+  process_args
+      (fn claset => fn simpset => fn controls =>
+        in_two_searches
+          (fn how =>
+            close_raw "AESOP_TAC" default_config how claset simpset
+              controls))
+      (clasetLib.the_claset_of ctxt)
+      (aesopData.aesop_ss_of ctxt)
+      theorems goal ctxt
 
 fun AESOP_SAFE_TAC theorems goal ctxt =
   changed

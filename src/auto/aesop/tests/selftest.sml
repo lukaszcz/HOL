@@ -5433,6 +5433,30 @@ val _ =
        closes_goal (aesopLib.AESOP_TAC [clasetLib.Intro neg_asm_intro])
          ([], ``neg_asm_P 3 ==> ~neg_asm_R ==> neg_asm_S``))
 
+(* A cited implication is read twice, as a rule and as an assumption.  Here
+   only the second reading leads to a negated assumption, and so to a
+   second search. *)
+val _ =
+  check
+    ("AESOP_TAC searches again only with the reading that missed a rule",
+     fn () =>
+       let
+         val old_trace = HOLFlags.current_trace "aesop.trace"
+         val searches = ref 0
+         fun count message =
+           if String.isSubstring "search exhausted" message then
+             searches := !searches + 1
+           else ()
+         val _ = HOLFlags.set_trace "aesop.trace" 1
+         val proved =
+           Lib.with_flag (Feedback.MESG_outstream, count)
+             (closes_goal (aesopLib.AESOP_TAC [neg_asm_exists]))
+             ([], ``neg_asm_Q``)
+         val _ = HOLFlags.set_trace "aesop.trace" old_trace
+       in
+         not proved andalso !searches = 3
+       end)
+
 (* Aesop introduces a negation, and its simplifier must not put the
    negation back: the two would take turns until the depth limit. *)
 val _ =
