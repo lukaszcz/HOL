@@ -872,15 +872,54 @@ struct
         (left, applied (head, item, set))
     | unfold_right _ = raise Fail "blastTerm.unfold: no membership"
 
+  (* Two memberships as they are stated, assigned unknowns read through,
+     one of them in an abstraction: a rule keeps the membership it is met
+     at so ([blastRule.stated_crossed_with]).  [wkNorm] reduces it to the
+     abstraction's body, which a membership in an unknown set, [a IN ?S],
+     meets only unfolded, as [?S a], along the body's spine.  Where the
+     two fail reduced, the unifiers compare them as they stand, item with
+     item and set with set, as Isabelle's blast meets [a : ?S] with
+     [x : {y. B y}]. *)
+  fun stated_membership term =
+    case term of
+        Var (v, _) =>
+          (case !v of
+               SOME assigned => stated_membership assigned
+             | NONE => NONE)
+      | (head $ item) $ set =>
+          if membership head then SOME (item, set) else NONE
+      | _ => NONE
+
+  fun abstraction_set set =
+    case set of
+        Abs _ => true
+      | Var (v, _) =>
+          (case !v of
+               SOME assigned => abstraction_set assigned
+             | NONE => false)
+      | _ => false
+
+  fun stated_memberships (t, u) =
+    case stated_membership t of
+        NONE => NONE
+      | SOME (left as (_, left_set)) =>
+          case stated_membership u of
+              NONE => NONE
+            | SOME (right as (_, right_set)) =>
+                if abstraction_set left_set orelse abstraction_set right_set
+                then SOME (left, right)
+                else NONE
+
   (* Whether [unify] could succeed on the two terms, read without
      assigning anything or reading types, or could once their unknowns
      have values: an unassigned variable, or an application of one, could
      become anything, and so could a membership that meets an application
      [Unfolded] or [Awaiting].  Below the root, an
      assignment made in an earlier argument can also reduce a membership
-     whose set has a variable head to anything else, so it might meet an
-     atom or an abstraction there too; at the root nothing is assigned
-     first.  Only rigid structure the two do not share is a no. *)
+     whose set has a variable head to anything else, so it might meet
+     anything there; at the root nothing is assigned first.  Two stated
+     memberships might also meet as they are stated.  Only rigid
+     structure the two do not share is a no. *)
   (* [settled] says that [weak] is [wkNorm], which leaves a weak normal
      term as it is, the function part of a weak normal application
      included; and since nothing is assigned here, a set [meet] read
@@ -895,7 +934,11 @@ struct
           | NONE => false
       fun might nested (t, u) =
         Portable.pointer_eq (t, u) orelse
-        (poll (); compare nested (weak t, weak u))
+        (poll (); compare nested (weak t, weak u)) orelse
+        (case stated_memberships (t, u) of
+             SOME ((item, set), (item', set')) =>
+               might true (item, item') andalso might true (set, set')
+           | NONE => false)
       and read nested (t, u) (nt, nu) =
         Portable.pointer_eq (t, u) orelse (poll (); compare nested (nt, nu))
       and functions (f, g) =
@@ -909,6 +952,7 @@ struct
         else might true (t, u)
       and compare nested (nt, nu) =
           flexible nt orelse flexible nu orelse
+          nested andalso (flexible_set nt orelse flexible_set nu) orelse
           (case (nt, nu) of
                (Const (a, ats), Const (b, bts)) =>
                  a = b andalso mights (ats, bts)
@@ -921,9 +965,7 @@ struct
                         (functions (f, g) andalso arguments (t', u') side)
                         orelse might nested (unfold (nt, nu))
                     | _ => true)
-             | _ =>
-                 same (nt, nu) orelse
-                 nested andalso (flexible_set nt orelse flexible_set nu))
+             | _ => same (nt, nu))
       (* Spelled out, not [ListPair.allEq (might true)], which would build
          a closure at every constant the two share. *)
       and mights (t :: ts, u :: us) =
@@ -1011,44 +1053,6 @@ struct
           if Portable.pointer_eq (!locals, mark) then ()
           else (v := NONE; locals := vs; undo_locals locals mark)
       | [] => ()
-
-  (* Two memberships as they are stated, assigned unknowns read through,
-     one of them in an abstraction: a rule keeps the membership it is met
-     at so ([blastRule.stated_crossed_with]).  [wkNorm] reduces it to the
-     abstraction's body, which a membership in an unknown set, [a IN ?S],
-     meets only unfolded, as [?S a], along the body's spine.  Where the
-     two fail reduced, the unifiers compare them as they stand, item with
-     item and set with set, as Isabelle's blast meets [a : ?S] with
-     [x : {y. B y}]. *)
-  fun stated_membership term =
-    case term of
-        Var (v, _) =>
-          (case !v of
-               SOME assigned => stated_membership assigned
-             | NONE => NONE)
-      | (head $ item) $ set =>
-          if membership head then SOME (item, set) else NONE
-      | _ => NONE
-
-  fun abstraction_set set =
-    case set of
-        Abs _ => true
-      | Var (v, _) =>
-          (case !v of
-               SOME assigned => abstraction_set assigned
-             | NONE => false)
-      | _ => false
-
-  fun stated_memberships (t, u) =
-    case stated_membership t of
-        NONE => NONE
-      | SOME (left as (_, left_set)) =>
-          case stated_membership u of
-              NONE => NONE
-            | SOME (right as (_, right_set)) =>
-                if abstraction_set left_set orelse abstraction_set right_set
-                then SOME (left, right)
-                else NONE
 
   fun unify state (vars, left, right) =
     let

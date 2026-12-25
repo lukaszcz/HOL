@@ -5973,6 +5973,52 @@ val _ =
          handle autoTestTimeout.TIMEOUT _ => false
        end)
 
+(* The same where the abstraction's body is a membership itself: reduced,
+   [x IN (\y. g y IN B)] shares no rigid structure with [a IN ?S], and
+   only as they are stated do the two meet. *)
+val _ = Theory.new_constant ("abs_set_rel", ``:num -> num -> bool``)
+val _ = Theory.new_constant ("abs_set_g", ``:num -> num``)
+val abs_set_b_def =
+  new_definition ("abs_set_b_def", ``abs_set_b = (\x:num. T)``)
+val abs_set_p_def =
+  new_definition
+    ("abs_set_p_def", ``abs_set_p (s:num -> bool) (q:bool) <=> T``)
+
+val _ =
+  test
+    ("BLAST_TAC instantiates an unknown set with an abstraction \
+     \over a membership",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x:num.
+                  abs_set_rel x x ==> x IN (\y. abs_set_g y IN abs_set_b)``,
+              Rewrite.REWRITE_TAC [SPECIFICATION, abs_set_b_def] THEN
+              Tactical.TRY Tactic.BETA_TAC THEN Rewrite.REWRITE_TAC [])
+       in
+         blast_solves (tableauLib.BLAST_DEPTH_TAC 4 [clasetLib.Intro rule])
+           ([], ``~(abs_set_g b IN abs_set_b) ==>
+                  ?S. (!x. abs_set_rel x x ==> x IN S) /\ ~((b:num) IN S)``)
+       end)
+
+(* The set has its value from the rule's first argument when the
+   membership in the second is met, and reduces to another one. *)
+val _ =
+  test
+    ("BLAST_TAC meets a membership in a set an earlier argument gives",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x. abs_set_p (\y. abs_set_g y IN abs_set_b)
+                      (abs_set_g x IN abs_set_b)``,
+              Rewrite.REWRITE_TAC [abs_set_p_def])
+       in
+         blast_solves (tableauLib.BLAST_DEPTH_TAC 4 [clasetLib.Intro rule])
+           ([], ``?S. abs_set_p S ((a:num) IN S)``)
+       end)
+
 (* A goal closes against an assumption that gives its unknown set a
    value, an abstraction over a membership.  Before the value is given,
    the memberships in the second arguments share no rigid structure.
