@@ -418,9 +418,27 @@ fun opposite_tac (assumptions, conclusion) ctxt =
    goal the arithmetic closes never pays for the case splits it did not
    need. *)
 val strip_literals =
-  Thm_cont.REPEAT_TCL
-    (Thm_cont.FIRST_TCL [Thm_cont.CONJUNCTS_THEN, Thm_cont.CHOOSE_THEN])
-    Tactic.CHECK_ASSUME_TAC
+  let
+    (* PROVE_HYP adds the hypotheses of a theorem no use was made of.
+       A proof that does without the theorem is left as it is, so that
+       its hypotheses still tell the search what it rests on. *)
+    fun assume theorem goal ctxt =
+      let
+        val (goals, validation) =
+          Tactic.CHECK_ASSUME_TAC theorem goal ctxt
+        fun justify [proof] =
+              if HOLset.member (Thm.hypset proof, Thm.concl theorem)
+              then validation [proof]
+              else proof
+          | justify proofs = validation proofs
+      in
+        (goals, justify)
+      end
+  in
+    Thm_cont.REPEAT_TCL
+      (Thm_cont.FIRST_TCL [Thm_cont.CONJUNCTS_THEN, Thm_cont.CHOOSE_THEN])
+      assume
+  end
 
 (* NNF_CONV does not see the carrier rules and it does not see their
    output, so the order is fixed: NNF first, then the carrier pass,
@@ -1074,7 +1092,7 @@ fun split_on_demand_with work function config
        case Lib.total
               (complementary_implications_tac_with work config
                 complement_cache ctxt) goal of
-           SOME split => expand node hint spent split ctxt
+           SOME split => expand node hint spent goal split ctxt
          | NONE =>
              (normalization work;
               Tactical.THEN (flatten, decide hint spent) goal ctxt))
@@ -1089,7 +1107,7 @@ fun split_on_demand_with work function config
         val ordered_goal = (map #1 ordered, conclusion)
       in
         case Lib.total (disj_elim_tac_with work config) ordered_goal of
-            SOME split => expand node hint spent split ctxt
+            SOME split => expand node hint spent goal split ctxt
           | NONE =>
               let
                 (* Move only the first direct split ahead of earlier buried
@@ -1129,7 +1147,7 @@ fun split_on_demand_with work function config
                           expand continue hint
                             {splits = splits + 1,
                              augmentations = augmentations,
-                             processed = processed} split ctxt
+                             processed = processed} goal split ctxt
                         end
                   | NONE => augment hint spent goal ctxt
               end
@@ -1155,12 +1173,26 @@ fun split_on_demand_with work function config
                    augmentations = augmentations + 1,
                    processed = processed'})) goal ctxt
       end
-    and expand continue hint spent (goals, validation) ctxt =
+    (* A step answers with a refutation or raises.  The refutation of a
+       case that rests on assumptions of the goal alone refutes the goal,
+       and the cases after it are not searched: a question that needs one
+       of k operators is then answered in k steps rather than 2^k. *)
+    and expand continue hint spent (assumptions, _) (cases, validation) ctxt =
       let
-        val (result, revalidation) =
-          Tactical.ALLGOALS (continue hint spent) goals ctxt
+        fun refute refutations [] = validation (List.rev refutations)
+          | refute refutations (case_goal :: rest) =
+              let
+                val (_, justify) = continue hint spent case_goal ctxt
+                val refutation = justify []
+              in
+                if List.all (fn tm => boolSyntax.tmem tm assumptions)
+                     (Thm.hyp refutation)
+                then refutation
+                else refute (refutation :: refutations) rest
+              end
+        val refutation = refute [] cases
       in
-        (result, validation o revalidation)
+        ([], fn _ => refutation)
       end
   in
     fn hint => fn goal => fn ctxt => node hint start goal ctxt

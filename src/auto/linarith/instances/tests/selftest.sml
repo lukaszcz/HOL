@@ -311,6 +311,28 @@ val _ =
        valid_closes (linarithLib.LINARITH_TAC [])
          ([], rleq r0 (realSyntax.mk_absval rx)))
 
+(* Every operator of the chain is reached from the conclusion, but the
+   first alone refutes its denial.  A refutation of one case that does
+   not rest on the case answers for the cases after it, so far fewer
+   nodes are searched than the 586 of a search of every case. *)
+val _ =
+  check
+    ("operators a question does not need are not split case by case",
+     fn () =>
+       List.all
+         (fn statement =>
+            case proof_applications statement of
+                SOME applications => applications < 200
+              | NONE => false)
+         [``x3 = ABS x2 - x1 ==> x4 = ABS x3 - x2 ==>
+            x5 = ABS x4 - x3 ==> x6 = ABS x5 - x4 ==>
+            x7 = ABS x6 - x5 ==> x8 = ABS x7 - x6 ==>
+            0 <= x3 + (x1 : int)``,
+          ``x3 = abs x2 - x1 ==> x4 = abs x3 - x2 ==>
+            x5 = abs x4 - x3 ==> x6 = abs x5 - x4 ==>
+            x7 = abs x6 - x5 ==> x8 = abs x7 - x6 ==>
+            0 <= x3 + (x1 : real)``])
+
 (* The bound on a conditional between literals is the registry's and
    not one instance's: the carrier is the conditional's own type, so a
    registered instance has it without declaring anything.  The negative
