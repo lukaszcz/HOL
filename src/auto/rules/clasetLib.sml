@@ -621,8 +621,8 @@ fun app_safe_wrappers (CS {wrappers = (safe_wrappers, _), ...}) =
 fun app_unsafe_wrappers (CS {wrappers = (_, unsafe_wrappers), ...}) =
   apply_wrappers unsafe_wrappers
 
-fun has_unsafe_wrappers (CS {wrappers = (_, unsafe_wrappers), ...}) =
-  not (List.null unsafe_wrappers)
+fun has_wrappers (CS {wrappers = (safe_wrappers, unsafe_wrappers), ...}) =
+  not (List.null safe_wrappers andalso List.null unsafe_wrappers)
 
 fun rule_of_decl ({spec, name, orig, info, ...} : decl) : aesop_rule =
   {spec = spec, name = name, thm = orig, info = info}

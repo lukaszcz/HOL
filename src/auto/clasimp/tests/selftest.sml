@@ -9147,13 +9147,16 @@ fun after_an_assumption test () =
          ("later_q_def", ``later_q (x:num) = T``),
          ("later_c_def", ``later_c = 0``),
          ("later_f_def", ``later_f (x:num) = x``),
-         ("later_g_def", ``later_g (x:num) = x``)]
+         ("later_g_def", ``later_g (x:num) = x``),
+         ("later_h_def", ``later_h (h:num -> num) (y:num) = T``),
+         ("later_k_def", ``later_k (x:num) (y:num) = x``),
+         ("later_w_def", ``later_w (h:num -> num) = T``)]
     val rule = opaque_rule definitions
     val intro = clasetLib.Intro o rule
     val step = intro `!x y. later_r x y ==> later_r (later_f x) y`
     val assumptions = [``later_r 0 1``, ``later_r 0 0``]
   in
-    test {intro = intro, simp = clasetLib.Simp o rule,
+    test {rule = rule, intro = intro, simp = clasetLib.Simp o rule,
           step = step, assumptions = assumptions}
   end
 
@@ -9250,6 +9253,97 @@ val _ =
          `(t:num -> bool) d`],
         `?x y. later_r x y /\ s x /\ t y`)]
   end
+
+(* The open goal gets its step only at that value.  Before, the unifier
+   meets nothing with its unknown applied to a term, or below a binder:
+   [?h 1] is no application of [later_f]. *)
+val _ =
+  let
+    val outer = `!h y. later_h h y ==> later_h (\z. later_f (h z)) y`
+    val inner = `!h y. later_h h y ==> later_h (\z. h (later_f z)) y`
+    fun closes (name, rules, assumptions, conclusion) =
+      check
+        ("an unknown gets another value for " ^ name,
+         in_new_theory "ruleAfterAssumptionFixture"
+           (after_an_assumption
+              (fn {intro, ...} =>
+                 depth_searches_close
+                   (map Parse.Term assumptions, Parse.Term conclusion)
+                   (map intro rules))))
+    val identity = `later_h (\z. z) 0`
+  in
+    List.app closes
+      [("its application in an assumption", [outer],
+        [identity, `later_q (later_f 1)`],
+        `?h. later_h h 0 /\ later_q (h 1)`),
+       ("its application below a function", [outer],
+        [identity, `later_q (later_g (later_f 1))`],
+        `?h. later_h h 0 /\ later_q (later_g (h 1))`),
+       ("its application in a rule", [outer, `later_q (later_f (later_f 1))`],
+        [identity], `?h. later_h h 0 /\ later_q (h 1)`),
+       ("its application in an equation", [outer], [identity],
+        `?h. later_h h 0 /\ (h 1 = later_f (later_f 1))`),
+       ("its application in a membership", [outer],
+        [identity, `later_f 1 IN (s:num -> bool)`],
+        `?h. later_h h 0 /\ h 1 IN s`),
+       ("its application below a binder", [outer],
+        [identity, `later_w (\x:num. later_f 1)`],
+        `?h. later_h h 0 /\ later_w (\x:num. h 1)`),
+       ("a function that applies it below a binder", [inner],
+        [identity, `later_w (\x. later_f (later_f x))`],
+        `?h. later_h h 0 /\ later_w h`)]
+  end
+
+(* Here the rule's own unknown is applied: [?h ?x] meets [later_k 0 1] once
+   [?x] is the parameter. *)
+val _ =
+  check
+    ("an unknown gets another value for a rule that applies its own unknown",
+     in_new_theory "ruleAfterAssumptionFixture"
+       (after_an_assumption
+          (fn {intro, ...} =>
+             let
+               val rules =
+                 map intro
+                   [`!x. later_q x ==> later_r x 0`, `!h x. later_p x (h x)`]
+             in
+               List.all
+                 (fn tactic =>
+                    closes_within 10 (tactic rules)
+                      ([``later_r 0 0``],
+                       ``!e. later_q e ==>
+                             ?x. later_r x 0 /\ later_p x (later_k 0 1)``))
+                 [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]
+             end)))
+
+(* A simplifier wrapper closes the other goal only at a later value. *)
+val _ =
+  check
+    ("an unknown gets another value for a safe or an unsafe wrapper",
+     in_new_theory "ruleAfterAssumptionFixture"
+       (after_an_assumption
+          (fn {rule, assumptions, ...} =>
+             let
+               val step = rule `!x y. later_r x y ==> later_r (later_f x) y`
+               val ss =
+                 simpLib.++
+                   (boolSimps.bool_ss,
+                    simpLib.rewrites [rule `later_f (later_f 0) = later_c`])
+               val cs =
+                 clasetLib.add_rules
+                   {kind = clasetRules.Intro, safe = false, prio = NONE}
+                   [("later_step", step)] (clasetLib.the_claset ())
+             in
+               List.all
+                 (fn add_wrapper =>
+                    closes_within 10
+                      (NTactical.DETERM
+                         (classicalLib.CS_FAST_TAC (add_wrapper ss [] cs)))
+                      (``later_q later_c`` :: assumptions,
+                       Parse.Term another_value))
+                 [clasimpLib.add_safe_simp_wrapper,
+                  clasimpLib.add_simp_wrapper]
+             end)))
 
 (* No rule for [later_q] fits a value the rule for [later_r] gives, and
    that rule would go on giving values without end. *)

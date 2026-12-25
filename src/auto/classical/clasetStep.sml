@@ -496,6 +496,10 @@ fun prepare_rule is_elim theorem =
         clasetLib.prepare_form (clasetRules.canonical_rule_of kind theorem)
       end)
 
+fun prepared_entry (_, SOME prepared) = prepared
+  | prepared_entry ((_, (is_elim, theorem)), NONE) =
+      prepare_rule is_elim theorem
+
 fun same_term_meta left right =
   is_var left andalso is_var right andalso
   fst (dest_var left) = fst (dest_var right)
@@ -1253,10 +1257,7 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
         val tagged = get_tagged ()
         fun applications (entry as (_, (is_elim, theorem)), shared) =
           let
-            val prepared =
-              case shared of
-                  SOME prepared => prepared
-                | NONE => prepare_rule is_elim theorem
+            val prepared = prepared_entry (entry, shared)
             val many_majors =
               is_elim andalso
               (case asl of _ :: _ :: _ => true | _ => false)
@@ -2737,14 +2738,92 @@ fun first_step_in_with derive ctxt cs node =
 
 fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs
 
-(* Whether the goal has a step, or may get one at a value of its unknowns.
-   Rules are unified, so one that fits an instance fits the goal.  The
-   steps that read a formula need its unknown's value first: where the
-   formula is an unknown, or a side of the equation or the membership it
-   states is one.  What a wrapper does at a value is not known. *)
-fun may_step_in ctxt cs (input as (node, pos)) =
+(* The term with an unknown of its own for each part of it that the
+   unifier reads only as it stands: an unknown applied to arguments,
+   which meets an application and no other term, and an abstraction that
+   holds an unknown, whose value may drop the bound variable or come to
+   hold it.  The new unknown stands for whatever the part becomes. *)
+fun loosened params (store, tm) =
+  let
+    fun unknown_for (store, tm) =
+      let
+        val (meta, store') =
+          clasetMeta.new_meta {allow = params, ty = type_of tm} store
+      in
+        (store', meta)
+      end
+    fun loosen (store, tm) =
+      case strip_comb tm of
+          (_, []) =>
+            if is_abs tm andalso
+               List.exists clasetMeta.is_meta (free_vars tm)
+            then unknown_for (store, tm)
+            else (store, tm)
+        | (head, args) =>
+            if clasetMeta.is_meta head then unknown_for (store, tm)
+            else
+              let
+                val (store', loose) = foldl_map loosen (store, head :: args)
+              in
+                (store', list_mk_comb (hd loose, tl loose))
+              end
+  in
+    loosen (store, normalize_term store tm)
+  end
+
+fun loosened_goal (node, pos) =
+  let
+    val {params, asl, w} = clasetGoal.goal_at node pos
+    val (store, loose) =
+      foldl_map (loosened params) (clasetGoal.store node, w :: asl)
+    val goal = {params = params, asl = tl loose, w = hd loose}
+  in
+    (clasetGoal.replace_goal node
+       {pos = pos, children = [goal], store = store}, pos)
+  end
+
+(* Whether a rule's conclusion, and an elimination's major premise, meet a
+   [loosened_goal] when they are loosened too.  [?h ?y] in a rule meets
+   [b] only once [?y] is a parameter. *)
+fun has_loose_rule cs (input as (node, pos)) =
   let
     val (asl, w) = clasetGoal.render node pos
+    val {params, ...} = clasetGoal.goal_at node pos
+    fun meets (candidate as ((_, (is_elim, _)), _)) =
+      let
+        val {conclusion, premises, metas, store, ...} =
+          freshen_prepared node pos
+            (Portable.HOLSusp.force (prepared_entry candidate))
+        val config =
+          {mode = clasetUnify.Unify, rule_metas = metas, imitate = false}
+        fun unified store tm target =
+          let val (store', loose) = loosened params (store, tm)
+          in clasetUnify.unify store' config (loose, target) end
+      in
+        case unified store conclusion w of
+            NONE => false
+          | SOME store' =>
+              not is_elim orelse
+              List.exists (Option.isSome o unified store' (hd premises)) asl
+      end
+    fun offers part =
+      List.exists meets
+        (rule_candidates listUtil.no_checkpoint clasetUnify.Unify part input)
+  in
+    List.exists offers
+      [clasetLib.safe0_part cs, clasetLib.safep_part cs,
+       clasetLib.unsafe_part cs]
+  end
+
+(* Whether the goal has a step, or may get one at a value of its unknowns.
+   It must not say no where a value gives a step, so what the unifier
+   cannot read is taken to become anything ([loosened]).  The steps that
+   read a formula need its unknown's value first: where the formula is an
+   unknown, or a side of the equation or the membership it states is one,
+   and where an assumption to substitute with holds one.  What a wrapper
+   does at a value is not known. *)
+fun may_step_in ctxt cs (input as (node, pos)) =
+  let
     fun is_unknown tm =
       clasetMeta.is_meta (fst (boolSyntax.strip_comb tm))
     fun waits tm =
@@ -2755,13 +2834,27 @@ fun may_step_in ctxt cs (input as (node, pos)) =
             (case total boolSyntax.dest_eq tm of
                  SOME (left, right) => is_unknown left orelse is_unknown right
                | NONE => clasetNorm.has_unknown_membership tm)
+    fun substitutes tm =
+      is_eq tm andalso List.exists clasetMeta.is_meta (free_vars tm)
+    fun has_step results = not (seq.null results)
+    fun may_get_one () =
+      let
+        val loose as (node', _) = loosened_goal input
+        val (asl, w) = clasetGoal.render node' pos
+      in
+        List.exists waits (w :: asl) orelse
+        List.exists substitutes asl orelse
+        has_step (unifying_assumption_results loose) orelse
+        has_step (unifying_contradiction_results loose) orelse
+        has_loose_rule cs loose
+      end
+    val has_unknowns = has_metavariables node pos
   in
-    (clasetLib.has_unsafe_wrappers cs andalso has_metavariables node pos)
-    orelse
-    List.exists waits (w :: asl) orelse
-    List.exists (fn step => not (seq.null (step input)))
-      [safe_step_in ctxt cs,
-       saturated_step_in listUtil.no_checkpoint ctxt Cut cs]
+    (has_unknowns andalso clasetLib.has_wrappers cs) orelse
+    has_step (safe_step_in ctxt cs input) orelse
+    has_step
+      (saturated_step_in listUtil.no_checkpoint ctxt Cut cs input) orelse
+    (has_unknowns andalso may_get_one ())
   end
 
 (* A wrapper may run the step at another node; what is passed over there
