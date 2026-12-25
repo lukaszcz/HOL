@@ -174,10 +174,10 @@ the total, so the second can overdraw it.
   All these searches of a call share one allowance, which is not charged
   to the call: 1000000 candidates, 10000 applications and 100000
   normalization units (`deeper_allowance`).  The call has all of it after
-  150000 normalization units of its own and a proportional part of it
+  132000 normalization units of its own and a proportional part of it
   before.  What a search uses beyond the part earned and not spent comes
   out of a pool of the call as large as the allowance (`deeper_pool`), and
-  a search has at least the part for 33000 units, 220000 candidates, as
+  a search has at least the part for 29040 units, 220000 candidates, as
   long as the pool lasts.  A search that proves its goal uses up nothing
   of either, so a goal that needs up to 220000 candidates is proved alone
   and beside any number of others that are proved; whether one that needs
@@ -190,6 +190,13 @@ the total, so the second can overdraw it.
   earned.  Spending the part only ends the search for that goal, and
   AUTO's second view of the goal goes on with it on what the call has
   earned since.
+  Both 132000 and 29040 count what a call is charged, so they have to
+  follow a change of the charges, or the searches go less far or cost
+  more.  They were 150000 and 33000 when the price above was measured.
+  Then a simplification was no longer charged for the terms a procedure
+  only looks at.  The parts that calls had earned at their deeper
+  searches, printed before and after that change, were 0.88 of the
+  former ones, so both numbers were multiplied by 0.88.
   The searches of FASTFORCE, SLOWSIMP and BESTSIMP, one for each reading
   of the goal and the facts, take turns on the one budget of the call
   (`searchTurns`).  A search that has expanded states of 65536 constants

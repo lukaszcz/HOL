@@ -5038,7 +5038,7 @@ val closing_limits : searchBudget.limits =
      The call earns the allowance by what it has done before, as most
    goals AUTO_TAC leaves have no proof at any depth: all of it with
    [deeper_after] normalizations, a part of it with fewer.  So a candidate
-   is allowed for 0.15 normalizations.  A search is allowed the part for
+   is allowed for 0.132 normalizations.  A search is allowed the part for
    [deeper_least] normalizations also where less is left, as long as
    [deeper_pool] lasts, which the goals the call leaves open use up.
      Most calls that leave goals open make one such search, and it goes to
@@ -5048,8 +5048,8 @@ val closing_limits : searchBudget.limits =
    candidates in place of 220000 they take 31% longer (2026-12-25). *)
 val deeper_allowance : searchBudget.usage =
   {candidates = 1000000, applications = 10000, normalization = 100000}
-val deeper_after = 150000
-val deeper_least = 33000
+val deeper_after = 132000
+val deeper_least = 29040
 val deeper_pool : searchBudget.usage =
   {candidates = 1000000, applications = 10000, normalization = 100000}
 
