@@ -4934,9 +4934,9 @@ fun normalization_budget () =
     {candidates = NONE, applications = NONE,
      normalization = SOME 1000000}
 
-(* The work of one FORCE_TAC call, and that of the searches of one reading
-   of AUTO_TAC's that counts only where it closes the goal.  The latter
-   is to stop searches that would never end, and AUTO_TAC proves goals
+(* The work of one FORCE_TAC call, and that of the search for one goal in
+   a reading of AUTO_TAC's that counts only where it closes the goal.  The
+   latter is to stop searches that would never end, and AUTO_TAC proves goals
    whose searches look at millions of candidates, which takes a fraction
    of a second. *)
 val force_limits : searchBudget.limits =
@@ -7323,11 +7323,15 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
       bound_fact_reading viewed consumer budget (body {closing=closing})
         base_cs facts state cs environment
     (* The readings after the first are taken only where they close the
-       goal, see [clasetLib.closing_retry].  Each has an allowance for
-       the searches that no limit of their own ends: safe rules can go on
-       for ever at any depth. *)
+       goal, see [clasetLib.closing_retry].  Each goal they search has an
+       allowance, as no limit of the search's own ends it: safe rules can
+       go on for ever at any depth.  The reading ends at the first goal
+       that stays open, so at most one goal spends its allowance in
+       vain, and the call is not charged: it may have to close thousands
+       of easy goals. *)
     fun reading facts state =
-      reading_as (SOME (searchBudget.child budget closing_limits)) facts state
+      reading_as (SOME (fn () => searchBudget.create closing_limits)) facts
+        state
     fun premises goal =
       Option.map (reading facts)
         (without_rewrites_of (stated_premises environment goal) bound)
@@ -7530,11 +7534,13 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
               raise (if own_budget then e else spent))
 
 (* [closing] is NONE where the goals auto leaves are an answer.  Where
-   only a proof is, it holds the tactic that has to close them and the
-   reading's allowance for searches; the steps that split goals are
-   charged then too, as the goals can be more than any budget admits. *)
+   only a proof is, it holds the tactic that has to close them and what
+   makes the allowance of one goal's search; the steps that split goals
+   are charged then too, as the goals can be more than any budget
+   admits. *)
 fun auto_driver own_budget {blast, depth}
-      (closing : {rest : tactic, allowance : searchBudget.budget} option)
+      (closing :
+         {rest : tactic, allowance : unit -> searchBudget.budget} option)
       ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,
         written_out,...} : simplification_driver) cs =
   let
@@ -7542,12 +7548,13 @@ fun auto_driver own_budget {blast, depth}
     val final_cs = add_safe_simp cs
     val initial_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC cs)
+    fun search_with engines =
+      staged_auto_search engines {blast = blast, depth = depth} cs search_cs
     val search =
-      staged_auto_search
-        (case closing of
-             NONE => auto_engines
-           | SOME {allowance, ...} => allowed_engines allowance)
-        {blast = blast, depth = depth} cs search_cs
+      case closing of
+          NONE => search_with auto_engines
+        | SOME {allowance, ...} =>
+            fn goal => search_with (allowed_engines (allowance ())) goal
     val final_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC final_cs)
     val inventory = extensional_inventory ss
@@ -7644,8 +7651,8 @@ fun auto_bound bounds {closing} state cs =
       | NONE => deferred_view_tactic state (fn viewed => driver viewed NONE)
   end
 
-(* [body] runs one reading; [closing] is its allowance if it counts only
-   where it closes the goal. *)
+(* [body] runs one reading; [closing] makes the allowance of one goal's
+   search if the reading counts only where it closes the goal. *)
 fun CS_of_budget allocate safe_only body cs ss goal ctxt =
   let
     val consumer = if safe_only then clasetLib.SafeFacts

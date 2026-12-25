@@ -126,10 +126,12 @@ slice, so a small slice cannot restart it.
   they raise its `LimitReached` at the end, unless the goal is proved.
   A call whose own budget ends in the second reading of its facts
   (`clasetLib.closing_retry`) answers as the first reading did.
-  AUTO's searches in that reading share an allowance, charged to the
-  call as well: 10000000 candidates, and FORCE_TAC's 10000 applications
-  and 100000 normalization units.  Spending it ends the reading in the
-  same way.
+  AUTO's search for a goal of that reading, tableau and classical
+  stages together, has an allowance of its own, which is not charged to
+  the call: 10000000 candidates, and FORCE_TAC's 10000 applications and
+  100000 normalization units.  Spending it ends the reading in the same
+  way, as does any goal that stays open, so at most one allowance is
+  spent in vain.
   A rule about a set builder is also read at other sets, and its
   condition may be about a larger set each time.  A call whose own
   budget ends after it met such a chain is run once more, on a new

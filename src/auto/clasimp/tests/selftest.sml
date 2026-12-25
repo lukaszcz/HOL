@@ -9802,3 +9802,35 @@ val _ =
               handle HOL_ERR _ => true) ()
          handle autoTestTimeout.TIMEOUT _ => false
        end)
+
+(* As assumptions the implications split the goal into about a thousand
+   goals, and each has a short proof.  Together their searches take more
+   than what one of them may spend. *)
+val _ =
+  check
+    ("AUTO_TAC's second reading closes a thousand easy goals",
+     fn () =>
+       let
+         fun atom name index =
+           Term.mk_var (name ^ Int.toString index, Type.bool)
+         val implications =
+           List.tabulate
+             (10, fn index =>
+                Thm.ASSUME
+                  (boolSyntax.mk_imp (atom "p" index, atom "q" index)))
+         val closing = ASSUME ``!x:num. sg x ==> sc``
+         val witness = ASSUME ``(sg:num -> bool) b``
+         val target = ``sc:bool``
+       in
+         autoTestTimeout.apply (Time.fromSeconds 30)
+           (fn () =>
+              case clasimpLib.AUTO_TAC
+                     (closing :: clasetLib.Intro witness :: implications)
+                     ([``(sg:num -> bool) a ==> sd``], target)
+                     (Context.snapshot ()) of
+                  ([], validation) =>
+                    Term.aconv (Thm.concl (validation [])) target
+                | _ => false) ()
+         handle autoTestTimeout.TIMEOUT _ => false
+              | HOL_ERR _ => false
+       end)
