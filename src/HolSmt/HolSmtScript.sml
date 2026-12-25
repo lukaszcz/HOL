@@ -2389,7 +2389,7 @@ QED
 (* cvc5's reduction of [seq.extract], in the form of
    [smtstr_substr_reduction]. *)
 Theorem smt_seq_extract_reduction:
-  (if 0 <= i /\ &(LENGTH (s : 'a list)) > i /\ 0 < n then
+  (if i >= 0 /\ &(LENGTH (s : 'a list)) > i /\ n > 0 then
      (s =
         smt_seq_extract s 0 i ++ smt_seq_extract s i n ++
         smt_seq_extract s (i + n) (&(LENGTH s) - (i + n))) /\
@@ -2401,6 +2401,8 @@ Theorem smt_seq_extract_reduction:
    else (smt_seq_extract s i n = [])) /\
   (smt_seq_extract s i n = smt_seq_extract s i n)
 Proof
+  rewrite_tac [Q.SPECL [`i`, `0`] integerTheory.int_ge,
+               Q.SPECL [`n`, `0`] integerTheory.int_gt] >>
   reverse (rw [])
   >- (simp [smt_seq_extract_def] >> rw [] >> intLib.ARITH_TAC) >>
   `?k m. (i = &k) /\ (n = &m)` by
