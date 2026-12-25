@@ -508,6 +508,8 @@ fun within state value f =
      A call that spent its budget is run again with growing chains of
    readings cut, and an answer with such a cut behind it is one of that
    run alone.
+     [Refused_at n] is such a refusal by the reading that has [n] others
+   around it.
      So an answer is kept with what it met of these, and holds wherever
    the same ones of the sides it met are on trial, the same terms are
    being read if one was refused, and chains are cut if one was.
@@ -528,22 +530,11 @@ local
   fun sides_among circumstances =
     List.mapPartial (fn Side side => SOME side | _ => NONE) circumstances
   fun refusals_among circumstances =
-    List.mapPartial (fn Refused_at level => SOME level | _ => NONE)
+    List.mapPartial
+      (fn Refused_at position => SOME position | _ => NONE)
       circumstances
   fun meets_cut circumstances =
     List.exists (fn Chain_cut => true | _ => false) circumstances
-  (* What a question at [level] has met since [number] that was there
-     before it, of the readings the outermost. *)
-  fun met_since number level =
-    let
-      val since =
-        map #2 (List.take (current met, number_met () - number))
-      val outermost = List.foldl Int.min level (refusals_among since)
-    in
-      (if outermost < level then [Refused_at outermost] else []) @
-      (if meets_cut since then [Chain_cut] else []) @
-      map Side (Lib.op_mk_set Term.aconv (sides_among since))
-    end
   (* A term the procedure is simplifying: the number of theorems in its
      context, the level it is at, and whether its guard is proved. *)
   type reading =
@@ -552,11 +543,19 @@ local
     {term : term, theorems : thm list, context : int, size : int}
   val readings : reading list ThreadLocal.t = ThreadLocal.new ()
   val refusals : refusal list ThreadLocal.t = ThreadLocal.new ()
-  (* The terms that could not be read, each with its context and with what
-     the attempt met. *)
-  val failures
-      : (thm list * circumstance list) Termtab.table ref list ThreadLocal.t =
-    ThreadLocal.new ()
+  (* What has been met since [number] that was there before it, of the
+     readings, which are those there now, the outermost. *)
+  fun met_since number =
+    let
+      val since =
+        map #2 (List.take (current met, number_met () - number))
+      val around = length (current readings)
+      val outermost = List.foldl Int.min around (refusals_among since)
+    in
+      (if outermost < around then [Refused_at outermost] else []) @
+      (if meets_cut since then [Chain_cut] else []) @
+      map Side (Lib.op_mk_set Term.aconv (sides_among since))
+    end
   val read_at_definition = clasetMarkerTheory.ReadAt_def
   val read_at_constant =
     #1 (strip_comb (boolSyntax.lhs
@@ -611,6 +610,19 @@ in
   type 'a kept = {answer : 'a, circumstances : circumstance list,
                   state : state}
 
+  fun as_met answer circumstances : 'a kept =
+    {answer = answer, circumstances = circumstances,
+     state = state_of circumstances}
+
+  fun still_holds ({circumstances, state, ...} : 'a kept) =
+    same_state state (state_of circumstances)
+
+  (* The terms that could not be read, each with the context and the
+     conditions above it. *)
+  val failures
+      : (thm list * term list) kept Termtab.table ref list ThreadLocal.t =
+    ThreadLocal.new ()
+
   (* The number of the conditions above a term and of the terms around it
      that the witnessed rules are tried at.  Every question adds one. *)
   fun level_under stack = length stack + length (current rewriting)
@@ -630,12 +642,10 @@ in
 
   (* The first of the [kept] answers that holds here and is [usable], as
      [reuse] gives it, or else the one [find] gives, which is given to
-     [keep].  What [find] simplifies is at [level] or deeper. *)
-  fun answered {level, usable, reuse, keep} (kept : 'a kept list) find =
+     [keep]. *)
+  fun answered {usable, reuse, keep} (kept : 'a kept list) find =
     case List.find
-           (fn {answer, circumstances, state} =>
-              same_state state (state_of circumstances) andalso
-              usable answer)
+           (fn known => still_holds known andalso usable (#answer known))
            kept of
         SOME {answer, circumstances, ...} =>
           (app meet circumstances; reuse answer)
@@ -644,13 +654,11 @@ in
             val before_it = current met
             val number = number_met ()
             val answer = find ()
-            val circumstances = met_since number level
+            val circumstances = met_since number
           in
             ThreadLocal.set (met, before_it);
             app meet circumstances;
-            if keeps_answers () then
-              keep {answer = answer, circumstances = circumstances,
-                    state = state_of circumstances}
+            if keeps_answers () then keep (as_met answer circumstances)
             else ();
             answer
           end
@@ -670,17 +678,28 @@ in
   (* The terms still waiting for the procedure contain the one being
      simplified, so a refusal drops those that are no larger.  The parts
      of a term the procedure has are simplified already: what refusing one
-     depends on is what its own reading met, if it was tried in this
-     context, as it is not under a congruence that keeps it as it is. *)
-  fun read_at context_thms term =
+     depends on is what its own reading met, if that failed in this context
+     and would still.  Conditions above a term only keep rewrites from it,
+     so it would below those it failed below and any others.  It was not
+     tried under a congruence that keeps it as it is. *)
+  fun read_at ({context_thms, stack, ...} : Traverse.simp_prover_ctxt) term =
     let
       val (instance, sets) = pairSyntax.dest_pair (rand term)
       val repeats_rule =
         List.all (Option.isSome o dest_builder) (pairSyntax.strip_pair sets)
       val context = length context_thms
-      val here =
-        List.filter (fn reading : reading => #context reading = context)
-          (current readings)
+      (* The reading of such a term in this context, and how many are
+         around it. *)
+      fun find_reading found =
+        let
+          fun search [] = NONE
+            | search ((reading : reading) :: around) =
+                if #context reading = context andalso found (#term reading)
+                then SOME (reading, length around)
+                else search around
+        in
+          search (current readings)
+        end
       fun note () =
         let
           val size = Term.term_size instance
@@ -692,31 +711,31 @@ in
               size = size} ::
              List.filter larger (current refusals))
         end
-      fun refuse_part level =
-        let
-          fun known table = Termtab.lookup (!table) instance
+      fun failed_before (known : (thm list * term list) kept) =
+        let val (theorems, conditions) = #answer known
         in
-          case List.mapPartial known (current failures) of
-              (theorems, circumstances) :: _ =>
-                if memoUtil.same_statements theorems context_thms then
-                  app meet circumstances
-                else meet (Refused_at level)
-            | [] => meet (Refused_at level)
+          List.all (fn condition => boolSyntax.tmem condition stack)
+            conditions andalso
+          memoUtil.same_statements theorems context_thms andalso
+          still_holds known
         end
+      fun refuse_part position =
+        case List.find failed_before
+               (List.mapPartial
+                  (fn table => Termtab.lookup (!table) instance)
+                  (current failures)) of
+            SOME {circumstances, ...} => app meet circumstances
+          | NONE => meet (Refused_at position)
     in
       if repeats_rule then raise refused
       else
-      case List.find
-             (fn reading : reading => Term.aconv instance (#term reading))
-             here of
-          SOME {admitted = true, ...} =>
+      case find_reading (Term.aconv instance) of
+          SOME ({admitted = true, ...}, _) =>
             Drule.ISPEC (rand term) read_at_definition
-        | SOME {level, ...} => (meet (Refused_at level); raise refused)
+        | SOME (_, position) => (meet (Refused_at position); raise refused)
         | NONE =>
-            (case List.find
-                    (fn reading : reading =>
-                       Term.free_in instance (#term reading)) here of
-                 SOME {level, ...} => refuse_part level
+            (case find_reading (Term.free_in instance) of
+                 SOME (_, position) => refuse_part position
                | NONE =>
                    if grows_again holds_arguments
                         (List.mapPartial
@@ -798,7 +817,8 @@ in
         handle Conv.UNCHANGED => raise nothing_to_read
       fun failed table =
         table :=
-          Termtab.update (term, (theorems, met_since number level)) (!table)
+          Termtab.update
+            (term, as_met (theorems, stack) (met_since number)) (!table)
     in
       if nested then raise nothing_to_read
       else
@@ -1002,7 +1022,7 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
       end
   in
     fn (prover_ctxt : Traverse.simp_prover_ctxt) => fn term =>
-      if is_read_at term then read_at (#context_thms prover_ctxt) term
+      if is_read_at term then read_at prover_ctxt term
       else with_own_refusals (fn () => discharge prover_ctxt term)
   end
 
@@ -1196,8 +1216,7 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
             end
         in
           answered
-            {level = level_under stack,
-             usable = memoUtil.within_hypotheses context_thms,
+            {usable = memoUtil.within_hypotheses context_thms,
              reuse = restated term, keep = keep}
             (under_these (recorded ())) (fn () => subgoaler prover term)
         end
@@ -4033,8 +4052,7 @@ fun remembered_rewrites () =
                     (!table)
             in
               answered
-                {level = level_under stack + 1, usable = usable context,
-                 reuse = Lib.I, keep = keep}
+                {usable = usable context, reuse = Lib.I, keep = keep}
                 (map #2 (List.filter same_stack (recorded ()))) find
             end
   end

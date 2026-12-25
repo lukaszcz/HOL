@@ -1973,7 +1973,8 @@ val _ =
    a part.  With an assumption of the condition's own it is read at
    once.  Where the part cannot be read only because the rewrite of
    [trial_f trial_s] is being tried, the condition asked meanwhile holds
-   afterwards. *)
+   afterwards, and so does one that is first asked in a later reading, or
+   when a condition that was pending no longer is. *)
 local
   fun same_set name =
     let val constant = mk_var (name, ``:num set -> num set``)
@@ -1984,7 +1985,7 @@ local
   val definitions =
     map same_set ["part_f", "part_f'", "part_g", "part_g'", "part_h",
                   "part_h'"] @
-    map every_set ["part_p", "part_q", "part_r"]
+    map every_set ["part_p", "part_q", "part_r", "part_s"]
   val trial_definitions =
     map (fn (name, term) => new_definition (name, term))
       [("trial_f_def", ``trial_f (A : num set) = 0n``),
@@ -2027,18 +2028,34 @@ local
        ``!b A B x. x IN B /\ part_p A ==>
                    (witnessed_f (if b then A else B) = witnessed_g x)``,
      read_part, part_holds]
-  val in_trial =
+  fun trial_rules result =
     [by_part_definition
        ``!b A B. part_p A ==> (witnessed_f (if b then A else B) = 0)``,
      part_holds,
-     by_part_definition ``!P. trial_p (trial_f trial_s) ==>
-                              (part_f {y | P y} = part_f' P)``,
      by_part_definition ``!A x. x IN A ==> (trial_f A = trial_g x)``,
      by_part_definition
-       ``!x. trial_g x =
-             trial_k (part_f trial_q)
-               (witnessed_t (if trial_b then part_f trial_q else trial_r))``,
+       ``!x. trial_g x = trial_k (part_f trial_q) ^result``,
      by_part_definition ``!A n. trial_p (trial_k A n)``]
+  val on_trial =
+    by_part_definition ``!P. trial_p (trial_f trial_s) ==>
+                             (part_f {y | P y} = part_f' P)``
+  val in_trial =
+    on_trial ::
+    trial_rules
+      ``witnessed_t (if trial_b then part_f trial_q else trial_r)``
+  val after_trial = on_trial :: trial_rules ``0n``
+  val below_condition =
+    [by_part_definition ``!P. part_q (part_g P) ==>
+                              (part_f {y | P y} = part_f' P)``,
+     by_part_definition ``!P. trial_p (trial_f trial_s) ==>
+                              (part_g {y | P y} = part_g' P)``,
+     by_part_definition ``!P. part_q (part_g' P)``,
+     by_part_definition ``!P. part_r (part_g' P)``,
+     by_part_definition ``!P. part_r (part_g P) ==> part_s P``] @
+    trial_rules ``0n``
+  val read_later =
+    ``(P : num -> bool)
+        (witnessed_t (if trial_b then part_f trial_q else trial_r))``
   val zero = ``(P : num -> bool) (witnessed_o 0)``
   val branch = ``if b then part_f Q else (R : num set)``
   fun goals set =
@@ -2057,7 +2074,13 @@ local
       [([``trial_q 1``, ``y IN trial_s``],
         ``trial_p (trial_f trial_s) /\
           (witnessed_f
-             (if trial_b then part_f trial_q else trial_r) = 0)``)])]
+             (if trial_b then part_f trial_q else trial_r) = 0)``)]),
+     (after_trial,
+      [([``trial_q 1``, ``y IN trial_s``, zero],
+        ``trial_p (trial_f trial_s) /\ ^read_later``)]),
+     (below_condition,
+      [([``trial_q 1``, ``y IN trial_s``, zero],
+        ``part_s trial_q /\ ^read_later``)])]
 in
 val _ =
   app
