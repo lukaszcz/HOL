@@ -9025,13 +9025,17 @@ local
          [integer, real_bound, rounded] =>
            replay_arith_int_geq_tighten (integer, real_bound, rounded)
        | _ => raise ERR name "unsupported CPC arithmetic rule argument shape")
+    else if name = "arith-elim-lt" then
+      (case args of
+         [left, right] => Drule.SPECL [left, right]
+           (if Lib.equal (Term.type_of left) intSyntax.int_ty then
+              HolSmtTheory.smt_int_elim_lt
+            else HolSmtTheory.smt_real_elim_lt)
+       | _ => raise ERR name "unsupported CPC arithmetic rule argument shape")
     else let
       val target =
         case (name, args) of
           ("arith_poly_norm", [eq]) => eq
-        | ("arith-elim-lt", [left, right]) =>
-            boolSyntax.mk_eq (arith_less (left, right),
-              boolSyntax.mk_neg (arith_geq (left, right)))
         | ("arith-elim-leq", [left, right]) =>
             boolSyntax.mk_eq (arith_leq (left, right),
               arith_geq (right, left))
@@ -9062,15 +9066,7 @@ local
                  (right, intSyntax.mk_plus (left, intSyntax.one_tm)))
         | _ => raise ERR name "unsupported CPC arithmetic rule argument shape"
     in
-      if name = "arith-elim-lt" then
-        (case args of
-           [left, right] =>
-             Thm.SYM (Drule.SPECL [right, left]
-               (if Lib.equal (Term.type_of left) intSyntax.int_ty then
-                  integerTheory.INT_NOT_LE
-                else realTheory.REAL_NOT_LE))
-         | _ => raise ERR name "unsupported CPC arithmetic rule argument shape")
-      else if name = "arith_poly_norm" then
+      if name = "arith_poly_norm" then
         profile "CPC(rung:arith/poly_norm_canonical)"
           SmtReplayCanon.arith_poly_norm_prove target
       else if name = "arith-leq-norm" then

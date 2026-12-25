@@ -2979,6 +2979,19 @@ Proof
                     (ASSUME ``(u:int) = u / -v * -v + u % -v``)))))
 QED
 
+(* cvc5's [arith-elim-lt]. *)
+Theorem smt_int_elim_lt:
+  !x y:int. x < y <=> ~(x >= y)
+Proof
+  rewrite_tac [integerTheory.int_ge, integerTheory.INT_NOT_LE]
+QED
+
+Theorem smt_real_elim_lt:
+  !x y:real. x < y <=> ~(x >= y)
+Proof
+  rewrite_tac [realTheory.real_ge, realTheory.REAL_NOT_LE]
+QED
+
 Theorem smt_emod_total_ediv:
   !a b. smt_emod_total a b = a - b * smt_ediv_total a b
 Proof
