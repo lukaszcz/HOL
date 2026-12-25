@@ -132,6 +132,9 @@ sig
      different closing assumption when the recorded occurrence has drifted. *)
   val strict_assumption_action : int -> replay_action
   val contradiction_action : int * int -> replay_action
+  (* The negation a term is to the unifier, which reads an abstraction
+     applied to a pair reduced. *)
+  val read_as_negation : term -> term
   val mp_action : {implication : int, antecedent : int} -> replay_action
   val rule_action :
     (clasetMeta.store ->

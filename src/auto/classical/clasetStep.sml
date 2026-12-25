@@ -1618,8 +1618,10 @@ fun forall_bound tm =
 (* Whether a rule of the claset meets the atom as it stands and not once its
    pairs are reduced, while a safe step takes the reduct apart: with
    [UNCURRY (\x y. p x /\ q y) (a, b)] reduced to [p a /\ q b], the
-   conjuncts are all that is left when an unsafe rule's turn comes.  The
-   index decides, so the answer depends on the terms alone. *)
+   conjuncts are all that is left when an unsafe rule's turn comes.  A safe
+   rule headed by a variable takes any formula of its type and tells nothing
+   of the pair, and what it takes no later step gets back.  The index
+   decides, so the answer depends on the terms alone. *)
 fun met_only_as_written cs node atom =
   let
     val reduct = rhs (concl (clasetNorm.paired_reduce_conv atom))
@@ -1630,17 +1632,29 @@ fun met_only_as_written cs node atom =
     fun taken_apart () =
       is_imp_only reduct orelse isSome (forall_bound reduct) orelse
       List.exists (not o null o offered clasetUnify.Match reduct) safe_parts
-    fun only_as_written part =
+    fun headed (candidate as ((_, (is_elim, _)), _)) =
+      let
+        val {variables, body, ...} : clasetLib.prepared_form =
+          Portable.HOLSusp.force (prepared_entry candidate)
+        val (premises, conclusion) = strip_imp_only body
+        val formula = if is_elim then hd premises else conclusion
+      in
+        not (tmem (fst (strip_comb formula)) variables)
+      end
+    fun only_as_written counts part =
       let
         val others = offered clasetUnify.Unify reduct part
         fun known ((tag, _), _) =
           List.exists (fn ((tag', _), _) => tag_equal (tag, tag')) others
       in
-        List.exists (not o known) (offered clasetUnify.Unify atom part)
+        List.exists (fn candidate => not (known candidate) andalso
+                                     counts candidate)
+          (offered clasetUnify.Unify atom part)
       end
   in
     taken_apart () andalso
-    List.exists only_as_written (safe_parts @ [clasetLib.unsafe_part cs])
+    (List.exists (only_as_written headed) safe_parts orelse
+     only_as_written (K true) (clasetLib.unsafe_part cs))
   end
 
 (* A search leaves a formula with such an atom to the rule, and reduces it
@@ -2106,7 +2120,8 @@ fun contradiction_direct {w, major, positive, candidate, created}
   let
     fun validation [] =
           let
-            val normalized_major = normalize_term store major
+            val normalized_major =
+              clasetReplay.read_as_negation (normalize_term store major)
             val normalized_positive = normalize_term store positive
             val negative_thm = assumption_thm major normalized_major
             val positive_thm =

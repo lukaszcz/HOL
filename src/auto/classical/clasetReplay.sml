@@ -141,11 +141,17 @@ fun ASSUMPTION_TAC store pos (asl, w) _ =
   let val asm = nth1 "ASSUMPTION_TAC" asl pos
   in ([], assumption_validation (fn () => assumption_thm store asm w)) end
 
+(* The unifier reads a tupled abstraction applied to a pair reduced, so an
+   assumption that stands so may be a negation to it. *)
+fun read_as_negation term =
+  if is_neg term then term
+  else rhs (concl (clasetNorm.paired_reduce_conv term))
+
 fun CONTRADICTION_TAC store (negative_pos, positive_pos) (asl, w) _ =
   let
     val negative = nth1 "CONTRADICTION_TAC" asl negative_pos
     val positive = nth1 "CONTRADICTION_TAC" asl positive_pos
-    val negative' = clasetMeta.norm store negative
+    val negative' = read_as_negation (clasetMeta.norm store negative)
     val proposition = dest_neg negative'
     val normalized_target = clasetMeta.norm store w
     fun validation [] =

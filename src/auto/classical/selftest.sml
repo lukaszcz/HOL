@@ -9348,6 +9348,21 @@ val _ =
     fun elim body =
       unc_rule ``!z. ^body z ==> (unc_P z ==> r) ==> r``
     fun at body = mk_comb (body, ``(a : 'a, b : 'b)``)
+    val unc_sub =
+      let
+        val sub =
+          new_definition
+            ("unc_sub_def",
+             ``unc_sub (r : 'a -> 'b -> bool) s =
+               !x y. r x y ==> s x y``)
+      in
+        Tactical.prove
+          (``unc_sub (r : 'a -> 'b -> bool) s /\ r x y ==> s x y``,
+           Tactical.THEN
+             (Rewrite.REWRITE_TAC [sub],
+              Tactical.THEN
+                (Tactical.REPEAT Tactic.STRIP_TAC, Tactic.RES_TAC)))
+      end
     (* The rule names no abstraction, but an unknown relation. *)
     fun about_any_relation (kind, relation) =
       let
@@ -9396,6 +9411,16 @@ val _ =
         ([at conj], pair)),
        ("an elimination of a conjunction", [clasetLib.Elim (elim conj)],
         ([at conj], pair)),
+       ("a negation beside a rule for any relation",
+        [clasetLib.Intro
+           (unc_rule
+              ``unc_holds (r : 'a -> 'b -> bool) z ==> UNCURRY r z``)],
+        ([at ``\(x, y). ~unc_R (y : 'b) (x : 'a)``],
+         ``~unc_R (b : 'b) (a : 'a)``)),
+       ("a negation beside a safe rule headed by a variable",
+        [clasetLib.SIntro unc_sub],
+        ([``~unc_R (b : 'b) (a : 'a)``],
+         at ``\(x, y). ~unc_R (y : 'b) (x : 'a)``)),
        ("no rule for it", [],
         ([``unc_R (b : 'b) (a : 'a)``, ``unc_A (a : 'a)``], at conj)),
        ("a rule that does not close it", [clasetLib.Intro (intro conj)],
