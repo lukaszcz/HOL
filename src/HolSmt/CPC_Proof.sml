@@ -29,8 +29,8 @@ struct
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
       | HQuantRewrite | HQuantUnusedVars | HRareInventory | HRefl
       | HReordering | HResolution | HRewrite | HScope | HSeqRewrite | HSets
-      | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HString | HSymm
-      | HTrans
+      | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HStepProve | HString
+      | HSymm | HTrans
       | HTrueElim | HTrueIntro | HTrust
 
   fun handler_name h =
@@ -123,6 +123,7 @@ struct
     | HSetsRewrite => "sets_rewrite"
     | HSkolemize => "skolemize"
     | HSplit => "split"
+    | HStepProve => "step_prove"
     | HString => "string"
     | HSymm => "symm"
     | HTrans => "trans"
@@ -1695,8 +1696,9 @@ struct
 
   (* This is deliberately a registry, rather than a catch-all replay case.
      Entries are promoted from the recorded CPC corpus.  The initial list is
-     the cvc5 1.3.4 dsl-rewrite seed inventory; an unlisted rule is a checked
-     replay failure, never an implicit trust step. *)
+     the cvc5 1.3.4 dsl-rewrite seed inventory.  A rewrite rule of
+     CPC_RareRules without an entry gets HStepProve; any other unlisted rule
+     is a checked replay failure, never an implicit trust step. *)
   val proof_rule_registry : proof_rule list = [
     mk_rule ProofRule ("refl", HRefl),
     mk_rule ProofRule ("eq-refl", HEqRefl),
@@ -1972,8 +1974,15 @@ struct
       | NONE => Redblackmap.peek (rule_index, name)
   end
 
+  (* A rewrite rule of cvc5 that has no handler of its own is proved from
+     its conclusion alone. *)
   fun lookup_rule version name =
-    case find_registered_rule name of
+    case (case find_registered_rule name of
+            SOME rule => SOME rule
+          | NONE =>
+              if CPC_RareInstance.is_rule name then
+                SOME (mk_rule RareRewrite (name, HStepProve))
+              else NONE) of
       SOME rule => if version_supported version rule then SOME rule else NONE
     | NONE => NONE
 
@@ -2074,10 +2083,23 @@ struct
   type step = {
     id : string,
     conclusion : located_term option,
+    (* what the rule states, for a step of a rewrite rule that prints no
+       conclusion *)
+    instance : located_term Susp.susp option,
     rule : proof_rule,
     premises : string list,
-    args : located_term list
+    args : located_term list,
+    (* why [args] is empty, for a step of a rewrite rule whose arguments the
+       parser could not read as terms *)
+    args_error : string option
   }
+
+  (* What a step says its rule proves: the printed conclusion, else the
+     instance of a rewrite rule. *)
+  fun stated_conclusion ({conclusion, instance, ...} : step) =
+    case conclusion of
+      SOME _ => conclusion
+    | NONE => Option.map Susp.force instance
 
   datatype command = ASSUME of string * located_term
                    | ASSUME_PUSH of string * located_term
