@@ -2000,48 +2000,6 @@ struct
   (* Pure propositional replay has no atom-reduction stage.  Construct its
      typed CNF graph directly, keeping all theory atoms opaque, and use the
      same checked circuit certificate and kernel transport as owned replay. *)
-  (* A clause with a disjunct whose negation is another of its literals is
-     an instance of excluded middle.  Disjuncts are matched by pointer, so
-     this reads the disjunction spine and never an operand, however large.
-     A path records the disjunctions above a disjunct, innermost first. *)
-  fun complementary_clause_prove target =
-    if not (boolSyntax.is_disj target) then NONE else
-    let
-      datatype step = Left of term | Right of term
-      val disjuncts = SmtPointerTable.new
-        {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
-      fun walk [] negations = negations
-        | walk ((term, path) :: pending) negations =
-            (SmtPointerTable.insert disjuncts term path;
-             if boolSyntax.is_disj term then
-               let val (left, right) = boolSyntax.dest_disj term
-               in walk ((left, Left right :: path) ::
-                        (right, Right left :: path) :: pending) negations
-               end
-             else walk pending
-               (if boolSyntax.is_neg term then (term, path) :: negations
-                else negations))
-      fun complement (negation, path) =
-        let val atom = boolSyntax.dest_neg negation
-        in Option.map (fn positive => (atom, positive, negation, path))
-             (SmtPointerTable.lookup disjuncts atom)
-        end
-      fun weaken (Left right, theorem) = Thm.DISJ1 theorem right
-        | weaken (Right left, theorem) = Thm.DISJ2 left theorem
-      fun branch literal path = List.foldl weaken (Thm.ASSUME literal) path
-      fun first [] = NONE
-        | first (candidate :: rest) =
-            (case complement candidate of
-               NONE => first rest
-             | found => found)
-    in
-      Option.map (fn (atom, positive, negation, negative) =>
-          exact_conclusion target
-            (Thm.DISJ_CASES (Thm.SPEC atom boolTheory.EXCLUDED_MIDDLE)
-              (branch atom positive) (branch negation negative)))
-        (first (walk [(target, [])] []))
-    end
-
   (* A clause about a Boolean gate needs its immediate truth table, not the
      circuits computing its inputs.  Try an opaque clause first, then expose
      each literal's outer connective in turn.  Substitution of the opaque
@@ -2225,8 +2183,8 @@ struct
 
   fun clause_frontier_prove_using_order keep_negated_disjunctions
       make_order reuse_context limit target =
-    case complementary_clause_prove target of
-      SOME theorem => theorem
+    case Library.excluded_middle_by_pointer target of
+      SOME theorem => exact_conclusion target theorem
     | NONE => truth_table_prove keep_negated_disjunctions
         make_order reuse_context limit target
 
