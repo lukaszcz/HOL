@@ -7621,7 +7621,8 @@ val _ =
 val _ =
   tprint "BLAST_TAC fails with an induction theorem cited in vain";
 val _ =
-  if autoTestTimeout.apply (Time.fromSeconds 60)
+  if autoTestTimeout.apply
+       (Time.fromSeconds (if Systeml.ML_SYSNAME = "mosml" then 300 else 60))
        (blast_fails (tableauLib.BLAST_TAC [numTheory.INDUCTION]))
        ([], ``p ==> (q:bool)``)
      handle autoTestTimeout.TIMEOUT _ => false

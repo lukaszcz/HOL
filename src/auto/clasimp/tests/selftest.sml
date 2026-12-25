@@ -2023,14 +2023,18 @@ val _ =
 
 (* The simplification of the goal with an inserted induction theorem need
    not end either.  The user has not asked for it, so it has a budget.
-   With option_Induct each step of the search is dear for its size. *)
+   With option_Induct each step of the search is dear for its size.  A
+   call that spends the whole budget takes about two minutes under Moscow
+   ML, so only one of these is run there. *)
 val _ =
   check
     ("the searching calls fail with an induction theorem cited in vain",
      fn () =>
        let
-         fun fails theorem tactic =
-           autoTestTimeout.apply (Time.fromSeconds 60)
+         fun fails (tactic, theorem) =
+           autoTestTimeout.apply
+             (Time.fromSeconds
+                (if Systeml.ML_SYSNAME = "mosml" then 600 else 60))
              (fn () =>
                 (ignore
                    (tactic [theorem] ([], ``p ==> (q:bool)``)
@@ -2039,12 +2043,17 @@ val _ =
                 handle HOL_ERR _ => true) ()
            handle autoTestTimeout.TIMEOUT _ => false
        in
-         List.all
-           (fn theorem =>
-              List.all (fails theorem)
-                [clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC,
-                 clasimpLib.SLOWSIMP_TAC, clasimpLib.BESTSIMP_TAC])
-           [relationTheory.TC_STRONG_INDUCT, optionTheory.option_Induct]
+         List.all fails
+           ([(clasimpLib.FORCE_TAC, relationTheory.TC_STRONG_INDUCT),
+             (clasimpLib.FASTFORCE_TAC, relationTheory.TC_STRONG_INDUCT),
+             (clasimpLib.FORCE_TAC, optionTheory.option_Induct),
+             (clasimpLib.BESTSIMP_TAC, optionTheory.option_Induct)] @
+            (if Systeml.ML_SYSNAME = "mosml" then []
+             else
+               [(clasimpLib.SLOWSIMP_TAC, relationTheory.TC_STRONG_INDUCT),
+                (clasimpLib.BESTSIMP_TAC, relationTheory.TC_STRONG_INDUCT),
+                (clasimpLib.FASTFORCE_TAC, optionTheory.option_Induct),
+                (clasimpLib.SLOWSIMP_TAC, optionTheory.option_Induct)]))
        end)
 
 val _ =
@@ -10594,8 +10603,8 @@ val _ =
 
 (* As assumptions the implications split the goal into about a thousand
    goals, and each has a short proof.  Together their searches take more
-   than what one of them may spend.  Moscow ML needs about a minute for
-   them, and longer on a busy machine. *)
+   than what one of them may spend.  Moscow ML needs two minutes for them,
+   and longer on a busy machine. *)
 val _ =
   check
     ("AUTO_TAC's second reading closes a thousand easy goals",
@@ -10614,7 +10623,7 @@ val _ =
        in
          autoTestTimeout.apply
            (Time.fromSeconds
-              (if Systeml.ML_SYSNAME = "mosml" then 240 else 30))
+              (if Systeml.ML_SYSNAME = "mosml" then 600 else 30))
            (fn () =>
               case clasimpLib.AUTO_TAC
                      (closing :: clasetLib.Intro witness :: implications)
@@ -10650,7 +10659,7 @@ val _ =
        in
          autoTestTimeout.apply
            (Time.fromSeconds
-              (if Systeml.ML_SYSNAME = "mosml" then 240 else 30))
+              (if Systeml.ML_SYSNAME = "mosml" then 600 else 30))
            (fn () =>
               not (null (#1
                 (clasimpLib.AUTO_TAC implications

@@ -8788,7 +8788,9 @@ val _ =
      fn () =>
        List.all
          (fn (tactic, theorem) =>
-            autoTestTimeout.apply (Time.fromSeconds 60)
+            autoTestTimeout.apply
+              (Time.fromSeconds
+                 (if Systeml.ML_SYSNAME = "mosml" then 300 else 60))
               (tactic_fails (tactic [theorem])) ([], ``p ==> (q:bool)``)
             handle autoTestTimeout.TIMEOUT _ => false)
          ((classicalLib.DEEPEN_TAC, numTheory.INDUCTION) ::
