@@ -3922,6 +3922,49 @@ val _ =
          steps alone
        end)
 
+(* The other goal counts as it reads now: a step at a third goal can give
+   an unknown it holds a value with the first goal's unknown in it. *)
+val _ =
+  test
+    ("a substitution is prevented by a goal that comes to share the unknown",
+     fn () =>
+       let
+         fun unknown store =
+           clasetMeta.new_meta {allow = [subst_variable], ty = Type.ind} store
+         val (meta, store1) = unknown clasetMeta.empty
+         val (other, store) = unknown store1
+         val related =
+           Term.mk_var ("internal_subst_r",
+             Type.ind --> Type.ind --> Type.bool)
+         val closed = Term.mk_var ("internal_subst_q", Type.ind --> Type.bool)
+         fun goal asl w = {params = [subst_variable], asl = asl, w = w}
+         val node =
+           create_node
+             {goals =
+                [goal
+                   [boolSyntax.mk_eq
+                     (subst_variable, boolSyntax.mk_arb Type.ind)]
+                   (list_mk_comb (related, [subst_variable, meta])),
+                 goal [] (mk_comb (subst_predicate, other)),
+                 goal [mk_comb (closed, meta)] (mk_comb (closed, other))],
+              store = store, level = 0}
+         val cs = clasetLib.empty_cs
+         fun steps node = not (seq.null (safe_step cs (node, 1)))
+         fun without pos node =
+           clasetGoal.replace_goal node
+             {pos = pos, children = [], store = clasetGoal.store node}
+         val prevented = not (steps node)
+         val apart = steps (without 3 node)
+       in
+         case drain_steps
+                (clasetStep.step_in (Context.snapshot ()) cs (node, 3)) of
+             [(_, next)] =>
+               prevented andalso apart andalso
+               clasetGoal.goal_count next = 2 andalso
+               not (steps next) andalso steps (without 2 next)
+           | _ => false
+       end)
+
 (* The refusal is the equality's, not the goal's: a rigid equality still
    substitutes where the goal carries metavariables elsewhere. *)
 val _ =
@@ -8241,6 +8284,28 @@ val _ =
        in
          closes_in_time (classicalLib.FAST_TAC naming_rules) goal andalso
          closes_in_time (classicalLib.SLOW_TAC naming_rules) goal
+       end)
+
+(* Each of these goals has an equation for [x] and the unknown [y], which
+   may come to hold [x], so [x] stays while another goal has [y].  Whether
+   one has is asked of every goal after each step.  With all the other goals
+   gone through for the answer, this took 32 s. *)
+val _ = new_constant ("sh_K", ``:num -> bool``)
+val sh_R_def = new_definition ("sh_R_def", ``sh_R (x:num) (i:num) <=> T``)
+
+val _ =
+  test
+    ("many goals with an equation share an unknown",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove (``!x i. sh_R x i``, Rewrite.REWRITE_TAC [sh_R_def])
+         fun conjunct i =
+           ``x = 0 ==> sh_K y ==> sh_R x ^(numSyntax.term_of_int i)``
+         val goals = boolSyntax.list_mk_conj (List.tabulate (350, conjunct))
+       in
+         closes_in_time (classicalLib.FAST_TAC [clasetLib.Intro rule])
+           ([], ``!x. ?y. ^goals``)
        end)
 
 (* [set_former]: a theory gives the classical engines the reading of a

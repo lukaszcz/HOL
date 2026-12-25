@@ -585,25 +585,18 @@ fun first_position choose asl =
   end
 
 (* The elimination, and whether an unknown of the goal admits its
-   variable or its equality has unknowns.  [elsewhere] gives the terms of
-   the other open goals. *)
+   variable or its equality has unknowns.  [elsewhere] tells whether an
+   unknown is in another open goal too. *)
 fun first_hyp_subst_elimination store elsewhere (asl, w) =
   let
-    fun metas_in terms =
+    val metas =
       Portable.HOLSusp.delay
-        (fn () => List.concat (map (clasetMeta.metas_of store) (terms ())))
-    val metas = metas_in (fn () => w :: asl)
-    val shared = metas_in elsewhere
+        (fn () => List.concat (map (clasetMeta.metas_of store) (w :: asl)))
     fun admitting variable =
       List.filter (fn meta => clasetMeta.admits store meta variable)
         (Portable.HOLSusp.force metas)
     val admitted = not o List.null o admitting
-    fun shared_admitting variable =
-      List.exists
-        (fn meta =>
-           List.exists (clasetMeta.same_meta meta)
-             (Portable.HOLSusp.force shared))
-        (admitting variable)
+    fun shared_admitting variable = List.exists elsewhere (admitting variable)
     fun eliminable variable other =
       is_var variable andalso not (free_in variable other) andalso
       not (clasetMeta.is_meta variable) andalso

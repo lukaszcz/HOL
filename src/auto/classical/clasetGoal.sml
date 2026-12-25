@@ -1245,6 +1245,19 @@ fun wrapper_input (Node {renders, ...}) pos (rendered as (asl, w), cached) =
 fun has_unknowns node pos =
   #needs_record (wrapper_input node pos (render_entry node pos))
 
+fun occurs_elsewhere node pos meta =
+  let
+    fun occurs other =
+      let val {frees, ...} = wrapper_input node other (render_entry node other)
+      in
+        HOLset.member (frees, meta) orelse
+        List.exists (free_in meta) (written_reading node other)
+      end
+  in
+    List.exists (fn other => other <> pos andalso occurs other)
+      (List.tabulate (goal_count node, fn index => index + 1))
+  end
+
 fun goal_frees (asl, w) = free_varsl (w :: asl)
 
 fun lift_child known params (asl, w) frees =

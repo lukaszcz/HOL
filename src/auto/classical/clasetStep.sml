@@ -1796,13 +1796,11 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
   let
     val rendered = clasetGoal.render node pos
     val initial_params = #params (clasetGoal.goal_at node pos)
-    fun other_terms (index, terms) = if index = pos then [] else terms
-    fun elsewhere () =
-      List.concat (map other_terms (numbered (clasetGoal.goal_terms node)))
   in
     case total
            (clasetReplay.COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt
-              (clasetGoal.store node) elsewhere)
+              (clasetGoal.store node)
+              (clasetGoal.occurs_elsewhere node pos))
            rendered of
         NONE => seq.empty
       | SOME ({eliminations, unknowns_reach}, computed) =>

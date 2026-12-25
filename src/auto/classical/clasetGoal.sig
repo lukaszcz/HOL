@@ -184,6 +184,9 @@ sig
   (* Whether the goal at a position holds an unknown, of a term or of a
      type. *)
   val has_unknowns : node -> int -> bool
+  (* Whether an unknown the store leaves unbound is in a goal, or in an atom
+     kept for one, at another position. *)
+  val occurs_elsewhere : node -> int -> meta -> bool
   (* The parameters, conclusion and assumptions of each goal, with the
      atoms kept for it: all that may hold an unknown it stands on. *)
   val goal_terms : node -> term list list
