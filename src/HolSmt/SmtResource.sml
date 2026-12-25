@@ -50,6 +50,10 @@ struct
      search, so bound it: an undischargeable hypothesis must fail with a
      diagnostic rather than hang the replay. *)
   val max_hypothesis_entailment_time = Time.fromSeconds 10
+  (* A case split over argument equations starts with one query that
+     excludes them all.  Arithmetic can take exponential time on many
+     disequalities, and another method follows the split. *)
+  val max_split_query_time = Time.fromSeconds 1
 
   (* Run [first]; if it raises a HOL_ERR run [second].  Any other exception
      escapes unchanged. *)
@@ -947,14 +951,23 @@ struct
   (* METIS as the last rung of a ladder: [Budgeted] it runs under the limit
      above, and returns NONE if that is reached, so that the ladder runs it
      again without a limit, after every other rung.  It then ends by success,
-     by failure or by the caller's time limit. *)
+     by failure or by the caller's time limit.  A caller that has another
+     method after the ladder runs it under [scoped_rung] [Budgeted]: METIS
+     is then not run without a limit. *)
   fun metis_rung f x budget =
-    let val run = SmtSharedFlag.with_setting metis_unlimited f in
+    let
+      val run = SmtSharedFlag.with_setting metis_unlimited f
+      fun caller_budgeted () =
+        case current_scope () of
+          SOME (Budgeted, _) => true
+        | _ => false
+    in
       case budget of
-        Unbudgeted => SOME (run x)
+        Unbudgeted =>
+          if caller_budgeted () then NONE else SOME (run x)
       | Budgeted =>
           (SOME (within_cpu_time max_metis_time run x)
-           handle Timeout.TIMEOUT _ => NONE)
+           handle Timeout.TIMEOUT _ => (budget_breached (); NONE))
     end
 
 end

@@ -27,6 +27,8 @@ SmtLib.sml              Translation of HOL terms into SMT-LIB 2 format.
 SmtArithProve.{sig,sml} Checked proofs of integer, real and num arithmetic.
 SmtArrayProve.sml       Checked proofs for SMT-LIB Array and Set operations.
 SmtBagProve.{sig,sml}   Checked proofs for SMT-LIB Bag operations.
+SmtCongruence.{sig,sml} Equality reasoning written into a goal for provers:
+                        congruence, symmetry and transitivity.
 SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
@@ -34,8 +36,9 @@ SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of
                         the theories that occur; if all decline, the same once
-                        more on the normalised goal and then the String
-                        searches there.
+                        more on the normalised goal, and there the String
+                        searches, the combination of the theories by
+                        congruence and first-order search.
 SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
 SmtWordProve.{sig,sml}  Checked proofs of bit-vector goals.
 SmtRegLanDecide.{sig,sml} Equivalence and inclusion of closed RegLan

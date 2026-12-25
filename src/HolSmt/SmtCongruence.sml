@@ -150,8 +150,8 @@ struct
         end
     end
 
-  (* The applications of [t] for which [foreign] holds, deepest last. *)
-  fun applications foreign t =
+  (* The applications of [t] for which [takes_part] holds, deepest last. *)
+  fun applications takes_part t =
     let
       val depths = SmtReplayCanon.new_pointer_table ()
       fun depth_of s = Option.getOpt (SmtPointerTable.lookup depths s, 0)
@@ -164,7 +164,7 @@ struct
               1 + List.foldl (fn (s, d) => Int.max (depth_of s, d)) 0 below
           in
             SmtPointerTable.insert depths subterm depth;
-            if foreign subterm then
+            if takes_part subterm then
               collected :=
                 Redblackmap.insert (!collected, subterm, depth)
             else ()
@@ -176,12 +176,20 @@ struct
            (Redblackmap.listItems (!collected)))
     end
 
-  (* [t] with a variable in place of each foreign application, the instances
-     of congruence for them, and the way back from the theorem that states the
+  (* An instance of congruence, read in the new goal: the equations it needs
+     and the one it gives. *)
+  type instance =
+    {implication : Term.term,
+     equations : Term.term list,
+     conclusion : Term.term}
+
+  (* [t] with a variable in place of each application that [abstract] holds
+     for, the instances of congruence for the applications that [takes_part]
+     selects, deepest last, and the way back from the theorem that states the
      instances before the new goal. *)
-  fun expand foreign t =
+  fun expand takes_part abstract t =
     let
-      val applications = applications foreign t
+      val applications = applications takes_part t
       fun instances ([], _, found) = List.rev found
         | instances (first :: rest, heads, found) =
             let
@@ -200,101 +208,295 @@ struct
             end
       val facts =
         instances (applications, Redblackmap.mkDict Term.compare, [])
-      val (names, replace) = name_terms applications
-      val abstract = #whole (rebuild replace)
+      val (names, replace) =
+        name_terms (List.filter abstract applications)
+      val rename = #whole (rebuild replace)
       val facts =
-        List.map (fn fact => (abstract (Thm.concl fact), fact)) facts
-      val target = abstract t
+        List.map (fn fact => (rename (Thm.concl fact), fact)) facts
+      val target = rename t
+      fun read (implication, _) : instance =
+        let val (antecedent, conclusion) = boolSyntax.dest_imp implication in
+          {implication = implication,
+           equations = boolSyntax.strip_conj antecedent,
+           conclusion = conclusion}
+        end
     in
-      {instances = List.map #1 facts, target = target,
+      {instances = List.map read facts, target = target,
        back = #2 (assuming names facts target)}
     end
 
-  (* The instances are not given to a prover: deciding [t] under all of them
-     at once splits on each.  Instead each argument equation is proved from
-     [t] on its own, and the equations of applications that follow are added
-     to what the next ones are proved from. *)
-  fun prove {foreign, equation, goal} t =
+  (* The facts that [|- ~t] states: the negated disjunctions and implications
+     and the conjunctions in it are taken apart. *)
+  fun negation_facts theorem =
+    let val t = boolSyntax.dest_neg (Thm.concl theorem) in
+      if boolSyntax.is_neg t then
+        facts_of (Conv.CONV_RULE
+          (Conv.REWR_CONV (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES)) theorem)
+      else if boolSyntax.is_disj t then
+        let
+          val (left, right) = Drule.CONJ_PAIR (Conv.CONV_RULE
+            (Conv.REWR_CONV
+               (Thm.CONJUNCT2 (Drule.SPEC_ALL boolTheory.DE_MORGAN_THM)))
+            theorem)
+        in negation_facts left @ negation_facts right end
+      else if boolSyntax.is_imp_only t then
+        let
+          val (premise, conclusion) = Drule.CONJ_PAIR
+            (Conv.CONV_RULE (Conv.REWR_CONV boolTheory.NOT_IMP) theorem)
+        in facts_of premise @ negation_facts conclusion end
+      else [theorem]
+    end
+
+  and facts_of theorem =
+    if boolSyntax.is_conj (Thm.concl theorem) then
+      let val (left, right) = Drule.CONJ_PAIR theorem in
+        facts_of left @ facts_of right
+      end
+    else if boolSyntax.is_neg (Thm.concl theorem) then negation_facts theorem
+    else [theorem]
+
+  datatype outcome =
+      Proved of Thm.thm
+    (* an argument equation that neither holds nor is excluded so far *)
+    | Undecided of Term.term
+
+  (* The goal is refuted from the facts that its negation states.  Instances
+     of congruence are not given to a prover: deciding under all of them at
+     once splits on each.  First one query asks whether the conclusions of all
+     of them refute the facts; if not, no subset helps.  Then only the
+     instances of a smallest such subset, and those about the applications in
+     their equations, are considered: their argument equations are proved one
+     at a time, and the equations of applications that follow are added to
+     what the next ones are proved from.  [split] then decides an equation
+     that does not follow both ways.
+
+     No disjunction of equations between numbers, or between values of an
+     uninterpreted type, follows from facts that do not mention them, so
+     such an equation is not split on. *)
+  fun congruence {takes_part, abstract, equation, goal} t =
     let
       fun decline message =
-        raise Feedback.mk_HOL_ERR "SmtCongruence" "prove" message
-      val {instances, target, back} = expand foreign t
+        raise Feedback.mk_HOL_ERR "SmtCongruence" "congruence" message
+      val {instances, target, back} = expand takes_part abstract t
       val () =
         if List.null instances then
           decline "no two applications to relate"
         else ()
-      val negated = Thm.ASSUME (boolSyntax.mk_neg target)
-      (* [known] holds the equations proved under [negated]; [units] the
-         equations of applications that they gave, last first. *)
-      val known = ref (Redblackmap.mkDict Term.compare)
-      val units = ref []
-      fun under units target =
-        boolSyntax.list_mk_imp (List.rev (List.map Thm.concl units), target)
-      fun used units theorem =
-        List.foldl (fn (unit, theorem) => Thm.MP theorem unit)
-          theorem (List.rev units)
-      fun argument failed e =
-        case Redblackmap.peek (!known, e) of
-          SOME theorem => SOME theorem
-        | NONE =>
-            if HOLset.member (!failed, e) then NONE
+      val facts =
+        negation_facts (Thm.ASSUME (boolSyntax.mk_neg target))
+      val mentioned = Term.FVL (List.map Thm.concl facts) Term.empty_tmset
+      fun may_follow e =
+        let
+          val ty = Term.type_of (boolSyntax.lhs e)
+        in
+          not (Type.is_vartype ty orelse
+               List.exists (fn other => other = ty) literal_value_types)
+          orelse
+          List.exists (fn v => HOLset.member (mentioned, v)) (Term.free_vars e)
+        end
+      (* [|- conclusion] from [given] by [prover] *)
+      fun from given prover conclusion =
+        List.foldl (fn (fact, theorem) => Thm.MP theorem fact)
+          (prover (boolSyntax.list_mk_imp
+             (List.map Thm.concl given, conclusion)))
+          given
+      fun refute given (used : instance list) =
+        from (given @ List.map (Thm.ASSUME o #conclusion) used)
+          goal boolSyntax.F
+      fun attempt f = SOME (f ()) handle Feedback.HOL_ERR _ => NONE
+      (* A subset of [used] that still refutes [given], with the theorem:
+         halves are dropped while one suffices, then single instances. *)
+      fun shrink given used theorem =
+        let
+          fun single kept [] theorem = (List.rev kept, theorem)
+            | single kept (first :: rest) theorem =
+                case attempt (fn () =>
+                       refute given (List.revAppend (kept, rest))) of
+                  SOME theorem => single kept rest theorem
+                | NONE => single (first :: kept) rest theorem
+          fun halve used theorem =
+            if List.length used < 4 then single [] used theorem
             else
               let
-                val ty = Term.type_of (boolSyntax.lhs e)
-                val either =
-                  equation ty
-                    (under (!units) (boolSyntax.mk_disj (target, e)))
-                val theorem =
-                  Thm.DISJ_CASES (used (!units) either)
-                    (Drule.CONTR e
-                       (Thm.MP (Thm.NOT_ELIM negated) (Thm.ASSUME target)))
-                    (Thm.ASSUME e)
+                val n = List.length used div 2
+                fun try half =
+                  Option.map (fn theorem => (half, theorem))
+                    (attempt (fn () => refute given half))
               in
-                known := Redblackmap.insert (!known, e, theorem);
-                SOME theorem
+                case try (List.take (used, n)) of
+                  SOME (half, theorem) => halve half theorem
+                | NONE =>
+                    case try (List.drop (used, n)) of
+                      SOME (half, theorem) => halve half theorem
+                    | NONE => single [] used theorem
               end
-              handle Feedback.HOL_ERR _ =>
-                (failed := HOLset.add (!failed, e); NONE)
-      fun conclude failed instance =
-        let
-          val (antecedent, _) = boolSyntax.dest_imp instance
-          fun all [] found = SOME (List.rev found)
-            | all (e :: rest) found =
-                case argument failed e of
-                  NONE => NONE
-                | SOME theorem => all rest (theorem :: found)
         in
-          Option.map (fn equations =>
-              Thm.MP (Thm.ASSUME instance) (Drule.LIST_CONJ equations))
-            (all (boolSyntax.strip_conj antecedent) [])
+          halve used theorem
         end
-      (* A round over the instances left, deepest last; another one if it
-         concluded some but not all of them. *)
-      fun rounds pending =
+      (* [core] and the instances of [available] about the applications in
+         their equations, in the order of [available]. *)
+      fun needed (core : instance list) (available : instance list) =
         let
-          val failed = ref (HOLset.empty Term.compare)
-          val left =
-            List.filter (fn instance =>
-                case conclude failed instance of
-                  NONE => true
-                | SOME unit => (units := unit :: !units; false))
-              pending
+          fun member set (i : instance) =
+            HOLset.member (set, #implication i)
+          fun add (i : instance, set) = HOLset.add (set, #implication i)
+          fun occurs equations (i : instance) =
+            let val (a, b) = boolSyntax.dest_eq (#conclusion i) in
+              List.exists (fn e => Term.free_in a e orelse Term.free_in b e)
+                equations
+            end
+          fun close set [] = set
+            | close set (first :: rest) =
+                let
+                  val found = List.filter (fn i =>
+                    not (member set i) andalso
+                    occurs (#equations (first : instance)) i) available
+                in
+                  close (List.foldl add set found) (found @ rest)
+                end
+          val set =
+            close (List.foldl add (HOLset.empty Term.compare) core) core
         in
-          if List.null left orelse List.length left = List.length pending
-          then ()
-          else rounds left
+          List.filter (member set) available
         end
-      val () = rounds instances
-      val () =
-        if List.null (!units) then decline "no argument equations follow"
-        else ()
-      val proof = used (!units) (goal (under (!units) target))
-      val proof =
-        Thm.DISJ_CASES (Thm.SPEC target boolTheory.EXCLUDED_MIDDLE)
-          (Thm.ASSUME target) proof
+      (* Refute [given] with the instances [available], which [given] does
+         not contradict. *)
+      fun decide given available =
+        let
+          val theorem =
+            case attempt (fn () => refute given available) of
+              SOME theorem => theorem
+            | NONE => decline "not even if all applications agree"
+          val (core, theorem) = shrink given available theorem
+          val known =
+            ref (List.foldl (fn (fact, known) =>
+                    Redblackmap.insert (known, Thm.concl fact, fact))
+                  (Redblackmap.mkDict Term.compare) given)
+          val concluded = ref (HOLset.empty Term.compare)
+          val units = ref []
+          fun argument failed e =
+            case Redblackmap.peek (!known, e) of
+              SOME theorem => SOME theorem
+            | NONE =>
+                if HOLset.member (!failed, e) then NONE
+                else
+                  let
+                    val proof =
+                      from (given @ List.rev (!units))
+                        (equation (Term.type_of (boolSyntax.lhs e))) e
+                  in
+                    known := Redblackmap.insert (!known, e, proof);
+                    SOME proof
+                  end
+                  handle Feedback.HOL_ERR _ =>
+                    (failed := HOLset.add (!failed, e); NONE)
+          fun conclude failed (i : instance) =
+            let
+              fun all [] found =
+                    SOME (Drule.LIST_CONJ (List.rev found))
+                | all (e :: rest) found =
+                    case argument failed e of
+                      NONE => NONE
+                    | SOME proof => all rest (proof :: found)
+            in
+              case all (#equations i) [] of
+                NONE => false
+              | SOME equations =>
+                  (units := Thm.MP (Thm.ASSUME (#implication i)) equations
+                     :: !units;
+                   concluded := HOLset.add (!concluded, #implication i);
+                   true)
+            end
+          fun done () =
+            List.all (fn i : instance =>
+              HOLset.member (!concluded, #implication i)) core
+          (* Rounds over the instances left, deepest last; another one if it
+             concluded some of them. *)
+          fun rounds pending =
+            let
+              val failed = ref (HOLset.empty Term.compare)
+              val left = List.filter (not o conclude failed) pending
+            in
+              if done () orelse List.length left = List.length pending then ()
+              else rounds left
+            end
+          val considered = needed core available
+          val () = if done () then () else rounds considered
+        in
+          if done () then
+            Proved (List.foldl (fn (unit, theorem) =>
+              Drule.PROVE_HYP unit theorem) theorem (!units))
+          else
+            case List.find (fn e => not (Redblackmap.inDomain (!known, e))
+                                   andalso may_follow e)
+                   (List.concat (List.map #equations considered)) of
+              SOME e => Undecided e
+            | NONE => decline "no argument equations follow"
+        end
+      (* [e] both ways; the way that excludes it goes first, as it is the one
+         that fails if the goal does not follow. *)
+      fun cases given available e =
+        let
+          val excluded =
+            solve (given @ [Thm.ASSUME (boolSyntax.mk_neg e)])
+              (List.filter (fn i : instance =>
+                 not (List.exists (Term.aconv e) (#equations i))) available)
+          val holds = solve (given @ [Thm.ASSUME e]) available
+        in
+          Thm.DISJ_CASES (Thm.SPEC e boolTheory.EXCLUDED_MIDDLE)
+            holds excluded
+        end
+      and solve given available =
+        case decide given available of
+          Proved theorem => theorem
+        | Undecided e => cases given available e
+      (* [|- t] from [|- F] *)
+      fun finish refutation =
+        back (List.foldr (fn (i : instance, theorem) =>
+            Thm.DISCH (#implication i) theorem)
+          (Thm.CCONTR target refutation) instances)
+      (* The first decision, shared by the two methods. *)
+      val first = ref NONE
+      fun decided () =
+        case !first of
+          SOME result => result ()
+        | NONE =>
+            let
+              val result =
+                (let val outcome = decide facts instances
+                 in fn () => outcome end)
+                handle error as Feedback.HOL_ERR _ => (fn () => raise error)
+            in
+              first := SOME result; result ()
+            end
+      fun rounds () =
+        case decided () of
+          Proved theorem => finish theorem
+        | Undecided _ => decline "the argument equations do not follow"
+      fun split () =
+        case decided () of
+          Proved theorem => finish theorem
+        | Undecided e =>
+            let
+              (* Some branch of the splits excludes every argument equation:
+                 one query tells if that one can be refuted. *)
+              val equations =
+                List.filter may_follow
+                  (HOLset.listItems (HOLset.addList
+                     (HOLset.empty Term.compare,
+                      List.concat (List.map #equations instances))))
+              val _ =
+                SmtResource.within_cpu_time SmtResource.max_split_query_time
+                  (from (facts @
+                         List.map (Thm.ASSUME o boolSyntax.mk_neg) equations)
+                     goal) boolSyntax.F
+                handle Timeout.TIMEOUT _ =>
+                  decline "excluding the argument equations takes too long"
+            in
+              finish (cases facts instances e)
+            end
     in
-      back (List.foldr (fn (instance, theorem) =>
-                Thm.DISCH instance theorem) proof instances)
+      {rounds = rounds, split = split}
     end
 
   fun name_shared t =

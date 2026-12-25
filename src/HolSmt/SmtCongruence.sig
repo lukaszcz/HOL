@@ -10,17 +10,26 @@
 signature SmtCongruence =
 sig
 
-  (* [prove {foreign, equation, goal} t] proves [t] by congruence.  It takes
-     the applications [f a1 .. an] in [t] for which [foreign] holds, and
-     reads them as variables.  For every two of them with the same head,
-     unless two of their arguments are distinct literals,
+  (* [congruence {takes_part, abstract, equation, goal} t] gives two methods
+     that prove [t] by congruence.  They take the applications [f a1 .. an] in
+     [t] for which [takes_part] holds, and read those for which [abstract]
+     also holds as variables.  For every two with the same head, unless two of
+     their arguments are distinct literals, they know
      [a1 = b1 /\ ... /\ an = bn ==> f a1 .. an = f b1 .. bn].  [equation ty]
-     proves that an equation [ai = bi] of type [ty] or [t] holds, and [goal]
-     proves [t] from the equations of applications that follow.  A HOL_ERR
-     means that no such equation follows, or that [goal] declined. *)
-  val prove : {foreign : Term.term -> bool,
-               equation : Type.hol_type -> Term.term -> Thm.thm,
-               goal : Term.term -> Thm.thm} -> Term.term -> Thm.thm
+     proves a goal whose conclusion is an equation [ai = bi] of type [ty], and
+     [goal] one whose conclusion is [F]; the premises of both are what the
+     negation of [t] states and what is known about the arguments.
+
+     [rounds] proves the argument equations from those premises.  [split] does
+     so too and, where an equation does not follow, proves the goal once with
+     it and once with its negation.  A HOL_ERR means that the method
+     declined. *)
+  val congruence : {takes_part : Term.term -> bool,
+                    abstract : Term.term -> bool,
+                    equation : Type.hol_type -> Term.term -> Thm.thm,
+                    goal : Term.term -> Thm.thm} ->
+                   Term.term ->
+                   {rounds : unit -> Thm.thm, split : unit -> Thm.thm}
 
   (* [close_equalities uninterpreted t] orients the equations of [t] whose
      operands have a type for which [uninterpreted] holds, and states

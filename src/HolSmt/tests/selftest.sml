@@ -4966,19 +4966,17 @@ val _ = block (fn () =>
    theories by congruence replays them. *)
 val _ = block (fn () =>
   let
-    fun check (goal, x, y, f, relation) =
+    (* [expression] states [goal] from the names the translation gives the
+       variables [vars] *)
+    fun check (goal, vars, expression) =
       let
         val _ = testutils.tprint ("CPC trust by congruence: " ^
           Parse.term_to_string goal)
         fun steps (translation : SmtLib.translation) =
           let
-            fun symbol tm =
-              Redblackmap.find (#tmdict translation, (tm, 0))
-            val x = symbol x and y = symbol y and f = symbol f
-            fun apply (g, a, b) = "(" ^ g ^ " " ^ a ^ " " ^ b ^ ")"
-            val expression = apply ("=>",
-              apply ("and", apply (relation, x, y), apply (relation, y, x)),
-              apply ("=", apply ("select", f, x), apply ("select", f, y)))
+            val names = List.map (fn tm =>
+              Redblackmap.find (#tmdict translation, (tm, 0))) vars
+            val expression = expression names
           in
             "(assume @p1 (not " ^ expression ^ "))" ^
             "(step @p2 " ^ expression ^ " :rule trust :args (" ^
@@ -4991,12 +4989,54 @@ val _ = block (fn () =>
           (check_oracle_tags "CPC trust by congruence" th; testutils.OK ())
         else die "unexpected replayed theorem"
       end
+    fun apply (g, arguments) =
+      "(" ^ String.concatWith " " (g :: arguments) ^ ")"
+    fun select (f, x) = apply ("select", [f, x])
+    (* [x] and [y] below each other give [f x = f y] *)
+    fun antisymmetry relation [x, y, f] =
+          apply ("=>",
+            [apply ("and",
+               [apply (relation, [x, y]), apply (relation, [y, x])]),
+             apply ("=", [select (f, x), select (f, y)])])
+      | antisymmetry _ _ = die "expected x, y and f"
+    fun clause [x, y, f] =
+          apply ("or",
+            [apply ("<", [x, y]), apply ("<", [y, x]),
+             apply ("=", [select (f, x), select (f, y)])])
+      | clause _ = die "expected x, y and f"
+    fun update [x, y, f, a] =
+          apply ("=>",
+            [apply ("and", [apply ("<=", [x, y]), apply ("<=", [y, x])]),
+             apply ("=",
+               [apply ("store", [f, x, a]), apply ("store", [f, y, a])])])
+      | update _ = die "expected x, y, f and a"
+    fun two_values [x, f, a] =
+          let fun at i = apply ("=", [select (f, i), a]) in
+            apply ("=>",
+              [apply ("and",
+                 [apply ("<=", ["1", x]), apply ("<=", [x, "2"]),
+                  at "1", at "2"]),
+               at x])
+          end
+      | two_values _ = die "expected x, f and a"
   in
     List.app check
       [(``(x:int) <= y /\ y <= x ==> (f:int->int) x = f y``,
-        ``x:int``, ``y:int``, ``f:int->int``, "<="),
+        [``x:int``, ``y:int``, ``f:int->int``], antisymmetry "<="),
        (``(x:word32) <=+ y /\ y <=+ x ==> (f:word32->int) x = f y``,
-        ``x:word32``, ``y:word32``, ``f:word32->int``, "bvule")]
+        [``x:word32``, ``y:word32``, ``f:word32->int``],
+        antisymmetry "bvule"),
+       (* a clause *)
+       (``(x:int) < y \/ y < x \/ (f:int->int) x = f y``,
+        [``x:int``, ``y:int``, ``f:int->int``], clause),
+       (* an array operation whose index needs arithmetic *)
+       (``(x:int) <= y /\ y <= x ==>
+          (x =+ (a:int)) (f:int->int) = (y =+ a) f``,
+        [``x:int``, ``y:int``, ``f:int->int``, ``a:int``], update),
+       (* needs a case split *)
+       (``1 <= (x:int) /\ x <= 2 /\ (f:int->int) 1 = a /\ f 2 = a ==>
+          f x = a``,
+        [``x:int``, ``f:int->int``, ``a:int``], two_values)]
   end)
 
 fun replay_z3_translation label input (translation, query) =

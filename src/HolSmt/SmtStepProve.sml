@@ -45,11 +45,37 @@ struct
     List.exists (is_string_value_type o Term.type_of)
       (#2 (boolSyntax.strip_comb t))
 
+  (* The datatypes whose constructors the datatype prover reasons about.
+     Lists belong to the sequence prover, and [one] has no facts to use. *)
+  fun datatype_type ty =
+    SmtDatatypeProve.datatype_owned_type ty andalso
+    not (listSyntax.is_list_type ty) andalso ty <> oneSyntax.one_ty
+
+  (* Whether the values of [ty] are among those the theory is about. *)
+  fun carries theory ty =
+    let
+      fun operator segments =
+        case Lib.total Type.dest_thy_type ty of
+          SOME {Thy, ...} => Lib.mem Thy segments
+        | NONE => false
+    in
+      case theory of
+        FloatingPoint => operator ["binary_ieee", "smtfloat"]
+      | Strings =>
+          is_string_value_type ty orelse ty = stringSyntax.string_ty orelse
+          ty = stringSyntax.char_ty
+      | Sequences => listSyntax.is_list_type ty
+      | Bags => Lib.can Type.dom_rng ty
+      | ArraysSets => Lib.can Type.dom_rng ty
+      | Datatypes => datatype_type ty
+      | Words => wordsSyntax.is_word_type ty
+      | Arithmetic => Library.is_number_type ty
+    end
+
   (* The theories that occur in [t], in the order their provers are tried,
      and whether a string atom occurs, from one walk that visits each shared
      subterm once.  Datatypes, words and arithmetic are read off the types of
-     the subterms; lists belong to the sequence prover, and [one] has no
-     facts to use.  A word literal is not opened: the number inside it is
+     the subterms.  A word literal is not opened: the number inside it is
      no arithmetic. *)
   fun theories_of t =
     let
@@ -74,11 +100,9 @@ struct
           else test sequences SmtSeqProve.is_sequence_head subterm;
           test bags SmtBagProve.is_bag_encoding_node subterm;
           test arrays SmtArrayProve.is_array_family_node subterm;
-          if wordsSyntax.is_word_type ty then words := true
-          else if Library.is_number_type ty then arithmetic := true
-          else if SmtDatatypeProve.datatype_owned_type ty andalso
-                  not (listSyntax.is_list_type ty) andalso
-                  ty <> oneSyntax.one_ty then datatypes := true
+          if carries Words ty then words := true
+          else if carries Arithmetic ty then arithmetic := true
+          else if carries Datatypes ty then datatypes := true
           else ()
         end
       val seen = SmtReplayCanon.new_pointer_table ()
@@ -151,34 +175,14 @@ struct
       | Arithmetic => [rung "arithmetic" SmtArithProve.prove]
     end
 
-  (* Whether the values of [ty] are among those the theory is about. *)
-  fun carries theory ty =
-    let
-      fun operator segments =
-        case Lib.total Type.dest_thy_type ty of
-          SOME {Thy, ...} => Lib.mem Thy segments
-        | NONE => false
-    in
-      case theory of
-        FloatingPoint => operator ["binary_ieee", "smtfloat"]
-      | Strings =>
-          is_string_value_type ty orelse ty = stringSyntax.string_ty orelse
-          ty = stringSyntax.char_ty
-      | Sequences => listSyntax.is_list_type ty
-      | Bags => Lib.can Type.dom_rng ty
-      | ArraysSets => Lib.can Type.dom_rng ty
-      | Datatypes => SmtDatatypeProve.datatype_owned_type ty
-      | Words => wordsSyntax.is_word_type ty
-      | Arithmetic => Library.is_number_type ty
-    end
-
   fun uninterpreted ty =
     ty <> Type.bool andalso
     not (List.exists (fn theory => carries theory ty) all_theories)
 
-  (* The theory that the head of an application belongs to: that of the
-     segment of a constant, or of its result for the constants of HolSmt.  A
-     variable belongs to none. *)
+  (* The theory that the head of an application belongs to: sequences for the
+     heads their prover reads, otherwise that of the segment of a constant, or
+     of its result for the constants of HolSmt.  A variable belongs to
+     none. *)
   fun theory_of_application t =
     let
       val head = #1 (boolSyntax.strip_comb t)
@@ -194,13 +198,18 @@ struct
         | "smtstring" => SOME Strings
         | "smtstringz3" => SOME Strings
         | "string" => SOME Strings
-        | "list" => SOME Sequences
-        | "rich_list" => SOME Sequences
         | "bag" => SOME Bags
         | "pred_set" => SOME ArraysSets
         | "combin" => SOME ArraysSets
         | "pair" => SOME Datatypes
         | "words" => SOME Words
+        | "integer_word" => SOME Words
+        | "bitstring" => SOME Words
+        | "bit" => SOME Arithmetic
+        | "int_bitwise" => SOME Arithmetic
+        | "option" => SOME Datatypes
+        | "sum" => SOME Datatypes
+        | "smtfloatReplay" => SOME FloatingPoint
         | "fcp" => SOME Words
         | "num" => SOME Arithmetic
         | "prim_rec" => SOME Arithmetic
@@ -211,29 +220,47 @@ struct
         | "real" => SOME Arithmetic
         | "intreal" => SOME Arithmetic
         | "HolSmt" => of_result ()
+        (* membership is defined in [bool] *)
+        | "bool" =>
+            if pred_setSyntax.is_in t then SOME ArraysSets else NONE
         | _ =>
             if TypeBase.is_constructor head orelse TypeBase.is_case t then
               SOME Datatypes
             else NONE
     end
 
-  (* An application that the provers of [theories] cannot relate to another
-     one with the same head: the head is logic neither of the connectives nor
-     of a theory, or of a theory none of its arguments belongs to. *)
-  fun foreign theories t =
+  (* Whether the provers of [theories] know the head of an application. *)
+  fun known_head theories t =
+    case theory_of_application t of
+      NONE => false
+    | SOME theory => List.exists (fn other => other = theory) theories
+
+  (* An application that the provers of [theories] may not relate to another
+     one with the same head: no connective, and either none of them knows the
+     head or the theory of the head does not decide the equality of some
+     argument, or of the value unless it is a truth value. *)
+  fun takes_part theories t =
     let
       val (head, arguments) = boolSyntax.strip_comb t
-      val logic =
-        Term.is_const head andalso
+      val theory = theory_of_application t
+      val connective =
+        not (Option.isSome theory) andalso Term.is_const head andalso
         Lib.mem (#Thy (Term.dest_thy_const head)) ["bool", "min"]
+      fun undecided theory =
+        List.exists (not o carries theory o Term.type_of) arguments orelse
+        (Term.type_of t <> Type.bool andalso
+         not (carries theory (Term.type_of t)))
     in
-      not logic andalso
-      (case theory_of_application t of
-         NONE => true
-       | SOME theory =>
-           not (List.exists (fn other => other = theory) theories) orelse
-           not (List.exists (carries theory o Term.type_of) arguments))
+      not connective andalso
+      (not (known_head theories t) orelse undecided (valOf theory))
     end
+
+  (* A variable stands for an application if no prover knows its head.  A
+     constructor is always kept: it is distinct from the other constructors
+     of its type. *)
+  fun abstracted theories t =
+    not (known_head theories t) andalso
+    not (TypeBase.is_constructor (#1 (boolSyntax.strip_comb t)))
 
   fun propositional t =
     let
@@ -278,11 +305,12 @@ struct
     end
 
   (* Theories are combined by congruence: each proves the equations of its
-     own sort between the arguments of the applications that are foreign to
-     it, and the equations of those applications follow. *)
+     own sort between the arguments of the applications that take part, and
+     the equations of those applications follow. *)
   fun combination theories =
-    SmtCongruence.prove
-      {foreign = foreign theories,
+    SmtCongruence.congruence
+      {takes_part = takes_part theories,
+       abstract = abstracted theories,
        equation = fn ty => closed_prove (fn theory => carries theory ty),
        goal = closed_prove (fn _ => true)}
 
@@ -307,10 +335,11 @@ struct
   (* After every method declined [target]: once more on its normal form,
      which has the closed subterms evaluated.  Then the final methods on the
      normal form: the string searches, the [deferred] theories, the
-     combination of theories and first-order search.  String evaluation reads a canonical
-     form and evaluates closed subterms itself, so it is not repeated if
-     evaluation is all that the two forms differ in. *)
-  fun after_normalisation theories deferred target failure =
+     combination of theories, its case splits and first-order search.  String
+     evaluation reads a canonical form and evaluates closed subterms itself,
+     so it is not repeated if evaluation is all that the two forms differ
+     in.  The ladder raises the error of its last rung. *)
+  fun after_normalisation theories deferred target =
     let
       val evaluate =
         Conv.THENC
@@ -336,11 +365,7 @@ struct
                (SmtStringProve.canonical_form
                   (boolSyntax.rhs (Thm.concl evaluation)))
                (SmtStringProve.canonical_form normalised))
-      fun again () =
-        if changed then
-          back (ladder SmtArithProve.prove (evaluate ()) theories normalised)
-        else raise Feedback.HOL_ERR failure
-      fun final failure =
+      fun final () =
         let
           fun once prove (_ : SmtResource.step_budget) =
             SOME (back (prove normalised))
@@ -351,21 +376,46 @@ struct
             else []
           val forms =
             (target, Lib.I) :: (if changed then [(normalised, back)] else [])
-          val combined =
-            once (profile "combination" (combination theories))
-          fun last budget =
-            Option.map back
-              (profile "metis" (first_order normalised) budget)
+          (* Built by the first of the two that runs. *)
+          val methods = ref NONE
+          fun congruence () =
+            case !methods of
+              SOME methods => methods
+            | NONE =>
+                let
+                  val new = combination (theories @ deferred) normalised
+                in
+                  methods := SOME new; new
+                end
+          fun by name select (_ : SmtResource.step_budget) =
+            SOME (back (profile name
+              (fn () => select (congruence ()) ()) ()))
+          val combined = by "combination" #rounds
+          val last =
+            [by "case-split" #split,
+             fn budget => Option.map back
+               (profile "metis" (first_order normalised) budget)]
         in
-          (case search @ deferred_rungs deferred forms of
-             [] => SmtResource.budget_ladder combined [last]
-           | first :: rest =>
-               SmtResource.budget_ladder first (rest @ [combined, last]))
-          handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR failure
+          case search @ deferred_rungs deferred forms of
+            [] => SmtResource.budget_ladder combined last
+          | first :: rest =>
+              SmtResource.budget_ladder first (rest @ combined :: last)
         end
     in
-      again () handle Feedback.HOL_ERR failure => final failure
+      if not changed then final ()
+      else
+        back (ladder SmtArithProve.prove (evaluate ()) theories normalised)
+        handle Feedback.HOL_ERR _ => final ()
     end
+
+  (* A step whose conclusion states that one string occurs in another is
+     most often a lemma about strings that the search's lemmas prove at once,
+     so they are tried before every other method. *)
+  fun occurrence_lemmas target =
+    if SmtStringProve.states_occurrence target then
+      SOME (profile "strings:lemmas" SmtStringProve.string_step_lemmas target)
+      handle Feedback.HOL_ERR _ => NONE
+    else NONE
 
   (* General arithmetic reads a string atom as an arbitrary truth value.  A
      step with such atoms is a lemma about strings, so arithmetic is tried on
@@ -377,9 +427,12 @@ struct
         List.partition
           (fn theory => string_atoms andalso theory = Arithmetic) theories
     in
-      (ladder SmtArithProve.prove true first target
-       handle Feedback.HOL_ERR failure =>
-         after_normalisation first deferred target failure)
+      (case occurrence_lemmas target of
+         SOME theorem => theorem
+       | NONE =>
+           ladder SmtArithProve.prove true first target
+           handle Feedback.HOL_ERR _ =>
+             after_normalisation first deferred target)
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^

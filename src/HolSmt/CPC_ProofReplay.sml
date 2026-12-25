@@ -22792,12 +22792,15 @@ in
                  Int.toString (Portable.HOLSusp.force cost) ^ " begin"))
               val transport = cpc_fp_bridge_equality substitutions hypothesis
               val instance = boolSyntax.rhs (Thm.concl transport)
+              (* Another assignment is tried if this one fails. *)
               val proof = SmtResource.within_cpu_time
                 SmtResource.max_hypothesis_entailment_time
-                (fn () => SmtSkeletonProve.exact_conclusion instance
-                  (replay_trust_admitted_mode true
-                    (SmtDatatypeProve.default_admission ())
-                    false true state [] [instance])) ()
+                (fn () => SmtResource.scoped_rung (fn error => raise error)
+                  (fn () => SmtSkeletonProve.exact_conclusion instance
+                    (replay_trust_admitted_mode true
+                      (SmtDatatypeProve.default_admission ())
+                      false true state [] [instance]))
+                  SmtResource.Budgeted) ()
                 handle Timeout.TIMEOUT _ => entailment_limit
                   "instantiate_cpc_fp_unbound_markers"
               val _ = trace_private (fn () =>
@@ -23081,11 +23084,16 @@ in
               val _ = dependency_memo :=
                 Redblackmap.insert (!dependency_memo, target, proof)
             in proof end
+      (* A hypothesis that this pass cannot prove is left to the extra
+         hypothesis removal, so nothing here runs without its budget. *)
       fun replay_checked word_circuit hypothesis =
         let
-          val proof = replay_trust_admitted_mode_using word_circuit false false
-            (SmtDatatypeProve.default_admission ())
-            false false state [] [hypothesis]
+          val proof = SmtResource.scoped_rung (fn error => raise error)
+            (fn () =>
+              replay_trust_admitted_mode_using word_circuit false false
+                (SmtDatatypeProve.default_admission ())
+                false false state [] [hypothesis])
+            SmtResource.Budgeted
           val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
             raise ERR "discharge_later_checked_steps"
               "checked trust replay deferred the hypothesis again"

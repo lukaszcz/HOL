@@ -11,9 +11,12 @@ sig
      skeleton, skeleton reduction with arithmetic atoms, and the provers
      of the theories that occur in it, then again after normalisation,
      and last by bounded searches for strings, by the combination of
-     theories and by first-order search.  A HOL_ERR means that every method
-     declined.  The first-order search has no bound of its own once every
-     other method has declined: it may run until the caller's time limit. *)
+     theories, its case splits, and first-order search.  A step that says
+     that one string occurs in another tries the string lemmas first.  A
+     HOL_ERR means that every method declined.  The first-order search runs
+     without a bound of its own once every other method has declined, up to
+     the caller's time limit, unless the caller runs this under
+     [SmtResource.scoped_rung] with [Budgeted]. *)
   val prove : Thm.thm list -> Term.term -> Thm.thm
 
   (* some subterm has type num, int or real, the numbers inside word
