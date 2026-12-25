@@ -1206,6 +1206,15 @@ in
     (``(x:real) >= 0 ==> (max x 0 = x)``, thm_all_v4),
     (``max (x:real) y = a ==> x <= max a z``, thm_no_yices_v4),
 
+    (* Steps that only the general step prover replays: a Z3 rewrite of
+       a shifted word, and a cvc5 trust step of nonlinear arithmetic. *)
+    (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
+    (``(x:real) * x + y * y >= 2 * x * y``, [thm_CVCp]),
+    (* a word step with nested conditionals, which bit-blasting reads only
+       once they are named *)
+    (``(if p then (if q then (a:word8) else b) else c) >>> 1 <=+ 127w``,
+      [thm_Z3p_v4]),
+
     (* nonlinear arithmetic *)
 
     (* NIA: product of nonneg *)
