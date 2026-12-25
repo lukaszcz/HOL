@@ -1485,15 +1485,17 @@ struct
   val WORD_SHIFT_BV = HolSmtTheory.WORD_SHIFT_BV
   val bit_field_insert_rwt = HolSmtTheory.bit_field_insert_rwt
 
-  (* Rewrites word_div, word_quot and word_smod to the smt_bv* constants the
-     translation emits as bvudiv, bvsdiv and bvsmod, which differ from HOL's
-     operators at a zero divisor.  A literal divisor settles the condition at
-     once; word_smod by a literal 0w is left alone (HOL leaves its value
-     unspecified) and is translated as an uninterpreted function. *)
+  (* Rewrites word_div, word_quot, word_smod and word_sdiv to the smt_bv*
+     constants the translation emits as bvudiv, bvsdiv and bvsmod, which
+     differ from HOL's operators at a zero divisor.  A literal divisor settles
+     the condition at once; word_smod and word_sdiv by a literal 0w are left
+     alone (HOL leaves their values unspecified) and are translated as
+     uninterpreted functions. *)
   val WORD_DIV_CONV = let
     val bridges = map (Conv.REWR_CONV o Drule.SPEC_ALL)
       [HolSmtTheory.word_div_smt_bvudiv, HolSmtTheory.word_quot_smt_bvsdiv,
-       HolSmtTheory.word_smod_smt_bvsmod]
+       HolSmtTheory.word_smod_smt_bvsmod,
+       HolSmtTheory.word_sdiv_smt_bvsdiv]
     val bridge = Conv.FIRST_CONV bridges
     val settle = Conv.THENC (Conv.RATOR_CONV (Conv.RATOR_CONV
       (Conv.RAND_CONV wordsLib.WORD_EVAL_CONV)), Conv.COND_CONV)
@@ -1505,7 +1507,8 @@ struct
       in
         if not (wordsSyntax.is_word_literal divisor) then
           bridge tm
-        else if integer_wordSyntax.is_word_smod tm andalso is_zero divisor then
+        else if (integer_wordSyntax.is_word_smod tm orelse
+                 integer_wordSyntax.is_word_sdiv tm) andalso is_zero divisor then
           Conv.NO_CONV tm
         else
           Conv.THENC (bridge, settle) tm
@@ -1530,7 +1533,7 @@ struct
        integer_wordTheory.INT_MIN_def, saturate_i2w_def, saturate_i2sw_def,
        saturate_sw2sw, saturate_w2sw, saturate_sw2w,
        unfold_let signed_saturate_add, HolSmtTheory.word_join_concat,
-       signed_saturate_sub, word_sdiv_def,
+       signed_saturate_sub,
        HolSmtTheory.add_with_carry_word, HolSmtTheory.nzcv_word,
        HolSmtTheory.word_rrx_word, HolSmtTheory.word_sign_extend_word,
        HolSmtTheory.word_signed_bits_word,

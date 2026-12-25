@@ -1651,6 +1651,7 @@ in
     (``signed_saturate_add (x:word8) 0w = x``, [thm_CVC, thm_Z3, thm_CVCp]),
     (``(word_join (0w:word4) (x:word4) : (4+4) word) = w2w x``,
       [thm_CVC, thm_Z3]),
+    (``word_sdiv (x:word8) 1w = x``, [thm_CVC, thm_Z3]),
     (* a numeral above the largest word, and a shift past the top bit *)
     (``(n2w 256 : word8) = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``(x:word8) << 260 = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),

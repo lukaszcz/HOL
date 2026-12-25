@@ -2560,6 +2560,24 @@ Proof
     fs [integerTheory.INT_ABS] >> rw [] >> fs [] >> intLib.ARITH_TAC]
 QED
 
+(* A remainder is smaller than the divisor, so it is a word's value. *)
+Theorem w2i_i2w_int_rem[local]:
+  !s t : 'a word. t <> 0w ==>
+    (w2i (i2w (w2i s rem w2i t) : 'a word) = w2i s rem w2i t)
+Proof
+  rpt strip_tac >>
+  `w2i t <> 0` by simp [integer_wordTheory.w2i_eq_0] >>
+  qspec_then `w2i t` mp_tac integerTheory.INT_REMQUOT >> asm_rewrite_tac [] >>
+  disch_then (qspec_then `w2i s` strip_assume_tac) >>
+  qabbrev_tac `r = int_rem (w2i s) (w2i t)` >>
+  irule integer_wordTheory.w2i_i2w >>
+  assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_ge) >>
+  assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_le) >>
+  fs [integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def,
+      integerTheory.INT_ABS] >>
+  rw [] >> fs [] >> intLib.ARITH_TAC
+QED
+
 Theorem word_smod_rem[local]:
   !s t. t <> 0w ==>
         (integer_word$word_smod s t =
@@ -2570,16 +2588,9 @@ Proof
   simp [integer_wordTheory.word_smod_def, integer_wordTheory.word_rem] >>
   `w2i t <> 0` by simp [integer_wordTheory.w2i_eq_0] >>
   simp [int_mod_rem] >>
-  qspec_then `w2i t` mp_tac integerTheory.INT_REMQUOT >> asm_rewrite_tac [] >>
-  disch_then (qspec_then `w2i s` strip_assume_tac) >>
+  `w2i (i2w (w2i s rem w2i t) : 'a word) = w2i s rem w2i t`
+    by simp [w2i_i2w_int_rem] >>
   qabbrev_tac `r = int_rem (w2i s) (w2i t)` >>
-  `w2i (i2w r : 'a word) = r` by (
-     irule integer_wordTheory.w2i_i2w >>
-     assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_ge) >>
-     assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_le) >>
-     fs [integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def,
-         integerTheory.INT_ABS] >>
-     rw [] >> fs [] >> intLib.ARITH_TAC) >>
   `(i2w r = 0w :'a word) <=> (r = 0)` by
     metis_tac [integer_wordTheory.w2i_eq_0] >>
   simp [integer_wordTheory.w2i_lt_0, GSYM wordsTheory.word_msb_neg] >>
@@ -2588,6 +2599,63 @@ Proof
     CONV_TAC (LAND_CONV (RAND_CONV (LAND_CONV (REWR_CONV (SYM th)))))) >>
   ONCE_REWRITE_TAC [wordsTheory.WORD_ADD_COMM] >>
   REWRITE_TAC [integer_wordTheory.word_add_i2w]
+QED
+
+(* HOL's word_sdiv rounds toward minus infinity, so it is one less than
+   bvsdiv when the division is inexact and the operands' signs differ, which
+   is when bvsmod and bvsrem differ. *)
+Theorem int_div_quot[local]:
+  !a b :int. b <> 0 ==>
+        (a / b = a quot b - (if a % b = a rem b then 0 else 1))
+Proof
+  rpt strip_tac >>
+  `a = a / b * b + a % b` by metis_tac [integerTheory.INT_DIVISION] >>
+  `a = a quot b * b + a rem b` by metis_tac [integerTheory.INT_REMQUOT] >>
+  `a / b * b = (a quot b - (if a % b = a rem b then 0 else 1)) * b`
+    suffices_by metis_tac [integerTheory.INT_EQ_RMUL] >>
+  rw [integerTheory.INT_SUB_RZERO] >- (
+    `a / b * b + a rem b = a quot b * b + a rem b` by metis_tac [] >>
+    fs [integerTheory.INT_EQ_RADD]) >>
+  `a % b = a rem b + b` by (
+     mp_tac (Q.SPECL [`a`, `b`] int_mod_rem) >> metis_tac []) >>
+  `a / b * b + (a rem b + b) = a quot b * b + a rem b` by metis_tac [] >>
+  rewrite_tac [integerTheory.INT_SUB_RDISTRIB, integerTheory.INT_MUL_LID] >>
+  qabbrev_tac `x = a / b * b` >> qabbrev_tac `y = a quot b * b` >>
+  qabbrev_tac `r = a rem b` >>
+  qpat_x_assum `x + (r + b) = y + r` mp_tac >> intLib.ARITH_TAC
+QED
+
+Theorem word_sdiv_smt_bvsdiv:
+  !s t. integer_word$word_sdiv s t =
+          if t = 0w then integer_word$word_sdiv s 0w
+          else smt_bvsdiv s t -
+                 (if smt_bvsmod s t = word_rem s t then 0w else 1w)
+Proof
+  rpt gen_tac >> Cases_on `t = 0w` >- simp [] >>
+  `w2i t <> 0` by simp [integer_wordTheory.w2i_eq_0] >>
+  `word_rem s t = i2w (w2i s rem w2i t)`
+    by simp [integer_wordTheory.word_rem] >>
+  `smt_bvsmod s t = i2w (w2i s % w2i t)`
+    by simp [smt_bvsmod_def, integer_wordTheory.word_smod_def] >>
+  `w2i (i2w (w2i s % w2i t) : 'a word) = w2i s % w2i t` by (
+    irule integer_wordTheory.w2i_i2w >>
+    qspecl_then [`w2i s`, `w2i t`] mp_tac integerTheory.INT_MOD_BOUNDS >>
+    asm_rewrite_tac [] >>
+    assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_ge) >>
+    assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_le) >>
+    fs [integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def] >>
+    rw [] >> intLib.ARITH_TAC) >>
+  `smt_bvsdiv s t = i2w (w2i s quot w2i t)`
+    by simp [smt_bvsdiv_def, integer_wordTheory.word_quot] >>
+  `(smt_bvsmod s t = word_rem s t) <=> (w2i s % w2i t = w2i s rem w2i t)`
+    by metis_tac [w2i_i2w_int_rem] >>
+  asm_rewrite_tac [integer_wordTheory.word_sdiv_def] >>
+  qspecl_then [`w2i s`, `w2i t`] mp_tac int_div_quot >>
+  asm_rewrite_tac [] >> disch_then SUBST1_TAC >>
+  rw [integerTheory.INT_SUB_RZERO, wordsTheory.WORD_SUB_RZERO] >>
+  `i2w (-1) = -1w : 'a word` by simp [integer_wordTheory.i2w_def] >>
+  asm_rewrite_tac [integerTheory.int_sub, wordsTheory.word_sub_def,
+    GSYM integer_wordTheory.word_i2w_add]
 QED
 
 Theorem smt_bvsmod_smtlib:
