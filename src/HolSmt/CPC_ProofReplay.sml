@@ -21508,11 +21508,15 @@ local
          | RareUnsupported diagnostic => raise ERR name diagnostic
         end
 
-  fun unsupported_step ({id, rule, conclusion, ...} : step) =
+  fun unsupported_step ({id, rule, conclusion, instance, ...} : step) =
     let
+      fun text (located : located_term) =
+        Library.term_to_string (#term located)
       val conclusion_text =
-        case conclusion of NONE => "<omitted>"
-        | SOME located => Library.term_to_string (#term located)
+        case (conclusion, instance) of
+          (SOME located, _) => text located
+        | (NONE, SOME rule_instance) => text (Susp.force rule_instance)
+        | (NONE, NONE) => "<omitted>"
     in
       raise ERR "replay_step"
         ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
@@ -21526,7 +21530,7 @@ local
        A graph invocation owns the outer scope when this worker is nested. *)
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val {id, conclusion = located_conclusion, rule, premises,
+      val {id, conclusion = located_conclusion, instance = _, rule, premises,
         args = located_args} = step
       val conclusion = Option.map
         (fn (located : located_term) => #term located) located_conclusion

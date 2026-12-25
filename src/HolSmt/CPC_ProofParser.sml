@@ -3774,6 +3774,51 @@ local
     else raise ERR "parse_step"
       ("unknown premise ID '" ^ premise ^ "' in CPC step " ^ id)
 
+  (* The lookup tables that elaborate the terms of a proof. *)
+  local
+    (* A table: how to save its value, and how to empty it. *)
+    fun entry (cell, empty) =
+      (fn () =>
+         let val value = !(cell ()) in fn () => cell () := value end,
+       fn () => cell () := empty)
+    val tables =
+      [entry (cpc_list_definitions, Redblackmap.mkDict String.compare),
+       entry (cpc_bv_empty_names, HOLset.empty String.compare),
+       entry (cpc_list_names, []),
+       entry (cpc_raw_definitions, Redblackmap.mkDict String.compare),
+       entry (cpc_fp_private_parse_avoid, []),
+       entry (cpc_fp_private_name_index, HOLset.empty String.compare),
+       entry (cpc_fp_private_buckets, NONE),
+       entry (cpc_fp_private_allocated, Term.empty_varset),
+       entry (cpc_source_variables, Redblackmap.mkDict Term.var_compare),
+       entry (cpc_lexical_variables, Redblackmap.mkDict Term.var_compare),
+       entry (cpc_declared_variables, Redblackmap.mkDict Term.var_compare),
+       entry (cpc_source_images, Term.empty_varset),
+       entry (cpc_reserved_source_scope, []),
+       entry (cpc_term_provenances, Redblackmap.mkDict String.compare),
+       entry (cpc_source_sort_symbols, HOLset.empty String.compare),
+       entry (cpc_source_term_symbols, HOLset.empty String.compare),
+       entry (cpc_proof_sort_symbols, HOLset.empty String.compare),
+       entry (cpc_proof_term_symbols, HOLset.empty String.compare)]
+    fun save () = List.map (fn (saved, _) => saved ()) tables
+    fun install values = List.app (fn value => value ()) values
+  in
+    (* The tables are only needed while elaborating terms.  The command spine
+       already retains its terms and occurrence provenance. *)
+    fun clear_parse_tables () = List.app (fn (_, clear) => clear ()) tables
+
+    (* Runs an action with the tables as they are now. *)
+    fun capture_parse_tables () =
+      let val captured = save ()
+      in
+        fn action =>
+          let
+            val current = save ()
+            val _ = install captured
+          in Portable.finally (fn () => install current) action () end
+      end
+  end
+
   fun parse_step dicts_ref version known_ids record_unsupported id get_token =
     let
       val first = get_token ()
@@ -3878,21 +3923,30 @@ local
       let
       val printed_conclusion =
         Option.map (elaborate_located_term dicts_ref) raw_conclusion
-      (* A step of a rewrite rule that prints no conclusion concludes the
-         instance of the rule with its arguments. *)
       val is_rewrite = CPC_RareInstance.is_rule rule_name
       val rewrite_args = ref ([] : CPC_RareInstance.raw_term list)
-      fun step_conclusion () =
-        if Option.isSome printed_conclusion orelse not is_rewrite then
-          printed_conclusion
+      (* A step of a rewrite rule that prints no conclusion states the
+         instance of the rule with its arguments.  It is built when it is
+         first asked for, as if at this point of the proof. *)
+      fun rule_instance () =
+        if Option.isSome printed_conclusion orelse not is_rewrite then NONE
         else
-          SOME (elaborate_located_term dicts_ref
-            (CPC_RareInstance.conclusion lookup_raw_definition rule_name
-               (!rewrite_args)))
-          handle Feedback.HOL_ERR holerr =>
-            raise ERR "parse_step"
-              ("could not build the conclusion of CPC step " ^ id ^
-               " (rule " ^ rule_name ^ "): " ^ Feedback.message_of holerr)
+          let
+            val dicts = ref (!dicts_ref)
+            val entries = !rewrite_args
+            val within_tables = capture_parse_tables ()
+            fun build () =
+              intern_located (elaborate_located_term dicts
+                (CPC_RareInstance.conclusion lookup_raw_definition rule_name
+                   entries))
+              handle Feedback.HOL_ERR holerr =>
+                raise ERR "parse_step"
+                  ("could not build the conclusion of CPC step " ^ id ^
+                   " (rule " ^ rule_name ^ "): " ^
+                   Feedback.message_of holerr)
+          in
+            SOME (Susp.delay (fn () => within_tables build))
+          end
       (* The arguments of a step, from the tokens after their "(". *)
       fun parse_args get_token =
         let
@@ -4237,7 +4291,8 @@ local
       fun attrs seen_premises seen_args premises args =
         case get_token () of
           ")" => {id = id,
-                   conclusion = Option.map intern_located (step_conclusion ()),
+                   conclusion = Option.map intern_located printed_conclusion,
+                   instance = rule_instance (),
                    rule = rule, premises = premises,
                    args = List.map intern_located args}
         | ":premises" =>
@@ -4491,28 +4546,6 @@ local
     in
       Redblackmap.foldl add_key (Redblackmap.foldl add_key syntax sorts) terms
     end
-
-  (* These lookup tables are only needed while elaborating a proof. The
-     command spine already retains its terms and occurrence provenance. *)
-  fun clear_parse_tables () =
-    (cpc_list_definitions () := Redblackmap.mkDict String.compare;
-     cpc_bv_empty_names () := HOLset.empty String.compare;
-     cpc_list_names () := [];
-     cpc_raw_definitions () := Redblackmap.mkDict String.compare;
-     cpc_fp_private_parse_avoid () := [];
-     cpc_fp_private_name_index () := HOLset.empty String.compare;
-     cpc_fp_private_buckets () := NONE;
-     cpc_fp_private_allocated () := Term.empty_varset;
-     cpc_source_variables () := Redblackmap.mkDict Term.var_compare;
-     cpc_lexical_variables () := Redblackmap.mkDict Term.var_compare;
-     cpc_declared_variables () := Redblackmap.mkDict Term.var_compare;
-     cpc_source_images () := Term.empty_varset;
-     cpc_reserved_source_scope () := [];
-     cpc_term_provenances () := Redblackmap.mkDict String.compare;
-     cpc_source_sort_symbols () := HOLset.empty String.compare;
-     cpc_source_term_symbols () := HOLset.empty String.compare;
-     cpc_proof_sort_symbols () := HOLset.empty String.compare;
-     cpc_proof_term_symbols () := HOLset.empty String.compare)
 
   fun parse_stream_impl (dicts : dicts) version instream : proof =
     let

@@ -2049,6 +2049,9 @@ struct
   type step = {
     id : string,
     conclusion : located_term option,
+    (* what the rule states, for a step of a rewrite rule that prints no
+       conclusion *)
+    instance : located_term Susp.susp option,
     rule : proof_rule,
     premises : string list,
     args : located_term list
