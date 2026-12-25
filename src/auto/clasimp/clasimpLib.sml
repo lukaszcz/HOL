@@ -1189,7 +1189,22 @@ val bounded_exists_congs =
        (membership_bounds element))
 end
 
-val weak_cong_ss = simpLib.named_merge_ss "CONGWEAK"
+exception bounded_membership_context
+
+(* For a simpset without the read statements, in whose turn
+   [read_or_rewrite] rewrites the membership. *)
+val bounded_membership_reducer =
+  Traverse.REDUCER
+    {name = SOME "bounded membership",
+     initial = bounded_membership_context,
+     addcontext = fn (context, _) => context,
+     apply = fn {conv, stack, ...} => fn term =>
+       if bounded_membership term then
+         rewrite_bounded_membership (conv stack) term
+       else
+         raise ERR "bounded_membership_reducer" "not a bounded existential"}
+
+fun weak_cong_ss dprocs = simpLib.named_merge_ss "CONGWEAK"
   [simpLib.SSFRAG
      {name = NONE,
       congs =
@@ -1198,7 +1213,7 @@ val weak_cong_ss = simpLib.named_merge_ss "CONGWEAK"
          cond_weak_cong,
          boolTheory.RES_FORALL_CONG,
          boolTheory.RES_EXISTS_CONG],
-      convs = [], rewrs = [], filter = NONE, ac = [], dprocs = []},
+      convs = [], rewrs = [], filter = NONE, ac = [], dprocs = dprocs},
    (* Later premises use the functions computed by earlier premises.
       The ordinary congruence opener cannot thread these instantiations. *)
    simpLib.threaded_cong_ss bounded_exists_congs]
@@ -1373,13 +1388,16 @@ val permuted_equivalence_ss =
    Reporting that is what keeps the replacement honest: a caught
    exception here would leave the strong congruence in place under a
    name that says otherwise. *)
-fun weaken_cond_congruence ss =
+fun weaken_cond_congruence_with dprocs ss =
   simpLib.++
     (simpLib.remove_ssfrags ["CONG"] ss
        handle Conv.UNCHANGED =>
          raise ERR "weaken_cond_congruence"
            "the simpset carries no CONG fragment to replace",
-     weak_cong_ss)
+     weak_cong_ss dprocs)
+
+val weaken_cond_congruence =
+  weaken_cond_congruence_with [bounded_membership_reducer]
 
 val cond_depth = 40
 
@@ -1968,7 +1986,7 @@ end
    either way. *)
 fun clasimp_core_before_order ss =
   ss
-  |> weaken_cond_congruence
+  |> weaken_cond_congruence_with []
   |> simpLib.set_cond_depth cond_depth
   |> (fn ss' => simpLib.++ (ss', simpLib.split_ss))
   (* ETA_ss is where Isabelle's matcher is and HOL4's is not.  Isabelle

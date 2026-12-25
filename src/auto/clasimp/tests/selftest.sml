@@ -2257,17 +2257,23 @@ val _ =
 (* The congruence leaves the membership of a bounded existential
    standing, and once no rule stated of the quantifier has taken it, it
    is rewritten all the same.  Left as the congruence found it, this
-   goal would be unchanged. *)
+   goal would be unchanged.  So it is too in a simpset that takes only
+   the congruences from this layer, as aesop's does. *)
 val _ =
-  check
-    ("the bound of a bounded existential is still rewritten",
-     fn () =>
-       aconv
-         (boolSyntax.rhs
-            (Thm.concl
-               (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()) []
-                  ``?w:'a. MEM w (v::vs) /\ bounded_c w``)))
-         ``?w:'a. ((w = v) \/ MEM w vs) /\ bounded_c (w:'a)``)
+  app
+    (fn (name, simpset) =>
+       check
+         ("the bound of a bounded existential is still rewritten" ^ name,
+          fn () =>
+            aconv
+              (boolSyntax.rhs
+                 (Thm.concl
+                    (simpLib.SIMP_CONV (simpset ()) []
+                       ``?w:'a. MEM w (v::vs) /\ bounded_c w``)))
+              ``?w:'a. ((w = v) \/ MEM w vs) /\ bounded_c (w:'a)``))
+    [("", clasimpLib.clasimp_ss),
+     (" with the congruences alone",
+      clasimpLib.weaken_cond_congruence o BasicProvers.srw_ss)]
 
 (* A rule stated of a bounded existential meets it before its membership
    is rewritten, as Isabelle's [bex_simps] meet [Bex]: with the
