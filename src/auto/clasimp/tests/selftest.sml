@@ -10735,3 +10735,88 @@ val _ =
              ([``gt_right (gt_n : num)``, ``gt_left (gt_n : num)``],
               ``gt_goal``)
          end))
+
+(* The search reduces [UNCURRY f (a, b)] to [f a b].  A rule or an equation
+   about [UNCURRY f z] still applies to the goal as the user wrote it, also
+   after the passes that come before the search. *)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      check
+        (name ^ " applies rules and equations to a pair as it was written",
+         in_new_theory "written_pair"
+           (fn () =>
+             let
+               val A = new_definition ("up_A_def", ``up_A (x : 'c) = (x = x)``)
+               val P = new_definition ("up_P_def", ``up_P (x : 'c) = (x = x)``)
+               fun rule tm =
+                 Tactical.prove (tm, Rewrite.REWRITE_TAC [A, P])
+               val intro =
+                 rule ``!z. up_P z ==> up_A (UNCURRY (f : 'a -> 'b -> 'c) z)``
+               val dest =
+                 rule ``!z. up_A (UNCURRY (f : 'a -> 'b -> 'c) z) ==> up_P z``
+               val pair = ``up_P (a : 'a, b : 'b)``
+               val atom = ``up_A (UNCURRY (f : 'a -> 'b -> 'c) (a, b))``
+             in
+               List.all
+                 (fn (rules, goal) => closes_within 10 (tactic rules) goal)
+                 [([clasetLib.Intro intro], ([pair], atom)),
+                  ([clasetLib.SIntro intro], ([pair], atom)),
+                  ([clasetLib.Dest dest], ([atom], pair)),
+                  ([],
+                   ([``!z. UNCURRY (f : 'a -> 'b -> 'c) z = g z``,
+                     ``Q (UNCURRY (f : 'a -> 'b -> 'c) (a, b)) : bool``],
+                    ``Q ((g : 'a # 'b -> 'c) (a, b)) : bool``))]
+             end)))
+    [("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC),
+     ("SLOWSIMP_TAC", clasimpLib.SLOWSIMP_TAC),
+     ("BESTSIMP_TAC", clasimpLib.BESTSIMP_TAC)]
+
+(* A rule that concludes [UNCURRY f z] says nothing of [f] and [z], so
+   every formula would meet it written out, [f a b], and the subgoal it
+   leaves would be the same formula of other variables, without end. *)
+val _ =
+  check
+    ("FORCE_TAC ends beside a rule for UNCURRY at an unknown relation",
+     in_new_theory "unknown_relation"
+       (fn () =>
+         let
+           val turns =
+             new_definition
+               ("ur_turns_def", ``ur_turns (y : 'a) (w : 'b) = (y = y)``)
+           val cited =
+             Tactical.prove
+               (``!x z. p x z ==>
+                        (x : 'a, z : 'b) IN {(y, w) | ur_turns y w /\ p y w}``,
+                simpLib.SIMP_TAC (BasicProvers.srw_ss ()) [turns])
+           val general =
+             Tactical.prove
+               (``!(f : 'a -> 'b -> bool) z.
+                    (!x y. (z = (x, y)) ==> f x y) ==> UNCURRY f z``,
+                simpLib.SIMP_TAC (BasicProvers.srw_ss ())
+                  [pairTheory.FORALL_PROD])
+         in
+           closes_within 10
+             (clasimpLib.FORCE_TAC
+                [clasetLib.Intro cited, clasetLib.SIntro general])
+             ([``p (a : 'a) (b : 'b) : bool``],
+              ``?s. (a : 'a, b : 'b) IN s /\
+                    !y w. (y, w) IN s ==> ur_turns y w``)
+         end))
+
+(* The goals left to the user have every pair reduced. *)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      check
+        (name ^ " leaves pairs reduced",
+         fn () =>
+           leaves
+             [([``(B : 'b -> bool) b``],
+               ``(A : 'c -> bool) (f (a : 'a) (b : 'b))``),
+              ([``(B : 'b -> bool) b``], ``p : bool``)]
+             (tactic [])
+             ([``(B : 'b -> bool) b``],
+              ``(A : 'c -> bool) (UNCURRY f (a : 'a, b : 'b)) /\ p``)))
+    [("SAFE_TAC", classicalLib.SAFE_TAC),
+     ("AUTO_TAC", clasimpLib.AUTO_TAC)]

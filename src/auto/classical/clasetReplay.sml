@@ -27,7 +27,6 @@ datatype step_kind =
   | Gen
   | SplitPaired
   | SplitConv
-  | SplitUnknown
   | HypSubst
   | SwappedBuiltin of int
   | Wrapper
@@ -337,16 +336,31 @@ fun rule_tac_with function_name make_children
        already holds the goal's own spelling everywhere else.  The goal as
        it stands is tried first, so an ordinary replay is untouched;
        [restore_target] carries the result back to [w] either way. *)
-    val (normalized_target, term_substitution, type_substitution) =
+    val (rule0, normalized_target, term_substitution, type_substitution) =
       let
-        fun spelt [] =
-              raise mk_HOL_ERR "clasetReplay" function_name
-                "the rule's conclusion matches no spelling of the goal"
+        (* The search read a pair that the rule or the goal has written out:
+           read on both sides. *)
+        fun paired () =
+          let
+            val rule' =
+              clasetNorm.paired_conclusion_rule recorded_arity rule0
+            val (_, conclusion) =
+              split_imp_prefix function_name recorded_arity (concl rule')
+            val target =
+              rhs (concl (clasetNorm.paired_reduce_conv reduced_target))
+          in
+            case total (Term.match_term conclusion) target of
+                SOME (terms, types) => (rule', target, terms, types)
+              | NONE =>
+                  raise mk_HOL_ERR "clasetReplay" function_name
+                    "the rule's conclusion matches no spelling of the goal"
+          end
+        fun spelt [] = paired ()
           | spelt (spelling :: rest) =
               let val target = spelling ()
               in
                 case total (Term.match_term initial_conclusion) target of
-                    SOME (terms, types) => (target, terms, types)
+                    SOME (terms, types) => (rule0, target, terms, types)
                   | NONE => spelt rest
               end
         fun converted conversion () =
@@ -355,7 +369,8 @@ fun rule_tac_with function_name make_children
         spelt
           [fn () => reduced_target,
            converted clasetNorm.membership_conv,
-           converted (clasetNorm.meeting_conv initial_conclusion)]
+           converted
+             (Conv.QCONV (clasetNorm.meeting_conv initial_conclusion))]
       end
     fun allowed_parameter {redex, residue} =
       is_var redex andalso is_var residue andalso
@@ -864,54 +879,23 @@ end
 (* src/HOL/Product_Type.thy:659 @ Isabelle2025-2 installs [split_conv_tac]
    as a safe claset wrapper too: where a tupled abstraction is applied to a
    pair, in an assumption or the conclusion, the subgoal is simplified
-   with [case_prod_conv] before any safe rule is tried. *)
-local
-  (* A function that reads the components of the pair it is applied to. *)
-  fun reads_pair function =
-    if is_comb function then
-      same_const (rator function) pairSyntax.uncurry_tm
-    else
-      same_const function pairSyntax.fst_tm orelse
-      same_const function pairSyntax.snd_tm
+   with [case_prod_conv] before any safe rule is tried.  [FST] and [SND]
+   are reduced with it, since an unknown they are applied to may be bound
+   to a pair. *)
+fun has_split_redex term =
+  case dest_term term of
+      COMB (function, argument) =>
+        (pairSyntax.is_pair argument andalso
+         isSome (clasetNet.read_pair term)) orelse
+        has_split_redex function orelse has_split_redex argument
+    | LAMB (_, body) => has_split_redex body
+    | _ => false
 
-  fun has_redex term =
-    case dest_term term of
-        COMB (function, argument) =>
-          (pairSyntax.is_pair argument andalso reads_pair function) orelse
-          has_redex function orelse has_redex argument
-      | LAMB (_, body) => has_redex body
-      | _ => false
-
-  fun add_unknowns (term, unknowns) =
-    case dest_term term of
-        COMB (function, argument) =>
-          if clasetMeta.is_meta argument andalso reads_pair function then
-            Lib.op_insert clasetMeta.same_meta argument
-              (add_unknowns (function, unknowns))
-          else add_unknowns (argument, add_unknowns (function, unknowns))
-      | LAMB (_, body) => add_unknowns (body, unknowns)
-      | _ => unknowns
-
-  val reduce =
-    Conv.FIRST_CONV
-      [Conv.THENC
-         (Conv.REWR_CONV pairTheory.UNCURRY_DEF,
-          Conv.THENC
-            (Conv.TRY_CONV (Conv.RATOR_CONV Thm.BETA_CONV),
-             Conv.TRY_CONV Thm.BETA_CONV)),
-       Conv.REWR_CONV pairTheory.FST, Conv.REWR_CONV pairTheory.SND]
-
-  val split_conv = Conv.TOP_DEPTH_CONV reduce
-in
-  val has_split_redex = has_redex
-  fun read_unknown_pairs (asl, w) =
-    List.rev (List.foldl add_unknowns [] (w :: asl))
-
-  val SPLIT_CONV_TAC =
-    Tactical.THEN
-      (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE split_conv),
-       Tactic.CONV_TAC split_conv)
-end
+fun SPLIT_CONV_TAC goal ctxt =
+  clasetNorm.aligned_result
+    (Tactical.THEN
+       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE clasetNorm.paired_conv),
+        Tactic.CONV_TAC clasetNorm.paired_conv) goal ctxt)
 
 (* The parameter case of the same step.  A product parameter reaches a
    subgoal already stripped -- a rule's own bound variable becomes an
@@ -1046,7 +1030,6 @@ val disch_action = fn _ => Tactic.DISCH_TAC
 fun gen_action name _ = GEN_NAMED_TAC name
 val split_paired_action = fn _ => SPLIT_PAIRED_TAC
 val split_conv_action = fn _ => SPLIT_CONV_TAC
-val split_unknown_action = fn _ => Tactical.ALL_TAC
 fun split_paired_var_action names _ = SPLIT_PAIRED_VAR_TAC names
 fun swapped_builtin_action pos store =
   NORMALIZED_SWAPPED_BUILTIN_TAC store pos
@@ -1211,7 +1194,6 @@ fun kind_name (Assumption pos) = "assumption " ^ Int.toString pos
   | kind_name Gen = "GEN"
   | kind_name SplitPaired = "split-paired"
   | kind_name SplitConv = "split-conv"
-  | kind_name SplitUnknown = "split-unknown"
   | kind_name HypSubst = "hyp-subst"
   | kind_name (SwappedBuiltin pos) =
       "swapped-builtin " ^ Int.toString pos

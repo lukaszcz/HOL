@@ -380,6 +380,23 @@ fun restate_as target theorem =
   if Term.identical (concl theorem) target then theorem
   else EQ_MP (ALPHA (concl theorem) target) theorem
 
+(* A pair taken apart where it is written out: [UNCURRY f (a, b)] is
+   [f a b], [FST (a, b)] is [a] and [SND (a, b)] is [b], with every beta
+   redex this leaves contracted.  A goal comes to hold one when an unknown
+   is bound to the pair, and the safe step that reduces it
+   ([clasetReplay.SPLIT_CONV_TAC]) is the one to change the goal; a
+   comparison reads it reduced. *)
+val paired_conv =
+  Conv.TOP_DEPTH_CONV
+    (Conv.FIRST_CONV
+       [Conv.REWR_CONV pairTheory.UNCURRY_DEF, Thm.BETA_CONV,
+        Conv.REWR_CONV pairTheory.FST, Conv.REWR_CONV pairTheory.SND])
+
+val paired_reduce_conv = Conv.QCONV (Conv.THENC (paired_conv, reduce_conv))
+
+fun paired_conclusion_rule arity =
+  Conv.CONV_RULE (funpow arity Conv.RAND_CONV paired_reduce_conv)
+
 fun align_conclusion target theorem =
   let
     val conclusion = concl theorem
@@ -416,8 +433,17 @@ fun align_conclusion target theorem =
             (case carry applied_conv of
                  SOME result => result
                | NONE =>
-                   error ("clasetNorm", "align_conclusion")
-                     "the theorem does not prove the target in normal form")
+                   (* A unification that wrote an unknown as a pair to
+                      meet a tupled abstraction applied to it leaves the
+                      abstraction applied to that pair. *)
+                   case carry (Conv.QCONV
+                                 (Conv.THENC (paired_conv, normalize_conv)))
+                   of
+                       SOME result => result
+                     | NONE =>
+                         error ("clasetNorm", "align_conclusion")
+                           ("the theorem does not prove the target in " ^
+                            "normal form"))
   end
 
 (* The engine renders a goal reduced, so a step's child is proved in the
@@ -447,6 +473,21 @@ fun align_goal (asl, w) theorem =
       end
   in
     List.foldl restore aligned (List.filter (not o posed) (hyp aligned))
+  end
+
+(* A step's children are stated by the tactic that returned them, and the
+   engine renders every goal reduced, so a child carrying a redex is proved
+   in the reduced spelling and not in the one the tactic's validation was
+   built on.  This is the boundary back: each child theorem is restated in
+   the tactic's own spelling, mirroring [align_conclusion], which carries a
+   step's result forward to the goal the caller posed. *)
+fun aligned_result (goals, validation) =
+  let
+    fun aligned theorems =
+      if length theorems <> length goals then validation theorems
+      else validation (ListPair.map (Lib.uncurry align_goal) (goals, theorems))
+  in
+    (goals, aligned)
   end
 
 (* A reduced term is left alone, with no inference spent on it. *)

@@ -42,6 +42,20 @@ sig
   val termView :
     (unit -> unit) -> (term -> bool) -> bool ->
     term * term list -> (term * term list) view
+  (* The pair [FST s], [SND s] or [UNCURRY f s] reads, [s].  Where [s] is
+     a schematic variable, or a pair so read from one, the unifier may
+     still write it out as a pair, and [termView] offers the position as
+     schematic. *)
+  val read_pair : term -> term option
+  val pair_unknown : term -> term
+  (* Whether a term is a formula or a relation that only reads schematic
+     variables, [UNCURRY f s] or, of a pair of formulas, [FST s].  Written
+     out it is [f a b] or [a], which any formula meets. *)
+  val reads_any_formula : (term -> bool) -> term -> bool
+  (* The pair such a reader, possibly applied to more, reads, and the
+     reader with another pair in its place, read where that is written
+     out. *)
+  val pair_reader : term -> {pair : term, at : term -> term} option
   val vfilter : ('a -> bool) -> 'a net -> 'a net
   val listItems : 'a net -> 'a list
 end

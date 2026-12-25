@@ -93,15 +93,12 @@ fun node_set_add node (NodeList (count, nodes)) =
 fun note_transition parent child =
   clasetGoal.set_level (clasetGoal.level parent + 1) child
 
-fun goal_terms ({params, asl, w} : clasetGoal.cgoal) =
-  params @ (w :: asl)
-
 val marked_terms = clasetGoal.marked_terms
 val marked_types = clasetGoal.marked_types
 
-fun dependency_closure store goals =
+fun dependency_closure store goal_terms =
   let
-    val all_terms = List.concat (map goal_terms goals)
+    val all_terms = List.concat goal_terms
     (* Follow raw residues so the closure includes intermediate bindings. *)
     fun follow_terms [] seen types = (seen, types)
       | follow_terms (meta :: rest) seen types =
@@ -178,17 +175,18 @@ fun goal_completed active child =
     completed (clasetGoal.goal_paths child)
   end
 
-(* The goals of the source of which the child has something left. *)
-fun goals_left source child =
+(* The terms of the goals of the source of which the child has something
+   left. *)
+fun terms_left source child =
   let
-    fun left ((goal, path) :: goals) (candidate :: candidates) =
+    fun left ((terms, path) :: goals) (candidate :: candidates) =
           (case compare_active_path path candidate of
                LESS => left goals (candidate :: candidates)
-             | EQUAL => goal :: left goals (candidate :: candidates)
-             | GREATER => left ((goal, path) :: goals) candidates)
+             | EQUAL => terms :: left goals (candidate :: candidates)
+             | GREATER => left ((terms, path) :: goals) candidates)
       | left _ _ = []
   in
-    left (ListPair.zipEq (clasetGoal.goals source,
+    left (ListPair.zipEq (clasetGoal.goal_terms source,
                           clasetGoal.goal_paths source))
       (clasetGoal.goal_paths child)
   end
@@ -216,7 +214,7 @@ fun bears_on_open source child =
     val old = clasetGoal.store source and new = clasetGoal.store child
     val stood_on =
       Portable.HOLSusp.delay
-        (fn () => dependency_closure old (goals_left source child))
+        (fn () => dependency_closure old (terms_left source child))
   in
     binds_since stood_on source child orelse
     clasetMeta.denies_since (within stood_on fst) old new
@@ -237,7 +235,8 @@ fun settle_choices child frames =
     val shown =
       Portable.HOLSusp.delay
         (fn () =>
-          dependency_closure (clasetGoal.store child) (clasetGoal.goals child))
+          dependency_closure (clasetGoal.store child)
+            (clasetGoal.goal_terms child))
     fun settle discarded last ((frame : frame) :: rest) =
           (case #source frame of
                NONE => (discarded, List.rev last, frame :: rest)

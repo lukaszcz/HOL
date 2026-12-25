@@ -120,20 +120,24 @@ datatype direct =
      children : clasetGoal.cgoal list option,
      action : clasetReplay.replay_action,
      closed : direct option list,
+     (* The children's atoms as they stood, from the goal's
+        ([clasetGoal.update_written]). *)
+     written : term list -> term list,
      store : clasetMeta.store}
 
 fun upd_direct z =
   let
-    fun from kind created result children action closed store =
+    fun from kind created result children action closed written store =
       {kind = kind, created = created, result = result,
        children = children, action = action, closed = closed,
-       store = store}
-    fun from' store closed action children result created kind =
-      from kind created result children action closed store
-    fun to f {kind, created, result, children, action, closed, store} =
-      f kind created result children action closed store
+       written = written, store = store}
+    fun from' store written closed action children result created kind =
+      from kind created result children action closed written store
+    fun to f {kind, created, result, children, action, closed, written,
+              store} =
+      f kind created result children action closed written store
   in
-    FunctionalRecordUpdate.makeUpdate7 (from, from', to)
+    FunctionalRecordUpdate.makeUpdate8 (from, from', to)
   end z
 
 fun direct_with_action action (Direct fields) =
@@ -146,38 +150,20 @@ fun direct_created (Direct {created, ...}) = created
 fun direct_children (Direct {children, ...}) = children
 fun direct_action (Direct {action, ...}) = action
 fun direct_closed (Direct {closed, ...}) = closed
-
-(* A step's children are stated by the tactic that returned them, and the
-   engine renders every goal reduced, so a child carrying a redex is proved
-   in the reduced spelling and not in the one the tactic's validation was
-   built on.  This is the boundary back: each child theorem is restated in
-   the tactic's own spelling, mirroring [align_conclusion], which carries a
-   step's result forward to the goal the caller posed. *)
-fun aligned_result (goals, validation) =
-  let
-    fun aligned theorems =
-      if length theorems <> length goals then validation theorems
-      else
-        validation
-          (ListPair.map
-            (fn (goal, theorem) => clasetNorm.align_goal goal theorem)
-            (goals, theorems))
-  in
-    (goals, aligned)
-  end
+fun direct_written (Direct {written, ...}) = written
 
 fun tactic_direct_in ctxt kind node pos tactic =
   let
     val rendered = clasetGoal.render node pos
     val result as (goals, _) =
-      aligned_result (tactic rendered ctxt)
+      clasetNorm.aligned_result (tactic rendered ctxt)
   in
     SOME
       (Direct
         {kind = kind, created = no_created, result = result, children = NONE,
          action = clasetReplay.fixed_action_on rendered result,
          closed = map (fn _ => NONE) goals,
-         store = clasetGoal.store node})
+         written = I, store = clasetGoal.store node})
   end
   handle HOL_ERR _ => NONE
 
@@ -214,7 +200,7 @@ fun assumption_results store normalized_w asl fallback =
            result = ([], validation),
            children = SOME [],
            action = clasetReplay.assumption_action asm_pos,
-           closed = [], store = store}
+           closed = [], written = I, store = store}
       end
     fun alternatives _ [] = seq.empty
       | alternatives pos (asm :: rest) =
@@ -282,7 +268,7 @@ fun contradiction_results
                    action =
                      clasetReplay.contradiction_action
                        (neg_pos, pos_pos),
-                   closed = [], store = store}
+                   closed = [], written = I, store = store}
               end
           in
             seq.map make (seq.fromList (lookup positive))
@@ -349,7 +335,7 @@ fun mp_results
                              clasetReplay.mp_action
                                {implication = imp_pos,
                                 antecedent = ante_pos},
-                           closed = [NONE], store = store}
+                           closed = [NONE], written = I, store = store}
                       end
                   in
                     seq.map make (seq.fromList matches)
@@ -715,25 +701,38 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
     val (asl, w) = clasetGoal.render node pos
     val fresh = freshen_prepared node pos (Portable.HOLSusp.force prepared)
     val config = {mode = mode, rule_metas = #metas fresh, imitate = imitate}
-    val store1 =
-      case clasetUnify.unify (#store fresh) config
-        (#conclusion fresh, w)
-      of
-          NONE => raise Match
-        | SOME store => store
-    val (consumed, supplied, remaining, store2) =
+    val written = clasetGoal.written_spellings node pos
+    (* The formula as it is, or else as it stood before a pair in it was
+       reduced, and whether it is the latter. *)
+    fun meet store pattern (formula, stood) =
+      case clasetUnify.unify store config (pattern, formula) of
+          SOME met => (met, false)
+        | NONE =>
+            let
+              fun first [] = raise Match
+                | first (form :: forms) =
+                    case clasetUnify.unify store config (pattern, form) of
+                        SOME met => (met, true)
+                      | NONE => first forms
+            in
+              case written of
+                  NONE => raise Match
+                | SOME forms => first (stood forms)
+            end
+    val (store1, conclusion_stood) =
+      meet (#store fresh) (#conclusion fresh) (w, #conclusion)
+    val (consumed, supplied, remaining, (store2, stood)) =
       if is_elim then
         let
           val (assumption_pos, major) = valOf assumption
           val rule_major = hd (#premises fresh)
-          val store =
-            case clasetUnify.unify store1 config (rule_major, major) of
-                NONE => raise Match
-              | SOME result => result
+          fun stood ({assumptions, ...} : clasetGoal.spellings) =
+            List.nth (assumptions, assumption_pos - 1)
         in
-          (SOME assumption_pos, [major], tl (#premises fresh), store)
+          (SOME assumption_pos, [major], tl (#premises fresh),
+           meet store1 rule_major (major, stood))
         end
-      else (NONE, [], #premises fresh, store1)
+      else (NONE, [], #premises fresh, (store1, conclusion_stood))
     val residual_terms = remaining @ #hyps fresh
     val _ =
       if admit {store = store2, created = #terms (#metas fresh),
@@ -807,7 +806,13 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
         created = created,
         result = (child_goals, validation), children = SOME children,
         action = action,
-        closed = map (fn _ => NONE) children, store = child_store},
+        closed = map (fn _ => NONE) children,
+        written =
+          clasetGoal.without_written node pos {met_as_written = stood}
+            (case assumption of
+                 SOME (_, major) => major
+               | NONE => w),
+        store = child_store},
      (* The major premise is consumed, and so is not a child. *)
      if is_elim then map (fn position => position - 1) postponed
      else postponed)
@@ -855,7 +860,7 @@ fun unifying_assumption_candidate
                    result = ([], validation),
                    children = SOME [],
                    action = clasetReplay.assumption_action asm_pos,
-                   closed = [], store = store})
+                   closed = [], written = I, store = store})
             end
 
 (* [clasetRules.bound_first_order] moves an equation premise that
@@ -989,7 +994,7 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
             result = ([child_goal], validation),
             children = SOME [child],
             action = clasetReplay.forward_rule_action replay_instance,
-            closed = [NONE], store = final_store})
+            closed = [NONE], written = I, store = final_store})
       end
     (* The stack is the multi-premise cursor.  Charge before removing a
        candidate from its frame, so a cutoff resumes at that comparison.
@@ -1276,12 +1281,18 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
               Portable.HOLSusp.delay
                 (fn () =>
                   major_premise_heads (Portable.HOLSusp.force prepared))
-            fun meets major =
+            fun meets major_pos major =
               case Portable.HOLSusp.force rule_heads of
                   NONE => true
                 | SOME heads =>
                     let
-                      val readings = clasetUnify.head_readings major
+                      val forms =
+                        case clasetGoal.written_spellings node pos of
+                            NONE => [major]
+                          | SOME {assumptions, ...} =>
+                              major :: List.nth (assumptions, major_pos - 1)
+                      val readings =
+                        List.concat (map clasetUnify.head_readings forms)
                       fun apart head =
                         List.all
                           (fn reading =>
@@ -1296,7 +1307,8 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
                 (seq.map postponed_first
                    (map_numbered_results
                       (fn major as (major_pos, major_term) =>
-                         if major_admitted major_pos andalso meets major_term
+                         if major_admitted major_pos andalso
+                            meets major_pos major_term
                          then attempt (SOME major)
                          else NONE)
                       asl))
@@ -1590,7 +1602,7 @@ fun builtin_steps_in {split_conv} ctxt (node, pos) =
   let
     val rendered as (_, w) = clasetGoal.render node pos
 
-    fun make initial_store kind action tactic =
+    fun make_written written initial_store kind action tactic =
       case total (fn () => tactic rendered ctxt) () of
           NONE => seq.empty
         | SOME (result as (goals, _)) =>
@@ -1612,11 +1624,13 @@ fun builtin_steps_in {split_conv} ctxt (node, pos) =
                    children = SOME children,
                    action = action,
                    closed = map (fn _ => NONE) children,
-                   store = store})
+                   written = written, store = store})
             end
+    val make = make_written I
   in
     if split_conv andalso clasetGoal.has_split_redex node pos then
-      make (clasetGoal.store node) SplitConv clasetReplay.split_conv_action
+      make_written (fn kept => clasetGoal.atoms_as_written node pos @ kept)
+        (clasetGoal.store node) SplitConv clasetReplay.split_conv_action
         clasetReplay.SPLIT_CONV_TAC
     else if is_imp_only w then
       make (clasetGoal.store node) Disch clasetReplay.disch_action
@@ -1694,10 +1708,9 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
   let
     val rendered = clasetGoal.render node pos
     val initial_params = #params (clasetGoal.goal_at node pos)
-    fun other_terms (index, {asl, w, ...} : clasetGoal.cgoal) =
-      if index = pos then [] else w :: asl
+    fun other_terms (index, terms) = if index = pos then [] else terms
     fun elsewhere () =
-      List.concat (map other_terms (numbered (clasetGoal.goals node)))
+      List.concat (map other_terms (numbered (clasetGoal.goal_terms node)))
   in
     case total
            (clasetReplay.COMPUTE_CLASET_HYP_SUBST_TAC_IN ctxt
@@ -1705,7 +1718,7 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
            rendered of
         NONE => seq.empty
       | SOME ({eliminations, unknowns_reach}, computed) =>
-          (case aligned_result computed of
+          (case clasetNorm.aligned_result computed of
                result as ([(child_asl, child_w)], _) =>
                  let
                    val child =
@@ -1721,7 +1734,8 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
                           else
                             clasetReplay.claset_hyp_subst_action_at
                               eliminations,
-                        closed = [NONE], store = clasetGoal.store node})
+                        closed = [NONE], written = I,
+                        store = clasetGoal.store node})
                  end
              | _ => seq.empty)
   end
@@ -1774,7 +1788,7 @@ fun blast_hyp_subst_in ctxt
         NONE => NONE
       | SOME ({changed, side}, unaligned) =>
           let
-            val result as (goals, _) = aligned_result unaligned
+            val result as (goals, _) = clasetNorm.aligned_result unaligned
             fun child (child_asl, child_w) =
               {params = params, asl = child_asl, w = child_w}
           in
@@ -1786,7 +1800,8 @@ fun blast_hyp_subst_in ctxt
                    clasetReplay.blast_hyp_subst_action_at
                      {position = position, changed = changed,
                       side = side},
-                 closed = map (fn _ => NONE) goals, store = store})
+                 closed = map (fn _ => NONE) goals, written = I,
+                 store = store})
           end
 
 fun blast_hyp_subst_results_in ctxt (node, pos) =
@@ -1841,7 +1856,7 @@ fun gen_results_in ctxt (input as (node, pos)) =
                        children = SOME children,
                        action = action,
                        closed = map (fn _ => NONE) children,
-                       store = store})
+                       written = I, store = store})
                 end
         end
     | NONE => seq.empty
@@ -2012,7 +2027,7 @@ fun contradiction_direct {w, major, positive, candidate, created}
        children = SOME [],
        action =
          clasetReplay.contradiction_action (negative_pos, positive_pos),
-       closed = [], store = store}
+       closed = [], written = I, store = store}
   end
 
 (* Allocate the shared formula/result metavariables and settle the negative
@@ -2350,8 +2365,11 @@ fun direct_step results (node, pos) =
             {pos = pos, children = children,
              store = direct_store direct}
         val record = make_record pos validation direct
+        val written =
+          clasetGoal.update_written (direct_written direct)
+            {pos = pos, count = length children} next
       in
-        (record, clasetGoal.record_step record next)
+        (record, clasetGoal.record_step record written)
       end)
     (results (node, pos))
 
@@ -2392,9 +2410,14 @@ fun wrapper_direct rendered (result as (goals, _)) store =
   Direct
     {kind = Wrapper, created = no_created, result = result, children = NONE,
      action = clasetReplay.fixed_action_on rendered result,
-     closed = map (fn _ => NONE) goals, store = store}
+     closed = map (fn _ => NONE) goals, written = I, store = store}
 
-fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
+(* [written_too]: a wrapper that rewrites by an equation about
+   [UNCURRY f z] finds nothing to rewrite at a goal whose pairs are reduced.
+   So where the goal keeps atoms as they stood, the wrappers run on it as it
+   stood too, after all else, for what they do not give at the goal itself. *)
+fun wrapped_step_in {written_too} ctxt apply_wrappers cascade cs
+      (node, pos) =
   seq.delay
     (fn () =>
       let
@@ -2423,14 +2446,50 @@ fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
               seq.map direct_result (cascade cs (temporary, 1))
             end
 
+        fun as_written given =
+          let
+            val written = clasetGoal.goal_as_written node pos
+            fun other goal goal_ctxt =
+              if boolSyntax.goal_eq goal written then seq.empty
+              else base goal goal_ctxt
+            fun known goals =
+              List.exists (fn found => boolSyntax.goals_eq goals found)
+                ([rendered] :: given)
+          in
+            if boolSyntax.goal_eq written rendered then seq.empty
+            else
+              seq.map
+                (fn (goals, validation) =>
+                   (goals, clasetNorm.align_goal rendered o validation))
+                (seq.filter (not o known o #1)
+                   (apply_wrappers cs other written ctxt))
+          end
+
+        (* The results, then those [more] gives, told the goals of these. *)
+        fun followed_by more given results =
+          seq.delay
+            (fn () =>
+              case seq.cases results of
+                  NONE => more given
+                | SOME (result as (goals, _), rest) =>
+                    seq.cons result (followed_by more (goals :: given) rest))
+
         val wrapped =
-          apply_wrappers cs base rendered ctxt
+          let val results = apply_wrappers cs base rendered ctxt
+          in
+            if written_too andalso
+               not (null (clasetGoal.written_at node pos))
+            then followed_by as_written [] results
+            else results
+          end
 
         fun replaced direct children =
           let val store = direct_store direct
           in
-            clasetGoal.replace_goal (clasetGoal.set_store store node)
-              {pos = pos, children = children, store = store}
+            clasetGoal.update_written (direct_written direct)
+              {pos = pos, count = length children}
+              (clasetGoal.replace_goal (clasetGoal.set_store store node)
+                 {pos = pos, children = children, store = store})
           end
 
         (* The node with the result in place, and the step that gives it.
@@ -2451,7 +2510,8 @@ fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
                   (fn (next, result) =>
                      (next,
                       wrapper_direct rendered result (clasetGoal.store node)))
-                  (clasetGoal.unrender ctxt node pos (aligned_result result))
+                  (clasetGoal.unrender ctxt node pos
+                     (clasetNorm.aligned_result result))
 
         fun lift sequence =
           seq.delay
@@ -2479,7 +2539,8 @@ fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
       end)
 
 fun wrapped_step apply_wrappers cascade cs input =
-  wrapped_step_in (Context.snapshot ()) apply_wrappers cascade cs input
+  wrapped_step_in {written_too = false} (Context.snapshot ()) apply_wrappers
+    cascade cs input
 
 (* The safe steps are tried at every goal of each state.  What the cascade
    finds at a goal is settled by how the goal reads, so where it has no step
@@ -2501,11 +2562,11 @@ fun safe_cascade_once_in ctxt cs (input as (node, pos)) =
           | NONE => (clasetGoal.set_safe_done cs node pos; seq.empty))
 
 fun safe_step_in ctxt cs =
-  wrapped_step_in ctxt clasetLib.app_safe_wrappers
+  wrapped_step_in {written_too = false} ctxt clasetLib.app_safe_wrappers
     (safe_cascade_once_in ctxt) cs
 
 fun clarify_step_in ctxt cs =
-  wrapped_step_in ctxt clasetLib.app_safe_wrappers
+  wrapped_step_in {written_too = false} ctxt clasetLib.app_safe_wrappers
     (clarify_cascade_in ctxt) cs
 
 (* Unsafe steps carry no wrappers: the claset's safe wrappers apply only
@@ -2516,7 +2577,8 @@ fun inst0_step_with derive cs =
   wrapped_step no_wrappers (inst0_cascade derive) cs
 
 fun inst_step_in ctxt cs =
-  wrapped_step_in ctxt no_wrappers (inst_cascade listUtil.no_checkpoint) cs
+  wrapped_step_in {written_too = false} ctxt no_wrappers
+    (inst_cascade listUtil.no_checkpoint) cs
 
 fun first_result sequence =
   case seq.cases sequence of
@@ -2860,57 +2922,12 @@ fun unsafe_rung derive order cs (input as (node, _)) =
       | CutUnlessBound pass_over => cut_unless_bound (SOME pass_over)
   end
 
-(* An unknown pair that the goal takes apart, as [k = FST ?p] does, is
-   written [(?a, ?b)], which the safe steps then reduce.  Every pair is one,
-   but it may be spelt otherwise, and another goal may ask for that
-   spelling; so this comes after the other steps. *)
-fun split_unknown_results derive (node, pos) =
-  seq.delay
-    (fn () =>
-      let
-        val rendered = clasetGoal.render node pos
-        val goal as {params, ...} = clasetGoal.goal_at node pos
-        val store = clasetGoal.store node
-        fun split unknown =
-          let
-            val _ = derive ()
-            val (first_type, second_type) =
-              pairSyntax.dest_prod (type_of unknown)
-            val (first, store) =
-              clasetMeta.new_meta {allow = params, ty = first_type} store
-            val (second, store) =
-              clasetMeta.new_meta {allow = params, ty = second_type} store
-            fun result store =
-              let
-                val norm = clasetMeta.norm store
-                val (asl, w) = rendered
-              in
-                Direct
-                  {kind = SplitUnknown,
-                   created = {terms = [first, second], types = []},
-                   result = ([(map norm asl, norm w)], Lib.singleton_of_list),
-                   children = SOME [goal],
-                   action = clasetReplay.split_unknown_action,
-                   closed = [NONE], store = store}
-              end
-          in
-            Option.map result
-              (clasetMeta.bind
-                 (unknown, pairSyntax.mk_pair (first, second)) store)
-          end
-      in
-        seq.mapPartial split
-          (seq.fromList (clasetReplay.read_unknown_pairs rendered))
-      end)
-
 (* The step at one goal of a node no safe step applies to. *)
 fun saturated_step_in derive ctxt order =
-  wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
+  wrapped_step_in {written_too = true} ctxt clasetLib.app_unsafe_wrappers
     (fn cs => fn input =>
        lazy_append (unsafe_rung derive order cs input)
-         (fn () =>
-            lazy_append (closing_results cs input)
-              (fn () => split_unknown_results derive input)))
+         (fn () => closing_results cs input))
 
 type charges = {derive : unit -> unit, taken : node * int -> unit}
 
@@ -3119,7 +3136,8 @@ fun fast_step_in charges ctxt cs (input as (node, pos)) =
                   (fn () => may_step_in ctxt cs (node, index + 1)))
          fun kept steps =
            seq.filter (keeps_others unchanged)
-             (wrapped_step_in ctxt no_wrappers (fn _ => fn _ => steps) cs
+             (wrapped_step_in {written_too = false} ctxt no_wrappers
+                (fn _ => fn _ => steps) cs
                 input)
        in
          {valued = kept valued, open_steps = kept open_steps}
@@ -3185,10 +3203,9 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
           if m <= 0 then seq.empty
           else
             seq.bind
-              (wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
-                (fn cs => fn input =>
-                   lazy_append (guess_free_first (depth_cascade part) cs input)
-                     (fn () => split_unknown_results derive input)) cs
+              (wrapped_step_in {written_too = true} ctxt
+                clasetLib.app_unsafe_wrappers
+                (guess_free_first (depth_cascade part)) cs
                 (current, target))
               (fn result as (_, next) =>
                 solve_many (m - 1) target

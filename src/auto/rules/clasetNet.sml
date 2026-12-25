@@ -319,11 +319,100 @@ fun follow_plain walk shape rest (NODE (_, edges)) suffix =
       | _ => exact (labelled shape rest)
   end
 
+fun reads_pairs operator =
+  same_const operator pairSyntax.fst_tm orelse
+  same_const operator pairSyntax.snd_tm orelse
+  same_const operator pairSyntax.uncurry_tm
+
+(* A term that reads a pair, [FST s], [SND s] or [UNCURRY f s], and may be
+   applied to more: the pair, and the term with another in its place, read
+   where that one is written out. *)
+fun pair_reader tm =
+  let
+    fun reader (head, args) =
+      let
+        fun reading pair component more =
+          SOME
+            {pair = pair,
+             at = fn pair' =>
+               case total pairSyntax.dest_pair pair' of
+                   SOME components => list_mk_comb (component components, more)
+                 | NONE =>
+                     list_mk_comb
+                       (head,
+                        map (fn arg =>
+                               if Portable.pointer_eq (arg, pair) then pair'
+                               else arg) args)}
+      in
+        if same_const head pairSyntax.fst_tm then
+          (case args of
+               pair :: more => reading pair #1 more
+             | [] => NONE)
+        else if same_const head pairSyntax.snd_tm then
+          (case args of
+               pair :: more => reading pair #2 more
+             | [] => NONE)
+        else if same_const head pairSyntax.uncurry_tm then
+          (case args of
+               function :: pair :: more =>
+                 reading pair
+                   (fn (first, second) =>
+                      list_mk_comb (function, [first, second])) more
+             | _ => NONE)
+        else NONE
+      end
+    (* Most terms have another head, and are told by it alone. *)
+    fun reads head =
+      if is_comb head then reads (rator head) else reads_pairs head
+  in
+    if is_comb tm andalso reads tm then reader (strip_comb tm) else NONE
+  end
+
+fun read_pair tm =
+  if is_comb tm then
+    let val (operator, operand) = dest_comb tm
+    in
+      if same_const operator pairSyntax.fst_tm orelse
+         same_const operator pairSyntax.snd_tm orelse
+         (is_comb operator andalso
+          same_const (rator operator) pairSyntax.uncurry_tm)
+      then SOME operand
+      else NONE
+    end
+  else NONE
+
+fun pair_unknown tm =
+  case pair_reader tm of
+      SOME {pair, ...} => pair_unknown pair
+    | NONE => tm
+
+fun reads_any_formula schematic tm =
+  let
+    fun reads tm =
+      case strip_comb tm of
+          (operator, first :: _) => reads_pairs operator andalso unknown first
+        | _ => false
+    and unknown tm = if is_var tm then schematic tm else reads tm
+  in
+    #2 (strip_fun (type_of tm)) = Type.bool andalso reads tm
+  end
+
 (* A term with its enclosing binders, as the walk reaches it, read
    eta-contracted.  The matcher's query is rigid, so its free variables are
    labelled. *)
 fun termView checkpoint schematic opaque (tm0, bvars) =
-  let val tm = eta_contract tm0
+  let
+    val tm = eta_contract tm0
+    fun written_out_pair tm =
+      case read_pair tm of
+          SOME pair =>
+            let val unknown = pair_unknown pair
+            in
+              is_var unknown andalso
+              not (is_bound checkpoint bvars unknown) andalso
+              schematic unknown
+            end
+        | NONE => false
   in
     if is_var tm then
       if is_bound checkpoint bvars tm then BoundVar
@@ -335,9 +424,11 @@ fun termView checkpoint schematic opaque (tm0, bvars) =
       in Abstraction (body, bvar :: bvars)
       end
     else if is_comb tm then
-      let val (rator, rand) = dest_comb tm
-      in Application ((rator, bvars), (rand, bvars))
-      end
+      if written_out_pair tm then Schematic
+      else
+        let val (rator, rand) = dest_comb tm
+        in Application ((rator, bvars), (rand, bvars))
+        end
     else
       let val {Name, Thy, ...} = dest_thy_const tm
       in Constant {Name = Name, Thy = Thy}

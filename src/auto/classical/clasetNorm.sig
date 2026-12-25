@@ -47,6 +47,14 @@ sig
   (* The theorem restated as a target its conclusion is alpha-equivalent
      to. *)
   val restate_as : term -> thm -> thm
+  (* [UNCURRY f (a, b)], [FST (a, b)] and [SND (a, b)] reduced to [f a b],
+     [a] and [b], at every position. *)
+  val paired_conv : conv
+  (* [paired_conv], then [reduce_conv]. *)
+  val paired_reduce_conv : conv
+  (* The rule with its conclusion, behind the given number of premises, so
+     reduced. *)
+  val paired_conclusion_rule : int -> thm -> thm
   (* Carry a proof of a target's normal form back to the target. *)
   val align_conclusion : term -> thm -> thm
   (* The same for a whole goal: the engine renders a goal reduced, so a
@@ -55,6 +63,9 @@ sig
      states in neither spelling of the goal's own assumptions is
      discharged from the assumption it normalises to. *)
   val align_goal : goal -> thm -> thm
+  (* A tactic's result whose validation takes the theorems of the goals so
+     restated. *)
+  val aligned_result : goal list * validation -> goal list * validation
   val normalize_thm : thm -> thm
   val normalize_rule_thm : thm -> thm
   val normalize_assumption_thm : thm -> term * thm

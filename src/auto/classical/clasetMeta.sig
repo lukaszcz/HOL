@@ -50,6 +50,8 @@ sig
   (* Whether every eigenvariable of the term is one the metavariable may
      be bound to a term holding. *)
   val admits : store -> meta -> term -> bool
+  (* The eigenvariables the metavariable was created allowed to hold. *)
+  val allowed : store -> meta -> term list
   (* Whether the unbound metavariable may still be bound to the
      eigenvariable: it admits it, and so does every bound metavariable
      whose value holds the unbound one. *)

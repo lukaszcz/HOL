@@ -165,6 +165,28 @@ sig
   (* Whether the goal at a position holds an unknown, of a term or of a
      type. *)
   val has_unknowns : node -> int -> bool
+  (* The parameters, conclusion and assumptions of each goal, with the
+     atoms kept for it: all that may hold an unknown it stands on. *)
+  val goal_terms : node -> term list list
+  (* The atoms of the goal at a position that the safe split step is about
+     to reduce, as they stand. *)
+  val atoms_as_written : node -> int -> term list
+  (* Each formula of the goal at a position as it stood before a split
+     step reduced it, a formula never reduced having none; NONE when no
+     formula of the goal was.  [lookup_spellings] asks for these too. *)
+  val written_spellings : node -> int -> spellings option
+  (* The goal at a position with those formulas as they stood, for a
+     search that starts from it. *)
+  val goal_as_written : node -> int -> goal
+  (* The kept atoms of the goal at a position. *)
+  val written_at : node -> int -> term list
+  (* Drops the written form of a formula a step takes away. *)
+  val without_written :
+    node -> int -> {met_as_written : bool} -> term -> term list -> term list
+  (* Changes the kept atoms of the [count] goals from [pos] on, the
+     children of one goal. *)
+  val update_written :
+    (term list -> term list) -> {pos : int, count : int} -> node -> node
   (* Whether the goal at a position holds a tupled abstraction applied to
      a pair ([clasetReplay.has_split_redex]). *)
   val has_split_redex : node -> int -> bool

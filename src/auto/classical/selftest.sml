@@ -2032,6 +2032,100 @@ val _ =
          not (clasetGoal.is_safe_done other_cs node 1)
        end)
 
+val (kept_apart_steps, kept_open_steps, kept_forms) =
+  let
+    val [left, right, first, second] =
+      map (fn name => Term.mk_var (name, bool_ty))
+        ["kept_a", "kept_b", "kept_x", "kept_y"]
+    val relation = Term.mk_var ("kept_r", bool_ty --> bool_ty --> bool_ty)
+    val predicate = Term.mk_var ("kept_p", bool_ty --> bool_ty)
+    val uncurried =
+      Term.inst [alpha |-> bool_ty, beta |-> bool_ty, gamma |-> bool_ty]
+        pairSyntax.uncurry_tm
+    fun uncurry f pair = list_mk_comb (uncurried, [f, pair])
+    fun middle atom = boolSyntax.mk_disj (atom, boolSyntax.mk_neg atom)
+    fun claset pair =
+      add_sintros
+        [("middle",
+          Drule.GEN_ALL
+            (Thm.SPEC (uncurry relation pair) boolTheory.EXCLUDED_MIDDLE))]
+        clasetLib.empty_cs
+    fun stated store atom =
+      create_node
+        {goals = [{params = [], asl = [], w = middle atom}], store = store,
+         level = 0}
+    fun keeping atom =
+      clasetGoal.update_written (fn _ => [atom]) {pos = 1, count = 1}
+    fun steps cs node = not (seq.null (safe_step cs (node, 1)))
+    fun apart () =
+      let
+        val cs =
+          claset
+            (Term.mk_var ("kept_z", pairSyntax.mk_prod (bool_ty, bool_ty)))
+        val node =
+          stated clasetMeta.empty (list_mk_comb (relation, [left, right]))
+        val without = steps cs node
+      in
+        (without,
+         steps cs
+           (keeping (uncurry relation (pairSyntax.mk_pair (left, right)))
+              node))
+      end
+    fun open_node () =
+      let
+        val (meta, store) =
+          clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
+        val plain = stated store (mk_comb (predicate, left))
+        val kept =
+          uncurry (list_mk_abs ([first, second], mk_comb (predicate, first)))
+            (pairSyntax.mk_pair (left, meta))
+      in
+        {meta = meta, plain = plain, node = keeping kept plain}
+      end
+    fun valued {meta, plain, node} value =
+      clasetGoal.set_store
+        (the_store (clasetMeta.bind (meta, value) (clasetGoal.store node)))
+        node
+    fun unknown () =
+      let
+        val cs = claset (pairSyntax.mk_pair (second, boolSyntax.T))
+        val opened as {node, ...} = open_node ()
+        val before_value = steps cs node
+      in
+        (before_value,
+         map
+           (fn value => steps cs (valued opened value))
+           [boolSyntax.F, boolSyntax.T])
+      end
+    fun forms () =
+      let
+        val opened as {plain, node, ...} = open_node ()
+        val form = clasetGoal.form
+        fun same other =
+          clasetGoal.compare_form (form node, form other) = EQUAL
+      in
+        map same
+          [#node (open_node ()), plain, valued opened boolSyntax.F]
+      end
+  in
+    (apart, unknown, forms)
+  end
+
+val _ =
+  test
+    ("a goal with no safe step is tried again with an atom as it stood",
+     fn () => kept_apart_steps () = (false, true))
+
+val _ =
+  test
+    ("an unknown only the atom as it stood holds gives a goal a safe step",
+     fn () => kept_open_steps () = (false, [false, true]))
+
+val _ =
+  test
+    ("nodes that differ in the atoms as they stood have different forms",
+     fn () => kept_forms () = [true, false, false])
+
 val _ =
   test
     ("a goal one binding makes ground is tried again under another",
@@ -8972,3 +9066,151 @@ val _ =
               [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
                classicalLib.DEEPEN_TAC]))
     guessed_goals
+
+(* The safe step that reduces a pair, [UNCURRY f (a, b)] to [f a b], may
+   leave a redex of another kind, and its validation takes the theorems of
+   the goals it returns as they stand. *)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      test
+        (name ^ " is valid where reducing a pair leaves a redex",
+         fn () =>
+           List.all (isSome o total (test_valid (tactic [])))
+             [([``!x y. (R : 'a -> 'b -> bool) x y``], ``!z. UNCURRY R z``),
+              ([], ``UNCURRY (\x y w. (R : 'b -> 'a -> 'a # 'b -> bool) y x w)
+                       (a, b) (a, b)``),
+              ([``UNCURRY (\x y w. (R : 'b -> 'a -> 'a # 'b -> bool) y x w)
+                    (a, b) (a, b)``], ``Q : bool``)]))
+    [("SAFE_TAC", classicalLib.SAFE_TAC),
+     ("CLARIFY_TAC", classicalLib.CLARIFY_TAC)]
+
+(* A rule stated about [UNCURRY f z] is meant for the goal the user wrote,
+   [UNCURRY f (a, b)], though the search reduces that to [f a b] before it
+   tries a rule. *)
+val unc_A_def = new_definition ("unc_A_def", ``unc_A (x : 'a) = (x = x)``)
+val unc_P_def = new_definition ("unc_P_def", ``unc_P (x : 'a) = (x = x)``)
+val unc_R_def =
+  new_definition ("unc_R_def", ``unc_R (x : 'a) (y : 'b) = (x = x)``)
+fun unc_rule tm =
+  Tactical.prove
+    (tm,
+     Rewrite.REWRITE_TAC
+       [unc_A_def, unc_P_def, unc_R_def, pairTheory.UNCURRY])
+val unc_intro =
+  unc_rule ``!z. unc_P z ==>
+                 unc_A (UNCURRY (f : 'a -> 'b -> 'c) z)``
+val unc_dest =
+  unc_rule ``!z. unc_A (UNCURRY (f : 'a -> 'b -> 'c) z) ==> unc_P z``
+val unc_head =
+  unc_rule ``!z. unc_P z ==> UNCURRY (unc_R : 'a -> 'b -> bool) z``
+val unc_exists =
+  unc_rule ``!z. unc_P z ==>
+                 ?w : 'd. unc_R w (UNCURRY (f : 'a -> 'b -> 'c) z)``
+val unc_goals =
+  let
+    val pair = ``unc_P (a : 'a, b : 'b)``
+    val atom = ``unc_A (UNCURRY (f : 'a -> 'b -> 'c) (a, b))``
+  in
+    [("an introduction", [clasetLib.Intro unc_intro], ([pair], atom)),
+     ("a safe introduction", [clasetLib.SIntro unc_intro], ([pair], atom)),
+     ("a destruction", [clasetLib.Dest unc_dest], ([atom], pair)),
+     ("a safe destruction", [clasetLib.SDest unc_dest], ([atom], pair)),
+     ("an introduction, at a pair variable", [clasetLib.Intro unc_intro],
+      ([``unc_P (q : 'a # 'b)``],
+       ``unc_A (UNCURRY (f : 'a -> 'b -> 'c) q)``)),
+     ("an introduction of a relation", [clasetLib.Intro unc_head],
+      ([pair], ``UNCURRY (unc_R : 'a -> 'b -> bool) (a, b)``)),
+     ("an introduction, below a quantifier", [clasetLib.Intro unc_exists],
+      ([pair],
+       ``?w : 'd. unc_R w (UNCURRY (f : 'a -> 'b -> 'c) (a, b))``))]
+  end
+val _ =
+  List.app
+    (fn (kind, rules, goal) =>
+      test
+        ("FAST_TAC meets a reduced pair as it was written: " ^ kind,
+         fn () => closes_in_time (classicalLib.FAST_TAC rules) goal))
+    unc_goals
+
+(* A rule whose premise gives the reduced atom back does not meet the
+   written one again. *)
+val _ =
+  test
+    ("FAST_TAC ends where a safe rule gives a reduced pair back",
+     fn () =>
+       let
+         val rule =
+           unc_rule
+             ``!z. unc_A ((f : 'a -> 'b -> 'c) (FST z) (SND z)) ==>
+                   unc_A (UNCURRY f z)``
+       in
+         autoTestTimeout.apply
+           (Time.fromSeconds (Int.toLarge closing_budget_seconds))
+           (not o can (test_valid
+                         (classicalLib.FAST_TAC [clasetLib.SIntro rule])))
+           ([], ``unc_A (UNCURRY (f : 'a -> 'b -> 'c) (a, b))``)
+         handle autoTestTimeout.TIMEOUT _ => false
+       end)
+
+(* [UNCURRY ?f ?z] in the goal, with both unknowns the goal's own, meets
+   the atom [R a b] as [?P] does, whichever later premise settles them. *)
+val unc_Q_def = new_definition ("unc_Q_def", ``unc_Q (x : 'a) = (x = x)``)
+val unc_C_def = new_definition ("unc_C_def", ``unc_C (x : 'a) = (x = x)``)
+val _ =
+  let
+    fun rule tm =
+      Tactical.prove (tm, Rewrite.REWRITE_TAC [unc_C_def])
+    val relation_after =
+      rule ``!(f : 'a -> 'b -> bool) z.
+               UNCURRY f z ==> unc_Q f ==> unc_C (c : 'c)``
+    val pair_after =
+      rule ``!(f : 'a -> 'b -> bool) z.
+               UNCURRY f z ==> unc_P z ==> unc_Q f ==> unc_C (c : 'c)``
+    val known = ``unc_Q (R : 'a -> 'b -> bool)``
+    val atom = ``(R : 'a -> 'b -> bool) a b``
+    val pair = ``unc_P (a : 'a, b : 'b)``
+    val target = ``unc_C (c : 'c)``
+  in
+    List.app
+      (fn (kind, rules, goal) =>
+        test
+          ("FAST_TAC meets an atom with an unknown relation of an unknown \
+           \pair: " ^ kind,
+           fn () => closes_in_time (classicalLib.FAST_TAC rules) goal))
+      [("the relation is settled after", [clasetLib.Intro relation_after],
+        ([known, atom], target)),
+       ("the pair is settled after", [clasetLib.Intro pair_after],
+        ([pair, known, atom], target)),
+       ("both are bound in the goal", [],
+        ([known, atom],
+         ``?(f : 'a -> 'b -> bool) z. UNCURRY f z /\ unc_Q f``))]
+  end
+
+(* An unknown may be left only in an atom kept as it stood, and a rule on
+   that atom then needs its value. *)
+val _ =
+  test
+    ("a kept atom and its unknowns belong to the goal",
+     fn () =>
+       let
+         val (unknown, store) =
+           clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
+         val node =
+           clasetGoal.update_written
+             (fn _ => [mk_comb (mk_var ("kept_p", bool_ty --> bool_ty),
+                                unknown)])
+             {pos = 1, count = 1}
+             (create_node
+                {goals = [{params = [], asl = [], w = boolSyntax.F}],
+                 store = store, level = 0})
+         fun with_value value =
+           clasetGoal.set_store
+             (the_store (clasetMeta.bind (unknown, value) store)) node
+       in
+         aconv_list (clasetGoal.undetermined_metas node) [unknown] andalso
+         clasetGoal.equal
+           (with_value boolSyntax.T, with_value boolSyntax.T) andalso
+         not (clasetGoal.equal
+                (with_value boolSyntax.T, with_value boolSyntax.F))
+       end)

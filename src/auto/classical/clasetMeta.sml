@@ -630,6 +630,8 @@ fun term_allowed store name term =
 
 fun admits store meta term = term_allowed store (valOf (meta_name meta)) term
 
+fun allowed store meta = allowance store (valOf (meta_name meta))
+
 fun respect_allows store bindings =
   let
     val normalize = shared_norm store

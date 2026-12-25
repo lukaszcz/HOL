@@ -50,7 +50,7 @@ datatype node =
            (* For each goal, the claset whose safe rules had no step at
               it, and how the goal read then ([is_safe_done]).  Every node
               that keeps the goal shares the entry. *)
-           safe_done : (clasetLib.claset * goal) option ref list,
+           safe_done : (clasetLib.claset * goal * term list) option ref list,
            untouched : term list list,
            avoids : term HOLset.set,
            rendering : term option ref,
@@ -60,6 +60,7 @@ datatype node =
               position. *)
            renders : (goal * wrapper_input option) Inttab.table ref,
            spellings : spellings Inttab.table ref,
+           written_forms : spellings Inttab.table ref,
            (* [undetermined_metas], a pure function of them too, asked for
               at every goal an expansion tries. *)
            undetermined : meta list option ref,
@@ -72,6 +73,10 @@ datatype node =
               builtin steps ask at every expansion, and most formulas of
               a node were asked about in an ancestor. *)
            redexes : bool Termtab.table ref,
+           (* For each goal, the atoms its safe steps reduced at a pair, as
+              they stood ([atoms_as_written]); empty where no goal has
+              any. *)
+           written : term list list,
            context : term list}
 
 fun norm_term store tm =
@@ -231,13 +236,14 @@ fun register_fresh bound avoids store =
   end
 
 fun make_node (forms, redexes, context) goals goal_count store replay level
-              paths safe_done untouched avoids =
+              paths safe_done untouched written avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = ref NONE, level = level, paths = paths,
         safe_done = safe_done, untouched = untouched, avoids = avoids,
         rendering = ref NONE, renders = ref Inttab.empty,
-        spellings = ref Inttab.empty, undetermined = ref NONE,
-        forms = forms, redexes = redexes, context = context}
+        spellings = ref Inttab.empty, written_forms = ref Inttab.empty,
+        undetermined = ref NONE, forms = forms, redexes = redexes,
+        written = written, context = context}
 
 fun not_safe_done goals = map (fn _ => ref NONE) goals
 
@@ -271,7 +277,7 @@ fun create_avoiding fixed context {goals, store, level} =
     make_node (ref Termtab.empty, ref Termtab.empty, context) goals count
       (register_params goals store) (clasetReplay.empty count) level
       (root_paths goals) (not_safe_done goals)
-      (map (fn {params, asl, ...} : cgoal => unmentioned asl params) goals)
+      (map (fn {params, asl, ...} : cgoal => unmentioned asl params) goals) []
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
@@ -402,38 +408,40 @@ fun fresh_eigen node bound =
 
 fun set_store store'
   (node as Node {goals, goal_count, store, replay, level, paths, safe_done,
-                 untouched, avoids, forms, redexes, context, ...}) =
+                 untouched, avoids, forms, redexes, written, context, ...}) =
   if Portable.pointer_eq (store, store') then node
   else
     make_node (forms, redexes, context) goals goal_count
       (register_params goals store') replay level paths safe_done untouched
-      avoids
+      written avoids
 
 fun set_level level'
   (Node {goals, goal_count, store, replay, size, paths, safe_done, untouched,
-         avoids, rendering, renders, spellings, undetermined, forms, redexes,
-         context, ...}) =
+         avoids, rendering, renders, spellings, written_forms, undetermined,
+         forms, redexes, written, context, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = size, level = level', paths = paths, safe_done = safe_done,
         untouched = untouched, avoids = avoids,
         rendering = rendering, renders = renders,
-        spellings = spellings, undetermined = undetermined, forms = forms,
-        redexes = redexes, context = context}
+        spellings = spellings, written_forms = written_forms,
+        undetermined = undetermined, forms = forms,
+        redexes = redexes, written = written, context = context}
 
 fun record_step record
   (Node {goals, goal_count, store, replay, size, level, paths, safe_done,
-         untouched, avoids, rendering, renders, spellings, undetermined,
-         forms, redexes, context}) =
+         untouched, avoids, rendering, renders, spellings, written_forms,
+         undetermined, forms, redexes, written, context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
      level = level, paths = paths, safe_done = safe_done,
      untouched = untouched, avoids = avoids,
      rendering = rendering, renders = renders, spellings = spellings,
+     written_forms = written_forms,
      undetermined = undetermined, forms = forms, redexes = redexes,
-     context = context}
+     written = written, context = context}
 
 fun nth1 function_name =
   clasetNorm.nth1 ("clasetGoal", function_name)
@@ -464,7 +472,8 @@ fun child_paths parent count =
     end
 
 fun replace_goal
-      (node as Node {safe_done, untouched, forms, redexes, context, ...})
+      (node as Node {safe_done, untouched, forms, redexes, written, context,
+                     ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
@@ -485,6 +494,12 @@ fun replace_goal
         (old_untouched @ List.drop (params, length old_params))
     val untouched' = splice1 "replace_goal" untouched pos
       (ListPair.map child_untouched (children, added))
+    val written' =
+      if null written then []
+      else
+        splice1 "replace_goal" written pos
+          (List.tabulate
+             (children_count, fn _ => nth1 "replace_goal" written pos))
     val count' = goal_count node - 1 + children_count
     (* The shared store already owns every inherited goal parameter. *)
     val register =
@@ -496,7 +511,8 @@ fun replace_goal
   in
     make_node (forms, redexes, context) goals' count'
       (register_params register store')
-      (replay node) (level node) paths' safe_done' untouched' avoids'
+      (replay node) (level node) paths' safe_done' untouched' written'
+      avoids'
   end
 
 fun cons_assumption asm ({params, asl, w} : cgoal) =
@@ -575,11 +591,21 @@ fun render_cgoal (Node {size, store, ...}) pos
       SOME {changed, ...} => measured_goal changed pos cgoal
     | NONE => (map (norm_term store) asl, norm_term store w)
 
+fun written_at (Node {written, ...}) pos =
+  if null written then [] else nth1 "written_at" written pos
+
+(* The atoms as they stood decide which rules a goal meets
+   ([written_spellings]), so goals apart in them are not one. *)
 fun canonical_cgoal node index (goal as {params, ...} : cgoal) =
   let
-    val params' = map (norm_term (store node)) params
+    val normalize = norm_term (store node)
+    val params' = map normalize params
     val (asl, w) = render_cgoal node (index + 1) goal
-    val body = mk_conj (encode_list asl, mk_conj (T, w))
+    val shown = mk_conj (encode_list asl, mk_conj (T, w))
+    val body =
+      case written_at node (index + 1) of
+          [] => shown
+        | atoms => mk_conj (encode_list (map normalize atoms), shown)
   in
     list_mk_forall (params', body)
   end
@@ -603,8 +629,8 @@ fun equal (left, right) =
 
 fun compare (left, right) =
   case Int.compare (size left, size right) of
-    EQUAL => Term.compare (canonical_rendering left,
-                           canonical_rendering right)
+    EQUAL =>
+      Term.compare (canonical_rendering left, canonical_rendering right)
   | order => order
 
 (* [numbered]: the goals with their unknowns numbered, and those unknowns.
@@ -674,16 +700,6 @@ fun render_entry (node as Node {renders, ...}) pos =
         end
 
 fun render node pos = #1 (render_entry node pos)
-
-fun is_safe_done cs node pos =
-  case !(safe_done_at node pos) of
-      SOME (done, goal) =>
-        Portable.pointer_eq (done, cs) andalso
-        goal_eq (render node pos) goal
-    | NONE => false
-
-fun set_safe_done cs node pos =
-  safe_done_at node pos := SOME (cs, render node pos)
 
 fun render_goals (node as Node {renders, ...}) =
   let
@@ -777,6 +793,231 @@ fun grows_over (ancestor, child) =
     place (Portable.HOLSusp.force old_goals) (Portable.HOLSusp.force goals)
   end
 
+(* Whether the goal at [pos] holds a tupled abstraction, [FST] or [SND]
+   applied to a pair ([clasetReplay.has_split_redex]), each formula decided
+   once per search.  A connective is decided from its operands: a step
+   leaves most of a formula's operands as they were (a discharge, a conjunct
+   split), so a new formula costs only its new parts. *)
+fun has_split_redex (node as Node {redexes, ...}) pos =
+  let
+    fun operands tm =
+      if is_conj tm orelse is_disj tm orelse is_imp_only tm then
+        [rand (rator tm), rand tm]
+      else if is_neg tm then [rand tm]
+      else []
+    fun holds tm =
+      case dest_term tm of
+          VAR _ => false
+        | CONST _ => false
+        | _ =>
+            case Termtab.lookup (!redexes) tm of
+                SOME found => found
+              | NONE =>
+                  let
+                    val found =
+                      case operands tm of
+                          [] => clasetReplay.has_split_redex tm
+                        | parts => List.exists holds parts
+                  in
+                    redexes := Termtab.update (tm, found) (!redexes);
+                    found
+                  end
+    val (asl, w) = render node pos
+  in
+    List.exists holds (w :: asl)
+  end
+
+(* The formulas a connective or a quantifier joins, a variable it binds
+   made one that no goal has. *)
+fun subformulas tm =
+  if is_conj tm orelse is_disj tm orelse is_imp_only tm then
+    [rand (rator tm), rand tm]
+  else if is_neg tm then [rand tm]
+  else if is_forall tm orelse is_exists tm then
+    let val (bound, body) = dest_abs (rand tm)
+    in [Term.subst [bound |-> genvar (type_of bound)] body] end
+  else []
+
+(* The safe split step reduces a formula wherever it applies a tupled
+   abstraction, [FST] or [SND] to a pair, and a rule stated about
+   [UNCURRY f z] no longer meets the atom [f a b] left of
+   [UNCURRY f (a, b)].  So a goal keeps each atom as it stood, and a rule
+   may meet the atom, or a formula built of such atoms, in that form too
+   ([written_spellings]). *)
+fun atoms_as_written node pos =
+  let
+    fun atoms tm =
+      if not (clasetReplay.has_split_redex tm) then []
+      else
+        case subformulas tm of
+            [] => [tm]
+          | parts => List.concat (map atoms parts)
+    val (asl, w) = render node pos
+  in
+    List.concat (map atoms (w :: asl))
+  end
+
+(* The kept atoms are part of how a goal reads: a safe rule may meet one,
+   and one may hold an unknown the goal shows no more. *)
+fun written_reading node pos =
+  map (norm_term (store node)) (written_at node pos)
+
+fun is_safe_done cs node pos =
+  case !(safe_done_at node pos) of
+      SOME (done, goal, written) =>
+        Portable.pointer_eq (done, cs) andalso
+        goal_eq (render node pos) goal andalso
+        ListPair.allEq (uncurry aconv) (written_reading node pos, written)
+    | NONE => false
+
+fun set_safe_done cs node pos =
+  safe_done_at node pos :=
+    SOME (cs, render node pos, written_reading node pos)
+
+(* The kept atoms that [formula] is the reduct of, each with the form it
+   has now.  A variable of the atom the goal no longer has, one bound over
+   it or one an equation eliminated, stands for what took its place. *)
+fun written_readings node pos =
+  case written_at node pos of
+      [] => (fn _ => [])
+    | atoms =>
+        let
+          val (asl, w) = render node pos
+          val present = Term.FVL (w :: asl) empty_tmset
+          fun prepare atom =
+            let
+              val form = norm_term (store node) atom
+              val reduct = rhs (concl (clasetNorm.paired_reduce_conv form))
+              val fixed =
+                List.filter
+                  (fn variable =>
+                    HOLset.member (present, variable) orelse
+                    clasetMeta.is_meta variable)
+                  (free_vars reduct)
+            in
+              {atom = atom, form = form, reduct = reduct,
+               fixed = HOLset.addList (empty_tmset, fixed),
+               types = type_vars_in_term reduct}
+            end
+          val prepared = map prepare atoms
+        in
+          fn formula =>
+            List.mapPartial
+              (fn {atom, form, reduct, fixed, types} =>
+                Option.map
+                  (fn (substitution, _) =>
+                    (atom, Term.subst substitution form))
+                  (total (Term.match_terml types fixed reduct) formula))
+              prepared
+        end
+
+(* The formula with every atom in it as it stood. *)
+fun restored readings =
+  let
+    fun restore tm =
+      case readings tm of
+          (_, form) :: _ => form
+        | [] =>
+            if is_conj tm orelse is_disj tm orelse is_imp_only tm then
+              let
+                val (operator, right) = dest_comb tm
+                val (connective, left) = dest_comb operator
+              in
+                mk_comb (mk_comb (connective, restore left), restore right)
+              end
+            else if is_neg tm then mk_neg (restore (dest_neg tm))
+            else if is_forall tm orelse is_exists tm then
+              let
+                val (binder, predicate) = dest_comb tm
+                val (bound, body) = dest_abs predicate
+                val fresh = genvar (type_of bound)
+                val body' = restore (Term.subst [bound |-> fresh] body)
+              in
+                mk_comb
+                  (binder, mk_abs (bound, Term.subst [fresh |-> bound] body'))
+              end
+            else tm
+  in
+    restore
+  end
+
+fun written_spellings (node as Node {written_forms, ...}) pos =
+  if null (written_at node pos) then NONE
+  else
+    case Inttab.lookup (!written_forms) pos of
+        SOME forms => SOME forms
+      | NONE =>
+          let
+            val readings = written_readings node pos
+            fun forms tm =
+              if is_neg tm then map mk_neg (forms (dest_neg tm))
+              else
+                case readings tm of
+                    [] =>
+                      let val form = restored readings tm
+                      in if aconv form tm then [] else [form] end
+                  | read => map #2 read
+            val (asl, w) = render node pos
+            val computed = {conclusion = forms w, assumptions = map forms asl}
+          in
+            written_forms := Inttab.update (pos, computed) (!written_forms);
+            SOME computed
+          end
+
+fun goal_as_written node pos =
+  let
+    val goal as (asl, w) = render node pos
+  in
+    if null (written_at node pos) then goal
+    else
+      let val restore = restored (written_readings node pos)
+      in (map restore asl, restore w) end
+  end
+
+(* A step that takes an atom away takes its written form too, so a rule
+   whose premise is that atom again gives it back without one and is not
+   tried on it for ever.  The atoms of a compound formula go where the rule
+   met it as it stood; a rule that takes a formula apart leaves them. *)
+fun without_written node pos {met_as_written} formula =
+  let
+    val readings = written_readings node pos
+    fun read tm =
+      case readings tm of
+          [] =>
+            if met_as_written then List.concat (map read (subformulas tm))
+            else []
+        | found => map #1 found
+    val taken = if null (written_at node pos) then [] else read formula
+  in
+    if null taken then I
+    else List.filter (fn atom => not (tmem atom taken))
+  end
+
+fun update_written change {pos, count} (node as Node fields) =
+  let
+    val {goals, goal_count, store, replay, level, paths, safe_done,
+         untouched, avoids, forms, redexes, written, context, ...} = fields
+    val inherited = if count = 0 then [] else written_at node pos
+    val changed = if count = 0 then [] else change inherited
+  in
+    if Portable.pointer_eq (inherited, changed) orelse
+       null inherited andalso null changed
+    then node
+    else
+      let
+        val every =
+          if null written then List.tabulate (goal_count, fn _ => [])
+          else written
+        val written' =
+          List.take (every, pos - 1) @ List.tabulate (count, fn _ => changed) @
+          List.drop (every, pos - 1 + count)
+      in
+        make_node (forms, redexes, context) goals goal_count store replay
+          level paths safe_done untouched
+          (if List.all null written' then [] else written') avoids
+      end
+  end
+
 fun lookup_spellings (node as Node {spellings, forms = known, ...}) pos =
   case Inttab.lookup (!spellings) pos of
       SOME forms => forms
@@ -823,45 +1064,22 @@ fun lookup_spellings (node as Node {spellings, forms = known, ...}) pos =
                         if Term.identical spelt_from tm then spelt
                         else spell tm
                     | NONE => spell tm
-          val computed = {conclusion = forms w, assumptions = map forms asl}
+          val computed =
+            case written_spellings node pos of
+                NONE => {conclusion = forms w, assumptions = map forms asl}
+              | SOME {conclusion, assumptions} =>
+                  let
+                    fun all (tm, written) =
+                      Lib.op_mk_set aconv
+                        (List.concat (map forms (tm :: written)))
+                  in
+                    {conclusion = all (w, conclusion),
+                     assumptions = ListPair.map all (asl, assumptions)}
+                  end
           val _ = spellings := Inttab.update (pos, computed) (!spellings)
         in
           computed
         end
-
-(* Whether the goal at [pos] holds a tupled abstraction applied to a
-   pair ([clasetReplay.has_split_redex]), each formula decided once per
-   search.  A connective is decided from its operands: a step leaves
-   most of a formula's operands as they were (a discharge, a conjunct
-   split), so a new formula costs only its new parts. *)
-fun has_split_redex (node as Node {redexes, ...}) pos =
-  let
-    fun operands tm =
-      if is_conj tm orelse is_disj tm orelse is_imp_only tm then
-        [rand (rator tm), rand tm]
-      else if is_neg tm then [rand tm]
-      else []
-    fun holds tm =
-      case dest_term tm of
-          VAR _ => false
-        | CONST _ => false
-        | _ =>
-            case Termtab.lookup (!redexes) tm of
-                SOME found => found
-              | NONE =>
-                  let
-                    val found =
-                      case operands tm of
-                          [] => clasetReplay.has_split_redex tm
-                        | parts => List.exists holds parts
-                  in
-                    redexes := Termtab.update (tm, found) (!redexes);
-                    found
-                  end
-    val (asl, w) = render node pos
-  in
-    List.exists holds (w :: asl)
-  end
 
 fun held_back_spellings node pos =
   let
@@ -880,6 +1098,13 @@ fun held_back_spellings node pos =
     if null held_conclusion andalso List.all null held_assumptions then NONE
     else SOME {conclusion = held_conclusion, assumptions = held_assumptions}
   end
+
+(* The terms of each goal, its kept atoms among them. *)
+fun goal_terms (Node {goals, written, ...}) =
+  if null written then map cgoal_terms goals
+  else
+    ListPair.mapEq (fn (goal, atoms) => cgoal_terms goal @ atoms)
+      (goals, written)
 
 fun marked_terms terms =
   List.filter clasetMeta.is_meta (free_varsl terms)
@@ -915,7 +1140,10 @@ fun first_settled_position node {start, count} =
     else scan start (start, 4) (List.drop (goals node, start - 1))
   end
 
-fun undetermined_metas (Node {goals, store, undetermined, ...}) =
+(* A kept atom counts as the goal it is kept for: an unknown the goal shows
+   no more may be the one a rule on the atom needs. *)
+fun undetermined_metas
+      (Node {goals, written, store, undetermined, ...}) =
   case !undetermined of
       SOME metas => metas
     | NONE =>
@@ -929,7 +1157,7 @@ fun undetermined_metas (Node {goals, store, undetermined, ...}) =
             if clasetMeta.has_term_metas store then
               HOLset.listItems
                 (HOLset.foldl add_metas empty_tmset
-                   (Term.FVL (List.concat (map goal_terms goals))
+                   (Term.FVL (List.concat (map goal_terms goals @ written))
                       empty_tmset))
             else []
           val _ = undetermined := SOME metas

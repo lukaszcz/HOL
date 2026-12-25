@@ -119,15 +119,20 @@ fun uncross application =
     | _ => NONE
 
 (* The heads [unify] compares a term under: its own and, for a
-   membership, those of the application crossing unfolds it to. *)
+   membership, those of the application crossing unfolds it to.  A
+   component of a variable is read under the variable, which may stand for
+   the pair. *)
 fun head_readings tm =
   let
     val application as (head, _) = strip_comb tm
+    val unknown = clasetNet.pair_unknown tm
   in
-    head ::
-    (case uncross application of
-         SOME crossed => head_readings crossed
-       | NONE => [])
+    if is_var unknown then [unknown]
+    else
+      head ::
+      (case uncross application of
+           SOME crossed => head_readings crossed
+         | NONE => [])
   end
 
 (* Two heads no binding brings together: constants apart, a constant and
@@ -145,7 +150,19 @@ fun rigid_apart (left, right) =
      else true)
   end
 
-fun unify store config pair =
+(* A term with every pair its head reads that is written out read. *)
+fun read_out term =
+  case clasetNet.pair_reader term of
+      NONE => term
+    | SOME {pair, at} =>
+        let val pair' = read_out pair
+        in
+          if pairSyntax.is_pair pair' then read_out (at pair')
+          else if Portable.pointer_eq (pair', pair) then term
+          else at pair'
+        end
+
+fun unify store (config : config) pair =
   let
     fun bind_term current (left, right) =
       if flexible_term config left then
@@ -170,8 +187,86 @@ fun unify store config pair =
                      clasetMeta.norm typed_store raw_right)
               in
                 if aconv left right then SOME typed_store
-                else compare_terms typed_store (left, right)
+                else if confines typed_store (left, right) orelse
+                        confines typed_store (right, left)
+                then
+                  case either_written_out typed_store (left, right) of
+                      NONE => compare_terms typed_store (left, right)
+                    | success => success
+                else
+                  case compare_terms typed_store (left, right) of
+                      NONE => either_written_out typed_store (left, right)
+                    | success => success
               end
+
+    and either_written_out current (left, right) =
+      case written_out current (left, right) of
+          NONE => written_out current (right, left)
+        | success => success
+
+    (* Whether an unknown meets a reader of a pair that holds, or may come
+       to hold, a variable the unknown may not.  Bound to [FST ?p], or to
+       [FST (?a, ?b)], it would keep the variable from the component not
+       read too. *)
+    and confines current (unknown, term) =
+      flexible_term config unknown andalso
+      isSome (clasetNet.pair_reader term) andalso
+      let
+        val admits = clasetMeta.admits current unknown
+        fun kept variable =
+          if clasetMeta.is_meta variable then
+            List.all admits (clasetMeta.allowed current variable)
+          else admits variable
+      in
+        not (List.all kept (free_vars term))
+      end
+
+    (* Where nothing else meets them, a reader of a pair ([FST s], [SND s],
+       [UNCURRY f s]) meets a term as what it reads: a pair written out is
+       read, and an unknown one is written out first, as two new unknowns
+       that may hold what it may.  Every pair is one, so no unifier is
+       lost.  The first-order reading comes first, so [FST ?p] meets
+       [FST q] as [?p] meets [q]; only where that would narrow the pair
+       ([confines]) does it come last.  Where any formula would meet a
+       rule's own so ([clasetNet.reads_any_formula]), the rule's stays as
+       it is: a goal's is met by an assumption as [?P] is. *)
+    and written_out current (term, other) =
+      case clasetNet.pair_reader term of
+          NONE => NONE
+        | SOME _ =>
+            let val read = read_out term
+            in
+              if not (Portable.pointer_eq (read, term)) then
+                recurse false current (read, other)
+              else
+                let val unknown = clasetNet.pair_unknown term
+                in
+                  if #mode config = Unify andalso
+                     flexible_term config unknown andalso
+                     not (clasetNet.reads_any_formula
+                            (term_is_rule (#rule_metas config)) term)
+                  then
+                    let
+                      val allow = clasetMeta.allowed current unknown
+                      val (first_type, second_type) =
+                        pairSyntax.dest_prod (type_of unknown)
+                      val (first, store) =
+                        clasetMeta.new_meta
+                          {allow = allow, ty = first_type} current
+                      val (second, store) =
+                        clasetMeta.new_meta
+                          {allow = allow, ty = second_type} store
+                    in
+                      case clasetMeta.bind
+                             (unknown, pairSyntax.mk_pair (first, second))
+                             store
+                      of
+                          NONE => NONE
+                        | SOME written => recurse false written (term, other)
+                    end
+                  else NONE
+                end
+            end
 
     and compare_terms typed_store (left, right) =
       let

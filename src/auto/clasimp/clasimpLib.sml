@@ -7918,6 +7918,13 @@ fun deeper_searches call =
     search_after
   end
 
+(* The tableau search has no step that reduces a pair, and the safe steps
+   before it leave the goal as it stood for the classical one. *)
+fun PAIRS_REDUCED_TAC (goal as (asl, w)) =
+  if List.exists clasetReplay.has_split_redex (w :: asl) then
+    clasetReplay.SPLIT_CONV_TAC goal
+  else Tactical.ALL_TAC goal
+
 (* Try the witness-producing tableau at its invocation bound, then deepen
    the classical engine geometrically.  Deepening the tableau from depth
    one would repeat its whole frontier at every stage.  Both legs are
@@ -7954,7 +7961,8 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched}
       if blast <= 0 orelse Option.isSome earlier then []
       else
         [report "tableau" blast
-           (tableau_tac failed tableau_cs blast)]
+           (Tactical.THEN
+              (PAIRS_REDUCED_TAC, tableau_tac failed tableau_cs blast))]
     val classical =
       map
         (fn bound =>
@@ -8049,7 +8057,7 @@ fun auto_driver own_budget searches {blast, depth}
     val search_cs = add_simp cs
     val final_cs = add_safe_simp cs
     val initial_safe =
-      NTactical.DETERM (classicalLib.CS_SAFE_TAC cs)
+      NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH NONE cs)
     fun search_with engines =
       staged_auto_search engines searches {blast = blast, depth = depth}
         cs search_cs
@@ -8285,6 +8293,7 @@ fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
       classicalLib.CS_FIRST_BEST_SESSION best_budget
         search_cs goal ctxt
     val best_slice = ref best
+    val (tableau_goals, tableau_validation) = PAIRS_REDUCED_TAC goal ctxt
     val tableau_budget =
       if own_budget then searchBudget.create tableau_limits else budget
     (* the limit of the call that the classical engines ran into *)
@@ -8355,15 +8364,18 @@ fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
                       (turn,
                        fn () =>
                          tableauLib.CS_BLAST_DEPTH_RESUMABLE turn
-                           cs blast_depth goal ctxt)
+                           cs blast_depth (hd tableau_goals) ctxt)
                   in
                     tableau_current := SOME current;
                     current
                   end
         in
           case resume () of
-              blastSearch.BudgetFinished {result = SOME result, ...} =>
-                forceScheduler.Proved result
+              blastSearch.BudgetFinished
+                {result = SOME (goals, validation), ...} =>
+                forceScheduler.Proved
+                  (goals,
+                   tableau_validation o Portable.single o validation)
             | blastSearch.BudgetFinished {result = NONE, ...} =>
                 (tableau_current := NONE;
                  forceScheduler.Exhausted)
@@ -8485,13 +8497,15 @@ fun force_driver name own_budget budget
       else raise ERR name "invalid FORCE schedule"
     val search_cs = add_simp cs
     val clarify =
-      NTactical.DETERM (classicalLib.CS_CLARIFY_TAC_BUDGETED budget cs)
+      NTactical.DETERM
+        (classicalLib.CS_CLARIFY_TAC_BEFORE_SEARCH (SOME budget) cs)
 
     (* Simplify before safe saturation.  In particular, this preserves an
        extensional IMAGE obligation until membership rewrites expose the
        constructor constraints from which tableau search builds a witness. *)
     val safe =
-      NTactical.DETERM (classicalLib.CS_SAFE_TAC_BUDGETED budget search_cs)
+      NTactical.DETERM
+        (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH (SOME budget) search_cs)
     val search =
       force_search schedule own_budget budget cs search_cs
     val inventory = extensional_inventory ss
@@ -8518,7 +8532,7 @@ fun search_driver name engine
       ({policy,ss,add_simp,written_out,...} : simplification_driver) cs =
   let
     val clarify =
-      NTactical.DETERM (classicalLib.CS_CLARIFY_TAC cs)
+      NTactical.DETERM (classicalLib.CS_CLARIFY_TAC_BEFORE_SEARCH NONE cs)
     val inventory = extensional_inventory ss
   in
     Tactical.EVERY

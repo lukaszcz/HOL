@@ -49,7 +49,23 @@ fun accept_safe_transition
     {node=next, validation=validation'}
   end
 
-fun safe_saturate charge cs goal ctxt =
+(* The goals a script leaves for the caller hold every pair reduced.  A
+   search the script goes on with starts from the goals as they stood
+   instead ([clasetGoal.goal_as_written]), and reduces them itself. *)
+datatype successor = Caller | Search
+
+fun left_goal Caller node pos = clasetGoal.render node pos
+  | left_goal Search node pos = clasetGoal.goal_as_written node pos
+
+(* A proof of the goal so left as one of the goal the steps left. *)
+fun of_left_goal Caller _ _ theorem = theorem
+  | of_left_goal Search node pos theorem =
+      if null (clasetGoal.written_at node pos) then theorem
+      else clasetNorm.align_goal (clasetGoal.render node pos) theorem
+
+fun positions node = List.tabulate (clasetGoal.goal_count node, fn i => i + 1)
+
+fun safe_saturate successor charge cs goal ctxt =
   let
     val initial =
       {node = clasetGoal.from_goal_in ctxt goal,
@@ -57,10 +73,15 @@ fun safe_saturate charge cs goal ctxt =
     val final =
       clasetStep.fold_safe_saturation charge ctxt cs (#node initial)
         accept_safe_transition initial
-    val goals = clasetGoal.render_goals (#node final)
+    val node = #node final
+    val goals = map (left_goal successor node) (positions node)
+    fun validation theorems =
+      #validation final
+        (ListPair.mapEq (fn (pos, theorem) =>
+           of_left_goal successor node pos theorem) (positions node, theorems))
   in
     if boolSyntax.goals_eq goals [goal] then seq.empty
-    else seq.result (caller_result goal (goals, #validation final))
+    else seq.result (caller_result goal (goals, validation))
   end
 
 (* A safe step leaves no unknown: a rule that would is refused.  So no
@@ -98,13 +119,16 @@ fun CS_SAFE_CLOSE_TAC charge cs finish goal ctxt =
         case step pos state of
             SOME next => work pos closed next
           | NONE =>
-              let val current = clasetGoal.render node pos
+              let
+                val current = left_goal Search node pos
+                fun proves proof = of_left_goal Search node pos o proof
               in
                 case finish current ctxt
                      handle HOL_ERR _ => Tactical.ALL_TAC current ctxt of
-                    ([], proof) => work (pos + 1) (proof :: closed) state
-                  | answer =>
-                      leave state closed answer
+                    ([], proof) =>
+                      work (pos + 1) (proves proof :: closed) state
+                  | (opened, proof) =>
+                      leave state closed (opened, proves proof)
                         (List.drop (clasetGoal.render_goals node, pos))
               end
   in
@@ -127,30 +151,58 @@ fun step_ntactic step cs goal ctxt =
 fun CS_SAFE_STEP_TAC cs = step_ntactic clasetStep.safe_step_in cs
 fun CS_CLARIFY_STEP_TAC cs = step_ntactic clasetStep.clarify_step_in cs
 
-(* [charge] is charged as [clasetStep.fold_safe_saturation] charges it. *)
-fun clarify_with charge cs first =
+(* The clarify steps, each from the goal the one before left, with the
+   atoms that goal keeps.  [charge] is charged as
+   [clasetStep.fold_safe_saturation] charges it. *)
+fun clarify_with successor charge cs first =
   let
     val charge_step = clasetStep.charge_growth charge (fn () => first)
+    fun node_of ctxt goal atoms =
+      clasetGoal.update_written (K atoms) {pos = 1, count = 1}
+        (clasetGoal.from_goal_in ctxt goal)
+    fun next_step cs node ctxt =
+      Option.map #1 (seq.cases (clasetStep.clarify_step_in ctxt cs (node, 1)))
+      handle HOL_ERR _ => NONE
+    fun repeat atoms goal ctxt =
+      let
+        val _ = charge_step (fn () => goal)
+        val _ = clasetStep.charge_if charge searchBudget.Candidate
+        val node = node_of ctxt goal atoms
+      in
+        case next_step cs node ctxt of
+            NONE =>
+              if successor = Caller orelse null atoms then
+                Tactical.ALL_TAC goal ctxt
+              else
+                ([left_goal successor node 1],
+                 clasetNorm.align_goal goal o
+                 of_left_goal successor node 1 o hd)
+          | SOME (record, next) =>
+              let
+                val _ = clasetStep.charge_if charge searchBudget.Application
+                val step =
+                  caller_result goal
+                    (clasetGoal.render_goals next,
+                     clasetStep.validation_of record)
+                fun at pos = repeat (clasetGoal.written_at next pos)
+              in
+                Tactical.THENL
+                  (fn _ => fn _ => step, map at (positions next)) goal ctxt
+              end
+      end
   in
-    NTactical.NCHANGED
-      (NTactical.NREPEAT
-        (fn goal => fn ctxt =>
-          (charge_step (fn () => goal);
-           clasetStep.charge_if charge searchBudget.Candidate;
-           seq.map
-             (fn result =>
-                (clasetStep.charge_if charge searchBudget.Application; result))
-             (CS_CLARIFY_STEP_TAC cs goal ctxt))))
-      first
+    NTactical.NCHANGED (NTactical.LIFT (repeat [])) first
   end
 
-fun CS_SAFE_TAC cs = safe_saturate NONE cs
-fun CS_SAFE_TAC_BUDGETED budget cs =
-  safe_saturate (SOME (searchBudget.charge budget)) cs
+fun charged budget = Option.map searchBudget.charge budget
 
-fun CS_CLARIFY_TAC cs = clarify_with NONE cs
-fun CS_CLARIFY_TAC_BUDGETED budget cs =
-  clarify_with (SOME (searchBudget.charge budget)) cs
+fun CS_SAFE_TAC cs = safe_saturate Caller NONE cs
+fun CS_SAFE_TAC_BEFORE_SEARCH budget =
+  safe_saturate Search (charged budget)
+
+fun CS_CLARIFY_TAC cs = clarify_with Caller NONE cs
+fun CS_CLARIFY_TAC_BEFORE_SEARCH budget =
+  clarify_with Search (charged budget)
 
 (* The searches report at the classical.trace level of the tactic's
    context, read once when the tactic is run. *)
