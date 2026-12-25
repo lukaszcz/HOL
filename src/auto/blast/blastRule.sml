@@ -2104,18 +2104,120 @@ fun closingTemplates (monitor as {candidate, checkpoint, ...} : monitor)
            length tagged)
         end
 
+(* Whether two rules open a formula alike: their premises are the same
+   up to order and the names of their variables and Skolems, apart from
+   the goal [F], which closes nothing that a branch does not close
+   without it. *)
+fun same_step ({pattern = pattern1, premises = premises1, ...} : tableau_rule)
+      ({pattern = pattern2, premises = premises2, ...} : tableau_rule) =
+  let
+    fun paired eq pairs (x, y) =
+      case List.find (fn (x', y') => eq (x, x') orelse eq (y, y')) pairs of
+          NONE => SOME ((x, y) :: pairs)
+        | SOME (x', y') =>
+            if eq (x, x') andalso eq (y, y') then SOME pairs else NONE
+    fun terms ([], []) names = SOME names
+      | terms (left :: lefts, right :: rights) names =
+          Option.mapPartial (terms (lefts, rights)) (term (left, right) names)
+      | terms _ _ = NONE
+    and term (left, right) (names as (vars, skolems)) =
+      case (left, right) of
+          (Var (v, _), Var (w, _)) =>
+            Option.map (fn vars => (vars, skolems))
+              (paired (op =) vars (v, w))
+        | (Skolem (a, vs, _), Skolem (b, ws, _)) =>
+            if length vs <> length ws then NONE
+            else
+              Option.map (fn skolems => (vars, skolems))
+                (paired (op =) skolems (a, b))
+        | (Const (a, types1), Const (b, types2)) =>
+            if a = b then terms (types1, types2) names else NONE
+        | (Fvar (a, _), Fvar (b, _)) => if a = b then SOME names else NONE
+        | (Goal, Goal) => SOME names
+        | (False, False) => SOME names
+        | (Bound i, Bound j) => if i = j then SOME names else NONE
+        | (Abs (_, body1), Abs (_, body2)) => term (body1, body2) names
+        | (f $ x, g $ y) =>
+            Option.mapPartial (term (x, y)) (term (f, g) names)
+        | _ => NONE
+    (* Each item of one list against a different one of the other. *)
+    fun matched _ ([], []) found = found ()
+      | matched item (x :: xs, ys) found =
+          let
+            fun choose _ [] = false
+              | choose seen (y :: later) =
+                  item (x, y)
+                    (fn () => matched item (xs, List.revAppend (seen, later))
+                                found)
+                  orelse choose (y :: seen) later
+          in
+            length ys = length xs + 1 andalso choose [] ys
+          end
+      | matched _ _ _ = false
+    val names = ref ([], [])
+    fun formula pair found =
+      let val before_it = !names
+      in
+        case term pair before_it of
+            NONE => false
+          | SOME after =>
+              (names := after;
+               found () orelse (names := before_it; false))
+      end
+    fun trivial (Goal $ Const ({Thy = "bool", Name = "F"}, _)) = true
+      | trivial _ = false
+    val told = List.map (List.filter (not o trivial))
+  in
+    length premises1 = length premises2 andalso
+    formula (pattern1, pattern2)
+      (fn () =>
+         matched (matched formula) (told premises1, told premises2)
+           (fn () => true))
+  end
+
+(* An introduction of [P] is also an elimination of [~P], and the claset
+   may have that step as a rule of its own: [~P <=> Q] declared [iff]
+   gives both.  The classical search needs the two, for a goal [P] and an
+   assumption [~P]; here they are one formula, and trying the step again
+   where it has failed doubles the search at every depth.  The rule with
+   fewer formulas is kept, which is the one without a goal [F]. *)
+fun distinct_steps convert items =
+  let
+    fun size rule = List.foldl (fn (premise, n) => length premise + n) 0
+                      (#premises (rule : tableau_rule))
+    fun insert (item, rule) [] = [(item, rule)]
+      | insert (item, rule) ((entry as (_, other)) :: kept) =
+          if not (same_step rule other) then
+            entry :: insert (item, rule) kept
+          else if size rule < size other then kept @ [(item, rule)]
+          else entry :: kept
+    fun add (item, kept) =
+      case convert item of
+          NONE => kept
+        | SOME ((rule, _) : template) => insert (item, rule) kept
+  in
+    List.map #1 (List.foldl add [] items)
+  end
+
 fun acquireWith (monitor as {candidate, checkpoint, ...}) measured
       cache claset safe vars formula use_templates =
   case cachedWith measured checkpoint cache safe vars formula of
       Cached templates => use_templates templates
     | Uncached {key, unknown} =>
         let
-          val tagged = candidatesMeasured monitor measured claset safe formula
+          val convert = convertCandidate monitor cache claset
+          val tagged =
+            case (safe, formula,
+                  candidatesMeasured monitor measured claset safe formula) of
+                (false, Const ({Name = "~", Thy = "bool"}, _) $ _,
+                 several as _ :: _ :: _) =>
+                  distinct_steps (ruleTemplate checkpoint cache claset)
+                    several
+              | (_, _, tagged) => tagged
           val _ =
             if measured then
               appMeasured checkpoint (fn _ => candidate ()) tagged
             else ()
-          val convert = convertCandidate monitor cache claset
           fun pseudo () =
             if safe then
               map template (pseudoRulesMeasured checkpoint cache formula)

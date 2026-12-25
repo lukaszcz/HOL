@@ -7739,6 +7739,95 @@ val _ =
      ("disjoint_insert", disjoint_insert),
      ("EQC_MONOTONE", relationTheory.EQC_MONOTONE)]
 
+(* [~P <=> Q] declared [iff] opens a goal [P] by its refutation, and an
+   assumption [~P] by the same step.  Where that step gives nothing new,
+   the search must not try it again at every depth. *)
+val _ =
+  let
+    val _ =
+      app Theory.new_constant
+        [("once_step", ``:num -> num -> bool``), ("once_tag", ``:num -> num``),
+         ("once_good", ``:num -> bool``), ("once_side", ``:num -> bool``)]
+    val still = Definition.new_definition
+      ("once_still_def", ``once_still x = !y. ~once_step x y``)
+    val bad = Definition.new_definition
+      ("once_bad_def", ``once_bad x = ~once_good (once_tag x)``)
+    val idle = Definition.new_definition
+      ("once_idle_def", ``once_idle x = ~once_side x``)
+    val alike = Definition.new_definition
+      ("once_alike_def", ``once_alike x y = (once_tag x = once_tag y)``)
+    (* The rules of [iff] declarations beside those of the context. *)
+    fun iff terms =
+      let
+        fun rules term =
+          clasetLib.iff_rules ("once" ^ Parse.term_to_string term)
+            (prove (term,
+                    Tactical.THEN
+                      (Rewrite.REWRITE_TAC [still, bad, idle, alike],
+                       metisLib.METIS_TAC [])))
+      in
+        List.foldl
+          (fn ((spec, named), claset) => clasetLib.add_rule spec named claset)
+          (clasetLib.the_claset ()) (List.concat (map rules terms))
+      end
+    val moves = iff [``!x. ~once_still x <=> ?y. once_step x y``]
+    val sided =
+      iff [``!x. once_side x ==> (~once_bad x <=> once_good (once_tag x))``]
+    val linked =
+      iff [``!x y. once_alike x y ==>
+                   (~once_bad x <=> once_good (once_tag y))``]
+    val both =
+      iff [``!x. ~once_idle x <=> once_side x``,
+           ``!x. ~once_bad x <=> once_good (once_tag x)``]
+    val at_zero = iff [``~once_idle 0 <=> once_side 0``]
+    fun ends attempt goal =
+      autoTestTimeout.apply (Time.fromSeconds 10) attempt goal
+      handle autoTestTimeout.TIMEOUT _ => false
+  in
+    List.app
+      (fn (name, cs, goal) =>
+         test ("BLAST_TAC gives up a goal opened by " ^ name,
+               fn () =>
+                 ends (blast_fails (tableauLib.CS_BLAST_TAC cs [])) goal))
+      [("an [iff] fact with an existential", moves,
+        ([], ``?y. !x. once_still x \/ once_step x y``)),
+       ("an [iff] fact with a side condition", sided,
+        ([``~once_good (once_tag a)``], ``once_bad a``)),
+       ("an [iff] fact with an unknown in its condition", linked,
+        ([``once_alike a b``, ``once_alike b a``, ``once_alike b c``,
+          ``~once_good (once_tag c)``], ``once_bad a``)),
+       ("two [iff] facts with an unknown between them", both,
+        ([``~once_side a``, ``~once_good (once_tag b)``],
+         ``?x. once_idle x /\ once_bad x``))];
+    List.app
+      (fn (name, cs, goal) =>
+         test ("BLAST_TAC proves a goal opened by " ^ name,
+               fn () =>
+                 ends (blast_solves (tableauLib.CS_BLAST_TAC cs [])) goal))
+      [("an [iff] fact with an existential", moves,
+        ([``!y. ~once_step a y``], ``once_still a``)),
+       ("an [iff] fact with a side condition", sided,
+        ([``~once_good (once_tag a)``, ``once_side a``], ``once_bad a``)),
+       ("an [iff] fact with an unknown in its condition", linked,
+        ([``once_alike a c``, ``once_alike a b``,
+          ``~once_good (once_tag b)``], ``once_bad a``)),
+       ("two [iff] facts with an unknown between them", both,
+        ([``~once_side a``, ``~once_good (once_tag a)``],
+         ``?x. once_idle x /\ once_bad x``))];
+    (* The fact binds the goal's unknown to 0, which leads nowhere: that
+       must be undone, for the value from the assumptions. *)
+    test
+      ("BLAST_DEPTH_TAC leaves the value that an [iff] fact gave an unknown",
+       fn () =>
+         List.all
+           (fn depth =>
+              ends
+                (blast_solves (tableauLib.CS_BLAST_DEPTH_TAC at_zero depth))
+                ([``!x. once_good x ==> once_idle x``, ``once_good a``],
+                 ``?x. once_idle x``))
+           [2, 3, 4])
+  end
+
 (* The implication is needed at a type that the goal shows only inside
    the type of an equation, or that only another fact has. *)
 val _ =
