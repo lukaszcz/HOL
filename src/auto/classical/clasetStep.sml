@@ -2481,23 +2481,28 @@ fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
 fun wrapped_step apply_wrappers cascade cs input =
   wrapped_step_in (Context.snapshot ()) apply_wrappers cascade cs input
 
-(* The safe steps are tried at every goal of each state.  Where the cascade
-   has no step at a goal whose own terms and types hold no unknown, bound or
-   not, it has none there in any state, so it is not run at that goal again
-   ([clasetGoal.set_safe_done]).  The wrappers are: one of them may have
-   failed for want of a budget. *)
-fun once_where_none cascade cs (input as (node, pos)) =
+(* The safe steps are tried at every goal of each state.  What the cascade
+   finds at a goal is settled by how the goal reads, so where it has no step
+   it is not run again until the goal reads otherwise
+   ([clasetGoal.is_safe_done]).  Only the substitution of an equation in a
+   goal with unknowns depends on more, the other goals and what the unknowns
+   may still be, and it is tried each time.  So are the wrappers: one of them
+   may have failed for want of a budget. *)
+fun safe_cascade_once_in ctxt cs (input as (node, pos)) =
   seq.delay
     (fn () =>
-      if clasetGoal.is_safe_done cs node pos then seq.empty
+      if clasetGoal.is_safe_done cs node pos then
+        if clasetGoal.has_unknowns node pos then
+          internal_hyp_subst_results_in ctxt input
+        else seq.empty
       else
-        case seq.cases (cascade cs input) of
+        case seq.cases (safe_cascade_in ctxt cs input) of
             SOME (first, rest) => seq.cons first rest
           | NONE => (clasetGoal.set_safe_done cs node pos; seq.empty))
 
 fun safe_step_in ctxt cs =
   wrapped_step_in ctxt clasetLib.app_safe_wrappers
-    (once_where_none (safe_cascade_in ctxt)) cs
+    (safe_cascade_once_in ctxt) cs
 
 fun clarify_step_in ctxt cs =
   wrapped_step_in ctxt clasetLib.app_safe_wrappers

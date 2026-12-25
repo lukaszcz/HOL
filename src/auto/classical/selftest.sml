@@ -1988,7 +1988,7 @@ val _ =
 
 val _ =
   test
-    ("a goal without unknowns is remembered as one with no safe step",
+    ("a goal with no safe step is remembered while it reads the same",
      fn () =>
        let
          val (meta, store1) =
@@ -2025,9 +2025,9 @@ val _ =
            add_sintros [("truth", boolTheory.TRUTH)] clasetLib.empty_cs
        in
          tried = [false, false, false, false] andalso
-         remembered node = [true, false, false, true] andalso
-         remembered replaced = [false, false, false, false, true] andalso
-         remembered bound = [true, false, false, true] andalso
+         remembered node = [true, true, true, true] andalso
+         remembered replaced = [false, false, true, true, true] andalso
+         remembered bound = [true, false, true, true] andalso
          steps cs bound 2 andalso
          not (clasetGoal.is_safe_done other_cs node 1)
        end)
@@ -3792,6 +3792,40 @@ val _ =
          not (Option.isSome
            (seq.cases
              (safe_step clasetLib.empty_cs (node, 1))))
+       end)
+
+(* What is remembered of a goal does not cover the substitution: the unknown
+   may come to hold the variable only while another goal has it too. *)
+val _ =
+  test
+    ("a substitution another goal prevented is made once that is closed",
+     fn () =>
+       let
+         val (meta, store) =
+           clasetMeta.new_meta {allow = [subst_variable], ty = Type.ind}
+             clasetMeta.empty
+         val related =
+           Term.mk_var ("internal_subst_r",
+             Type.ind --> Type.ind --> Type.bool)
+         val node =
+           create_node
+             {goals =
+                [{params = [subst_variable],
+                  asl =
+                    [boolSyntax.mk_eq
+                      (subst_variable, boolSyntax.mk_arb Type.ind)],
+                  w = list_mk_comb (related, [subst_variable, meta])},
+                 {params = [subst_variable], asl = [],
+                  w = mk_comb (subst_predicate, meta)}],
+              store = store, level = 0}
+         val cs = clasetLib.empty_cs
+         fun steps node = not (seq.null (safe_step cs (node, 1)))
+         val prevented = not (steps node)
+         val alone =
+           clasetGoal.replace_goal node {pos = 2, children = [], store = store}
+       in
+         prevented andalso clasetGoal.is_safe_done cs alone 1 andalso
+         steps alone
        end)
 
 (* The refusal is the equality's, not the goal's: a rigid equality still

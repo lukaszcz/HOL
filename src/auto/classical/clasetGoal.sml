@@ -47,10 +47,10 @@ datatype node =
                option ref,
            level : int,
            paths : int list list,
-           (* For each goal, the claset whose safe rules are known not to
-              apply at it ([is_safe_done]).  Every node that has the goal
-              unchanged shares the entry. *)
-           safe_done : clasetLib.claset option ref list,
+           (* For each goal, the claset whose safe rules had no step at
+              it, and how the goal read then ([is_safe_done]).  Every node
+              that keeps the goal shares the entry. *)
+           safe_done : (clasetLib.claset * goal) option ref list,
            untouched : term list list,
            avoids : term HOLset.set,
            rendering : term option ref,
@@ -446,11 +446,6 @@ fun safe_done_at (Node {safe_done, ...}) pos =
 fun untouched_params (Node {untouched, ...}) pos =
   nth1 "untouched_params" untouched pos
 
-fun is_safe_done cs node pos =
-  case !(safe_done_at node pos) of
-      SOME done => Portable.pointer_eq (done, cs)
-    | NONE => false
-
 fun delete_nth function_name pos values =
   clasetNorm.delete_nth ("clasetGoal", function_name) values pos
 
@@ -679,6 +674,16 @@ fun render_entry (node as Node {renders, ...}) pos =
         end
 
 fun render node pos = #1 (render_entry node pos)
+
+fun is_safe_done cs node pos =
+  case !(safe_done_at node pos) of
+      SOME (done, goal) =>
+        Portable.pointer_eq (done, cs) andalso
+        goal_eq (render node pos) goal
+    | NONE => false
+
+fun set_safe_done cs node pos =
+  safe_done_at node pos := SOME (cs, render node pos)
 
 fun render_goals (node as Node {renders, ...}) =
   let
@@ -935,18 +940,6 @@ fun undetermined_metas (Node {goals, store, undetermined, ...}) =
 fun marked_types terms =
   List.filter clasetMeta.is_tymeta
     (List.concat (map type_vars_in_term terms))
-
-(* The goal itself is read, not its rendering: a binding of one branch may
-   make it ground, and the entry is shared with nodes of other branches. *)
-fun set_safe_done cs node pos =
-  let
-    val {asl, w, ...} = goal_at node pos
-    val terms = w :: asl
-  in
-    if null (marked_terms terms) andalso null (marked_types terms) then
-      safe_done_at node pos := SOME cs
-    else ()
-  end
 
 (* Each alternative from a rendered tactic checks the same input frees and
    type markers. Share that scan across alternatives at the same position. *)

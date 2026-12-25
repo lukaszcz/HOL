@@ -49,10 +49,10 @@ sig
   val goal_paths : node -> int list list
   (* A search tries a safe step at every goal of each node, and a step
      changes one goal of many.  [set_safe_done] records that the claset's
-     safe rules do not apply at a goal, if the goal's own terms and types
-     hold no unknown, bound or not: only then is the record true for good,
-     in every node and branch that keeps the goal.  [is_safe_done] tells
-     it of the same claset. *)
+     safe rules have no step at a goal as it reads in the node.
+     [is_safe_done] tells it of the same claset, in every node and branch
+     that keeps the goal, while the goal reads the same there: a binding
+     of one of its unknowns may give the rules a step. *)
   val is_safe_done : clasetLib.claset -> node -> int -> bool
   val set_safe_done : clasetLib.claset -> node -> int -> unit
   (* The parameters of the goal that no assumption has mentioned since a
