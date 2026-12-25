@@ -20133,11 +20133,12 @@ local
          | RareUnsupported diagnostic => raise ERR name diagnostic
         end
 
-  fun unsupported_step ({id, rule, conclusion, ...} : step) =
+  fun unsupported_step (step as {id, rule, ...} : step) =
     let
       val conclusion_text =
-        case conclusion of NONE => "<omitted>"
-        | SOME located => Library.term_to_string (#term located)
+        case stated_conclusion step of
+          SOME located => Library.term_to_string (#term located)
+        | NONE => "<omitted>"
     in
       raise ERR "replay_step"
         ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
@@ -20151,8 +20152,8 @@ local
        A graph invocation owns the outer scope when this worker is nested. *)
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val {id, conclusion = located_conclusion, rule, premises,
-        args = located_args} = step
+      val {id, conclusion = located_conclusion, instance = _, rule, premises,
+        args = located_args, args_error} = step
       val conclusion = Option.map
         (fn (located : located_term) => #term located) located_conclusion
       val args = List.map (fn (located : located_term) => #term located)
@@ -21521,6 +21522,7 @@ local
                replay_string datatype_admit state (#name rule)
                  prems conclusion args)
            | HArray => unsupported_step step
+           | HStepProve => unsupported_step step
            (* Unreachable: scope is replayed above, before the cache
               (the [handler = HScope] branch). *)
            | HScope => unsupported_step step)) ()
@@ -21531,7 +21533,10 @@ local
                 | Feedback.HOL_ERR holerr =>
              raise ERR "replay_step"
                ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-                ") failed: " ^ Feedback.message_of holerr))
+                ") failed: " ^ Feedback.message_of holerr ^
+                (case args_error of
+                   NONE => ""
+                 | SOME reason => "; " ^ reason)))
           in (state, result) end
       val theorem = result_theorem result
       val _ = profile "CPC(check:step_conclusion)" (fn () =>
