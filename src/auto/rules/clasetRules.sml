@@ -657,9 +657,6 @@ fun pair_components tm =
       SOME (left, right) => pair_components left @ pair_components right
     | NONE => [tm]
 
-(* A quantified term as the safe steps leave it: a variable of a product
-   type is written out as a pair of variables, at any depth, and what
-   reads a pair is reduced. *)
 fun read_apart (variables, body) =
   let
     fun written_out variable =

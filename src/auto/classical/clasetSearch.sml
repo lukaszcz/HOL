@@ -306,7 +306,8 @@ fun settle_choices child frames =
    times what that search would spend alone.  A search that finds its
    proof within the first bound is the depth-first search it was, and
    one the fair search finds within its first turn is the fair search it
-   was.  Either search exhausted has seen the whole tree.  The proofs
+   was.  Either search exhausted has seen the whole tree, unless steps were
+   left out as told below.  The proofs
    that the depth-first search finds for goals of the corpus take at most
    23161 (list_L8999; the next most, 2581), and [first_bound] is above
    that.
@@ -315,7 +316,9 @@ fun settle_choices child frames =
    another order.  It asks before it does, and the fair search says no: a
    line that goes on for ever can come before every other order.  The
    frames of the depth-first search lack these steps, so the fair search
-   then starts again from the root.
+   then starts again from the root.  It gets its first turn also where the
+   depth-first search is exhausted before: on a small tree that turn sees
+   all of it, so there no proof depends on which steps [expand] leaves out.
      Two numbers steer the turns of such a search.  No proof depends on
    either alone, as each of the two searches still gets any work in time.
    [left_out_bound] takes the place of [first_bound], so that the fair
@@ -447,7 +450,9 @@ fun depth_search level {checked, select, expand} initial =
           Turn {fair = fair, left = left - work, slice = slice,
                 waiting = waiting}
 
-    fun start used _ ({queue = [], next = [], ...} : rounds) = seq.empty
+    fun start used turn (rounds as {queue = [], next = [], ...} : rounds) =
+          if !alone andalso !left_out then begin_fair used rounds []
+          else seq.empty
       | start used turn {bound, queue = [], next, ...} =
           start used turn (task (2 * bound) (List.rev next) [])
       | start used turn {bound, queue = frame :: queue, next, ...} =
@@ -466,6 +471,23 @@ fun depth_search level {checked, select, expand} initial =
               (oldest :: stack)
           else step used turn rounds stack
       | depth used turn rounds stack = step used turn rounds stack
+    (* [rounds] and [held] are what the depth-first search has left. *)
+    and begin_fair used rounds held =
+          let
+            val slice = first_slice ()
+            val fair_rounds =
+              if !left_out then
+                set_aside (task (slice div 4) [] []) [initial_frame ()]
+              else set_aside rounds (List.rev held)
+          in
+            traceUtil.trace level 2
+              (fn () => "depth-solve began a fair search beside itself");
+            alone := false;
+            depth used
+              (Turn {fair = true, left = slice, slice = slice,
+                     waiting = (rounds, held)})
+              fair_rounds []
+          end
     and take_turn used ({fair, slice, waiting = (other, stack), ...} : turns)
           rounds held =
           let
@@ -594,24 +616,7 @@ fun depth_search level {checked, select, expand} initial =
                           case turn of
                               Alone =>
                                 if #spent rounds >= first_slice () then
-                                  (traceUtil.trace level 2
-                                     (fn () =>
-                                       "depth-solve began a fair search \
-                                       \beside itself");
-                                   alone := false;
-                                   depth used
-                                     (Turn {fair = true,
-                                            left = first_slice (),
-                                            slice = first_slice (),
-                                            waiting = (rounds, held ())})
-                                     (if !left_out then
-                                        set_aside
-                                          (task (first_slice () div 4) [] [])
-                                          [initial_frame ()]
-                                      else
-                                        set_aside rounds
-                                          (List.rev (held ())))
-                                     [])
+                                  begin_fair used rounds (held ())
                                 else expand turn work
                             | Turn turns =>
                                 if #left turns <= 0 then

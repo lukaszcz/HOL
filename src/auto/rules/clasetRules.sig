@@ -106,6 +106,12 @@ sig
   (* The terms a term pairs, at any depth, or the term itself. *)
   val pair_components : term -> term list
 
+  (* The body of a quantified term, given with its variables, as the safe
+     steps leave it: a variable of a product type is written out as a pair
+     of new variables, at any depth, and what reads a pair is reduced.
+     With it the variables that stand for the given ones. *)
+  val read_apart : term list * term -> term list * term
+
   (* One of the rule's subgoals is always the goal it is applied to, and
      applying it gives no unknown of that goal a value, as with
      [!x. P x ==> P x] of any kind. *)

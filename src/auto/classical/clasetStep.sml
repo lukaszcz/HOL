@@ -1424,14 +1424,17 @@ type application =
    residual : term list}
 
 fun universal_body tm =
-  case total dest_forall tm of
-      SOME (bound, body) =>
-        SOME (Term.subst [bound |-> genvar (type_of bound)] body)
-    | NONE =>
+  case strip_forall tm of
+      ([], _) =>
         Option.map
           (fn (bound, predicate) =>
-             mk_comb (predicate, genvar (type_of bound)))
+             let val variable = genvar (type_of bound)
+             in
+               #2 (clasetRules.read_apart
+                     ([variable], mk_comb (predicate, variable)))
+             end)
           (clasetReplay.eta_forall_predicate tm)
+    | quantified => SOME (#2 (clasetRules.read_apart quantified))
 
 (* Add the conclusions and the assumptions that the safe steps can make of
    a formula concluded, or assumed.  They open no universal assumed. *)
@@ -1458,11 +1461,10 @@ and reached_assuming tm (concluded, assumed) =
       reached_concluding (rand (rator tm)) (reached_assuming (rand tm) found)
     else if is_neg tm then reached_concluding (rand tm) found
     else
-      case total dest_exists tm of
-          SOME (bound, body) =>
-            reached_assuming
-              (Term.subst [bound |-> genvar (type_of bound)] body) found
-        | NONE => found
+      case strip_exists tm of
+          ([], _) => found
+        | quantified =>
+            reached_assuming (#2 (clasetRules.read_apart quantified)) found
   end
 
 (* Whether a safe rule can take a premise of the application, or what the

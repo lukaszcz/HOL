@@ -9304,7 +9304,11 @@ val _ =
                 ([idle, need],
                  [clasetLib.SIntro (rule ``opened_wrong ==> opened_a x``),
                   dest ``opened_need ==> !x. opened_a x``],
-                 ``(!x. opened_a x) ==> !w. opened_d w``)])
+                 ``(!x. opened_a x) ==> !w. opened_d w``),
+                ([idle, dest ``opened_first ==> !p. opened_p p``],
+                 [clasetLib.SIntro
+                    (rule ``opened_wrong ==> opened_p (x, y)``)],
+                 ``(!p. opened_p p) ==> !w. opened_d w``)])
       end)
     [("FAST_TAC", classicalLib.FAST_TAC), ("SLOW_TAC", classicalLib.SLOW_TAC)]
 end
