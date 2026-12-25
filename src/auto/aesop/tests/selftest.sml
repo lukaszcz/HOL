@@ -5388,6 +5388,35 @@ val _ =
            ([], ``hyp_fix_w``)
        end)
 
+(* A member of a set is named apart from the variable [x] that the cited
+   theorem's hypothesis fixes, and the rewrite that introduces it is used
+   no more than once for it. *)
+val _ = new_constant ("hyp_mem_set", ``:num -> bool``)
+val _ = new_constant ("hyp_mem_R", ``:num -> num -> bool``)
+val _ =
+  check
+    ("AESOP_TAC takes a member once beside a hypothesis about an x",
+     fn () =>
+       let
+         val nonempty = ``hyp_mem_set <> {}``
+         val hypothesis =
+           ``!y : num. y IN hyp_mem_set ==> hyp_mem_R y (x : num)``
+         val goal = ``?y z : num. hyp_mem_R y z``
+         val (residues, validation) =
+           aesopLib.AESOP_TAC
+             [clasetLib.Simp
+                (BoundedRewrites.Once
+                   (Conv.GSYM pred_setTheory.MEMBER_NOT_EMPTY)),
+              clasetLib.Dest (ASSUME hypothesis)]
+             ([nonempty], goal) (Context.snapshot ())
+         val theorem = validation []
+       in
+         List.null residues andalso aconv (concl theorem) goal andalso
+         List.all (fn assumed => List.exists (aconv assumed)
+                                   [nonempty, hypothesis])
+           (hyp theorem)
+       end)
+
 (* The normalising simplification that spends its budget fails, and the
    search goes on without it.  Each application of the rule takes a
    premise that the rule rewrites in turn, so the nested assumption

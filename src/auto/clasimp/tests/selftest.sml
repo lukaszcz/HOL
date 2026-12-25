@@ -10327,17 +10327,31 @@ val _ =
   let
     val members = clasetLib.Simp (Conv.GSYM MEMBER_NOT_EMPTY)
     val fact = ASSUME ``!y : num. y IN gf_set ==> gf_m y (x : num)``
+    val beside_q = Thm.INST [``x : num`` |-> ``q : num``] fact
     val other = ASSUME ``!y : num. y IN gf_other ==> gf_n y (x' : num)``
     val rule = ASSUME ``!y z : num. gf_m (y : num) z ==> gf_goal``
+    val rule_to_0 = ASSUME ``!y z : num. gf_m (y : num) z ==> gf_r 0n``
     val brings = ASSUME ``gf_goal <=> gf_r (x : num)``
     val brought = ASSUME ``(gf_r : num -> bool) x``
     val equation = ASSUME ``x = 3n``
+    val names_goal = ASSUME ``gf_named <=> gf_goal``
+    val counts = ASSUME ``!n : num. gf_count n <=> gf_counted n``
+    val counted = ASSUME ``gf_counted 0n : bool``
+    val uncounted = ASSUME ``gf_count 1n : bool``
+    val by_count = ASSUME ``gf_count 0n ==> gf_goal``
+    val stands_for = ASSUME ``!n : num. gf_first n <=> gf_has n``
+    val ready = ASSUME ``!n : num. gf_has n ==> gf_ready n``
+    val opens =
+      ASSUME ``!n : num. gf_ready n ==> (gf_shut n <=> ?y : num. gf_in y n)``
+    val inside = ASSUME ``!y : num. gf_in y 0n ==> gf_m y (x : num)``
     val of_that_x = ASSUME ``(gf_r : num -> bool) x ==> gf_goal``
     val above_x = ASSUME ``!y : num. x <= y ==> gf_goal``
     val free_x = Drule.SPECL [``x : num``, ``1n``] arithmeticTheory.LESS_EQ_ADD
     val given =
-      List.concat (map hyp [fact, other, rule, brings, brought, equation,
-                        of_that_x, above_x])
+      List.concat (map hyp [fact, beside_q, other, rule, rule_to_0, brings,
+                        brought, equation, of_that_x, above_x, names_goal,
+                        counts, counted, uncounted, by_count, stands_for,
+                        ready, opens, inside])
     fun proved_with facts tactic (goal as (asl, w)) () =
       let
         val (goals, validation) = tactic goal (Context.snapshot ())
@@ -10396,6 +10410,72 @@ val _ =
         ([nonempty, ``gf_other <> {} : num -> bool``],
          ``(?y z : num. gf_m (y : num) z) /\ (?y : num. y IN gf_other) /\
            (?y z : num. gf_n (y : num) z)``)),
+       ("AUTO rewrites once where it takes a member beside an x",
+        [],
+        clasimpLib.AUTO_TAC
+          [members, clasetLib.Dest fact, clasetLib.Intro rule,
+           clasetLib.Simp (BoundedRewrites.Once names_goal)],
+        ([nonempty], ``gf_named : bool``)),
+       ("FORCE rewrites twice where it takes a member beside an x",
+        [],
+        clasimpLib.FORCE_TAC
+          [members, clasetLib.Dest fact, clasetLib.Intro rule,
+           clasetLib.Simp (BoundedRewrites.Ntimes names_goal 2)],
+        ([nonempty], ``gf_named /\ (gf_named \/ gf_extra)``)),
+       ("AUTO rewrites once after it has taken a member beside an x",
+        [],
+        clasimpLib.AUTO_TAC
+          [members, clasetLib.Dest fact, clasetLib.Intro by_count,
+           clasetLib.Simp (BoundedRewrites.Once counts), counted],
+        ([nonempty], ``gf_goal : bool``)),
+       ("CLARSIMP rewrites only once where it takes a member beside an x",
+        [counted, uncounted],
+        clasimpLib.CLARSIMP_TAC
+          [members, clasetLib.Dest fact,
+           clasetLib.Simp (BoundedRewrites.Once counts)],
+        ([nonempty], ``gf_count 0n /\ gf_count 1n``)),
+       ("CLARSIMP does not rewrite again where it later takes a member",
+        [counted, uncounted],
+        clasimpLib.CLARSIMP_TAC
+          [clasetLib.Simp stands_for, clasetLib.SDest ready,
+           clasetLib.Simp opens, clasetLib.Dest inside,
+           clasetLib.Simp (BoundedRewrites.Once counts)],
+        ([``gf_first 0n : bool``, ``gf_shut 0n : bool``],
+         ``gf_count 0n /\ gf_count 1n``)),
+       ("asm_full_simp takes a member once beside a hypothesis about an x",
+        [fact, rule],
+        clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+          [BoundedRewrites.Once (Conv.GSYM MEMBER_NOT_EMPTY), fact],
+        ([nonempty], ``gf_goal : bool``)),
+       ("CLARSIMP takes a member once beside a hypothesis about an x",
+        [fact, rule],
+        clasimpLib.CLARSIMP_TAC
+          [clasetLib.Simp
+             (BoundedRewrites.Once (Conv.GSYM MEMBER_NOT_EMPTY)),
+           clasetLib.Dest fact],
+        ([nonempty], ``gf_goal : bool``)),
+       ("asm_full_simp takes a member once by a rewrite of its simpset",
+        [fact, rule],
+        clasimpLib.asm_full_simp
+          (simpLib.++
+             (clasimpLib.clasimp_ss (),
+              simpLib.rewrites
+                [BoundedRewrites.Once (Conv.GSYM MEMBER_NOT_EMPTY)])) [fact],
+        ([nonempty], ``gf_goal : bool``)),
+       ("CLARSIMP takes a member once where implications are rewritten",
+        [fact, rule_to_0],
+        clasimpLib.CLARSIMP_TAC
+          [clasetLib.Simp
+             (BoundedRewrites.Once (Conv.GSYM MEMBER_NOT_EMPTY)),
+           clasetLib.Simp boolTheory.IMP_DISJ_THM, clasetLib.Dest fact],
+        ([nonempty], ``(gf_r : num -> bool) 0n``)),
+       ("CLARSIMP does so beside a hypothesis about a q",
+        [beside_q, rule_to_0],
+        clasimpLib.CLARSIMP_TAC
+          [clasetLib.Simp
+             (BoundedRewrites.Once (Conv.GSYM MEMBER_NOT_EMPTY)),
+           clasetLib.Simp boolTheory.IMP_DISJ_THM, clasetLib.Dest beside_q],
+        ([nonempty], ``(gf_r : num -> bool) 0n``)),
        ("FORCE takes a member beside a hypothesis about an x",
         [],
         clasimpLib.FORCE_TAC

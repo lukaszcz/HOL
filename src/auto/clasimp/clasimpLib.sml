@@ -5897,6 +5897,28 @@ fun introduces variables ((goals, validation) : goal list * validation) =
     handle HOL_ERR _ => true
   end
 
+(* The step's result with the given variables it introduced renamed, in all
+   the goals alike.  A theorem for such a goal may have a hypothesis about a
+   variable called as the introduced one was: that variable makes way until
+   the validation has discharged the introduced one. *)
+fun renamed taken variables ((goals, validation) : goal list * validation) =
+  let
+    val (_, new) =
+      Lib.foldl_map
+        (fn (taken, variable) =>
+            let val new = variant taken variable in (new :: taken, new) end)
+        (Term.all_varsl (taken @ List.concat (map (op :: o Lib.swap) goals)),
+         variables)
+    val apart = map (genvar o type_of) variables
+    fun replacing old = map (op |->) o Lib.zip old
+    val rename = Term.subst (replacing variables new)
+    val restore =
+      Thm.INST (replacing variables apart @ replacing new variables)
+  in
+    (map (fn (asl, w) => (map rename asl, rename w)) goals,
+     Thm.INST (replacing apart variables) o validation o map restore)
+  end
+
 (* The tactic, with the names of the given variables avoided.  The goal
    gets an assumption that has them and says nothing: a new variable
    applied to variables so called, which the theorem has true for any
@@ -5936,9 +5958,12 @@ fun avoiding variables (tactic : tactic) (asl, w) ctxt =
    not empty say, apart from the goal it is given.  The hypotheses of the
    invocation's theorems may fix a variable that the goal does not mention,
    or no longer does.  Such a hypothesis would then speak of the introduced
-   variable, and the step that discharges it have no proof.  A step that
-   named a variable so is done again with the names avoided. *)
-fun apart_from_hypotheses (tactic : tactic) goal ctxt =
+   variable, and the step that discharges it have no proof.  The variable
+   is then renamed in what the step has left.  Only where the step itself
+   has used a theorem with such a hypothesis beside the variable it
+   introduced is that not enough, and the step done again with the names
+   avoided. *)
+fun apart_from_hypotheses (tactic : tactic) (goal as (asl, w)) ctxt =
   let val result = tactic goal ctxt
   in
     case unmentioned_in goal
@@ -5946,7 +5971,16 @@ fun apart_from_hypotheses (tactic : tactic) goal ctxt =
         [] => result
       | unmentioned =>
           if introduces unmentioned result then
-            Option.getOpt (avoiding unmentioned tactic goal ctxt, result)
+            let
+              val clashing =
+                List.filter (fn variable => introduces [variable] result)
+                  unmentioned
+              val apart = renamed (w :: asl @ unmentioned) clashing result
+            in
+              if introduces unmentioned apart then
+                Option.getOpt (avoiding unmentioned tactic goal ctxt, result)
+              else apart
+            end
           else result
   end
 
