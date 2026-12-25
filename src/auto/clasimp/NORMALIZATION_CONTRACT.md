@@ -61,7 +61,10 @@ described in `../RESOURCE_BUDGETS.md`.
   as it would be made again without end.  Meanwhile the left-hand side is
   on trial and is not rewritten.  What the rules make of a term is kept
   for the same context and side conditions, and serves again wherever the
-  left-hand sides that it came to are on trial as they were.
+  left-hand sides that it came to are on trial as they were.  An answer
+  that a reading outside it cut short, by refusing a term that was being
+  read, serves only within the same readings, and one behind a cut chain
+  of readings only while chains are being cut.
   In a reading that inserts the rule as an assumption, whose other
   rewrites are left out, the reducer still serves it.
 - **Assumption orientation** (`assumption_orientation_ss`).  Rules with

@@ -1904,6 +1904,174 @@ val _ =
             ``witnessed_by ^(mk_var ("w" ^ Int.toString i, ``:num``))
                 ^(nested i)``)))
 end
+
+(* A rule stated at a set builder reads the goal's set variable in its
+   conclusion, and the witnessed rule's condition is a membership that
+   such a rule has to read first.  It is read where the condition is
+   asked, also while the term around it is being read: with [readable],
+   [witnessed_t Q] becomes [witnessed_o (witnessed_f Q)]. *)
+local
+  val witnessed_i_def =
+    new_definition ("witnessed_i_def", ``witnessed_i (A : num set) = A``)
+  val witnessed_m_def =
+    new_definition ("witnessed_m_def", ``witnessed_m (A : num set) = A``)
+  val witnessed_t_def =
+    new_definition ("witnessed_t_def", ``witnessed_t (A : num set) = 0n``)
+  val witnessed_o_def =
+    new_definition ("witnessed_o_def", ``witnessed_o (n : num) = 0n``)
+  fun by_definition term =
+    Tactical.prove
+      (term,
+       Rewrite.REWRITE_TAC
+         [witnessed_f_def, witnessed_g_def, witnessed_i_def, witnessed_m_def,
+          witnessed_t_def, witnessed_o_def, GSPEC_ETA])
+  val common =
+    [by_definition
+       ``!A x. x IN witnessed_i A ==> witnessed_f A = witnessed_g x``,
+     by_definition ``!P. witnessed_i {y | P y} = witnessed_m P``]
+  val readable =
+    by_definition ``!P. witnessed_t {y | P y} = witnessed_o (witnessed_f P)``
+  val rules =
+    [by_definition ``!P. witnessed_t P = witnessed_o (witnessed_f P)``,
+     readable,
+     by_definition
+       ``!P. witnessed_t {y | P y} = witnessed_o (witnessed_f {y | P y})``]
+  val member = ``y IN witnessed_m (Q : num -> bool)``
+  val holds = ``(Q : num -> bool) 1``
+  val unread = ``(P : num -> bool) (witnessed_t Q)``
+  val finished = ``(P : num -> bool) (witnessed_o (witnessed_g y))``
+  val goals =
+    [([member, holds, finished], unread),
+     ([member, holds, unread], finished),
+     ([member, holds, finished, ``(P : num -> bool) (witnessed_f Q) ==> R 1``,
+       ``(P : num -> bool) (witnessed_g y)``], ``^unread /\ R 1``),
+     ([member, holds, finished],
+      ``^unread /\ (witnessed_f Q = witnessed_g y)``)]
+  val tactics =
+    [("CLARSIMP_TAC", clasimpLib.CLARSIMP_TAC),
+     ("asm_full_simp",
+      clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())),
+     ("AUTO_TAC", clasimpLib.AUTO_TAC),
+     ("FORCE_TAC", clasimpLib.FORCE_TAC),
+     ("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC)]
+in
+val _ =
+  app
+    (fn (name, tactic) =>
+       check
+         (name ^ " reads a witnessed rule's condition while it reads a term",
+          fn () =>
+            List.all
+              (fn rule =>
+                 List.all (valid_closes (tactic (rule :: common))) goals)
+              rules))
+    tactics
+
+(* A rule's condition may need a part of the term that is being read.
+   The part can be read once that is over, where it was not tried before,
+   as in a branch of a conditional; and so can a term that waits for such
+   a part.  With an assumption of the condition's own it is read at
+   once.  Where the part cannot be read only because the rewrite of
+   [trial_f trial_s] is being tried, the condition asked meanwhile holds
+   afterwards. *)
+local
+  fun same_set name =
+    let val constant = mk_var (name, ``:num set -> num set``)
+    in new_definition (name ^ "_def", ``^constant A = A``) end
+  fun every_set name =
+    let val constant = mk_var (name, ``:num set -> bool``)
+    in new_definition (name ^ "_def", ``^constant A = T``) end
+  val definitions =
+    map same_set ["part_f", "part_f'", "part_g", "part_g'", "part_h",
+                  "part_h'"] @
+    map every_set ["part_p", "part_q", "part_r"]
+  val trial_definitions =
+    map (fn (name, term) => new_definition (name, term))
+      [("trial_f_def", ``trial_f (A : num set) = 0n``),
+       ("trial_g_def", ``trial_g (x : num) = 0n``),
+       ("trial_k_def", ``trial_k (A : num set) (n : num) = 0n``),
+       ("trial_p_def", ``trial_p (n : num) = T``),
+       ("trial_q_def", ``trial_q = (UNIV : num set)``),
+       ("trial_r_def", ``trial_r = (UNIV : num set)``),
+       ("trial_s_def", ``trial_s = (UNIV : num set)``),
+       ("trial_b_def", ``trial_b = T``)]
+  fun by_part_definition term =
+    Tactical.prove
+      (term,
+       Rewrite.REWRITE_TAC
+         ([witnessed_f_def, witnessed_g_def, GSPEC_ETA] @ definitions @
+          trial_definitions))
+  val read_part = by_part_definition ``!P. part_f {y | P y} = part_f' P``
+  val assumed_part =
+    by_part_definition ``!P. a ==> (part_f {y | P y} = part_f' P)``
+  val part_holds = by_part_definition ``!P. part_p (part_f' P)``
+  val in_branch =
+    [by_part_definition
+       ``!b A B. part_p A ==> (witnessed_f (if b then A else B) = 0)``,
+     read_part, part_holds]
+  val in_condition =
+    [by_part_definition ``!A. (a ==> part_p A) ==> (witnessed_f A = 0)``,
+     assumed_part, part_holds]
+  val in_part =
+    [by_part_definition
+       ``!b A B. part_r (part_h (part_g A)) ==>
+                 (witnessed_f (if b then part_f A else B) = 0)``,
+     read_part, part_holds,
+     by_part_definition ``!P. part_p (part_f P) ==>
+                              (part_g {y | P y} = part_g' P)``,
+     by_part_definition ``!P. part_q P ==> (part_h {y | P y} = part_h' P)``,
+     by_part_definition ``!P. part_q (part_g' P)``,
+     by_part_definition ``!P. part_r (part_h' P)``]
+  val witnessed_in_branch =
+    [by_part_definition
+       ``!b A B x. x IN B /\ part_p A ==>
+                   (witnessed_f (if b then A else B) = witnessed_g x)``,
+     read_part, part_holds]
+  val in_trial =
+    [by_part_definition
+       ``!b A B. part_p A ==> (witnessed_f (if b then A else B) = 0)``,
+     part_holds,
+     by_part_definition ``!P. trial_p (trial_f trial_s) ==>
+                              (part_f {y | P y} = part_f' P)``,
+     by_part_definition ``!A x. x IN A ==> (trial_f A = trial_g x)``,
+     by_part_definition
+       ``!x. trial_g x =
+             trial_k (part_f trial_q)
+               (witnessed_t (if trial_b then part_f trial_q else trial_r))``,
+     by_part_definition ``!A n. trial_p (trial_k A n)``]
+  val zero = ``(P : num -> bool) (witnessed_o 0)``
+  val branch = ``if b then part_f Q else (R : num set)``
+  fun goals set =
+    let val read = ``(P : num -> bool) (witnessed_t ^set)``
+    in
+      [([holds, zero], read),
+       ([holds, zero], ``^read /\ (witnessed_f ^set = 0)``)]
+    end
+  val cases =
+    [(in_branch, goals branch), (in_part, goals branch),
+     (in_condition, goals ``part_f (Q : num -> bool)``),
+     (witnessed_in_branch,
+      [([holds, ``y IN (R : num set)``, finished],
+        ``(P : num -> bool) (witnessed_t ^branch)``)]),
+     (in_trial,
+      [([``trial_q 1``, ``y IN trial_s``],
+        ``trial_p (trial_f trial_s) /\
+          (witnessed_f
+             (if trial_b then part_f trial_q else trial_r) = 0)``)])]
+in
+val _ =
+  app
+    (fn (name, tactic) =>
+       check
+         (name ^ " answers a condition about a part of a term once it is read",
+          fn () =>
+            List.all
+              (fn (rules, goals) =>
+                 List.all (valid_closes (tactic (readable :: rules))) goals)
+              cases))
+    tactics
+end
+end
 end
 
 (* Naming three variables from ten members, under a further condition
