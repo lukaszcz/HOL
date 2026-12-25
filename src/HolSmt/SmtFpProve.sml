@@ -308,7 +308,7 @@ struct
     end
 
   (* This is the th-lemma-bv recipe specialized to the large fpa2bv
-     residues: WORD_BIT_EQ simplification, conditional rewriting, then
+     residues: WORD_BIT_EQ simplification, conditional lifting, then
      BBLAST.  Running TAUT between the first and last stages is counter-
      productive here because it treats every word comparison as an unrelated
      atom and can exhaust the whole step-time cap before BBLAST starts. *)
@@ -317,8 +317,6 @@ struct
       val word_ss = simpLib.++
         (simpLib.++ (bossLib.std_ss, wordsLib.WORD_ss),
          wordsLib.WORD_BIT_EQ_ss)
-      val COND_REWRITE_TAC = simpLib.SIMP_TAC simpLib.empty_ss
-        [boolTheory.COND_RAND, boolTheory.COND_RATOR]
     in
       fn t =>
         (* E1(a): direct BBLAST decides the finite fixed-width BV residue. *)
@@ -335,8 +333,10 @@ struct
                if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
                else tautLib.TAUT_PROVE residue
                  handle Feedback.HOL_ERR _ =>
-                   Tactical.default_prover (residue, Tactical.THEN
-                     (COND_REWRITE_TAC, Library.replay_BBLAST_TAC))
+                   SmtWordProve.expose_conditionals
+                     (fn goal => Tactical.default_prover
+                        (goal, Library.replay_BBLAST_TAC))
+                     residue
            in
              Thm.EQ_MP (Thm.SYM normalized) residue_thm
            end)
@@ -398,8 +398,8 @@ struct
       raise ERR "definition_bitblast_prove" "no packed word in conclusion"
     val free_vars = SmtReplayImport.free_variables_dag t
     fun relevant definition =
-      pure_word_definition definition andalso
       HOLset.member (free_vars, Lib.fst (boolSyntax.dest_eq definition))
+      andalso pure_word_definition definition
     val definitions = List.filter relevant definitions
     val _ = if List.null definitions then
         raise ERR "definition_bitblast_prove" "no packed-bit definition"

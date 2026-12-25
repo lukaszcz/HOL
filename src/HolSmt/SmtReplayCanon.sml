@@ -66,6 +66,56 @@ struct
   fun new_pointer_table () = SmtPointerTable.new
     {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
 
+  (* Rewrites a term to |- tm = new, or NONE, with no theorem built where
+     nothing changes.  [whole] may settle a node without its parts; otherwise
+     [node] takes it once its parts, the head and arguments of an
+     application, are rewritten.  Each shared node is rewritten once. *)
+  fun rewrite_shared {whole, node} tm =
+    let
+      val seen = new_pointer_table ()
+      fun visit tm =
+        case SmtPointerTable.probe seen tm of
+          SmtPointerTable.Bound result => result
+        | SmtPointerTable.Unbound place =>
+            let
+              val result =
+                case whole tm of
+                  SOME result => result
+                | NONE => rebuild tm
+            in SmtPointerTable.settle seen place tm result; result end
+      and rebuild tm =
+        if Term.is_abs tm then
+          (* [term_children] declines a binder too large to open *)
+          let
+            val _ = SmtResource.term_children tm
+            val (variable, body) = Term.dest_abs tm
+          in Option.map (Thm.ABS variable) (visit body) end
+        else if Term.is_comb tm then
+          let
+            val (head, arguments) = boolSyntax.strip_comb tm
+            val parts = List.map (fn part => (part, visit part))
+                          (head :: arguments)
+            fun equation (part, NONE) = Thm.REFL part
+              | equation (_, SOME theorem) = theorem
+            val below =
+              if List.exists (Option.isSome o Lib.snd) parts then
+                SOME (List.foldl (fn (part, function) =>
+                        Thm.MK_COMB (function, equation part))
+                      (equation (List.hd parts)) (List.tl parts))
+              else NONE
+          in
+            case below of
+              NONE => node tm
+            | SOME theorem =>
+                case node (boolSyntax.rhs (Thm.concl theorem)) of
+                  NONE => below
+                | SOME further => SOME (Thm.TRANS theorem further)
+          end
+        else NONE
+    in
+      visit tm
+    end
+
   local
     val word_add = wordsLib.WORD_ADD_CANON_CONV
 
@@ -213,7 +263,13 @@ struct
       end
   in
     fun smt_rdiv_simp_prove goal =
-      let val ss = bossLib.srw_ss () in
+      let
+        val _ =
+          if SmtResource.exists_dag (Term.same_const smt_rdiv_tm) goal then ()
+          else raise Feedback.mk_HOL_ERR "SmtReplayCanon"
+                 "smt_rdiv_simp_prove" "no smt_rdiv term"
+        val ss = bossLib.srw_ss ()
+      in
         simpLib.SIMP_PROVE (if eligible goal then replay_simpset ss else ss)
           [HolSmtTheory.smt_rdiv_eq_div] goal
       end

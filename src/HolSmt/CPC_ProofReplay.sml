@@ -12500,7 +12500,10 @@ local
         SmtResource.or_else
           (fn () => profile "CPC(rung:trust/scoped_arithmetic)"
             prove_scoped_arithmetic ())
-          (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
+          (fn () => SmtResource.or_else
+             (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
+             (fn () => profile "CPC(rung:trust/step)"
+                (SmtStepProve.prove prems) target))
     end)
 
   val replay_trust_admitted_mode =

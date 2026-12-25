@@ -1229,6 +1229,18 @@ in
     (``(x:real) >= 0 ==> (max x 0 = x)``, thm_all_v4),
     (``max (x:real) y = a ==> x <= max a z``, thm_no_yices_v4),
 
+    (* Steps that only the general step prover replays: a Z3 rewrite of
+       a shifted word, and a cvc5 trust step of nonlinear arithmetic. *)
+    (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
+    (``(x:real) * x + y * y >= 2 * x * y``, [thm_CVCp]),
+    (* a word step with nested conditionals, which bit-blasting reads only
+       once they are named *)
+    (``(if p then (if q then (a:word8) else b) else c) >>> 1 <=+ 127w``,
+      [thm_Z3p_v4]),
+    (* string steps with free variables, whose literal parts are evaluated *)
+    (``STRLEN (STRCAT x "ab") = STRLEN x + 2``, [thm_Z3p_v4, thm_CVCp]),
+    (``IS_SUBLIST (STRCAT "ab" x) "a"``, [thm_Z3p_v4, thm_CVCp]),
+
     (* nonlinear arithmetic *)
 
     (* NIA: product of nonneg *)
@@ -1776,6 +1788,7 @@ in
     (``(x:word32) - x = 0w``, thm_all),
     (``(x:word32) - y = y - x``, sat_all),
     (``((x:word32) - y) - z = x - (y - z)``, sat_all),
+    (``(x:word64) - (y + z) = (x - y) - z``, thm_all),
     (``(x:word32) - 0w = 0w``, sat_all),
     (``(x:word32) - 0w = x``, thm_all),
 
@@ -2200,6 +2213,13 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``(w:256 word) <> 0w /\ ~word_bit 0 w ==> w >>> 1 <> 0w``,
       [thm_Z3p_v4, thm_CVCp]),
+
+    (* Z3 names the bits of a word only in a later mkbv rewrite. *)
+    (``(x:word32) <=+ y /\ y <=+ x ==> x = y``, [thm_Z3p_v4]),
+    (``(x:word16) <> 65535w ==> x <+ x + 1w``, [thm_Z3p_v4]),
+
+    (* Both sides of a word rewrite can be Boolean. *)
+    (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
 
     (``!(n:num) z y a.
          (3 * n + 1) * z <= y * a ==> 3 * (n * z) <= 2 * (y * a)``,
