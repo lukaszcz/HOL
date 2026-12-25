@@ -6076,6 +6076,42 @@ val _ =
            ([], ``?S. abs_set_p S ((a:num) IN S)``)
        end)
 
+(* Once the first arguments give the unknown functions the identity, the
+   abstraction contracts to the constant the rule states. *)
+val _ = Theory.new_constant ("contract_p", ``:num -> bool``)
+val _ = Theory.new_constant ("contract_r", ``:num -> num -> bool``)
+val contract_one_def =
+  new_definition
+    ("contract_one_def",
+     ``contract_one (h:num -> num) (p:num -> bool) <=> T``)
+val contract_two_def =
+  new_definition
+    ("contract_two_def",
+     ``contract_two (h:num -> num) (k:num -> num) (r:num -> num -> bool) <=>
+         T``)
+
+val _ =
+  List.app
+    (fn (name, statement, goal) =>
+       test
+         ("BLAST_TAC meets a constant with " ^ name,
+          fn () =>
+            let
+              val rule =
+                Tactical.prove
+                  (statement,
+                   Rewrite.REWRITE_TAC [contract_one_def, contract_two_def])
+            in
+              blast_solves (tableauLib.BLAST_TAC [clasetLib.Intro rule])
+                ([], goal)
+            end))
+    [("an abstraction that contracts to it",
+      ``contract_one (\z. z) contract_p``,
+      ``?h. contract_one h (\z. contract_p (h z))``),
+     ("two abstractions that contract to it",
+      ``contract_two (\z. z) (\z. z) contract_r``,
+      ``?h k. contract_two h k (\z w. contract_r (h z) (k w))``)]
+
 (* A goal closes against an assumption that gives its unknown set a
    value, an abstraction over a membership.  Before the value is given,
    the memberships in the second arguments share no rigid structure.

@@ -914,12 +914,13 @@ struct
      assigning anything or reading types, or could once their unknowns
      have values: an unassigned variable, or an application of one, could
      become anything, and so could a membership that meets an application
-     [Unfolded] or [Awaiting].  Below the root, an
-     assignment made in an earlier argument can also reduce a membership
-     whose set has a variable head to anything else, so it might meet
-     anything there; at the root nothing is assigned first.  Two stated
-     memberships might also meet as they are stated.  Only rigid
-     structure the two do not share is a no. *)
+     [Unfolded] or [Awaiting].  Below the root, an assignment made in an
+     earlier argument can also reduce a membership whose set has a
+     variable head to anything else, and contract an abstraction,
+     [\x. f (?h x)] to [f] where it gives [?h] the identity, so either
+     might meet anything there.  At the root nothing is assigned first.
+     Two stated memberships might also meet as they are stated.
+     Only rigid structure the two do not share is a no. *)
   (* [settled] says that [weak] is [wkNorm], which leaves a weak normal
      term as it is, the function part of a weak normal application
      included; and since nothing is assigned here, a set [meet] read
@@ -965,6 +966,8 @@ struct
                         (functions (f, g) andalso arguments (t', u') side)
                         orelse might nested (unfold (nt, nu))
                     | _ => true)
+             | (Abs _, _) => nested
+             | (_, Abs _) => nested
              | _ => same (nt, nu))
       (* Spelled out, not [ListPair.allEq (might true)], which would build
          a closure at every constant the two share. *)

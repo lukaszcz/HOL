@@ -10271,6 +10271,36 @@ val _ =
     ("AUTO_TAC instantiates a set with an introduction's abstraction",
      instantiates_a_set_by_an_introduction)
 
+(* The rule's first argument gives [h] the identity, and the abstraction
+   in the second then contracts to the rule's constant. *)
+fun meets_a_contracting_abstraction () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = Theory.new_theory "contractingFixture"
+        val _ = new_constant ("contract_p", ``:num -> bool``)
+        val rel_def =
+          new_definition
+            ("contract_rel_def",
+             ``contract_rel (h:num -> num) (p:num -> bool) <=> T``)
+        val rule =
+          Tactical.prove
+            (``contract_rel (\z. z) contract_p``,
+             Rewrite.REWRITE_TAC [rel_def])
+      in
+        closes (clasimpLib.AUTO_TAC [clasetLib.Intro rule])
+          ([], ``?h. contract_rel h (\z. contract_p (h z))``)
+      end
+  in
+    Portable.finally (fn () => Context.restore saved) run ()
+  end
+
+val _ =
+  check
+    ("AUTO_TAC meets a constant with an abstraction that contracts to it",
+     meets_a_contracting_abstraction)
+
 (* The theorem applies to each goal it leaves, so the search ends with its
    budget, and every step adds an open goal that has none.  The two
    budgets end it after 55 and after 171 steps.  The longer search takes
