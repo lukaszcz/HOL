@@ -5362,11 +5362,10 @@ val _ =
          tactic_fails (auto base) goal andalso valid_closes (auto ss) goal
        end)
 
-(* The inferences of a repeated failing CS_AUTO_TAC with these rules. *)
-fun transport_cost ss goal (sintros, sdests) =
+(* The primitive inferences of a call, made once before so that what it
+   leaves in memory does not count. *)
+fun inferences tactic goal =
   let
-    val cs = add_sdests sdests (add_sintros sintros clasetLib.empty_cs)
-    val tactic = clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss
     fun run () =
       ignore (test_valid tactic goal) handle Feedback.HOL_ERR _ => ()
     val _ = run ()
@@ -5376,6 +5375,14 @@ fun transport_cost ss goal (sintros, sdests) =
     val _ = Count.counting_thms false
   in
     prims
+  end
+
+(* The inferences of a repeated failing CS_AUTO_TAC with these rules. *)
+fun transport_cost ss goal (sintros, sdests) =
+  let
+    val cs = add_sdests sdests (add_sintros sintros clasetLib.empty_cs)
+  in
+    inferences (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss) goal
   end
 
 val transport_intro =
@@ -11527,6 +11534,30 @@ val _ =
     [("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC),
      ("SLOWSIMP_TAC", clasimpLib.SLOWSIMP_TAC),
      ("BESTSIMP_TAC", clasimpLib.BESTSIMP_TAC)]
+
+(* The engine states [$? p] as [?x. p x], so the proof holds each assumption
+   in another spelling than the goal. *)
+val _ =
+  check
+    ("FORCE_TAC restates assumptions at a cost that follows their number",
+     fn () =>
+       let
+         fun cost exists =
+           let
+             val p = exists ``rs_p : num -> bool``
+             val q = exists ``rs_q : num -> bool``
+             fun implication i =
+               ``^p /\ ^q ==> rs_r ^(numSyntax.term_of_int i)``
+           in
+             inferences (clasimpLib.FORCE_TAC [])
+               (``rs_a : bool`` :: List.tabulate (40, implication),
+                ``rs_a /\ rs_a``)
+           end
+         val written_out = cost (fn p => ``?x. ^p x``)
+         val contracted = cost (fn p => ``$? ^p``)
+       in
+         2 * contracted < 3 * written_out
+       end)
 
 (* A rule that concludes [UNCURRY f z] says nothing of [f] and [z], so
    every formula would meet it written out, [f a b], and the subgoal it

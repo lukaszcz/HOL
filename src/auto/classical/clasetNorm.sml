@@ -390,30 +390,54 @@ val paired_reduce_conv =
 fun paired_conclusion_rule arity =
   Conv.CONV_RULE (funpow arity Conv.RAND_CONV paired_reduce_conv)
 
-fun align_conclusion target theorem =
-  let
-    val conclusion = concl theorem
+(* A term with what it reads as in each spelling a comparison comes to,
+   worked out once and only where a comparison asks for it. *)
+type readings =
+  {term : term, normal : thm Portable.HOLSusp.susp,
+   applied : thm Portable.HOLSusp.susp, paired : thm Portable.HOLSusp.susp,
+   reads_pair : bool Portable.HOLSusp.susp}
 
-    fun carry conversion =
+fun readings term : readings =
+  let
+    fun reading conversion =
+      Portable.HOLSusp.delay (fn () => conversion term)
+  in
+    {term = term,
+     normal = reading normalize_conv,
+     applied = reading applied_conv,
+     paired =
+       reading
+         (Conv.QCONV
+            (Conv.THENC (clasetRules.paired_conv, normalize_conv))),
+     reads_pair =
+       Portable.HOLSusp.delay
+         (fn () => Lib.can (find_term clasetNet.reads_pairs) term)}
+  end
+
+(* The rule that takes a proof of the second term to one of the first,
+   where they are one formula in some spelling. *)
+fun restating (target : readings) (conclusion : readings) =
+  let
+    fun carry reading =
       let
-        val target_equality = conversion target
+        val target_equality = Portable.HOLSusp.force (reading target)
         val target' = rhs (concl target_equality)
-        val conclusion_equality = conversion conclusion
-        val conclusion' = rhs (concl conclusion_equality)
+        val conclusion_equality = Portable.HOLSusp.force (reading conclusion)
       in
-        if aconv conclusion' target' then
+        if aconv (rhs (concl conclusion_equality)) target' then
           SOME
-            (EQ_MP (Thm.SYM target_equality)
-              (restate_as target'
-                (EQ_MP conclusion_equality theorem)))
+            (EQ_MP (Thm.SYM target_equality) o restate_as target' o
+             EQ_MP conclusion_equality)
         else NONE
       end
+    fun reads_pair (side : readings) =
+      Portable.HOLSusp.force (#reads_pair side)
   in
-    if aconv conclusion target then
-      restate_as target theorem
+    if aconv (#term conclusion) (#term target) then
+      SOME (restate_as (#term target))
     else
-      case carry normalize_conv of
-          SOME result => result
+      case carry (fn side : readings => #normal side) of
+          SOME rule => SOME rule
         | NONE =>
             (* The crossing turns an application into a membership on a
                variable function, so where the set is a compound -- the
@@ -423,23 +447,24 @@ fun align_conclusion target theorem =
                that case; it is a spelling and not a normal form, which is
                why it settles a comparison the normal form leaves open
                rather than replacing it. *)
-            (case carry applied_conv of
-                 SOME result => result
+            (case carry (fn side : readings => #applied side) of
+                 SOME rule => SOME rule
                | NONE =>
                    (* A unification that wrote an unknown as a pair to
                       meet a tupled abstraction applied to it leaves the
-                      abstraction applied to that pair. *)
-                   case carry (Conv.QCONV
-                                 (Conv.THENC
-                                    (clasetRules.paired_conv,
-                                     normalize_conv)))
-                   of
-                       SOME result => result
-                     | NONE =>
-                         error ("clasetNorm", "align_conclusion")
-                           ("the theorem does not prove the target in " ^
-                            "normal form"))
+                      abstraction applied to that pair.  Where neither
+                      side reads a pair, this is the normal form again. *)
+                   if reads_pair target orelse reads_pair conclusion then
+                     carry (fn side : readings => #paired side)
+                   else NONE)
   end
+
+fun align_conclusion target theorem =
+  case restating (readings target) (readings (concl theorem)) of
+      SOME rule => rule theorem
+    | NONE =>
+        error ("clasetNorm", "align_conclusion")
+          "the theorem does not prove the target in normal form"
 
 (* The engine renders a goal reduced, so a step's child is proved in the
    reduced spelling while the step's own validation was built on the
@@ -456,15 +481,18 @@ fun align_goal (asl, w) theorem =
   let
     val aligned = align_conclusion w theorem
     fun posed hypothesis = tmem hypothesis asl
+    val assumptions = map readings asl
     fun restore (hypothesis, th) =
       let
+        val restated = restating (readings hypothesis)
         fun bridge [] = th
-          | bridge (assumption :: rest) =
-              case total (align_conclusion hypothesis) (ASSUME assumption) of
-                  SOME proof => Drule.PROVE_HYP proof th
+          | bridge ((assumption : readings) :: rest) =
+              case restated assumption of
+                  SOME rule =>
+                    Drule.PROVE_HYP (rule (ASSUME (#term assumption))) th
                 | NONE => bridge rest
       in
-        bridge asl
+        bridge assumptions
       end
   in
     List.foldl restore aligned (List.filter (not o posed) (hyp aligned))
