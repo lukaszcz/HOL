@@ -13641,17 +13641,6 @@ local
           val combined = Thm.MP
             (Drule.SPECL [left_lhs, left_rhs, right_lhs, right_rhs] rule)
             (Thm.CONJ left_thm right_thm)
-          (* Normalize each partial sum before adding the next bound.  CPC
-             certificates use the polynomial normal form of the combined
-             relation; retaining the unreduced expression here duplicates
-             shared conditional terms exponentially and forces the following
-             EQ_RESOLVE to rediscover the same linear cancellation. *)
-          val combined = Conv.CONV_RULE
-            (SmtReplayCanon.compose
-              [SmtReplayCanon.cpc_operand_canon_conv,
-               Conv.BINOP_CONV
-                 (Conv.QCONV
-                   SmtReplayCanon.arith_poly_norm_conversion)]) combined
           val (combined_lhs, combined_rhs) =
             if left_strict orelse right_strict then
               arith_dest_less (Thm.concl combined)
