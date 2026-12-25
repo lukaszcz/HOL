@@ -11064,13 +11064,12 @@ in
   val remove_definitions = remove_definitions
   val remove_extra_hyps = remove_extra_hyps
 
-  (* Replay can meet a fresh bit before the step that states what it stands
-     for.  A link whose equation is not proved changes no state: the step
-     keeps its ordinary replay path.  Soundness comes from the final
-     definition elimination. *)
   (* Define the names of [link] that have no definition yet, unless it would
-     give a defined name another one.  A link whose equation is not proved
-     defines nothing, so that a later one can. *)
+     give a defined name another one.  Replay can meet a fresh bit before the
+     step that states what it stands for, so a link whose equation is not
+     proved changes no state: the step keeps its ordinary replay path, and a
+     later link can define the names.  Soundness comes from the final
+     definition elimination. *)
   fun define_stated_bits
       (link : Z3_FreshDefinitions.link, state : state) =
     let
