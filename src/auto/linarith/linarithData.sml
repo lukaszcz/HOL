@@ -12,33 +12,51 @@ fun dest_divmod {dest_div,dest_mod} tm =
       SOME args => SOME args
     | NONE => Lib.total dest_mod tm
 
-fun quotient_value
-      {literal : term -> Arbint.int,
-       sums : (term * (Arbint.int * Arbint.int -> Arbint.int)) list,
+type evaluators =
+  {unary : (term * (Arbint.int -> Arbint.int)) list,
+   binary : (term * (Arbint.int * Arbint.int -> Arbint.int)) list}
+
+fun operator_value
+      {literal : term -> Arbint.int, operands : evaluators,
+       operators : evaluators,
        quotients : (term * (Arbint.int * Arbint.int -> Arbint.int)) list} =
   let
-    fun fail message = raise ERR "quotient_value" message
-    fun nonzero (constant, function) =
+    fun fail message = raise ERR "operator_value" message
+    fun quotient (constant, function) =
       (constant,
        fn (dividend, divisor) =>
          if divisor = Arbint.zero then fail "division by zero"
          else function (dividend, divisor))
-    val quotients' = List.map nonzero quotients
-    val operators = quotients' @ sums
+    fun function table operator =
+      case List.find (fn (constant, _) => Term.aconv constant operator)
+             table of
+          SOME (_, evaluate) => evaluate
+        | NONE => fail "not an operator between literals"
+    val top : evaluators =
+      {unary = #unary operators,
+       binary = List.map quotient quotients @ #binary operators}
+    val inner : evaluators =
+      {unary = #unary top @ #unary operands,
+       binary = #binary top @ #binary operands}
     fun value tm =
-      literal tm handle HOL_ERR _ => apply operators tm
-    and apply table tm =
+      literal tm handle HOL_ERR _ => apply inner tm
+    and apply ({unary, binary} : evaluators) tm =
       let
         val (rator, right) = Term.dest_comb tm
-        val (operator, left) = Term.dest_comb rator
       in
-        case List.find (fn (constant, _) => Term.aconv constant operator)
-               table of
-            SOME (_, function) => function (value left, value right)
-          | NONE => fail "not a quotient of literals"
+        if Term.is_comb rator then
+          let
+            val (operator, left) = Term.dest_comb rator
+            val evaluate = function binary operator
+          in
+            evaluate (value left, value right)
+          end
+        else
+          let val evaluate = function unary rator
+          in evaluate (value right) end
       end
   in
-    apply quotients'
+    apply top
   end
 
 fun injected_nonneg dest theorem tm =

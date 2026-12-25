@@ -355,6 +355,47 @@ val _ =
           ``(abs y1 + abs y2 + abs y3 + abs y4 + abs y5 + abs y6 < 0) \/
             x < (0 : real) ==> F``])
 
+(* Every operator dest_lit evaluates, between all literals from -4 to 4:
+   norm_conv has to give the literal dest_lit reads. *)
+val _ =
+  check
+    ("int norm_conv and dest_lit agree on operators between literals",
+     fn () =>
+       let
+         val {dest_lit, mk_lit, ...} = #dest int_instance
+         val literals =
+           List.tabulate (9, fn i => intSyntax.term_of_int
+                                       (Arbint.fromInt (i - 4)))
+         fun read_alike tm =
+           Term.aconv (canonical_form int_instance tm)
+             (mk_lit (dest_lit tm))
+         fun divides_by_zero (_, divisor) =
+           Term.aconv divisor intSyntax.zero_tm
+         fun declined tm =
+           not (Lib.can dest_lit tm) andalso
+           Term.aconv (canonical_form int_instance tm) tm
+         val pairs =
+           List.concat
+             (List.map (fn left => List.map (fn right => (left, right))
+                                     literals) literals)
+         val negations = List.map intSyntax.mk_negated literals
+       in
+         List.all read_alike
+           (negations @ List.map intSyntax.mk_absval (literals @ negations))
+           andalso
+         List.all (fn mk => List.all (read_alike o mk) pairs)
+           [intSyntax.mk_min, intSyntax.mk_max] andalso
+         List.all
+           (fn mk =>
+              List.all
+                (fn pair =>
+                   if divides_by_zero pair then declined (mk pair)
+                   else read_alike (mk pair))
+                pairs)
+           [intSyntax.mk_div, intSyntax.mk_mod,
+            intSyntax.mk_quot, intSyntax.mk_rem]
+       end)
+
 val _ =
   check
     ("a quotient of literals has its value in every row of a refutation",
@@ -367,7 +408,10 @@ val _ =
                    ([``(c : int) <= -100``, equation], boolSyntax.F)])
                [``0 % 5 = (c : int)``, ``7 % 3 = (c : int)``,
                 ``8 % 3 = (c : int)``, ``4 / 5 = (c : int)``,
-                ``9 / 2 = (c : int)``])))
+                ``9 / 2 = (c : int)``, ``0 / -3 = (c : int)``,
+                ``0 quot -3 = (c : int)``, ``0 rem -2 = (c : int)``,
+                ``2 * ABS (-3) = (c : int)``,
+                ``2 * int_min 3 (-2) = (c : int)``])))
 
 val _ =
   check
@@ -391,7 +435,10 @@ val _ =
           ``&(7 MOD 3) = (c : int) ==> c = 1``,
           ``7 / 0 = (c : int) ==> c + 1 = 7 / 0 + 1``,
           ``ABS 3 = (c : int) ==> c = 3``,
-          ``int_max 2 3 = (c : int) ==> c = 3``])
+          ``int_max 2 3 = (c : int) ==> c = 3``,
+          ``2 * ABS (-3) + x = c /\ x = 1 /\ (100 : int) <= c ==> F``,
+          ``(x : int) < x + 0 / -3 ==> F``,
+          ``x + - -3 = (c : int) ==> c = 3 + x``])
 
 (* The bound on a conditional between literals is the registry's and
    not one instance's: the carrier is the conditional's own type, so a
@@ -1373,4 +1420,64 @@ val _ =
        in
          ordinary_declines andalso
          valid_closes (linarithLib.LINARITH_TAC []) client_goal
+       end)
+
+(* An integer carrier that evaluates a remainder only where it is a whole
+   side of a row, and whose dest_lit does not read one.  The equation
+   that gives the remainder its value is one the search cancels. *)
+val whole_side_instance : linarithData.linarith_instance =
+  let
+    val {ty, discrete, dest, kit, norm_conv, nnf_rules, pre_split,
+         atom_facts} = int_instance
+    val {dest_plus, dest_minus, dest_neg, dest_mult, dest_div, dest_suc,
+         dest_lit = _, mk_lit, dest_less, dest_leq} = dest
+    fun hide_remainders conversion tm =
+      let
+        val remainders =
+          Lib.op_mk_set Term.aconv
+            (HolKernel.find_terms (Lib.can intSyntax.dest_mod) tm)
+        val hidden =
+          List.map (fn remainder =>
+                      remainder |-> Term.genvar intSyntax.int_ty)
+            remainders
+        val shown =
+          List.map (fn {redex, residue} => residue |-> redex) hidden
+      in
+        Thm.INST shown (conversion (Term.subst hidden tm))
+      end
+    val expression_conv =
+      Conv.THENC (hide_remainders norm_conv,
+                  Conv.TRY_CONV intReduce.RED_CONV)
+    fun whole_side_conv tm =
+      if Term.type_of tm = Type.bool then
+        Conv.THENC (Conv.BINOP_CONV expression_conv,
+                    hide_remainders norm_conv) tm
+      else expression_conv tm
+  in
+    {ty = ty, discrete = discrete,
+     dest =
+       {dest_plus = dest_plus, dest_minus = dest_minus,
+        dest_neg = dest_neg, dest_mult = dest_mult, dest_div = dest_div,
+        dest_suc = dest_suc,
+        dest_lit = Arbrat.fromAInt o intSyntax.int_of_term,
+        mk_lit = mk_lit, dest_less = dest_less, dest_leq = dest_leq},
+     kit = kit,
+     norm_conv = whole_side_conv,
+     nnf_rules = nnf_rules, pre_split = pre_split,
+     atom_facts = atom_facts}
+  end
+
+val _ =
+  check
+    ("a certificate is replayed whole if its shorter form falls short",
+     fn () =>
+       let
+         val _ = linarithData.register_instance whole_side_instance
+         val proved =
+           valid_closes (linarithLib.LINARITH_TAC [])
+             ([``100 <= (c : int)``, ``0 % 5 = (c : int)``], boolSyntax.F)
+           handle Feedback.HOL_ERR _ => false
+         val _ = linarithData.register_instance int_instance
+       in
+         proved
        end)

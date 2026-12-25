@@ -2355,6 +2355,30 @@ val _ =
 
 val _ =
   check
+    ("num norm_conv and dest_lit agree on operators between numerals",
+     fn () =>
+       let
+         val {dest_lit, mk_lit, ...} = #dest num_instance
+         val numerals =
+           List.tabulate (5, fn i => numSyntax.term_of_int i)
+         val pairs =
+           List.concat
+             (List.map (fn left => List.map (fn right => (left, right))
+                                     numerals) numerals)
+         fun read_alike tm =
+           Term.aconv (canonical_form tm) (mk_lit (dest_lit tm))
+         fun nonzero (_, divisor) =
+           not (Term.aconv divisor numSyntax.zero_tm)
+       in
+         List.all (fn mk => List.all (read_alike o mk) pairs)
+           [numSyntax.mk_min, numSyntax.mk_max] andalso
+         List.all
+           (fn mk => List.all (read_alike o mk) (List.filter nonzero pairs))
+           [numSyntax.mk_div, numSyntax.mk_mod]
+       end)
+
+val _ =
+  check
     ("LINARITH_TAC evaluates a quotient of numerals",
      fn () =>
        List.all
@@ -2365,6 +2389,7 @@ val _ =
           ``(7 + 1) MOD 3 = (c:num) ==> c = 2``,
           ``c + 7 MOD 3 < 1 ==> F``,
           ``(7 MOD 3) * c = 5 ==> c = 5``,
+          ``2 * MAX 2 3 = (c:num) ==> c = 6``,
           ``7 MOD 0 = (c:num) ==> c + 1 = 7 MOD 0 + 1``])
 
 val _ =

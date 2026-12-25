@@ -9,15 +9,18 @@ sig
     {dest_div : term -> term * term,
      dest_mod : term -> term * term} -> term -> (term * term) option
 
-  (* The value of a quotient of literals, for a carrier's dest_lit.  The
-     term is one of the quotients between two terms with a value, the
-     second not zero; a term has a value if it is a literal, such a
-     quotient, or one of the sums between two terms with a value.  Any
-     other term raises.  The carrier's norm_conv has to evaluate the
-     same terms, or replay keeps an atom the search has no row for. *)
-  val quotient_value :
-    {literal : term -> Arbint.int,
-     sums : (term * (Arbint.int * Arbint.int -> Arbint.int)) list,
+  (* The value of an operator between literals, for a carrier's dest_lit.
+     The term is one of operators, or one of quotients with a divisor
+     other than zero, applied to terms with a value; a term has a value
+     if it is a literal, such a term, or one of operands applied to
+     terms with a value.  Any other term raises.  The carrier's
+     norm_conv has to turn the same terms into the same literals. *)
+  type evaluators =
+    {unary : (term * (Arbint.int -> Arbint.int)) list,
+     binary : (term * (Arbint.int * Arbint.int -> Arbint.int)) list}
+  val operator_value :
+    {literal : term -> Arbint.int, operands : evaluators,
+     operators : evaluators,
      quotients : (term * (Arbint.int * Arbint.int -> Arbint.int)) list} ->
     term -> Arbint.int
 

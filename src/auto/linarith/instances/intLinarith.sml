@@ -3,11 +3,18 @@ struct
 
 open HolKernel Conv Drule
 
-val quotient_value =
-  linarithData.quotient_value
+val operator_value =
+  linarithData.operator_value
     {literal = intSyntax.int_of_term,
-     sums = [(intSyntax.plus_tm, Arbint.+), (intSyntax.minus_tm, Arbint.-),
-             (intSyntax.mult_tm, Arbint.* )],
+     operands =
+       {unary = [(intSyntax.negate_tm, Arbint.~)],
+        binary = [(intSyntax.plus_tm, Arbint.+),
+                  (intSyntax.minus_tm, Arbint.-),
+                  (intSyntax.mult_tm, Arbint.* )]},
+     operators =
+       {unary = [(intSyntax.absval_tm, Arbint.abs)],
+        binary = [(intSyntax.min_tm, Arbint.min),
+                  (intSyntax.max_tm, Arbint.max)]},
      quotients = [(intSyntax.div_tm, Arbint.div),
                   (intSyntax.mod_tm, Arbint.mod),
                   (intSyntax.quot_tm, Arbint.quot),
@@ -15,7 +22,7 @@ val quotient_value =
 
 fun dest_lit tm =
   Arbrat.fromAInt
-    (intSyntax.int_of_term tm handle HOL_ERR _ => quotient_value tm)
+    (intSyntax.int_of_term tm handle HOL_ERR _ => operator_value tm)
 
 fun mk_lit value = intSyntax.term_of_int (Arbrat.toAInt value)
 
@@ -29,22 +36,32 @@ val ac_ops : linarithCancel.ac_ops =
    rid = integerTheory.INT_ADD_RID,
    ac_fallback = NONE}
 
-(* Evaluates the quotients dest_lit reads as literals, wherever the search
-   meets them: under the operators it takes apart.  What the search takes
-   for an atom must have one form in every row, or rows do not cancel: a
-   minimum of literals, say, is not to be evaluated only where it is the
-   whole side. *)
-fun quotients_conv tm =
+(* intReduce leaves zero divided by a negative literal. *)
+val evaluate_conv =
+  computeLib.CBV_CONV
+    (computeLib.add_thms [linarithInstTheory.INT_ZERO_QUOTIENTS]
+       (intReduce.add_int_compset reduceLib.num_compset))
+
+(* Turns into a literal whatever dest_lit reads as one, wherever the
+   search meets it: under the operators it takes apart, and in the base
+   of a power, which INT_POLY_CONV evaluates only between literals.  What
+   the search takes for an atom must have one form in every row, or rows
+   do not cancel, so nothing else is evaluated. *)
+fun literals_conv tm =
   if intSyntax.is_plus tm orelse intSyntax.is_minus tm orelse
      intSyntax.is_mult tm
-  then BINOP_CONV quotients_conv tm
-  else if intSyntax.is_negated tm then RAND_CONV quotients_conv tm
-  else if Lib.can quotient_value tm then intReduce.REDUCE_CONV tm
+  then BINOP_CONV literals_conv tm
+  else if intSyntax.is_negated tm then
+    (RAND_CONV literals_conv THENC
+     TRY_CONV (REWR_CONV integerTheory.INT_NEGNEG ORELSEC
+               REWR_CONV integerTheory.INT_NEG_0)) tm
+  else if intSyntax.is_exp tm then LAND_CONV literals_conv tm
+  else if Lib.can operator_value tm then evaluate_conv tm
   else raise UNCHANGED
 
 val expression_conv =
   linarithCancel.mk_expression_conv intSyntax.int_ty
-    [quotients_conv,
+    [literals_conv,
      TRY_CONV intLib.INT_POLY_CONV,
      TRY_CONV intSimps.ADDR_CANON_CONV]
 

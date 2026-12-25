@@ -8,15 +8,22 @@ fun dest_literal tm =
   handle HOL_ERR _ =>
     Arbint.+ (Arbint.one, dest_literal (numSyntax.dest_suc tm))
 
-val quotient_value =
-  linarithData.quotient_value
+val operator_value =
+  linarithData.operator_value
     {literal = dest_literal,
-     sums = [(numSyntax.plus_tm, Arbint.+), (numSyntax.mult_tm, Arbint.* )],
+     operands =
+       {unary = [],
+        binary = [(numSyntax.plus_tm, Arbint.+),
+                  (numSyntax.mult_tm, Arbint.* )]},
+     operators =
+       {unary = [],
+        binary = [(numSyntax.min_tm, Arbint.min),
+                  (numSyntax.max_tm, Arbint.max)]},
      quotients = [(numSyntax.div_tm, Arbint.div),
                   (numSyntax.mod_tm, Arbint.mod)]}
 
 fun dest_lit tm =
-  Arbrat.fromAInt (dest_literal tm handle HOL_ERR _ => quotient_value tm)
+  Arbrat.fromAInt (dest_literal tm handle HOL_ERR _ => operator_value tm)
 
 fun mk_lit value = numSyntax.mk_numeral (Arbrat.toNat value)
 

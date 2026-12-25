@@ -21,6 +21,25 @@ Proof
   metis_tac [INT_LT_TOTAL]
 QED
 
+Theorem INT_ZERO_QUOTIENTS:
+  !n. 0 / -&(NUMERAL (BIT1 n)) = 0i /\
+      0 / -&(NUMERAL (BIT2 n)) = 0i /\
+      0 quot -&(NUMERAL (BIT1 n)) = 0i /\
+      0 quot -&(NUMERAL (BIT2 n)) = 0i /\
+      0 rem -&(NUMERAL (BIT1 n)) = 0i /\
+      0 rem -&(NUMERAL (BIT2 n)) = 0i
+Proof
+  gen_tac >>
+  `!q. q <> 0i ==> 0 / q = 0 /\ 0 quot q = 0 /\ 0 rem q = 0`
+    by simp [INT_DIV_0, INT_QUOT_0, int_rem] >>
+  `!k. k <> 0 ==> -&k <> 0i` by simp [] >>
+  `NUMERAL (BIT1 n) <> 0 /\ NUMERAL (BIT2 n) <> 0`
+    by rewrite_tac [arithmeticTheory.NUMERAL_DEF, arithmeticTheory.BIT1,
+                    arithmeticTheory.BIT2, arithmeticTheory.ADD_CLAUSES,
+                    numTheory.NOT_SUC] >>
+  metis_tac []
+QED
+
 Theorem INT_MIN_SPLIT:
   !P (x : int) y.
     P (int_min x y) <=>

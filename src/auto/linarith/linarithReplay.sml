@@ -532,12 +532,10 @@ fun compare_justs (Asm i, Asm j) = Int.compare (i, j)
    equation to every row its variable occurs in, so a sum of such rows can
    add the equation and take it away again.  It is then no part of the
    refutation, and left in it would be a hypothesis the search takes the
-   refutation to need.  Replay derives false from what is left because a
-   carrier's norm_conv reads a term as the search does, in whichever row
-   it stands.  A certificate in which nothing cancels is answered as it
-   is, with the rows it shares, and so is one in which everything does,
-   which refutes nothing.  Rows are shared, so sums are remembered by
-   their node. *)
+   refutation to need.  A certificate in which nothing cancels is
+   answered as it is, with the rows it shares, and so is one in which
+   everything does, which refutes nothing.  Rows are shared, so sums are
+   remembered by their node. *)
 fun cancel_summands justification =
   let
     fun merge ([], right) = right
@@ -644,14 +642,28 @@ fun mkthm_with checkpoint level assumption trace_assumptions justification =
               (select (implications_of theorem)) theorem
           end
 
-    val theorem =
+    fun derive certificate =
       (charge ();
-       normalize_final (one (cancel_summands justification))
+       normalize_final (one certificate)
        handle FalseReached theorem => theorem)
+    fun refutes theorem = Term.aconv (Thm.concl theorem) boolSyntax.F
+    val shorter = cancel_summands justification
+    (* What cancels for the search need not cancel here: a carrier's
+       norm_conv can know the value of a term its dest_lit does not read,
+       and evaluate it in one row and not in another.  Then a premise
+       left out can be the one that gave the term its value. *)
+    val theorem =
+      if Portable.pointer_eq (shorter, justification) then
+        derive justification
+      else
+        case SOME (derive shorter) handle HOL_ERR _ => NONE of
+            NONE => derive justification
+          | SOME theorem =>
+              if refutes theorem then theorem else derive justification
     val _ =
       linarithData.trace_thm level 2 "replayed certificate:" theorem
   in
-    if Term.aconv (Thm.concl theorem) boolSyntax.F then theorem
+    if refutes theorem then theorem
     else
       let
         val _ = trace_assumptions ()
