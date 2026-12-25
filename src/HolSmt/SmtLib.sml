@@ -9761,7 +9761,7 @@ end
           else Tactical.ALL_TAC goal
         fun pointwise_tac goal =
           if contains is_num_lambda_equation goal then
-            convert (Conv.TRY_CONV (Conv.DEPTH_CONV pointwise_conv)) goal
+            convert (Conv.TRY_CONV (Conv.TOP_DEPTH_CONV pointwise_conv)) goal
           else Tactical.ALL_TAC goal
       in
         Tactical.THEN

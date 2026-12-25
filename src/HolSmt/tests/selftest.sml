@@ -2124,9 +2124,9 @@ in
     (``(P:(int->bool)->bool) partitions s ==> ?R. P = partition R s``,
       [thm_Z3]),
     (``OPTION_APPLY NONE (x:int option) = (NONE:int option)``,
-      [thm_CVC, thm_Z3, thm_CVCp]),
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``OPTION_IGNORE_BIND (NONE:int option) y = (NONE:int option)``,
-      [thm_CVC, thm_Z3, thm_CVCp]),
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``(list_CASE (s:string) 0 (\c r. 1) = 0n) ==> (s = "")``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
@@ -2169,10 +2169,19 @@ in
     (``(ABS_DIFF 3 = g) ==> (ABS_DIFF 3 x = g x)``,
       [thm_CVC, thm_Z3, thm_Z3p]),
 
+    (* the largest word, which the interpreted question states *)
+    (``(x:word8) <> UINT_MAXw ==> x <+ x + 1w``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(x:word16) <> UINT_MAXw ==> x <+ x + 1w``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(x:word32) <> UINT_MAXw ==> x <+ x + 1w``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+
     (* an equation with a lambda that binds a num holds pointwise *)
     (``(f = (\n:num. n + 1)) ==> (f 1 = 2)``, [thm_CVC, thm_Z3]),
     (``(f = (\n:num. n * 2)) ==> (f 3 = 6)``, [thm_CVC, thm_Z3]),
     (``MAP ($+ (1n)) [1;5] = [2;x] ==> x = 6``, [thm_Z3]),
+    (``(f = ABS_DIFF) ==> (f 2 5 = 3)``, [thm_CVC, thm_Z3]),
 
     (* a solver that lacks an operator leaves it uninterpreted *)
     (``(s = t) /\ (g (smtstring$smtstr_to_lower s) = (1:int)) ==> (g
