@@ -15,13 +15,35 @@ type spellings = {conclusion : term list, assumptions : term list list}
 type wrapper_input =
   {frees : term HOLset.set, types : hol_type list, needs_record : bool}
 
+(* What [embeds] reads of a term.  [size] is its [term_size], and [marks]
+   has a bit for abstractions, one for unknowns and one for bound variables
+   in it, and one of 27 for the name of each constant and other variable.
+   A term embeds only in one that is no smaller and has all its bits. *)
+datatype shape = Shape of {size : int, marks : word, form : form}
+and form =
+    Combination of shape * shape
+  | Abstraction of shape
+  | Constant of {Name : string, Thy : string}
+  | Variable of term
+  | Unknown
+  | Bound
+
+(* What [grows_over] reads of a state: each goal's assumptions with its
+   conclusion, and the number of goals under each list of assumptions.  A
+   search compares a state with every ancestor and later with every state
+   below it, so this is worked out once, when first asked for. *)
+type posed =
+  {goals : (term list * shape Portable.HOLSusp.susp) list,
+   assumptions : (term list, int) Redblackmap.dict}
+
 datatype node =
   Node of {goals : cgoal list,
            goal_count : int,
            store : store,
            replay : replay_script,
            size :
-             {total : int, parameters : int, changed : goal Inttab.table}
+             {total : int, parameters : int, changed : goal Inttab.table,
+              posed : posed Portable.HOLSusp.susp}
                option ref,
            level : int,
            paths : int list list,
@@ -283,16 +305,85 @@ fun level (Node {level, ...}) = level
 fun context (Node {context, ...}) = context
 fun goal_paths (Node {paths, ...}) = paths
 fun binding_marks (Node {marks, ...}) = marks
+
+val abstraction_mark : word = 0w1
+val unknown_mark : word = 0w2
+val bound_mark : word = 0w4
+fun name_mark name =
+  Word.<< (0w8, Word.fromInt (Lib.hash 27 name (0, 0)))
+
+fun shape_of term =
+  let
+    fun leaf marks form = Shape {size = 1, marks = marks, form = form}
+    fun visit bound term =
+      case dest_term term of
+          COMB (operator, operand) =>
+            let
+              val f as Shape {size, marks, ...} = visit bound operator
+              val x as Shape {size = size', marks = marks', ...} =
+                visit bound operand
+            in
+              Shape {size = size + size' + 1,
+                     marks = Word.orb (marks, marks'),
+                     form = Combination (f, x)}
+            end
+        | LAMB (variable, body) =>
+            let
+              val b as Shape {size, marks, ...} =
+                visit (variable :: bound) body
+            in
+              Shape {size = size + 1,
+                     marks = Word.orb (marks, abstraction_mark),
+                     form = Abstraction b}
+            end
+        | CONST {Name, Thy, ...} =>
+            leaf (name_mark Name) (Constant {Name = Name, Thy = Thy})
+        | VAR (name, _) =>
+            if List.exists (term_eq term) bound then leaf bound_mark Bound
+            else if clasetMeta.is_meta term then leaf unknown_mark Unknown
+            else leaf (name_mark name) (Variable term)
+  in
+    visit [] term
+  end
+
+fun compare_assumptions (left, right) =
+  if Portable.pointer_eq (left, right) then EQUAL
+  else Lib.list_compare Term.compare (left, right)
+
+fun measured_goal changed pos ({asl, w, ...} : cgoal) =
+  Option.getOpt (Inttab.lookup changed pos, (asl, w))
+
+fun pose changed goals : posed =
+  let
+    fun pose_goal index goal =
+      let val (asl, w) = measured_goal changed (index + 1) goal
+      in (asl, Portable.HOLSusp.delay (fn () => shape_of w)) end
+    val posed = Lib.mapi pose_goal goals
+    fun count ((asl, _), counts) =
+      Redblackmap.update (counts, asl, fn NONE => 1 | SOME n => n + 1)
+  in
+    {goals = posed,
+     assumptions =
+       List.foldl count (Redblackmap.mkDict compare_assumptions) posed}
+  end
+
 fun sized (Node {size, goals, store, renders, ...}) =
   case !size of
       SOME computed => computed
     | NONE =>
         let
-          val computed = goals_size store (!renders) goals
+          val {total, parameters, changed} =
+            goals_size store (!renders) goals
+          val computed =
+            {total = total, parameters = parameters, changed = changed,
+             posed =
+               Portable.HOLSusp.delay (fn () => pose changed goals)}
           val _ = size := SOME computed
         in
           computed
         end
+
+fun posed node = Portable.HOLSusp.force (#posed (sized node))
 
 fun size node =
   let val {total, parameters, ...} = sized node
@@ -507,10 +598,10 @@ fun encode_list values =
     (fn (value, rest) => mk_disj (mk_conj (T, value), rest))
     F values
 
-fun render_cgoal (Node {size, store, ...}) pos ({asl, w, ...} : cgoal) =
+fun render_cgoal (Node {size, store, ...}) pos
+      (cgoal as {asl, w, ...} : cgoal) =
   case !size of
-      SOME {changed, ...} =>
-        Option.getOpt (Inttab.lookup changed pos, (asl, w))
+      SOME {changed, ...} => measured_goal changed pos cgoal
     | NONE => (map (norm_term store) asl, norm_term store w)
 
 fun canonical_cgoal node index (goal as {params, ...} : cgoal) =
@@ -581,33 +672,24 @@ fun render_goals (node as Node {renders, ...}) =
    variable split apart, embeds the goal it came from.  A constant meets
    the same constant at any type, as a type unknown may have been
    settled in between. *)
-fun embeds small large =
-  let
-    fun bound vars tm = List.exists (fn v => term_eq v tm) vars
-    fun couple (small_bound, large_bound) (s, t) =
-      case (dest_term s, dest_term t) of
-          (COMB (f, x), COMB (g, y)) =>
-            embed (small_bound, large_bound) (f, g) andalso
-            embed (small_bound, large_bound) (x, y)
-        | (LAMB (v, b), LAMB (u, c)) =>
-            embed (v :: small_bound, u :: large_bound) (b, c)
-        | (CONST {Name, Thy, ...}, CONST {Name = name, Thy = thy, ...}) =>
-            Name = name andalso Thy = thy
-        | (VAR _, VAR _) =>
-            if bound small_bound s then bound large_bound t
-            else if clasetMeta.is_meta s then clasetMeta.is_meta t
-            else not (bound large_bound t) andalso aconv s t
-        | _ => false
-    and embed bounds (s, t) =
-      term_size s <= term_size t andalso
-      (couple bounds (s, t) orelse
-       (case dest_term t of
-            COMB (g, y) => embed bounds (s, g) orelse embed bounds (s, y)
-          | LAMB (u, c) => embed (#1 bounds, u :: #2 bounds) (s, c)
-          | _ => false))
-  in
-    embed ([], []) (small, large)
-  end
+fun embeds (Shape small) (Shape large) =
+  #size small <= #size large andalso
+  Word.andb (#marks small, Word.notb (#marks large)) = 0w0 andalso
+  (couple (#form small, #form large) orelse
+   (case #form large of
+        Combination (f, x) =>
+          embeds (Shape small) f orelse embeds (Shape small) x
+      | Abstraction body => embeds (Shape small) body
+      | _ => false))
+and couple (Combination (f, x), Combination (g, y)) =
+      embeds f g andalso embeds x y
+  | couple (Abstraction b, Abstraction c) = embeds b c
+  | couple (Constant {Name, Thy}, Constant {Name = name, Thy = thy}) =
+      Name = name andalso Thy = thy
+  | couple (Variable s, Variable t) = aconv s t
+  | couple (Unknown, Unknown) = true
+  | couple (Bound, Bound) = true
+  | couple _ = false
 
 fun rebinds_equation_side parent pos =
   let
@@ -636,22 +718,30 @@ fun rebinds_equation_side parent pos =
 
 (* Each ancestor goal is matched to the first child goal after the
    previous match that it fits: taking the earliest fit leaves the most
-   room for the rest. *)
+   room for the rest.  A long chain of goals often differs from its
+   ancestors only in the last, whose assumptions name another unknown, so
+   the assumptions are looked up before the goals are gone through. *)
 fun grows_over (ancestor, child) =
   goal_count ancestor <= goal_count child andalso
   size ancestor < size child andalso
   let
-    fun fits ((ancestor_asl, ancestor_w), (child_asl, child_w)) =
-      length ancestor_asl = length child_asl andalso
-      ListPair.allEq (uncurry aconv) (ancestor_asl, child_asl) andalso
-      embeds ancestor_w child_w
+    val {goals = old_goals, assumptions = old_assumptions} = posed ancestor
+    val {goals, assumptions} = posed child
+    fun lacking (asl, count) =
+      case Redblackmap.peek (assumptions, asl) of
+          NONE => true
+        | SOME available => available < count
+    fun fits ((old_asl, old_w), (asl, w)) =
+      compare_assumptions (old_asl, asl) = EQUAL andalso
+      embeds (Portable.HOLSusp.force old_w) (Portable.HOLSusp.force w)
     fun place [] _ = true
       | place _ [] = false
       | place (goal :: goals) (candidate :: candidates) =
           if fits (goal, candidate) then place goals candidates
           else place (goal :: goals) candidates
   in
-    place (render_goals ancestor) (render_goals child)
+    not (Redblackmap.existsi lacking old_assumptions) andalso
+    place old_goals goals
   end
 
 fun lookup_spellings (node as Node {spellings, forms = known, ...}) pos =
