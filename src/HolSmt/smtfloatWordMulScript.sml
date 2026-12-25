@@ -18,15 +18,26 @@ val _ = intLib.deprecate_int ();
 (* The significand, with [t + 1] bits and the top bit set unless the operand is
    zero, and the unbiased signed exponent of a finite operand.  A subnormal
    significand is shifted up by its leading zeros. *)
+(* [significand] with its leading bit moved to the top, and [exponent] lowered
+   accordingly; [lz] is the number of leading zeros of [significand]. *)
+Definition smtfp_word_normalise_def:
+  smtfp_word_normalise (significand : 'm word) (exponent : 'c word)
+      (lz : 'c word) =
+    (smtfp_word_lsl_bv significand lz, exponent - lz)
+End
+
+(* The significand with its hidden bit, unnormalised. *)
+Definition smtfp_word_unpack_significand_def:
+  smtfp_word_unpack_significand (exponent : 'c word) (significand : 'm word) =
+    smtfp_word_normalise significand exponent
+      (smtfp_word_leading_zeros significand)
+End
+
 Definition smtfp_word_unpack_def:
   smtfp_word_unpack (e : 'w word) (f : 't word) : 'm word # 'c word =
-    let significand =
-      (w2w f : 'm word) ||
-      (if e = 0w then 0w else 1w << dimindex (:'t)) in
-    let lz = smtfp_word_leading_zeros significand : 'c word in
-    let exponent =
-      (if e = 0w then 1w else w2w e) - n2w (INT_MAX (:'w)) : 'c word in
-      (smtfp_word_lsl_bv significand lz, exponent - lz)
+    smtfp_word_unpack_significand
+      ((if e = 0w then 1w else w2w e) - n2w (INT_MAX (:'w)))
+      ((w2w f : 'm word) || (if e = 0w then 0w else 1w << dimindex (:'t)))
 End
 
 (* The value of an unpacked operand, with the powers of two as variables *)
@@ -150,7 +161,8 @@ Proof
     (simp [Abbr `A`] >> rw [w2w_def]) >>
   `exp = n2w A - n2w B - n2w (t - L) /\ sig = n2w (n * 2 ** (t - L))` by
     (qpat_x_assum `smtfp_word_unpack e f = _` mp_tac >>
-     simp_tac bool_ss [smtfp_word_unpack_def, LET_THM] >> BETA_TAC >>
+     simp_tac bool_ss [smtfp_word_unpack_def, smtfp_word_unpack_significand_def,
+                       smtfp_word_normalise_def] >>
      `dimindex (:'t) = t /\ words$INT_MAX (:'w) = B` by
        simp [Abbr `t`, Abbr `B`] >>
      asm_rewrite_tac [pairTheory.PAIR_EQ] >> strip_tac >>
@@ -317,6 +329,74 @@ Proof
   asm_simp_tac bool_ss [smtfp_real_cancel_lead]
 QED
 
+(* The product of the two significands. *)
+Definition smtfp_word_multiply_def:
+  smtfp_word_multiply (a : 'a word) b = a * b
+End
+
+(* The sum of the copies of [a] shifted to the set bits of [b], for the [n]
+   lowest bits of [b].  Bit-blasting has no circuit for a product of two
+   unknown words, so it takes the product in this form. *)
+Definition smtfp_word_shift_add_def:
+  (smtfp_word_shift_add 0 (a : 'a word) (b : 'a word) = 0w) /\
+  (smtfp_word_shift_add (SUC n) a b =
+    smtfp_word_shift_add n a b + if word_bit n b then a << n else 0w)
+End
+
+Theorem smtfp_mod_double[local]:
+  !x p. 0 < p ==> x MOD (p * 2) = x MOD p + p * ((x DIV p) MOD 2)
+Proof
+  rpt strip_tac >>
+  `(x DIV p) MOD 2 = x MOD (p * 2) DIV p` by
+    (irule DIV_MOD_MOD_DIV >> simp []) >>
+  `x MOD p = x MOD (p * 2) MOD p` by
+    (mp_tac (Q.SPECL [`2`, `p`] MOD_MULT_MOD) >> simp []) >>
+  asm_rewrite_tac [] >>
+  mp_tac (Q.SPEC `p` DIVISION) >> asm_rewrite_tac [] >>
+  disch_then (mp_tac o Q.SPEC `x MOD (p * 2)`) >>
+  disch_then (fn th =>
+    CONV_TAC (LAND_CONV (ONCE_REWRITE_CONV [CONJUNCT1 th]))) >>
+  simp []
+QED
+
+Theorem smtfp_word_shift_add_prefix[local]:
+  !n. n <= dimindex (:'a) ==>
+      smtfp_word_shift_add n (a : 'a word) b = a * n2w (w2n b MOD 2 ** n)
+Proof
+  Induct >- simp [smtfp_word_shift_add_def] >>
+  strip_tac >>
+  `n < dimindex (:'a) /\ n <= dimindex (:'a)` by decide_tac >>
+  `word_bit n b <=> (w2n b DIV 2 ** n) MOD 2 = 1` by
+    (`n <= dimindex (:'a) - 1` by decide_tac >>
+     Cases_on `b` >>
+     full_simp_tac (srw_ss()) [word_bit_n2w, bitTheory.BIT_def,
+       bitTheory.BITS_THM, w2n_n2w, LESS_MOD]) >>
+  `w2n b MOD 2 ** SUC n =
+   w2n b MOD 2 ** n + 2 ** n * ((w2n b DIV 2 ** n) MOD 2)` by
+    (mp_tac (Q.SPECL [`w2n (b : 'a word)`, `2 ** n`] smtfp_mod_double) >>
+     simp [EXP]) >>
+  Cases_on `word_bit n b` >>
+  `(w2n b DIV 2 ** n) MOD 2 < 2` by simp [] >>
+  `(w2n b DIV 2 ** n) MOD 2 = if word_bit n b then 1 else 0` by
+    (full_simp_tac bool_ss [] >> decide_tac) >>
+  `n <= dimindex (:'a)` by decide_tac >>
+  `smtfp_word_shift_add n a b = a * n2w (w2n b MOD 2 ** n)` by fs [] >>
+  rewrite_tac [smtfp_word_shift_add_def] >>
+  qpat_x_assum `w2n b MOD 2 ** SUC n = _` SUBST1_TAC >>
+  asm_rewrite_tac [] >>
+  asm_simp_tac (srw_ss()) [GSYM word_add_n2w, WORD_LEFT_ADD_DISTRIB,
+    WORD_MUL_LSL, AC WORD_MULT_ASSOC WORD_MULT_COMM]
+QED
+
+Theorem smtfp_word_multiply_shift_add:
+  smtfp_word_multiply (a : 'a word) b =
+  smtfp_word_shift_add (dimindex (:'a)) a b
+Proof
+  `w2n b MOD 2 ** dimindex (:'a) = w2n b` by
+    simp [GSYM dimword_def, w2n_lt] >>
+  simp [smtfp_word_multiply_def, smtfp_word_shift_add_prefix]
+QED
+
 (* The sign, exponent and fraction fields of the product.  [widths] gives the
    widths of the unpacked significand ([t + 1] bits), of the product, of the
    significand of the rounder ([t + 5] bits), of its double and of the
@@ -341,7 +421,8 @@ Definition smtfp_word_mul_fields_def:
           smtfp_word_unpack ex fx : 'm word # 'c word in
         let (sigy, expy) =
           smtfp_word_unpack ey fy : 'm word # 'c word in
-        let product = (w2w sigx : 'p word) * w2w sigy in
+        let product =
+          smtfp_word_multiply (w2w sigx : 'p word) (w2w sigy) in
         let (exponent, fraction) =
           smtfp_word_round_fields mode sign
             (smtfp_word_fit product : 's word) (expx + expy)
@@ -518,6 +599,7 @@ Proof
      irule LESS_EQ_LESS_TRANS >> qexists_tac `nx * 2 ** (t + 1)` >>
      asm_simp_tac (srw_ss()) [LE_MULT_LCANCEL, LT_MULT_RCANCEL] >>
      decide_tac) >>
+  rewrite_tac [smtfp_word_multiply_def] >>
   qabbrev_tac `p = (w2w sigx : 'p word) * w2w sigy` >>
   `dimindex (:'p) = 2 * t + 2 /\ dimindex (:'s) = t + 5` by
     simp [Abbr `t`] >>
