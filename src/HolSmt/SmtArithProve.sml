@@ -551,8 +551,8 @@ struct
   local
     datatype value = Number of Arbrat.rat | Truth of bool
 
-    (* The goal has no value: an operator or a binder that is not evaluated,
-       or a division by zero, whose result is unspecified. *)
+    (* A term has no value at a point: an operator or a binder that is not
+       evaluated, or a division by zero, whose result is unspecified. *)
     exception No_value
 
     val zero = Arbrat.zero
@@ -632,10 +632,38 @@ struct
       Option.map #2
         (List.find (fn (c, _) => Term.same_const c head) operators)
 
-    (* The value of [goal] where [assignment] gives the variables theirs. *)
-    fun evaluate assignment goal =
+    fun unary f a = SOME (f (Option.valOf a))
+      handle No_value => NONE | Option.Option => NONE
+    fun binary f (a, b) = SOME (f (Option.valOf a, Option.valOf b))
+      handle No_value => NONE | Option.Option => NONE
+
+    (* A connective has a value if one operand decides it. *)
+    fun connective decisive (a, b) =
+      let
+        val decides = Option.getOpt (Option.map truth a, not decisive) =
+          decisive orelse
+          Option.getOpt (Option.map truth b, not decisive) = decisive
+      in
+        if decides then SOME (Truth decisive)
+        else if Option.isSome a andalso Option.isSome b then
+          SOME (Truth (not decisive))
+        else NONE
+      end
+
+    fun negate a = unary (Truth o not o truth) a
+
+    (* The values of [goal] at [count] points, where [variable v] holds
+       those of [v].  One walk of the shared term serves all points. *)
+    fun evaluate count variable goal =
       let
         val seen = SmtReplayCanon.new_pointer_table ()
+        val indices = Vector.tabulate (count, Lib.I)
+        fun column f = Vector.map f indices
+        fun constant v = column (fn _ => SOME v)
+        val undefined = column (fn _ => NONE)
+        fun map1 f a = column (fn i => f (Vector.sub (a, i)))
+        fun map2 f (a, b) =
+          column (fn i => f (Vector.sub (a, i), Vector.sub (b, i)))
         fun value tm =
           case SmtPointerTable.probe seen tm of
             SmtPointerTable.Bound v => v
@@ -643,54 +671,80 @@ struct
               let val v = compute tm
               in SmtPointerTable.settle seen place tm v; v end
         and compute tm =
-          if Term.is_var tm then
-            case List.find (fn (v, _) => Term.term_eq v tm) assignment of
-              SOME (_, v) => v
-            | NONE => raise No_value
+          if Term.is_var tm then variable tm
           else if intSyntax.is_int_literal tm then
-            Number (Arbrat.fromAInt (intSyntax.int_of_term tm))
+            constant (Number (Arbrat.fromAInt (intSyntax.int_of_term tm)))
           else if realSyntax.is_real_literal tm then
-            Number (Arbrat.fromAInt (realSyntax.int_of_term tm))
-          else if Term.aconv tm boolSyntax.T then Truth true
-          else if Term.aconv tm boolSyntax.F then Truth false
+            constant (Number (Arbrat.fromAInt (realSyntax.int_of_term tm)))
+          else if Term.aconv tm boolSyntax.T then constant (Truth true)
+          else if Term.aconv tm boolSyntax.F then constant (Truth false)
           else
             case boolSyntax.strip_comb tm of
               (head, [a]) =>
                 if Term.same_const head boolSyntax.negation then
-                  Truth (not (truth (value a)))
+                  map1 negate (value a)
                 else
                   (case find unary_operators head of
-                     SOME f => Number (f (number (value a)))
-                   | NONE => raise No_value)
+                     SOME f => map1 (unary (Number o f o number)) (value a)
+                   | NONE => undefined)
             | (head, [a, b]) =>
                 if Term.same_const head boolSyntax.conjunction then
-                  Truth (truth (value a) andalso truth (value b))
+                  map2 (connective false) (value a, value b)
                 else if Term.same_const head boolSyntax.disjunction then
-                  Truth (truth (value a) orelse truth (value b))
+                  map2 (connective true) (value a, value b)
                 else if Term.same_const head boolSyntax.implication then
-                  Truth (not (truth (value a)) orelse truth (value b))
+                  map2 (fn (x, y) => connective true (negate x, y))
+                    (value a, value b)
                 else if Term.same_const head boolSyntax.equality then
-                  Truth (case (value a, value b) of
-                           (Number x, Number y) =>
-                             Arbrat.compare (x, y) = EQUAL
-                         | (Truth x, Truth y) => x = y
-                         | _ => raise No_value)
+                  map2 (binary (fn operands =>
+                    Truth (case operands of
+                             (Number x, Number y) =>
+                               Arbrat.compare (x, y) = EQUAL
+                           | (Truth x, Truth y) => x = y
+                           | _ => raise No_value))) (value a, value b)
                 else if List.exists (Term.same_const head) exponentials then
                   (case Lib.total numSyntax.dest_numeral b of
                      SOME n =>
-                       Number (power (number (value a), Arbnum.toInt n))
-                   | NONE => raise No_value)
+                       map1 (unary (fn v =>
+                         Number (power (number v, Arbnum.toInt n))))
+                         (value a)
+                   | NONE => undefined)
                 else
                   (case find binary_operators head of
-                     SOME f => f (value a, value b)
-                   | NONE => raise No_value)
+                     SOME f => map2 (binary f) (value a, value b)
+                   | NONE => undefined)
             | (head, [c, a, b]) =>
                 if Term.same_const head boolSyntax.conditional then
-                  value (if truth (value c) then a else b)
-                else raise No_value
-            | _ => raise No_value
+                  let val condition = value c
+                      val yes = value a
+                      val no = value b
+                  in
+                    column (fn i =>
+                      case Vector.sub (condition, i) of
+                        SOME (Truth true) => Vector.sub (yes, i)
+                      | SOME (Truth false) => Vector.sub (no, i)
+                      | _ => NONE)
+                  end
+                else undefined
+            | _ => undefined
       in
-        truth (value goal)
+        value goal
+      end
+
+    (* The variables of [goal], if they are all of types with values. *)
+    fun variables_of goal =
+      let
+        val types = [intSyntax.int_ty, realSyntax.real_ty, Type.bool]
+        val seen = SmtReplayCanon.new_pointer_table ()
+        val found = ref (HOLset.empty Term.compare)
+        fun walk tm =
+          not (SmtPointerTable.mark seen tm) orelse
+          (if Term.is_var tm then
+             List.exists (fn ty => Term.type_of tm = ty) types andalso
+             (found := HOLset.add (!found, tm); true)
+           else List.all walk (SmtResource.term_children tm))
+      in
+        if walk goal then SOME (HOLset.listItems (!found)) else NONE
       end
 
     val number_of_points = 40
@@ -749,16 +803,19 @@ struct
       end
   in
     fun false_at_a_point goal =
-      let
-        val variables = Term.free_vars_lr goal
-        val types = [intSyntax.int_ty, realSyntax.real_ty, Type.bool]
-        fun refutes assignment =
-          not (evaluate assignment goal) handle No_value => false
-      in
-        List.all (fn v => List.exists (fn ty => Term.type_of v = ty) types)
-          variables andalso
-        List.exists refutes (points variables)
-      end
+      case variables_of goal of
+        NONE => false
+      | SOME variables =>
+          let
+            val chosen = Vector.fromList (points variables)
+            fun variable v =
+              Vector.map (fn point =>
+                Option.map #2
+                  (List.find (fn (w, _) => Term.term_eq v w) point)) chosen
+          in
+            Vector.exists (fn SOME (Truth false) => true | _ => false)
+              (evaluate (Vector.length chosen) variable goal)
+          end
   end
 
   val division_operators =
