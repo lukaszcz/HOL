@@ -1319,6 +1319,9 @@ fun iff_rule_name stem kind =
             | clasetRules.Dest => "_dest"
             | _ => "_elim")
 
+(* The introduction of [P] that [~P <=> Q] gives, from [Q ==> F]. *)
+fun iff_contrary_name stem = stem ^ "_contrary"
+
 fun iff_conjunct_stem stem index = stem ^ "_" ^ Int.toString index
 
 (* What an [iff] declaration derives is fixed by the final conclusion of
@@ -1350,8 +1353,9 @@ fun iff_statement_names stem statement =
     case iff_final final of
         IffConjunction (left, right) =>
           conjunct_names 0 left @ conjunct_names 1 right
-      | IffEquation _ =>
-          map (iff_rule_name stem) [clasetRules.Intro, clasetRules.Dest]
+      | IffEquation (left, _) =>
+          map (iff_rule_name stem) [clasetRules.Intro, clasetRules.Dest] @
+          (if boolSyntax.is_neg left then [iff_contrary_name stem] else [])
       | IffNegation _ => [iff_rule_name stem clasetRules.Elim]
       | IffStatement => [iff_rule_name stem clasetRules.Intro]
   end
@@ -1423,11 +1427,28 @@ fun iff_rules name theorem =
         val (forward, backward) = EQ_IMP_RULE core
         val intro = rotate_major right (MP backward (ASSUME right))
         val dest = rotate_major left (MP forward (ASSUME left))
+        (* The other two rules read [~P] only as an assumption or a goal of
+           its own.  This one opens a goal [P] as the assumption [~P] is
+           opened, so that an unknown made afterwards may be one of the
+           variables [Q] introduces.  It is unsafe because [P] may hold an
+           unknown already, which reflexivity or an assumption settles. *)
+        fun contrary positive =
+          let val refuted = mk_imp (right, boolSyntax.F)
+          in
+            rotate_major refuted
+              (CCONTR positive
+                 (MP (ASSUME refuted) (MP forward (ASSUME left))))
+          end
       in
         [(spec clasetRules.Intro,
           (iff_rule_name name clasetRules.Intro, intro)),
          (spec clasetRules.Dest,
-          (iff_rule_name name clasetRules.Dest, dest))]
+          (iff_rule_name name clasetRules.Dest, dest))] @
+        (case total boolSyntax.dest_neg left of
+             SOME positive =>
+               [({kind = clasetRules.Intro, safe = false, prio = NONE},
+                 (iff_contrary_name name, contrary positive))]
+           | NONE => [])
       end
 
     fun not_rule major =

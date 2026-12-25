@@ -58,8 +58,9 @@ val _ =
   else ()
 
 (* A negated declaration derives an elimination rule and nothing else, and a
-   plain one an introduction rule.  Both shapes have to survive a reload and
-   a retraction as the equality shape does. *)
+   plain one an introduction rule.  An equality with a negated left side
+   derives one rule more than another.  Each shape has to survive a reload
+   and a retraction as the equality shape does. *)
 Definition iff_round_trip_neg_def:
   iff_round_trip_neg (p : bool) = F
 End
@@ -84,8 +85,22 @@ QED
 
 val plain_name = "iffRoundTripBase$iff_round_trip_plain_rule"
 
+Definition iff_round_trip_neg_iff_def:
+  iff_round_trip_neg_iff (p : bool) <=> ~p
+End
+
+Theorem iff_round_trip_neg_iff_rule[iff]:
+  !p. ~iff_round_trip_neg_iff p <=> p
+Proof
+  simp[iff_round_trip_neg_iff_def]
+QED
+
+val neg_iff_name = "iffRoundTripBase$iff_round_trip_neg_iff_rule"
+
 val _ =
-  if not (has_iff_rules_of NegShape neg_name)
+  if not (has_iff_rules_of NegIffShape neg_iff_name)
+  then fail "a negated equality did not derive exactly its three rules"
+  else if not (has_iff_rules_of NegShape neg_name)
   then fail "a negated declaration did not derive exactly an elim rule"
   else if not (has_iff_rewrite neg_name)
   then fail "a negated declaration did not update the simpsets"
@@ -104,6 +119,24 @@ Theorem iff_round_trip_neg_removed_rule[iff]:
 Proof
   simp[iff_round_trip_neg_removed_def]
 QED
+
+Definition iff_round_trip_neg_iff_removed_def:
+  iff_round_trip_neg_iff_removed (p : bool) <=> ~p
+End
+
+Theorem iff_round_trip_neg_iff_removed_rule[iff]:
+  !p. ~iff_round_trip_neg_iff_removed p <=> p
+Proof
+  simp[iff_round_trip_neg_iff_removed_def]
+QED
+
+val neg_iff_removed_name =
+  "iffRoundTripBase$iff_round_trip_neg_iff_removed_rule"
+val _ = remove_iff "iffRoundTripBase.iff_round_trip_neg_iff_removed_rule"
+val _ =
+  if has_any_iff_rules neg_iff_removed_name
+  then fail "remove_iff left a rule of a negated equality"
+  else ()
 
 val neg_removed_name =
   "iffRoundTripBase$iff_round_trip_neg_removed_rule"

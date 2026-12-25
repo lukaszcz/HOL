@@ -953,6 +953,39 @@ val _ =
        List.all (closes_within 20 (classicalLib.FAST_TAC []))
          paired_abstraction_goals)
 
+(* src/HOL/Option.thy:62 @ f7e02b7e, which Isabelle proves with
+   [intro: classical].  [x <> NONE <=> ?y. x = SOME y] is [iff], and the
+   goal [x = NONE] is opened by it as the assumption [x <> NONE] is: the
+   [y] is there before an unknown is made that has to be it. *)
+val _ =
+  check
+    ("an [iff] about a negation opens the goal without the negation",
+     fn () =>
+       List.all
+         (fn tactic =>
+           closes_within 20 (tactic [])
+             ([], ``UNIV = (NONE : 'a option) INSERT IMAGE SOME UNIV``))
+         [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+          classicalLib.BEST_TAC, tableauLib.BLAST_TAC])
+
+(* That introduction leaves an unknown in the goal to reflexivity and the
+   assumptions, also where another goal shares the unknown. *)
+val _ =
+  check
+    ("an [iff] about a negation leaves an unknown open",
+     fn () =>
+       List.all
+         (fn tactic =>
+           List.all (fn w => closes_within 20 (tactic []) ([], w))
+             [``seed_iff_m (seed_iff_k : 'a) = (NONE : 'b option) ==>
+                ?j. seed_iff_m j = NONE``,
+              ``seed_iff_q (NONE : 'a option) (0 : num) ==>
+                ?x y. x = NONE /\ y = 0 /\ seed_iff_q x y``,
+              ``0 < (seed_iff_n : num) /\ seed_iff_p seed_iff_n ==>
+                ?x. 0 < x /\ seed_iff_p x``])
+         [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+          classicalLib.BEST_TAC, tableauLib.BLAST_TAC])
+
 (* src/HOL/Set.thy:19 @ f7e02b7e.  None is a corpus entry.
    [mem_Collect_eq] is [iff], so every method reads a membership in a
    set former both ways: the plain former, the former of an expression

@@ -47,11 +47,12 @@ fun has_named_rule name theorem =
 (* Each shape of [iff] declaration derives its own rules, so a test names
    the shape it expects and the check is exact: a rule of another shape left
    behind is as much a defect as a missing one. *)
-datatype iff_shape = IffShape | NegShape | PlainShape
+datatype iff_shape = IffShape | NegIffShape | NegShape | PlainShape
 
-val iff_rule_suffixes = ["_intro", "_dest", "_elim"]
+val iff_rule_suffixes = ["_intro", "_dest", "_elim", "_contrary"]
 
 fun shape_suffixes IffShape = ["_intro", "_dest"]
+  | shape_suffixes NegIffShape = ["_intro", "_dest", "_contrary"]
   | shape_suffixes NegShape = ["_elim"]
   | shape_suffixes PlainShape = ["_intro"]
 

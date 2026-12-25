@@ -16,13 +16,15 @@ and derives classical rules according to its conclusion:
 | Conclusion after antecedents | Classical rule |
 |---|---|
 | `A <=> B` | introduction from `B` and destruction from `A` |
+| `~A <=> B` | also introduction of `A` from `B ==> F` |
 | `~A` | elimination from `A` |
 | any other `A` | introduction of `A` |
 
 The source theorem is universally specialized before classification. A
 derived rule is safe exactly when the source conclusion has no implication
-antecedents; otherwise it is unsafe. For an equivalence, the major premise
-is placed before the source antecedents.
+antecedents; otherwise it is unsafe. The introduction of `A` from `B ==> F`
+is always unsafe. For an equivalence, the major premise is placed before the
+source antecedents.
 
 The declaration is inherited through theory ancestry. Because `[intro]`
 and `[iff]` use separate declaration streams, their relative recency can

@@ -38,7 +38,7 @@ QED
 val declared_name = "iffBottomUp$iff_bottom_up_rule"
 
 val _ =
-  if not (has_iff_rules declared_name)
+  if not (has_iff_rules_of NegIffShape declared_name)
   then fail "an iff_bottom_up declaration did not derive the iff rules"
   else if not (rewrites_to ``~iff_bottom_up_wrap p`` ``iff_bottom_up_view p``)
   then fail "an iff_bottom_up rewrite did not reduce a subject on its own"

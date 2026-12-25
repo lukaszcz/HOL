@@ -9,6 +9,9 @@ fun fail message = failer "iff round-trip child test" message
 val live_name = "iffRoundTripBase$iff_round_trip_live_rule"
 val removed_name = "iffRoundTripBase$iff_round_trip_removed_rule"
 val neg_name = "iffRoundTripBase$iff_round_trip_neg_rule"
+val neg_iff_name = "iffRoundTripBase$iff_round_trip_neg_iff_rule"
+val neg_iff_removed_name =
+  "iffRoundTripBase$iff_round_trip_neg_iff_removed_rule"
 val plain_name = "iffRoundTripBase$iff_round_trip_plain_rule"
 val neg_removed_name =
   "iffRoundTripBase$iff_round_trip_neg_removed_rule"
@@ -44,6 +47,10 @@ val _ =
   then fail "the removed declaration reappeared in the child claset"
   else if has_iff_rewrite removed_name
   then fail "the removed declaration reappeared in the child simpsets"
+  else if not (has_iff_rules_of NegIffShape neg_iff_name)
+  then fail "the reloaded child lost a rule of the negated equality"
+  else if has_any_iff_rules neg_iff_removed_name
+  then fail "a retracted negated equality's rule reappeared in the child"
   else if not (has_iff_rules_of NegShape neg_name)
   then fail "the reloaded child lost the negated declaration's elim rule"
   else if not (has_iff_rewrite neg_name)

@@ -12,7 +12,7 @@ val spare_name = "iffBottomUp$iff_bottom_up_spare_rule"
 (* The reducer is a closure, so a descendant gets it by replaying the
    declarations rather than by reading anything off the parent's simpset. *)
 val _ =
-  if not (has_iff_rules declared_name)
+  if not (has_iff_rules_of NegIffShape declared_name)
   then fail "the reloaded child lost the inherited iff rules"
   else if not (rewrites_to ``~iff_bottom_up_wrap p`` ``iff_bottom_up_view p``)
   then fail "the reloaded child lost the inherited rewrite"
