@@ -66,6 +66,56 @@ struct
   fun new_pointer_table () = SmtPointerTable.new
     {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
 
+  (* Rewrites a term to |- tm = new, or NONE, with no theorem built where
+     nothing changes.  [whole] may settle a node without its parts; otherwise
+     [node] takes it once its parts, the head and arguments of an
+     application, are rewritten.  Each shared node is rewritten once. *)
+  fun rewrite_shared {whole, node} tm =
+    let
+      val seen = new_pointer_table ()
+      fun visit tm =
+        case SmtPointerTable.probe seen tm of
+          SmtPointerTable.Bound result => result
+        | SmtPointerTable.Unbound place =>
+            let
+              val result =
+                case whole tm of
+                  SOME result => result
+                | NONE => rebuild tm
+            in SmtPointerTable.settle seen place tm result; result end
+      and rebuild tm =
+        if Term.is_abs tm then
+          (* [term_children] declines a binder too large to open *)
+          let
+            val _ = SmtResource.term_children tm
+            val (variable, body) = Term.dest_abs tm
+          in Option.map (Thm.ABS variable) (visit body) end
+        else if Term.is_comb tm then
+          let
+            val (head, arguments) = boolSyntax.strip_comb tm
+            val parts = List.map (fn part => (part, visit part))
+                          (head :: arguments)
+            fun equation (part, NONE) = Thm.REFL part
+              | equation (_, SOME theorem) = theorem
+            val below =
+              if List.exists (Option.isSome o Lib.snd) parts then
+                SOME (List.foldl (fn (part, function) =>
+                        Thm.MK_COMB (function, equation part))
+                      (equation (List.hd parts)) (List.tl parts))
+              else NONE
+          in
+            case below of
+              NONE => node tm
+            | SOME theorem =>
+                case node (boolSyntax.rhs (Thm.concl theorem)) of
+                  NONE => below
+                | SOME further => SOME (Thm.TRANS theorem further)
+          end
+        else NONE
+    in
+      visit tm
+    end
+
   local
     val word_add = wordsLib.WORD_ADD_CANON_CONV
 
@@ -213,7 +263,13 @@ struct
       end
   in
     fun smt_rdiv_simp_prove goal =
-      let val ss = bossLib.srw_ss () in
+      let
+        val _ =
+          if SmtResource.exists_dag (Term.same_const smt_rdiv_tm) goal then ()
+          else raise Feedback.mk_HOL_ERR "SmtReplayCanon"
+                 "smt_rdiv_simp_prove" "no smt_rdiv term"
+        val ss = bossLib.srw_ss ()
+      in
         simpLib.SIMP_PROVE (if eligible goal then replay_simpset ss else ss)
           [HolSmtTheory.smt_rdiv_eq_div] goal
       end
@@ -238,6 +294,55 @@ struct
 
   fun ground_total_conv tm =
     if is_ground_total tm then bossLib.EVAL tm else raise Conv.UNCHANGED
+
+  val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
+  val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
+
+  fun is_division_head head =
+    Term.same_const head ediv_tm orelse
+    Term.same_const head emod_tm orelse
+    Term.same_const head smt_rdiv_tm
+
+  (* [ediv], [emod] and [smt_rdiv] applied to ground operands with a nonzero
+     divisor, none of which EVAL reduces. *)
+  fun ground_division_conv tm =
+    let
+      val (head, arguments) = boolSyntax.strip_comb tm
+      val _ = is_division_head head andalso List.length arguments = 2
+        andalso null (Term.free_vars tm)
+        orelse raise Feedback.mk_HOL_ERR "SmtReplayCanon"
+          "ground_division_conv" "not a ground division"
+    in
+      if Term.same_const head smt_rdiv_tm then
+        Conv.THENC (Conv.CHANGED_CONV smt_rdiv_nonzero_conv,
+          Conv.QCONV RealField.REAL_RAT_REDUCE_CONV) tm
+      else
+        let
+          val divisor = boolSyntax.rhs (Thm.concl
+            (Conv.QCONV bossLib.EVAL (List.last arguments)))
+          val _ = not (Term.aconv divisor intSyntax.zero_tm)
+            orelse raise Feedback.mk_HOL_ERR "SmtReplayCanon"
+              "ground_division_conv" "division by zero"
+        in
+          Conv.THENC (Conv.REWR_CONV
+            (if Term.same_const head ediv_tm then integerTheory.EDIV_DEF
+             else integerTheory.EMOD_DEF), bossLib.EVAL) tm
+        end
+    end
+
+  (* Reduce a ground term to a literal. *)
+  fun ground_evaluate_conv tm =
+    let
+      val evaluated = Conv.QCONV bossLib.EVAL tm
+      val result = boolSyntax.rhs (Thm.concl evaluated)
+    in
+      if Lib.can (HolKernel.find_term is_division_head) result then
+        Conv.CONV_RULE (Conv.RHS_CONV (Conv.QCONV (Conv.EVERY_CONV
+          [Conv.QCONV (Conv.DEPTH_CONV ground_division_conv),
+           Conv.QCONV bossLib.EVAL,
+           Conv.QCONV RealField.REAL_RAT_REDUCE_CONV]))) evaluated
+      else evaluated
+    end
 
   (* Compose checked conversions without losing the caller's occurrence
      at the outer application rebuilt by ordinary conversion combinators. *)
