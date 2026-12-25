@@ -3929,6 +3929,32 @@ local
         (Redblackmap.mkDict String.compare) tydict
       val (logic_tydict, logic_tmdict) = parsedicts_for_logic logic
       val parser_tydict = Library.union_dict logic_tydict ty_dict
+      (* The lambdas that declared functions stand for, and those of their
+         partial applications, each with the entry of its function and the
+         operands applied so far. *)
+      val views = ref (Redblackmap.mkDict Term.compare :
+        (Term.term, (Term.term list -> Term.term) * Term.term list)
+        Redblackmap.dict)
+      fun add_view term apply applied =
+        if Term.is_abs term then
+          views := Redblackmap.insert (!views, term, (apply, applied))
+        else ()
+      (* HO-Core application of such a lambda, as the entry of its function
+         applies it to the operands. *)
+      fun apply_view token indices terms =
+        let
+          fun decline () = SmtLib_Theories.decline "<HO-Core.@>"
+            "the applied term is not the lambda of a declared function"
+        in
+          case (token, indices, terms) of
+            ("@", [], function :: (operands as _ :: _)) =>
+              if not (Term.is_abs function) then decline ()
+              else
+                (case Redblackmap.peek (!views, function) of
+                   SOME (apply, applied) => apply (applied @ operands)
+                 | NONE => decline ())
+          | _ => decline ()
+        end
       fun add_term s n source dict =
         let
           val accepted_arity =
@@ -3939,17 +3965,21 @@ local
                   val full_arity = List.length (Lib.fst (boolSyntax.strip_fun
                     (Term.type_of source)))
                 in fn args => List.length args <= full_arity end
-        in
-          Redblackmap.insert (dict, s, [Lib.K (SmtLib_Theories.zero_args
-            (fn args =>
-              if accepted_arity args then
-                List.foldl (fn (arg,function) =>
+          fun apply args =
+            if accepted_arity args then
+              let
+                val term = List.foldl (fn (arg,function) =>
                   if Term.is_abs function then
                     Term.beta_conv (Term.mk_comb (function,arg))
                   else Term.mk_comb (function,arg)) source args
-              else
-                SmtLib_Theories.decline ("<" ^ s ^ ">")
-                  "wrong number of arguments"))])
+              in add_view term apply args; term end
+            else
+              SmtLib_Theories.decline ("<" ^ s ^ ">")
+                "wrong number of arguments"
+        in
+          add_view source apply [];
+          Redblackmap.insert (dict, s,
+            [Lib.K (SmtLib_Theories.zero_args apply)])
         end
       val tm_dict = Redblackmap.foldl (fn ((tm, n), s, dict) =>
         let
@@ -3981,6 +4011,9 @@ local
         if solver = SOME "cvc5" then
           List.foldl add_definition tm_dict generated_array_definitions
         else tm_dict
+      val tm_dict =
+        if Redblackmap.numItems (!views) = 0 then tm_dict
+        else Library.extend_dict (("@", apply_view), tm_dict)
     in
       (parser_tydict, tm_dict)
     end

@@ -1965,8 +1965,10 @@ local
         (Term.prim_mk_const {Thy = "smtstring", Name = "reglan_to_re"},
          SmtLib_String_Literal.mk_string_term "")
       val tmdict = with_cpc_parameterized_skolems tmdict
-      val tmdict = Library.extend_dict
-        (("@", SmtLib_Theories.apply_operator "@"), tmdict)
+      (* Behind the entries of the translation, which apply its own views
+         of declared functions. *)
+      val tmdict = Library.union_dict (Library.dict_from_list
+        [("@", SmtLib_Theories.apply_operator "@")]) tmdict
       val tmdict = Library.extend_dict (("=", cpc_equality_parsefn),
         Library.extend_dict (("distinct", cpc_distinct_parsefn), tmdict))
     in
@@ -2621,7 +2623,43 @@ local
         end
     | _ => NONE
 
+  (* The operator of an application whose operator has parameters, with
+     these and the operands. *)
+  and parameterized_application raw =
+    let
+      fun atoms names =
+        List.foldr (fn (RawAtom name, SOME rest) => SOME (name :: rest)
+                     | _ => NONE) (SOME []) names
+      fun application name parameters operands =
+        Option.map (fn parameters => (name, parameters, operands))
+          (atoms parameters)
+    in
+      case raw of
+        RawList (RawList (RawAtom "_" :: RawAtom name :: parameters) ::
+            operands) => application name parameters operands
+      | RawList [RawAtom "update", RawList [selector, record], value] =>
+          application "update" [selector] [record, value]
+      | RawList (RawAtom name :: operands) =>
+          (case List.find (fn (family, _) => family = name)
+               cpc_indexed_term_families of
+             SOME (_, count) =>
+               if name <> "_" andalso List.length operands >= count then
+                 application name (List.take (operands, count))
+                   (List.drop (operands, count))
+               else NONE
+           | NONE => NONE)
+      | _ => NONE
+    end
+
   and provenance_of_raw_in environment raw =
+    case parameterized_application raw of
+      SOME (name, parameters, operands) =>
+        exact_application name
+          (List.map ParameterProvenance parameters @
+           List.map (provenance_of_raw_in environment) operands)
+    | NONE => provenance_of_application environment raw
+
+  and provenance_of_application environment raw =
     case raw of
       RawAtom token =>
         (case Redblackmap.peek (environment, provenance_key token) of
@@ -4558,6 +4596,24 @@ in
          cpc_fp_private_identity_index () := identities)
       fun run _ () = (cpc_shell_parents () := []; action input)
     in Portable.finally restore (with_cpc_intern_state run) () end
+
+  (* The dictionaries that the terms of a proof are parsed with. *)
+  fun proof_term_dictionaries dicts = with_cpc_literals dicts
+
+  (* What the parser makes of the operator [name], with [parameters],
+     applied to [operands]. *)
+  fun parse_application (tydict, tmdict) name parameters operands =
+    let
+      val holes = List.tabulate (List.length operands,
+        fn index => "@operand" ^ Int.toString index)
+      val tmdict = ListPair.foldl
+        (fn (hole, operand, dict) => Library.extend_dict
+           ((hole, SmtLib_Theories.K_zero_zero operand), dict))
+        tmdict (holes, operands)
+    in
+      #term (elaborate_located_term (ref (tydict, tmdict))
+        (RawList (RawAtom name :: List.map RawAtom (parameters @ holes))))
+    end
 
   fun parse_stream_with_version dicts version instream =
     (clear_parse_tables ();
