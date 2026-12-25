@@ -19,7 +19,8 @@ struct
       | HBvAshrByConst0 | HBvBitwiseSlicing | HBvLshrByConst0 | HBvNotIdemp
       | HBvPolyNorm | HBvPolyNormEq | HBvShlByConst0 | HBvShlByConst2
       | HBvWordRewrite | HBvXorDuplicate | HBvZeroExtendEliminate0 | HCnf
-      | HCong | HContra | HDatatype | HDatatypeEq | HDtSplit | HEqRefl
+      | HCong | HContra | HDatatype | HDatatypeEq | HDtCycle
+      | HDtSplit | HEqRefl
       | HEqResolve | HEquivElim1 | HEquivElim2 | HEvaluate | HExistsElim
       | HFactoring | HFalseElim | HFalseIntro | HHoCong | HImpliesElim
       | HInstantiate | HIntTightLb | HIntTightUb | HIteElim1 | HIteElim2
@@ -76,6 +77,7 @@ struct
     | HContra => "contra"
     | HDatatype => "datatype"
     | HDatatypeEq => "datatype_eq"
+    | HDtCycle => "dt_cycle"
     | HDtSplit => "dt_split"
     | HEqRefl => "eq_refl"
     | HEqResolve => "eq_resolve"
@@ -1716,7 +1718,7 @@ struct
     mk_rule ProofRule ("false_elim", HFalseElim),
     mk_rule ProofRule ("distinct_values", HDatatype),
     mk_rule ProofRule ("dt_split", HDtSplit),
-    mk_rule ProofRule ("dt-cycle", HDatatypeEq),
+    mk_rule ProofRule ("dt-cycle", HDtCycle),
     mk_rule ProofRule ("dt", HDatatype),
     mk_rule ProofRule ("resolution", HResolution),
     mk_rule ProofRule ("chain_resolution", HResolution),

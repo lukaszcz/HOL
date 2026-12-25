@@ -1601,6 +1601,8 @@ struct
     SmtResource.max_bv_replay_term_nodes
   fun datatype_prove_with_admission admit t =
     #prove (checked_procedures admit) t
+  fun acyclicity_prove_with_admission admit t =
+    #acyclicity (checked_procedures admit) t
   fun datatype_prove_without_metis_with_admission admit t =
     #prove_without_metis (checked_procedures admit) t
   fun datatype_prove_generalizing_with_admission admit t =
