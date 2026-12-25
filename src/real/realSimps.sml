@@ -629,14 +629,6 @@ val NUMERALb = mk_comb(numSyntax.numeral_tm, b_num)
 val REAL_MUL_RID' = GSYM REAL_MUL_RID
 val REAL_POW_ADD' = GSYM REAL_POW_ADD
 val REAL_POW_INV' = GSYM REAL_POW_INV
-val REAL_INV_POW_INV =
-    PURE_REWRITE_RULE [REAL_INV_INV] (AP_TERM inv_tm (SPEC_ALL REAL_POW_INV))
-val REAL_DIV_POW_INV =
-    let val divisor = rand (lhs (concl REAL_INV_POW_INV))
-    in
-      (REWR_CONV real_div THENC RAND_CONV (REWR_CONV REAL_INV_POW_INV))
-        (mk_div(genvar real_ty, divisor))
-    end
 val REAL_POW_INV_NUMERAL' =
     REAL_POW_INV' |> SPECL [x_real, NUMERALa] |> GENL [x_real, a_num]
 val REAL_POW_POW_NUMERAL =
@@ -781,17 +773,29 @@ local
                      else REWR_CONV REAL_NEG_MINUS1 t
   fun diag s c t = (print (s t ^ "\n"); c t)
 
-  fun pow_inv_nonnumeral_out t =
-      case total dest_pow t of
-          SOME (b,e) => if numSyntax.is_numeral e then ALL_CONV t
-                        else TRY_CONV (LAND_CONV pow_inv_nonnumeral_out THENC
-                                       REWR_CONV REAL_POW_INV) t
-        | NONE => ALL_CONV t
+  fun pow_inv_out allow_exp t =
+      if is_inv t then ALL_CONV t
+      else
+        let val (_,e) = dest_pow t
+        in
+          if allow_exp e then
+            (LAND_CONV (pow_inv_out allow_exp) THENC REWR_CONV REAL_POW_INV) t
+          else NO_CONV t
+        end
+  val cancel_pow_inv =
+      RAND_CONV (pow_inv_out (K true)) THENC REWR_CONV REAL_INV_INV
+  fun cancel_inverse_power t =
+      if is_inv t andalso is_pow (rand t) then cancel_pow_inv t
+      else if is_div t andalso is_pow (rand t) then
+        (REWR_CONV real_div THENC RAND_CONV cancel_pow_inv) t
+      else raise UNCHANGED
+  val cancel_inverse_powers = DEPTH_CONV cancel_inverse_power
+
   val mulpre =
       REAL_LITCANON ORELSEC
       (REWRITE_CONV [REAL_POW_INV_NUMERAL', REAL_INV_INV,
                      REAL_POW_POW_NUMERAL] THENC
-       pow_inv_nonnumeral_out THENC
+       TRY_CONV (pow_inv_out (not o numSyntax.is_numeral)) THENC
        neg_nonnum_conv)
 
   val mulsort = {
@@ -852,7 +856,8 @@ in
            leaveneg1 orelse
            length ts > 1 andalso List.exists is_negated (tl ts)
         then
-          elimdivs THENC REWRITE_CONV [REAL_INV_MUL', REAL_INV_POW_INV] THENC
+          elimdivs THENC REWRITE_CONV [REAL_INV_MUL'] THENC
+          cancel_inverse_powers THENC
           AC_Sort.sort mulsort THENC
           TRY_CONV (REWR_CONV REAL_MUL_LID) THENC
           AC_Sort.sort mulsort THENC
@@ -877,24 +882,32 @@ in
                      else raise UNCHANGED
 
   fun REALMULCANON0 leaveneg1 =
-      PURE_REWRITE_CONV [REAL_NEGNEG, pow0, POW_1, REAL_OVER1,
-                         REAL_INV_POW_INV] THENC
+      PURE_REWRITE_CONV [REAL_NEGNEG, pow0, POW_1, REAL_OVER1] THENC
+      cancel_inverse_powers THENC
       interesting_negation THENC
       REALMULCANON00 leaveneg1 THENC
       PURE_REWRITE_CONV [REAL_MUL_LID]
   val REALMULCANON = REALMULCANON0 false
-end (* local *)
 
-val RMULCANON_ss = SSFRAG {
+  val RMULCANON_ss =
+    let
+      val x = mk_var("x", real_ty)
+      val y = mk_var("y", real_ty)
+      val p = mk_pow(y, mk_var("n", numSyntax.num))
+    in SSFRAG {
       ac = [], congs = [], dprocs = [], filter = NONE,
       name = SOME "RMULCANON",
-      rewrs = [(NONE, REAL_INV_POW_INV), (NONE, REAL_DIV_POW_INV)],
+      rewrs = [],
       convs = [
         {conv = K (K REALMULCANON), trace = 2,
-         key = SOME ([], mk_mult(mk_var("x",real_ty), mk_var("y",real_ty))),
-         name = "REALMULCANON"}
-      ]
-}
+         key = SOME ([], mk_mult(x,y)), name = "REALMULCANON"},
+        {conv = K (K cancel_inverse_power), trace = 2,
+         key = SOME ([], mk_inv p), name = "REAL_INV_POW_INV"},
+        {conv = K (K cancel_inverse_power), trace = 2,
+         key = SOME ([], mk_div(x,p)), name = "REAL_DIV_POW_INV"}
+      ] }
+    end
+end (* local *)
 
 val _ = addfrags [RMULCANON_ss]
 

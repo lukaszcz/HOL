@@ -282,6 +282,9 @@ val _ = List.app nftest [
       ("MULRELNORM44", simp, “inv (2:real) < 1”, “T”),
       ("MULRELNORM45", simp, “x / ((inv 3 / 1) pow n) <= y”,
        “x * 3 pow n <= y:real”),
+      ("MULRELNORM46", simp,
+       “(x:real) / (((inv 3) pow n) pow m) <=
+        y * (inv ((inv 3) pow n) pow m)”, “x <= y:real”),
       ("ADDCANON1", REALADDCANON, “10 + x * 2 + x * y + 6 + x”,
        “3 * x + x * y + 16”)
     ]
