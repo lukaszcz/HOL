@@ -2072,6 +2072,12 @@ in
     (``smtfp_sub RNA (x : (1,2) smtfp) smtfp_nan = smtfp_nan``,
       [thm_Z3p_v4, thm_CVCp]),
 
+    (* Symbolic multiplication through the word circuit: a special case of
+       the dispatch and a law of the sign over every finite product. *)
+    (``smtfp_is_nan (smtfp_mul m (x : (4,3) smtfp) smtfp_nan)``,
+      [thm_Z3p_v4]),
+    (``~smtfp_is_negative (smtfp_mul RNE x (x : (4,3) smtfp))``, [thm_CVCp]),
+
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
        is the evidence for the support record's checked-replay claim. *)

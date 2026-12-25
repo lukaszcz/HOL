@@ -199,6 +199,9 @@ struct
   val priority_laws = Drule.CONJUNCTS
     smtfloatReplayWordTheory.smtfp_word_priority_compute
 
+  val shift_add_laws = Drule.CONJUNCTS
+    smtfloatWordMulTheory.smtfp_word_shift_add_compute
+
   (* Arithmetic schemas expose fields lazily below. The former eager helper
      closure had no callers and duplicated these projection rules. *)
 
@@ -262,7 +265,7 @@ struct
   fun word_type width =
     wordsSyntax.mk_word_type (fcpLib.index_type width)
 
-  fun arithmetic_widths admission exponent fraction =
+  fun format_widths admission exponent fraction =
     let
       val e = admitted_width admission (Term.type_of exponent)
       val f = admitted_width admission (Term.type_of fraction)
@@ -272,16 +275,57 @@ struct
         else if Arbnum.>= (packed, Arbnum.fromInt 32) then
           raise Declined "floating-point arithmetic width is at least 32"
         else ()
+    in (e, f) end
+
+  (* The least number of bits that count to [n]. *)
+  fun bits_for n = Arbnum.plus1 (Arbnum.log2 (Arbnum.less1 n))
+
+  (* Widths of the auxiliary words of a circuit, by the names of the type
+     variables of its law. *)
+  type widths = (string * Arbnum.num) list
+
+  fun instantiate_widths admission (widths : widths) theorem =
+    Thm.INST_TYPE (List.map
+      (fn (name, width) =>
+        let val ty = word_type width
+        in
+          SmtWordGraph.admit_primitive_type admission ty;
+          Type.mk_vartype name |-> wordsSyntax.dest_word_type ty
+        end) widths) theorem
+
+  fun addsub_widths (e, f) =
+    let
       val d = Arbnum.+ (f, Arbnum.fromInt 5)
       val maximum = Arbnum.-
         (Arbnum.pow (Arbnum.two, e), Arbnum.fromInt 2)
-      val required = Arbnum.+ (maximum, d)
-      val c = Arbnum.plus1 (Arbnum.log2 (Arbnum.less1 required))
-      val cword = word_type c
-      val dword = word_type d
-      val _ = SmtWordGraph.admit_primitive_type admission cword
-      val _ = SmtWordGraph.admit_primitive_type admission dword
-    in (c, d, cword, dword) end
+    in [("'c", bits_for (Arbnum.+ (maximum, d))), ("'d", d)] end
+
+  (* The widths that [smtfp_word_round] takes, for a result of [f] bits of
+     fraction: the significand, its double and the exponent word.  The signed
+     exponent word has two bits more than the exponent field, as in Z3, and
+     more where [bound] needs them: the least number that the operation asks
+     of [2 ** (width - 1)]. *)
+  fun rounder_widths {exponent = e, fraction = f, bound} =
+    let
+      val s = Arbnum.+ (f, Arbnum.fromInt 5)
+      val c = Arbnum.plus1 (bits_for bound)
+      val least = Arbnum.+ (e, Arbnum.two)
+    in
+      [("'s", s), ("'d", Arbnum.* (Arbnum.two, s)),
+       ("'c", if Arbnum.< (c, least) then least else c)]
+    end
+
+  (* The unpacked significands, their product, and a bound of twice the sum of
+     the largest exponent and the number of bits of fraction. *)
+  fun mul_widths (e, f) =
+    let
+      val m = Arbnum.plus1 f
+      val largest = Arbnum.less1 (Arbnum.pow (Arbnum.two, Arbnum.less1 e))
+    in
+      [("'m", m), ("'p", Arbnum.* (Arbnum.two, m))] @
+      rounder_widths {exponent = e, fraction = f,
+        bound = Arbnum.* (Arbnum.two, Arbnum.+ (largest, f))}
+    end
 
   fun named_free name theorem =
     case List.find (fn variable =>
@@ -290,58 +334,61 @@ struct
       SOME variable => variable
     | NONE => raise Fail ("missing theorem variable " ^ name)
 
-  fun build_arithmetic_schema admission subtract head left_bits right_bits =
+  (* A law of addition and subtraction, at one of the two. *)
+  fun addsub_law subtract theorem =
     let
-      val (_, exponent, fraction) = bits_fields left_bits
-      val (_, _, right_fraction) = bits_fields right_bits
-      val _ = if Term.type_of fraction = Term.type_of right_fraction then ()
-        else raise Declined "add/sub operands have different formats"
-      val (_, _, cword, dword) =
-        arithmetic_widths admission exponent fraction
-      val raw_mode = Term.genvar (word_type (Arbnum.fromInt 3))
-      val unpack = Term.mk_comb
-        (Term.prim_mk_const
-          {Thy = "smtfloat", Name = "smtfp_unpack_rounding"}, raw_mode)
-      val semantic = Term.list_mk_comb
-        (head, [unpack, left_bits, right_bits])
-      val law0 = Thm.INST_TYPE
-        [{redex = Type.mk_vartype "'c",
-          residue = wordsSyntax.dest_word_type cword},
-         {redex = Type.mk_vartype "'d",
-          residue = wordsSyntax.dest_word_type dword}]
-        smtfloatReplayAddSubWordTheory.smtfp_word_addsub_exact
-      val law1 = Thm.INST
-        [{redex = named_free "subtract" law0,
-          residue = if subtract then boolSyntax.T else boolSyntax.F}] law0
-      val law2 = simpLib.SIMP_RULE bossLib.pure_ss
-        [boolTheory.COND_CLAUSES] law1
-      val (_, equation) = boolSyntax.dest_imp (Thm.concl law2)
+      val instance = Thm.INST
+        [{redex = named_free "subtract" theorem,
+          residue = if subtract then boolSyntax.T else boolSyntax.F}]
+        theorem
+    in simpLib.SIMP_RULE bossLib.pure_ss [boolTheory.COND_CLAUSES] instance end
+
+  (* An operation whose circuit ends in a rounding step.  Under conditions on
+     the widths of the auxiliary words, [law] equates the circuit at the
+     fields of the operands with the operation; [widths] gives these widths
+     for the format of the operands, and [circuit] is the definition that
+     packs the fields that the circuit computes. *)
+  type rounded =
+    {law : thm, circuit : thm, widths : Arbnum.num * Arbnum.num -> widths}
+
+  (* [operation] is the operation applied to the rounding mode and to
+     operands given by their fields. *)
+  fun build_rounded_schema admission ({law, circuit, widths} : rounded)
+      operation =
+    let
+      val operand = case boolSyntax.strip_comb operation of
+          (_, _ :: operand :: _) => operand
+        | _ => raise Declined "malformed floating-point operation"
+      val (_, exponent, fraction) = bits_fields operand
+      val law = instantiate_widths admission
+        (widths (format_widths admission exponent fraction)) law
+      val (_, equation) = boolSyntax.dest_imp (Thm.concl law)
       val specialized = Drule.INST_TY_TERM
-        (Term.match_term (boolSyntax.rhs equation) semantic) law2
+        (Term.match_term (boolSyntax.rhs equation) operation) law
       val (premise, _) = boolSyntax.dest_imp (Thm.concl specialized)
       val premise_theorem = Drule.EQT_ELIM (bossLib.EVAL premise)
       val exact = Thm.SYM (Thm.MP specialized premise_theorem)
-      val word_operator = boolSyntax.rhs (Thm.concl exact)
       (* Expose the three result fields without expanding their shared
          producer.  The field-projection conversion below lowers only fields
          demanded by the surrounding Boolean certificate. *)
       val exposed = simpLib.SIMP_CONV bossLib.pure_ss
-        [smtfloatReplayAddSubWordTheory.smtfp_word_addsub_def,
-         boolTheory.LET_THM, pairTheory.pair_CASE_def,
-         pairTheory.UNCURRY] word_operator
+        [circuit, boolTheory.LET_THM, pairTheory.pair_CASE_def,
+         pairTheory.UNCURRY] (boolSyntax.rhs (Thm.concl exact))
     in Thm.TRANS exact exposed end
 
   (* [head] is the operation's constant; its type gives the formats. *)
-  fun arithmetic_schema admission cache subtract head left_bits right_bits =
-    case List.find (fn {operation, ...} : schema_entry =>
-        Term.compare (operation, head) = EQUAL) (!cache) of
-      SOME entry => #theorem entry
-    | NONE =>
-        let
-          val theorem = build_arithmetic_schema admission subtract
-            head left_bits right_bits
-          val _ = cache := {operation = head, theorem = theorem} :: !cache
-        in theorem end
+  fun rounded_schema admission cache rounded operation =
+    let val head = Lib.fst (boolSyntax.strip_comb operation)
+    in
+      case List.find (fn entry : schema_entry =>
+          Term.compare (#operation entry, head) = EQUAL) (!cache) of
+        SOME entry => #theorem entry
+      | NONE =>
+          let
+            val theorem = build_rounded_schema admission rounded operation
+            val _ = cache := {operation = head, theorem = theorem} :: !cache
+          in theorem end
+    end
 
   (* Definitions of word helpers that are not particular to one operation.
      [close_schema] unfolds them in a law.  The projection conversion unfolds
@@ -374,26 +421,52 @@ struct
       (simpLib.SIMP_CONV simpLib.empty_ss common_definitions)) theorem
     handle Conv.UNCHANGED => theorem
 
-  fun arithmetic_representation subtract
+  val rounding_mode_type = Lib.snd (Type.dom_rng (Term.type_of
+    (Term.prim_mk_const
+      {Thy = "smtfloat", Name = "smtfp_unpack_rounding"})))
+
+  val pack_mode_laws =
+    List.map (fn mode => bossLib.EVAL (Term.mk_comb
+      (Term.prim_mk_const
+         {Thy = "smtfloat", Name = "smtfp_pack_rounding"},
+       Term.prim_mk_const {Thy = "smtfloat", Name = mode})))
+      ["RNE", "RNA", "RTP", "RTN", "RTZ"]
+
+  (* [mode] as the unpacked form of its own packing, which is computed for
+     the modes written out in [mode], and the unpacked form of a variable
+     word, over which a schema is built. *)
+  fun unpacked_mode mode =
+    let
+      val inverse = Thm.SYM smtfloatTheory.smtfp_unpack_pack_rounding
+      val equality = Drule.INST_TY_TERM
+        (Term.match_term (boolSyntax.lhs (Thm.concl inverse)) mode) inverse
+      val equality = Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
+        (Conv.QCONV (simpLib.SIMP_CONV boolSimps.bool_ss
+           (boolTheory.COND_RAND :: pack_mode_laws))))) equality
+      val raw_mode = Term.genvar (word_type (Arbnum.fromInt 3))
+    in
+      (equality, Term.mk_comb (Term.prim_mk_const
+        {Thy = "smtfloat", Name = "smtfp_unpack_rounding"}, raw_mode))
+    end
+
+  fun rounded_representation rounded
       ({recurse, word_admission, schema_cache, ...} : context) term =
     let
       val (head, arguments) = boolSyntax.strip_comb term
-      val (mode, left, right) = case arguments of
-        [mode, left, right] => (mode, left, right)
-      | _ => raise Declined "malformed floating-point add/sub"
-      val left_descriptor = recurse left
-      val right_descriptor = recurse right
-      val inverse = Thm.SYM smtfloatTheory.smtfp_unpack_pack_rounding
-      val mode_theorem = Drule.INST_TY_TERM
-        (Term.match_term (boolSyntax.lhs (Thm.concl inverse)) mode) inverse
-      val congruence = rebuild head
-        [mode_theorem, #representation left_descriptor,
-         #representation right_descriptor]
+      fun convert argument =
+        if is_fp_type (Term.type_of argument) then
+          let
+            val descriptor = recurse argument
+            val (bits, _) = placeholder descriptor
+          in (#representation descriptor, bits) end
+        else if Term.type_of argument = rounding_mode_type then
+          unpacked_mode argument
+        else (Thm.REFL argument, argument)
+      val converted = List.map convert arguments
+      val congruence = rebuild head (List.map Lib.fst converted)
       val actual = boolSyntax.rhs (Thm.concl congruence)
-      val (left_bits, _) = placeholder left_descriptor
-      val (right_bits, _) = placeholder right_descriptor
-      val schema = arithmetic_schema word_admission schema_cache
-        subtract head left_bits right_bits
+      val schema = rounded_schema word_admission schema_cache rounded
+        (Term.list_mk_comb (head, List.map Lib.snd converted))
       val instantiated = Drule.INST_TY_TERM
         (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema
     in Thm.TRANS congruence instantiated end
@@ -459,6 +532,29 @@ struct
      smtfloatReplayAddSubWordTheory.smtfp_word_pair_trace_def,
      smtfloatReplayAddSubWordTheory.smtfp_word_addsub_zero_sign_def]
 
+  fun addsub subtract = rounded_representation
+    {law = addsub_law subtract
+       smtfloatReplayAddSubWordTheory.smtfp_word_addsub_exact,
+     circuit = smtfloatReplayAddSubWordTheory.smtfp_word_addsub_def,
+     widths = addsub_widths}
+
+  (* The helpers of the operations that are rounded by
+     [smtfp_word_round]. *)
+  val rounder_definitions =
+    [smtfloatWordMulTheory.smtfp_word_unpack_def,
+     smtfloatWordMulTheory.smtfp_word_unpack_significand_def,
+     smtfloatWordMulTheory.smtfp_word_normalise_def,
+     smtfloatWordMulTheory.smtfp_word_fit_def,
+     smtfloatWordRoundTheory.smtfp_word_leading_zeros_def,
+     smtfloatWordRoundTheory.smtfp_word_round_increment_def,
+     smtfloatWordRoundTheory.smtfp_word_round_fields_def,
+     smtfloatWordRoundTheory.smtfp_word_round_normalise_def,
+     smtfloatWordRoundTheory.smtfp_word_round_shift_def,
+     smtfloatWordRoundTheory.smtfp_word_round_sticky_def,
+     smtfloatWordRoundTheory.smtfp_word_round_add_def,
+     smtfloatWordRoundTheory.smtfp_word_round_carry_def,
+     smtfloatWordRoundTheory.smtfp_word_round_result_def]
+
   (* [definitions] are those of the word helpers that the operation's circuit
      applies and that [common_definitions] does not have. *)
   val producers =
@@ -473,9 +569,18 @@ struct
      {name = "smtfp_max", definitions = [],
       represent = field_law smtfloatTheory.smtfp_max_bits},
      {name = "smtfp_add", definitions = addsub_definitions,
-      represent = arithmetic_representation false},
+      represent = addsub false},
      {name = "smtfp_sub", definitions = addsub_definitions,
-      represent = arithmetic_representation true},
+      represent = addsub true},
+     {name = "smtfp_mul",
+      definitions =
+        smtfloatWordMulTheory.smtfp_word_mul_fields_def ::
+        smtfloatWordMulTheory.smtfp_word_multiply_shift_add ::
+        rounder_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordMulTheory.smtfp_word_mul_exact,
+         circuit = smtfloatWordMulTheory.smtfp_word_mul_def,
+         widths = mul_widths}},
      {name = "smtfp_pzero", definitions = [],
       represent = constant smtfloatTheory.smtfp_pzero_bits false},
      {name = "smtfp_nzero", definitions = [],
@@ -656,12 +761,43 @@ struct
           val reduced = Conv.FIRST_CONV
             (List.map Conv.REWR_CONV priority_laws) residue
         in Thm.TRANS aligned reduced end
+      (* One step of the recursion of a product, whose count is a number of
+         bits. *)
+      fun shift_add () =
+        Conv.THENC
+          (Conv.RATOR_CONV (Conv.RATOR_CONV
+             (Conv.RAND_CONV (Conv.QCONV bossLib.EVAL))),
+           Conv.FIRST_CONV (List.map Conv.REWR_CONV shift_add_laws)) term
+      (* A closed number or comparison of numbers, such as a width computed
+         from dimensions.  Left as it is, the word graph would take it, or
+         the bits of the number, for unknowns. *)
+      fun numeric () =
+        let
+          fun is_number t = Term.type_of t = numSyntax.num
+          val (_, operands) = boolSyntax.strip_comb term
+        in
+          (is_number term andalso not (numSyntax.is_numeral term) orelse
+           Term.type_of term = Type.bool andalso
+           not (List.null operands) andalso List.all is_number operands)
+          andalso List.null (Term.free_vars term)
+        end
+      fun evaluate () =
+        let val theorem = Conv.QCONV bossLib.EVAL term
+        in
+          if Term.aconv term (boolSyntax.rhs (Thm.concl theorem)) then
+            raise Conv.UNCHANGED
+          else theorem
+        end
     in
-      if (full_named "pair" "FST" 1 term orelse
+      if numeric () then evaluate ()
+      else if (full_named "pair" "FST" 1 term orelse
           full_named "pair" "SND" 1 term) then projection ()
       else if full_named "smtfloatReplayWord"
           "smtfp_word_priority" 2 term then
         priority ()
+      else if full_named "smtfloatWordMul"
+          "smtfp_word_shift_add" 3 term then
+        shift_add ()
       else
         case helper_definition term of
           SOME definition => helper term definition
@@ -912,9 +1048,7 @@ struct
         schema_cache memo left
       val right_descriptor = represent_internal admission word_admission
         schema_cache memo right
-      val inverse = Thm.SYM smtfloatTheory.smtfp_unpack_pack_rounding
-      val mode_theorem = Drule.INST_TY_TERM
-        (Term.match_term (boolSyntax.lhs (Thm.concl inverse)) mode) inverse
+      val (mode_theorem, unpack) = unpacked_mode mode
       val operation_equality = rebuild operator
         [mode_theorem, #representation left_descriptor,
          #representation right_descriptor]
@@ -924,32 +1058,17 @@ struct
       val (left_bits, _) = placeholder left_descriptor
       val (right_bits, _) = placeholder right_descriptor
       val (_, exponent, fraction) = bits_fields left_bits
-      val (_, _, right_fraction) = bits_fields right_bits
-      val _ = if Term.type_of fraction = Term.type_of right_fraction then ()
-        else raise Declined "add/sub operands have different formats"
-      val (_, _, cword, dword) =
-        arithmetic_widths word_admission exponent fraction
       val law =
         if observation = "smtfp_is_zero" then
           smtfloatReplayAddSubWordTheory.smtfp_addsub_is_zero_word_trace
         else
           smtfloatReplayAddSubWordTheory.smtfp_addsub_is_nan_word_fields
-      val law0 = Thm.INST_TYPE
-        [{redex = Type.mk_vartype "'c",
-          residue = wordsSyntax.dest_word_type cword},
-         {redex = Type.mk_vartype "'d",
-          residue = wordsSyntax.dest_word_type dword}] law
-      val law1 = Thm.INST
-        [{redex = named_free "subtract" law0,
-          residue = if subtract then boolSyntax.T else boolSyntax.F}] law0
-      val law2 = simpLib.SIMP_RULE bossLib.pure_ss
-        [boolTheory.COND_CLAUSES] law1
+      val law2 = addsub_law subtract (instantiate_widths word_admission
+        (addsub_widths
+          (format_widths word_admission exponent fraction)) law)
       val (_, equation) = boolSyntax.dest_imp (Thm.concl law2)
       (* Discharge and close the bounded observation over field holes, not
          the already represented operands in [actual]. *)
-      val raw_mode = Term.genvar (word_type (Arbnum.fromInt 3))
-      val unpack = Term.mk_comb (Term.prim_mk_const
-        {Thy = "smtfloat", Name = "smtfp_unpack_rounding"}, raw_mode)
       val schematic = Term.mk_comb (predicate,
         Term.list_mk_comb (operator, [unpack, left_bits, right_bits]))
       val specialized = Drule.INST_TY_TERM

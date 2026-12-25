@@ -34,8 +34,6 @@ struct
           end
     in visit end
 
-  fun type_mentions_fp ty = new_type_mentions_fp () ty
-
   fun is_fp_theory_term_using mentions tm =
     mentions (Term.type_of tm) orelse
     (Term.is_const tm andalso
@@ -240,43 +238,8 @@ struct
   (* fp(5)(tier2-bitblast) is intentionally guarded before either size
      check.  An unrelated, even very large, FP rewrite belongs to the
      fp(7)(unsupported) boundary rather than to a bit-blast budget. *)
-  val tier2_atom_names =
-    Redblackset.addList
-      (Redblackset.empty (Lib.pair_compare
-        (String.compare, String.compare)),
-       List.map (fn name => ("smtfloat", name))
-         ["smtfp_is_normal", "smtfp_is_subnormal", "smtfp_is_zero",
-          "smtfp_is_infinite", "smtfp_is_nan", "smtfp_is_negative",
-          "smtfp_is_positive", "smtfp_abs", "smtfp_neg", "smtfp_eq",
-          "smtfp_lt", "smtfp_le", "smtfp_gt", "smtfp_ge"])
-
-  fun is_tier2_atom_const tm =
-    Term.is_const tm andalso
-    let val {Thy, Name, ...} = Term.dest_thy_const tm
-    in Redblackset.member (tier2_atom_names, (Thy, Name)) end
-
-  fun is_smtfp_bits tm =
-    let
-      val (head, _) = boolSyntax.strip_comb tm
-      val {Thy, Name, ...} = Term.dest_thy_const head
-    in
-      Thy = "smtfloat" andalso Name = "smtfp_bits"
-    end
-    handle Feedback.HOL_ERR _ => false
-
-  fun is_bits_equality tm =
-    let
-      val (left, right) = boolSyntax.dest_eq tm
-    in
-      type_mentions_fp (Term.type_of left) andalso
-      type_mentions_fp (Term.type_of right) andalso
-      is_smtfp_bits left andalso is_smtfp_bits right
-    end
-    handle Feedback.HOL_ERR _ => false
-
   fun is_tier2_atom_conversion t =
-    dag_contains "fp-tier2-domain"
-      (fn node => is_tier2_atom_const node orelse is_bits_equality node) t
+    dag_contains "fp-tier2-domain" SmtFpGraph.lower_atom_domain t
 
   val tier2_rewrites =
     let open smtfloatTheory
@@ -658,14 +621,6 @@ struct
     Thm.MP theorem premise_thm
   end
 
-  fun is_mul_one_shape t =
-    let
-      val (_, consequent) =
-        boolSyntax.dest_imp (Thm.concl smtfloatTheory.smtfp_mul_one)
-    in
-      Lib.can (Term.match_term consequent) t
-    end
-
   (* Rewrite only arithmetic producers in a shared proof graph.  Running a
      whole-term simplifier over a large fpa2bv clause repeatedly traverses
      the same encoded Boolean circuit, even though the circuit contains no
@@ -722,8 +677,7 @@ struct
     (* The goals that need no circuit. *)
     val direct =
       if not has_mul then idempotence_prove t
-      else if allow_direct_mul andalso is_mul_one_shape t then
-        SOME (mul_one_prove t)
+      else if allow_direct_mul then Lib.total mul_one_prove t
       else NONE
     val normalized =
       case direct of
@@ -742,7 +696,12 @@ struct
       if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
       else if SmtResource.term_nodes_up_to 257 residue > 256 then
         (trace_stage (fn () => "word graph begin");
-         word_prover residue)
+         (* The residue may keep floating-point terms, which the word prover
+            takes as atoms: a model then does not refute the goal. *)
+         word_prover residue
+         handle HolSatLib.SAT_satisfiable _ =>
+           raise ERR "symbolic_arithmetic_prove"
+             "the word abstraction of the residue is satisfiable")
       else
         (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
            SmtResource.max_bitblast_term_nodes residue;
