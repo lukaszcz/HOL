@@ -6589,6 +6589,29 @@ val _ = block (fn () =>
           step "@t3" "false", "attempt to match different tyops")]
     end) ())
 
+val _ = block (fn () =>
+  let
+    fun check (name, configured, tac) divisor = run_test (fn () =>
+      if not configured then () else
+      let
+        val replace_divisor = Term.subst [``d:real`` |-> divisor]
+        val premise = replace_divisor ``(a:real) / d < x``
+        val conclusion = replace_divisor ``(a:real) / d <= x``
+        val label = name ^ " checks division by " ^ term_with_types divisor
+        val _ = testutils.tprint label
+        val th = Tactical.TAC_PROOF (([premise], conclusion), tac)
+      in
+        if Term.aconv (Thm.concl th) conclusion andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b) (Thm.hyp th, [premise])
+        then (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end)
+    val negative = ``~(1/3):real``
+  in
+    List.app (check z3) [``1/3:real``, negative, ``2/3:real``, ``1/2:real``];
+    check cvc negative
+  end)
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"
