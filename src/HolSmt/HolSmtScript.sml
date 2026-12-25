@@ -4421,6 +4421,12 @@ QED
 
 open wordsTheory arithmeticTheory
 
+Theorem word_join_concat:
+  !(v:'a word) (w:'b word). word_join v w = (v @@ w) : ('a + 'b) word
+Proof
+  rewrite_tac [word_concat_def, w2w_id]
+QED
+
 Definition smt_reverse_bits_def:
   (smt_reverse_bits (w:'a word) 0 = 0w) /\
   (smt_reverse_bits w (SUC i) =

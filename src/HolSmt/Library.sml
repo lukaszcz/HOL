@@ -1529,7 +1529,7 @@ struct
        integer_wordTheory.UINT_MAX_def, integer_wordTheory.INT_MAX_def,
        integer_wordTheory.INT_MIN_def, saturate_i2w_def, saturate_i2sw_def,
        saturate_sw2sw, saturate_w2sw, saturate_sw2w,
-       unfold_let signed_saturate_add, unfold_let word_join_def,
+       unfold_let signed_saturate_add, HolSmtTheory.word_join_concat,
        signed_saturate_sub, word_sdiv_def,
        HolSmtTheory.add_with_carry_word, HolSmtTheory.nzcv_word,
        HolSmtTheory.word_rrx_word, HolSmtTheory.word_sign_extend_word,
