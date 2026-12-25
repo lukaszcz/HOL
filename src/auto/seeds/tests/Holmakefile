@@ -18,7 +18,8 @@ all: selftest.exe
 .PHONY: all
 
 selftest.uo: ../seedCollections.uo \
-             ../autoSeedTheory.uo ../../linarith/instances/intLinarith.uo
+             ../autoSeedTheory.uo ../../linarith/instances/intLinarith.uo \
+             ../../linarith/instances/realLinarith.uo
 
 selftest.exe: selftest.uo ../seedCollections.uo
 	$(HOLMOSMLC) -o $@ $<

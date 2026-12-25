@@ -5152,6 +5152,37 @@ val _ =
          andalso supported ()
        end)
 
+(* An equation [x = t] is left out of a question when nothing else
+   mentions [x].  It bears when a fact given does, when the question
+   reaches it through another equation, and when other facts about [x]
+   contradict it. *)
+val _ =
+  check
+    ("equations bear on the questions their variables lead to",
+     fn () =>
+       let
+         val given = linarithLib.linarith_solver_with_facts
+           [Thm.ASSUME ``(defined_x:num) <= 3``]
+         val alone = linarithLib.linarith_solver_with_facts []
+         fun proves solver (assumptions, target) =
+           solver_proves solver (map Thm.ASSUME assumptions) target
+         val equation = ``(defined_x:num) = defined_y``
+         val next = ``(defined_z:num) = defined_x + 1``
+       in
+         proves given ([equation], ``(defined_y:num) <= 3``) andalso
+         proves given ([equation, next], ``(defined_z:num) <= 4``) andalso
+         proves alone ([next], ``(defined_x:num) = defined_z - 1``) andalso
+         proves alone ([next, equation],
+                       ``(defined_y:num) = defined_z - 1``) andalso
+         proves alone
+           ([``(defined_y:num) < 2``, equation, ``2 < (defined_x:num)``],
+            ``(defined_w:num) = defined_y``) andalso
+         not (proves alone ([equation], ``(defined_y:num) <= 3``))
+         andalso
+         not (proves alone ([equation, next],
+                            ``(defined_w:num) = defined_z``))
+       end)
+
 val _ =
   check
     ("the context-free LINARITH_ss and solver read the table per run",

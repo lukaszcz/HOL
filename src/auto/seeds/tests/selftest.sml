@@ -1,6 +1,7 @@
 open HolKernel testutils autoSeedTheory simpLib
 
 val _ = intLinarith.instance
+val _ = realLinarith.instance
 val _ = Theory.new_theory "seedCollectionSelftest"
 
 (* The theorems each collection's fragment rewrites with. *)
@@ -2594,4 +2595,24 @@ val _ =
            (clasimpLib.FORCE_TAC [clasetLib.Dest rule])
            ([], ``seed_below a b /\ seed_turns a b ==>
                   ?s. (a,b) IN s /\ !y w. (y,w) IN s ==> seed_upto y w``)
+       end)
+
+(* Not a corpus entry.  The goal is about the first of the assumptions
+   alone; each of the others defines a variable by the two before it, and
+   splitting them all is more work than a tactic is given. *)
+val _ =
+  check
+    ("definitions a goal does not reach leave its arithmetic as it was",
+     fn () =>
+       let
+         fun x n = mk_var ("x" ^ Int.toString n, realSyntax.real_ty)
+         fun step n =
+           Term.subst
+             [``x1:real`` |-> x n, ``x2:real`` |-> x (n + 1),
+              ``x3:real`` |-> x (n + 2)]
+             ``(x3:real) = abs x2 - x1``
+       in
+         closes_within 20 (clasimpLib.AUTO_TAC [])
+           (List.tabulate (11, fn n => step (n + 1)),
+            ``0 <= x3 + (x1:real)``)
        end)

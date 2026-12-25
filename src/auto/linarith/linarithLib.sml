@@ -1537,8 +1537,105 @@ fun remembered (answers : answers) context tm prove =
       | NONE => answer_afresh ()
   end
 
+(* A context less the definitions a question does not reach.
+
+   An equation [v = t] whose variable [v] is free neither in [t] nor
+   anywhere else bears on nothing: whatever else holds, holds with [t]
+   for [v].  What is left without it can make another equation such a
+   one.  Simplifying the assumptions x3 = abs x2 - x1, x4 = abs x3 - x2,
+   ... asks about x2 under all of them, and the search would split the
+   operators of each.
+
+   [others] are the variables of the facts a procedure adds to every
+   context. *)
+type definitions =
+  {definitions : (int * term * term list) list,
+   without : int list -> thm list}
+
+(* The definitions in an order in which each one's variable is free in
+   earlier ones only. *)
+fun definitions_of context : definitions =
+  let
+    fun defined theorem =
+      case Lib.total boolSyntax.dest_eq (Thm.concl theorem) of
+          NONE => []
+        | SOME (left, right) =>
+            map #1
+              (List.filter
+                 (fn (variable, value) =>
+                    Term.is_var variable andalso
+                    not (Term.free_in variable value))
+                 [(left, right), (right, left)])
+    val numbered = Lib.enumerate 0 context
+    val equations =
+      List.mapPartial
+        (fn (number, theorem) =>
+           case defined theorem of
+               [] => NONE
+             | variables =>
+                 SOME (number, variables, Term.free_vars (Thm.concl theorem)))
+        numbered
+    fun occurrences () =
+      let
+        val table = ref Termtab.empty
+        fun count change variable =
+          table :=
+            Termtab.map_default (variable, 0) (fn n => n + change) (!table)
+      in
+        List.app
+          (List.app (count 1) o Term.free_vars o Thm.concl) context;
+        {once = fn variable => Termtab.lookup (!table) variable = SOME 1,
+         forget = List.app (count ~1)}
+      end
+    fun ordered _ taken [] = List.rev taken
+      | ordered (state as {once, forget}) taken equations =
+          let
+            fun take ((number, variables, free), (taken, left)) =
+              case List.find once variables of
+                  SOME variable =>
+                    (forget free; ((number, variable, free) :: taken, left))
+                | NONE => (taken, (number, variables, free) :: left)
+            val (taken', left) = List.foldl take (taken, []) equations
+          in
+            if length left = length equations then List.rev taken
+            else ordered state taken' (List.rev left)
+          end
+    (* The procedures behind recognise a context by its identity. *)
+    val without =
+      memoUtil.bounded_memo 8 (Lib.curry (op =))
+        (fn dropped =>
+           List.mapPartial
+             (fn (number, theorem) =>
+                if Lib.mem number dropped then NONE else SOME theorem)
+             numbered)
+  in
+    {definitions =
+       if null equations then [] else ordered (occurrences ()) [] equations,
+     without = without}
+  end
+
+val definitions_memo : thm list -> definitions =
+  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq) definitions_of
+
+fun reached_by others context tm =
+  case definitions_memo context of
+      {definitions = [], ...} => context
+    | {definitions, without} =>
+        let
+          fun reach ((number, variable, free), (seen, dropped)) =
+            if HOLset.member (seen, variable) then
+              (HOLset.addList (seen, free), dropped)
+            else (seen, number :: dropped)
+        in
+          case #2 (List.foldl reach (Term.FVL [tm] others, []) definitions) of
+              [] => context
+            | dropped => without dropped
+        end
+
 (* The process-wide answers, for the envelope they were given under. *)
-type envelope = thm list * (thm list -> thm list)
+type envelope =
+  {source_facts : thm list, variables : term HOLset.set,
+   extend : thm list -> thm list}
 
 val global_answers = ref (NONE : (envelope * answers) option)
 
@@ -1692,7 +1789,9 @@ fun envelope_of_facts facts =
       else memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
         (fn context => context @ assumed)
   in
-    (literals, extend)
+    {source_facts = literals,
+     variables = Term.FVL (map Thm.concl literals) Term.empty_varset,
+     extend = extend}
   end
 
 (* The global [arith] set's envelope, keyed on the facts themselves,
@@ -1735,7 +1834,7 @@ fun fixed_envelope facts =
 (* Pass prove the function that appends the envelope's assumed facts
    to its context. Discharge those assumptions from the result with
    the original facts. *)
-fun with_envelope (source_facts, extend) prove =
+fun with_envelope ({source_facts, extend, ...} : envelope) prove =
   Lib.rev_itlist PROVE_HYP source_facts (prove extend)
 
 (* The conversion and solver screen queries before calling this. *)
@@ -1750,12 +1849,13 @@ fun cached_with_source source context tm =
             else new_answers ()
         | NONE => new_answers ()
     val _ = global_answers := SOME (envelope, answers)
+    val reached = reached_by (#variables envelope) context tm
   in
     EQT_INTRO
-      (remembered answers context tm (fn () =>
+      (remembered answers reached tm (fn () =>
          EQT_ELIM
            (with_envelope envelope
-              (fn extend => cached_prove (extend context) tm))))
+              (fn extend => cached_prove (extend reached) tm))))
   end
 
 (* The ladder of decide, climbed with a cache question per rung: a
@@ -1858,12 +1958,13 @@ fun memo_budgeted_with_arith ctxt budget =
                   else new_answers ()
               | NONE => new_answers ()
           val _ = budgeted_answers := SOME (envelope, answers)
+          val reached = reached_by (#variables envelope) context tm
           fun prove extend =
             let
               val _ = deferred := NONE
               val _ =
                 searchBudget.charge budget searchBudget.Candidate
-              val combined = extend context
+              val combined = extend reached
               val _ =
                 List.app
                   (fn _ =>
@@ -1888,7 +1989,7 @@ fun memo_budgeted_with_arith ctxt budget =
             end
         in
           (* A remembered answer does no work, so it charges none. *)
-          remembered answers context tm (fn () =>
+          remembered answers reached tm (fn () =>
             with_envelope envelope prove)
         end
   in
