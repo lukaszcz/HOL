@@ -7253,20 +7253,14 @@ local
        congruence rungs below. *)
     (state, rewrite_profile "propositional" "rewrite(21-)(propositional)"
       (fn target =>
-        let
-          val maximum = SmtResource.max_skeleton_replay_dag_nodes
-          val _ = SmtResource.dag_nodes_up_to maximum target <= maximum
-            orelse raise ERR "z3_rewrite" "propositional target too large"
-        in
-          SmtResource.with_resource_step_time "Skeleton"
-            "z3-rewrite-propositional"
-            (SmtSkeletonProve.propositional_prove_in
-              (#frontier_context state)) target
-          handle HolSatLib.SAT_cex _ =>
-                   raise ERR "z3_rewrite" "propositional abstraction fails"
-               | HolSatLib.SAT_satisfiable _ =>
-                   raise ERR "z3_rewrite" "propositional abstraction fails"
-        end) t)
+        SmtResource.with_resource_step_time "Skeleton"
+          "z3-rewrite-propositional"
+          (SmtSkeletonProve.propositional_prove_in
+            (#frontier_context state)) target
+        handle HolSatLib.SAT_cex _ =>
+                 raise ERR "z3_rewrite" "propositional abstraction fails"
+             | HolSatLib.SAT_satisfiable _ =>
+                 raise ERR "z3_rewrite" "propositional abstraction fails") t)
     handle Feedback.HOL_ERR _ =>
 
     (* Z3 can reduce datatype redexes (case of a constructor) and reorient or
