@@ -13545,80 +13545,17 @@ local
          Library.term_to_string head)
     end
 
+  (* cvc5's modus_ponens: the premises F1 and F1 ==> F2, in this order *)
   fun replay_modus_ponens prems =
     case prems of
-      [left, right] =>
-        (Thm.MP right left
-         handle Feedback.HOL_ERR _ =>
-           (Thm.MP left right
-            handle Feedback.HOL_ERR _ =>
-              raise ERR "modus_ponens"
-                ("canonical premises are not applicable; left=" ^
-                 Library.term_to_string (Thm.concl left) ^ "; right=" ^
-                 Library.term_to_string (Thm.concl right))))
+      [proposition, implication] =>
+        (Thm.MP implication proposition
+         handle Feedback.HOL_ERR _ => raise ERR "modus_ponens"
+           ("the premise is not the antecedent; premise=" ^
+            Library.term_to_string (Thm.concl proposition) ^
+            "; implication=" ^
+            Library.term_to_string (Thm.concl implication)))
     | _ => raise ERR "modus_ponens" "expected two CPC premises"
-
-  (* Canonical matching must not replace an implication by its normalized
-     consequence: omitted CPC conclusions are inferred from the original
-     implication and later steps depend on that exact endpoint.  Normalize
-     only to establish that the proposition proves the antecedent, transport
-     it back, and apply the untouched implication. *)
-  fun replay_canonical_modus_ponens strong_canon prems =
-    let
-      fun apply canon proposition implication =
-        let
-          val (antecedent, _) = boolSyntax.dest_imp (Thm.concl implication)
-          val proposition_norm = canon (Thm.concl proposition)
-          val antecedent_norm = canon antecedent
-          val normalized_proposition =
-            boolSyntax.rhs (Thm.concl proposition_norm)
-          val normalized_antecedent =
-            boolSyntax.rhs (Thm.concl antecedent_norm)
-          val _ = Term.aconv normalized_proposition normalized_antecedent orelse
-            raise ERR "modus_ponens"
-              "canonical proposition does not match the exact antecedent"
-          val proposition' = Thm.EQ_MP proposition_norm proposition
-          val antecedent' = Thm.EQ_MP (Thm.SYM antecedent_norm) proposition'
-        in
-          Thm.MP implication antecedent'
-        end
-      fun oriented canon left right =
-        apply canon left right
-        handle Feedback.HOL_ERR _ => apply canon right left
-    in
-      case prems of
-        [left, right] =>
-          (oriented cpc_dag_normal_form_conv left right
-           handle Feedback.HOL_ERR _ =>
-             oriented SmtReplayCanon.cpc_operand_canon_conv left right
-           handle Feedback.HOL_ERR _ =>
-             oriented strong_canon left right)
-      | _ => raise ERR "modus_ponens" "expected two CPC premises"
-    end
-
-  (* Some arithmetic CPC certificates state an antecedent in an algebraically
-     equivalent, rather than canonically identical, form.  Derive only that
-     antecedent from the recorded proposition and then apply the untouched
-     implication.  The arithmetic prover and MP remain kernel checked, and
-     both premise hypothesis sets are retained. *)
-  fun replay_arithmetic_modus_ponens prems =
-    let
-      fun apply proposition implication =
-        let
-          val (antecedent, _) = boolSyntax.dest_imp (Thm.concl implication)
-          val antecedent_theorem =
-            arith_prove_from_prems [proposition] antecedent
-        in
-          Thm.MP implication antecedent_theorem
-        end
-      fun oriented left right =
-        apply left right
-        handle Feedback.HOL_ERR _ => apply right left
-    in
-      case prems of
-        [left, right] => oriented left right
-      | _ => raise ERR "modus_ponens" "expected two CPC premises"
-    end
 
   fun replay_arith_sum_ub prems =
     let
@@ -21324,14 +21261,8 @@ local
            | HArithMinLt2 => opaque ( replay_arith_min_lt2 args)
            | HIntTightLb => opaque ( replay_int_tight_lb prems)
            | HIntTightUb => opaque ( replay_int_tight_ub prems)
-           | HModusPonens => opaque (
-               (require_declared "modus_ponens" (replay_modus_ponens prems)
-                 handle Feedback.HOL_ERR _ =>
-                   require_declared "modus_ponens"
-                    (replay_canonical_modus_ponens strong_canon prems)
-                 handle Feedback.HOL_ERR _ =>
-                   require_declared "modus_ponens"
-                     (replay_arithmetic_modus_ponens prems)))
+           | HModusPonens => opaque
+               (require_declared "modus_ponens" (replay_modus_ponens prems))
            | HArithSumUb => opaque ( replay_arith_sum_ub prems)
            | HArithMultAbsComparison => opaque (
                replay_arith_mult_abs_comparison prems conclusion)
