@@ -499,40 +499,31 @@ fun within state value f =
    side on trial is not rewritten, so an answer that is found meanwhile
    need not be the one outside the trial.  It is, where the question never
    came to that side.  So an answer is kept with the sides it came to, and
-   holds wherever the same ones of these are on trial. *)
+   holds wherever the same ones of these are on trial.
+     [met] is a log of the sides, latest first: those a question came to
+   are the ones the log has gained since it was asked. *)
 local
   val trials : term list ThreadLocal.t = ThreadLocal.new ()
-  val met : term HOLset.set ThreadLocal.t = ThreadLocal.new ()
-  fun sides_met () = Option.getOpt (ThreadLocal.get met, Term.empty_tmset)
-  fun meet sides =
-    if HOLset.isEmpty sides then ()
-    else ThreadLocal.set (met, HOLset.union (sides_met (), sides))
-  fun tried_among sides =
-    List.filter (fn side => HOLset.member (sides, side)) (current trials)
-  (* [f ()], which starts with no side met, and then [leave] with the
-     sides met before it. *)
-  fun meeting_afresh leave f =
-    let val outer = sides_met ()
-    in
-      ThreadLocal.set (met, Term.empty_tmset);
-      Portable.finally (fn () => leave outer) f ()
-    end
+  val met : term list ThreadLocal.t = ThreadLocal.new ()
+  fun tried_among [] = []
+    | tried_among sides =
+        List.filter (fn side => boolSyntax.tmem side sides) (current trials)
 in
-  type 'a kept = {answer : 'a, sides : term HOLset.set, tried : term list}
+  type 'a kept = {answer : 'a, sides : term list, tried : term list}
 
   fun number_on_trial () = length (current trials)
 
   fun is_on_trial side =
-    (meet (HOLset.singleton Term.compare side);
+    (ThreadLocal.set (met, side :: current met);
      boolSyntax.tmem side (current trials))
 
   fun trying side f = within trials (side :: current trials) f
 
+  fun with_own_log f = within met [] f
+
   (* A goal that is simplified while a rewrite is on trial has no part in
      the trial. *)
-  fun with_own_trials f =
-    meeting_afresh (fn outer => ThreadLocal.set (met, outer))
-      (fn () => within trials [] f)
+  fun with_own_trials f = with_own_log (fn () => within trials [] f)
 
   (* The first of the [kept] answers that holds here and is [usable], as
      [reuse] gives it, or else the one [find] gives, which is given to
@@ -543,23 +534,26 @@ in
               Lib.list_eq Term.aconv tried (tried_among sides) andalso
               usable answer)
            kept of
-        SOME {answer, sides, ...} => (meet sides; reuse answer)
+        SOME {answer, sides, ...} =>
+          (if null sides then ()
+           else ThreadLocal.set (met, sides @ current met);
+           reuse answer)
       | NONE =>
-          meeting_afresh
-            (fn outer =>
-               let val sides = sides_met ()
-               in ThreadLocal.set (met, outer); meet sides end)
-            (fn () =>
-               let
-                 val answer = find ()
-                 val sides = sides_met ()
-               in
-                 if keeps_answers () then
-                   keep {answer = answer, sides = sides,
-                         tried = tried_among sides}
-                 else ();
-                 answer
-               end)
+          let
+            val before_it = current met
+            val answer = find ()
+            val since = current met
+            val sides =
+              Lib.op_mk_set Term.aconv
+                (List.take (since, length since - length before_it))
+          in
+            if null sides then ()
+            else ThreadLocal.set (met, sides @ before_it);
+            if keeps_answers () then
+              keep {answer = answer, sides = sides, tried = tried_among sides}
+            else ();
+            answer
+          end
 end
 
 local
@@ -1101,20 +1095,23 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
           val conditions = above asked stack
           fun recorded () =
             Option.getOpt (Termtab.lookup (!table) asked, unanswered)
-          fun kept () =
-            Option.getOpt (Redblackmap.peek (recorded (), conditions), [])
+          fun under_these answers =
+            Option.getOpt (Redblackmap.peek (answers, conditions), [])
           fun keep answer =
-            table :=
-              Termtab.update
-                (asked,
-                 Redblackmap.insert
-                   (recorded (), conditions, answer :: kept ()))
-                (!table)
+            let val answers = recorded ()
+            in
+              table :=
+                Termtab.update
+                  (asked,
+                   Redblackmap.insert
+                     (answers, conditions, answer :: under_these answers))
+                  (!table)
+            end
         in
           answered
             {usable = memoUtil.within_hypotheses context_thms,
              reuse = restated term, keep = keep}
-            (kept ()) (fn () => subgoaler prover term)
+            (under_these (recorded ())) (fn () => subgoaler prover term)
         end
   end
 
@@ -3934,7 +3931,7 @@ fun remembered_rewrites () =
   in
     fn context => fn stack => fn term => fn find =>
       case goal_simpset () of
-          NONE => find ()
+          NONE => with_own_log find
         | SOME ss =>
             let
               val table = tables (ss, goal_predicates (), context)
