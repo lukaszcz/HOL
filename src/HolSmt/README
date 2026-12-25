@@ -598,7 +598,16 @@ for the solver and keeps their partial applications connected:
 - combinators: I, K, S, C, W, o, FAIL, RESTRICTION, EXTENSIONAL and the
   predicates ASSOC, COMM, FCOMM, LEFT_ID, RIGHT_ID and MONOID;
 - lists and characters: NULL, SNOC, oHD, LIST_GUARD, the character
-  predicates, comparisons and case conversions, ORD and CHR.
+  predicates, comparisons and case conversions, ORD and CHR;
+- SMT-LIB strings: smtstr_lower_code, smtstr_upper_code, smtstr_digits,
+  smtstr_size, wfstr and re_nullable.
+
+reglan_equiv is translated to SMT-LIB's equality of regular expressions.
+smtstr_to_lower, smtstr_to_upper and smtstr_indexof_re are operators of cvc5
+only, and a Z3 tactic reports them as unavailable.  cvc5 has no variables for
+regular expressions, and a function with a regular-expression argument must be
+one of its operators.  Derivatives (re_deriv) and the other functions on
+languages given as predicates on lists have no translation.
 
 Also unfolded there are the predicates on sets (SUBSET, DISJOINT, PSUBSET,
 INJ, SURJ, BIJ, SING, HAS_SIZE, pairwise, disjoint and others) and

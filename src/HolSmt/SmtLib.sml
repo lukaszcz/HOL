@@ -326,6 +326,9 @@ local
     {hol_name = "smtstr_from_code", smt_name = "str.from_code"},
     {hol_name = "smtstr_to_int", smt_name = "str.to_int"},
     {hol_name = "smtstr_from_int", smt_name = "str.from_int"},
+    {hol_name = "smtstr_to_lower", smt_name = "str.to_lower"},
+    {hol_name = "smtstr_to_upper", smt_name = "str.to_upper"},
+    {hol_name = "smtstr_indexof_re", smt_name = "str.indexof_re"},
     {hol_name = "reglan_to_re", smt_name = "str.to_re"},
     {hol_name = "smt_in_re", smt_name = "str.in_re"},
     {hol_name = "reglan_none", smt_name = "re.none"},
@@ -341,7 +344,9 @@ local
     {hol_name = "reglan_opt", smt_name = "re.opt"},
     {hol_name = "reglan_range", smt_name = "re.range"},
     {hol_name = "reglan_power", smt_name = "re.^"},
-    {hol_name = "reglan_loop", smt_name = "re.loop"}
+    {hol_name = "reglan_loop", smt_name = "re.loop"},
+    (* SMT-LIB's equality of regular expressions is equality of languages *)
+    {hol_name = "reglan_equiv", smt_name = "="}
   ]
 
   fun native_string_info tm =
@@ -8769,7 +8774,10 @@ in
      (smt_seq_update_tm, "seq.update"),
      (smt_seq_replace_all_tm, "seq.replace_all"),
      (seq_lupdate_tm, "seq.update"), (seq_reverse_tm, "seq.rev"),
-     (smtstr_update_tm, "str.update"), (smtstr_rev_tm, "str.rev")]
+     (smtstr_update_tm, "str.update"), (smtstr_rev_tm, "str.rev"),
+     (smtstring_const "smtstr_to_lower", "str.to_lower"),
+     (smtstring_const "smtstr_to_upper", "str.to_upper"),
+     (smtstring_const "smtstr_indexof_re", "str.indexof_re")]
 
   (* Z3 accepts these higher-order Seq combinators at every supported anchor;
      cvc5 accepts neither.  The printer deliberately uses only `seq.foldl`:
@@ -9130,6 +9138,10 @@ end
        char_le_def, char_gt_def, char_ge_def, char_size_def, STR_def,
        IMPLODE_EXPLODE_I, ORD_11, CHR_ORD, ORD_CHR_RWT,
        HolSmtTheory.char_eq_ORD]
+    end @
+    let open smtstringTheory in
+      [smtstr_lower_code_def, smtstr_upper_code_def, smtstr_size_def, wfstr,
+       re_nullable_correct, smtstr_digits_re]
     end
 
   (* The condition under which a character literal has its code. *)

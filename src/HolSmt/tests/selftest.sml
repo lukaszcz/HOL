@@ -1983,6 +1983,20 @@ in
 
     (``!x::(\y:int. y > 0). x > 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (* a defined constant stays connected to its partial applications *)
+    (``OPTION_MAP (f:int->int) = g ==> OPTION_MAP f x = g x``,
+      [thm_CVC, thm_Z3]),
+
+    (* string case mapping and search by a regular expression are cvc5
+       operators; equivalence of regular expressions is SMT-LIB equality *)
+    (``smtstring$smtstr_to_upper (smtstring$SmtStr [97]) =
+       smtstring$SmtStr [65]``, [thm_CVC, thm_CVCp]),
+    (``smtstring$smtstr_indexof_re (smtstring$SmtStr [97; 98])
+         (smtstring$reglan_to_re (smtstring$SmtStr [98])) 0 = 1``,
+      [thm_CVC]),
+    (``smtstring$reglan_equiv r s /\ smtstring$smt_in_re x r ==>
+       smtstring$smt_in_re x s``, [thm_Z3]),
+
     (* case branches that do not depend on the constructor's argument *)
     (``option_CASE (x:int option) T (\a. T)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
