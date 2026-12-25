@@ -6009,7 +6009,9 @@ val _ =
        List.all
          (fn goal =>
            Lib.total
-             (autoTestTimeout.apply (Time.fromSeconds 30)
+             (autoTestTimeout.apply
+                (Time.fromSeconds
+                   (if Systeml.ML_SYSNAME = "mosml" then 120 else 30))
                 (valid_closes (clasimpLib.FORCE_TAC []))) goal = SOME true)
          [([], ``((?x. !y. force_p (x:num) <=> force_p y) <=>
                   ((?x. force_q (x:num)) <=> (!y. force_q y))) <=>
