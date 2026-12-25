@@ -2377,6 +2377,64 @@ Proof
              rich_listTheory.IS_SUFFIX_EQ_DROP']
 QED
 
+(* cvc5's [string_length_pos], as [smtstr_length_positive_split] states it
+   for strings. *)
+Theorem smt_seq_length_positive_split:
+  ((&(LENGTH (s : 'a list)) = 0i) /\ (s = [])) \/ 0i < &(LENGTH s)
+Proof
+  Cases_on `s` >> simp []
+QED
+
+(* cvc5's reduction of [seq.extract], in the form of
+   [smtstr_substr_reduction]. *)
+Theorem smt_seq_extract_reduction:
+  (if 0 <= i /\ &(LENGTH (s : 'a list)) > i /\ 0 < n then
+     (s =
+        smt_seq_extract s 0 i ++ smt_seq_extract s i n ++
+        smt_seq_extract s (i + n) (&(LENGTH s) - (i + n))) /\
+     (&(LENGTH (smt_seq_extract s 0 i)) = i) /\
+     ((&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) =
+         &(LENGTH s) - (i + n)) \/
+      (&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) = 0)) /\
+     &(LENGTH (smt_seq_extract s i n)) <= n
+   else (smt_seq_extract s i n = [])) /\
+  (smt_seq_extract s i n = smt_seq_extract s i n)
+Proof
+  reverse (rw [])
+  >- (simp [smt_seq_extract_def] >> rw [] >> intLib.ARITH_TAC) >>
+  `?k m. (i = &k) /\ (n = &m)` by
+    (Cases_on `i` >> Cases_on `n` >> fs []) >>
+  `k < LENGTH s /\ 0 < m` by (fs [] >> intLib.ARITH_TAC) >>
+  `smt_seq_extract s 0 (&k) = TAKE k s` by
+    (rw [smt_seq_extract_def] >> fs []) >>
+  `smt_seq_extract s (&k) (&m) = TAKE m (DROP k s)` by
+    simp [smt_seq_extract_def] >>
+  `smt_seq_extract s (&k + &m) (&(LENGTH s) - (&k + &m)) =
+   DROP (k + m) s` by
+    (rw [smt_seq_extract_def, integerTheory.INT_ADD] >>
+     Cases_on `k + m < LENGTH s` >>
+     simp [integerTheory.INT_SUB, listTheory.DROP_LENGTH_TOO_LONG,
+           listTheory.TAKE_LENGTH_TOO_LONG, listTheory.LENGTH_DROP] >>
+     intLib.ARITH_TAC) >>
+  fs [listTheory.LENGTH_TAKE_EQ, listTheory.LENGTH_DROP] >>
+  rw [] >> TRY intLib.ARITH_TAC >>
+  simp [GSYM listTheory.TAKE_SUM, listTheory.TAKE_DROP]
+QED
+
+Theorem smt_seq_prefix_extract:
+  isPREFIX (s : 'a list) t <=> (s = smt_seq_extract t 0 (&(LENGTH s)))
+Proof
+  Cases_on `s = []` >- simp [smt_seq_extract_def] >>
+  `0 < LENGTH s` by (Cases_on `s` >> fs []) >>
+  Cases_on `t = []` >- simp [smt_seq_extract_def] >>
+  `0 < LENGTH t` by (Cases_on `t` >> fs []) >>
+  simp [smt_seq_extract_def] >>
+  eq_tac
+  >- metis_tac [rich_listTheory.IS_PREFIX_IMP_TAKE]
+  >- (disch_then (fn th => ONCE_REWRITE_TAC [th]) >>
+      metis_tac [rich_listTheory.IS_PREFIX_APPEND, listTheory.TAKE_DROP])
+QED
+
 Theorem smt_seq_suffix_extract:
   IS_SUFFIX (t : 'a list) s <=>
   (s = smt_seq_extract t (&(LENGTH t) - &(LENGTH s)) (&(LENGTH s)))

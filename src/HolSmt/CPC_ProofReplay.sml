@@ -18742,21 +18742,38 @@ local
                  listSyntax.is_nil chars
              | NONE => false)
         | _ => false
-      val smtstr_ty =
-        Type.mk_thy_type {Thy = "smtstring", Tyop = "smtstr", Args = []}
+      (* [str.substr], or [seq.extract] on another sequence. *)
       fun substring_reduction_theorem substring =
-        case boolSyntax.strip_comb substring of
-          (head, [string, start, count]) =>
-            if same_const "smtstring" "smtstr_substr" head then
-              observed_inst
-                [{redex = Term.mk_var ("s", smtstr_ty), residue = string},
-                 {redex = Term.mk_var ("i", intSyntax.int_ty), residue = start},
-                 {redex = Term.mk_var ("n", intSyntax.int_ty), residue = count}]
-                smtstringTheory.smtstr_substr_reduction
-            else raise ERR "string_reduction"
-              "expected a substring argument"
-        | _ => raise ERR "string_reduction"
+        let
+          fun unsupported () = raise ERR "string_reduction"
             "expected a substring argument"
+          val (head, operands) = boolSyntax.strip_comb substring
+        in
+          case operands of
+            [sequence, start, count] =>
+              let
+                val sequence_ty = Term.type_of sequence
+                val theorem =
+                  if same_const "smtstring" "smtstr_substr" head then
+                    smtstringTheory.smtstr_substr_reduction
+                  else if same_const "HolSmt" "smt_seq_extract" head then
+                    Thm.INST_TYPE
+                      [{redex = Type.alpha,
+                        residue = listSyntax.dest_list_type sequence_ty}]
+                      HolSmtTheory.smt_seq_extract_reduction
+                  else unsupported ()
+              in
+                observed_inst
+                  [{redex = Term.mk_var ("s", sequence_ty),
+                    residue = sequence},
+                   {redex = Term.mk_var ("i", intSyntax.int_ty),
+                    residue = start},
+                   {redex = Term.mk_var ("n", intSyntax.int_ty),
+                    residue = count}]
+                  theorem
+              end
+          | _ => unsupported ()
+        end
       fun instantiate_exact theorem target =
         let val generic = Drule.SPEC_ALL theorem in
           Drule.INST_TY_TERM
@@ -18855,7 +18872,13 @@ local
       fun string_length_pos_theorem string =
         let
           val generic = Drule.SPEC_ALL
-            smtstringTheory.smtstr_length_positive_split
+            (if is_smtstr_type (Term.type_of string) then
+               smtstringTheory.smtstr_length_positive_split
+             else
+               Thm.INST_TYPE
+                 [{redex = Type.alpha, residue =
+                     listSyntax.dest_list_type (Term.type_of string)}]
+                 HolSmtTheory.smt_seq_length_positive_split)
           val variable = Lib.singleton_of_list (Term.free_vars
             (Thm.concl generic))
         in
@@ -19589,7 +19612,7 @@ local
       fun prefixof (prefix, sequence) =
         if is_string prefix then
           app "smtstring" "smtstr_prefixof" [prefix, sequence]
-        else app "rich_list" "IS_PREFIX" [sequence, prefix]
+        else listSyntax.mk_isprefix (prefix, sequence)
       fun substr (sequence, start, count) =
         if is_string sequence then
           app "smtstring" "smtstr_substr" [sequence, start, count]
@@ -19824,14 +19847,17 @@ local
            " premises do not match its exact argument recipe")
       val context = List.map Thm.concl prems
       val theorem =
-        if SmtSeqProve.has_seq_type target then
+        if name = "str-prefixof-elim" then
+          Drule.PART_MATCH Lib.I
+            (if SmtSeqProve.has_seq_type target
+             then HolSmtTheory.smt_seq_prefix_extract
+             else smtstringTheory.smtstr_prefixof_substr) target
+        else if SmtSeqProve.has_seq_type target then
           (SmtResource.or_else
              (fn () => SmtSeqProve.seq_prove_with_admission admit target)
              (fn () =>
                SmtSeqProve.seq_contextual_prove_with_admission
                  admit context target))
-        else if name = "str-prefixof-elim" then
-          Drule.PART_MATCH Lib.I smtstringTheory.smtstr_prefixof_substr target
         else
           SmtResource.budget_ladder
             (SmtStringProve.string_rewrite_rung target)
@@ -20064,17 +20090,17 @@ local
 
   fun normalize_rare_source_arguments name formals located_args =
     let
-      fun is_string_sort_marker ({term, ...} : located_term) =
+      fun is_sequence_sort_argument ({term, ...} : located_term) =
         case Lib.total Term.dest_var term of
-          SOME (marker, ty) => marker = "@cpc.String" andalso
-            is_smtstr_type ty
+          SOME (marker, ty) => marker = "@cpc.sort" andalso
+            (is_smtstr_type ty orelse listSyntax.is_list_type ty)
         | NONE => false
       val has_sequence_formal = List.exists
         (fn (_, _, source) => source = RareSourceSeq) formals
       val located_args =
         if has_sequence_formal andalso
            List.length located_args = List.length formals + 1 andalso
-           is_string_sort_marker (List.last located_args)
+           is_sequence_sort_argument (List.last located_args)
         then List.take (located_args, List.length formals)
         else located_args
       val _ = List.length formals = List.length located_args orelse
@@ -20203,20 +20229,11 @@ local
             (listSyntax.is_list_type o Term.type_of) operands
         in
           if not seq then operator
-          else case operator of
-            "str.++" => "seq.++"
-          | "str.len" => "seq.len"
-          | "str.contains" => "seq.contains"
-          | "str.substr" => "seq.extract"
-          | "str.at" => "seq.at"
-          | "str.indexof" => "seq.indexof"
-          | "str.replace" => "seq.replace"
-          | "str.replace_all" => "seq.replace_all"
-          | "str.update" => "seq.update"
-          | "str.prefixof" => "seq.prefixof"
-          | "str.suffixof" => "seq.suffixof"
-          | "str.rev" => "seq.rev"
-          | other => other
+          else
+            case Lib.assoc1 operator
+                   SmtLib_Theories.Seq_Extensions.string_sequence_names of
+              SOME (_, sequence_operator) => sequence_operator
+            | NONE => operator
         end
       fun list_parts formal =
         let val (_, _, argument) = lookup formal in

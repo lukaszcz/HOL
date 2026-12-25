@@ -161,7 +161,9 @@ struct
     type_symbol_key: string -> string,
     parse_choice: bool,
     parse_lambda: bool,
-    parse_cpc_const: bool
+    (* [SOME n]: the operand of this operator that follows [n] term operands
+       is a sort.  It is passed as a variable [@cpc.sort] of that type. *)
+    sort_operand: string -> int option
   }
 
   datatype query_command =
@@ -1595,27 +1597,6 @@ local
     t_with_args_raw dict token indices args
     handle SmtLib_Theories.ParseDecline exn => raise exn
 
-  (* Elaborate the index before looking at the next operand, so its errors
-     precede later malformed syntax. Only the sort head needs lookahead;
-     callers replay that prefix without retrying sort errors as terms. *)
-  fun cpc_const_sort_operand symbol_key tydict parse_index get_token =
-    let
-      val first = get_token ()
-    in if first = ")" then (NONE,false,[first]) else
-      let val index = parse_index first
-          val second = get_token ()
-          val (name,tokens) = if second = "(" then
-              let val head = get_token ()
-              in if head = "_" then
-                  let val name = get_token ()
-                  in (name,[second,head,name]) end
-                else (head,[second,head]) end
-            else (second,[second])
-          val typed = Option.isSome
-            (Redblackmap.peek (tydict,symbol_key name))
-      in (SOME index,typed,tokens) end
-    end
-
   fun declared_sort_parsefn sort_name arity =
   let
     val nullary_ty = Type.mk_vartype ("'" ^ sort_name)
@@ -2145,22 +2126,28 @@ local
     : Term.term =
    let
     val headfn = parse_term_aux cfg get_token (tydict, tmdict) token
-    val (index,typed,tokens) =
-      if #parse_cpc_const cfg andalso token = "@const" andalso
-          Option.isSome
-          (Redblackmap.peek (tmdict,(#symbol_key cfg) token)) then
-        cpc_const_sort_operand (#type_symbol_key cfg) tydict
-          (fn first => parse_term_aux cfg get_token
-            (tydict,tmdict) first []) get_token
-      else (NONE,false,[])
-    val next = Library.undo_look_ahead tokens get_token
-    val operands = if typed then
-        let
-          val ty = parse_type_with_key (#type_symbol_key cfg) next tydict
-          val _ = Library.expect_token ")" (next ())
-        in [valOf index,Term.mk_var ("@cpc.sort",ty)] end
-      else parse_term_operands cfg next (tydict,tmdict)
-        (case index of NONE => [] | SOME value => [value])
+    fun operands_before_sort 0 acc =
+          let val first = get_token () in
+            if first = ")" then List.rev acc
+            else
+              let
+                val ty = parse_type_with_key (#type_symbol_key cfg)
+                  (Library.undo_look_ahead [first] get_token) tydict
+              in
+                parse_term_operands cfg get_token (tydict, tmdict)
+                  (Term.mk_var ("@cpc.sort", ty) :: acc)
+              end
+          end
+      | operands_before_sort n acc =
+          let val first = get_token () in
+            if first = ")" then List.rev acc
+            else operands_before_sort (n - 1)
+              (parse_term_aux cfg get_token (tydict, tmdict) first [] :: acc)
+          end
+    val operands =
+      case #sort_operand cfg token of
+        SOME position => operands_before_sort position []
+      | NONE => parse_term_operands cfg get_token (tydict, tmdict) []
   in
     headfn operands
   end
@@ -2285,7 +2272,7 @@ local
     type_symbol_key = Lib.I,
     parse_choice = false,
     parse_lambda = false,
-    parse_cpc_const = false
+    sort_operand = fn _ => NONE
   }
 
   (* These lambdas come from the outgoing translator. Use fresh HOL
@@ -2318,7 +2305,7 @@ local
         type_symbol_key = Lib.I,
         parse_choice = false,
         parse_lambda = true,
-        parse_cpc_const = false
+        sort_operand = fn _ => NONE
       }
       val text = "(lambda (" ^ String.concatWith " " binders ^ ") " ^ body ^ ")"
       val next = make_located_tokenizer text
