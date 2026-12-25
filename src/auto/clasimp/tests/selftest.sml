@@ -9711,6 +9711,32 @@ val _ =
     ("BESTSIMP_TAC proves a goal among some 3000 small states",
      in_new_theory "manyStatesFixture" many_small_states)
 
+(* The first two rules lead from [again_g ?x] back to it, each time about
+   a new unknown, which best-first search took for a new state. *)
+fun knows_a_state_again () =
+  let
+    val rule =
+      clasetLib.Intro o
+      opaque_rule
+        (map new_definition
+           [("again_g_def", ``again_g (x:num) = T``),
+            ("again_r_def", ``again_r (x:num) (y:num) = T``),
+            ("again_h_def", ``again_h (x:num) = T``)])
+    val limit = if Systeml.ML_SYSNAME = "mosml" then 60 else 10
+  in
+    closes_within limit
+      (clasimpLib.BESTSIMP_TAC
+         [rule `!x y. again_r x y ==> again_g x`,
+          rule `!x y. again_g y ==> again_r x y`,
+          rule `!x. again_h x /\ again_h (SUC x) ==> again_g x`])
+      ([``again_h a``, ``again_h (SUC a)``], ``?x. again_g x``)
+  end
+
+val _ =
+  check
+    ("BESTSIMP_TAC knows a state again whose unknowns have other names",
+     in_new_theory "stateAgainFixture" knows_a_state_again)
+
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the
    argument where the abstraction's body uses it.  Body first, the

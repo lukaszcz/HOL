@@ -76,6 +76,21 @@ fun same_tymeta left right =
       (SOME left_name, SOME right_name) => left_name = right_name
     | _ => false
 
+fun numbered term =
+  let
+    fun name prefix index = prefix ^ Int.toString index
+    val types =
+      Lib.mapi
+        (fn index => fn ty => ty |-> mk_vartype (name tymeta_prefix index))
+        (List.filter is_tymeta (type_vars_in_term term))
+    val term = if null types then term else Term.inst types term
+    fun number index meta =
+      meta |-> mk_var (name meta_prefix index, type_of meta)
+    val metas = List.filter is_meta (free_vars term)
+  in
+    (Term.subst (Lib.mapi number metas) term, metas)
+  end
+
 (* [occurring] is every variable that stands in a binding's residue.
    Expansion only substitutes one residue into another, so no variable
    outside it can appear in any normalized residue, and registering an

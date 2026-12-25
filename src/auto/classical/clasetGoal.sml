@@ -636,6 +636,58 @@ fun compare (left, right) =
                            canonical_rendering right)
   | order => order
 
+(* [numbered]: the goals with their unknowns numbered, and those unknowns.
+   [freedom]: which parameters of the goals are the same, and which of
+   them each unknown may still be, by their numbers.  Most forms differ in
+   [size], so the others are worked out when two of one size meet. *)
+type form =
+  {size : int, numbered : (term * term list) Portable.HOLSusp.susp,
+   freedom : int list list Portable.HOLSusp.susp}
+
+fun form node : form =
+  let
+    val numbered =
+      Portable.HOLSusp.delay
+        (fn () => clasetMeta.numbered (canonical_rendering node))
+    fun freedom () =
+      case Portable.HOLSusp.force numbered of
+          (_, []) => []
+        | (_, metas) =>
+            let
+              val store = store node
+              val params =
+                map (norm_term store) (List.concat (map #params (goals node)))
+              val distinct = Lib.op_mk_set Term.term_eq params
+              fun number param = Lib.index (Term.term_eq param) params
+              val may_be = clasetMeta.may_be store
+              fun admitted meta =
+                map number (List.filter (may_be meta) distinct)
+            in
+              map number params :: map admitted metas
+            end
+  in
+    {size = size node, numbered = numbered,
+     freedom = Portable.HOLSusp.delay freedom}
+  end
+
+fun compare_form (left : form, right : form) =
+  let
+    val force = Portable.HOLSusp.force
+    fun compare_goals () =
+      Term.compare (fst (force (#numbered left)),
+                    fst (force (#numbered right)))
+    fun compare_freedom () =
+      Lib.list_compare (Lib.list_compare Int.compare)
+        (force (#freedom left), force (#freedom right))
+  in
+    case Int.compare (#size left, #size right) of
+        EQUAL =>
+          (case compare_goals () of
+               EQUAL => compare_freedom ()
+             | order => order)
+      | order => order
+  end
+
 fun render_entry (node as Node {renders, ...}) pos =
   case Inttab.lookup (!renders) pos of
       SOME rendered => rendered

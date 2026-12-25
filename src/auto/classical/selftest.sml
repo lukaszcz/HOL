@@ -8561,6 +8561,38 @@ val _ =
                 (!a b c d e f. par_P a b c d e f) ==>
                 !a b c d e f. ?x y z. par_Q a b c x y z``))
 
+(* The first two rules lead from [again_g ?x] back to it, each time about
+   a new unknown.  Best-first search took these for new states, all of one
+   size, and never came to the larger ones that the third rule makes. *)
+val _ =
+  test
+    ("BEST_TAC knows a state again whose unknowns have other names",
+     fn () =>
+       let
+         val definitions =
+           map new_definition
+             [("again_g_def", ``again_g (x:num) = T``),
+              ("again_r_def", ``again_r (x:num) (y:num) = T``),
+              ("again_h_def", ``again_h (x:num) = T``)]
+         fun rule statement =
+           clasetLib.Intro
+             (Tactical.prove (statement, Rewrite.REWRITE_TAC definitions))
+         val circle =
+           [rule ``!x y. again_r x y ==> again_g x``,
+            rule ``!x y. again_g y ==> again_r x y``]
+         val way_out = rule ``!x. again_h x /\ again_h (SUC x) ==> again_g x``
+         val goal = ([``again_h a``, ``again_h (SUC a)``], ``?x. again_g x``)
+         fun gives_up tactic =
+           autoTestTimeout.apply (Time.fromSeconds 20)
+             (fn () => not (isSome (total (test_valid tactic) goal))) ()
+           handle autoTestTimeout.TIMEOUT _ => false
+       in
+         closes_in_time (classicalLib.BEST_TAC (way_out :: circle)) goal
+         andalso
+         closes_in_time (classicalLib.BEST_TAC (circle @ [way_out])) goal
+         andalso gives_up (classicalLib.BEST_TAC circle)
+       end)
+
 (* What a search state computes of its open goals is kept with the state,
    so a step that binds an unknown they share must not leave the new state
    with its parent's. *)

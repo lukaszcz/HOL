@@ -672,16 +672,31 @@ fun add_nodes values heap =
    elimination consumes it is re-derived on a sibling branch, the instance
    takes a fresh metavariable each round, and the cycle reaches the
    frontier at an unchanged size -- three states, alternating, for as long
-   as the caller waits.  The key is the state as it stands, metavariable
-   names included, so the instances differ round to round; the states
-   that precede them do not, and cutting those cuts the cycle.
+   as the caller waits.  So do two rules that lead from a goal back to it
+   by way of a new unknown.  The states of such a cycle differ in the names
+   of their metavariables alone, so the key is the state without them
+   ([clasetGoal.form]).  A state that comes back at a lower price is
+   expanded again.
    DEPTH_SOLVE needs no such set: it commits and backtracks, and its
    ancestor test already covers its own paths.
 
    Isabelle's BEST_FIRST (src/Pure/search.ML @ Isabelle2025-2) carries no
    closed set.  This is deliberately past it: the suppressed expansion is
-   one the driver has already made. *)
-fun frontier_search {driver, compare, remove_minimum, limit}
+   one the driver has already made.
+
+   [expanded] holds each expanded state's form with the least price at
+   which it was expanded. *)
+type expanded = (clasetGoal.form, int) Redblackmap.dict
+
+val none_expanded : expanded =
+  Redblackmap.mkDict clasetGoal.compare_form
+
+fun was_expanded (expanded : expanded) form (price : int) =
+  case Redblackmap.peek (expanded, form) of
+      SOME least => least <= price
+    | NONE => false
+
+fun frontier_search {driver, compare, price, remove_minimum, limit}
       level satisfied expand initial =
   let
     fun classify (news, heap, count, seen) =
@@ -705,8 +720,9 @@ fun frontier_search {driver, compare, remove_minimum, limit}
       else
         let
           val (current, remaining) = remove_minimum heap
+          val form = clasetGoal.form current
         in
-          if Binaryset.member (seen, current) then
+          if was_expanded seen form (price current) then
             (traceUtil.trace level 2
                (fn () =>
                  driver ^ " dropped a state it has already expanded");
@@ -718,15 +734,15 @@ fun frontier_search {driver, compare, remove_minimum, limit}
             classify
               (seqUtil.list_of
                  (seq.map (note_transition current) (expand current)),
-               remaining, count + 1, Binaryset.add (seen, current))
+               remaining, count + 1,
+               Redblackmap.insert (seen, form, price current))
         end
 
     fun start () =
       (last_node_count := 0;
        classify
          ([clasetGoal.set_level 0 initial],
-          searchHeap.empty compare, 0,
-          Binaryset.empty clasetGoal.compare))
+          searchHeap.empty compare, 0, none_expanded))
   in
     seq.delay start
   end
@@ -737,7 +753,7 @@ val best_minimum = searchHeap.delete_min_class
 
 fun best_first limit =
   frontier_search
-    {driver = "best-first", compare = clasetGoal.compare,
+    {driver = "best-first", compare = clasetGoal.compare, price = Lib.K 0,
      remove_minimum = best_minimum, limit = limit}
 
 fun BEST_FIRST level = best_first (fn () => !node_limit) level
@@ -750,25 +766,24 @@ fun astar_compare (left, right) =
 
 fun ASTAR level =
   frontier_search
-    {driver = "A*", compare = astar_compare,
+    {driver = "A*", compare = astar_compare, price = clasetGoal.level,
      remove_minimum = searchHeap.delete_min,
      limit = fn () => !node_limit}
     level
 
 datatype frontier_state =
     Ready of
-      {heap : node searchHeap.heap, seen : node Binaryset.set,
-       count : int}
+      {heap : node searchHeap.heap, seen : expanded, count : int}
   | Selected of
-      {current : node, remaining : node searchHeap.heap,
-       seen : node Binaryset.set, count : int}
+      {current : node, form : clasetGoal.form,
+       remaining : node searchHeap.heap, seen : expanded, count : int}
   | Scanning of
       {cursor : node seq.seq, reversed : node list,
        remaining : node searchHeap.heap,
-       seen : node Binaryset.set, count : int, paid : bool}
+       seen : expanded, count : int, paid : bool}
   | Answers of
       {results : node list, heap : node searchHeap.heap,
-       seen : node Binaryset.set, count : int}
+       seen : expanded, count : int}
   | Done
 
 datatype frontier_session = FrontierSession of (unit -> frontier_step)
@@ -785,7 +800,7 @@ datatype frontier_outcome =
        session : frontier_session}
 
 fun new_frontier_session
-      {driver, compare, remove_minimum}
+      {driver, compare, price, remove_minimum}
       level budget satisfied expand initial =
   let
     exception Yield of searchBudget.kind * searchBudget.usage
@@ -793,7 +808,7 @@ fun new_frontier_session
     val state =
       ref (Ready
         {heap = searchHeap.add root (searchHeap.empty compare),
-         seen = Binaryset.empty clasetGoal.compare, count = 0})
+         seen = none_expanded, count = 0})
 
     fun admit kind =
       searchBudget.charge budget kind
@@ -826,8 +841,9 @@ fun new_frontier_session
                   let
                     val _ = admit searchBudget.Candidate
                     val (current, remaining) = remove_minimum heap
+                    val form = clasetGoal.form current
                   in
-                    if Binaryset.member (seen, current) then
+                    if was_expanded seen form (price current) then
                       (traceUtil.trace level 2
                          (fn () =>
                            driver ^
@@ -842,11 +858,12 @@ fun new_frontier_session
                        loop ())
                     else
                       (state := Selected
-                         {current = current, remaining = remaining,
-                          seen = seen, count = count};
+                         {current = current, form = form,
+                          remaining = remaining, seen = seen,
+                          count = count};
                        loop ())
                   end
-            | Selected {current, remaining, seen, count} =>
+            | Selected {current, form, remaining, seen, count} =>
                 let
                   val _ = admit searchBudget.Application
                   val _ = last_node_count := count + 1
@@ -857,7 +874,7 @@ fun new_frontier_session
                   state := Scanning
                     {cursor = cursor, reversed = [],
                      remaining = remaining,
-                     seen = Binaryset.add (seen, current),
+                     seen = Redblackmap.insert (seen, form, price current),
                      count = count + 1, paid = false};
                   loop ()
                 end
@@ -911,7 +928,7 @@ fun new_frontier_session
 
 val new_best_session =
   new_frontier_session
-    {driver = "best-first", compare = clasetGoal.compare,
+    {driver = "best-first", compare = clasetGoal.compare, price = Lib.K 0,
      remove_minimum = best_minimum}
 
 fun resume_frontier

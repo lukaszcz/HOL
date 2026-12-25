@@ -109,6 +109,13 @@ sig
   val equal : node * node -> bool
   val compare : node * node -> order
 
+  (* A node up to the names of its unknowns: two nodes have the same form
+     if one renaming, one to one, takes the goals of the one to those of
+     the other, and each unknown may still be the same parameters. *)
+  type form
+  val form : node -> form
+  val compare_form : form * form -> order
+
   (* [render] exposes engine metavariables as their reserved marked frees,
      so HOL4 tactics treat them as rigid.  [unrender] lifts a tactic's
      result back: it rejects a result carrying a term or type marker absent

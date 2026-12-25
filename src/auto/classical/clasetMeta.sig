@@ -38,6 +38,10 @@ sig
      lookup keyed on metavariable identity must use this order. *)
   val meta_compare : meta * meta -> order
   val same_meta : meta -> meta -> bool
+  (* The term with its unknowns, of terms and of types, numbered as they
+     are met, whatever their names were, and its term unknowns in that
+     order. *)
+  val numbered : term -> term * meta list
   val is_tymeta : hol_type -> bool
   val same_tymeta : tymeta -> tymeta -> bool
   val is_eigen : store -> term -> bool
