@@ -9391,6 +9391,59 @@ val _ =
                List.all ends [[step], [step, intro `later_q 1`]]
              end)))
 
+(* The second reading of the cited implication gives a safe rule the
+   premise that it replaces at every step.  In the third, the simplifier
+   and the safe rule undo each other's steps.  The last two do not end in
+   the safe steps before the search: the first of them before the goal is
+   simplified, the other after.  FORCE_TAC's budget must end them all. *)
+fun force_ends_safe_steps () =
+  let
+    val definitions =
+      map new_definition
+        [("again_p_def", ``again_p (x:num) = T``),
+         ("again_q_def", ``again_q (x:num) = T``),
+         ("again_r_def", ``again_r (x:num) = T``),
+         ("again_s_def", ``again_s (x:num) = T``)]
+    val rule = opaque_rule definitions
+    fun ends goal facts =
+      let
+        val budget =
+          searchBudget.create
+            {candidates = SOME 5000, applications = SOME 500,
+             normalization = SOME 5000}
+        fun force goal ctxt =
+          clasimpLib.FORCE_TAC_BUDGETED budget facts goal ctxt
+          handle searchBudget.LimitReached _ =>
+            raise mk_HOL_ERR "selftest" "force" "budget spent"
+      in
+        terminates_within
+          (if Systeml.ML_SYSNAME = "mosml" then 120 else 20)
+          force ([], Parse.Term goal)
+      end
+    val implication = rule `!x. again_p x ==> again_q x`
+  in
+    ends `(?v. again_r v) /\ again_r 0`
+      [implication,
+       clasetLib.SDest (rule `!x. again_q x ==> again_q (SUC x)`)] andalso
+    ends `again_q 0 /\ ?v. again_r v`
+      [implication,
+       clasetLib.SIntro (rule `!x. again_p (SUC x) ==> again_p x`)] andalso
+    ends `again_r 0 /\ ?v. again_q v /\ again_s v`
+      [clasetLib.SIntro (rule `!x. again_p x ==> again_q x`),
+       clasetLib.Simp (rule `!x. again_p x <=> (again_r x ==> again_q x)`)]
+    andalso
+    ends `again_q 0 ==> again_r 0`
+      [clasetLib.SDest (rule `!x. again_q x ==> again_q (SUC x)`)] andalso
+    ends `again_s 0`
+      [clasetLib.SIntro (rule `!x. again_p (SUC x) ==> again_p x`),
+       clasetLib.Simp (rule `!x. again_s x <=> again_p x`)]
+  end
+
+val _ =
+  check
+    ("FORCE_TAC ends where safe steps do not",
+     in_new_theory "safeAgainFixture" force_ends_safe_steps)
+
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the
    argument where the abstraction's body uses it.  Body first, the

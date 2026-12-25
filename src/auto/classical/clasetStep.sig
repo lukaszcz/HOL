@@ -38,10 +38,13 @@ sig
      its safe0 lookup derives afresh, so a budget can meter it. *)
   val step_in_with :
     (unit -> unit) -> Context.t -> clasetLib.claset -> step
-  (* [first_step_in_with derive ctxt cs node] is [step_in_with] at the
-     first goal of [node] that has a step. *)
+  (* [first_step_in_with charge ctxt cs node] is [step_in_with] at the
+     first goal of [node] that has a step.  [charge] is charged a candidate
+     for each such pair, and safe steps as in [fold_safe_saturation].  A
+     result cut off by [charge] may be asked for again, and only the rest
+     of its work is charged then. *)
   val first_step_in_with :
-    (unit -> unit) -> Context.t -> clasetLib.claset -> node ->
+    (searchBudget.kind -> unit) -> Context.t -> clasetLib.claset -> node ->
     (step_record * node) seq.seq
   (* [fast_step_in] is [step_in] for a depth-first search: past a safe
      rule's unifying step that binds an unknown of the goal, the unsafe
@@ -58,11 +61,18 @@ sig
   val slow_step_in : Context.t -> clasetLib.claset -> step
 
   (* Fold each transition of a complete safe fixed point in replay order,
-     charging each candidate safe step and each accepted transition.  A
-     one-shot caller restarts this fixed point after a work cutoff. *)
+     charging each candidate safe step, each accepted transition and, by
+     [charge_growth], the growth of the goal.  A one-shot caller restarts
+     this fixed point after a work cutoff. *)
   val fold_safe_saturation :
     (searchBudget.kind -> unit) -> Context.t -> clasetLib.claset -> node ->
     ((goalpos * step_record * node) * 'a -> 'a) -> 'a -> 'a
+
+  (* [charge_growth charge first now] charges the normalizations for a safe
+     step at the goal [now] that steps have made from [first]: one for each
+     time that [now] holds the size of [first] once more. *)
+  val charge_growth :
+    (searchBudget.kind -> unit) -> goal -> goal -> unit
 
   (* Wrapper-free application of one supplied rule through the ordinary
      child policy.  Each sequence result is one application alternative.
@@ -99,11 +109,11 @@ sig
   val blast_gen_step_in : Context.t -> step
   val blast_hyp_subst_step_in : Context.t -> step
 
-  (* [depth_step_in_with derive ctxt cs part m] selects the duplicating or
-     non-duplicating unsafe net through [part], and runs [derive] as
-     [step_in_with] does.  Safe and inst0 inferences cost nothing; an
+  (* [depth_step_in_with charge ctxt cs part m] selects the duplicating or
+     non-duplicating unsafe net through [part], and charges as
+     [first_step_in_with] does.  Safe and inst0 inferences cost nothing; an
      instp/part inference costs one unit. *)
   val depth_step_in_with :
-    (unit -> unit) -> Context.t -> clasetLib.claset ->
+    (searchBudget.kind -> unit) -> Context.t -> clasetLib.claset ->
     clasetLib.claset_part -> int -> step
 end

@@ -2431,9 +2431,22 @@ fun first_result sequence =
       NONE => NONE
     | SOME (result, _) => SOME result
 
+(* The time and the store that a safe step takes grow with its goal, so
+   steps that make the goal larger each time cost far more than their
+   number tells.  A step at a goal that has grown to [n] times the size it
+   had before the first step is charged [n - 1] normalizations more. *)
+fun charge_growth charge first now =
+  Lib.funpow
+    (clasetGoal.goal_size now div clasetGoal.goal_size first - 1)
+    (fn () => charge searchBudget.Normalization) ()
+
 fun safe_steps_at_with charge step collect cs node pos initial =
   let
     val initial_count = clasetGoal.goal_count node
+
+    fun goal_of current =
+      let val {asl, w, ...} = clasetGoal.goal_at current pos
+      in (asl, w) end
 
     fun next current =
       (charge searchBudget.Candidate;
@@ -2448,9 +2461,10 @@ fun safe_steps_at_with charge step collect cs node pos initial =
         if clasetGoal.goal_count current < initial_count then
           (collected, current)
         else
-          case next current of
-              NONE => (collected, current)
-            | SOME result => repeat result collected
+          (charge_growth charge (goal_of node) (goal_of current);
+           case next current of
+               NONE => (collected, current)
+             | SOME result => repeat result collected)
       end
   in
     case next node of
@@ -2488,13 +2502,32 @@ fun fold_safe_saturation charge ctxt cs node collect initial =
     (safe_steps_at_with charge (safe_step_in ctxt) collect)
     cs node initial
 
-fun safe_steps_at_in ctxt cs node pos =
+(* [charge] ends a budgeted search among safe steps, which may go on for
+   ever, and may cut it off there.  The search resumes by forcing the same
+   sequence again, which makes the steps again from the first one.
+   [recharged charge ()], taken for each forcing, does not charge again
+   what earlier ones paid. *)
+fun recharged charge =
+  let
+    val paid = ref 0
+  in
+    fn () =>
+      let
+        val free = ref (!paid)
+      in
+        fn (kind : searchBudget.kind) =>
+          if !free > 0 then free := !free - 1
+          else (charge kind; paid := !paid + 1)
+      end
+  end
+
+fun safe_steps_at_in charge ctxt cs node pos =
   Option.mapPartial #1
-    (safe_steps_at_with (fn _ => ()) (safe_step_in ctxt) keep_last
+    (safe_steps_at_with charge (safe_step_in ctxt) keep_last
       cs node pos NONE)
 
-fun safe_saturate_all_in ctxt cs node =
-  fold_safe_saturation (fn _ => ()) ctxt cs node
+fun safe_saturate_all_in charge ctxt cs node =
+  fold_safe_saturation charge ctxt cs node
     keep_last NONE
 
 (* Isabelle names the unsafe steps for what they may do: instantiate
@@ -2715,7 +2748,7 @@ fun saturated_step_in derive ctxt order =
          (fn () => closing_results cs input))
 
 fun general_step_in derive ctxt order cs (input as (node, _)) =
-  case safe_saturate_all_in ctxt cs node of
+  case safe_saturate_all_in (fn _ => ()) ctxt cs node of
       SOME result => seq.result result
     | NONE => saturated_step_in derive ctxt order cs input
 
@@ -2724,17 +2757,22 @@ fun step_in_with derive ctxt cs = general_step_in derive ctxt Cut cs
 (* The safe steps are tried at every goal of the node whichever goal the
    step is for, so they are tried once, and not again for each goal that
    has no step. *)
-fun first_step_in_with derive ctxt cs node =
-  seq.delay
-    (fn () =>
-      case safe_saturate_all_in ctxt cs node of
-          SOME result => seq.result result
-        | NONE =>
-            first_nonempty
-              (List.tabulate (clasetGoal.goal_count node,
-                 fn index => fn node =>
-                   saturated_step_in derive ctxt Cut cs (node, index + 1)))
-              node)
+fun first_step_in_with charge ctxt cs node =
+  let
+    val recharge = recharged charge
+    fun derive () = charge searchBudget.Candidate
+  in
+    seq.delay
+      (fn () =>
+        case safe_saturate_all_in (recharge ()) ctxt cs node of
+            SOME result => seq.result result
+          | NONE =>
+              first_nonempty
+                (List.tabulate (clasetGoal.goal_count node,
+                   fn index => fn node =>
+                     saturated_step_in derive ctxt Cut cs (node, index + 1)))
+                node)
+  end
 
 fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs
 
@@ -2928,8 +2966,10 @@ fun slow_step_in ctxt cs =
    premise until one happens to fit a sibling.  Every child is solved
    either way and each is offered all of its solutions, so this is an
    order and not a choice. *)
-fun depth_step_in_with derive ctxt cs part bound (node, pos) =
+fun depth_step_in_with charge ctxt cs part bound (node, pos) =
   let
+    fun derive () = charge searchBudget.Candidate
+
     fun solve_many _ _ 0 result = seq.result result
       | solve_many m target count (record, current) =
           let
@@ -2943,28 +2983,37 @@ fun depth_step_in_with derive ctxt cs part bound (node, pos) =
               (solve_many m target (count - 1))
           end
 
+    (* Delayed, so that a cut among the safe steps keeps what was found
+       before them. *)
     and solve_one m (current, target) =
-      case safe_steps_at_in ctxt cs current target of
-          SOME (result as (_, safe_node)) =>
-            solve_many m target
-              (clasetGoal.child_count current safe_node) result
-        | NONE =>
-            let
-              val closers = inst0_step_with derive cs (current, target)
-              val branching =
-                if m <= 0 then seq.empty
-                else
-                  seq.bind
-                    (wrapped_step_in ctxt
-                      clasetLib.app_unsafe_wrappers
-                      (guess_free_first (depth_cascade part)) cs
-                      (current, target))
-                    (fn result as (_, next) =>
-                      solve_many (m - 1) target
-                        (clasetGoal.child_count current next) result)
-            in
-              seq.append closers branching
-            end
+      let
+        val recharge = recharged charge
+      in
+        seq.delay
+          (fn () =>
+            case safe_steps_at_in (recharge ()) ctxt cs current target of
+                SOME (result as (_, safe_node)) =>
+                  solve_many m target
+                    (clasetGoal.child_count current safe_node) result
+              | NONE => solve_unsafe m (current, target))
+      end
+
+    and solve_unsafe m (current, target) =
+      let
+        val closers = inst0_step_with derive cs (current, target)
+        val branching =
+          if m <= 0 then seq.empty
+          else
+            seq.bind
+              (wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
+                (guess_free_first (depth_cascade part)) cs
+                (current, target))
+              (fn result as (_, next) =>
+                solve_many (m - 1) target
+                  (clasetGoal.child_count current next) result)
+      in
+        seq.append closers branching
+      end
   in
     if bound < 0 then seq.empty else solve_one bound (node, pos)
   end

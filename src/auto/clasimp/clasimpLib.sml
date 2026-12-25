@@ -7895,13 +7895,13 @@ fun force_driver name budget
       else raise ERR name "invalid FORCE schedule"
     val search_cs = add_simp cs
     val clarify =
-      NTactical.DETERM (classicalLib.CS_CLARIFY_TAC cs)
+      NTactical.DETERM (classicalLib.CS_CLARIFY_TAC_BUDGETED budget cs)
 
     (* Simplify before safe saturation.  In particular, this preserves an
        extensional IMAGE obligation until membership rewrites expose the
        constructor constraints from which tableau search builds a witness. *)
     val safe =
-      NTactical.DETERM (classicalLib.CS_SAFE_TAC search_cs)
+      NTactical.DETERM (classicalLib.CS_SAFE_TAC_BUDGETED budget search_cs)
     val search = force_search schedule budget cs search_cs
     val inventory = extensional_inventory ss
     val script =

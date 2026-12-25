@@ -21,6 +21,13 @@ sig
 
   val CS_SAFE_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_CLARIFY_TAC : clasetLib.claset -> NTactical.ntactic
+  (* The same on a caller's budget, which safe steps that do not end spend:
+     a candidate for each step tried, an application for each made, and
+     normalizations as [clasetStep.charge_growth] says. *)
+  val CS_SAFE_TAC_BUDGETED :
+    searchBudget.budget -> clasetLib.claset -> NTactical.ntactic
+  val CS_CLARIFY_TAC_BUDGETED :
+    searchBudget.budget -> clasetLib.claset -> NTactical.ntactic
   (* [CS_SAFE_CLOSE_TAC charge cs finish] takes the steps of
      [CS_SAFE_TAC cs] and runs [finish] on the goals they leave, for a
      caller that needs a proof or nothing.  Each goal is finished before

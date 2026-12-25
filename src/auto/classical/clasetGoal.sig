@@ -83,6 +83,8 @@ sig
   (* Isabelle's size_of_term: atoms and abstractions count one;
      applications themselves count nothing. *)
   val term_size : term -> int
+  (* The size of a goal's formulas as they stand. *)
+  val goal_size : goal -> int
   (* The size of the node's goals much as Isabelle's proof state weighs
      them: their formulas, and two for each parameter's binder, counted
      once however many of the goals share the parameter. *)

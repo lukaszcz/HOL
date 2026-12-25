@@ -36,8 +36,12 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
 - Classical first-best and depth search
   (`classicalLib.CS_FIRST_BEST_SESSION`, `CS_DEPTH_SESSION`,
   `CS_DEPTH_SOLVE_TAC_BUDGETED`).  C: heap selections, lazy child
-  pulls, forward-rule premise scans.  A: node expansions.  N: each
-  kernel replay attempt.
+  pulls, forward-rule premise scans, safe steps tried.  A: node
+  expansions, safe steps made.  N: each kernel replay attempt.
+- Safe passes (`classicalLib.CS_SAFE_TAC_BUDGETED`,
+  `CS_CLARIFY_TAC_BUDGETED`).  C: steps tried.  A: steps made.  N: the
+  growth of the goal, for these steps and for those of the searches: a
+  step at a goal grown to n times its first size costs n - 1.
 - Constructor-distinctness lookup (`clasetLib`).  C: each constructor
   pair not yet derived.  Derived pairs stay cached in the claset and
   cost nothing later.  A lookup at a rigid type variable derives no
@@ -81,8 +85,10 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   consumed child sequence across a yield; a pull cut off inside an
   expansion is not charged again on retry.  A candidate awaiting replay
   survives a `Normalization` cutoff.  The depth session keeps its lazy
-  cursor and pending candidate; initial safe saturation may repeat.  A
-  cutoff inside a constructor-pair lookup keeps the pairs derived so far.
+  cursor and pending candidate; initial safe saturation may repeat.
+  After a cutoff among later safe steps they are made again, but charged
+  only once.  A cutoff inside a constructor-pair lookup keeps the pairs
+  derived so far.
 - Aesop resumes only a `Candidate` cutoff taken during a rule scan;
   other cutoffs are terminal.  A change of the tactic-rule registry
   generation restarts the search from the original goal under the same

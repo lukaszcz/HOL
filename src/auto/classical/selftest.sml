@@ -3910,14 +3910,14 @@ val _ =
 
          val _ =
            seq.length
-             (clasetStep.depth_step_in_with listUtil.no_checkpoint
+             (clasetStep.depth_step_in_with (fn _ => ())
                 (Context.snapshot ()) cs (clasetLib.unsafe_part cs) 1
                 (node, 1))
          val unsafe_runs = !observations
          val _ = observations := []
          val _ =
            seq.length
-             (clasetStep.depth_step_in_with listUtil.no_checkpoint
+             (clasetStep.depth_step_in_with (fn _ => ())
                 (Context.snapshot ()) cs (clasetLib.dup_part cs) 1
                 (node, 1))
          val dup_runs = !observations
@@ -6112,7 +6112,7 @@ fun depth_solves cs bound node =
   List.exists
     (List.null o clasetGoal.goals o #2)
     (drain_steps
-      (clasetStep.depth_step_in_with listUtil.no_checkpoint
+      (clasetStep.depth_step_in_with (fn _ => ())
          (Context.snapshot ()) cs (clasetLib.dup_part cs) bound (node, 1)))
 
 val _ =
@@ -7278,6 +7278,67 @@ val _ =
            (SOME cold, SOME warm) =>
              #candidates cold - #candidates warm = clash_pairs
          | _ => false)
+
+val growing_def =
+  new_definition ("growing_def", ``growing (n:num) <=> T``)
+val grown_def = new_definition ("grown_def", ``grown <=> T``)
+
+(* The unsafe rule leaves a goal at which the safe rule applies for ever:
+   only its budget ends the search. *)
+val growing_cs =
+  let
+    fun rule goal =
+      Tactical.prove (goal, Rewrite.REWRITE_TAC [growing_def, grown_def])
+  in
+    add_sintros [("growing", rule ``!n. growing (SUC n) ==> growing n``)]
+      (add_intros [("grown", rule ``growing 0 ==> grown``)]
+         clasetLib.empty_cs)
+  end
+
+(* Each step makes the goal larger, which is charged as normalization, so
+   that ends the search as well as the number of steps does. *)
+fun yields_in_time resume =
+  let
+    fun within (limits, expected) =
+      autoTestTimeout.apply
+        (Time.fromSeconds (if Systeml.ML_SYSNAME = "mosml" then 120 else 10))
+        (fn () =>
+          resume (searchBudget.create limits) ([], ``grown``)
+            (Context.snapshot ()) = SOME expected) ()
+      handle autoTestTimeout.TIMEOUT _ => false
+  in
+    List.all within
+      [({candidates = SOME 100, applications = NONE, normalization = NONE},
+        searchBudget.Candidate),
+       ({candidates = NONE, applications = SOME 100, normalization = NONE},
+        searchBudget.Application),
+       ({candidates = NONE, applications = NONE, normalization = SOME 100},
+        searchBudget.Normalization)]
+  end
+
+val _ =
+  test
+    ("budgeted first-best yields among safe steps that do not end",
+     fn () =>
+       yields_in_time
+         (fn budget => fn goal => fn ctxt =>
+           case classicalLib.RESUME_FIRST_BEST_SESSION
+                  (classicalLib.CS_FIRST_BEST_SESSION budget growing_cs
+                     goal ctxt) of
+               classicalLib.BudgetYielded {kind, ...} => SOME kind
+             | _ => NONE))
+
+val _ =
+  test
+    ("budgeted depth yields among safe steps that do not end",
+     fn () =>
+       yields_in_time
+         (fn budget => fn goal => fn ctxt =>
+           case classicalLib.RESUME_DEPTH_SESSION
+                  (classicalLib.CS_DEPTH_SESSION budget {dup = false} 2
+                     growing_cs goal ctxt) of
+               classicalLib.DepthYielded {kind, ...} => SOME kind
+             | _ => NONE))
 
 val _ =
   test

@@ -49,13 +49,13 @@ fun accept_safe_transition
     {node=next, validation=validation'}
   end
 
-fun safe_saturate cs goal ctxt =
+fun safe_saturate charge cs goal ctxt =
   let
     val initial =
       {node = clasetGoal.from_goal_in ctxt goal,
        validation = initial_validation}
     val final =
-      clasetStep.fold_safe_saturation (fn _ => ()) ctxt cs (#node initial)
+      clasetStep.fold_safe_saturation charge ctxt cs (#node initial)
         accept_safe_transition initial
     val goals = clasetGoal.render_goals (#node final)
   in
@@ -126,11 +126,26 @@ fun step_ntactic step cs goal ctxt =
 
 fun CS_SAFE_STEP_TAC cs = step_ntactic clasetStep.safe_step_in cs
 fun CS_CLARIFY_STEP_TAC cs = step_ntactic clasetStep.clarify_step_in cs
-fun CS_SAFE_TAC cs = safe_saturate cs
 
-fun CS_CLARIFY_TAC cs =
+(* [charge] is charged as [clasetStep.fold_safe_saturation] charges it. *)
+fun clarify_with charge cs first =
   NTactical.NCHANGED
-    (NTactical.NREPEAT (CS_CLARIFY_STEP_TAC cs))
+    (NTactical.NREPEAT
+      (fn goal => fn ctxt =>
+        (clasetStep.charge_growth charge first goal;
+         charge searchBudget.Candidate;
+         seq.map
+           (fn result => (charge searchBudget.Application; result))
+           (CS_CLARIFY_STEP_TAC cs goal ctxt))))
+    first
+
+fun CS_SAFE_TAC cs = safe_saturate (fn _ => ()) cs
+fun CS_SAFE_TAC_BUDGETED budget cs =
+  safe_saturate (searchBudget.charge budget) cs
+
+fun CS_CLARIFY_TAC cs = clarify_with (fn _ => ()) cs
+fun CS_CLARIFY_TAC_BUDGETED budget cs =
+  clarify_with (searchBudget.charge budget) cs
 
 (* The searches report at the classical.trace level of the tactic's
    context, read once when the tactic is run. *)
@@ -179,8 +194,8 @@ fun settled_position node =
   clasetGoal.first_settled_position node
     {start = 1, count = clasetGoal.goal_count node}
 
-fun expand_first derive ctxt cs node =
-  project_steps (clasetStep.first_step_in_with derive ctxt cs node)
+fun expand_first charge ctxt cs node =
+  project_steps (clasetStep.first_step_in_with charge ctxt cs node)
 
 (* Isabelle's safe_depth_tac saturates the complete selected state before
    depth search.  Keeping the resulting goals visible to DEPTH_SOLVE also
@@ -240,7 +255,7 @@ fun CS_SLOW_BEST_TAC cs goal ctxt =
 fun first_best search cs goal ctxt =
   solve
     (search (classical_level ctxt) solved
-       (expand_first listUtil.no_checkpoint ctxt cs))
+       (expand_first (fn _ => ()) ctxt cs))
     goal ctxt
 
 fun CS_FIRST_BEST_TAC cs = first_best clasetSearch.BEST_FIRST cs
@@ -267,9 +282,7 @@ datatype budget_outcome =
 fun CS_FIRST_BEST_SESSION budget cs goal ctxt : budget_session =
   {frontier =
      clasetSearch.new_best_session (classical_level ctxt) budget solved
-       (expand_first
-          (fn () => searchBudget.charge budget searchBudget.Candidate)
-          ctxt cs)
+       (expand_first (searchBudget.charge budget) ctxt cs)
        (clasetGoal.from_goal_in ctxt goal),
    budget = budget, goal = goal, ctxt = ctxt, pending = ref NONE,
    terminal = ref NONE, aborted = ref false}
@@ -354,9 +367,8 @@ fun bounded_depth_in_with charge ctxt {dup} cs bound initial =
              (fn child =>
                (charge searchBudget.Candidate; child))
              (project_steps
-                (clasetStep.depth_step_in_with
-                   (fn () => charge searchBudget.Candidate)
-                   ctxt cs part bound (node, 1)))))
+                (clasetStep.depth_step_in_with charge ctxt cs part bound
+                   (node, 1)))))
   in
     search saturated
   end

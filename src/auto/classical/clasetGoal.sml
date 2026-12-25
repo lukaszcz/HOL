@@ -80,6 +80,8 @@ fun norm_term store tm =
   end
 
 val term_size = HolKernel.term_size
+fun goal_size (asl, w) =
+  List.foldl (fn (asm, sum) => term_size asm + sum) (term_size w) asl
 
 (* A state's size is that of the proof state Isabelle holds for it, as
    best-first search weighs it (size_of_thm): a parameter is a binder
