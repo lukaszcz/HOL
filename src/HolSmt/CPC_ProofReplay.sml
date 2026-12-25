@@ -19255,36 +19255,20 @@ local
         end
       fun occurrence_resolution_result () =
         let
-          val normalized = ref false
-          val needs_normalization = ref false
-          val normalize_literals = SmtClause.new_normalizer
-            SmtReplayCanon.cpc_operand_canon_conv
-          fun normalize_clause clause =
-            if not (!normalized) then clause
-            else let
-              val (literals, bridge) = normalize_literals
-                (SmtClause.literals clause)
-            in SmtClause.from_literals literals
-              (Thm.EQ_MP bridge (SmtClause.theorem clause)) end
           fun decline reason =
-            (if reason = "literal-alignment" orelse reason = "binary-pivot"
-             then needs_normalization := true else ();
-             profile_event ("CPC(occurrence-decline:" ^ reason ^ ")"); NONE)
+            (profile_event ("CPC(occurrence-decline:" ^ reason ^ ")"); NONE)
           fun clauses [] = SOME []
             | clauses (premise :: rest) =
                 case (#clause (#result premise), clauses rest) of
-                  (SOME clause, SOME tail) => SOME (normalize_clause clause :: tail)
+                  (SOME clause, SOME tail) => SOME (clause :: tail)
                 | _ => NONE
           fun signed polarity pivot =
-            let val literal =
-              if Term.type_of pivot <> Type.bool then NONE
+            if Term.type_of pivot <> Type.bool then NONE
               else if Term.aconv polarity boolSyntax.T then SOME pivot
               else if Term.aconv polarity boolSyntax.F then
                 SOME (case Lib.total boolSyntax.dest_neg pivot of
                   SOME body => body | NONE => boolSyntax.mk_neg pivot)
               else NONE
-            in Option.map (fn term => if not (!normalized) then term
-              else List.hd (#1 (normalize_literals [term]))) literal end
           fun pivots [] [] = SOME []
             | pivots (polarity :: polarities) (pivot :: terms) =
                 (case (signed polarity pivot, pivots polarities terms) of
@@ -19299,17 +19283,11 @@ local
                 (case source_clause_literals located of
                    NONE => decline "target-boundaries"
                  | SOME literals =>
-                     let
-                       val (target_literals, bridge) =
-                         if !normalized then normalize_literals literals
-                         else (literals, Thm.REFL (SmtClause.term literals))
-                     in case SmtClause.align target_literals clause of
-                         NONE => decline "literal-alignment"
-                       | SOME aligned => SOME (clause_result
-                           "annotated resolution has explicit occurrences"
-                           (SmtClause.from_literals literals
-                             (Thm.EQ_MP (Thm.SYM bridge)
-                               (SmtClause.theorem aligned)))) end)
+                     case SmtClause.align literals clause of
+                       NONE => decline "literal-alignment"
+                     | SOME aligned => SOME (clause_result
+                         "annotated resolution has explicit occurrences"
+                         aligned))
           fun chain target annotations premises =
             let val count = List.length premises - 1 in
               if count < 1 orelse List.length annotations <> 2 * count then
@@ -19320,21 +19298,12 @@ local
                 (NONE, _) => decline "polarity"
               | (_, NONE) => decline "target-boundaries"
               | (SOME signed_pivots, SOME target_literals) =>
-                  let
-                    val (destination, bridge) = if !normalized then
-                        normalize_literals target_literals
-                      else (target_literals,
-                        Thm.REFL (SmtClause.term target_literals))
-                  in case SmtClause.resolve_chain
+                  case SmtClause.resolve_chain
                       {pivots = signed_pivots, premises = premises,
-                       target = SOME destination} of
-                      NONE => decline "literal-alignment"
-                    | SOME aligned => SOME (clause_result
-                        "annotated resolution has explicit occurrences"
-                        (SmtClause.from_literals target_literals
-                          (Thm.EQ_MP (Thm.SYM bridge)
-                            (SmtClause.theorem aligned))))
-                  end
+                       target = SOME target_literals} of
+                    NONE => decline "literal-alignment"
+                  | SOME aligned => SOME (clause_result
+                      "annotated resolution has explicit occurrences" aligned)
             end
           fun targetless_chain premises =
             let
@@ -19418,50 +19387,10 @@ local
                     decline "conflicting-targets"
                   else chain target annotations clause_prems
               | _ => decline "annotations"
-          fun complete_raw () =
-            let
-              val destination = case located_conclusion of
-                  SOME target => SOME target
-                | NONE => if #name rule = "chain_resolution" orelse
-                      List.length args = 2 then NONE
-                    else Lib.total List.hd located_args
-            in case destination of
-                NONE => NONE
-              | SOME target => case source_clause_literals target of
-                  NONE => NONE
-                | SOME literals =>
-                    let
-                      val source = SmtCircuitSat.balanced_conjunction prems
-                      val theorem = complete_implication (#term target) source
-                    in SOME (clause_result
-                      "complete original-premise Boolean implication"
-                      (SmtClause.from_literals literals theorem)) end
-            end
-            handle HolSatLib.SAT_cex _ => NONE
-                 | HolSatLib.SAT_satisfiable _ => NONE
-                 | Conv.UNCHANGED => NONE
-                 | Feedback.HOL_ERR _ => NONE
-          fun try_recorded () =
-            case profile "CPC(chain:refute)" recorded_chain () of
-              SOME result => SOME result
-            | NONE => run ()
         in
-          case try_recorded () of
+          case profile "CPC(chain:refute)" recorded_chain () of
             SOME result => SOME result
-          | NONE => if not (!needs_normalization) then NONE
-            else if (#name rule = "chain_resolution" orelse
-                List.length args = 2) andalso
-                not (Option.isSome located_conclusion) then
-              decline "normalization-without-target"
-            else
-              (* A structural decline need not require a theory rewrite.
-                 Check the complete recorded obligation before normalizing
-                 opaque literals; retain normalization for ordinary decline. *)
-              case profile "CPC(rung:resolution/complete_raw)"
-                  (fn () => complete_raw ()) () of
-                SOME result => SOME result
-              | NONE => (normalized := true;
-                  profile "CPC(rung:resolution/normalized_occurrences)" run ())
+          | NONE => run ()
         end
       fun occurrence_resolution_or_fallback () =
         case profile "CPC(rung:resolution/occurrences)"
