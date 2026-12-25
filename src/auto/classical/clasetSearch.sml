@@ -89,48 +89,9 @@ fun node_set_add node (NodeList (count, nodes)) =
   | node_set_add node (NodeSet nodes) =
       NodeSet (Binaryset.add (nodes, node))
 
-val same_meta = clasetMeta.same_meta
-val same_tymeta = clasetMeta.same_tymeta
-
-fun add_meta (meta, metas) = Lib.op_insert same_meta meta metas
-fun add_tymeta (meta, metas) = Lib.op_insert same_tymeta meta metas
-
-fun union_metas left right = List.foldl add_meta right left
-fun union_tymetas left right = List.foldl add_tymeta right left
-
-fun binding_diff parent child =
-  clasetMeta.new_bindings (clasetGoal.store parent) (clasetGoal.store child)
-
-fun add_mark
-      ({terms = more_terms, types = more_types} : clasetGoal.binding_mark)
-      ({terms, types} : clasetGoal.binding_mark) =
-  {terms = union_metas more_terms terms,
-   types = union_tymetas more_types types}
-
-fun replicate count value = List.tabulate (count, fn _ => value)
-
-(* Set the child's search level and update its per-goal binding marks,
-   taking the first goal as the one expanded.  A one-child transition
-   stays in the same subtree and accumulates its bindings.  Branch children
-   start fresh marks: bindings made by their parent inference belong to the
-   enclosing choice point, whose store diff is checked separately. *)
+(* A child is one step further down than its parent. *)
 fun note_transition parent child =
-  let
-    val child_count = clasetGoal.child_count parent child
-    val inherited = clasetGoal.binding_marks child
-    val marks =
-      if child_count = 1 then
-        (case inherited of
-             [] => []
-           | mark :: rest => add_mark (binding_diff parent child) mark :: rest)
-      else if child_count > 1 then
-        replicate child_count clasetGoal.empty_mark @
-        List.drop (inherited, child_count)
-      else inherited
-  in
-    clasetGoal.set_binding_marks marks
-      (clasetGoal.set_level (clasetGoal.level parent + 1) child)
-  end
+  clasetGoal.set_level (clasetGoal.level parent + 1) child
 
 fun goal_terms ({params, asl, w} : clasetGoal.cgoal) =
   params @ (w :: asl)

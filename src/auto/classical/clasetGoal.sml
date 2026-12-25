@@ -9,8 +9,6 @@ type tymeta = clasetMeta.tymeta
 
 type cgoal = {params : term list, asl : term list, w : term}
 type replay_script = clasetReplay.script
-type binding_mark = {terms : meta list, types : tymeta list}
-type binding_marks = binding_mark list
 type spellings = {conclusion : term list, assumptions : term list list}
 type wrapper_input =
   {frees : term HOLset.set, types : hol_type list, needs_record : bool}
@@ -47,8 +45,6 @@ datatype node =
                option ref,
            level : int,
            paths : int list list,
-           marks : binding_marks,
-           marks_aligned : bool,
            avoids : term HOLset.set,
            rendering : term option ref,
            (* A rendering and its lookup spellings are pure functions of
@@ -176,9 +172,6 @@ fun goals_size store renders goals =
      changed = changed}
   end
 
-val empty_mark = {terms = [], types = []}
-fun fresh_marks goals = map (fn _ => empty_mark) goals
-
 fun cgoal_terms ({params, asl, w} : cgoal) = params @ (w :: asl)
 
 fun avoid_goals goals avoids =
@@ -230,19 +223,11 @@ fun register_fresh bound avoids store =
     attempt (HOLset.listItems avoids)
   end
 
-(* Keep the error deferred until a caller uses a mismatched mark list. *)
-fun check_marks aligned =
-  if aligned then ()
-  else
-    raise mk_HOL_ERR "clasetGoal" "make_node"
-      "search bookkeeping does not correspond to the open goals"
-
 fun make_node (forms, redexes, context) goals goal_count store replay level
-              paths marks avoids =
+              paths avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
-        size = ref NONE, level = level, paths = paths, marks = marks,
-        marks_aligned = true,
-        avoids = avoids, rendering = ref NONE, renders = ref Inttab.empty,
+        size = ref NONE, level = level, paths = paths, avoids = avoids,
+        rendering = ref NONE, renders = ref Inttab.empty,
         spellings = ref Inttab.empty, undetermined = ref NONE,
         forms = forms, redexes = redexes, context = context}
 
@@ -267,7 +252,7 @@ fun create_avoiding fixed context {goals, store, level} =
   in
     make_node (ref Termtab.empty, ref Termtab.empty, context) goals count
       (register_params goals store) (clasetReplay.empty count) level
-      (root_paths goals) (fresh_marks goals)
+      (root_paths goals)
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
@@ -304,7 +289,6 @@ fun replay_length node = clasetReplay.length (replay node)
 fun level (Node {level, ...}) = level
 fun context (Node {context, ...}) = context
 fun goal_paths (Node {paths, ...}) = paths
-fun binding_marks (Node {marks, ...}) = marks
 
 val abstraction_mark : word = 0w1
 val unknown_mark : word = 0w2
@@ -396,60 +380,32 @@ fun fresh_eigen node bound =
   register_fresh bound (avoids node) (store node)
 
 fun set_store store'
-  (node as Node {goals, goal_count, store, replay, level, paths, marks,
-                 marks_aligned, avoids, forms, redexes, context, ...}) =
-  (check_marks marks_aligned;
-   if Portable.pointer_eq (store, store') then node
-   else
-     make_node (forms, redexes, context) goals goal_count
-       (register_params goals store') replay level paths marks avoids)
+  (node as Node {goals, goal_count, store, replay, level, paths, avoids,
+                 forms, redexes, context, ...}) =
+  if Portable.pointer_eq (store, store') then node
+  else
+    make_node (forms, redexes, context) goals goal_count
+      (register_params goals store') replay level paths avoids
 
 fun set_level level'
-  (Node {goals, goal_count, store, replay, size, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, undetermined,
-         forms, redexes, context, ...}) =
+  (Node {goals, goal_count, store, replay, size, paths, avoids, rendering,
+         renders, spellings, undetermined, forms, redexes, context, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
-        size = size, level = level', paths = paths, marks = marks,
-        marks_aligned = marks_aligned,
-        avoids = avoids, rendering = rendering, renders = renders,
+        size = size, level = level', paths = paths, avoids = avoids,
+        rendering = rendering, renders = renders,
         spellings = spellings, undetermined = undetermined, forms = forms,
         redexes = redexes, context = context}
 
-fun set_binding_marks marks'
-  (Node {goals, goal_count, store, replay, size, level, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, undetermined,
-         forms, redexes, context}) =
-  let
-    (* Search transitions only change a short prefix of an aligned list. *)
-    fun same_length (left, right) =
-      Portable.pointer_eq (left, right) orelse
-      (case (left, right) of
-           ([], []) => true
-         | (_ :: lefts, _ :: rights) => same_length (lefts, rights)
-         | _ => false)
-    val aligned =
-      if marks_aligned then same_length (marks, marks')
-      else length marks' = goal_count
-  in
-    Node {goals = goals, goal_count = goal_count, store = store,
-          replay = replay, size = size, level = level, paths = paths,
-          marks = marks', marks_aligned = aligned, avoids = avoids,
-          rendering = rendering, renders = renders, spellings = spellings,
-          undetermined = undetermined, forms = forms, redexes = redexes,
-          context = context}
-  end
-
 fun record_step record
-  (Node {goals, goal_count, store, replay, size, level, paths, marks,
-         marks_aligned, avoids, rendering, renders, spellings, undetermined,
-         forms, redexes, context}) =
+  (Node {goals, goal_count, store, replay, size, level, paths, avoids,
+         rendering, renders, spellings, undetermined, forms, redexes,
+         context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
-     level = level, paths = paths, marks = marks,
-     marks_aligned = marks_aligned, avoids = avoids,
+     level = level, paths = paths, avoids = avoids,
      rendering = rendering, renders = renders, spellings = spellings,
      undetermined = undetermined, forms = forms, redexes = redexes,
      context = context}
@@ -488,24 +444,17 @@ fun child_paths parent count =
     end
 
 fun replace_goal
-      (node as Node {marks_aligned, forms, redexes, context, ...})
+      (node as Node {forms, redexes, context, ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
     val old_paths = goal_paths node
-    val old_marks = binding_marks node
     val inherited_path = nth1 "replace_goal" old_paths pos
-    val inherited_mark = nth1 "replace_goal" old_marks pos
     val children_count = length children
     val goals' = splice1 "replace_goal" old_goals pos children
     val paths' = splice1 "replace_goal" old_paths pos
       (child_paths inherited_path children_count)
-    val marks' = splice1 "replace_goal" old_marks pos
-      (List.tabulate (children_count, fn _ => inherited_mark))
     val count' = goal_count node - 1 + children_count
-    (* Both the goal and mark lists lost one element and gained one per
-       child, so the splice preserves alignment. *)
-    val _ = check_marks marks_aligned
     (* The shared store already owns every inherited goal parameter. *)
     val register =
       if Portable.pointer_eq (store node, store') then children else goals'
@@ -524,8 +473,7 @@ fun replace_goal
   in
     make_node (forms, redexes, context) goals' count'
       (register_params register store')
-      (replay node) (level node) paths' marks'
-      (child_avoids ())
+      (replay node) (level node) paths' (child_avoids ())
   end
 
 fun cons_assumption asm ({params, asl, w} : cgoal) =

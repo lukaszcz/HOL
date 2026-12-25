@@ -8,12 +8,9 @@ sig
 
   type cgoal = {params : term list, asl : term list, w : term}
   type replay_script = clasetReplay.script
-  type binding_mark = {terms : meta list, types : tymeta list}
-  type binding_marks = binding_mark list
   type spellings = {conclusion : term list, assumptions : term list list}
   type node
 
-  val empty_mark : binding_mark
   (* The metavariables, and type metavariables, occurring in the terms. *)
   val marked_terms : term list -> meta list
   val marked_types : term list -> tymeta list
@@ -50,10 +47,8 @@ sig
      A branching replacement extends its parent's path; a one-child
      replacement preserves it. *)
   val goal_paths : node -> int list list
-  val binding_marks : node -> binding_marks
   val set_store : store -> node -> node
   val set_level : int -> node -> node
-  val set_binding_marks : binding_marks -> node -> node
 
   (* Select and register an eigenvariable fresh for the node's complete
      history, including parameters belonging to already closed siblings. *)
