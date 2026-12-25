@@ -557,6 +557,42 @@ Residual destructors and unknown constants over native datatype sorts are
 abstracted as uninterpreted functions.  This abstraction preserves `unsat`
 proofs, but a `sat` verdict need not be a countermodel to the HOL goal.
 
+Constants of the supported theories:
+
+The translation has SMT-LIB symbols for the basic operations on each
+supported type.  A constant that its theory defines by those operations,
+without recursion over data, is translated by its definition:
+
+- arithmetic: ABS_DIFF, CEILING_DIV, CEILING_MOD, DIV2, EVEN, MODEQ, ODD,
+  PRE, bool_to_bit, num_case, int_divides, SGN, real_sgn, nonzerop and
+  frac, and RES_FORALL and RES_EXISTS;
+- words: word_min, word_max, word_smin, word_smax, word_abs, word_len,
+  word_join, word_rrx, word_sign_extend, word_signed_bits, word_sdiv,
+  add_with_carry, nzcv, reduce_nand, reduce_nor, reduce_xor, reduce_xnor,
+  word_L2 and the saturating operations; and, at a numeral width or
+  argument, UINT_MAX, INT_MAX, INT_MIN, bit_count, bit_count_upto,
+  word_reverse and saturate_mul;
+- options, sums and pairs: IS_SOME, IS_NONE, the OPTION_* operations,
+  OPTREL, ISL, ISR, SUM_ALL, SUM_MAP, UNCURRY, ##, PROD_ALL, LEX and RPROD;
+- combinators: I, K, S, C, W, o, FAIL, RESTRICTION, EXTENSIONAL and the
+  predicates ASSOC, COMM, FCOMM, LEFT_ID, RIGHT_ID and MONOID;
+- lists and characters: NULL, SNOC, oHD, LIST_GUARD, the character
+  predicates, comparisons and case conversions, ORD and CHR.
+
+The predicates on sets (SUBSET, DISJOINT, PSUBSET, INJ, SURJ, BIJ, SING,
+HAS_SIZE, pairwise, disjoint and others) and membership in IMAGE, BIGUNION,
+BIGINTER, CROSS, PREIMAGE, count, POW, disjUNION, FUNSET, DFUNSET, setFST,
+setSND, setL and setR are stated by membership only in the second, so-called
+interpreted question: an oracle tactic asks it when the first answer is not
+`unsat`, a checked tactic after an `unknown` or `sat` answer.  Sets of sets
+work with Z3 only, as cvc5 has no arrays indexed by sets.
+
+A constant defined by recursion over a list, string or non-literal number, by
+choice, or with an arbitrary function that is iterated or searched stays
+uninterpreted, so that `sat` for a goal that mentions one need not be a
+countermodel.  The same holds for w2n, w2i and i2w in the checked tactics,
+whose replay has no rules for the native conversions.
+
 Checked replay architecture and kernel boundary:
 
 Both checked engines replay solver proofs step by step over HOL terms.

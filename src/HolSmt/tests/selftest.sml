@@ -1976,6 +1976,8 @@ in
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``#"a" <> #"b"``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (``!x::(\y:int. y > 0). x > 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* case branches that do not depend on the constructor's argument *)
     (``option_CASE (x:int option) T (\a. T)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),

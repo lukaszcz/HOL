@@ -9395,6 +9395,7 @@ end
        RESTRICTION, ASSOC_DEF, COMM_DEF, FCOMM_DEF, LEFT_ID_DEF,
        RIGHT_ID_DEF, MONOID_DEF, EXTENSIONAL_def]
     end @
+    [boolTheory.RES_FORALL_THM, boolTheory.RES_EXISTS_THM] @
     [listTheory.NULL_EQ, listTheory.SNOC_APPEND, listTheory.LIST_GUARD_def,
      HolSmtTheory.oHD_smt] @
     let open stringTheory in
