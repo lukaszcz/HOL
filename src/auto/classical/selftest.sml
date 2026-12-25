@@ -9693,3 +9693,20 @@ val _ =
        ("ASTAR_TAC", classicalLib.ASTAR_TAC),
        ("SLOW_ASTAR_TAC", classicalLib.SLOW_ASTAR_TAC)]
   end
+
+(* The antisymmetry instance leaves [x = y], which rewrites nothing while
+   it holds unknowns; the goals beside it settle them. *)
+val _ =
+  test
+    ("FAST_TAC and SLOW_TAC go on beside a goal that has no step yet",
+     fn () =>
+       let
+         val goal =
+           ([], ``(!x y. stuck_r x y \/ stuck_r y x) /\
+                  (!x y. stuck_s x y /\ stuck_s y x ==> (x = y)) /\
+                  (!x y. stuck_r x y ==> stuck_s x y) ==>
+                  !x:'a y. stuck_s x y ==> stuck_r x y``)
+       in
+         closes_in_time (classicalLib.FAST_TAC []) goal andalso
+         closes_in_time (classicalLib.SLOW_TAC []) goal
+       end)

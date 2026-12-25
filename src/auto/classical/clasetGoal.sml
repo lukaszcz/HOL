@@ -1237,17 +1237,19 @@ fun marked_terms terms =
 
 (* What the choice reads of a goal, least first: whether a formula applies
    an unknown, then whether the conclusion mentions one. *)
-fun first_settled_position node {start, count} =
+fun openness node pos w =
   let
     val mentions = List.exists clasetMeta.is_meta o free_vars
     fun applies tm = mentions tm andalso clasetNorm.applies_unknown tm
+    val (asl, conclusion) = render node pos
+  in
+    (if List.exists applies (conclusion :: asl) then 2 else 0) +
+    (if clasetMeta.occurs_unbound (store node) w then 1 else 0)
+  end
+
+fun first_settled_position node {start, count} =
+  let
     val open_conclusion = clasetMeta.occurs_unbound (store node)
-    fun openness pos w =
-      let val (asl, conclusion) = render node pos
-      in
-        (if List.exists applies (conclusion :: asl) then 2 else 0) +
-        (if open_conclusion w then 1 else 0)
-      end
     (* A goal can go before one that applies no unknown only by its
        conclusion, so the assumptions are read only where they decide. *)
     fun scan pos (best as (settled, least)) (({w, ...} : cgoal) :: rest) =
@@ -1255,7 +1257,7 @@ fun first_settled_position node {start, count} =
           else if least = 1 andalso open_conclusion w then
             scan (pos + 1) best rest
           else
-            let val here = openness pos w
+            let val here = openness node pos w
             in
               scan (pos + 1) (if here < least then (pos, here) else best) rest
             end
@@ -1266,6 +1268,44 @@ fun first_settled_position node {start, count} =
     else scan start (start, 4) (List.drop (goals node, start - 1))
   end
 
+(* The unbound unknowns of the terms. *)
+fun open_metas store terms =
+  let
+    fun add_metas (variable, found) =
+      if clasetMeta.is_meta variable then
+        HOLset.addList (found, clasetMeta.metas_of store variable)
+      else found
+  in
+    HOLset.foldl add_metas empty_tmset (Term.FVL terms empty_tmset)
+  end
+
+fun position_settling node stuck =
+  if null stuck orelse goal_count node = 1 orelse
+     not (clasetMeta.has_term_metas (store node))
+  then NONE
+  else
+    let
+      val metas = map (open_metas (store node)) (goal_terms node)
+      val wanted =
+        List.foldl (fn (pos, all) => HOLset.union (List.nth (metas, pos - 1),
+                                                   all)) empty_tmset stuck
+      fun settles (pos, here) =
+        not (Lib.mem pos stuck) andalso
+        not (HOLset.isEmpty (HOLset.intersection (wanted, here)))
+      fun sooner (pos, best) =
+        let val here = openness node pos (#w (goal_at node pos))
+        in
+          case best of
+              SOME (_, least) =>
+                if here < least then SOME (pos, here) else best
+            | NONE => SOME (pos, here)
+        end
+    in
+      Option.map #1
+        (List.foldl sooner NONE
+           (map #1 (List.filter settles (Lib.enumerate 1 metas))))
+    end
+
 (* A kept atom counts as the goal it is kept for: an unknown the goal shows
    no more may be the one a rule on the atom needs. *)
 fun undetermined_metas
@@ -1275,16 +1315,11 @@ fun undetermined_metas
     | NONE =>
         let
           fun goal_terms ({asl, w, ...} : cgoal) = w :: asl
-          fun add_metas (variable, found) =
-            if clasetMeta.is_meta variable then
-              HOLset.addList (found, clasetMeta.metas_of store variable)
-            else found
           val metas =
             if clasetMeta.has_term_metas store then
               HOLset.listItems
-                (HOLset.foldl add_metas empty_tmset
-                   (Term.FVL (List.concat (map goal_terms goals @ written))
-                      empty_tmset))
+                (open_metas store
+                   (List.concat (map goal_terms goals @ written)))
             else []
           val _ = undetermined := SOME metas
         in

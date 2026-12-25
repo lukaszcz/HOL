@@ -140,13 +140,15 @@ fun dependency_closure store goal_terms =
    the other side; [resumed] marks a state a checked search put back and now
    takes up.  [passed_over] holds the states the expansion leaves for last,
    and is asked for them when [states] is exhausted.  [opened] counts the
-   states of [open_steps] on the line to the frame's. *)
+   states of [open_steps] on the line to the frame's.  [stuck] holds the
+   goals of a checked search's source that have no step, should [states]
+   and [passed_over] turn out empty: the last is the one expanded. *)
 type frame =
   {source : (node * int list) option, states : node seq.seq,
    passed_over :
      unit -> {valued : node seq.seq, open_steps : node seq.seq},
    opened : int, ancestors : node_set, rebound : node -> bool,
-   resumed : bool}
+   resumed : bool, stuck : int list}
 
 fun nothing_passed_over () = {valued = seq.empty, open_steps = seq.empty}
 
@@ -280,6 +282,13 @@ fun settle_choices child frames =
    as cheap as when the states waited for the rest to be exhausted; one
    of four does not.
 
+   A goal may have no step only for an unknown that another goal of the
+   state settles: a simplification, an equation to substitute with or a
+   rule at an applied unknown may then come to apply.  So a checked search
+   goes on from such a state at a goal sharing an unknown with the stuck
+   one.  Most of these states are dead, so this expansion waits as a state
+   put back for growing does.
+
    A checked search is also fair.  A depth-first search follows its first
    alternative wherever it leads, and one that goes on for ever without
    growing hides every alternative after it, and every state put back:
@@ -340,18 +349,23 @@ fun depth_search level {checked, select, expand} initial =
       (if !alone then left_out := true else (); !left_out)
     fun ancestors_of [] = no_ancestors
       | ancestors_of ((frame : frame) :: _) = #ancestors frame
-    fun expansion_frame leave_out source opened ancestors =
+    (* [stuck] are goals of [source] found to have no step. *)
+    fun expansion_frame leave_out source stuck opened ancestors pos =
       let
-        val pos = select source
         val active = List.nth (clasetGoal.goal_paths source, pos - 1)
-        val {states, passed_over} = expand leave_out pos source
+        val steps =
+          Portable.HOLSusp.delay (fn () => expand leave_out pos source)
         val noted = seq.map (note_transition source)
       in
         {source = SOME (source, active),
-         states = noted states,
+         states =
+           seq.delay
+             (fn () => noted (#states (Portable.HOLSusp.force steps))),
          passed_over =
            fn () =>
-             let val {valued, open_steps} = passed_over ()
+             let
+               val {valued, open_steps} =
+                 #passed_over (Portable.HOLSusp.force steps) ()
              in
                {valued = noted valued, open_steps = noted open_steps}
              end,
@@ -360,7 +374,8 @@ fun depth_search level {checked, select, expand} initial =
          rebound =
            if checked then clasetGoal.rebinds_equation_side source pos
            else fn _ => false,
-         resumed = false}
+         resumed = false,
+         stuck = if checked then pos :: stuck else []}
       end
     fun grows current ancestors =
       node_set_exists
@@ -370,7 +385,7 @@ fun depth_search level {checked, select, expand} initial =
       {source = NONE, states = seq.result current,
        passed_over = nothing_passed_over, opened = opened,
        ancestors = ancestors,
-       rebound = fn _ => false, resumed = true}
+       rebound = fn _ => false, resumed = true, stuck = []}
 
     (* [queue] holds this round's frames in order, [next] the next
        round's newest first.  Of the current task, [spent] is the work
@@ -435,16 +450,25 @@ fun depth_search level {checked, select, expand} initial =
     datatype turn = Alone | Turn of turns
     fun is_fair Alone = false
       | is_fair (Turn {fair, ...}) = fair
+    fun leave_out_in turn =
+      if is_fair turn then fn () => false else may_leave_out
     fun frame_for turn source opened frames =
-      expansion_frame
-        (if is_fair turn then fn () => false else may_leave_out)
-        source opened (ancestors_of frames)
+      expansion_frame (leave_out_in turn) source [] opened
+        (ancestors_of frames) (select source)
+    (* The frame without a step taken up at another goal. *)
+    fun settling_frame turn ({source = SOME (source, _), opened, ancestors,
+                              stuck, ...} : frame) =
+          Option.map
+            (expansion_frame (leave_out_in turn) source stuck opened ancestors)
+            (clasetGoal.position_settling source stuck)
+      | settling_frame _ _ = NONE
     fun first_slice () =
       if !left_out then left_out_bound else first_bound
     fun initial_frame () : frame =
       {source = NONE, states = seq.result initial,
        passed_over = nothing_passed_over, opened = 0,
-       ancestors = no_ancestors, rebound = fn _ => false, resumed = false}
+       ancestors = no_ancestors, rebound = fn _ => false, resumed = false,
+       stuck = []}
     fun worked _ Alone = Alone
       | worked work (Turn {fair, left, slice, waiting}) =
           Turn {fair = fair, left = left - work, slice = slice,
@@ -522,14 +546,24 @@ fun depth_search level {checked, select, expand} initial =
                                opened = opened,
                                ancestors = #ancestors frame,
                                rebound = #rebound frame,
-                               resumed = #resumed frame}])
+                               resumed = #resumed frame, stuck = []}])
                       val opened = #opened frame
+                      val rounds =
+                        if seq.null valued andalso seq.null open_steps then
+                          case settling_frame turn frame of
+                              NONE => rounds
+                            | SOME other =>
+                                (traceUtil.trace level 2
+                                   (fn () =>
+                                     "depth-solve left a stuck goal for \
+                                     \another");
+                                 put_back_grown rounds other)
+                        else
+                          leave
+                            (opened + 1, open_steps,
+                             leave (opened, valued, rounds))
                     in
-                      depth used turn
-                        (leave
-                           (opened + 1, open_steps,
-                            leave (opened, valued, rounds)))
-                        rest
+                      depth used turn rounds rest
                     end
                 | SOME (current, siblings) =>
                     let
@@ -538,7 +572,8 @@ fun depth_search level {checked, select, expand} initial =
                          passed_over = #passed_over frame,
                          opened = #opened frame,
                          ancestors = #ancestors frame,
-                         rebound = #rebound frame, resumed = #resumed frame}
+                         rebound = #rebound frame, resumed = #resumed frame,
+                         stuck = []}
                       val (discarded, last, rest1) =
                         settle_choices current (next_frame :: rest)
                       val _ =
@@ -567,7 +602,7 @@ fun depth_search level {checked, select, expand} initial =
                          opened = #opened frame,
                          ancestors = #ancestors frame,
                          rebound = #rebound frame,
-                         resumed = #resumed frame} :: rest1
+                         resumed = #resumed frame, stuck = []} :: rest1
                       fun expand turn work =
                         (expansion_trace level "depth-solve"
                            (length used + 1) current;

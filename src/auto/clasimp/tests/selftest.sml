@@ -4997,6 +4997,29 @@ fun force_battery (name, tactic) =
 
 val _ = List.app force_battery force_tactics
 
+(* The rule rewrites [stuck_f B] only once its [x] is known, and the goal
+   that settles it is another one. *)
+val _ =
+  let
+    val rule = ``!A (x:num). x IN A ==> (stuck_f A = (stuck_g x : num))``
+    val member = ``(y:num) IN B``
+    val target = ``(stuck_p : num -> bool) (stuck_f (B : num -> bool))``
+    fun goal fact = ([rule, member, fact], target)
+    fun rewrites (name, tactic) =
+      check
+        (name ^ " rewrites with an assumption once a sibling settles it",
+         fn () =>
+           List.all (valid_closes tactic o goal)
+             [``(stuck_p : num -> bool) (stuck_g (y:num))``,
+              ``(stuck_p : num -> bool)
+                  (stuck_g (y:num) + (stuck_f (B : num -> bool) -
+                                      stuck_g y))``] andalso
+           tactic_fails tactic
+             (goal ``(stuck_p : num -> bool) (stuck_g (z:num))``))
+  in
+    List.app rewrites force_tactics
+  end
+
 val _ =
   check
     ("FORCE_TAC restores a beta-normalized target",

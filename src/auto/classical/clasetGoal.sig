@@ -103,6 +103,9 @@ sig
      either, a goal whose conclusion mentions an unknown comes after one
      whose conclusion does not. *)
   val first_settled_position : node -> {start : int, count : int} -> int
+  (* Of the goals sharing an unknown with those at the positions given, the
+     one to solve first, if there is any. *)
+  val position_settling : node -> int list -> int option
   val replace_goal : node ->
                      {pos : int, children : cgoal list, store : store} ->
                      node
