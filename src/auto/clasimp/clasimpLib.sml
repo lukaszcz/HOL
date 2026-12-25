@@ -602,9 +602,9 @@ in
      read statements does not nest. *)
   val read_statements_name = "READ_STATEMENTS"
 
-  fun read_waiting {last} (conv : term list -> conv) stack term =
+  fun read_waiting {last, declined} (conv : term list -> conv) stack term =
     let
-      fun waiting [] = raise nothing_to_read
+      fun waiting [] = (declined (); raise nothing_to_read)
         | waiting ((refusal : refusal) :: larger) =
             if Term.aconv term (#term refusal) then
               (#context refusal, larger)
@@ -636,10 +636,12 @@ in
       else simplify false handle HOL_ERR _ => simplify true
     end
 
-  fun read_or_rewrite position conv stack term =
+  (* [declined] is called where a term is only looked at. *)
+  fun read_or_rewrite (position as {last, declined = _}) conv stack term =
     if bounded_membership term then
       rewrite_bounded_membership (conv stack) term
-      handle HOL_ERR _ => read_waiting position conv stack term
+      handle HOL_ERR _ =>
+        read_waiting {last = last, declined = fn () => ()} conv stack term
     else read_waiting position conv stack term
 
   fun read_statements_ss position =
@@ -670,7 +672,8 @@ in
              fn term =>
                decide term
                handle HOL_ERR _ =>
-                 read_or_rewrite {last = true} conv stack term
+                 read_or_rewrite {last = true, declined = fn () => ()}
+                   conv stack term
            end}
     end
 end
@@ -1220,6 +1223,29 @@ end
 
 exception bounded_membership_context
 
+local
+  val turned_down : (unit -> unit) ThreadLocal.t = ThreadLocal.new ()
+  fun current () = Option.getOpt (ThreadLocal.get turned_down, fn () => ())
+in
+  (* [f ()], whose simplifications are charged to [budget].  It has back
+     what [bounded_membership_reducer] is charged for the terms it turns
+     down.  The reducer cannot be told the budget: aesop's simpset holds
+     it, and to replace it there would cost each call more than a
+     simplification. *)
+  fun giving_back budget f =
+    let val outer = current ()
+    in
+      Portable.finally (fn () => ThreadLocal.set (turned_down, outer))
+        (fn () =>
+           (ThreadLocal.set
+              (turned_down, fn () =>
+                 searchBudget.refund budget searchBudget.Normalization);
+            f ())) ()
+    end
+
+  fun turn_down () = current () ()
+end
+
 (* For a simpset without the read statements, in whose turn
    [read_or_rewrite] rewrites the membership. *)
 val bounded_membership_reducer =
@@ -1231,7 +1257,9 @@ val bounded_membership_reducer =
        if bounded_membership term then
          rewrite_bounded_membership (conv stack) term
        else
-         raise ERR "bounded_membership_reducer" "not a bounded existential"}
+         (turn_down ();
+          raise ERR "bounded_membership_reducer"
+            "not a bounded existential")}
 
 fun weak_cong_ss dprocs = simpLib.named_merge_ss "CONGWEAK"
   [simpLib.SSFRAG
@@ -2103,7 +2131,9 @@ fun add_ambient_order ss =
   simpLib.++ (ss, orderLib.ORDER_ss_leaving linarithLib.decides_relation)
 
 fun add_ambient_procedures ss =
-  add_ambient_order (simpLib.++ (ss, read_statements_ss {last = false}))
+  add_ambient_order
+    (simpLib.++
+       (ss, read_statements_ss {last = false, declined = fn () => ()}))
 
 fun clasimp_core_after_order ss =
   ss
@@ -5035,7 +5065,9 @@ fun charge_normalization budget () =
 
 (* Replace the static decision procedures for this tactic invocation by
    copies that charge the invocation's budget and read the given
-   context; the simpset itself keeps the static ones. *)
+   context; the simpset itself keeps the static ones.  Without linarith's
+   turn (see [then_reading]) the read statements give back what the
+   simplifier charges for the terms they turn down. *)
 fun budgeted_decisions_of ctxt budget
       ({stripped, order, linarith, reads, solver} : decision_base) =
   let
@@ -5055,7 +5087,12 @@ fun budgeted_decisions_of ctxt budget
                (if reads then then_reading reducer else reducer))
         end
       else if reads then
-        simpLib.++ (with_order, read_statements_ss {last = true})
+        simpLib.++
+          (with_order,
+           read_statements_ss
+             {last = true,
+              declined = fn () =>
+                searchBudget.refund budget searchBudget.Normalization})
       else with_order
   in
     if linarith orelse solver then
@@ -6015,8 +6052,9 @@ fun search_simp {cascade, reserve, spent} ss arguments =
         val outcome =
           keeping_answers_unless (isSome o refused)
             (fn () =>
-               Simplified (resolved_simp simplify arguments goal ctxt)
-               handle error as HOL_ERR _ => Unchanged error)
+               giving_back budget (fn () =>
+                 Simplified (resolved_simp simplify arguments goal ctxt)
+                 handle error as HOL_ERR _ => Unchanged error))
         (* A simplification can end, having taken for unprovable a condition
            that the budget cut off. *)
         val cut_off =

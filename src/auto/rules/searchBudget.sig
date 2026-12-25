@@ -35,6 +35,8 @@ sig
      turns every exception raised there into a failure to prove the
      condition. *)
   val refused_since : budget -> unit -> exn option
+  (* Give back a unit that was charged for work then found needless. *)
+  val refund : budget -> kind -> unit
   (* Equivalent to consecutive charges with no intervening work. *)
   val charge_many : budget -> kind -> int -> unit
   (* Add an allocation to a finite limit; an unbounded dimension remains

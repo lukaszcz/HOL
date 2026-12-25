@@ -5551,6 +5551,22 @@ val _ =
             boolSyntax.mk_conj (half ``a:num``, half ``b:num``))
        end)
 
+(* These take nearly a whole budget, and more than it if the terms count that
+   a procedure of the simpset only looks at. *)
+val _ =
+  check
+    ("AESOP is not charged for the terms a procedure turns down",
+     fn () =>
+       List.all
+         (fn (size, cases) =>
+            closes_goal
+              (aesopLib.AESOP_TAC
+                 (map clasetLib.Simp [long_simp_rule, long_simp_S_def]))
+              (cases @ [``long_simp_Q (a:num)``],
+               boolSyntax.mk_disj
+                 (``long_simp_S (a:num)``, long_simp_assumption size)))
+         [(15, []), (13, [``c:bool \/ d``, ``e:bool \/ f``])])
+
 (* The goals of a search share what its simplifications found out, but one
    goal's result is not another's under other assumptions. *)
 val _ = new_constant ("simp_case_P", ``:num -> bool``)
