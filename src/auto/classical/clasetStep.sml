@@ -1635,15 +1635,6 @@ fun swapped_builtin_results_in ctxt (node, pos) =
         List.mapPartial attempt (numbered asl)
       end)
 
-fun has_metavariables node pos =
-  let
-    val (asl, w) = clasetGoal.render node pos
-    val terms = w :: asl
-  in
-    List.exists clasetMeta.is_meta (free_varsl terms) orelse
-    List.exists (List.exists clasetMeta.is_tymeta o type_vars_in_term) terms
-  end
-
 fun internal_hyp_subst_results_in ctxt (node, pos) =
   let
     val rendered = clasetGoal.render node pos
@@ -1693,7 +1684,7 @@ fun materialized_hyp_subst_results_in ctxt (node, pos) =
   end
 
 fun hyp_subst_results_in ctxt (input as (node, pos)) =
-  if has_metavariables node pos then
+  if clasetGoal.has_unknowns node pos then
     internal_hyp_subst_results_in ctxt input
   else materialized_hyp_subst_results_in ctxt input
 
@@ -2411,9 +2402,23 @@ fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
 fun wrapped_step apply_wrappers cascade cs input =
   wrapped_step_in (Context.snapshot ()) apply_wrappers cascade cs input
 
+(* The safe steps are tried at every goal of each state.  Where the cascade
+   has no step at a goal whose own terms and types hold no unknown, bound or
+   not, it has none there in any state, so it is not run at that goal again
+   ([clasetGoal.set_safe_done]).  The wrappers are: one of them may have
+   failed for want of a budget. *)
+fun once_where_none cascade cs (input as (node, pos)) =
+  seq.delay
+    (fn () =>
+      if clasetGoal.is_safe_done cs node pos then seq.empty
+      else
+        case seq.cases (cascade cs input) of
+            SOME (first, rest) => seq.cons first rest
+          | NONE => (clasetGoal.set_safe_done cs node pos; seq.empty))
+
 fun safe_step_in ctxt cs =
   wrapped_step_in ctxt clasetLib.app_safe_wrappers
-    (safe_cascade_in ctxt) cs
+    (once_where_none (safe_cascade_in ctxt)) cs
 
 fun clarify_step_in ctxt cs =
   wrapped_step_in ctxt clasetLib.app_safe_wrappers
@@ -2958,7 +2963,7 @@ fun may_step_in ctxt cs (input as (node, pos)) =
         has_step (unifying_contradiction_results loose) orelse
         has_loose_rule cs loose
       end
-    val has_unknowns = has_metavariables node pos
+    val has_unknowns = clasetGoal.has_unknowns node pos
   in
     (has_unknowns andalso clasetLib.has_wrappers cs) orelse
     has_step (safe_step_in ctxt cs input) orelse

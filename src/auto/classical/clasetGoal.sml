@@ -47,6 +47,10 @@ datatype node =
                option ref,
            level : int,
            paths : int list list,
+           (* For each goal, the claset whose safe rules are known not to
+              apply at it ([is_safe_done]).  Every node that has the goal
+              unchanged shares the entry. *)
+           safe_done : clasetLib.claset option ref list,
            avoids : term HOLset.set,
            rendering : term option ref,
            (* A rendering and its lookup spellings are pure functions of
@@ -226,12 +230,15 @@ fun register_fresh bound avoids store =
   end
 
 fun make_node (forms, redexes, context) goals goal_count store replay level
-              paths avoids =
+              paths safe_done avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
-        size = ref NONE, level = level, paths = paths, avoids = avoids,
+        size = ref NONE, level = level, paths = paths,
+        safe_done = safe_done, avoids = avoids,
         rendering = ref NONE, renders = ref Inttab.empty,
         spellings = ref Inttab.empty, undetermined = ref NONE,
         forms = forms, redexes = redexes, context = context}
+
+fun not_safe_done goals = map (fn _ => ref NONE) goals
 
 fun root_paths goals =
   let
@@ -254,7 +261,7 @@ fun create_avoiding fixed context {goals, store, level} =
   in
     make_node (ref Termtab.empty, ref Termtab.empty, context) goals count
       (register_params goals store) (clasetReplay.empty count) level
-      (root_paths goals)
+      (root_paths goals) (not_safe_done goals)
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
@@ -384,32 +391,34 @@ fun fresh_eigen node bound =
   register_fresh bound (avoids node) (store node)
 
 fun set_store store'
-  (node as Node {goals, goal_count, store, replay, level, paths, avoids,
-                 forms, redexes, context, ...}) =
+  (node as Node {goals, goal_count, store, replay, level, paths, safe_done,
+                 avoids, forms, redexes, context, ...}) =
   if Portable.pointer_eq (store, store') then node
   else
     make_node (forms, redexes, context) goals goal_count
-      (register_params goals store') replay level paths avoids
+      (register_params goals store') replay level paths safe_done avoids
 
 fun set_level level'
-  (Node {goals, goal_count, store, replay, size, paths, avoids, rendering,
-         renders, spellings, undetermined, forms, redexes, context, ...}) =
+  (Node {goals, goal_count, store, replay, size, paths, safe_done, avoids,
+         rendering, renders, spellings, undetermined, forms, redexes,
+         context, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
-        size = size, level = level', paths = paths, avoids = avoids,
+        size = size, level = level', paths = paths, safe_done = safe_done,
+        avoids = avoids,
         rendering = rendering, renders = renders,
         spellings = spellings, undetermined = undetermined, forms = forms,
         redexes = redexes, context = context}
 
 fun record_step record
-  (Node {goals, goal_count, store, replay, size, level, paths, avoids,
-         rendering, renders, spellings, undetermined, forms, redexes,
+  (Node {goals, goal_count, store, replay, size, level, paths, safe_done,
+         avoids, rendering, renders, spellings, undetermined, forms, redexes,
          context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
-     level = level, paths = paths, avoids = avoids,
+     level = level, paths = paths, safe_done = safe_done, avoids = avoids,
      rendering = rendering, renders = renders, spellings = spellings,
      undetermined = undetermined, forms = forms, redexes = redexes,
      context = context}
@@ -418,6 +427,14 @@ fun nth1 function_name =
   clasetNorm.nth1 ("clasetGoal", function_name)
 
 fun goal_at node pos = nth1 "goal_at" (goals node) pos
+
+fun safe_done_at (Node {safe_done, ...}) pos =
+  nth1 "safe_done_at" safe_done pos
+
+fun is_safe_done cs node pos =
+  case !(safe_done_at node pos) of
+      SOME done => Portable.pointer_eq (done, cs)
+    | NONE => false
 
 fun first_settled_position node {start, count} =
   let
@@ -448,7 +465,7 @@ fun child_paths parent count =
     end
 
 fun replace_goal
-      (node as Node {forms, redexes, context, ...})
+      (node as Node {safe_done, forms, redexes, context, ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
@@ -458,6 +475,8 @@ fun replace_goal
     val goals' = splice1 "replace_goal" old_goals pos children
     val paths' = splice1 "replace_goal" old_paths pos
       (child_paths inherited_path children_count)
+    val safe_done' = splice1 "replace_goal" safe_done pos
+      (not_safe_done children)
     val count' = goal_count node - 1 + children_count
     (* The shared store already owns every inherited goal parameter. *)
     val register =
@@ -477,7 +496,7 @@ fun replace_goal
   in
     make_node (forms, redexes, context) goals' count'
       (register_params register store')
-      (replay node) (level node) paths' (child_avoids ())
+      (replay node) (level node) paths' safe_done' (child_avoids ())
   end
 
 fun cons_assumption asm ({params, asl, w} : cgoal) =
@@ -881,6 +900,18 @@ fun marked_types terms =
   List.filter clasetMeta.is_tymeta
     (List.concat (map type_vars_in_term terms))
 
+(* The goal itself is read, not its rendering: a binding of one branch may
+   make it ground, and the entry is shared with nodes of other branches. *)
+fun set_safe_done cs node pos =
+  let
+    val {asl, w, ...} = goal_at node pos
+    val terms = w :: asl
+  in
+    if null (marked_terms terms) andalso null (marked_types terms) then
+      safe_done_at node pos := SOME cs
+    else ()
+  end
+
 (* Each alternative from a rendered tactic checks the same input frees and
    type markers. Share that scan across alternatives at the same position. *)
 fun wrapper_input (Node {renders, ...}) pos (rendered as (asl, w), cached) =
@@ -901,6 +932,9 @@ fun wrapper_input (Node {renders, ...}) pos (rendered as (asl, w), cached) =
         in
           input
         end
+
+fun has_unknowns node pos =
+  #needs_record (wrapper_input node pos (render_entry node pos))
 
 fun goal_frees (asl, w) = free_varsl (w :: asl)
 

@@ -47,6 +47,14 @@ sig
      A branching replacement extends its parent's path; a one-child
      replacement preserves it. *)
   val goal_paths : node -> int list list
+  (* A search tries a safe step at every goal of each node, and a step
+     changes one goal of many.  [set_safe_done] records that the claset's
+     safe rules do not apply at a goal, if the goal's own terms and types
+     hold no unknown, bound or not: only then is the record true for good,
+     in every node and branch that keeps the goal.  [is_safe_done] tells
+     it of the same claset. *)
+  val is_safe_done : clasetLib.claset -> node -> int -> bool
+  val set_safe_done : clasetLib.claset -> node -> int -> unit
   val set_store : store -> node -> node
   val set_level : int -> node -> node
 
@@ -148,6 +156,9 @@ sig
      only through such a binding is, so surface occurrences are read
      through the store. *)
   val undetermined_metas : node -> meta list
+  (* Whether the goal at a position holds an unknown, of a term or of a
+     type. *)
+  val has_unknowns : node -> int -> bool
   (* Whether the goal at a position holds a tupled abstraction applied to
      a pair ([clasetReplay.has_split_redex]). *)
   val has_split_redex : node -> int -> bool

@@ -1982,6 +1982,111 @@ val _ =
 
 val _ =
   test
+    ("a goal without unknowns is remembered as one with no safe step",
+     fn () =>
+       let
+         val (meta, store1) =
+           clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
+         val (tymeta, store) = clasetMeta.new_tymeta store1
+         val predicate = Term.mk_var ("open_typed", tymeta --> bool_ty)
+         val open_typed =
+           mk_comb (predicate, Term.mk_var ("open_x", tymeta))
+         fun atom name =
+           mk_comb
+             (Term.mk_var (name, Type.ind --> bool_ty),
+              Term.mk_var ("atom_x", Type.ind))
+         val (p, q, r) = (atom "atom_p", atom "atom_q", atom "atom_r")
+         fun stated w = {params = [], asl = [p], w = w}
+         val node =
+           create_node
+             {goals = map stated [q, meta, open_typed, r],
+              store = store, level = 0}
+         val cs = clasetLib.empty_cs
+         fun steps cs node pos = not (seq.null (safe_step cs (node, pos)))
+         fun remembered node =
+           List.tabulate
+             (clasetGoal.goal_count node,
+              fn index => clasetGoal.is_safe_done cs node (index + 1))
+         val tried = map (steps cs node) [1, 2, 3, 4]
+         val replaced =
+           clasetGoal.replace_goal node
+             {pos = 1, children = map stated [q, r],
+              store = store}
+         val bound =
+           clasetGoal.set_store
+             (the_store (clasetMeta.bind (meta, p) store)) node
+         val other_cs =
+           add_sintros [("truth", boolTheory.TRUTH)] clasetLib.empty_cs
+       in
+         tried = [false, false, false, false] andalso
+         remembered node = [true, false, false, true] andalso
+         remembered replaced = [false, false, false, false, true] andalso
+         remembered bound = [true, false, false, true] andalso
+         steps cs bound 2 andalso
+         not (clasetGoal.is_safe_done other_cs node 1)
+       end)
+
+val _ =
+  test
+    ("a goal one binding makes ground is tried again under another",
+     fn () =>
+       let
+         val (meta, store) =
+           clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
+         val node =
+           create_node
+             {goals = [{params = [], asl = [], w = meta}], store = store,
+              level = 0}
+         fun bound value =
+           clasetGoal.set_store
+             (the_store (clasetMeta.bind (meta, value) store)) node
+         val cs =
+           add_sintros [("truth", boolTheory.TRUTH)] clasetLib.empty_cs
+         fun steps node = not (seq.null (safe_step cs (node, 1)))
+       in
+         not (steps (bound boolSyntax.F)) andalso steps (bound boolSyntax.T)
+       end)
+
+val _ =
+  test
+    ("a claset with another rule tries a remembered goal again",
+     fn () =>
+       let
+         val node = clasetGoal.from_goal ([], boolSyntax.T)
+         val before_rule =
+           seq.null (safe_step clasetLib.empty_cs (node, 1))
+         val cs =
+           add_sintros [("truth", boolTheory.TRUTH)] clasetLib.empty_cs
+       in
+         before_rule andalso not (seq.null (safe_step cs (node, 1)))
+       end)
+
+val _ =
+  test
+    ("a safe wrapper that failed at a goal is asked again",
+     fn () =>
+       let
+         val x = Term.mk_var ("second_time_x", bool_ty)
+         val theorem =
+           EXISTS (boolSyntax.mk_exists (x, x), boolSyntax.T) boolTheory.TRUTH
+         val asked = ref 0
+         fun second_time goal ctxt =
+           (asked := !asked + 1;
+            if !asked = 1 then Tactical.NO_TAC goal ctxt
+            else Tactic.ACCEPT_TAC theorem goal ctxt)
+         fun wrapper base =
+           NTactical.NORELSE (base, NTactical.LIFT second_time)
+         val cs =
+           clasetLib.add_safe_wrapper ("second-time", wrapper)
+             clasetLib.empty_cs
+         val node = clasetGoal.from_goal ([], Thm.concl theorem)
+         fun step () = seq.null (safe_step cs (node, 1))
+       in
+         step () andalso not (step ())
+       end)
+
+val _ =
+  test
     ("safe-step cascade reaches each ordered slot with valid evidence",
      fn () =>
        let
