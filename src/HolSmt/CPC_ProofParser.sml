@@ -1952,8 +1952,10 @@ local
                 Library.union_dict tmdict
                   SmtLib_Theories.Reals_Ints.tmdict)))))
       val tmdict = with_cpc_parameterized_skolems tmdict
-      val tmdict = Library.extend_dict
-        (("@", SmtLib_Theories.apply_operator "@"), tmdict)
+      (* Behind the entries of the translation, which apply its own views
+         of declared functions. *)
+      val tmdict = Library.union_dict (Library.dict_from_list
+        [("@", SmtLib_Theories.apply_operator "@")]) tmdict
       val tmdict = Library.extend_dict (("=", cpc_equality_parsefn),
         Library.extend_dict (("distinct", cpc_distinct_parsefn), tmdict))
     in

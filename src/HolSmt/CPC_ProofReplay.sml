@@ -53,29 +53,6 @@ local
       end
 
 
-  val max_exact_provenance_dag_nodes = 256
-
-  fun provenance_term_summary limit root =
-    let
-      val seen = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_code 2, initial = 1, plateau = 257}
-      fun visit [] count = (false, count, true)
-        | visit (term :: pending) count =
-            if Term.is_abs term then (true, count, true)
-            else if not (SmtPointerTable.mark seen term) then
-              visit pending count
-            else if count >= limit then (false, count, false)
-            else visit
-              (List.revAppend (SmtResource.term_children term, pending))
-              (count + 1)
-    in visit [root] 0 end
-
-  fun use_compact_provenance term =
-    let
-      val (has_abs, _, complete) = provenance_term_summary
-        max_exact_provenance_dag_nodes term
-    in has_abs orelse complete end
-
   fun provenance_shape root =
     let
       (* An alias DAG can have an exponentially large unfolded rendering.
@@ -156,14 +133,11 @@ local
         | AmbiguousProvenance reason => 53 * string_hash reason
     in code mod provenance_bucket_count end
 
-  datatype provenance_query = BinderBlock | PossiblyConjunction
-
-  fun provenance_exists query root =
+  fun may_hold_conjunction root =
     let
-      fun matches (BinderBlockProvenance _) = query = BinderBlock
-        | matches (ConjunctionProvenance _) = query = PossiblyConjunction
-        | matches (UnavailableProvenance _) = query = PossiblyConjunction
-        | matches (AmbiguousProvenance _) = query = PossiblyConjunction
+      fun matches (ConjunctionProvenance _) = true
+        | matches (UnavailableProvenance _) = true
+        | matches (AmbiguousProvenance _) = true
         | matches _ = false
       exception UseDAG
       val branches = ref 16
@@ -174,11 +148,9 @@ local
         case item of
            ApplicationProvenance (_, [child]) => visit_small child
          | BinderProvenance (_, body) => visit_small body
-         | BinderBlockProvenance (_, _, body) =>
-             query = BinderBlock orelse visit_small body
+         | BinderBlockProvenance (_, _, body) => visit_small body
          | ApplicationProvenance (_, operands) => visit_children operands
-         | ConjunctionProvenance (_, operands) =>
-             query = PossiblyConjunction orelse visit_children operands
+         | ConjunctionProvenance _ => true
          | EqualityProvenance (left, right) => visit_pair left right
          | _ => matches item
       and visit_children [left, right] = visit_pair left right
@@ -232,12 +204,8 @@ local
         in visit root handle TreeComplete found => found end
     in visit_small root handle UseDAG => visit_dag () end
 
-  fun contains_binder_block AtomicProvenance = false
-    | contains_binder_block root = provenance_exists BinderBlock root
-
   fun definitely_no_conjunction AtomicProvenance = true
-    | definitely_no_conjunction root = not
-        (provenance_exists PossiblyConjunction root)
+    | definitely_no_conjunction root = not (may_hold_conjunction root)
 
   (* Live metadata retains equality endpoints and source binder blocks because
      semantic rules consume those exact boundaries even when no conjunction
@@ -309,32 +277,12 @@ local
                   | ApplicationProvenance (head, operands) =>
                       let
                         val summaries = List.map summarize operands
-                        (* A disjunction whose last operand is one too
-                           keeps both operand counts: its right spine does
-                           not give them. *)
-                        val nested =
-                          if head <> "or" orelse List.null operands then NONE
-                          else
-                            case List.last operands of
-                              last as ApplicationProvenance ("or", inner) =>
-                                SOME (last, inner)
-                            | _ => NONE
-                        val children = List.map #1 summaries
-                        val children =
-                          case nested of
-                            NONE => children
-                          | SOME (last, inner) =>
-                              List.take (children, List.length children - 1) @
-                              [case #1 (summarize last) of
-                                 AtomicProvenance => ApplicationProvenance
-                                   ("or", List.map (#1 o summarize) inner)
-                               | kept => kept]
-                        val clear = not (Option.isSome nested) andalso
-                          List.all #2 summaries
+                        val clear = List.all #2 summaries
                         val block = List.exists #3 summaries
                         val compact = if clear andalso not block then
                             AtomicProvenance
-                          else ApplicationProvenance (head, children)
+                          else ApplicationProvenance
+                            (head, List.map #1 summaries)
                       in (compact, clear, block) end
                   | BinderProvenance (head, body) =>
                       let
@@ -355,39 +303,76 @@ local
         end
     in #1 (summarize provenance) end
 
-  fun term_contains_conjunction root =
-    if not (Term.is_comb root orelse Term.is_abs root) then false
-    else
-      let
-        val seen = SmtPointerTable.new
-          {hint = SmtReplayImport.pointer_code 4,
-           initial = 7, plateau = 4093}
-        (* Opening a binder copies its body as a tree, so no node below
-           it is shared: marking them would only fill the table. *)
-        fun unshared [] = false
-          | unshared (term :: pending) =
-              if Term.is_comb term then
-                boolSyntax.is_conj term orelse
-                let val (operator, operand) = Term.dest_comb term in
-                  unshared (operator :: operand :: pending)
-                end
-              else if Term.is_abs term then
-                unshared (Term.body term :: pending)
-              else unshared pending
-        fun visit [] = false
-          | visit (term :: pending) =
-              if Term.is_comb term then
-                boolSyntax.is_conj term orelse
-                (if SmtPointerTable.mark seen term then
-                   let val (operator, operand) = Term.dest_comb term in
-                     visit (operator :: operand :: pending)
-                   end
-                 else visit pending)
-              else if Term.is_abs term andalso
-                      SmtPointerTable.mark seen term then
-                unshared [Term.body term] orelse visit pending
-              else visit pending
-      in visit [root] end
+  (* What a term shows about the metadata that it needs, computed once for
+     every node of a proof's terms. *)
+  type term_shape = {
+    conjunction : bool,
+    (* A conjunction or disjunction whose last operand is one too: the
+       right spine does not give the operand count of its source. *)
+    regroups : bool,
+    binder : bool
+  }
+
+  val plain_shape : term_shape =
+    {conjunction = false, regroups = false, binder = false}
+
+  fun new_term_shapes () : term_shape SmtPointerTable.table =
+    SmtPointerTable.new
+      {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
+
+  val term_shapes = ref (new_term_shapes ())
+
+  fun join_shapes (left : term_shape) (right : term_shape) : term_shape =
+    {conjunction = #conjunction left orelse #conjunction right,
+     regroups = #regroups left orelse #regroups right,
+     binder = #binder left orelse #binder right}
+
+  fun application_shape term (operands : term_shape) =
+    let
+      fun regroups is_connective =
+        is_connective term andalso is_connective (Term.rand term)
+    in
+      if boolSyntax.is_conj term then
+        join_shapes operands {conjunction = true,
+          regroups = regroups boolSyntax.is_conj, binder = false}
+      else if regroups boolSyntax.is_disj then
+        join_shapes operands
+          {conjunction = false, regroups = true, binder = false}
+      else operands
+    end
+
+  (* Opening a binder copies its body as a tree, so no node below it is
+     shared: recording them would only fill the table. *)
+  fun unshared_shape term =
+    if Term.is_comb term then
+      let val (operator, operand) = Term.dest_comb term in
+        application_shape term
+          (join_shapes (unshared_shape operator) (unshared_shape operand))
+      end
+    else if Term.is_abs term then
+      join_shapes {conjunction = false, regroups = false, binder = true}
+        (unshared_shape (Term.body term))
+    else plain_shape
+
+  fun term_shape term =
+    if Term.is_comb term then
+      SmtPointerTable.memo (!term_shapes) term (fn () =>
+        let val (operator, operand) = Term.dest_comb term in
+          application_shape term
+            (join_shapes (term_shape operator) (term_shape operand))
+        end)
+    else if Term.is_abs term then
+      SmtPointerTable.memo (!term_shapes) term (fn () =>
+        unshared_shape term)
+    else plain_shape
+
+  val term_contains_conjunction = #conjunction o term_shape
+
+  (* Later rules read operand counts and binder blocks from metadata only
+     where the term does not show them. *)
+  fun needs_provenance term =
+    let val {regroups, binder, ...} = term_shape term
+    in regroups orelse binder end
 
   (* Sharing in recovered metadata follows actual term pointers. For an
      atomic result there is no table to allocate. *)
@@ -586,18 +571,9 @@ local
           UnavailableProvenance reason =>
             recovered_checked_provenance reason term
         | AmbiguousProvenance reason =>
-            if SmtResource.dag_nodes_up_to
-                 (max_exact_provenance_dag_nodes + 1) term >
-               max_exact_provenance_dag_nodes orelse
-               term_contains_conjunction term then
-              AmbiguousProvenance reason
+            if term_contains_conjunction term then AmbiguousProvenance reason
             else semantic_equality_provenance term
-        | AtomicProvenance => AtomicProvenance
-        | exact =>
-            if not (use_compact_provenance term) andalso
-               not (contains_binder_block exact) then
-              compact_live_provenance exact
-            else exact
+        | exact => exact
     in
       {thm = theorem, located = {term = term, provenance = provenance},
        clause = clause}
@@ -704,9 +680,13 @@ local
     val located = result_located result
     (* The replay boundary has already checked the exact conclusion before
        installing this synchronized theorem/provenance pair. *)
+    (* Compaction drops operand counts of disjunctions, which the right
+       spine of a term that regroups them does not give. *)
+    val provenance =
+      if #regroups (term_shape (#term located)) then #provenance located
+      else compact_live_provenance (#provenance located)
     val result = {thm = theorem,
-      located = {term = #term located,
-        provenance = compact_live_provenance (#provenance located)},
+      located = {term = #term located, provenance = provenance},
       clause = #clause result}
   in {
     asserted_hyps = #asserted_hyps state,
@@ -1642,69 +1622,6 @@ local
   val quantified_boolean_equality =
     quantified_boolean_equality_using (bounded_propositional_proof ignore)
 
-  fun replay_trans_with_provenance
-      (premise_steps : replayed_step list) =
-    let
-      fun attempt work = SOME (work ()) handle Feedback.HOL_ERR _ => NONE
-      fun compose (next_step, (accumulated, accumulated_provenance)) =
-        let
-          val next = step_theorem next_step
-          val next_provenance = step_provenance next_step
-          fun endpoints accumulated_side next_side theorem =
-            let
-              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-              fun exact_if_conjunction_free term provenance =
-                case provenance of
-                  UnavailableProvenance reason =>
-                    conjunction_free_semantic_provenance reason term
-                | AmbiguousProvenance reason =>
-                    conjunction_free_semantic_provenance reason term
-                | exact => exact
-            in
-              (theorem, EqualityProvenance
-                (exact_if_conjunction_free left
-                   (equality_endpoint accumulated_side
-                     accumulated_provenance),
-                 exact_if_conjunction_free right
-                   (equality_endpoint next_side next_provenance)))
-            end
-        in
-          if Term.aconv (Thm.concl accumulated) boolSyntax.T then
-            (retain_support accumulated next, next_provenance)
-          else if Term.aconv (Thm.concl next) boolSyntax.T then
-            (retain_support next accumulated, accumulated_provenance)
-          else if is_reflexive_equality accumulated then
-            (retain_support next accumulated, next_provenance)
-          else if is_reflexive_equality next then
-            (retain_support accumulated next, accumulated_provenance)
-          else
-            case attempt (fn () => endpoints 0 1
-                (Thm.TRANS accumulated next)) of
-              SOME result => result
-            | NONE =>
-                (case attempt (fn () => endpoints 0 0
-                    (Thm.TRANS accumulated (Thm.SYM next))) of
-                   SOME result => result
-                 | NONE =>
-                     (case attempt (fn () => endpoints 1 1
-                         (Thm.TRANS (Thm.SYM accumulated) next)) of
-                        SOME result => result
-                      | NONE =>
-                          (case attempt (fn () => endpoints 1 0
-                              (Thm.TRANS (Thm.SYM accumulated)
-                                (Thm.SYM next))) of
-                             SOME result => result
-                           | NONE =>
-                               raise ERR "trans"
-                                 "equality premises do not compose")))
-        end
-    in
-      case premise_steps of
-        [] => raise ERR "trans" "expected CPC equality premises"
-      | first :: rest => List.foldl compose
-          (step_theorem first, step_provenance first) rest
-    end
-
   (* Use canonical forms to recognize tautological support premises without
      replacing the theorem stored for the CPC step.  Later rules can depend
      on its exact shape (notably TRUE_ELIM consuming [T = p]). *)
@@ -1833,15 +1750,24 @@ local
             in
               refine 0
             end
+          fun links first second =
+            Term.aconv (boolSyntax.rhs (Thm.concl first))
+              (boolSyntax.lhs (Thm.concl second))
+            handle Feedback.HOL_ERR _ => false
           fun canonical_orientations () =
             try (fn () => canonical_bridge 1 0) (fn () =>
               try (fn () => canonical_bridge 1 1) (fn () =>
                 try (fn () => canonical_bridge 0 0) (fn () =>
                   canonical_bridge 0 1)))
         in
-          if is_reflexive_equality accumulated then
+          (* A reflexive premise is neutral.  Where it links the chain it
+             may still regroup operands, so it is composed like any other
+             premise, which keeps the metadata of the end points. *)
+          if is_reflexive_equality accumulated andalso
+             not (links accumulated next) then
             (retain_support next accumulated, next_provenance)
-          else if is_reflexive_equality next then
+          else if is_reflexive_equality next andalso
+                  not (links accumulated next) then
             (retain_support accumulated next, accumulated_provenance)
           else
             (* E1(b) general terminal.  Its deterministic normal-form
@@ -7670,8 +7596,107 @@ local
     prove_word_graph_tautology_using
       prove_word_graph_tautology_uncached feature target
 
+  (* The dictionary of the theory operators, as the parsers hold it. *)
+  val (_, theory_base_tmdict) = SmtLib_Logics.parsedicts_of_logic "ALL"
+  val theory_tmdict = Library.union_dict theory_base_tmdict
+    SmtLib_Theories.CVC5_Seq.tmdict
+
+  (* The parser's translation of a theory operator applied to variables of
+     the given types: it holds each variable where the translation puts
+     that operand.  One template serves every congruence with the same
+     operator and types. *)
+  val operator_templates =
+    ref (Redblackmap.mkDict (Lib.pair_compare
+      (String.compare, Lib.list_compare Type.compare)) :
+      (string * Type.hol_type list, Term.term list * Term.term)
+      Redblackmap.dict)
+
+  fun operator_template name types =
+    case Redblackmap.peek (!operator_templates, (name, types)) of
+      SOME template => template
+    | NONE =>
+        let
+          val variables = List.map Term.genvar types
+          val template = (variables,
+            SmtLib_Parser.apply_term theory_tmdict name [] variables)
+        in
+          operator_templates := Redblackmap.insert
+            (!operator_templates, (name, types), template);
+          template
+        end
+
+  (* [|- term = term'], where [term'] reduces the applications of lambdas
+     at the head of [term], argument by argument.  The parsers apply the
+     lambda of a declared function so; the premise that [ho_cong] builds
+     keeps the redex. *)
+  fun reduced_application term =
+    case Lib.total Term.dest_comb term of
+      NONE => Thm.REFL term
+    | SOME (function, operand) =>
+        let
+          val head = Thm.AP_THM (reduced_application function) operand
+          val applied = boolSyntax.rhs (Thm.concl head)
+        in
+          if Term.is_abs (Term.rator applied) then
+            Thm.TRANS head (Thm.BETA_CONV applied)
+          else head
+        end
+
+  (* [|- part = part'], where [part] is an instance of [pattern] that holds
+     the left side of a premise wherever [pattern] holds its variable, and
+     [part'] holds the right side there.  NONE if [pattern] holds none.
+     Where [part] is what a parser makes of a premise side, [part'] is what
+     it makes of the other. *)
+  fun rewrite_along variables prems pattern part =
+    let
+      fun mismatch () = raise ERR "cong"
+        "premises do not rewrite the operands of the source"
+      fun walk pattern part =
+        if Portable.pointer_eq (pattern, part) then NONE
+        else if Term.is_comb pattern then
+          let
+            val (operator_pattern, operand_pattern) = Term.dest_comb pattern
+            val (operator, operand) = Term.dest_comb part
+          in
+            case (walk operator_pattern operator,
+                  walk operand_pattern operand) of
+              (NONE, NONE) => NONE
+            | (operator_step, operand_step) => SOME (Thm.MK_COMB
+                (Option.getOpt (operator_step, Thm.REFL operator),
+                 Option.getOpt (operand_step, Thm.REFL operand)))
+          end
+        else if Term.is_abs pattern then
+          let val (variable, body) = Term.dest_abs part in
+            Option.map (Thm.ABS variable)
+              (walk (boolSyntax.rhs (Thm.concl (Thm.BETA_CONV
+                 (Term.mk_comb (pattern, variable))))) body)
+          end
+        else
+          case List.find (fn (saved, _) => Term.aconv saved pattern)
+              (ListPair.zip (variables, prems)) of
+            SOME (_, premise) =>
+              let val left = boolSyntax.lhs (Thm.concl premise) in
+                if Portable.pointer_eq (part, left) then SOME premise
+                else if Term.aconv part left then
+                  SOME (SmtSkeletonProve.anchor_left part premise)
+                else
+                  let val reduced = reduced_application left in
+                    if Term.aconv part (boolSyntax.rhs (Thm.concl reduced))
+                    then SOME (Thm.TRANS
+                      (SmtSkeletonProve.anchor_left part (Thm.SYM reduced))
+                      (Thm.TRANS premise (reduced_application
+                         (boolSyntax.rhs (Thm.concl premise)))))
+                    else mismatch ()
+                  end
+              end
+          | NONE => if Term.aconv pattern part then NONE else mismatch ()
+    in walk pattern part end
+
   (* cvc5's [cong] and [nary_cong]: premise i rewrites operand i of the
-     source. *)
+     source.  Where the translation of the source puts that operand follows
+     from the source's metadata: its operand count for a conjunction or
+     disjunction, the parser's translation of a theory operator, and for
+     other applications the arguments of the HOL term. *)
   fun replay_positional_cong (source : located_term)
       (premise_steps : replayed_step list) =
     let
@@ -7679,92 +7704,88 @@ local
       val prems = List.map step_theorem premise_steps
       val endpoints =
         List.map (boolSyntax.dest_eq o Thm.concl) prems
+      val arity = List.length prems
       val rights = List.map (fn step =>
         case step_provenance step of
           EqualityProvenance (_, right) => right
         | _ => UnavailableProvenance
             "congruence premise lacks equality provenance") premise_steps
-      fun rewrites operands =
-        List.length operands = List.length prems andalso
-        ListPair.all (fn (operand, (left, _)) => Term.aconv operand left)
-          (operands, endpoints)
-      fun anchored (operand, premise) =
-        if Portable.pointer_eq (operand, boolSyntax.lhs (Thm.concl premise))
-        then premise
-        else SmtSkeletonProve.anchor_left operand premise
-      (* Occurrence metadata is worth its traversal for a source that
-         shows its binder at the top, which skolemize consumes, and
-         otherwise only for a small result with a binder block or a
-         possible conjunction. *)
-      fun binder_shell item =
-        case item of
-          BinderBlockProvenance _ => true
-        | BinderProvenance _ => true
-        | ApplicationProvenance ("not", [operand]) => binder_shell operand
-        | _ => false
-      fun small tm =
-        SmtResource.dag_nodes_up_to
-          (max_exact_provenance_dag_nodes + 1) tm <=
-          max_exact_provenance_dag_nodes andalso
-        Option.isSome (SmtReplayImport.bounded_raw_size
-          (16 * max_exact_provenance_dag_nodes) tm)
-      fun keeps_provenance () =
-        binder_shell provenance orelse
-        small term andalso List.all (small o Thm.concl) prems andalso
-        (contains_binder_block provenance orelse
-         not (definitely_no_conjunction provenance andalso
-              List.all (definitely_no_conjunction o step_provenance)
-                premise_steps))
-      fun checked theorem =
-        retain_application_endpoints
-          (SmtSkeletonProve.anchor_left term theorem)
-      val opaque_cong =
-        raw_unavailable_result "congruence checked by position" o checked
       fun finish theorem right =
-        if keeps_provenance () then
-          exact_result (EqualityProvenance (provenance, right))
-            (checked theorem)
-        else opaque_cong theorem
-      fun operandwise () =
-        if boolSyntax.is_conj term orelse boolSyntax.is_disj term then
+        let
+          val theorem = retain_application_endpoints
+            (SmtSkeletonProve.anchor_left term theorem)
+        in
+          if needs_provenance (Thm.concl theorem) then
+            exact_result (EqualityProvenance (provenance, right)) theorem
+          else raw_unavailable_result "congruence checked by position" theorem
+        end
+      (* The premises rewrite the operands that [template] places: [build]
+         gives it for variables that stand for the premises' left sides. *)
+      fun along (variables, template) prems =
+        case rewrite_along variables prems template term of
+          SOME theorem => theorem
+        | NONE =>
+            if List.all is_reflexive_equality prems then Thm.REFL term
+            else raise ERR "cong" "the source does not hold the operands"
+      fun operand_types prems =
+        List.map (Term.type_of o boolSyntax.lhs o Thm.concl) prems
+      fun built build prems =
+        let val variables = List.map Term.genvar (operand_types prems)
+        in along (variables, build variables) prems end
+      (* A declared function applied to the operands.  The translation of a
+         bag-valued function wraps the application in a count, under a
+         binder for the element. *)
+      fun applied named prems =
+        built (fn variables =>
           let
-            val operands = connective_operands source
-            val _ = rewrites operands orelse raise ERR "cong"
-              "premises do not rewrite the operands"
-            val connective = Term.rator (Term.rator term)
-            fun combine [premise] = premise
-              | combine (premise :: rest) = Thm.MK_COMB
-                  (Thm.MK_COMB (Thm.REFL connective, premise), combine rest)
-              | combine [] = raise ERR "cong" "expected premises"
-            val theorem =
-              combine (ListPair.map anchored (operands, prems))
-          in
-            finish theorem
-              (if boolSyntax.is_conj term then
-                 ConjunctionProvenance (CongruenceConjunction, rights)
-               else ApplicationProvenance ("or", rights))
-          end
-        else
-          let
-            val (head, operands) = boolSyntax.strip_comb term
-            val _ = rewrites operands orelse raise ERR "cong"
-              "premises do not rewrite the operands"
-            val theorem = List.foldl (fn (argument, function) =>
-                Thm.MK_COMB (function, argument))
-              (Thm.REFL head) (ListPair.map anchored (operands, prems))
-          in
-            finish theorem
-              (case (provenance, rights) of
-                 (EqualityProvenance _, [left, right]) =>
-                   EqualityProvenance (left, right)
-               | (ApplicationProvenance (name, children), _) =>
-                   if List.length children = List.length rights then
-                     ApplicationProvenance (name, rights)
-                   else UnavailableProvenance
-                     "congruence source syntax differs in arity"
-               | _ => UnavailableProvenance
-                   "congruence source lacks application syntax")
-          end
+            fun place current =
+              if Term.is_abs current then
+                let val (variable, body) = Term.dest_abs current
+                in Term.mk_abs (variable, place body) end
+              else if intSyntax.is_injected current then
+                Term.mk_comb (Term.rator current, place (Term.rand current))
+              else
+                let
+                  val (head, operands) = boolSyntax.strip_comb current
+                  val items = if named then head :: operands else operands
+                  val items = variables @
+                    List.drop (items, List.length variables)
+                in
+                  if named then
+                    Term.list_mk_comb (List.hd items, List.tl items)
+                  else Term.list_mk_comb (head, items)
+                end
+          in place term end) prems
+      (* The indices of an indexed operator come before its operands.  The
+         translation of a single operand may hold it anywhere. *)
+      fun indexed () =
+        case prems of
+          [premise] =>
+            built (fn variables => Term.subst
+              [{redex = boolSyntax.lhs (Thm.concl premise),
+                residue = List.hd variables}] term) prems
+        | _ =>
+            built (fn variables =>
+              let val (head, operands) = boolSyntax.strip_comb term in
+                Term.list_mk_comb (head, List.take
+                  (operands, List.length operands - arity) @ variables)
+              end) prems
+      fun application name =
+        if name = "<computed-head>" then
+          (* The head is the first operand of the record and rewrites by
+             no premise. *)
+          indexed ()
+        else if name = "@" orelse name = "_" then
+          (case prems of
+             first :: rest =>
+               (* An unchanged function may be a translated lambda, which
+                  the term holds applied. *)
+               if is_reflexive_equality first then applied false rest
+               else applied true prems
+           | [] => raise ERR "cong" "expected premises")
+        else if Option.isSome (Redblackmap.peek (theory_tmdict, name)) then
+          along (operator_template name (operand_types prems)) prems
+        else applied false prems
       (* A quantifier or abstraction has one premise, for the body below
          its whole binder block. *)
       fun under_binders () =
@@ -7783,7 +7804,10 @@ local
             let
               val (bind, (variable, rest)) = dest current
               val (theorem, size) =
-                if Term.aconv rest body then (anchored (rest, premise), 1)
+                if Term.aconv rest body then
+                  (if Portable.pointer_eq
+                        (rest, boolSyntax.lhs (Thm.concl premise)) then premise
+                   else SmtSkeletonProve.anchor_left rest premise, 1)
                 else Lib.apsnd (fn size => size + 1) (lift rest)
             in (bind variable theorem, size) end
           val (theorem, size) = lift term
@@ -7796,57 +7820,36 @@ local
              | _ => UnavailableProvenance
                  "congruence source lacks binder syntax")
         end
-      (* The parser translated the operator to a compound term, which may
-         hold the operands in another order: in one traversal from the left,
-         each occurrence of a premise's left side takes the first such
-         premise still unused.  A reflexive premise replaces nothing, so it
-         need not occur. *)
-      fun occurrences () =
-        let
-          val pending = ref prems
-          fun take current =
-            let
-              fun search _ [] = NONE
-                | search skipped (premise :: rest) =
-                    if Term.aconv current
-                         (boolSyntax.lhs (Thm.concl premise)) then
-                      (pending := List.revAppend (skipped, rest);
-                       SOME (anchored (current, premise)))
-                    else search (premise :: skipped) rest
-            in
-              search [] (!pending)
-            end
-          fun walk current =
-            if List.null (!pending) then NONE
-            else case take current of
-              SOME theorem => SOME theorem
-            | NONE =>
-                if Term.is_comb current then
-                  let
-                    val (operator, operand) = Term.dest_comb current
-                    val operator_step = walk operator
-                    val operand_step = walk operand
-                  in
-                    case (operator_step, operand_step) of
-                      (NONE, NONE) => NONE
-                    | _ => SOME (Thm.MK_COMB
-                        (Option.getOpt (operator_step, Thm.REFL operator),
-                         Option.getOpt (operand_step, Thm.REFL operand)))
-                  end
-                else if Term.is_abs current then
-                  let val (variable, body) = Term.dest_abs current
-                  in Option.map (Thm.ABS variable) (walk body) end
-                else NONE
-          val theorem = walk term
-          val _ = List.all is_reflexive_equality (!pending) orelse
-            raise ERR "cong" "a premise's left side does not occur in the source"
-        in
-          opaque_cong (Option.getOpt (theorem, Thm.REFL term))
-        end
+      fun connective list_mk record =
+        finish (built list_mk prems) record
     in
-      operandwise ()
-      handle Feedback.HOL_ERR _ =>
-        (under_binders () handle Feedback.HOL_ERR _ => occurrences ())
+      case provenance of
+        ConjunctionProvenance _ =>
+          connective boolSyntax.list_mk_conj
+            (ConjunctionProvenance (CongruenceConjunction, rights))
+      | ApplicationProvenance ("or", _) =>
+          connective boolSyntax.list_mk_disj
+            (ApplicationProvenance ("or", rights))
+      | ApplicationProvenance (name, children) =>
+          finish (application name)
+            (if List.length children = arity then
+               ApplicationProvenance (name, rights)
+             else UnavailableProvenance
+               "congruence source syntax differs in arity")
+      | EqualityProvenance _ =>
+          finish (applied false prems)
+            (case rights of
+               [left, right] => EqualityProvenance (left, right)
+             | _ => UnavailableProvenance
+                 "congruence source syntax differs in arity")
+      | BinderBlockProvenance _ => under_binders ()
+      | BinderProvenance _ => under_binders ()
+      | _ =>
+          if Term.is_abs term orelse boolSyntax.is_forall term orelse
+             boolSyntax.is_exists term then under_binders ()
+          else
+            finish (applied false prems) (UnavailableProvenance
+              "congruence source lacks application syntax")
     end
 
   fun replay_shared_trans_result premise_steps =
@@ -7876,23 +7879,41 @@ local
         else work ()
       fun same left right =
         shared_phase "compare" (fn () => shared_aconv left right)
-      fun endpoints step =
-        case step_provenance step of
-          EqualityProvenance pair => SOME pair
-        | _ => NONE
       fun compose (next_step, (accumulated, accumulated_provenance)) =
+        if Term.aconv (Thm.concl accumulated) boolSyntax.T then
+          (retain_support accumulated (step_theorem next_step),
+           step_provenance next_step)
+        else if Term.aconv (Thm.concl (step_theorem next_step)) boolSyntax.T
+        then
+          (retain_support (step_theorem next_step) accumulated,
+           accumulated_provenance)
+        else
         let
           val next = step_theorem next_step
           val (accumulated_left, accumulated_right) =
             boolSyntax.dest_eq (Thm.concl accumulated)
           val (next_left, next_right) =
             boolSyntax.dest_eq (Thm.concl next)
-          fun result theorem select =
-            (theorem,
-             case (accumulated_provenance, endpoints next_step) of
-               (SOME accumulated_pair, SOME next_pair) =>
-                 SOME (select (accumulated_pair, next_pair))
-             | _ => NONE)
+          (* The end points of [theorem] are the side [accumulated_side] of
+             [accumulated] and the side [next_side] of [next]. *)
+          fun result theorem (accumulated_side, next_side) =
+            let
+              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+              fun exact_if_conjunction_free term provenance =
+                case provenance of
+                  UnavailableProvenance reason =>
+                    conjunction_free_semantic_provenance reason term
+                | AmbiguousProvenance reason =>
+                    conjunction_free_semantic_provenance reason term
+                | exact => exact
+            in
+              (theorem, EqualityProvenance
+                (exact_if_conjunction_free left
+                   (equality_endpoint accumulated_side
+                     accumulated_provenance),
+                 exact_if_conjunction_free right
+                   (equality_endpoint next_side (step_provenance next_step))))
+            end
           (* Diagnostic only: bounded syntax paths, no native printing,
              abstraction opening, type comparison or semantic search. *)
           fun diagnose_pair left right =
@@ -8020,24 +8041,21 @@ local
                 canonical_pair allow_bridge accumulated_right next_left
               val accumulated = Thm.TRANS accumulated left_anchor
               val next = Thm.TRANS (Thm.SYM right_anchor) next
-            in result (Thm.TRANS accumulated next)
-              (fn ((left, _), (_, right)) => (left, right)) end
+            in result (Thm.TRANS accumulated next) (0, 1) end
           fun right_right allow_bridge =
             let
               val (left_anchor, right_anchor) =
                 canonical_pair allow_bridge accumulated_right next_right
               val accumulated = Thm.TRANS accumulated left_anchor
               val next = Thm.TRANS (Thm.SYM right_anchor) (Thm.SYM next)
-            in result (Thm.TRANS accumulated next)
-              (fn ((left, _), (right, _)) => (left, right)) end
+            in result (Thm.TRANS accumulated next) (0, 0) end
           fun left_left allow_bridge =
             let
               val (left_anchor, right_anchor) =
                 canonical_pair allow_bridge accumulated_left next_left
               val accumulated = Thm.TRANS (Thm.SYM accumulated) left_anchor
               val next = Thm.TRANS (Thm.SYM right_anchor) next
-            in result (Thm.TRANS accumulated next)
-              (fn ((_, right), (_, next_right)) => (right, next_right)) end
+            in result (Thm.TRANS accumulated next) (1, 1) end
           fun left_right allow_bridge =
             let
               val (left_anchor, right_anchor) =
@@ -8045,27 +8063,22 @@ local
               val accumulated = Thm.TRANS (Thm.SYM accumulated) left_anchor
               val next = Thm.TRANS
                 (Thm.SYM right_anchor) (Thm.SYM next)
-            in result (Thm.TRANS accumulated next)
-              (fn ((_, right), (next_left, _)) => (right, next_left)) end
+            in result (Thm.TRANS accumulated next) (1, 0) end
         in
           if Portable.pointer_eq (accumulated_right, next_left) then
-            result (Thm.TRANS accumulated next)
-              (fn ((left, _), (_, right)) => (left, right))
+            result (Thm.TRANS accumulated next) (0, 1)
           else if same accumulated_right next_left then
             right_left false
           else if Portable.pointer_eq (accumulated_right, next_right) then
-            result (Thm.TRANS accumulated (Thm.SYM next))
-              (fn ((left, _), (right, _)) => (left, right))
+            result (Thm.TRANS accumulated (Thm.SYM next)) (0, 0)
           else if same accumulated_right next_right then
             right_right false
           else if Portable.pointer_eq (accumulated_left, next_left) then
-            result (Thm.TRANS (Thm.SYM accumulated) next)
-              (fn ((_, right), (_, next_right)) => (right, next_right))
+            result (Thm.TRANS (Thm.SYM accumulated) next) (1, 1)
           else if same accumulated_left next_left then
             left_left false
           else if Portable.pointer_eq (accumulated_left, next_right) then
-            result (Thm.TRANS (Thm.SYM accumulated) (Thm.SYM next))
-              (fn ((_, right), (next_left, _)) => (right, next_left))
+            result (Thm.TRANS (Thm.SYM accumulated) (Thm.SYM next)) (1, 0)
           else if same accumulated_left next_right then
             left_right false
           else
@@ -8084,13 +8097,9 @@ local
           [] => raise ERR "trans" "expected CPC equality premises"
         | first :: rest =>
             List.foldl compose
-              (step_theorem first, endpoints first) rest
+              (step_theorem first, step_provenance first) rest
     in
-      case provenance of
-        SOME (left, right) =>
-          exact_result (EqualityProvenance (left, right)) theorem
-      | NONE => raw_unavailable_result
-          "transitivity with unavailable input provenance" theorem
+      exact_result provenance theorem
     end
 
   fun replay_reordering prems args =
@@ -18511,11 +18520,6 @@ local
         "trailing tokens in declarative RARE expression"
     end
 
-  val (_, rare_source_base_tmdict) =
-    SmtLib_Logics.parsedicts_of_logic "ALL"
-  val rare_source_tmdict = Library.union_dict rare_source_base_tmdict
-    SmtLib_Theories.CVC5_Seq.tmdict
-
   fun rare_source_empty carrier =
     if is_smtstr_type (Term.type_of carrier) then
       Term.mk_comb
@@ -18576,7 +18580,7 @@ local
   fun rare_source_identity aggregate carrier =
     let
       fun constant symbol =
-        SmtLib_Parser.apply_term rare_source_tmdict symbol [] []
+        SmtLib_Parser.apply_term theory_tmdict symbol [] []
       fun empty_string () =
         Term.mk_comb
           (Term.prim_mk_const {Thy = "smtstring", Name = "SmtStr"},
@@ -18585,7 +18589,7 @@ local
       case aggregate of
         RareSourceSeqConcat => rare_source_is_empty carrier
       | RareSourceRegexConcat => Term.aconv carrier
-          (SmtLib_Parser.apply_term rare_source_tmdict "str.to_re" []
+          (SmtLib_Parser.apply_term theory_tmdict "str.to_re" []
             [empty_string ()])
       | RareSourceRegexUnion => Term.aconv carrier (constant "re.none")
       | RareSourceRegexInter => Term.aconv carrier (constant "re.all")
@@ -18814,11 +18818,11 @@ local
       fun identity operator expressions operands =
         let
           fun constant symbol =
-            SmtLib_Parser.apply_term rare_source_tmdict symbol [] []
+            SmtLib_Parser.apply_term theory_tmdict symbol [] []
           fun binary_fold symbol first rest =
             List.foldl
               (fn (operand, accumulated) =>
-                SmtLib_Parser.apply_term rare_source_tmdict symbol []
+                SmtLib_Parser.apply_term theory_tmdict symbol []
                   [accumulated, operand])
               first rest
           fun indexed_natural tm =
@@ -18840,7 +18844,7 @@ local
                 (adjacent (fn left => fn right =>
                    Term.list_mk_comb (reglan_equiv_tm, [left, right]))
                  operands)
-            else SmtLib_Parser.apply_term rare_source_tmdict "=" [] operands
+            else SmtLib_Parser.apply_term theory_tmdict "=" [] operands
         in
         case (operator, operands) of
           ("=", operands) => equality operands
@@ -18863,7 +18867,7 @@ local
         | ("re.union", [operand]) => operand
         | ("re.inter", [operand]) => operand
         | ("re.++", []) =>
-            SmtLib_Parser.apply_term rare_source_tmdict "str.to_re" []
+            SmtLib_Parser.apply_term theory_tmdict "str.to_re" []
               [rare_source_empty
                 (Term.mk_comb
                   (Term.prim_mk_const
@@ -18877,15 +18881,15 @@ local
         | ("re.inter", first :: rest) =>
             binary_fold "re.inter" first rest
         | ("re.loop", [lo, hi, re]) =>
-            SmtLib_Parser.apply_term rare_source_tmdict "re.loop"
+            SmtLib_Parser.apply_term theory_tmdict "re.loop"
               [numSyntax.mk_numeral (indexed_natural lo),
                numSyntax.mk_numeral (indexed_natural hi)] [re]
         | ("re.^", [power, re]) =>
-            SmtLib_Parser.apply_term rare_source_tmdict "re.^"
+            SmtLib_Parser.apply_term theory_tmdict "re.^"
               [numSyntax.mk_numeral (indexed_natural power)] [re]
         | ("and", [operand]) => operand
         | ("or", [operand]) => operand
-        | _ => SmtLib_Parser.apply_term rare_source_tmdict
+        | _ => SmtLib_Parser.apply_term theory_tmdict
             (source_name operator operands) [] operands
         end
       fun eval (RareAtom formal) =
@@ -18901,7 +18905,7 @@ local
                  else if is_simple_string_literal formal then
                    simple_string_literal formal
                  else if is_digits formal then numeral formal
-                 else SmtLib_Parser.apply_term rare_source_tmdict
+                 else SmtLib_Parser.apply_term theory_tmdict
                    formal [] [])
         | eval (RareList
             [RareAtom "@seq.empty_of_type",
@@ -20113,10 +20117,8 @@ local
           val reason = "CPC rule " ^ #name rule ^
             " omitted a result containing an exact conjunction"
         in
-          if use_compact_provenance term then
-            exact_result
-              (conjunction_free_semantic_provenance reason term) theorem
-          else raw_unavailable_result reason theorem
+          exact_result
+            (conjunction_free_semantic_provenance reason term) theorem
         end
       (* Arithmetic relation rewrites construct both equality endpoints from
          their typed operands.  When the successful theorem contains no HOL
@@ -21029,80 +21031,41 @@ local
                 else case conclusion of
                   SOME _ => opaque (canonical_trans ())
                 | NONE =>
-                    (case trans_phase "classify" (fn () =>
-                       let
-                         val measures = trans_phase "measure" (fn () =>
-                           List.map (fn premise =>
-                             let
-                               val term = Thm.concl premise
-                               val dag_nodes = SmtResource.dag_nodes_up_to
-                                 (max_exact_provenance_dag_nodes + 1) term
-                               val tree_large =
-                                 not (Option.isSome
-                                   (SmtReplayImport.bounded_raw_size
-                                     max_exact_provenance_dag_nodes term))
-                             in (dag_nodes, tree_large) end) prems)
-                         val large = List.exists
-                           (fn (dag_nodes, tree_large) =>
-                             dag_nodes > max_exact_provenance_dag_nodes orelse
-                             tree_large) measures
-                       in
-                         if large then
-                           (SmtResource.or_else
-                              (fn () =>
-                                SOME (trans_phase "shared" (fn () =>
-                                  replay_shared_trans_result premise_steps)))
-                              (fn () => NONE))
-                         else NONE
-                       end) of
+                    (case SmtResource.or_else
+                       (fn () =>
+                         SOME (trans_phase "shared" (fn () =>
+                           replay_shared_trans_result premise_steps)))
+                       (fn () => NONE) of
                        SOME result => result
                      | NONE =>
                     let
-                      (* Keep all existing fallbacks ahead of the retry. *)
-                      fun bounded_canonical direct_error =
-                        (replay_canonical_trans_using
-                           (bounded_propositional_proof
-                              SmtResource.budget_breached)
-                           strong_canon premise_steps
-                         handle Feedback.HOL_ERR canonical_error =>
-                           ((let
-                               val shared =
-                                 replay_shared_trans_result premise_steps
-                             in
-                               (result_theorem shared,
-                                result_provenance shared)
-                             end)
-                            handle Feedback.HOL_ERR shared_error =>
-                              (canonical_trans (),
-                               UnavailableProvenance
-                                 ("trans exact endpoint unavailable; " ^
-                                  "direct: " ^
-                                  Feedback.message_of direct_error ^
-                                  "; canonical: " ^
-                                  Feedback.message_of canonical_error ^
-                                  "; shared: " ^
-                                  Feedback.message_of shared_error ^
-                                  "; premises: " ^
-                                  String.concatWith "; "
-                                    (List.map (fn premise =>
-                                      Library.term_to_string
-                                        (Thm.concl
-                                          (step_theorem premise)) ^
-                                      " [" ^ provenance_shape
-                                        (step_provenance premise) ^ "]")
-                                      premise_steps)))))
-                      val (theorem, provenance) =
-                        trans_phase "direct" (fn () =>
-                          replay_trans_with_provenance premise_steps)
-                        handle Feedback.HOL_ERR direct_error =>
-                          SmtResource.steering_rung_keep_error
-                            (fn () => case SmtResource.current_budget () of
-                               SmtResource.Budgeted =>
-                                 bounded_canonical direct_error
-                             | SmtResource.Unbudgeted =>
-                                 replay_canonical_trans_using
-                                   propositional_circuit_proof strong_canon
-                                   premise_steps)
+                      fun canonical () =
+                        case SmtResource.current_budget () of
+                          SmtResource.Budgeted =>
+                            (replay_canonical_trans_using
+                               (bounded_propositional_proof
+                                  SmtResource.budget_breached)
+                               strong_canon premise_steps
+                             handle Feedback.HOL_ERR canonical_error =>
+                               (canonical_trans (),
+                                UnavailableProvenance
+                                  ("trans exact endpoint unavailable; " ^
+                                   "canonical: " ^
+                                   Feedback.message_of canonical_error ^
+                                   "; premises: " ^
+                                   String.concatWith "; "
+                                     (List.map (fn premise =>
+                                       Library.term_to_string
+                                         (Thm.concl
+                                           (step_theorem premise)) ^
+                                       " [" ^ provenance_shape
+                                         (step_provenance premise) ^ "]")
+                                       premise_steps))))
+                        | SmtResource.Unbudgeted =>
+                            replay_canonical_trans_using
+                              propositional_circuit_proof strong_canon
+                              premise_steps
+                      val (theorem, provenance) = canonical ()
                     in trans_phase "result" (fn () =>
                       exact_result provenance theorem) end)
                     )
@@ -21425,16 +21388,8 @@ local
                              (boolSyntax.rhs (Thm.concl theorem),
                               target_right) then theorem
                         else Thm.TRANS theorem (Thm.REFL target_right)
-                      val dag_nodes = SmtResource.dag_nodes_up_to
-                        (max_exact_provenance_dag_nodes + 1) (#term target)
                     in
-                      if dag_nodes > max_exact_provenance_dag_nodes andalso
-                         not (contains_binder_block
-                           (#provenance target)) then
-                        raw_unavailable_result
-                          "ACI provenance exceeds the replay tree budget"
-                          theorem
-                      else located_result "aci_norm result" theorem target
+                      located_result "aci_norm result" theorem target
                     end
                 | _ => unavailable_result
                     "aci_norm lacks one exact target occurrence"
@@ -21494,14 +21449,9 @@ local
                let
                  val theorem = replay_rare_rewrite (#name rule) args
                in
-                 if use_compact_provenance (Thm.concl theorem) then
-                   exact_result
-                     (rare_rewrite_provenance (#name rule) located_args
-                        theorem) theorem
-                 else
-                   raw_unavailable_result
-                     "rewrite provenance exceeds the compact metadata budget"
-                     theorem
+                 exact_result
+                   (rare_rewrite_provenance (#name rule) located_args
+                      theorem) theorem
                end
            | HDatatype => opaque ( replay_datatype datatype_admit args)
            | HDtSplit => opaque
@@ -23291,10 +23241,17 @@ in
       end) args
   end
 
+  (* The memos over the terms of one proof. *)
+  fun clear_proof_memos () =
+    (term_shapes := new_term_shapes ();
+     operator_templates := Redblackmap.mkDict
+       (Lib.pair_compare (String.compare, Lib.list_compare Type.compare)))
+
   fun check_proof definitions bag_arrays (args as (_, _, proof)) =
-    CPC_ProofParser.with_cpc_fp_private_proof proof
-      (profile "CPC(check_proof:total)"
-        (check_proof_impl definitions bag_arrays)) args
+    Portable.finally clear_proof_memos
+      (CPC_ProofParser.with_cpc_fp_private_proof proof
+        (profile "CPC(check_proof:total)"
+          (check_proof_impl definitions bag_arrays))) args
 
   fun check_proof_with_definitions definitions = check_proof definitions false
 

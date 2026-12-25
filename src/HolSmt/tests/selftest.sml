@@ -573,6 +573,22 @@ in
        operand of the enclosing n-ary application *)
     (``((p /\ q) /\ r ==> s) /\ p /\ q /\ r ==> s``, [thm_CVCp]),
     (``((p \/ q) \/ r ==> s) /\ (p \/ q \/ r) ==> s``, [thm_CVCp]),
+    (* cvc5 regroups a disjunction that is nested as a last operand, and
+       later selects its operands *)
+    (``(!x:'a. P x \/ (Q x \/ R x)) /\ (!x. ~(Q x \/ R x)) ==> !x. P x``,
+      [thm_CVCp]),
+    (* the same, beside many hypotheses that the proof does not use *)
+    (let
+       fun var name i =
+         Term.mk_var (name ^ Int.toString i, intSyntax.int_ty)
+       fun irrelevant i = intSyntax.mk_less
+         (intSyntax.mk_plus (var "a" i, var "b" i), var "c" i)
+     in
+       boolSyntax.mk_imp (boolSyntax.list_mk_conj
+         (List.tabulate (30, irrelevant) @
+          [``?x:'a y:'a. P x y /\ (Q x \/ (Q y \/ R x))``,
+           ``!x:'a y:'a. ~P x y``]), boolSyntax.F)
+     end, [thm_CVCp]),
     (``if p then (q ==> p) else (p ==> q)``, thm_all),
     (``case p of T => p | F => ~ p``, thm_all),
     (``case p of T => (q ==> p) | F => (p ==> q)``, thm_all),
@@ -2469,7 +2485,17 @@ fun check_cvc_bag_array_goals () =
        ``!(P:(int -> int) -> bool) x i j. P (\k. k + 1) ==>
            BAG_IN x eq_int_f ==> i < j /\ j <= i + 1 ==>
            (collection_function:(int -> num) -> int -> bool) eq_int_f (i+1) ==>
-           (collection_function:(int -> num) -> int -> bool) eq_int_f j``]
+           (collection_function:(int -> num) -> int -> bool) eq_int_f j``,
+       (* a partial application that the proof names and then applies *)
+       ``!(P:(int -> int) -> bool) x i j a b. P (\k. k + 1) ==>
+           i < j /\ j <= i + 1 ==> a < b /\ b <= a + 1 ==>
+           BAG_IN x
+             ((collection_function:int -> int -> int -> num) (i + 1)
+                (a + 1)) /\
+           BAG_IN x
+             ((collection_function:int -> int -> int -> num) (i + 1) a) ==>
+           BAG_IN x ((collection_function:int -> int -> int -> num) j b) /\
+           BAG_IN x ((collection_function:int -> int -> int -> num) j a)``]
   end
 
 local
