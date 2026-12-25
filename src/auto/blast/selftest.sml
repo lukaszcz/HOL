@@ -7770,12 +7770,17 @@ val _ =
       ("once_zero_def", ``once_zero x = (x = 0n)``)
     val pair = Definition.new_definition
       ("once_pair_def", ``once_pair x = (once_side x /\ once_good x)``)
+    val spread = Definition.new_definition
+      ("once_spread_def",
+       ``once_spread x = !y. once_step x y \/ once_good y``)
+    val link = Definition.new_definition
+      ("once_link_def", ``once_link (n : num) (x : num) = T``)
     fun fact term =
       prove (term,
              Tactical.THEN
                (Rewrite.REWRITE_TAC
                   [still, bad, idle, alike, first, path, fork, either,
-                   zero, pair, rank],
+                   zero, pair, rank, spread, link],
                 metisLib.METIS_TAC []))
     (* The rules of [iff] declarations beside those of the context. *)
     fun iff terms =
@@ -7948,6 +7953,39 @@ val _ =
                 (assumptions, ``once_pair v``))
            [[``once_side v``, ``once_good v``, ``once_zero v``],
             [``once_zero v``, ``once_good v``, ``once_side v``]]);
+    (* What an opened formula adds is looked at before the search decides
+       what to charge for it. *)
+    List.app
+      (fn (name, depth, facts, assumptions) =>
+         test
+           ("BLAST_DEPTH_TAC soon gives up beside " ^ name,
+            fn () =>
+              ends
+                (blast_fails (tableauLib.BLAST_DEPTH_TAC depth facts))
+                (assumptions, ``once_bad 0``)))
+      [("universal formulas that split", 8,
+        [clasetLib.Dest
+           (fact ``!x. once_spread x ==> !y. once_step x y \/ once_good y``)],
+        List.tabulate
+          (30, fn n =>
+             Term.mk_comb (``once_spread``, numSyntax.term_of_int (n + 1)))),
+       ("a formula with many safe steps to come", 16,
+        clasetLib.Dest (fact ``!x. once_first x ==> once_link 0 x``) ::
+        List.concat
+          (List.tabulate
+             (16, fn n =>
+                let
+                  val linked = Term.mk_comb
+                    (``once_link``, numSyntax.term_of_int n)
+                  val next = Term.mk_comb
+                    (``once_link``, numSyntax.term_of_int (n + 1))
+                in
+                  map (clasetLib.SDest o fact)
+                    [``!x. ^linked x ==> ^next x``,
+                     ``!x. ^linked x ==> ^next (once_tag x)``,
+                     ``!x. ^linked x ==> ^next (x + 1)``]
+                end)),
+        [``once_first 0``])];
     List.app
       (fn (steps, goal) =>
          test

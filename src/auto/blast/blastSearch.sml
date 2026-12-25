@@ -129,7 +129,8 @@ type assumption_model = (assumption_token * pterm) list
    charged for are [spent]: a rule can be applied to the formula only
    within the depth that this leaves of the branch's [lim].  All that comes
    from one formula shares its [turns], how often a formula of them was
-   opened so. *)
+   opened so.  They are not taken back when the search is, as they decide
+   nothing but which formula is opened first. *)
 type account = {spent : int, turns : int ref}
 
 datatype tracked_formula =
@@ -1724,50 +1725,70 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
            aconv (trackedTerm lit, trackedTerm formula))
         lits
 
-    (* Whether [term], added to a branch, only stands there beside the
-       other formulas: neither it nor what the safe rules make of it, up to
-       [levels] of them, splits the branch or is an equation, which would
-       rewrite the others. *)
-    fun standsBeside mark vars levels term =
-      let
-        val _ = checkpointAt mark
-        val here = trailSize state
-        val term = normAt mark term
-        val equation =
-          (destEqWith (fn () => checkpointAt mark) aconv term; true)
-          handle DEST_EQ => false
-        val {rules, copy} = safeRulesFor vars term
-        fun disturbs template =
-          mightUnifyAt mark (blastRule.templatePattern template, term)
-          andalso
-          let
-            val rule : tableau_rule = copy template
-            val pattern = #pattern rule
-            val disturbing =
-              unifyAt mark (addVarsAt mark (pattern, []), pattern, term)
-              andalso
-              (case #premises rule of
-                   [] => false
-                 | [premise] =>
-                     levels < 1 orelse
-                     not (List.all (standsBeside mark vars (levels - 1))
-                            premise)
-                 | _ => true)
-          in
-            rollbackAt here; disturbing
-          end
-      in
-        not equation andalso seq.null (seq.filter disturbs rules)
-      end
-
-    fun applicableRules mark formula rules =
+    fun applicableRules mark term rules =
       seq.filter
         (fn template =>
            mightUnifyAt mark
-             (blastRule.templatePattern template, trackedTerm formula))
+             (blastRule.templatePattern template, term))
         rules
 
     fun onlyOne rules = length (seq.take 2 rules) = 1
+
+    (* Whether the formulas of [premise], added to a branch, only stand
+       there beside the others: none of them, and nothing that the safe
+       rules or an instance make of them in up to [levels] steps, splits
+       the branch or is an equation, which would rewrite the others.  Rules
+       that give several formulas each could make that a search of its own;
+       one that is not over after 50 formulas counts as a no, which only
+       charges the branch for the step. *)
+    fun standBeside mark vars levels premise =
+      let
+        val left = ref 50
+        fun stands levels term =
+          !left > 0 andalso
+          let
+            val _ = left := !left - 1
+            val _ = checkpointAt mark
+            val here = trailSize state
+            val term = normAt mark term
+            val equation =
+              (destEqWith (fn () => checkpointAt mark) aconv term; true)
+              handle DEST_EQ => false
+            fun plain premise =
+              levels > 0 andalso List.all (stands (levels - 1)) premise
+            fun disturbs concerns copy template =
+              let
+                val rule : tableau_rule = copy template
+                val pattern = #pattern rule
+                val disturbing =
+                  unifyAt mark (addVarsAt mark (pattern, []), pattern, term)
+                  andalso concerns rule andalso
+                  (case #premises rule of
+                       [] => false
+                     | [premise] => not (plain premise)
+                     | _ => true)
+              in
+                rollbackAt here; disturbing
+              end
+            fun undisturbed concerns {rules, copy} =
+              seq.null
+                (seq.filter (disturbs concerns copy)
+                   (applicableRules mark term rules))
+            fun instantiates (rule : tableau_rule) =
+              let val old_vars = varsInVarsAt mark vars
+              in
+                not (sameVarsWith (fn () => checkpointAt mark)
+                       (old_vars,
+                        foldPremVarsAt mark (#premises rule) old_vars))
+              end
+          in
+            not equation andalso
+            undisturbed (fn _ => true) (safeRulesFor vars term) andalso
+            undisturbed instantiates (unsafeRulesFor vars term)
+          end
+      in
+        List.all (stands levels) premise
+      end
 
     (* Whether the unsafe step on [formula] would bind no unknown, bring
        none and only add formulas, with no other rule to try. *)
@@ -1776,7 +1797,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
         val formula =
           withTrackedTerm (normAt mark (trackedTerm formula)) formula
         val {rules, copy} = unsafeRulesFor vars (trackedTerm formula)
-        val applicable = applicableRules mark formula rules
+        val applicable = applicableRules mark (trackedTerm formula) rules
       in
         onlyOne applicable andalso
         let
@@ -1794,7 +1815,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
             (case #premises rule of
                  [] => true
                | [premise] =>
-                   List.all (standsBeside mark vars levels) premise
+                   standBeside mark vars levels premise
                | _ => false)
         in
           rollbackAt mark; opens
@@ -2496,7 +2517,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               val rule_count = ruleCountAt mark rules
               val branches = branchCountAt mark open_count brs0
 
-              val applicable = applicableRules mark formula rules
+              val applicable = applicableRules mark (trackedTerm formula) rules
 
               (* A formula that had fewer turns and can be opened at its own
                  cost too comes before this one, so that formulas that go
@@ -2572,7 +2593,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                          [premise] =>
                            (once orelse spent > 0 andalso not (may_undo ()))
                            andalso
-                           List.all (standsBeside mark new_vars lim) premise
+                           standBeside mark new_vars lim premise
                        | _ => false)
                   val (lim', account') =
                     if adds_only then (lim, chargeTo (accountOf formula))
