@@ -289,8 +289,13 @@ fun metered ({expanding, ...} : meter) pos expand node =
   (expanding (node, pos); expand node)
 
 fun metered_frontier (meter as {reaching, ...} : meter) expand =
-  metered meter 1
-    (seq.map (fn node => (reaching (node, 1); node)) o expand)
+  let
+    (* A solved state has no goal to charge for. *)
+    fun reached node =
+      (if solved node then () else reaching (node, 1); node)
+  in
+    metered meter 1 (seq.map reached o expand)
+  end
 
 fun charging ({stepping, ...} : meter) =
   {derive = listUtil.no_checkpoint, taken = stepping} : clasetStep.charges

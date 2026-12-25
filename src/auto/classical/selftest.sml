@@ -9214,3 +9214,35 @@ val _ =
          not (clasetGoal.equal
                 (with_value boolSyntax.T, with_value boolSyntax.F))
        end)
+
+(* The second reading of these calls has as many ways to a proof as there
+   are facts about [met_P], more than its state is large, and a frontier
+   search makes the states of all at once. *)
+val met_P_def = new_definition ("met_P_def", ``met_P (x : num) = (x = x)``)
+val met_Q_def = new_definition ("met_Q_def", ``met_Q (x : num) = (x = x)``)
+val met_C_def = new_definition ("met_C_def", ``met_C (x : num) = (x = x)``)
+val _ =
+  let
+    fun fact tm =
+      Tactical.prove
+        (tm, Rewrite.REWRITE_TAC [met_P_def, met_Q_def, met_C_def])
+    fun known predicate =
+      List.tabulate
+        (20, fn n =>
+           clasetLib.Intro
+             (fact (mk_comb (predicate, numSyntax.term_of_int n))))
+    val cited =
+      fact ``(?x. met_P x) /\ (?x. met_Q x) ==> met_C c`` ::
+      known ``met_P`` @ known ``met_Q``
+  in
+    List.app
+      (fn (name, tactic) =>
+        test
+          (name ^ " goes on past the solved states of a second reading",
+           fn () => closes_in_time (tactic cited) ([], ``met_C c``)))
+      [("BEST_TAC", classicalLib.BEST_TAC),
+       ("SLOW_BEST_TAC", classicalLib.SLOW_BEST_TAC),
+       ("FIRST_BEST_TAC", classicalLib.FIRST_BEST_TAC),
+       ("ASTAR_TAC", classicalLib.ASTAR_TAC),
+       ("SLOW_ASTAR_TAC", classicalLib.SLOW_ASTAR_TAC)]
+  end
