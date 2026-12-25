@@ -140,6 +140,13 @@ val _ = List.app (shouldfail {testfn = simp, printresult = thm_to_string,
                  [“(a:real) / (1/3) <= x”, “(a:real) / (1/3) < x”,
                   “(a:real) / (1/3) = x”,
                   “(inv 3) pow 2 * (x:real) = 3 * y”]
+val _ = shouldfail {
+    testfn = mulrelnorm “$<= : real -> real -> bool”
+      [(realTheory.REAL_LE_LMUL, rhs), (realTheory.REAL_LE_LMUL_NEG, rhs)]
+      (fn _ => RealArith.REAL_ARITH) [],
+    printresult = thm_to_string,
+    printarg = fn t => "mulrelnorm " ^ term_to_string t,
+    checkexn = fn HOL_ERR _ => true | _ => false} “0r / 1 <= 0”
 val _ = List.app nftest [
       ("MULCANON01", REALMULCANON, “x:real * y * x”, “x pow 2 * y”),
       ("MULCANON02", REALMULCANON, “x:real * y * x * 2”, “2 * (x pow 2 * y)”),

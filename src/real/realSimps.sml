@@ -1058,6 +1058,8 @@ fun mulrelnorm0 R Rthms solver0 stk t =
                 val toN = Arbint.toNat o Arbint.abs
                 val ln = toN li and rn = toN ri
                 val dn = Arbnum.gcd (ln,rn)
+                val _ = dn <> Arbnum.zero orelse
+                        raise mkERR "Both literals are zero"
                 val _ = dn <> Arbnum.one orelse
                         (Arbint.<(li,Arbint.zero) andalso
                          (Arbint.<(ri,Arbint.zero) orelse same_const equality R)) orelse
