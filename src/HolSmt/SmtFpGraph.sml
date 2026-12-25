@@ -461,8 +461,10 @@ struct
   (* [mode] as the unpacked form of its own packing, and the unpacked form of a
      variable word, over which a schema is built.  The packing is computed for
      a literal mode only, which the word graph would otherwise take for an
-     unknown.  That of any other mode stays one term: pushed into the branches
-     of a conditional mode it makes replay of some addition steps fail. *)
+     unknown.  That of any other mode stays one term, also of a conditional
+     one: a Z3 proof states the bits of a mode as that term (see
+     [Z3_ProofParser]), which the word graph takes for an unknown, and nothing
+     would relate it to packings pushed into the branches. *)
   fun unpacked_mode mode =
     let
       val inverse = Thm.SYM smtfloatTheory.smtfp_unpack_pack_rounding
