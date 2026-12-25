@@ -693,11 +693,11 @@ struct
         truth (value goal)
       end
 
-    val most_points = 40
+    val number_of_points = 40
 
-    (* Assignments of 0, 1, -1 and 2 and of distinct values to [variables]:
-       all of them if there are at most [most_points], otherwise the constant
-       ones and those that vary one variable. *)
+    (* A point of distinct values, then assignments of 0, 1, -1 and 2 to
+       [variables]: all of them if they are few, otherwise the constant ones,
+       those that vary one variable, and a fixed pseudo-random selection. *)
     fun points variables =
       let
         val values = [0, 1, ~1, 2]
@@ -709,16 +709,35 @@ struct
                 List.concat (List.map (fn v =>
                   List.map (fn point => v :: point) rest) values)
               end
-        val grid =
-          if count <= 2 then all count
+        fun constant v = List.tabulate (count, fn _ => v)
+        fun single i v =
+          List.tabulate (count, fn j => if i = j then v else 0)
+        (* a linear congruential sequence; its low bits are poor *)
+        fun mixed 0 _ = []
+          | mixed n seed =
+              let
+                fun next (_, (state, point)) =
+                  let val state = (state * 75 + 74) mod 65537 in
+                    (state, List.nth (values, state div 64 mod 4) :: point)
+                  end
+                val (seed, point) =
+                  List.foldl next (seed, []) variables
+              in
+                point :: mixed (n - 1) seed
+              end
+        val chosen =
+          if count <= 2 then distinct :: all count
           else
-            List.map (fn v => List.tabulate (count, fn _ => v)) values @
-            List.concat (List.tabulate (count, fn i =>
-              List.map (fn v =>
-                List.tabulate (count, fn j => if i = j then v else 0))
-                (List.tl values)))
-        val chosen = distinct :: List.take
-          (grid, Int.min (List.length grid, most_points - 1))
+            let
+              val regular =
+                distinct :: List.map constant values @
+                List.concat (List.tabulate (count, fn i =>
+                  List.map (single i) (List.tl values)))
+              val room = number_of_points - List.length regular
+            in
+              if room <= 0 then List.take (regular, number_of_points)
+              else regular @ mixed room 1
+            end
         fun assign (variable, n) =
           (variable,
            if Term.type_of variable = Type.bool then Truth (n mod 2 <> 0)
@@ -821,15 +840,15 @@ struct
     profile "arith(2)(rdiv-cancel)"
       (Library.exact_inst SMT_RDIV_CANCEL_CLAUSE) t
     handle Feedback.HOL_ERR _ =>
-    if is_beyond_linear t then
-      (check_at_points t;
+    (* The remaining rungs search. *)
+    (check_at_points t;
+     if is_beyond_linear t then
        nonlinear_method t
        handle Feedback.HOL_ERR _ =>
-         linear_rungs t handle Feedback.HOL_ERR _ => nla_rung t)
-    else
-      linear_rungs t
-      handle failure as Feedback.HOL_ERR _ =>
-        if has_division t then (check_at_points t; nonlinear_method t)
-        else raise failure
+         linear_rungs t handle Feedback.HOL_ERR _ => nla_rung t
+     else
+       linear_rungs t
+       handle failure as Feedback.HOL_ERR _ =>
+         if has_division t then nonlinear_method t else raise failure)
 
 end
