@@ -141,12 +141,19 @@ sig
      theorem arguments once, suspending the ambient rewrites that are
      their converses, simplifies with the raw simpset and retries the
      goals it leaves with the LHS-viewed one.  The safe form offers only
-     the safe solvers.  The cascade form is the safe one for a search that
-     introduces negations and implications itself: it neither moves an
-     assumption into the conclusion nor assumes an antecedent. *)
+     the safe solvers. *)
   val asm_full_simp : simpLib.simpset -> thm list -> tactic
   val safe_asm_full_simp : simpLib.simpset -> thm list -> tactic
-  val cascade_asm_full_simp : simpLib.simpset -> thm list -> tactic
+
+  (* The safe form for the goals of one search, prepared once.  Each goal is
+     sure of a small work allowance, and with [reserve] they share the
+     budget that each application of the other forms has; [spent] is called
+     where a goal fails by using up its work.  The [cascade] form is for a
+     search that introduces negations and implications itself: it neither
+     moves an assumption into the conclusion nor assumes an antecedent. *)
+  val search_simp :
+    {cascade : bool, reserve : bool, spent : unit -> unit} ->
+    simpLib.simpset -> thm list -> tactic
 
   val add_simp_wrapper :
     simpLib.simpset -> thm list -> clasetLib.claset -> clasetLib.claset

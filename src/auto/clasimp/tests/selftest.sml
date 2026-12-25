@@ -5800,7 +5800,13 @@ val _ =
            end
        in
          kept clasimpLib.asm_full_simp andalso
-         kept clasimpLib.safe_asm_full_simp
+         kept clasimpLib.safe_asm_full_simp andalso
+         List.all
+           (fn reserve =>
+              kept (clasimpLib.search_simp
+                      {cascade = false, reserve = reserve,
+                       spent = fn () => ()}))
+           [true, false]
        end)
 
 (* Only the wrapper's step fails; the search takes its others. *)

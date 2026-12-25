@@ -133,8 +133,7 @@ val _ =
                  conclusion = ``p:bool``,
                  assumptions = [boolSyntax.mk_eq (x, y)],
                  qvars = HOLset.fromList Term.compare [x, y],
-                 negations = true, simpset = simpLib.empty_ss,
-                 simp_controls = []}); false)
+                 negations = true, simp = aesopRule.simp_rule []}); false)
              handle searchBudget.LimitReached
                (searchBudget.Candidate, usage) => #candidates usage = limit
            end
@@ -174,8 +173,7 @@ val _ =
                   claset = claset, mode = clasetUnify.Unify,
                   conclusion = boolSyntax.T, assumptions = assumptions,
                   qvars = HOLset.fromList Term.compare [x, y],
-                  negations = true, simpset = simpLib.empty_ss,
-                  simp_controls = []}
+                  negations = true, simp = aesopRule.simp_rule []}
            in
              (names norm, names (aesopRule.safe_rules safe), names unsafe)
            end
@@ -1117,10 +1115,9 @@ val _ =
 
 val custom_norm_simp =
   aesopRule.simp_rule_with
-    {name = "simp",
-     simpset =
+    {simpset =
        simpLib.++ (simpLib.empty_ss, simpLib.rewrites [norm_3_to_2]),
-     controls = [], negations = true}
+     controls = [], negations = true, reserve = true, spent = fn () => ()}
 val negative_norm =
   norm_transition "negative" ~1 norm_4_to_3
 val norm_simp_tree0 =
@@ -4919,8 +4916,7 @@ val _ =
               claset = elim_dest_cs, mode = clasetUnify.Match,
               conclusion = elim_q, assumptions = [elim_p],
               qvars = HOLset.empty Term.compare,
-              negations = true, simpset = simpLib.empty_ss,
-              simp_controls = []}
+              negations = true, simp = aesopRule.simp_rule []}
          val selected =
            List.filter
              (fn ({name, ...} : aesopRule.rule) =>
@@ -5445,6 +5441,94 @@ val _ =
      fn () =>
        closes_goal (aesopLib.AESOP_TAC [clasetLib.Intro neg_asm_intro])
          ([``~neg_asm_R``], ``neg_asm_P 3 ==> F``))
+
+(* An assumption whose simplification takes very long comes back in each
+   goal of a search.  It is not to take that long in each of them, and yet
+   a proof that depends on it is to be found. *)
+val _ = new_constant ("long_simp_P", ``:num -> bool``)
+val _ = new_constant ("long_simp_Q", ``:num -> bool``)
+val long_simp_f_def =
+  new_definition ("long_simp_f_def", ``long_simp_f (x:num) = x``)
+val long_simp_rule =
+  Tactical.prove
+    (``!x. long_simp_P x ==> (long_simp_f x = x)``,
+     Rewrite.REWRITE_TAC [long_simp_f_def])
+fun long_simp_assumption size =
+  mk_comb
+    (``long_simp_P``,
+     funpow size (curry mk_comb ``long_simp_f``) ``a:num``)
+val long_simp_ss =
+  simpLib.++ (boolSimps.bool_ss, simpLib.rewrites [long_simp_rule])
+val _ =
+  check
+    ("AESOP does not spend a whole budget on each goal of a search",
+     fn () =>
+       let
+         fun chained index =
+           mk_var ("chained" ^ Int.toString index, bool)
+         fun cost length =
+           let
+             val rules =
+               List.tabulate (length, fn index =>
+                 boolSyntax.mk_imp (chained (index + 1), chained index))
+             val claset =
+               List.foldl
+                 (fn ((name, rule), current) =>
+                    clasetLib.add_rule
+                      {kind = clasetRules.Intro, safe = false, prio = NONE}
+                      (name, ASSUME rule) current)
+                 clasetLib.empty_cs
+                 (Lib.mapi (fn index => fn rule =>
+                              ("rule" ^ Int.toString index, rule)) rules)
+             fun run () =
+               closes_goal
+                 (aesopLib.CS_AESOP_TAC aesopLib.default_config claset
+                    long_simp_ss)
+                 (long_simp_assumption 18 :: rules, chained 0)
+             val _ = run ()
+             val meter = Count.mk_meter ()
+             val _ = run () handle e => (Count.counting_thms false; raise e)
+             val {prims, ...} = Count.read meter
+             val _ = Count.counting_thms false
+           in
+             prims
+           end
+       in
+         cost 14 < 5 * cost 1
+       end)
+val _ =
+  check
+    ("AESOP proves a goal that depends on a long simplification",
+     fn () =>
+       closes_goal
+         (aesopLib.CS_AESOP_TAC aesopLib.default_config clasetLib.empty_cs
+            (simpLib.++
+               (long_simp_ss,
+                simpLib.rewrites [ASSUME ``long_simp_Q (a:num) = T``])))
+         ([``long_simp_Q (a:num) = T``],
+          boolSyntax.mk_disj
+            (``long_simp_Q (a:num) : bool``, long_simp_assumption 15)))
+
+(* The goals of a search share what its simplifications found out, but one
+   goal's result is not another's under other assumptions. *)
+val _ = new_constant ("simp_case_P", ``:num -> bool``)
+val simp_case_Q_def =
+  new_definition ("simp_case_Q_def", ``simp_case_Q (x:num) = T``)
+val simp_case_rules =
+  map (fn case_term =>
+         Tactical.prove
+           (boolSyntax.mk_imp (case_term, ``simp_case_Q a``),
+            Rewrite.REWRITE_TAC [simp_case_Q_def]))
+    [``simp_case_P 0``, ``simp_case_P 1``]
+val _ =
+  check
+    ("AESOP simplifies a conclusion anew under other assumptions",
+     fn () =>
+       closes_goal
+         (aesopLib.CS_AESOP_TAC aesopLib.default_config
+            (clasetLib.the_claset ())
+            (simpLib.++ (boolSimps.bool_ss, simpLib.rewrites simp_case_rules)))
+         ([``simp_case_P 0 \/ simp_case_P 1``], ``simp_case_Q a``))
 
 (* The rules for a negated assumption are kept for a second search: in
    one search with the others they would use up its rule applications. *)

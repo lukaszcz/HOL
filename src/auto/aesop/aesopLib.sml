@@ -29,14 +29,14 @@ fun qvars_of store ({asl, w, ...} : clasetGoal.cgoal) =
     else Term.empty_tmset
   end
 
-fun rule_source ctxt budget claset simpset simp_controls negations
+fun rule_source ctxt budget claset negations simp
       ({mode, cgoal = cgoal as {asl, w, ...}, store} :
        {mode : clasetUnify.mode, cgoal : clasetGoal.cgoal,
         store : clasetMeta.store}) =
   aesopRule.claset_rules_with budget
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = w,
      assumptions = asl, qvars = qvars_of store cgoal, negations = negations,
-     simpset = simpset, simp_controls = simp_controls}
+     simp = simp}
 
 fun initial_tree ctxt goal =
   aesopTree.create
@@ -46,24 +46,31 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
   let
     val _ = check_config "CS_AESOP_SESSION" config
     val ctxt = Context.snapshot ()
+    val simp = aesopRule.simp_rule_with
+      {simpset = simpset, controls = [], negations = false, reserve = true,
+       spent = fn () => ()}
   in
     aesopSearch.new_budget_session_in ctxt budget config
-      (fn owned => rule_source ctxt (SOME owned) claset simpset [] false)
+      (fn owned => rule_source ctxt (SOME owned) claset false simp)
       (initial_tree ctxt goal)
   end
 
 (* Closes the goal by one search, with the rules for negated assumptions
    or without.  Where they might have helped the one without, it sets
    [missed]: it withheld one, or its simplifier may have taken turns with
-   the negation introduction until the depth limit. *)
+   the negation introduction until the depth limit.  So it does where a
+   simplification used up its allowance, for which only the other search has
+   a reserve. *)
 fun close_raw function_name config {negations, missed} claset simpset
       simp_controls goal ctxt =
   let
     val _ = check_config function_name config
+    val simp = aesopRule.simp_rule_with
+      {simpset = simpset, controls = simp_controls, negations = negations,
+       reserve = negations, spent = fn () => missed := true}
     fun source input =
       let
-        val rules =
-          rule_source ctxt NONE claset simpset simp_controls negations input
+        val rules = rule_source ctxt NONE claset negations simp input
       in
         if #withheld rules then missed := true else ();
         rules
@@ -146,7 +153,10 @@ fun safe_replay tree =
 fun safe_raw function_name config claset simpset simp_controls goal ctxt =
   let
     val _ = check_config function_name config
-    val source = rule_source ctxt NONE claset simpset simp_controls true
+    val source = rule_source ctxt NONE claset true
+      (aesopRule.simp_rule_with
+         {simpset = simpset, controls = simp_controls, negations = true,
+          reserve = true, spent = fn () => ()})
     val tree = initial_tree ctxt goal
   in
     case

@@ -102,9 +102,12 @@ sig
   val split_rule_pair :
     {name : string, theorem : thm} ->
     {conclusion : rule, assumption : rule}
+  (* The simplification for the goals of one search.  [negations] is as for
+     [claset_rules_with]; for [reserve] and [spent] see
+     [clasimpLib.search_simp]. *)
   val simp_rule_with :
-    {name : string, simpset : simpLib.simpset,
-     controls : thm list, negations : bool} -> rule
+    {simpset : simpLib.simpset, controls : thm list,
+     negations : bool, reserve : bool, spent : unit -> unit} -> rule
   val simp_rule : thm list -> rule
 
   (* The penalty-zero built-ins have this fixed order: implication
@@ -133,13 +136,11 @@ sig
      qvars : term HOLset.set,
      simp_args : thm list} -> ruleset
 
-  (* Explicit-context callers have already assembled their invocation
-     simpset.  This form preserves that simpset and forwards only the
-     generic simplifier controls to the built-in normalisation rule.
-     Candidate retrieval charges [budget] when one is given.  [negations]
-     asks for the introduction rules that apply to negated assumptions,
-     after the others, and for a simplifier that leaves the assumptions of
-     a goal [F] where they are. *)
+  (* This form takes the simplification of the search it retrieves for,
+     [simp].  Candidate retrieval charges [budget] when one is given.
+     [negations] asks for the introduction rules that apply to negated
+     assumptions, after the others; it goes with a simplifier that leaves
+     the assumptions of a goal [F] where they are. *)
   val claset_rules_with :
     searchBudget.budget option ->
     {ctxt : Context.t,
@@ -149,6 +150,5 @@ sig
      assumptions : term list,
      qvars : term HOLset.set,
      negations : bool,
-     simpset : simpLib.simpset,
-     simp_controls : thm list} -> ruleset
+     simp : rule} -> ruleset
 end

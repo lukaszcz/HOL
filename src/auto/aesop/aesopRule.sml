@@ -340,7 +340,8 @@ fun is_no_asms theorem =
       SOME markerLib.DNoAsms => true
     | _ => false
 
-fun simp_rule_with {name, simpset, controls, negations} : rule =
+fun simp_rule_with
+      {simpset, controls, negations, reserve, spent} : rule =
   let
     (* The assumptions are rewritten too, unless a NoAsms control selects
        the safe conclusion-only GEN_SIMP_TAC.  The plain safe form turns
@@ -350,12 +351,12 @@ fun simp_rule_with {name, simpset, controls, negations} : rule =
     val tactic =
       if List.exists is_no_asms controls then
         simpLib.GEN_SIMP_TAC {safe = true} simpset controls
-      else if negations then
-        clasimpLib.cascade_asm_full_simp simpset controls
       else
-        clasimpLib.safe_asm_full_simp simpset controls
+        clasimpLib.search_simp
+          {cascade = negations, reserve = reserve, spent = spent}
+          simpset controls
   in
-    {name = name, phase = RNorm 0,
+    {name = "simp", phase = RNorm 0,
      apply = RenderedTactic (NTactical.LIFT tactic),
      once = false}
   end
@@ -369,8 +370,8 @@ fun simp_rule arguments =
         (aesopData.aesop_ss (), simpLib.rewrites simp_rules)
   in
     simp_rule_with
-      {name = "simp", simpset = invocation_ss,
-       controls = simp_controls, negations = true}
+      {simpset = invocation_ss, controls = simp_controls,
+       negations = true, reserve = true, spent = fn () => ()}
   end
 
 fun norm_builtins_with simp : rule list =
@@ -585,14 +586,10 @@ fun claset_rules
 
 fun claset_rules_with budget
       {ctxt, claset, mode, conclusion, assumptions, qvars, negations,
-       simpset, simp_controls} =
+       simp} =
   claset_rules_core
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = conclusion,
      assumptions = assumptions, qvars = qvars, negations = negations,
-     simp =
-       simp_rule_with
-         {name = "simp", simpset = simpset,
-          controls = simp_controls, negations = negations},
-     budget = budget}
+     simp = simp, budget = budget}
 
 end

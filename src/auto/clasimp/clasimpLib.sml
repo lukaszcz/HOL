@@ -566,6 +566,8 @@ in
              raise refused)
     end
 
+  fun cutting_growth () = current_growth () = Cut
+
   (* [run ()], which allocates the work budget it runs under, and if it
      spends that and met a growing term, [run ()] with such terms cut. *)
   fun cutting_growth_when_spent run =
@@ -922,7 +924,28 @@ end
 
    A simpset with a rewrite limit gets no memory: the simplifier answers
    a condition it ran out of rewrites on as it stands, and that answer
-   would outlast the limit. *)
+   would outlast the limit.  So would an answer the work budget cut short,
+   where the budget is renewed: [keeping_answers_unless spent] keeps none
+   that is found once [spent]. *)
+local
+  val answers_cut_short : (unit -> bool) option ThreadLocal.t =
+    ThreadLocal.new ()
+  fun current () = Option.join (ThreadLocal.get answers_cut_short)
+in
+  fun keeping_answers_unless spent f =
+    let val outer = current ()
+    in
+      ThreadLocal.set (answers_cut_short, SOME spent);
+      Portable.finally
+        (fn () => ThreadLocal.set (answers_cut_short, outer)) f ()
+    end
+
+  fun keeps_answers () =
+    case current () of
+        SOME spent => not (spent ())
+      | NONE => true
+end
+
 fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
     : Traverse.subgoaler =
   let
@@ -974,8 +997,10 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
           fun answer_afresh others =
             let val answer = subgoaler prover term
             in
-              table := Termtab.update (key, (stack, answer) :: others)
-                         (!table);
+              if keeps_answers () then
+                table := Termtab.update (key, (stack, answer) :: others)
+                           (!table)
+              else ();
               answer
             end
         in
@@ -4944,10 +4969,11 @@ val asm_full_simp_config : simpLib.xsimptac_config =
    their nested arithmetic and order proofs all charge it.  FORCE_TAC
    allocates [force_budget] instead, and the _BUDGETED entry points take
    the caller's. *)
+val normalization_limit = 1000000
 fun normalization_budget () =
   searchBudget.create
     {candidates = NONE, applications = NONE,
-     normalization = SOME 1000000}
+     normalization = SOME normalization_limit}
 
 (* The work of one FORCE_TAC call, and that of the search for one goal in
    a reading of AUTO_TAC's that counts only where it closes the goal.  The
@@ -5853,27 +5879,30 @@ val cascade_simp_config : simpLib.xsimptac_config =
 fun cascade_safe_simp_bound viewed state =
   bound_global_simp cascade_simp_config true viewed state []
 
+fun resolved_simp use arguments =
+  markerLib.ABBRS_THEN (markerLib.LLABEL_RES_THEN use) arguments
+
+fun simp_state ctxt budget ss resolved =
+  prepare_bound_simplification (traceUtil.level_of tracer ctxt)
+    (budgeted_decisions ctxt budget) (charge_normalization budget) ss []
+    resolved
+
+fun simp_with_state bound state =
+  deferred_view_tactic state (fn viewed => bound viewed state)
+
 fun standalone_simp name bound ss arguments =
   failing_when_spent name (fn goal =>
     let val budget = normalization_budget ()
     in
-      markerLib.ABBRS_THEN (markerLib.LLABEL_RES_THEN
+      resolved_simp
         (fn resolved => fn current => fn ctxt =>
-          let val state = prepare_bound_simplification
-                (traceUtil.level_of tracer ctxt)
-                (budgeted_decisions ctxt budget)
-                (charge_normalization budget) ss [] resolved
-          in
-            deferred_view_tactic state (fn viewed => bound viewed state)
-              current ctxt
-          end)) arguments goal
+          simp_with_state bound (simp_state ctxt budget ss resolved)
+            current ctxt) arguments goal
     end)
 
 val asm_full_simp = standalone_simp "asm_full_simp" asm_full_simp_bound
 val safe_asm_full_simp =
   standalone_simp "safe_asm_full_simp" safe_asm_full_simp_bound
-val cascade_asm_full_simp =
-  standalone_simp "cascade_asm_full_simp" cascade_safe_simp_bound
 
 fun cascade_safe_simp policy ss arguments =
   with_goal_predicates
@@ -5913,6 +5942,87 @@ fun remembered_simplification simplify =
             Simplified result => result
           | Unchanged e => raise e
       end
+  end
+
+(* The simplification of the goals of one search that has no work budget of
+   its own.  It is prepared once, so that what it finds out about a side
+   condition serves the goals to come.
+
+   A search holds an assumption that sends the simplifier astray at most of
+   its goals, and each of them would spend a whole normalization budget and
+   be left as it was.  So a goal has a small allowance, which is more than
+   nearly every simplification that ends takes; [spent] hears of a goal that
+   uses it up.  With [reserve] the search has a whole budget besides, which
+   its goals use up in turn. *)
+val goal_allowance = 30000
+
+fun search_simp {cascade, reserve, spent} ss arguments =
+  let
+    val bound =
+      if cascade then cascade_safe_simp_bound else safe_asm_full_simp_bound
+    fun same (ctxt, theorems) (ctxt', theorems') =
+      Portable.pointer_eq (ctxt, ctxt') andalso
+      same_theorems theorems theorems'
+    fun prepare () =
+      let
+        val budget =
+          if reserve then normalization_budget ()
+          else searchBudget.create
+                 {candidates = NONE, applications = NONE,
+                  normalization = SOME 0}
+        val limit = ref (if reserve then normalization_limit else 0)
+        fun renew () =
+          let
+            val {normalization = used, ...} = searchBudget.usage budget
+            val least = used + goal_allowance
+          in
+            if least <= !limit then ()
+            else
+              (searchBudget.extend budget searchBudget.Normalization
+                 (least - !limit);
+               limit := least)
+          end
+      in
+        {budget = budget, renew = renew,
+         state = memoUtil.bounded_memo 4 same
+                   (fn (ctxt, resolved) => simp_state ctxt budget ss resolved)}
+      end
+    val growing = prepare ()
+    (* The attempt that cuts growing terms has a budget of its own, as it has
+       in the other simplifications. *)
+    val cut = prepare ()
+    fun attempt goal ctxt =
+      let
+        val {budget, renew, state} =
+          if cutting_growth () then cut else growing
+        val _ = renew ()
+        val refused = searchBudget.refused_since budget
+        fun simplify resolved current ctxt =
+          simp_with_state bound (state (ctxt, resolved)) current ctxt
+        val (result, failure) =
+          keeping_answers_unless (isSome o refused)
+            (fn () =>
+               (SOME (resolved_simp simplify arguments goal ctxt), NONE)
+               handle error as HOL_ERR _ => (NONE, SOME error))
+      in
+        (* A simplification can end, having taken for unprovable a condition
+           that the budget cut off. *)
+        case (result, refused (), failure) of
+            (SOME (answer as ([], _)), _, _) => answer
+          | (_, SOME limit, _) => raise limit
+          | (_, _, SOME error) => raise error
+          | (SOME answer, _, _) => answer
+          | _ => raise ERR "search_simp" "missing result"
+      end
+    val simplify =
+      remembered_simplification (fn goal => fn ctxt =>
+        cutting_growth_when_spent (fn () => attempt goal ctxt))
+  in
+    fn goal => fn ctxt =>
+      simplify goal ctxt
+      handle searchBudget.LimitReached _ =>
+        (spent ();
+         raise ERR "search_simp" "work budget spent without a proof")
   end
 
 (* [commuted] is the alternative a goal's commuting instances give: see
