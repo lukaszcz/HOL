@@ -680,6 +680,8 @@ local
        side.  Its stored orientation is retained; when both sides are proof
        variables, the stored left side is the established definition name. *)
     definition_hyps : Term.term HOLset.set,
+    (* The equations of [definition_hyps], by their left sides. *)
+    definitions_by_lhs : (Term.term, Term.term HOLset.set) Redblackmap.dict,
     (* Ordered actual state_define occurrences, including duplicates. *)
     definition_occurrences_rev : Term.term list option,
     (* Proof variables still eligible for a definition.  [state_define]
@@ -696,8 +698,15 @@ local
        hypotheses: fp(3)(bit-decomposition) must prove a definition before
        adding it through [state_define]. *)
     bit_decompositions : bit_decomposition list,
-    (* Fresh word1 names defined from bv1-blast concat hints. *)
-    concat_bits : Term.term HOLset.set,
+    (* Fresh names that [Z3_FreshDefinitions] has defined. *)
+    fresh_bits : Term.term HOLset.set,
+    (* The packed words of the floating-point encoding and the definition of
+       each of their Boolean bits, by name. *)
+    fp_allocation :
+      {packed : Term.term list,
+       bit_definitions : (Term.term, Term.term) Redblackmap.dict} Susp.susp,
+    (* The list-of-bits schemas that replaying this proof has needed. *)
+    listed_bit_schemas : SmtListedBits.schemas,
     (* Exact per-translation operator provenance.  Only definitions selected
        by SmtLib's EncodedSymbol records may be unfolded during replay. *)
     translation_definitions : SmtLib.emitted_definition list,
@@ -724,13 +733,16 @@ local
       asserted_hyps = HOLset.add (#asserted_hyps s, t),
       fp_context = #fp_context s,
       definition_hyps = #definition_hyps s,
+      definitions_by_lhs = #definitions_by_lhs s,
       definition_occurrences_rev = #definition_occurrences_rev s,
       flexible_vars = #flexible_vars s,
       thm_cache = #thm_cache s,
       large_thm_cache = #large_thm_cache s,
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
-      concat_bits = #concat_bits s,
+      fresh_bits = #fresh_bits s,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -755,7 +767,23 @@ local
   fun oriented_definition_name var_set definition =
     Option.map Lib.fst (oriented_definition_parts var_set definition)
 
-  fun state_define_with_concat_bits (s : state) terms concat_bits : state =
+  fun index_definition (definition, index) =
+    case Lib.total boolSyntax.dest_eq definition of
+      NONE => index
+    | SOME (lhs, _) =>
+        Redblackmap.insert (index, lhs, HOLset.add
+          (Option.getOpt (Redblackmap.peek (index, lhs), Term.empty_tmset),
+           definition))
+
+  (* The proof-local definitions of the variables in [variables]. *)
+  fun definitions_of (state : state) variables =
+    List.concat (List.map (fn variable =>
+      case Redblackmap.peek (#definitions_by_lhs state, variable) of
+        NONE => []
+      | SOME definitions => HOLset.listItems definitions)
+      (HOLset.listItems variables))
+
+  fun state_define_with_fresh_bits (s : state) terms fresh_bits : state =
     let
       val newly_rigid = List.mapPartial
         (oriented_definition_name (#var_set s)) terms
@@ -767,6 +795,8 @@ local
       assertion_projections = #assertion_projections s,
       asserted_hyps = #asserted_hyps s,
       definition_hyps = HOLset.addList (#definition_hyps s, terms),
+      definitions_by_lhs =
+        List.foldl index_definition (#definitions_by_lhs s) terms,
       fp_context = #fp_context s,
       definition_occurrences_rev =
         case #definition_occurrences_rev s of NONE => NONE
@@ -777,7 +807,9 @@ local
       large_thm_cache = #large_thm_cache s,
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
-      concat_bits = concat_bits,
+      fresh_bits = fresh_bits,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -788,7 +820,7 @@ local
     } end
 
   fun state_define (s : state) terms =
-    state_define_with_concat_bits s terms (#concat_bits s)
+    state_define_with_fresh_bits s terms (#fresh_bits s)
 
   (* Net indexing walks the unfolded term.  A large shared conclusion is
      cheap as a DAG but can be prohibitively expensive to index.  Keep such
@@ -802,6 +834,7 @@ local
       assertion_projections = #assertion_projections s,
       asserted_hyps = #asserted_hyps s,
       definition_hyps = #definition_hyps s,
+      definitions_by_lhs = #definitions_by_lhs s,
       definition_occurrences_rev = #definition_occurrences_rev s,
       flexible_vars = #flexible_vars s,
       datatype_services = #datatype_services s,
@@ -813,7 +846,9 @@ local
         else #large_thm_cache s,
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
-      concat_bits = #concat_bits s,
+      fresh_bits = #fresh_bits s,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -1067,40 +1102,39 @@ local
        | Overflow => []
        | Feedback.HOL_ERR _ => []
 
-  fun fp_packed_vars (state : state) =
-    case List.map
-        (fn ({bv_var, ...} : bit_decomposition) => bv_var)
-        (#bit_decompositions state) of
-      [] =>
-        fp_inferred_packed_vars_with_provenance
-          (#z3_version state) (#var_set state)
-          (HOLset.listItems (#allowed_asserted_hyps state))
-    | recorded => recorded
-
-  fun fp_per_bit_definitions (state : state) =
-    fp_per_bit_definitions_in (#z3_version state)
-      (fp_packed_vars state) (#var_set state)
+  fun allocate_fp_bits version decompositions registered assertions =
+    Susp.delay (fn () =>
+      let
+        val packed =
+          case List.map
+              (fn ({bv_var, ...} : bit_decomposition) => bv_var)
+              decompositions of
+            [] =>
+              fp_inferred_packed_vars_with_provenance version registered
+                (HOLset.listItems assertions)
+          | recorded => recorded
+        val bit_definitions = List.foldl (fn (definition, index) =>
+            Redblackmap.insert
+              (index, boolSyntax.lhs definition, definition))
+          (Redblackmap.mkDict Term.compare)
+          (fp_per_bit_definitions_in version packed registered)
+      in {packed = packed, bit_definitions = bit_definitions} end)
 
   (* A word can disappear syntactically after fpa2bv lowering while its
      validated per-bit skolems remain.  Only bits from a complete coherent
      allocation are provenance; a lone or merely name-shaped variable is
      not. *)
-  fun has_allocated_fp_bv_atom_in version packed registered target =
+  fun has_allocated_fp_bv_atom (state : state) target =
     let
-      val definitions = fp_per_bit_definitions_in
-        version packed registered
-      val allocated = HOLset.addList (Term.empty_tmset,
-        List.map (Lib.fst o boolSyntax.dest_eq) definitions)
+      val {bit_definitions, ...} = Susp.force (#fp_allocation state)
     in
-      not (List.null definitions) andalso
+      Redblackmap.numItems bit_definitions > 0 andalso
       #found (Library.term_contains_measure
         (fn subterm => Term.is_var subterm andalso
-          HOLset.member (allocated, subterm)) target)
+          Option.isSome (Redblackmap.peek (bit_definitions, subterm)))
+        target)
     end
 
-  fun has_allocated_fp_bv_atom (state : state) target =
-    has_allocated_fp_bv_atom_in (#z3_version state)
-      (fp_packed_vars state) (#var_set state) target
 
   fun is_function_type ty =
     Lib.can Type.dom_rng ty
@@ -5403,6 +5437,21 @@ local
              raise error)
         in SmtResource.scoped_rung refused run SmtResource.Budgeted end
 
+  (* Whether [target] has at most [limit] nodes, a word literal being one:
+     its digits add nothing to the circuit that the target denotes. *)
+  fun circuit_nodes_within limit target =
+    let
+      fun walk _ [] = true
+        | walk 0 _ = false
+        | walk left (term :: rest) =
+            walk (left - 1)
+              (if wordsSyntax.is_word_literal term then rest
+               else if Term.is_comb term then
+                 Term.rator term :: Term.rand term :: rest
+               else if Term.is_abs term then Term.body term :: rest
+               else rest)
+    in walk limit [target] end
+
   fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
       pre_bblast definitions target =
@@ -5414,29 +5463,59 @@ local
         if !decomposition_attempted then
           raise ERR "bv_rewrite_prove" "congruence already declined"
         else (decomposition_attempted := true; pre_bblast target)
-      fun shared_circuit legacy target =
-        if SmtResource.term_nodes_up_to 257 target <= 256 then legacy target
-        else
-          let
-            fun circuit target = bv_next_rung
-              (rewrite_profile "rewrite(18)(word-graph)"
-                (SmtResource.with_resource_step_time
-                  "BitVector" "word-circuit-replay"
-                  (SmtWordProve.word_decider_attempt "z3_rewrite(word-graph)"
-                    word_prover))) legacy target
-          in
-            (* SAT observes quantified formulas as opaque atoms.  First
-               isolate checked body equalities by binder congruence rather
-               than expand their word circuits beneath the binder.  A decline,
-               or a breach of the congruence's size limit or budget, still
-               reaches the complete circuit path. *)
-            if SmtResource.contains Term.is_abs target then
-              bv_next_rung
-                (SmtWordProve.bv_resource_prove_after_admission
-                  "rewrite(18)(binder-congruence)" decompose_once)
-                circuit target
-            else circuit target
-          end
+      (* BBLAST has proved an instance of the target false: no prover of the
+         bare target can succeed. *)
+      exception Refuted
+      fun bblast target =
+        Library.replay_bblast_prove target
+          handle e as HolSatLib.SAT_cex evaluation =>
+            if Term.aconv boolSyntax.F
+                 (boolSyntax.rhs (Thm.concl evaluation)) then raise Refuted
+            else raise e
+      (* The word-graph prover follows the other provers on a small goal and
+         precedes them on a large one.  [arithmetic], if any, is tried first
+         where the goal is large only by the digits of its literals: it
+         normalizes a few operators over wide words at once, where the
+         circuits are wide. *)
+      fun shared_circuit arithmetic rest target =
+        let
+          fun word_graph target =
+            rewrite_profile "rewrite(18)(word-graph)"
+              (SmtResource.with_resource_step_time
+                "BitVector" "word-circuit-replay"
+                (SmtWordProve.word_decider_attempt "z3_rewrite(word-graph)"
+                  word_prover)) target
+          val legacy =
+            case arithmetic of
+              NONE => rest
+            | SOME first => bv_next_rung first rest
+          fun circuit target = bv_next_rung word_graph legacy target
+          (* [circuit], but for a goal of few operators over wide literals *)
+          fun large target =
+            case arithmetic of
+              SOME first =>
+                if circuit_nodes_within 256 target then
+                  bv_next_rung first (bv_next_rung word_graph rest) target
+                else circuit target
+            | NONE => circuit target
+        in
+          (if SmtResource.term_nodes_up_to 257 target <= 256 then
+             bv_next_rung legacy word_graph target
+           (* SAT observes quantified formulas as opaque atoms.  First
+              isolate checked body equalities by binder congruence rather
+              than expand their word circuits beneath the binder.  A decline,
+              or a breach of the congruence's size limit or budget, still
+              reaches the complete circuit path. *)
+           else if SmtResource.contains Term.is_abs target then
+             bv_next_rung
+               (SmtWordProve.bv_resource_prove_after_admission
+                 "rewrite(18)(binder-congruence)" decompose_once)
+               circuit target
+           else large target)
+          handle Refuted =>
+            raise ERR "z3_rewrite(BBLAST)"
+              "word decision procedure found a counterexample"
+        end
       fun rewrite17_production definitions target =
         rewrite_profile "rewrite(17)(translator-definitions+word)"
           (rewrite17 unfold_translation_definitions word_decide_raw
@@ -5472,7 +5551,7 @@ local
                   (SmtWordProve.word_decider_attempt "z3_rewrite(BBLAST)"
                     (HOLFlags.with_bflags
                        [(blastLib.print_counterexamples, false)]
-                      Library.replay_bblast_prove)))
+                      bblast)))
             in
               if boolean_residue then
                 bv_next_rung propositional word_route target
@@ -5481,16 +5560,16 @@ local
     in
       case route of
         DirectBV occurring =>
-          shared_circuit (bv_next_rung (word_arithmetic rewrite_profile)
+          shared_circuit (SOME (word_arithmetic rewrite_profile))
             (if List.null occurring then
                rewrite18 "rewrite(18)" false
              else
                bv_next_rung (rewrite17_production occurring)
-                 (rewrite18 "rewrite(18)" false))) target
+                 (rewrite18 "rewrite(18)" false)) target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses inapplicable WORD_ARITH and
              definition scans, but uses the same gated complete BBLAST. *)
-          shared_circuit
+          shared_circuit NONE
             (rewrite18 "rewrite(18)(lowered-bv)" true) target
       | DefinedBV occurring => rewrite17_production occurring target
       | OutsideBV =>
@@ -5533,30 +5612,38 @@ local
     end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
-  fun concat_word_prove context target =
+  (* The word-graph prover does not look into [v2w], which is what a stated
+     link of fresh Booleans is once they have their definitions. *)
+  fun fresh_word_prove (state : state) target =
     let
-      val normalized = if SmtResource.contains
-          wordsSyntax.is_word_concat target then
-        SmtReplayCanon.dag_rewrite_conv concat_compact_conv target
+      fun compact term =
+        if bitstringSyntax.is_v2w term then
+          SmtListedBits.conv (#listed_bit_schemas state) term
+        else concat_compact_conv term
+      val normalized = if SmtResource.contains (fn subterm =>
+          wordsSyntax.is_word_concat subterm orelse
+          bitstringSyntax.is_v2w subterm) target then
+        SmtReplayCanon.dag_rewrite_conv compact target
       else Thm.REFL target
-      val theorem = SmtWordGraph.prove_in context
+      val theorem = SmtWordGraph.prove_in (#word_context state)
         (boolSyntax.rhs (Thm.concl normalized))
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
 
-  fun concat_definition_prove context definitions equation =
+  (* Proves [equation] from the definitions of the fresh bits in it. *)
+  fun bit_definition_prove state definitions equation =
     SmtFpProve.definition_bitblast_prove_with
-      (concat_word_prove context) definitions equation
+      (fresh_word_prove state) definitions equation
     handle HolSatLib.SAT_cex _ =>
-        raise ERR "concat_definition_prove" "concat identity is false"
+        raise ERR "bit_definition_prove" "bit identity is false"
       | HolSatLib.SAT_satisfiable _ =>
-        raise ERR "concat_definition_prove" "concat identity is false"
+        raise ERR "bit_definition_prove" "bit identity is false"
 
   fun bv_rewrite_prove word_arithmetic rewrite_profile pre_bblast
       (state : state) =
     bv_rewrite_prove_with_word_prover
-      (if HOLset.isEmpty (#concat_bits state) then
+      (if HOLset.isEmpty (#fresh_bits state) then
          SmtWordGraph.prove_in (#word_context state)
-       else concat_word_prove (#word_context state)) word_arithmetic
+       else fresh_word_prove state) word_arithmetic
       rewrite_profile SmtWordProve.has_word_atom
       (has_allocated_fp_bv_atom state) pre_bblast
       (#translation_definitions state)
@@ -7082,26 +7169,31 @@ local
        which final replay eliminates as usual. *)
     let
       val free_vars = replay_free_variables t
-      val has_concat_bit = not (HOLset.isEmpty
-        (HOLset.intersection (free_vars, #concat_bits state)))
-      val packed_vars = fp_packed_vars state @
-        HOLset.listItems (#concat_bits state)
-      val _ = List.exists
-          (fn var => HOLset.member (free_vars, var)) packed_vars orelse
-        raise ERR "z3_rewrite" "no packed word or concat bit in rewrite"
-      val definitions = fp_per_bit_definitions state @
-        HOLset.listItems (#definition_hyps state)
+      val variables = HOLset.listItems free_vars
+      val has_fresh_bit = List.exists
+        (fn var => HOLset.member (#fresh_bits state, var)) variables
+      val {packed, bit_definitions} = Susp.force (#fp_allocation state)
+      val _ = has_fresh_bit orelse
+        List.exists (fn var => HOLset.member (free_vars, var)) packed orelse
+        raise ERR "z3_rewrite" "no packed word or fresh bit in rewrite"
+      (* The last definition of a name is used, so a proof-local one takes
+         precedence over the floating-point one. *)
+      val definitions =
+        List.mapPartial
+          (fn var => Redblackmap.peek (bit_definitions, var)) variables @
+        definitions_of state free_vars
       (* E1(a): checked definitions reduce this fragment to BV blasting. *)
       val thm =
         (SmtResource.or_else
            (fn () =>
              rewrite_profile "floating-point/bit-vectors"
                "rewrite(15)(fp-packed-bits)"
-               (SmtFpProve.definition_bitblast_prove_with
-                 (if has_concat_bit then
-                    concat_word_prove (#word_context state)
-                  else SmtWordGraph.prove_in (#word_context state))
-                 definitions) t)
+               (if has_fresh_bit then
+                  bit_definition_prove state definitions
+                else
+                  SmtFpProve.definition_bitblast_prove_with
+                    (SmtWordGraph.prove_in (#word_context state))
+                    definitions) t)
            (fn () =>
              rewrite_profile "bit-vectors"
                "rewrite(15a)(conditional-BBLAST)"
@@ -7168,20 +7260,14 @@ local
        congruence rungs below. *)
     (state, rewrite_profile "propositional" "rewrite(21-)(propositional)"
       (fn target =>
-        let
-          val maximum = SmtResource.max_skeleton_replay_dag_nodes
-          val _ = SmtResource.dag_nodes_up_to maximum target <= maximum
-            orelse raise ERR "z3_rewrite" "propositional target too large"
-        in
-          SmtResource.with_resource_step_time "Skeleton"
-            "z3-rewrite-propositional"
-            (SmtSkeletonProve.propositional_prove_in
-              (#frontier_context state)) target
-          handle HolSatLib.SAT_cex _ =>
-                   raise ERR "z3_rewrite" "propositional abstraction fails"
-               | HolSatLib.SAT_satisfiable _ =>
-                   raise ERR "z3_rewrite" "propositional abstraction fails"
-        end) t)
+        SmtResource.with_resource_step_time "Skeleton"
+          "z3-rewrite-propositional"
+          (SmtSkeletonProve.propositional_prove_in
+            (#frontier_context state)) target
+        handle HolSatLib.SAT_cex _ =>
+                 raise ERR "z3_rewrite" "propositional abstraction fails"
+             | HolSatLib.SAT_satisfiable _ =>
+                 raise ERR "z3_rewrite" "propositional abstraction fails") t)
     handle Feedback.HOL_ERR _ =>
 
     (* Z3 can reduce datatype redexes (case of a constructor) and reorient or
@@ -10157,70 +10243,51 @@ in
   val remove_definitions = remove_definitions
   val remove_extra_hyps = remove_extra_hyps
 
-  val concat_bit_type = wordsSyntax.mk_int_word_type 1
-
-  (* bv1-blast uses a bit before replay visits the concat rewrite that
-     names it.  Discover those definitions first; an unusable hint changes
-     no state.  Soundness still comes from final definition elimination. *)
-  fun define_concat_bits_with prove (state : state) equation =
+  (* Define the names of [link] that have no definition yet, unless it would
+     give a defined name another one.  Replay can meet a fresh bit before the
+     step that states what it stands for, so a link whose equation is not
+     proved changes no state: the step keeps its ordinary replay path, and a
+     later link can define the names.  Soundness comes from the final
+     definition elimination. *)
+  fun define_stated_bits
+      (link : Z3_FreshDefinitions.link, state : state) =
     let
-      val (source, packed) = boolSyntax.dest_eq equation
-      val _ = wordsSyntax.is_word_concat packed orelse
-        raise ERR "define_concat_bits" "not a concat decomposition"
-      val source_vars = replay_free_variables source
-      val _ = HOLset.isEmpty
-        (HOLset.intersection (source_vars, #flexible_vars state)) orelse
-        raise ERR "define_concat_bits" "source has a flexible proof variable"
-      val seen = ref Term.empty_tmset
-      fun collect term tail =
-        if wordsSyntax.is_word_concat term then
-          let val (left, right) = wordsSyntax.dest_word_concat term
-          in collect left (collect right tail) end
-        else if Term.is_var term andalso
-                Term.type_of term = concat_bit_type andalso
-                HOLset.member (#flexible_vars state, term) andalso
-                not (HOLset.member (!seen, term)) then
-          (seen := HOLset.add (!seen, term); term :: tail)
-        else raise ERR "define_concat_bits" "not distinct fresh word1 names"
-      val bits = collect packed []
-      val width = List.length bits
-      val _ = wordsSyntax.size_of source = Arbnum.fromInt width orelse
-        raise ERR "define_concat_bits" "concat width differs from source"
-      val definitions = Lib.mapi (fn offset => fn bit =>
-        let val index = numSyntax.term_of_int (width - offset - 1)
-        in boolSyntax.mk_eq (bit, wordsSyntax.mk_word_extract
-          (index, index, source,
-           wordsSyntax.dest_word_type concat_bit_type)) end) bits
-      val theorem = profile "concat(definition-proof)"
-        (prove definitions) equation
-      val _ = Term.aconv (Thm.concl theorem) equation orelse
-        raise ERR "define_concat_bits" "concat proof has a different conclusion"
+      val {definitions, equation, ...} = link
+      fun defined definition =
+        HOLset.member (#fresh_bits state, boolSyntax.lhs definition)
+      fun conflicts definition =
+        defined definition andalso
+        not (HOLset.member (#definition_hyps state, definition))
+      val new = List.filter (not o defined) definitions
     in
-      state_define_with_concat_bits (state_cache_thm state theorem)
-        definitions (HOLset.union (#concat_bits state, !seen))
+      if List.null new orelse List.exists conflicts definitions then state
+      else
+        let
+          val theorem = profile "fresh-bits(definition-proof)"
+            (bit_definition_prove state
+               (new @ definitions_of state
+                  (SmtReplayImport.free_variables_dag equation)))
+            equation
+        in
+          state_define_with_fresh_bits (state_cache_thm state theorem) new
+            (HOLset.addList
+               (#fresh_bits state, List.map boolSyntax.lhs new))
+        end
+        handle Feedback.HOL_ERR _ => state
     end
-    (* No proof node has requested this equation yet.  A shape or semantic
-       failure must leave its original replay path available. *)
-    handle Feedback.HOL_ERR _ => state
 
-  fun discover_concat_bits proof (state : state) =
-    (* A concat definition needs declared one-bit variables as operands. *)
-    case HOLset.find (fn variable => Term.type_of variable = concat_bit_type)
+  fun define_fresh_bits proof (state : state) =
+    (* Skip the pass over a proof that declares no variable for a bit. *)
+    case HOLset.find
+        (fn variable =>
+           let val ty = Term.type_of variable
+           in
+             ty = Type.bool orelse ty = wordsSyntax.mk_int_word_type 1
+           end)
         (#flexible_vars state) of
       NONE => state
-    | SOME _ => let
-      fun collect (node, state) =
-        let
-          val state = case node of
-              REWRITE equation => define_concat_bits_with
-                (concat_definition_prove (#word_context state))
-                state equation
-            | _ => state
-        in List.foldl collect state (proofterm_premises node) end
-    in
-      Redblackmap.foldl (fn (_, node, state) => collect (node, state))
-        state (proof_steps proof)
-    end
+    | SOME _ =>
+        List.foldl define_stated_bits state (Z3_FreshDefinitions.stated proof)
 
   fun new_replay_state_using datatype_services
       allowed_asserted_hyps definitions proof : state = {
@@ -10229,13 +10296,18 @@ in
     assertion_projections = ref NONE,
     asserted_hyps = Term.empty_tmset,
     definition_hyps = Term.empty_tmset,
+    definitions_by_lhs = Redblackmap.mkDict Term.compare,
     definition_occurrences_rev = NONE,
     flexible_vars = proof_vars proof,
     thm_cache = Net.empty,
     large_thm_cache = [],
     var_set = proof_vars proof,
     bit_decompositions = proof_bit_decompositions proof,
-    concat_bits = Term.empty_tmset,
+    fresh_bits = Term.empty_tmset,
+    fp_allocation = allocate_fp_bits (proof_version proof)
+      (proof_bit_decompositions proof) (proof_vars proof)
+      allowed_asserted_hyps,
+    listed_bit_schemas = SmtListedBits.new_schemas (),
     translation_definitions = definitions,
     skeleton_context = SmtSkeletonDispatch.new_context SmtArithProve.prove,
     word_context = SmtWordGraph.new_context (),
@@ -10247,7 +10319,7 @@ in
   }
 
   fun initial_replay_state_using services allowed definitions proof =
-    discover_concat_bits proof
+    define_fresh_bits proof
       (new_replay_state_using services allowed definitions proof)
 
   fun initial_replay_state allowed definitions proof =

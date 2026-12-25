@@ -3609,25 +3609,25 @@ QED
 
 (* cvc5 CNF equivalence and XOR clauses (CPC_ProofReplay) *)
 Theorem cnf_equiv_neg1:
-  p \/ q \/ (p <=> q)
+  (p <=> q) \/ p \/ q
 Proof
   tautLib.TAUT_TAC
 QED
 
 Theorem cnf_equiv_neg2:
-  ~p \/ ~q \/ (p <=> q)
+  (p <=> q) \/ ~p \/ ~q
 Proof
   tautLib.TAUT_TAC
 QED
 
 Theorem cnf_equiv_pos1:
-  ~p \/ q \/ ~(p <=> q)
+  ~(p <=> q) \/ ~p \/ q
 Proof
   tautLib.TAUT_TAC
 QED
 
 Theorem cnf_equiv_pos2:
-  p \/ ~q \/ ~(p <=> q)
+  ~(p <=> q) \/ p \/ ~q
 Proof
   tautLib.TAUT_TAC
 QED

@@ -1759,6 +1759,37 @@ struct
         else raise Conv.UNCHANGED
     | NONE => raise Conv.UNCHANGED
 
+  (* The bits of the result of these words operators are wired from, or
+     combine pointwise, bits of the operands.  A projection of any other
+     operator has its own copy of the circuit below that bit, such as a
+     carry chain. *)
+  fun direct_projection name arguments =
+    List.exists (fn direct => direct = name)
+      ["word_and", "word_or", "word_xor", "word_1comp",
+       "word_nand", "word_nor", "word_xnor",
+       "word_concat", "word_join", "w2w"]
+    orelse
+    (List.exists (fn shift => shift = name) ["word_lsl", "word_lsr"] andalso
+     case arguments of [_, amount] => numSyntax.is_numeral amount
+       | _ => false)
+    orelse
+    (List.exists (fn slice => slice = name)
+       ["word_extract", "word_bits"] andalso
+     case arguments of [high, low, _] =>
+       numSyntax.is_numeral high andalso numSyntax.is_numeral low
+     | _ => false)
+
+  fun copies_circuits term =
+    wordsSyntax.is_word_type (Term.type_of term) andalso
+    Term.is_comb term andalso
+    not (wordsSyntax.is_word_literal term) andalso
+    let val (head, arguments) = boolSyntax.strip_comb term in
+      case Lib.total Term.dest_thy_const head of
+        SOME {Thy="words", Name, ...} =>
+          not (direct_projection Name arguments)
+      | _ => false
+    end
+
   (* Project these operators before expanding a whole word into bits. *)
   fun builtin_bit_conversion term =
     let
@@ -1769,21 +1800,7 @@ struct
             let val (head, arguments) = boolSyntax.strip_comb word in
               case Lib.total Term.dest_thy_const head of
                 SOME {Thy="words", Name, ...} =>
-                  List.exists (fn name => name = Name)
-                    ["word_and", "word_or", "word_xor", "word_1comp",
-                     "word_nand", "word_nor", "word_xnor",
-                     "word_concat", "word_join", "w2w"]
-                  orelse
-                  (List.exists (fn name => name = Name)
-                     ["word_lsl", "word_lsr"] andalso
-                   case arguments of [_, amount] => numSyntax.is_numeral amount
-                     | _ => false)
-                  orelse
-                  (List.exists (fn name => name = Name)
-                     ["word_extract", "word_bits"] andalso
-                   case arguments of [high, low, _] =>
-                     numSyntax.is_numeral high andalso numSyntax.is_numeral low
-                   | _ => false)
+                  direct_projection Name arguments
               | _ => false
             end
       fun project term =
@@ -2217,7 +2234,7 @@ struct
     let
       val _ = #refresh_caches context ()
       val context = proof_context context
-      exception WidePrefix
+      exception NoRootSchema
       fun root_schema () =
         let
           val graph = G.new ()
@@ -2231,13 +2248,30 @@ struct
                       Int.toString (length (!holes)),G.type_of graph node)
                 in holes := !holes @ [(node,term)]; term end
           val template = typed_frontier graph hole 1 source
+          (* The schema must hold for arbitrary operands.  An equation whose
+             sides have operands, but none in common, then holds only if both
+             sides are constant: leave it to the full prover, rather than
+             spend an attempt on refuting it. *)
+          val _ = case Lib.total boolSyntax.dest_eq template of
+              NONE => ()
+            | SOME (left,right) =>
+                let
+                  val left = Term.free_vars left
+                  val right = Term.free_vars right
+                in
+                  if null left orelse null right orelse
+                     List.exists (fn hole => Lib.op_mem Term.aconv hole right)
+                       left
+                  then ()
+                  else raise NoRootSchema
+                end
           val _ = case SmtReplayImport.bounded_raw_size
               SmtResource.max_bv_replay_term_nodes template of
-              SOME _ => () | NONE => raise WidePrefix
+              SOME _ => () | NONE => raise NoRootSchema
           val admission = new_type_admission ()
           val _ = admit_callback_template admission template
             handle Feedback.HOL_ERR error =>
-              if SmtResource.is_limit error then raise WidePrefix
+              if SmtResource.is_limit error then raise NoRootSchema
               else raise Feedback.HOL_ERR error
           val callback = checked_node_callback admission node_conversion
           fun reflexive term =
@@ -2252,20 +2286,33 @@ struct
               template) of SOME theorem => theorem
             | NONE =>
                 let
-                  val normalized = normalize_template_using_in context true
-                    admission true
-                    {callback_failed=ref false,
-                     word_conversion=builtin_word_conversion,
-                     bit_conversion=builtin_bit_conversion,
-                     node_conversion=fn _ =>
-                       if Portable.pointer_eq (node_conversion,unchanged_node)
-                           andalso not (Library.no_fastpath ()) then
-                         reflexive_node else reflexive} template
-                    handle Conv.UNCHANGED => Thm.REFL template
-                  val residue = boolSyntax.rhs (Thm.concl normalized)
-                  val law = SmtSkeletonProve.propositional_prove_in
-                    (#sat_context context) residue
-                  val theorem = Thm.EQ_MP (Thm.SYM normalized) law
+                  (* Where bit projections would copy circuits, the graph
+                     prover, which builds each circuit once, proves the
+                     schema.  A refuted schema says nothing about the
+                     target. *)
+                  fun by_graph () =
+                    prove_graph_using_in maximum prove_discovered_in context
+                      node_conversion template
+                  fun by_projection () =
+                    let
+                      val normalized = normalize_template_using_in context true
+                        admission true
+                        {callback_failed=ref false,
+                         word_conversion=builtin_word_conversion,
+                         bit_conversion=builtin_bit_conversion,
+                         node_conversion=fn _ =>
+                           if Portable.pointer_eq (node_conversion,unchanged_node)
+                               andalso not (Library.no_fastpath ()) then
+                             reflexive_node else reflexive} template
+                        handle Conv.UNCHANGED => Thm.REFL template
+                      val residue = boolSyntax.rhs (Thm.concl normalized)
+                      val law = SmtSkeletonProve.propositional_prove_in
+                        (#sat_context context) residue
+                    in Thm.EQ_MP (Thm.SYM normalized) law end
+                  val theorem =
+                    if SmtResource.contains copies_circuits template then
+                      by_graph ()
+                    else by_projection ()
                   val _ = #refresh_caches context ()
                   val _ = if generation_witness <>
                       !(#cache_generation context) orelse
@@ -2292,7 +2339,7 @@ struct
             SmtResource.max_bv_replay_term_nodes plan) end
         handle HolSatLib.SAT_cex _ => NONE
              | HolSatLib.SAT_satisfiable _ => NONE
-             | WidePrefix => NONE
+             | NoRootSchema => NONE
     in case root_schema () of SOME theorem => theorem
       | NONE =>
           prove_graph_using_in maximum prove_discovered context node_conversion
