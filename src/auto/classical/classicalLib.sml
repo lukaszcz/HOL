@@ -63,6 +63,56 @@ fun safe_saturate cs goal ctxt =
     else seq.result (caller_result goal (goals, #validation final))
   end
 
+(* A safe step leaves no unknown: a rule that would is refused.  So no
+   step on a later goal can change one that is finished. *)
+fun CS_SAFE_CLOSE_TAC charge cs finish goal ctxt =
+  let
+    fun step pos (state as {node, ...} : run_state) =
+      case seq.cases (clasetStep.safe_step_in ctxt cs (node, pos)) of
+          NONE => NONE
+        | SOME ((record, next), _) =>
+            (charge ();
+             SOME (accept_safe_transition ((pos, record, next), state)))
+    (* [closed] has the validations of the goals before the position, the
+       last first. *)
+    fun leave ({validation, ...} : run_state) closed (opened, prove) rest =
+      let
+        fun validate theorems =
+          let val (here, after) = Lib.split_after (length opened) theorems
+          in
+            validation
+              (List.foldl (fn (proof, proved) => proof [] :: proved)
+                 (prove here :: after) closed)
+          end
+      in
+        caller_result goal (opened @ rest, validate)
+      end
+    fun work pos closed (state as {node, ...} : run_state) =
+      if pos > clasetGoal.goal_count node then
+        caller_result goal
+          ([], fn _ =>
+             #validation state
+               (List.foldl (fn (proof, proved) => proof [] :: proved) []
+                  closed))
+      else
+        case step pos state of
+            SOME next => work pos closed next
+          | NONE =>
+              let val current = clasetGoal.render node pos
+              in
+                case finish current ctxt
+                     handle HOL_ERR _ => Tactical.ALL_TAC current ctxt of
+                    ([], proof) => work (pos + 1) (proof :: closed) state
+                  | answer =>
+                      leave state closed answer
+                        (List.drop (clasetGoal.render_goals node, pos))
+              end
+  in
+    work 1 []
+      {node = clasetGoal.from_goal_in ctxt goal,
+       validation = initial_validation}
+  end
+
 fun step_ntactic step cs goal ctxt =
   let
     val node = clasetGoal.from_goal_in ctxt goal

@@ -4456,6 +4456,25 @@ fun deferred_view_tactic (BoundSimplification {written_out,...}) make
         else raw_then_viewed make goal ctxt
     | NONE => raw_then_viewed make goal ctxt
 
+(* The same order of views where only a proof counts: the first goal that
+   [make] leaves open ends the work.  [make] takes what is to close the
+   goals it leaves, which for the raw pass is the viewed one, so that a
+   goal is seen by both before the next is begun. *)
+fun closing_view_tactic (BoundSimplification {written_out,...}) make
+      (goal as (_,conclusion)) ctxt =
+  let
+    val viewed = make true Tactical.NO_TAC
+    fun both () =
+      make false viewed goal ctxt handle HOL_ERR _ => viewed goal ctxt
+  in
+    case written_out of
+        SOME equation =>
+          if Lib.can (HolKernel.find_term equation) conclusion then
+            viewed goal ctxt
+          else both ()
+      | NONE => both ()
+  end
+
 datatype working_simpset = WorkingSimpset of
   {original : simpLib.simpset,table : lhs_view_table Susp.susp,
    plain : decision_base Susp.susp}
@@ -7288,9 +7307,12 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
       bound cs environment goal ctxt =
   let
     val facts = clasetFacts.facts environment
-    fun reading facts state =
-      bound_fact_reading viewed consumer budget body base_cs facts
-        state cs environment
+    fun reading_as closing facts state =
+      bound_fact_reading viewed consumer budget (body {closing=closing})
+        base_cs facts state cs environment
+    (* The readings after the first are taken only where they close the
+       goal, see [clasetLib.closing_retry]. *)
+    val reading = reading_as true
     fun premises goal =
       Option.map (reading facts)
         (without_rewrites_of (stated_premises environment goal) bound)
@@ -7298,7 +7320,7 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
     case clasetLib.fact_reading environment ctxt of
         clasetLib.FactRules =>
           clasetLib.closing_retry {own_budget = own_budget}
-            (reading facts bound) premises goal ctxt
+            (reading_as false facts bound) premises goal ctxt
       | clasetLib.FactPremises =>
           let
             val (implications,others) =
@@ -7475,7 +7497,11 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
           | spent as searchBudget.LimitReached _ =>
               raise (if own_budget then e else spent))
 
-fun auto_driver own_budget {blast, depth}
+(* [closing] is NONE where the goals auto leaves are an answer.  Where
+   only a proof is, it is the tactic that has to close them; the steps
+   that split goals are charged then, as the goals can be more than any
+   budget admits. *)
+fun auto_driver own_budget {blast, depth} closing
       ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,
         written_out,...} : simplification_driver) cs =
   let
@@ -7488,22 +7514,39 @@ fun auto_driver own_budget {blast, depth}
     val final_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC final_cs)
     val inventory = extensional_inventory ss
+    val normalize =
+      Tactical.TRY
+        (extensional_normalize_with (#charge policy) inventory written_out)
 
     (* Isabelle repeatedly selects the first goal on which search succeeds.
        Both search legs solve their selected goal, and the repetition only
        revisits a residue when solving another goal instantiates shared
        schematic variables.  HOL4 kernel subgoals cannot share
        metavariables, so one TRY per subgoal (from THEN) is equivalent. *)
+    fun complete simplification =
+      Tactical.EVERY
+        [normalize, simplification, Tactical.TRY initial_safe,
+         Tactical.TRY search, Tactical.TRY final_safe]
+    fun close_with rest simplification goal =
+      let
+        (* A goal the script does not change is the caller's to go on
+           with, as it is without [closing]. *)
+        fun rest_of_changed current =
+          if boolSyntax.goal_eq current goal then Tactical.NO_TAC current
+          else rest current
+        val close = classicalLib.CS_SAFE_CLOSE_TAC (#charge policy)
+      in
+        Tactical.EVERY
+          [normalize, simplification,
+           close cs
+             (Tactical.ORELSE (search, close final_cs rest_of_changed))]
+          goal
+      end
     fun script simplification =
       Tactical.CHANGED_TAC
-        (Tactical.EVERY
-           [Tactical.TRY
-              (extensional_normalize_with (#charge policy) inventory
-                 written_out),
-            simplification,
-            Tactical.TRY initial_safe,
-            Tactical.TRY search,
-            Tactical.TRY final_safe])
+        (case closing of
+             NONE => complete simplification
+           | SOME rest => close_with rest simplification)
     val plain =
       script
         (with_extensionality_with (#charge policy) (#heads inventory)
@@ -7549,13 +7592,26 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
            witnessed= #witnessed additional @ #witnessed supplied}
       in (ambient,rules) end
 
+(* The views of auto in one reading of the invocation's facts. *)
+fun auto_bound bounds {closing} state cs =
+  let
+    fun driver viewed closing =
+      auto_driver true bounds closing
+        (bound_simplification_driver viewed state) cs
+  in
+    if closing then
+      closing_view_tactic state
+        (fn viewed => fn rest => driver viewed (SOME rest))
+    else deferred_view_tactic state (fn viewed => driver viewed NONE)
+  end
+
+(* [body] runs one reading; [closing] says that it counts only where it
+   closes the goal. *)
 fun CS_of_budget allocate safe_only body cs ss goal ctxt =
   let
     val consumer = if safe_only then clasetLib.SafeFacts
       else clasetLib.SearchFacts
-    fun run budget state current _ =
-      deferred_view_tactic state (fn viewed =>
-        body budget (bound_simplification_driver viewed state) current)
+    fun run budget reading state current _ = body budget reading state current
   in
     case callback_binding_for ss of
         NONE =>
@@ -7582,14 +7638,21 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
                state cs environment goal ctxt end
   end
 
-fun CS_of_with name allocate safe_only body cs ss =
+fun CS_of_readings name allocate safe_only body cs ss =
   failing_when_spent name (CS_of_budget allocate safe_only body cs ss)
+
+fun CS_of_with name allocate safe_only body =
+  CS_of_readings name allocate safe_only
+    (fn budget => fn _ => fn state => fn cs =>
+      deferred_view_tactic state (fn viewed =>
+        body budget (bound_simplification_driver viewed state) cs))
 
 fun CS_of name safe_only body =
   CS_of_with name normalization_budget safe_only (fn _ => body)
 
 fun CS_AUTO_TAC bounds =
-  CS_of "CS_AUTO_TAC" false (auto_driver true bounds)
+  CS_of_readings "CS_AUTO_TAC" normalization_budget false
+    (fn _ => auto_bound bounds)
 
 type force_slice =
   {candidates : int, applications : int, normalization : int}
@@ -7958,11 +8021,6 @@ fun clarsimp_driver budget
 val CS_CLARSIMP_TAC =
   CS_of_with "CS_CLARSIMP_TAC" normalization_budget true clarsimp_driver
 
-fun auto_bound_with own_budget bounds viewed state =
-  auto_driver own_budget bounds (bound_simplification_driver viewed state)
-
-val auto_bound = auto_bound_with false
-
 fun force_bound budget viewed state =
   force_driver "FORCE_TAC" budget (bound_simplification_driver viewed state)
 
@@ -7996,7 +8054,7 @@ fun restore_normalized_target target validation theorems =
   end
 
 (* Public entry points request certified views only for an open raw pass. *)
-fun deferred_bound_driver make state cs =
+fun deferred_bound_driver make _ state cs =
   deferred_view_tactic state (fn viewed => make viewed state cs)
 
 (* [start] gives the claset and the simpset the call runs with, from the
@@ -8012,8 +8070,8 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       (budgeted_decisions ctxt budget ss)
     val (goals,validation) =
       process_clasimp_bound_fact_views true consumer own_budget budget
-        runtime (fn state => fn cs => fn _ => body state cs) cs ss theorems
-        goal ctxt
+        runtime (fn reading => fn state => fn cs => fn _ =>
+          body reading state cs) cs ss theorems goal ctxt
   in (goals,restore_normalized_target target validation) end
 
 (* The call's plain theorems enter the goal as assumptions, so a driver
@@ -8060,8 +8118,7 @@ fun in_context ctxt = (clasetLib.the_claset_of ctxt, clasimp_ss_of ctxt)
 fun explicit cs ss _ = (cs, ss)
 
 fun auto_depth name bounds =
-  public_bound_using name clasetLib.SearchFacts
-    (deferred_bound_driver (auto_bound_with true bounds))
+  public_bound_using name clasetLib.SearchFacts (auto_bound bounds)
 
 fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts

@@ -5901,6 +5901,27 @@ val _ =
            ([], target))
   end
 
+(* The cases of the first two implications need different witnesses, and
+   both premises of the third share the one of their case. *)
+val _ =
+  let
+    fun proved (definition, term) =
+      Tactical.prove (term, Rewrite.REWRITE_TAC [definition])
+    val part = new_definition ("case_part_def", ``case_part (x:num) = T``)
+    val done = new_definition ("case_done_def", ``case_done = T``)
+    val facts =
+      [proved (part, ``p ==> case_part a``),
+       proved (part, ``q ==> case_part b``),
+       proved (done, ``!x. case_part x /\ fine x ==> case_done``)]
+  in
+    check
+      ("AUTO_TAC closes each case of the cited implications",
+       fn () =>
+         closes (clasimpLib.AUTO_TAC facts)
+           ([``fine (a:num) : bool``, ``fine (b:num) : bool``,
+             ``p \/ q``], ``case_done``))
+  end
+
 (* The simplifier takes a charge refused while it proves a condition for
    a condition it cannot prove, and goes on. *)
 val limited_g_def =
@@ -9676,3 +9697,31 @@ val _ =
              false)
             handle HOL_ERR _ => true) ()
        handle autoTestTimeout.TIMEOUT _ => false)
+
+(* With the implications as assumptions, the safe steps divide the goal
+   by each of them.  One goal that stays open rejects that attempt, and
+   the others are not split first. *)
+val _ =
+  check
+    ("AUTO_TAC gives up beside sixteen other implications",
+     fn () =>
+       let
+         fun atom name index =
+           Term.mk_var (name ^ Int.toString index, Type.bool)
+         val implications =
+           List.tabulate
+             (16, fn index =>
+                Thm.ASSUME
+                  (boolSyntax.mk_imp (atom "p" index, atom "q" index)))
+         val related = ``rel : num -> num -> bool``
+         val transitive =
+           ASSUME ``!x y z. ^related x y /\ ^related y z ==> ^related x z``
+       in
+         autoTestTimeout.apply (Time.fromSeconds 10)
+           (fn () =>
+              (test_valid (clasimpLib.AUTO_TAC (transitive :: implications))
+                 ([``^related a b``, ``^related b c``], ``^related c a``);
+               false)
+              handle HOL_ERR _ => true) ()
+         handle autoTestTimeout.TIMEOUT _ => false
+       end)

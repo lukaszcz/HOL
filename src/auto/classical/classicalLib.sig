@@ -21,6 +21,14 @@ sig
 
   val CS_SAFE_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_CLARIFY_TAC : clasetLib.claset -> NTactical.ntactic
+  (* [CS_SAFE_CLOSE_TAC charge cs finish] takes the steps of
+     [CS_SAFE_TAC cs] and runs [finish] on the goals they leave, for a
+     caller that needs a proof or nothing.  Each goal is finished before
+     the next one is split, and the first that [finish] does not close
+     ends the work: what is open there is returned, with the goals after
+     it as they are.  [charge] is called for each step. *)
+  val CS_SAFE_CLOSE_TAC :
+    (unit -> unit) -> clasetLib.claset -> tactic -> tactic
   val CS_SAFE_STEP_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_CLARIFY_STEP_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_STEP_TAC : clasetLib.claset -> NTactical.ntactic
