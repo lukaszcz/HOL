@@ -8,6 +8,9 @@ CVC.sml                 Functions to invoke the cvc5 SMT solver.
 CPC_Proof.sml           Version-gated cvc5 CPC proof-rule registry.
 CPC_ProofParser.sml     Parser for untrusted cvc5 CPC proof text.
 CPC_ProofReplay.sml     Kernel-checked replay of supported CPC rules.
+CPC_RareInstance.{sig,sml}
+                        Instances of cvc5's RARE rewrite rules, built as
+                        unelaborated CPC terms.
 CPC_RareRules.sml       Generated table of cvc5's RARE rewrite rules.
 Holmakefile             Makefile for Holmake.  Also builds the smtheap HOL
                         heap, the preloaded smtreplayheap for proof drivers,
@@ -32,6 +35,7 @@ SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
 SmtNonlinearProve.{sig,sml} Checked proofs about products and integer
                         division: case splits, linear arithmetic over
                         monomials and products of pairs of facts.
+SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of
@@ -51,6 +55,10 @@ tests/                  The test suite (selftest.sml): user-visible
                         selftest.exe and the selftest shard logs.
 Yices.sml               Functions to invoke the Yices SMT solver.
 Z3.sml                  Functions to invoke the Z3 SMT solver.
+Z3_FreshDefinitions.{sig,sml}
+                        Proof reconstruction for Z3: what the fresh variables
+                        of a proof stand for, read from the terms that the
+                        proof states.
 Z3_ProformaThms.sml     Proforma theorems, used for Z3 proof reconstruction.
 Z3_Proof.sml            Proof reconstruction for Z3: SML type of Z3 proofs.
 Z3_ProofParser.sml      Proof reconstruction for Z3: parsing of Z3's proofs.
