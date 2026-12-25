@@ -1206,6 +1206,18 @@ in
     (``(x:real) >= 0 ==> (max x 0 = x)``, thm_all_v4),
     (``max (x:real) y = a ==> x <= max a z``, thm_no_yices_v4),
 
+    (* Steps that only the general step prover replays: a Z3 rewrite of
+       a shifted word, and a cvc5 trust step of nonlinear arithmetic. *)
+    (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
+    (``(x:real) * x + y * y >= 2 * x * y``, [thm_CVCp]),
+    (* a word step with nested conditionals, which bit-blasting reads only
+       once they are named *)
+    (``(if p then (if q then (a:word8) else b) else c) >>> 1 <=+ 127w``,
+      [thm_Z3p_v4]),
+    (* string steps with free variables, whose literal parts are evaluated *)
+    (``STRLEN (STRCAT x "ab") = STRLEN x + 2``, [thm_Z3p_v4, thm_CVCp]),
+    (``IS_SUBLIST (STRCAT "ab" x) "a"``, [thm_Z3p_v4, thm_CVCp]),
+
     (* nonlinear arithmetic *)
 
     (* NIA: product of nonneg *)
@@ -1902,6 +1914,11 @@ in
     (``h::l <> l``, [thm_Z3p, thm_Z3p_v4]),
     (``dtConsF t f <> f``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (* cvc5 proves these with its sequence rewrites *)
+    (``isPREFIX (x:'a list) x``, [thm_CVCp]),
+    (``!x:int list. isPREFIX x x``, [thm_CVCp]),
+    (``isPREFIX (x:'a list) y /\ LENGTH x = LENGTH y ==> x = y``,
+      [thm_CVCp]),
     (``(x::xs = y::ys) <=> (x = y) /\ (xs = ys)``,
       [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
     (``(SOME x = SOME y) <=> (x = y)``, [thm_AUTO, thm_Z3p, thm_CVCp]),

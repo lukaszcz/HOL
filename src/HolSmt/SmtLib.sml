@@ -8465,6 +8465,36 @@ local
 
 in
 
+  (* The datatype update of a field: [selected] is a selector of the parser
+     applied to a value [x].  The result is [x] with that field replaced by
+     [value] if [x] has the selector's constructor, and [x] otherwise. *)
+  fun datatype_update_term selected value =
+    let
+      fun fail problem tm = raise ERR "datatype_update_term"
+        (problem ^ ": " ^ Hol_pp.term_to_string tm)
+    in
+      case parser_datatype_case selected of
+        SOME (ParserSelector {constructor, selector_index, scrutinee}) =>
+          let
+            val ty = Term.type_of scrutinee
+            val domains =
+              Lib.fst (boolSyntax.strip_fun (Term.type_of constructor))
+            val _ =
+              Type.compare (List.nth (domains, selector_index),
+                Term.type_of value) = EQUAL
+              orelse fail "wrong sort of the new field value" value
+            fun field i =
+              if i = selector_index then value
+              else datatype_selector_term ty constructor i scrutinee
+            val fields = List.tabulate (List.length domains, field)
+          in
+            boolSyntax.mk_cond
+              (datatype_tester_term ty constructor scrutinee,
+               Term.list_mk_comb (constructor, fields), scrutinee)
+          end
+      | _ => fail "not a datatype selector application" selected
+    end
+
   (* Controls whether HolSmt will try to include relevant theorems when trying
      to prove the goal, including theorems necessary for solving goals that
      have terms of type `num`. Unfortunately, these theorems may also hinder

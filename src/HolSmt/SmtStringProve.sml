@@ -195,6 +195,11 @@ struct
     smtstringTheory.smtstr_substr_def,
     smtstringTheory.smtstr_update_def,
     smtstringTheory.smtstr_rev_def,
+    smtstringTheory.smtstr_lower_code_def,
+    smtstringTheory.smtstr_upper_code_def,
+    smtstringTheory.smtstr_to_lower_def,
+    smtstringTheory.smtstr_to_upper_def,
+    smtstringTheory.smtstr_indexof_re_def,
     smtstringTheory.smtstr_at_def,
     smtstringTheory.smtstr_prefixof_def,
     smtstringTheory.smtstr_suffixof_def,
@@ -262,6 +267,45 @@ struct
       raise ERR "ground_eval_prove"
         ("ground evaluation failed: " ^ message)
 
+  (* Evaluates the maximal closed subterms with [evaluate], each distinct one
+     once; open terms are not unfolded.  Functions and regular languages are
+     left as written, and so are equations between regular languages, which
+     evaluation would unfold into automata. *)
+  fun evaluate_closed_conv evaluate tm =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun closed tm =
+        case SmtPointerTable.probe seen tm of
+          SmtPointerTable.Bound result => result
+        | SmtPointerTable.Unbound place =>
+            let
+              val result =
+                if Term.is_comb tm then
+                  let val (function, argument) = Term.dest_comb tm
+                  in closed function andalso closed argument end
+                else Term.is_const tm
+            in SmtPointerTable.settle seen place tm result; result end
+      fun is_reglan tm =
+        case Lib.total Type.dest_thy_type (Term.type_of tm) of
+          SOME {Thy = "smtstring", Tyop = "reglan", ...} => true
+        | _ => false
+      fun written tm =
+        Lib.can Type.dom_rng (Term.type_of tm) orelse is_reglan tm orelse
+        (boolSyntax.is_eq tm andalso is_reglan (boolSyntax.lhs tm))
+      fun whole tm =
+        if Term.is_comb tm andalso not (written tm) andalso closed tm then
+          SOME (SOME (Conv.CHANGED_CONV evaluate tm)
+                handle Feedback.HOL_ERR _ => NONE
+                     | Conv.UNCHANGED => NONE
+                     | Fail _ => NONE)
+        else NONE
+    in
+      case SmtReplayCanon.rewrite_shared
+             {whole = whole, node = fn _ => NONE} tm of
+        SOME theorem => theorem
+      | NONE => raise Conv.UNCHANGED
+    end
+
   val length_arith_rewrites = [
     smtstringTheory.smtstr_len_concat,
     smtstringTheory.smtstr_len_substr,
@@ -278,21 +322,30 @@ struct
   fun length_arith_prove arith_prove t =
     let
       val normalized =
-        simpLib.SIMP_CONV
-          (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-          length_arith_rewrites t
+        Conv.THENC
+          (simpLib.SIMP_CONV
+             (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+             length_arith_rewrites,
+           evaluate_closed_conv ground_eval_conv) t
       val t' = boolSyntax.rhs (Thm.concl normalized)
       val _ = if Term.aconv t t' then
           raise ERR "length_arith_prove"
             "length normalization did not change the conclusion"
         else ()
+      (* Without a number there is nothing for arithmetic to decide. *)
+      val _ =
+        if Term.aconv t' boolSyntax.T orelse
+           SmtResource.exists_dag (Library.is_number_type o Term.type_of) t'
+        then ()
+        else raise ERR "length_arith_prove" "no number in the conclusion"
     in
       Thm.EQ_MP (Thm.SYM normalized)
-        (arith_prove t'
+        ((if Term.aconv t' boolSyntax.T then boolTheory.TRUTH
+          else arith_prove t')
          handle Feedback.HOL_ERR holerr =>
            raise ERR "length_arith_prove"
              ("arithmetic prover rejected normalized conclusion " ^
-              Parse.term_to_string t' ^ ": " ^
+              Library.term_to_string t' ^ ": " ^
               Feedback.message_of holerr))
     end
     handle Conv.UNCHANGED =>
@@ -412,7 +465,7 @@ struct
       val congruences =
         List.concat (List.map (List.map length_equality o
           Drule.CONJUNCTS o Thm.ASSUME) antecedents)
-      val normalize_length = simpLib.SIMP_RULE
+      val simplify = simpLib.SIMP_RULE
         (simpLib.++ (simpLib.++ (bossLib.srw_ss(), numSimps.REDUCE_ss),
                      wordsLib.WORD_ss))
         [smtstringz3Theory.char_word18_w2n_n2w,
@@ -420,6 +473,10 @@ struct
          smtstringz3Theory.seq_nth_i_bound,
          smtstringz3Theory.seq_unit_length,
          smtstringTheory.smtstr_len_concat]
+      (* The length of a literal is computed. *)
+      val normalize_length =
+        simplify o Conv.CONV_RULE
+          (Conv.TRY_CONV (evaluate_closed_conv ground_eval_conv))
       val length_equalities = List.map normalize_length congruences
       val contradiction = Tactical.TAC_PROOF
         ((List.map Thm.concl length_equalities, boolSyntax.F),
@@ -732,7 +789,11 @@ struct
                        (simpLib.++
                          (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
                        symbolic_normalizations,
-                     bossLib.METIS_TAC symbolic_lemmas))) ())) t)) t
+                     Tactical.THEN
+                       (Tactic.CONV_TAC
+                          (Conv.TRY_CONV
+                             (evaluate_closed_conv ground_eval_conv)),
+                        bossLib.METIS_TAC symbolic_lemmas)))) ())) t)) t
 
   fun symbolic_string_prove t =
     symbolic_string_prove_with (with_string_budget "symbolic") t
@@ -1046,7 +1107,8 @@ struct
          ["smtstr_concat", "smtstr_len", "smtstr_substr", "smtstr_update",
           "smtstr_rev", "smtstr_at", "smtstr_prefixof", "smtstr_suffixof",
           "smtstr_contains",
-          "smtstr_indexof", "smtstr_lt", "smtstr_le", "smtstr_replace",
+          "smtstr_indexof", "smtstr_indexof_re", "smtstr_to_lower",
+          "smtstr_to_upper", "smtstr_lt", "smtstr_le", "smtstr_replace",
           "smtstr_replace_all", "smtstr_replace_re",
           "smtstr_replace_re_all", "smtstr_is_digit", "smtstr_to_code",
           "smtstr_from_code", "smtstr_to_int", "smtstr_from_int",
@@ -1074,6 +1136,8 @@ struct
     in
       fn term => not (SmtPointerTable.mark table term)
     end
+
+  fun is_string_theory_node term = is_named_const string_theory_names term
 
   fun scan_string_family maximum t =
     let
@@ -1448,16 +1512,21 @@ struct
 
   fun has_regex_rewrite_term t = mentions_any regex_rewrite_names t
 
+  (* Evaluation unfolds an open term as a tree, so it is started only on a
+     closed one. *)
+  fun closed_eval_prove t =
+    if not (SmtReplayImport.has_free_variables_dag t) then
+      ground_eval_prove t
+    else
+      raise ERR "ground_eval_prove"
+        "ground evaluation requires a closed conclusion"
+
   fun rewrite_evaluation_prove t =
     if has_regex_rewrite_term t andalso not (is_regex_goal t) then
       (* Regex constructor equalities are normalized structurally.  Sending
          them through CBV unfolds the derivative engine unnecessarily. *)
       rewrite_simp_prove t
-    else if List.null (Term.free_vars t) then
-      ground_eval_prove t
-    else
-      raise ERR "rewrite_ground_eval_prove"
-        "ground evaluation requires a closed conclusion"
+    else closed_eval_prove t
 
   (* The ordering is intentional and mirrors `string_prove`: executable
      evaluation precedes the small, named normalization set above. *)
@@ -1485,23 +1554,33 @@ struct
            rewrite_simp_prove t)
         handle Feedback.HOL_ERR holerr =>
          SmtResource.or_else (fn () =>
-         (* The same bounded symbolic rung used by String th-lemmas closes
-            solver rewrite nodes involving concat/prefix/suffix/contains. *)
-          profile "string-rewrite(3)(symbolic)"
-            symbolic t)
+          symbolic t)
             (fn () =>
              (* Preserve the established unsupported-shape boundary when
                 neither rewrite procedure applies. *)
              raise Feedback.HOL_ERR holerr)) t
 
+  (* The same bounded symbolic search that String th-lemmas use closes
+     solver rewrite nodes involving concat/prefix/suffix/contains. *)
+  fun rewrite_symbolic prove t =
+    profile "string-rewrite(3)(symbolic)" prove t
+
   fun string_rewrite_prove t =
     string_rewrite_prove_with (with_string_budget "rewrite")
-      symbolic_string_prove t
+      (rewrite_symbolic symbolic_string_prove) t
+
+  (* [string_rewrite_prove] without its symbolic search, for a caller that
+     hands what remains to the general step prover, which searches. *)
+  fun no_search _ =
+    raise ERR "string_rewrite" "no rewrite closed the conclusion"
+
+  fun string_rewrite_evaluation_prove t =
+    string_rewrite_prove_with (with_string_budget "rewrite") no_search t
 
   (* Keep the old rewrite and contextual order at the caller. The shared
      normal form is used only after this String rewrite exhausted its own
      admission, and its unsuccessful retry keeps the original diagnostic. *)
-  fun string_rewrite_rung t =
+  fun rewrite_rung_with (symbolic, unbounded_symbolic) t =
     let
       exception BudgetRefused of exn
       val refusal = ref (NONE : exn option)
@@ -1522,8 +1601,8 @@ struct
                  handle error as Feedback.HOL_ERR _ => raise BudgetRefused error)
         end
       fun prove_unbounded _ target =
-        string_rewrite_prove_with (fn prove => prove)
-          (symbolic_string_prove_with (fn prove => prove)) target
+        string_rewrite_prove_with (fn prove => prove) unbounded_symbolic
+          target
       fun shared () =
         let
           val rules = SmtSharedSimp.rules
@@ -1533,67 +1612,116 @@ struct
         in SmtSharedSimp.on_normal_form rules [] prove_unbounded t end
     in
       fn SmtResource.Budgeted =>
-           (SOME (string_rewrite_prove_with admitting symbolic_string_prove t)
+           (SOME (string_rewrite_prove_with admitting symbolic t)
             handle BudgetRefused error => (refusal := SOME error; NONE))
        | SmtResource.Unbudgeted =>
            (SOME (shared ()) handle error as Feedback.HOL_ERR _ =>
              raise Option.getOpt (!refusal,error))
     end
 
+  val string_rewrite_rung =
+    rewrite_rung_with
+      (rewrite_symbolic symbolic_string_prove,
+       rewrite_symbolic (symbolic_string_prove_with (fn prove => prove)))
+
+  (* A literal piece of a concatenation can settle a containment. *)
+  fun contains_piece_prove t =
+    Drule.EQT_ELIM
+      (Conv.THENC
+         (Rewrite.PURE_REWRITE_CONV [smtstringTheory.smtstr_contains_concat],
+          Conv.THENC
+            (evaluate_closed_conv ground_eval_conv,
+             Rewrite.REWRITE_CONV [])) t)
+    handle Conv.UNCHANGED =>
+      raise ERR "contains_piece_prove" "no literal piece settles it"
+
+  (* CBV decides the closed executable String fragment. *)
+  fun evaluate_string arith_prove t =
+    SmtResource.or_else (fn () =>
+      profile "string(1)(ground-eval)" closed_eval_prove t)
+      (fn () =>
+       (* Length normalization followed by the supplied arithmetic
+          procedure is general for the selected length family. *)
+       SmtResource.or_else (fn () =>
+         profile "string(2)(length-arith)" (length_arith_prove arith_prove) t)
+         (fn () =>
+          profile "string(2a)(contains-piece)" contains_piece_prove t))
+
+  (* The symbolic sub-ladder is general for selected concat, prefix, suffix
+     and contains clauses, the regex one for selected membership and
+     aut.accept clauses, each with loud refusal. *)
+  fun search_string t =
+    let
+      fun symbolic () =
+        profile "string(3)(symbolic)" symbolic_string_prove t
+    in
+      if not (is_regex_goal t) then symbolic ()
+      else SmtResource.or_else symbolic (fn () =>
+        profile "string(4)(regex)" regex_prove t)
+    end
+
   fun string_prove_canonical arith_prove t =
     let val () = check_seq_type t in
-        (* E1(a): CBV decides the closed executable String fragment. *)
-        SmtResource.or_else (fn () =>
-        SmtResource.or_else (fn () =>
-        SmtResource.or_else (fn () =>
-        SmtResource.or_else (fn () =>
-        profile "string(1)(ground-eval)" ground_eval_prove t)
-          (fn () =>
-         (* E1(b): length normalization followed by the supplied arithmetic
-            procedure is general for the selected length family. *)
-         profile "string(2)(length-arith)"
-           (length_arith_prove arith_prove) t))
-          (fn () =>
-         (* E1(b): the symbolic sub-ladder is general for selected concat,
-            prefix, suffix and contains clauses, with loud refusal. *)
-         profile "string(3)(symbolic)" symbolic_string_prove t))
-          (fn () =>
-         (* E1(b): the regex sub-ladder is general for selected membership
-            and aut.accept clauses, with loud refusal. *)
-         profile "string(4)(regex)" regex_prove t))
-          (fn () =>
-         (* E1(b): terminal loud String/regex family boundary. *)
+      SmtResource.or_else (fn () =>
+      SmtResource.or_else (fn () => evaluate_string arith_prove t)
+        (fn () => search_string t))
+        (fn () =>
+         (* terminal loud String/regex family boundary *)
          profile "string(5)(unsupported)" (unsupported "seq") t)
     end
 
   (* Normalize the solver's 'seq_eq' equality alias, then orient every
      equality before selecting a prover rung.  Both conversions prove their
-     equivalences; after replaying the canonical proposition, EQ_MP transports
-     the theorem back to the exact proposition declared by the caller. *)
-  fun string_prove arith_prove target =
+     equivalences. *)
+  fun canonical_conv target =
+    let
+      val seq_equality = Conv.QCONV
+        (Rewrite.PURE_REWRITE_CONV [smtstringz3Theory.seq_eq_def]) target
+      val equality_target = boolSyntax.rhs (Thm.concl seq_equality)
+      val orientation =
+        if mentions_any
+          (const_name_set
+            (smtstring_consts "smtstringz3" ["aut_accept"]))
+          equality_target then Thm.REFL equality_target
+        else Conv.QCONV
+          (Conv.TOP_DEPTH_CONV
+            SmtReplayCanon.reorient_equality_conv) equality_target
+      val canonical = boolSyntax.rhs (Thm.concl orientation)
+      val _ = if Term.aconv equality_target canonical then ()
+        else profile "string(entry)(equality-orientation)"
+          (fn () => ()) ()
+    in
+      Thm.TRANS seq_equality orientation
+    end
+
+  val canonical_form = boolSyntax.rhs o Thm.concl o canonical_conv
+
+  (* After replaying the canonical proposition, EQ_MP transports the theorem
+     back to the exact proposition declared by the caller. *)
+  fun on_canonical_target prove target =
     with_string_budget "replay" (fn target =>
       let
-        val seq_equality = Conv.QCONV
-          (Rewrite.PURE_REWRITE_CONV
-            [smtstringz3Theory.seq_eq_def]) target
-        val equality_target = boolSyntax.rhs (Thm.concl seq_equality)
-        val orientation =
-          if mentions_any
-            (const_name_set
-              (smtstring_consts "smtstringz3" ["aut_accept"]))
-            equality_target then Thm.REFL equality_target
-          else Conv.QCONV
-            (Conv.TOP_DEPTH_CONV
-              SmtReplayCanon.reorient_equality_conv) equality_target
-        val normalization = Thm.TRANS seq_equality orientation
-        val canonical = boolSyntax.rhs (Thm.concl orientation)
-        val _ = if Term.aconv equality_target canonical then ()
-          else profile "string(entry)(equality-orientation)"
-            (fn () => ()) ()
-        val theorem = string_prove_canonical arith_prove canonical
+        val normalization = canonical_conv target
+        val canonical = boolSyntax.rhs (Thm.concl normalization)
       in
-        Thm.EQ_MP (Thm.SYM normalization) theorem
+        Thm.EQ_MP (Thm.SYM normalization) (prove canonical)
       end) target
+
+  fun string_prove arith_prove =
+    on_canonical_target (string_prove_canonical arith_prove)
+
+  (* The methods for a general proof step, the bounded searches apart so
+     that the caller runs them once, after every cheaper method. *)
+  val string_step_rewrite_rung = rewrite_rung_with (no_search, no_search)
+
+  fun string_step_evaluation_rung arith_prove t =
+    SmtResource.budget_rung (fn () =>
+      on_canonical_target (fn u =>
+        (check_seq_type u; evaluate_string arith_prove u)) t)
+
+  fun string_step_search t =
+    SmtResource.steering_rung_keep_error (fn () =>
+      on_canonical_target (fn u => (check_seq_type u; search_string u)) t)
 
   (* Z3 shares each tail of its bitwise comparison through proof lets.
      Parsing expands those lets, so compact the Boolean recurrence
