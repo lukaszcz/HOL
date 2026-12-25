@@ -184,11 +184,26 @@ rejected.  Equivalent nonreserved spellings such as `@p` and `|@p|` share one
 key for uniqueness, scope, premise lookup, normalized scoped reuse, and replay.
 Quoted reserved-symbol spellings retain their distinct symbol identity.
 
-CPC `@const` sort operands use the sort dictionary, including source datatypes
-and proof-local declared sorts; legacy term-valued markers remain accepted.
-This syntax is enabled only by CPC parser configuration with a registered
-`@const` constructor. Ordinary SMT-LIB and Z3 declarations retain their term
-operands even when a term name is also a registered sort.
+The CPC parser reads the symbols of cvc5's proof signature except tuples,
+which are not supported.  Array, sequence, set, bag and `str.` symbols are
+known when the goal's logic includes their theory.  Among those that SMT-LIB
+and cvc5's solver input do not provide:
+
+- `str.to_lower`, `str.to_upper` (ASCII letters) and `str.indexof_re` are
+  `smtstr_to_lower`, `smtstr_to_upper` and `smtstr_indexof_re`; `@re.empty`
+  is the language of the empty string.
+- Each sequence operator takes strings and other sequences under its `str.`
+  and its `seq.` name.
+- `(is C x)` and `(is (as C T) x)` are datatype testers.  `(update sel x v)`
+  and `((_ update sel) x v)` are `x` with the field of `sel` replaced by `v`
+  if `x` has the constructor of `sel`, and `x` otherwise.
+- A sort argument, as in `(as t S)` or `(@const i S)`, is read with the sort
+  dictionary, so it can use builtin, declared, datatype and nested sorts.
+- A skolem that takes parameters may be applied to further arguments.
+
+Ordinary SMT-LIB and Z3 declarations keep their term operands even when a
+term name is also a registered sort.
+
 In native proof replay, purification equalities involving these fresh
 constants remain exact proof obligations across scope pops. Replay instantiates
 fresh constants with kernel `INST` and removes reflexive obligations with
@@ -197,7 +212,7 @@ hypothesis audit accepts the result. Variables in the original goal or
 assumptions are never instantiated by this closure.
 
 CPC higher-order `(_ f x)` applications are accepted recursively in proof
-conclusions and arguments, including congruence sources. Indexed sort markers,
+conclusions and arguments, including congruence sources. Indexed sorts,
 literals and operator heads retain their SMT-LIB interpretation.
 
 CPC accepts exactly one outer proof wrapper and requires true EOF immediately
