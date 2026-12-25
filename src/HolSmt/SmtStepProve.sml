@@ -29,14 +29,28 @@ struct
     | Words => "words"
     | Arithmetic => "arithmetic"
 
+  fun is_string_value_type ty =
+    case Lib.total Type.dest_thy_type ty of
+      SOME {Thy = "smtstring", ...} => true
+    | _ => false
+
+  (* An atom about strings or regular languages themselves, such as an
+     equation between two strings, unlike a comparison of their lengths. *)
+  fun is_string_atom t =
+    Term.type_of t = Type.bool andalso Term.is_comb t andalso
+    List.exists (is_string_value_type o Term.type_of)
+      (#2 (boolSyntax.strip_comb t))
+
   (* The theories that occur in [t], in the order their provers are tried,
-     from one walk that visits each shared subterm once.  Datatypes, words
-     and arithmetic are read off the types of the subterms; lists belong to
-     the sequence prover, and [one] has no facts to use. *)
+     and whether a string atom occurs, from one walk that visits each shared
+     subterm once.  Datatypes, words and arithmetic are read off the types of
+     the subterms; lists belong to the sequence prover, and [one] has no
+     facts to use. *)
   fun theories_of t =
     let
       val floating_point = ref false
       val strings = ref false
+      val string_atoms = ref false
       val sequences = ref false
       val bags = ref false
       val arrays = ref (SmtArrayProve.has_function_equality_disjunct t)
@@ -50,6 +64,7 @@ struct
         let val ty = Term.type_of subterm in
           test floating_point fp_term subterm;
           test strings SmtStringProve.is_string_theory_node subterm;
+          test string_atoms is_string_atom subterm;
           if in_value then ()
           else test sequences SmtSeqProve.is_sequence_head subterm;
           test bags SmtBagProve.is_bag_encoding_node subterm;
@@ -82,11 +97,12 @@ struct
       val () = List.app (fn value =>
         List.app (walk true false) (SmtResource.term_children value)) (!values)
     in
-      List.mapPartial (fn (theory, found) =>
-          if !found then SOME theory else NONE)
-        [(FloatingPoint, floating_point), (Strings, strings),
-         (Sequences, sequences), (Bags, bags), (ArraysSets, arrays),
-         (Datatypes, datatypes), (Words, words), (Arithmetic, arithmetic)]
+      (List.mapPartial (fn (theory, found) =>
+           if !found then SOME theory else NONE)
+         [(FloatingPoint, floating_point), (Strings, strings),
+          (Sequences, sequences), (Bags, bags), (ArraysSets, arrays),
+          (Datatypes, datatypes), (Words, words), (Arithmetic, arithmetic)],
+       !string_atoms)
     end
 
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
@@ -145,34 +161,62 @@ struct
       (profile "skeleton" (SmtResource.budget_rung (fn () => skeleton t)) ::
        List.concat (List.map (theory_rungs t) theories))
 
+  (* After every other method declined [target] and its normal form: the
+     [deferred] theories on both, or [failure] if there are none. *)
+  fun deferred_ladder theories forms failure =
+    case List.concat (List.map (fn theory =>
+             List.concat (List.map (fn (target, back) =>
+                 List.map (fn rung => fn budget =>
+                     Option.map back (rung budget))
+                   (theory_rungs target theory))
+               forms))
+           theories) of
+      [] => raise Feedback.HOL_ERR failure
+    | first :: rest => SmtResource.budget_ladder first rest
+
   (* After every method declined [target]: once more on its normal form,
-     and there, last, the string searches. *)
-  fun after_normalisation theories target failure =
+     and there the string searches.  The [deferred] theories come last. *)
+  fun after_normalisation theories deferred target failure =
     let
       val normalisation =
         profile "normalise"
           (Conv.QCONV SmtReplayCanon.cpc_canon_conv) target
       val normalised = boolSyntax.rhs (Thm.concl normalisation)
+      val changed =
+        not (SmtReplayCanon.equality_operands_alpha_equal
+               (Thm.concl normalisation))
+      fun back theorem = Thm.EQ_MP (Thm.SYM normalisation) theorem
       fun again () =
-        if SmtReplayCanon.equality_operands_alpha_equal
-             (Thm.concl normalisation) then raise Feedback.HOL_ERR failure
-        else ladder theories normalised
-      val theorem =
-        again ()
-        handle Feedback.HOL_ERR failure =>
-          if List.exists (fn theory => theory = Strings) theories then
-            profile "strings:search" SmtStringProve.string_step_search
-              normalised
-          else raise Feedback.HOL_ERR failure
+        if changed then ladder theories normalised
+        else raise Feedback.HOL_ERR failure
     in
-      Thm.EQ_MP (Thm.SYM normalisation) theorem
+      back
+        (again ()
+         handle Feedback.HOL_ERR failure =>
+           if List.exists (fn theory => theory = Strings) theories then
+             profile "strings:search" SmtStringProve.string_step_search
+               normalised
+           else raise Feedback.HOL_ERR failure)
+      handle Feedback.HOL_ERR failure =>
+        deferred_ladder deferred
+          ((target, Lib.I) ::
+           (if changed then [(normalised, back)] else []))
+          failure
     end
 
+  (* General arithmetic reads a string atom as an arbitrary truth value.  A
+     step with such atoms is a lemma about strings, so arithmetic is tried on
+     it only after the string methods, the search among them. *)
   fun prove_closed target =
-    let val theories = theories_of target in
-      (ladder theories target
+    let
+      val (theories, string_atoms) = theories_of target
+      val (deferred, first) =
+        List.partition
+          (fn theory => string_atoms andalso theory = Arithmetic) theories
+    in
+      (ladder first target
        handle Feedback.HOL_ERR failure =>
-         after_normalisation theories target failure)
+         after_normalisation first deferred target failure)
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^
