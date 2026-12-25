@@ -125,10 +125,13 @@ type assumption_token = int
 type assumption_model = (assumption_token * pterm) list
 
 (* An [opened] formula stays on its branch to close it, and is not to be
-   opened again ([once] in the search). *)
+   opened again ([once] in the search).  The steps that its branch was not
+   charged for are [spent]: a rule can be applied to the formula only
+   within the depth that this leaves of the branch's [lim]. *)
 datatype tracked_formula =
   Tracked of
-    {term : pterm, token : assumption_token option, opened : bool}
+    {term : pterm, token : assumption_token option, opened : bool,
+     spent : int}
 
 type tracked_level =
   (tracked_formula * bool) list * (tracked_formula * bool) list
@@ -150,15 +153,19 @@ type search_branch =
 fun trackedTerm (Tracked {term, ...}) = term
 fun trackedToken (Tracked {token, ...}) = token
 fun isOpened (Tracked {opened, ...}) = opened
+fun spentOn (Tracked {spent, ...}) = spent
 
-fun withTrackedTerm term (Tracked {token, opened, ...}) =
-  Tracked {term = term, token = token, opened = opened}
+fun withTrackedTerm term (Tracked {token, opened, spent, ...}) =
+  Tracked {term = term, token = token, opened = opened, spent = spent}
 
-fun unopened (term, token) =
-  Tracked {term = term, token = token, opened = false}
+fun unopened spent (term, token) =
+  Tracked {term = term, token = token, opened = false, spent = spent}
 
-fun openedFormula (Tracked {term, token, ...}) =
-  Tracked {term = term, token = token, opened = true}
+fun withSpent spent (Tracked {term, token, opened, ...}) =
+  Tracked {term = term, token = token, opened = opened, spent = spent}
+
+fun openedFormula (Tracked {term, token, spent, ...}) =
+  Tracked {term = term, token = token, opened = true, spent = spent}
 
 fun provenanceError function message =
   raise Fail ("blastSearch." ^ function ^ ": " ^ message)
@@ -262,7 +269,7 @@ fun contraposeGoals checkpoint fresh (lits, pairs, assumptions) =
           val term = negOfGoal (trackedTerm formula)
         in
           added := (token, term) :: !added;
-          unopened (term, SOME token)
+          unopened (spentOn formula) (term, SOME token)
         end
       else formula
     fun contraposePair (formula, md) = (contrapose formula, md)
@@ -319,12 +326,12 @@ fun initSearchBranchWith checkpoint addVars fresh (formulas, lim) :
             val (tracked, assumptions) = make rest
           in
             if isGoal term then
-              (unopened (term, NONE) :: tracked,
+              (unopened 0 (term, NONE) :: tracked,
                assumptions)
             else
               let val token = fresh ()
               in
-                (unopened (term, SOME token) :: tracked,
+                (unopened 0 (term, SOME token) :: tracked,
                  (token, term) :: assumptions)
               end
           end
@@ -359,21 +366,23 @@ fun lengthMeasured checkpoint values =
     count values 0
   end
 
-fun trackPremise fresh premise =
+(* A premise of a rule applied to a formula with [spent] on its
+   children. *)
+fun trackPremise fresh spent premise =
   let
     fun track [] = ([], [])
       | track (term :: rest) =
           if isGoal term then
             let val (tracked, entries) = track rest
             in
-              (unopened (term, NONE) :: tracked, entries)
+              (unopened spent (term, NONE) :: tracked, entries)
             end
           else
             let
               val token = fresh ()
               val (tracked, entries) = track rest
             in
-              (unopened (term, SOME token) :: tracked,
+              (unopened spent (term, SOME token) :: tracked,
                (token, term) :: entries)
             end
   in
@@ -544,7 +553,7 @@ fun requeueTrackedGamma pair remaining duplicate =
 
 fun requeueGamma (formula, md) remaining duplicate =
   let
-    fun untracked (term, flag) = (unopened (term, NONE), flag)
+    fun untracked (term, flag) = (unopened 0 (term, NONE), flag)
   in
     map projectPair
       (requeueTrackedGamma (untracked (formula, md))
@@ -952,7 +961,8 @@ fun addTrackedLitWith checkpoint equal (original, lits) =
                 mapPartialMeasured checkpoint change lits
               else lits
           in
-            unopened (Goal $ formula, trackedToken original) :: rest
+            unopened (spentOn original)
+              (Goal $ formula, trackedToken original) :: rest
           end
       | _ => ins original
   end
@@ -1092,7 +1102,8 @@ fun equalTrackedSubstWith checkpoint equal function
        does not change the measured checkpoint count. *)
     val model_subst = substAtomic (old, replacement)
     fun substitute tracked =
-      unopened (subst (trackedTerm tracked), trackedToken tracked)
+      unopened (spentOn tracked)
+        (subst (trackedTerm tracked), trackedToken tracked)
     fun subForm ((item, md), (changed, unchanged)) =
       let
         val _ = checkpoint ()
@@ -1670,10 +1681,11 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
       else List.length values
 
     (* The same literals and the same queue, read through what the unknowns
-       are bound to, with the same formulas to duplicate.  A branch that
-       meets a state of its own again has gained nothing since: whatever
-       closes it now would have closed it there, with more depth left and
-       no unknown bound that was not. *)
+       are bound to, with the same formulas to duplicate, and with no less
+       spent on any of them in the first.  A branch that meets a state of
+       its own again has gained nothing since: whatever closes it now would
+       have closed it there, with no less depth left and no unknown bound
+       that was not. *)
     fun sameState mark
           ({count = count1, lits = lits1, queue = queue1} : branch_state)
           ({count = count2, lits = lits2, queue = queue2} : branch_state) =
@@ -1681,6 +1693,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
         val checkpoint = fn () => checkpointAt mark
         fun same (formula1, formula2) =
           (checkpoint ();
+           spentOn formula1 >= spentOn formula2 andalso
            aconv (negOfGoal (trackedTerm formula1),
                   negOfGoal (trackedTerm formula2)))
         fun queued ((formula1, md1), (formula2, md2)) =
@@ -1695,7 +1708,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     fun openedBefore mark lits formula =
       existsMeasured (fn () => checkpointAt mark)
         (fn lit =>
-           isOpened lit andalso aconv (trackedTerm lit, trackedTerm formula))
+           isOpened lit andalso spentOn lit <= spentOn formula andalso
+           aconv (trackedTerm lit, trackedTerm formula))
         lits
 
     (* The instantiation penalty counts a formula's rules, which converts
@@ -1877,10 +1891,11 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
       end
 
     (* A premise's tracked formulae and the assumptions it introduces. *)
-    fun premiseChild mark (premise, hidden) =
+    fun premiseChild mark spent (premise, hidden) =
       let
         val _ = checkpointAt mark
-        val (tracked, visible_introduced) = trackPremise freshToken premise
+        val (tracked, visible_introduced) =
+          trackPremise freshToken spent premise
       in
         (tracked, addHiddenAssumption freshToken hidden visible_introduced)
       end
@@ -1967,11 +1982,13 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               val {rules, copy} = safeRulesFor vars (trackedTerm formula)
               val rule_count = ruleCountAt mark rules
 
+              val spent = spentOn formula
+
               fun child assumptionsFor negated (vars', lim')
                     (premise, hidden) =
                 let
                   val (tracked, introduced) =
-                    premiseChild mark (premise, hidden)
+                    premiseChild mark spent (premise, hidden)
                   val joined = joinMdAt mark md tracked
                   val child_assumptions = assumptionsFor introduced
                 in
@@ -2035,7 +2052,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                               (pruned := before_prune;
                                raise searchBudget.LimitReached limit)
                         in
-                          (noteRuleInference limit
+                          (noteRuleInference (limit - spent)
                            handle searchBudget.LimitReached work =>
                              (pruned := before_prune;
                               raise searchBudget.LimitReached work));
@@ -2044,7 +2061,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                           prv (tacs', remember brs0 trace, choices'',
                                branches - 1, brs)
                         end
-                      else if limit < 0 then
+                      else if limit < spent then
                         (cut := true; rollbackAt mark; raise NEWBRANCHES)
                       else
                         let
@@ -2085,7 +2102,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                     :: within
                               | _ => attempted := within
                         in
-                          noteRuleInference limit;
+                          noteRuleInference (limit - spent);
                           created := !created + count - 1;
                           prv (tacs', remember brs0 trace, choices',
                                branches + count - 1, children)
@@ -2165,7 +2182,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                  : attempted_split => copied prems
                              | _ => false) within then
                         exhausted ()
-                      else if retry_lim < 0 then
+                      else if retry_lim < spent then
                         (cut := true; exhausted ())
                       else retry retry_lim leads
                     end
@@ -2337,7 +2354,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                           val token = freshToken ()
                           val term = negOfGoal (trackedTerm formula)
                         in
-                          (unopened (term, SOME token),
+                          (unopened spent (term, SOME token),
                            (token, term) :: assumptions)
                         end
                       else (negOfTracked formula, assumptions)
@@ -2382,6 +2399,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               val mark = trailSize state
               val formula =
                 withTrackedTerm (normAt mark (trackedTerm formula)) formula
+              val spent = spentOn formula
               val state_here =
                 {count = length lits, lits = lits,
                  queue = (formula, md) :: unsafe}
@@ -2400,12 +2418,12 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                 end
 
               fun child (lits, assumptionsFor, vars', pattern, requeued,
-                         negated, lim')
+                         negated, lim', spent')
                     (premise, hidden) =
                 let
                   val _ = checkpointAt mark
                   val (tracked, introduced) =
-                    premiseChild mark (premise, hidden)
+                    premiseChild mark spent' (premise, hidden)
                   val safe' = mapPairAt mark tracked
                   val unsafe' = requeued ()
                   val lits' =
@@ -2430,29 +2448,39 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   val prems = #premises rule
                   val old_vars = varsInVarsAt mark vars
                   val new_vars = foldPremVarsAt mark prems old_vars
-                  val lim' = limAfter (lim - 1)
                   val around = !attempted
                   val around_followed = !followed
                   (* A step that binds no unknown and brings none, where no
                      other rule could apply however the unknowns are bound:
                      done again it would give the same formulas, up to the
-                     names of parameters.  So the formula is [opened]; and
-                     where the step does not split the branch, the search
-                     without it has only fewer formulas, so failing below
-                     it is failing there. *)
+                     names of parameters.  So the formula is [opened]. *)
                   val once =
                     sameVarsWith (fn () => checkpointAt mark)
                       (old_vars, new_vars) andalso
                     not updated andalso
                     onlyRule ()
                   val duplicate = md orelse once
-                  val undo =
-                    not (once andalso length prems = 1) andalso
+                  fun may_undo () =
                     mayUndoAt mark
                       {other_rules = not (seq.null other),
                        updated = updated,
                        old_vars = old_vars,
                        new_vars = new_vars}
+                  (* Where such a step does not split the branch, only what
+                     it adds is charged for it, and so are the steps from
+                     there on that would not be undone.  So the search
+                     without it has fewer formulas, each with no more
+                     depth, and failing below the step is failing there
+                     too: every step below that the branch is charged for
+                     can be undone. *)
+                  val adds_only =
+                    length prems = 1 andalso
+                    (once orelse spent > 0 andalso not (may_undo ()))
+                  val (lim', spent') =
+                    if adds_only then (lim, spent + 1)
+                    else (limAfter (lim - 1), spent)
+                  val undo =
+                    not adds_only andalso (spent > 0 orelse may_undo ())
                   val major =
                     ruleMajor unsafeRuleOrigin rule formula assumptions
                   val step =
@@ -2463,7 +2491,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                     contraposing mark formula prems (lits, [])
 
                   fun descend () =
-                    if killsAllAlternatives lim' prems then
+                    if killsAllAlternatives (lim' - spent') prems then
                       (cut := true; rollbackAt mark; raise NEWBRANCHES)
                     else
                       let
@@ -2475,7 +2503,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                 childAssumptions unsafeChildOrigin rule
                                   duplicate formula assumptions
                               val requeued = shareForPremises prems (fn () =>
-                                requeueGammaAt mark (formula, md) unsafe
+                                requeueGammaAt mark
+                                  (withSpent spent' formula, md) unsafe
                                   (md andalso not once))
                               val lits =
                                 if once then
@@ -2488,12 +2517,13 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                               premiseBranches rule
                                 (child
                                    (lits, assumptionsFor, new_vars,
-                                    pattern, requeued, negated, lim'))
+                                    pattern, requeued, negated, lim',
+                                    spent'))
                                 brs prems
                             end
                         val count = lengthAt mark prems
                       in
-                        noteRuleInference lim';
+                        noteRuleInference (lim' - spent');
                         attempted := useLeaders [trackedTerm formula] around;
                         if null prems then closed := !closed + 1
                         else created := !created + count - 1;
@@ -2532,22 +2562,21 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                    rule_count = rule_count, copy = copy,
                    noteAttempt = noteUnsafeRuleAttempt, fire = fire}
 
+              fun without () =
+                prv
+                  (tacs, remember brs0 trace, choices, open_count,
+                   {pairs = [([], unsafe)], lits = formula :: lits,
+                    vars = vars, lim = lim, assumptions = assumptions,
+                    states = states} :: brs)
+
             in
               if lim < 1 then (cut := true; backtrack choices)
+              else if lim < spent + 1 then (cut := true; without ())
               else if List.exists (sameState mark state_here) states then
                 backtrack choices
               else
                 preserve entry_mark
-                  (fn NEWBRANCHES =>
-                        SOME (fn () =>
-                          prv
-                            (tacs, remember brs0 trace, choices, open_count,
-                             {pairs = [([], unsafe)],
-                              lits = formula :: lits,
-                              vars = vars, lim = lim,
-                              assumptions = assumptions,
-                              states = states} :: brs))
-                    | _ => NONE)
+                  (fn NEWBRANCHES => SOME without | _ => NONE)
                   (fn () => deeper rules)
             end
         | _ :: _ => backtrack choices)

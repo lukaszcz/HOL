@@ -7756,15 +7756,21 @@ val _ =
       ("once_idle_def", ``once_idle x = ~once_side x``)
     val alike = Definition.new_definition
       ("once_alike_def", ``once_alike x y = (once_tag x = once_tag y)``)
+    val first = Definition.new_definition
+      ("once_first_def", ``once_first x = once_bad x``)
+    val path = Definition.new_definition
+      ("once_path_def", ``once_path (x : num) = !y z. once_step y z``)
+    fun fact term =
+      prove (term,
+             Tactical.THEN
+               (Rewrite.REWRITE_TAC [still, bad, idle, alike, first, path],
+                metisLib.METIS_TAC []))
     (* The rules of [iff] declarations beside those of the context. *)
     fun iff terms =
       let
         fun rules term =
           clasetLib.iff_rules ("once" ^ Parse.term_to_string term)
-            (prove (term,
-                    Tactical.THEN
-                      (Rewrite.REWRITE_TAC [still, bad, idle, alike],
-                       metisLib.METIS_TAC [])))
+            (fact term)
       in
         List.foldl
           (fn ((spec, named), claset) => clasetLib.add_rule spec named claset)
@@ -7825,7 +7831,45 @@ val _ =
                 (blast_solves (tableauLib.CS_BLAST_DEPTH_TAC at_zero depth))
                 ([``!x. once_good x ==> once_idle x``, ``once_good a``],
                  ``?x. once_idle x``))
-           [2, 3, 4])
+           [2, 3, 4]);
+    (* A formula opened for nothing must not take the depth that the
+       others need, whether it is opened before them, to a formula that
+       is instantiated again and again, or to another one like itself. *)
+    List.app
+      (fn (name, opening, idles) =>
+         test
+           ("BLAST_DEPTH_TAC reaches a proof past " ^ name,
+            fn () =>
+              List.all
+                (fn depth =>
+                   blast_solves
+                     (tableauLib.BLAST_DEPTH_TAC depth
+                        (map (clasetLib.Dest o fact)
+                           [opening, ``!x. once_first x ==> once_bad x``,
+                            ``!x. once_bad x ==> ~once_good (once_tag x)``]))
+                     (``once_first 0`` :: idles, ``~once_good (once_tag 0)``))
+                [2, 3, 4]))
+      [("formulas opened for nothing", ``!x. once_idle x ==> ~once_side x``,
+        [``once_idle 1``, ``once_idle 2``, ``once_idle 3``, ``once_idle 4``,
+         ``once_idle 5``]),
+       ("a universal formula that is not needed",
+        ``!x. once_still x ==> !y. ~once_step x y``,
+        [``once_still 1``, ``once_still 2``, ``once_still 3``,
+         ``once_still 4``, ``once_still 5``])];
+    List.app
+      (fn (steps, goal) =>
+         test
+           ("BLAST_TAC proves a goal beside an endless chain in " ^ steps,
+            fn () =>
+              ends
+                (blast_solves
+                   (tableauLib.BLAST_TAC
+                      [clasetLib.Dest
+                         (fact ``!x. once_path x ==>
+                                     ?y. once_step x y /\ once_path y``)]))
+                ([``once_path 0``], goal)))
+      [("one step", ``?x. once_step 0 x``),
+       ("two steps", ``?x y. once_step 0 x /\ once_step x y``)]
   end
 
 (* The implication is needed at a type that the goal shows only inside

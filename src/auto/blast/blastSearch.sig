@@ -112,11 +112,12 @@ sig
      Statistics cover the complete fixed-depth run, including work before
      failed reconstruction or final search failure.  configured_depth is
      the supplied bound.  maximum_resource_cost is the largest admitted
-     lim charge: configured_depth - lim after a safe or unsafe rule
-     application.  It is not ML recursion depth, a formula count, or an
-     inference count.  md controls gamma requeueing, but is not itself a
-     depth charge.  A closing rule can be admitted with a negative successor
-     lim, so the maximum can exceed a nonnegative configured_depth.
+     charge: configured_depth less the depth that a safe or unsafe rule
+     application leaves to the formulas it adds.  It is not ML recursion
+     depth, a formula count, or an inference count.  md controls gamma
+     requeueing, but is not itself a depth charge.  A closing rule can be
+     admitted with a negative successor lim, so the maximum can exceed a
+     nonnegative configured_depth.
 
      cut_by_depth says whether the bound stopped any part of the search.
      Where it did not, a search that found no proof finds none at a
