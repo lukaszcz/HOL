@@ -5616,6 +5616,51 @@ val _ =
             boolSyntax.mk_conj (half ``a:num``, half ``b:num``))
        end)
 
+(* Merely to read a goal of so many parts takes more than the allowance of a
+   small goal.  Cut off there, each of its rests would be read again. *)
+local
+  fun part index =
+    mk_comb
+      (``long_simp_Q``,
+       funpow 10 (curry mk_comb ``SUC``)
+         (mk_var ("x" ^ Int.toString index, ``:num``)))
+  (* The conjunction of [size] assumptions, and of [others] besides. *)
+  fun goal others size =
+    let val parts = List.tabulate (size, part)
+    in (parts, boolSyntax.list_mk_conj (parts @ others)) end
+  fun outcome goal =
+    let
+      val meter = Count.mk_meter ()
+      val closed =
+        Portable.finally (fn () => Count.counting_thms false)
+          (fn () => closes_goal (aesopLib.AESOP_TAC []) goal) ()
+    in
+      (closed, #prims (Count.read meter))
+    end
+in
+val _ =
+  check
+    ("AESOP proves the conjunction of two hundred assumptions",
+     fn () =>
+       let
+         val (_, short) = outcome (goal [] 100)
+         val (closed, long) = outcome (goal [] 200)
+       in
+         closed andalso long < 10 * short
+       end)
+val _ =
+  check
+    ("AESOP gives up a conjunction of a hundred parts without its last",
+     fn () =>
+       let
+         val other = [part 100]
+         val (_, short) = outcome (goal other 50)
+         val (closed, long) = outcome (goal other 100)
+       in
+         not closed andalso long < 10 * short
+       end)
+end
+
 (* These take nearly a whole budget, and more than it if the terms count that
    a procedure of the simpset only looks at. *)
 val _ =

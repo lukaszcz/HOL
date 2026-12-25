@@ -6180,8 +6180,16 @@ fun remembered_simplification simplify =
    their goal.  Once they are spent no goal can have its long
    simplification, and the allowance is smaller.  In a second reading of
    the goal every simplification that does not prove its goal charges the
-   budget of that reading. *)
+   budget of that reading.
+
+   Where it rewrites nothing, a simplification still takes [reading_units]
+   for each atom and abstraction of the goal.  A goal for which twice that
+   is more than the allowance may use so much, and what it uses beyond the
+   allowance counts in the [whole_budgets]: cut off before it has read the
+   goal, the simplification would be made anew for all that the search
+   splits off. *)
 val goal_allowance = 30000
+val reading_units = 22
 val spent_allowance = 3000
 type whole_budgets = int ref
 fun whole_budgets () = ref 1000000
@@ -6216,7 +6224,7 @@ fun search_simp {cascade, budgets, spent} ss arguments =
     (* The attempt that cuts growing terms has a budget of its own, as it has
        in the other simplifications. *)
     val cut = prepare ()
-    fun attempt units goal ctxt =
+    fun attempt {units, free} goal ctxt =
       let
         val {budget, used, allow, state} =
           if cutting_growth () then cut else growing
@@ -6228,7 +6236,9 @@ fun search_simp {cascade, budgets, spent} ss arguments =
         fun count () =
           let val units = used () - before_goal
           in
-            if units > goal_allowance then budgets := !budgets - units else ();
+            if units > goal_allowance then
+              budgets := !budgets - (units - free)
+            else ();
             clasetLib.charge_reading_simplification ctxt units
           end
         val outcome =
@@ -6258,12 +6268,18 @@ fun search_simp {cascade, budgets, spent} ss arguments =
           (spent ();
            too_long := HOLset.add (!too_long, goal);
            raise ERR "search_simp" "work budget spent without a proof")
+    fun allowance goal =
+      if !budgets <= 0 then spent_allowance
+      else
+        Int.max (goal_allowance,
+          Int.min (2 * reading_units * clasetGoal.goal_size goal,
+                   Int.min (normalization_limit, goal_allowance + !budgets)))
     fun simplify goal =
-      within (if !budgets > 0 then goal_allowance else spent_allowance) goal
+      within {units = allowance goal, free = goal_allowance} goal
     fun long goal = !budgets > 0 andalso HOLset.member (!too_long, goal)
     fun whole goal =
       if long goal then
-        within (Int.min (normalization_limit, !budgets)) goal
+        within {units = Int.min (normalization_limit, !budgets), free = 0} goal
       else raise ERR "search_simp" "not a goal left for a whole budget"
   in
     {simplify = remembered_simplification simplify,
