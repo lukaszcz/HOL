@@ -8722,6 +8722,80 @@ in
       List.app visit (conclusion :: assumptions)
     end
 
+  (* smtstring$reglan is a free datatype in HOL and a language in SMT-LIB:
+     two expressions with one language are equal for a solver, and not for
+     HOL.  A goal is sound for a solver's verdict only if nothing but the
+     regular-expression operators and [reglan_equiv] can look at such a
+     value: those, and binding it, are the positions a value of a type that
+     contains reglan may be in.  Checked replay proves the theorem in HOL, so
+     that it needs no more than the equality check above. *)
+  local
+    val native_heads = List.map (smtstring_const o #hol_name)
+      native_string_infos
+
+    fun refuse () = raise ERR "reject_reglan_positions"
+      ("smtstring$reglan is a datatype in HOL and a language in SMT-LIB: " ^
+       "a goal for an oracle may use it only as an argument of the " ^
+       "regular-expression operators and of reglan_equiv")
+  in
+    fun reject_reglan_positions (assumptions, conclusion) =
+      let
+        val types = ref (Redblackmap.mkDict Type.compare)
+        fun reaches seen ty =
+          same_type (ty, reglan_ty) orelse
+          (not (Type.is_vartype ty) andalso
+           not (List.exists (fn other => same_type (ty, other)) seen) andalso
+           List.exists (reaches (ty :: seen))
+             (Lib.snd (Type.dest_type ty) @ constructor_field_types ty))
+        fun contains ty =
+          case Redblackmap.peek (!types, ty) of
+            SOME result => result
+          | NONE =>
+              let val result = reaches [] ty
+              in types := Redblackmap.insert (!types, ty, result); result end
+        fun binds tm =
+          Term.is_abs tm andalso
+          same_type (Term.type_of (Term.bvar tm), reglan_ty)
+        fun is_value tm = same_type (Term.type_of tm, reglan_ty)
+        fun allowed head arguments argument =
+          if same_const head boolSyntax.equality then false
+          else if same_const head boolSyntax.universal orelse
+                  same_const head boolSyntax.existential then binds argument
+          else if same_const head boolSyntax.conditional then is_value argument
+          else if same_const head boolSyntax.let_tm then
+            (case arguments of
+               [function, _] => binds function
+             | _ => false)
+          else
+            is_value argument andalso
+            List.exists (same_const head) native_heads
+        val seen = SmtPointerTable.new
+          {hint = SmtReplayImport.pointer_code 4, initial = 31,
+           plateau = Array.maxLen}
+        fun visit tm =
+          if not (SmtPointerTable.mark seen tm) then ()
+          else if Term.is_comb tm then
+            let val (head, arguments) = boolSyntax.strip_comb tm in
+              List.app (fn argument =>
+                if contains (Term.type_of argument) andalso
+                   not (allowed head arguments argument)
+                then refuse ()
+                else visit argument) arguments;
+              visit head
+            end
+          else if Term.is_abs tm then visit (Term.body tm)
+          else ()
+        val roots = conclusion :: assumptions
+      in
+        (* a value of such a type needs an atom of such a type *)
+        if List.exists (Library.exists_shared_subterm (fn tm =>
+             (Term.is_var tm orelse Term.is_const tm) andalso
+             contains (Term.type_of tm))) roots
+        then List.app visit roots
+        else ()
+      end
+  end
+
   fun goal_to_SmtLib_translation_for_solver
       {policy, dialect, apply_operator, get_proof, target} input =
     let
@@ -8750,13 +8824,14 @@ in
               SOME subterms
             end
       fun check (goal, inventory) =
-        case preflight inventory of
+        (if get_proof then () else reject_reglan_positions goal;
+         case preflight inventory of
           NONE => reject_reglan_hol_equalities goal
         | SOME subterms =>
             List.app (fn term =>
               if Term.is_comb term then
                 check_reglan_application (Term.dest_comb term)
-              else ()) subterms
+              else ()) subterms)
       (* dropping, each assumption is checked on its own, under the
          sequence emission chosen for the whole goal; those refused are
          left out of the translation *)

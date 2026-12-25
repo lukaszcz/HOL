@@ -603,6 +603,11 @@ for the solver and keeps their partial applications connected:
   smtstr_size, wfstr and re_nullable.
 
 reglan_equiv is translated to SMT-LIB's equality of regular expressions.
+A regular expression is a datatype in HOL and a language for a solver, so
+the oracle tactics refuse a goal in which anything but the regular-expression
+operators, reglan_equiv and a binder can see a value of a type that contains
+reglan.  The checked tactics replay the proof in HOL and refuse only HOL
+equality on reglan.
 smtstr_to_lower, smtstr_to_upper and smtstr_indexof_re are operators of cvc5
 only, and a Z3 tactic reports them as unavailable.  cvc5 has no variables for
 regular expressions, and a function with a regular-expression argument must be

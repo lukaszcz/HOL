@@ -140,6 +140,13 @@ fun expect_sat name smt_tac t =
         " " ^ locn.toString (top_location_of holerr) ^
         ", message: " ^ message_of holerr ^ ")")
 
+(* terms that no solver may prove *)
+fun expect_no_proof name smt_tac t =
+  if Lib.can (fn () => Tactical.TAC_PROOF (([], t), smt_tac)) () then
+    die ("Test of solver '" ^ name ^ "' proved the term '" ^
+      term_with_types t ^ "'")
+  else ()
+
 local
 
 fun mk_test_fun is_configured expect_fun name smt_tac =
@@ -215,6 +222,7 @@ fun mk_CVC expect_fun =
 
 val thm_CVC = mk_CVC (expect_thm false)
 val sat_CVC = mk_CVC expect_sat
+val no_CVC = mk_CVC expect_no_proof
 
 fun mk_Yices expect_fun =
   mk_test_fun (Yices.is_configured ()) expect_fun "Yices"
@@ -228,6 +236,7 @@ fun mk_Z3 expect_fun =
 
 val thm_Z3 = mk_Z3 (expect_thm false)
 val sat_Z3 = mk_Z3 expect_sat
+val no_Z3 = mk_Z3 expect_no_proof
 
 fun mk_Z3p expect_fun =
   mk_test_fun (Z3.is_configured ()) expect_fun "Z3 (proofs)" HolSmtLib.Z3_TAC
@@ -2002,6 +2011,24 @@ in
       [thm_CVC]),
     (``smtstring$reglan_equiv r s /\ smtstring$smt_in_re x r ==>
        smtstring$smt_in_re x s``, [thm_Z3]),
+
+    (* a regular expression is a datatype in HOL and a language for a
+       solver: an oracle question may not let anything else look at one *)
+    (``smtstring$reglan_equiv r s ==>
+       ((f:smtstring$reglan -> int) r = f s)``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s ==> (SOME r = SOME s)``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s ==> ([r] = [s])``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s ==> ({r} = {s})``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s /\ P r ==> P s``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s /\ r IN P ==> s IN P``, [no_CVC, no_Z3]),
+    (``(f:smtstring$reglan -> int) (smtstring$reglan_union r r) = f r``,
+      [no_CVC, no_Z3]),
+    (``?!r. smtstring$reglan_equiv r smtstring$reglan_none``,
+      [no_CVC, no_Z3]),
+    (``!r. smtstring$smt_in_re x r ==>
+           smtstring$smt_in_re x (smtstring$reglan_union r r)``, [thm_Z3]),
+    (``((f:smtstring$reglan -> int) r = 1) ==> f r <> 2``,
+      [thm_Z3p, thm_CVCp]),
 
     (* case branches that do not depend on the constructor's argument *)
     (``option_CASE (x:int option) T (\a. T)``,
