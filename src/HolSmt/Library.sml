@@ -1516,7 +1516,12 @@ struct
      operations the translation has symbols for, and the shifts, slices and
      extracts that go past the top of the word. *)
   val word_definitions =
-    let open wordsTheory integer_wordTheory in
+    let
+      open wordsTheory integer_wordTheory
+      val unfold_let =
+        Conv.CONV_RULE (Conv.DEPTH_CONV Thm.BETA_CONV) o
+        Rewrite.PURE_REWRITE_RULE [boolTheory.LET_THM]
+    in
       [word_min_def, word_max_def, word_smin_def, word_smax_def, word_abs_def,
        word_len_def, saturate_add, saturate_sub, saturate_w2w,
        saturate_n2w_def, word_L2_def, wordsTheory.UINT_MAX_def,
@@ -1524,13 +1529,11 @@ struct
        integer_wordTheory.UINT_MAX_def, integer_wordTheory.INT_MAX_def,
        integer_wordTheory.INT_MIN_def, saturate_i2w_def, saturate_i2sw_def,
        saturate_sw2sw, saturate_w2sw, saturate_sw2w,
-       Conv.CONV_RULE (Conv.DEPTH_CONV Thm.BETA_CONV)
-         (Rewrite.PURE_REWRITE_RULE [boolTheory.LET_THM]
-            signed_saturate_add),
+       unfold_let signed_saturate_add, unfold_let word_join_def,
        signed_saturate_sub, word_sdiv_def,
        HolSmtTheory.add_with_carry_word, HolSmtTheory.nzcv_word,
        HolSmtTheory.word_rrx_word, HolSmtTheory.word_sign_extend_word,
-       HolSmtTheory.word_signed_bits_word, HolSmtTheory.word_join_shift,
+       HolSmtTheory.word_signed_bits_word,
        LSL_LIMIT, LSR_LIMIT, ASR_LIMIT, WORD_BITS_ZERO,
        HolSmtTheory.word_extract_high, HolSmtTheory.word_bits_high,
        HolSmtTheory.word_extract_empty,

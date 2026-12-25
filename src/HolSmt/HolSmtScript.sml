@@ -4421,14 +4421,6 @@ QED
 
 open wordsTheory arithmeticTheory
 
-Theorem word_join_shift:
-  !(v:'a word) (w:'b word).
-    FINITE univ(:'a) /\ FINITE univ(:'b) ==>
-    (word_join v w = w2w v << dimindex(:'b) || w2w w)
-Proof
-  rw [word_join_def, LET_THM]
-QED
-
 Definition smt_reverse_bits_def:
   (smt_reverse_bits (w:'a word) 0 = 0w) /\
   (smt_reverse_bits w (SUC i) =
