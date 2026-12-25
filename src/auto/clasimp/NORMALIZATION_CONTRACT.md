@@ -58,7 +58,10 @@ described in `../RESOURCE_BUDGETS.md`.
   witness remains; with several, the rewrite to `T` of the whole
   equation chooses.  The right-hand side is simplified at once, and the
   rewrite is not made where the left-hand side comes back in the result,
-  as it would be made again without end.
+  as it would be made again without end.  Meanwhile the left-hand side is
+  on trial and is not rewritten.  What the rules make of a term is kept
+  for the same context and side conditions, and serves again wherever the
+  left-hand sides that it came to are on trial as they were.
   In a reading that inserts the rule as an assumption, whose other
   rewrites are left out, the reducer still serves it.
 - **Assumption orientation** (`assumption_orientation_ss`).  Rules with

@@ -1861,6 +1861,49 @@ val _ =
                   [witnessed_f_def, witnessed_g_def, boolTheory.COND_ID])])
          ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``],
           ``(P : num -> bool) (witnessed_f B)``))
+
+(* A left-hand side inside another is met again in the condition of the
+   outer one's rule, and where the outer one is on trial.  The work does
+   not multiply with the depth, so a small budget is enough. *)
+local
+  fun nested 0 = ``B : num set``
+    | nested n = ``{witnessed_f ^(nested (n - 1))}``
+  val witnessed_by_def =
+    new_definition ("witnessed_by_def",
+      ``witnessed_by (x : num) (A : num set) = (x = x)``)
+  val definitions =
+    [witnessed_f_def, witnessed_g_def, arithmeticTheory.ADD_CLAUSES,
+     arithmeticTheory.SUB_EQUAL_0]
+  fun undone condition =
+    Tactical.prove
+      (``!A x. ^condition ==>
+               witnessed_f A =
+               witnessed_g x + (witnessed_f A - witnessed_g x)``,
+       Rewrite.REWRITE_TAC definitions)
+  val depth = 8
+  val goal =
+    ``witnessed_f ^(nested depth) IN {witnessed_f ^(nested depth); 1}``
+  fun closes_cheaply rule assumptions =
+    valid_closes (clasimpLib.FORCE_TAC [rule]) (assumptions, goal) andalso
+    (case charged (fn budget => clasimpLib.FORCE_TAC_BUDGETED budget [rule])
+            (SOME 20000) (assumptions, goal) of
+         (Leaves [], _) => true
+       | _ => false)
+in
+val _ =
+  check
+    ("nested left-hand sides of a rewrite left out are tried once",
+     fn () =>
+       closes_cheaply (undone ``(x : num) IN A``) [``y IN (B : num set)``])
+val _ =
+  check
+    ("a rewrite left out at every level of a nested term is tried once",
+     fn () =>
+       closes_cheaply (undone ``witnessed_by (x : num) (A : num set)``)
+         (List.tabulate (depth + 1, fn i =>
+            ``witnessed_by ^(mk_var ("w" ^ Int.toString i, ``:num``))
+                ^(nested i)``)))
+end
 end
 
 (* Naming three variables from ten members, under a further condition

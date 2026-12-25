@@ -464,22 +464,113 @@ fun rewrite_bounded_membership conv term =
       raise ERR "rewrite_bounded_membership" "unchanged"
   end
 
+(* An answer that the work budget cut short would outlast the budget,
+   where that is renewed: [keeping_answers_unless spent] keeps none that is
+   found once [spent]. *)
+local
+  val answers_cut_short : (unit -> bool) option ThreadLocal.t =
+    ThreadLocal.new ()
+  fun current () = Option.join (ThreadLocal.get answers_cut_short)
+in
+  fun keeping_answers_unless spent f =
+    let val outer = current ()
+    in
+      ThreadLocal.set (answers_cut_short, SOME spent);
+      Portable.finally
+        (fn () => ThreadLocal.set (answers_cut_short, outer)) f ()
+    end
+
+  fun keeps_answers () =
+    case current () of
+        SOME spent => not (spent ())
+      | NONE => true
+end
+
+(* A list that a thread keeps for the duration of a call. *)
+fun current state = Option.getOpt (ThreadLocal.get state, [])
+fun within state value f =
+  let val outer = current state
+  in
+    Portable.finally (fn () => ThreadLocal.set (state, outer))
+      (fn () => (ThreadLocal.set (state, value); f ())) ()
+  end
+
+(* The rewrites on trial (see [settled]), by their left-hand sides.  A
+   side on trial is not rewritten, so an answer that is found meanwhile
+   need not be the one outside the trial.  It is, where the question never
+   came to that side.  So an answer is kept with the sides it came to, and
+   holds wherever the same ones of these are on trial. *)
+local
+  val trials : term list ThreadLocal.t = ThreadLocal.new ()
+  val met : term HOLset.set ThreadLocal.t = ThreadLocal.new ()
+  fun sides_met () = Option.getOpt (ThreadLocal.get met, Term.empty_tmset)
+  fun meet sides =
+    if HOLset.isEmpty sides then ()
+    else ThreadLocal.set (met, HOLset.union (sides_met (), sides))
+  fun tried_among sides =
+    List.filter (fn side => HOLset.member (sides, side)) (current trials)
+  (* [f ()], which starts with no side met, and then [leave] with the
+     sides met before it. *)
+  fun meeting_afresh leave f =
+    let val outer = sides_met ()
+    in
+      ThreadLocal.set (met, Term.empty_tmset);
+      Portable.finally (fn () => leave outer) f ()
+    end
+in
+  type 'a kept = {answer : 'a, sides : term HOLset.set, tried : term list}
+
+  fun number_on_trial () = length (current trials)
+
+  fun is_on_trial side =
+    (meet (HOLset.singleton Term.compare side);
+     boolSyntax.tmem side (current trials))
+
+  fun trying side f = within trials (side :: current trials) f
+
+  (* A goal that is simplified while a rewrite is on trial has no part in
+     the trial. *)
+  fun with_own_trials f =
+    meeting_afresh (fn outer => ThreadLocal.set (met, outer))
+      (fn () => within trials [] f)
+
+  (* The first of the [kept] answers that holds here and is [usable], as
+     [reuse] gives it, or else the one [find] gives, which is given to
+     [keep]. *)
+  fun answered {usable, reuse, keep} (kept : 'a kept list) find =
+    case List.find
+           (fn {answer, sides, tried} =>
+              Lib.list_eq Term.aconv tried (tried_among sides) andalso
+              usable answer)
+           kept of
+        SOME {answer, sides, ...} => (meet sides; reuse answer)
+      | NONE =>
+          meeting_afresh
+            (fn outer =>
+               let val sides = sides_met ()
+               in ThreadLocal.set (met, outer); meet sides end)
+            (fn () =>
+               let
+                 val answer = find ()
+                 val sides = sides_met ()
+               in
+                 if keeps_answers () then
+                   keep {answer = answer, sides = sides,
+                         tried = tried_among sides}
+                 else ();
+                 answer
+               end)
+end
+
 local
   (* A term the procedure is simplifying: the number of theorems in its
-     context, the number of conditions it is under, and whether its
-     guard is proved. *)
+     context, the number of conditions and trials it is under, and
+     whether its guard is proved. *)
   type reading =
     {term : term, context : int, conditions : int, admitted : bool}
   type refusal = {term : term, context : int, size : int}
   val readings : reading list ThreadLocal.t = ThreadLocal.new ()
   val refusals : refusal list ThreadLocal.t = ThreadLocal.new ()
-  fun current state = Option.getOpt (ThreadLocal.get state, [])
-  fun within state value f =
-    let val outer = current state
-    in
-      Portable.finally (fn () => ThreadLocal.set (state, outer))
-        (fn () => (ThreadLocal.set (state, value); f ())) ()
-    end
   val read_at_definition = clasetMarkerTheory.ReadAt_def
   val read_at_constant =
     #1 (strip_comb (boolSyntax.lhs
@@ -598,8 +689,8 @@ in
     within readings [] (fn () => with_own_refusals f)
 
   (* A term met while another is simplified is left to the traversal,
-     which returns to the result, unless a condition needs it: a chain of
-     read statements does not nest. *)
+     which returns to the result, unless a condition or a trial needs it:
+     a chain of read statements does not nest. *)
   val read_statements_name = "READ_STATEMENTS"
 
   fun read_waiting {last, declined} (conv : term list -> conv) stack term =
@@ -612,7 +703,7 @@ in
       val (context, larger) = waiting (current refusals)
       val _ = ThreadLocal.set (refusals, larger)
       val outer = current readings
-      val conditions = length stack
+      val conditions = length stack + number_on_trial ()
       val nested =
         case outer of
             [] => false
@@ -852,22 +943,34 @@ fun witness_subgoaler_budgeted ctxt budget =
    application, as Isabelle reads [Collect P], whose builder [{y | P y}]
    is the set [P]; a variable the goal only uses as a set keeps its
    memberships.  The goal is the simplified one:
-   [with_goal_predicates] names its predicates, and keeps the terms it
-   reads (see read_at) apart, per thread, for the duration of its
-   simplification. *)
+   [simplifying_goal] names its predicates, and keeps the terms it reads
+   (see read_at) apart, per thread, for the duration of its
+   simplification.  It names the simpset too, unless that has a rewrite
+   limit, for the answers that are kept from one goal to the next. *)
 local
   (* NONE outside a goal's simplification. *)
-  val predicates : term list option ThreadLocal.t = ThreadLocal.new ()
-  fun current () = Option.join (ThreadLocal.get predicates)
+  type simplification =
+    {predicates : term list, simpset : simpLib.simpset option}
+  val simplification : simplification option ThreadLocal.t =
+    ThreadLocal.new ()
+  fun current () = Option.join (ThreadLocal.get simplification)
 in
-  fun goal_predicates () = Option.getOpt (current (), [])
+  fun goal_predicates () =
+    case current () of
+        SOME {predicates, ...} => predicates
+      | NONE => []
+
+  fun goal_simpset () =
+    case current () of
+        SOME {simpset, ...} => simpset
+      | NONE => NONE
 
   (* Whether the goal being simplified reads its memberships in [set];
      outside a goal's simplification, any variable may be one of the
      goal's predicates. *)
   fun goal_reads set =
     case current () of
-        SOME found => boolSyntax.tmem set found
+        SOME {predicates, ...} => boolSyntax.tmem set predicates
       | NONE => true
 
   fun applied_predicates (assumptions, conclusion) =
@@ -890,13 +993,21 @@ in
            Term.empty_tmset (conclusion :: assumptions))
     end
 
-  fun with_goal_predicates (tactic : tactic) goal ctxt =
-    let val outer = current ()
+  fun simplifying_goal ss (tactic : tactic) goal ctxt =
+    let
+      val outer = current ()
+      val simpset =
+        if Option.isSome (#limit (simpLib.dest_simpset ss)) then NONE
+        else SOME ss
     in
-      ThreadLocal.set (predicates, SOME (applied_predicates goal));
+      ThreadLocal.set
+        (simplification,
+         SOME {predicates = applied_predicates goal, simpset = simpset});
       Portable.finally
-        (fn () => ThreadLocal.set (predicates, outer))
-        (fn () => with_own_reading (fn () => tactic goal ctxt)) ()
+        (fn () => ThreadLocal.set (simplification, outer))
+        (fn () =>
+           with_own_trials
+             (fn () => with_own_reading (fn () => tactic goal ctxt))) ()
     end
 end
 
@@ -927,27 +1038,8 @@ end
 
    A simpset with a rewrite limit gets no memory: the simplifier answers
    a condition it ran out of rewrites on as it stands, and that answer
-   would outlast the limit.  So would an answer the work budget cut short,
-   where the budget is renewed: [keeping_answers_unless spent] keeps none
-   that is found once [spent]. *)
-local
-  val answers_cut_short : (unit -> bool) option ThreadLocal.t =
-    ThreadLocal.new ()
-  fun current () = Option.join (ThreadLocal.get answers_cut_short)
-in
-  fun keeping_answers_unless spent f =
-    let val outer = current ()
-    in
-      ThreadLocal.set (answers_cut_short, SOME spent);
-      Portable.finally
-        (fn () => ThreadLocal.set (answers_cut_short, outer)) f ()
-    end
-
-  fun keeps_answers () =
-    case current () of
-        SOME spent => not (spent ())
-      | NONE => true
-end
+   would outlast the limit.  So would an answer that the work budget cut
+   short (see [keeping_answers_unless]). *)
 
 (* A table of answers for each of the 8 contexts most recently asked
    about. *)
@@ -1009,25 +1101,20 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
           val conditions = above asked stack
           fun recorded () =
             Option.getOpt (Termtab.lookup (!table) asked, unanswered)
-          fun answer_afresh () =
-            let val answer = subgoaler prover term
-            in
-              if keeps_answers () then
-                table :=
-                  Termtab.update
-                    (asked,
-                     Redblackmap.insert (recorded (), conditions, answer))
-                    (!table)
-              else ();
-              answer
-            end
+          fun kept () =
+            Option.getOpt (Redblackmap.peek (recorded (), conditions), [])
+          fun keep answer =
+            table :=
+              Termtab.update
+                (asked,
+                 Redblackmap.insert
+                   (recorded (), conditions, answer :: kept ()))
+                (!table)
         in
-          case Redblackmap.peek (recorded (), conditions) of
-              SOME answer =>
-                if memoUtil.within_hypotheses context_thms answer then
-                  restated term answer
-                else answer_afresh ()
-            | NONE => answer_afresh ()
+          answered
+            {usable = memoUtil.within_hypotheses context_thms,
+             reuse = restated term, keep = keep}
+            (kept ()) (fn () => subgoaler prover term)
         end
   end
 
@@ -3810,42 +3897,59 @@ val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
    with [!f. ONE_ONE f ==> [] = MAP f []] and [ONE_ONE f] in the context,
    [[]] becomes [MAP f []], which the simplifier turns back.  So the
    right-hand side is simplified at once, and the rewrite is made, with
-   that result, only where the left-hand side is not in it.
-     Meanwhile the left-hand side is on the stack of pending conditions,
-   as a function so that it is not taken for one, and is not rewritten
-   again: that would only try all its rules once more.  What was not made
-   is not tried again under the same conditions and context. *)
-fun settled_rewrites () =
+   that result, only where the left-hand side is not in it.  Meanwhile
+   the left-hand side is on trial, and is not rewritten again: that would
+   only try all its rules once more. *)
+fun settled simplify theorem =
   let
-    val answers = answers_in_context ()
-    fun pending term = combinSyntax.mk_K_1 (term, oneSyntax.one_ty)
-    fun undone () = raise ERR "settled_rewrite" "the rewrite is undone"
+    val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+    val result =
+      Thm.TRANS theorem (trying left (fn () => simplify right))
+      handle HOL_ERR _ => theorem
+           | Conv.UNCHANGED => theorem
   in
-    {is_pending = fn stack => fn term =>
-       not (null stack) andalso
-       Lib.op_mem Term.aconv (pending term) stack,
-     settle = fn simplify => fn stack => fn context => fn theorem =>
-       let
-         val equation = Thm.concl theorem
-         val (left, right) = boolSyntax.dest_eq equation
-         val table = answers context
-         fun not_made () =
-           Option.getOpt (Termtab.lookup (!table) equation, [])
-         val _ =
-           if Lib.op_mem (Lib.list_eq Term.aconv) stack (not_made ()) then
-             undone ()
-           else ()
-         val settled =
-           Thm.TRANS theorem (simplify (pending left :: stack) right)
-           handle HOL_ERR _ => theorem
-                | Conv.UNCHANGED => theorem
-       in
-         if Term.free_in left (boolSyntax.rhs (Thm.concl settled)) then
-           (table :=
-              Termtab.update (equation, stack :: not_made ()) (!table);
-            undone ())
-         else settled
-       end}
+    if Term.free_in left (boolSyntax.rhs (Thm.concl result)) then
+      raise ERR "settled" "the rewrite is undone"
+    else result
+  end
+
+(* What the rules make of a term, if anything, is kept for the contexts
+   most recently asked about, by term and by the side conditions it is met
+   under.  A left-hand side inside another is met again in the conditions
+   of the outer one's rules and in their right-hand sides, and were it
+   rewritten afresh each time, the work would be multiplied at every level
+   of nesting. *)
+fun remembered_rewrites () =
+  let
+    val tables =
+      memoUtil.answer_tables 8
+        (fn (ss, predicates, context) =>
+           fn (ss', predicates', context') =>
+             Portable.pointer_eq (ss, ss') andalso
+             Lib.list_eq Term.aconv predicates predicates' andalso
+             memoUtil.same_statements context context')
+    fun usable _ NONE = true
+      | usable context (SOME theorem) =
+          memoUtil.within_hypotheses context theorem
+  in
+    fn context => fn stack => fn term => fn find =>
+      case goal_simpset () of
+          NONE => find ()
+        | SOME ss =>
+            let
+              val table = tables (ss, goal_predicates (), context)
+              fun recorded () =
+                Option.getOpt (Termtab.lookup (!table) term, [])
+              fun same_stack (conditions, _) =
+                Lib.list_eq Term.aconv stack conditions
+              fun keep answer =
+                table :=
+                  Termtab.update (term, (stack, answer) :: recorded ())
+                    (!table)
+            in
+              answered {usable = usable context, reuse = Lib.I, keep = keep}
+                (map #2 (List.filter same_stack (recorded ()))) find
+            end
   end
 
 (* The context is split into conjuncts only where a rule applies. *)
@@ -3856,7 +3960,7 @@ fun witnessed_reducer (rules : witnessed_rule list) =
         (fn (rule, net) =>
            Ho_Net.enter ([], #left rule, rule) net)
         Ho_Net.empty rules
-    val {is_pending, settle} = settled_rewrites ()
+    val remembered = remembered_rewrites ()
   in
     Traverse.REDUCER
       {name = SOME "witnessed rewrites",
@@ -3873,23 +3977,28 @@ fun witnessed_reducer (rules : witnessed_rule list) =
                  case context of
                      witnessed_context theorems => theorems
                    | _ => []
-               val theorems = context_conjuncts given
-               fun attempt [] = raise no_witnessed_rule
-                 | attempt ((rule : witnessed_rule) :: rest) =
-                     let
-                       val theorem =
-                         witnessed_rewrite rule conv stack theorems term
-                     in
-                       if #fact rule then Drule.EQT_INTRO theorem
-                       else settle conv stack given theorem
-                     end
-                     handle HOL_ERR _ => attempt rest
+               fun rewrite () =
+                 let
+                   val tried = is_on_trial term
+                   val theorems = context_conjuncts given
+                   fun attempt (rule : witnessed_rule) =
+                     if tried andalso not (#fact rule) then NONE
+                     else
+                       let
+                         val theorem =
+                           witnessed_rewrite rule conv stack theorems term
+                       in
+                         SOME (if #fact rule then Drule.EQT_INTRO theorem
+                               else settled (conv stack) theorem)
+                       end
+                       handle HOL_ERR _ => NONE
+                 in
+                   Lib.get_first attempt candidates
+                 end
              in
-               attempt
-                 (if is_pending stack term then
-                    List.filter (fn rule : witnessed_rule => #fact rule)
-                      candidates
-                  else candidates)
+               case remembered given stack term rewrite of
+                   SOME theorem => theorem
+                 | NONE => raise no_witnessed_rule
              end}
   end
 
@@ -6058,7 +6167,7 @@ fun bound_global_simp config safe viewed
   let
     val (required,controls) = List.partition is_requirement (#controls data)
     val ss = bound_simplification_simpset viewed state
-    val step = with_goal_predicates
+    val step = simplifying_goal ss
       (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
          policy {safe=safe} config (remembering_simpset ss)
          (#bundle data) (controls @ extras))
@@ -6128,7 +6237,7 @@ val safe_asm_full_simp =
   standalone_simp "safe_asm_full_simp" safe_asm_full_simp_bound
 
 fun cascade_safe_simp policy ss arguments =
-  with_goal_predicates
+  simplifying_goal ss
     (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
        policy {safe = true} cascade_simp_config (remembering_simpset ss)
        arguments)
