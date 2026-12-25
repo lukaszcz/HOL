@@ -70,6 +70,8 @@ local
              raise Truncated)
         end
       fun visit AtomicProvenance = emit "atom"
+        | visit (ParameterProvenance name) =
+            (emit "parameter("; emit name; emit ")")
         | visit (ApplicationProvenance (head, operands)) =
             (emit "application("; emit head; emit ",";
              visit_operands operands; emit ")")
@@ -122,6 +124,7 @@ local
         | arity left (_ :: rest) = 1 + arity (left - 1) rest
       val code = case item of
           AtomicProvenance => 0
+        | ParameterProvenance name => 59 * string_hash name
         | ApplicationProvenance (head, operands) =>
             17 * string_hash head + arity 8 operands
         | BinderProvenance (head, _) => 31 * string_hash head + 1
@@ -237,6 +240,7 @@ local
                 val result =
                   case item of
                     AtomicProvenance => (AtomicProvenance, true, false)
+                  | ParameterProvenance _ => (item, true, false)
                   | UnavailableProvenance _ => (item, false, false)
                   | AmbiguousProvenance _ => (item, false, false)
                   | EqualityProvenance (left, right) =>
@@ -7603,36 +7607,40 @@ local
         | NONE =>
             let
               val dictionary =
-                CPC_ProofParser.proof_term_dictionary (dicts ())
+                CPC_ProofParser.proof_term_dictionaries (dicts ())
             in built := SOME dictionary; dictionary end
     end
   val theory_dictionary =
     proof_dictionary (fn () => (theory_tydict, theory_tmdict))
   val term_dictionary = ref theory_dictionary
 
-  (* The parser's translation of an operator applied to variables of
-     the given types: it holds each variable where the translation puts
-     that operand.  One template serves every congruence with the same
-     operator and types. *)
-  val operator_templates =
-    ref (Redblackmap.mkDict (Lib.pair_compare
-      (String.compare, Lib.list_compare Type.compare)) :
-      (string * Type.hol_type list, Term.term list * Term.term)
-      Redblackmap.dict)
+  (* The parser's translation of an operator, with its parameters, applied
+     to variables of the given types: it holds each variable where the
+     translation puts that operand.  One template serves every congruence
+     with the same operator and types. *)
+  val compare_template_key = Lib.pair_compare
+    (Lib.list_compare String.compare, Lib.list_compare Type.compare)
+  fun new_operator_templates () =
+    Redblackmap.mkDict compare_template_key :
+      (string list * Type.hol_type list, Term.term list * Term.term)
+      Redblackmap.dict
+  val operator_templates = ref (new_operator_templates ())
 
-  fun operator_template name types =
-    case Redblackmap.peek (!operator_templates, (name, types)) of
-      SOME template => template
-    | NONE =>
-        let
-          val variables = List.map Term.genvar types
-          val template = (variables,
-            SmtLib_Parser.apply_term (!term_dictionary ()) name [] variables)
-        in
-          operator_templates := Redblackmap.insert
-            (!operator_templates, (name, types), template);
-          template
-        end
+  fun operator_template name parameters types =
+    let val key = (name :: parameters, types) in
+      case Redblackmap.peek (!operator_templates, key) of
+        SOME template => template
+      | NONE =>
+          let
+            val variables = List.map Term.genvar types
+            val template = (variables, CPC_ProofParser.parse_application
+              (!term_dictionary ()) name parameters variables)
+          in
+            operator_templates := Redblackmap.insert
+              (!operator_templates, key, template);
+            template
+          end
+    end
 
   (* [|- term = term'], where [term'] reduces the applications of lambdas
      at the head of [term], argument by argument.  The parsers apply the
@@ -7676,7 +7684,8 @@ local
           fun parsed function operands application =
             if Term.is_abs function andalso
                not (Term.aconv application
-                      (SmtLib_Parser.apply_term (!term_dictionary ()) "@" []
+                      (SmtLib_Parser.apply_term
+                         (#2 (!term_dictionary ())) "@" []
                          (function :: operands)))
             then reduced_application application
             else Thm.REFL application
@@ -7798,23 +7807,21 @@ local
               built (fn variables => Term.list_mk_comb
                 (List.hd variables, List.tl variables)) prems
         | [] => raise ERR "cong" "expected premises"
-      (* The indices of an indexed operator are operands of the record that
-         no premise rewrites.  The translation of a single operand may hold
-         it anywhere. *)
-      fun indexed () =
-        case prems of
-          [premise] =>
-            built (fn variables => Term.subst
-              [{redex = boolSyntax.lhs (Thm.concl premise),
-                residue = List.hd variables}] term) prems
-        | _ => last_arguments prems
-      fun application name indices =
+      fun application name parameters =
         if unchanged prems then Thm.REFL term
-        else if indices then indexed ()
+        else if name = "<computed-head>" then last_arguments prems
         else if name = "@" orelse name = "_" then applied_function prems
-        else if Option.isSome (Redblackmap.peek (!term_dictionary (), name))
-        then along (operator_template name (operand_types prems)) prems
+        else if not (List.null parameters) orelse
+                Option.isSome
+                  (Redblackmap.peek (#2 (!term_dictionary ()), name))
+        then along
+          (operator_template name parameters (operand_types prems)) prems
         else last_arguments prems
+      (* The parameters of an operator, which no premise rewrites, and the
+         operands. *)
+      fun split_parameters (ParameterProvenance name :: rest) =
+            Lib.apfst (fn names => name :: names) (split_parameters rest)
+        | split_parameters operands = ([], operands)
       (* A quantifier or abstraction has one premise, for the body below
          its whole binder block. *)
       fun under_binders () =
@@ -7860,13 +7867,14 @@ local
           connective boolSyntax.list_mk_disj
             (ApplicationProvenance ("or", rights))
       | ApplicationProvenance (name, children) =>
-          finish
-            (application name (name = "<computed-head>" orelse
-               List.length children <> arity))
-            (if List.length children = arity then
-               ApplicationProvenance (name, rights)
-             else UnavailableProvenance
-               "congruence source syntax differs in arity")
+          let val (parameters, operands) = split_parameters children in
+            finish (application name parameters)
+              (if List.length operands = arity then
+                 ApplicationProvenance (name,
+                   List.map ParameterProvenance parameters @ rights)
+               else UnavailableProvenance
+                 "congruence source syntax differs in arity")
+          end
       | EqualityProvenance _ =>
           finish (last_arguments prems)
             (case rights of
@@ -12858,6 +12866,7 @@ local
         case provenance of
           AtomicProvenance => UnavailableProvenance
             "atomic occurrence may contain a skolem choice substitution"
+        | ParameterProvenance _ => provenance
         | ApplicationProvenance (head, operands) =>
             ApplicationProvenance (head, List.map substituted operands)
         | BinderProvenance (head, body) =>
@@ -23292,8 +23301,7 @@ in
   (* The memos over the terms of one proof. *)
   fun clear_proof_memos () =
     (term_shapes := new_term_shapes ();
-     operator_templates := Redblackmap.mkDict
-       (Lib.pair_compare (String.compare, Lib.list_compare Type.compare));
+     operator_templates := new_operator_templates ();
      term_dictionary := theory_dictionary)
 
   fun check_proof dictionary definitions bag_arrays

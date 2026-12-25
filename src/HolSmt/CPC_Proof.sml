@@ -1999,6 +1999,10 @@ struct
   datatype term_provenance =
       AtomicProvenance
     | ApplicationProvenance of string * term_provenance list
+    (* A leading operand of an application that belongs to the operator: an
+       index, the selector of a datatype update, or the constructor of a
+       tester, as the proof writes it. *)
+    | ParameterProvenance of string
     | BinderProvenance of string * term_provenance
     | BinderBlockProvenance of string * int * term_provenance
     | EqualityProvenance of term_provenance * term_provenance

@@ -4355,6 +4355,51 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   let
+    val label = "CPC cong places the operands of a parameterized operator"
+    val _ = testutils.tprint label
+    fun check assumptions goal steps =
+      let
+        val th = replay_cpc_fixture (assumptions, goal) steps
+        val _ = check_oracle_tags label th
+      in
+        if Term.aconv goal (Thm.concl th) andalso
+           List.all (fn hyp => List.exists (Term.aconv hyp) assumptions)
+             (Thm.hyp th)
+        then () else die (Hol_pp.thm_to_string th)
+      end
+    (* The index equals the operand that is rewritten. *)
+    val _ = check [] ``3 int_divides 3 <=> 3 int_divides (2 + 1)`` (Lib.K
+      ("(assume @a (not (= (divisible 3 3) (divisible 3 (+ 2 1)))))" ^
+       "(step @p1 :rule evaluate :args ((+ 2 1)))" ^
+       "(step @p2 :rule symm :premises (@p1))" ^
+       "(step @p3 :rule cong :premises (@p2) :args ((divisible 3 3)))" ^
+       "(step @p4 false :rule contra :premises (@p3 @a))"))
+    (* Two operands. *)
+    val r = ``r:smt_rounding``
+    val s = ``s:smt_rounding``
+    val x = ``x:(4,3) smtfp``
+    val y = ``y:(4,3) smtfp``
+    val _ = check [mk_eq (r, s), mk_eq (x, y)]
+      ``(smtfp_to_ubv r (x:(4,3) smtfp) : word8) =
+        smtfp_to_ubv s (y:(4,3) smtfp)``
+      (fn translation =>
+        let
+          fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
+          fun to_ubv rm value =
+            "(fp.to_ubv 8 " ^ symbol rm ^ " " ^ symbol value ^ ")"
+          fun equal a b = "(= " ^ symbol a ^ " " ^ symbol b ^ ")"
+        in
+          "(assume @a " ^ equal r s ^ ")(assume @b " ^ equal x y ^ ")" ^
+          "(assume @c (not (= " ^ to_ubv r x ^ " " ^ to_ubv s y ^ ")))" ^
+          "(step @p1 :rule cong :premises (@a @b) :args (" ^
+          to_ubv r x ^ "))(step @p2 false :rule contra :premises (@p1 @c))"
+        end)
+  in
+    testutils.OK ()
+  end)
+
+val _ = block (fn () =>
+  let
     val _ = testutils.tprint "CPC arithmetic endpoint equalities"
     fun check assumptions goal steps =
       let
