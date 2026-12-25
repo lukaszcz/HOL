@@ -15,9 +15,6 @@ Libs
 
 val _ = intLib.deprecate_int ();
 
-(* The significand, with [t + 1] bits and the top bit set unless the operand is
-   zero, and the unbiased signed exponent of a finite operand.  A subnormal
-   significand is shifted up by its leading zeros. *)
 (* [significand] with its leading bit moved to the top, and [exponent] lowered
    accordingly; [lz] is the number of leading zeros of [significand]. *)
 Definition smtfp_word_normalise_def:
@@ -26,18 +23,27 @@ Definition smtfp_word_normalise_def:
     (smtfp_word_lsl_bv significand lz, exponent - lz)
 End
 
-(* The significand with its hidden bit, unnormalised. *)
+(* A significand without a hidden bit, normalised. *)
 Definition smtfp_word_unpack_significand_def:
   smtfp_word_unpack_significand (exponent : 'c word) (significand : 'm word) =
     smtfp_word_normalise significand exponent
       (smtfp_word_leading_zeros significand)
 End
 
+(* The significand, with [t + 1] bits and the top bit set unless the operand is
+   zero, and the unbiased signed exponent of a finite operand.  As in Z3's
+   circuit, the significand of an exponent of all zeros or all ones is shifted
+   up by its leading zeros and takes the least exponent, so that the operands
+   of an operation are those of Z3's circuit for every input, and the unbiased
+   exponent is computed at the width of the format. *)
 Definition smtfp_word_unpack_def:
   smtfp_word_unpack (e : 'w word) (f : 't word) : 'm word # 'c word =
-    smtfp_word_unpack_significand
-      ((if e = 0w then 1w else w2w e) - n2w (INT_MAX (:'w)))
-      ((w2w f : 'm word) || (if e = 0w then 0w else 1w << dimindex (:'t)))
+    if e = 0w \/ e = UINT_MAXw then
+      smtfp_word_unpack_significand
+        (sw2sw (1w - n2w (INT_MAX (:'w)) : 'w word)) (w2w f : 'm word)
+    else
+      ((w2w f : 'm word) || 1w << dimindex (:'t),
+       sw2sw (e - n2w (INT_MAX (:'w)) : 'w word))
 End
 
 (* The value of an unpacked operand, with the powers of two as variables *)
@@ -64,6 +70,15 @@ Theorem smtfp_real_cancel_scale[local]:
 Proof
   ACCEPT_TAC (RealField.REAL_FIELD
     ``(y:real) <> 0 /\ k <> 0 ==> x * k * z / (y * k) = x * z / y``)
+QED
+
+Theorem smtfp_word_sub_i2w[local]:
+  (n2w A - n2w B : 'a word) = i2w (&A - &B)
+Proof
+  `(i2w (-&B) : 'a word) = -n2w B` by
+    (Cases_on `B = 0` >> simp [integer_wordTheory.i2w_def]) >>
+  asm_rewrite_tac [integerTheory.int_sub, GSYM integer_wordTheory.word_i2w_add,
+    integer_wordTheory.i2w_pos, word_sub_def]
 QED
 
 (* The unpacked operand is normalised and has the value of the operand: its
@@ -159,15 +174,65 @@ Proof
   qabbrev_tac `b = B + (t - L)` >>
   `(if e = 0w then 1w else w2w e : 'c word) = n2w A` by
     (simp [Abbr `A`] >> rw [w2w_def]) >>
+  `(sw2sw (n2w A - n2w B : 'w word) : 'c word) = n2w A - n2w B` by
+    (`(&A : int) <= 2 * &B` by
+       (simp_tac std_ss [INT_MUL, INT_LE] >> first_assum ACCEPT_TAC) >>
+     `(&A - &B : int) <= &B /\ -&B <= (&A - &B : int)` by
+       (pop_assum mp_tac >> intLib.ARITH_TAC) >>
+     `integer_word$INT_MAX (:'w) = &B /\
+      integer_word$INT_MIN (:'w) = -&B - 1` by
+       (rewrite_tac [integer_wordTheory.INT_MAX_def,
+          integer_wordTheory.INT_MIN_def] >>
+        `words$INT_MIN (:'w) = B + 1` by
+          (`0 < words$INT_MIN (:'w)` by rewrite_tac [ZERO_LT_INT_MIN] >>
+           `B = words$INT_MIN (:'w) - 1` by
+             simp [Abbr `B`, wordsTheory.INT_MAX_def] >> decide_tac) >>
+        asm_rewrite_tac [GSYM INT_ADD] >> intLib.ARITH_TAC) >>
+     `w2i (i2w (&A - &B) : 'w word) = &A - &B` by
+       (irule integer_wordTheory.w2i_i2w >> asm_rewrite_tac [] >>
+        qpat_x_assum `_ <= &B` mp_tac >>
+        qpat_x_assum `-&B <= _` mp_tac >> intLib.ARITH_TAC) >>
+     `(sw2sw (i2w (&A - &B) : 'w word) : 'c word) = i2w (&A - &B)` by
+       (irule integer_wordTheory.sw2sw_i2w >> asm_rewrite_tac [] >>
+        `dimindex (:'w) <= dimindex (:'c)` by
+          (CCONTR_TAC >>
+           `words$INT_MIN (:'c) < words$INT_MIN (:'w)` by
+             (`dimindex (:'c) - 1 < dimindex (:'w) - 1` by
+                (`0 < dimindex (:'c)` by rewrite_tac [DIMINDEX_GT_0] >>
+                 decide_tac) >>
+              asm_simp_tac bool_ss [INT_MIN_def, EXP_BASE_LT_MONO,
+                DECIDE ``1 < 2n``]) >>
+           `0 < words$INT_MIN (:'c)` by rewrite_tac [ZERO_LT_INT_MIN] >>
+           `words$INT_MAX (:'w) = words$INT_MIN (:'w) - 1 /\
+            words$INT_MAX (:'c) = words$INT_MIN (:'c) - 1` by
+             rewrite_tac [wordsTheory.INT_MAX_def] >>
+           qpat_x_assum `B + t <= _` mp_tac >>
+           qpat_x_assum `Abbrev (B = _)`
+             (SUBST1_TAC o REWRITE_RULE [markerTheory.Abbrev_def]) >>
+           qpat_x_assum `0 < t` mp_tac >>
+           asm_rewrite_tac [] >> decide_tac) >>
+        asm_rewrite_tac [] >>
+        qpat_x_assum `_ <= &B` mp_tac >>
+        qpat_x_assum `-&B <= _` mp_tac >> intLib.ARITH_TAC) >>
+     asm_rewrite_tac [smtfp_word_sub_i2w]) >>
   `exp = n2w A - n2w B - n2w (t - L) /\ sig = n2w (n * 2 ** (t - L))` by
     (qpat_x_assum `smtfp_word_unpack e f = _` mp_tac >>
-     simp_tac bool_ss [smtfp_word_unpack_def, smtfp_word_unpack_significand_def,
-                       smtfp_word_normalise_def] >>
      `dimindex (:'t) = t /\ words$INT_MAX (:'w) = B` by
        simp [Abbr `t`, Abbr `B`] >>
-     asm_rewrite_tac [pairTheory.PAIR_EQ] >> strip_tac >>
-     qpat_x_assum `_ = exp` (SUBST1_TAC o SYM) >>
-     qpat_x_assum `_ = sig` (SUBST1_TAC o SYM) >> asm_rewrite_tac []) >>
+     Cases_on `e = 0w`
+     >- (`(1w : 'w word) = n2w A` by simp [Abbr `A`] >>
+         `(w2w f : 'm word) = n2w n` by simp [Abbr `n`, w2w_def] >>
+         asm_simp_tac bool_ss [smtfp_word_unpack_def,
+           smtfp_word_unpack_significand_def, smtfp_word_normalise_def,
+           pairTheory.PAIR_EQ] >>
+         strip_tac >> asm_rewrite_tac [] >> metis_tac []) >>
+     `(e : 'w word) = n2w A` by simp [Abbr `A`, n2w_w2n] >>
+     `t - L = 0` by
+       (`L = t` by metis_tac [] >> decide_tac) >>
+     `(w2w f : 'm word) || 1w << t = n2w n` by metis_tac [] >>
+     asm_rewrite_tac [smtfp_word_unpack_def, pairTheory.PAIR_EQ,
+       MULT_CLAUSES, EXP, WORD_SUB_RZERO] >>
+     strip_tac >> metis_tac []) >>
   `w2n sig = n * 2 ** (t - L)` by
     asm_simp_tac bool_ss [w2n_n2w, LESS_MOD] >>
   `exp = i2w (&A - &b)` by
@@ -176,25 +241,7 @@ Proof
           (SUBST1_TAC o REWRITE_RULE [markerTheory.Abbrev_def]) >>
         rewrite_tac [GSYM word_add_n2w, WORD_SUB_PLUS] >>
         first_assum ACCEPT_TAC) >>
-     Cases_on `b <= A`
-     >- (`(&A - &b : int) = &(A - b)` by simp [INT_SUB] >>
-         `n2w (A - b) = (n2w A - n2w b : 'c word)` by
-           asm_simp_tac bool_ss [n2w_sub] >>
-         asm_rewrite_tac [i2w_pos]) >>
-     `(&A - &b : int) = -&(b - A)` by
-       (`(&(b - A) : int) = &b - &A` by
-          (irule (GSYM INT_SUB) >> decide_tac) >>
-        pop_assum SUBST1_TAC >> intLib.ARITH_TAC) >>
-     `n2w (b - A) = (n2w b - n2w A : 'c word)` by
-       (`A <= b` by decide_tac >> asm_simp_tac bool_ss [n2w_sub]) >>
-     `(&A - &b : int) < 0` by
-       (pop_assum kall_tac >>
-        `(&A : int) < &b` by (simp [] >> decide_tac) >>
-        pop_assum mp_tac >> intLib.ARITH_TAC) >>
-     `Num (-(&A - &b)) = b - A` by
-       (qpat_x_assum `_ - _ = -&_` SUBST1_TAC >>
-        simp [INT_NEG_NEG, NUM_OF_INT]) >>
-     asm_simp_tac bool_ss [integer_wordTheory.i2w_def, WORD_NEG_SUB]) >>
+     asm_rewrite_tac [smtfp_word_sub_i2w]) >>
   `w2i exp = &A - &b` by
     (asm_rewrite_tac [] >> irule integer_wordTheory.w2i_i2w >>
      `A <= 2 * B /\ B <= b /\ b <= B + t` by simp [Abbr `b`] >>
