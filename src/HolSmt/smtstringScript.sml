@@ -3655,8 +3655,9 @@ Proof
 QED
 
 Theorem smtstr_length_positive_split:
-  (smtstr_len s = 0 /\ s = SmtStr []) \/ 0 < smtstr_len s
+  (smtstr_len s = 0 /\ s = SmtStr []) \/ smtstr_len s > 0
 Proof
+  rewrite_tac [integerTheory.int_gt] >>
   rw [smtstr_len_def] >>
   Cases_on `LENGTH (smtstr_rep s) = 0` >>
   fs [smtstr_rep_eq_nil, arithmeticTheory.NOT_ZERO_LT_ZERO]
@@ -5397,7 +5398,7 @@ QED
    substring that witnesses it, so the reduction becomes this semantic
    decomposition theorem. *)
 Theorem smtstr_substr_reduction:
-  (if 0 <= i /\ smtstr_len s > i /\ 0 < n then
+  (if i >= 0 /\ smtstr_len s > i /\ n > 0 then
      s =
        smtstr_concat
          (smtstr_concat (smtstr_substr s 0 i)
@@ -5414,6 +5415,8 @@ Theorem smtstr_substr_reduction:
      smtstr_substr s i n = SmtStr []) /\
   smtstr_substr s i n = smtstr_substr s i n
 Proof
+  rewrite_tac [Q.SPECL [`i`, `0`] integerTheory.int_ge,
+               Q.SPECL [`n`, `0`] integerTheory.int_gt] >>
   rw []
   >- metis_tac [smtstr_substr_reduction_partition]
   >- (`Num i < LENGTH (smtstr_rep s)` by

@@ -2380,26 +2380,29 @@ QED
 (* cvc5's [string_length_pos], as [smtstr_length_positive_split] states it
    for strings. *)
 Theorem smt_seq_length_positive_split:
-  ((&(LENGTH (s : 'a list)) = 0i) /\ (s = [])) \/ 0i < &(LENGTH s)
+  ((&(LENGTH (s : 'a list)) = 0i) /\ (s = [])) \/ &(LENGTH s) > 0i
 Proof
+  rewrite_tac [integerTheory.int_gt] >>
   Cases_on `s` >> simp []
 QED
 
 (* cvc5's reduction of [seq.extract], in the form of
    [smtstr_substr_reduction]. *)
 Theorem smt_seq_extract_reduction:
-  (if 0 <= i /\ &(LENGTH (s : 'a list)) > i /\ 0 < n then
+  (if i >= 0 /\ &(LENGTH (s : 'a list)) > i /\ n > 0 then
      (s =
         smt_seq_extract s 0 i ++ smt_seq_extract s i n ++
         smt_seq_extract s (i + n) (&(LENGTH s) - (i + n))) /\
      (&(LENGTH (smt_seq_extract s 0 i)) = i) /\
      ((&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) =
          &(LENGTH s) - (i + n)) \/
-      (&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) = 0)) /\
+      (&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) = 0i)) /\
      &(LENGTH (smt_seq_extract s i n)) <= n
    else (smt_seq_extract s i n = [])) /\
   (smt_seq_extract s i n = smt_seq_extract s i n)
 Proof
+  rewrite_tac [Q.SPECL [`i`, `0`] integerTheory.int_ge,
+               Q.SPECL [`n`, `0`] integerTheory.int_gt] >>
   reverse (rw [])
   >- (simp [smt_seq_extract_def] >> rw [] >> intLib.ARITH_TAC) >>
   `?k m. (i = &k) /\ (n = &m)` by
@@ -2920,12 +2923,15 @@ QED
 
 Theorem smt_ediv_total_bounds:
   !u v.
-    (0 < v ==> v * smt_ediv_total u v <= u /\
+    (v > 0 ==> v * smt_ediv_total u v <= u /\
                u < v * (smt_ediv_total u v + 1)) /\
     (v < 0 ==> v * smt_ediv_total u v <= u /\
-               u < v * (smt_ediv_total u v - 1))
+               u < v * (smt_ediv_total u v + -1))
 Proof
-  rpt gen_tac >> CONJ_TAC
+  rpt gen_tac >>
+  rewrite_tac [Q.SPECL [`v`, `0`] integerTheory.int_gt,
+               GSYM integerTheory.int_sub] >>
+  CONJ_TAC
   >- (strip_tac >>
       `v <> 0` by intLib.ARITH_TAC >>
       MP_TAC (Q.SPEC `u:int`
@@ -2977,6 +2983,73 @@ Proof
                   >- ACCEPT_TAC (ASSUME ``(u % -v:int) < -v``)
                   >- ACCEPT_TAC
                     (ASSUME ``(u:int) = u / -v * -v + u % -v``)))))
+QED
+
+(* The bounds for a literal divisor, whose sign is known. *)
+Theorem smt_ediv_total_bounds_pos:
+  !u v.
+    v > 0 ==>
+    v * smt_ediv_total u v <= u /\ u < v * (smt_ediv_total u v + 1)
+Proof
+  metis_tac [smt_ediv_total_bounds]
+QED
+
+Theorem smt_ediv_total_bounds_neg:
+  !u v.
+    v < 0 ==>
+    v * smt_ediv_total u v <= u /\ u < v * (smt_ediv_total u v + -1)
+Proof
+  metis_tac [smt_ediv_total_bounds]
+QED
+
+(* cvc5's [arith-elim-lt]. *)
+Theorem smt_int_elim_lt:
+  !x y:int. x < y <=> ~(x >= y)
+Proof
+  rewrite_tac [integerTheory.int_ge, integerTheory.INT_NOT_LE]
+QED
+
+Theorem smt_real_elim_lt:
+  !x y:real. x < y <=> ~(x >= y)
+Proof
+  rewrite_tac [realTheory.real_ge, realTheory.REAL_NOT_LE]
+QED
+
+(* cvc5's [int_tight_ub] and [int_tight_lb]: [b] is the greatest integer
+   below, or the least one above, the integer or real bound [t]. *)
+Theorem smt_int_tight_ub:
+  !s t b:int. s < t /\ t <= b + 1 ==> s <= b
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_int_tight_lb:
+  !s t b:int. s > t /\ b <= t + 1 ==> s >= b
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_real_int_tight_ub:
+  !s t b. real_of_int s < t /\ t <= real_of_int b + 1 ==> s <= b
+Proof
+  rpt strip_tac >>
+  rewrite_tac [integerTheory.INT_LE_LT1, GSYM intrealTheory.real_of_int_lt,
+               intrealTheory.real_of_int_add,
+               intrealTheory.real_of_int_num] >>
+  match_mp_tac realTheory.REAL_LTE_TRANS >> qexists_tac `t` >>
+  asm_rewrite_tac []
+QED
+
+Theorem smt_real_int_tight_lb:
+  !s t b. real_of_int s > t /\ real_of_int b <= t + 1 ==> s >= b
+Proof
+  rpt strip_tac >>
+  rewrite_tac [integerTheory.int_ge, integerTheory.INT_LE_LT1,
+               GSYM intrealTheory.real_of_int_lt,
+               intrealTheory.real_of_int_add,
+               intrealTheory.real_of_int_num] >>
+  match_mp_tac realTheory.REAL_LET_TRANS >> qexists_tac `t + 1` >>
+  asm_rewrite_tac [realTheory.REAL_LT_RADD, GSYM realTheory.real_gt]
 QED
 
 Theorem smt_emod_total_ediv:
