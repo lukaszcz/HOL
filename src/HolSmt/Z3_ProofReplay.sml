@@ -7129,10 +7129,38 @@ local
               in
                 Thm.EQ_MP (Thm.SYM normalization) theorem
               end
+        (* The same pair with equations turned round: unification pairs the
+           operands of an equation in the order in which they are written. *)
+        fun turned_unification (_, _, flexible) =
+          let
+            val (left, right) =
+              case !checked_normalization of
+                NONE => (l, r)
+              | SOME (_, normalized) => boolSyntax.dest_eq normalized
+            fun unify turned =
+              Thm.TRANS
+                (boolean_normalized_unification
+                  (left, boolSyntax.rhs (Thm.concl turned), flexible))
+                (Thm.SYM turned)
+            fun attempt [] = raise ORDINARY_DEFINITION_UNIFICATION_DECLINE
+              | attempt (turned :: others) =
+                  unify turned
+                  handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
+                    attempt others
+            val theorem = attempt
+              (Z3_FreshDefinitions.turned_equations flexible (left, right))
+          in
+            case !checked_normalization of
+              NONE => theorem
+            | SOME (normalization, _) =>
+                Thm.EQ_MP (Thm.SYM normalization) theorem
+          end
         val thm = rewrite_profile "proof-local-definitions"
           "rewrite(14)(unification)"
           (fn () => gen_instantiation_with_expected_fallback
-            normalized_unification
+            (fn input => normalized_unification input
+               handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
+                 turned_unification input)
             (l, r, #flexible_vars state)) ()
         val asl = Thm.hyp thm
         val old_definitions = #definition_hyps state

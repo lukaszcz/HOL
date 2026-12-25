@@ -17,4 +17,13 @@ sig
      once.  Several links can define one name. *)
   val stated : Z3_Proof.proof -> link list
 
+  (* Unification pairs the operands of two equations in the order in which
+     they are written.  Each theorem is [|- right = right'], where [right']
+     turns round equations of the Boolean skeleton of [right] whose operands
+     pair with those of [left] the other way round; a negation on one side
+     only is passed over.  A variable of [flexible], alone or applied, pairs
+     with any term.  The list is empty if no equation can be turned. *)
+  val turned_equations : Term.term HOLset.set -> Term.term * Term.term ->
+    Thm.thm list
+
 end

@@ -140,4 +140,106 @@ struct
       List.rev links
     end
 
+  (* Whether [x] and [y] can stand at the same place of the two sides: one
+     is a flexible variable, alone or applied, or both have the same head.
+     Different literals stand for different things. *)
+  fun pairs_with flexible (x, y) =
+    let
+      fun head term = Lib.fst (boolSyntax.strip_comb term)
+      fun is_flexible term =
+        let val function = head term
+        in Term.is_var function andalso HOLset.member (flexible, function) end
+    in
+      Term.type_of x = Term.type_of y andalso
+      (is_flexible x orelse is_flexible y orelse
+       (if wordsSyntax.is_word_literal x orelse numSyntax.is_numeral x
+        then Term.aconv x y
+        else Term.same_const (head x) (head y) orelse
+          Term.aconv (head x) (head y)))
+    end
+
+  fun connective term =
+    if boolSyntax.is_conj term orelse boolSyntax.is_disj term orelse
+       boolSyntax.is_imp_only term orelse
+       boolSyntax.is_cond term andalso Term.type_of term = Type.bool
+    then SOME (boolSyntax.strip_comb term)
+    else NONE
+
+  (* |- right = right', turning the equations of [right] whose operands
+     pair with those of [left] the other way round; NONE leaves [right] as
+     it is.  [either] also turns an equation whose operands pair in both
+     ways.  The walk visits each pair of subterms once. *)
+  fun turn flexible either sides =
+    let
+      fun hint (x, y) =
+        Word.xorb (SmtResource.pointer_code x, SmtResource.pointer_code y)
+      fun same ((a, b), (c, d)) =
+        Portable.pointer_eq (a, c) andalso Portable.pointer_eq (b, d)
+      val seen = SmtPointerTable.new
+        {hint = hint, initial = 1, plateau = Array.maxLen}
+      val pairs = pairs_with flexible
+      (* |- f a .. = f a' .. from the operands that change *)
+      fun rebuild (operator, operands, turned) =
+        if List.all (not o Option.isSome) turned then NONE
+        else SOME (ListPair.foldl
+          (fn (operand, theorem, function) =>
+             Thm.MK_COMB (function,
+               case theorem of
+                 SOME theorem => theorem
+               | NONE => Thm.REFL operand))
+          (Thm.REFL operator) (operands, turned))
+      fun walk (key as (left, right)) =
+        SmtPointerTable.memo_with same seen key (fn () =>
+          if boolSyntax.is_neg right then
+            let
+              val body = boolSyntax.dest_neg right
+              val left =
+                if boolSyntax.is_neg left then boolSyntax.dest_neg left
+                else left
+            in
+              rebuild (boolSyntax.negation, [body], [walk (left, body)])
+            end
+          else if boolSyntax.is_neg left then
+            walk (boolSyntax.dest_neg left, right)
+          else if boolSyntax.is_eq left andalso boolSyntax.is_eq right then
+            equation (left, right)
+          else
+            case (connective left, connective right) of
+              (SOME (f, xs), SOME (g, ys)) =>
+                if Term.same_const f g then
+                  rebuild (g, ys, ListPair.map walk (xs, ys))
+                else NONE
+            | _ => NONE)
+      and equation (left, right) =
+        let
+          val (a, b) = boolSyntax.dest_eq left
+          val (c, d) = boolSyntax.dest_eq right
+          val turned =
+            pairs (a, d) andalso pairs (b, c) andalso
+            (either orelse not (pairs (a, c) andalso pairs (b, d)))
+          val (c, d) = if turned then (d, c) else (c, d)
+          val step = if turned then SOME (Conv.SYM_CONV right) else NONE
+          val below =
+            if Term.type_of a = Type.bool andalso Term.type_of c = Type.bool
+            then
+              rebuild (Term.rator (Term.rator right), [c, d],
+                [walk (a, c), walk (b, d)])
+            else NONE
+        in
+          case (step, below) of
+            (SOME first, SOME second) => SOME (Thm.TRANS first second)
+          | (NONE, found) => found
+          | (found, NONE) => found
+        end
+    in
+      walk sides
+    end
+
+  fun turned_equations flexible sides =
+    case (turn flexible false sides, turn flexible true sides) of
+      (SOME first, SOME second) =>
+        if Term.aconv (Thm.concl first) (Thm.concl second) then [first]
+        else [first, second]
+    | (first, second) => List.mapPartial Lib.I [first, second]
+
 end
