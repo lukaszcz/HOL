@@ -569,6 +569,26 @@ in
     (``(p ==> q) /\ (q ==> p) ==> (p = q)``, thm_all),
     (``(p ==> q) /\ (q ==> p) <=> (p = q)``, thm_all),
     (``p \/ q ==> p /\ q``, sat_all),
+    (* a conjunction or disjunction nested as a left operand is one
+       operand of the enclosing n-ary application *)
+    (``((p /\ q) /\ r ==> s) /\ p /\ q /\ r ==> s``, [thm_CVCp]),
+    (``((p \/ q) \/ r ==> s) /\ (p \/ q \/ r) ==> s``, [thm_CVCp]),
+    (* cvc5 regroups a disjunction that is nested as a last operand, and
+       later selects its operands *)
+    (``(!x:'a. P x \/ (Q x \/ R x)) /\ (!x. ~(Q x \/ R x)) ==> !x. P x``,
+      [thm_CVCp]),
+    (* the same, beside many hypotheses that the proof does not use *)
+    (let
+       fun var name i =
+         Term.mk_var (name ^ Int.toString i, intSyntax.int_ty)
+       fun irrelevant i = intSyntax.mk_less
+         (intSyntax.mk_plus (var "a" i, var "b" i), var "c" i)
+     in
+       boolSyntax.mk_imp (boolSyntax.list_mk_conj
+         (List.tabulate (30, irrelevant) @
+          [``?x:'a y:'a. P x y /\ (Q x \/ (Q y \/ R x))``,
+           ``!x:'a y:'a. ~P x y``]), boolSyntax.F)
+     end, [thm_CVCp]),
     (``if p then (q ==> p) else (p ==> q)``, thm_all),
     (``case p of T => p | F => ~ p``, thm_all),
     (``case p of T => (q ==> p) | F => (p ==> q)``, thm_all),
@@ -856,6 +876,9 @@ in
       [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``ediv (~7) (~2) = (4:int)``, [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``emod (~7) (~2) = (1:int)``, [thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
+    (* cvc5 reduces a ground real division to a literal, then rewrites with
+       the equation between them *)
+    (``(13:real) / 2 + 1 = 15 / 2``, [thm_CVCp]),
 
     (``(~42:int) / ~42 = 1``, thm_all_v4),
     (``(~1:int) / ~42 = 0``, thm_all_v4),
@@ -1765,6 +1788,7 @@ in
     (``(x:word32) - x = 0w``, thm_all),
     (``(x:word32) - y = y - x``, sat_all),
     (``((x:word32) - y) - z = x - (y - z)``, sat_all),
+    (``(x:word64) - (y + z) = (x - y) - z``, thm_all),
     (``(x:word32) - 0w = 0w``, sat_all),
     (``(x:word32) - 0w = x``, thm_all),
 
@@ -2190,6 +2214,13 @@ in
     (``(w:256 word) <> 0w /\ ~word_bit 0 w ==> w >>> 1 <> 0w``,
       [thm_Z3p_v4, thm_CVCp]),
 
+    (* Z3 names the bits of a word only in a later mkbv rewrite. *)
+    (``(x:word32) <=+ y /\ y <=+ x ==> x = y``, [thm_Z3p_v4]),
+    (``(x:word16) <> 65535w ==> x <+ x + 1w``, [thm_Z3p_v4]),
+
+    (* Both sides of a word rewrite can be Boolean. *)
+    (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
+
     (``!(n:num) z y a.
          (3 * n + 1) * z <= y * a ==> 3 * (n * z) <= 2 * (y * a)``,
       [thm_AUTO, (*thm_CVC,*) thm_Z3(*, thm_Z3p*)]),
@@ -2479,7 +2510,17 @@ fun check_cvc_bag_array_goals () =
        ``!(P:(int -> int) -> bool) x i j. P (\k. k + 1) ==>
            BAG_IN x eq_int_f ==> i < j /\ j <= i + 1 ==>
            (collection_function:(int -> num) -> int -> bool) eq_int_f (i+1) ==>
-           (collection_function:(int -> num) -> int -> bool) eq_int_f j``]
+           (collection_function:(int -> num) -> int -> bool) eq_int_f j``,
+       (* a partial application that the proof names and then applies *)
+       ``!(P:(int -> int) -> bool) x i j a b. P (\k. k + 1) ==>
+           i < j /\ j <= i + 1 ==> a < b /\ b <= a + 1 ==>
+           BAG_IN x
+             ((collection_function:int -> int -> int -> num) (i + 1)
+                (a + 1)) /\
+           BAG_IN x
+             ((collection_function:int -> int -> int -> num) (i + 1) a) ==>
+           BAG_IN x ((collection_function:int -> int -> int -> num) j b) /\
+           BAG_IN x ((collection_function:int -> int -> int -> num) j a)``]
   end
 
 local
@@ -4334,6 +4375,51 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   let
+    val label = "CPC cong places the operands of a parameterized operator"
+    val _ = testutils.tprint label
+    fun check assumptions goal steps =
+      let
+        val th = replay_cpc_fixture (assumptions, goal) steps
+        val _ = check_oracle_tags label th
+      in
+        if Term.aconv goal (Thm.concl th) andalso
+           List.all (fn hyp => List.exists (Term.aconv hyp) assumptions)
+             (Thm.hyp th)
+        then () else die (Hol_pp.thm_to_string th)
+      end
+    (* The index equals the operand that is rewritten. *)
+    val _ = check [] ``3 int_divides 3 <=> 3 int_divides (2 + 1)`` (Lib.K
+      ("(assume @a (not (= (divisible 3 3) (divisible 3 (+ 2 1)))))" ^
+       "(step @p1 :rule evaluate :args ((+ 2 1)))" ^
+       "(step @p2 :rule symm :premises (@p1))" ^
+       "(step @p3 :rule cong :premises (@p2) :args ((divisible 3 3)))" ^
+       "(step @p4 false :rule contra :premises (@p3 @a))"))
+    (* Two operands. *)
+    val r = ``r:smt_rounding``
+    val s = ``s:smt_rounding``
+    val x = ``x:(4,3) smtfp``
+    val y = ``y:(4,3) smtfp``
+    val _ = check [mk_eq (r, s), mk_eq (x, y)]
+      ``(smtfp_to_ubv r (x:(4,3) smtfp) : word8) =
+        smtfp_to_ubv s (y:(4,3) smtfp)``
+      (fn translation =>
+        let
+          fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
+          fun to_ubv rm value =
+            "(fp.to_ubv 8 " ^ symbol rm ^ " " ^ symbol value ^ ")"
+          fun equal a b = "(= " ^ symbol a ^ " " ^ symbol b ^ ")"
+        in
+          "(assume @a " ^ equal r s ^ ")(assume @b " ^ equal x y ^ ")" ^
+          "(assume @c (not (= " ^ to_ubv r x ^ " " ^ to_ubv s y ^ ")))" ^
+          "(step @p1 :rule cong :premises (@a @b) :args (" ^
+          to_ubv r x ^ "))(step @p2 false :rule contra :premises (@p1 @c))"
+        end)
+  in
+    testutils.OK ()
+  end)
+
+val _ = block (fn () =>
+  let
     val _ = testutils.tprint "CPC arithmetic endpoint equalities"
     fun check assumptions goal steps =
       let
@@ -4625,10 +4711,12 @@ val _ = block (fn () =>
     fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
     val bag = symbol ``eq_int_f:int -> num``
     val decl = "(declare-const " ^ bag ^ " (Array Int Int))"
+    val dicts =
+      SmtLib.parser_dicts_for_solver_translation "cvc5" translation
     fun parse steps =
       Portable.bracket (fn () => TextIO.openString ("(" ^ steps ^ ")"))
-        TextIO.closeIn (CPC_ProofParser.parse_stream_with_version
-          (SmtLib.parser_dicts_for_solver_translation "cvc5" translation) "1.3.4")
+        TextIO.closeIn
+        (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
     val member = "(< 0 (select " ^ bag ^ " " ^ symbol x ^ "))"
     val assumed = "(assume @p1 " ^ member ^ ")"
     val alleged = "(assume @p2 (not " ^ member ^ "))"
@@ -4641,7 +4729,7 @@ val _ = block (fn () =>
         (decl ^ "(assume @p1 (< 0 (select " ^ bag ^ " false)))")))
     val _ = reject "CPC bag array: unjustified membership echo"
       "extra hypothesis" (fn () => ignore
-        (CPC_ProofReplay.check_proof_for_translation translation
+        (CPC_ProofReplay.check_proof_for_translation translation dicts
           ([asm], goal, parse (decl ^ assumed ^ alleged ^ contra))))
   in
     reject "cvc5 bag array: opaque natural count"
@@ -4839,17 +4927,18 @@ val _ = block (fn () =>
     fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
     val f = symbol ``f:int -> bool``
     val x = symbol ``x:int``
+    val dicts =
+      SmtLib.parser_dicts_for_solver_translation "cvc5" translation
     fun parse steps =
       Portable.bracket (fn () => TextIO.openString ("(" ^ steps ^ ")"))
-        TextIO.closeIn (CPC_ProofParser.parse_stream_with_version
-          (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
-          "1.3.4")
+        TextIO.closeIn
+        (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
     val member = "(@purify " ^ f ^ " " ^ x ^ ")"
     val steps = "(assume @a " ^ member ^ ")(assume @b (not " ^ member ^ "))" ^
       "(step @c false :rule contra :premises (@a @b))"
     val _ = testutils.tprint "CPC checks applied inline purification"
     val contradiction = CPC_ProofReplay.check_proof_for_translation
-      translation (asms, goal, parse steps)
+      translation dicts (asms, goal, parse steps)
     val theorem = Thm.CCONTR goal contradiction
     val _ = if Term.aconv (Thm.concl theorem) goal andalso
                List.all (Term.aconv goal) (Thm.hyp theorem) then
@@ -6505,13 +6594,14 @@ val _ = block (fn () =>
          "(step @p10 false :rule eq_resolve :premises (@p1 @p9))",
          ")",
          ""]
+      val dicts =
+        SmtLib.parser_dicts_for_solver_translation "cvc5" translation
       fun parse replacement =
         Portable.bracket (fn () => TextIO.openString (recording replacement))
           TextIO.closeIn
           (fn stream => case CVC.is_sat_stream stream of
             SolverSpec.UNSAT NONE => CPC_ProofParser.parse_stream_with_version
-              (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
-              "1.3.4" stream
+              dicts "1.3.4" stream
           | _ => die "expected unsat recording")
       fun step binders argument =
         "(step @p5 :rule exists-elim :args ((= (exists " ^ binders ^
@@ -6521,7 +6611,7 @@ val _ = block (fn () =>
       val _ = testutils.tprint label
       val proof = parse (step "@t3" "@t1")
       val th = Thm.CCONTR goal
-        (CPC_ProofReplay.check_proof_for_translation translation
+        (CPC_ProofReplay.check_proof_for_translation translation dicts
           ([], goal, proof))
       val _ = if Thm.concl th ~~ goal andalso List.null (Thm.hyp th) then
                 (check_oracle_tags label th; testutils.OK ())
