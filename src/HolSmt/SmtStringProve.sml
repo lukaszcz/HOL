@@ -465,7 +465,7 @@ struct
       val congruences =
         List.concat (List.map (List.map length_equality o
           Drule.CONJUNCTS o Thm.ASSUME) antecedents)
-      val normalize_length = simpLib.SIMP_RULE
+      val simplify = simpLib.SIMP_RULE
         (simpLib.++ (simpLib.++ (bossLib.srw_ss(), numSimps.REDUCE_ss),
                      wordsLib.WORD_ss))
         [smtstringz3Theory.char_word18_w2n_n2w,
@@ -473,6 +473,10 @@ struct
          smtstringz3Theory.seq_nth_i_bound,
          smtstringz3Theory.seq_unit_length,
          smtstringTheory.smtstr_len_concat]
+      (* The length of a literal is computed. *)
+      val normalize_length =
+        simplify o Conv.CONV_RULE
+          (Conv.TRY_CONV (evaluate_closed_conv ground_eval_conv))
       val length_equalities = List.map normalize_length congruences
       val contradiction = Tactical.TAC_PROOF
         ((List.map Thm.concl length_equalities, boolSyntax.F),
