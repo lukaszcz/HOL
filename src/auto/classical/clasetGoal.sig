@@ -77,6 +77,16 @@ sig
      that order, and before them those the goal came with, in no order. *)
   val untouched_names :
     node -> int -> {handed_over : term list, params : term list}
+  (* The node for a step at the goal beside which a search is offered the
+     rules opened at its untouched names, and what the goals that come of
+     the step are offered of them: every rule once the conclusion changed.
+     Until then [divided] says whether the goal was split or introduced a
+     name, and [extended] whether it was given an assumption. *)
+  val opened_offered : node -> int -> node
+  datatype offer =
+      EveryRule
+    | Rules of {divided : bool, extended : bool}
+  val opened_offer : node -> int -> offer
   val set_store : store -> node -> node
   val set_level : int -> node -> node
 

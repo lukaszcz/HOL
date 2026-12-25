@@ -309,20 +309,39 @@ fun settle_choices child frames =
    was.  Either search exhausted has seen the whole tree.  The proofs
    that the depth-first search finds for goals of the corpus take at most
    23161 (list_L8999; the next most, 2581), and [first_bound] is above
-   that. *)
+   that.
+
+   [expand] may leave steps out that the depth-first search reaches in
+   another order.  It asks before it does, and the fair search says no: a
+   line that goes on for ever can come before every other order.  The
+   frames of the depth-first search lack these steps, so the fair search
+   then starts again from the root.
+     Two numbers steer the turns of such a search.  No proof depends on
+   either alone, as each of the two searches still gets any work in time.
+   [left_out_bound] takes the place of [first_bound], so that the fair
+   search begins before a tactic that also simplifies has spent its budget
+   on such a line.  [left_out_share] is how much of the fair search's work
+   the depth-first search gets: where there is no proof it is exhausted
+   first, and the fair search beside it adds only a third. *)
 val first_bound = 32768
+val left_out_bound = 4096
+val left_out_share = 3
 val first_allowance = 16
 
 fun depth_search level {checked, select, expand} initial =
   let
     val no_ancestors = empty_node_set
+    val alone = ref true
+    val left_out = ref false
+    fun may_leave_out () =
+      (if !alone then left_out := true else (); !left_out)
     fun ancestors_of [] = no_ancestors
       | ancestors_of ((frame : frame) :: _) = #ancestors frame
-    fun expansion_frame source opened ancestors =
+    fun expansion_frame leave_out source opened ancestors =
       let
         val pos = select source
         val active = List.nth (clasetGoal.goal_paths source, pos - 1)
-        val {states, passed_over} = expand pos source
+        val {states, passed_over} = expand leave_out pos source
         val noted = seq.map (note_transition source)
       in
         {source = SOME (source, active),
@@ -340,8 +359,6 @@ fun depth_search level {checked, select, expand} initial =
            else fn _ => false,
          resumed = false}
       end
-    fun frame_for source opened frames =
-      expansion_frame source opened (ancestors_of frames)
     fun grows current ancestors =
       node_set_exists
         (fn ancestor => clasetGoal.grows_over (ancestor, current)) ancestors
@@ -413,6 +430,18 @@ fun depth_search level {checked, select, expand} initial =
       {fair : bool, left : int, slice : int,
        waiting : rounds * frame list}
     datatype turn = Alone | Turn of turns
+    fun is_fair Alone = false
+      | is_fair (Turn {fair, ...}) = fair
+    fun frame_for turn source opened frames =
+      expansion_frame
+        (if is_fair turn then fn () => false else may_leave_out)
+        source opened (ancestors_of frames)
+    fun first_slice () =
+      if !left_out then left_out_bound else first_bound
+    fun initial_frame () : frame =
+      {source = NONE, states = seq.result initial,
+       passed_over = nothing_passed_over, opened = 0,
+       ancestors = no_ancestors, rebound = fn _ => false, resumed = false}
     fun worked _ Alone = Alone
       | worked work (Turn {fair, left, slice, waiting}) =
           Turn {fair = fair, left = left - work, slice = slice,
@@ -439,10 +468,14 @@ fun depth_search level {checked, select, expand} initial =
       | depth used turn rounds stack = step used turn rounds stack
     and take_turn used ({fair, slice, waiting = (other, stack), ...} : turns)
           rounds held =
-          let val next_slice = if fair then slice else 2 * slice
+          let
+            val next_slice = if fair then slice else 2 * slice
+            val left =
+              if fair andalso !left_out then left_out_share * next_slice
+              else next_slice
           in
             depth used
-              (Turn {fair = not fair, left = next_slice, slice = next_slice,
+              (Turn {fair = not fair, left = left, slice = next_slice,
                      waiting = (rounds, held)})
               other stack
           end
@@ -517,7 +550,7 @@ fun depth_search level {checked, select, expand} initial =
                         (expansion_trace level "depth-solve"
                            (length used + 1) current;
                          depth used (worked work turn) (expanded work rounds)
-                           (frame_for current (#opened frame) rest1 ::
+                           (frame_for turn current (#opened frame) rest1 ::
                             rest1))
                     in
                       if fresh andalso List.null (clasetGoal.goals current)
@@ -560,16 +593,24 @@ fun depth_search level {checked, select, expand} initial =
                         in
                           case turn of
                               Alone =>
-                                if bound_spent then
+                                if #spent rounds >= first_slice () then
                                   (traceUtil.trace level 2
                                      (fn () =>
                                        "depth-solve began a fair search \
                                        \beside itself");
+                                   alone := false;
                                    depth used
-                                     (Turn {fair = true, left = first_bound,
-                                            slice = first_bound,
+                                     (Turn {fair = true,
+                                            left = first_slice (),
+                                            slice = first_slice (),
                                             waiting = (rounds, held ())})
-                                     (set_aside rounds (List.rev (held ())))
+                                     (if !left_out then
+                                        set_aside
+                                          (task (first_slice () div 4) [] [])
+                                          [initial_frame ()]
+                                      else
+                                        set_aside rounds
+                                          (List.rev (held ())))
                                      [])
                                 else expand turn work
                             | Turn turns =>
@@ -587,16 +628,13 @@ fun depth_search level {checked, select, expand} initial =
     seq.delay
       (fn () =>
         depth [] Alone (task first_bound [] [])
-          [{source = NONE, states = seq.result initial,
-            passed_over = nothing_passed_over, opened = 0,
-            ancestors = no_ancestors, rebound = fn _ => false,
-            resumed = false}])
+          [initial_frame ()])
   end
 
 fun DEPTH_SOLVE level expand =
   depth_search level
     {checked = false, select = fn _ => 1,
-     expand = fn _ => fn node =>
+     expand = fn _ => fn _ => fn node =>
        {states = expand node, passed_over = nothing_passed_over}}
 fun CHECKED_DEPTH_SOLVE level {select, expand} =
   depth_search level {checked = true, select = select, expand = expand}

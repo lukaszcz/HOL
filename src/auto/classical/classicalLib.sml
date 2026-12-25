@@ -273,8 +273,9 @@ fun charging ({stepping, ...} : meter) =
 fun depth_driver meter step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
     {select = settled_position,
-     expand = fn pos => metered meter pos (fn node =>
-       let val {steps, passed_over} = step (charging meter) ctxt cs (node, pos)
+     expand = fn leave_out => fn pos => metered meter pos (fn node =>
+       let val {steps, passed_over} =
+             step leave_out (charging meter) ctxt cs (node, pos)
          val {first, left} = metered_returns meter (node, pos)
        in
          {states = first (project_steps steps),
@@ -287,8 +288,8 @@ fun depth_driver meter step ctxt cs =
               end}
        end)}
 
-fun slow_steps charges ctxt cs input =
-  {steps = clasetStep.slow_step_in_with charges ctxt cs input,
+fun slow_steps leave_out charges ctxt cs input =
+  {steps = clasetStep.slow_depth_step_in leave_out charges ctxt cs input,
    passed_over = fn () => {valued = seq.empty, open_steps = seq.empty}}
 
 fun best_driver meter step ctxt cs =

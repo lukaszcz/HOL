@@ -59,15 +59,22 @@ sig
      steps remain alternatives.  [passed_over], once [steps] is drawn to
      its end, holds those past a closing by an assumption or a
      contradiction that bound one: [valued] those that give it another
-     value, and [open_steps] those that leave it open. *)
+     value, and [open_steps] those that leave it open.  The first argument
+     is asked before opened rules are left out where another order of the
+     steps comes to them ([clasetSearch.CHECKED_DEPTH_SOLVE]). *)
   val fast_step_in :
-    charges -> Context.t -> clasetLib.claset -> node * int ->
+    (unit -> bool) -> charges -> Context.t -> clasetLib.claset ->
+    node * int ->
     {steps : (step_record * node) seq.seq,
      passed_over :
        unit -> {valued : (step_record * node) seq.seq,
                 open_steps : (step_record * node) seq.seq}}
   val slow_step_in : Context.t -> clasetLib.claset -> step
   val slow_step_in_with : charges -> Context.t -> clasetLib.claset -> step
+  (* [slow_step_in_with] for a depth-first search, with the first argument
+     of [fast_step_in]. *)
+  val slow_depth_step_in :
+    (unit -> bool) -> charges -> Context.t -> clasetLib.claset -> step
 
   (* Fold each transition of a complete safe fixed point in replay order,
      charging each candidate safe step, each accepted transition and, by

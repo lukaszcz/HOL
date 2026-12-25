@@ -10276,6 +10276,41 @@ val _ =
     ("a rule that concludes a universal applies after the safe steps",
      in_new_theory "closedRulesFixture" applies_closed_rules)
 
+(* The rule needs what the second step gives, and the third begins a chain
+   without end, on which the search spent its simplifications. *)
+fun applies_closed_rule_beside_loop () =
+  let
+    val definitions =
+      map new_definition
+        [("beside_first_def", ``beside_first = T``),
+         ("beside_idle_def", ``beside_idle = T``),
+         ("beside_need_def", ``beside_need = T``),
+         ("beside_loop_def", ``beside_loop (n:num) = T``),
+         ("beside_d_def", ``beside_d (x:num) = T``)]
+    val rule = opaque_rule definitions
+    val steps =
+      map (clasetLib.Dest o rule)
+        [`beside_first ==> beside_idle`, `beside_first ==> beside_need`,
+         `beside_first ==> beside_loop 0`,
+         `!n. beside_loop n ==> beside_loop (SUC n)`]
+  in
+    List.all
+      (fn tactic =>
+        List.all
+          (fn declare =>
+            closes_within 10
+              (tactic
+                 (steps @ [declare (rule `beside_need ==> !w. beside_d w`)]))
+              ([``beside_first``], ``!w. beside_d w``))
+          [clasetLib.Intro, clasetLib.SIntro])
+      [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
+  end
+
+val _ =
+  check
+    ("a rule that concludes a universal applies beside a chain without end",
+     in_new_theory "besideLoopFixture" applies_closed_rule_beside_loop)
+
 (* A cited fact is read as a rule first, and as an assumption where that
    fails.  Only the assumption proves the first goal: the fact's premise is
    an implication, which the rule for [turns_q] proves.  Transitivity as an

@@ -9047,7 +9047,15 @@ local
        ("opened_p_def", ``opened_p (x:num # num) = T``),
        ("opened_f_def", ``opened_f (x:num -> num) = T``),
        ("opened_r_def", ``opened_r (x:num) (y:num) = T``),
-       ("opened_t_def", ``opened_t (x:num) (y:num) (z:num) = T``)]
+       ("opened_t_def", ``opened_t (x:num) (y:num) (z:num) = T``),
+       ("opened_v_def",
+        ``opened_v (x:num) (y:num) (z:num) (u:num) (v:num) = T``),
+       ("opened_first_def", ``opened_first = T``),
+       ("opened_idle_def", ``opened_idle = T``),
+       ("opened_need_def", ``opened_need = T``),
+       ("opened_middle_def", ``opened_middle = T``),
+       ("opened_wrong_def", ``opened_wrong = T``),
+       ("opened_loop_def", ``opened_loop (n:num) = T``)]
   fun rule statement =
     Tactical.prove (statement, Rewrite.REWRITE_TAC definitions)
   fun paired statement =
@@ -9110,6 +9118,30 @@ val _ =
                 ``!n. opened_h n ==> opened_h (SUC n)``,
                 ``!n:num. (!m. m < n ==> opened_h m) ==> opened_h n``, holds],
                boolSyntax.mk_conj (holds, ``!n. opened_h (n:num) : bool``)));
+       test
+         (name ^ " applies such a rule beside facts that do not help",
+          fn () =>
+            closes_in_time
+              (tactic
+                 [clasetLib.Intro
+                    (rule ``!z. opened_a z ==> !w. opened_d w``)])
+              ([``!x:num y. opened_r x y``, ``!x:num. opened_h x : bool``,
+                ``!x:num y z. opened_t x y z``,
+                ``!x:num y z u v. opened_v x y z u v``,
+                ``!x. opened_a x``],
+               ``!w. opened_d w``));
+       test
+         (name ^ " applies such a rule to what a step introduces or splits",
+          fn () =>
+            List.all
+              (fn fact =>
+                closes_in_time
+                  (tactic
+                     [clasetLib.Intro
+                        (rule ``!z. opened_a z ==> !w. opened_d w``)])
+                  ([``p ==> q:bool``, fact], ``!w. opened_d w``))
+              [``!x:num. ?y. opened_a y``,
+               ``!x. opened_a (SUC x) \/ opened_a (x + x)``]);
        test
          (name ^ " gives up on such a rule that asks for its own conclusion",
           fn () =>
@@ -9177,6 +9209,105 @@ val _ =
                goal))) ()
          handle autoTestTimeout.TIMEOUT _ => false
        end)
+
+(* The rule was tried at every point in every order of the steps that take
+   the assumptions apart, ten times as often with each variable, and the
+   call took 500000 inferences.  It takes 140000. *)
+val _ =
+  test
+    ("FAST_TAC does not repeat such a rule in every order of other steps",
+     fn () =>
+       let
+         val goal =
+           ([``!y z u. opened_v a y z u 0``,
+             ``!y z u v. opened_v a y z u v ==> opened_v a y z u (SUC v)``],
+            ``!y z u v. opened_v a y z u v``)
+         val _ = Count.counting_thms true
+         val _ = Count.reset_thm_count ()
+         val failed =
+           tactic_fails
+             (classicalLib.FAST_TAC
+                [clasetLib.Intro arithmeticTheory.COMPLETE_INDUCTION]) goal
+         val total = #total (Count.thm_count ())
+         val _ = Count.counting_thms false
+       in
+         failed andalso total < 280000
+       end)
+
+(* The step from [opened_first] to what the rule needs comes before or after
+   the rule, and before or after an idle step and one that a loop follows.
+   A safe rule may ask for something else to prove the rule's premise. *)
+local
+  fun orders [] = [[]]
+    | orders xs =
+        List.concat
+          (Lib.mapi
+             (fn i => fn x =>
+                map (Lib.cons x) (orders (List.take (xs, i) @
+                                          List.drop (xs, i + 1))))
+             xs)
+  fun dest statement = clasetLib.Dest (rule statement)
+  val idle = dest ``opened_first ==> opened_idle``
+  val need = dest ``opened_first ==> opened_need``
+  val looping = dest ``opened_first ==> opened_loop 0``
+  val loop = dest ``!n. opened_loop n ==> opened_loop (SUC n)``
+  fun proves_in_all_orders tactic (steps, others) =
+    List.all
+      (fn steps =>
+        closes_in_time (tactic (steps @ others))
+          ([``opened_first``], ``!w. opened_d w``))
+      (orders steps)
+  fun either_way (steps, others, statement) =
+    [(steps, others @ [clasetLib.Intro (rule statement)]),
+     (steps, others @ [clasetLib.SIntro (rule statement)])]
+  val from_need = ``opened_need ==> !w. opened_d w``
+  val from_middle = ``opened_middle ==> !w. opened_d w``
+  val safe = clasetLib.SIntro (rule ``opened_wrong ==> opened_middle``)
+in
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      let
+        fun proves cases =
+          List.all (proves_in_all_orders tactic)
+            (List.concat (map either_way cases))
+      in
+        test
+          (name ^ " applies such a rule after the steps to its premise",
+           fn () =>
+             proves
+               [([idle, need, looping], [loop], from_need),
+                ([idle, need, looping],
+                 [loop, clasetLib.Intro (rule ``opened_need ==>
+                                                opened_middle``)],
+                 from_middle),
+                ([idle, need, looping],
+                 [loop, dest ``opened_need ==> opened_middle``],
+                 from_middle)]);
+        test
+          (name ^ " applies such a rule after an elimination for the goal",
+           fn () =>
+             List.all (proves_in_all_orders tactic)
+               [([clasetLib.Intro (rule from_need), idle,
+                  clasetLib.Elim
+                    (rule ``opened_first ==> (opened_need ==> opened_d w) ==>
+                            opened_d w``)], [])]);
+        test
+          (name ^ " applies such a rule before a safe one at its premise",
+           fn () =>
+             proves
+               [([idle, need],
+                 [safe, dest ``opened_need ==> opened_middle``], from_middle),
+                ([idle, need],
+                 [safe, dest ``opened_need ==> opened_middle``],
+                 ``opened_middle \/ opened_c ==> !w. opened_d w``),
+                ([idle, need],
+                 [clasetLib.SIntro (rule ``opened_wrong ==> opened_a x``),
+                  dest ``opened_need ==> !x. opened_a x``],
+                 ``(!x. opened_a x) ==> !w. opened_d w``)])
+      end)
+    [("FAST_TAC", classicalLib.FAST_TAC), ("SLOW_TAC", classicalLib.SLOW_TAC)]
+end
 
 (* What is left of the universal is as safe a goal for the rule. *)
 val _ =

@@ -51,8 +51,16 @@ datatype node =
               it, and how the goal read then ([is_safe_done]).  Every node
               that keeps the goal shares the entry. *)
            safe_done : (clasetLib.claset * goal * term list) option ref list,
+           (* For each goal, the names it has introduced that no assumption
+              mentions, those it was handed over with, and, once a search
+              was offered the rules opened at them ([opened_offered]), its
+              conclusion and assumptions then and whether it was split or
+              introduced a name since. *)
            untouched :
-             {handed_over : term list, params : term list} list,
+             {handed_over : term list, params : term list,
+              offered :
+                {conclusion : term, assumptions : term list,
+                 divided : bool} option} list,
            avoids : term HOLset.set,
            rendering : term option ref,
            (* A rendering and its lookup spellings are pure functions of
@@ -289,7 +297,7 @@ fun create_avoiding fixed handed_over context {goals, store, level} =
       (map
          (fn {params, asl, ...} : cgoal =>
             {handed_over = unmentioned asl handed_over,
-             params = unmentioned asl params}) goals) []
+             params = unmentioned asl params, offered = NONE}) goals) []
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
@@ -491,13 +499,6 @@ fun goal_at node pos = nth1 "goal_at" (goals node) pos
 fun safe_done_at (Node {safe_done, ...}) pos =
   nth1 "safe_done_at" safe_done pos
 
-fun untouched_names (Node {untouched, ...}) pos =
-  nth1 "untouched_names" untouched pos
-
-fun from_changed_goal ctxt node pos =
-  let val {handed_over, params} = untouched_names node pos
-  in from_goal_with (assumed_in ctxt) (fn _ => handed_over @ params) end
-
 fun delete_nth function_name pos values =
   clasetNorm.delete_nth ("clasetGoal", function_name) values pos
 
@@ -521,7 +522,7 @@ fun replace_goal
       {pos, children, store = store'} =
   let
     val old_goals = goals node
-    val {params = old_params, asl = old_asl, ...} = goal_at node pos
+    val {params = old_params, asl = old_asl, w = old_w} = goal_at node pos
     val old_paths = goal_paths node
     val inherited_path = nth1 "replace_goal" old_paths pos
     val children_count = length children
@@ -532,12 +533,27 @@ fun replace_goal
       (not_safe_done children)
     val added =
       map (fn {asl, ...} : cgoal => new_assumptions old_asl asl) children
-    val {handed_over, params = old_untouched} = untouched_names node pos
-    fun child_untouched ({params, ...} : cgoal, added) =
+    val {handed_over, params = old_untouched, offered} =
+      nth1 "replace_goal" untouched pos
+    val split =
+      isSome offered andalso
+      length
+        (List.filter (fn ({w, ...} : cgoal) => aconv w old_w) children) > 1
+    fun child_untouched ({params, w, ...} : cgoal, added) =
       {handed_over = unmentioned added handed_over,
        params =
          unmentioned added
-           (old_untouched @ List.drop (params, length old_params))}
+           (old_untouched @ List.drop (params, length old_params)),
+       offered =
+         case offered of
+             NONE => NONE
+           | SOME {conclusion, assumptions, divided} =>
+               if aconv w old_w then
+                 SOME {conclusion = conclusion, assumptions = assumptions,
+                       divided =
+                         divided orelse split orelse
+                         length params > length old_params}
+               else NONE}
     val untouched' = splice1 "replace_goal" untouched pos
       (ListPair.map child_untouched (children, added))
     val written' =
@@ -746,6 +762,64 @@ fun render_entry (node as Node {renders, ...}) pos =
         end
 
 fun render node pos = #1 (render_entry node pos)
+
+fun untouched_names (Node {untouched, ...}) pos =
+  let
+    val {handed_over, params, offered = _} =
+      nth1 "untouched_names" untouched pos
+  in
+    {handed_over = handed_over, params = params}
+  end
+
+datatype offer =
+    EveryRule
+  | Rules of {divided : bool, extended : bool}
+
+fun opened_offer (node as Node {untouched, ...}) pos =
+  case #offered (nth1 "opened_offer" untouched pos) of
+      NONE => EveryRule
+    | SOME {conclusion, assumptions, divided} =>
+        if not (aconv conclusion (#2 (render node pos))) then EveryRule
+        else
+          Rules
+            {divided = divided,
+             extended =
+               not (null (op_set_diff aconv (#asl (goal_at node pos))
+                            assumptions))}
+
+fun opened_offered (node as Node fields) pos =
+  let
+    val {goals, goal_count, store, replay, size, level, paths, safe_done,
+         untouched, avoids, rendering, renders, spellings, written_forms,
+         undetermined, forms, redexes, tried, search, written,
+         context} = fields
+    val {handed_over, params, ...} = nth1 "opened_offered" untouched pos
+  in
+    if null handed_over andalso null params then node
+    else
+      let
+        val offered =
+          {handed_over = handed_over, params = params,
+           offered =
+             SOME {conclusion = #2 (render node pos),
+                   assumptions = #asl (goal_at node pos), divided = false}}
+      in
+        Node
+          {goals = goals, goal_count = goal_count, store = store,
+           replay = replay, size = size, level = level, paths = paths,
+           safe_done = safe_done,
+           untouched = splice1 "opened_offered" untouched pos [offered],
+           avoids = avoids, rendering = rendering, renders = renders,
+           spellings = spellings, written_forms = written_forms,
+           undetermined = undetermined, forms = forms, redexes = redexes,
+           tried = tried, search = search, written = written,
+           context = context}
+      end
+  end
+
+fun from_changed_goal ctxt node pos =
+  let val {handed_over, params} = untouched_names node pos
+  in from_goal_with (assumed_in ctxt) (fn _ => handed_over @ params) end
 
 fun render_goals (node as Node {renders, ...}) =
   let

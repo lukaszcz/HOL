@@ -21,11 +21,14 @@ sig
      ([clasetGoal.rebinds_equation_side]), is put back until the rest of
      the search is exhausted.  So are the states [passed_over] offers: the
      search asks for them when an expansion's [states] are exhausted, and
-     takes them up by the number of [open_steps] that led to them. *)
+     takes them up by the number of [open_steps] that led to them.
+     [expand] asks its first argument whether it may leave out steps that
+     other orders of the steps it offers come to as well, and only where
+     it has such steps. *)
   val CHECKED_DEPTH_SOLVE :
     traceUtil.level ->
     {select : node -> int,
-     expand : int -> node ->
+     expand : (unit -> bool) -> int -> node ->
               {states : node seq.seq,
                passed_over :
                  unit -> {valued : node seq.seq,
