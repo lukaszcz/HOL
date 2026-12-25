@@ -703,10 +703,10 @@ fun unknownsNeeded formula =
       | _ => inAtom formula
   end
 
-(* A split being attempted with its premises in order, until its follower
-   begins, and whether searching the leader showed that a value of an
-   unknown they share could serve it better than the unknown open.  It
-   does if the search met one of these:
+(* A split that may be retried, being attempted with its premises in
+   order, until its follower begins, and whether searching the leader
+   showed that a value of an unknown they share could serve it better
+   than the unknown open.  It does if the search met one of these:
    - a formula that needs the value ([unknownsNeeded]);
    - a unification that failed for its unknowns ([noteRefused]);
    - a rule step that instantiated the unknown and opened branches, at a
@@ -877,13 +877,17 @@ fun noteValueServes splits unknowns =
        else value_serves := List.exists (splitShares split) unknowns)
     splits
 
+(* Whether what the search meets can still tell anything of [splits]. *)
+val undecided =
+  List.exists
+    (fn {value_serves, ...} : attempted_split => not (!value_serves))
+
 (* Two terms that failed to unify, though not for their rigid structure:
    given values, their unknowns might let them. *)
 fun noteRefused splits terms =
-  if List.all (fn {value_serves, ...} : attempted_split => !value_serves)
-       splits
-  then ()
-  else noteValueServes splits (add_terms_vars (terms, []))
+  if undecided splits then
+    noteValueServes splits (add_terms_vars (terms, []))
+  else ()
 
 fun remainingVars [] = []
   | remainingVars (branch :: _) = nextVars branch
@@ -1213,6 +1217,26 @@ fun foldPremVars prems vars =
 fun foldPremVarsMeasured checkpoint prems vars =
   foldPremVarsWith checkpoint (add_terms_vars_measured checkpoint)
     prems vars
+
+(* The lead positions worth retrying a split with these premises from.
+   Only a variable still unbound after the rule fired can carry one
+   branch's decision into its siblings, so a split whose premises share
+   none of them has no order to reconsider. *)
+fun sharedLeads (prems as _ :: _ :: _) =
+      let
+        fun shared _ [] = false
+          | shared seen (premise :: rest) =
+              let val vars = foldPremVars [premise] []
+              in
+                List.exists (fn variable => mem_var (variable, seen)) vars
+                orelse shared (vars @ seen) rest
+              end
+      in
+        if shared [] prems then
+          List.tabulate (length prems - 1, fn lead => lead + 1)
+        else []
+      end
+  | sharedLeads _ = []
 
 fun termString term =
   case term of
@@ -1910,28 +1934,6 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                      assumptions = child_assumptions}
                 end
 
-              (* The lead positions worth retrying a split from.  Only a
-                 variable still unbound after the rule fired can carry one
-                 branch's decision into its siblings, so a split whose
-                 premises share none of them has no order to reconsider. *)
-              fun sharedLeads prems =
-                let
-                  fun premiseVars premise = foldPremVarsAt mark [premise] []
-                  fun meets seen =
-                    existsMeasured (fn () => checkpointAt mark)
-                      (fn variable => mem_var (variable, seen))
-                  fun shared _ [] = false
-                    | shared seen (premise :: rest) =
-                        let val vars = premiseVars premise
-                        in
-                          meets seen vars orelse shared (vars @ seen) rest
-                        end
-                  val count = lengthAt mark prems
-                in
-                  if count < 2 orelse not (shared [] prems) then []
-                  else List.tabulate (count - 1, fn lead => lead + 1)
-                end
-
               fun fire {rule : tableau_rule, other = _, updated, limAfter,
                         next} =
                 let
@@ -1955,6 +1957,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                   val around = !attempted
                   val around_followed = !followed
                   val value_serves = ref false
+                  val leads = if contraposing then [] else sharedLeads prems
                   val within = useLeaders [trackedTerm formula] around
 
                   fun descend limit variant =
@@ -2000,8 +2003,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                               brs prems'
                           val count = lengthAt mark prems'
                           val _ =
-                            case (prems', children) of
-                                (leader :: (siblings as _ :: _),
+                            case (leads, prems', children) of
+                                (_ :: _, leader :: siblings,
                                  _ :: follower :: _) =>
                                   attempted :=
                                     {follower = follower, leader = leader,
@@ -2090,7 +2093,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         exhausted ()
                       else if retry_lim < 0 then
                         (cut := true; exhausted ())
-                      else retry retry_lim (sharedLeads prems)
+                      else retry retry_lim leads
                     end
                 in
                   if contraposing then
@@ -2127,16 +2130,16 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               fun attempt literal =
                 (checkpointAt mark;
                  noteLiteralAttempt ();
-                 case tryCloseAt mark assumptions (formula, literal) of
-                     NONE =>
-                       (if not (null (!attempted)) andalso
-                           mightClose (formula, literal)
-                        then
-                          noteRefused (!attempted)
-                            [trackedTerm formula, trackedTerm literal]
-                        else ();
-                        NONE)
-                   | step => step)
+                 if not (undecided (!attempted)) then
+                   tryCloseAt mark assumptions (formula, literal)
+                 else if not (mightClose (formula, literal)) then NONE
+                 else
+                   case tryCloseAt mark assumptions (formula, literal) of
+                       NONE =>
+                         (noteRefused (!attempted)
+                            [trackedTerm formula, trackedTerm literal];
+                          NONE)
+                     | step => step)
 
               fun closedBy (literal, step) resume =
                 let
@@ -2213,10 +2216,10 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                       let
                         val _ = checkpointAt mark
                         val _ =
-                          if null (!attempted) then ()
-                          else
+                          if undecided (!attempted) then
                             noteValueServes (!attempted)
                               (unknownsNeeded (trackedTerm formula))
+                          else ()
                         val _ = noteEqualityAttempt ()
                         val (equality, changed, side, substituted) =
                           equalSubstAt mark
