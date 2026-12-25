@@ -1214,6 +1214,9 @@ in
        once they are named *)
     (``(if p then (if q then (a:word8) else b) else c) >>> 1 <=+ 127w``,
       [thm_Z3p_v4]),
+    (* string steps with free variables, whose literal parts are evaluated *)
+    (``STRLEN (STRCAT x "ab") = STRLEN x + 2``, [thm_Z3p_v4, thm_CVCp]),
+    (``IS_SUBLIST (STRCAT "ab" x) "a"``, [thm_Z3p_v4, thm_CVCp]),
 
     (* nonlinear arithmetic *)
 

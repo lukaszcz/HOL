@@ -183,14 +183,21 @@ struct
     | first :: rest => SmtResource.budget_ladder first rest
 
   (* After every method declined [target]: once more on its normal form,
-     and there the string searches.  String evaluation reads a canonical
-     form, so it is not repeated if both have the same.  The [deferred]
-     theories come last. *)
+     which has the closed subterms evaluated, and there the string searches.
+     String evaluation reads a canonical form, so it is not repeated if both
+     have the same.  The [deferred] theories come last. *)
   fun after_normalisation theories deferred target failure =
     let
+      val evaluate =
+        Conv.THENC
+          (SmtStringProve.ground_eval_conv,
+           computeLib.CBV_CONV SmtFpProve.ground_eval_compset)
       val normalisation =
         profile "normalise"
-          (Conv.QCONV SmtReplayCanon.cpc_canon_conv) target
+          (Conv.QCONV
+             (Conv.THENC
+                (SmtStringProve.evaluate_closed_conv evaluate,
+                 SmtReplayCanon.cpc_canon_conv))) target
       val normalised = boolSyntax.rhs (Thm.concl normalisation)
       val changed =
         not (SmtReplayCanon.equality_operands_alpha_equal

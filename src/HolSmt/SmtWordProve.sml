@@ -165,52 +165,6 @@ struct
             (joined (yes, choose_yes)) (joined (no, choose_no)))
         end
 
-  (* Rewrites a term bottom-up with [step], which takes a node after its
-     parts to |- node = new, or NONE.  The parts of an application are its
-     head and arguments.  Each shared node is rewritten once, and NONE says
-     that nothing below a node changed, with no theorem built. *)
-  fun rewrite_shared step tm =
-    let
-      val seen = SmtReplayCanon.new_pointer_table ()
-      fun visit tm =
-        case SmtPointerTable.probe seen tm of
-          SmtPointerTable.Bound result => result
-        | SmtPointerTable.Unbound place =>
-            let val result = rebuild tm
-            in SmtPointerTable.settle seen place tm result; result end
-      and rebuild tm =
-        if Term.is_abs tm then
-          (* [term_children] declines a binder too large to open *)
-          let
-            val _ = SmtResource.term_children tm
-            val (variable, body) = Term.dest_abs tm
-          in Option.map (Thm.ABS variable) (visit body) end
-        else if Term.is_comb tm then
-          let
-            val (head, arguments) = boolSyntax.strip_comb tm
-            val parts = List.map (fn part => (part, visit part))
-                          (head :: arguments)
-            fun equation (part, NONE) = Thm.REFL part
-              | equation (_, SOME theorem) = theorem
-            val below =
-              if List.exists (Option.isSome o Lib.snd) parts then
-                SOME (List.foldl (fn (part, function) =>
-                        Thm.MK_COMB (function, equation part))
-                      (equation (List.hd parts)) (List.tl parts))
-              else NONE
-          in
-            case below of
-              NONE => step tm
-            | SOME theorem =>
-                case step (boolSyntax.rhs (Thm.concl theorem)) of
-                  NONE => below
-                | SOME further => SOME (Thm.TRANS theorem further)
-          end
-        else NONE
-    in
-      visit tm
-    end
-
   (* A word conditional stands where BBLAST cannot read it, such as under
      a word equality or an adder.  Name each one by a variable, inner ones
      first, and assume each variable's two cases: BBLAST reads those.  The
@@ -305,7 +259,8 @@ struct
     if not (SmtResource.exists_dag boolSyntax.is_cond tm) then prove tm
     else
       let
-        val lifting = rewrite_shared (split []) tm
+        val lifting = SmtReplayCanon.rewrite_shared
+          {whole = fn _ => NONE, node = split []} tm
         val lifted =
           case lifting of
             NONE => tm
