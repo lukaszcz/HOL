@@ -206,16 +206,22 @@ val pruned_abs_goal =
 
 (* Search nodes are charged as applications, so the usage of a proof
    measures the split tree its search explored. *)
-fun proof_applications statement =
+fun search_applications statement =
   let
     val funded = searchBudget.unbounded ()
+    val proved =
+      case linarithLib.LINARITH_PROVE_BUDGETED_IN (Context.snapshot ())
+             funded statement of
+          linarithLib.LinarithProved _ => true
+        | _ => false
   in
-    case linarithLib.LINARITH_PROVE_BUDGETED_IN (Context.snapshot ())
-           funded statement of
-        linarithLib.LinarithProved _ =>
-          SOME (#applications (searchBudget.usage funded))
-      | _ => NONE
+    (proved, #applications (searchBudget.usage funded))
   end
+
+fun proof_applications statement =
+  case search_applications statement of
+      (true, applications) => SOME applications
+    | _ => NONE
 
 val _ =
   check
@@ -332,6 +338,22 @@ val _ =
             x5 = abs x4 - x3 ==> x6 = abs x5 - x4 ==>
             x7 = abs x6 - x5 ==> x8 = abs x7 - x6 ==>
             0 <= x3 + (x1 : real)``])
+
+(* The last case has no operator and is open, which answers the question.
+   Refuting the other case first takes a split of every operator in it. *)
+val _ =
+  check
+    ("an open case without operators is met before the splits of another",
+     fn () =>
+       List.all
+         (fn statement =>
+            case search_applications statement of
+                (false, applications) => applications < 20
+              | _ => false)
+         [``(ABS y1 + ABS y2 + ABS y3 + ABS y4 + ABS y5 + ABS y6 < 0) \/
+            x < (0 : int) ==> F``,
+          ``(abs y1 + abs y2 + abs y3 + abs y4 + abs y5 + abs y6 < 0) \/
+            x < (0 : real) ==> F``])
 
 (* The bound on a conditional between literals is the registry's and
    not one instance's: the carrier is the conditional's own type, so a

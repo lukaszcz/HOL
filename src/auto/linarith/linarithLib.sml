@@ -1176,10 +1176,12 @@ fun split_on_demand_with work function config
     (* A step answers with a refutation or raises.  The refutation of a
        case that rests on assumptions of the goal alone refutes the goal,
        and the cases after it are not searched: a question that needs one
-       of k operators is then answered in k steps rather than 2^k. *)
+       of k operators is then answered in k steps rather than 2^k.
+         The cases are searched last to first, as ALLGOALS does, so
+       [refute] collects their refutations in the order of the cases. *)
     and expand continue hint spent (assumptions, _) (cases, validation) ctxt =
       let
-        fun refute refutations [] = validation (List.rev refutations)
+        fun refute refutations [] = validation refutations
           | refute refutations (case_goal :: rest) =
               let
                 val (_, justify) = continue hint spent case_goal ctxt
@@ -1190,7 +1192,7 @@ fun split_on_demand_with work function config
                 then refutation
                 else refute (refutation :: refutations) rest
               end
-        val refutation = refute [] cases
+        val refutation = refute [] (List.rev cases)
       in
         ([], fn _ => refutation)
       end
