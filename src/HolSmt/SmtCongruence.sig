@@ -10,31 +10,42 @@
 signature SmtCongruence =
 sig
 
+  (* The value of a numeric, word, truth value or string literal.  Two
+     literals of one type are distinct if their values are. *)
+  val literal_value : Term.term -> string option
+
   (* [congruence {takes_part, abstract, equation, goal} t] gives two methods
      that prove [t] by congruence.  They take the applications [f a1 .. an] in
      [t] for which [takes_part] holds, and read those for which [abstract]
      also holds as variables.  For every two with the same head, unless two of
      their arguments are distinct literals, they know
-     [a1 = b1 /\ ... /\ an = bn ==> f a1 .. an = f b1 .. bn].  [equation ty]
+     [a1 = b1 /\ ... /\ an = bn ==> f a1 .. an = f b1 .. bn].  Without such a
+     pair they decline, unless [values t] says that [goal] reads something in
+     [t] that the other methods did not.  [equation ty]
      proves a goal whose conclusion is an equation [ai = bi] of type [ty], and
      [goal] one whose conclusion is [F]; the premises of both are what the
      negation of [t] states and what is known about the arguments.
 
      [rounds] proves the argument equations from those premises.  [split] does
      so too and, where an equation does not follow, proves the goal once with
-     it and once with its negation.  A HOL_ERR means that the method
-     declined. *)
+     it and once with its negation.  It starts with a query that may take very
+     long, and is a rung as [SmtResource.limited_rung] makes them.  A HOL_ERR
+     means that the method declined. *)
   val congruence : {takes_part : Term.term -> bool,
                     abstract : Term.term -> bool,
+                    values : Term.term -> bool,
                     equation : Type.hol_type -> Term.term -> Thm.thm,
                     goal : Term.term -> Thm.thm} ->
                    Term.term ->
-                   {rounds : unit -> Thm.thm, split : unit -> Thm.thm}
+                   {rounds : unit -> Thm.thm,
+                    split : SmtResource.step_budget -> Thm.thm option}
 
-  (* [close_equalities uninterpreted t] orients the equations of [t] whose
-     operands have a type for which [uninterpreted] holds, and states
-     transitivity for them, so that propositional reasoning decides what
-     follows from them by symmetry and transitivity. *)
+  (* [close_equalities closed t] orients the equations of [t] whose operands
+     have a type for which [closed] holds, states transitivity for them and
+     that two string values they connect differ, so that propositional
+     reasoning decides what follows from them by symmetry and transitivity.
+     [distinct_literals closed t] holds if it states a difference. *)
+  val distinct_literals : (Type.hol_type -> bool) -> Term.term -> bool
   val close_equalities : (Type.hol_type -> bool) -> Term.term ->
                          Term.term * (Thm.thm -> Thm.thm)
 

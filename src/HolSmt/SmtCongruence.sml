@@ -6,6 +6,20 @@ struct
   val literal_value_types =
     [numSyntax.num, intSyntax.int_ty, realSyntax.real_ty]
 
+  (* A string of SMT-LIB given by its code points. *)
+  fun is_string_value t =
+    let
+      val (constructor, codes) = Term.dest_comb t
+      val {Thy, Name, ...} = Term.dest_thy_const constructor
+      val limit = Arbnum.fromInt SmtLib_String_Literal.max_code_point
+      fun legal code =
+        Arbnum.<= (numSyntax.dest_numeral code, limit)
+    in
+      Thy = "smtstring" andalso Name = "SmtStr" andalso
+      List.all legal (#1 (listSyntax.dest_list codes))
+    end
+    handle Feedback.HOL_ERR _ => false
+
   (* The value of a numeric, word, truth value or string literal.  Two
      literals of one type are distinct if their values are. *)
   fun literal_value t =
@@ -34,6 +48,10 @@ struct
         else number ()
       else if stringSyntax.is_string_literal t then
         SOME (stringSyntax.fromHOLstring t)
+      else if is_string_value t then
+        SOME (String.concatWith " "
+          (List.map (Arbnum.toString o numSyntax.dest_numeral)
+             (#1 (listSyntax.dest_list (Term.rand t)))))
       else
         case word () of
           NONE => number ()
@@ -273,13 +291,13 @@ struct
      No disjunction of equations between numbers, or between values of an
      uninterpreted type, follows from facts that do not mention them, so
      such an equation is not split on. *)
-  fun congruence {takes_part, abstract, equation, goal} t =
+  fun congruence {takes_part, abstract, values, equation, goal} t =
     let
       fun decline message =
         raise Feedback.mk_HOL_ERR "SmtCongruence" "congruence" message
       val {instances, target, back} = expand takes_part abstract t
       val () =
-        if List.null instances then
+        if List.null instances andalso not (values t) then
           decline "no two applications to relate"
         else ()
       val facts =
@@ -473,9 +491,9 @@ struct
         case decided () of
           Proved theorem => finish theorem
         | Undecided _ => decline "the argument equations do not follow"
-      fun split () =
+      fun split budget =
         case decided () of
-          Proved theorem => finish theorem
+          Proved theorem => SOME (finish theorem)
         | Undecided e =>
             let
               (* Some branch of the splits excludes every argument equation:
@@ -485,15 +503,13 @@ struct
                   (HOLset.listItems (HOLset.addList
                      (HOLset.empty Term.compare,
                       List.concat (List.map #equations instances))))
-              val _ =
-                SmtResource.within_cpu_time SmtResource.max_split_query_time
+              val excluded =
+                SmtResource.limited_rung SmtResource.max_split_query_time
                   (from (facts @
                          List.map (Thm.ASSUME o boolSyntax.mk_neg) equations)
-                     goal) boolSyntax.F
-                handle Timeout.TIMEOUT _ =>
-                  decline "excluding the argument equations takes too long"
+                     goal) boolSyntax.F budget
             in
-              finish (cases facts instances e)
+              Option.map (fn _ => finish (cases facts instances e)) excluded
             end
     in
       {rounds = rounds, split = split}
@@ -594,12 +610,14 @@ struct
         (List.foldl join (Redblackmap.mkDict Term.compare) edges) []
     end
 
-  fun close_equalities uninterpreted t =
+  (* The equations of [t] between operands of a type for which [closed]
+     holds. *)
+  fun closed_equations closed t =
     let
       fun equation subterm =
         case Lib.total boolSyntax.dest_eq subterm of
           SOME (a, b) =>
-            if uninterpreted (Term.type_of a) andalso not (Term.aconv a b)
+            if closed (Term.type_of a) andalso not (Term.aconv a b)
             then SOME (a, b) else NONE
         | NONE => NONE
       val edges = ref []
@@ -607,6 +625,57 @@ struct
         case equation subterm of
           NONE => ()
         | SOME edge => edges := edge :: !edges) t
+    in
+      (equation, !edges)
+    end
+
+  (* The pairs of distinct literals that the equations [edges] connect.  Only
+     the string values of SMT-LIB are literals of a closed type. *)
+  fun separated_literals edges =
+    if not (List.exists (fn (a, b) => is_literal a orelse is_literal b) edges)
+    then []
+    else
+      let
+        fun neighbours graph v =
+          Option.getOpt (Redblackmap.peek (graph, v), [])
+        fun add ((a, b), graph) =
+          Redblackmap.insert (graph, a, b :: neighbours graph a)
+        val graph =
+          List.foldl (fn ((a, b), graph) => add ((b, a), add ((a, b), graph)))
+            (Redblackmap.mkDict Term.compare) edges
+        fun component ([], seen) = seen
+          | component (v :: rest, seen) =
+              if HOLset.member (seen, v) then component (rest, seen)
+              else component (neighbours graph v @ rest, HOLset.add (seen, v))
+        fun pairs (literals, found) =
+          case literals of
+            [] => found
+          | first :: rest =>
+              pairs (rest, List.foldl (fn (other, found) =>
+                  if literal_value first = literal_value other then found
+                  else (first, other) :: found)
+                found rest)
+        fun components ((v, _), (seen, found)) =
+          if HOLset.member (seen, v) then (seen, found)
+          else
+            let
+              val members = component ([v], HOLset.empty Term.compare)
+            in
+              (HOLset.union (seen, members),
+               pairs (List.filter is_literal (HOLset.listItems members),
+                      found))
+            end
+      in
+        #2 (List.foldl components (HOLset.empty Term.compare, [])
+              (Redblackmap.listItems graph))
+      end
+
+  fun distinct_literals closed t =
+    not (List.null (separated_literals (#2 (closed_equations closed t))))
+
+  fun close_equalities closed t =
+    let
+      val (equation, edges) = closed_equations closed t
       fun orient subterm =
         case equation subterm of
           SOME (a, b) =>
@@ -615,7 +684,7 @@ struct
             else NONE
         | NONE => NONE
       val orientation =
-        if List.null (!edges) then NONE
+        if List.null edges then NONE
         else
           SmtReplayCanon.rewrite_shared
             {whole = fn s => if Term.is_abs s then SOME NONE else NONE,
@@ -626,7 +695,15 @@ struct
         | SOME theorem =>
             (boolSyntax.rhs (Thm.concl theorem),
              Thm.EQ_MP (Thm.SYM theorem))
-      val facts = transitivity_instances (!edges)
+      val separated = separated_literals edges
+      (* as [orient] writes the equations of [t] *)
+      fun disequality (a, b) =
+        Drule.EQF_ELIM (bossLib.EVAL
+          (if Term.compare (a, b) = GREATER then boolSyntax.mk_eq (b, a)
+           else boolSyntax.mk_eq (a, b)))
+      val facts =
+        List.map disequality separated @
+        transitivity_instances (separated @ edges)
     in
       if List.null facts then (oriented_t, back_oriented)
       else

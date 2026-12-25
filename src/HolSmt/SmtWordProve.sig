@@ -6,6 +6,10 @@
 signature SmtWordProve =
 sig
 
+  (* Whether bit-blasting reads the operator, so that the equality of two of
+     its applications follows from that of their arguments. *)
+  val decides : Term.term -> bool
+
   (* some subterm has a word type *)
   val has_word_atom : Term.term -> bool
 

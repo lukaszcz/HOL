@@ -8,6 +8,26 @@ struct
   fun profile name f x =
     Profile.profile_with_exn_name name f x
 
+  local
+    open wordsSyntax
+    val blasted =
+      [n2w_tm, word_add_tm, word_sub_tm, word_2comp_tm, word_mul_tm,
+       word_and_tm, word_or_tm, word_xor_tm, word_1comp_tm, word_nand_tm,
+       word_nor_tm, word_xnor_tm, word_lsl_tm, word_lsr_tm, word_asr_tm,
+       word_ror_tm, word_rol_tm, word_lsl_bv_tm, word_lsr_bv_tm,
+       word_asr_bv_tm, word_ror_bv_tm, word_rol_bv_tm, word_lt_tm,
+       word_le_tm, word_gt_tm, word_ge_tm, word_lo_tm, word_ls_tm,
+       word_hi_tm, word_hs_tm, word_msb_tm, word_lsb_tm, word_bit_tm,
+       word_extract_tm, word_bits_tm, word_slice_tm, w2w_tm, sw2sw_tm,
+       word_concat_tm, word_join_tm, word_reduce_tm, word_replicate_tm,
+       word_reverse_tm]
+  in
+    fun decides t =
+      let val head = #1 (boolSyntax.strip_comb t) in
+        List.exists (Term.same_const head) blasted
+      end
+  end
+
   fun has_word_atom tm =
     Library.term_contains_type wordsSyntax.is_word_type tm
 

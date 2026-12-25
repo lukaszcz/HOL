@@ -229,16 +229,32 @@ struct
             else NONE
     end
 
-  (* Whether the provers of [theories] know the head of an application. *)
-  fun known_head theories t =
+  (* How the provers of [theories] read the head of an application.  The
+     operators that the arithmetic, word and array provers read are theirs to
+     say; a head of another theory counts as decided. *)
+  fun reading theories t =
     case theory_of_application t of
-      NONE => false
-    | SOME theory => List.exists (fn other => other = theory) theories
+      NONE => SmtArithProve.Unread
+    | SOME theory =>
+        if not (List.exists (fn other => other = theory) theories) then
+          SmtArithProve.Unread
+        else if theory = Arithmetic then SmtArithProve.reading t
+        else
+          let
+            fun by decides =
+              if decides t then SmtArithProve.Decides else SmtArithProve.Partly
+          in
+            case theory of
+              Words => by SmtWordProve.decides
+            | ArraysSets => by SmtArrayProve.decides
+            | _ => SmtArithProve.Decides
+          end
 
   (* An application that the provers of [theories] may not relate to another
-     one with the same head: no connective, and either none of them knows the
-     head or the theory of the head does not decide the equality of some
-     argument, or of the value unless it is a truth value. *)
+     one with the same head: no connective, and either they do not decide the
+     equality of two of them from that of the arguments, or the theory of the
+     head does not decide the equality of some argument, or of the value unless
+     it is a truth value. *)
   fun takes_part theories t =
     let
       val (head, arguments) = boolSyntax.strip_comb t
@@ -252,14 +268,15 @@ struct
          not (carries theory (Term.type_of t)))
     in
       not connective andalso
-      (not (known_head theories t) orelse undecided (valOf theory))
+      (reading theories t <> SmtArithProve.Decides orelse
+       undecided (valOf theory))
     end
 
-  (* A variable stands for an application if no prover knows its head.  A
+  (* A variable stands for an application if no prover reads its head.  A
      constructor is always kept: it is distinct from the other constructors
      of its type. *)
   fun abstracted theories t =
-    not (known_head theories t) andalso
+    reading theories t = SmtArithProve.Unread andalso
     not (TypeBase.is_constructor (#1 (boolSyntax.strip_comb t)))
 
   fun propositional t =
@@ -295,10 +312,12 @@ struct
   (* [t] with its equations of uninterpreted types closed, by the
      propositional methods and the provers of its theories that [wanted]
      selects. *)
+  fun closed_type ty = uninterpreted ty orelse is_string_value_type ty
+
   fun closed_prove wanted t =
     let
       val (closed, reopen) =
-        SmtCongruence.close_equalities uninterpreted t
+        SmtCongruence.close_equalities closed_type t
     in
       reopen (ladder theory_prove true
         (List.filter wanted (#1 (theories_of closed))) closed)
@@ -311,6 +330,7 @@ struct
     SmtCongruence.congruence
       {takes_part = takes_part theories,
        abstract = abstracted theories,
+       values = SmtCongruence.distinct_literals closed_type,
        equation = fn ty => closed_prove (fn theory => carries theory ty),
        goal = closed_prove (fn _ => true)}
 
@@ -391,8 +411,12 @@ struct
             SOME (back (profile name
               (fn () => select (congruence ()) ()) ()))
           val combined = by "combination" #rounds
+          fun split budget =
+            Option.map back
+              (profile "case-split"
+                 (fn () => #split (congruence ()) budget) ())
           val last =
-            [by "case-split" #split,
+            [split,
              fn budget => Option.map back
                (profile "metis" (first_order normalised) budget)]
         in
