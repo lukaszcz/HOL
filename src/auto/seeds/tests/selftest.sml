@@ -2568,3 +2568,30 @@ val _ =
            ([], ``p a b ==>
                   ?s. (a,b) IN s /\ !y w. (y,w) IN s ==> seed_turns y w``)
        end)
+
+val seed_below_def = new_definition
+  ("seed_below_def", ``seed_below (y:num) (w:num) = (y < w)``)
+val seed_upto_def = new_definition
+  ("seed_upto_def", ``seed_upto (y:num) (w:num) = (y <= w)``)
+
+(* FORCE's best-first search and its classical depth search give the
+   unknown set such values too, each at the cost of a simplification.
+   With turns of as many steps as the tableau, which proves the goal, they
+   spent the budget of the call before it did. *)
+val _ =
+  check
+    ("FORCE's tableau comes to a cited rule about a set builder",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x z. (x,z) IN {(y,w) | seed_below y w /\ seed_turns y w} ==>
+                      seed_upto x z``,
+              simpLib.SIMP_TAC (BasicProvers.srw_ss () ++ numSimps.ARITH_ss)
+                [seed_below_def, seed_upto_def])
+       in
+         closes_within (if Systeml.ML_SYSNAME = "mosml" then 300 else 30)
+           (clasimpLib.FORCE_TAC [clasetLib.Dest rule])
+           ([], ``seed_below a b /\ seed_turns a b ==>
+                  ?s. (a,b) IN s /\ !y w. (y,w) IN s ==> seed_upto y w``)
+       end)

@@ -105,17 +105,19 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
 `blast_depth` and staged classical depth search up to
 `classical_depth` (`clasimpLib.force_schedule`, defaults 8 and 4).
 `forceScheduler.run` offers one turn per round to each live engine.
-Each engine runs on a `child` budget with its own slice (default
-5000 candidates, 500 applications, 500 normalization); after a yield the
-slice is added to the child's limits and doubled for the next turn.  A
-parent limit propagates as `LimitReached`.  Simplification inside the
-search wrappers is atomic: it charges the invocation budget, not the
-slice, so a small slice cannot restart it.
+Each engine runs on a `child` budget with its own slice; after a yield
+the slice is added to the child's limits and doubled for the next turn.
+The default slices are to take about the same time: 100000 candidates,
+500 applications and 5000 normalization for BLAST, whose steps are the
+cheapest, and 5000 candidates, 20 applications and 500 normalization for
+the other two.  A parent limit propagates as `LimitReached`.
+Simplification inside the search wrappers is atomic: it charges the
+invocation budget, not the slice, so a small slice cannot restart it.
 
 ## Clasimp invocations
 
 - Public tactics allocate one budget per invocation: `FORCE_TAC`
-  100000 candidates, 10000 applications, 100000 normalization; AUTO,
+  1000000 candidates, 10000 applications, 100000 normalization; AUTO,
   FASTFORCE, SLOWSIMP, BESTSIMP, CLARSIMP, `asm_full_simp` and
   its safe and cascade forms 1000000 normalization, the rest unbounded.
   Spending it fails the tactic with `HOL_ERR`.  The steps installed by

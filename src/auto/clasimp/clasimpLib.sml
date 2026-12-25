@@ -4938,9 +4938,12 @@ fun normalization_budget () =
    a reading of AUTO_TAC's that counts only where it closes the goal.  The
    latter is to stop searches that would never end, and AUTO_TAC proves goals
    whose searches look at millions of candidates, which takes a fraction
-   of a second. *)
+   of a second.  FORCE_TAC's goals share one allowance, and a failing call
+   is to end soon: most of those of the parity corpus spend the
+   normalizations, and with 40% more of them they take ten times as
+   long. *)
 val force_limits : searchBudget.limits =
-  {candidates = SOME 100000, applications = SOME 10000,
+  {candidates = SOME 1000000, applications = SOME 10000,
    normalization = SOME 100000}
 val closing_limits : searchBudget.limits =
   {candidates = SOME 10000000, applications = #applications force_limits,
@@ -7709,16 +7712,22 @@ type force_schedule =
   {best : force_slice, tableau : force_slice, depth : force_slice,
    blast_depth : int, classical_depth : int}
 
+(* The turns are counted in work, so that a call does the same on every
+   machine, and are to take about the same time.  Fitted to the calls of
+   the parity corpus (2026-12-25), a candidate takes 0.02 to 0.07
+   microseconds, a normalization 1 to 2, and an application of a
+   classical engine, with the simplification that follows it, up to
+   140. *)
 val force_schedule : force_schedule ref =
   ref
     {best =
-       {candidates = 5000, applications = 500,
+       {candidates = 5000, applications = 20,
         normalization = 500},
      tableau =
-       {candidates = 5000, applications = 500,
-        normalization = 500},
+       {candidates = 100000, applications = 500,
+        normalization = 5000},
      depth =
-       {candidates = 5000, applications = 500,
+       {candidates = 5000, applications = 20,
         normalization = 500},
      blast_depth = 8, classical_depth = 4}
 

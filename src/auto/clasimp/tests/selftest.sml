@@ -5994,6 +5994,29 @@ val _ =
             (valid_closes (clasimpLib.FORCE_TAC [])))
          force_partial_map_goal = SOME true)
 
+(* Problems 34 and 38 of Pelletier's.  Each has a short tableau proof,
+   which the classical engines' turns are not to keep from its own. *)
+val _ =
+  check
+    ("FORCE's tableau comes to its turn beside the classical engines",
+     fn () =>
+       List.all
+         (fn goal =>
+           Lib.total
+             (autoTestTimeout.apply (Time.fromSeconds 30)
+                (valid_closes (clasimpLib.FORCE_TAC []))) goal = SOME true)
+         [([], ``((?x. !y. force_p (x:num) <=> force_p y) <=>
+                  ((?x. force_q (x:num)) <=> (!y. force_q y))) <=>
+                 ((?x. !y. force_q x <=> force_q y) <=>
+                  ((?x. force_p x) <=> (!y. force_p y)))``),
+          ([], ``(!x:num. force_p a /\ (force_p x ==>
+                          (?y. force_p y /\ force_r x y)) ==>
+                    (?z w. force_p z /\ force_r x w /\ force_r w z)) <=>
+                 (!x. (~force_p a \/ force_p x \/
+                       (?z w. force_p z /\ force_r x w /\ force_r w z)) /\
+                      (~force_p a \/ ~(?y. force_p y /\ force_r x y) \/
+                       (?z w. force_p z /\ force_r x w /\ force_r w z)))``)])
+
 val _ =
   check
     ("FORCE preserves first-best expansions across small turns",

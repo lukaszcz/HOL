@@ -37,9 +37,10 @@ budget of the call as well.
 The default value is
 
 ``` hol4
-{best = {candidates = 5000, applications = 500, normalization = 500},
- tableau = {candidates = 5000, applications = 500, normalization = 500},
- depth = {candidates = 5000, applications = 500, normalization = 500},
+{best = {candidates = 5000, applications = 20, normalization = 500},
+ tableau = {candidates = 100000, applications = 500,
+            normalization = 5000},
+ depth = {candidates = 5000, applications = 20, normalization = 500},
  blast_depth = 8, classical_depth = 4}
 ```
 
