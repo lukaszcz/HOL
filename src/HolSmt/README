@@ -614,6 +614,8 @@ INJ, SURJ, BIJ, SING, HAS_SIZE, pairwise, disjoint and others) and
 membership in IMAGE, BIGUNION, BIGINTER, CROSS, PREIMAGE, count, POW,
 disjUNION, FUNSET, DFUNSET, setFST, setSND, setL and setR.  Sets of sets work
 with Z3 only, as cvc5 has no arrays indexed by sets.
+Z3's sets have no union, intersection or difference under an equation or an
+inclusion, so a Z3 tactic states these relations by membership too.
 
 A constant defined by recursion over a list, string or non-literal number, by
 choice, or with an arbitrary function that is iterated or searched stays
