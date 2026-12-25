@@ -7701,6 +7701,11 @@ fun bound_fact_reading viewed consumer budget body base_cs facts
       in case initial of (SOME ([],validate),_) => ([],validate)
            | _ => improve () end
 
+fun closing_allowance ctxt =
+  case clasetLib.reading_budget ctxt of
+      SOME reading => searchBudget.child reading closing_limits
+    | NONE => searchBudget.create closing_limits
+
 (* Where the invocation inserts its implications, a fact read with its
    rewrites as well, which the first reading did, would take its inserted
    copy away.  So the implications are premises and nothing else there,
@@ -7718,10 +7723,10 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
        go on for ever at any depth.  The reading ends at the first goal
        that stays open, so at most one goal spends its allowance in
        vain, and the call is not charged: it may have to close thousands
-       of easy goals. *)
+       of easy goals.  All of them together have the budget of the
+       reading. *)
     fun reading facts state =
-      reading_as (SOME (fn () => searchBudget.create closing_limits)) facts
-        state
+      reading_as (SOME closing_allowance) facts state
     fun premises goal =
       Option.map (reading facts)
         (without_rewrites_of (stated_premises environment goal) bound)
@@ -8089,12 +8094,13 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
 
 (* [closing] is NONE where the goals auto leaves are an answer.  Where
    only a proof is, it holds the tactic that has to close them and what
-   makes the allowance of one goal's search; the steps that split goals
-   are charged then too, as the goals can be more than any budget
-   admits. *)
+   makes the allowance of one goal's search in a context; the steps that
+   split goals are charged then too, as the goals can be more than any
+   budget admits. *)
 fun auto_driver own_budget searches {blast, depth}
       (closing :
-         {rest : tactic, allowance : unit -> searchBudget.budget} option)
+         {rest : tactic,
+          allowance : Context.t -> searchBudget.budget} option)
       ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,
         written_out,...} : simplification_driver) cs =
   let
@@ -8109,7 +8115,8 @@ fun auto_driver own_budget searches {blast, depth}
       case closing of
           NONE => search_with auto_engines
         | SOME {allowance, ...} =>
-            fn goal => search_with (allowed_engines (allowance ())) goal
+            fn goal => fn ctxt =>
+              search_with (allowed_engines (allowance ctxt)) goal ctxt
     val final_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_READING final_cs)
     val inventory = extensional_inventory ss

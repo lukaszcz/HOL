@@ -87,59 +87,6 @@ fun safe_saturate saturation successor charge cs goal ctxt =
     else seq.result (caller_result goal (goals, validation))
   end
 
-(* A safe step leaves no unknown: a rule that would is refused.  So no
-   step on a later goal can change one that is finished. *)
-fun CS_SAFE_CLOSE_TAC charge cs finish goal ctxt =
-  let
-    fun step pos (state as {node, ...} : run_state) =
-      case seq.cases (clasetStep.safe_step_in ctxt cs (node, pos)) of
-          NONE => NONE
-        | SOME ((record, next), _) =>
-            (charge ();
-             SOME (accept_safe_transition ((pos, record, next), state)))
-    (* [closed] has the validations of the goals before the position, the
-       last first. *)
-    fun leave ({validation, ...} : run_state) closed (opened, prove) rest =
-      let
-        fun validate theorems =
-          let val (here, after) = Lib.split_after (length opened) theorems
-          in
-            validation
-              (List.foldl (fn (proof, proved) => proof [] :: proved)
-                 (prove here :: after) closed)
-          end
-      in
-        caller_result goal (opened @ rest, validate)
-      end
-    fun work pos closed (state as {node, ...} : run_state) =
-      if pos > clasetGoal.goal_count node then
-        caller_result goal
-          ([], fn _ =>
-             #validation state
-               (List.foldl (fn (proof, proved) => proof [] :: proved) []
-                  closed))
-      else
-        case step pos state of
-            SOME next => work pos closed next
-          | NONE =>
-              let
-                val current = left_goal Search node pos
-                fun proves proof = of_left_goal Search node pos o proof
-              in
-                case finish current ctxt
-                     handle HOL_ERR _ => Tactical.ALL_TAC current ctxt of
-                    ([], proof) =>
-                      work (pos + 1) (proves proof :: closed) state
-                  | (opened, proof) =>
-                      leave state closed (opened, proves proof)
-                        (List.drop (clasetGoal.render_goals node, pos))
-              end
-  in
-    work 1 []
-      {node = clasetGoal.from_goal_in ctxt goal,
-       validation = initial_validation}
-  end
-
 fun step_ntactic step cs goal ctxt =
   let
     val node = clasetGoal.from_goal_in ctxt goal
@@ -282,7 +229,8 @@ fun solve search goal ctxt =
    for ever, both with the state and the goal they are at.  A search that
    keeps a frontier makes all the states an expansion leads to at once, and
    a rule with a function unknown can lead to very many: [reaching] is
-   called for each of them. *)
+   called for each of them.  A depth-first search calls it for the state it
+   goes back to, each time it looks there for a further alternative. *)
 type meter =
   {expanding : clasetGoal.node * int -> unit,
    stepping : clasetGoal.node * int -> unit,
@@ -303,6 +251,22 @@ fun metered_frontier (meter as {reaching, ...} : meter) expand =
     metered meter 1 (seq.map reached o expand)
   end
 
+(* The states an expansion leads to, for a search that takes one and comes
+   back for the next: all but the first are looked for on a return, and the
+   first too of those that are [left] for one. *)
+fun metered_returns ({reaching, ...} : meter) input =
+  let
+    fun returned states = seq.delay (fn () => (reaching input; taken states))
+    and taken states =
+      seq.delay
+        (fn () =>
+          case seq.cases states of
+              NONE => seq.empty
+            | SOME (state, others) => seq.cons state (returned others))
+  in
+    {first = taken, left = returned}
+  end
+
 fun charging ({stepping, ...} : meter) =
   {derive = listUtil.no_checkpoint, taken = stepping} : clasetStep.charges
 
@@ -311,14 +275,15 @@ fun depth_driver meter step ctxt cs =
     {select = settled_position,
      expand = fn pos => metered meter pos (fn node =>
        let val {steps, passed_over} = step (charging meter) ctxt cs (node, pos)
+         val {first, left} = metered_returns meter (node, pos)
        in
-         {states = project_steps steps,
+         {states = first (project_steps steps),
           passed_over =
             fn () =>
               let val {valued, open_steps} = passed_over ()
               in
-                {valued = project_steps valued,
-                 open_steps = project_steps open_steps}
+                {valued = left (project_steps valued),
+                 open_steps = left (project_steps open_steps)}
               end}
        end)}
 
@@ -384,22 +349,123 @@ fun charging_cost ({expanding, stepping} : searchTurns.meter) : meter =
 
 (* A search in a second reading of the goal charges the budget of that
    reading, each unit of its work [weight] times, and one the user asked
-   for has no limit. *)
-fun weighed_meter_in weight ctxt : meter =
+   for has no limit.  Every step costs its whole work, and so do the rules
+   tried since the last charge.  In a goal of a hundred assumptions one
+   step may try a thousand rules, and an attempt takes some thirty
+   microseconds, whatever the goal. *)
+val attempt_work = 30
+
+fun reading_charge weight ctxt =
   case clasetLib.reading_budget ctxt of
-      NONE => unmetered
+      NONE => K ignore
     | SOME budget =>
         let
-          fun charge ({work, ...} : searchTurns.cost) =
-            searchBudget.charge_many budget searchBudget.Application
-              (weight * work)
-          val {expanding, stepping, ...} =
-            charging_cost {expanding = charge, stepping = charge}
+          val charged = ref 0
         in
-          {expanding = expanding, stepping = stepping, reaching = stepping}
+          fn cost => fn (input as (node, _)) =>
+            let
+              val attempts = clasetGoal.attempts node
+              val tried = attempts - !charged
+            in
+              charged := attempts;
+              searchBudget.charge_many budget searchBudget.Application
+                (weight * (cost input + attempt_work * tried))
+            end
         end
 
-val meter_in = weighed_meter_in 1
+(* What a search does with a state goes by the size of all its goals too,
+   but far less than by the goal the step is at. *)
+fun search_work input =
+  let val {work, size} = cost_at input in work + size div 4 end
+
+fun weighed_meter_in {weight, look} ctxt : meter =
+  let
+    val charge = reading_charge weight ctxt
+    val step = charge (fn input => look + search_work input)
+  in {expanding = step, stepping = step, reaching = charge search_work} end
+
+val meter_in = weighed_meter_in {weight = 3, look = 0}
+
+(* The limit on applications is four million units of work for a classical
+   search, and six million where the simplifier works too: for FASTFORCE,
+   SLOWSIMP and BESTSIMP, and for AUTO's whole reading, whose searches have
+   limits of their own besides. *)
+val simplifying_weight = 2
+
+(* The searches in turns have the simplifier among their safe steps.  Its
+   look at a goal takes about half a millisecond, also where it changes
+   nothing, and whatever the goal. *)
+val simplifier_look = 1000
+
+(* A safe step of AUTO takes a few times as long as the step of a search
+   that has the same work. *)
+val closing_step = 4
+
+(* What a safe step costs where a reading has to close the goal.  The
+   state can hold hundreds of goals, and to take its size at each step
+   would double the time. *)
+fun closing_work (node, pos) =
+  let val {asl, w, ...} = clasetGoal.goal_at node pos
+  in
+    step_work + clasetGoal.goal_size (asl, w) +
+    clasetGoal.goal_count node div 64
+  end
+
+(* A safe step leaves no unknown: a rule that would is refused.  So no
+   step on a later goal can change one that is finished. *)
+fun CS_SAFE_CLOSE_TAC charge cs finish goal ctxt =
+  let
+    val charge_reading =
+      reading_charge (simplifying_weight * closing_step) ctxt closing_work
+    fun step pos (state as {node, ...} : run_state) =
+      case seq.cases (clasetStep.safe_step_in ctxt cs (node, pos)) of
+          NONE => NONE
+        | SOME ((record, next), _) =>
+            (charge ();
+             charge_reading (node, pos);
+             SOME (accept_safe_transition ((pos, record, next), state)))
+    (* [closed] has the validations of the goals before the position, the
+       last first. *)
+    fun leave ({validation, ...} : run_state) closed (opened, prove) rest =
+      let
+        fun validate theorems =
+          let val (here, after) = Lib.split_after (length opened) theorems
+          in
+            validation
+              (List.foldl (fn (proof, proved) => proof [] :: proved)
+                 (prove here :: after) closed)
+          end
+      in
+        caller_result goal (opened @ rest, validate)
+      end
+    fun work pos closed (state as {node, ...} : run_state) =
+      if pos > clasetGoal.goal_count node then
+        caller_result goal
+          ([], fn _ =>
+             #validation state
+               (List.foldl (fn (proof, proved) => proof [] :: proved) []
+                  closed))
+      else
+        case step pos state of
+            SOME next => work pos closed next
+          | NONE =>
+              let
+                val current = left_goal Search node pos
+                fun proves proof = of_left_goal Search node pos o proof
+              in
+                case finish current ctxt
+                     handle HOL_ERR _ => Tactical.ALL_TAC current ctxt of
+                    ([], proof) =>
+                      work (pos + 1) (proves proof :: closed) state
+                  | (opened, proof) =>
+                      leave state closed (opened, proves proof)
+                        (List.drop (clasetGoal.render_goals node, pos))
+              end
+  in
+    work 1 []
+      {node = clasetGoal.from_goal_in ctxt goal,
+       validation = initial_validation}
+  end
 
 fun CS_FAST_TAC cs goal ctxt = fast_with (meter_in ctxt) cs goal ctxt
 fun CS_SLOW_TAC cs goal ctxt = slow_with (meter_in ctxt) cs goal ctxt
@@ -414,17 +480,13 @@ fun both ({expanding, stepping, reaching} : meter) (other : meter) : meter =
    stepping = fn input => (stepping input; #stepping other input),
    reaching = fn input => (reaching input; #reaching other input)}
 
-(* The searches in turns have the simplifier among their safe steps.  Its
-   look at a goal takes a few times as long as another step, also where it
-   changes nothing. *)
-val simplifying_weight = 4
-
 fun in_turns engine turns cs =
   searchTurns.search turns
     (fn meter => fn goal => fn ctxt =>
        engine
          (both (charging_cost meter)
-            (weighed_meter_in simplifying_weight ctxt))
+            (weighed_meter_in
+               {weight = simplifying_weight, look = simplifier_look} ctxt))
          cs goal ctxt)
 fun CS_FAST_TAC_IN_TURNS turns = in_turns fast_with turns
 fun CS_SLOW_TAC_IN_TURNS turns = in_turns slow_with turns
@@ -568,7 +630,8 @@ fun CS_DEPTH_SOLVE_TAC_BUDGETED budget config bound cs =
     (fn goal => fn ctxt =>
       solve
         (bounded_depth_in_with (SOME (searchBudget.charge budget))
-           unmetered ctxt config cs bound)
+           (weighed_meter_in {weight = simplifying_weight, look = 0} ctxt)
+           ctxt config cs bound)
         goal ctxt)
 
 type depth_session =

@@ -698,6 +698,7 @@ fun no_note () = ()
 fun try_rule_admitting admit note_skip mode imitate origin node pos
     (tag, (is_elim, theorem)) prepared assumption =
   let
+    val _ = clasetGoal.note_attempt node
     val (asl, w) = clasetGoal.render node pos
     val fresh = freshen_prepared node pos (Portable.HOLSusp.force prepared)
     val config = {mode = mode, rule_metas = #metas fresh, imitate = imitate}

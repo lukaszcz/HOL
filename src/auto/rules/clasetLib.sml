@@ -2612,23 +2612,25 @@ fun INSERT_FACTS_TAC_BUDGETED budget facts =
 (* A second reading is a search that the user has not asked for, and most
    often there is no proof to find.  So its searches end, those also that
    have no limit where the user asks for them: they charge this budget,
-   the classical engines the work of their steps as applications (see
-   [classicalLib.cost_at]) and the tableau what it does.  The
-   simplification does so too, beside the budget of the call if there is
-   one.  A normalization of the simplifier takes several times as long as
-   one of the tableau.  RESOURCE_BUDGETS.md tells what proofs need. *)
-val reading_normalizations = 600000
+   the classical engines the work of their steps and of the rules they try
+   as applications (see [classicalLib.reading_charge]) and the tableau
+   what it does.  The simplification does so too, beside the budget of the
+   call if there is one.  Each limit is about two seconds of the work that
+   charges it.  A normalization takes the simplifier some four
+   microseconds, and the tableau makes ten candidates or more to one of
+   its own.  RESOURCE_BUDGETS.md tells what proofs need. *)
+val reading_normalizations = 9600000
 val reading_limits : searchBudget.limits =
-  {candidates = SOME 10000000, applications = SOME 300000,
+  {candidates = SOME 70000000, applications = SOME 12000000,
    normalization = SOME reading_normalizations}
 
 (* What a normalization charges, where the call may make [limit]: a
    reading may make half of them at most. *)
 fun simplifier_weight limit =
   case limit of
-      NONE => 4
+      NONE => 16
     | SOME limit =>
-        Int.max (4, reading_normalizations div Int.max (1, limit div 2))
+        Int.max (16, reading_normalizations div Int.max (1, limit div 2))
 
 (* The budget of the reading under way, whether it has refused a charge,
    and whether [simplifying_in_reading] is at work for it. *)

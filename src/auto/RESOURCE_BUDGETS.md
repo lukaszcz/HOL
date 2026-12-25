@@ -163,36 +163,55 @@ the total, so the second can overdraw it.
   they raise its `LimitReached` at the end, unless the goal is proved.
   The second reading of a call's facts (`clasetLib.closing_retry`) has a
   budget of its own (`reading_limits`), since the user has not asked for
-  its search and most often there is no proof to find: 10000000
-  candidates, 300000 applications and 600000 normalizations.
-  Searches that have no limit where the user asks for them charge it: the
-  tableau what it charges in a turn, for all depths together, and the
-  classical engines the work of their steps (see below) as applications,
-  those of FASTFORCE, SLOWSIMP and BESTSIMP four times, since the
-  simplifier looks at the goal in each step.  A normalization of the
-  simplifier counts for at least four, and for more where the reading
-  could otherwise make more than half of those the call may make: for 12
-  in FORCE_TAC.  It is charged beside the budget of the call, or alone in
-  AESOP_TAC, where the call has none.
-  The sizes come from the proofs that only the second reading finds
-  (2026-12-25).  The candidates are set by BLAST_TAC, which takes 1043502
-  for TC_STRONG_INDUCT from itself.  The applications are twice what the
-  classical engines need: FAST_TAC takes 144545 units of work for
-  equiv_class_eq from itself, and BESTSIMP_TAC 159772 for a goal with
-  equations between truth values.  The normalizations are set by the
-  simplifier in FASTFORCE_TAC, which makes 76609 for such a goal, and in
-  FORCE_TAC, which makes 11675 for a goal with case expressions.
-  Most calls with nothing to find end within a second.  The classical
-  engines' first safe steps at a goal are charged alike whatever its size,
-  so a search with large goals can go on for several seconds.
-  A call that spends either budget in the second reading answers as the
-  first reading did.
+  its search and most often there is no proof to find: 70000000
+  candidates, 12000000 applications and 9600000 normalizations.  Each
+  limit is two to three seconds of the work that charges it.
+  - Candidates limit the tableau, in BLAST_TAC and in AUTO's searches.  It
+    charges what it does in a turn, for all depths together.  Most proofs
+    we know need less than 500000.  With the facts described at AUTO
+    below, BLAST_TAC needs 3273570 for six and 42800326 for eight.
+  - Applications limit the classical engines, which have no limit where
+    the user asks for them.  They charge three for each unit of work, so
+    they have 4000000 units.  That is the work of each step (see below)
+    and a quarter of the size of the whole state, as much each time a
+    depth-first search goes back to a state for another alternative, and
+    30 units for each rule tried, also where it does not apply.  A unit
+    is about half a microsecond.  FAST_TAC needs 1027593 units to prove
+    equiv_class_eq from itself, and 1303456 where the assumptions are six
+    disjunctions.  With nine disjunctions it has not found the proof after
+    30000000.
+  - FASTFORCE, SLOWSIMP and BESTSIMP charge two for each unit, so they
+    have 6000000.  A step costs 1000 units more, since the simplifier
+    looks at the goal in each, which takes about half a millisecond also
+    where it changes nothing.
+  - AUTO charges two for each unit, so all goals of its reading together
+    have 6000000 units.  A safe step costs four times its work, but of
+    the size of the state only the 64th part of the number of its goals.
+    So the reading ends also where each goal is easy and they are very
+    many.  With facts (?x. P x) /\ (?x. Q x) ==> R i, one for each
+    conjunct R i of the goal, AUTO needs 858444 units for five, 3629468
+    for six and 17662828 for seven, which it does not prove.
+  - Normalizations limit the simplifier.  One takes it some four
+    microseconds and counts for at least 16, so there are 600000 of them,
+    and for more where the reading could otherwise make more than half of
+    those the call may make: for 192 in FORCE_TAC.  They are charged
+    beside the budget of the call, or alone in AESOP_TAC, where the call
+    has none.  AESOP_TAC needs 495333 for a goal with 120 cited
+    implications between atoms.
+  A call that spends one of these limits, or its own budget, in the second
+  reading loses only the proof that reading might have found: it answers
+  as the first reading did, with the goals it left or with failure.  So a
+  fact whose insertion is needed does not prove the goal then.  Where the
+  user inserts it with ASSUME_TAC, only the call's own budget holds.
+  Most calls with nothing to find end within three seconds.  The relation
+  inductions take longest, since a normalization takes twice as long
+  there.
   AUTO's search for a goal of that reading, tableau and classical
   stages together, has an allowance of its own, which is not charged to
   the call: 10000000 candidates, and FORCE_TAC's 10000 applications and
-  100000 normalization units.  Spending it ends the reading in the same
-  way, as does any goal that stays open, so at most one allowance is
-  spent in vain.
+  100000 normalization units.  It is part of the reading's budget.
+  Spending it ends the reading in the same way, as does any goal that
+  stays open, so at most one allowance is spent in vain.
   Where AUTO's tableau and classical stages have failed on a goal and the
   tableau was cut by its depth, the tableau goes on at greater depths.
   All these searches of a call share one allowance, which is not charged

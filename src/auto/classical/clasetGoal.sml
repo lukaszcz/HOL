@@ -74,6 +74,8 @@ datatype node =
               builtin steps ask at every expansion, and most formulas of
               a node were asked about in an ancestor. *)
            redexes : bool Termtab.table ref,
+           (* The rules tried, shared alike ([note_attempt]). *)
+           tried : int ref,
            (* For each goal, the atoms its safe steps reduced at a pair, as
               they stood ([split_redexes]); empty where no goal has
               any. *)
@@ -238,15 +240,18 @@ fun register_fresh bound avoids store =
     attempt (HOLset.listItems avoids)
   end
 
-fun make_node (forms, redexes, search, context) goals goal_count store replay
-              level paths safe_done untouched written avoids =
+fun make_node (forms, redexes, tried, search, context) goals goal_count store
+              replay level paths safe_done untouched written avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = ref NONE, level = level, paths = paths,
         safe_done = safe_done, untouched = untouched, avoids = avoids,
         rendering = ref NONE, renders = ref Inttab.empty,
         spellings = ref Inttab.empty, written_forms = ref Inttab.empty,
         undetermined = ref NONE, forms = forms, redexes = redexes,
-        written = written, search = search, context = context}
+        tried = tried, written = written, search = search, context = context}
+
+fun note_attempt (Node {tried, ...}) = tried := !tried + 1
+fun attempts (Node {tried, ...}) = !tried
 
 fun not_safe_done goals = map (fn _ => ref NONE) goals
 
@@ -277,8 +282,9 @@ fun reduced term = rhs (concl (clasetNorm.goal_reduce_conv term))
 fun create_avoiding fixed handed_over context {goals, store, level} =
   let val count = length goals
   in
-    make_node (ref Termtab.empty, ref Termtab.empty, false, context) goals
-      count (register_params goals store) (clasetReplay.empty count) level
+    make_node (ref Termtab.empty, ref Termtab.empty, ref 0, false, context)
+      goals count (register_params goals store) (clasetReplay.empty count)
+      level
       (root_paths goals) (not_safe_done goals)
       (map
          (fn {params, asl, ...} : cgoal =>
@@ -430,18 +436,18 @@ fun fresh_eigen node bound =
 
 fun set_store store'
   (node as Node {goals, goal_count, store, replay, level, paths, safe_done,
-                 untouched, avoids, forms, redexes, written, search, context,
-                 ...}) =
+                 untouched, avoids, forms, redexes, tried, written, search,
+                 context, ...}) =
   if Portable.pointer_eq (store, store') then node
   else
-    make_node (forms, redexes, search, context) goals goal_count
+    make_node (forms, redexes, tried, search, context) goals goal_count
       (register_params goals store') replay level paths safe_done untouched
       written avoids
 
 fun set_level level'
   (Node {goals, goal_count, store, replay, size, paths, safe_done, untouched,
          avoids, rendering, renders, spellings, written_forms, undetermined,
-         forms, redexes, written, search, context, ...}) =
+         forms, redexes, tried, written, search, context, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
@@ -450,13 +456,13 @@ fun set_level level'
         rendering = rendering, renders = renders,
         spellings = spellings, written_forms = written_forms,
         undetermined = undetermined, forms = forms,
-        redexes = redexes, written = written, search = search,
+        redexes = redexes, tried = tried, written = written, search = search,
         context = context}
 
 fun record_step record
   (Node {goals, goal_count, store, replay, size, level, paths, safe_done,
          untouched, avoids, rendering, renders, spellings, written_forms,
-         undetermined, forms, redexes, written, search, context}) =
+         undetermined, forms, redexes, tried, written, search, context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
@@ -465,15 +471,15 @@ fun record_step record
      rendering = rendering, renders = renders, spellings = spellings,
      written_forms = written_forms,
      undetermined = undetermined, forms = forms, redexes = redexes,
-     written = written, search = search, context = context}
+     tried = tried, written = written, search = search, context = context}
 
 (* Only a node without bookkeeping of its own yet is made one for a
    search. *)
 fun for_search
   (Node {goals, goal_count, store, replay, level, paths, safe_done,
-         untouched, avoids, forms, redexes, written, context, ...}) =
-  make_node (forms, redexes, true, context) goals goal_count store replay
-    level paths safe_done untouched written avoids
+         untouched, avoids, forms, redexes, tried, written, context, ...}) =
+  make_node (forms, redexes, tried, true, context) goals goal_count store
+    replay level paths safe_done untouched written avoids
 
 fun is_search (Node {search, ...}) = search
 
@@ -510,8 +516,8 @@ fun child_paths parent count =
     end
 
 fun replace_goal
-      (node as Node {safe_done, untouched, forms, redexes, written, search,
-                     context, ...})
+      (node as Node {safe_done, untouched, forms, redexes, tried, written,
+                     search, context, ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
@@ -549,7 +555,7 @@ fun replace_goal
       Term.FVL added (Term.FVL [w] (Term.FVL params found))
     val avoids' = ListPair.foldl avoid (avoids node) (children, added)
   in
-    make_node (forms, redexes, search, context) goals' count'
+    make_node (forms, redexes, tried, search, context) goals' count'
       (register_params register store')
       (replay node) (level node) paths' safe_done' untouched' written'
       avoids'
@@ -1041,7 +1047,7 @@ fun without_written node pos {met_as_written} formula =
 fun update_written change {pos, count} (node as Node fields) =
   let
     val {goals, goal_count, store, replay, level, paths, safe_done,
-         untouched, avoids, forms, redexes, written, search, context,
+         untouched, avoids, forms, redexes, tried, written, search, context,
          ...} = fields
     val inherited = if count = 0 then [] else written_at node pos
     val changed = if count = 0 then [] else change inherited
@@ -1058,8 +1064,8 @@ fun update_written change {pos, count} (node as Node fields) =
           List.take (every, pos - 1) @ List.tabulate (count, fn _ => changed) @
           List.drop (every, pos - 1 + count)
       in
-        make_node (forms, redexes, search, context) goals goal_count store
-          replay level paths safe_done untouched
+        make_node (forms, redexes, tried, search, context) goals goal_count
+          store replay level paths safe_done untouched
           (if List.all null written' then [] else written') avoids
       end
   end

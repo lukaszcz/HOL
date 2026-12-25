@@ -55,6 +55,11 @@ sig
      Isabelle, whatever the steps do to the open goals' assumptions. *)
   val context : node -> term list
 
+  (* How often the search tried to apply a rule, at whichever node:
+     nodes derived from one root share the count. *)
+  val note_attempt : node -> unit
+  val attempts : node -> int
+
   (* Paths identify goal ancestry for per-subtree search commitment.
      A branching replacement extends its parent's path; a one-child
      replacement preserves it. *)

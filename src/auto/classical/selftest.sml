@@ -8798,6 +8798,51 @@ val _ =
              classicalLib.FIRST_BEST_TAC, classicalLib.ASTAR_TAC,
              classicalLib.SLOW_ASTAR_TAC, classicalLib.DEEPEN_TAC]))
 
+(* A step of a second reading is charged for the rules it tries, also
+   where they do not apply: each of these assumptions has the constant of
+   the elimination's major premise, and none is an instance of it. *)
+val _ =
+  test
+    ("a second reading is charged for the rules a step tries",
+     fn () =>
+       let
+         val refl =
+           Tactical.prove
+             (``!x b. x < x ==> b``,
+              Rewrite.REWRITE_TAC [prim_recTheory.LESS_REFL])
+         val cs =
+           add_elims [("less-refl", refl)] clasetLib.empty_cs
+         fun applications assumption =
+           let
+             val used = ref 0
+             fun search goal ctxt =
+               Portable.finally
+                 (fn () =>
+                    used :=
+                      #applications
+                        (searchBudget.usage
+                           (valOf (clasetLib.reading_budget ctxt))))
+                 (NTactical.DETERM (classicalLib.CS_FAST_TAC cs) goal) ctxt
+             val goal =
+               (List.tabulate
+                  (40, fn index =>
+                     subst [``x:num`` |->
+                              mk_var ("x" ^ Int.toString index, ``:num``)]
+                       assumption),
+                ``q:bool``)
+           in
+             ignore
+               (clasetLib.closing_retry {own_budget = NONE} Tactical.NO_TAC
+                  (fn _ => SOME search) goal (Context.snapshot ()))
+             handle HOL_ERR _ => ();
+             !used
+           end
+         val apart = applications ``x > (c:num)``
+         val met = applications ``x < (c:num)``
+       in
+         apart > 0 andalso met >= apart + 40 * 30
+       end)
+
 (* A split leaves both subgoals the parameters of the goal it divides.
    Best-first search weighs a state's parameters, and one that weighed
    them once for each subgoal took half a minute here: every split cost

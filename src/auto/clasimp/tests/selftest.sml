@@ -10627,6 +10627,39 @@ val _ =
               | HOL_ERR _ => false
        end)
 
+(* As assumptions the implications split the goal into very many
+   goals.  Each is easy, so no search for one of them spends
+   its allowance, and only the budget of the whole reading ends it. *)
+val _ =
+  check
+    ("AUTO_TAC gives up a second reading with too many easy goals",
+     fn () =>
+       let
+         fun conclusion index =
+           Term.mk_comb
+             (``sw:num -> bool``, numSyntax.term_of_int index)
+         val implications =
+           List.tabulate
+             (10, fn index =>
+                Thm.ASSUME
+                  (boolSyntax.mk_imp
+                     (``(?x:num. sp x) /\ (?x:num. sq x)``,
+                      conclusion index)))
+         val target =
+           boolSyntax.list_mk_conj (List.tabulate (11, conclusion))
+       in
+         autoTestTimeout.apply
+           (Time.fromSeconds
+              (if Systeml.ML_SYSNAME = "mosml" then 240 else 30))
+           (fn () =>
+              not (null (#1
+                (clasimpLib.AUTO_TAC implications
+                   ([``(sp:num -> bool) 3 /\ sq (4:num)``], target)
+                   (Context.snapshot ()))))) ()
+         handle autoTestTimeout.TIMEOUT _ => false
+              | HOL_ERR _ => false
+       end)
+
 (* Each half has the simplifier take a member from a set that is not empty,
    and it sees one goal at a time: the names it gives the two members may
    be the same.  Best-first search has both goals open. *)
