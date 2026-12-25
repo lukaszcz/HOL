@@ -961,17 +961,18 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
               boolSyntax.mk_eq (right, left)
             else term
         | NONE => term
-    (* The side conditions above [term], itself among them. *)
-    fun same_stack term stack stack' =
-      let
-        val asked = question term
-        fun same entry entry' =
-          Term.aconv entry entry' orelse
-          (Term.aconv (question entry) asked andalso
-           Term.aconv (question entry') asked)
-      in
-        Lib.list_eq same stack stack'
-      end
+    (* The side conditions above one that asks [asked], itself among them,
+       each that asks the same the other way round read as [asked]. *)
+    fun above asked stack =
+      case Lib.total boolSyntax.dest_eq asked of
+          NONE => stack
+        | SOME (left, right) =>
+            let val mirrored = boolSyntax.mk_eq (right, left)
+            in
+              map (fn held => if Term.aconv held mirrored then asked else held)
+                stack
+            end
+    val unanswered = Redblackmap.mkDict (Lib.list_compare Term.compare)
     (* The recorded equation answers [term] or its mirror image. *)
     fun restated term answer =
       let val asked = boolSyntax.lhs (Thm.concl answer)
@@ -992,26 +993,29 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
       fn term =>
         let
           val table = tables (goal_predicates (), context_thms)
-          val key = question term
-          val recorded = Option.getOpt (Termtab.lookup (!table) key, [])
-          fun answer_afresh others =
+          val asked = question term
+          val conditions = above asked stack
+          fun recorded () =
+            Option.getOpt (Termtab.lookup (!table) asked, unanswered)
+          fun answer_afresh () =
             let val answer = subgoaler prover term
             in
               if keeps_answers () then
-                table := Termtab.update (key, (stack, answer) :: others)
-                           (!table)
+                table :=
+                  Termtab.update
+                    (asked,
+                     Redblackmap.insert (recorded (), conditions, answer))
+                    (!table)
               else ();
               answer
             end
         in
-          case List.partition
-                 (fn (stack', _) => same_stack term stack stack')
-                 recorded of
-              ([(_, answer)], others) =>
+          case Redblackmap.peek (recorded (), conditions) of
+              SOME answer =>
                 if memoUtil.within_hypotheses context_thms answer then
                   restated term answer
-                else answer_afresh others
-            | (_, others) => answer_afresh others
+                else answer_afresh ()
+            | NONE => answer_afresh ()
         end
   end
 
