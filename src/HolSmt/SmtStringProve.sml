@@ -319,6 +319,31 @@ struct
     integerTheory.INT_LE_ADDR
   ]
 
+  (* Arithmetic reads a string length as an arbitrary integer, so it is
+     given that each one in [t] is not negative. *)
+  fun with_lengths_nonnegative arith_prove t =
+    let
+      fun is_length u =
+        Term.is_comb u andalso
+        Term.is_const (Term.rator u) andalso
+        (case Term.dest_thy_const (Term.rator u) of
+           {Thy = "smtstring", Name = "smtstr_len", ...} => true
+         | _ => false)
+      val facts =
+        List.map (fn length =>
+            Thm.SPEC (Term.rand length)
+              smtstringTheory.smtstr_len_nonnegative)
+          (HOLset.listItems
+             (HOLset.addList (Term.empty_tmset,
+                HolKernel.find_terms is_length t)))
+      val implication =
+        arith_prove
+          (boolSyntax.list_mk_imp (List.map Thm.concl facts, t))
+    in
+      List.foldl (fn (fact, theorem) => Thm.MP theorem fact)
+        implication facts
+    end
+
   fun length_arith_prove arith_prove t =
     let
       val normalized =
@@ -341,7 +366,7 @@ struct
     in
       Thm.EQ_MP (Thm.SYM normalized)
         ((if Term.aconv t' boolSyntax.T then boolTheory.TRUTH
-          else arith_prove t')
+          else with_lengths_nonnegative arith_prove t')
          handle Feedback.HOL_ERR holerr =>
            raise ERR "length_arith_prove"
              ("arithmetic prover rejected normalized conclusion " ^
@@ -407,14 +432,7 @@ struct
     smtstringTheory.smtstr_len_def
   ]
 
-  (* These two semantic theorems cover both equality orientations of the
-     general middle-singleton concat family. *)
-  val symbolic_concat_lemmas = [
-    smtstringTheory.smtstr_concat_middle_singleton,
-    smtstringTheory.smtstr_singleton_concat_middle
-  ]
-
-  val symbolic_lemmas = symbolic_concat_lemmas @ [
+  val symbolic_lemmas = [
     smtstringTheory.smtstr_len_eq_zero,
     smtstringTheory.smtstr_prefixof_decompose,
     smtstringTheory.smtstr_suffixof_decompose,
@@ -438,6 +456,12 @@ struct
     smtstringz3Theory.seq_eq_def
   ]
 
+  val symbolic_concat_names =
+    const_name_set (smtstring_consts "smtstring" ["smtstr_concat"])
+
+  val string_ty =
+    Type.mk_thy_type {Thy = "smtstring", Tyop = "smtstr", Args = []}
+
   val symbolic_string_names =
     const_name_set
       (smtstring_consts "smtstring"
@@ -447,47 +471,6 @@ struct
        smtstring_consts "smtstringz3" ["seq_nth_i", "seq_unit"])
 
   fun is_symbolic_string_goal t = mentions_any symbolic_string_names t
-
-  (* Refute inconsistent string equalities by taking lengths. Z3 supplies
-     these equalities as conjuncts or as successive premises of a clause. *)
-  fun bounded_concat_split_refute t =
-    let
-      val (antecedents, consequence) = boolSyntax.strip_imp_only t
-      val _ = not (null antecedents) andalso
-        Term.aconv consequence boolSyntax.F orelse
-        raise ERR "bounded_concat_split_refute"
-          "expected hypotheses implying false"
-      val length_tm = Term.prim_mk_const
-        {Thy = "smtstring", Name = "smtstr_len"}
-      fun length_equality premise =
-        Thm.AP_TERM length_tm (simpLib.SIMP_RULE boolSimps.bool_ss
-          [smtstringz3Theory.seq_eq_def] premise)
-      val congruences =
-        List.concat (List.map (List.map length_equality o
-          Drule.CONJUNCTS o Thm.ASSUME) antecedents)
-      val simplify = simpLib.SIMP_RULE
-        (simpLib.++ (simpLib.++ (bossLib.srw_ss(), numSimps.REDUCE_ss),
-                     wordsLib.WORD_ss))
-        [smtstringz3Theory.char_word18_w2n_n2w,
-         smtstringz3Theory.seq_nth_i_mod_2exp18,
-         smtstringz3Theory.seq_nth_i_bound,
-         smtstringz3Theory.seq_unit_length,
-         smtstringTheory.smtstr_len_concat]
-      (* The length of a literal is computed. *)
-      val normalize_length =
-        simplify o Conv.CONV_RULE
-          (Conv.TRY_CONV (evaluate_closed_conv ground_eval_conv))
-      val length_equalities = List.map normalize_length congruences
-      val contradiction = Tactical.TAC_PROOF
-        ((List.map Thm.concl length_equalities, boolSyntax.F),
-         intLib.ARITH_TAC)
-      val contradiction = List.foldl
-        (fn (premise, proof) => Drule.PROVE_HYP premise proof)
-        contradiction length_equalities
-    in
-      List.foldr (fn (premise, proof) => Thm.DISCH premise proof)
-        contradiction antecedents
-    end
 
   (* Certificate numerals select one length schema and four position schemas.
      Code-point literals are deliberately ignored: expanding
@@ -757,12 +740,12 @@ struct
         raise ERR "symbolic_string_prove"
           "no supported symbolic string term"
       else
-        (* E1(b): bounded constructor splitting is general for the literal
-           concat-refutation shape and fails loudly outside that family. *)
+        (* Equations between concatenations, by cancellation, lengths and
+           splitting. *)
         SmtResource.or_else (fn () =>
         SmtResource.or_else (fn () =>
-        profile "string-symbolic(1)(bounded-concat-split)"
-          bounded_concat_split_refute t)
+        profile "string-symbolic(1)(word-equations)"
+          SmtSeqEquations.prove t)
           (fn () =>
          profile "string-symbolic(2)(parametric-seq)"
            replay_parametric_seq_prove t))
@@ -773,14 +756,8 @@ struct
          profile "string-symbolic(3)(general)"
            (fn target =>
              SmtResource.or_else (fn () =>
-             SmtResource.or_else (fn () =>
-             (* The two-orientation concat procedure is part of this general
-                rung; it is not a one-theorem, certificate-shape cache. *)
-             profile "string-symbolic(general:concat-family)"
-               (prove_alias_metis symbolic_concat_lemmas) target)
-               (fn () =>
-              profile "string-symbolic(general:lemma-set)"
-                (prove_alias_metis symbolic_lemmas) target))
+             profile "string-symbolic(general:lemma-set)"
+               (prove_alias_metis symbolic_lemmas) target)
                (fn () =>
               with_metis_limit (fn () =>
                 Tactical.default_prover (target,
@@ -1398,6 +1375,17 @@ struct
         handle Feedback.HOL_ERR _ =>
           first_indexed_proof facts target
 
+  (* After [prove] failed: the equations between concatenations in the
+     assertion context, and the lengths they imply. *)
+  fun with_context_equations context target prove =
+    prove () handle failure as Feedback.HOL_ERR _ =>
+      (List.foldl (fn (hypothesis, theorem) =>
+           Thm.MP theorem (Thm.ASSUME hypothesis))
+         (profile "string-contextual(word-equations)" SmtSeqEquations.prove
+            (boolSyntax.list_mk_imp (context, target)))
+         context
+       handle Feedback.HOL_ERR _ => raise failure)
+
   (* Contextual rung: the recorded conclusion follows from the assertion
      context by simplification with the shared string-theory rule sets.
      Callers order this after the rewrite and theory rungs. *)
@@ -1425,7 +1413,7 @@ struct
       if indexed_target then profile "string-contextual(indexed-proof)"
         (fn () =>
           first_indexed_proof index_facts current_target) ()
-      else
+      else with_context_equations context current_target (fn () =>
         Tactical.TAC_PROOF ((context, current_target),
           Tactical.THEN
             (Tactical.THEN
@@ -1443,7 +1431,7 @@ struct
                    bossLib.ASM_SIMP_TAC
                      (simpLib.++
                        (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-                     contextual_normalizations))))
+                     contextual_normalizations)))))
     end
 
   fun string_contextual_with_admission (admission as {check,...})
@@ -1528,6 +1516,31 @@ struct
       rewrite_simp_prove t
     else closed_eval_prove t
 
+  (* Every equation between strings in [t] in normal form, then the
+     Boolean connectives: enough where only concatenation matters, with
+     each shared subterm rewritten once. *)
+  fun word_normalization_prove t =
+    let
+      val _ = mentions_any symbolic_concat_names t orelse
+        raise ERR "word_normalization_prove" "no concatenation"
+      fun equation u =
+        if boolSyntax.is_eq u andalso
+           Term.type_of (boolSyntax.lhs u) = string_ty
+        then Lib.total SmtSeqEquations.normal_conv u
+        else NONE
+      val normalized =
+        case SmtReplayCanon.rewrite_shared
+               {whole = fn _ => NONE, node = equation} t of
+          SOME theorem => theorem
+        | NONE => raise ERR "word_normalization_prove" "no equation"
+    in
+      Drule.EQT_ELIM
+        (Thm.TRANS normalized
+           (Rewrite.REWRITE_CONV [] (boolSyntax.rhs (Thm.concl normalized))))
+    end
+    handle Conv.UNCHANGED =>
+      raise ERR "word_normalization_prove" "the equations differ"
+
   (* The ordering is intentional and mirrors `string_prove`: executable
      evaluation precedes the small, named normalization set above. *)
   fun string_rewrite_prove_with guard symbolic t =
@@ -1548,10 +1561,14 @@ struct
         profile "string-rewrite(1)(ground-eval)"
           rewrite_evaluation_prove t)
           (fn () =>
+         SmtResource.or_else (fn () =>
+         profile "string-rewrite(2)(word-equations)"
+           word_normalization_prove t)
+           (fn () =>
          (* E1(b): the named semantic String normalization family is general
             for its rewrite set and fails loudly outside it. *)
-         profile "string-rewrite(2)(normalization)"
-           rewrite_simp_prove t)
+         profile "string-rewrite(3)(normalization)"
+           rewrite_simp_prove t))
         handle Feedback.HOL_ERR holerr =>
          SmtResource.or_else (fn () =>
           symbolic t)
@@ -1563,7 +1580,7 @@ struct
   (* The same bounded symbolic search that String th-lemmas use closes
      solver rewrite nodes involving concat/prefix/suffix/contains. *)
   fun rewrite_symbolic prove t =
-    profile "string-rewrite(3)(symbolic)" prove t
+    profile "string-rewrite(4)(symbolic)" prove t
 
   fun string_rewrite_prove t =
     string_rewrite_prove_with (with_string_budget "rewrite")

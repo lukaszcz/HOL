@@ -1580,6 +1580,8 @@ struct
         if mentions (named "HolSmt" ["smt_seq_replace_all"]) t then
           ground_replace_all_prove t
         else raise ERR "seq_prove" "not a replacement") (fn () =>
+      SmtResource.or_else (fn () => Profile.profile_with_exn_name
+          "seq(0)(word-equations)" SmtSeqEquations.prove t) (fn () =>
       SmtResource.or_else (fn () => extension_prove t) (fn () =>
       SmtResource.or_else (fn () => nth_unit_prove t) (fn () =>
       SmtResource.or_else
@@ -1594,7 +1596,7 @@ struct
         (fn () => prefix_suffix_contains_prove t) (fn () =>
       SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
       SmtResource.or_else (fn () => update_reverse_prove t)
-        (fn () => unsupported t)))))))))))
+        (fn () => unsupported t))))))))))))
     end
 
   fun typed_seq_prove t =
