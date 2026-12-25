@@ -213,7 +213,13 @@ struct
       end
   in
     fun smt_rdiv_simp_prove goal =
-      let val ss = bossLib.srw_ss () in
+      let
+        val _ =
+          if SmtResource.exists_dag (Term.same_const smt_rdiv_tm) goal then ()
+          else raise Feedback.mk_HOL_ERR "SmtReplayCanon"
+                 "smt_rdiv_simp_prove" "no smt_rdiv term"
+        val ss = bossLib.srw_ss ()
+      in
         simpLib.SIMP_PROVE (if eligible goal then replay_simpset ss else ss)
           [HolSmtTheory.smt_rdiv_eq_div] goal
       end

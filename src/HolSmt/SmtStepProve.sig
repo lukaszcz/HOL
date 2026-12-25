@@ -14,4 +14,8 @@ sig
      every method declined. *)
   val prove : Thm.thm list -> Term.term -> Thm.thm
 
+  (* some subterm has type num, int or real, the numbers inside word
+     literals not counted; each shared subterm is visited once *)
+  val mentions_arithmetic : Term.term -> bool
+
 end

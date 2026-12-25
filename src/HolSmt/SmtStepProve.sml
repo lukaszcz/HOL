@@ -45,7 +45,8 @@ struct
      and whether a string atom occurs, from one walk that visits each shared
      subterm once.  Datatypes, words and arithmetic are read off the types of
      the subterms; lists belong to the sequence prover, and [one] has no
-     facts to use. *)
+     facts to use.  A word literal is not opened: the number inside it is
+     no arithmetic. *)
   fun theories_of t =
     let
       val floating_point = ref false
@@ -87,7 +88,9 @@ struct
           SmtPointerTable.Bound () => ()
         | SmtPointerTable.Unbound place =>
            (note in_value subterm;
-            if not in_value andalso SmtSeqProve.is_smtstr_value subterm then
+            if wordsSyntax.is_word_literal subterm then ()
+            else if not in_value andalso
+                    SmtSeqProve.is_smtstr_value subterm then
               values := subterm :: !values
             else
               List.app (walk in_value (under orelse Term.is_abs subterm))
@@ -104,6 +107,9 @@ struct
           (Datatypes, datatypes), (Words, words), (Arithmetic, arithmetic)],
        !string_atoms)
     end
+
+  fun mentions_arithmetic t =
+    List.exists (fn theory => theory = Arithmetic) (#1 (theories_of t))
 
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
      string searches are not among them (see [prove_closed]). *)

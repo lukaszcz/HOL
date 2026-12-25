@@ -1450,16 +1450,21 @@ struct
 
   fun has_regex_rewrite_term t = mentions_any regex_rewrite_names t
 
+  (* Evaluation unfolds an open term as a tree, so it is started only on a
+     closed one. *)
+  fun closed_eval_prove t =
+    if not (SmtReplayImport.has_free_variables_dag t) then
+      ground_eval_prove t
+    else
+      raise ERR "ground_eval_prove"
+        "ground evaluation requires a closed conclusion"
+
   fun rewrite_evaluation_prove t =
     if has_regex_rewrite_term t andalso not (is_regex_goal t) then
       (* Regex constructor equalities are normalized structurally.  Sending
          them through CBV unfolds the derivative engine unnecessarily. *)
       rewrite_simp_prove t
-    else if not (SmtReplayImport.has_free_variables_dag t) then
-      ground_eval_prove t
-    else
-      raise ERR "rewrite_ground_eval_prove"
-        "ground evaluation requires a closed conclusion"
+    else closed_eval_prove t
 
   (* The ordering is intentional and mirrors `string_prove`: executable
      evaluation precedes the small, named normalization set above. *)
@@ -1560,7 +1565,7 @@ struct
   (* CBV decides the closed executable String fragment. *)
   fun evaluate_string arith_prove t =
     SmtResource.or_else (fn () =>
-      profile "string(1)(ground-eval)" ground_eval_prove t)
+      profile "string(1)(ground-eval)" closed_eval_prove t)
       (fn () =>
        (* Length normalization followed by the supplied arithmetic
           procedure is general for the selected length family. *)

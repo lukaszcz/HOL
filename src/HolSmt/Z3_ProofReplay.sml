@@ -7131,7 +7131,9 @@ local
 
         (* E1(b): arithmetic combines complete linear and loud NLA routes. *)
         rewrite_profile "linear/nonlinear-arithmetic" "rewrite(20)(arith)"
-          SmtArithProve.prove t
+          (fn t =>
+            if SmtStepProve.mentions_arithmetic t then SmtArithProve.prove t
+            else raise ERR "z3_rewrite" "no arithmetic term") t
 
         )
         handle Feedback.HOL_ERR _ =>
