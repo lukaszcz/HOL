@@ -10307,7 +10307,7 @@ end
 
   (* Recognition is proof-free.  In particular, a malformed proof below is
      never permitted to turn an admitted expansion back into UNCHANGED. *)
-  fun recognize_z3_roundtrip_expansion pending tm =
+  fun recognize_z3_roundtrip_expansion literals pending tm =
     if paired_let_pattern pending tm then NONE
     else if realSyntax.is_inv tm then
       SOME (Z3Inverse (realSyntax.dest_inv tm))
@@ -10316,9 +10316,11 @@ end
     else if listSyntax.is_cons tm andalso
             is_native_sequence_type (Term.type_of tm) then
       (* Z3 proofs write a sequence of several elements, a literal too, as a
-         concatenation. *)
+         concatenation.  Where the query has no sequences, a literal is left
+         to the datatype encoding. *)
       let val (element, tail) = listSyntax.dest_cons tm in
-        if listSyntax.is_nil tail then NONE
+        if listSyntax.is_nil tail orelse
+           not literals andalso listSyntax.is_cons tail then NONE
         else SOME (Z3SymbolicCons (element, tail))
       end
     else
@@ -10345,21 +10347,22 @@ end
   (* The measure follows the emitter's maximal-application view.  Counting a
      rator prefix of a saturated application would incorrectly classify that
      prefix as an independently emitted partial symbol. *)
-  fun z3_roundtrip_measure pending tm =
+  fun z3_roundtrip_measure literals pending tm =
     let
       val contribution =
-        if Option.isSome (recognize_z3_roundtrip_expansion pending tm)
+        if Option.isSome
+             (recognize_z3_roundtrip_expansion literals pending tm)
         then 1 else 0
     in
       if Term.is_abs tm then
         let val (_, body) = Term.dest_abs tm
         in contribution +
-           z3_roundtrip_measure (Int.max (0,pending-1)) body end
+           z3_roundtrip_measure literals (Int.max (0,pending-1)) body end
       else
         let val (head, arguments) = boolSyntax.strip_comb tm
         in contribution + List.foldl
           (fn ((patterns,argument), total) =>
-            z3_roundtrip_measure patterns argument + total)
+            z3_roundtrip_measure literals patterns argument + total)
           0 (roundtrip_argument_patterns pending tm head arguments)
         end
     end
@@ -10413,7 +10416,7 @@ end
   (* Explicit terminating postorder/revisit traversal.  Every admitted
      expansion is checked at the same boundary, and its RHS is recursively
      normalized before the parent is retried. *)
-  fun z3_assertion_conv normalize_leaf prove tm =
+  fun z3_assertion_conv literals normalize_leaf prove tm =
   let
     fun changed theorem =
       let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
@@ -10479,17 +10482,17 @@ end
             NONE => input
           | SOME theorem => Lib.snd (boolSyntax.dest_eq (Thm.concl theorem))
         val root =
-          case recognize_z3_roundtrip_expansion pending current of
+          case recognize_z3_roundtrip_expansion literals pending current of
             NONE => normalize_leaf current
           | SOME admitted =>
               let
-                val old_measure = z3_roundtrip_measure pending current
+                val old_measure = z3_roundtrip_measure literals pending current
                 val step = prove (current, admitted)
                 val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl step)
                 val _ = Term.aconv lhs current orelse
                   raise ERR "z3_assertion_roundtrip_conv"
                     "admitted expansion theorem has the wrong left-hand side"
-                val new_measure = z3_roundtrip_measure pending rhs
+                val new_measure = z3_roundtrip_measure literals pending rhs
                 val _ = not (Term.aconv lhs rhs) orelse
                   raise ERR "z3_assertion_roundtrip_conv"
                     "admitted expansion theorem is alpha-unchanged"
@@ -10563,24 +10566,26 @@ end
           else NONE
       | _ => NONE
 
-    fun assertion_to_smt convert =
-      Tactical.THEN
-        (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE convert),
-         Tactic.CONV_TAC convert)
+    fun assertion_to_smt normalize_leaf (goal as (asms, concl)) =
+      let
+        val literals =
+          native_sequence_subterms (query_subterms (concl :: asms))
+        val convert = z3_assertion_conv literals normalize_leaf
+          prove_z3_roundtrip_expansion
+      in
+        Tactical.THEN
+          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE convert),
+           Tactic.CONV_TAC convert) goal
+      end
   in
-    val z3_assertion_roundtrip_conv_with = z3_assertion_conv (Lib.K NONE)
-    val z3_assertion_roundtrip_total_conv =
-      z3_assertion_roundtrip_conv_with prove_z3_roundtrip_expansion
-    val Z3_ASSERTION_TO_SMT_TAC =
-      assertion_to_smt z3_assertion_roundtrip_total_conv
+    val Z3_ASSERTION_TO_SMT_TAC = assertion_to_smt (Lib.K NONE)
 
     fun Z3_SIMP_TAC simp_let =
       Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
 
     fun Z3_CHECKED_SIMP_TAC compute_last_index =
-      Tactical.THEN (SIMP_TAC true, assertion_to_smt
-        (z3_assertion_conv (normalize_checked_leaf compute_last_index)
-          prove_z3_roundtrip_expansion))
+      Tactical.THEN (SIMP_TAC true,
+        assertion_to_smt (normalize_checked_leaf compute_last_index))
 
   end
 
