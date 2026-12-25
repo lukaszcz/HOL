@@ -432,17 +432,19 @@ struct
        Term.prim_mk_const {Thy = "smtfloat", Name = mode})))
       ["RNE", "RNA", "RTP", "RTN", "RTZ"]
 
-  (* [mode] as the unpacked form of its own packing, which is computed for
-     the modes written out in [mode], and the unpacked form of a variable
-     word, over which a schema is built. *)
+  (* [mode] as the unpacked form of its own packing, and the unpacked form of a
+     variable word, over which a schema is built.  The packing is computed for
+     a literal mode only, which the word graph would otherwise take for an
+     unknown.  That of any other mode stays one term: pushed into the branches
+     of a conditional mode it makes replay of some addition steps fail. *)
   fun unpacked_mode mode =
     let
       val inverse = Thm.SYM smtfloatTheory.smtfp_unpack_pack_rounding
       val equality = Drule.INST_TY_TERM
         (Term.match_term (boolSyntax.lhs (Thm.concl inverse)) mode) inverse
       val equality = Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
-        (Conv.QCONV (simpLib.SIMP_CONV boolSimps.bool_ss
-           (boolTheory.COND_RAND :: pack_mode_laws))))) equality
+        (Conv.TRY_CONV (Conv.FIRST_CONV
+           (List.map Conv.REWR_CONV pack_mode_laws))))) equality
       val raw_mode = Term.genvar (word_type (Arbnum.fromInt 3))
     in
       (equality, Term.mk_comb (Term.prim_mk_const
