@@ -10869,7 +10869,7 @@ val _ =
                 simpLib.SIMP_TAC (BasicProvers.srw_ss ())
                   [pairTheory.FORALL_PROD])
          in
-           closes_within 10
+           closes_within (if Systeml.ML_SYSNAME = "mosml" then 120 else 10)
              (clasimpLib.FORCE_TAC
                 [clasetLib.Intro cited, clasetLib.SIntro general])
              ([``p (a : 'a) (b : 'b) : bool``],
