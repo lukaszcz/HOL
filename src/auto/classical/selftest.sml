@@ -8492,6 +8492,31 @@ val _ =
        end
        handle HOL_ERR _ => false)
 
+(* An existential over pairs is opened with one unknown for the pair.  A
+   goal that takes the pair apart, as [a = FST ?p] does, says what its
+   components are and nothing of the pair, so a search that never wrote
+   the unknown as a pair stopped there. *)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      test
+        (name ^ " finds a pair by its components",
+         fn () =>
+           List.all (fn w => closes_in_time (tactic []) ([], w))
+             [``par_r (a : 'a, b : 'b) ==> ?p. (a = FST p) /\ par_r p``,
+              ``par_r (a : 'a, b : 'b) ==> ?p. par_r p /\ (b = SND p)``,
+              ``par_r (a : 'a, b : 'b, c : 'c) ==>
+                ?p. (b = FST (SND p)) /\ par_r p``,
+              ``par_r (a : 'a, b : 'b) ==>
+                ?p. ((b, a) = (\(x, y). (y, x)) p) /\ par_r p``,
+              ``par_r (q : 'a # 'b) /\ (a = FST q) ==>
+                ?p. (a = FST p) /\ par_r p``]))
+    [("FAST_TAC", classicalLib.FAST_TAC),
+     ("SLOW_TAC", classicalLib.SLOW_TAC),
+     ("BEST_TAC", classicalLib.BEST_TAC),
+     ("ASTAR_TAC", classicalLib.ASTAR_TAC),
+     ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
+
 (* Isabelle's fast and best prove [using_k] from [p 3] using
    [(?n. p n) ==> using_k]: the inserted implication is taken apart and
    its premise proved by [exI].  The destruction rule the call makes of

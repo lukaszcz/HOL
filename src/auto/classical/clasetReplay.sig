@@ -31,6 +31,7 @@ sig
       (* A tupled abstraction applied to a pair reduced, in the assumptions
          and the conclusion. *)
     | SplitConv
+    | SplitUnknown
     | HypSubst
     | SwappedBuiltin of int
     | Wrapper
@@ -117,6 +118,9 @@ sig
   val SPLIT_PAIRED_TAC : tactic
   (* Whether a formula holds a tupled abstraction applied to a pair. *)
   val has_split_redex : term -> bool
+  (* The unknowns of the goal that a tupled abstraction, [FST] or [SND] is
+     applied to. *)
+  val read_unknown_pairs : goal -> term list
   val SPLIT_CONV_TAC : tactic
   val SPLIT_PAIRED_VAR_TAC :
     {variable : string, left : string, right : string} -> tactic
@@ -148,6 +152,7 @@ sig
   val gen_action : string -> replay_action
   val split_paired_action : replay_action
   val split_conv_action : replay_action
+  val split_unknown_action : replay_action
   val split_paired_var_action :
     {variable : string, left : string, right : string} -> replay_action
   val swapped_builtin_action : int -> replay_action

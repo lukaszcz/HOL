@@ -2767,12 +2767,57 @@ fun unsafe_rung derive order cs (input as (node, _)) =
       | CutUnlessBound pass_over => cut_unless_bound (SOME pass_over)
   end
 
+(* An unknown pair that the goal takes apart, as [k = FST ?p] does, is
+   written [(?a, ?b)], which the safe steps then reduce.  Every pair is one,
+   but it may be spelt otherwise, and another goal may ask for that
+   spelling; so this comes after the other steps. *)
+fun split_unknown_results derive (node, pos) =
+  seq.delay
+    (fn () =>
+      let
+        val rendered = clasetGoal.render node pos
+        val goal as {params, ...} = clasetGoal.goal_at node pos
+        val store = clasetGoal.store node
+        fun split unknown =
+          let
+            val _ = derive ()
+            val (first_type, second_type) =
+              pairSyntax.dest_prod (type_of unknown)
+            val (first, store) =
+              clasetMeta.new_meta {allow = params, ty = first_type} store
+            val (second, store) =
+              clasetMeta.new_meta {allow = params, ty = second_type} store
+            fun result store =
+              let
+                val norm = clasetMeta.norm store
+                val (asl, w) = rendered
+              in
+                Direct
+                  {kind = SplitUnknown,
+                   created = {terms = [first, second], types = []},
+                   result = ([(map norm asl, norm w)], Lib.singleton_of_list),
+                   children = SOME [goal],
+                   action = clasetReplay.split_unknown_action,
+                   closed = [NONE], store = store}
+              end
+          in
+            Option.map result
+              (clasetMeta.bind
+                 (unknown, pairSyntax.mk_pair (first, second)) store)
+          end
+      in
+        seq.mapPartial split
+          (seq.fromList (clasetReplay.read_unknown_pairs rendered))
+      end)
+
 (* The step at one goal of a node no safe step applies to. *)
 fun saturated_step_in derive ctxt order =
   wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
     (fn cs => fn input =>
        lazy_append (unsafe_rung derive order cs input)
-         (fn () => closing_results cs input))
+         (fn () =>
+            lazy_append (closing_results cs input)
+              (fn () => split_unknown_results derive input)))
 
 fun general_step_in derive ctxt order cs (input as (node, _)) =
   case safe_saturate_all_in NONE ctxt cs node of
@@ -3033,7 +3078,9 @@ fun depth_step_in_with charge ctxt cs part bound (node, pos) =
           else
             seq.bind
               (wrapped_step_in ctxt clasetLib.app_unsafe_wrappers
-                (guess_free_first (depth_cascade part)) cs
+                (fn cs => fn input =>
+                   lazy_append (guess_free_first (depth_cascade part) cs input)
+                     (fn () => split_unknown_results derive input)) cs
                 (current, target))
               (fn result as (_, next) =>
                 solve_many (m - 1) target
