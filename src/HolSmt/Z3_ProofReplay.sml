@@ -6188,6 +6188,15 @@ local
         if !decomposition_attempted then
           raise ERR "bv_rewrite_prove" "congruence already declined"
         else (decomposition_attempted := true; pre_bblast target)
+      (* BBLAST has proved an instance of the target false: no prover of the
+         bare target can succeed. *)
+      exception Refuted
+      fun bblast target =
+        Library.replay_bblast_prove target
+          handle e as HolSatLib.SAT_cex evaluation =>
+            if Term.aconv boolSyntax.F
+                 (boolSyntax.rhs (Thm.concl evaluation)) then raise Refuted
+            else raise e
       (* The word-graph prover follows the other provers on a small goal and
          precedes them on a large one. *)
       fun shared_circuit legacy target =
@@ -6200,19 +6209,22 @@ local
                   word_prover)) target
           fun circuit target = bv_next_rung word_graph legacy target
         in
-          if SmtResource.term_nodes_up_to 257 target <= 256 then
-            bv_next_rung legacy word_graph target
-          (* SAT observes quantified formulas as opaque atoms.  First
-             isolate checked body equalities by binder congruence rather
-             than expand their word circuits beneath the binder.  A decline,
-             or a breach of the congruence's size limit or budget, still
-             reaches the complete circuit path. *)
-          else if SmtResource.contains Term.is_abs target then
-            bv_next_rung
-              (bv_resource_prove_after_admission
-                "rewrite(18)(binder-congruence)" decompose_once)
-              circuit target
-          else circuit target
+          (if SmtResource.term_nodes_up_to 257 target <= 256 then
+             bv_next_rung legacy word_graph target
+           (* SAT observes quantified formulas as opaque atoms.  First
+              isolate checked body equalities by binder congruence rather
+              than expand their word circuits beneath the binder.  A decline,
+              or a breach of the congruence's size limit or budget, still
+              reaches the complete circuit path. *)
+           else if SmtResource.contains Term.is_abs target then
+             bv_next_rung
+               (bv_resource_prove_after_admission
+                 "rewrite(18)(binder-congruence)" decompose_once)
+               circuit target
+           else circuit target)
+          handle Refuted =>
+            raise ERR "z3_rewrite(BBLAST)"
+              "word decision procedure found a counterexample"
         end
       fun rewrite17_production definitions target =
         rewrite_profile "rewrite(17)(translator-definitions+word)"
@@ -6249,7 +6261,7 @@ local
                   (word_decider_attempt "z3_rewrite(BBLAST)"
                     (HOLFlags.with_bflags
                        [(blastLib.print_counterexamples, false)]
-                      Library.replay_bblast_prove)))
+                      bblast)))
             in
               if boolean_residue then
                 bv_next_rung propositional word_route target
