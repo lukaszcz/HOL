@@ -151,34 +151,6 @@ struct
     Lib.tryfind prove_from_lit lits
   end
 
-  val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
-  val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
-
-  (* Collect the (dividend, divisor) operands of the whole integer div/mod
-     family.  Canonical totalization may expose raw [ediv]/[emod], so this is
-     deliberately keyed by operation identity and arity rather than by a
-     recorded clause shape. *)
-  fun ediv_emod_operations target =
-    let
-      fun operation term =
-        case boolSyntax.strip_comb term of
-          (head, [numerator, denominator]) =>
-            if List.exists (Term.same_const head)
-                 [ediv_tm, emod_tm,
-                  SmtReplayCanon.smt_ediv_total_tm,
-                  SmtReplayCanon.smt_emod_total_tm] then
-              SOME (numerator, denominator)
-            else NONE
-        | _ => NONE
-      fun same (n, d) (n', d') = Term.aconv n n' andalso Term.aconv d d'
-      fun add (operands, operations) =
-        if List.exists (same operands) operations then operations
-        else operands :: operations
-    in
-      List.foldl add []
-        (List.mapPartial operation (Library.subterms target))
-    end
-
   val SMT_RDIV_CANCEL_CLAUSE = HolSmtTheory.SMT_RDIV_CANCEL_CLAUSE
   val SMT_RDIV_INTRO_CANCEL_CLAUSE = HolSmtTheory.SMT_RDIV_INTRO_CANCEL_CLAUSE
 
@@ -570,76 +542,274 @@ struct
         Thm.EQ_MP (Thm.SYM t_eq_t') (arith_prove_linear t')
     end
 
-  fun arith_prove_ediv_emod t =
-    let
-      (* Unfold totalized div/mod before the shared alias canonicalizer: its
-         canonical emod spelling is an ediv polynomial, while Z3 conclusions
-         can compare a totalized operation with the corresponding raw one.
-         Keeping both raw operations aligned after the proved zero/nonzero
-         definition split lets the arithmetic ladder handle any dividend. *)
-      val unfold_total_conv = Rewrite.PURE_REWRITE_CONV
-        [HolSmtTheory.smt_ediv_total_def,
-         HolSmtTheory.smt_emod_total_def]
-      val totalization = unfold_total_conv t
-        handle Conv.UNCHANGED => Thm.REFL t
-      val unfolded = boolSyntax.rhs (Thm.concl totalization)
-      val aliases = SmtReplayCanon.cpc_term_canon_conv unfolded
-      val normalization = Thm.TRANS totalization aliases
-      val normalized = boolSyntax.rhs (Thm.concl normalization)
-      val operations = ediv_emod_operations normalized
-      fun add_divisor ((_, denominator), denominators) =
-        if List.exists (Term.aconv denominator) denominators then denominators
-        else denominator :: denominators
-      val divisors = List.foldr add_divisor [] operations
-      val _ = not (List.null divisors) orelse
-        raise ERR "arith_prove_ediv_emod" "no integer div/mod operation"
-      (* Three sign branches are complete for each divisor but multiply
-         across unrelated divisors.  This rung is the bounded two-divisor
-         fragment; larger formulas fail closed and continue down the replay
-         ladder instead of starting exponential case expansion.  Dividend
-         and denominator expressions themselves remain unrestricted. *)
-      val _ = List.length divisors <= 2 orelse
-        raise ERR "arith_prove_ediv_emod"
-          "outside bounded two-divisor integer div/mod arithmetic"
-      val simplify = bossLib.ASM_SIMP_TAC intLib.int_ss
-        [integerTheory.EDIV_DEF, integerTheory.EMOD_DEF,
-         integerTheory.INT_ABS, integerTheory.INT_DIV_0,
-         integerTheory.INT_MOD0]
-      fun finish () =
-        Tactical.TRY intLib.ARITH_TAC
-        THEN simplify
-        THEN Tactical.TRY intLib.ARITH_TAC
-      fun split [] = finish ()
-        | split (denominator :: rest) =
-            let
-              val zero = boolSyntax.mk_eq
-                (denominator, intSyntax.zero_tm)
-              val positive = intSyntax.mk_less
-                (intSyntax.zero_tm, denominator)
-              val negative = intSyntax.mk_less
-                (denominator, intSyntax.zero_tm)
-            in
-              (* Split zero first so both sign branches retain the explicit
-                 nonzero fact needed by INT_DIV_0 and INT_MOD0. *)
-              Tactic.ASM_CASES_TAC zero THENL
-                [Tactical.TRY intLib.ARITH_TAC THEN split rest,
-                 Tactic.ASM_CASES_TAC positive THENL
-                   [Tactical.TRY intLib.ARITH_TAC THEN split rest,
-                    SUBGOAL_THEN negative ASSUME_TAC THENL
-                      [intLib.ARITH_TAC,
-                       Tactical.TRY intLib.ARITH_TAC THEN split rest]]]
-            end
-      (* The decision procedures treat each operation with a symbolic
-         divisor as an opaque atom; its division identity and remainder
-         bounds are what Z3's arithmetic lemmas rely on. *)
-      fun division_fact (numerator, denominator) =
-        Tactic.MP_TAC (Drule.SPECL [numerator, denominator]
-          HolSmtTheory.smt_ediv_emod_division)
-      val proof = Tactical.TAC_PROOF (([], normalized),
-        Tactical.MAP_EVERY division_fact operations THEN split divisors)
-    in
-      Thm.EQ_MP (Thm.SYM normalization) proof
-    end
+  val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
+  val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
+
+  (* A false goal is declined before the rungs that search.  The goal is
+     evaluated at a few values of its variables; the values only filter, and
+     never enter a proof. *)
+  local
+    datatype value = Number of Arbrat.rat | Truth of bool
+
+    (* The goal has no value: an operator or a binder that is not evaluated,
+       or a division by zero, whose result is unspecified. *)
+    exception No_value
+
+    val zero = Arbrat.zero
+    fun is_zero q = Arbrat.compare (q, zero) = EQUAL
+    fun number (Number q) = q
+      | number (Truth _) = raise No_value
+    fun truth (Truth b) = b
+      | truth (Number _) = raise No_value
+    fun quotient (a, b) =
+      if is_zero b then raise No_value else Arbrat./ (a, b)
+    (* Euclidean division of integers: the remainder is not negative *)
+    fun ediv (a, b) =
+      let val q = quotient (a, b) in
+        Arbrat.fromAInt (if Arbrat.< (zero, b) then Arbrat.floor q
+                         else Arbrat.ceil q)
+      end
+    fun emod (a, b) = Arbrat.- (a, Arbrat.* (b, ediv (a, b)))
+    fun power (a, n) =
+      if n = 0 then Arbrat.one else Arbrat.* (a, power (a, n - 1))
+
+    val binary_operators =
+      [(intSyntax.plus_tm, fn (a, b) =>
+          Number (Arbrat.+ (number a, number b))),
+       (intSyntax.minus_tm, fn (a, b) =>
+          Number (Arbrat.- (number a, number b))),
+       (intSyntax.mult_tm, fn (a, b) =>
+          Number (Arbrat.* (number a, number b))),
+       (realSyntax.plus_tm, fn (a, b) =>
+          Number (Arbrat.+ (number a, number b))),
+       (realSyntax.minus_tm, fn (a, b) =>
+          Number (Arbrat.- (number a, number b))),
+       (realSyntax.mult_tm, fn (a, b) =>
+          Number (Arbrat.* (number a, number b))),
+       (realSyntax.div_tm, fn (a, b) =>
+          Number (quotient (number a, number b))),
+       (SmtReplayCanon.smt_rdiv_tm, fn (a, b) =>
+          Number (quotient (number a, number b))),
+       (ediv_tm, fn (a, b) =>
+          Number (ediv (number a, number b))),
+       (emod_tm, fn (a, b) =>
+          Number (emod (number a, number b))),
+       (SmtReplayCanon.smt_ediv_total_tm, fn (a, b) =>
+          if is_zero (number b) then Number zero
+          else Number (ediv (number a, number b))),
+       (SmtReplayCanon.smt_emod_total_tm, fn (a, b) =>
+          if is_zero (number b) then a
+          else Number (emod (number a, number b))),
+       (intSyntax.leq_tm, fn (a, b) =>
+          Truth (Arbrat.<= (number a, number b))),
+       (intSyntax.less_tm, fn (a, b) =>
+          Truth (Arbrat.< (number a, number b))),
+       (intSyntax.geq_tm, fn (a, b) =>
+          Truth (Arbrat.>= (number a, number b))),
+       (intSyntax.greater_tm, fn (a, b) =>
+          Truth (Arbrat.> (number a, number b))),
+       (realSyntax.leq_tm, fn (a, b) =>
+          Truth (Arbrat.<= (number a, number b))),
+       (realSyntax.less_tm, fn (a, b) =>
+          Truth (Arbrat.< (number a, number b))),
+       (realSyntax.geq_tm, fn (a, b) =>
+          Truth (Arbrat.>= (number a, number b))),
+       (realSyntax.greater_tm, fn (a, b) =>
+          Truth (Arbrat.> (number a, number b)))]
+
+    val unary_operators =
+      [(intSyntax.negate_tm, Arbrat.negate),
+       (realSyntax.negate_tm, Arbrat.negate),
+       (intSyntax.absval_tm, Arbrat.abs),
+       (realSyntax.absval_tm, Arbrat.abs),
+       (realSyntax.inv_tm, fn a => quotient (Arbrat.one, a)),
+       (intrealSyntax.real_of_int_tm, Lib.I),
+       (intrealSyntax.INT_FLOOR_tm, Arbrat.fromAInt o Arbrat.floor)]
+
+    val exponentials = [intSyntax.exp_tm, realSyntax.exp_tm]
+
+    fun find operators head =
+      Option.map #2
+        (List.find (fn (c, _) => Term.same_const c head) operators)
+
+    (* The value of [goal] where [assignment] gives the variables theirs. *)
+    fun evaluate assignment goal =
+      let
+        val seen = SmtReplayCanon.new_pointer_table ()
+        fun value tm =
+          case SmtPointerTable.probe seen tm of
+            SmtPointerTable.Bound v => v
+          | SmtPointerTable.Unbound place =>
+              let val v = compute tm
+              in SmtPointerTable.settle seen place tm v; v end
+        and compute tm =
+          if Term.is_var tm then
+            case List.find (fn (v, _) => Term.term_eq v tm) assignment of
+              SOME (_, v) => v
+            | NONE => raise No_value
+          else if intSyntax.is_int_literal tm then
+            Number (Arbrat.fromAInt (intSyntax.int_of_term tm))
+          else if realSyntax.is_real_literal tm then
+            Number (Arbrat.fromAInt (realSyntax.int_of_term tm))
+          else if Term.aconv tm boolSyntax.T then Truth true
+          else if Term.aconv tm boolSyntax.F then Truth false
+          else
+            case boolSyntax.strip_comb tm of
+              (head, [a]) =>
+                if Term.same_const head boolSyntax.negation then
+                  Truth (not (truth (value a)))
+                else
+                  (case find unary_operators head of
+                     SOME f => Number (f (number (value a)))
+                   | NONE => raise No_value)
+            | (head, [a, b]) =>
+                if Term.same_const head boolSyntax.conjunction then
+                  Truth (truth (value a) andalso truth (value b))
+                else if Term.same_const head boolSyntax.disjunction then
+                  Truth (truth (value a) orelse truth (value b))
+                else if Term.same_const head boolSyntax.implication then
+                  Truth (not (truth (value a)) orelse truth (value b))
+                else if Term.same_const head boolSyntax.equality then
+                  Truth (case (value a, value b) of
+                           (Number x, Number y) =>
+                             Arbrat.compare (x, y) = EQUAL
+                         | (Truth x, Truth y) => x = y
+                         | _ => raise No_value)
+                else if List.exists (Term.same_const head) exponentials then
+                  (case Lib.total numSyntax.dest_numeral b of
+                     SOME n =>
+                       Number (power (number (value a), Arbnum.toInt n))
+                   | NONE => raise No_value)
+                else
+                  (case find binary_operators head of
+                     SOME f => f (value a, value b)
+                   | NONE => raise No_value)
+            | (head, [c, a, b]) =>
+                if Term.same_const head boolSyntax.conditional then
+                  value (if truth (value c) then a else b)
+                else raise No_value
+            | _ => raise No_value
+      in
+        truth (value goal)
+      end
+
+    val most_points = 40
+
+    (* Assignments of 0, 1, -1 and 2 and of distinct values to [variables]:
+       all of them if there are at most [most_points], otherwise the constant
+       ones and those that vary one variable. *)
+    fun points variables =
+      let
+        val values = [0, 1, ~1, 2]
+        val count = List.length variables
+        val distinct = List.tabulate (count, fn i => i + 2)
+        fun all 0 = [[]]
+          | all n =
+              let val rest = all (n - 1) in
+                List.concat (List.map (fn v =>
+                  List.map (fn point => v :: point) rest) values)
+              end
+        val grid =
+          if count <= 2 then all count
+          else
+            List.map (fn v => List.tabulate (count, fn _ => v)) values @
+            List.concat (List.tabulate (count, fn i =>
+              List.map (fn v =>
+                List.tabulate (count, fn j => if i = j then v else 0))
+                (List.tl values)))
+        val chosen = distinct :: List.take
+          (grid, Int.min (List.length grid, most_points - 1))
+        fun assign (variable, n) =
+          (variable,
+           if Term.type_of variable = Type.bool then Truth (n mod 2 <> 0)
+           else Number (Arbrat.fromInt n))
+      in
+        List.map (fn point =>
+          List.map assign (ListPair.zip (variables, point)))
+          chosen
+      end
+  in
+    fun false_at_a_point goal =
+      let
+        val variables = Term.free_vars_lr goal
+        val types = [intSyntax.int_ty, realSyntax.real_ty, Type.bool]
+        fun refutes assignment =
+          not (evaluate assignment goal) handle No_value => false
+      in
+        List.all (fn v => List.exists (fn ty => Term.type_of v = ty) types)
+          variables andalso
+        List.exists refutes (points variables)
+      end
+  end
+
+  val division_operators =
+    [ediv_tm, emod_tm, SmtReplayCanon.smt_ediv_total_tm,
+     SmtReplayCanon.smt_emod_total_tm]
+
+  fun is_division tm =
+    case boolSyntax.strip_comb tm of
+      (f, [_, _]) => List.exists (Term.same_const f) division_operators
+    | _ => false
+
+  val has_division = SmtResource.exists_dag is_division
+
+  val has_symbolic_divisor =
+    SmtResource.exists_dag (fn tm =>
+      is_division tm andalso
+      not (intSyntax.is_int_literal (Term.rand tm)))
+
+  (* The linear rungs are complete for linear arithmetic with literal
+     divisors.  On other goals their case splits need not end, so the method
+     for products and divisions comes first there. *)
+  fun is_beyond_linear t =
+    Library.is_nonlinear t orelse has_symbolic_divisor t
+
+  (* An equivalence is proved as two implications, up to the first that
+     [prover] declines. *)
+  fun by_directions prover t =
+    if boolSyntax.is_eq t andalso
+       Term.type_of (boolSyntax.lhs t) = Type.bool then
+      let
+        val (l, r) = boolSyntax.dest_eq t
+        val left = prover (boolSyntax.mk_imp (l, r))
+        val right = prover (boolSyntax.mk_imp (r, l))
+      in
+        Drule.IMP_ANTISYM_RULE left right
+      end
+    else prover t
+
+  fun check_at_points t =
+    if profile "arith(points)" false_at_a_point t then
+      raise ERR "prove" "the goal is false for some values of its variables"
+    else ()
+
+  fun nonlinear_method t =
+    profile "arith(nonlinear)" (by_directions SmtNonlinearProve.prove) t
+
+  fun linear_rungs t =
+    (* Proved normalization followed by linear arithmetic.
+       A failed diagnostic classification must not skip this rung. *)
+    profile (if (Library.contains_const SmtReplayCanon.smt_rdiv_tm t
+                 handle Feedback.HOL_ERR _ => false)
+             then "arith(3)(rdiv-normalize)"
+             else "arith(3)(srw-normalize)") arith_prove_after_simp t
+    handle Feedback.HOL_ERR _ =>
+    (* The nested procedure decides linear int/real arithmetic. *)
+    profile "arith(4)(linear)" arith_prove_linear t
+    handle Feedback.HOL_ERR _ =>
+    (* This handles general matched nonlinear integer products. *)
+    profile "arith(5)(integer-product-bounds)" int_product_prove t
+    handle Feedback.HOL_ERR _ =>
+    (* This handles the real zero-factor clause family. *)
+    profile "arith(6)(real-zero-factor)" real_zero_factor_clause_prove t
+
+  (* SOS certificate search, which is expensive on goals that the other
+     rungs handle; it fails loudly at its boundary. *)
+  fun nla_rung t =
+    if Library.is_nonlinear t andalso
+       not (Library.contains_nonpolynomial_arithmetic t) then
+      profile "arith(7)(nla)" (by_directions Library.nla_prove) t
+    else raise ERR "prove" (Library.term_to_string t)
 
   (* Returns a proof of `t` using arithmetic decision procedures. *)
   fun prove t =
@@ -651,31 +821,15 @@ struct
     profile "arith(2)(rdiv-cancel)"
       (Library.exact_inst SMT_RDIV_CANCEL_CLAUSE) t
     handle Feedback.HOL_ERR _ =>
-    (* Proved normalization followed by linear arithmetic.
-       A failed diagnostic classification must not skip this rung. *)
-    profile (if (Library.contains_const SmtReplayCanon.smt_rdiv_tm t
-                 handle Feedback.HOL_ERR _ => false)
-             then "arith(3)(rdiv-normalize)"
-             else "arith(3)(srw-normalize)") arith_prove_after_simp t
-    handle Feedback.HOL_ERR _ =>
-    (* The nested procedure decides linear int/real arithmetic. *)
-    profile "arith(4)(linear)" arith_prove_linear t
-    handle Feedback.HOL_ERR _ =>
-    (* Div/mod replay is general with a loud two-divisor boundary. *)
-    profile "arith(5)(ediv-emod)" arith_prove_ediv_emod t
-    handle Feedback.HOL_ERR _ =>
-    (* This handles general matched nonlinear integer products. *)
-    profile "arith(6)(integer-product-bounds)" int_product_prove t
-    handle Feedback.HOL_ERR _ =>
-    (* This handles the real zero-factor clause family. *)
-    profile "arith(7)(real-zero-factor)" real_zero_factor_clause_prove t
-    handle Feedback.HOL_ERR _ =>
-      (* nonlinear fallback: only after linear tactics fail, to avoid
-         expensive SOS certificate search on goals linear tactics handle *)
-      if Library.is_nonlinear t andalso
-         not (Library.contains_nonpolynomial_arithmetic t) then
-        (* The general NLA procedure fails loudly at its boundary. *)
-        profile "arith(8)(nla)" Library.nla_prove t
-      else raise ERR "prove" (Library.term_to_string t)
+    if is_beyond_linear t then
+      (check_at_points t;
+       nonlinear_method t
+       handle Feedback.HOL_ERR _ =>
+         linear_rungs t handle Feedback.HOL_ERR _ => nla_rung t)
+    else
+      linear_rungs t
+      handle failure as Feedback.HOL_ERR _ =>
+        if has_division t then (check_at_points t; nonlinear_method t)
+        else raise failure
 
 end
