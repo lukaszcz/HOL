@@ -57,6 +57,8 @@ described in `../RESOURCE_BUDGETS.md`.
   once, its variables still open.  The rule rewrites only when one
   witness remains; with several, the rewrite to `T` of the whole
   equation chooses.
+  In a reading that inserts the rule as an assumption, the
+  reducer does not serve it, as its other rewrites are not used either.
 - **Assumption orientation** (`assumption_orientation_ss`).  Rules with
   hypotheses, as assumptions make, are oriented as Isabelle's
   `orient_rrule` orients them: one that is not a usable rewrite as

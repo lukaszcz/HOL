@@ -1894,6 +1894,28 @@ val _ =
             clasimpLib.FASTFORCE_TAC]
        end)
 
+(* [idle] is a rewrite whose condition names its variable.  Its inserted
+   copy meets that condition, and [MAP f [] = []] undoes the rewrite, so
+   a call that still rewrote with [idle] there would never end. *)
+val _ =
+  check
+    ("a call that inserts a theorem does not rewrite with it as well",
+     fn () =>
+       let
+         val eta = rule ``($? witness_sp) /\ ($? witness_sq)``
+         val idle =
+           Tactical.prove
+             (``!f:num -> num. ONE_ONE f ==> ([] = MAP f [])``,
+              Rewrite.REWRITE_TAC [listTheory.MAP])
+       in
+         List.all
+           (fn tactic =>
+              closes (tactic [eta, idle])
+                ([``witness_sp 3 /\ witness_sq 4``], target))
+           [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+            clasimpLib.FASTFORCE_TAC]
+       end)
+
 val _ =
   check
     ("a condition under a disjunction is discharged from assumptions only",
