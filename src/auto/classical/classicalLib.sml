@@ -220,17 +220,20 @@ fun solve search goal ctxt =
         if solved node then replay_node goal node ctxt else seq.empty)
   end
 
-(* [spend] is told the size of each state that is to be expanded. *)
-fun unmetered (_ : int) = ()
+(* [spend] is told of each state that is to be expanded and of each that a
+   safe step has made: safe steps may go on for ever. *)
+fun unmetered (_ : clasetGoal.node) = ()
 
-fun metered spend expand node =
-  (spend (clasetGoal.formula_size node); expand node)
+fun metered spend expand node = (spend node; expand node)
+
+fun charging spend =
+  {derive = listUtil.no_checkpoint, made = spend} : clasetStep.charges
 
 fun depth_driver spend step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
     {select = settled_position,
      expand = fn pos => metered spend (fn node =>
-       let val {steps, passed_over} = step ctxt cs (node, pos)
+       let val {steps, passed_over} = step (charging spend) ctxt cs (node, pos)
        in
          {states = project_steps steps,
           passed_over =
@@ -242,13 +245,13 @@ fun depth_driver spend step ctxt cs =
               end}
        end)}
 
-fun slow_steps ctxt cs input =
-  {steps = clasetStep.slow_step_in ctxt cs input,
+fun slow_steps charges ctxt cs input =
+  {steps = clasetStep.slow_step_in_with charges ctxt cs input,
    passed_over = fn () => {valued = seq.empty, open_steps = seq.empty}}
 
 fun best_driver spend step ctxt cs =
   clasetSearch.BEST_FIRST (classical_level ctxt) solved
-    (metered spend (expand_at (step ctxt) cs 1))
+    (metered spend (expand_at (step (charging spend) ctxt) cs 1))
 
 fun astar_driver step ctxt cs =
   clasetSearch.ASTAR (classical_level ctxt) solved
@@ -259,16 +262,24 @@ fun fast_with spend cs goal ctxt =
 fun slow_with spend cs goal ctxt =
   solve (depth_driver spend slow_steps ctxt cs) goal ctxt
 fun best_with spend cs goal ctxt =
-  solve (best_driver spend clasetStep.step_in ctxt cs) goal ctxt
+  solve (best_driver spend clasetStep.step_in_with ctxt cs) goal ctxt
 
 val CS_FAST_TAC = fast_with unmetered
 val CS_SLOW_TAC = slow_with unmetered
 val CS_BEST_TAC = best_with unmetered
 fun CS_SLOW_BEST_TAC cs goal ctxt =
-  solve (best_driver unmetered clasetStep.slow_step_in ctxt cs) goal ctxt
+  solve (best_driver unmetered clasetStep.slow_step_in_with ctxt cs) goal ctxt
+
+(* What a state costs grows with the bindings its line has made too.  A turn
+   has to count what it spends, or a reading whose states stay small while
+   their unknowns' values grow uses up the whole budget before the next
+   reading gets a turn. *)
+fun state_work node =
+  clasetGoal.formula_size node +
+  clasetMeta.binding_count (clasetGoal.store node)
 
 fun in_turns engine turns cs =
-  searchTurns.search turns (fn spend => engine spend cs)
+  searchTurns.search turns (fn spend => engine (spend o state_work) cs)
 fun CS_FAST_TAC_IN_TURNS turns = in_turns fast_with turns
 fun CS_SLOW_TAC_IN_TURNS turns = in_turns slow_with turns
 fun CS_BEST_TAC_IN_TURNS turns = in_turns best_with turns

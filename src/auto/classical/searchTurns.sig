@@ -17,13 +17,17 @@ sig
      all have ended.  [body] is run again only to use a proof: it must make
      the same searches again up to there, and each is answered by what is
      known of it.  A search that ends within the first share runs as it
-     would alone. *)
-  val taking_turns : (turns -> tactic) -> tactic
+     would alone.
+
+     [charge] is told of the work of all the searches before they do it,
+     and an exception it raises ends the call. *)
+  val taking_turns : (int -> unit) -> (turns -> tactic) -> tactic
 
   (* [search turns engine] is the first result of [engine spend], which is
-     to call [spend] with the size of each state before it expands it.
+     to call [spend] with the work a state is, before it expands it and
+     when a safe step has made it: safe steps may go on for ever.
      [spend] may raise an exception to stop the search there: forced once
-     more, the engine's sequence must go on from that expansion.  Each
+     more, the engine's sequence must go on from there.  Each
      application to [turns] and [engine] is a reading, whose searches the
      tactic makes for the goals it is applied to. *)
   val search : turns -> ((int -> unit) -> NTactical.ntactic) -> tactic

@@ -60,6 +60,8 @@ sig
   val bindings : store ->
                  {terms : (meta * term) list,
                   types : (tymeta * hol_type) list}
+  (* How many metavariables and type metavariables have a binding. *)
+  val binding_count : store -> int
   (* Direct residues retain dependencies on metavariables bound later. *)
   val term_residue : store -> meta -> term option
   val type_residue : store -> tymeta -> hol_type option

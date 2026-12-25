@@ -9801,6 +9801,39 @@ val _ =
     ("a reading whose search does not end leaves the others their turn",
      in_new_theory "searchTurnsFixture" searches_take_turns)
 
+(* Safe steps may go on for ever: the first rule restates the goal the fact
+   leaves, the second gives its unknown a larger value at every step.  The
+   goal stays as small as it was, so the steps spend the call's budget by
+   what they make. *)
+fun searches_end_safe_steps () =
+  let
+    val definitions =
+      map new_definition
+        [("unending_g_def", ``unending_g (x:'a) = T``),
+         ("unending_s_def", ``unending_s (x:'a) = x``),
+         ("unending_c_def", ``unending_c = T``)]
+    val rule = opaque_rule definitions
+    val fact = rule `!x:'a. unending_g x ==> unending_c`
+    val limit = if Systeml.ML_SYSNAME = "mosml" then 120 else 20
+  in
+    List.all
+      (fn unending =>
+        List.all
+          (fn tactic =>
+            terminates_within limit
+              (tactic [clasetLib.SIntro (rule unending), fact])
+              ([], ``unending_c``))
+          [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC,
+           clasimpLib.BESTSIMP_TAC])
+      [`!x:'a. unending_g (unending_s x) ==> unending_g (unending_s x)`,
+       `!x:'a. unending_g x ==> unending_g (unending_s x)`]
+  end
+
+val _ =
+  check
+    ("a search ends where its safe steps do not",
+     in_new_theory "unendingSafeFixture" searches_end_safe_steps)
+
 (* Three rules at each of seven levels, of which only the last leads on to
    the assumption: BESTSIMP_TAC simplifies some 3000 small states before it
    comes to that one. *)

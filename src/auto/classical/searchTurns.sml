@@ -5,8 +5,10 @@ open Abbrev HolKernel
 
 (* So a depth search has gone up to its first bound, and its fair search
    has had as much again, before another reading begins.  Often the fair
-   search finds a proof as soon as it begins. *)
-val first_share = 2 * clasetSearch.first_bound
+   search finds a proof as soon as it begins.  The bound is on the size of
+   the states expanded; the last third is for the values of their unknowns
+   and for the states safe steps make. *)
+val first_share = 3 * clasetSearch.first_bound
 
 type proof = goal list * validation
 
@@ -22,7 +24,8 @@ type search =
 (* [readings] counts the readings of this run of the body; [searches] holds
    the searches of all runs, newest first. *)
 type turns =
-  {share : int ref, readings : int ref, searches : search list ref}
+  {charge : int -> unit, share : int ref, readings : int ref,
+   searches : search list ref}
 
 exception ShareSpent
 
@@ -50,7 +53,7 @@ fun advance ({share, ...} : turns)
          else ())
     | _ => ()
 
-fun search (turns as {readings, searches, ...} : turns) engine =
+fun search (turns as {charge, readings, searches, ...} : turns) engine =
   let
     val reading = !readings
     val _ = readings := reading + 1
@@ -59,7 +62,8 @@ fun search (turns as {readings, searches, ...} : turns) engine =
       let
         val left = ref 0
         fun spend work =
-          if !left <= 0 then raise ShareSpent else left := !left - work
+          if !left <= 0 then raise ShareSpent
+          else (charge work; left := !left - work)
         val made =
           {reading = reading, goal = goal, ctxt = ctxt, left = left,
            progress =
@@ -88,10 +92,11 @@ fun search (turns as {readings, searches, ...} : turns) engine =
       end
   end
 
-fun taking_turns body goal ctxt =
+fun taking_turns charge body goal ctxt =
   let
-    val turns as {share, readings, searches} : turns =
-      {share = ref first_share, readings = ref 0, searches = ref []}
+    val turns as {share, readings, searches, ...} : turns =
+      {charge = charge, share = ref first_share, readings = ref 0,
+       searches = ref []}
 
     fun run () = (readings := 0; body turns goal ctxt)
 

@@ -34,10 +34,11 @@ sig
   val clarify_step_in : Context.t -> clasetLib.claset -> step
   val inst_step_in : Context.t -> clasetLib.claset -> step
   val step_in : Context.t -> clasetLib.claset -> step
-  (* [step_in_with derive] runs [derive] before each lazy constructor pair
-     its safe0 lookup derives afresh, so a budget can meter it. *)
-  val step_in_with :
-    (unit -> unit) -> Context.t -> clasetLib.claset -> step
+  (* What a step reports to the budget it runs under: [derive] is called
+     before each lazy constructor pair its safe0 lookup derives afresh, and
+     [made] with each state a safe step makes. *)
+  type charges = {derive : unit -> unit, made : node -> unit}
+  val step_in_with : charges -> Context.t -> clasetLib.claset -> step
   (* [first_step_in_with charge ctxt cs node] is [step_in_with] at the
      first goal of [node] that has a step.  [charge] is charged a candidate
      for each such pair, and safe steps as in [fold_safe_saturation].  A
@@ -54,12 +55,13 @@ sig
      contradiction that bound one: [valued] those that give it another
      value, and [open_steps] those that leave it open. *)
   val fast_step_in :
-    Context.t -> clasetLib.claset -> node * int ->
+    charges -> Context.t -> clasetLib.claset -> node * int ->
     {steps : (step_record * node) seq.seq,
      passed_over :
        unit -> {valued : (step_record * node) seq.seq,
                 open_steps : (step_record * node) seq.seq}}
   val slow_step_in : Context.t -> clasetLib.claset -> step
+  val slow_step_in_with : charges -> Context.t -> clasetLib.claset -> step
 
   (* Fold each transition of a complete safe fixed point in replay order,
      charging each candidate safe step, each accepted transition and, by

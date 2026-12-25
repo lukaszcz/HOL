@@ -2468,7 +2468,7 @@ fun charge_growth NONE _ = (fn _ => ())
 fun charge_if NONE _ = ()
   | charge_if (SOME charge) kind = charge kind
 
-fun safe_steps_at_with charge step collect cs node pos initial =
+fun safe_steps_at_with charge made step collect cs node pos initial =
   let
     val initial_count = clasetGoal.goal_count node
 
@@ -2486,7 +2486,9 @@ fun safe_steps_at_with charge step collect cs node pos initial =
              (charge_if charge searchBudget.Application; SOME result))
 
     fun repeat (record, current) acc =
-      let val collected = collect ((pos, record, current), acc)
+      let
+        val _ = made current
+        val collected = collect ((pos, record, current), acc)
       in
         if clasetGoal.goal_count current < initial_count then
           (collected, current)
@@ -2527,10 +2529,12 @@ fun safe_saturation_with steps cs node initial =
     saturate node initial
   end
 
-fun fold_safe_saturation charge ctxt cs node collect initial =
+fun fold_safe_saturation_with charge made ctxt cs node collect initial =
   safe_saturation_with
-    (safe_steps_at_with charge (safe_step_in ctxt) collect)
+    (safe_steps_at_with charge made (safe_step_in ctxt) collect)
     cs node initial
+
+fun fold_safe_saturation charge = fold_safe_saturation_with charge ignore
 
 (* [charge] ends a budgeted search among safe steps, which may go on for
    ever, and may cut it off there.  The search resumes by forcing the same
@@ -2555,11 +2559,11 @@ fun again recharge = Option.map (fn forcing => forcing ()) recharge
 
 fun safe_steps_at_in charge ctxt cs node pos =
   Option.mapPartial #1
-    (safe_steps_at_with charge (safe_step_in ctxt) keep_last
+    (safe_steps_at_with charge ignore (safe_step_in ctxt) keep_last
       cs node pos NONE)
 
-fun safe_saturate_all_in charge ctxt cs node =
-  fold_safe_saturation charge ctxt cs node
+fun safe_saturate_all_in charge made ctxt cs node =
+  fold_safe_saturation_with charge made ctxt cs node
     keep_last NONE
 
 (* Isabelle names the unsafe steps for what they may do: instantiate
@@ -2824,12 +2828,15 @@ fun saturated_step_in derive ctxt order =
             lazy_append (closing_results cs input)
               (fn () => split_unknown_results derive input)))
 
-fun general_step_in derive ctxt order cs (input as (node, _)) =
-  case safe_saturate_all_in NONE ctxt cs node of
+type charges = {derive : unit -> unit, made : node -> unit}
+
+fun general_step_in ({derive, made} : charges) ctxt order cs
+      (input as (node, _)) =
+  case safe_saturate_all_in NONE made ctxt cs node of
       SOME result => seq.result result
     | NONE => saturated_step_in derive ctxt order cs input
 
-fun step_in_with derive ctxt cs = general_step_in derive ctxt Cut cs
+fun step_in_with charges ctxt cs = general_step_in charges ctxt Cut cs
 
 (* The safe steps are tried at every goal of the node whichever goal the
    step is for, so they are tried once, and not again for each goal that
@@ -2841,7 +2848,7 @@ fun first_step_in_with charge ctxt cs node =
   in
     seq.delay
       (fn () =>
-        case safe_saturate_all_in (again recharge) ctxt cs node of
+        case safe_saturate_all_in (again recharge) ignore ctxt cs node of
             SOME result => seq.result result
           | NONE =>
               first_nonempty
@@ -2851,7 +2858,9 @@ fun first_step_in_with charge ctxt cs node =
                 node)
   end
 
-fun step_in ctxt cs = step_in_with listUtil.no_checkpoint ctxt cs
+val uncharged : charges = {derive = listUtil.no_checkpoint, made = ignore}
+
+fun step_in ctxt cs = step_in_with uncharged ctxt cs
 
 (* The term with an unknown of its own for each part of it that the
    unifier reads only as it stands: an unknown applied to arguments,
@@ -2980,7 +2989,7 @@ fun may_step_in ctxt cs (input as (node, pos)) =
    then [?y = f ?z], without end.  So does a step that gives none.  So the
    step is taken only where every other goal has a step or may still get
    one: otherwise no value the guesses come to solves them all. *)
-fun fast_step_in ctxt cs (input as (node, pos)) =
+fun fast_step_in charges ctxt cs (input as (node, pos)) =
   let
     val nothing = {valued = seq.empty, open_steps = seq.empty}
     val passed_over =
@@ -3006,7 +3015,7 @@ fun fast_step_in ctxt cs (input as (node, pos)) =
       if Portable.pointer_eq (at, node) then passed_over := steps else ()
   in
     {steps =
-       general_step_in listUtil.no_checkpoint ctxt (CutUnlessBound pass_over)
+       general_step_in charges ctxt (CutUnlessBound pass_over)
          cs input,
      passed_over = fn () =>
        let
@@ -3026,8 +3035,10 @@ fun fast_step_in ctxt cs (input as (node, pos)) =
        end}
   end
 
-fun slow_step_in ctxt cs =
-  general_step_in listUtil.no_checkpoint ctxt Appended cs
+fun slow_step_in_with charges ctxt cs =
+  general_step_in charges ctxt Appended cs
+
+fun slow_step_in ctxt cs = slow_step_in_with uncharged ctxt cs
 
 (* The children an inference leaves are solved one at a time, and the
    one taken first is the first whose conclusion does not stand on an

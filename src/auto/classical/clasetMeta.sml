@@ -833,6 +833,10 @@ fun new_term_binding (old : store) (new : store) name =
   if Redblackmap.inDomain (#tm_bindings old, name) then NONE
   else Redblackmap.peek (#metas new, name)
 
+fun binding_count (store : store) =
+  Redblackmap.numItems (#tm_bindings store) +
+  Redblackmap.numItems (#ty_bindings store)
+
 fun new_bindings old new =
   let
     fun add_term (name, _, terms) =

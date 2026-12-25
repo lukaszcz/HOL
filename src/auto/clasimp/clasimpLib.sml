@@ -8520,13 +8520,28 @@ fun search_driver name engine
 (* The readings of a call -- without and with the simplifier's views, then
    with facts or rules in other forms, then with the facts assumed -- are
    each tried when those before have failed, and a search need not end.  So
-   their searches take turns, on the one budget of the call. *)
+   their searches take turns, on the one budget of the call.
+
+   A search can go on for ever and simplify next to nothing: a safe step
+   may restate its goal, or give an unknown a larger value each time.  So
+   the call has a second budget, of the size of the states its searches
+   expand and their safe steps make: a unit is a constant, a variable or
+   the value of an unknown.  A state that is simplified costs several
+   normalizations for each, so with as many units as normalizations this
+   budget ends only the searches that the other one does not. *)
+fun search_budget () =
+  searchBudget.create
+    {candidates = NONE, applications = SOME 1000000, normalization = NONE}
+
 fun searching_in_turns name body =
   failing_when_spent name
     (fn goal => fn ctxt =>
        let val budget = normalization_budget ()
        in
-         searchTurns.taking_turns (fn turns => body turns budget) goal ctxt
+         searchTurns.taking_turns
+           (searchBudget.charge_many (search_budget ())
+              searchBudget.Application)
+           (fn turns => body turns budget) goal ctxt
        end)
 
 fun CS_search name engine cs ss =
