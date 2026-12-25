@@ -285,20 +285,20 @@ structure CVC = struct
                   handle Feedback.HOL_ERR holerr =>
                     raise_with_context proof_name "proof parse"
                       (command_stem data) holerr
-              in (result, SOME proof) end
+              in (result, SOME (dicts, proof)) end
           | _ => (result, NONE)
         end
       val (result, proof) = SolverSpec.with_input_file outfile read_proof
     in
       case proof of
-        SOME proof =>
+        SOME (dicts, proof) =>
         let
           val (As, g) = goal
           val _ = if Library.trace () > 1 then
               Feedback.HOL_MESG "HolSmtLib: checking CVC proof"
             else ()
           val replay_checked = fn () =>
-            quiet_replay (replay translation) (finite_hyps @ As, g, proof)
+            quiet_replay (replay translation dicts) (finite_hyps @ As, g, proof)
           val trace_replay = CPC_ProofReplay.cpc_trace_on ()
           val thm =
             if trace_replay then replay_checked ()

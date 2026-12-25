@@ -295,6 +295,55 @@ struct
   fun ground_total_conv tm =
     if is_ground_total tm then bossLib.EVAL tm else raise Conv.UNCHANGED
 
+  val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
+  val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
+
+  fun is_division_head head =
+    Term.same_const head ediv_tm orelse
+    Term.same_const head emod_tm orelse
+    Term.same_const head smt_rdiv_tm
+
+  (* [ediv], [emod] and [smt_rdiv] applied to ground operands with a nonzero
+     divisor, none of which EVAL reduces. *)
+  fun ground_division_conv tm =
+    let
+      val (head, arguments) = boolSyntax.strip_comb tm
+      val _ = is_division_head head andalso List.length arguments = 2
+        andalso null (Term.free_vars tm)
+        orelse raise Feedback.mk_HOL_ERR "SmtReplayCanon"
+          "ground_division_conv" "not a ground division"
+    in
+      if Term.same_const head smt_rdiv_tm then
+        Conv.THENC (Conv.CHANGED_CONV smt_rdiv_nonzero_conv,
+          Conv.QCONV RealField.REAL_RAT_REDUCE_CONV) tm
+      else
+        let
+          val divisor = boolSyntax.rhs (Thm.concl
+            (Conv.QCONV bossLib.EVAL (List.last arguments)))
+          val _ = not (Term.aconv divisor intSyntax.zero_tm)
+            orelse raise Feedback.mk_HOL_ERR "SmtReplayCanon"
+              "ground_division_conv" "division by zero"
+        in
+          Conv.THENC (Conv.REWR_CONV
+            (if Term.same_const head ediv_tm then integerTheory.EDIV_DEF
+             else integerTheory.EMOD_DEF), bossLib.EVAL) tm
+        end
+    end
+
+  (* Reduce a ground term to a literal. *)
+  fun ground_evaluate_conv tm =
+    let
+      val evaluated = Conv.QCONV bossLib.EVAL tm
+      val result = boolSyntax.rhs (Thm.concl evaluated)
+    in
+      if Lib.can (HolKernel.find_term is_division_head) result then
+        Conv.CONV_RULE (Conv.RHS_CONV (Conv.QCONV (Conv.EVERY_CONV
+          [Conv.QCONV (Conv.DEPTH_CONV ground_division_conv),
+           Conv.QCONV bossLib.EVAL,
+           Conv.QCONV RealField.REAL_RAT_REDUCE_CONV]))) evaluated
+      else evaluated
+    end
+
   (* Compose checked conversions without losing the caller's occurrence
      at the outer application rebuilt by ordinary conversion combinators. *)
   fun compose conversions root = exact_left root
