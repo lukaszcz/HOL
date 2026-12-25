@@ -2097,6 +2097,52 @@ end
 end
 end
 
+(* The condition of a rule that names a variable may hold an instance of
+   the rule's own left-hand side, at an earlier number or at a new
+   variable.  At 0 the first rule's condition is about 0 again and is not
+   asked once more; FUNPOW_CONG's goes on with new variables and ends at
+   the limit on nested conditions. *)
+local
+  val counted_f_def =
+    new_definition ("counted_f_def", ``counted_f (n : num) = 0n``)
+  val counted_g_def =
+    new_definition ("counted_g_def", ``counted_g (n : num) = 0n``)
+  val counted_p_def =
+    new_definition ("counted_p_def", ``counted_p (n : num) = T``)
+  val rule =
+    Tactical.prove
+      (``!n x. x IN B /\ (n <> 0 ==> counted_p (counted_f (n - 1))) ==>
+               (counted_f n = counted_g x)``,
+       Rewrite.REWRITE_TAC [counted_f_def, counted_g_def])
+  val goal =
+    ([``y IN (B : num set)``, ``counted_p (counted_g y)``],
+     ``counted_p (counted_f 5)``)
+in
+val _ =
+  check
+    ("a witnessed rule's condition is not asked again while it is asked",
+     fn () =>
+       (case charged (fn budget => clasimpLib.FORCE_TAC_BUDGETED budget [rule])
+               (SOME 20000) goal of
+            (Leaves [], _) => true
+          | _ => false) andalso
+       List.all (fn tactic => valid_closes (tactic [rule]) goal)
+         [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()),
+          clasimpLib.AUTO_TAC, clasimpLib.FASTFORCE_TAC])
+val _ =
+  check
+    ("the conditions of a witnessed rule end at the limit on nesting",
+     fn () =>
+       List.all
+         (fn tactic =>
+            case charged
+                   (fn budget => tactic budget [arithmeticTheory.FUNPOW_CONG])
+                   (SOME 150000) ([], ``p ==> q : bool``) of
+                (Cutoff _, _) => false
+              | _ => true)
+         [clasimpLib.CLARSIMP_TAC_BUDGETED, clasimpLib.FORCE_TAC_BUDGETED])
+end
+
 (* Naming three variables from ten members, under a further condition
    nothing discharges, is a search over the members, not a proof
    attempt for each of the thousand namings: the call comes back within

@@ -510,15 +510,25 @@ fun within state value f =
    run alone.
      [Refused_at n] is such a refusal by the reading that has [n] others
    around it.
+     A witnessed rule's condition is refused where it is being asked
+   already, or where too many are (see [asking]), with the same proviso:
+   [Asked_at n] is such a refusal by the condition that has [n] others
+   above it.
      So an answer is kept with what it met of these, and holds wherever
    the same ones of the sides it met are on trial, the same terms are
-   being read if one was refused, and chains are cut if one was.
+   being read if one was refused, the same conditions are being asked if
+   one was refused, and chains are cut if one was.
      [met] is a log, numbered and latest first: a question met what the
    log has gained since it was asked. *)
-datatype circumstance = Side of term | Refused_at of int | Chain_cut
+datatype circumstance =
+    Side of term
+  | Refused_at of int
+  | Asked_at of int
+  | Chain_cut
 local
   val trials : term list ThreadLocal.t = ThreadLocal.new ()
   val rewriting : term list ThreadLocal.t = ThreadLocal.new ()
+  val asked : term list ThreadLocal.t = ThreadLocal.new ()
   val met : (int * circumstance) list ThreadLocal.t = ThreadLocal.new ()
   fun number_met () =
     case current met of
@@ -533,6 +543,10 @@ local
     List.mapPartial
       (fn Refused_at position => SOME position | _ => NONE)
       circumstances
+  fun questions_among circumstances =
+    List.mapPartial
+      (fn Asked_at position => SOME position | _ => NONE)
+      circumstances
   fun meets_cut circumstances =
     List.exists (fn Chain_cut => true | _ => false) circumstances
   (* A term the procedure is simplifying: the number of theorems in its
@@ -544,15 +558,18 @@ local
   val readings : reading list ThreadLocal.t = ThreadLocal.new ()
   val refusals : refusal list ThreadLocal.t = ThreadLocal.new ()
   (* What has been met since [number] that was there before it, of the
-     readings, which are those there now, the outermost. *)
+     readings and the conditions, which are those there now, the
+     outermost. *)
   fun met_since number =
     let
       val since =
         map #2 (List.take (current met, number_met () - number))
-      val around = length (current readings)
-      val outermost = List.foldl Int.min around (refusals_among since)
+      fun outermost kind around positions =
+        let val first = List.foldl Int.min (length around) positions
+        in if first < length around then [kind first] else [] end
     in
-      (if outermost < around then [Refused_at outermost] else []) @
+      outermost Refused_at (current readings) (refusals_among since) @
+      outermost Asked_at (current asked) (questions_among since) @
       (if meets_cut since then [Chain_cut] else []) @
       map Side (Lib.op_mk_set Term.aconv (sides_among since))
     end
@@ -599,12 +616,18 @@ local
        around =
          if null (refusals_among circumstances) then []
          else current readings,
+       asking =
+         if null (questions_among circumstances) then []
+         else current asked,
        cut = meets_cut circumstances andalso current_growth () = Cut}
     end
-  type state = {tried : term list, around : reading list, cut : bool}
+  type state =
+    {tried : term list, around : reading list, asking : term list,
+     cut : bool}
   fun same_state (state : state) (state' : state) =
     Lib.list_eq Term.aconv (#tried state) (#tried state') andalso
     Lib.list_eq same_reading (#around state) (#around state') andalso
+    Lib.list_eq Term.aconv (#asking state) (#asking state') andalso
     #cut state = #cut state'
 in
   type 'a kept = {answer : 'a, circumstances : circumstance list,
@@ -629,6 +652,27 @@ in
 
   fun rewriting_at term f = within rewriting (term :: current rewriting) f
 
+  (* [f ()], which simplifies a witnessed rule's [condition] below the
+     conditions in [stack].  The simplifier refuses a rule's condition
+     that it is asked already, or that has [limit] others above it, but it
+     only knows those in [stack]. *)
+  fun asking {limit, stack} condition f =
+    let
+      val above = current asked
+      fun refuse () = raise ERR "asking" "the condition is not asked again"
+      fun ask [] =
+            if boolSyntax.tmem condition stack then refuse ()
+            else if length stack + length above >= limit then
+              (meet (Asked_at 0); refuse ())
+            else within asked (condition :: above) f
+        | ask (other :: others) =
+            if Term.aconv condition other then
+              (meet (Asked_at (length others)); refuse ())
+            else ask others
+    in
+      ask above
+    end
+
   fun is_on_trial side =
     (meet (Side side); boolSyntax.tmem side (current trials))
 
@@ -636,9 +680,10 @@ in
 
   fun with_own_log f = within met [] f
 
-  (* A goal that is simplified while a rewrite is on trial has no part in
-     the trial. *)
-  fun with_own_trials f = with_own_log (fn () => within trials [] f)
+  (* A goal that is simplified while a rewrite is on trial, or a
+     condition is asked, has no part in that. *)
+  fun with_own_trials f =
+    with_own_log (fn () => within trials [] (fn () => within asked [] f))
 
   (* The first of the [kept] answers that holds here and is [usable], as
      [reuse] gives it, or else the one [find] gives, which is given to
@@ -3874,7 +3919,8 @@ fun discharge_from context condition =
    result survives: with several witnesses it cannot tell which the
    goal wants, and the eq_True variant, which matches the whole
    equation, chooses there. *)
-fun witnessed_rewrite (rule : witnessed_rule) simplify stack context term =
+fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
+      context term =
   let
     val (instantiation, types) = Term.match_term (#left rule) term
     val instantiate = Term.subst instantiation o Term.inst types
@@ -3902,7 +3948,8 @@ fun witnessed_rewrite (rule : witnessed_rule) simplify stack context term =
       else
         let
           val reduction =
-            simplify stack conjunct
+            asking {limit = limit, stack = stack} conjunct
+              (fn () => simplify stack conjunct)
             handle HOL_ERR _ => raise Impossible
                  | Conv.UNCHANGED => raise Impossible
           val reduced = boolSyntax.rhs (Thm.concl reduction)
@@ -4067,13 +4114,13 @@ fun witnessed_reducer (rules : witnessed_rule list) =
         Ho_Net.empty rules
     val remembered = remembered_rewrites ()
   in
-    Traverse.REDUCER
+    Traverse.CONTEXT_REDUCER
       {name = SOME "witnessed rewrites",
        initial = witnessed_context [],
        addcontext = fn (witnessed_context theorems, added) =>
                          witnessed_context (theorems @ added)
                      | (context, _) => context,
-       apply = fn {conv, context, stack, ...} => fn term =>
+       apply = fn {conv, context, stack, cond_depth, ...} => fn term =>
          case Ho_Net.lookup term net of
              [] => raise no_witnessed_rule
            | candidates =>
@@ -4095,7 +4142,10 @@ fun witnessed_reducer (rules : witnessed_rule list) =
                      else
                        let
                          val theorem =
-                           witnessed_rewrite rule conv stack theorems term
+                           witnessed_rewrite rule
+                             {simplify = conv, stack = stack,
+                              limit = cond_depth}
+                             theorems term
                        in
                          SOME (if #fact rule then Drule.EQT_INTRO theorem
                                else settled (conv stack) theorem)
