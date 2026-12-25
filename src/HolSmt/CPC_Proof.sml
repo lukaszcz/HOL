@@ -1605,25 +1605,25 @@ struct
 
   val cvc134_rare_unsupported_source_reasons = [
     ("str-indexof-re-none",
-     "str.indexof_re has no HOL operator or parser dictionary entry"),
+     "no replay rule covers str.indexof_re"),
     ("str-indexof-re-emp-re",
-     "str.indexof_re has no HOL operator or parser dictionary entry"),
+     "no replay rule covers str.indexof_re"),
     ("str-to-lower-concat",
-     "str.to_lower has no HOL operator or parser dictionary entry"),
+     "no replay rule covers str.to_lower"),
     ("str-to-upper-concat",
-     "str.to_upper has no HOL operator or parser dictionary entry"),
+     "no replay rule covers str.to_upper"),
     ("str-to-lower-upper",
-     "str.to_lower/str.to_upper have no HOL operator or dictionary entry"),
+     "no replay rule covers str.to_lower/str.to_upper"),
     ("str-to-upper-lower",
-     "str.to_upper/str.to_lower have no HOL operator or dictionary entry"),
+     "no replay rule covers str.to_upper/str.to_lower"),
     ("str-to-lower-len",
-     "str.to_lower has no HOL operator or parser dictionary entry"),
+     "no replay rule covers str.to_lower"),
     ("str-to-upper-len",
-     "str.to_upper has no HOL operator or parser dictionary entry"),
+     "no replay rule covers str.to_upper"),
     ("str-to-lower-from-int",
-     "str.to_lower has no HOL operator or parser dictionary entry"),
+     "no replay rule covers str.to_lower"),
     ("str-to-upper-from-int",
-     "str.to_upper has no HOL operator or parser dictionary entry")
+     "no replay rule covers str.to_upper")
   ]
 
   fun classify_source_entry (entry : rare_inventory_entry) =
