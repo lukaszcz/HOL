@@ -34,8 +34,8 @@ Definition smtfp_word_encode_qrd_def:
         (quotient, 0w, 1w)
 End
 
-Definition smtfp_word_round_up_def:
-  smtfp_word_round_up mode (sign : word1) (quotient : 'd word)
+Definition smtfp_word_quotient_round_up_def:
+  smtfp_word_quotient_round_up mode (sign : word1) (quotient : 'd word)
       (residue : 'd word) (divisor : 'd word) <=>
     residue <> 0w /\
     let twice = residue << 1 in
@@ -48,9 +48,9 @@ Definition smtfp_word_round_up_def:
     | RTZ => F
 End
 
-Definition smtfp_word_round_def:
-  smtfp_word_round mode sign quotient residue divisor =
-    if smtfp_word_round_up mode sign quotient residue divisor then
+Definition smtfp_word_quotient_round_def:
+  smtfp_word_quotient_round mode sign quotient residue divisor =
+    if smtfp_word_quotient_round_up mode sign quotient residue divisor then
       quotient + 1w
     else quotient
 End
@@ -97,7 +97,7 @@ Definition smtfp_word_encode_fields_def:
       let (quotient,residue,divisor) =
         smtfp_word_encode_qrd scale exponent data in
       let rounded =
-        smtfp_word_round mode sign quotient residue divisor in
+        smtfp_word_quotient_round mode sign quotient residue divisor in
         smtfp_word_pack_fields mode sign format exponent rounded
 End
 
@@ -470,9 +470,9 @@ Proof
   metis_tac []
 QED
 
-Theorem smtfp_word_round_up_exact[local]:
+Theorem smtfp_word_quotient_round_up_exact[local]:
   2 * w2n (residue : 'd word) < dimword (:'d) ==>
-  smtfp_word_round_up mode sign quotient residue divisor =
+  smtfp_word_quotient_round_up mode sign quotient residue divisor =
   smtfp_circuit_round_up mode sign (w2n quotient)
     (w2n residue) (w2n divisor)
 Proof
@@ -494,26 +494,26 @@ Proof
    (w2n divisor <= 2 * w2n residue)` by simp [WORD_LS] >>
   `(divisor = residue << 1) =
    (w2n divisor = 2 * w2n residue)` by metis_tac [w2n_11] >>
-  simp_tac pure_ss [smtfp_word_round_up_def,
+  simp_tac pure_ss [smtfp_word_quotient_round_up_def,
     smtfp_circuit_round_up_def, LET_THM] >>
   asm_rewrite_tac [] >>
   Cases_on `mode` >> REFL_TAC
 QED
 
-Theorem smtfp_word_round_exact:
+Theorem smtfp_word_quotient_round_exact:
   2 * w2n (residue : 'd word) < dimword (:'d) /\
   smtfp_circuit_round mode sign (w2n quotient)
       (w2n residue) (w2n divisor) < dimword (:'d) ==>
-  w2n (smtfp_word_round mode sign quotient residue divisor) =
+  w2n (smtfp_word_quotient_round mode sign quotient residue divisor) =
   smtfp_circuit_round mode sign (w2n quotient)
     (w2n residue) (w2n divisor)
 Proof
   strip_tac >>
-  `smtfp_word_round_up mode sign quotient residue divisor =
+  `smtfp_word_quotient_round_up mode sign quotient residue divisor =
    smtfp_circuit_round_up mode sign (w2n quotient)
      (w2n residue) (w2n divisor)` by
-    (MATCH_MP_TAC smtfp_word_round_up_exact >> simp []) >>
-  simp_tac pure_ss [smtfp_word_round_def, smtfp_circuit_round_def] >>
+    (MATCH_MP_TAC smtfp_word_quotient_round_up_exact >> simp []) >>
+  simp_tac pure_ss [smtfp_word_quotient_round_def, smtfp_circuit_round_def] >>
   asm_rewrite_tac [] >>
   Cases_on `smtfp_circuit_round_up mode sign (w2n quotient)
     (w2n residue) (w2n divisor)` >> simp [] >>
@@ -644,7 +644,7 @@ Theorem smtfp_word_encode_round_exact:
       (smtfp_word_encode_exponent
         (format : ('t,'e) smtfp) scale_word data) data of
     (quotient,residue,divisor) =>
-      w2n (smtfp_word_round mode sign quotient residue divisor) =
+      w2n (smtfp_word_quotient_round mode sign quotient residue divisor) =
       smtfp_circuit_rounded mode sign (dimword (:'e) - 2)
         (dimindex (:'t)) (w2n scale_word) (w2n data)
 Proof
@@ -681,7 +681,7 @@ Proof
   MATCH_MP_TAC EQ_TRANS >>
   qexists_tac
     `smtfp_circuit_round mode sign (w2n qrd0) (w2n qrd1) (w2n qrd2)` >>
-  conj_tac >- (MATCH_MP_TAC smtfp_word_round_exact >> simp []) >>
+  conj_tac >- (MATCH_MP_TAC smtfp_word_quotient_round_exact >> simp []) >>
   simp [smtfp_circuit_rounded_def]
 QED
 
@@ -780,7 +780,7 @@ Proof
   `case smtfp_word_encode_qrd scale_word
       (smtfp_word_encode_exponent format scale_word data) data of
      (quotient,residue,divisor) =>
-       w2n (smtfp_word_round mode sign quotient residue divisor) =
+       w2n (smtfp_word_quotient_round mode sign quotient residue divisor) =
        smtfp_circuit_rounded mode sign (dimword (:'e) - 2)
          (dimindex (:'t)) (w2n scale_word) (w2n data)` by
     (irule smtfp_word_encode_round_exact >> simp []) >>
@@ -794,13 +794,13 @@ Proof
      Omega.OMEGA_TAC) >>
   `case smtfp_word_pack_fields mode sign format
        (smtfp_word_encode_exponent format scale_word data)
-       (smtfp_word_round mode sign qrd0 qrd1 qrd2) of
+       (smtfp_word_quotient_round mode sign qrd0 qrd1 qrd2) of
      (encoded,fraction) =>
        smtfp_bits sign encoded fraction =
        smtfp_circuit_pack mode format sign (dimword (:'e) - 2)
          (dimindex (:'t))
          (w2n (smtfp_word_encode_exponent format scale_word data))
-         (w2n (smtfp_word_round mode sign qrd0 qrd1 qrd2))` by
+         (w2n (smtfp_word_quotient_round mode sign qrd0 qrd1 qrd2))` by
     (irule smtfp_word_pack_fields_exact >> simp []) >>
   qpat_x_assum `case smtfp_word_pack_fields _ _ _ _ _ of _ => _` mp_tac >>
   asm_rewrite_tac []
@@ -878,7 +878,7 @@ Definition smtfp_word_round_qrd_up_def:
 End
 
 Theorem smtfp_word_round_up_qrd:
-  smtfp_word_round_up mode (sign:word1)
+  smtfp_word_quotient_round_up mode (sign:word1)
     (smtfp_word_lsr_bv (v:word9) (s:word4))
     (v - smtfp_word_lsl_bv (smtfp_word_lsr_bv v s) s)
     (smtfp_word_lsl_bv (1w:word9) s) =
@@ -889,7 +889,7 @@ Proof
     (boolSyntax.list_mk_disj (List.tabulate (16,fn i=>
       boolSyntax.mk_eq (``s:word4``,wordsSyntax.mk_wordii (i,4)))))) >>
   ASM_SIMP_TAC (srw_ss())
-    [smtfp_word_round_up_def,smtfp_word_round_qrd_up_def,
+    [smtfp_word_quotient_round_up_def,smtfp_word_round_qrd_up_def,
      smtfp_word_lsl_bv_exact,smtfp_word_lsr_bv_exact,LET_THM] >>
   blastLib.BBLAST_TAC
 QED
@@ -914,8 +914,8 @@ Proof
   >- simp [smtfp_word_encode_fields_def] >>
   Cases_on `scale <=+ smtfp_word_encode_exponent format scale data`
   >- simp [smtfp_word_encode_fields_def,smtfp_word_encode_qrd_def,
-           smtfp_word_round_def,
+           smtfp_word_quotient_round_def,
            simpLib.SIMP_RULE (srw_ss()) [] smtfp_word_round_up_qrd] >>
   simp [smtfp_word_encode_fields_def,smtfp_word_encode_qrd_def,
-        smtfp_word_round_def,smtfp_word_round_up_def]
+        smtfp_word_quotient_round_def,smtfp_word_quotient_round_up_def]
 QED
