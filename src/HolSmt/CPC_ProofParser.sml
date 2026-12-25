@@ -4539,6 +4539,9 @@ in
       fun run _ () = (cpc_shell_parents () := []; action input)
     in Portable.finally restore (with_cpc_intern_state run) () end
 
+  (* The dictionary that the terms of a proof are parsed with. *)
+  fun proof_term_dictionary dicts = Lib.snd (with_cpc_literals dicts)
+
   fun parse_stream_with_version dicts version instream =
     (clear_parse_tables ();
      Portable.finally clear_parse_tables (parse_stream_impl dicts version)

@@ -7597,11 +7597,32 @@ local
       prove_word_graph_tautology_uncached feature target
 
   (* The dictionary of the theory operators, as the parsers hold it. *)
-  val (_, theory_base_tmdict) = SmtLib_Logics.parsedicts_of_logic "ALL"
+  val (theory_tydict, theory_base_tmdict) =
+    SmtLib_Logics.parsedicts_of_logic "ALL"
   val theory_tmdict = Library.union_dict theory_base_tmdict
     SmtLib_Theories.CVC5_Seq.tmdict
 
-  (* The parser's translation of a theory operator applied to variables of
+  (* The dictionary that parses the terms of the proof that is replayed,
+     built when a congruence first needs it.  Without a translation it
+     holds the theory operators only. *)
+  fun proof_dictionary dicts =
+    let
+      val built = ref NONE
+    in
+      fn () =>
+        case !built of
+          SOME dictionary => dictionary
+        | NONE =>
+            let
+              val dictionary =
+                CPC_ProofParser.proof_term_dictionary (dicts ())
+            in built := SOME dictionary; dictionary end
+    end
+  val theory_dictionary =
+    proof_dictionary (fn () => (theory_tydict, theory_tmdict))
+  val term_dictionary = ref theory_dictionary
+
+  (* The parser's translation of an operator applied to variables of
      the given types: it holds each variable where the translation puts
      that operand.  One template serves every congruence with the same
      operator and types. *)
@@ -7618,7 +7639,7 @@ local
         let
           val variables = List.map Term.genvar types
           val template = (variables,
-            SmtLib_Parser.apply_term theory_tmdict name [] variables)
+            SmtLib_Parser.apply_term (!term_dictionary ()) name [] variables)
         in
           operator_templates := Redblackmap.insert
             (!operator_templates, (name, types), template);
@@ -7695,8 +7716,8 @@ local
   (* cvc5's [cong] and [nary_cong]: premise i rewrites operand i of the
      source.  Where the translation of the source puts that operand follows
      from the source's metadata: its operand count for a conjunction or
-     disjunction, the parser's translation of a theory operator, and for
-     other applications the arguments of the HOL term. *)
+     disjunction, the parser's translation of the operator, and otherwise
+     the arguments of the HOL term. *)
   fun replay_positional_cong (source : located_term)
       (premise_steps : replayed_step list) =
     let
@@ -7724,68 +7745,58 @@ local
       fun along (variables, template) prems =
         case rewrite_along variables prems template term of
           SOME theorem => theorem
-        | NONE =>
-            if List.all is_reflexive_equality prems then Thm.REFL term
-            else raise ERR "cong" "the source does not hold the operands"
+        | NONE => raise ERR "cong" "the source does not hold the operands"
       fun operand_types prems =
         List.map (Term.type_of o boolSyntax.lhs o Thm.concl) prems
+      fun unchanged prems = List.all is_reflexive_equality prems
       fun built build prems =
-        let val variables = List.map Term.genvar (operand_types prems)
-        in along (variables, build variables) prems end
-      (* A declared function applied to the operands.  The translation of a
-         bag-valued function wraps the application in a count, under a
-         binder for the element. *)
-      fun applied named prems =
+        if unchanged prems then Thm.REFL term
+        else
+          let val variables = List.map Term.genvar (operand_types prems)
+          in along (variables, build variables) prems end
+      (* The operands are the last arguments of the HOL application. *)
+      fun last_arguments prems =
         built (fn variables =>
-          let
-            fun place current =
-              if Term.is_abs current then
-                let val (variable, body) = Term.dest_abs current
-                in Term.mk_abs (variable, place body) end
-              else if intSyntax.is_injected current then
-                Term.mk_comb (Term.rator current, place (Term.rand current))
-              else
-                let
-                  val (head, operands) = boolSyntax.strip_comb current
-                  val items = if named then head :: operands else operands
-                  val items = variables @
-                    List.drop (items, List.length variables)
-                in
-                  if named then
-                    Term.list_mk_comb (List.hd items, List.tl items)
-                  else Term.list_mk_comb (head, items)
-                end
-          in place term end) prems
-      (* The indices of an indexed operator come before its operands.  The
-         translation of a single operand may hold it anywhere. *)
+          let val (head, operands) = boolSyntax.strip_comb term in
+            Term.list_mk_comb (head, List.take
+              (operands, List.length operands - List.length variables) @
+              variables)
+          end) prems
+      (* HO-Core application.  A function that no premise rewrites may be
+         the lambda of a declared function, which the term holds applied. *)
+      fun applied_function prems =
+        case prems of
+          first :: rest =>
+            if is_reflexive_equality first then
+              let
+                val function = boolSyntax.lhs (Thm.concl first)
+                val variables = List.map Term.genvar (operand_types rest)
+                val application = Term.list_mk_comb (function, variables)
+              in
+                along (variables, boolSyntax.rhs
+                  (Thm.concl (reduced_application application))) rest
+              end
+            else
+              built (fn variables => Term.list_mk_comb
+                (List.hd variables, List.tl variables)) prems
+        | [] => raise ERR "cong" "expected premises"
+      (* The indices of an indexed operator are operands of the record that
+         no premise rewrites.  The translation of a single operand may hold
+         it anywhere. *)
       fun indexed () =
         case prems of
           [premise] =>
             built (fn variables => Term.subst
               [{redex = boolSyntax.lhs (Thm.concl premise),
                 residue = List.hd variables}] term) prems
-        | _ =>
-            built (fn variables =>
-              let val (head, operands) = boolSyntax.strip_comb term in
-                Term.list_mk_comb (head, List.take
-                  (operands, List.length operands - arity) @ variables)
-              end) prems
-      fun application name =
-        if name = "<computed-head>" then
-          (* The head is the first operand of the record and rewrites by
-             no premise. *)
-          indexed ()
-        else if name = "@" orelse name = "_" then
-          (case prems of
-             first :: rest =>
-               (* An unchanged function may be a translated lambda, which
-                  the term holds applied. *)
-               if is_reflexive_equality first then applied false rest
-               else applied true prems
-           | [] => raise ERR "cong" "expected premises")
-        else if Option.isSome (Redblackmap.peek (theory_tmdict, name)) then
-          along (operator_template name (operand_types prems)) prems
-        else applied false prems
+        | _ => last_arguments prems
+      fun application name indices =
+        if unchanged prems then Thm.REFL term
+        else if indices then indexed ()
+        else if name = "@" orelse name = "_" then applied_function prems
+        else if Option.isSome (Redblackmap.peek (!term_dictionary (), name))
+        then along (operator_template name (operand_types prems)) prems
+        else last_arguments prems
       (* A quantifier or abstraction has one premise, for the body below
          its whole binder block. *)
       fun under_binders () =
@@ -7831,13 +7842,15 @@ local
           connective boolSyntax.list_mk_disj
             (ApplicationProvenance ("or", rights))
       | ApplicationProvenance (name, children) =>
-          finish (application name)
+          finish
+            (application name (name = "<computed-head>" orelse
+               List.length children <> arity))
             (if List.length children = arity then
                ApplicationProvenance (name, rights)
              else UnavailableProvenance
                "congruence source syntax differs in arity")
       | EqualityProvenance _ =>
-          finish (applied false prems)
+          finish (last_arguments prems)
             (case rights of
                [left, right] => EqualityProvenance (left, right)
              | _ => UnavailableProvenance
@@ -7848,7 +7861,7 @@ local
           if Term.is_abs term orelse boolSyntax.is_forall term orelse
              boolSyntax.is_exists term then under_binders ()
           else
-            finish (applied false prems) (UnavailableProvenance
+            finish (last_arguments prems) (UnavailableProvenance
               "congruence source lacks application syntax")
     end
 
@@ -23245,19 +23258,28 @@ in
   fun clear_proof_memos () =
     (term_shapes := new_term_shapes ();
      operator_templates := Redblackmap.mkDict
-       (Lib.pair_compare (String.compare, Lib.list_compare Type.compare)))
+       (Lib.pair_compare (String.compare, Lib.list_compare Type.compare));
+     term_dictionary := theory_dictionary)
 
-  fun check_proof definitions bag_arrays (args as (_, _, proof)) =
-    Portable.finally clear_proof_memos
-      (CPC_ProofParser.with_cpc_fp_private_proof proof
-        (profile "CPC(check_proof:total)"
-          (check_proof_impl definitions bag_arrays))) args
+  fun check_proof dictionary definitions bag_arrays
+      (args as (_, _, proof)) =
+    (term_dictionary := dictionary;
+     Portable.finally clear_proof_memos
+       (CPC_ProofParser.with_cpc_fp_private_proof proof
+         (profile "CPC(check_proof:total)"
+           (check_proof_impl definitions bag_arrays))) args)
 
-  fun check_proof_with_definitions definitions = check_proof definitions false
+  fun check_proof_with_definitions definitions =
+    check_proof theory_dictionary definitions false
 
   fun check_proof_for_translation (translation : SmtLib.translation) =
-    check_proof (SmtLib.translation_definitions translation)
-      (Option.isSome (#bag_array_sorts translation))
+    let
+      val dictionary = proof_dictionary (fn () =>
+        SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
+    in
+      check_proof dictionary (SmtLib.translation_definitions translation)
+        (Option.isSome (#bag_array_sorts translation))
+    end
 
 end
 
