@@ -78,9 +78,17 @@ struct
          fcpLib.index_type (Arbnum.fromInt width))
       val joined = concatenate (List.map
         (fn variable => boolSyntax.mk_cond (variable, one, zero)) variables)
-    in
-      (variables, blastLib.BBLAST_PROVE (boolSyntax.mk_eq (listed, joined)))
-    end
+      val goal = boolSyntax.mk_eq (listed, joined)
+      val law =
+        case variables of
+          (* a single bit is a conditional, which BBLAST_PROVE does not
+             prove *)
+          [variable] =>
+            Tactical.prove (goal,
+              Tactical.THEN (Tactic.BOOL_CASES_TAC variable,
+                computeLib.EVAL_TAC))
+        | _ => blastLib.BBLAST_PROVE goal
+    in (variables, law) end
 
   (* The indices of the bits of a word of [width], most significant first. *)
   fun positions width =
