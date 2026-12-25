@@ -1830,11 +1830,14 @@ fun close_one_child direct =
               (close_direct as
                Direct {result = ([], close_validation), ...}) =>
               let
+                (* [close_plain] proves the goal as the engine spells it. *)
+                fun closing_thm () =
+                  clasetNorm.align_goal (List.nth (goals, index))
+                    (close_validation [])
                 fun combined [remaining_thm] =
                       validation
-                        (if index = 0 then
-                           [close_validation [], remaining_thm]
-                         else [remaining_thm, close_validation []])
+                        (if index = 0 then [closing_thm (), remaining_thm]
+                         else [remaining_thm, closing_thm ()])
                   | combined _ =
                       raise mk_HOL_ERR "clasetStep" "close_one_child"
                         "close validation arity"

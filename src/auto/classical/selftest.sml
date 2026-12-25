@@ -8720,3 +8720,23 @@ val _ =
          List.null (clasetGoal.undetermined_metas next) andalso
          aconv_list (clasetGoal.undetermined_metas node) [unknown]
        end)
+
+(* CLARIFY closes one of an implication's two premises itself, reading it
+   in the engine's spelling, where an assumption [!v. q v] is [$! q]. *)
+val _ =
+  let
+    val universal = ``!v:num. spelt_q (a:num) v``
+    val contracted = mk_comb (rator universal, rator (body (rand universal)))
+    val result = ``spelt_r : bool``
+    fun proves tactic (fact, antecedent) =
+      closes_in_time tactic
+        ([boolSyntax.mk_imp (antecedent, result), fact], result)
+    fun spellings tactic =
+      List.all (proves tactic)
+        [(universal, universal), (universal, contracted),
+         (contracted, universal), (contracted, contracted)]
+  in
+    test
+      ("CLARIFY_TAC closes a premise in whichever way it spells a universal",
+       fn () => spellings (classicalLib.CLARIFY_TAC []))
+  end
