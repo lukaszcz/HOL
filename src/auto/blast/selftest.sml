@@ -5938,6 +5938,40 @@ val _ =
         ([], “!w:'a. whole_t w”))]
   end
 
+(* A premise that applies a constant to its bound variable is contracted
+   where the replay applies the rule: its binder is still one the search
+   has opened, and stays apart from the goal's variable of that name. *)
+val _ =
+  let
+    val whole_every_def =
+      Definition.new_definition
+        ("whole_every_def",
+         “whole_every (x:'c) <=>
+            (whole_o ==> !v:'c w:'c. whole_rel v w)”)
+    fun rule premise =
+      clasetLib.SIntro
+        (Tactical.prove
+           (boolSyntax.mk_forall
+              (“x:'c”, boolSyntax.mk_imp (premise, “whole_every (x:'c)”)),
+            Rewrite.REWRITE_TAC [whole_every_def, whole_rel_def] THEN
+            Tactical.REPEAT Tactic.STRIP_TAC THEN Tactic.RES_TAC THEN
+            Tactical.FIRST_ASSUM Tactic.MATCH_ACCEPT_TAC))
+  in
+    List.app
+      (fn (name, premise) =>
+         test
+           ("BLAST_TAC replays a safe rule whose premise binds " ^ name,
+            fn () =>
+              blast_solves (tableauLib.BLAST_TAC [rule premise])
+                ([boolSyntax.mk_forall (“x:'c”, premise)],
+                 “!w:'c. whole_every w”)))
+      [("a constant's argument", “!w:'c. whole_p w”),
+       ("a constant's last argument", “!w:'c. whole_rel (x:'c) w”),
+       ("a constant's two arguments", “!v:'c w:'c. whole_rel v w”),
+       ("a variable below another's premise",
+        “!v:'c. whole_o ==> !w:'c. whole_rel v w”)]
+  end
+
 (* A universal or an implication closes with an equal one, however much
    search its parts would need. *)
 val _ =

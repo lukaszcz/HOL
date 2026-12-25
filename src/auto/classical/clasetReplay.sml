@@ -200,16 +200,43 @@ fun exact_prefix_descriptor premise =
     {foralls = length bounds, implications = length assumptions}
   end
 
+fun eta_forall_predicate tm =
+  case strip_comb tm of
+      (head, [predicate]) =>
+        (case total Type.dom_rng (type_of predicate) of
+             SOME (domain, range) =>
+               let
+                 val bound = genvar domain
+                 val forall_head = #1 (strip_comb (mk_forall (bound, T)))
+               in
+                 if range = bool andalso same_const head forall_head then
+                   SOME (bound, predicate)
+                 else NONE
+               end
+           | NONE => NONE)
+    | _ => NONE
+
+(* A rule is applied in its normal form, where a universal whose body
+   applies a constant to the bound variable is contracted: [!w. Bb w] is
+   [$! Bb].  Its binder is taken off either spelling. *)
 fun split_foralls function_name count premise =
   let
     fun split 0 rev_bounds body = (List.rev rev_bounds, body)
       | split remaining rev_bounds body =
-          (case total dest_forall body of
-               SOME (bound, rest) =>
-                 split (remaining - 1) (bound :: rev_bounds) rest
-             | NONE =>
-                 raise mk_HOL_ERR "clasetReplay" function_name
-                   "the instantiated premise has too few foralls")
+          let
+            fun next (bound, rest) =
+              split (remaining - 1) (bound :: rev_bounds) rest
+          in
+            case total dest_forall body of
+                SOME binding => next binding
+              | NONE =>
+                  (case eta_forall_predicate body of
+                       SOME (bound, predicate) =>
+                         next (bound, mk_comb (predicate, bound))
+                     | NONE =>
+                         raise mk_HOL_ERR "clasetReplay" function_name
+                           "the instantiated premise has too few foralls")
+          end
   in
     if count < 0 then
       raise mk_HOL_ERR "clasetReplay" function_name
@@ -273,7 +300,7 @@ fun rebuild_exact_prefix
         child_thm assumptions
     val generalized = GENL fresh discharged
   in
-    clasetNorm.restate_as premise generalized
+    clasetNorm.align_conclusion premise generalized
   end
 
 fun rule_child function_name parent_asl premise names descriptor =
@@ -816,22 +843,6 @@ fun BLAST_HYP_SUBST_TAC_AT {position, changed, side} goal ctxt =
 
 fun COMPUTE_BLAST_HYP_SUBST_TAC_AT_IN ctxt position goal =
   blast_hyp_subst_tac_at position NONE goal ctxt
-
-fun eta_forall_predicate tm =
-  case strip_comb tm of
-      (head, [predicate]) =>
-        (case total Type.dom_rng (type_of predicate) of
-             SOME (domain, range) =>
-               let
-                 val bound = genvar domain
-                 val forall_head = #1 (strip_comb (mk_forall (bound, T)))
-               in
-                 if range = bool andalso same_const head forall_head then
-                   SOME (bound, predicate)
-                 else NONE
-               end
-           | NONE => NONE)
-    | _ => NONE
 
 fun GEN_NAMED_TAC name (asl, w) ctxt =
   case total dest_forall w of
