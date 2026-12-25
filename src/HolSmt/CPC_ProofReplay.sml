@@ -18739,21 +18739,38 @@ local
                  listSyntax.is_nil chars
              | NONE => false)
         | _ => false
-      val smtstr_ty =
-        Type.mk_thy_type {Thy = "smtstring", Tyop = "smtstr", Args = []}
+      (* [str.substr], or [seq.extract] on another sequence. *)
       fun substring_reduction_theorem substring =
-        case boolSyntax.strip_comb substring of
-          (head, [string, start, count]) =>
-            if same_const "smtstring" "smtstr_substr" head then
-              observed_inst
-                [{redex = Term.mk_var ("s", smtstr_ty), residue = string},
-                 {redex = Term.mk_var ("i", intSyntax.int_ty), residue = start},
-                 {redex = Term.mk_var ("n", intSyntax.int_ty), residue = count}]
-                smtstringTheory.smtstr_substr_reduction
-            else raise ERR "string_reduction"
-              "expected a substring argument"
-        | _ => raise ERR "string_reduction"
+        let
+          fun unsupported () = raise ERR "string_reduction"
             "expected a substring argument"
+          val (head, operands) = boolSyntax.strip_comb substring
+        in
+          case operands of
+            [sequence, start, count] =>
+              let
+                val sequence_ty = Term.type_of sequence
+                val theorem =
+                  if same_const "smtstring" "smtstr_substr" head then
+                    smtstringTheory.smtstr_substr_reduction
+                  else if same_const "HolSmt" "smt_seq_extract" head then
+                    Thm.INST_TYPE
+                      [{redex = Type.alpha,
+                        residue = listSyntax.dest_list_type sequence_ty}]
+                      HolSmtTheory.smt_seq_extract_reduction
+                  else unsupported ()
+              in
+                observed_inst
+                  [{redex = Term.mk_var ("s", sequence_ty),
+                    residue = sequence},
+                   {redex = Term.mk_var ("i", intSyntax.int_ty),
+                    residue = start},
+                   {redex = Term.mk_var ("n", intSyntax.int_ty),
+                    residue = count}]
+                  theorem
+              end
+          | _ => unsupported ()
+        end
       fun instantiate_exact theorem target =
         let val generic = Drule.SPEC_ALL theorem in
           Drule.INST_TY_TERM
@@ -18852,7 +18869,13 @@ local
       fun string_length_pos_theorem string =
         let
           val generic = Drule.SPEC_ALL
-            smtstringTheory.smtstr_length_positive_split
+            (if is_smtstr_type (Term.type_of string) then
+               smtstringTheory.smtstr_length_positive_split
+             else
+               Thm.INST_TYPE
+                 [{redex = Type.alpha, residue =
+                     listSyntax.dest_list_type (Term.type_of string)}]
+                 HolSmtTheory.smt_seq_length_positive_split)
           val variable = Lib.singleton_of_list (Term.free_vars
             (Thm.concl generic))
         in
