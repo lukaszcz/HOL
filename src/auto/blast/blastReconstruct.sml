@@ -307,7 +307,10 @@ fun perform ctxt goal
                       val kept = length (#1 current) - 1
                       val added = length (#1 child) - kept
                     in
-                      if needless current added child theorem then theorem
+                      (* A rule's hypothesis can be the assumption that the
+                         step consumes, in another spelling. *)
+                      if needless current added child theorem then
+                        clasetNorm.align_goal current theorem
                       else step ()
                     end
                 | _ => step ()

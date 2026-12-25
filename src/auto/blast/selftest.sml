@@ -8033,7 +8033,21 @@ val _ =
        ("a formula that splits the goal",
         [``!x. once_fork x ==> once_side x \/ once_good x``],
         [``once_fork 0``, ``~once_side 0``, ``once_pair 1``],
-        ``once_good 0``, [``once_fork 0``, ``~once_side 0``])]
+        ``once_good 0``, [``once_fork 0``, ``~once_side 0``])];
+    (* The step on an assumption that is a rule's hypothesis in another
+       spelling adds nothing to use, but the hypothesis is still the
+       assumption. *)
+    test
+      ("BLAST_TAC finds a rule's hypothesis in an assumption it takes apart",
+       fn () =>
+         can
+           (test_valid
+              (tableauLib.BLAST_TAC
+                 [clasetLib.Dest
+                    (Drule.UNDISCH
+                       (fact ``(?x. once_pair x) ==>
+                               !x. once_first x ==> once_bad x``))]))
+           ([``?y. once_pair y``, ``once_first 0``], ``once_bad 0``))
   end
 
 (* The implication is needed at a type that the goal shows only inside
