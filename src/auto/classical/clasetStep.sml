@@ -2434,13 +2434,21 @@ fun first_result sequence =
 (* The time and the store that a safe step takes grow with its goal, so
    steps that make the goal larger each time cost far more than their
    number tells.  A step at a goal that has grown to [n] times the size it
-   had before the first step is charged [n - 1] normalizations more. *)
+   had before the first step is charged [n - 1] normalizations more.  A
+   goal smaller than [growth_unit] counts as one of that size: what a step
+   costs is the size of its goal, and a goal of one constant that a rule
+   opens into a hundred is still a small one.  Measured on rules that make
+   the goal larger at each step, the 100000 normalizations of FORCE_TAC's
+   budget last four seconds with this unit, and twelve with one of 300. *)
+val growth_unit = 100
+
 fun charge_growth NONE _ = (fn _ => ())
   | charge_growth (SOME charge) get_first =
       let
         val first_size =
           Portable.HOLSusp.delay
-            (fn () => clasetGoal.goal_size (get_first ()))
+            (fn () =>
+              Int.max (growth_unit, clasetGoal.goal_size (get_first ())))
       in
         fn get_now =>
           Lib.funpow

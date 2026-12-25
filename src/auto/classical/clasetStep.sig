@@ -72,9 +72,10 @@ sig
 
   (* [charge_growth charge first now] charges the normalizations for a safe
      step at the goal [now] that steps have made from [first]: one for each
-     time that [now] holds the size of [first] once more.  Without a charge
-     no goal is asked for, and [charge_growth charge first], kept for the
-     steps from [first], measures [first] once. *)
+     time that [now] holds the size of [first] once more, where a small
+     [first] counts as a goal of 100 constants and variables.  Without a
+     charge no goal is asked for, and [charge_growth charge first], kept for
+     the steps from [first], measures [first] once. *)
   val charge_growth :
     (searchBudget.kind -> unit) option -> (unit -> goal) ->
     (unit -> goal) -> unit

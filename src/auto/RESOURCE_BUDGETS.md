@@ -41,7 +41,8 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
 - Safe passes (`classicalLib.CS_SAFE_TAC_BUDGETED`,
   `CS_CLARIFY_TAC_BUDGETED`).  C: steps tried.  A: steps made.  N: the
   growth of the goal, for these steps and for those of the searches: a
-  step at a goal grown to n times its first size costs n - 1.
+  step at a goal grown to n times its first size, or n times 100
+  constants and variables if that is more, costs n - 1.
 - Constructor-distinctness lookup (`clasetLib`).  C: each constructor
   pair not yet derived.  Derived pairs stay cached in the claset and
   cost nothing later.  A lookup at a rigid type variable derives no

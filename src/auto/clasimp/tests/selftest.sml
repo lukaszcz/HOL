@@ -9502,6 +9502,45 @@ val _ =
     ("a rule that restates its goal is passed over unless it gives a value",
      in_new_theory "restatingRulesFixture" restating_rules)
 
+(* What a safe step costs is the size of its goal, not how much larger the
+   goal is than it was.  A rule opens one small assumption into seventy
+   parts, and another then takes 300 steps at one of them: FORCE_TAC spent
+   its budget on that as if the goal were large. *)
+fun force_opens_small_goal () =
+  let
+    val definitions =
+      map new_definition
+        [("opened_e_def", ``opened_e (x:num) = T``),
+         ("opened_w_def", ``opened_w (n:num) (x:num) = T``),
+         ("opened_c_def", ``opened_c (x:num) = T``),
+         ("opened_d_def", ``opened_d = T``),
+         ("opened_s_def", ``opened_s (x:num) = x``)]
+    val rule = opaque_rule definitions
+    val x = ``x:num``
+    fun part i =
+      Term.list_mk_comb (``opened_w``, [numSyntax.term_of_int i, x])
+    val counted =
+      Term.mk_comb
+        (``opened_c``,
+         Lib.funpow 300 (fn tm => Term.mk_comb (``opened_s``, tm)) x)
+    val parts = counted :: List.tabulate (70, part)
+    val opening =
+      boolSyntax.mk_forall
+        (x, boolSyntax.mk_imp (``opened_e x``, boolSyntax.list_mk_conj parts))
+  in
+    closes
+      (clasimpLib.FORCE_TAC
+         [clasetLib.SDest (rule [ANTIQUOTE opening]),
+          clasetLib.SDest (rule `!x. opened_c (opened_s x) ==> opened_c x`),
+          clasetLib.Intro (rule `!x. opened_w 69 x ==> opened_d`)])
+      ([``opened_e 4``], ``opened_d``)
+  end
+
+val _ =
+  check
+    ("FORCE_TAC proves a small goal that a safe rule opens into many parts",
+     in_new_theory "smallOpenedFixture" force_opens_small_goal)
+
 (* Isabelle's simplifier reduces a redex before it goes inside it
    (Raw_Simplifier's subc), so a rule about the argument meets the
    argument where the abstraction's body uses it.  Body first, the
