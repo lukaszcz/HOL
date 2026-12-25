@@ -2722,6 +2722,44 @@ Proof
     integerTheory.EMOD_DEF, integerTheory.INT_ABS_NEG]
 QED
 
+(* cvc5's integer logarithm and power-of-two test: int.log2 is the floor of
+   the binary logarithm, and 0 for a non-positive argument; int.ispow2 holds
+   for the positive powers of two. *)
+Definition smt_int_log2_def:
+  smt_int_log2 (x:int) = if x <= 0 then 0:int else &(LOG2 (Num x))
+End
+
+Definition smt_int_ispow2_def:
+  smt_int_ispow2 (x:int) <=> 0 < x /\ (x = 2 ** LOG2 (Num x))
+End
+
+Theorem int_two_exp[local]:
+  !n. 2 ** n = &(2 ** n) :int
+Proof
+  simp [integerTheory.INT_EXP]
+QED
+
+Theorem smt_int_log2_pow2:
+  !n. smt_int_log2 (2 ** n) = &n
+Proof
+  simp [smt_int_log2_def, int_two_exp, bitTheory.LOG2_TWOEXP]
+QED
+
+Theorem smt_int_ispow2_iff:
+  !x. smt_int_ispow2 x <=> ?n. x = 2 ** n
+Proof
+  rw [smt_int_ispow2_def, EQ_IMP_THM]
+  >- (qexists_tac `LOG2 (Num x)` >> first_assum ACCEPT_TAC)
+  >> simp [int_two_exp, bitTheory.LOG2_TWOEXP]
+QED
+
+(* cvc5's [@indexed_root_predicate k (x ~ 0) p] states [x ~ r], where r is
+   the k-th smallest real root of the polynomial p in x, counted from 1. *)
+Definition smt_real_root_def:
+  smt_real_root (k:num) (p:real -> real) =
+    @r. (p r = 0:real) /\ (CARD {s | s < r /\ (p s = 0:real)} = k - 1)
+End
+
 Theorem smt_emod_ediv_neg:
   !a b. b < 0 ==> (emod a b = a - b * ediv a b)
 Proof
