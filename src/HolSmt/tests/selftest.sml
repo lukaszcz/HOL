@@ -879,6 +879,11 @@ in
     (* cvc5 reduces a ground real division to a literal, then rewrites with
        the equation between them *)
     (``(13:real) / 2 + 1 = 15 / 2``, [thm_CVCp]),
+    (* cvc5's evaluate: the result of each ground term is a literal, spelled
+       as the parser spells it *)
+    (``emod 7 3 = (1:int)``, [thm_CVCp]),
+    (``ediv (~7) 3 = (~3:int)``, [thm_CVCp]),
+    (``HolSmt$smt_rdiv 13 2 = 13 / 2``, [thm_CVCp]),
 
     (``(~42:int) / ~42 = 1``, thm_all_v4),
     (``(~1:int) / ~42 = 0``, thm_all_v4),
@@ -4442,6 +4447,40 @@ val _ = block (fn () =>
     val _ = (aci ``(x:int) + 1 = x`` "(= (+ v0 1) v0)";
              die "accepted false arithmetic equality")
       handle Feedback.HOL_ERR _ => ()
+  in testutils.OK () end)
+
+(* cvc5 states the bound of an integer as a real where the premise compares
+   the integer with a real literal *)
+val _ = block (fn () =>
+  let
+    val label = "CPC int_tight_ub and int_tight_lb of real premises"
+    val _ = testutils.tprint label
+    val x = ``x:int``
+    fun check (premise, negated_bound, rule, texts) =
+      let
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            val name = Redblackmap.find (names, (x, 0))
+            val (premise_text, bound_text) = texts name
+          in
+            "(assume @a " ^ premise_text ^ ")" ^
+            "(assume @b (not " ^ bound_text ^ "))" ^
+            "(step @p1 :rule " ^ rule ^ " :premises (@a))" ^
+            "(step @p2 false :rule contra :premises (@p1 @b))"
+          end
+        val assumptions = [premise, negated_bound]
+        val theorem = replay_cpc_fixture (assumptions, boolSyntax.F) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Term.aconv boolSyntax.F (Thm.concl theorem) then ()
+        else die ("unexpected CPC sequent for " ^ rule)
+      end
+    val _ = List.app check
+      [(``real_of_int x < 5 / 2``, ``~(x <= 2:int)``, "int_tight_ub",
+        fn v => ("(< " ^ v ^ " 5/2)", "(<= " ^ v ^ " 2)")),
+       (``real_of_int x > 5 / 2``, ``~(x >= 3:int)``, "int_tight_lb",
+        fn v => ("(> " ^ v ^ " 5/2)", "(>= " ^ v ^ " 3)"))]
   in testutils.OK () end)
 
 val _ = block (fn () =>
