@@ -5798,15 +5798,19 @@ val _ =
              leaves [goal] (Tactical.TRY tactic) goal andalso
              leaves [goal] (Tactical.ORELSE (tactic, Tactical.ALL_TAC)) goal
            end
+         fun in_a_search ss theorems =
+           let
+             val {simplify, whole} =
+               clasimpLib.search_simp
+                 {cascade = false, budgets = clasimpLib.whole_budgets (),
+                  spent = fn () => ()} ss theorems
+           in
+             Tactical.ORELSE (simplify, whole)
+           end
        in
          kept clasimpLib.asm_full_simp andalso
          kept clasimpLib.safe_asm_full_simp andalso
-         List.all
-           (fn reserve =>
-              kept (clasimpLib.search_simp
-                      {cascade = false, reserve = reserve,
-                       spent = fn () => ()}))
-           [true, false]
+         kept in_a_search
        end)
 
 (* Only the wrapper's step fails; the search takes its others. *)

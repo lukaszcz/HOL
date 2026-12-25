@@ -133,7 +133,7 @@ val _ =
                  conclusion = ``p:bool``,
                  assumptions = [boolSyntax.mk_eq (x, y)],
                  qvars = HOLset.fromList Term.compare [x, y],
-                 negations = true, simp = aesopRule.simp_rule []}); false)
+                 negations = true, simp = [aesopRule.simp_rule []]}); false)
              handle searchBudget.LimitReached
                (searchBudget.Candidate, usage) => #candidates usage = limit
            end
@@ -173,7 +173,7 @@ val _ =
                   claset = claset, mode = clasetUnify.Unify,
                   conclusion = boolSyntax.T, assumptions = assumptions,
                   qvars = HOLset.fromList Term.compare [x, y],
-                  negations = true, simp = aesopRule.simp_rule []}
+                  negations = true, simp = [aesopRule.simp_rule []]}
            in
              (names norm, names (aesopRule.safe_rules safe), names unsafe)
            end
@@ -1114,10 +1114,12 @@ val _ =
          | NONE => false)
 
 val custom_norm_simp =
-  aesopRule.simp_rule_with
+  hd (aesopRule.simp_rule_with
     {simpset =
        simpLib.++ (simpLib.empty_ss, simpLib.rewrites [norm_3_to_2]),
-     controls = [], negations = true, reserve = true, spent = fn () => ()}
+     controls = [], negations = true,
+     budgets = clasimpLib.whole_budgets (), whole = aesopRule.AtOnce,
+     spent = fn () => ()})
 val negative_norm =
   norm_transition "negative" ~1 norm_4_to_3
 val norm_simp_tree0 =
@@ -4916,7 +4918,7 @@ val _ =
               claset = elim_dest_cs, mode = clasetUnify.Match,
               conclusion = elim_q, assumptions = [elim_p],
               qvars = HOLset.empty Term.compare,
-              negations = true, simp = aesopRule.simp_rule []}
+              negations = true, simp = [aesopRule.simp_rule []]}
          val selected =
            List.filter
              (fn ({name, ...} : aesopRule.rule) =>
@@ -5566,6 +5568,57 @@ val _ =
                boolSyntax.mk_disj
                  (``long_simp_S (a:num)``, long_simp_assumption size)))
          [(15, []), (13, [``c:bool \/ d``, ``e:bool \/ f``])])
+
+(* Simplifying [endless j] uses up any budget. *)
+local
+  fun part index =
+    subst [``a:num`` |-> mk_var ("x" ^ Int.toString index, ``:num``)]
+      (long_simp_assumption 18)
+  fun endless index =
+    boolSyntax.mk_disj (part (2 * index), part (2 * index + 1))
+  fun flag name index = mk_var (name ^ Int.toString index, bool)
+  val search =
+    aesopLib.AESOP_TAC (map clasetLib.Simp [long_simp_rule, long_simp_S_def])
+in
+val _ =
+  check
+    ("AESOP proves a long goal beside others that have no end",
+     fn () =>
+       let
+         fun beside index =
+           boolSyntax.mk_imp
+             (boolSyntax.mk_conj (endless index, flag "p" index),
+              boolSyntax.mk_disj (flag "p" index, flag "q" index))
+         val long =
+           boolSyntax.mk_disj
+             (``long_simp_S (a:num)``, long_simp_assumption 14)
+       in
+         closes_goal search
+           ([``long_simp_Q (a:num)``],
+            boolSyntax.list_mk_conj (List.tabulate (4, beside) @ [long]))
+       end)
+val _ =
+  check
+    ("AESOP's long simplifications have one budget in all",
+     fn () =>
+       let
+         fun cost size =
+           let
+             val meter = Count.mk_meter ()
+             val goal =
+               ([], boolSyntax.list_mk_conj
+                      (List.tabulate (size, fn index =>
+                         boolSyntax.mk_imp (endless index, flag "p" index))))
+             val _ =
+               Portable.finally (fn () => Count.counting_thms false)
+                 (fn () => closes_goal search goal) ()
+           in
+             #prims (Count.read meter)
+           end
+       in
+         2 * cost 8 < 3 * cost 1
+       end)
+end
 
 (* The goals of a search share what its simplifications found out, but one
    goal's result is not another's under other assumptions. *)

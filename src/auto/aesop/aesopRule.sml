@@ -340,25 +340,38 @@ fun is_no_asms theorem =
       SOME markerLib.DNoAsms => true
     | _ => false
 
+datatype whole = AtOnce | ByRule
+
+(* The rule that simplifies a goal with a whole budget comes before the
+   other unsafe ones: it does what the normalisation could not finish, and
+   others may have no end. *)
 fun simp_rule_with
-      {simpset, controls, negations, reserve, spent} : rule =
+      {simpset, controls, negations, budgets, whole = when, spent}
+      : rule list =
   let
     (* The assumptions are rewritten too, unless a NoAsms control selects
        the safe conclusion-only GEN_SIMP_TAC.  The plain safe form turns
        [p |- F] back into the [~p] that the search's negation introduction
        made it from, where the rules for [~p] apply again; a search that
        applies them to negated assumptions leaves [p] where it is. *)
-    val tactic =
-      if List.exists is_no_asms controls then
-        simpLib.GEN_SIMP_TAC {safe = true} simpset controls
-      else
-        clasimpLib.search_simp
-          {cascade = negations, reserve = reserve, spent = spent}
-          simpset controls
+    fun rule phase tactic =
+      {name = "simp", phase = phase,
+       apply = RenderedTactic (NTactical.LIFT tactic), once = false}
   in
-    {name = "simp", phase = RNorm 0,
-     apply = RenderedTactic (NTactical.LIFT tactic),
-     once = false}
+    if List.exists is_no_asms controls then
+      [rule (RNorm 0) (simpLib.GEN_SIMP_TAC {safe = true} simpset controls)]
+    else
+      let
+        val {simplify, whole} =
+          clasimpLib.search_simp
+            {cascade = negations, budgets = budgets, spent = spent}
+            simpset controls
+      in
+        case when of
+            AtOnce => [rule (RNorm 0) (Tactical.ORELSE (simplify, whole))]
+          | ByRule =>
+              [rule (RNorm 0) simplify, rule (RUnsafe 100) whole]
+      end
   end
 
 fun simp_rule arguments =
@@ -369,10 +382,14 @@ fun simp_rule arguments =
       simpLib.++
         (aesopData.aesop_ss (), simpLib.rewrites simp_rules)
   in
-    simp_rule_with
-      {simpset = invocation_ss, controls = simp_controls,
-       negations = true, reserve = true, spent = fn () => ()}
+    hd (simp_rule_with
+          {simpset = invocation_ss, controls = simp_controls,
+           negations = true, budgets = clasimpLib.whole_budgets (),
+           whole = AtOnce, spent = fn () => ()})
   end
+
+fun is_norm ({phase = RNorm _, ...} : rule) = true
+  | is_norm _ = false
 
 fun norm_builtins_with simp : rule list =
   [{name = "disch", phase = RNorm 0,
@@ -383,10 +400,9 @@ fun norm_builtins_with simp : rule list =
     once = false},
    {name = "hyp-subst", phase = RNorm 0,
     apply = ContextualStep (K o clasetStep.blast_hyp_subst_step_in),
-    once = false},
-   simp]
+    once = false}] @ simp
 
-fun norm_builtins simp_args = norm_builtins_with (simp_rule simp_args)
+fun norm_builtins simp_args = norm_builtins_with [simp_rule simp_args]
 
 fun closers () : rule list =
   [{name = "assumption", phase = RSafe,
@@ -560,6 +576,7 @@ fun claset_rules_core
     val norm_declarations =
       map (candidate_rule clasetUnify.Match o main_candidate)
         (clasetLib.norm_rules claset)
+    val (simp_norm, simp_unsafe) = List.partition is_norm simp
     val splits = split_rules ctxt
     val (norm_tactics, safe_tactics, unsafe_tactics) =
       tactic_rules_for (assumptions, conclusion)
@@ -571,9 +588,9 @@ fun claset_rules_core
        conclusion_splits = #conclusion splits,
        assumption_splits = #assumption splits @ safe_tactics}
   in
-    {norm = norm_builtins_with simp @ norm_declarations @ norm_tactics,
+    {norm = norm_builtins_with simp_norm @ norm_declarations @ norm_tactics,
      safe = safe,
-     unsafe = order_unsafe (unsafe_claset @ unsafe_tactics),
+     unsafe = order_unsafe (simp_unsafe @ unsafe_claset @ unsafe_tactics),
      withheld = withheld}
   end
 
@@ -582,7 +599,7 @@ fun claset_rules
   claset_rules_core
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = conclusion,
      assumptions = assumptions, qvars = qvars, negations = true,
-     simp = simp_rule simp_args, budget = NONE}
+     simp = [simp_rule simp_args], budget = NONE}
 
 fun claset_rules_with budget
       {ctxt, claset, mode, conclusion, assumptions, qvars, negations,

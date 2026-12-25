@@ -55,7 +55,8 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   The session applies every rule with its budget's `charger`, so rules
   from the `aesopRule` builders are charged as claset rules are; an
   unbudgeted search applies them with `free_charger`.  The rule source
-  receives the budget for candidate retrieval.
+  receives the budget for candidate retrieval.  The simplifications of a
+  search are not charged to that budget: see "Aesop's simplifications".
 - BLAST (`tableauLib.CS_BLAST_DEPTH_RESUMABLE`).  C: scan and
   unification checkpoints.  A: committed tableau transitions.  N: term
   normalisation, equality substitution.
@@ -121,6 +122,26 @@ on alone, and if it finds no proof the limit propagates as
 the caller's as well, and there is no last turn.
 Simplification inside the search wrappers is atomic: it charges the
 invocation budget, not the slice, so a small slice cannot restart it.
+
+## Aesop's simplifications
+
+`clasimpLib.search_simp` meters them in `Normalization` units, with four
+numbers:
+
+- 30000 (`goal_allowance`) for a goal in the normalisation.  A goal that
+  needs more is left as it is there.
+- 1000000 (`normalization_limit`) for such a goal when it is simplified
+  again, once, by an unsafe rule of success 100 that comes before the
+  others.  `AESOP_SAFE_TAC` and `aesopRule.simp_rule` have no such rule
+  and do it at once.
+- 1000000 (`whole_budgets`) for all simplifications of a call that take
+  more than 30000, but for those that prove their goal.
+- 3000 (`spent_allowance`) in place of the 30000 once that total is spent.
+
+So a call spends at most 1000000 units on long simplifications that prove
+nothing.  The rest is bounded by the goals it comes to: 30000 for each
+before the total is spent and 3000 after, and 1000000 for each goal that
+a long simplification proves.
 
 ## Clasimp invocations
 

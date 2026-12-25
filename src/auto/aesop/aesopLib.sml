@@ -47,7 +47,8 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
     val _ = check_config "CS_AESOP_SESSION" config
     val ctxt = Context.snapshot ()
     val simp = aesopRule.simp_rule_with
-      {simpset = simpset, controls = [], negations = false, reserve = true,
+      {simpset = simpset, controls = [], negations = false,
+       budgets = clasimpLib.whole_budgets (), whole = aesopRule.ByRule,
        spent = fn () => ()}
   in
     aesopSearch.new_budget_session_in ctxt budget config
@@ -59,14 +60,16 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
    or without.  Where they might have helped the one without, it sets
    [missed]: it withheld one, or its simplifier may have taken turns with
    the negation introduction until the depth limit.  So it does where a
-   simplification used up its allowance: in the other search it has more. *)
-fun close_raw function_name config {negations, missed} claset simpset
-      simp_controls goal ctxt =
+   simplification used up its work: the other search simplifies in another
+   form. *)
+fun close_raw function_name config {negations, missed, budgets} claset
+      simpset simp_controls goal ctxt =
   let
     val _ = check_config function_name config
     val simp = aesopRule.simp_rule_with
       {simpset = simpset, controls = simp_controls, negations = negations,
-       reserve = negations, spent = fn () => missed := true}
+       budgets = budgets, whole = aesopRule.ByRule,
+       spent = fn () => missed := true}
     fun source input =
       let
         val rules = rule_source ctxt NONE claset negations simp input
@@ -88,14 +91,18 @@ fun close_raw function_name config {negations, missed} claset simpset
    with the others they would use up the rule applications of a proof that
    needs none of them.  Each reading of the supplied facts has its own two
    searches, so that the second is made only for a reading that missed
-   something. *)
-fun in_two_searches close goal ctxt =
-  let val missed = ref false
+   something.  All the searches of a call take their long simplifications
+   from its [budgets]. *)
+fun in_two_searches budgets close goal ctxt =
+  let
+    val missed = ref false
+    fun search negations =
+      close {negations = negations, missed = missed, budgets = budgets}
   in
-    close {negations = false, missed = missed} goal ctxt
+    search false goal ctxt
     handle error as HOL_ERR _ =>
       if !missed then
-        close {negations = true, missed = missed} goal ctxt
+        search true goal ctxt
       else raise error
   end
 
@@ -157,7 +164,8 @@ fun safe_raw function_name config claset simpset simp_controls goal ctxt =
     val source = rule_source ctxt NONE claset true
       (aesopRule.simp_rule_with
          {simpset = simpset, controls = simp_controls, negations = true,
-          reserve = true, spent = fn () => ()})
+          budgets = clasimpLib.whole_budgets (), whole = aesopRule.AtOnce,
+          spent = fn () => ()})
     val tree = initial_tree ctxt goal
   in
     case
@@ -241,9 +249,10 @@ fun process_args body =
 fun process_safe_args body =
   process_args_with clasetLib.SafeFacts body
 
-fun CS_AESOP_TAC config claset simpset =
-  in_two_searches
+fun CS_AESOP_TAC config claset simpset goal ctxt =
+  in_two_searches (clasimpLib.whole_budgets ())
     (fn how => close_raw "CS_AESOP_TAC" config how claset simpset [])
+    goal ctxt
 
 fun CS_AESOP_SAFE_TAC config claset simpset =
   changed (safe_raw "CS_AESOP_SAFE_TAC" config claset simpset [])
@@ -254,15 +263,18 @@ fun CS_AESOP_SAFE_TAC config claset simpset =
    still use the claset and the aesop simpset current where it is applied,
    not the ones current where it was bound. *)
 fun AESOP_TAC theorems goal ctxt =
-  process_args
+  let val budgets = clasimpLib.whole_budgets ()
+  in
+    process_args
       (fn claset => fn simpset => fn controls =>
-        in_two_searches
+        in_two_searches budgets
           (fn how =>
             close_raw "AESOP_TAC" default_config how claset simpset
               controls))
       (clasetLib.the_claset_of ctxt)
       (aesopData.aesop_ss_of ctxt)
       theorems goal ctxt
+  end
 
 fun AESOP_SAFE_TAC theorems goal ctxt =
   changed

@@ -145,16 +145,19 @@ sig
   val asm_full_simp : simpLib.simpset -> thm list -> tactic
   val safe_asm_full_simp : simpLib.simpset -> thm list -> tactic
 
-  (* The safe form for the goals of one search, prepared once.  Each goal is
-     sure of a small work allowance, and with [reserve] it has the budget of
-     an application of the other forms, until several goals have used theirs
-     up to no effect; [spent] is called where a goal fails by using up its
-     work.  The [cascade] form is for a
+  (* The safe form for the goals of one search, prepared once.  [simplify]
+     gives each goal a small work allowance.  [whole] gives the budget of an
+     application of the other forms to a goal for which that was too little,
+     and fails at every other.  It takes from [budgets] what the goal used,
+     unless it is proved, and fails once they are spent.  [spent] is called
+     where a goal fails by using up its work.  The [cascade] form is for a
      search that introduces negations and implications itself: it neither
      moves an assumption into the conclusion nor assumes an antecedent. *)
+  type whole_budgets
+  val whole_budgets : unit -> whole_budgets
   val search_simp :
-    {cascade : bool, reserve : bool, spent : unit -> unit} ->
-    simpLib.simpset -> thm list -> tactic
+    {cascade : bool, budgets : whole_budgets, spent : unit -> unit} ->
+    simpLib.simpset -> thm list -> {simplify : tactic, whole : tactic}
 
   val add_simp_wrapper :
     simpLib.simpset -> thm list -> clasetLib.claset -> clasetLib.claset

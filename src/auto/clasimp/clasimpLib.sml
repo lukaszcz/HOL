@@ -6068,46 +6068,42 @@ fun remembered_simplification simplify =
    its own.  It is prepared once, so that what it finds out about a side
    condition serves the goals to come.
 
-   A search holds an assumption that sends the simplifier astray at most of
-   its goals, and each of them would spend a whole normalization budget and
-   be left as it was.  So a goal has a small allowance, which is more than
-   nearly every simplification that ends takes; [spent] hears of a goal that
-   uses it up.  With [reserve] each goal has a whole budget, since the parts
-   of a goal that is too long as a whole need not be.  Only when
-   [spent_budgets] of them have been used up, and none was of use in
-   between, do the goals to come have to do with the allowance. *)
+   An assumption that sends the simplifier astray would use up a whole
+   normalization budget at each goal that has it.  So [simplify] gives a
+   goal a small allowance, more than nearly every simplification that ends
+   takes, and [whole] gives a whole budget to one that this was too little
+   for, where the search comes to that.  The [whole_budgets] of a call are
+   what its long simplifications may use in all, but for those that prove
+   their goal.  Once they are spent no goal can have its long
+   simplification, and the allowance is smaller. *)
 val goal_allowance = 30000
-val spent_budgets = 12
+val spent_allowance = 3000
+type whole_budgets = int ref
+fun whole_budgets () = ref 1000000
 
-fun search_simp {cascade, reserve, spent} ss arguments =
+fun search_simp {cascade, budgets, spent} ss arguments =
   let
     val bound =
       if cascade then cascade_safe_simp_bound else safe_asm_full_simp_bound
     fun same (ctxt, theorems) (ctxt', theorems') =
       Portable.pointer_eq (ctxt, ctxt') andalso
       same_theorems theorems theorems'
-    val whole_budgets = ref (if reserve then spent_budgets else 0)
+    val too_long = ref (HOLset.empty goal_compare)
     fun prepare () =
       let
         val budget =
           searchBudget.create
             {candidates = NONE, applications = NONE, normalization = SOME 0}
         val limit = ref 0
-        fun renew () =
-          let
-            val {normalization = used, ...} = searchBudget.usage budget
-            val least =
-              used + (if !whole_budgets > 0 then normalization_limit
-                      else goal_allowance)
-          in
-            if least <= !limit then ()
-            else
-              (searchBudget.extend budget searchBudget.Normalization
-                 (least - !limit);
-               limit := least)
-          end
+        fun used () = #normalization (searchBudget.usage budget)
+        (* What the goal before has left over is not for the next. *)
+        fun allow units =
+          (searchBudget.charge_many budget searchBudget.Normalization
+             (!limit - used ());
+           searchBudget.extend budget searchBudget.Normalization units;
+           limit := !limit + units)
       in
-        {budget = budget, renew = renew,
+        {budget = budget, used = used, allow = allow,
          state = memoUtil.bounded_memo 4 same
                    (fn (ctxt, resolved) => simp_state ctxt budget ss resolved)}
       end
@@ -6115,46 +6111,54 @@ fun search_simp {cascade, reserve, spent} ss arguments =
     (* The attempt that cuts growing terms has a budget of its own, as it has
        in the other simplifications. *)
     val cut = prepare ()
-    fun attempt goal ctxt =
+    fun attempt units goal ctxt =
       let
-        val {budget, renew, state} =
+        val {budget, used, allow, state} =
           if cutting_growth () then cut else growing
-        fun used () = #normalization (searchBudget.usage budget)
-        val _ = renew ()
+        val _ = allow units
         val before_goal = used ()
         val refused = searchBudget.refused_since budget
         fun simplify resolved current ctxt =
           simp_with_state bound (state (ctxt, resolved)) resolved current ctxt
+        fun count () =
+          let val units = used () - before_goal
+          in
+            if units > goal_allowance then budgets := !budgets - units else ()
+          end
         val outcome =
           keeping_answers_unless (isSome o refused)
             (fn () =>
                giving_back budget (fn () =>
                  Simplified (resolved_simp simplify arguments goal ctxt)
                  handle error as HOL_ERR _ => Unchanged error))
+          handle error => (count (); raise error)
         (* A simplification can end, having taken for unprovable a condition
            that the budget cut off. *)
         val cut_off =
           case outcome of
               Simplified ([], _) => NONE
-            | _ => refused ()
-        val _ =
-          if reserve andalso not (isSome cut_off) andalso
-             used () - before_goal > goal_allowance
-          then whole_budgets := spent_budgets
-          else ()
+            | _ => (count (); refused ())
       in
         case (cut_off, outcome) of
             (SOME limit, _) => raise limit
           | (NONE, Simplified answer) => answer
           | (NONE, Unchanged error) => raise error
       end
-  in
-    remembered_simplification (fn goal => fn ctxt =>
-      cutting_growth_when_spent (fn () => attempt goal ctxt)
+    fun within units goal ctxt =
+      cutting_growth_when_spent (fn () => attempt units goal ctxt)
       handle searchBudget.LimitReached _ =>
-        (whole_budgets := !whole_budgets - 1;
-         spent ();
-         raise ERR "search_simp" "work budget spent without a proof"))
+        (spent ();
+         too_long := HOLset.add (!too_long, goal);
+         raise ERR "search_simp" "work budget spent without a proof")
+    fun simplify goal =
+      within (if !budgets > 0 then goal_allowance else spent_allowance) goal
+    fun whole goal =
+      if !budgets > 0 andalso HOLset.member (!too_long, goal) then
+        within (Int.min (normalization_limit, !budgets)) goal
+      else raise ERR "search_simp" "not a goal left for a whole budget"
+  in
+    {simplify = remembered_simplification simplify,
+     whole = remembered_simplification whole}
   end
 
 (* [commuted] is the alternative a goal's commuting instances give: see
