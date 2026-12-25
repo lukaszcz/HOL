@@ -26,13 +26,15 @@ and form =
   | Unknown
   | Bound
 
-(* What [grows_over] reads of a state: each goal's assumptions with its
-   conclusion, and the number of goals under each list of assumptions.  A
+(* What [grows_over] reads of a state: the number of goals under each list
+   of assumptions, and each goal's assumptions with its conclusion.  A
    search compares a state with every ancestor and later with every state
-   below it, so this is worked out once, when first asked for. *)
+   below it, so this is worked out once, when first asked for.  The first
+   part settles most comparisons, and the second is long. *)
 type posed =
-  {goals : (term list * shape Portable.HOLSusp.susp) list,
-   assumptions : (term list, int) Redblackmap.dict}
+  {assumptions : (term list, int) Redblackmap.dict,
+   goals :
+     (term list * shape Portable.HOLSusp.susp) list Portable.HOLSusp.susp}
 
 datatype node =
   Node of {goals : cgoal list,
@@ -339,16 +341,18 @@ fun measured_goal changed pos ({asl, w, ...} : cgoal) =
 
 fun pose changed goals : posed =
   let
-    fun pose_goal index goal =
-      let val (asl, w) = measured_goal changed (index + 1) goal
-      in (asl, Portable.HOLSusp.delay (fn () => shape_of w)) end
-    val posed = Lib.mapi pose_goal goals
+    fun measured () =
+      Lib.mapi (fn index => measured_goal changed (index + 1)) goals
     fun count ((asl, _), counts) =
       Redblackmap.update (counts, asl, fn NONE => 1 | SOME n => n + 1)
+    fun pose_goal (asl, w) =
+      (asl, Portable.HOLSusp.delay (fn () => shape_of w))
   in
-    {goals = posed,
-     assumptions =
-       List.foldl count (Redblackmap.mkDict compare_assumptions) posed}
+    {assumptions =
+       List.foldl count (Redblackmap.mkDict compare_assumptions)
+         (measured ()),
+     goals =
+       Portable.HOLSusp.delay (fn () => map pose_goal (measured ()))}
   end
 
 fun sized (Node {size, goals, store, renders, ...}) =
@@ -741,7 +745,7 @@ fun grows_over (ancestor, child) =
           else place (goal :: goals) candidates
   in
     not (Redblackmap.existsi lacking old_assumptions) andalso
-    place old_goals goals
+    place (Portable.HOLSusp.force old_goals) (Portable.HOLSusp.force goals)
   end
 
 fun lookup_spellings (node as Node {spellings, forms = known, ...}) pos =
