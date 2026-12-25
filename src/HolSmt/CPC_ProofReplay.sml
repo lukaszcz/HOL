@@ -1152,24 +1152,6 @@ local
         (expect_one_arg "lambda-elim" args)
     end
 
-  (* CPC's HO_CONG omits both :args and its conclusion.  For an n-ary
-     application cvc5 emits the function equality followed by one equality
-     per argument, which is exactly a left-to-right fold of the HOL kernel's
-     MK_COMB rule over the curried application. *)
-  fun replay_ho_cong prems =
-    case prems of
-      function_equality :: (argument_equalities as _ :: _) =>
-        (List.foldl
-           (fn (argument_equality, applied) =>
-              Thm.MK_COMB (applied, argument_equality))
-           function_equality argument_equalities
-         handle Feedback.HOL_ERR holerr =>
-           raise ERR "ho_cong"
-             ("MK_COMB rejected CPC premise types: " ^
-              Feedback.message_of holerr))
-    | _ => raise ERR "ho_cong"
-        "expected a function equality and at least one argument equality"
-
   fun is_reflexive_equality theorem =
     case Lib.total dest_reglan_equiv (Thm.concl theorem) of
       SOME (left, right) => Term.aconv left right
@@ -7654,8 +7636,7 @@ local
 
   (* [|- term = term'], where [term'] reduces the applications of lambdas
      at the head of [term], argument by argument.  The parsers apply the
-     lambda of a declared function so; the premise that [ho_cong] builds
-     keeps the redex. *)
+     lambda of a declared function so. *)
   fun reduced_application term =
     case Lib.total Term.dest_comb term of
       NONE => Thm.REFL term
@@ -7668,6 +7649,45 @@ local
             Thm.TRANS head (Thm.BETA_CONV applied)
           else head
         end
+
+  (* CPC's HO_CONG omits both :args and its conclusion.  For an n-ary
+     application cvc5 emits the function equality followed by one equality
+     per argument, which is a left-to-right fold of the kernel's MK_COMB
+     rule over the curried application.  Each side is the application that
+     the parser makes of that side of the premises. *)
+  fun replay_ho_cong prems =
+    case prems of
+      function_equality :: (argument_equalities as _ :: _) =>
+        let
+          val theorem =
+            List.foldl
+              (fn (argument_equality, applied) =>
+                 Thm.MK_COMB (applied, argument_equality))
+              function_equality argument_equalities
+            handle Feedback.HOL_ERR holerr =>
+              raise ERR "ho_cong"
+                ("MK_COMB rejected CPC premise types: " ^
+                 Feedback.message_of holerr)
+          val (left_function, right_function) =
+            boolSyntax.dest_eq (Thm.concl function_equality)
+          val (left_operands, right_operands) =
+            ListPair.unzip
+              (List.map (boolSyntax.dest_eq o Thm.concl) argument_equalities)
+          fun parsed function operands application =
+            if Term.is_abs function andalso
+               not (Term.aconv application
+                      (SmtLib_Parser.apply_term (!term_dictionary ()) "@" []
+                         (function :: operands)))
+            then reduced_application application
+            else Thm.REFL application
+          val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+        in
+          Thm.TRANS
+            (Thm.SYM (parsed left_function left_operands left))
+            (Thm.TRANS theorem (parsed right_function right_operands right))
+        end
+    | _ => raise ERR "ho_cong"
+        "expected a function equality and at least one argument equality"
 
   (* [|- part = part'], where [part] is an instance of [pattern] that holds
      the left side of a premise wherever [pattern] holds its variable, and
@@ -7706,15 +7726,7 @@ local
                 if Portable.pointer_eq (part, left) then SOME premise
                 else if Term.aconv part left then
                   SOME (SmtSkeletonProve.anchor_left part premise)
-                else
-                  let val reduced = reduced_application left in
-                    if Term.aconv part (boolSyntax.rhs (Thm.concl reduced))
-                    then SOME (Thm.TRANS
-                      (SmtSkeletonProve.anchor_left part (Thm.SYM reduced))
-                      (Thm.TRANS premise (reduced_application
-                         (boolSyntax.rhs (Thm.concl premise)))))
-                    else mismatch ()
-                  end
+                else mismatch ()
               end
           | NONE => if Term.aconv pattern part then NONE else mismatch ()
     in walk pattern part end
