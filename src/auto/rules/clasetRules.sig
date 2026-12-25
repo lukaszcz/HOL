@@ -23,8 +23,16 @@ sig
      but not in their swapped forms, of the equation premises that
      reflexivity closes and that were moved behind a premise stated after
      them.  Where it was stated, such a premise is attempted against the
-     assumptions alone. *)
-  type info = {rl : rl, dup_rl : rl, postponed : int list}
+     assumptions alone.
+
+     [opened] is given for an introduction rule that concludes a
+     universal and is still of use once that is opened: the rule of [rl]
+     and the one of [dup_rl] with that universal's variables bound last
+     among their own, and how many they are.  See
+     [clasetLib.opened_candidates]. *)
+  type opened = {rule : thm, dup_rule : thm, variables : int}
+  type info =
+    {rl : rl, dup_rl : rl, postponed : int list, opened : opened option}
   type decl =
     {name : string, spec : rulespec, tag : tag, info : info, orig : thm}
 
@@ -91,6 +99,9 @@ sig
      the premises in the order [th] states them, which a postponed
      premise leaves. *)
   val stated_rule : rulespec -> thm -> thm
+
+  (* The terms a term pairs, at any depth, or the term itself. *)
+  val pair_components : term -> term list
 
   (* One of the rule's subgoals is always the goal it is applied to, and
      applying it gives no unknown of that goal a value, as with

@@ -32,6 +32,10 @@ in
 
 type net_entry = classical_entry
 type netpair = net_entry clasetNet.net * net_entry clasetNet.net
+(* [opened] has the introduction rules that conclude a universal, opened,
+   each with the number of the universal's variables. *)
+type partition =
+  {rules : netpair, opened : (int * net_entry) clasetNet.net}
 
 type aesop_rule =
   {name : string, spec : rulespec, thm : thm, info : info}
@@ -57,7 +61,8 @@ val empty_distinct : distinct_table =
 (* The components a claset derives from its declarations; [add_decl] and
    [delete_decl] maintain them together. *)
 type cs_index =
-  {safe0 : netpair, safep : netpair, unsafe : netpair, dup : netpair,
+  {safe0 : partition, safep : partition, unsafe : partition,
+   dup : partition,
    aesop_index : aesop_index, norm_decls : decl list}
 
 type cs_wrappers =
@@ -67,15 +72,17 @@ datatype claset =
   CS of {decls : decls, wrappers : cs_wrappers, index : cs_index,
          distinct : distinct_table}
 
-type claset_part = netpair * distinct_table
+type claset_part = partition * distinct_table
 
-val empty_netpair = (clasetNet.empty, clasetNet.empty)
+val empty_partition : partition =
+  {rules = (clasetNet.empty, clasetNet.empty), opened = clasetNet.empty}
 val empty_aesop_index =
   {target = clasetNet.empty, hyp = clasetNet.empty}
 
 val empty_index : cs_index =
-  {safe0 = empty_netpair, safep = empty_netpair, unsafe = empty_netpair,
-   dup = empty_netpair, aesop_index = empty_aesop_index, norm_decls = []}
+  {safe0 = empty_partition, safep = empty_partition,
+   unsafe = empty_partition, dup = empty_partition,
+   aesop_index = empty_aesop_index, norm_decls = []}
 
 val empty_cs =
   CS {decls = empty_decls, wrappers = ([], []), index = empty_index,
@@ -152,6 +159,38 @@ fun delete_rl by_pattern ({kind, ...} : rulespec) index
     else (delete_brl by_pattern Intro main_index th inet, enet)
   end
 
+(* A rule's view for a partition, with that of its opened form. *)
+type view = rl * (thm * int) option
+
+fun plain_view ({rl, opened, ...} : info) : view =
+  (rl, Option.map (fn {rule, variables, ...} => (rule, variables)) opened)
+fun dup_view ({dup_rl, opened, ...} : info) : view =
+  (dup_rl,
+   Option.map (fn {dup_rule, variables, ...} => (dup_rule, variables))
+     opened)
+
+fun insert_view spec index ((rl, form) : view)
+      ({rules, opened} : partition) : partition =
+  {rules = insert_rl spec index rl rules,
+   opened =
+     case form of
+         NONE => opened
+       | SOME (th, variables) =>
+           let val (pattern, entry) = indexed_brl spec false index th
+           in clasetNet.insert (pattern, (variables, entry)) opened end}
+
+fun delete_view by_pattern spec index ((rl, form) : view)
+      ({rules, opened} : partition) : partition =
+  {rules = delete_rl by_pattern spec index rl rules,
+   opened =
+     case form of
+         NONE => opened
+       | SOME (th, _) =>
+           let
+             fun keep (_, (({index = index', ...} : tag, _), _)) =
+               index' <> index
+           in filter_indexed by_pattern Intro th keep opened end}
+
 (* Norm rules are not indexed: the normalisation phase takes the whole list
    (see [norm_rules]), so an entry here would be retrieved, ordered and
    deduplicated on every goal expansion only to be filtered out again. *)
@@ -202,7 +241,7 @@ fun delete_norm_decl (decl : decl) decls =
 (* Use the subgoal count recorded at declaration time for safe rule
    routing.  A rule that restates its goal enters no classical net: no
    proof needs it, and a search could apply it for ever. *)
-fun update_decl update_rl update_aesop update_norm (decl : decl)
+fun update_decl update_view update_aesop update_norm (decl : decl)
   ({safe0, safep, unsafe, dup, aesop_index, norm_decls} : cs_index) =
   let
     val {spec, tag = {subgoals, index, ...}, info, ...} = decl
@@ -220,23 +259,24 @@ fun update_decl update_rl update_aesop update_norm (decl : decl)
            aesop_index = aesop_index, norm_decls = norm_decls}
         else if not (#safe spec) then
           {safe0 = safe0, safep = safep,
-           unsafe = update_rl spec index (#rl info) unsafe,
-           dup = update_rl spec index (#dup_rl info) dup,
+           unsafe = update_view spec index (plain_view info) unsafe,
+           dup = update_view spec index (dup_view info) dup,
            aesop_index = aesop_index, norm_decls = norm_decls}
         else if subgoals = 0 then
-          {safe0 = update_rl spec index (#rl info) safe0, safep = safep,
-           unsafe = unsafe, dup = dup, aesop_index = aesop_index,
-           norm_decls = norm_decls}
+          {safe0 = update_view spec index (plain_view info) safe0,
+           safep = safep, unsafe = unsafe, dup = dup,
+           aesop_index = aesop_index, norm_decls = norm_decls}
         else
-          {safe0 = safe0, safep = update_rl spec index (#rl info) safep,
+          {safe0 = safe0,
+           safep = update_view spec index (plain_view info) safep,
            unsafe = unsafe, dup = dup, aesop_index = aesop_index,
            norm_decls = norm_decls}
       end
   end
 
-val add_decl = update_decl insert_rl insert_aesop_decl insert_norm_decl
+val add_decl = update_decl insert_view insert_aesop_decl insert_norm_decl
 fun delete_decl by_pattern =
-  update_decl (delete_rl by_pattern) (delete_aesop_decl by_pattern)
+  update_decl (delete_view by_pattern) (delete_aesop_decl by_pattern)
     delete_norm_decl
 
 fun make_rule_decl_with_info spec info (name, th) =
@@ -725,14 +765,15 @@ fun has_distinct_rules ((_, distinct) : claset_part) =
    Isabelle's blast keys a Skolem as a constant and a Free as a Free.  Such
    an atom retrieves only the rules whose pattern has a variable there. *)
 fun unify_intro_candidates_measured checkpoint
-      (((inet, _), _) : claset_part) view q =
+      (({rules = (inet, _), ...}, _) : claset_part) view q =
   candidate_order_measured checkpoint
     (map #1 (clasetNet.unifyViewMeasured checkpoint view q inet))
 
 (* Only lazy pair generation distinguishes the query's genuine metas from
    its other unknowns. *)
 fun unify_elim_candidates_with (meter as {checkpoint, ...})
-      (((_, enet), distinct) : claset_part) view q pair_query =
+      (({rules = (_, enet), ...}, distinct) : claset_part) view q
+      pair_query =
   let
     val static =
       map #1 (clasetNet.unifyViewMeasured checkpoint view q enet)
@@ -754,7 +795,7 @@ fun unify_elim_candidates_with (meter as {checkpoint, ...})
 
 fun prepared_classical_candidates
       {unify, derive, query_metas, schematic, flexible_type}
-      (part as ((inet, enet), distinct) : claset_part)
+      (part as ({rules = (inet, enet), ...}, distinct) : claset_part)
       {conclusion, assumptions} =
   let
     val checkpoint = listUtil.no_checkpoint
@@ -796,7 +837,8 @@ fun prepared_classical_candidates
    a pattern variable.  [schematic] says which free variables are unknowns;
    the formulas are given as [prepared_classical_candidates] takes them. *)
 fun closing_classical_candidates schematic
-      (((inet, enet), _) : claset_part) {conclusion, assumptions} =
+      (({rules = (inet, enet), ...}, _) : claset_part)
+      {conclusion, assumptions} =
   let
     val checkpoint = listUtil.no_checkpoint
     val term_view = clasetNet.termView checkpoint schematic true
@@ -816,6 +858,19 @@ fun closing_classical_candidates schematic
     Listsort.sort
       (fn (((left, _), _), ((right, _), _)) => compare_tag (left, right))
       (List.filter closing (intros @ elims))
+  end
+
+fun opened_candidates schematic (({opened, ...}, _) : claset_part)
+      conclusion =
+  let
+    fun lookup q =
+      clasetNet.unifyMeasured listUtil.no_checkpoint schematic q opened
+    fun tag (_, ((tag : tag, _), _)) = tag
+    fun same (left, right) = #index (tag left) = #index (tag right)
+  in
+    Listsort.sort (fn (left, right) => compare_tag (tag left, tag right))
+      (Lib.op_mk_set (Lib.curry same)
+         (List.concat (map lookup conclusion)))
   end
 
 fun unsafe_percent ({prio, ...} : rulespec) =

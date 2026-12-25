@@ -9,7 +9,8 @@ type store = clasetMeta.store
 
 datatype mode = Match | Unify
 type rule_metas = {terms : meta list, types : tymeta list}
-type config = {mode : mode, rule_metas : rule_metas, imitate : bool}
+datatype imitation = NoImitation | Constant | LastArguments
+type config = {mode : mode, rule_metas : rule_metas, imitate : imitation}
 
 val same_meta = clasetMeta.same_meta
 val same_tymeta = clasetMeta.same_tymeta
@@ -193,26 +194,52 @@ fun unify store config pair =
           else if aconv left_head right_head then
             fold_pairs descend typed_store (left_args, right_args)
           else NONE
-        (* Imitation by a constant function, where the configuration
-           asks for it: an unknown applied to arguments meets a closed
-           term as that term whatever its arguments, [?P ?x] meeting [T]
-           as [\x. T]. *)
-        fun constant ((head, args), other) =
-          if #imitate config andalso flexible_term config head andalso
-             not (null args) andalso null (free_vars other)
-          then
+        fun applied (head, args) =
+          flexible_term config head andalso not (null args)
+        (* [?P ?x] meets [T] as [\x. T]. *)
+        fun constant (application as (head, args), other) =
+          if applied application andalso null (free_vars other) then
             clasetMeta.bind
               (head, list_mk_abs (map (genvar o type_of) args, other))
               typed_store
           else NONE
+        (* [?P ?x] meets [f a x] as [\x. f a x], and [f a b], where [b]
+           is no bound name, with [f a] for [?P]. *)
+        fun last_arguments (application as (head, args), other) =
+          let
+            val (other_head, other_args) = strip_comb other
+            val kept = length other_args - length args
+          in
+            if applied application andalso kept > 0 then
+              let val last = List.drop (other_args, kept)
+              in
+                case fold_pairs descend typed_store (args, last) of
+                    NONE => NONE
+                  | SOME store =>
+                      case pattern_binding store config (head, last) other of
+                          Pattern residue =>
+                            clasetMeta.bind (head, residue) store
+                        | NoPattern =>
+                            descend store
+                              (head,
+                               list_mk_comb
+                                 (other_head, List.take (other_args, kept)))
+              end
+            else NONE
+          end
+        fun imitated imitation =
+          case imitation (left_application, right) of
+              NONE => imitation (right_application, left)
+            | success => success
         (* The pairing of heads and arguments comes first, imitation
            only where it fails. *)
         fun approximate () =
           case paired () of
               NONE =>
-                (case constant (left_application, right) of
-                     NONE => constant (right_application, left)
-                   | success => success)
+                (case #imitate config of
+                     NoImitation => NONE
+                   | Constant => imitated constant
+                   | LastArguments => imitated last_arguments)
             | success => success
 
         fun structural () =

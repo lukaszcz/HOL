@@ -12,7 +12,9 @@ type rulespec = {kind : rulekind, safe : bool, prio : int option}
 type tag = {weight : int, subgoals : int, index : int}
 type brl = bool * thm
 type rl = thm * thm option
-type info = {rl : rl, dup_rl : rl, postponed : int list}
+type opened = {rule : thm, dup_rule : thm, variables : int}
+type info =
+  {rl : rl, dup_rl : rl, postponed : int list, opened : opened option}
 type decl =
   {name : string, spec : rulespec, tag : tag, info : info, orig : thm}
 
@@ -644,6 +646,54 @@ fun bound_first kind th =
         (PERMUTE_PREMISES_RULE kind order th, moved)
     | _ => (th, [])
 
+fun pair_components tm =
+  case total pairSyntax.dest_pair tm of
+      SOME (left, right) => pair_components left @ pair_components right
+    | NONE => [tm]
+
+(* An introduction rule with the universal it concludes opened: that
+   universal's variables become the last of the rule's own.  There is none
+   where the universal holds an implication, which a search takes apart
+   too, nor where a premise is the universal itself, taken apart into
+   pairs: the opened rule would ask for its own conclusion. *)
+fun open_conclusion th =
+  let
+    val {vars, core, prems, concl, ...} = rule_spine th
+    val fixed = free_varsl (Thm.concl core :: hyp core)
+    val fresh = variants no_checkpoint fixed (#1 (strip_forall concl))
+    fun asks_again conclusion prem =
+      let
+        val (own, asked) = strip_forall prem
+      in
+        case total
+          (match_terml (type_vars_in_term (Thm.concl core))
+             (HOLset.addList (empty_tmset, fixed)) conclusion)
+          asked
+        of
+            NONE => false
+          | SOME (theta, _) =>
+              let
+                val taken =
+                  List.concat (map (pair_components o subst theta) fresh)
+              in
+                List.all (fn name => tmem name own) taken andalso
+                length (Lib.op_mk_set aconv taken) = length taken
+              end
+      end
+  in
+    if List.null fresh then NONE
+    else
+      let
+        val opened = Drule.SPECL fresh (apply_assumed core prems)
+        val conclusion = Thm.concl opened
+      in
+        if is_imp_only conclusion orelse
+           List.exists (asks_again conclusion) prems
+        then NONE
+        else SOME (finish_rule vars fresh prems opened, length fresh)
+      end
+  end
+
 (* The form a search applies a rule in: an elimination made classical,
    a destruction made an elimination first. *)
 fun applied_form kind th =
@@ -668,15 +718,21 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
     fun intro_info () =
       let
         val rl = (th', SWAP_INTRO_RULE th')
+        fun duplicate rule = DUP_INTRO_RULE rule
+          handle HOL_ERR _ => illformed_rule "ext_info" Intro
+        val opened =
+          Option.map
+            (fn (rule, variables) =>
+              {rule = rule, dup_rule = duplicate rule, variables = variables})
+            (open_conclusion th')
       in
-        if safe then {rl = rl, dup_rl = rl, postponed = postponed}
+        if safe then
+          {rl = rl, dup_rl = rl, postponed = postponed, opened = opened}
         else
-          let
-            val dup = DUP_INTRO_RULE th'
-              handle HOL_ERR _ => illformed_rule "ext_info" Intro
+          let val dup = duplicate th'
           in
             {rl = rl, dup_rl = (dup, SWAP_INTRO_RULE dup),
-             postponed = postponed}
+             postponed = postponed, opened = opened}
           end
       end
     fun elim_info () =
@@ -684,13 +740,15 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
         val elim = elim_rule ()
         val rl = (elim, NONE)
       in
-        if safe then {rl = rl, dup_rl = rl, postponed = postponed}
+        if safe then
+          {rl = rl, dup_rl = rl, postponed = postponed, opened = NONE}
         else
           let
             val dup = DUP_ELIM_RULE elim
               handle HOL_ERR _ => illformed_rule "ext_info" kind
           in
-            {rl = rl, dup_rl = (dup, NONE), postponed = postponed}
+            {rl = rl, dup_rl = (dup, NONE), postponed = postponed,
+             opened = NONE}
           end
       end
     fun forward_info () =
@@ -699,11 +757,11 @@ fun ext_info_of_canonical ({kind, safe, ...} : rulespec) stated =
         val forward = MAKE_ELIM_RULE th'
         val rl = (forward, NONE)
       in
-        {rl = rl, dup_rl = rl, postponed = []}
+        {rl = rl, dup_rl = rl, postponed = [], opened = NONE}
       end
     fun norm_info () =
       let val rl = (th', NONE)
-      in {rl = rl, dup_rl = rl, postponed = []} end
+      in {rl = rl, dup_rl = rl, postponed = [], opened = NONE} end
   in
     case kind of
         Intro => intro_info ()
@@ -855,12 +913,17 @@ fun ordered_decls byconcl = Listsort.sort decl_order (collect_decls byconcl)
 (* The conclusions a declaration's rule views derive. *)
 fun derived_keys (decl : decl) =
   let
-    val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped), ...} =
-      #info decl
+    val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped),
+         opened, ...} = #info decl
+    val opened_forms =
+      case opened of
+          NONE => []
+        | SOME {rule, dup_rule, ...} => [rule, dup_rule]
   in
     Lib.op_mk_set aconv
       (map concl
-        (plain :: duplicate :: List.mapPartial Lib.I [swapped, dup_swapped]))
+        (plain :: duplicate ::
+         List.mapPartial Lib.I [swapped, dup_swapped] @ opened_forms))
   end
 
 fun insert_in_decl_order (decl : decl) decls =

@@ -838,7 +838,8 @@ val _ =
 
 fun unify_with store mode rule_metas pair =
   clasetUnify.unify store
-    {mode = mode, rule_metas = rule_metas, imitate = false} pair
+    {mode = mode, rule_metas = rule_metas,
+     imitate = clasetUnify.NoImitation} pair
 
 val no_rule_metas = {terms = [], types = []}
 
@@ -899,13 +900,15 @@ val _ =
              Option.isSome
                (clasetUnify.unify_types store0
                  {mode = clasetUnify.Unify,
-                  rule_metas = no_rule_metas, imitate = false}
+                  rule_metas = no_rule_metas,
+                  imitate = clasetUnify.NoImitation}
                  (a, bool_ty))
              andalso
              not (Option.isSome
                (clasetUnify.unify_types store0
                  {mode = clasetUnify.Unify,
-                  rule_metas = no_rule_metas, imitate = false}
+                  rule_metas = no_rule_metas,
+                  imitate = clasetUnify.NoImitation}
                  (a, a --> bool_ty)))
        end)
 
@@ -1129,13 +1132,13 @@ val _ =
          not (Option.isSome
            (clasetUnify.unify_types store5
              {mode = clasetUnify.Match, rule_metas = match_metas,
-              imitate = false}
+              imitate = clasetUnify.NoImitation}
              (old_ty, bool_ty)))
          andalso
          Option.isSome
            (clasetUnify.unify_types store5
              {mode = clasetUnify.Match, rule_metas = match_metas,
-              imitate = false}
+              imitate = clasetUnify.NoImitation}
              (rule_ty, bool_ty))
        end)
 
@@ -1147,7 +1150,7 @@ val _ =
        let
          val unify_config =
            {mode = clasetUnify.Unify, rule_metas = no_rule_metas,
-            imitate = false}
+            imitate = clasetUnify.NoImitation}
 
          fun type_meta_terms () =
            let
@@ -1197,7 +1200,7 @@ val _ =
            in
              (store1,
               {mode = clasetUnify.Match, rule_metas = metas,
-               imitate = false}, pair)
+               imitate = clasetUnify.NoImitation}, pair)
            end
 
          fun match_type include_type () =
@@ -1209,7 +1212,8 @@ val _ =
                {terms = [m], types = if include_type then [a] else []}
            in
              (store1,
-              {mode = clasetUnify.Match, rule_metas = metas, imitate = false},
+              {mode = clasetUnify.Match, rule_metas = metas,
+               imitate = clasetUnify.NoImitation},
               (m, boolSyntax.T))
            end
 
@@ -1271,7 +1275,8 @@ val _ =
              val metas = {terms = [argument], types = []}
            in
              (store1,
-              {mode = clasetUnify.Match, rule_metas = metas, imitate = false},
+              {mode = clasetUnify.Match, rule_metas = metas,
+               imitate = clasetUnify.NoImitation},
               (Term.mk_comb (head, argument),
                Term.mk_comb (head, boolSyntax.T)))
            end
@@ -1284,7 +1289,8 @@ val _ =
              val metas = {terms = [argument], types = []}
            in
              (store1,
-              {mode = clasetUnify.Match, rule_metas = metas, imitate = false},
+              {mode = clasetUnify.Match, rule_metas = metas,
+               imitate = clasetUnify.NoImitation},
               (Term.mk_comb (head, argument), boolSyntax.mk_neg x))
            end
 
@@ -8740,3 +8746,120 @@ val _ =
       ("CLARIFY_TAC closes a premise in whichever way it spells a universal",
        fn () => spellings (classicalLib.CLARIFY_TAC []))
   end
+
+(* A rule that concludes a universal applies to a goal that is one also
+   after the safe step has opened it, and only there: the rule about
+   [opened_r] and the one about pairs would otherwise meet their own
+   premises without end. *)
+local
+  val definitions =
+    map boolLib.new_definition
+      [("opened_a_def", ``opened_a (x:num) = T``),
+       ("opened_d_def", ``opened_d (x:num) = T``),
+       ("opened_p_def", ``opened_p (x:num # num) = T``),
+       ("opened_f_def", ``opened_f (x:num -> num) = T``),
+       ("opened_r_def", ``opened_r (x:num) (y:num) = T``),
+       ("opened_t_def", ``opened_t (x:num) (y:num) (z:num) = T``)]
+  fun rule statement =
+    Tactical.prove (statement, Rewrite.REWRITE_TAC definitions)
+  val rules =
+    map rule
+      [``!z. opened_a z ==> !w. opened_d w``,
+       ``!z. opened_a z ==> !w. opened_r w z``,
+       ``!z. opened_a z ==> !w. opened_r z w``,
+       ``!z. opened_a z ==> !w v. opened_t w v z``,
+       ``!z. opened_a z ==> !p. opened_p p``,
+       ``!z. opened_a z ==> !f. opened_f f``]
+  val universals =
+    [``!w. opened_d w``, ``!w. opened_r w a``, ``!w. opened_r a w``,
+     ``!w v. opened_t w v a``, ``!p. opened_p p``, ``!f. opened_f f``]
+  val searches =
+    [("FAST_TAC", classicalLib.FAST_TAC), ("SLOW_TAC", classicalLib.SLOW_TAC),
+     ("BEST_TAC", classicalLib.BEST_TAC),
+     ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
+  val fact = ``opened_a a``
+  val holds = ``opened_q : bool``
+in
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      (test
+         (name ^ " applies a rule that concludes a universal to one",
+          fn () =>
+            ListPair.allEq
+              (fn (th, universal) =>
+                List.all
+                  (fn declare =>
+                    List.all (closes_in_time (tactic [declare th]))
+                      [([fact], universal),
+                       ([fact, holds], boolSyntax.mk_conj (holds, universal)),
+                       ([fact, holds], boolSyntax.mk_conj (universal, holds))])
+                  [clasetLib.Intro, clasetLib.SIntro])
+              (rules, universals));
+       test
+         (name ^ " applies an induction rule given as an introduction",
+          fn () =>
+            closes_in_time (tactic [clasetLib.Intro numTheory.INDUCTION])
+              ([``opened_h 0 : bool``,
+                ``!n. opened_h n ==> opened_h (SUC n)``, holds],
+               boolSyntax.mk_conj (holds, ``!n. opened_h (n:num) : bool``))
+            andalso
+            closes_in_time (tactic [clasetLib.Intro numTheory.INDUCTION])
+              ([``!m. opened_r m 0``,
+                ``!m n. opened_r m n ==> opened_r m (SUC n)``, holds],
+               boolSyntax.mk_conj (holds, ``!m n. opened_r m n``)));
+       test
+         (name ^ " gives up on such a rule that asks for its own conclusion",
+          fn () =>
+            let
+              fun gives_up (again, universal) =
+                autoTestTimeout.apply (Time.fromSeconds 20)
+                  (fn () =>
+                    not (isSome (total
+                      (test_valid (tactic [clasetLib.Intro again]))
+                      ([holds], boolSyntax.mk_conj (holds, universal))))) ()
+                handle autoTestTimeout.TIMEOUT _ => false
+            in
+              List.all gives_up
+                [(rule ``!z. (?w. opened_r w z) ==> !v. opened_r z v``,
+                  ``!v. opened_r a v``),
+                 (rule ``!z. (!w. opened_r w z) ==> !v. opened_r z v``,
+                  ``!u v. opened_r u v``),
+                 (Tactical.prove
+                    (``(!x y. q (x, y)) ==> !p:num # num. q p``,
+                     Rewrite.REWRITE_TAC [pairTheory.FORALL_PROD]),
+                  ``!p. opened_p p``)]
+            end)))
+    searches
+
+(* The hypothesis of an induction, once used, leaves the goal as it was
+   before the induction. *)
+val _ =
+  test
+    ("FAST_TAC gives up on a complete induction that does not help",
+     fn () =>
+       let
+         val step = ``!m n. opened_r m n ==> opened_r m (SUC n)``
+         val goal = ([step, ``!m. opened_r m 0``], ``!m n. opened_r m n``)
+       in
+         autoTestTimeout.apply (Time.fromSeconds 20)
+           (fn () =>
+             not (isSome (total
+               (test_valid
+                  (classicalLib.FAST_TAC
+                     [clasetLib.SIntro arithmeticTheory.COMPLETE_INDUCTION]))
+               goal))) ()
+         handle autoTestTimeout.TIMEOUT _ => false
+       end)
+
+(* What is left of the universal is as safe a goal for the rule. *)
+val _ =
+  test
+    ("SAFE_TAC applies a safe rule that concludes a universal to one",
+     fn () =>
+       closes_in_time
+         (classicalLib.SAFE_TAC
+            [clasetLib.SIntro (rule ``!z. opened_a z ==> !w. opened_r z w``)])
+         ([fact, holds],
+          boolSyntax.mk_conj (holds, ``!w. opened_r a w``)))
+end

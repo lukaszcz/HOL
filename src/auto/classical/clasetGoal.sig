@@ -55,6 +55,9 @@ sig
      it of the same claset. *)
   val is_safe_done : clasetLib.claset -> node -> int -> bool
   val set_safe_done : clasetLib.claset -> node -> int -> unit
+  (* The parameters of the goal that no assumption has mentioned since a
+     step introduced them, in the order in which they were introduced. *)
+  val untouched_params : node -> int -> term list
   val set_store : store -> node -> node
   val set_level : int -> node -> node
 

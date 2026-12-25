@@ -148,6 +148,15 @@ sig
     {conclusion : term list, assumptions : term list list} ->
     classical_entry list
 
+  (* The rules of a partition that conclude a universal, opened, that a
+     spelling of the conclusion reaches, sorted by tag.  Each comes with
+     the number of the universal's variables, which are the last of the
+     rule's own.  A search opens a universal before it tries most rules,
+     so where the goal was one, these are the rules it met whole: they
+     apply where the variables become names the goal introduced. *)
+  val opened_candidates :
+    (term -> bool) -> claset_part -> term list -> (int * classical_entry) list
+
   (* Aesop retrieval is unification-based and retains each declaration's
      complete rulespec.  Target candidates comprise Intro rules;
      hypothesis candidates comprise Elim, Dest, and Forward rules.  Safe

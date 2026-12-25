@@ -899,7 +899,8 @@ val _ =
          same_terms (#prems measured) (#prems form)
        end)
 
-fun info_of th = {rl = (th, NONE), dup_rl = (th, NONE), postponed = []}
+fun info_of th =
+  {rl = (th, NONE), dup_rl = (th, NONE), postponed = [], opened = NONE}
 val safe_intro = {kind = clasetRules.Intro, safe = true, prio = NONE}
 val safe_elim = {kind = clasetRules.Elim, safe = true, prio = NONE}
 
@@ -1012,7 +1013,8 @@ val _ =
                if subgoals_of (elim, theorem) = 0 then Safe0 else SafeP
            in
              safe_class_of {kind = kind, safe = true, prio = NONE}
-               {rl = rl, dup_rl = rl, postponed = []} = SOME expected
+               {rl = rl, dup_rl = rl, postponed = [], opened = NONE} =
+             SOME expected
            end
          val terms =
            [``p : bool``, ``~p``, ``!x. P x ==> ~Q x``,

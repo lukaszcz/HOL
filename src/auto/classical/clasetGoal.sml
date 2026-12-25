@@ -51,6 +51,7 @@ datatype node =
               apply at it ([is_safe_done]).  Every node that has the goal
               unchanged shares the entry. *)
            safe_done : clasetLib.claset option ref list,
+           untouched : term list list,
            avoids : term HOLset.set,
            rendering : term option ref,
            (* A rendering and its lookup spellings are pure functions of
@@ -183,18 +184,18 @@ fun cgoal_terms ({params, asl, w} : cgoal) = params @ (w :: asl)
 fun avoid_goals goals avoids =
   Term.FVL (List.concat (map cgoal_terms goals)) avoids
 
-(* The parent assumptions already contributed their free variables. *)
-fun avoid_assumptions parent child avoids =
-  if Portable.pointer_eq (parent, child) then avoids
+(* The assumptions of the child that its parent does not have. *)
+fun new_assumptions parent child =
+  if Portable.pointer_eq (parent, child) then []
   else
     case (parent, child) of
-        (_, []) => avoids
-      | ([], _) => Term.FVL child avoids
+        (_, []) => []
+      | ([], _) => child
       | (old :: old_tail, asm :: tail) =>
-          if Portable.pointer_eq (old_tail, child) then avoids
+          if Portable.pointer_eq (old_tail, child) then []
           else if Portable.pointer_eq (old, asm) then
-            avoid_assumptions old_tail tail avoids
-          else avoid_assumptions parent tail (Term.FVL [asm] avoids)
+            new_assumptions old_tail tail
+          else asm :: new_assumptions parent tail
 
 fun register_eigens [] store = SOME store
   | register_eigens (param :: rest) store =
@@ -230,15 +231,23 @@ fun register_fresh bound avoids store =
   end
 
 fun make_node (forms, redexes, context) goals goal_count store replay level
-              paths safe_done avoids =
+              paths safe_done untouched avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = ref NONE, level = level, paths = paths,
-        safe_done = safe_done, avoids = avoids,
+        safe_done = safe_done, untouched = untouched, avoids = avoids,
         rendering = ref NONE, renders = ref Inttab.empty,
         spellings = ref Inttab.empty, undetermined = ref NONE,
         forms = forms, redexes = redexes, context = context}
 
 fun not_safe_done goals = map (fn _ => ref NONE) goals
+
+(* The variables that no assumption added to the goal mentions. *)
+fun unmentioned added variables =
+  if null added then variables
+  else
+    List.filter
+      (fn variable => not (List.exists (Term.free_in variable) added))
+      variables
 
 fun root_paths goals =
   let
@@ -262,6 +271,7 @@ fun create_avoiding fixed context {goals, store, level} =
     make_node (ref Termtab.empty, ref Termtab.empty, context) goals count
       (register_params goals store) (clasetReplay.empty count) level
       (root_paths goals) (not_safe_done goals)
+      (map (fn {params, asl, ...} : cgoal => unmentioned asl params) goals)
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
@@ -392,33 +402,35 @@ fun fresh_eigen node bound =
 
 fun set_store store'
   (node as Node {goals, goal_count, store, replay, level, paths, safe_done,
-                 avoids, forms, redexes, context, ...}) =
+                 untouched, avoids, forms, redexes, context, ...}) =
   if Portable.pointer_eq (store, store') then node
   else
     make_node (forms, redexes, context) goals goal_count
-      (register_params goals store') replay level paths safe_done avoids
+      (register_params goals store') replay level paths safe_done untouched
+      avoids
 
 fun set_level level'
-  (Node {goals, goal_count, store, replay, size, paths, safe_done, avoids,
-         rendering, renders, spellings, undetermined, forms, redexes,
+  (Node {goals, goal_count, store, replay, size, paths, safe_done, untouched,
+         avoids, rendering, renders, spellings, undetermined, forms, redexes,
          context, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = size, level = level', paths = paths, safe_done = safe_done,
-        avoids = avoids,
+        untouched = untouched, avoids = avoids,
         rendering = rendering, renders = renders,
         spellings = spellings, undetermined = undetermined, forms = forms,
         redexes = redexes, context = context}
 
 fun record_step record
   (Node {goals, goal_count, store, replay, size, level, paths, safe_done,
-         avoids, rendering, renders, spellings, undetermined, forms, redexes,
-         context}) =
+         untouched, avoids, rendering, renders, spellings, undetermined,
+         forms, redexes, context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
-     level = level, paths = paths, safe_done = safe_done, avoids = avoids,
+     level = level, paths = paths, safe_done = safe_done,
+     untouched = untouched, avoids = avoids,
      rendering = rendering, renders = renders, spellings = spellings,
      undetermined = undetermined, forms = forms, redexes = redexes,
      context = context}
@@ -430,6 +442,9 @@ fun goal_at node pos = nth1 "goal_at" (goals node) pos
 
 fun safe_done_at (Node {safe_done, ...}) pos =
   nth1 "safe_done_at" safe_done pos
+
+fun untouched_params (Node {untouched, ...}) pos =
+  nth1 "untouched_params" untouched pos
 
 fun is_safe_done cs node pos =
   case !(safe_done_at node pos) of
@@ -465,10 +480,11 @@ fun child_paths parent count =
     end
 
 fun replace_goal
-      (node as Node {safe_done, forms, redexes, context, ...})
+      (node as Node {safe_done, untouched, forms, redexes, context, ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
+    val {params = old_params, asl = old_asl, ...} = goal_at node pos
     val old_paths = goal_paths node
     val inherited_path = nth1 "replace_goal" old_paths pos
     val children_count = length children
@@ -477,26 +493,26 @@ fun replace_goal
       (child_paths inherited_path children_count)
     val safe_done' = splice1 "replace_goal" safe_done pos
       (not_safe_done children)
+    val added =
+      map (fn {asl, ...} : cgoal => new_assumptions old_asl asl) children
+    val old_untouched = untouched_params node pos
+    fun child_untouched ({params, ...} : cgoal, added) =
+      unmentioned added
+        (old_untouched @ List.drop (params, length old_params))
+    val untouched' = splice1 "replace_goal" untouched pos
+      (ListPair.map child_untouched (children, added))
     val count' = goal_count node - 1 + children_count
     (* The shared store already owns every inherited goal parameter. *)
     val register =
       if Portable.pointer_eq (store node, store') then children else goals'
-    fun child_avoids () =
-      case children of
-          [] => avoids node
-        | _ =>
-            let
-              val inherited = #asl (goal_at node pos)
-              fun add ({params, asl, w} : cgoal, found) =
-                avoid_assumptions inherited asl
-                  (Term.FVL [w] (Term.FVL params found))
-            in
-              List.foldl add (avoids node) children
-            end
+    (* The parent's assumptions already contributed their free variables. *)
+    fun avoid ({params, w, ...} : cgoal, added, found) =
+      Term.FVL added (Term.FVL [w] (Term.FVL params found))
+    val avoids' = ListPair.foldl avoid (avoids node) (children, added)
   in
     make_node (forms, redexes, context) goals' count'
       (register_params register store')
-      (replay node) (level node) paths' safe_done' (child_avoids ())
+      (replay node) (level node) paths' safe_done' untouched' avoids'
   end
 
 fun cons_assumption asm ({params, asl, w} : cgoal) =

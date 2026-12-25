@@ -652,7 +652,11 @@ fun rule_origin cs duplicated theorem =
     fun inspect ({spec, thm = original, info, ...} : clasetLib.aesop_rule) =
       let
         val {rl = (plain, swapped), dup_rl = (duplicate, dup_swapped),
-             postponed} = info
+             postponed, opened} = info
+        fun opens select =
+          case opened of
+              NONE => false
+            | SOME forms => theorem_equal theorem (select forms)
         val made =
           case #kind spec of clasetRules.Dest => MakeElim | _ => Plain
       in
@@ -665,6 +669,8 @@ fun rule_origin cs duplicated theorem =
         else if matches dup_swapped then SOME (original, Duplicate, [])
         else if duplicated andalso theorem_equal theorem plain then
           SOME (original, made, postponed)
+        else if opens #rule then SOME (original, Plain, postponed)
+        else if opens #dup_rule then SOME (original, Duplicate, postponed)
         else NONE
       end
     fun search [] = (theorem, if duplicated then Duplicate else Plain, [])
@@ -811,12 +817,12 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
        | Empty => raise Match
 
 fun try_rule note_skip mode =
-  try_rule_admitting (fn _ => true) note_skip mode false
+  try_rule_admitting (fn _ => true) note_skip mode clasetUnify.NoImitation
 
 val empty_rule_metas : clasetUnify.rule_metas = {terms = [], types = []}
 val unify_config =
   {mode = clasetUnify.Unify, rule_metas = empty_rule_metas,
-   imitate = false}
+   imitate = clasetUnify.NoImitation}
 
 type unifying_assumption_context =
   {asl : term list, w : term, store : clasetMeta.store}
@@ -927,7 +933,8 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
       else raise Match
     val immediate_premises = List.take (all_premises, immediate)
     val major_premise = List.last immediate_premises
-    val config = {mode = mode, rule_metas = #metas fresh, imitate = false}
+    val config = {mode = mode, rule_metas = #metas fresh,
+                  imitate = clasetUnify.NoImitation}
     val _ = charge ()
     val major_store =
       case clasetUnify.unify (#store fresh) config
@@ -1316,7 +1323,7 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
 
 fun rule_applications note_skip mode =
   rule_applications_admitting (fn _ => true) (fn _ => true) note_skip mode
-    false
+    clasetUnify.NoImitation
 
 fun all_tags _ = true
 
@@ -1376,11 +1383,59 @@ fun held_back_results cs part (input as (node, pos)) =
         in
           seq.map note
             (rule_applications_admitting admit held_major no_note
-               clasetUnify.Unify false cs false all_tags
+               clasetUnify.Unify clasetUnify.NoImitation cs false all_tags
                (fn () =>
                   held_back_candidates clasetUnify.Unify part input held)
                input)
         end
+
+(* The safe step opens a universal, and a rule that concludes one then
+   meets nothing: [RA z ==> !w. RD w] at [RD w], or an induction rule.  So
+   a goal is offered these rules opened as well, after its other steps:
+   the safe ones by matching in the safe step, and all by unification in
+   the unsafe one.
+
+   They apply where the universal's variables become the names the goal
+   introduced last and no assumption has ever mentioned them: there the
+   goal is what is left of the universal.  Applied to other names, a rule
+   such as [(!w. RR w z) ==> !v. RR z v] would meet its own premise without
+   end, and so would complete induction, once its hypothesis is used. *)
+fun opened_results mode cs parts (input as (node, pos)) =
+  seq.delay
+    (fn () =>
+      let
+        val {conclusion, ...} = clasetGoal.lookup_spellings node pos
+        fun candidates_of part =
+          clasetLib.opened_candidates clasetMeta.is_meta part conclusion
+        val candidates = List.concat (map candidates_of parts)
+        val (asl, _) = clasetGoal.render node pos
+        val introduced =
+          if List.null candidates then []
+          else
+            List.filter
+              (fn name => not (List.exists (free_in name) asl))
+              (clasetGoal.untouched_params node pos)
+        fun admit variables {store, created, residual = _} =
+          let
+            val opened = List.drop (created, length created - variables)
+            (* The safe step splits a name that is a pair. *)
+            val taken =
+              List.concat
+                (map (clasetRules.pair_components o normalize_term store)
+                   opened)
+          in
+            length taken <= length introduced andalso
+            List.all (fn name => tmem name taken)
+              (List.drop (introduced, length introduced - length taken))
+          end
+        fun results (variables, entry) =
+          rule_applications_admitting (admit variables) all_tags no_note
+            mode clasetUnify.LastArguments cs false all_tags
+            (fn () => [entry]) input
+      in
+        if List.null introduced then seq.empty
+        else seq.flatten (seq.map results (seq.fromList candidates))
+      end)
 
 (* A formula that is an unknown applied to arguments, [?P ?x], or the
    negation of one. *)
@@ -1416,7 +1471,7 @@ fun closing_results cs (input as (node, pos)) =
           not (null (Vector.sub (majors, major_pos - 1)))
         fun results part =
           rule_applications_admitting (fn _ => true) major_admitted no_note
-            clasetUnify.Unify true cs false all_tags
+            clasetUnify.Unify clasetUnify.Constant cs false all_tags
             (fn () =>
                clasetLib.closing_classical_candidates clasetMeta.is_meta part
                  {conclusion = conclusion, assumptions = assumptions})
@@ -1791,6 +1846,8 @@ fun gen_results_in ctxt (input as (node, pos)) =
         end
     | NONE => seq.empty
 
+fun safe_parts cs = [clasetLib.safe0_part cs, clasetLib.safep_part cs]
+
 fun safe_cascade_in ctxt cs input =
   let val note_skip = skip_note ctxt
   in
@@ -1802,7 +1859,8 @@ fun safe_cascade_in ctxt cs input =
        swapped_builtin_results_in ctxt,
        hyp_subst_results_in ctxt,
        rule_results note_skip clasetUnify.Match cs false
-         (clasetLib.safep_part cs) all_tags]
+         (clasetLib.safep_part cs) all_tags,
+       opened_results clasetUnify.Match cs (safe_parts cs)]
       input
   end
 
@@ -1968,7 +2026,8 @@ fun prepare_contradiction_major
       clasetMeta.new_meta {allow = params, ty = Type.bool} store1
     val created = {terms = [positive, result], types = []}
     val config =
-      {mode = clasetUnify.Unify, rule_metas = created, imitate = false}
+      {mode = clasetUnify.Unify, rule_metas = created,
+       imitate = clasetUnify.NoImitation}
   in
     case clasetUnify.unify fresh_store config (result, w) of
         NONE => NONE
@@ -2229,14 +2288,20 @@ fun unsafe_applications cs tagged input =
     (rule_applications no_note clasetUnify.Unify cs false all_tags
        tagged input)
     (seq.delay
-       (fn () => held_back_results cs (clasetLib.unsafe_part cs) input))
+       (fn () =>
+          append_results (held_back_results cs (clasetLib.unsafe_part cs))
+            (opened_results clasetUnify.Unify cs
+               (safe_parts cs @ [clasetLib.unsafe_part cs])) input))
 
 fun unsafe_cascade cs input =
   unsafe_applications cs (fn () => unsafe_candidates cs input) input
 
 fun depth_cascade part cs input =
   append_results (instp_cascade cs)
-    (rule_results no_note clasetUnify.Unify cs false part all_tags) input
+    (append_results
+       (rule_results no_note clasetUnify.Unify cs false part all_tags)
+       (opened_results clasetUnify.Unify cs (safe_parts cs @ [part])))
+    input
 
 fun selected_direct goals validation available =
   case List.find
@@ -2933,7 +2998,8 @@ fun has_loose_rule cs (input as (node, pos)) =
           freshen_prepared node pos
             (Portable.HOLSusp.force (prepared_entry candidate))
         val config =
-          {mode = clasetUnify.Unify, rule_metas = metas, imitate = false}
+          {mode = clasetUnify.Unify, rule_metas = metas,
+           imitate = clasetUnify.NoImitation}
         fun unified store tm target =
           let val (store', loose) = loosened params (store, tm)
           in clasetUnify.unify store' config (loose, target) end
@@ -2947,6 +3013,10 @@ fun has_loose_rule cs (input as (node, pos)) =
     fun offers part =
       List.exists meets
         (rule_candidates listUtil.no_checkpoint clasetUnify.Unify part input)
+      orelse
+      List.exists (meets o snd)
+        (clasetLib.opened_candidates clasetMeta.is_meta part
+           (#conclusion (clasetGoal.lookup_spellings node pos)))
   in
     List.exists offers
       [clasetLib.safe0_part cs, clasetLib.safep_part cs,
