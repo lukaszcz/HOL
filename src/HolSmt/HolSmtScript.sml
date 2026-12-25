@@ -2992,6 +2992,43 @@ Proof
   rewrite_tac [realTheory.real_ge, realTheory.REAL_NOT_LE]
 QED
 
+(* cvc5's [int_tight_ub] and [int_tight_lb]: [b] is the greatest integer
+   below, or the least one above, the integer or real bound [t]. *)
+Theorem smt_int_tight_ub:
+  !s t b:int. s < t /\ t <= b + 1 ==> s <= b
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_int_tight_lb:
+  !s t b:int. s > t /\ b <= t + 1 ==> s >= b
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_real_int_tight_ub:
+  !s t b. real_of_int s < t /\ t <= real_of_int b + 1 ==> s <= b
+Proof
+  rpt strip_tac >>
+  rewrite_tac [integerTheory.INT_LE_LT1, GSYM intrealTheory.real_of_int_lt,
+               intrealTheory.real_of_int_add,
+               intrealTheory.real_of_int_num] >>
+  match_mp_tac realTheory.REAL_LTE_TRANS >> qexists_tac `t` >>
+  asm_rewrite_tac []
+QED
+
+Theorem smt_real_int_tight_lb:
+  !s t b. real_of_int s > t /\ real_of_int b <= t + 1 ==> s >= b
+Proof
+  rpt strip_tac >>
+  rewrite_tac [integerTheory.int_ge, integerTheory.INT_LE_LT1,
+               GSYM intrealTheory.real_of_int_lt,
+               intrealTheory.real_of_int_add,
+               intrealTheory.real_of_int_num] >>
+  match_mp_tac realTheory.REAL_LET_TRANS >> qexists_tac `t + 1` >>
+  asm_rewrite_tac [realTheory.REAL_LT_RADD, GSYM realTheory.real_gt]
+QED
+
 Theorem smt_emod_total_ediv:
   !a b. smt_emod_total a b = a - b * smt_ediv_total a b
 Proof

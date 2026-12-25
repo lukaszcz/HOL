@@ -13358,43 +13358,53 @@ local
       | _ => raise ERR "arith_trichotomy" "expected two CPC premises"
     end
 
-  (* Over integer terms, a strict integral upper bound can be tightened by
-     one.  CPC emits this after arith-elim-lt has exposed an Int '<' atom. *)
-  fun replay_int_tight_ub prems =
+  (* cvc5's [int_tight_ub] and [int_tight_lb]: from [s < t], or [s > t],
+     with an integer [s] and a literal [t], to the nearest integer bound on
+     [s].  A real literal is compared with [real_of_int s].  [bound] takes
+     the numerator and the positive denominator of [t]. *)
+  fun replay_int_tight name (int_dest, int_law) (real_dest, real_law) bound
+      prems =
     let
-      val premise = expect_one_premise "int_tight_ub" prems
-      val (left, right) =
-        intSyntax.dest_less (Thm.concl premise)
-        handle Feedback.HOL_ERR _ =>
-          Lib.swap (intSyntax.dest_greater (Thm.concl premise))
-      val target = intSyntax.mk_leq
-        (left, if Term.aconv right intSyntax.one_tm then intSyntax.zero_tm
-               else intSyntax.mk_minus (right, intSyntax.one_tm))
-    in arith_prove_from_prems [premise] target end
+      val premise = expect_one_premise name prems
+      val atom = Thm.concl premise
+      val (s, t, law, real) =
+        case Lib.total int_dest atom of
+          SOME (s, t) => (s, t, int_law, false)
+        | NONE =>
+            let val (s, t) = real_dest atom
+            in (intrealSyntax.dest_real_of_int s, t, real_law, true) end
+      val value =
+        if not real then (intSyntax.int_of_term t, Arbint.one)
+        else if realSyntax.is_real_literal t then
+          (realSyntax.int_of_term t, Arbint.one)
+        else
+          let val (numerator, denominator) = realSyntax.dest_div t
+          in (realSyntax.int_of_term numerator,
+              realSyntax.int_of_term denominator)
+          end
+      val law = Drule.SPECL [s, t, intSyntax.term_of_int (bound value)] law
+      val side = #2 (boolSyntax.dest_conj
+        (#1 (boolSyntax.dest_imp (Thm.concl law))))
+      val side_conv =
+        if real then
+          Conv.THENC
+            (Rewrite.PURE_REWRITE_CONV [intrealTheory.real_of_int_num,
+               intrealTheory.real_of_int_neg],
+             SmtReplayCanon.ground_evaluate_conv)
+        else SmtReplayCanon.ground_evaluate_conv
+    in
+      Thm.MP law (Thm.CONJ premise (Drule.EQT_ELIM (side_conv side)))
+    end
 
-  (* Over integer terms, a strict integral lower bound can be tightened by
-     one, while a non-strict bound is left unchanged. *)
-  fun replay_int_tight_lb prems =
-    let
-      val premise = expect_one_premise "int_tight_lb" prems
-      val (left, right, strict) =
-        (let val (left, right) = intSyntax.dest_greater (Thm.concl premise)
-         in (left, right, true) end
-         handle Feedback.HOL_ERR _ =>
-           (let val (left, right) = intSyntax.dest_geq (Thm.concl premise)
-            in (left, right, false) end
-            handle Feedback.HOL_ERR _ =>
-              (let val (right, left) =
-                 intSyntax.dest_less (Thm.concl premise)
-               in (left, right, true) end
-               handle Feedback.HOL_ERR _ =>
-                 let val (right, left) =
-                   intSyntax.dest_leq (Thm.concl premise)
-                 in (left, right, false) end)))
-      val target = intSyntax.mk_geq
-        (left, if strict then intSyntax.mk_plus (right, intSyntax.one_tm)
-               else right)
-    in arith_prove_from_prems [premise] target end
+  val replay_int_tight_ub = replay_int_tight "int_tight_ub"
+    (intSyntax.dest_less, HolSmtTheory.smt_int_tight_ub)
+    (realSyntax.dest_less, HolSmtTheory.smt_real_int_tight_ub)
+    (fn (n, d) => Arbint.div (Arbint.- (n, Arbint.one), d))
+
+  val replay_int_tight_lb = replay_int_tight "int_tight_lb"
+    (intSyntax.dest_greater, HolSmtTheory.smt_int_tight_lb)
+    (realSyntax.dest_greater, HolSmtTheory.smt_real_int_tight_lb)
+    (fn (n, d) => Arbint.+ (Arbint.div (n, d), Arbint.one))
 
   fun replay_arith_reduction args =
     let
