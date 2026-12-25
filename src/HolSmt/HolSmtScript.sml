@@ -4498,3 +4498,33 @@ Theorem not_iff_cases:
 Proof
   rpt Cases >> simp []
 QED
+
+(* The number of times [e] stands in a list, as [n + s]: [n] counts the
+   elements known to be [e], [s] sums what the other parts contribute. *)
+Theorem list_count_nil:
+  !e. LENGTH (FILTER ($= e) []) = 0 + 0
+Proof
+  simp []
+QED
+
+Theorem list_count_hit:
+  !e t n s. (LENGTH (FILTER ($= e) t) = n + s) ==>
+            (LENGTH (FILTER ($= e) (e::t)) = SUC n + s)
+Proof
+  simp [arithmeticTheory.ADD_CLAUSES]
+QED
+
+Theorem list_count_miss:
+  !e h t c. e <> h ==> (LENGTH (FILTER ($= e) t) = c) ==>
+            (LENGTH (FILTER ($= e) (h::t)) = c)
+Proof
+  simp []
+QED
+
+Theorem list_count_segment:
+  !e a b n s.
+    (LENGTH (FILTER ($= e) b) = n + s) ==>
+    (LENGTH (FILTER ($= e) (a ++ b)) = n + (LENGTH (FILTER ($= e) a) + s))
+Proof
+  simp [listTheory.FILTER_APPEND_DISTRIB]
+QED

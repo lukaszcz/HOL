@@ -329,13 +329,15 @@ struct
         (case Term.dest_thy_const (Term.rator u) of
            {Thy = "smtstring", Name = "smtstr_len", ...} => true
          | _ => false)
+      val lengths = ref Term.empty_tmset
+      val () =
+        SmtResource.app_dag (fn u =>
+          if is_length u then lengths := HOLset.add (!lengths, u) else ()) t
       val facts =
         List.map (fn length =>
             Thm.SPEC (Term.rand length)
               smtstringTheory.smtstr_len_nonnegative)
-          (HOLset.listItems
-             (HOLset.addList (Term.empty_tmset,
-                HolKernel.find_terms is_length t)))
+          (HOLset.listItems (!lengths))
       val implication =
         arith_prove
           (boolSyntax.list_mk_imp (List.map Thm.concl facts, t))
@@ -740,12 +742,13 @@ struct
         raise ERR "symbolic_string_prove"
           "no supported symbolic string term"
       else
-        (* Equations between concatenations, by cancellation, lengths and
-           splitting. *)
+        (* Equations between concatenations, by cancellation and
+           lengths. *)
+        SmtResource.or_else (fn () =>
         SmtResource.or_else (fn () =>
         SmtResource.or_else (fn () =>
         profile "string-symbolic(1)(word-equations)"
-          SmtSeqEquations.prove t)
+          SmtSeqEquations.cancel_prove t)
           (fn () =>
          profile "string-symbolic(2)(parametric-seq)"
            replay_parametric_seq_prove t))
@@ -770,7 +773,11 @@ struct
                        (Tactic.CONV_TAC
                           (Conv.TRY_CONV
                              (evaluate_closed_conv ground_eval_conv)),
-                        bossLib.METIS_TAC symbolic_lemmas)))) ())) t)) t
+                        bossLib.METIS_TAC symbolic_lemmas)))) ())) t))
+          (fn () =>
+         (* and by splitting, after everything cheaper *)
+         profile "string-symbolic(4)(word-equations-split)"
+           SmtSeqEquations.split_prove t)) t
 
   fun symbolic_string_prove t =
     symbolic_string_prove_with (with_string_budget "symbolic") t
@@ -1379,12 +1386,20 @@ struct
      assertion context, and the lengths they imply. *)
   fun with_context_equations context target prove =
     prove () handle failure as Feedback.HOL_ERR _ =>
-      (List.foldl (fn (hypothesis, theorem) =>
-           Thm.MP theorem (Thm.ASSUME hypothesis))
-         (profile "string-contextual(word-equations)" SmtSeqEquations.prove
-            (boolSyntax.list_mk_imp (context, target)))
-         context
-       handle Feedback.HOL_ERR _ => raise failure)
+      let
+        val goal = boolSyntax.list_mk_imp (context, target)
+        val proved =
+          SmtResource.or_else (fn () =>
+            profile "string-contextual(word-equations)"
+              SmtSeqEquations.cancel_prove goal)
+            (fn () =>
+              profile "string-contextual(word-equations-split)"
+                SmtSeqEquations.split_prove goal)
+          handle Feedback.HOL_ERR _ => raise failure
+      in
+        List.foldl (fn (hypothesis, theorem) =>
+          Thm.MP theorem (Thm.ASSUME hypothesis)) proved context
+      end
 
   (* Contextual rung: the recorded conclusion follows from the assertion
      context by simplification with the shared string-theory rule sets.
@@ -1516,6 +1531,19 @@ struct
       rewrite_simp_prove t
     else closed_eval_prove t
 
+  (* The clauses that evaluate the Boolean connectives of a term whose
+     parts are evaluated *)
+  val connective_clauses =
+    Drule.SPEC_ALL boolTheory.REFL_CLAUSE ::
+    Drule.CONJUNCTS boolTheory.NOT_CLAUSES @
+    List.concat (List.map (Drule.CONJUNCTS o Drule.SPEC_ALL)
+      [boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES,
+       boolTheory.IMP_CLAUSES, boolTheory.EQ_CLAUSES,
+       boolTheory.COND_CLAUSES])
+
+  val connective_conv =
+    Conv.FIRST_CONV (List.map Conv.REWR_CONV connective_clauses)
+
   (* Every equation between strings in [t] in normal form, then the
      Boolean connectives: enough where only concatenation matters, with
      each shared subterm rewritten once. *)
@@ -1533,13 +1561,16 @@ struct
                {whole = fn _ => NONE, node = equation} t of
           SOME theorem => theorem
         | NONE => raise ERR "word_normalization_prove" "no equation"
+      val normal = boolSyntax.rhs (Thm.concl normalized)
+      val evaluated =
+        SmtReplayCanon.rewrite_shared
+          {whole = fn _ => NONE, node = Lib.total connective_conv} normal
     in
       Drule.EQT_ELIM
-        (Thm.TRANS normalized
-           (Rewrite.REWRITE_CONV [] (boolSyntax.rhs (Thm.concl normalized))))
+        (case evaluated of
+           SOME theorem => Thm.TRANS normalized theorem
+         | NONE => normalized)
     end
-    handle Conv.UNCHANGED =>
-      raise ERR "word_normalization_prove" "the equations differ"
 
   (* The ordering is intentional and mirrors `string_prove`: executable
      evaluation precedes the small, named normalization set above. *)

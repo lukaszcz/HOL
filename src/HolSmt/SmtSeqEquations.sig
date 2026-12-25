@@ -12,9 +12,19 @@ sig
      is turned into one between the lists of code points. *)
   val normal_conv : Conv.conv
 
-  (* Proves a Boolean combination of such equations, lengths and
-     arithmetic, by refuting its negation.  HOL_ERR if the search ends
-     without a proof, or if no concatenation occurs in an equation. *)
-  val prove : Term.term -> Thm.thm
+  (* Two provers of a Boolean combination of such equations, lengths and
+     arithmetic, by refuting its negation.  HOL_ERR if no concatenation
+     occurs in an equation or no proof is found. *)
+
+  (* Substitution, cuts where the lengths of leading components are
+     provably equal, and arithmetic on lengths.  It ends by itself. *)
+  val cancel_prove : Term.term -> Thm.thm
+
+  (* Also splits components whose lengths are unknown.  It may run until
+     the caller's time limit, so it belongs after every cheaper method; a
+     goal that needs the same system of equations twice on a branch is not
+     proved.  In a budgeted rung (SmtResource.budget_rung) it goes to its
+     first bound only and reports a breach there. *)
+  val split_prove : Term.term -> Thm.thm
 
 end
