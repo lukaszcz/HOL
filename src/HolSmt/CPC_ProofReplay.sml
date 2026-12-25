@@ -1974,21 +1974,15 @@ local
     let
       val premise = expect_one_premise "symm" prems
     in
-      (if is_reglan_equiv (Thm.concl premise) then
-         replay_reglan_sym premise
-       else case Lib.total boolSyntax.dest_neg (Thm.concl premise) of
-         SOME relation =>
-           (case Lib.total dest_reglan_equiv relation of
-              SOME (left, right) => Thm.MP (Library.law_specl
-                reglan_disequality_sym_law [left, right]) premise
-            | NONE => Conv.CONV_RULE (Conv.RAND_CONV Conv.SYM_CONV) premise)
-       | NONE => Thm.SYM premise)
-      handle Feedback.HOL_ERR _ =>
-        let
-          val (left, right) = boolSyntax.dest_eq
-            (boolSyntax.dest_neg (Thm.concl premise))
-        in metis_prove [premise]
-          (boolSyntax.mk_neg (boolSyntax.mk_eq (right, left))) end
+      if is_reglan_equiv (Thm.concl premise) then
+        replay_reglan_sym premise
+      else case Lib.total boolSyntax.dest_neg (Thm.concl premise) of
+        SOME relation =>
+          (case Lib.total dest_reglan_equiv relation of
+             SOME (left, right) => Thm.MP (Library.law_specl
+               reglan_disequality_sym_law [left, right]) premise
+           | NONE => Conv.CONV_RULE (Conv.RAND_CONV Conv.SYM_CONV) premise)
+      | NONE => Thm.SYM premise
     end
 
   fun replay_symm_result ([premise_step] : replayed_step list) =
