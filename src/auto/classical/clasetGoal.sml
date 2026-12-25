@@ -885,21 +885,29 @@ fun first_settled_position node {start, count} =
   let
     val mentions = List.exists clasetMeta.is_meta o free_vars
     fun applies tm = mentions tm andalso clasetNorm.applies_unknown tm
-    fun openness pos =
-      let val (asl, w) = render node pos
+    val open_conclusion = clasetMeta.occurs_unbound (store node)
+    fun openness pos w =
+      let val (asl, conclusion) = render node pos
       in
-        (if List.exists applies (w :: asl) then 2 else 0) +
-        (if mentions w then 1 else 0)
+        (if List.exists applies (conclusion :: asl) then 2 else 0) +
+        (if open_conclusion w then 1 else 0)
       end
-    fun scan pos (best as (settled, least)) =
-      if least = 0 orelse pos = start + count then settled
-      else
-        let val here = openness pos
-        in scan (pos + 1) (if here < least then (pos, here) else best) end
+    (* A goal can go before one that applies no unknown only by its
+       conclusion, so the assumptions are read only where they decide. *)
+    fun scan pos (best as (settled, least)) (({w, ...} : cgoal) :: rest) =
+          if least = 0 orelse pos = start + count then settled
+          else if least = 1 andalso open_conclusion w then
+            scan (pos + 1) best rest
+          else
+            let val here = openness pos w
+            in
+              scan (pos + 1) (if here < least then (pos, here) else best) rest
+            end
+      | scan _ (settled, _) [] = settled
   in
     if count = 1 orelse not (clasetMeta.has_term_metas (store node)) then
       start
-    else scan (start + 1) (start, openness start)
+    else scan start (start, 4) (List.drop (goals node, start - 1))
   end
 
 fun undetermined_metas (Node {goals, store, undetermined, ...}) =
