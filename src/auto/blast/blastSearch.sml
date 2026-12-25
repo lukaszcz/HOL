@@ -2130,16 +2130,16 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               fun attempt literal =
                 (checkpointAt mark;
                  noteLiteralAttempt ();
-                 if not (undecided (!attempted)) then
-                   tryCloseAt mark assumptions (formula, literal)
-                 else if not (mightClose (formula, literal)) then NONE
-                 else
-                   case tryCloseAt mark assumptions (formula, literal) of
-                       NONE =>
-                         (noteRefused (!attempted)
-                            [trackedTerm formula, trackedTerm literal];
-                          NONE)
-                     | step => step)
+                 case tryCloseAt mark assumptions (formula, literal) of
+                     NONE =>
+                       (if undecided (!attempted) andalso
+                           mightClose (formula, literal)
+                        then
+                          noteRefused (!attempted)
+                            [trackedTerm formula, trackedTerm literal]
+                        else ();
+                        NONE)
+                   | step => step)
 
               fun closedBy (literal, step) resume =
                 let

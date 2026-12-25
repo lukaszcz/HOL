@@ -5973,6 +5973,19 @@ val _ =
          handle autoTestTimeout.TIMEOUT _ => false
        end)
 
+(* A goal closes against an assumption that gives its unknown set a
+   value, an abstraction over a membership.  Before the value is given,
+   the memberships in the second arguments share no rigid structure.
+   They close in the leader of a split that shares [u]. *)
+val _ =
+  test
+    ("BLAST_TAC closes against an assumption that gives a set inside a split",
+     fn () =>
+       blast_solves (tableauLib.BLAST_DEPTH_TAC 4 [])
+         ([], ``r (\y:'a. g y IN (B:'b -> bool)) (g a IN B) ==>
+                ~p c ==> ~q c ==>
+                ?s u:'c. (r s (a IN s) /\ ~p u) /\ ~q u``))
+
 val _ =
   test
     ("public blast calls do not leak claset theory or depth state",
