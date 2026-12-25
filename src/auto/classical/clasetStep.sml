@@ -1630,26 +1630,13 @@ fun met_only_as_written cs node atom =
     fun taken_apart () =
       is_imp_only reduct orelse isSome (forall_bound reduct) orelse
       List.exists (not o null o offered clasetUnify.Match reduct) safe_parts
-    fun about_the_pair (candidate as ((_, (is_elim, _)), _)) =
-      let
-        val {variables, body, ...} =
-          Portable.HOLSusp.force (prepared_entry candidate)
-        val (premises, conclusion) = strip_imp_only body
-      in
-        not (clasetNet.reads_any_formula
-               (fn tm => List.exists (aconv tm) variables)
-               (if is_elim then hd premises else conclusion))
-      end
     fun only_as_written part =
       let
         val others = offered clasetUnify.Unify reduct part
         fun known ((tag, _), _) =
           List.exists (fn ((tag', _), _) => tag_equal (tag, tag')) others
       in
-        List.exists
-          (fn candidate => not (known candidate) andalso
-             about_the_pair candidate)
-          (offered clasetUnify.Unify atom part)
+        List.exists (not o known) (offered clasetUnify.Unify atom part)
       end
   in
     taken_apart () andalso

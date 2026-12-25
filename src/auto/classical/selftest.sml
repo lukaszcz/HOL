@@ -9348,6 +9348,43 @@ val _ =
     fun elim body =
       unc_rule ``!z. ^body z ==> (unc_P z ==> r) ==> r``
     fun at body = mk_comb (body, ``(a : 'a, b : 'b)``)
+    (* The rule names no abstraction, but an unknown relation. *)
+    fun about_any_relation (kind, relation) =
+      let
+        val written = ``UNCURRY ^relation (a, b)``
+        val held = ``unc_holds ^relation (a, b)``
+        fun rules_at (place, pair) =
+          let
+            val atom = ``UNCURRY (r : 'a -> 'b -> bool) ^pair``
+            val holds = ``unc_holds (r : 'a -> 'b -> bool) ^pair``
+            val intro = unc_rule ``^holds ==> ^atom``
+            val elim =
+              Tactical.prove
+                (``^atom ==> (^holds ==> q) ==> q``,
+                 Tactical.EVERY
+                   [Tactical.REPEAT Tactic.STRIP_TAC,
+                    Tactical.FIRST_ASSUM Tactic.MATCH_MP_TAC,
+                    Rewrite.ASM_REWRITE_TAC [unc_holds_def]])
+          in
+            map (fn (name, rule, goal) =>
+                   (name ^ " of any relation at " ^ place ^ ", " ^ kind,
+                    [rule], goal))
+              [("an introduction", clasetLib.Intro intro, ([held], written)),
+               ("a safe introduction", clasetLib.SIntro intro,
+                ([held], written)),
+               ("a destruction",
+                clasetLib.Dest (unc_rule ``^atom ==> ^holds``),
+                ([written], held)),
+               ("an elimination",
+                clasetLib.Elim elim,
+                ([written], held))]
+          end
+      in
+        List.concat
+          (map rules_at
+             [("a variable", ``z : 'a # 'b``),
+              ("a pair", ``(x : 'a, y : 'b)``)])
+      end
     val goals =
       [("an introduction of a conjunction", [clasetLib.Intro (intro conj)],
         ([pair], at conj)),
@@ -9362,7 +9399,12 @@ val _ =
        ("no rule for it", [],
         ([``unc_R (b : 'b) (a : 'a)``, ``unc_A (a : 'a)``], at conj)),
        ("a rule that does not close it", [clasetLib.Intro (intro conj)],
-        ([``unc_R (b : 'b) (a : 'a)``, ``unc_A (a : 'a)``], at conj))]
+        ([``unc_R (b : 'b) (a : 'a)``, ``unc_A (a : 'a)``], at conj))] @
+      List.concat (map about_any_relation
+        [("a conjunction",
+          ``\x y. unc_R (y : 'b) (x : 'a) /\ unc_A x``),
+         ("a quantifier",
+          ``\x y. !w : 'c. unc_R w (unc_R (x : 'a) (y : 'b))``)])
   in
     List.app
       (fn (name, tactic) =>
