@@ -1127,8 +1127,11 @@ QED
 (* The quotient and remainder of [n] describe the cell of a number [x] that
    rounds to odd to [n] units, unless [x] is beyond the top binade. *)
 Theorem smtfp_round_to_odd_cell[local]:
-  smtfp_round_to_odd (dimindex (:'t)) n
-    (x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale) /\
+  (x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale = &n \/
+   ODD n /\
+   &n - 1 < x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale /\
+   x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale < &n + 1 /\
+   (2 ** (dimindex (:'t) + 2) <= n \/ scale < off)) /\
   0 < n /\ 1 <= e /\
   cell = 2 pow (e - 1) * ulp (:'t # 'w) /\
   q = smtfp_mul_quotient off e scale n /\
@@ -1140,7 +1143,7 @@ Theorem smtfp_round_to_odd_cell[local]:
   (2 ** (dimindex (:'t) + 1) <= q /\
    &(2 ** (dimindex (:'t) + 1)) * cell <= x)
 Proof
-  strip_tac >>
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
   qabbrev_tac `t = dimindex (:'t)` >>
   qabbrev_tac `bias = off + INT_MAX (:'w) + t` >>
   qabbrev_tac `unit : real = 2 pow scale / 2 pow bias` >>
@@ -1225,8 +1228,9 @@ Proof
         (`~(unit = 0)` by simp [realTheory.REAL_LT_IMP_NE] >>
          metis_tac [realTheory.REAL_DIV_RMUL]) >>
       pop_assum SUBST1_TAC >> first_assum ACCEPT_TAC) >>
-  `ODD n /\ &n - 1 < x / unit /\ x / unit < &n + 1 /\ 2 ** (t + 2) <= n` by
-    fs [smtfp_round_to_odd_def] >>
+  `ODD n /\ &n - 1 < x / unit /\ x / unit < &n + 1 /\
+   (~(scale + 2 <= off + e) ==> 2 ** (t + 2) <= n)` by
+    (fs [] >> decide_tac) >>
   `x = x / unit * unit` by
     (`~(unit = 0)` by simp [realTheory.REAL_LT_IMP_NE] >>
      simp [realTheory.REAL_DIV_RMUL]) >>
@@ -1280,6 +1284,8 @@ Proof
         qexists_tac `h` >> first_assum ACCEPT_TAC) >>
       disch_then ACCEPT_TAC) >>
   disj2_tac >>
+  `2 ** (t + 2) <= n` by
+    (first_x_assum MATCH_MP_TAC >> first_assum ACCEPT_TAC) >>
   `~(n < 2 ** (t + 2))` by decide_tac >>
   `t + 2 <= LOG2 n` by
     (pop_assum mp_tac >> simp [bitTheory.LT_TWOEXP]) >>
@@ -1330,24 +1336,34 @@ QED
 
 (* If [n] is a rounding to odd of the positive [x] expressed in units of
    [2 pow scale / 2 pow (off + INT_MAX (:'w) + dimindex (:'t))], the encoder
-   returns the rounding of [x] with the sign [sign]. *)
-Theorem smtfp_scaled_encode_correct:
+   returns the rounding of [x] with the sign [sign].  If the unit is at most a
+   quarter of the least subnormal number, which is [scale < off], then [n] may
+   be small. *)
+Theorem smtfp_scaled_encode_correct_near:
   2 <= dimindex (:'w) /\ 0 < x /\
-  smtfp_round_to_odd (dimindex (:'t)) n
-    (x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale) ==>
+  (x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale = &n \/
+   ODD n /\
+   &n - 1 < x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale /\
+   x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale < &n + 1 /\
+   (2 ** (dimindex (:'t) + 2) <= n \/ scale < off)) ==>
   (smt_float_round mode (sign = 1w) (if sign = 0w then x else -x) :
      ('t,'w) float) =
   smtfp_rep
     (smtfp_scaled_encode mode (format : ('t,'w) smtfp) sign off scale n)
 Proof
-  strip_tac >>
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
   `2 <= dimword (:'w) - 2` by
     (drule smtfp_four_le_dimword >> decide_tac) >>
   `0 < n` by
-    (CCONTR_TAC >> `n = 0` by decide_tac >>
+    (CCONTR_TAC >>
+     `n = 0` by (qpat_x_assum `~(0 < n)` mp_tac >> decide_tac) >>
      `0 < x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale` by
-       simp [realTheory.REAL_LT_DIV, realTheory.REAL_LT_MUL] >>
-     fs [smtfp_round_to_odd_def, realTheory.REAL_LT_IMP_NE]) >>
+       (MATCH_MP_TAC realTheory.REAL_LT_DIV >> conj_tac
+        >- (MATCH_MP_TAC realTheory.REAL_LT_MUL >> asm_rewrite_tac [] >>
+            simp_tac (srw_ss()) []) >>
+        simp_tac (srw_ss()) []) >>
+     qpat_x_assum `_ \/ _` strip_assume_tac >>
+     gvs [realTheory.REAL_LT_IMP_NE]) >>
   qabbrev_tac `m = dimword (:'w) - 2` >>
   qabbrev_tac `e = smtfp_mul_encoded_exponent m (dimindex (:'t))
     off scale n` >>
@@ -1451,6 +1467,202 @@ Proof
     (rpt conj_tac >> decide_tac) >>
   asm_simp_tac bool_ss [smtfp_circuit_pack_endpoint,
     smtfp_circuit_endpoint_def]
+QED
+
+Theorem smtfp_scaled_encode_correct:
+  2 <= dimindex (:'w) /\ 0 < x /\
+  smtfp_round_to_odd (dimindex (:'t)) n
+    (x * 2 pow (off + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale) ==>
+  (smt_float_round mode (sign = 1w) (if sign = 0w then x else -x) :
+     ('t,'w) float) =
+  smtfp_rep
+    (smtfp_scaled_encode mode (format : ('t,'w) smtfp) sign off scale n)
+Proof
+  rewrite_tac [smtfp_round_to_odd_def] >> strip_tac >>
+  MATCH_MP_TAC smtfp_scaled_encode_correct_near >> asm_rewrite_tac []
+QED
+
+(* Numbers that round alike in every mode: [x] and [&n] units of
+   [2 pow a / 2 pow b]. *)
+
+Theorem smtfp_real_shift_units[local]:
+  (x : real) * 2 pow (b + k) / 2 pow (a + k) = x * 2 pow b / 2 pow a
+Proof
+  `(2 : real) pow k <> 0` by simp [] >>
+  asm_simp_tac bool_ss [realTheory.REAL_POW_ADD, realTheory.REAL_MUL_ASSOC,
+    realTheory.REAL_DIV_RMUL_CANCEL]
+QED
+
+Theorem smtfp_real_units_cancel[local]:
+  (y : real) * 2 pow a / 2 pow b * 2 pow b / 2 pow a = y
+Proof
+  `(2 : real) pow a <> 0 /\ (2 : real) pow b <> 0` by simp [] >>
+  asm_simp_tac bool_ss [realTheory.REAL_DIV_RMUL] >>
+  asm_simp_tac bool_ss [realTheory.real_div, GSYM realTheory.REAL_MUL_ASSOC,
+    realTheory.REAL_MUL_RINV, realTheory.REAL_MUL_RID]
+QED
+
+Theorem smtfp_round_alike_near[local]:
+  2 <= dimindex (:'w) /\ 0 <= x /\
+  (x * 2 pow b / 2 pow a = &n \/
+   ODD n /\ &n - 1 < x * 2 pow b / 2 pow a /\
+   x * 2 pow b / 2 pow a < &n + 1 /\
+   (2 ** (dimindex (:'t) + 2) <= n \/
+    a + INT_MAX (:'w) + dimindex (:'t) < b)) ==>
+  (smt_float_round mode (sign = (1w : word1)) (if sign = 0w then x else -x) :
+     ('t,'w) float) =
+  smt_float_round mode (sign = 1w)
+    (if sign = 0w then &n * 2 pow a / 2 pow b
+     else -(&n * 2 pow a / 2 pow b))
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  qabbrev_tac `v : real = &n * 2 pow a / 2 pow b` >>
+  Cases_on `x = 0`
+  >- (`n = 0` by
+        (qpat_x_assum `_ \/ _` strip_assume_tac
+         >- gvs [] >>
+         `(&n : real) < 1` by
+           (qpat_x_assum `&n - 1 < _` mp_tac >>
+            asm_rewrite_tac [realTheory.real_div, realTheory.REAL_MUL_LZERO] >>
+            realLib.REAL_ARITH_TAC) >>
+         fs []) >>
+      `v = 0` by simp [Abbr `v`] >>
+      asm_rewrite_tac []) >>
+  `0 < x` by simp [realTheory.REAL_LT_LE] >>
+  `0 < n` by
+    (Cases_on `n = 0` >- (qpat_x_assum `_ \/ _` mp_tac >> gvs []) >>
+     simp []) >>
+  `0 < v` by simp [Abbr `v`, realTheory.REAL_LT_DIV, realTheory.REAL_LT_MUL] >>
+  qabbrev_tac `scale = a + INT_MAX (:'w) + dimindex (:'t)` >>
+  `!y : real.
+     y * 2 pow (b + INT_MAX (:'w) + dimindex (:'t)) / 2 pow scale =
+     y * 2 pow b / 2 pow a` by
+    (gen_tac >> qunabbrev_tac `scale` >>
+     rewrite_tac [GSYM ADD_ASSOC, smtfp_real_shift_units]) >>
+  `v * 2 pow b / 2 pow a = &n` by
+    simp_tac bool_ss [Abbr `v`, smtfp_real_units_cancel] >>
+  `(smt_float_round mode (sign = 1w) (if sign = 0w then x else -x) :
+      ('t,'w) float) =
+   smtfp_rep
+     (smtfp_scaled_encode mode (ARB : ('t,'w) smtfp) sign b scale n)` by
+    (MATCH_MP_TAC smtfp_scaled_encode_correct_near >> asm_rewrite_tac []) >>
+  `(smt_float_round mode (sign = 1w) (if sign = 0w then v else -v) :
+      ('t,'w) float) =
+   smtfp_rep
+     (smtfp_scaled_encode mode (ARB : ('t,'w) smtfp) sign b scale n)` by
+    (MATCH_MP_TAC smtfp_scaled_encode_correct_near >> asm_rewrite_tac []) >>
+  asm_rewrite_tac []
+QED
+
+(* [n] is [x] rounded to odd in these units. *)
+Theorem smtfp_round_alike:
+  2 <= dimindex (:'w) /\ 0 <= x /\
+  smtfp_round_to_odd (dimindex (:'t)) n (x * 2 pow b / 2 pow a) ==>
+  (smt_float_round mode (sign = (1w : word1)) (if sign = 0w then x else -x) :
+     ('t,'w) float) =
+  smt_float_round mode (sign = 1w)
+    (if sign = 0w then &n * 2 pow a / 2 pow b
+     else -(&n * 2 pow a / 2 pow b))
+Proof
+  rewrite_tac [smtfp_round_to_odd_def] >> strip_tac >>
+  MATCH_MP_TAC smtfp_round_alike_near >> asm_rewrite_tac []
+QED
+
+(* [n] is [x] rounded to odd in units that are [2 ** k] times larger. *)
+Theorem smtfp_round_alike_scaled:
+  2 <= dimindex (:'w) /\ 0 <= x /\
+  smtfp_round_to_odd (dimindex (:'t)) n (x * 2 pow b / 2 pow (a + k)) ==>
+  (smt_float_round mode (sign = (1w : word1)) (if sign = 0w then x else -x) :
+     ('t,'w) float) =
+  smt_float_round mode (sign = 1w)
+    (if sign = 0w then &(n * 2 ** k) * 2 pow a / 2 pow b
+     else -(&(n * 2 ** k) * 2 pow a / 2 pow b))
+Proof
+  strip_tac >>
+  `(&(n * 2 ** k) : real) * 2 pow a = &n * 2 pow (a + k)` by
+    (rewrite_tac [GSYM realTheory.REAL_OF_NUM_MUL,
+       GSYM realTheory.REAL_OF_NUM_POW, realTheory.REAL_POW_ADD] >>
+     CONV_TAC (AC_CONV (realTheory.REAL_MUL_ASSOC,
+       realTheory.REAL_MUL_COMM))) >>
+  pop_assum (fn th => rewrite_tac [th]) >>
+  MATCH_MP_TAC smtfp_round_alike >> asm_rewrite_tac []
+QED
+
+(* The units are at most a quarter of the least subnormal number, so [n] may be
+   small. *)
+Theorem smtfp_round_alike_fine:
+  2 <= dimindex (:'w) /\ 0 <= x /\
+  a + INT_MAX (:'w) + dimindex (:'t) + 1 <= b /\
+  (x * 2 pow b / 2 pow a = &n \/
+   ODD n /\ &n - 1 < x * 2 pow b / 2 pow a /\
+   x * 2 pow b / 2 pow a < &n + 1) ==>
+  (smt_float_round mode (sign = (1w : word1)) (if sign = 0w then x else -x) :
+     ('t,'w) float) =
+  smt_float_round mode (sign = 1w)
+    (if sign = 0w then &n * 2 pow a / 2 pow b
+     else -(&n * 2 pow a / 2 pow b))
+Proof
+  strip_tac >> MATCH_MP_TAC smtfp_round_alike_near >>
+  `a + INT_MAX (:'w) + dimindex (:'t) < b` by decide_tac >>
+  asm_rewrite_tac []
+QED
+
+(* A number of at least [2 pow (INT_MAX (:'w) + 1)] overflows. *)
+Theorem smtfp_round_overflow:
+  2 <= dimindex (:'w) /\ 2 pow (INT_MAX (:'w) + 1) <= x ==>
+  (smt_float_round mode (sign = 1w) (if sign = 0w then x else -x) :
+     ('t,'w) float) =
+  smtfp_rep (smtfp_circuit_overflow mode (format : ('t,'w) smtfp) sign)
+Proof
+  strip_tac >>
+  qabbrev_tac `e = dimword (:'w) - 2` >>
+  qabbrev_tac `q = 2 ** (dimindex (:'t) + 1) - 1` >>
+  qabbrev_tac `cell : real = 2 pow (e - 1) * ulp (:'t # 'w)` >>
+  `4 <= dimword (:'w)` by
+    (MATCH_MP_TAC smtfp_four_le_dimword >> first_assum ACCEPT_TAC) >>
+  `e = 2 * INT_MAX (:'w) /\ 1 <= INT_MAX (:'w)` by
+    (`dimword (:'w) = 2 * words$INT_MIN (:'w) /\
+      words$INT_MAX (:'w) = words$INT_MIN (:'w) - 1` by
+       rewrite_tac [wordsTheory.dimword_IS_TWICE_INT_MIN,
+         wordsTheory.INT_MAX_def] >>
+     simp [Abbr `e`]) >>
+  `q + 1 = 2 ** (dimindex (:'t) + 1)` by
+    (`0 < 2 ** (dimindex (:'t) + 1)` by simp [] >>
+     simp [Abbr `q`]) >>
+  `&(q + 1) * cell = 2 pow (INT_MAX (:'w) + 1)` by
+    (`(&(q + 1) : real) = 2 pow (dimindex (:'t) + 1)` by
+       asm_rewrite_tac [realTheory.REAL_OF_NUM_POW] >>
+     `cell = 2 pow e / 2 pow (INT_MAX (:'w) + dimindex (:'t))` by
+       (`2 pow e = 2 pow (e - 1) * 2 pow 1` by
+          (rewrite_tac [GSYM realTheory.POW_ADD] >> simp []) >>
+        asm_simp_tac bool_ss [Abbr `cell`, ulp_def, ULP_def,
+          realTheory.real_div, realTheory.REAL_MUL_ASSOC]) >>
+     `2 pow (dimindex (:'t) + 1) * 2 pow e =
+      2 pow (INT_MAX (:'w) + 1) *
+      2 pow (INT_MAX (:'w) + dimindex (:'t))` by
+       (rewrite_tac [GSYM realTheory.POW_ADD] >> AP_TERM_TAC >> simp []) >>
+     `0 < (2 : real) pow (INT_MAX (:'w) + dimindex (:'t))` by simp [] >>
+     qpat_x_assum `&(q + 1) = _` (fn th => rewrite_tac [th]) >>
+     qpat_x_assum `cell = _ / _` (fn th => rewrite_tac [th]) >>
+     rewrite_tac [realTheory.real_div, realTheory.REAL_MUL_ASSOC] >>
+     rewrite_tac [GSYM realTheory.real_div] >>
+     asm_simp_tac bool_ss [realTheory.REAL_EQ_LDIV_EQ] >>
+     qpat_x_assum `e = _` (fn th => rewrite_tac [GSYM th]) >>
+     first_assum ACCEPT_TAC) >>
+  `&q * cell <= x` by
+    (`0 < cell` by
+       simp [Abbr `cell`, ulp_def, realTheory.REAL_LT_MUL] >>
+     `&q * cell <= &(q + 1) * cell` by
+       (irule realTheory.REAL_LE_RMUL_IMP >>
+        simp [realTheory.REAL_LT_IMP_LE]) >>
+     metis_tac [realTheory.REAL_LE_TRANS]) >>
+  `~(x < &(q + 1) * cell)` by
+    asm_simp_tac bool_ss [realTheory.REAL_NOT_LT] >>
+  mp_tac (Q.SPECL [`mode`, `format`, `sign`, `e`, `q`, `x`, `cell`]
+    smt_float_round_cell_overflow) >>
+  impl_tac >- (rpt conj_tac >> TRY (first_assum ACCEPT_TAC) >>
+    simp [Abbr `e`, Abbr `q`, Abbr `cell`]) >>
+  disch_then SUBST1_TAC >> asm_rewrite_tac []
 QED
 
 val special_rws =

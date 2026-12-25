@@ -31,6 +31,8 @@ SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
+SmtRegLanDecide.{sig,sml} Equivalence and inclusion of closed RegLan
+                        expressions, decided by derivatives.
 SmtResource.sml         Budgets of ordered replay alternatives; term measures.
 SolverSpec.sml          Definition of SMT solvers.
 TRUSTED_CODE_BASE.md    Higher-order trusted-translation note.
