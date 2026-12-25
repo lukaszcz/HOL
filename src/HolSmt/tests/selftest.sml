@@ -4646,10 +4646,12 @@ val _ = block (fn () =>
     fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
     val bag = symbol ``eq_int_f:int -> num``
     val decl = "(declare-const " ^ bag ^ " (Array Int Int))"
+    val dicts =
+      SmtLib.parser_dicts_for_solver_translation "cvc5" translation
     fun parse steps =
       Portable.bracket (fn () => TextIO.openString ("(" ^ steps ^ ")"))
-        TextIO.closeIn (CPC_ProofParser.parse_stream_with_version
-          (SmtLib.parser_dicts_for_solver_translation "cvc5" translation) "1.3.4")
+        TextIO.closeIn
+        (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
     val member = "(< 0 (select " ^ bag ^ " " ^ symbol x ^ "))"
     val assumed = "(assume @p1 " ^ member ^ ")"
     val alleged = "(assume @p2 (not " ^ member ^ "))"
@@ -4662,7 +4664,7 @@ val _ = block (fn () =>
         (decl ^ "(assume @p1 (< 0 (select " ^ bag ^ " false)))")))
     val _ = reject "CPC bag array: unjustified membership echo"
       "extra hypothesis" (fn () => ignore
-        (CPC_ProofReplay.check_proof_for_translation translation
+        (CPC_ProofReplay.check_proof_for_translation translation dicts
           ([asm], goal, parse (decl ^ assumed ^ alleged ^ contra))))
   in
     reject "cvc5 bag array: opaque natural count"
@@ -4860,17 +4862,18 @@ val _ = block (fn () =>
     fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
     val f = symbol ``f:int -> bool``
     val x = symbol ``x:int``
+    val dicts =
+      SmtLib.parser_dicts_for_solver_translation "cvc5" translation
     fun parse steps =
       Portable.bracket (fn () => TextIO.openString ("(" ^ steps ^ ")"))
-        TextIO.closeIn (CPC_ProofParser.parse_stream_with_version
-          (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
-          "1.3.4")
+        TextIO.closeIn
+        (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
     val member = "(@purify " ^ f ^ " " ^ x ^ ")"
     val steps = "(assume @a " ^ member ^ ")(assume @b (not " ^ member ^ "))" ^
       "(step @c false :rule contra :premises (@a @b))"
     val _ = testutils.tprint "CPC checks applied inline purification"
     val contradiction = CPC_ProofReplay.check_proof_for_translation
-      translation (asms, goal, parse steps)
+      translation dicts (asms, goal, parse steps)
     val theorem = Thm.CCONTR goal contradiction
     val _ = if Term.aconv (Thm.concl theorem) goal andalso
                List.all (Term.aconv goal) (Thm.hyp theorem) then
@@ -6488,13 +6491,14 @@ val _ = block (fn () =>
          "(step @p10 false :rule eq_resolve :premises (@p1 @p9))",
          ")",
          ""]
+      val dicts =
+        SmtLib.parser_dicts_for_solver_translation "cvc5" translation
       fun parse replacement =
         Portable.bracket (fn () => TextIO.openString (recording replacement))
           TextIO.closeIn
           (fn stream => case CVC.is_sat_stream stream of
             SolverSpec.UNSAT NONE => CPC_ProofParser.parse_stream_with_version
-              (SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
-              "1.3.4" stream
+              dicts "1.3.4" stream
           | _ => die "expected unsat recording")
       fun step binders argument =
         "(step @p5 :rule exists-elim :args ((= (exists " ^ binders ^
@@ -6504,7 +6508,7 @@ val _ = block (fn () =>
       val _ = testutils.tprint label
       val proof = parse (step "@t3" "@t1")
       val th = Thm.CCONTR goal
-        (CPC_ProofReplay.check_proof_for_translation translation
+        (CPC_ProofReplay.check_proof_for_translation translation dicts
           ([], goal, proof))
       val _ = if Thm.concl th ~~ goal andalso List.null (Thm.hyp th) then
                 (check_oracle_tags label th; testutils.OK ())

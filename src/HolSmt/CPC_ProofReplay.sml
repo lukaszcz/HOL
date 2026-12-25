@@ -23307,14 +23307,12 @@ in
   fun check_proof_with_definitions definitions =
     check_proof theory_dictionary definitions false
 
-  fun check_proof_for_translation (translation : SmtLib.translation) =
-    let
-      val dictionary = proof_dictionary (fn () =>
-        SmtLib.parser_dicts_for_solver_translation "cvc5" translation)
-    in
-      check_proof dictionary (SmtLib.translation_definitions translation)
-        (Option.isSome (#bag_array_sorts translation))
-    end
+  (* [dicts] must be the dictionaries that parsed the proof: they hold the
+     lambdas of the partial applications that it names. *)
+  fun check_proof_for_translation (translation : SmtLib.translation) dicts =
+    check_proof (proof_dictionary (fn () => dicts))
+      (SmtLib.translation_definitions translation)
+      (Option.isSome (#bag_array_sorts translation))
 
 end
 
