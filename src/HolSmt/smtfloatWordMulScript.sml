@@ -1,7 +1,10 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* The unpacked operands of the floating-point operations as word circuits, in
-   the shape of those of Z3's [fpa2bv_converter]. *)
+(* Floating-point multiplication as a word circuit with the shape of the one
+   of Z3's [fpa2bv_converter]: the special cases, the unpacked operands, one
+   product of the significands and the rounder of [smtfloatWordRound].  The
+   unpacking of an operand and the cutting of a significand to the width of
+   the rounder serve every operation. *)
 Theory smtfloatWordMul
 Ancestors
   integer integer_word real binary_ieee smtfloat smtfloatReplay
@@ -224,4 +227,513 @@ Proof
        simp [] >>
      asm_simp_tac bool_ss [smtfp_real_cancel_scale]) >>
   asm_rewrite_tac []
+QED
+
+(* A significand at the width of [:'s]: the top bit stays the top bit; a
+   narrower one is padded with zeros, and the bits of a wider one that do not
+   fit are gathered in the lowest bit. *)
+Definition smtfp_word_fit_def:
+  smtfp_word_fit (w : 'a word) : 's word =
+    if dimindex (:'a) <= dimindex (:'s) then
+      (w2w w : 's word) << (dimindex (:'s) - dimindex (:'a))
+    else
+      w2w (w >>> (dimindex (:'a) - dimindex (:'s))) ||
+      (if (dimindex (:'a) - dimindex (:'s) - 1 -- 0) w = 0w then 0w else 1w)
+End
+
+Theorem smtfp_real_cancel_factor[local]:
+  (y:real) <> 0 ==> x * (y * z) / y = x * z
+Proof
+  ACCEPT_TAC (RealField.REAL_FIELD
+    ``(y:real) <> 0 ==> x * (y * z) / y = x * z``)
+QED
+
+Theorem smtfp_real_cancel_lead[local]:
+  (y:real) <> 0 /\ z <> 0 ==> x * y / (y * z) = x / z
+Proof
+  ACCEPT_TAC (RealField.REAL_FIELD
+    ``(y:real) <> 0 /\ z <> 0 ==> x * y / (y * z) = x / z``)
+QED
+
+(* A fitted significand is the value itself or its round-to-odd at the width of
+   the rounder, if the bits that fit are enough for the precision. *)
+Theorem smtfp_word_fit_round_to_odd:
+  (dimindex (:'s) < dimindex (:'a) ==>
+   2 ** (t + 2 + (dimindex (:'a) - dimindex (:'s))) <= w2n (w : 'a word)) ==>
+  smtfp_round_to_odd t (w2n (smtfp_word_fit w : 's word))
+    (&(w2n w) * 2 pow dimindex (:'s) / 2 pow dimindex (:'a))
+Proof
+  strip_tac >> rewrite_tac [smtfp_word_fit_def] >>
+  `w2n w < 2 ** dimindex (:'a)` by simp [GSYM dimword_def, w2n_lt] >>
+  Cases_on `dimindex (:'a) <= dimindex (:'s)` >> asm_rewrite_tac []
+  >- (qabbrev_tac `k = dimindex (:'s) - dimindex (:'a)` >>
+      `dimindex (:'s) = dimindex (:'a) + k` by simp [Abbr `k`] >>
+      `w2n w * 2 ** k < 2 ** dimindex (:'s)` by
+        (asm_simp_tac bool_ss [EXP_ADD, LT_MULT_RCANCEL, ZERO_LT_EXP] >>
+         disj1_tac >> decide_tac) >>
+      `w2n ((w2w w : 's word) << k) = w2n w * 2 ** k` by
+        (`(w2n w * 2 ** k) MOD dimword (:'s) = w2n w * 2 ** k` by
+           (MATCH_MP_TAC LESS_MOD >> rewrite_tac [dimword_def] >>
+            first_assum ACCEPT_TAC) >>
+         asm_simp_tac bool_ss [w2w_def, WORD_MUL_LSL, word_mul_n2w, w2n_n2w,
+           Once MULT_COMM]) >>
+      asm_rewrite_tac [smtfp_round_to_odd_def] >> disj1_tac >>
+      rewrite_tac [realTheory.REAL_POW_ADD, GSYM realTheory.REAL_OF_NUM_MUL,
+        GSYM realTheory.REAL_OF_NUM_POW] >>
+      `(2 : real) pow dimindex (:'a) <> 0` by simp [] >>
+      asm_simp_tac bool_ss [smtfp_real_cancel_factor]) >>
+  qabbrev_tac `k = dimindex (:'a) - dimindex (:'s)` >>
+  `0 < k /\ k < dimindex (:'a) /\ dimindex (:'a) = dimindex (:'s) + k` by
+    (`0 < dimindex (:'s)` by simp [] >> simp [Abbr `k`]) >>
+  `smtfp_jam (w2n w) k < 2 ** dimindex (:'s)` by
+    (`w2n w DIV 2 ** k < 2 ** dimindex (:'s)` by
+       (simp [DIV_LT_X, GSYM EXP_ADD] >> metis_tac [ADD_COMM]) >>
+     `EVEN (2 ** dimindex (:'s))` by simp [EVEN_EXP] >>
+     simp_tac bool_ss [smtfp_jam_def, LET_THM] >> BETA_TAC >>
+     COND_CASES_TAC >- (
+       `w2n w DIV 2 ** k + 1 <> 2 ** dimindex (:'s)` by
+         (strip_tac >>
+          `EVEN (w2n w DIV 2 ** k + 1)` by asm_rewrite_tac [] >>
+          fs [GSYM ADD1, EVEN]) >>
+       decide_tac) >>
+     decide_tac) >>
+  `(w2w (w >>> k) || (if (k - 1 -- 0) w = 0w then 0w else 1w) : 's word) =
+   w2w (w >>> k || (if (k - 1 -- 0) w = 0w then 0w else 1w) : 'a word)` by
+    (rewrite_tac [GSYM (CONJUNCT1 (CONJUNCT2 WORD_w2w_OVER_BITWISE))] >>
+     `(w2w (1w : 'a word) : 's word) = 1w` by simp [w2w_n2w, BITS_ZERO3] >>
+     COND_CASES_TAC >> asm_rewrite_tac [w2w_0]) >>
+  pop_assum SUBST1_TAC >>
+  `w2n (w2w (w >>> k || (if (k - 1 -- 0) w = 0w then 0w else 1w) : 'a word)
+        : 's word) = smtfp_jam (w2n w) k` by
+    (rewrite_tac [w2w_def, w2n_n2w] >>
+     `w2n (w >>> k || (if (k - 1 -- 0) w = 0w then 0w else 1w)) =
+      smtfp_jam (w2n w) k` by
+       (irule smtfp_word_sticky_shift >> asm_rewrite_tac []) >>
+     asm_simp_tac bool_ss [dimword_def, LESS_MOD]) >>
+  asm_rewrite_tac [] >> irule smtfp_round_to_odd_jam >> reverse conj_tac
+  >- (disj2_tac >> first_x_assum irule >> decide_tac) >>
+  rewrite_tac [realTheory.REAL_POW_ADD] >>
+  `(2 : real) pow dimindex (:'s) <> 0 /\ (2 : real) pow k <> 0` by simp [] >>
+  asm_simp_tac bool_ss [smtfp_real_cancel_lead]
+QED
+
+(* The sign, exponent and fraction fields of the product.  [widths] gives the
+   widths of the unpacked significand ([t + 1] bits), of the product, of the
+   significand of the rounder ([t + 5] bits), of its double and of the
+   exponent word. *)
+Definition smtfp_word_mul_fields_def:
+  smtfp_word_mul_fields mode (sx : word1) (ex : 'w word) (fx : 't word)
+      (sy : word1) (ey : 'w word) (fy : 't word)
+      (widths : ('m # 'p # 's # 'd # 'c) itself) :
+      word1 # 'w word # 't word =
+    let sign = sx ?? sy in
+    let xzero = (ex = 0w /\ fx = 0w) in
+    let yzero = (ey = 0w /\ fy = 0w) in
+      if smtfp_nan_pattern ex fx \/ smtfp_nan_pattern ey fy then
+        (0w, UINT_MAXw, 1w)
+      else if ex = UINT_MAXw then
+        if yzero then (0w, UINT_MAXw, 1w) else (sign, UINT_MAXw, 0w)
+      else if ey = UINT_MAXw then
+        if xzero then (0w, UINT_MAXw, 1w) else (sign, UINT_MAXw, 0w)
+      else if xzero \/ yzero then (sign, 0w, 0w)
+      else
+        let (sigx, expx) =
+          smtfp_word_unpack ex fx : 'm word # 'c word in
+        let (sigy, expy) =
+          smtfp_word_unpack ey fy : 'm word # 'c word in
+        let product = (w2w sigx : 'p word) * w2w sigy in
+        let (exponent, fraction) =
+          smtfp_word_round_fields mode sign
+            (smtfp_word_fit product : 's word) (expx + expy)
+            (ARB : 'd word) in
+          (sign, exponent, fraction)
+End
+
+Definition smtfp_word_mul_def:
+  smtfp_word_mul mode (sx : word1) (ex : 'w word) (fx : 't word)
+      (sy : word1) (ey : 'w word) (fy : 't word)
+      (widths : ('m # 'p # 's # 'd # 'c) itself) : ('t,'w) smtfp =
+    let (sign, exponent, fraction) =
+      smtfp_word_mul_fields mode sx ex fx sy ey fy widths in
+      smtfp_bits sign exponent fraction
+End
+
+(* Cancellations in the values of the operands and of their product *)
+Theorem smtfp_real_cancel_common[local]:
+  (y:real) <> 0 /\ k <> 0 ==> x * (z * k) / (y * k) = x * z / y
+Proof
+  ACCEPT_TAC (RealField.REAL_FIELD
+    ``(y:real) <> 0 /\ k <> 0 ==> x * (z * k) / (y * k) = x * z / y``)
+QED
+
+Theorem smtfp_real_mul_fractions[local]:
+  (b:real) <> 0 /\ c <> 0 /\ t <> 0 ==>
+  m * x / (b * t) * (n * y / (c * t)) = m * n * (x * y) / (b * c * (t * t))
+Proof
+  ACCEPT_TAC (RealField.REAL_FIELD
+    ``(b:real) <> 0 /\ c <> 0 /\ t <> 0 ==>
+      m * x / (b * t) * (n * y / (c * t)) =
+      m * n * (x * y) / (b * c * (t * t))``)
+QED
+
+Theorem smtfp_real_scale_back[local]:
+  (p:real) <> 0 /\ q <> 0 /\ r <> 0 ==>
+  m * p / (q * r) * (q * s) / p = m * s / r
+Proof
+  ACCEPT_TAC (RealField.REAL_FIELD
+    ``(p:real) <> 0 /\ q <> 0 /\ r <> 0 ==>
+      m * p / (q * r) * (q * s) / p = m * s / r``)
+QED
+
+(* The product of two unpacked significands is exact, so that the fitted
+   significand is its round-to-odd; [w + 2] bits of exponent hold the exponent
+   of the product for the formats in use. *)
+Theorem smtfp_word_mul_exact:
+  2 <= dimindex (:'w) /\ dimindex (:'m) = dimindex (:'t) + 1 /\
+  dimindex (:'p) = 2 * dimindex (:'m) /\ dimindex (:'s) = dimindex (:'t) + 5 /\
+  dimindex (:'d) = 2 * dimindex (:'s) /\
+  2 * (INT_MAX (:'w) + dimindex (:'t)) <= 2 ** (dimindex (:'c) - 1) /\
+  dimindex (:'w) + 2 <= dimindex (:'c) ==>
+  smtfp_word_mul mode sx (ex : 'w word) (fx : 't word) sy ey fy
+    (:'m # 'p # 's # 'd # 'c) =
+  smtfp_mul mode (smtfp_bits sx ex fx) (smtfp_bits sy ey fy)
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  qabbrev_tac `t = dimindex (:'t)` >>
+  qabbrev_tac `B = words$INT_MAX (:'w)` >>
+  `0 < t` by simp [Abbr `t`] >>
+  `0 < B` by
+    (`dimword (:'w) = 2 * words$INT_MIN (:'w) /\
+      B = words$INT_MIN (:'w) - 1` by
+       simp [Abbr `B`, dimword_IS_TWICE_INT_MIN, wordsTheory.INT_MAX_def] >>
+     `2 <= words$INT_MIN (:'w)` by
+       (`2 ** 1 <= 2 ** (dimindex (:'w) - 1)` by
+          simp [EXP_BASE_LE_MONO] >> fs [INT_MIN_def]) >>
+     decide_tac) >>
+  `smtfp_mul mode (smtfp_bits sx ex fx) (smtfp_bits sy ey fy) =
+   SND (smtfp_mul_circuit mode (smtfp_bits sx ex fx) (smtfp_bits sy ey fy))`
+    by (irule smtfp_mul_circuit_correspondence >> first_assum ACCEPT_TAC) >>
+  `(sx ?? sy) = if sx = sy then 0w else 1w` by
+    (map_every wordsLib.Cases_on_word_value [`sx`, `sy`] >> EVAL_TAC) >>
+  rewrite_tac [smtfp_word_mul_def, smtfp_word_mul_fields_def] >>
+  simp_tac bool_ss [LET_THM] >> BETA_TAC >>
+  Cases_on `smtfp_nan_pattern ex fx \/ smtfp_nan_pattern ey fy`
+  >- (asm_simp_tac bool_ss [pairTheory.UNCURRY_DEF] >> BETA_TAC >>
+      `smtfp_bits 0w (UINT_MAXw : 'w word) (1w : 't word) = smtfp_nan` by
+        (irule smtfp_bits_nan >> simp []) >>
+      asm_rewrite_tac [] >>
+      asm_simp_tac (srw_ss()) [smtfp_mul_circuit_def, smtfp_rep_bits,
+        canon_def, float_canon_qnan_def, LET_THM] >>
+      fs [smtfp_nan_pattern_def]) >>
+  `smtfp_rep (smtfp_bits sx ex fx) =
+     <|Sign := sx; Exponent := ex; Significand := fx|> /\
+   smtfp_rep (smtfp_bits sy ey fy) =
+     <|Sign := sy; Exponent := ey; Significand := fy|>` by
+    fs [smtfp_rep_bits, canon_def] >>
+  Cases_on `ex = UINT_MAXw \/ ey = UINT_MAXw`
+  >- (`(ex = UINT_MAXw ==> fx = 0w) /\ (ey = UINT_MAXw ==> fy = 0w)` by
+        fs [smtfp_nan_pattern_def] >>
+      `smtfp_bits 0w (UINT_MAXw : 'w word) (1w : 't word) = smtfp_nan` by
+        (irule smtfp_bits_nan >> simp []) >>
+      qpat_x_assum `smtfp_mul mode _ _ = _` SUBST1_TAC >>
+      asm_simp_tac (srw_ss()) [smtfp_mul_circuit_def, LET_THM,
+        smtfp_circuit_infinity_def] >>
+      Cases_on `ex = UINT_MAXw` >> Cases_on `ey = UINT_MAXw` >> fs [] >>
+      rw [] >> fs []) >>
+  pop_assum (strip_assume_tac o REWRITE_RULE [DE_MORGAN_THM]) >>
+  `smtfp_mul mode (smtfp_bits sx ex fx) (smtfp_bits sy ey fy) =
+   SmtFp (canon (smt_float_round mode (sx <> sy)
+     (float_to_real <|Sign := sx; Exponent := ex; Significand := fx|> *
+      float_to_real <|Sign := sy; Exponent := ey; Significand := fy|>)))` by
+    (rewrite_tac [smtfp_mul_def] >> asm_rewrite_tac [] >>
+     AP_TERM_TAC >> AP_TERM_TAC >>
+     mp_tac (INST
+       [``x:('t,'w) float`` |->
+          ``<|Sign := sx; Exponent := ex; Significand := fx|>
+            : ('t,'w) float``,
+        ``y:('t,'w) float`` |->
+          ``<|Sign := sy; Exponent := ey; Significand := fy|>
+            : ('t,'w) float``]
+       smt_float_mul_finite_round) >>
+     asm_simp_tac (srw_ss()) [] >>
+     disch_then irule >> asm_rewrite_tac [WORD_NEG_1]) >>
+  qpat_x_assum `smtfp_mul mode _ _ = SND _` kall_tac >>
+  asm_rewrite_tac [] >>
+  Cases_on `ex = 0w /\ fx = 0w \/ ey = 0w /\ fy = 0w`
+  >- (asm_simp_tac bool_ss [pairTheory.UNCURRY_DEF] >> BETA_TAC >>
+      `float_to_real <|Sign := sx; Exponent := ex; Significand := fx|> *
+       float_to_real <|Sign := sy; Exponent := ey; Significand := fy|> = 0` by
+        (pop_assum strip_assume_tac >> asm_rewrite_tac [] >>
+         simp [float_to_real_def]) >>
+      asm_rewrite_tac [smt_float_round_zero] >>
+      simp_tac bool_ss [pairTheory.UNCURRY_DEF] >> BETA_TAC >>
+      rewrite_tac [smtfp_bits_def] >> AP_TERM_TAC >> AP_TERM_TAC >>
+      Cases_on `sx = sy` >> asm_rewrite_tac [] >>
+      simp [float_plus_zero_def, float_minus_zero_def, float_negate_def,
+        float_component_equality]) >>
+  pop_assum (MAP_EVERY assume_tac o CONJUNCTS o
+             REWRITE_RULE [Once (CONJUNCT2 (SPEC_ALL DE_MORGAN_THM))]) >>
+  `?sigx expa. smtfp_word_unpack ex fx = (sigx : 'm word, expa : 'c word)` by
+    metis_tac [pairTheory.PAIR] >>
+  `?sigy expb. smtfp_word_unpack ey fy = (sigy : 'm word, expb : 'c word)` by
+    metis_tac [pairTheory.PAIR] >>
+  `0 < words$INT_MIN (:'c) /\ dimword (:'c) = 2 * words$INT_MIN (:'c) /\
+   words$INT_MAX (:'c) = words$INT_MIN (:'c) - 1 /\
+   words$INT_MIN (:'c) = 2 ** (dimindex (:'c) - 1)` by
+    rewrite_tac [ZERO_LT_INT_MIN, dimword_IS_TWICE_INT_MIN,
+      wordsTheory.INT_MAX_def, INT_MIN_def] >>
+  `2 * (B + t) <= words$INT_MIN (:'c)` by asm_rewrite_tac [] >>
+  `B + t <= words$INT_MAX (:'c)` by decide_tac >>
+  mp_tac (Q.INST [`e` |-> `ex`, `f` |-> `fx`, `sig` |-> `sigx`,
+     `exp` |-> `expa`, `s` |-> `sx`] (SPEC_ALL smtfp_word_unpack_exact)) >>
+  impl_tac
+  >- (fs [Abbr `t`, Abbr `B`]) >>
+  strip_tac >>
+  rename [`w2i _ = &ax - &bx`] >>
+  mp_tac (Q.INST [`e` |-> `ey`, `f` |-> `fy`, `sig` |-> `sigy`,
+     `exp` |-> `expb`, `s` |-> `sy`] (SPEC_ALL smtfp_word_unpack_exact)) >>
+  impl_tac
+  >- (fs [Abbr `t`, Abbr `B`]) >>
+  strip_tac >>
+  rename [`w2i _ = &ay - &cy`] >>
+  `2 ** t <= w2n sigx /\ 2 ** t <= w2n sigy` by
+    (qunabbrev_tac `t` >> conj_tac >> first_assum ACCEPT_TAC) >>
+  `ax <= 2 * B /\ B <= bx /\ bx <= B + t /\
+   ay <= 2 * B /\ B <= cy /\ cy <= B + t` by
+    (qunabbrev_tac `B` >> qunabbrev_tac `t` >> rpt conj_tac >>
+     first_assum ACCEPT_TAC) >>
+  asm_simp_tac bool_ss [pairTheory.UNCURRY_DEF] >> BETA_TAC >>
+  qabbrev_tac `nx = w2n sigx` >>
+  qabbrev_tac `ny = w2n sigy` >>
+  `nx < 2 ** (t + 1) /\ ny < 2 ** (t + 1)` by
+    (`dimword (:'m) = 2 ** (t + 1)` by asm_simp_tac bool_ss [dimword_def] >>
+     metis_tac [w2n_lt]) >>
+  `2 ** (2 * t) <= nx * ny /\ nx * ny < 2 ** (2 * t + 2)` by
+    (`2 ** (2 * t) = 2 ** t * 2 ** t /\
+      2 ** (2 * t + 2) = 2 ** (t + 1) * 2 ** (t + 1)` by
+       (rewrite_tac [GSYM EXP_ADD] >> conj_tac >> AP_TERM_TAC >>
+        decide_tac) >>
+     asm_rewrite_tac [] >> conj_tac
+     >- (irule LESS_MONO_MULT2 >> asm_rewrite_tac []) >>
+     irule LESS_EQ_LESS_TRANS >> qexists_tac `nx * 2 ** (t + 1)` >>
+     asm_simp_tac (srw_ss()) [LE_MULT_LCANCEL, LT_MULT_RCANCEL] >>
+     decide_tac) >>
+  qabbrev_tac `p = (w2w sigx : 'p word) * w2w sigy` >>
+  `dimindex (:'p) = 2 * t + 2 /\ dimindex (:'s) = t + 5` by
+    simp [Abbr `t`] >>
+  `w2n p = nx * ny` by
+    (`w2n sigx = nx /\ w2n sigy = ny` by simp [Abbr `nx`, Abbr `ny`] >>
+     asm_simp_tac bool_ss [Abbr `p`, w2w_def, word_mul_n2w, w2n_n2w,
+       dimword_def, LESS_MOD]) >>
+  qabbrev_tac `sig = smtfp_word_fit p : 's word` >>
+  qabbrev_tac `n = w2n sig` >>
+  `smtfp_round_to_odd t n
+     (&(nx * ny) * 2 pow (t + 5) / 2 pow (2 * t + 2))` by
+    (mp_tac (Q.INST [`w` |-> `p`]
+       (SPEC_ALL (INST_TYPE [``:'a`` |-> ``:'p``]
+          smtfp_word_fit_round_to_odd))) >>
+     impl_tac
+     >- (asm_rewrite_tac [] >> strip_tac >>
+         irule LESS_EQ_TRANS >> qexists_tac `2 ** (2 * t)` >>
+         asm_rewrite_tac [] >> simp [EXP_BASE_LE_MONO]) >>
+     `dimindex (:'s) = t + 5` by simp [Abbr `t`] >>
+     asm_rewrite_tac [] >> simp_tac bool_ss [Abbr `n`, Abbr `sig`]) >>
+  `&(nx * ny) * (2 : real) pow (t + 5) / 2 pow (2 * t + 2) =
+   &(nx * ny) * 2 pow (t + 3) / 2 pow (2 * t)` by
+    (`t + 5 = (t + 3) + 2 /\ (2 : real) pow (2 * t + 2) =
+        2 pow (2 * t) * 2 pow 2` by
+       (conj_tac >- decide_tac >> rewrite_tac [realTheory.REAL_POW_ADD]) >>
+     asm_rewrite_tac [] >> rewrite_tac [Once realTheory.REAL_POW_ADD] >>
+     `(2 : real) pow (2 * t) <> 0 /\ (2 : real) pow 2 <> 0` by simp [] >>
+     asm_simp_tac bool_ss [smtfp_real_cancel_common]) >>
+  `2 pow (t + 3) <= &(nx * ny) * (2 : real) pow (t + 3) / 2 pow (2 * t)` by
+    (`(0 : real) < 2 pow (2 * t)` by simp [] >>
+     asm_simp_tac bool_ss [realTheory.REAL_LE_RDIV_EQ] >>
+     ONCE_REWRITE_TAC [Q.SPECL [`2 pow (t + 3)`, `2 pow (2 * t)`]
+       realTheory.REAL_MUL_COMM] >>
+     irule realTheory.REAL_LE_RMUL_IMP >> conj_tac >- (
+       rewrite_tac [realTheory.REAL_OF_NUM_POW, realTheory.REAL_OF_NUM_LE] >>
+       first_assum ACCEPT_TAC) >>
+     simp []) >>
+  `2 ** (t + 3) <= n` by
+    (`2 ** (t + 3) < n + 1` by
+       (rewrite_tac [GSYM realTheory.REAL_OF_NUM_LT,
+          GSYM realTheory.REAL_OF_NUM_POW, GSYM realTheory.REAL_OF_NUM_ADD] >>
+        qpat_x_assum `smtfp_round_to_odd _ _ _` mp_tac >>
+        asm_rewrite_tac [smtfp_round_to_odd_def] >>
+        qpat_x_assum `2 pow (t + 3) <= _` mp_tac >>
+        realLib.REAL_ARITH_TAC) >>
+     decide_tac) >>
+  `n < 2 ** (t + 5)` by
+    (`dimword (:'s) = 2 ** (t + 5)` by asm_simp_tac bool_ss [dimword_def] >>
+     metis_tac [w2n_lt]) >>
+  `0 < 2 ** (t + 3)` by simp [] >>
+  `sig <> 0w` by
+    (strip_tac >> `n = 0` by simp [Abbr `n`] >> decide_tac) >>
+  `dimindex (:'s) - 1 - LOG2 n <= 1` by
+    (`0 < n` by decide_tac >>
+     `n < 2 ** (LOG2 n + 1)` by
+       (mp_tac (Q.SPEC `n` logrootTheory.LOG_MOD) >>
+        mp_tac (Q.SPECL [`2`, `n`] logrootTheory.LOG) >>
+        simp [bitTheory.LOG2_def, ADD1]) >>
+     `2 ** (t + 3) < 2 ** (LOG2 n + 1)` by decide_tac >>
+     fs [EXP_BASE_LT_MONO]) >>
+  `w2i (expa + expb) = &(ax + ay) - &(bx + cy)` by
+    (`expa = i2w (&ax - &bx) /\ expb = i2w (&ay - &cy)` by
+       metis_tac [integer_wordTheory.i2w_w2i] >>
+     asm_rewrite_tac [integer_wordTheory.word_i2w_add] >>
+     `(&ax - &bx) + (&ay - &cy) : int = &(ax + ay) - &(bx + cy)` by
+       (rewrite_tac [GSYM integerTheory.INT_ADD] >> intLib.ARITH_TAC) >>
+     asm_rewrite_tac [] >> irule integer_wordTheory.w2i_i2w >>
+     rewrite_tac [integer_wordTheory.INT_MIN_def,
+       integer_wordTheory.INT_MAX_def] >>
+     `ax + ay < bx + cy + words$INT_MIN (:'c) /\
+      bx + cy <= ax + ay + words$INT_MIN (:'c) /\
+      0 < words$INT_MIN (:'c)` by decide_tac >>
+     `&(ax + ay) < &(bx + cy) + &(words$INT_MIN (:'c)) : int /\
+      &(bx + cy) <= &(ax + ay) + &(words$INT_MIN (:'c)) : int /\
+      0 < &(words$INT_MIN (:'c)) : int` by
+       (rewrite_tac [integerTheory.INT_ADD, integerTheory.INT_LT,
+         integerTheory.INT_LE] >> rpt conj_tac >> first_assum ACCEPT_TAC) >>
+     ntac 3 (pop_assum mp_tac) >>
+     qabbrev_tac `l = &(ax + ay) : int` >>
+     qabbrev_tac `r = &(bx + cy) : int` >>
+     qabbrev_tac `m = &(words$INT_MIN (:'c)) : int` >>
+     rpt (pop_assum kall_tac) >> intLib.ARITH_TAC) >>
+  qabbrev_tac `v = &(nx * ny) * 2 pow (ax + ay) /
+                   (2 : real) pow (bx + cy + 2 * t)` >>
+  `0 <= v` by
+    (qunabbrev_tac `v` >> irule realTheory.REAL_LE_DIV >>
+     rewrite_tac [realTheory.REAL_OF_NUM_POW, realTheory.REAL_OF_NUM_MUL,
+       realTheory.REAL_POS]) >>
+  `(if sx = 0w then 1 else -1) * (&nx * 2 pow ax / 2 pow (bx + t)) *
+   ((if sy = 0w then 1 else -1) * (&ny * 2 pow ay / 2 pow (cy + t))) =
+   if (sx ?? sy) = 0w then v else -v : real` by
+    (`&nx * 2 pow ax / 2 pow (bx + t) * (&ny * 2 pow ay / 2 pow (cy + t)) =
+      v` by
+       (`(2 : real) pow (2 * t) = 2 pow t * 2 pow t` by
+          rewrite_tac [TIMES2, realTheory.REAL_POW_ADD] >>
+        asm_simp_tac bool_ss [Abbr `v`, GSYM realTheory.REAL_OF_NUM_MUL,
+          realTheory.REAL_POW_ADD] >>
+        `(2 : real) pow bx <> 0 /\ (2 : real) pow cy <> 0 /\
+         (2 : real) pow t <> 0` by simp [] >>
+        asm_simp_tac bool_ss [smtfp_real_mul_fractions]) >>
+     pop_assum (fn th => rewrite_tac [GSYM th]) >>
+     map_every wordsLib.Cases_on_word_value [`sx`, `sy`] >>
+     simp [] >> EVAL_TAC >>
+     simp [realTheory.REAL_NEG_LMUL, realTheory.REAL_NEG_RMUL]) >>
+  `(sx <> sy) <=> ((sx ?? sy) = 1w)` by
+    (map_every wordsLib.Cases_on_word_value [`sx`, `sy`] >> EVAL_TAC) >>
+  asm_rewrite_tac [] >>
+  qpat_x_assum `(sx ?? sy) = if sx = sy then _ else _`
+    (SUBST1_TAC o SYM) >>
+  qpat_x_assum `(sx <> sy) <=> _` kall_tac >>
+  qabbrev_tac `sign = sx ?? sy` >>
+  `!shape : 'd word.
+     (\(s,e,f). smtfp_bits s e f : ('t,'w) smtfp)
+       ((\(e,f). (sign,e,f))
+          (smtfp_word_round_fields mode sign sig (expa + expb) shape)) =
+     smtfp_word_round mode sign sig (expa + expb) shape` by
+    (gen_tac >> rewrite_tac [smtfp_word_round_def] >>
+     Cases_on `smtfp_word_round_fields mode sign sig (expa + expb) shape :
+               'w word # 't word` >>
+     simp []) >>
+  asm_rewrite_tac [] >>
+  `(n2w B : 'c word) < expa + expb <=> &B < &(ax + ay) - &(bx + cy) : int` by
+    (`B < words$INT_MIN (:'c)` by decide_tac >>
+     asm_simp_tac bool_ss [integer_wordTheory.WORD_LTi,
+       integer_wordTheory.w2i_n2w_pos]) >>
+  Cases_on `&B < &(ax + ay) - &(bx + cy) : int`
+  >- (`(n2w B : 'c word) < expa + expb` by asm_rewrite_tac [] >>
+      `2 pow (B + 1) <= v` by
+        (`B + 1 + bx + cy <= ax + ay` by
+           (qpat_x_assum `&B < _ - _` mp_tac >>
+            rewrite_tac [GSYM integerTheory.INT_ADD] >> intLib.ARITH_TAC) >>
+         `(0 : real) < 2 pow (bx + cy + 2 * t)` by simp [] >>
+         asm_simp_tac bool_ss [Abbr `v`, realTheory.REAL_LE_RDIV_EQ] >>
+         `2 pow (B + 1) * 2 pow (bx + cy + 2 * t) =
+          2 pow (2 * t) * (2 : real) pow (B + 1 + bx + cy)` by
+           (rewrite_tac [GSYM realTheory.REAL_POW_ADD] >> AP_TERM_TAC >>
+            decide_tac) >>
+         asm_rewrite_tac [] >> irule realTheory.REAL_LE_MUL2 >>
+         rpt conj_tac
+         >- (rewrite_tac [realTheory.REAL_OF_NUM_POW,
+               realTheory.REAL_OF_NUM_LE] >> first_assum ACCEPT_TAC)
+         >- (irule realTheory.REAL_POW_MONO >> simp [])
+         >- simp []
+         >- simp []) >>
+      `words$INT_MAX (:'w) = B` by simp [Abbr `B`] >>
+      mp_tac (Q.INST [`x` |-> `v`] (SPEC_ALL smtfp_round_overflow)) >>
+      asm_rewrite_tac [] >> disch_then (fn th => rewrite_tac [th]) >>
+      `!format : ('t,'w) smtfp.
+         smtfp_word_round mode sign sig (expa + expb) (ARB : 'd word) =
+         smtfp_circuit_overflow mode format sign` by
+        (gen_tac >> irule smtfp_word_round_overflow >>
+         qpat_x_assum `Abbrev (B = _)`
+           (rewrite_tac o single o SYM o
+            REWRITE_RULE [markerTheory.Abbrev_def]) >>
+         first_assum ACCEPT_TAC) >>
+      asm_rewrite_tac [] >> simp [canon_def, smtfp_rep_canonical]) >>
+  `w2i (expa + expb) <= &B : int` by
+    (asm_rewrite_tac [] >> qpat_x_assum `~(&B < _ - _)` mp_tac >>
+     intLib.ARITH_TAC) >>
+  `smtfp_word_round mode sign sig (expa + expb) (ARB : 'd word) =
+   (SmtFp (canon (smt_float_round mode (sign = 1w)
+     (if sign = 0w then &n * 2 pow (ax + ay) / 2 pow (bx + cy + t + 3)
+      else -(&n * 2 pow (ax + ay) / 2 pow (bx + cy + t + 3)))
+     : ('t,'w) float)) : ('t,'w) smtfp)` by
+    (mp_tac (Q.INST [`exp_in` |-> `expa + expb`, `a` |-> `ax + ay`,
+       `b` |-> `bx + cy`, `shape` |-> `ARB : 'd word`]
+       (SPEC_ALL smtfp_word_round_exact)) >>
+     impl_tac
+     >- (rewrite_tac [smtfp_word_round_capacity_def] >>
+         `dimindex (:'t) = t /\ words$INT_MAX (:'w) = B` by
+           simp [Abbr `t`, Abbr `B`] >>
+         `w2n sig = n` by simp [Abbr `n`] >>
+         asm_rewrite_tac [] >>
+         `t + 3 < 2 * words$INT_MIN (:'c)` by decide_tac >>
+         asm_rewrite_tac [integer_wordTheory.INT_MIN_def] >>
+         rpt conj_tac >| [
+           decide_tac,
+           qpat_x_assum `words$INT_MIN (:'c) = 2 ** _`
+             (fn th => rewrite_tac [GSYM th]) >> first_assum ACCEPT_TAC,
+           `t + 5 - 1 - LOG2 n <= 1` by
+             (qpat_x_assum `_ - LOG2 n <= 1` mp_tac >> asm_rewrite_tac []) >>
+           `&(bx + cy) + &(t + 5 - 1 - LOG2 n) <=
+            &(ax + ay) + &B + &(words$INT_MIN (:'c)) : int` by
+             (rewrite_tac [integerTheory.INT_ADD, integerTheory.INT_LE] >>
+              decide_tac) >>
+           rewrite_tac [integer_wordTheory.INT_MAX_def] >>
+           pop_assum mp_tac >>
+           qabbrev_tac `l = &(ax + ay) : int` >>
+           qabbrev_tac `r = &(bx + cy) : int` >>
+           qabbrev_tac `m = &(words$INT_MIN (:'c)) : int` >>
+           qabbrev_tac `z = &(t + 5 - 1 - LOG2 n) : int` >>
+           qabbrev_tac `h = &B : int` >>
+           rpt (pop_assum kall_tac) >> intLib.ARITH_TAC,
+           qpat_x_assum `~(&B < _ - _)` mp_tac >> intLib.ARITH_TAC]) >>
+     `dimindex (:'t) = t /\ w2n sig = n` by simp [Abbr `t`, Abbr `n`] >>
+     asm_rewrite_tac []) >>
+  `smtfp_round_to_odd (dimindex (:'t)) n
+     (v * 2 pow (bx + cy + t + 3) / 2 pow (ax + ay))` by
+    (`v * 2 pow (bx + cy + t + 3) / 2 pow (ax + ay) =
+      &(nx * ny) * 2 pow (t + 3) / 2 pow (2 * t)` by
+       (`bx + cy + t + 3 = (bx + cy) + (t + 3)` by decide_tac >>
+        asm_simp_tac bool_ss [Abbr `v`] >>
+        `(2 : real) pow (bx + cy + 2 * t) =
+           2 pow (bx + cy) * 2 pow (2 * t) /\
+         (2 : real) pow (bx + cy + (t + 3)) =
+           2 pow (bx + cy) * 2 pow (t + 3)` by
+          rewrite_tac [GSYM realTheory.REAL_POW_ADD] >>
+        `(2 : real) pow (ax + ay) <> 0 /\ (2 : real) pow (bx + cy) <> 0 /\
+         (2 : real) pow (2 * t) <> 0` by simp [] >>
+        asm_simp_tac bool_ss [smtfp_real_scale_back]) >>
+     `dimindex (:'t) = t` by simp [Abbr `t`] >>
+     asm_rewrite_tac [] >>
+     qpat_x_assum `&(nx * ny) * 2 pow (t + 5) / _ = _`
+       (fn th => rewrite_tac [GSYM th]) >>
+     first_assum ACCEPT_TAC) >>
+  mp_tac (Q.INST [`x` |-> `v`, `a` |-> `ax + ay`,
+       `b` |-> `bx + cy + t + 3`] (SPEC_ALL smtfp_round_alike)) >>
+  asm_rewrite_tac [] >> disch_then (fn th => rewrite_tac [th])
 QED

@@ -132,7 +132,7 @@ QED
 (* the shift *)
 
 (* The shifted word with its lower [k] bits gathered into the sticky bit. *)
-Theorem smtfp_word_sticky_shift[local]:
+Theorem smtfp_word_sticky_shift:
   0 < k /\ k < dimindex (:'a) ==>
   w2n ((w : 'a word) >>> k || (if (k - 1 -- 0) w = 0w then 0w else 1w)) =
   smtfp_jam (w2n w) k
