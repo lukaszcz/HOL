@@ -2217,7 +2217,7 @@ struct
     let
       val _ = #refresh_caches context ()
       val context = proof_context context
-      exception WidePrefix
+      exception NoRootSchema
       fun root_schema () =
         let
           val graph = G.new ()
@@ -2231,13 +2231,30 @@ struct
                       Int.toString (length (!holes)),G.type_of graph node)
                 in holes := !holes @ [(node,term)]; term end
           val template = typed_frontier graph hole 1 source
+          (* The schema must hold for arbitrary operands.  An equation whose
+             sides have operands, but none in common, then holds only if both
+             sides are constant: leave it to the full prover, rather than
+             lower both sides bit by bit to refute it. *)
+          val _ = case Lib.total boolSyntax.dest_eq template of
+              NONE => ()
+            | SOME (left,right) =>
+                let
+                  val left = Term.free_vars left
+                  val right = Term.free_vars right
+                in
+                  if null left orelse null right orelse
+                     List.exists (fn hole => Lib.op_mem Term.aconv hole right)
+                       left
+                  then ()
+                  else raise NoRootSchema
+                end
           val _ = case SmtReplayImport.bounded_raw_size
               SmtResource.max_bv_replay_term_nodes template of
-              SOME _ => () | NONE => raise WidePrefix
+              SOME _ => () | NONE => raise NoRootSchema
           val admission = new_type_admission ()
           val _ = admit_callback_template admission template
             handle Feedback.HOL_ERR error =>
-              if SmtResource.is_limit error then raise WidePrefix
+              if SmtResource.is_limit error then raise NoRootSchema
               else raise Feedback.HOL_ERR error
           val callback = checked_node_callback admission node_conversion
           fun reflexive term =
@@ -2292,7 +2309,7 @@ struct
             SmtResource.max_bv_replay_term_nodes plan) end
         handle HolSatLib.SAT_cex _ => NONE
              | HolSatLib.SAT_satisfiable _ => NONE
-             | WidePrefix => NONE
+             | NoRootSchema => NONE
     in case root_schema () of SOME theorem => theorem
       | NONE =>
           prove_graph_using_in maximum prove_discovered context node_conversion
