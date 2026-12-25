@@ -19,15 +19,6 @@ struct
     | UnificationRefused of U.failure
     | ResolutionRefused of R.failure
   val ERR = Feedback.mk_HOL_ERR "SmtReplayPackedSCC"
-  (* GENLIST_CONV applies its callback inside the base equation too.
-     Reduce generated element applications; preserve that equation. *)
-  fun packed_element dimension term =
-    if Term.is_comb term andalso Term.is_abs (Term.rator term) then
-      Conv.THENC (Thm.BETA_CONV,
-        simpLib.SIMP_CONV
-          (simpLib.++ (boolSimps.bool_ss,numSimps.ARITH_ss))
-          [dimension,wordsTheory.word_bit]) term
-    else raise Conv.UNCHANGED
   fun empty () = Redblackmap.mkDict Int.compare
   fun set () = Redblackset.empty Int.compare
   fun get table id = Option.getOpt (Redblackmap.peek (table,id),[])
@@ -389,29 +380,17 @@ struct
                      val original_word = G.representative graph (#variable row)
                      val index_type = wordsSyntax.dest_word_type
                        (G.type_of graph (#variable row))
-                     val dimension = fcpLib.DIMINDEX (Arbnum.fromInt width)
-                     val unpacked = bitstringSyntax.mk_w2v original_word
                      val _ = require (Term.is_var original_word)
                        "packed template operand is not a compact variable"
-                     val _ = raw unpacked
-                     val opening = Conv.REWR_CONV bitstringTheory.w2v_def
-                       unpacked
-                     val _ = raw (Thm.concl opening)
-                     val length = Conv.RAND_CONV (Conv.REWR_CONV dimension)
-                       (Lib.snd (boolSyntax.dest_eq (Thm.concl opening)))
-                     val _ = raw (Thm.concl length)
-                     val expanded = listLib.GENLIST_CONV
-                       (packed_element dimension)
-                       (Lib.snd (boolSyntax.dest_eq (Thm.concl length)))
-                     val _ = raw (Thm.concl expanded)
-                     val unpacked = Thm.TRANS opening
-                       (Thm.TRANS length expanded)
-                     val identity = Drule.ISPEC original_word
-                       bitstringTheory.v2w_w2v
-                     val head = Term.rator (Lib.fst
-                       (boolSyntax.dest_eq (Thm.concl identity)))
-                     val packed = Thm.AP_TERM head unpacked
-                     val law = Thm.SYM (Thm.TRANS (Thm.SYM packed) identity)
+                     val _ = raw (bitstringSyntax.mk_w2v original_word)
+                     (* The per-bit definitions name the bits by
+                        [word_bit]. *)
+                     val law = Conv.CONV_RULE
+                       (Conv.RAND_CONV (simpLib.SIMP_CONV
+                          (simpLib.++ (boolSimps.bool_ss,numSimps.ARITH_ss))
+                          [fcpLib.DIMINDEX (Arbnum.fromInt width),
+                           wordsTheory.word_bit]))
+                       (Thm.SYM (SmtListedBits.whole_word original_word))
                      (* Genuine abstract obligations are kernel assumptions
                         only inside this small-variable local proof. DISCH
                         closes all of them before actual operands are inserted.
@@ -439,10 +418,9 @@ struct
                          conditional equations
                      in closed end
                      val _ = raw (Thm.concl law)
-                     (* All type specialization, GENLIST beta/LET expansion
-                        and word_bit rewriting above use only the original
-                        small flexible variable. Insert the actual resolved
-                        anchor only after this explicit no-binder boundary. *)
+                     (* The law above is over the original small flexible
+                        variable only. Insert the actual resolved anchor only
+                        after this explicit no-binder boundary. *)
                      val _ = check_instantiation_template limit law
                      val substitutions =
                        {redex = original_word,

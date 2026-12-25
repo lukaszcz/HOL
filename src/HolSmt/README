@@ -29,6 +29,7 @@ SmtArrayProve.sml       Checked proofs for SMT-LIB Array and Set operations.
 SmtBagProve.{sig,sml}   Checked proofs for SMT-LIB Bag operations.
 SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
+SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of
@@ -48,6 +49,10 @@ tests/                  The test suite (selftest.sml): user-visible
                         selftest.exe and the selftest shard logs.
 Yices.sml               Functions to invoke the Yices SMT solver.
 Z3.sml                  Functions to invoke the Z3 SMT solver.
+Z3_FreshDefinitions.{sig,sml}
+                        Proof reconstruction for Z3: what the fresh variables
+                        of a proof stand for, read from the terms that the
+                        proof states.
 Z3_ProformaThms.sml     Proforma theorems, used for Z3 proof reconstruction.
 Z3_Proof.sml            Proof reconstruction for Z3: SML type of Z3 proofs.
 Z3_ProofParser.sml      Proof reconstruction for Z3: parsing of Z3's proofs.

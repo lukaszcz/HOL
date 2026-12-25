@@ -1765,6 +1765,7 @@ in
     (``(x:word32) - x = 0w``, thm_all),
     (``(x:word32) - y = y - x``, sat_all),
     (``((x:word32) - y) - z = x - (y - z)``, sat_all),
+    (``(x:word64) - (y + z) = (x - y) - z``, thm_all),
     (``(x:word32) - 0w = 0w``, sat_all),
     (``(x:word32) - 0w = x``, thm_all),
 
@@ -2189,6 +2190,13 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``(w:256 word) <> 0w /\ ~word_bit 0 w ==> w >>> 1 <> 0w``,
       [thm_Z3p_v4, thm_CVCp]),
+
+    (* Z3 names the bits of a word only in a later mkbv rewrite. *)
+    (``(x:word32) <=+ y /\ y <=+ x ==> x = y``, [thm_Z3p_v4]),
+    (``(x:word16) <> 65535w ==> x <+ x + 1w``, [thm_Z3p_v4]),
+
+    (* Both sides of a word rewrite can be Boolean. *)
+    (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
 
     (``!(n:num) z y a.
          (3 * n + 1) * z <= y * a ==> 3 * (n * z) <= 2 * (y * a)``,
