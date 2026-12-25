@@ -4,7 +4,7 @@
 Theory HolSmt
 Ancestors[qualified]
   bool realax real intreal integer combin words integer_word rich_list
-  blast divides
+  blast divides option sum pair list string
 
   val op >> = Tactical.>>
 
@@ -4713,3 +4713,145 @@ Proof
   ]
 QED
 
+(* Constants on options, sums, pairs, lists and characters that the
+   translation has no symbol for, stated by case analysis and by the
+   operations it has (SmtLib). *)
+
+Theorem IS_SOME_smt:
+  !x:'a option. IS_SOME x <=> ~(x = NONE)
+Proof
+  Cases >> REWRITE_TAC [optionTheory.IS_SOME_DEF, optionTheory.NOT_SOME_NONE]
+QED
+
+Theorem OPTION_ALL_smt:
+  !P (x:'a option). OPTION_ALL P x <=> option_CASE x T (\y. P y)
+Proof
+  gen_tac >> Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_APPLY_smt:
+  !f (x:'a option). OPTION_APPLY f x =
+    option_CASE f NONE (\g:'a -> 'b. OPTION_MAP g x)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_BIND_smt:
+  !m (f:'a -> 'b option). OPTION_BIND m f = option_CASE m NONE (\x. f x)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_CHOICE_smt:
+  !m (n:'a option). OPTION_CHOICE m n = option_CASE m n (\x. SOME x)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_GUARD_smt:
+  !b. OPTION_GUARD b = if b then SOME () else NONE
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_IGNORE_BIND_smt:
+  !m1 (m2:'b option).
+    OPTION_IGNORE_BIND (m1:'a option) m2 = option_CASE m1 NONE (\x. m2)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_JOIN_smt:
+  !x:'a option option. OPTION_JOIN x = option_CASE x NONE (\y. y)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_MAP_smt:
+  !(f:'a -> 'b) x. OPTION_MAP f x = option_CASE x NONE (\y. SOME (f y))
+Proof
+  gen_tac >> Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_MAP2_smt:
+  !(f:'a -> 'b -> 'c) x y.
+    OPTION_MAP2 f x y =
+    option_CASE x NONE (\a. option_CASE y NONE (\b. SOME (f a b)))
+Proof
+  gen_tac >> Cases >> Cases >> bossLib.simp []
+QED
+
+Theorem OPTREL_smt:
+  !R (x:'a option) (y:'b option).
+    OPTREL R x y <=>
+    option_CASE x (y = NONE) (\a. option_CASE y F (\b. R a b))
+Proof
+  gen_tac >> Cases >> Cases >> bossLib.simp [optionTheory.OPTREL_def]
+QED
+
+Theorem ISL_smt:
+  !x:'a + 'b. ISL x <=> sum_CASE x (\a. T) (\b. F)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem ISR_smt:
+  !x:'a + 'b. ISR x <=> sum_CASE x (\a. F) (\b. T)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem SUM_ALL_smt:
+  !P Q (x:'a + 'b). SUM_ALL P Q x <=> sum_CASE x (\a. P a) (\b. Q b)
+Proof
+  gen_tac >> gen_tac >> Cases >> bossLib.simp []
+QED
+
+Theorem SUM_MAP_smt:
+  !(f:'a -> 'c) (g:'b -> 'd) x.
+    SUM_MAP f g x = sum_CASE x (\a. INL (f a)) (\b. INR (g b))
+Proof
+  gen_tac >> gen_tac >> Cases >> bossLib.simp []
+QED
+
+Theorem FORALL_UNCURRY_smt:
+  !f:'a -> 'b -> bool. (!) (UNCURRY f) <=> !a b. f a b
+Proof
+  gen_tac >> CONV_TAC (LAND_CONV (RAND_CONV (REWR_CONV (GSYM ETA_AX)))) >>
+  bossLib.simp [pairTheory.FORALL_PROD]
+QED
+
+Theorem EXISTS_UNCURRY_smt:
+  !f:'a -> 'b -> bool. (?) (UNCURRY f) <=> ?a b. f a b
+Proof
+  gen_tac >> CONV_TAC (LAND_CONV (RAND_CONV (REWR_CONV (GSYM ETA_AX)))) >>
+  bossLib.simp [pairTheory.EXISTS_PROD]
+QED
+
+Theorem LEX_smt:
+  !R1 R2 (p:'a # 'b) q.
+    (R1 LEX R2) p q <=>
+    R1 (FST p) (FST q) \/ (FST p = FST q) /\ R2 (SND p) (SND q)
+Proof
+  gen_tac >> gen_tac >> Cases >> Cases >> bossLib.simp [pairTheory.LEX_DEF]
+QED
+
+Theorem RPROD_smt:
+  !R1 R2 (p:'a # 'b) (q:'c # 'd).
+    (R1 ### R2) p q <=> R1 (FST p) (FST q) /\ R2 (SND p) (SND q)
+Proof
+  gen_tac >> gen_tac >> Cases >> Cases >> bossLib.simp [pairTheory.RPROD_DEF]
+QED
+
+Theorem oHD_smt:
+  !l:'a list. oHD l = list_CASE l NONE (\h t. SOME h)
+Proof
+  Cases >> bossLib.simp [listTheory.oHD_def]
+QED
+
+Theorem char_eq_ORD:
+  !c n. n < 256 ==>
+    ((c = CHR n) <=> (ORD c = n)) /\ ((CHR n = c) <=> (ORD c = n))
+Proof
+  bossLib.metis_tac [stringTheory.ORD_CHR_RWT, stringTheory.CHR_ORD]
+QED

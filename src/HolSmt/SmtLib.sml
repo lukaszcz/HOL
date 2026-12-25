@@ -8266,7 +8266,21 @@ local
           end
     end
 
+  (* The case branches that are the constant predicates reach the lowering as
+     applications of UNIV and EMPTY. *)
+  val constant_predicate_conv =
+    let
+      val empty = Conv.REWR_CONV pred_setTheory.EMPTY_applied
+      val univ = Conv.REWR_CONV
+        (Drule.EQT_INTRO (Drule.SPEC_ALL pred_setTheory.UNIV_applied))
+    in
+      fn tm =>
+        Conv.ORELSEC (empty, univ) tm
+        handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+    end
+
   val datatype_normalization_rungs = [
+    constant_predicate_conv,
     datatype_destructor_normalize_conv,
     record_accessor_normalize_conv,
     record_update_normalize_conv,
@@ -9309,10 +9323,46 @@ end
        HolSmtTheory.MODEQ_MOD, HolSmtTheory.divides_MOD,
        intExtensionTheory.SGN_def, realTheory.real_sgn,
        realTheory.nonzerop_def, intrealTheory.frac_def]
+    end @
+    let open HolSmtTheory in
+      [IS_SOME_smt, optionTheory.IS_NONE_EQ_NONE, OPTION_ALL_smt,
+       OPTION_APPLY_smt, OPTION_BIND_smt, OPTION_CHOICE_smt,
+       OPTION_GUARD_smt, OPTION_IGNORE_BIND_smt, OPTION_JOIN_smt,
+       OPTION_MAP_smt, OPTION_MAP2_smt, optionTheory.OPTION_MCOMP_def,
+       OPTREL_smt, ISL_smt, ISR_smt, SUM_ALL_smt, SUM_MAP_smt]
+    end @
+    let open pairTheory in
+      [UNCURRY, HolSmtTheory.FORALL_UNCURRY_smt,
+       HolSmtTheory.EXISTS_UNCURRY_smt, PAIR_MAP, PROD_ALL_def,
+       HolSmtTheory.LEX_smt, HolSmtTheory.RPROD_smt]
+    end @
+    let open combinTheory in
+      [I_THM, K_THM, S_THM, C_THM, W_THM, o_THM, APP_DEF, FAIL_THM,
+       RESTRICTION, ASSOC_DEF, COMM_DEF, FCOMM_DEF, LEFT_ID_DEF,
+       RIGHT_ID_DEF, MONOID_DEF, EXTENSIONAL_def]
+    end @
+    [listTheory.NULL_EQ, listTheory.SNOC_APPEND, listTheory.LIST_GUARD_def,
+     HolSmtTheory.oHD_smt] @
+    let open stringTheory in
+      [isLower_def, isUpper_def, isDigit_def, isAlpha_def, isHexDigit_def,
+       isAlphaNum_def, isPrint_def, isSpace_def, isGraph_def, isPunct_def,
+       isAscii_def, isCntrl_def, toLower_def, toUpper_def, char_lt_def,
+       char_le_def, char_gt_def, char_ge_def, char_size_def, STR_def,
+       IMPLODE_EXPLODE_I, ORD_11, CHR_ORD, ORD_CHR_RWT,
+       HolSmtTheory.char_eq_ORD]
     end
 
+  (* The condition under which a character literal has its code. *)
+  val character_code_ss = simpLib.conv_ss
+    {name = "HolSmt character code", trace = 2,
+     key = SOME ([], numSyntax.mk_less (Term.mk_var ("n", numSyntax.num),
+       numSyntax.term_of_int 256)),
+     conv = Lib.K (Lib.K reduceLib.LT_CONV)}
+
   val assumption_definition_ss =
-    simpLib.++ (pureSimps.pure_ss, simpLib.rewrites definition_rewrites)
+    simpLib.++
+      (simpLib.++ (pureSimps.pure_ss, character_code_ss),
+       simpLib.rewrites definition_rewrites)
 
   (* The goal also closes, while their saturated subtraction is still in its
      native form, the algebraic natural identities that lowering would turn

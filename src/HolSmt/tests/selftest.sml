@@ -1962,6 +1962,23 @@ in
     (``option_CASE ov (n:bool) s = n ==>
        ov = NONE \/ ?x. ov = SOME x``, [thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (* constants on options, sums, pairs, lists and characters that the
+       translation states by case analysis and by other operations *)
+
+    (``IS_SOME (x:int option) ==> x <> NONE``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``!(a:int,b:int). a + b = b + a``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``ISL (x : int + int) \/ ISR x``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``NULL (l:int list) <=> (l = [])``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``isDigit c ==> 48 <= ORD c /\ ORD c < 58``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``#"a" <> #"b"``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* case branches that do not depend on the constructor's argument *)
+    (``option_CASE (x:int option) T (\a. T)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* ALL_DISTINCT over a non-literal list is an ordinary predicate
        application, not an n-ary distinct *)
 
