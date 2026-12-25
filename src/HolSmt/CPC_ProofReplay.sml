@@ -21508,15 +21508,12 @@ local
          | RareUnsupported diagnostic => raise ERR name diagnostic
         end
 
-  fun unsupported_step ({id, rule, conclusion, instance, ...} : step) =
+  fun unsupported_step (step as {id, rule, ...} : step) =
     let
-      fun text (located : located_term) =
-        Library.term_to_string (#term located)
       val conclusion_text =
-        case (conclusion, instance) of
-          (SOME located, _) => text located
-        | (NONE, SOME rule_instance) => text (Susp.force rule_instance)
-        | (NONE, NONE) => "<omitted>"
+        case stated_conclusion step of
+          SOME located => Library.term_to_string (#term located)
+        | NONE => "<omitted>"
     in
       raise ERR "replay_step"
         ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
@@ -21531,7 +21528,7 @@ local
     SmtSeqProve.with_admission_errors (fn () =>
     let
       val {id, conclusion = located_conclusion, instance = _, rule, premises,
-        args = located_args} = step
+        args = located_args, args_error} = step
       val conclusion = Option.map
         (fn (located : located_term) => #term located) located_conclusion
       val args = List.map (fn (located : located_term) => #term located)
@@ -23518,7 +23515,10 @@ local
                 | Feedback.HOL_ERR holerr =>
              raise ERR "replay_step"
                ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-                ") failed: " ^ Feedback.message_of holerr))
+                ") failed: " ^ Feedback.message_of holerr ^
+                (case args_error of
+                   NONE => ""
+                 | SOME reason => "; " ^ reason)))
           in (state, result) end
       val theorem = result_theorem result
       fun exact_cnf_or_neg_target target =

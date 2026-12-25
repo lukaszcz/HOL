@@ -1696,8 +1696,9 @@ struct
 
   (* This is deliberately a registry, rather than a catch-all replay case.
      Entries are promoted from the recorded CPC corpus.  The initial list is
-     the cvc5 1.3.4 dsl-rewrite seed inventory; an unlisted rule is a checked
-     replay failure, never an implicit trust step. *)
+     the cvc5 1.3.4 dsl-rewrite seed inventory.  A rewrite rule of
+     CPC_RareRules without an entry gets HStepProve; any other unlisted rule
+     is a checked replay failure, never an implicit trust step. *)
   val proof_rule_registry : proof_rule list = [
     mk_rule ProofRule ("refl", HRefl),
     mk_rule ProofRule ("eq-refl", HEqRefl),
@@ -2054,8 +2055,18 @@ struct
     instance : located_term Susp.susp option,
     rule : proof_rule,
     premises : string list,
-    args : located_term list
+    args : located_term list,
+    (* why [args] is empty, for a step of a rewrite rule whose arguments the
+       parser could not read as terms *)
+    args_error : string option
   }
+
+  (* What a step says its rule proves: the printed conclusion, else the
+     instance of a rewrite rule. *)
+  fun stated_conclusion ({conclusion, instance, ...} : step) =
+    case conclusion of
+      SOME _ => conclusion
+    | NONE => Option.map Susp.force instance
 
   datatype command = ASSUME of string * located_term
                    | ASSUME_PUSH of string * located_term

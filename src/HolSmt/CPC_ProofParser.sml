@@ -287,18 +287,55 @@ local
   fun intern_located ({term, provenance} : located_term) =
     {term = intern_cpc_term term, provenance = provenance}
 
+  (* The state that elaborating the terms of a proof reads.  A table is filled
+     by the parse and emptied before and after it; an input is left as the
+     caller and the parse set it.  Every cell of either kind is declared with
+     [parse_table] or [parse_input], so that [save_parse_state] covers it.
+     State that replay keeps as well (the term interning table, the
+     floating-point bindings and the binder blocks) is not part of it. *)
+  local
+    val savers = ref ([] : (unit -> unit -> unit) list)
+    val clearers = ref ([] : (unit -> unit) list)
+  in
+    fun parse_input initial =
+      let
+        val cell = ThreadCell.new initial
+        fun save () =
+          let val value = !(cell ()) in fn () => cell () := value end
+      in savers := save :: !savers; cell end
+    fun parse_table empty =
+      let val cell = parse_input empty
+      in clearers := (fn () => cell () := empty ()) :: !clearers; cell end
+    fun clear_parse_tables () = List.app (fn clear => clear ()) (!clearers)
+    (* Returns the action that sets the state back to what it is now. *)
+    fun save_parse_state () =
+      let val restores = List.map (fn save => save ()) (!savers)
+      in fn () => List.app (fn restore => restore ()) restores end
+  end
+
+  (* Runs [action] with the parser state [context].  What the action adds to
+     the state stays in [context]. *)
+  fun with_parse_context context action input =
+    let
+      val restore = save_parse_state ()
+      val _ = (!context) ()
+    in
+      Portable.finally
+        (fn () => (context := save_parse_state (); restore ())) action input
+    end
+
   (* @list is CPC's compact representation for a list of binders or
      resolution annotations.  It is not an SMT-LIB term, so retain only the
      binder-list payload needed when it is referenced by a later quantifier. *)
   val cpc_list_definitions =
-    ThreadCell.new (fn () => (Redblackmap.mkDict String.compare))
-  val cpc_list_names = ThreadCell.new (fn () => ([] : string list))
+    parse_table (fn () => (Redblackmap.mkDict String.compare))
+  val cpc_list_names = parse_table (fn () => ([] : string list))
 
   (* Definitions are syntax aliases.  Keep their exact occurrence tree so an
      alias use retains CPC's operand boundaries without consulting HOL-term
-     identity.  This dictionary is used only while parsing the current proof;
+     identity.  This dictionary is used only to elaborate the current proof;
      every command receives its own copied provenance value. *)
-  val cpc_term_provenances = ThreadCell.new (fn () =>
+  val cpc_term_provenances = parse_table (fn () =>
     (Redblackmap.mkDict String.compare :
       (string, term_provenance) Redblackmap.dict))
 
@@ -328,15 +365,15 @@ local
      baseline, source/query, and proof-declaration provenances separate.
      Thus a proof cannot shadow a builtin or duplicate its own declaration. *)
   val cpc_reserved_symbols =
-    ThreadCell.new (fn () => (HOLset.empty String.compare))
+    parse_input (fn () => (HOLset.empty String.compare))
   val cpc_source_term_symbols =
-    ThreadCell.new (fn () => (HOLset.empty String.compare))
+    parse_table (fn () => (HOLset.empty String.compare))
   val cpc_source_sort_symbols =
-    ThreadCell.new (fn () => (HOLset.empty String.compare))
+    parse_table (fn () => (HOLset.empty String.compare))
   val cpc_proof_term_symbols =
-    ThreadCell.new (fn () => (HOLset.empty String.compare))
+    parse_table (fn () => (HOLset.empty String.compare))
   val cpc_proof_sort_symbols =
-    ThreadCell.new (fn () => (HOLset.empty String.compare))
+    parse_table (fn () => (HOLset.empty String.compare))
 
   fun set_member set item = HOLset.member (set, item)
 
@@ -369,7 +406,7 @@ local
   (* [@bv_empty] is the bit-vector of width 0, which HOL does not have.  It
      is never elaborated; these are the names that a proof defines as it. *)
   val cpc_bv_empty_names =
-    ThreadCell.new (fn () => (HOLset.empty String.compare))
+    parse_table (fn () => (HOLset.empty String.compare))
 
   fun add_bv_empty_name name =
     cpc_bv_empty_names () :=
@@ -384,33 +421,48 @@ local
      instance of a rewrite rule may need: those of the list operators, atoms,
      and the applications that can be the neutral element of a list. *)
   val cpc_raw_definitions =
-    ThreadCell.new (fn () =>
+    parse_table (fn () =>
       (Redblackmap.mkDict String.compare
          : (string, CPC_RareInstance.raw_term) Redblackmap.dict))
+  val cpc_raw_pending =
+    parse_table (fn () => ([] : (string * CPC_RareInstance.raw_term) list))
 
+  (* Every definition of a proof is queued, few are looked up: they are
+     indexed on the first lookup. *)
   fun add_raw_definition name raw =
-    cpc_raw_definitions () := Redblackmap.insert
-      (!(cpc_raw_definitions ()), provenance_key name, raw)
+    cpc_raw_pending () := (name, raw) :: !(cpc_raw_pending ())
 
   fun lookup_raw_definition name =
-    Redblackmap.peek (!(cpc_raw_definitions ()), provenance_key name)
+    let
+      val _ =
+        case !(cpc_raw_pending ()) of
+          [] => ()
+        | pending =>
+            (cpc_raw_definitions () := List.foldl
+               (fn ((defined, raw), index) =>
+                 Redblackmap.insert (index, provenance_key defined, raw))
+               (!(cpc_raw_definitions ())) pending;
+             cpc_raw_pending () := [])
+    in
+      Redblackmap.peek (!(cpc_raw_definitions ()), provenance_key name)
+    end
 
   val cpc_fp_private_parse_avoid =
-    ThreadCell.new (fn () => ([] : Term.term list))
+    parse_table (fn () => ([] : Term.term list))
   val cpc_fp_private_name_index =
-    ThreadCell.new (fn () => (HOLset.empty String.compare))
-  val cpc_fp_private_allocated = ThreadCell.new (fn () => Term.empty_varset)
+    parse_table (fn () => (HOLset.empty String.compare))
+  val cpc_fp_private_allocated = parse_table (fn () => Term.empty_varset)
   val cpc_source_variables =
-    ThreadCell.new (fn () => (Redblackmap.mkDict Term.var_compare))
+    parse_table (fn () => (Redblackmap.mkDict Term.var_compare))
   val cpc_lexical_variables =
-    ThreadCell.new (fn () => (Redblackmap.mkDict Term.var_compare))
+    parse_table (fn () => (Redblackmap.mkDict Term.var_compare))
   val cpc_declared_variables =
-    ThreadCell.new (fn () => (Redblackmap.mkDict Term.var_compare))
-  val cpc_source_images = ThreadCell.new (fn () => Term.empty_varset)
+    parse_table (fn () => (Redblackmap.mkDict Term.var_compare))
+  val cpc_source_images = parse_table (fn () => Term.empty_varset)
   val cpc_source_free_variables =
-    ThreadCell.new (fn () => Susp.delay (fn () => Term.empty_varset))
+    parse_input (fn () => Susp.delay (fn () => Term.empty_varset))
   val cpc_reserved_source_scope =
-    ThreadCell.new (fn () => ([] : Term.term list))
+    parse_table (fn () => ([] : Term.term list))
 
   fun reserve_cpc_name term =
     cpc_fp_private_parse_avoid () := term :: !(cpc_fp_private_parse_avoid ())
@@ -585,7 +637,7 @@ local
      dictionary callbacks. Keep this scope separate from per-parse avoids.
      The all-variable scan is only needed for private FP marker freshness. *)
   val cpc_fp_private_source_avoid =
-    ThreadCell.new (fn () => ((fn () => []) : unit -> Term.term list))
+    parse_input (fn () => ((fn () => []) : unit -> Term.term list))
 
   fun cpc_fp_private_source_vars terms =
     let
@@ -933,7 +985,7 @@ local
     ThreadCell.new (fn () => ([] : cpc_fp_private_binding list))
 
   val cpc_fp_private_buckets =
-    ThreadCell.new (fn () =>
+    parse_table (fn () =>
       (NONE : (int, cpc_fp_private_binding list) Redblackmap.dict option))
 
   val cpc_fp_private_unbound_markers_ref =
@@ -3774,50 +3826,16 @@ local
     else raise ERR "parse_step"
       ("unknown premise ID '" ^ premise ^ "' in CPC step " ^ id)
 
-  (* The lookup tables that elaborate the terms of a proof. *)
-  local
-    (* A table: how to save its value, and how to empty it. *)
-    fun entry (cell, empty) =
-      (fn () =>
-         let val value = !(cell ()) in fn () => cell () := value end,
-       fn () => cell () := empty)
-    val tables =
-      [entry (cpc_list_definitions, Redblackmap.mkDict String.compare),
-       entry (cpc_bv_empty_names, HOLset.empty String.compare),
-       entry (cpc_list_names, []),
-       entry (cpc_raw_definitions, Redblackmap.mkDict String.compare),
-       entry (cpc_fp_private_parse_avoid, []),
-       entry (cpc_fp_private_name_index, HOLset.empty String.compare),
-       entry (cpc_fp_private_buckets, NONE),
-       entry (cpc_fp_private_allocated, Term.empty_varset),
-       entry (cpc_source_variables, Redblackmap.mkDict Term.var_compare),
-       entry (cpc_lexical_variables, Redblackmap.mkDict Term.var_compare),
-       entry (cpc_declared_variables, Redblackmap.mkDict Term.var_compare),
-       entry (cpc_source_images, Term.empty_varset),
-       entry (cpc_reserved_source_scope, []),
-       entry (cpc_term_provenances, Redblackmap.mkDict String.compare),
-       entry (cpc_source_sort_symbols, HOLset.empty String.compare),
-       entry (cpc_source_term_symbols, HOLset.empty String.compare),
-       entry (cpc_proof_sort_symbols, HOLset.empty String.compare),
-       entry (cpc_proof_term_symbols, HOLset.empty String.compare)]
-    fun save () = List.map (fn (saved, _) => saved ()) tables
-    fun install values = List.app (fn value => value ()) values
-  in
-    (* The tables are only needed while elaborating terms.  The command spine
-       already retains its terms and occurrence provenance. *)
-    fun clear_parse_tables () = List.app (fn (_, clear) => clear ()) tables
+  (* The parser state at the end of the current parse, for the terms that are
+     elaborated after it. *)
+  val cpc_parse_context =
+    ThreadCell.new (fn () => ref (fn () => ()))
 
-    (* Runs an action with the tables as they are now. *)
-    fun capture_parse_tables () =
-      let val captured = save ()
-      in
-        fn action =>
-          let
-            val current = save ()
-            val _ = install captured
-          in Portable.finally (fn () => install current) action () end
-      end
-  end
+  fun writes_private_fp (RawAtom token) =
+        String.isPrefix "@fp." token andalso
+        List.exists (Lib.equal token) cpc_fp_private_names
+    | writes_private_fp (RawList entries) =
+        List.exists writes_private_fp entries
 
   fun parse_step dicts_ref version known_ids record_unsupported id get_token =
     let
@@ -3925,18 +3943,22 @@ local
         Option.map (elaborate_located_term dicts_ref) raw_conclusion
       val is_rewrite = CPC_RareInstance.is_rule rule_name
       val rewrite_args = ref ([] : CPC_RareInstance.raw_term list)
+      val args_error = ref (NONE : string option)
       (* A step of a rewrite rule that prints no conclusion states the
          instance of the rule with its arguments.  It is built when it is
-         first asked for, as if at this point of the proof. *)
+         first asked for, from the parser state at the end of the parse; the
+         dictionaries are those of this step.  A private floating-point term
+         among the arguments gets its variable from the parse, so that replay
+         knows it: then the instance is built at once. *)
       fun rule_instance () =
         if Option.isSome printed_conclusion orelse not is_rewrite then NONE
         else
           let
-            val dicts = ref (!dicts_ref)
+            val dicts = !dicts_ref
             val entries = !rewrite_args
-            val within_tables = capture_parse_tables ()
+            val context = !(cpc_parse_context ())
             fun build () =
-              intern_located (elaborate_located_term dicts
+              intern_located (elaborate_located_term (ref dicts)
                 (CPC_RareInstance.conclusion lookup_raw_definition rule_name
                    entries))
               handle Feedback.HOL_ERR holerr =>
@@ -3945,7 +3967,11 @@ local
                    " (rule " ^ rule_name ^ "): " ^
                    Feedback.message_of holerr)
           in
-            SOME (Susp.delay (fn () => within_tables build))
+            SOME
+              (if List.exists writes_private_fp entries then
+                 let val built = build ()
+                 in Susp.delay (fn () => built) end
+               else Susp.delay (with_parse_context context build))
           end
       (* The arguments of a step, from the tokens after their "(". *)
       fun parse_args get_token =
@@ -4286,7 +4312,10 @@ local
           val _ = next ()
         in
           if #replay_handler rule = CPC_Proof.HStepProve then []
-          else parse_args next handle Feedback.HOL_ERR _ => []
+          else
+            parse_args next
+            handle Feedback.HOL_ERR holerr =>
+              (args_error := SOME (Feedback.message_of holerr); [])
         end
       fun attrs seen_premises seen_args premises args =
         case get_token () of
@@ -4294,7 +4323,8 @@ local
                    conclusion = Option.map intern_located printed_conclusion,
                    instance = rule_instance (),
                    rule = rule, premises = premises,
-                   args = List.map intern_located args}
+                   args = List.map intern_located args,
+                   args_error = !args_error}
         | ":premises" =>
             if seen_premises then raise ERR "parse_step"
               ("duplicate :premises in CPC step " ^ id)
@@ -4558,6 +4588,8 @@ local
       val _ =
         cpc_fp_private_identity_index () := empty_private_identity_index ()
       val _ = reset_term_intern ()
+      (* Set below, when the whole proof has been read. *)
+      val _ = cpc_parse_context () := ref (fn () => ())
       (* The standalone skolem test helper also looks up this metadata. *)
       val _ = cpc_forall_blocks () := Redblackmap.mkDict Term.compare
       val _ = cpc_reserved_symbols () := legacy_reserved_symbols
@@ -4609,6 +4641,7 @@ local
         | NONE => ()
       val proof = {commands = commands, cvc_version = version}
       val _ = retain_cpc_fp_private_proof proof
+      val _ = !(cpc_parse_context ()) := save_parse_state ()
     in
       proof
     end
