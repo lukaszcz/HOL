@@ -8798,6 +8798,40 @@ val _ =
              classicalLib.FIRST_BEST_TAC, classicalLib.ASTAR_TAC,
              classicalLib.SLOW_ASTAR_TAC, classicalLib.DEEPEN_TAC]))
 
+(* What [tactic] charges a second reading of [goal] as applications. *)
+fun reading_applications tactic goal =
+  let
+    val used = ref 0
+    fun search goal ctxt =
+      Portable.finally
+        (fn () =>
+           used :=
+             #applications
+               (searchBudget.usage (valOf (clasetLib.reading_budget ctxt))))
+        (NTactical.DETERM tactic goal) ctxt
+  in
+    ignore
+      (clasetLib.closing_retry {own_budget = NONE} Tactical.NO_TAC
+         (fn _ => SOME search) goal (Context.snapshot ()))
+    handle HOL_ERR _ => ();
+    !used
+  end
+
+val less_refl_cs =
+  add_elims
+    [("less-refl",
+      Tactical.prove
+        (``!x b. x < x ==> b``,
+         Rewrite.REWRITE_TAC [prim_recTheory.LESS_REFL]))]
+    clasetLib.empty_cs
+
+fun with_forty assumption =
+  (List.tabulate
+     (40, fn index =>
+        subst [``x:num`` |-> mk_var ("x" ^ Int.toString index, ``:num``)]
+          assumption),
+   ``q:bool``)
+
 (* A step of a second reading is charged for the rules it tries, also
    where they do not apply: each of these assumptions has the constant of
    the elimination's major premise, and none is an instance of it. *)
@@ -8806,41 +8840,32 @@ val _ =
     ("a second reading is charged for the rules a step tries",
      fn () =>
        let
-         val refl =
-           Tactical.prove
-             (``!x b. x < x ==> b``,
-              Rewrite.REWRITE_TAC [prim_recTheory.LESS_REFL])
-         val cs =
-           add_elims [("less-refl", refl)] clasetLib.empty_cs
-         fun applications assumption =
-           let
-             val used = ref 0
-             fun search goal ctxt =
-               Portable.finally
-                 (fn () =>
-                    used :=
-                      #applications
-                        (searchBudget.usage
-                           (valOf (clasetLib.reading_budget ctxt))))
-                 (NTactical.DETERM (classicalLib.CS_FAST_TAC cs) goal) ctxt
-             val goal =
-               (List.tabulate
-                  (40, fn index =>
-                     subst [``x:num`` |->
-                              mk_var ("x" ^ Int.toString index, ``:num``)]
-                       assumption),
-                ``q:bool``)
-           in
-             ignore
-               (clasetLib.closing_retry {own_budget = NONE} Tactical.NO_TAC
-                  (fn _ => SOME search) goal (Context.snapshot ()))
-             handle HOL_ERR _ => ();
-             !used
-           end
+         val applications =
+           reading_applications (classicalLib.CS_FAST_TAC less_refl_cs) o
+           with_forty
          val apart = applications ``x > (c:num)``
          val met = applications ``x < (c:num)``
        in
          apart > 0 andalso met >= apart + 40 * 30
+       end)
+
+(* The nodes of all depths count the rules tried together, and each depth
+   is charged for its own only.  So one more depth of a search that fails
+   alike at each costs the same, however many went before. *)
+val _ =
+  test
+    ("a second reading is charged once for the rules DEEPEN tries",
+     fn () =>
+       let
+         fun from start =
+           reading_applications
+             (classicalLib.CS_DEEPEN_TAC less_refl_cs {start = start})
+             (with_forty ``x < (c:num)``)
+         val one = from 10
+         val two = from 8
+         val three = from 6
+       in
+         one > 0 andalso two > one andalso three - two = two - one
        end)
 
 (* A split leaves both subgoals the parameters of the goal it divides.

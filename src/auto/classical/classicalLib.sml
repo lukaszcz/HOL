@@ -619,11 +619,10 @@ fun bounded_depth_in_with charge (meter : meter) ctxt {dup} cs bound initial =
     search saturated
   end
 
-fun bounded_depth_in ctxt config cs bound initial =
-  bounded_depth_in_with NONE (meter_in ctxt) ctxt config cs bound initial
+val bounded_depth_in = bounded_depth_in_with NONE
 
 fun CS_DEPTH_SOLVE_TAC config bound cs goal ctxt =
-  solve (bounded_depth_in ctxt config cs bound) goal ctxt
+  solve (bounded_depth_in (meter_in ctxt) ctxt config cs bound) goal ctxt
 
 fun CS_DEPTH_SOLVE_TAC_BUDGETED budget config bound cs =
   NTactical.DETERM
@@ -708,10 +707,13 @@ fun RESUME_DEPTH_SESSION
             | exn => (aborted := true; raise exn))
   end
 
+(* The searches at all depths start from one node, which counts the rules
+   tried, so they share a meter too. *)
 fun CS_DEEPEN_TAC cs {start} goal ctxt =
   solve
     (clasetSearch.DEEPEN (classical_level ctxt) (2, 10)
-      (bounded_depth_in ctxt {dup = true} cs) start) goal ctxt
+      (bounded_depth_in (meter_in ctxt) ctxt {dup = true} cs) start)
+    goal ctxt
 
 (* A tactic that closes the goal or fails reads every set former; one
    that can return goals reads only memberships in formers, so the goals
