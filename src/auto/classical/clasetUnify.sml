@@ -236,15 +236,16 @@ fun unify store (config : config) pair =
         | SOME _ =>
             let val read = read_out term
             in
-              if not (Portable.pointer_eq (read, term)) then
+              if clasetNet.reads_any_formula
+                   (term_is_rule (#rule_metas config)) read
+              then NONE
+              else if not (Portable.pointer_eq (read, term)) then
                 recurse false current (read, other)
               else
                 let val unknown = clasetNet.pair_unknown term
                 in
                   if #mode config = Unify andalso
-                     flexible_term config unknown andalso
-                     not (clasetNet.reads_any_formula
-                            (term_is_rule (#rule_metas config)) term)
+                     flexible_term config unknown
                   then
                     let
                       val allow = clasetMeta.allowed current unknown

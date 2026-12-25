@@ -1614,9 +1614,58 @@ fun forall_bound tm =
         Option.map (fn (bound, _) => mk_var ("x", type_of bound))
           (clasetReplay.eta_forall_predicate tm)
 
+(* Whether a rule of the claset meets the atom as it stands and not once its
+   pairs are reduced, while a safe step takes the reduct apart: with
+   [UNCURRY (\x y. p x /\ q y) (a, b)] reduced to [p a /\ q b], the
+   conjuncts are all that is left when an unsafe rule's turn comes.  The
+   index decides, so the answer depends on the terms alone. *)
+fun met_only_as_written cs node atom =
+  let
+    val reduct = rhs (concl (clasetNorm.paired_reduce_conv atom))
+    val safe_parts = [clasetLib.safe0_part cs, clasetLib.safep_part cs]
+    fun offered mode tm part =
+      candidates listUtil.no_checkpoint (clasetGoal.store node) mode part
+        {conclusion = [tm], assumptions = [[tm]]}
+    fun taken_apart () =
+      is_imp_only reduct orelse isSome (forall_bound reduct) orelse
+      List.exists (not o null o offered clasetUnify.Match reduct) safe_parts
+    fun about_the_pair (candidate as ((_, (is_elim, _)), _)) =
+      let
+        val {variables, body, ...} =
+          Portable.HOLSusp.force (prepared_entry candidate)
+        val (premises, conclusion) = strip_imp_only body
+      in
+        not (clasetNet.reads_any_formula
+               (fn tm => List.exists (aconv tm) variables)
+               (if is_elim then hd premises else conclusion))
+      end
+    fun only_as_written part =
+      let
+        val others = offered clasetUnify.Unify reduct part
+        fun known ((tag, _), _) =
+          List.exists (fn ((tag', _), _) => tag_equal (tag, tag')) others
+      in
+        List.exists
+          (fn candidate => not (known candidate) andalso
+             about_the_pair candidate)
+          (offered clasetUnify.Unify atom part)
+      end
+  in
+    taken_apart () andalso
+    List.exists only_as_written (safe_parts @ [clasetLib.unsafe_part cs])
+  end
+
+(* A search leaves a formula with such an atom to the rule, and reduces it
+   where the unsafe steps are tried ([left_split_results_in]). *)
+fun left_as_written cs node (_, atoms) =
+  clasetGoal.is_search node andalso
+  List.exists (met_only_as_written cs node) atoms
+
 (* Isabelle's safe wrappers act ahead of the safe steps, and blast uses
-   none: its implication step leaves a tupled redex as it stands. *)
-fun builtin_steps_in {split_conv} ctxt (node, pos) =
+   none: its implication step leaves a tupled redex as it stands.  [split]
+   says which formulas that hold a pair to reduce the split step leaves,
+   and is NONE where there is no such step. *)
+fun builtin_steps_in split ctxt (node, pos) =
   let
     val rendered as (_, w) = clasetGoal.render node pos
 
@@ -1645,11 +1694,24 @@ fun builtin_steps_in {split_conv} ctxt (node, pos) =
                    written = written, store = store})
             end
     val make = make_written I
+
+    fun split_conv (left, reduced) =
+      let val positions = map #1 left
+      in
+        make_written (fn kept => List.concat (map #2 reduced) @ kept)
+          (clasetGoal.store node) SplitConv
+          (clasetReplay.split_conv_action positions)
+          (clasetReplay.SPLIT_CONV_EXCEPT_TAC positions)
+      end
+    val split_formulas =
+      case split of
+          NONE => ([], [])
+        | SOME left =>
+            if clasetGoal.has_split_redex node pos then
+              List.partition left (clasetGoal.split_redexes node pos)
+            else ([], [])
   in
-    if split_conv andalso clasetGoal.has_split_redex node pos then
-      make_written (fn kept => clasetGoal.atoms_as_written node pos @ kept)
-        (clasetGoal.store node) SplitConv clasetReplay.split_conv_action
-        clasetReplay.SPLIT_CONV_TAC
+    if not (null (#2 split_formulas)) then split_conv split_formulas
     else if is_imp_only w then
       make (clasetGoal.store node) Disch clasetReplay.disch_action
         Tactic.DISCH_TAC
@@ -1688,7 +1750,14 @@ fun builtin_steps_in {split_conv} ctxt (node, pos) =
             | NONE => seq.empty
   end
 
-val builtin_results_in = builtin_steps_in {split_conv = true}
+fun builtin_results_in ctxt cs (input as (node, _)) =
+  builtin_steps_in (SOME (left_as_written cs node)) ctxt input
+
+(* The split step at what the safe one left. *)
+fun left_split_results_in ctxt (input as (node, pos)) =
+  if clasetGoal.is_search node andalso clasetGoal.has_split_redex node pos
+  then builtin_steps_in (SOME (K false)) ctxt input
+  else seq.empty
 
 fun swapped_builtin_results_in ctxt (node, pos) =
   list_seq
@@ -1844,7 +1913,7 @@ fun rendered_conclusion node pos = #2 (clasetGoal.render node pos)
 
 fun disch_results_in ctxt (input as (node, pos)) =
   if is_imp_only (rendered_conclusion node pos) then
-    builtin_steps_in {split_conv = false} ctxt input
+    builtin_steps_in NONE ctxt input
   else seq.empty
 
 fun gen_results_in ctxt (input as (node, pos)) =
@@ -1899,7 +1968,7 @@ fun safe_cascade_with {before_rules, last} ctxt cs input =
       ([assume_or_eq_mp,
         rule_results note_skip clasetUnify.Match cs false
           (clasetLib.safe0_part cs) all_tags,
-        builtin_results_in ctxt,
+        builtin_results_in ctxt cs,
         swapped_builtin_results_in ctxt,
         hyp_subst_results_in ctxt] @
        before_rules @
@@ -2001,7 +2070,7 @@ fun clarify_cascade_in ctxt cs input =
       [assume_or_contradiction,
        rule_results note_skip clasetUnify.Match cs false
          (clasetLib.safe0_part cs) all_tags,
-       builtin_results_in ctxt,
+       builtin_results_in ctxt cs,
        swapped_builtin_results_in ctxt,
        hyp_subst_results_in ctxt,
        safep_results 1,
@@ -2992,7 +3061,9 @@ fun saturated_step_in derive ctxt order =
   wrapped_step_in {written_too = true} ctxt clasetLib.app_unsafe_wrappers
     (fn cs => fn input =>
        lazy_append (unsafe_rung derive order cs input)
-         (fn () => closing_results cs input))
+         (fn () =>
+            lazy_append (left_split_results_in ctxt input)
+              (fn () => closing_results cs input)))
 
 type charges = {derive : unit -> unit, taken : node * int -> unit}
 
@@ -3286,10 +3357,16 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
                 (guess_free_first (depth_cascade part)) cs
                 (current, target))
               (solve_children (m - 1))
+        (* As free as the safe split step it stands for. *)
+        fun split () =
+          seq.bind
+            (direct_step (left_split_results_in ctxt) (current, target))
+            (solve_children m)
       in
         seq.append closers
           (seq.append (opened #closed)
-             (seq.append branching (opened #others)))
+             (seq.append branching
+                (seq.append (seq.delay split) (opened #others))))
       end
   in
     if bound < 0 then seq.empty else solve_one bound (node, pos)

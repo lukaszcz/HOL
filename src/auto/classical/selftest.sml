@@ -9142,11 +9142,15 @@ val unc_A_def = new_definition ("unc_A_def", ``unc_A (x : 'a) = (x = x)``)
 val unc_P_def = new_definition ("unc_P_def", ``unc_P (x : 'a) = (x = x)``)
 val unc_R_def =
   new_definition ("unc_R_def", ``unc_R (x : 'a) (y : 'b) = (x = x)``)
+val unc_holds_def =
+  new_definition
+    ("unc_holds_def",
+     ``unc_holds (r : 'a -> 'b -> bool) z = UNCURRY r z``)
 fun unc_rule tm =
   Tactical.prove
     (tm,
      Rewrite.REWRITE_TAC
-       [unc_A_def, unc_P_def, unc_R_def, pairTheory.UNCURRY])
+       [unc_A_def, unc_P_def, unc_R_def, unc_holds_def, pairTheory.UNCURRY])
 val unc_intro =
   unc_rule ``!z. unc_P z ==>
                  unc_A (UNCURRY (f : 'a -> 'b -> 'c) z)``
@@ -9154,6 +9158,8 @@ val unc_dest =
   unc_rule ``!z. unc_A (UNCURRY (f : 'a -> 'b -> 'c) z) ==> unc_P z``
 val unc_head =
   unc_rule ``!z. unc_P z ==> UNCURRY (unc_R : 'a -> 'b -> bool) z``
+val unc_any_head =
+  unc_rule ``!r z. unc_holds r z ==> UNCURRY (r : 'a -> 'b -> bool) z``
 val unc_exists =
   unc_rule ``!z. unc_P z ==>
                  ?w : 'd. unc_R w (UNCURRY (f : 'a -> 'b -> 'c) z)``
@@ -9171,6 +9177,12 @@ val unc_goals =
        ``unc_A (UNCURRY (f : 'a -> 'b -> 'c) q)``)),
      ("an introduction of a relation", [clasetLib.Intro unc_head],
       ([pair], ``UNCURRY (unc_R : 'a -> 'b -> bool) (a, b)``)),
+     ("an introduction of any relation", [clasetLib.Intro unc_any_head],
+      ([``unc_holds (r : 'a -> 'b -> bool) (a, b)``],
+       ``UNCURRY (r : 'a -> 'b -> bool) (a, b)``)),
+     ("a safe introduction of any relation", [clasetLib.SIntro unc_any_head],
+      ([``unc_holds (r : 'a -> 'b -> bool) (a, b)``],
+       ``UNCURRY (r : 'a -> 'b -> bool) (a, b)``)),
      ("an introduction, below a quantifier", [clasetLib.Intro unc_exists],
       ([pair],
        ``?w : 'd. unc_R w (UNCURRY (f : 'a -> 'b -> 'c) (a, b))``))]
@@ -9182,6 +9194,49 @@ val _ =
         ("FAST_TAC meets a reduced pair as it was written: " ^ kind,
          fn () => closes_in_time (classicalLib.FAST_TAC rules) goal))
     unc_goals
+
+(* A rule about a tupled abstraction, which the safe steps would take apart
+   once the pair is reduced: the rule meets the goal as it was written. *)
+val _ =
+  let
+    val pair = ``unc_P (a : 'a, b : 'b)``
+    val conj =
+      ``\(x, y). unc_R (y : 'b) (x : 'a) /\ unc_A x``
+    val all = ``\(x, y). !w : 'c. unc_R w (unc_R (x : 'a) (y : 'b))``
+    fun intro body = unc_rule ``!z. unc_P z ==> ^body z``
+    fun dest body = unc_rule ``!z. ^body z ==> unc_P z``
+    fun elim body =
+      unc_rule ``!z. ^body z ==> (unc_P z ==> r) ==> r``
+    fun at body = mk_comb (body, ``(a : 'a, b : 'b)``)
+    val goals =
+      [("an introduction of a conjunction", [clasetLib.Intro (intro conj)],
+        ([pair], at conj)),
+       ("an introduction of a quantifier", [clasetLib.Intro (intro all)],
+        ([pair], at all)),
+       ("a safe introduction of a quantifier",
+        [clasetLib.SIntro (intro all)], ([pair], at all)),
+       ("a destruction of a conjunction", [clasetLib.Dest (dest conj)],
+        ([at conj], pair)),
+       ("an elimination of a conjunction", [clasetLib.Elim (elim conj)],
+        ([at conj], pair)),
+       ("no rule for it", [],
+        ([``unc_R (b : 'b) (a : 'a)``, ``unc_A (a : 'a)``], at conj)),
+       ("a rule that does not close it", [clasetLib.Intro (intro conj)],
+        ([``unc_R (b : 'b) (a : 'a)``, ``unc_A (a : 'a)``], at conj))]
+  in
+    List.app
+      (fn (name, tactic) =>
+        List.app
+          (fn (kind, rules, goal) =>
+            test
+              (name ^ " meets a tupled abstraction before it is taken apart: "
+                 ^ kind,
+               fn () => closes_in_time (tactic rules) goal))
+          goals)
+      [("FAST_TAC", classicalLib.FAST_TAC),
+       ("BEST_TAC", classicalLib.BEST_TAC),
+       ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
+  end
 
 (* A rule whose premise gives the reduced atom back does not meet the
    written one again. *)

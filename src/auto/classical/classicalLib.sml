@@ -54,6 +54,10 @@ fun accept_safe_transition
    instead ([clasetGoal.goal_as_written]), and reduces them itself. *)
 datatype successor = Caller | Search
 
+fun node_for Caller ctxt goal = clasetGoal.from_goal_in ctxt goal
+  | node_for Search ctxt goal =
+      clasetGoal.for_search (clasetGoal.from_goal_in ctxt goal)
+
 fun left_goal Caller node pos = clasetGoal.render node pos
   | left_goal Search node pos = clasetGoal.goal_as_written node pos
 
@@ -68,7 +72,7 @@ fun positions node = List.tabulate (clasetGoal.goal_count node, fn i => i + 1)
 fun safe_saturate saturation successor charge cs goal ctxt =
   let
     val initial =
-      {node = clasetGoal.from_goal_in ctxt goal,
+      {node = node_for successor ctxt goal,
        validation = initial_validation}
     val final : run_state =
       saturation charge ctxt cs (#node initial) accept_safe_transition initial
@@ -158,7 +162,7 @@ fun clarify_with successor charge cs first =
     val charge_step = clasetStep.charge_growth charge (fn () => first)
     fun node_of ctxt goal atoms =
       clasetGoal.update_written (K atoms) {pos = 1, count = 1}
-        (clasetGoal.from_goal_in ctxt goal)
+        (node_for successor ctxt goal)
     fun next_step cs node ctxt =
       Option.map #1 (seq.cases (clasetStep.clarify_step_in ctxt cs (node, 1)))
       handle HOL_ERR _ => NONE
@@ -266,7 +270,7 @@ fun safe_saturate_node_in_with charge taken ctxt cs initial =
 fun solved node = List.null (clasetGoal.goals node)
 
 fun solve search goal ctxt =
-  let val initial = clasetGoal.from_goal_in ctxt goal
+  let val initial = node_for Search ctxt goal
   in
     seq.bind (search initial)
       (fn node =>
@@ -461,7 +465,7 @@ fun CS_FIRST_BEST_SESSION budget cs goal ctxt : budget_session =
   {frontier =
      clasetSearch.new_best_session (classical_level ctxt) budget solved
        (expand_first (SOME (searchBudget.charge budget)) ignore ctxt cs)
-       (clasetGoal.from_goal_in ctxt goal),
+       (node_for Search ctxt goal),
    budget = budget, goal = goal, ctxt = ctxt, pending = ref NONE,
    terminal = ref NONE, aborted = ref false}
 
@@ -584,7 +588,7 @@ datatype depth_outcome =
        session : depth_session}
 
 fun CS_DEPTH_SESSION budget config bound cs goal ctxt : depth_session =
-  let val initial = clasetGoal.from_goal_in ctxt goal
+  let val initial = node_for Search ctxt goal
   in
     {cursor =
        ref

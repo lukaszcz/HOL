@@ -10969,6 +10969,57 @@ val _ =
                     !y w. (y, w) IN s ==> ur_turns y w``)
          end))
 
+(* The rule is about a set builder over pairs, at an unknown set. *)
+val _ =
+  check
+    ("FASTFORCE_TAC finds the set of a cited rule about a set builder",
+     in_new_theory "cited_builder"
+       (fn () =>
+         let
+           val turns =
+             new_definition
+               ("cb_turns_def", ``cb_turns (y : 'a) (w : 'b) = (y = y)``)
+           val cited =
+             Tactical.prove
+               (``!x z. p x z ==>
+                        (x : 'a, z : 'b) IN {(y, w) | cb_turns y w /\ p y w}``,
+                simpLib.SIMP_TAC (BasicProvers.srw_ss ()) [turns])
+         in
+           closes_within 20
+             (clasimpLib.FASTFORCE_TAC [clasetLib.Intro cited])
+             ([``p (a : 'a) (b : 'b) : bool``],
+              ``?s. (a : 'a, b : 'b) IN s /\
+                    !y w. (y, w) IN s ==> cb_turns y w``)
+         end))
+
+(* The rule for the abstraction meets the goal before the simplifier and the
+   safe steps take the pair apart. *)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      check
+        (name ^ " uses a rule about a tupled abstraction at a pair",
+         in_new_theory "cited_abstraction"
+           (fn () =>
+             let
+               val _ = new_constant ("ca_r", ``:'b -> 'a -> bool``)
+               val _ = new_constant ("ca_q", ``:'a -> bool``)
+               val holds =
+                 new_definition
+                   ("ca_holds_def",
+                    ``ca_holds (z : 'a # 'b) =
+                        (\(x, y). ca_r y x /\ ca_q x) z``)
+               val cited =
+                 #2 (EQ_IMP_RULE (Drule.SPEC_ALL (boolLib.GSYM holds)))
+             in
+               closes_within 10 (tactic [clasetLib.Intro cited])
+                 ([``ca_holds (a : 'a, b : 'b)``],
+                  ``(\(x, y). ca_r (y : 'b) (x : 'a) /\ ca_q x) (a, b)``)
+             end)))
+    [("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC),
+     ("SLOWSIMP_TAC", clasimpLib.SLOWSIMP_TAC),
+     ("BESTSIMP_TAC", clasimpLib.BESTSIMP_TAC)]
+
 (* The goals left to the user have every pair reduced. *)
 val _ =
   List.app

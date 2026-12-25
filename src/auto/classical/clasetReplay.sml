@@ -902,11 +902,22 @@ fun has_split_redex term =
     | LAMB (_, body) => has_split_redex body
     | _ => false
 
-fun SPLIT_CONV_TAC goal ctxt =
-  clasetNorm.aligned_result
-    (Tactical.THEN
-       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE clasetRules.paired_conv),
-        Tactic.CONV_TAC clasetRules.paired_conv) goal ctxt)
+fun SPLIT_CONV_EXCEPT_TAC left goal ctxt =
+  let
+    fun reduction position =
+      if Lib.mem position left then Conv.ALL_CONV else clasetRules.paired_conv
+    fun reduced index = Conv.CONV_RULE (reduction (index + 1))
+  in
+    clasetNorm.aligned_result
+      (Tactical.THEN
+         (Tactical.POP_ASSUM_LIST
+            (fn assumptions =>
+               Tactical.MAP_EVERY Tactic.ASSUME_TAC
+                 (List.rev (Lib.mapi reduced assumptions))),
+          Tactic.CONV_TAC (reduction 0)) goal ctxt)
+  end
+
+val SPLIT_CONV_TAC = SPLIT_CONV_EXCEPT_TAC []
 
 (* The parameter case of the same step.  A product parameter reaches a
    subgoal already stripped -- a rule's own bound variable becomes an
@@ -1040,7 +1051,7 @@ fun blast_hyp_subst_action_at fields _ =
 val disch_action = fn _ => Tactic.DISCH_TAC
 fun gen_action name _ = GEN_NAMED_TAC name
 val split_paired_action = fn _ => SPLIT_PAIRED_TAC
-val split_conv_action = fn _ => SPLIT_CONV_TAC
+fun split_conv_action left _ = SPLIT_CONV_EXCEPT_TAC left
 fun split_paired_var_action names _ = SPLIT_PAIRED_VAR_TAC names
 fun swapped_builtin_action pos store =
   NORMALIZED_SWAPPED_BUILTIN_TAC store pos

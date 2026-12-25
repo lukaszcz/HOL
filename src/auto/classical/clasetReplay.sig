@@ -117,6 +117,9 @@ sig
   val SPLIT_PAIRED_TAC : tactic
   (* Whether a formula holds a tupled abstraction applied to a pair. *)
   val has_split_redex : term -> bool
+  (* Reduces the pairs of every formula of the goal but those listed, the
+     conclusion as 0 and the assumptions from 1. *)
+  val SPLIT_CONV_EXCEPT_TAC : int list -> tactic
   val SPLIT_CONV_TAC : tactic
   val SPLIT_PAIRED_VAR_TAC :
     {variable : string, left : string, right : string} -> tactic
@@ -147,7 +150,7 @@ sig
   val disch_action : replay_action
   val gen_action : string -> replay_action
   val split_paired_action : replay_action
-  val split_conv_action : replay_action
+  val split_conv_action : int list -> replay_action
   val split_paired_var_action :
     {variable : string, left : string, right : string} -> replay_action
   val swapped_builtin_action : int -> replay_action

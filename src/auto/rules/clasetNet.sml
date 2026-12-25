@@ -389,10 +389,13 @@ fun pair_unknown tm =
 fun reads_any_formula schematic tm =
   let
     fun reads tm =
-      case strip_comb tm of
-          (operator, first :: _) => reads_pairs operator andalso unknown first
-        | _ => false
-    and unknown tm = if is_var tm then schematic tm else reads tm
+      let val (operator, operands) = strip_comb tm
+      in
+        if is_var operator then schematic operator
+        else
+          reads_pairs operator andalso not (null operands) andalso
+          reads (hd operands)
+      end
   in
     #2 (strip_fun (type_of tm)) = Type.bool andalso reads tm
   end

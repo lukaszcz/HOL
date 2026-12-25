@@ -29,6 +29,11 @@ sig
      position: its untouched names are those of that goal which the new
      assumptions do not mention. *)
   val from_changed_goal : Context.t -> node -> int -> goal -> node
+  (* The node, with its steps those of a search: there the split step leaves
+     a formula alone that a rule may need as it stands.  For the caller of a
+     tactic every pair is reduced. *)
+  val for_search : node -> node
+  val is_search : node -> bool
   (* A node of the given goals, its parameters fresh with respect to the
      variables the context's invocation fixes, as [from_goal_in]. *)
   val create :
@@ -177,9 +182,10 @@ sig
   (* The parameters, conclusion and assumptions of each goal, with the
      atoms kept for it: all that may hold an unknown it stands on. *)
   val goal_terms : node -> term list list
-  (* The atoms of the goal at a position that the safe split step is about
-     to reduce, as they stand. *)
-  val atoms_as_written : node -> int -> term list
+  (* The formulas of the goal at a position that hold a pair to reduce, by
+     number, the conclusion 0 and the assumptions from 1, each with the
+     atoms in it that hold one. *)
+  val split_redexes : node -> int -> (int * term list) list
   (* Each formula of the goal at a position as it stood before a split
      step reduced it, a formula never reduced having none; NONE when no
      formula of the goal was.  [lookup_spellings] asks for these too. *)
