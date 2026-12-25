@@ -3,6 +3,9 @@ struct
 
 open HolKernel Conv Drule
 
+(* Moscow ML's [Arbint.rem] has the quotient's sign, not the dividend's. *)
+fun remainder (m, n) = Arbint.- (m, Arbint.* (Arbint.quot (m, n), n))
+
 val operator_value =
   linarithData.operator_value
     {literal = intSyntax.int_of_term,
@@ -18,7 +21,7 @@ val operator_value =
      quotients = [(intSyntax.div_tm, Arbint.div),
                   (intSyntax.mod_tm, Arbint.mod),
                   (intSyntax.quot_tm, Arbint.quot),
-                  (intSyntax.rem_tm, Arbint.rem)]}
+                  (intSyntax.rem_tm, remainder)]}
 
 fun dest_lit tm =
   Arbrat.fromAInt
