@@ -152,4 +152,8 @@ sig
     {variable : string, left : string, right : string} -> replay_action
   val swapped_builtin_action : int -> replay_action
   val fixed_action_on : goal -> goal list * validation -> replay_action
+  (* Whether the validation takes theorems for the goals that hold for
+     every value of the variables, and only for the others as they are: it
+     does not if it discharges one of those others. *)
+  val accepts : term list -> goal list * validation -> bool
 end

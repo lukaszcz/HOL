@@ -1030,18 +1030,36 @@ fun split_paired_var_action names _ = SPLIT_PAIRED_VAR_TAC names
 fun swapped_builtin_action pos store =
   NORMALIZED_SWAPPED_BUILTIN_TAC store pos
 
+(* A goal an opaque result leaves, assumed for every value of the
+   variables. *)
+fun package_term variables (asl, w) =
+  boolSyntax.list_mk_forall
+    (variables, List.foldr boolSyntax.mk_imp w asl)
+
+fun assume_package variables (child as (asl, _)) =
+  List.foldl (fn (asm, theorem) => MP theorem (ASSUME asm))
+    (Drule.SPECL variables (ASSUME (package_term variables child))) asl
+
+fun accepts variables (goals, validation) =
+  Lib.can validation (map (assume_package variables) goals)
+
 (* Opaque wrapper results mention the marked frees visible when the wrapper
    ran.  Replay may have grounded only some of them, so apply every binding
    the covering store already has to both the children and a theorem schema
    for the validation.  The schema makes instantiation happen before the
    opaque closure consumes the replayed child theorems.  It assumes each
-   child for every value of the variables the wrapper introduced, which are
-   those not in [recorded], the goal it was given: the validation may
-   discharge them. *)
-fun grounded_fixed_action (recorded_asl, recorded_w) (goals, validation)
-      store =
+   child for every value of the variables the wrapper introduced, as the
+   validation may discharge them.  These are the variables not in
+   [recorded], the goal the wrapper was given, but for those that the
+   hypotheses of the invocation's theorems fix: [clasetGoal.unrender]
+   keeps them too, and a child's theorem may hold only for them. *)
+fun grounded_fixed_action ctxt (recorded_asl, recorded_w)
+      (goals, validation) store =
   let
-    val given = FVLset (recorded_w :: recorded_asl)
+    val given =
+      FVLset
+        (recorded_w ::
+         Context.Data.get clasetLib.assumed_hypotheses ctxt @ recorded_asl)
     fun introduced (child_asl, child_w) =
       List.filter (fn variable => not (HOLset.member (given, variable)))
         (free_varsl (child_w :: child_asl))
@@ -1049,21 +1067,9 @@ fun grounded_fixed_action (recorded_asl, recorded_w) (goals, validation)
       (map (clasetMeta.norm store) child_asl,
        clasetMeta.norm store child_w)
 
-    fun package_term (child as (child_asl, child_w)) =
-      boolSyntax.list_mk_forall
-        (introduced child, List.foldr boolSyntax.mk_imp child_w child_asl)
-
-    fun assume_package (child as (child_asl, _)) =
-      let
-        fun apply_assumptions [] theorem = theorem
-          | apply_assumptions (asm :: rest) theorem =
-              apply_assumptions rest (MP theorem (ASSUME asm))
-      in
-        apply_assumptions child_asl
-          (Drule.SPECL (introduced child) (ASSUME (package_term child)))
-      end
-
-    val validation_schema = validation (map assume_package goals)
+    val validation_schema =
+      validation
+        (map (fn child => assume_package (introduced child) child) goals)
     val grounded_schema =
       clasetMeta.instantiate_thm store validation_schema
     val grounded_goals = map ground_goal goals
@@ -1071,7 +1077,7 @@ fun grounded_fixed_action (recorded_asl, recorded_w) (goals, validation)
     fun ground_validation theorems =
       let
         fun package_theorem ((child, (child_asl, _)), theorem) =
-          GENL (introduced child)
+          GENL (map (clasetMeta.norm store) (introduced child))
             (List.foldr (fn (asm, result) => DISCH asm result)
                theorem child_asl)
         val packaged =
@@ -1086,9 +1092,9 @@ fun grounded_fixed_action (recorded_asl, recorded_w) (goals, validation)
     (grounded_goals, ground_validation)
   end
 
-fun fixed_action_on recorded result store current _ =
+fun fixed_action_on recorded result store current ctxt =
   if boolSyntax.goal_eq recorded current then result
-  else grounded_fixed_action recorded result store
+  else grounded_fixed_action ctxt recorded result store
 
 fun empty count =
   if count < 0 then

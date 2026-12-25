@@ -10121,3 +10121,76 @@ val _ =
             ([], _) => true
           | _ => false)
        handle autoTestTimeout.TIMEOUT _ => false | HOL_ERR _ => false)
+
+(* A cited hypothesis fixes a variable, and the proof may hold only for it
+   as it is.  The simplifier brings it into the goal with a rewrite, and
+   the assumption says only later which number the goal is about; or it
+   chooses the same name for the member it takes from a set. *)
+val _ =
+  let
+    val simplifiers =
+      [("FASTFORCE", clasimpLib.FASTFORCE_TAC),
+       ("SLOWSIMP", clasimpLib.SLOWSIMP_TAC),
+       ("BESTSIMP", clasimpLib.BESTSIMP_TAC)]
+    fun proves tactic facts (goal as (asl, w)) () =
+      case tactic facts goal (Context.snapshot ()) of
+          ([], validation) =>
+            let
+              val theorem = validation []
+              val permitted = asl @ List.concat (map hyp facts)
+            in
+              aconv (concl theorem) w andalso
+              List.all (fn h => boolSyntax.tmem h permitted) (hyp theorem)
+            end
+        | _ => false
+    fun each title facts goal =
+      List.app
+        (fn (name, tactic) =>
+          check
+            (name ^ title,
+             fn () =>
+               autoTestTimeout.apply (Time.fromSeconds 20)
+                 (proves tactic facts goal) ()
+               handle autoTestTimeout.TIMEOUT _ => false
+                    | HOL_ERR _ => false))
+        simplifiers
+  in
+    each " rewrites to a variable that a cited hypothesis fixes"
+      [clasetLib.Simp (ASSUME ``!x : num. gf_p x <=> gf_q x (gf_c : num)``),
+       clasetLib.Intro (ASSUME ``!x : num. gf_q x (gf_c : num)``),
+       clasetLib.Intro (ASSUME ``!x : num. gf_p x ==> gf_r x ==> gf_goal``)]
+      ([``(gf_r : num -> bool) gf_n``], ``gf_goal : bool``);
+    each " takes a member of a set beside a hypothesis about an x"
+      [clasetLib.Simp (Conv.GSYM MEMBER_NOT_EMPTY),
+       clasetLib.Intro (ASSUME ``!y : num. y IN gf_set ==> gf_m y (x : num)``)]
+      ([``gf_set <> {} : num -> bool``], ``?y z : num. gf_m (y : num) z``)
+  end
+
+(* The rule leaves the type of [i] open, and with it the type of the member
+   the simplifier takes from [gt_set i]. *)
+val _ =
+  check
+    ("BESTSIMP takes a member before it knows of which type",
+     in_new_theory "member_of_unknown_type"
+       (fn () =>
+         let
+           val set = new_definition
+             ("gt_set_def", ``gt_set (i : 'c) (y : 'c) = T``)
+           val left = new_definition ("gt_left_def", ``gt_left (i : 'c) = T``)
+           val right = new_definition
+             ("gt_right_def", ``gt_right (i : 'c) = T``)
+           val goal = new_definition ("gt_goal_def", ``gt_goal = T``)
+           val rule =
+             Tactical.prove
+               (``!i : 'c.
+                    (gt_set i <> {} ==> ?y. gt_set i y) /\
+                    gt_left i /\ gt_right i ==> gt_goal``,
+                Rewrite.REWRITE_TAC [goal])
+         in
+           closes_within 20
+             (clasimpLib.BESTSIMP_TAC
+                [clasetLib.Simp (Conv.GSYM MEMBER_NOT_EMPTY),
+                 clasetLib.Intro rule])
+             ([``gt_right (gt_n : num)``, ``gt_left (gt_n : num)``],
+              ``gt_goal``)
+         end))

@@ -836,16 +836,20 @@ fun lift_children node pos new_goals =
       end
   end
 
+(* The result with its introduced variables renamed.  The validation knows
+   them by their old names.  A theorem for a renamed goal may have such a
+   name in a hypothesis, of a cited theorem that fixes a variable so
+   called; the validation gets it with the two names exchanged, and what it
+   returns has the hypothesis back. *)
 fun rename_result substitution (goals, validation) =
   let
     val rename = Term.subst substitution
-    val restore =
-      Thm.INST
-        (map (fn {redex, residue} => {redex = residue, residue = redex})
-           substitution)
+    val back =
+      map (fn {redex, residue} => {redex = residue, residue = redex})
+        substitution
   in
     (map (fn (asl, w) => (map rename asl, rename w)) goals,
-     validation o map restore)
+     Thm.INST back o validation o map (Thm.INST (back @ substitution)))
   end
 
 (* New names for the variables: none the node has used, and none of the
@@ -871,9 +875,11 @@ in
 (* What a tactic's result holds and the goal it was given does not, the
    tactic introduced.  It names a variable apart from that goal's only, so
    the name may be that of another goal's variable, or of a parameter this
-   goal no longer mentions, and is then changed.  A variable that the
-   hypotheses of the invocation's theorems fix comes from those theorems
-   and stays what it is. *)
+   goal no longer mentions, and is then changed.  Not so a variable that
+   the hypotheses of the invocation's theorems fix, if it comes from those
+   theorems.  The tactic may also have chosen the name for a variable of
+   its own, and the validation tells which: it discharges that one.  A
+   result that has both under one name has no proof and is refused. *)
 fun unrender ctxt node pos (result as (result_goals, _)) =
   let
     val entry as ((asl, w), _) = render_entry node pos
@@ -907,14 +913,22 @@ fun unrender ctxt node pos (result as (result_goals, _)) =
                 (register_eigens introduced (store node))
           | taken =>
               let
-                val fixed = free_varsl (assumed_in ctxt)
-                val (kept, clashing) =
-                  Lib.partition (fn variable => tmem variable fixed)
+                val assumed = free_varsl (assumed_in ctxt)
+                fun holds_as_is variables =
+                  clasetReplay.accepts (op_set_diff aconv introduced variables)
+                    result
+                val (fixed, others) =
+                  Lib.partition (fn variable => tmem variable assumed)
                     (op_mk_set aconv taken)
+                val (kept, chosen) =
+                  Lib.partition (fn variable => holds_as_is [variable]) fixed
               in
-                place (HOLset.addList (known, kept))
-                  (rename_result (renamed_apart node introduced clashing)
-                     result)
+                if null fixed orelse holds_as_is kept then
+                  place (HOLset.addList (known, kept))
+                    (rename_result
+                       (renamed_apart node introduced (chosen @ others))
+                       result)
+                else NONE
               end
       end
 
