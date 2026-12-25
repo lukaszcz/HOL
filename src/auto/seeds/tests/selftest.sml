@@ -434,6 +434,35 @@ val _ =
      fn () =>
        closes_within 20 (clasimpLib.FASTFORCE_TAC []) abstraction_subset_goal)
 
+(* Both inclusions are open at once.  The image elimination names a member
+   of the set in one of them, and in the other the simplifier takes a
+   member from the set not being empty.  The simplifier sees that goal
+   alone and may choose the same name. *)
+val _ =
+  check
+    ("FASTFORCE proves the image of a constant function",
+     fn () =>
+       closes_within 20 (clasimpLib.FASTFORCE_TAC [])
+         ([], ``IMAGE (\seed_item : 'a. seed_value : 'b) seed_items =
+                if seed_items = {} then {} else {seed_value}``))
+
+(* The simplifier takes a member from [seed_family] of a value not yet
+   known, and the proof of the other conjunct then says what the value is. *)
+val _ =
+  check
+    ("BESTSIMP takes a member of a set before it knows which set it is",
+     fn () =>
+       closes_within 20 (clasimpLib.BESTSIMP_TAC [])
+         ([], ``seed_start (seed_index : 'c) /\
+                (!index. seed_start index ==> seed_reached index ==>
+                         seed_goal index) /\
+                seed_reached seed_index ==>
+                ?index.
+                  (if seed_family index = ({} : 'a -> bool) then {}
+                   else {seed_value : 'b}) SUBSET
+                  IMAGE (\seed_item. seed_value) (seed_family index) /\
+                  seed_goal index``))
+
 (* The state the search above reaches once it has a witness: a negated
    equation to prove against a stored implication and a contradicting
    value.  Here the unsafe simp wrapper can rebuild the negation that the

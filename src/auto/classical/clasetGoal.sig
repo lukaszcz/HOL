@@ -112,14 +112,18 @@ sig
   (* [render] exposes engine metavariables as their reserved marked frees,
      so HOL4 tactics treat them as rigid.  [unrender] lifts a tactic's
      result back: it rejects a result carrying a term or type marker absent
-     from the rendered input, or a new free variable that is not fresh, and
-     lifts the new frees as eigenparameters.  When the rendered goal
-     carries markers it records the validation as an opaque Wrapper replay
-     step; otherwise the caller records the step.  Wrappers therefore
-     cannot instantiate engine metavariables. *)
+     from the rendered input, renames a new free variable whose name the
+     node has already used, and lifts the new frees as eigenparameters,
+     except those that the hypotheses of the context's theorems fix.  It
+     returns the result so renamed, which is the one to record.  When the
+     rendered goal carries markers it records the validation as an opaque
+     Wrapper replay step; otherwise the caller records the step.  Wrappers
+     therefore cannot instantiate engine metavariables. *)
   val render : node -> int -> goal
   val render_goals : node -> goal list
-  val unrender : node -> int -> goal list * validation -> node option
+  val unrender :
+    Context.t -> node -> int -> goal list * validation ->
+    (node * (goal list * validation)) option
   (* Each child as a goal of the node, over the parameters of the goal at
      the position and the child's own new free variables, which are also
      returned. *)

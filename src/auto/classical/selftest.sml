@@ -1901,9 +1901,9 @@ val _ =
          val result = Tactic.GEN_TAC (clasetGoal.render node 1)
            (Context.snapshot())
        in
-         case clasetGoal.unrender node 1 result of
+         case clasetGoal.unrender (Context.snapshot ()) node 1 result of
            NONE => false
-         | SOME node' =>
+         | SOME (node', _) =>
              let
                val child = the_singleton (clasetGoal.goals node')
                val param = the_singleton (#params child)
@@ -1950,9 +1950,9 @@ val _ =
          andalso Term.aconv (#2 rendered)
            (boolSyntax.mk_imp (goal_p, goal_q))
          andalso
-         case clasetGoal.unrender node 1 result of
+         case clasetGoal.unrender (Context.snapshot ()) node 1 result of
            NONE => false
-         | SOME node' =>
+         | SOME (node', _) =>
              let
                val {params, asl, w} =
                  the_singleton (clasetGoal.goals node')
@@ -1979,9 +1979,9 @@ val _ =
              val result =
                test_valid Tactic.DISCH_TAC (clasetGoal.render node pos)
            in
-             case clasetGoal.unrender node pos result of
+             case clasetGoal.unrender (Context.snapshot ()) node pos result of
                  NONE => false
-               | SOME next =>
+               | SOME (next, _) =>
                    let val {asl, w, ...} = clasetGoal.goal_at next pos
                    in
                      aconv_list asl [expected] andalso aconv w expected
@@ -2010,7 +2010,8 @@ val _ =
            ([([], fixed), ([meta], fixed)],
             fn _ => raise Fail "unexpected wrapper validation")
        in
-         not (Option.isSome (clasetGoal.unrender node 1 result))
+         not (Option.isSome
+                (clasetGoal.unrender (Context.snapshot ()) node 1 result))
        end)
 
 val _ =
@@ -4685,7 +4686,8 @@ val _ =
            ([([], forged)],
             fn _ => raise Fail "a rejected validation was called")
        in
-         not (Option.isSome (clasetGoal.unrender node 1 result))
+         not (Option.isSome
+                (clasetGoal.unrender (Context.snapshot ()) node 1 result))
        end)
 
 (* Search drivers, dynamic pruning, bounding, and tracing. *)

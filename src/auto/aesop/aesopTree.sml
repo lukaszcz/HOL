@@ -381,9 +381,9 @@ fun changed node next =
 
 (* One rendered-tactic alternative, as the single-goal replay record that
    reproduces it.  [rendered] is the parent goal the tactic ran on. *)
-fun rendered_record node rendered (result as (goals, validation)) =
+fun rendered_record ctxt node rendered result =
   Option.map
-    (fn next =>
+    (fn (next, result as (goals, validation)) =>
       (clasetReplay.make_record
          {kind = clasetReplay.Wrapper, target = 1,
           created = {terms = [], types = []},
@@ -391,7 +391,7 @@ fun rendered_record node rendered (result as (goals, validation)) =
           action = clasetReplay.fixed_action_on rendered result,
           children = map (fn _ => NONE) goals},
        next))
-    (clasetGoal.unrender node 1 result)
+    (clasetGoal.unrender ctxt node 1 result)
 
 fun engine_results step node =
   seq.map
@@ -406,7 +406,7 @@ fun rendered_results ctxt tactic node =
       (fn result =>
         Option.map
           (fn (record, next) => ([record], next))
-          (rendered_record node rendered result))
+          (rendered_record ctxt node rendered result))
       (tactic rendered ctxt)
   end
 

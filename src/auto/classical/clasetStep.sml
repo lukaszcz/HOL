@@ -2318,14 +2318,11 @@ fun blast_gen_step_in ctxt = direct_step (gen_results_in ctxt)
 fun blast_hyp_subst_step_in ctxt =
   direct_step (blast_hyp_subst_results_in ctxt)
 
-fun wrapper_direct rendered goals validation store =
-  let val result = aligned_result (goals, validation)
-  in
-    Direct
-      {kind = Wrapper, created = no_created, result = result, children = NONE,
-       action = clasetReplay.fixed_action_on rendered result,
-       closed = map (fn _ => NONE) goals, store = store}
-  end
+fun wrapper_direct rendered (result as (goals, _)) store =
+  Direct
+    {kind = Wrapper, created = no_created, result = result, children = NONE,
+     action = clasetReplay.fixed_action_on rendered result,
+     closed = map (fn _ => NONE) goals, store = store}
 
 fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
   seq.delay
@@ -2359,48 +2356,54 @@ fun wrapped_step_in ctxt apply_wrappers cascade cs (node, pos) =
         val wrapped =
           apply_wrappers cs base rendered ctxt
 
+        fun replaced direct children =
+          let val store = direct_store direct
+          in
+            clasetGoal.replace_goal (clasetGoal.set_store store node)
+              {pos = pos, children = children, store = store}
+          end
+
+        (* The node with the result in place, and the step that gives it.
+           Of the exact steps only those without children of their own are
+           lifted, and they introduce no variable. *)
+        fun placed (result as (goals, validation)) =
+          case selected_direct goals validation (!available) of
+              SOME direct =>
+                Option.map (fn next => (next, direct))
+                  (case direct_children direct of
+                       SOME children => SOME (replaced direct children)
+                     | NONE =>
+                         Option.map #1
+                           (clasetGoal.unrender ctxt node pos
+                              (direct_result direct)))
+            | NONE =>
+                Option.map
+                  (fn (next, result) =>
+                     (next,
+                      wrapper_direct rendered result (clasetGoal.store node)))
+                  (clasetGoal.unrender ctxt node pos (aligned_result result))
+
         fun lift sequence =
           seq.delay
             (fn () =>
               case seq.cases sequence of
                   NONE => seq.empty
-                | SOME (result as (goals, validation), rest) =>
-                    let
-                      val (direct, exact) =
-                        case selected_direct goals validation (!available) of
-                            SOME found => (found, true)
-                          | NONE =>
-                              (wrapper_direct rendered goals validation
-                                 (clasetGoal.store node), false)
-                      val stored =
-                        clasetGoal.set_store (direct_store direct) node
-                      val lifted =
-                        if exact then
-                          case direct_children direct of
-                              SOME children =>
-                                SOME
-                                  (clasetGoal.replace_goal stored
-                                    {pos = pos, children = children,
-                                     store = direct_store direct})
-                            | NONE =>
-                                clasetGoal.unrender stored pos result
-                        else clasetGoal.unrender stored pos result
-                    in
-                      case lifted of
-                          NONE => lift rest
-                        | SOME next =>
-                            let
-                              val record =
-                                make_record pos validation direct
-                              val recorded =
-                                if clasetGoal.replay_length next >
-                                   clasetGoal.replay_length stored
-                                then next
-                                else clasetGoal.record_step record next
-                            in
-                              seq.cons (record, recorded) (lift rest)
-                            end
-                    end)
+                | SOME (result, rest) =>
+                    case placed result of
+                        NONE => lift rest
+                      | SOME (next, direct) =>
+                          let
+                            val record =
+                              make_record pos (#2 (direct_result direct))
+                                direct
+                            val recorded =
+                              if clasetGoal.replay_length next >
+                                 clasetGoal.replay_length node
+                              then next
+                              else clasetGoal.record_step record next
+                          in
+                            seq.cons (record, recorded) (lift rest)
+                          end)
       in
         lift wrapped
       end)

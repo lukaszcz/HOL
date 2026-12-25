@@ -836,72 +836,110 @@ fun lift_children node pos new_goals =
       end
   end
 
+fun rename_result substitution (goals, validation) =
+  let
+    val rename = Term.subst substitution
+    val restore =
+      Thm.INST
+        (map (fn {redex, residue} => {redex = residue, residue = redex})
+           substitution)
+  in
+    (map (fn (asl, w) => (map rename asl, rename w)) goals,
+     validation o map restore)
+  end
+
+(* New names for the variables: none the node has used, and none of the
+   others. *)
+fun renamed_apart node others variables =
+  let
+    fun rename (variable, (substitution, avoids, store)) =
+      let val (fresh, store') = register_fresh variable avoids store
+      in
+        ({redex = variable, residue = fresh} :: substitution,
+         HOLset.add (avoids, fresh), store')
+      end
+    val (substitution, _, _) =
+      List.foldl rename
+        ([], HOLset.addList (avoids node, others), store node) variables
+  in
+    substitution
+  end
+
 local
   exception EscapedMarker
 in
-fun unrender node pos (result as (new_goals, validation)) =
+(* What a tactic's result holds and the goal it was given does not, the
+   tactic introduced.  It names a variable apart from that goal's only, so
+   the name may be that of another goal's variable, or of a parameter this
+   goal no longer mentions, and is then changed.  A variable that the
+   hypotheses of the invocation's theorems fix comes from those theorems
+   and stays what it is. *)
+fun unrender ctxt node pos (result as (result_goals, _)) =
   let
     val entry as ((asl, w), _) = render_entry node pos
     val {frees = input_frees, types = received_types, needs_record} =
       wrapper_input node pos entry
-    val output_terms =
-      List.concat
-        (map (fn (child_asl, child_w) => child_w :: child_asl)
-          new_goals)
-    val returned_types = marked_types output_terms
     fun unknown_marker tm =
       clasetMeta.is_meta tm andalso not (HOLset.member (input_frees, tm))
-    val known_types = List.all (fn ty => Lib.mem ty received_types)
-      returned_types
-
     val {params, ...} = goal_at node pos
-    val lifted =
-      if null new_goals then []
+    fun used variable =
+      HOLset.member (avoids node, variable) orelse
+      clasetMeta.is_eigen (store node) variable
+
+    fun place known (result as (new_goals, _)) =
+      let
+        fun check_and_lift child =
+          let val frees = goal_frees child
+          in
+            if List.exists unknown_marker frees then raise EscapedMarker
+            else lift_child known params child frees
+          end
+        val lifted = map check_and_lift new_goals
+        val introduced = List.concat (map #2 lifted)
+      in
+        case List.filter used introduced of
+            [] =>
+              Option.map
+                (fn store' =>
+                   (replace_goal node
+                      {pos = pos, children = map #1 lifted, store = store'},
+                    result))
+                (register_eigens introduced (store node))
+          | taken =>
+              let
+                val fixed = free_varsl (assumed_in ctxt)
+                val (kept, clashing) =
+                  Lib.partition (fn variable => tmem variable fixed)
+                    (op_mk_set aconv taken)
+              in
+                place (HOLset.addList (known, kept))
+                  (rename_result (renamed_apart node introduced clashing)
+                     result)
+              end
+      end
+
+    val returned_types =
+      marked_types
+        (List.concat (map (fn (child_asl, child_w) => child_w :: child_asl)
+           result_goals))
+    fun recorded (next, result as (new_goals, validation)) =
+      if not needs_record then (next, result)
       else
         let
-          val lift = lift_child (Term.FVL params input_frees) params
-          fun check_and_lift child =
-            let val frees = goal_frees child
-            in
-              if List.exists unknown_marker frees then raise EscapedMarker
-              else lift child frees
-            end
+          val record =
+            clasetReplay.make_record
+              {kind = clasetReplay.Wrapper, target = pos,
+               created = {terms = [], types = []},
+               validation = validation,
+               action = clasetReplay.fixed_action_on (asl, w) result,
+               children = map (fn _ => NONE) new_goals}
         in
-          map check_and_lift new_goals
+          (record_step record next, result)
         end
-    val output_params = List.concat (map #2 lifted)
-    val known_variables = avoids node
-    val globally_fresh =
-      List.all
-        (fn variable => not (HOLset.member (known_variables, variable)))
-        output_params
   in
-    if not known_types orelse not globally_fresh then NONE
-    else
-      case register_eigens output_params (store node) of
-          NONE => NONE
-        | SOME store' =>
-            let
-              val next =
-                replace_goal node
-                  {pos = pos, children = map #1 lifted, store = store'}
-            in
-              if not needs_record
-              then SOME next
-              else
-                let
-                  val record =
-                    clasetReplay.make_record
-                      {kind = clasetReplay.Wrapper, target = pos,
-                       created = {terms = [], types = []},
-                       validation = validation,
-                       action =
-                         clasetReplay.fixed_action_on (asl, w) result,
-                       children = map (fn _ => NONE) new_goals}
-                in
-                  SOME (record_step record next)
-                end
-            end
+    if List.all (fn ty => Lib.mem ty received_types) returned_types
+    then Option.map recorded (place input_frees result)
+    else NONE
   end
   handle EscapedMarker => NONE
 end

@@ -1034,15 +1034,24 @@ fun swapped_builtin_action pos store =
    ran.  Replay may have grounded only some of them, so apply every binding
    the covering store already has to both the children and a theorem schema
    for the validation.  The schema makes instantiation happen before the
-   opaque closure consumes the replayed child theorems. *)
-fun grounded_fixed_action (goals, validation) store =
+   opaque closure consumes the replayed child theorems.  It assumes each
+   child for every value of the variables the wrapper introduced, which are
+   those not in [recorded], the goal it was given: the validation may
+   discharge them. *)
+fun grounded_fixed_action (recorded_asl, recorded_w) (goals, validation)
+      store =
   let
+    val given = FVLset (recorded_w :: recorded_asl)
+    fun introduced (child_asl, child_w) =
+      List.filter (fn variable => not (HOLset.member (given, variable)))
+        (free_varsl (child_w :: child_asl))
     fun ground_goal (child_asl, child_w) =
       (map (clasetMeta.norm store) child_asl,
        clasetMeta.norm store child_w)
 
-    fun package_term (child_asl, child_w) =
-      List.foldr boolSyntax.mk_imp child_w child_asl
+    fun package_term (child as (child_asl, child_w)) =
+      boolSyntax.list_mk_forall
+        (introduced child, List.foldr boolSyntax.mk_imp child_w child_asl)
 
     fun assume_package (child as (child_asl, _)) =
       let
@@ -1050,7 +1059,8 @@ fun grounded_fixed_action (goals, validation) store =
           | apply_assumptions (asm :: rest) theorem =
               apply_assumptions rest (MP theorem (ASSUME asm))
       in
-        apply_assumptions child_asl (ASSUME (package_term child))
+        apply_assumptions child_asl
+          (Drule.SPECL (introduced child) (ASSUME (package_term child)))
       end
 
     val validation_schema = validation (map assume_package goals)
@@ -1060,11 +1070,13 @@ fun grounded_fixed_action (goals, validation) store =
 
     fun ground_validation theorems =
       let
-        fun package_theorem ((child_asl, _), theorem) =
-          List.foldr (fn (asm, result) => DISCH asm result)
-            theorem child_asl
+        fun package_theorem ((child, (child_asl, _)), theorem) =
+          GENL (introduced child)
+            (List.foldr (fn (asm, result) => DISCH asm result)
+               theorem child_asl)
         val packaged =
-          ListPair.map package_theorem (grounded_goals, theorems)
+          ListPair.map package_theorem
+            (ListPair.zip (goals, grounded_goals), theorems)
       in
         List.foldl
           (fn (theorem, result) => Drule.PROVE_HYP theorem result)
@@ -1076,7 +1088,7 @@ fun grounded_fixed_action (goals, validation) store =
 
 fun fixed_action_on recorded result store current _ =
   if boolSyntax.goal_eq recorded current then result
-  else grounded_fixed_action result store
+  else grounded_fixed_action recorded result store
 
 fun empty count =
   if count < 0 then

@@ -10104,3 +10104,20 @@ val _ =
          handle autoTestTimeout.TIMEOUT _ => false
               | HOL_ERR _ => false
        end)
+
+(* Each half has the simplifier take a member from a set that is not empty,
+   and it sees one goal at a time: the names it gives the two members may
+   be the same.  Best-first search has both goals open. *)
+val _ =
+  check
+    ("BESTSIMP takes members of two sets in goals open together",
+     fn () =>
+       (case autoTestTimeout.apply (Time.fromSeconds 20)
+               (fn () =>
+                  test_valid
+                    (clasimpLib.BESTSIMP_TAC [Conv.GSYM MEMBER_NOT_EMPTY])
+                    ([], ``(sa : 'a -> bool) <> {} /\ sb <> {} ==>
+                           (?y. y IN sa) /\ (?y : 'a. y IN sb)``)) () of
+            ([], _) => true
+          | _ => false)
+       handle autoTestTimeout.TIMEOUT _ => false | HOL_ERR _ => false)
