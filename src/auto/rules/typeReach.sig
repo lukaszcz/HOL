@@ -8,6 +8,10 @@ sig
   val rule_step : clasetRules.rulekind -> Thm.thm -> step
   (* One step for each equation a rewrite states. *)
   val rewrite_steps : Thm.thm -> step list
+  (* A step from each formula of a cited statement to its others.  The
+     types it leaves open are not met by it: see [met_elsewhere], which
+     asks of each statement what can fix those. *)
+  val citation_steps : Term.term -> step list
 
   (* Steps, found by the constants they apply to. *)
   type steps
@@ -25,9 +29,12 @@ sig
   (* [met_elsewhere sites fixed copies statement] holds unless each of
      the [sites] at which a constant of the statement can be met is at
      the types of one of the [copies], instances of the statement.
-     [fixed] are the type variables that are not instantiated.  Logical
-     constants are at every type and say nothing, so a statement with a
-     type that no other constant has can be met anywhere. *)
+     [fixed] are the type variables that are not instantiated.
+     A use of the statement starts at its conclusion.  Equality counts
+     there as a constant if no other fixes the type, and a conclusion
+     whose head is a variable can be met anywhere.  A type that the
+     conclusion leaves open can also be fixed by what the premises lead
+     to. *)
   val met_elsewhere :
     sites -> Type.hol_type list -> Term.term list -> Term.term -> bool
 end

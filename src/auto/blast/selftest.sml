@@ -7410,3 +7410,61 @@ val _ =
     [("PREIMAGE_SUBSET", PREIMAGE_SUBSET),
      ("disjoint_insert", disjoint_insert),
      ("EQC_MONOTONE", relationTheory.EQC_MONOTONE)]
+
+(* The implication is needed at a type that the goal shows only inside
+   the type of an equation, or that only another fact has. *)
+val _ =
+  let
+    val sole = Definition.new_definition
+      ("typed_sole_def", ``typed_sole (x:'a) = (!y:'a. y = x)``)
+    val lone = Definition.new_definition
+      ("typed_lone_def", ``typed_lone (x:'a) = typed_sole x``)
+    val ending = Definition.new_definition ("typed_end_def", ``typed_end = T``)
+    val tag = Definition.new_definition
+      ("typed_tag_def", ``typed_tag (x:'a) = 0n``)
+    val zero = Definition.new_definition
+      ("typed_zero_def", ``typed_zero n = (n = 0n)``)
+    fun proved term =
+      prove
+        (term,
+         Tactical.THEN
+           (Rewrite.REWRITE_TAC
+              [lone, sole, ending, tag, zero, boolTheory.FUN_EQ_THM],
+            metisLib.METIS_TAC [oneTheory.one]))
+    val equal =
+      proved ``!x y:'a. typed_sole x /\ typed_sole y ==> (x = y)``
+    val ends = proved ``!x:'a. typed_sole x ==> typed_end``
+    val units = clasetLib.Intro (proved ``!x:one. typed_sole x``)
+    val unit = clasetLib.Intro (proved ``typed_sole ()``)
+    val cited = proved ``!x:'a. typed_lone x ==> typed_sole x``
+    val leads = clasetLib.Intro cited
+    val back = proved ``!x:'a. typed_sole x ==> typed_lone x``
+    val tagged = clasetLib.Intro (proved ``!x:one. typed_zero (typed_tag x)``)
+    val valued =
+      clasetLib.Intro (proved ``!x:one. typed_lone x ==> (typed_tag x = 0n)``)
+    val functions = clasetLib.Intro (proved ``!f:'b -> one. typed_lone f``)
+  in
+    List.app
+      (fn (name, facts, goal) =>
+         test
+           ("BLAST_DEPTH_TAC uses an implication at the type of " ^ name,
+            fn () =>
+              autoTestTimeout.apply (Time.fromSeconds 10)
+                (fn () =>
+                  blast_solves (tableauLib.BLAST_DEPTH_TAC 5 facts) goal) ()
+              handle autoTestTimeout.TIMEOUT _ => false))
+      [("a pair's component", [equal, units],
+        ([], ``((a:one), 3n) = (b, 3n)``)),
+       ("a function's values", [equal, units],
+        ([], ``(f:num -> one) = g``)),
+       ("a rule", [ends, units], ([], ``typed_end``)),
+       ("a rule about a constant", [ends, unit], ([], ``typed_end``)),
+       ("a rule for another implication", [ends, cited, functions],
+        ([], ``typed_end``)),
+       ("a rule that another leads to", [ends, leads, functions],
+        ([], ``typed_end``)),
+       ("a value found for an unknown", [back, valued, tagged, units],
+        ([], ``?n. typed_zero n /\ (n = 0n)``)),
+       ("an assumption that a rule leads to", [ends, leads],
+        ([``typed_lone (s:num list)``], ``typed_end``))]
+  end

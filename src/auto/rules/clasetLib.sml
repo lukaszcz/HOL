@@ -2751,13 +2751,25 @@ fun reaches_other_types environment cs rewriting copies
         typeReach.index
           (map (fn (spec : rulespec, (_, theorem)) =>
                   typeReach.rule_step (#kind spec) theorem) (rules_of cs))
-      val sites =
-        typeReach.sites (rules :: rewriting ()) (target :: assumptions) copies
+      val indexes = rules :: rewriting ()
+      (* An implication leads to its own constants at the types of its
+         copies only, so it is not among the steps for itself. *)
+      fun reaches _ [] = false
+        | reaches others ((cited as (fixed, statement)) :: rest) =
+            let
+              val citations =
+                typeReach.index
+                  (List.concat
+                     (map (typeReach.citation_steps o #2) (others @ rest)))
+              val sites =
+                typeReach.sites (citations :: indexes)
+                  (target :: assumptions) copies
+            in
+              typeReach.met_elsewhere sites fixed copies statement orelse
+              reaches (cited :: others) rest
+            end
     in
-      List.exists
-        (fn (fixed, statement) =>
-          typeReach.met_elsewhere sites fixed copies statement)
-        polymorphic
+      reaches [] polymorphic
     end
   end
 
