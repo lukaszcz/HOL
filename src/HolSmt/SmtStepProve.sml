@@ -71,8 +71,7 @@ struct
           test bags SmtBagProve.is_bag_encoding_node subterm;
           test arrays SmtArrayProve.is_array_family_node subterm;
           if wordsSyntax.is_word_type ty then words := true
-          else if ty = intSyntax.int_ty orelse ty = realSyntax.real_ty orelse
-                  ty = numSyntax.num then arithmetic := true
+          else if Library.is_number_type ty then arithmetic := true
           else if SmtDatatypeProve.datatype_owned_type ty andalso
                   not (listSyntax.is_list_type ty) andalso
                   ty <> oneSyntax.one_ty then datatypes := true
@@ -112,8 +111,9 @@ struct
     List.exists (fn theory => theory = Arithmetic) (#1 (theories_of t))
 
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
-     string searches are not among them (see [prove_closed]). *)
-  fun theory_rungs t theory =
+     string searches are not among them (see [prove_closed]).  String
+     evaluation is left out if not [evaluate]. *)
+  fun theory_rungs evaluate t theory =
     let
       fun named name rung budget = profile name rung budget
       fun rung name prove =
@@ -126,10 +126,12 @@ struct
              (SmtFpProve.fp_prove_with_decompositions_and_arith
                 SmtArithProve.prove [])]
       | Strings =>
-          [named "strings:rewrite" (SmtStringProve.string_step_rewrite_rung t),
-           named "strings:evaluation"
-             (SmtStringProve.string_step_evaluation_rung SmtArithProve.prove
-                t)]
+          named "strings:rewrite" (SmtStringProve.string_step_rewrite_rung t)
+          :: (if evaluate then
+                [named "strings:evaluation"
+                   (SmtStringProve.string_step_evaluation_rung
+                      SmtArithProve.prove t)]
+              else [])
       | Sequences =>
           [named "sequences"
              (fn budget => SmtSeqProve.seq_rung (admission ()) budget t)]
@@ -160,12 +162,12 @@ struct
     #theorem (SmtSkeletonDispatch.prove
       (SmtSkeletonDispatch.new_context SmtArithProve.prove) t)
 
-  fun ladder theories t =
+  fun ladder evaluate theories t =
     SmtResource.budget_ladder
       (profile "propositional"
          (SmtResource.budget_rung (fn () => propositional t)))
       (profile "skeleton" (SmtResource.budget_rung (fn () => skeleton t)) ::
-       List.concat (List.map (theory_rungs t) theories))
+       List.concat (List.map (theory_rungs evaluate t) theories))
 
   (* After every other method declined [target] and its normal form: the
      [deferred] theories on both, or [failure] if there are none. *)
@@ -174,14 +176,16 @@ struct
              List.concat (List.map (fn (target, back) =>
                  List.map (fn rung => fn budget =>
                      Option.map back (rung budget))
-                   (theory_rungs target theory))
+                   (theory_rungs true target theory))
                forms))
            theories) of
       [] => raise Feedback.HOL_ERR failure
     | first :: rest => SmtResource.budget_ladder first rest
 
   (* After every method declined [target]: once more on its normal form,
-     and there the string searches.  The [deferred] theories come last. *)
+     and there the string searches.  String evaluation reads a canonical
+     form, so it is not repeated if both have the same.  The [deferred]
+     theories come last. *)
   fun after_normalisation theories deferred target failure =
     let
       val normalisation =
@@ -192,14 +196,19 @@ struct
         not (SmtReplayCanon.equality_operands_alpha_equal
                (Thm.concl normalisation))
       fun back theorem = Thm.EQ_MP (Thm.SYM normalisation) theorem
+      val strings = List.exists (fn theory => theory = Strings) theories
+      fun evaluate () =
+        not (strings andalso
+             Term.aconv (SmtStringProve.canonical_form target)
+               (SmtStringProve.canonical_form normalised))
       fun again () =
-        if changed then ladder theories normalised
+        if changed then ladder (evaluate ()) theories normalised
         else raise Feedback.HOL_ERR failure
     in
       back
         (again ()
          handle Feedback.HOL_ERR failure =>
-           if List.exists (fn theory => theory = Strings) theories then
+           if strings then
              profile "strings:search" SmtStringProve.string_step_search
                normalised
            else raise Feedback.HOL_ERR failure)
@@ -220,7 +229,7 @@ struct
         List.partition
           (fn theory => string_atoms andalso theory = Arithmetic) theories
     in
-      (ladder first target
+      (ladder true first target
        handle Feedback.HOL_ERR failure =>
          after_normalisation first deferred target failure)
       handle Feedback.HOL_ERR failure =>

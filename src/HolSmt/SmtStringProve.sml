@@ -286,6 +286,12 @@ struct
           raise ERR "length_arith_prove"
             "length normalization did not change the conclusion"
         else ()
+      (* Without a number there is nothing for arithmetic to decide. *)
+      val _ =
+        if Term.aconv t' boolSyntax.T orelse
+           SmtResource.exists_dag (Library.is_number_type o Term.type_of) t'
+        then ()
+        else raise ERR "length_arith_prove" "no number in the conclusion"
     in
       Thm.EQ_MP (Thm.SYM normalized)
         (arith_prove t'
@@ -1596,28 +1602,37 @@ struct
 
   (* Normalize the solver's 'seq_eq' equality alias, then orient every
      equality before selecting a prover rung.  Both conversions prove their
-     equivalences; after replaying the canonical proposition, EQ_MP transports
-     the theorem back to the exact proposition declared by the caller. *)
+     equivalences. *)
+  fun canonical_conv target =
+    let
+      val seq_equality = Conv.QCONV
+        (Rewrite.PURE_REWRITE_CONV [smtstringz3Theory.seq_eq_def]) target
+      val equality_target = boolSyntax.rhs (Thm.concl seq_equality)
+      val orientation =
+        if mentions_any
+          (const_name_set
+            (smtstring_consts "smtstringz3" ["aut_accept"]))
+          equality_target then Thm.REFL equality_target
+        else Conv.QCONV
+          (Conv.TOP_DEPTH_CONV
+            SmtReplayCanon.reorient_equality_conv) equality_target
+      val canonical = boolSyntax.rhs (Thm.concl orientation)
+      val _ = if Term.aconv equality_target canonical then ()
+        else profile "string(entry)(equality-orientation)"
+          (fn () => ()) ()
+    in
+      Thm.TRANS seq_equality orientation
+    end
+
+  val canonical_form = boolSyntax.rhs o Thm.concl o canonical_conv
+
+  (* After replaying the canonical proposition, EQ_MP transports the theorem
+     back to the exact proposition declared by the caller. *)
   fun on_canonical_target prove target =
     with_string_budget "replay" (fn target =>
       let
-        val seq_equality = Conv.QCONV
-          (Rewrite.PURE_REWRITE_CONV
-            [smtstringz3Theory.seq_eq_def]) target
-        val equality_target = boolSyntax.rhs (Thm.concl seq_equality)
-        val orientation =
-          if mentions_any
-            (const_name_set
-              (smtstring_consts "smtstringz3" ["aut_accept"]))
-            equality_target then Thm.REFL equality_target
-          else Conv.QCONV
-            (Conv.TOP_DEPTH_CONV
-              SmtReplayCanon.reorient_equality_conv) equality_target
-        val normalization = Thm.TRANS seq_equality orientation
-        val canonical = boolSyntax.rhs (Thm.concl orientation)
-        val _ = if Term.aconv equality_target canonical then ()
-          else profile "string(entry)(equality-orientation)"
-            (fn () => ()) ()
+        val normalization = canonical_conv target
+        val canonical = boolSyntax.rhs (Thm.concl normalization)
       in
         Thm.EQ_MP (Thm.SYM normalization) (prove canonical)
       end) target

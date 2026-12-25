@@ -1843,6 +1843,10 @@ struct
       (fn term => boolSyntax.is_forall term orelse boolSyntax.is_exists term)
       (fn _ => false) (fn _ => false) tm
 
+  fun is_number_type ty =
+    ty = numSyntax.num orelse ty = intSyntax.int_ty orelse
+    ty = realSyntax.real_ty
+
   (* Inspect abstraction types without scanning their bodies. *)
   fun term_contains_real_ty tm =
     let
