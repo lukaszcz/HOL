@@ -1211,14 +1211,27 @@ local
       | _ => cpc_arith_total_error
         ("unsupported totalized arithmetic symbol " ^ token)
 
-  (* [^], [**] and [**_total] whose exponent is written as a non-negative
-     literal.  cvc5 also accepts other constant exponents, such as a name
-     that the goal fixes to a numeral; those are rejected here. *)
+  (* [^], [**] and [**_total] whose exponent is closed and has a natural
+     number as its value.  cvc5 writes such an exponent as it was given.  A
+     division by zero has no value. *)
+  fun cpc_exponent_value exponent =
+    case cpc_natural_literal exponent of
+      NONE =>
+        if List.null (Term.free_vars exponent) then
+          cpc_natural_literal (boolSyntax.rhs (Thm.concl
+            (simpLib.SIMP_CONV (bossLib.srw_ss ())
+              [HolSmtTheory.smt_rdiv_eq_div, integerTheory.EDIV_DEF,
+               integerTheory.EMOD_DEF, HolSmtTheory.smt_ediv_total_compute,
+               HolSmtTheory.smt_emod_total_compute] exponent)))
+          handle Conv.UNCHANGED => NONE
+        else NONE
+    | value => value
+
   fun cpc_pow_parsefn token indices args =
     case (indices, args) of
       ([], [base, exponent]) =>
         (case Option.map numSyntax.mk_numeral
-                (cpc_natural_literal exponent) of
+                (cpc_exponent_value exponent) of
            SOME n =>
              if Type.compare (Term.type_of base, intSyntax.int_ty) = EQUAL
              then intSyntax.mk_exp (base, n)

@@ -178,8 +178,9 @@ key for uniqueness, scope, premise lookup, normalized scoped reuse, and replay.
 Quoted reserved-symbol spellings retain their distinct symbol identity.
 
 The CPC parser reads the symbols of cvc5's proof signature except tuples,
-which are not supported.  Among those that SMT-LIB and cvc5's solver input
-do not provide:
+which are not supported.  Array, sequence, set, bag and `str.` symbols are
+known when the goal's logic includes their theory.  Among those that SMT-LIB
+and cvc5's solver input do not provide:
 
 - `str.to_lower`, `str.to_upper` (ASCII letters) and `str.indexof_re` are
   `smtstr_to_lower`, `smtstr_to_upper` and `smtstr_indexof_re`; `@re.empty`
