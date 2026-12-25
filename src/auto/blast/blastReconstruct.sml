@@ -167,6 +167,14 @@ fun single_child [child] = child
   | single_child _ =
       failure "single_child" "a move-back step changed the goal count"
 
+(* Whether [theorem], the proof of the only child of an elimination on
+   [goal], uses none of the [added] assumptions that the child has in front
+   of the goal's: then it proves the goal without the step. *)
+fun needless (_, conclusion) added (assumptions, child_conclusion) theorem =
+  aconv conclusion child_conclusion andalso
+  not (List.exists (fn assumption => tmem assumption (hyp theorem))
+         (List.take (assumptions, added)))
+
 fun perform ctxt goal
       ({script, goal_frees, ...} : proof) =
   let
@@ -279,31 +287,41 @@ fun perform ctxt goal
                       eigenvariables = eigenvariables,
                       prefixes = prefixes})
                   clasetMeta.empty current ctxt
-            in
-              if duplicated then
+              (* The duplicate's minor premises restate the major premise
+                 first; the tableau queues it last. *)
+              fun moved child =
                 let
-                  (* The duplicate's minor premises restate the major
-                     premise first; the tableau queues it last. *)
-                  fun moved child =
-                    let
-                      val (goals, move) =
-                        clasetReplay.MOVE_ASSUMPTION_TO_BACK_TAC 1 child ctxt
-                    in
-                      move [prove (single_child goals)]
-                    end
+                  val (goals, move) =
+                    clasetReplay.MOVE_ASSUMPTION_TO_BACK_TAC 1 child ctxt
                 in
-                  clasetNorm.align_goal current
-                    (validation (map moved children))
+                  move [prove (single_child goals)]
                 end
-              else close current (children, validation)
+              val theorems =
+                map (if duplicated then moved else prove) children
+              fun step () =
+                clasetNorm.align_goal current (validation theorems)
+            in
+              case (is_elim, children, theorems) of
+                  (true, [child], [theorem]) =>
+                    let
+                      val kept = length (#1 current) - 1
+                      val added = length (#1 child) - kept
+                    in
+                      if needless current added child theorem then theorem
+                      else step ()
+                    end
+                | _ => step ()
             end
 
     fun spelt equality = rhs (concl equality)
     val spelt_theorem = prove (map spelt spellings, spelt conclusion_spelling)
+    val used = hypset spelt_theorem
+    fun restate (assumption, equality, current) =
+      if HOLset.member (used, spelt equality) then
+        Drule.PROVE_HYP (EQ_MP equality (ASSUME assumption)) current
+      else current
     val theorem =
-      ListPair.foldl
-        (fn (assumption, equality, current) =>
-           Drule.PROVE_HYP (EQ_MP equality (ASSUME assumption)) current)
+      ListPair.foldl restate
         (EQ_MP (SYM conclusion_spelling) spelt_theorem)
         (assumptions, spellings)
     (* A rule keeps a hypothesis its branch does not pose

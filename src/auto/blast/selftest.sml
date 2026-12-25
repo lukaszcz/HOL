@@ -8001,7 +8001,39 @@ val _ =
                                      ?y. once_step x y /\ once_path y``)]))
                 ([``once_path 0``], goal)))
       [("one step", ``?x. once_step 0 x``),
-       ("two steps", ``?x y. once_step 0 x /\ once_step x y``)]
+       ("two steps", ``?x y. once_step 0 x /\ once_step x y``)];
+    (* A step that the rest of the proof does not use is left out of the
+       proof, and only such a step. *)
+    List.app
+      (fn (name, facts, assumptions, conclusion, needed) =>
+         test
+           ("BLAST_TAC's proof assumes no more than it needs beside " ^ name,
+            fn () =>
+              case total
+                     (test_valid
+                        (tableauLib.BLAST_TAC
+                           (map (clasetLib.Dest o fact)
+                              (``!x. once_pair x ==> once_side x`` ::
+                               ``!x. once_bad x ==>
+                                     ~once_good (once_tag x)`` :: facts))))
+                     (assumptions, conclusion) of
+                  SOME ([], validation) =>
+                    HOLset.equal
+                      (hypset (validation []),
+                       HOLset.addList (empty_tmset, needed))
+                | _ => false))
+      [("formulas opened for nothing", [``!x. once_first x ==> once_bad x``],
+        [``once_first 0``, ``once_pair 1``, ``once_pair 2``],
+        ``~once_good (once_tag 0)``, [``once_first 0``]),
+       ("an unknown that is bound", [],
+        [``!x. once_first x ==> once_bad x``, ``once_first 0``,
+         ``once_pair 1``],
+        ``?x. ~once_good (once_tag x)``,
+        [``!x. once_first x ==> once_bad x``, ``once_first 0``]),
+       ("a formula that splits the goal",
+        [``!x. once_fork x ==> once_side x \/ once_good x``],
+        [``once_fork 0``, ``~once_side 0``, ``once_pair 1``],
+        ``once_good 0``, [``once_fork 0``, ``~once_side 0``])]
   end
 
 (* The implication is needed at a type that the goal shows only inside

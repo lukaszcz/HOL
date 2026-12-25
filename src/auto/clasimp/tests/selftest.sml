@@ -11426,3 +11426,46 @@ val _ =
               ``(A : 'c -> bool) (UNCURRY f (a : 'a, b : 'b)) /\ p``)))
     [("SAFE_TAC", classicalLib.SAFE_TAC),
      ("AUTO_TAC", clasimpLib.AUTO_TAC)]
+
+(* The replay of a tableau leaves out the steps its proof does not use; what
+   remains has to be a proof of the goal, whatever such a step did. *)
+val _ =
+  in_new_theory "idle_steps"
+    (fn () =>
+       let
+         val definitions =
+           map
+             (fn (name, equation) =>
+                new_definition ("gu_" ^ name ^ "_def", equation))
+             [("idle", ``gu_idle (n : num) = T``),
+              ("left", ``gu_left (n : num) = T``),
+              ("right", ``gu_right (n : num) = T``),
+              ("first", ``gu_first (n : num) = T``),
+              ("next", ``gu_next (n : num) = T``),
+              ("last", ``gu_last (n : num) = T``)]
+         fun fact statement =
+           Tactical.prove (statement, Rewrite.REWRITE_TAC definitions)
+         val rules =
+           map (clasetLib.Dest o fact)
+             [``!n. gu_idle n ==> gu_left n``,
+              ``!n. gu_first n ==> gu_next n \/ gu_last n``,
+              ``!n. gu_next n ==> gu_last n``]
+         val idle = [``gu_idle 1``, ``gu_idle 2``]
+       in
+         List.app
+           (fn (tactic_name, tactic) =>
+              List.app
+                (fn (goal_name, goal) =>
+                   check
+                     (tactic_name ^ " proves " ^ goal_name ^
+                      " beside formulas opened for nothing",
+                      fn () => closes_within 20 (tactic rules) goal))
+                [("a goal that splits",
+                  (``gu_first 0`` :: idle, ``gu_last 0``)),
+                 ("a goal with an unknown",
+                  (idle @ [``gu_first 0``], ``?n. gu_last n``)),
+                 ("a goal that needs one of them",
+                  (``gu_first 0`` :: idle,
+                   ``?m n. gu_left m /\ gu_last n``))])
+           [("AUTO", clasimpLib.AUTO_TAC), ("FORCE", clasimpLib.FORCE_TAC)]
+       end) ()
