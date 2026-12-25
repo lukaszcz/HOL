@@ -5,12 +5,6 @@
 structure Z3_ProofReplay =
 struct
 
-(* RW_TAC case-splits every conditional and case expression of its goal:
-   exponentially many subgoals on a large Boolean/datatype rewrite whose
-   arithmetic sits in a few atoms.  Polynomial normalization splits only
-   targets up to this many nodes and normalizes larger ones unsplit. *)
-val arith_split_max_target_nodes = 1000
-
 local
 
   open boolLib
@@ -73,11 +67,6 @@ local
   val IMP_FALSE = HolSmtTheory.IMP_FALSE
   val AND_IMP_INTRO_SYM = HolSmtTheory.AND_IMP_INTRO_SYM
   val VALID_IFF_TRUE = HolSmtTheory.VALID_IFF_TRUE
-
-  (* Instantiate `thm` (types and free variables) so its conclusion becomes
-     `t`.  Fails if no such instantiation exists. *)
-  fun exact_inst thm t =
-    Drule.INST_TY_TERM (Term.match_term (Thm.concl thm) t) thm
 
   (* [Library.gen_instantiation] has one documented ordinary-decline shape.
      Catch only that shape; kernel failures must not become invitations to
@@ -691,6 +680,8 @@ local
        side.  Its stored orientation is retained; when both sides are proof
        variables, the stored left side is the established definition name. *)
     definition_hyps : Term.term HOLset.set,
+    (* The equations of [definition_hyps], by their left sides. *)
+    definitions_by_lhs : (Term.term, Term.term HOLset.set) Redblackmap.dict,
     (* Ordered actual state_define occurrences, including duplicates. *)
     definition_occurrences_rev : Term.term list option,
     (* Proof variables still eligible for a definition.  [state_define]
@@ -707,8 +698,15 @@ local
        hypotheses: fp(3)(bit-decomposition) must prove a definition before
        adding it through [state_define]. *)
     bit_decompositions : bit_decomposition list,
-    (* Fresh word1 names defined from bv1-blast concat hints. *)
-    concat_bits : Term.term HOLset.set,
+    (* Fresh names that [Z3_FreshDefinitions] has defined. *)
+    fresh_bits : Term.term HOLset.set,
+    (* The packed words of the floating-point encoding and the definition of
+       each of their Boolean bits, by name. *)
+    fp_allocation :
+      {packed : Term.term list,
+       bit_definitions : (Term.term, Term.term) Redblackmap.dict} Susp.susp,
+    (* The list-of-bits schemas that replaying this proof has needed. *)
+    listed_bit_schemas : SmtListedBits.schemas,
     (* Exact per-translation operator provenance.  Only definitions selected
        by SmtLib's EncodedSymbol records may be unfolded during replay. *)
     translation_definitions : SmtLib.emitted_definition list,
@@ -735,13 +733,16 @@ local
       asserted_hyps = HOLset.add (#asserted_hyps s, t),
       fp_context = #fp_context s,
       definition_hyps = #definition_hyps s,
+      definitions_by_lhs = #definitions_by_lhs s,
       definition_occurrences_rev = #definition_occurrences_rev s,
       flexible_vars = #flexible_vars s,
       thm_cache = #thm_cache s,
       large_thm_cache = #large_thm_cache s,
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
-      concat_bits = #concat_bits s,
+      fresh_bits = #fresh_bits s,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -766,7 +767,23 @@ local
   fun oriented_definition_name var_set definition =
     Option.map Lib.fst (oriented_definition_parts var_set definition)
 
-  fun state_define_with_concat_bits (s : state) terms concat_bits : state =
+  fun index_definition (definition, index) =
+    case Lib.total boolSyntax.dest_eq definition of
+      NONE => index
+    | SOME (lhs, _) =>
+        Redblackmap.insert (index, lhs, HOLset.add
+          (Option.getOpt (Redblackmap.peek (index, lhs), Term.empty_tmset),
+           definition))
+
+  (* The proof-local definitions of the variables in [variables]. *)
+  fun definitions_of (state : state) variables =
+    List.concat (List.map (fn variable =>
+      case Redblackmap.peek (#definitions_by_lhs state, variable) of
+        NONE => []
+      | SOME definitions => HOLset.listItems definitions)
+      (HOLset.listItems variables))
+
+  fun state_define_with_fresh_bits (s : state) terms fresh_bits : state =
     let
       val newly_rigid = List.mapPartial
         (oriented_definition_name (#var_set s)) terms
@@ -778,6 +795,8 @@ local
       assertion_projections = #assertion_projections s,
       asserted_hyps = #asserted_hyps s,
       definition_hyps = HOLset.addList (#definition_hyps s, terms),
+      definitions_by_lhs =
+        List.foldl index_definition (#definitions_by_lhs s) terms,
       fp_context = #fp_context s,
       definition_occurrences_rev =
         case #definition_occurrences_rev s of NONE => NONE
@@ -788,7 +807,9 @@ local
       large_thm_cache = #large_thm_cache s,
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
-      concat_bits = concat_bits,
+      fresh_bits = fresh_bits,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -799,7 +820,7 @@ local
     } end
 
   fun state_define (s : state) terms =
-    state_define_with_concat_bits s terms (#concat_bits s)
+    state_define_with_fresh_bits s terms (#fresh_bits s)
 
   (* Net indexing walks the unfolded term.  A large shared conclusion is
      cheap as a DAG but can be prohibitively expensive to index.  Keep such
@@ -813,6 +834,7 @@ local
       assertion_projections = #assertion_projections s,
       asserted_hyps = #asserted_hyps s,
       definition_hyps = #definition_hyps s,
+      definitions_by_lhs = #definitions_by_lhs s,
       definition_occurrences_rev = #definition_occurrences_rev s,
       flexible_vars = #flexible_vars s,
       datatype_services = #datatype_services s,
@@ -824,7 +846,9 @@ local
         else #large_thm_cache s,
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
-      concat_bits = #concat_bits s,
+      fresh_bits = #fresh_bits s,
+      fp_allocation = #fp_allocation s,
+      listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -842,7 +866,7 @@ local
       fun available thm =
         not (Option.isSome (HOLset.find unavailable (Thm.hypset thm)))
       fun instantiate thm =
-        let val thm = exact_inst thm t in
+        let val thm = Library.exact_inst thm t in
           if available thm then thm
           else raise ERR "state_inst_cached_thm" "unavailable hypothesis"
         end
@@ -975,40 +999,11 @@ local
 
   val type_contains = Library.type_contains  (* shared, see Library.sml *)
 
-  fun term_contains_measure pred tm =
-    let
-      val seen = ref Term.empty_tmset
-      val visited = ref 0
-      fun visit subterm =
-        if HOLset.member (!seen, subterm) then false
-        else
-          (visited := !visited + 1;
-           seen := HOLset.add (!seen, subterm);
-           pred subterm orelse
-           case Term.dest_term subterm of
-             Term.COMB (rator, rand) => visit rator orelse visit rand
-           | Term.LAMB (_, body) => visit body
-           | _ => false)
-      val found = visit tm
-    in
-      {found = found, visited = !visited}
-    end
-
-  fun term_contains_type_measure pred =
-    term_contains_measure
-      (fn subterm => type_contains pred (Term.type_of subterm))
-
-  fun term_contains_type pred tm =
-    #found (term_contains_type_measure pred tm)
-
   fun has_arith_atom tm =
-    term_contains_type
+    Library.term_contains_type
       (fn ty =>
         Type.compare (ty, intSyntax.int_ty) = EQUAL orelse
         Type.compare (ty, realSyntax.real_ty) = EQUAL) tm
-
-  fun has_word_atom tm =
-    term_contains_type wordsSyntax.is_word_type tm
 
   fun exact_decimal_index function_name text =
     let
@@ -1107,44 +1102,39 @@ local
        | Overflow => []
        | Feedback.HOL_ERR _ => []
 
-  fun fp_packed_vars (state : state) =
-    case List.map
-        (fn ({bv_var, ...} : bit_decomposition) => bv_var)
-        (#bit_decompositions state) of
-      [] =>
-        fp_inferred_packed_vars_with_provenance
-          (#z3_version state) (#var_set state)
-          (HOLset.listItems (#allowed_asserted_hyps state))
-    | recorded => recorded
-
-  fun fp_per_bit_definitions (state : state) =
-    fp_per_bit_definitions_in (#z3_version state)
-      (fp_packed_vars state) (#var_set state)
+  fun allocate_fp_bits version decompositions registered assertions =
+    Susp.delay (fn () =>
+      let
+        val packed =
+          case List.map
+              (fn ({bv_var, ...} : bit_decomposition) => bv_var)
+              decompositions of
+            [] =>
+              fp_inferred_packed_vars_with_provenance version registered
+                (HOLset.listItems assertions)
+          | recorded => recorded
+        val bit_definitions = List.foldl (fn (definition, index) =>
+            Redblackmap.insert
+              (index, boolSyntax.lhs definition, definition))
+          (Redblackmap.mkDict Term.compare)
+          (fp_per_bit_definitions_in version packed registered)
+      in {packed = packed, bit_definitions = bit_definitions} end)
 
   (* A word can disappear syntactically after fpa2bv lowering while its
      validated per-bit skolems remain.  Only bits from a complete coherent
      allocation are provenance; a lone or merely name-shaped variable is
      not. *)
-  fun has_allocated_fp_bv_atom_in version packed registered target =
+  fun has_allocated_fp_bv_atom (state : state) target =
     let
-      val definitions = fp_per_bit_definitions_in
-        version packed registered
-      val allocated = HOLset.addList (Term.empty_tmset,
-        List.map (Lib.fst o boolSyntax.dest_eq) definitions)
+      val {bit_definitions, ...} = Susp.force (#fp_allocation state)
     in
-      not (List.null definitions) andalso
-      #found (term_contains_measure
+      Redblackmap.numItems bit_definitions > 0 andalso
+      #found (Library.term_contains_measure
         (fn subterm => Term.is_var subterm andalso
-          HOLset.member (allocated, subterm)) target)
+          Option.isSome (Redblackmap.peek (bit_definitions, subterm)))
+        target)
     end
 
-  fun has_allocated_fp_bv_atom (state : state) target =
-    has_allocated_fp_bv_atom_in (#z3_version state)
-      (fp_packed_vars state) (#var_set state) target
-
-  fun require_bv_family function_name target =
-    if has_word_atom target then ()
-    else raise ERR function_name "goal is outside the bit-vector family"
 
   fun is_function_type ty =
     Lib.can Type.dom_rng ty
@@ -1617,662 +1607,6 @@ local
     SmtResource.or_else
       (fn () => profile "nnf[structural]" nnf_structural_prove (thms, t))
       (fn () => profile "nnf[metis-fallback]" metis_prove (thms, t))
-  val INT_LE_MUL2 = HolSmtTheory.INT_LE_MUL2
-
-  fun int_product_bound_tac (asl, w) =
-  let
-    fun dest_not_leq_mult tm =
-      let
-        val (_, product) = intSyntax.dest_leq (boolSyntax.dest_neg tm)
-        val (x, y) = intSyntax.dest_mult product
-      in
-        (x, y)
-      end
-    fun dest_lower_bound tm = SOME (intSyntax.dest_leq tm)
-      handle Feedback.HOL_ERR _ => NONE
-    fun lower_bounds_for x =
-      List.mapPartial (fn tm =>
-        case dest_lower_bound tm of
-          SOME (lower, upper) => if upper ~~ x then SOME lower else NONE
-        | NONE => NONE) asl
-    fun candidate_tacs (x, y) =
-      List.concat (map (fn x_lower =>
-        map (fn y_lower =>
-          Tactic.MP_TAC (Drule.SPECL [x_lower, x, y_lower, y] INT_LE_MUL2) THEN
-          bossLib.FULL_SIMP_TAC
-            (bossLib.arith_ss ++ intSimps.INT_RWTS_ss ++
-             intSimps.INT_ARITH_ss) [] THEN
-          intLib.ARITH_TAC) (lower_bounds_for y)) (lower_bounds_for x))
-    val tacs = List.concat (List.mapPartial (fn tm =>
-      SOME (candidate_tacs (dest_not_leq_mult tm))
-      handle Feedback.HOL_ERR _ => NONE) asl)
-    fun first [] _ = raise ERR "int_product_bound_tac"
-      ("failed: " ^ Hol_pp.term_to_string w)
-      | first (tac :: tacs) goal =
-          tac goal handle Feedback.HOL_ERR _ => first tacs goal
-  in
-    first tacs (asl, w)
-  end
-
-  fun int_product_prove t =
-    Tactical.TAC_PROOF (([], t),
-      PURE_REWRITE_TAC [integerTheory.INT_GE] THEN
-      ((if SmtDatatypeProve.metis_admits t then
-          metisLib.METIS_TAC
-            [integerTheory.INT_LE_MUL, integerTheory.INT_LE_SQUARE,
-             INT_LE_MUL2]
-        else Tactical.NO_TAC)
-       ORELSE
-       REPEAT STRIP_TAC THEN int_product_bound_tac))
-  val REAL_ZERO_FACTOR_NONNEG_CLAUSE =
-    HolSmtTheory.REAL_ZERO_FACTOR_NONNEG_CLAUSE
-
-  fun real_zero_factor_clause_prove t =
-  let
-    fun strip_disj tm =
-      let val (l, r) = boolSyntax.dest_disj tm
-      in l :: strip_disj r end
-      handle Feedback.HOL_ERR _ => [tm]
-
-    fun is_real_zero tm = tm ~~ realSyntax.zero_tm
-
-    fun dest_nonneg_product lit =
-      let
-        val (l, r) = realSyntax.dest_leq lit
-      in
-        if is_real_zero l then realSyntax.dest_mult r
-        else raise ERR "dest_nonneg_product" ""
-      end
-      handle Feedback.HOL_ERR _ =>
-      let
-        val (l, r) = realSyntax.dest_geq lit
-      in
-        if is_real_zero r then realSyntax.dest_mult l
-        else raise ERR "dest_nonneg_product" ""
-      end
-
-    fun dest_neg_le_zero lit =
-      let
-        val (l, r) = realSyntax.dest_leq (boolSyntax.dest_neg lit)
-      in
-        if is_real_zero r then SOME l else NONE
-      end
-      handle Feedback.HOL_ERR _ =>
-      let
-        val (l, r) = realSyntax.dest_geq (boolSyntax.dest_neg lit)
-      in
-        if is_real_zero l then SOME r else NONE
-      end
-      handle Feedback.HOL_ERR _ => NONE
-
-    fun dest_neg_ge_zero lit =
-      let
-        val (l, r) = realSyntax.dest_geq (boolSyntax.dest_neg lit)
-      in
-        if is_real_zero r then SOME l else NONE
-      end
-      handle Feedback.HOL_ERR _ =>
-      let
-        val (l, r) = realSyntax.dest_leq (boolSyntax.dest_neg lit)
-      in
-        if is_real_zero l then SOME r else NONE
-      end
-      handle Feedback.HOL_ERR _ => NONE
-
-    val lits = strip_disj t
-    val le_zero_vars = List.mapPartial dest_neg_le_zero lits
-    val ge_zero_vars = List.mapPartial dest_neg_ge_zero lits
-
-    fun find_bound_pair x =
-      List.exists (fn y => x ~~ y) le_zero_vars andalso
-      List.exists (fn y => x ~~ y) ge_zero_vars
-
-    fun prove_for_factor (x, y) =
-      if find_bound_pair x then
-        let
-          val thm = Drule.SPECL [x, y] REAL_ZERO_FACTOR_NONNEG_CLAUSE
-        in
-          metis_prove ([thm, realTheory.real_ge, realTheory.REAL_MUL_COMM], t)
-        end
-      else
-        raise ERR "real_zero_factor_clause_prove" ""
-
-    fun prove_from_lit lit =
-      let
-        val (l, r) = dest_nonneg_product lit
-      in
-        prove_for_factor (l, r)
-        handle Feedback.HOL_ERR _ => prove_for_factor (r, l)
-      end
-  in
-    Lib.tryfind prove_from_lit lits
-  end
-
-  val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
-  val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
-
-  (* Collect the (dividend, divisor) operands of the whole integer div/mod
-     family.  Canonical totalization may expose raw [ediv]/[emod], so this is
-     deliberately keyed by operation identity and arity rather than by a
-     recorded clause shape. *)
-  fun ediv_emod_operations target =
-    let
-      fun operation term =
-        case boolSyntax.strip_comb term of
-          (head, [numerator, denominator]) =>
-            if List.exists (Term.same_const head)
-                 [ediv_tm, emod_tm,
-                  SmtReplayCanon.smt_ediv_total_tm,
-                  SmtReplayCanon.smt_emod_total_tm] then
-              SOME (numerator, denominator)
-            else NONE
-        | _ => NONE
-      fun same (n, d) (n', d') = Term.aconv n n' andalso Term.aconv d d'
-      fun add (operands, operations) =
-        if List.exists (same operands) operations then operations
-        else operands :: operations
-    in
-      List.foldl add []
-        (List.mapPartial operation (Library.subterms target))
-    end
-
-  val SMT_RDIV_CANCEL_CLAUSE = HolSmtTheory.SMT_RDIV_CANCEL_CLAUSE
-  val SMT_RDIV_INTRO_CANCEL_CLAUSE = HolSmtTheory.SMT_RDIV_INTRO_CANCEL_CLAUSE
-
-  val ground_subterm_eval_max_nodes = 4096
-  val ground_subterm_eval_max_calls = 8
-  val ground_subterm_eval_steps_per_call = 100000
-
-  (* [with_eval_steps n f x]: [f x] in which this thread's EVAL stops
-     rewriting after [n] rewrites in all, as bossLib.EVALn does, keeping
-     what it has rewritten.
-     EVALn installs its counting stopper in computeLib.stoppers, one ref
-     for the whole process, for the extent of the call: every other
-     thread's evaluation is cut at the same count meanwhile, and two
-     interleaved calls can leave a spent stopper installed.  This one is
-     installed once, when this structure loads, counts per thread, and
-     defers to the stopper found there. *)
-  local
-    val steps_left : int ref Thread_Data.var = Thread_Data.var ()
-    val previous = !computeLib.stoppers
-    fun previous_stop head =
-      case previous of SOME f => f head | NONE => false
-    fun stop head =
-      case Thread_Data.get steps_left of
-          SOME left =>
-            if !left <= 0 then true
-            else (left := !left - 1; previous_stop head)
-        | NONE => previous_stop head
-    val () = computeLib.stoppers := SOME stop
-  in
-    fun with_eval_steps n f x =
-      Thread_Data.setmp steps_left (SOME (ref n)) f x
-  end
-
-  (* One bounded pass over an arithmetic obligation.  At an open node the
-     conversion visits each immediate child once.  At a closed compound it
-     spends one EVAL budget: a changed compound is selected and its children
-     are not visited; an unchanged compound is not selected and the pass
-     continues once through its children.  Thus every node is attempted at
-     most once and maximal closed compounds changed by bounded EVAL are never
-     revisited.  The 4096-node preflight and eight-attempt guard are hard:
-     exceeding either raises without returning a rewrite.  Each EVAL call
-     instead has a soft 100000-step stopper.  Reaching it may return a
-     partially changed kernel theorem, and the conversion accepts that proved
-     partial rewrite.  Wholly unchanged inputs raise without manufacturing a
-     rewrite. *)
-  fun ground_subterm_eval_conv target =
-    let
-      val nodes = SmtResource.term_nodes_up_to
-        ground_subterm_eval_max_nodes target
-      val _ = nodes <= ground_subterm_eval_max_nodes orelse
-        raise ERR "ground_subterm_eval_conv"
-          ("resource limit: input exceeds " ^
-           Int.toString ground_subterm_eval_max_nodes ^
-           " syntax nodes")
-      val calls = ref 0
-      fun eval_closed tm =
-        let
-          val _ = !calls < ground_subterm_eval_max_calls orelse
-            raise ERR "ground_subterm_eval_conv"
-              ("resource limit: more than " ^
-               Int.toString ground_subterm_eval_max_calls ^
-               " closed-compound attempts")
-          val _ = calls := !calls + 1
-          val th = with_eval_steps ground_subterm_eval_steps_per_call
-            bossLib.EVAL tm
-          val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl th)
-        in
-          if lhs ~~ rhs then raise Conv.UNCHANGED else th
-        end
-      fun one_pass tm =
-        if List.null (Term.free_vars tm) then
-          if Term.is_comb tm orelse Term.is_abs tm then
-            (eval_closed tm
-             handle Conv.UNCHANGED =>
-               descend tm)
-          else raise Conv.UNCHANGED
-        else
-          descend tm
-      and descend tm =
-        if Term.is_comb tm then
-          let
-            val (rator, rand) = Term.dest_comb tm
-            val rator_thm = SOME (one_pass rator)
-              handle Conv.UNCHANGED => NONE
-            val rand_thm = SOME (one_pass rand)
-              handle Conv.UNCHANGED => NONE
-          in
-            case (rator_thm, rand_thm) of
-              (SOME rator_thm, SOME rand_thm) =>
-                Thm.MK_COMB (rator_thm, rand_thm)
-            | (SOME rator_thm, NONE) => Thm.AP_THM rator_thm rand
-            | (NONE, SOME rand_thm) => Thm.AP_TERM rator rand_thm
-            | (NONE, NONE) => raise Conv.UNCHANGED
-          end
-        else if Term.is_abs tm then
-          let
-            val (binder, body) = Term.dest_abs tm
-          in
-            Thm.ABS binder (one_pass body)
-          end
-        else raise Conv.UNCHANGED
-    in
-      Conv.CHANGED_CONV one_pass target
-    end
-
-  fun profiled_ground_subterm_eval_conv target =
-    profile "arith-linear(5)(ground-subterm-eval)"
-      ground_subterm_eval_conv target
-
-  (* Returns a proof of `t` using arithmetic decision procedures. This function
-     is used by both `z3_th_lemma_arith` and `z3_rewrite`. *)
-  fun arith_prove t =
-    (* E1(a): exact instantiation decides the rdiv intro-cancel clause. *)
-    profile "arith(1)(rdiv-intro-cancel)"
-      (exact_inst SMT_RDIV_INTRO_CANCEL_CLAUSE) t
-    handle Feedback.HOL_ERR _ =>
-    (* E1(a): exact instantiation decides the rdiv cancel clause. *)
-    profile "arith(2)(rdiv-cancel)" (exact_inst SMT_RDIV_CANCEL_CLAUSE) t
-    handle Feedback.HOL_ERR _ =>
-    (* E1(a): proved normalization followed by linear arithmetic.
-       A failed diagnostic classification must not skip this rung. *)
-    profile (if (Library.contains_const SmtReplayCanon.smt_rdiv_tm t
-                 handle Feedback.HOL_ERR _ => false)
-             then "arith(3)(rdiv-normalize)"
-             else "arith(3)(srw-normalize)") arith_prove_after_simp t
-    handle Feedback.HOL_ERR _ =>
-    (* E1(a): the nested procedure decides linear int/real arithmetic. *)
-    profile "arith(4)(linear)" arith_prove_linear t
-    handle Feedback.HOL_ERR _ =>
-    (* E1(b): div/mod replay is general with a loud two-divisor boundary. *)
-    profile "arith(5)(ediv-emod)" arith_prove_ediv_emod t
-    handle Feedback.HOL_ERR _ =>
-    (* E1(b): this handles general matched nonlinear integer products. *)
-    profile "arith(6)(integer-product-bounds)" int_product_prove t
-    handle Feedback.HOL_ERR _ =>
-    (* E1(b): this handles the real zero-factor clause family. *)
-    profile "arith(7)(real-zero-factor)" real_zero_factor_clause_prove t
-    handle Feedback.HOL_ERR _ =>
-      (* nonlinear fallback: only after linear tactics fail, to avoid
-         expensive SOS certificate search on goals linear tactics handle *)
-      if Library.is_nonlinear t andalso
-         not (Library.contains_nonpolynomial_arithmetic t) then
-        (* E1(b): the general NLA procedure fails loudly at its boundary. *)
-        profile "arith(8)(nla)" Library.nla_prove t
-      else raise ERR "arith_prove" (Hol_pp.term_to_string t)
-
-  and arith_prove_after_simp t =
-    (* Preserve the generic simplifier fallback for small non-real goals;
-       real division itself benefits from normalization before arithmetic. *)
-    if not (SmtResource.contains
-        (fn tm => Term.type_of tm = realSyntax.real_ty) t) andalso
-       SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
-         arith_split_max_target_nodes then
-      raise ERR "arith_prove_after_simp" "large target without reals"
-    else
-    let
-      val t_eq_t' =
-        simpLib.SIMP_CONV (bossLib.srw_ss())
-          [HolSmtTheory.smt_rdiv_eq_div] t
-        handle Conv.UNCHANGED => Thm.REFL t
-      val t' = boolSyntax.rhs (Thm.concl t_eq_t')
-    in
-      if Term.aconv t t' then
-        raise ERR "arith_prove_after_simp" "simplification made no progress"
-      else
-        Thm.EQ_MP (Thm.SYM t_eq_t') (arith_prove_linear t')
-    end
-
-  and arith_prove_ediv_emod t =
-    let
-      (* Unfold totalized div/mod before the shared alias canonicalizer: its
-         canonical emod spelling is an ediv polynomial, while Z3 conclusions
-         can compare a totalized operation with the corresponding raw one.
-         Keeping both raw operations aligned after the proved zero/nonzero
-         definition split lets the arithmetic ladder handle any dividend. *)
-      val unfold_total_conv = Rewrite.PURE_REWRITE_CONV
-        [HolSmtTheory.smt_ediv_total_def,
-         HolSmtTheory.smt_emod_total_def]
-      val totalization = unfold_total_conv t
-        handle Conv.UNCHANGED => Thm.REFL t
-      val unfolded = boolSyntax.rhs (Thm.concl totalization)
-      val aliases = SmtReplayCanon.cpc_term_canon_conv unfolded
-      val normalization = Thm.TRANS totalization aliases
-      val normalized = boolSyntax.rhs (Thm.concl normalization)
-      val operations = ediv_emod_operations normalized
-      fun add_divisor ((_, denominator), denominators) =
-        if List.exists (Term.aconv denominator) denominators then denominators
-        else denominator :: denominators
-      val divisors = List.foldr add_divisor [] operations
-      val _ = not (List.null divisors) orelse
-        raise ERR "arith_prove_ediv_emod" "no integer div/mod operation"
-      (* Three sign branches are complete for each divisor but multiply
-         across unrelated divisors.  This rung is the bounded two-divisor
-         fragment; larger formulas fail closed and continue down the replay
-         ladder instead of starting exponential case expansion.  Dividend
-         and denominator expressions themselves remain unrestricted. *)
-      val _ = List.length divisors <= 2 orelse
-        raise ERR "arith_prove_ediv_emod"
-          "outside bounded two-divisor integer div/mod arithmetic"
-      val simplify = bossLib.ASM_SIMP_TAC intLib.int_ss
-        [integerTheory.EDIV_DEF, integerTheory.EMOD_DEF,
-         integerTheory.INT_ABS, integerTheory.INT_DIV_0,
-         integerTheory.INT_MOD0]
-      fun finish () =
-        Tactical.TRY intLib.ARITH_TAC
-        THEN simplify
-        THEN Tactical.TRY intLib.ARITH_TAC
-      fun split [] = finish ()
-        | split (denominator :: rest) =
-            let
-              val zero = boolSyntax.mk_eq
-                (denominator, intSyntax.zero_tm)
-              val positive = intSyntax.mk_less
-                (intSyntax.zero_tm, denominator)
-              val negative = intSyntax.mk_less
-                (denominator, intSyntax.zero_tm)
-            in
-              (* Split zero first so both sign branches retain the explicit
-                 nonzero fact needed by INT_DIV_0 and INT_MOD0. *)
-              Tactic.ASM_CASES_TAC zero THENL
-                [Tactical.TRY intLib.ARITH_TAC THEN split rest,
-                 Tactic.ASM_CASES_TAC positive THENL
-                   [Tactical.TRY intLib.ARITH_TAC THEN split rest,
-                    SUBGOAL_THEN negative ASSUME_TAC THENL
-                      [intLib.ARITH_TAC,
-                       Tactical.TRY intLib.ARITH_TAC THEN split rest]]]
-            end
-      (* The decision procedures treat each operation with a symbolic
-         divisor as an opaque atom; its division identity and remainder
-         bounds are what Z3's arithmetic lemmas rely on. *)
-      fun division_fact (numerator, denominator) =
-        Tactic.MP_TAC (Drule.SPECL [numerator, denominator]
-          HolSmtTheory.smt_ediv_emod_division)
-      val proof = Tactical.TAC_PROOF (([], normalized),
-        Tactical.MAP_EVERY division_fact operations THEN split divisors)
-    in
-      Thm.EQ_MP (Thm.SYM normalization) proof
-    end
-
-  and arith_prove_linear t =
-    let
-      fun profile_tactic name tac goal ctxt =
-        let
-          val (goals, validate) = profile name (fn () => tac goal ctxt) ()
-        in
-          (goals, if Library.arith_profile_details () then
-             profile (name ^ "/validation") validate else validate)
-        end
-      fun arith_tactic rung (goal as (_, term)) =
-        if Library.term_contains_real_ty term then
-          profile_tactic ("arith-linear(" ^ rung ^ ")(real)")
-            RealField.REAL_ARITH_TAC goal
-        else
-          profile_tactic ("arith-linear(" ^ rung ^ ")(int)")
-            intLib.ARITH_TAC goal
-      fun arith_opaque_conditionals (goal as (_, term)) ctxt =
-        let
-          fun prove abstract =
-            if Library.term_contains_real_ty abstract
-            then RealField.REAL_ARITH abstract
-            else intLib.ARITH_PROVE abstract
-          fun attempt target =
-            let
-              val atoms =
-                if Library.is_nonlinear target
-                then Library.arith_conditional_atoms target else []
-            in
-              case atoms of
-                [] => NONE
-              | _ => SOME (profile "arith-linear(opaque-conditionals)"
-                  (Library.prove_abstracting_atoms prove atoms) target)
-            end
-          val result =
-            if SmtResource.contains boolSyntax.is_cond term then
-              SmtResource.with_resource_step_time "Arithmetic"
-                "z3-opaque-conditionals" attempt term
-            else NONE
-        in
-          case result of
-            NONE => Tactical.ALL_TAC goal ctxt
-          | SOME theorem => Tactic.ACCEPT_TAC theorem goal ctxt
-        end
-      (* With no arithmetic assumptions, either sign of an inequality
-         can be made false by varying a free variable absent from the
-         other side. The original Omega reducer tries both signs. *)
-      fun independent variable term =
-        let
-          val seen = SmtReplayCanon.new_pointer_table ()
-          fun visit node =
-            not (SmtPointerTable.mark seen node) orelse
-            (if Term.is_var node then not (Term.term_eq variable node)
-             else if intSyntax.is_plus node then
-               let val (left,right) = intSyntax.dest_plus node
-               in visit left andalso visit right end
-             else intSyntax.is_int_literal node)
-        in visit term end
-      fun unconstrained term =
-        let
-          fun unmatched (left,right) =
-            Term.is_var right andalso independent right left
-          val sides =
-            if intSyntax.is_less term then SOME (intSyntax.dest_less term)
-            else if intSyntax.is_leq term then SOME (intSyntax.dest_leq term)
-            else NONE
-        in
-          case sides of NONE => false
-            | SOME (left,right) =>
-                unmatched (left,right) orelse unmatched (right,left)
-        end
-      fun omit_unconditional_failure
-            (Traverse.REDUCER {name,initial,addcontext,apply}) =
-        let
-          exception Context of {underlying : exn, assumptions : bool}
-          fun unpack context = (raise context) handle Context fields => fields
-          fun add (context,theorems) =
-            let val {underlying,assumptions} = unpack context in
-              Context {underlying=addcontext (underlying,theorems),
-                assumptions=assumptions orelse
-                  List.exists (not o null o Thm.hyp) theorems}
-            end
-          fun reduce {solver,conv,context,stack,relation} term =
-            let val {underlying,assumptions} = unpack context in
-              if not assumptions andalso unconstrained term then
-                Conv.NO_CONV term
-              else
-                apply {solver=solver,conv=conv,context=underlying,stack=stack,
-                  relation=relation} term
-            end
-        in
-          Traverse.REDUCER {name=name,initial=Context
-            {underlying=initial,assumptions=false},addcontext=add,apply=reduce}
-        end
-        | omit_unconditional_failure reducer = reducer
-      fun inequality t =
-        if intSyntax.is_less t then SOME (intSyntax.dest_less t, true)
-        else if intSyntax.is_leq t then SOME (intSyntax.dest_leq t, false)
-        else NONE
-      val difference = SmtSkeletonDispatch.affine_difference 10
-      fun evaluate valuation (offset,coefficients) =
-        List.foldl (fn ((variable,coefficient),sum) =>
-          Arbint.+ (sum, Arbint.* (coefficient, valuation variable))) offset
-          (Redblackmap.listItems coefficients)
-      fun holds assignment (comparison,strict) =
-        let val n = evaluate assignment comparison in
-          Arbint.< (n,Arbint.zero) orelse
-          (not strict andalso Arbint.compare (n,Arbint.zero) = EQUAL)
-        end
-      (* Omit only the failed decision. Both assignments satisfy every
-         premise the integer reducer received, and they disagree on the
-         comparison. Unsupported expressions still use the original
-         reducer with all its premises. *)
-      fun finite_models (comparison as (_,coefficients),strict) premises =
-        let
-          val active = Redblackmap.listItems coefficients
-          val true_seen = ref false and false_seen = ref false
-          fun consider assignment =
-            if List.all (holds assignment) premises then
-              (if holds assignment (comparison,strict) then true_seen := true
-               else false_seen := true;
-               !true_seen andalso !false_seen)
-            else false
-          fun assign [] bindings =
-                consider (fn variable =>
-                  case List.find (fn (key,_) => Term.term_eq key variable)
-                         bindings of
-                    NONE => Arbint.zero
-                  | SOME (_,value) => value)
-            | assign ((variable,_) :: rest) bindings =
-                List.exists (fn value => assign rest
-                  ((variable,Arbint.fromInt value) :: bindings)) [0,1,~1,2,~2]
-        in length active <= 2 andalso assign active [] end
-      fun has_both_models (variables,premises) term =
-        let
-          fun unmatched (left,right) =
-            Term.is_var right andalso not (HOLset.member (variables,right))
-            andalso independent right left
-          fun free (variable, coefficient) =
-            Arbint.compare (coefficient, Arbint.zero) <> EQUAL andalso
-            not (HOLset.member (variables,variable))
-        in
-          case inequality term of NONE => false
-            | SOME ((left,right),strict) =>
-                unmatched (left,right) orelse unmatched (right,left) orelse
-                (case difference left right of
-                   SOME (comparison as (_,coefficients)) =>
-                     List.exists free (Redblackmap.listItems coefficients)
-                     orelse finite_models (comparison,strict) premises
-                 | NONE => false)
-        end
-      (* The zero assignment satisfies every retained comparison. A
-         variable absent from the premises remains free in that model. *)
-      fun extend_variables (theorem, (variables,premises)) =
-        if null (Thm.hyp theorem) then SOME (variables,premises)
-        else
-          let val proposition = Thm.concl theorem in
-            (* The integer reducer ignores propositions whose only atom
-               is a Boolean variable, including the condition of a split. *)
-            if Term.is_var proposition orelse
-               (boolSyntax.is_neg proposition andalso
-                Term.is_var (boolSyntax.dest_neg proposition))
-            then SOME (variables,premises)
-            else case inequality proposition of NONE => NONE
-            | SOME ((left,right),strict) =>
-                (case difference left right of NONE => NONE
-                 | SOME (comparison as (offset,coefficients)) =>
-                     if Arbint.< (offset, Arbint.zero) orelse
-                        (not strict andalso
-                         Arbint.compare (offset, Arbint.zero) = EQUAL)
-                     then SOME (List.foldl (fn ((var,_),set) =>
-                            HOLset.add (set,var)) variables
-                            (Redblackmap.listItems coefficients),
-                            (comparison,strict) :: premises)
-                     else NONE)
-          end
-      fun add_variables (theorem, variables) =
-        Option.mapPartial (fn set => extend_variables (theorem,set)) variables
-      fun omit_failed_search
-            (Traverse.REDUCER {name,initial,addcontext,apply}) =
-        let
-          type model = Term.term HOLset.set *
-            ((Arbint.int * (Term.term, Arbint.int) Redblackmap.dict) * bool) list
-          exception Context of {underlying : exn, variables : model option}
-          fun unpack context = (raise context) handle Context fields => fields
-          fun add (context,theorems) =
-            let val {underlying,variables} = unpack context in
-              Context {underlying=addcontext (underlying,theorems),
-                variables=List.foldl add_variables variables theorems}
-            end
-          fun reduce {solver,conv,context,stack,relation} term =
-            let val {underlying,variables} = unpack context
-                val skip = case variables of NONE => false
-                  | SOME variables => has_both_models variables term
-            in
-              if skip then Conv.NO_CONV term
-              else apply {solver=solver,conv=conv,context=underlying,stack=stack,
-                  relation=relation} term
-            end
-        in
-          Traverse.REDUCER {name=name,initial=Context
-            {underlying=initial,variables=SOME (Term.empty_tmset,[])},
-            addcontext=add,apply=reduce}
-        end
-        | omit_failed_search reducer = reducer
-      fun guarded_arithmetic reduce =
-        let
-          val {name,rewrs,congs,ac,filter,dprocs,...} =
-            simpLib.dest_ssfrag intSimps.INT_ARITH_ss
-        in
-          simpLib.SSFRAG {name=name,rewrs=rewrs,ac=ac,filter=filter,congs=congs,
-            convs=[],dprocs=List.map reduce dprocs}
-        end
-      val TRY = Tactical.TRY
-      fun arithmetic tm =
-        let val ty = Term.type_of tm
-        in ty = intSyntax.int_ty orelse ty = realSyntax.real_ty end
-      val nodes = SmtResource.term_nodes_up_to arith_split_max_target_nodes t
-      val small = nodes <= arith_split_max_target_nodes
-      val normalize_tac =
-        if small andalso SmtResource.contains arithmetic t
-        then bossLib.RW_TAC else simpLib.SIMP_TAC
-      fun has_prefix 0 _ = true
-        | has_prefix count term =
-            boolSyntax.is_imp_only term andalso
-            has_prefix (count - 1) (Term.rand term)
-      val int_arith =
-        if nodes > 192 andalso has_prefix 24 t then
-          guarded_arithmetic omit_failed_search
-        else if small then intSimps.INT_ARITH_ss
-        else guarded_arithmetic omit_unconditional_failure
-    in
-      Tactical.TAC_PROOF (([], t),
-        (* E1(a): proved unfolding normalizes the integer div/mod syntax. *)
-        (* rewrite the `ediv` and `emod` symbols so that the arithmetic
-           decision procedures can solve terms containing these functions *)
-        profile_tactic "arith-linear(1)(unfold-div-mod)"
-          (PURE_REWRITE_TAC[integerTheory.EDIV_DEF, integerTheory.EMOD_DEF])
-        (* the next rewrites are a workaround for this issue:
-           https://github.com/HOL-Theorem-Prover/HOL/issues/1207 *)
-        (* E1(a): proved alias rewriting preserves the linear fragment. *)
-        >> profile_tactic "arith-linear(2)(normalize-aliases)"
-          (PURE_REWRITE_TAC
-            [integerTheory.INT_ABS, integerTheory.NUM_OF_INT])
-        >> TRY arith_opaque_conditionals
-        (* E1(a): ARITH decides the normalized linear int/real fragment. *)
-        >> TRY (arith_tactic "3")
-        (* E1(a): the arithmetic simpsets decide polynomial normalization,
-           case-splitting small targets only. *)
-        >> profile_tactic "arith-linear(4)(polynomial-normalize)"
-          (normalize_tac
-            (bossLib.arith_ss ++ intSimps.INT_RWTS_ss ++
-             int_arith ++ realSimps.REAL_ARITH_ss)
-            [Conv.GSYM integerTheory.INT_NEG_MINUS1])
-        (* E1(a): bounded evaluation decides closed arithmetic subterms. *)
-        >> TRY (Tactic.CONV_TAC profiled_ground_subterm_eval_conv)
-        (* E1(a): the final ARITH pass decides the remaining linear goal. *)
-        >> TRY (arith_tactic "6"))
-    end
 
   (***************************************************************************)
   (* implementation of Z3's inference rules                                  *)
@@ -3333,7 +2667,7 @@ local
          This helper is a small finite-word rewrite rung; larger shared
          character DAGs stay on their dedicated bounded routes. *)
       val maximum = 128
-      val _ = has_word_atom target orelse
+      val _ = SmtWordProve.has_word_atom target orelse
         raise ERR "bounded_conditional_word_prove"
           "goal is outside the finite-word fragment"
       val _ = not (has_arith_atom target) orelse
@@ -3344,10 +2678,10 @@ local
         Arbnum.toInt (wordsSyntax.size_of subterm) > 8
         handle Overflow => true
       val _ = not (#found
-          (term_contains_measure oversized_word target)) orelse
+          (Library.term_contains_measure oversized_word target)) orelse
         raise ERR "bounded_conditional_word_prove"
           "conditional word width exceeds the admission bound"
-      val _ = #found (term_contains_measure boolSyntax.is_cond target)
+      val _ = #found (Library.term_contains_measure boolSyntax.is_cond target)
         orelse raise ERR "bounded_conditional_word_prove"
           "finite-word goal contains no conditional"
       val observed = SmtResource.dag_nodes_up_to maximum target
@@ -4590,7 +3924,7 @@ local
       val maximum = SmtResource.max_skeleton_replay_dag_nodes
       val nodes = SmtResource.dag_nodes_up_to (maximum + 1) target
       val _ = nodes <= maximum andalso
-        term_contains_type wordsSyntax.is_word_type target orelse
+        Library.term_contains_type wordsSyntax.is_word_type target orelse
         raise ERR "def_axiom_word_circuit"
           "goal is outside the bounded word-circuit domain"
     in
@@ -5980,54 +5314,13 @@ local
     Drule.EQT_ELIM (wordsLib.WORD_ARITH_CONV target)
       handle Conv.UNCHANGED => raise ERR "word_arith_prove" "unchanged"
 
-  (* A counterexample means only that this decision procedure cannot prove
-     the current rewrite.  Normalize that signal to the ladder's ordinary
-     HOL_ERR failure so the next procedure (and, after BBLAST, the existing
-     arithmetic route) still gets a chance. *)
-  fun word_decider_attempt name prove target =
-    prove target
-      handle HolSatLib.SAT_cex _ =>
-        raise ERR name "word decision procedure found a counterexample"
-           | HolSatLib.SAT_satisfiable _ =>
-        raise ERR name "word decision procedure found a counterexample"
-
-  (* A BV method among several: in the first pass its own size and time
-     limits steer the current rung. A worker timeout retains its diagnostic
-     without recording a breach of this envelope. *)
-  fun bv_resource_prove_after_admission case_id prove target =
-    case SmtResource.current_budget () of
-      SmtResource.Unbudgeted => prove target
-    | SmtResource.Budgeted =>
-        let
-          fun work target =
-            let
-              val maximum = SmtResource.max_bv_replay_term_nodes
-              val observed = SmtResource.term_nodes_up_to maximum target
-              val _ = if observed <= maximum then ()
-                      else SmtResource.budget_breached ()
-              val _ = SmtResource.check_limit case_id maximum observed
-            in prove target end
-        in
-          case SmtResource.try_resource_step_time "BitVector" case_id
-                 work target of
-            SOME theorem => theorem
-          | NONE =>
-              (SmtResource.budget_breached ();
-               SmtResource.raise_step_time_limit "BitVector" case_id
-                 SmtResource.max_bv_replay_step_time)
-        end
-
-  fun bv_resource_prove case_id prove target =
-    (require_bv_family case_id target;
-     bv_resource_prove_after_admission case_id prove target)
-
   fun bv_next_rung first second target =
     SmtResource.or_else (fn () => first target) (fn () => second target)
 
   fun word_decide_raw target =
     (* E1(a): BBLAST decides the finite bit-vector fragment. *)
     profile "word-decide(1)(BBLAST)"
-      (word_decider_attempt "word_decide(BBLAST)"
+      (SmtWordProve.word_decider_attempt "word_decide(BBLAST)"
         (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
           Library.replay_bblast_prove)) target
 
@@ -6042,7 +5335,7 @@ local
             else
               subterm ~~ head
         in
-          #found (term_contains_measure matches target)
+          #found (Library.term_contains_measure matches target)
         end)
       definitions
 
@@ -6051,7 +5344,7 @@ local
      occurring in the target is not enough: integer totalizations, for
      example, are emitted definitions but do not make an integer goal BV. *)
   fun definition_exposes_bv_family definition =
-    has_word_atom (Thm.concl
+    SmtWordProve.has_word_atom (Thm.concl
       (SmtLib.emitted_definition_theorem definition))
 
   datatype bv_rewrite_route =
@@ -6090,7 +5383,7 @@ local
       val _ = not (Term.aconv target normalized) orelse
         raise ERR "rewrite17_under_budget"
           "translation definitions did not occur in rewrite"
-      val _ = require_bv_family "rewrite17_under_budget" normalized
+      val _ = SmtWordProve.require_bv_family "rewrite17_under_budget" normalized
       val _ = SmtResource.check_nodes "rewrite17_under_budget"
         SmtResource.term_nodes_up_to
         SmtResource.max_bv_replay_term_nodes normalized
@@ -6123,14 +5416,14 @@ local
     end
 
   fun rewrite17 normalize decide definitions target =
-    bv_resource_prove_after_admission "rewrite(17)"
+    SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
       (rewrite17_under_budget normalize decide definitions) target
 
   fun rewrite16 rewrite_profile target =
-    bv_resource_prove_after_admission "rewrite(16)"
+    SmtWordProve.bv_resource_prove_after_admission "rewrite(16)"
       (Library.require_fastpath "Z3 rewrite WORD_ARITH_CONV" target
         (rewrite_profile "rewrite(16)(WORD_ARITH_CONV)"
-          (word_decider_attempt "z3_rewrite(WORD_ARITH_CONV)"
+          (SmtWordProve.word_decider_attempt "z3_rewrite(WORD_ARITH_CONV)"
             word_arith_prove))) target
 
   fun budgeted_rewrite pending run =
@@ -6144,6 +5437,21 @@ local
              raise error)
         in SmtResource.scoped_rung refused run SmtResource.Budgeted end
 
+  (* Whether [target] has at most [limit] nodes, a word literal being one:
+     its digits add nothing to the circuit that the target denotes. *)
+  fun circuit_nodes_within limit target =
+    let
+      fun walk _ [] = true
+        | walk 0 _ = false
+        | walk left (term :: rest) =
+            walk (left - 1)
+              (if wordsSyntax.is_word_literal term then rest
+               else if Term.is_comb term then
+                 Term.rator term :: Term.rand term :: rest
+               else if Term.is_abs term then Term.body term :: rest
+               else rest)
+    in walk limit [target] end
+
   fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
       pre_bblast definitions target =
@@ -6155,36 +5463,66 @@ local
         if !decomposition_attempted then
           raise ERR "bv_rewrite_prove" "congruence already declined"
         else (decomposition_attempted := true; pre_bblast target)
-      fun shared_circuit legacy target =
-        if SmtResource.term_nodes_up_to 257 target <= 256 then legacy target
-        else
-          let
-            fun circuit target = bv_next_rung
-              (rewrite_profile "rewrite(18)(word-graph)"
-                (SmtResource.with_resource_step_time
-                  "BitVector" "word-circuit-replay"
-                  (word_decider_attempt "z3_rewrite(word-graph)"
-                    word_prover))) legacy target
-          in
-            (* SAT observes quantified formulas as opaque atoms.  First
-               isolate checked body equalities by binder congruence rather
-               than expand their word circuits beneath the binder.  A decline,
-               or a breach of the congruence's size limit or budget, still
-               reaches the complete circuit path. *)
-            if SmtResource.contains Term.is_abs target then
-              bv_next_rung
-                (bv_resource_prove_after_admission
-                  "rewrite(18)(binder-congruence)" decompose_once)
-                circuit target
-            else circuit target
-          end
+      (* BBLAST has proved an instance of the target false: no prover of the
+         bare target can succeed. *)
+      exception Refuted
+      fun bblast target =
+        Library.replay_bblast_prove target
+          handle e as HolSatLib.SAT_cex evaluation =>
+            if Term.aconv boolSyntax.F
+                 (boolSyntax.rhs (Thm.concl evaluation)) then raise Refuted
+            else raise e
+      (* The word-graph prover follows the other provers on a small goal and
+         precedes them on a large one.  [arithmetic], if any, is tried first
+         where the goal is large only by the digits of its literals: it
+         normalizes a few operators over wide words at once, where the
+         circuits are wide. *)
+      fun shared_circuit arithmetic rest target =
+        let
+          fun word_graph target =
+            rewrite_profile "rewrite(18)(word-graph)"
+              (SmtResource.with_resource_step_time
+                "BitVector" "word-circuit-replay"
+                (SmtWordProve.word_decider_attempt "z3_rewrite(word-graph)"
+                  word_prover)) target
+          val legacy =
+            case arithmetic of
+              NONE => rest
+            | SOME first => bv_next_rung first rest
+          fun circuit target = bv_next_rung word_graph legacy target
+          (* [circuit], but for a goal of few operators over wide literals *)
+          fun large target =
+            case arithmetic of
+              SOME first =>
+                if circuit_nodes_within 256 target then
+                  bv_next_rung first (bv_next_rung word_graph rest) target
+                else circuit target
+            | NONE => circuit target
+        in
+          (if SmtResource.term_nodes_up_to 257 target <= 256 then
+             bv_next_rung legacy word_graph target
+           (* SAT observes quantified formulas as opaque atoms.  First
+              isolate checked body equalities by binder congruence rather
+              than expand their word circuits beneath the binder.  A decline,
+              or a breach of the congruence's size limit or budget, still
+              reaches the complete circuit path. *)
+           else if SmtResource.contains Term.is_abs target then
+             bv_next_rung
+               (SmtWordProve.bv_resource_prove_after_admission
+                 "rewrite(18)(binder-congruence)" decompose_once)
+               circuit target
+           else large target)
+          handle Refuted =>
+            raise ERR "z3_rewrite(BBLAST)"
+              "word decision procedure found a counterexample"
+        end
       fun rewrite17_production definitions target =
         rewrite_profile "rewrite(17)(translator-definitions+word)"
           (rewrite17 unfold_translation_definitions word_decide_raw
             definitions)
           target
       fun rewrite18 case_id boolean_residue target =
-        bv_resource_prove_after_admission case_id
+        SmtWordProve.bv_resource_prove_after_admission case_id
           (fn target =>
             let
               (* A Boolean consequence of lowered word atoms can be proved
@@ -6210,10 +5548,10 @@ local
                  shared application skeleton.  BBLAST remains complete. *)
               val word_route = bv_next_rung decompose_once
                 (rewrite_profile "rewrite(18)(BBLAST)"
-                  (word_decider_attempt "z3_rewrite(BBLAST)"
+                  (SmtWordProve.word_decider_attempt "z3_rewrite(BBLAST)"
                     (HOLFlags.with_bflags
                        [(blastLib.print_counterexamples, false)]
-                      Library.replay_bblast_prove)))
+                      bblast)))
             in
               if boolean_residue then
                 bv_next_rung propositional word_route target
@@ -6222,16 +5560,16 @@ local
     in
       case route of
         DirectBV occurring =>
-          shared_circuit (bv_next_rung (word_arithmetic rewrite_profile)
+          shared_circuit (SOME (word_arithmetic rewrite_profile))
             (if List.null occurring then
                rewrite18 "rewrite(18)" false
              else
                bv_next_rung (rewrite17_production occurring)
-                 (rewrite18 "rewrite(18)" false))) target
+                 (rewrite18 "rewrite(18)" false)) target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses inapplicable WORD_ARITH and
              definition scans, but uses the same gated complete BBLAST. *)
-          shared_circuit
+          shared_circuit NONE
             (rewrite18 "rewrite(18)(lowered-bv)" true) target
       | DefinedBV occurring => rewrite17_production occurring target
       | OutsideBV =>
@@ -6274,31 +5612,40 @@ local
     end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
-  fun concat_word_prove context target =
+  (* The word-graph prover does not look into [v2w], which is what a stated
+     link of fresh Booleans is once they have their definitions. *)
+  fun fresh_word_prove (state : state) target =
     let
-      val normalized = if SmtResource.contains
-          wordsSyntax.is_word_concat target then
-        SmtReplayCanon.dag_rewrite_conv concat_compact_conv target
+      fun compact term =
+        if bitstringSyntax.is_v2w term then
+          SmtListedBits.conv (#listed_bit_schemas state) term
+        else concat_compact_conv term
+      val normalized = if SmtResource.contains (fn subterm =>
+          wordsSyntax.is_word_concat subterm orelse
+          bitstringSyntax.is_v2w subterm) target then
+        SmtReplayCanon.dag_rewrite_conv compact target
       else Thm.REFL target
-      val theorem = SmtWordGraph.prove_in context
+      val theorem = SmtWordGraph.prove_in (#word_context state)
         (boolSyntax.rhs (Thm.concl normalized))
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
 
-  fun concat_definition_prove context definitions equation =
+  (* Proves [equation] from the definitions of the fresh bits in it. *)
+  fun bit_definition_prove state definitions equation =
     SmtFpProve.definition_bitblast_prove_with
-      (concat_word_prove context) definitions equation
+      (fresh_word_prove state) definitions equation
     handle HolSatLib.SAT_cex _ =>
-        raise ERR "concat_definition_prove" "concat identity is false"
+        raise ERR "bit_definition_prove" "bit identity is false"
       | HolSatLib.SAT_satisfiable _ =>
-        raise ERR "concat_definition_prove" "concat identity is false"
+        raise ERR "bit_definition_prove" "bit identity is false"
 
   fun bv_rewrite_prove word_arithmetic rewrite_profile pre_bblast
       (state : state) =
     bv_rewrite_prove_with_word_prover
-      (if HOLset.isEmpty (#concat_bits state) then
+      (if HOLset.isEmpty (#fresh_bits state) then
          SmtWordGraph.prove_in (#word_context state)
-       else concat_word_prove (#word_context state)) word_arithmetic
-      rewrite_profile has_word_atom (has_allocated_fp_bv_atom state) pre_bblast
+       else fresh_word_prove state) word_arithmetic
+      rewrite_profile SmtWordProve.has_word_atom
+      (has_allocated_fp_bv_atom state) pre_bblast
       (#translation_definitions state)
 
   fun fp_bit_decompositions (state : state) =
@@ -6553,7 +5900,7 @@ local
             if not (List.null variables) andalso
                List.all (SmtReplayCanon.is_arith_type o Term.type_of) variables
             then profile "definition-normalization(owner:arithmetic)"
-              arith_prove normalized
+              SmtArithProve.prove normalized
             else raise ERR "definition_normalization_prove"
               "normalized target has no selected owning prover"
           end
@@ -7627,7 +6974,8 @@ local
                 val thm = rewrite_profile "floating-point"
                   "rewrite(4)(fp)"
                   (SmtFpProve.fp_prove_with_word_prover
-                    (SmtWordGraph.prove_in (#word_context state)) arith_prove
+                    (SmtWordGraph.prove_in (#word_context state))
+                    SmtArithProve.prove
                     eligible_decompositions all_decompositions) t
                   handle Feedback.HOL_ERR holerr =>
                     raise REWRITE_BOUNDARY (Feedback.HOL_ERR holerr)
@@ -7654,7 +7002,7 @@ local
                (fn t =>
                   if SmtBagProve.has_bag_encoding t then
                     SmtBagProve.encoded_bag_prove_with_admission
-                      (datatype_admit state) arith_prove t
+                      (datatype_admit state) SmtArithProve.prove t
                   else raise ERR "z3_rewrite" "no bag encoding") t
            in
              (state_cache_thm state thm, thm)
@@ -7731,7 +7079,7 @@ local
     let
       (* E1(b): the general String/regex procedure has a loud boundary. *)
       val thm = rewrite_profile "strings/regex" "rewrite(12)(string)"
-        SmtStringProve.string_rewrite_prove t
+        SmtStringProve.string_rewrite_evaluation_prove t
     in
       (state_cache_thm state thm, thm)
     end
@@ -7814,26 +7162,31 @@ local
        which final replay eliminates as usual. *)
     let
       val free_vars = replay_free_variables t
-      val has_concat_bit = not (HOLset.isEmpty
-        (HOLset.intersection (free_vars, #concat_bits state)))
-      val packed_vars = fp_packed_vars state @
-        HOLset.listItems (#concat_bits state)
-      val _ = List.exists
-          (fn var => HOLset.member (free_vars, var)) packed_vars orelse
-        raise ERR "z3_rewrite" "no packed word or concat bit in rewrite"
-      val definitions = fp_per_bit_definitions state @
-        HOLset.listItems (#definition_hyps state)
+      val variables = HOLset.listItems free_vars
+      val has_fresh_bit = List.exists
+        (fn var => HOLset.member (#fresh_bits state, var)) variables
+      val {packed, bit_definitions} = Susp.force (#fp_allocation state)
+      val _ = has_fresh_bit orelse
+        List.exists (fn var => HOLset.member (free_vars, var)) packed orelse
+        raise ERR "z3_rewrite" "no packed word or fresh bit in rewrite"
+      (* The last definition of a name is used, so a proof-local one takes
+         precedence over the floating-point one. *)
+      val definitions =
+        List.mapPartial
+          (fn var => Redblackmap.peek (bit_definitions, var)) variables @
+        definitions_of state free_vars
       (* E1(a): checked definitions reduce this fragment to BV blasting. *)
       val thm =
         (SmtResource.or_else
            (fn () =>
              rewrite_profile "floating-point/bit-vectors"
                "rewrite(15)(fp-packed-bits)"
-               (SmtFpProve.definition_bitblast_prove_with
-                 (if has_concat_bit then
-                    concat_word_prove (#word_context state)
-                  else SmtWordGraph.prove_in (#word_context state))
-                 definitions) t)
+               (if has_fresh_bit then
+                  bit_definition_prove state definitions
+                else
+                  SmtFpProve.definition_bitblast_prove_with
+                    (SmtWordGraph.prove_in (#word_context state))
+                    definitions) t)
            (fn () =>
              rewrite_profile "bit-vectors"
                "rewrite(15a)(conditional-BBLAST)"
@@ -7870,7 +7223,9 @@ local
 
         (* E1(b): arithmetic combines complete linear and loud NLA routes. *)
         rewrite_profile "linear/nonlinear-arithmetic" "rewrite(20)(arith)"
-          arith_prove t
+          (fn t =>
+            if SmtStepProve.mentions_arithmetic t then SmtArithProve.prove t
+            else raise ERR "z3_rewrite" "no arithmetic term") t
 
         )
         handle Feedback.HOL_ERR _ =>
@@ -7898,20 +7253,14 @@ local
        congruence rungs below. *)
     (state, rewrite_profile "propositional" "rewrite(21-)(propositional)"
       (fn target =>
-        let
-          val maximum = SmtResource.max_skeleton_replay_dag_nodes
-          val _ = SmtResource.dag_nodes_up_to maximum target <= maximum
-            orelse raise ERR "z3_rewrite" "propositional target too large"
-        in
-          SmtResource.with_resource_step_time "Skeleton"
-            "z3-rewrite-propositional"
-            (SmtSkeletonProve.propositional_prove_in
-              (#frontier_context state)) target
-          handle HolSatLib.SAT_cex _ =>
-                   raise ERR "z3_rewrite" "propositional abstraction fails"
-               | HolSatLib.SAT_satisfiable _ =>
-                   raise ERR "z3_rewrite" "propositional abstraction fails"
-        end) t)
+        SmtResource.with_resource_step_time "Skeleton"
+          "z3-rewrite-propositional"
+          (SmtSkeletonProve.propositional_prove_in
+            (#frontier_context state)) target
+        handle HolSatLib.SAT_cex _ =>
+                 raise ERR "z3_rewrite" "propositional abstraction fails"
+             | HolSatLib.SAT_satisfiable _ =>
+                 raise ERR "z3_rewrite" "propositional abstraction fails") t)
     handle Feedback.HOL_ERR _ =>
 
     (* Z3 can reduce datatype redexes (case of a constructor) and reorient or
@@ -8813,7 +8162,7 @@ local
               profile "th_lemma[bv](retained-word-binders)"
                 (SmtResource.with_resource_step_time "BitVector"
                   "z3-bv-retained-word-binders"
-                  (word_decider_attempt "bv_retained_word_binders"
+                  (SmtWordProve.word_decider_attempt "bv_retained_word_binders"
                     (SmtWordGraph.prove_retained_binders_in
                       (#word_context state)))) target
             fun accept theorem = (state_cache_thm state theorem,theorem)
@@ -8822,7 +8171,7 @@ local
                  Feedback.top_function_of error = "bv-th-lemma" then
                 (accept
                   (profile "th_lemma[bv](retained-circuit)"
-                    (word_decider_attempt "bv_retained_circuit"
+                    (SmtWordProve.word_decider_attempt "bv_retained_circuit"
                       (SmtWordGraph.prove_retained_in (#word_context state)))
                     target
                     handle Feedback.HOL_ERR refusal =>
@@ -8880,138 +8229,19 @@ local
     let
       (* E1(b): the general Bag prover fails loudly outside its family. *)
       val thm = profile "th_lemma[bag](2)(bag_prove)"
-        (SmtBagProve.bag_steered (datatype_admit state) arith_prove) t
+        (SmtBagProve.bag_steered (datatype_admit state) SmtArithProve.prove) t
     in
       (state_cache_thm state thm, thm)
     end)
 
-  val bv_th_lemma_prove_raw =
-  let
-    (* Keep SIMP_TAC for conditional rewrites.  A 2026-07-08 Poly/ML 5.9.2
-       retry with PURE_REWRITE_TAC did not reproduce the old segfault in the
-       unit phase, but the full selftest run did not finish promptly after
-       entering functional tests. *)
-    val COND_REWRITE_TAC = simpLib.SIMP_TAC
-      simpLib.empty_ss [boolTheory.COND_RAND, boolTheory.COND_RATOR]
-    val PROFILED_BBLAST_CONV =
-      blastLib.BBLAST_CONV_WITH_PROFILES
-        (profile "th_lemma[bv](3)(COND_BBLAST:WORD_SIMP_CONV)"
-           WordCancelLiteral.WORD_SIMP_CONV)
-        (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)")
-  in
-    fn t =>
-      (* E1(a): conditional normalization plus BBLAST decides BV.  Profile
-         the actual simplification and propositional phases inside the
-         complete converter; no speculative word-equality shortcut
-         precedes this route. *)
-      profile "th_lemma[bv](3)(COND_BBLAST)" Tactical.default_prover (t,
-        Tactical.THEN
-          (COND_REWRITE_TAC, Tactic.CONV_TAC PROFILED_BBLAST_CONV))
-  end
-
-  fun bv_concat_schema_prove target =
-    let
-      val _ = boolSyntax.is_eq target orelse
-        raise ERR "bv_concat_schema_prove"
-          "not a word equality"
-      val (left, _) = boolSyntax.dest_eq target
-      val _ = wordsSyntax.is_word_type (Term.type_of left) orelse
-        raise ERR "bv_concat_schema_prove"
-          "equality is not over words"
-      val substitutions = ref
-        ([] : {redex : Term.term, residue : Term.term} list)
-      val sources = ref ([] : (Term.term * Term.term) list)
-      val memo = ref
-        (Redblackmap.mkDict Term.compare :
-          (Term.term, Term.term) Redblackmap.dict)
-      fun payload term =
-        if wordsSyntax.is_word_literal term then term
-        else
-          case List.find (fn (source, _) => Term.aconv source term)
-              (!sources) of
-            SOME (_, variable) => variable
-          | NONE =>
-              let
-                val variable = Term.genvar (Term.type_of term)
-                val _ = sources := (term, variable) :: !sources
-                val _ = substitutions :=
-                  {redex = variable, residue = term} :: !substitutions
-              in variable end
-      fun abstract term =
-        case Redblackmap.peek (!memo, term) of
-          SOME result => result
-        | NONE =>
-            let
-              val result =
-                if wordsSyntax.is_word_concat term then
-                  let
-                    val (first, second) =
-                      wordsSyntax.dest_word_concat term
-                    fun argument part =
-                      if wordsSyntax.is_word_concat part then
-                        abstract part
-                      else payload part
-                  in wordsSyntax.mk_word_concat
-                    (argument first, argument second) end
-                else if Term.is_comb term then
-                  Term.mk_comb
-                    (abstract (Term.rator term),
-                     abstract (Term.rand term))
-                else term
-              val _ = memo := Redblackmap.insert (!memo, term, result)
-            in result end
-      val schematic = abstract target
-      val _ = List.null (!substitutions) andalso
-        raise ERR "bv_concat_schema_prove"
-          "no concatenation payload to abstract"
-      val _ = if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-        (Feedback.HOL_MESG
-          ("Z3 BV concat schema: payloads=" ^
-           Int.toString (List.length (!substitutions)) ^
-           " nodes=" ^
-           Int.toString (SmtResource.dag_nodes_up_to 10001 schematic));
-         TextIO.flushOut TextIO.stdOut)
-        else ()
-      val law = Library.replay_BBLAST_PROVE schematic
-        handle Feedback.HOL_ERR holerr =>
-          (if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-             (Feedback.HOL_MESG
-               ("Z3 BV concat schema: declined=" ^
-                Feedback.message_of holerr);
-              TextIO.flushOut TextIO.stdOut)
-           else ();
-           raise Feedback.HOL_ERR holerr)
-             | HolSatLib.SAT_cex _ =>
-          raise ERR "bv_concat_schema_prove"
-            "schematic word lemma has a counterexample"
-      val _ = if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-        (Feedback.HOL_MESG "Z3 BV concat schema: proved";
-         TextIO.flushOut TextIO.stdOut)
-        else ()
-      val theorem = Thm.INST (!substitutions) law
-      val _ = Term.aconv (Thm.concl theorem) target orelse
-        raise ERR "bv_concat_schema_prove"
-          "schema endpoint mismatch"
-    in theorem end
-
-  fun bv_th_lemma_prove target =
-    (require_bv_family "bv-th-lemma" target;
-     SmtResource.or_else
-       (fn () =>
-         bv_resource_prove_after_admission
-           "bv-th-lemma" bv_concat_schema_prove target)
-       (fn () =>
-         bv_resource_prove_after_admission
-           "bv-th-lemma" bv_th_lemma_prove_raw target))
-
   fun bv_th_lemma_basic_branch prove decline fallback target =
-    if has_word_atom target then
+    if SmtWordProve.has_word_atom target then
       bv_next_rung prove fallback target
     else
       decline target
 
   fun arith_bv_fallback t fallback holerr =
-    if has_word_atom t then fallback t
+    if SmtWordProve.has_word_atom t then fallback t
     else raise Feedback.HOL_ERR holerr
 
   (* The single production entry for TASK_19's propositionally-valid modulo
@@ -9340,12 +8570,12 @@ local
                     [integerTheory.int_ge])))
         end
       fun generic_normalized () =
-        profile "th_lemma[arith](3)" arith_prove normalized
+        profile "th_lemma[arith](3)" SmtArithProve.prove normalized
         handle Feedback.HOL_ERR holerr =>
           (* E1(a): legacy arith-tagged BV failures end in complete
              BBLAST. *)
           arith_bv_fallback normalized
-            (profile "th_lemma[arith](4)(bv)" bv_th_lemma_prove) holerr
+            (profile "th_lemma[arith](4)(bv)" SmtWordProve.prove) holerr
       fun denied_closed_threshold antecedent =
         let
           val inequality = boolSyntax.dest_neg antecedent
@@ -9481,14 +8711,14 @@ local
       fun bv attempts =
         bv_th_lemma_basic_branch
           (* E1(a): the terminal BBLAST route decides bit-vectors. *)
-          (profile "th_lemma[basic](4)(bv)" bv_th_lemma_prove)
+          (profile "th_lemma[basic](4)(bv)" SmtWordProve.prove)
           (fn _ => array attempts)
           (fn _ => array ("bv" :: attempts)) t
 
       fun arith attempts =
         if has_arith_atom t then
           ((* E1(b): arithmetic has complete linear and loud NLA routes. *)
-           profile "th_lemma[basic](3)(arith)" arith_prove t
+           profile "th_lemma[basic](3)(arith)" SmtArithProve.prove t
            handle Feedback.HOL_ERR _ => bv ("arith" :: attempts))
         else bv attempts
 
@@ -9506,7 +8736,7 @@ local
   val z3_th_lemma_bv =
     th_lemma_wrapper D1PerformanceCache "bv" (fn (state, t) =>
       let
-        val thm = bv_th_lemma_prove t
+        val thm = SmtWordProve.prove t
       in
         (* cache 'thm' *)
         (state_cache_thm state thm, thm)
@@ -9611,7 +8841,7 @@ local
       end
     fun symbolic_fp target =
       SmtFpProve.fp_prove_with_decompositions_and_arith
-        arith_prove [] target
+        SmtArithProve.prove [] target
     fun shared_fp_circuit target =
       let
         val seen = ref (HOLset.empty Term.compare)
@@ -9755,10 +8985,9 @@ local
     val t' = boolSyntax.list_mk_imp (List.map Thm.concl thms, t)
     val context = HOLset.listItems (#asserted_hyps state)
     val () = gate t'
-    fun theory () =
+    fun theory make =
       (* E1(b): the general String/regex procedure gates its family. *)
-      make_theory_rung
-        (profile ("th_lemma[" ^ dispatch_theory ^ "](1)(theory)")) t'
+      make (profile ("th_lemma[" ^ dispatch_theory ^ "](1)(theory)")) t'
     fun contextual () =
       (* E1(b): contextual String/regex replay fails loudly at exit. *)
       SmtStringProve.string_contextual_rung_cached
@@ -9768,16 +8997,28 @@ local
       raise ERR ("z3_th_lemma_" ^ dispatch_theory)
         (unsupported_string_th_lemma_message dispatch_theory
           state metadata t')
+    (* Without a theory rung, only the hypotheses in scope give this handler
+       something that the general step prover, tried after it, lacks. *)
     fun legacy () =
-      let
-        val theory_rung = theory ()
-        val contextual_rung = contextual ()
-      in
-        if not (List.null context) andalso
-           SmtStringProve.has_contextual_index_target t'
-        then SmtResource.budget_ladder contextual_rung [theory_rung]
-        else SmtResource.budget_ladder theory_rung [contextual_rung]
-      end handle Feedback.HOL_ERR _ => unsupported ()
+      case make_theory_rung of
+        NONE =>
+          if List.null context then unsupported ()
+          else
+            (* The second rung only declines: a sole rung would run without
+               its budget. *)
+            (SmtResource.budget_ladder (contextual ())
+               [fn _ => raise ERR "string_th_lemma_wrapper" "declined"]
+             handle Feedback.HOL_ERR _ => unsupported ())
+      | SOME make =>
+          let
+            val theory_rung = theory make
+            val contextual_rung = contextual ()
+          in
+            if not (List.null context) andalso
+               SmtStringProve.has_contextual_index_target t'
+            then SmtResource.budget_ladder contextual_rung [theory_rung]
+            else SmtResource.budget_ladder theory_rung [contextual_rung]
+          end handle Feedback.HOL_ERR _ => unsupported ()
     val (general, thm) =
       case skeleton_general_attempt state t' of
         SmtSkeletonDispatch.Proved result =>
@@ -9816,10 +9057,7 @@ local
       val target = boolSyntax.list_mk_imp (List.map Thm.concl thms, t)
       fun string_route () =
         string_th_lemma_wrapper "seq" SmtStringProve.check_seq_type
-          metadata (fn observe => fn target => fn _ =>
-            SOME (observe
-              (fn () => SmtStringProve.string_prove arith_prove target) ()))
-          args
+          metadata NONE args
       fun direct_head_tail theorem =
         let
           fun attempt theorem =
@@ -9861,7 +9099,7 @@ local
 
   fun z3_th_lemma_char metadata =
     string_th_lemma_wrapper "char" (fn _ => ()) metadata
-      SmtStringProve.char_prove_rung
+      (SOME SmtStringProve.char_prove_rung)
 
   fun z3_trans (state, thm1, thm2, t) =
     (state, if SmtRegLanProve.is_equiv t then
@@ -10150,6 +9388,23 @@ local
         ("HolSmtLib: " ^ name ^ " proved: " ^ Library.thm_to_string thm)
     else ()
 
+  (* The shared step prover is the last method of a rewrite or th-lemma
+     step.  If it declines too, the step fails with the diagnostic of the
+     rule's own handler. *)
+  fun with_step_prover name premises target state replay =
+    replay ()
+    handle failure as Feedback.HOL_ERR _ =>
+      ((state, profile name (SmtStepProve.prove premises) target)
+       handle Feedback.HOL_ERR _ => raise failure)
+
+  fun z3_rewrite_step (state, target) =
+    with_step_prover "rewrite(step)" [] target state
+      (fn () => z3_rewrite_entry (state, target))
+
+  fun z3_th_lemma_step handler (state, premises, target) =
+    with_step_prover "th_lemma(step)" premises target state
+      (fn () => handler (state, premises, target))
+
   fun zero_prems (state : state, proof : proof)
       (name : string)
       (z3_rule_fn : state * Term.term -> state * Thm.thm)
@@ -10386,7 +9641,7 @@ local
     | thm_of_proofterm (state_proof, REFL x) continuation =
         zero_prems state_proof "refl" z3_refl x continuation
     | thm_of_proofterm (state_proof, REWRITE x) continuation =
-        zero_prems state_proof "rewrite" z3_rewrite_entry x continuation
+        zero_prems state_proof "rewrite" z3_rewrite_step x continuation
     | thm_of_proofterm (state_proof, SKOLEM x) continuation =
         zero_prems state_proof "skolem" z3_skolem x continuation
     | thm_of_proofterm (state_proof, SYMM x) continuation =
@@ -10394,35 +9649,38 @@ local
     | thm_of_proofterm (state_proof, TH_LEMMA_ARITH (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_arith (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_arith) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_ARRAY (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_array (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_array) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_BASIC (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_basic (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_basic) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_BV (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_bv (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_bv) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_DATATYPE
         (metadata, pts, concl)) continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          z3_th_lemma_datatype (pts, concl) continuation []
+          (z3_th_lemma_step z3_th_lemma_datatype) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_SEQ (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_seq metadata) (pts, concl) continuation []
+          (z3_th_lemma_step (z3_th_lemma_seq metadata))
+          (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_CHAR (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_char metadata) (pts, concl) continuation []
+          (z3_th_lemma_step (z3_th_lemma_char metadata))
+          (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_ADVANCED (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_advanced metadata) (pts, concl) continuation []
+          (z3_th_lemma_step (z3_th_lemma_advanced metadata))
+          (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TRANS x) continuation =
         two_prems state_proof "trans" z3_trans x continuation
     | thm_of_proofterm (state_proof, TRANS_STAR x) continuation =
@@ -10531,8 +9789,9 @@ local
                if Term.is_var rhs andalso rhs ~~ lhs then
                  Thm.REFL lhs
                else
-                 bv_resource_prove "remove-definitions-self-word-identity"
-                   (word_decider_attempt
+                 SmtWordProve.bv_resource_prove
+                   "remove-definitions-self-word-identity"
+                   (SmtWordProve.word_decider_attempt
                      "remove_definitions:self-word-identity"
                      (HOLFlags.with_bflags
                         [(blastLib.print_counterexamples, false)]
@@ -10973,70 +10232,51 @@ in
   val remove_definitions = remove_definitions
   val remove_extra_hyps = remove_extra_hyps
 
-  val concat_bit_type = wordsSyntax.mk_int_word_type 1
-
-  (* bv1-blast uses a bit before replay visits the concat rewrite that
-     names it.  Discover those definitions first; an unusable hint changes
-     no state.  Soundness still comes from final definition elimination. *)
-  fun define_concat_bits_with prove (state : state) equation =
+  (* Define the names of [link] that have no definition yet, unless it would
+     give a defined name another one.  Replay can meet a fresh bit before the
+     step that states what it stands for, so a link whose equation is not
+     proved changes no state: the step keeps its ordinary replay path, and a
+     later link can define the names.  Soundness comes from the final
+     definition elimination. *)
+  fun define_stated_bits
+      (link : Z3_FreshDefinitions.link, state : state) =
     let
-      val (source, packed) = boolSyntax.dest_eq equation
-      val _ = wordsSyntax.is_word_concat packed orelse
-        raise ERR "define_concat_bits" "not a concat decomposition"
-      val source_vars = replay_free_variables source
-      val _ = HOLset.isEmpty
-        (HOLset.intersection (source_vars, #flexible_vars state)) orelse
-        raise ERR "define_concat_bits" "source has a flexible proof variable"
-      val seen = ref Term.empty_tmset
-      fun collect term tail =
-        if wordsSyntax.is_word_concat term then
-          let val (left, right) = wordsSyntax.dest_word_concat term
-          in collect left (collect right tail) end
-        else if Term.is_var term andalso
-                Term.type_of term = concat_bit_type andalso
-                HOLset.member (#flexible_vars state, term) andalso
-                not (HOLset.member (!seen, term)) then
-          (seen := HOLset.add (!seen, term); term :: tail)
-        else raise ERR "define_concat_bits" "not distinct fresh word1 names"
-      val bits = collect packed []
-      val width = List.length bits
-      val _ = wordsSyntax.size_of source = Arbnum.fromInt width orelse
-        raise ERR "define_concat_bits" "concat width differs from source"
-      val definitions = Lib.mapi (fn offset => fn bit =>
-        let val index = numSyntax.term_of_int (width - offset - 1)
-        in boolSyntax.mk_eq (bit, wordsSyntax.mk_word_extract
-          (index, index, source,
-           wordsSyntax.dest_word_type concat_bit_type)) end) bits
-      val theorem = profile "concat(definition-proof)"
-        (prove definitions) equation
-      val _ = Term.aconv (Thm.concl theorem) equation orelse
-        raise ERR "define_concat_bits" "concat proof has a different conclusion"
+      val {definitions, equation, ...} = link
+      fun defined definition =
+        HOLset.member (#fresh_bits state, boolSyntax.lhs definition)
+      fun conflicts definition =
+        defined definition andalso
+        not (HOLset.member (#definition_hyps state, definition))
+      val new = List.filter (not o defined) definitions
     in
-      state_define_with_concat_bits (state_cache_thm state theorem)
-        definitions (HOLset.union (#concat_bits state, !seen))
+      if List.null new orelse List.exists conflicts definitions then state
+      else
+        let
+          val theorem = profile "fresh-bits(definition-proof)"
+            (bit_definition_prove state
+               (new @ definitions_of state
+                  (SmtReplayImport.free_variables_dag equation)))
+            equation
+        in
+          state_define_with_fresh_bits (state_cache_thm state theorem) new
+            (HOLset.addList
+               (#fresh_bits state, List.map boolSyntax.lhs new))
+        end
+        handle Feedback.HOL_ERR _ => state
     end
-    (* No proof node has requested this equation yet.  A shape or semantic
-       failure must leave its original replay path available. *)
-    handle Feedback.HOL_ERR _ => state
 
-  fun discover_concat_bits proof (state : state) =
-    (* A concat definition needs declared one-bit variables as operands. *)
-    case HOLset.find (fn variable => Term.type_of variable = concat_bit_type)
+  fun define_fresh_bits proof (state : state) =
+    (* Skip the pass over a proof that declares no variable for a bit. *)
+    case HOLset.find
+        (fn variable =>
+           let val ty = Term.type_of variable
+           in
+             ty = Type.bool orelse ty = wordsSyntax.mk_int_word_type 1
+           end)
         (#flexible_vars state) of
       NONE => state
-    | SOME _ => let
-      fun collect (node, state) =
-        let
-          val state = case node of
-              REWRITE equation => define_concat_bits_with
-                (concat_definition_prove (#word_context state))
-                state equation
-            | _ => state
-        in List.foldl collect state (proofterm_premises node) end
-    in
-      Redblackmap.foldl (fn (_, node, state) => collect (node, state))
-        state (proof_steps proof)
-    end
+    | SOME _ =>
+        List.foldl define_stated_bits state (Z3_FreshDefinitions.stated proof)
 
   fun new_replay_state_using datatype_services
       allowed_asserted_hyps definitions proof : state = {
@@ -11045,15 +10285,20 @@ in
     assertion_projections = ref NONE,
     asserted_hyps = Term.empty_tmset,
     definition_hyps = Term.empty_tmset,
+    definitions_by_lhs = Redblackmap.mkDict Term.compare,
     definition_occurrences_rev = NONE,
     flexible_vars = proof_vars proof,
     thm_cache = Net.empty,
     large_thm_cache = [],
     var_set = proof_vars proof,
     bit_decompositions = proof_bit_decompositions proof,
-    concat_bits = Term.empty_tmset,
+    fresh_bits = Term.empty_tmset,
+    fp_allocation = allocate_fp_bits (proof_version proof)
+      (proof_bit_decompositions proof) (proof_vars proof)
+      allowed_asserted_hyps,
+    listed_bit_schemas = SmtListedBits.new_schemas (),
     translation_definitions = definitions,
-    skeleton_context = SmtSkeletonDispatch.new_context arith_prove,
+    skeleton_context = SmtSkeletonDispatch.new_context SmtArithProve.prove,
     word_context = SmtWordGraph.new_context (),
     frontier_context = SmtSkeletonProve.new_sat_context (),
     def_skeleton_context = ref NONE,
@@ -11063,7 +10308,7 @@ in
   }
 
   fun initial_replay_state_using services allowed definitions proof =
-    discover_concat_bits proof
+    define_fresh_bits proof
       (new_replay_state_using services allowed definitions proof)
 
   fun initial_replay_state allowed definitions proof =

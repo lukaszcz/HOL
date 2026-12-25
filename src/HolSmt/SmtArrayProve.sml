@@ -186,27 +186,21 @@ struct
           (bossLib.RW_TAC (bossLib.srw_ss()) (set_rewrites_for t),
           bossLib.METIS_TAC []))) ()
 
-  fun has_set_term t =
-    let
-      fun is_set_constant tm =
-        Term.is_const tm andalso
-        let val {Thy, ...} = Term.dest_thy_const tm
-        in Thy = "pred_set" end
-      fun is_set_syntax tm =
-        pred_setSyntax.is_in tm orelse is_set_constant tm
-    in
-      SmtResource.contains is_set_syntax t
-    end
+  fun is_set_syntax tm =
+    pred_setSyntax.is_in tm orelse
+    (Term.is_const tm andalso #Thy (Term.dest_thy_const tm) = "pred_set")
+
+  fun has_set_term t = SmtResource.contains is_set_syntax t
 
   (* A Z3 Set is an Array with Bool range, so a pointwise map lemma can
      contain only free Set variables and applications, without any native
      [pred_set] syntax.  Such a variable is enough for the array prover's
      local admission; do not use it for CPC trust classification, where a
      higher-order equality constant can otherwise look Set-shaped. *)
-  fun has_set_variable t =
-    SmtResource.contains
-      (fn tm => Term.is_var tm andalso
-        pred_setSyntax.is_set_type (Term.type_of tm)) t
+  fun is_set_variable tm =
+    Term.is_var tm andalso pred_setSyntax.is_set_type (Term.type_of tm)
+
+  fun has_set_variable t = SmtResource.contains is_set_variable t
 
   (* A minimal, array-oriented simpset for the RW_TAC-based provers below.
      It deliberately avoids the general arithmetic decision procedures that
@@ -240,28 +234,38 @@ struct
   fun has_update_comb t =
     SmtResource.contains combinSyntax.is_update_comb t
 
-  (* Genuine array lemmas either contain an UPDATE (store) combinator, or are
-     extensionality equalities between function-typed terms.  Arithmetic goals
-     such as `... = 0` are equalities at a base type (:int/:real/:bool), for
-     which `Type.dom_rng (type_of lhs)` fails.  Gating on this predicate lets
-     array_prove fail fast on non-array goals, so its unbounded RW_TAC/METIS
-     tactics never run on arithmetic/word/boolean goals. *)
-  fun is_array_goal t =
-    has_update_comb t orelse
-    List.exists
-      (fn lit =>
-        case Lib.total boolSyntax.dest_eq lit of
-          SOME (l, _) => Lib.can Type.dom_rng (Term.type_of l)
-        | NONE => false)
-      (boolSyntax.strip_disj t)
+  (* Whether some disjunct of [t] is an equality between functions, as in an
+     extensionality lemma. *)
+  fun has_function_equality_disjunct t =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun visit tm =
+        case SmtPointerTable.probe seen tm of
+          SmtPointerTable.Bound () => false
+        | SmtPointerTable.Unbound place =>
+            let
+              val found =
+                case Lib.total boolSyntax.dest_disj tm of
+                  SOME (left, right) => visit left orelse visit right
+                | NONE =>
+                    case Lib.total boolSyntax.dest_eq tm of
+                      SOME (left, _) =>
+                        Lib.can Type.dom_rng (Term.type_of left)
+                    | NONE => false
+            in SmtPointerTable.settle seen place tm (); found end
+    in visit t end
 
   (* Z3's array-map captures beta-reduce to base-typed equalities, while
      retaining their non-Boolean array variables. *)
-  fun has_array_variable t = SmtResource.contains (fn tm =>
+  fun is_array_variable tm =
     Term.is_var tm andalso
     (case Lib.total Type.dom_rng (Term.type_of tm) of
        SOME (_, range) => Type.compare (range, Type.bool) <> EQUAL
-     | NONE => false)) t
+     | NONE => false)
+
+  fun is_array_family_node tm =
+    combinSyntax.is_update_comb tm orelse is_array_variable tm orelse
+    is_set_syntax tm orelse is_set_variable tm
 
   (* Reflexive Boolean or equality conclusions close by kernel truth or
      reflexivity before array-shape admission. *)
@@ -276,9 +280,11 @@ struct
     Tactical.TAC_PROOF (([], t),
       bossLib.SIMP_TAC boolSimps.bool_ss [])
 
+  (* Lets [array_prove] fail at once on other goals, so that its RW_TAC and
+     METIS never run on arithmetic, word or Boolean ones. *)
   fun has_array_family t =
-    is_array_goal t orelse has_array_variable t orelse has_set_term t orelse
-    has_set_variable t
+    has_function_equality_disjunct t orelse
+    SmtResource.contains is_array_family_node t
 
   fun admitted_array_prove t =
     if has_array_family t then

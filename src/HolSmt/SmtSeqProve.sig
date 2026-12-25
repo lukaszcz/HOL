@@ -9,6 +9,12 @@ sig
 
   val has_seq_type : Term.term -> bool
 
+  (* [has_seq_type t] means that [is_sequence_head] holds of some subterm
+     of [t], not counting the insides of string values, which are the terms
+     [is_smtstr_value] holds of. *)
+  val is_sequence_head : Term.term -> bool
+  val is_smtstr_value : Term.term -> bool
+
   (* Checked normalization of closed solver operations to literal values. *)
   val ground_regex_replace_conv : Conv.conv
   (* A theorem of the closed query [assumptions /\ ~goal]. *)

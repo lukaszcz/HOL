@@ -32,26 +32,24 @@ struct
      "smt_seq_to_re", "smt_seq_in_re", "smt_seq_replace_re",
      "smt_seq_replace_re_all", "smt_seq_z3_replace_all"]
 
-  fun has_seq_type t =
-    let
-      fun sequence_head tm =
-        Term.is_const tm andalso
-        let val {Thy, Name, ...} = Term.dest_thy_const tm in
-          (Thy = "list" andalso List.exists (Lib.equal Name)
-            ["APPEND", "LENGTH", "CONS", "NIL", "TAKE", "DROP", "EL",
-             "MAP", "FOLDL", "REVERSE", "isPREFIX", "LUPDATE"])
-          orelse (Thy = "rich_list" andalso
-            List.exists (Lib.equal Name) ["IS_SUBLIST", "IS_SUFFIX"])
-          orelse (Thy = "HolSmt" andalso
-            List.exists (Lib.equal Name)
-              (["smt_seq_nth", "smt_seq_extract", "smt_seq_at",
-               "smt_seq_indexof", "smt_seq_replace", "smt_seq_replace_all",
-               "smt_seq_update"] @
-               extension_heads))
-        end
-    in
-      SmtResource.contains_with_pruning is_smtstr_value sequence_head t
+  fun is_sequence_head tm =
+    Term.is_const tm andalso
+    let val {Thy, Name, ...} = Term.dest_thy_const tm in
+      (Thy = "list" andalso List.exists (Lib.equal Name)
+        ["APPEND", "LENGTH", "CONS", "NIL", "TAKE", "DROP", "EL",
+         "MAP", "FOLDL", "REVERSE", "isPREFIX", "LUPDATE"])
+      orelse (Thy = "rich_list" andalso
+        List.exists (Lib.equal Name) ["IS_SUBLIST", "IS_SUFFIX"])
+      orelse (Thy = "HolSmt" andalso
+        List.exists (Lib.equal Name)
+          (["smt_seq_nth", "smt_seq_extract", "smt_seq_at",
+            "smt_seq_indexof", "smt_seq_replace", "smt_seq_replace_all",
+            "smt_seq_update"] @
+           extension_heads))
     end
+
+  fun has_seq_type t =
+    SmtResource.contains_with_pruning is_smtstr_value is_sequence_head t
 
   val with_metis_limit = SmtResource.with_metis_limit
 

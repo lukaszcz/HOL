@@ -86,8 +86,10 @@ struct
        | _ => false)
     end) (fn () => false)
 
-  fun has_bag_encoding t =
-    mentions is_bag_constant t orelse mentions is_int_count_lambda t
+  fun is_bag_encoding_node tm =
+    is_bag_constant tm orelse is_int_count_lambda tm
+
+  fun has_bag_encoding t = mentions is_bag_encoding_node t
 
   fun has_native_bag_encoding t = mentions is_bag_constant t
 

@@ -2006,7 +2006,7 @@ struct
      atoms into a checked tautology proves the exact original clause.  This
      is incomplete by design; callers retain the full graph procedure. *)
   local
-  fun clause_frontier_prove_using_order keep_negated_disjunctions
+  fun truth_table_prove keep_negated_disjunctions
       make_order reuse_context limit target =
     let
       val term_order = make_order ()
@@ -2180,6 +2180,13 @@ struct
     in
       try empty_terms (fn () => try_candidates empty_terms candidates)
     end
+
+  fun clause_frontier_prove_using_order keep_negated_disjunctions
+      make_order reuse_context limit target =
+    case Library.excluded_middle_by_pointer target of
+      SOME theorem => exact_conclusion target theorem
+    | NONE => truth_table_prove keep_negated_disjunctions
+        make_order reuse_context limit target
 
   in
   val clause_frontier_prove_using =

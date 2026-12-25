@@ -710,21 +710,70 @@ struct
             check_subterm destfn s r
       end
 
-  (* |- ... \/ t \/ ... \/ ~t \/ ... *)
-  fun gen_excluded_middle disj =
-  let
-    val (pos, neg) = Lib.tryfind (fn neg =>
-      let
-        val pos = boolSyntax.dest_neg neg
-        val _ = check_subterm boolSyntax.dest_disj pos disj
-      in
-        (pos, neg)
-      end) (boolSyntax.strip_disj disj)
-    val th1 = disj_intro (Thm.ASSUME pos, disj)
-    val th2 = disj_intro (Thm.ASSUME neg, disj)
+  (* |- ... \/ t \/ ... \/ ~t \/ ...
+
+     One walk of the disjunction spine lists the disjuncts, the
+     disjunctions among them included, each with its path: the disjunctions
+     above it, innermost first.  [index] of that list finds the disjunct
+     that is the atom of a negated one.  NONE if it finds none. *)
+  local
+    datatype step = LeftOf of Term.term | RightOf of Term.term
+
+    fun weaken (LeftOf right, theorem) = Thm.DISJ1 theorem right
+      | weaken (RightOf left, theorem) = Thm.DISJ2 left theorem
+
+    fun branch literal path = List.foldl weaken (Thm.ASSUME literal) path
   in
-    Thm.DISJ_CASES (Thm.SPEC pos boolTheory.EXCLUDED_MIDDLE) th1 th2
+    fun excluded_middle_using index disj =
+      if not (boolSyntax.is_disj disj) then NONE else
+      let
+        fun walk [] disjuncts negations =
+              (List.rev disjuncts, List.rev negations)
+          | walk ((term, path) :: pending) disjuncts negations =
+              let val disjuncts = (term, path) :: disjuncts in
+                if boolSyntax.is_disj term then
+                  let val (left, right) = boolSyntax.dest_disj term
+                  in walk ((left, LeftOf right :: path) ::
+                           (right, RightOf left :: path) :: pending)
+                       disjuncts negations
+                  end
+                else walk pending disjuncts
+                  (if boolSyntax.is_neg term then (term, path) :: negations
+                   else negations)
+              end
+        val (disjuncts, negations) = walk [(disj, [])] [] []
+        val find = index disjuncts
+        fun first [] = NONE
+          | first ((negation, path) :: rest) =
+              let val atom = boolSyntax.dest_neg negation in
+                case find atom of
+                  NONE => first rest
+                | SOME (_, positive) => SOME
+                    (Thm.DISJ_CASES
+                      (Thm.SPEC atom boolTheory.EXCLUDED_MIDDLE)
+                      (branch atom positive) (branch negation path))
+              end
+      in
+        first negations
+      end
   end
+
+  (* Disjuncts are matched by pointer, so this reads the disjunction spine
+     and never an operand, however large. *)
+  val excluded_middle_by_pointer = excluded_middle_using (fn disjuncts =>
+    let
+      val table = SmtPointerTable.new
+        {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
+      val () = List.app (fn (term, path) =>
+        SmtPointerTable.insert table term (term, path)) disjuncts
+    in SmtPointerTable.lookup table end)
+
+  fun gen_excluded_middle disj =
+    case excluded_middle_using (fn disjuncts => fn atom =>
+           List.find (fn (term, _) => Term.aconv term atom) disjuncts) disj
+    of SOME theorem => theorem
+     | NONE => raise Feedback.mk_HOL_ERR "Library" "gen_excluded_middle"
+                 "no disjunct with its negation"
 
   (* A |- ... /\ t /\ ... /\ ~t /\ ...
      ---------------------------------
@@ -1884,6 +1933,37 @@ struct
       hash
     end
 
+  (* Instantiate `thm` (types and free variables) so its conclusion becomes
+     `t`.  Fails if no such instantiation exists. *)
+  fun exact_inst thm t =
+    Drule.INST_TY_TERM (Term.match_term (Thm.concl thm) t) thm
+
+  fun term_contains_measure pred tm =
+    let
+      val seen = ref Term.empty_tmset
+      val visited = ref 0
+      fun visit subterm =
+        if HOLset.member (!seen, subterm) then false
+        else
+          (visited := !visited + 1;
+           seen := HOLset.add (!seen, subterm);
+           pred subterm orelse
+           case Term.dest_term subterm of
+             Term.COMB (rator, rand) => visit rator orelse visit rand
+           | Term.LAMB (_, body) => visit body
+           | _ => false)
+      val found = visit tm
+    in
+      {found = found, visited = !visited}
+    end
+
+  fun term_contains_type_measure pred =
+    term_contains_measure
+      (fn subterm => type_contains pred (Term.type_of subterm))
+
+  fun term_contains_type pred tm =
+    #found (term_contains_type_measure pred tm)
+
   (* 'tm' is exactly the constant 'c' (same name and theory) *)
   fun same_const c tm = Term.is_const tm andalso Term.same_const tm c
 
@@ -2042,6 +2122,10 @@ struct
     exists_subterm_with_sharing true
       (fn term => boolSyntax.is_forall term orelse boolSyntax.is_exists term)
       (fn _ => false) (fn _ => false) tm
+
+  fun is_number_type ty =
+    ty = numSyntax.num orelse ty = intSyntax.int_ty orelse
+    ty = realSyntax.real_ty
 
   (* Inspect abstraction types without scanning their bodies. *)
   fun term_contains_real_ty tm =
