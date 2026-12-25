@@ -2749,11 +2749,13 @@ fun declare_context_reads (name, reads) =
   declared_reads := Binarymap.insert (!declared_reads, name, reads)
 
 (* The bottom-up layer's procedures read no context, and neither do the
-   read statements or patternMatchesLib's PMATCH simplification, whose
+   read statements, the bounded-membership reducer among the weak
+   congruences or patternMatchesLib's PMATCH simplification, whose
    context functions keep none: what they ask the simplifier is a
    recursion the derivation observes. *)
 val _ = declare_context_reads (bottom_up_fragment_name, K [])
 val _ = declare_context_reads (read_statements_name, K [])
+val _ = declare_context_reads ("CONGWEAK", K [])
 val _ = declare_context_reads ("patternMatchesSimp", K [])
 
 (* orderLib's ORDER_DP decides a literal of an order from the contexts
@@ -3514,6 +3516,12 @@ fun reordered_sources old_sources sources counterpart =
            sources)
   end
 
+(* What a compiled rewrite applies to: the instances of its left-hand
+   side, with the variables of its hypotheses fixed. *)
+fun rewrite_key theorem =
+  (free_varsl (hyp theorem),
+   boolSyntax.lhs (#2 (boolSyntax.strip_imp_only (concl theorem))))
+
 (* A table for [ss] that reuses [previous]'s entries for the sources whose
    footprint no changed rewrite key reaches: a key reaches a footprint
    term the simplifier's net would try it on.  A new source paired with
@@ -3524,13 +3532,6 @@ fun reordered_sources old_sources sources counterpart =
 fun update_lhs_view_table_with_positions previous base ss positions =
   let
     val sources = simpLib.rewrite_source_handles ss
-    fun key source =
-      let
-        val (_,theorem) = simpLib.source_rewrite source
-      in
-        (free_varsl (hyp theorem),
-         boolSyntax.lhs (#2 (boolSyntax.strip_imp_only (concl theorem))))
-      end
     fun retained index source =
       case Binarymap.peek (index,source) of
           NONE => NONE
@@ -3640,7 +3641,8 @@ fun update_lhs_view_table_with_positions previous base ss positions =
                   end
               val changed = added @ removed @ reordered
               val keys =
-                map key changed @ #keys context @
+                map (rewrite_key o #2 o simpLib.source_rewrite)
+                  changed @ #keys context @
                 (case #reads context of
                      NONE => []
                    | SOME reads =>
@@ -4189,13 +4191,10 @@ fun stated_by theorems =
   end
 
 (* [bundle] installs [pieces], the later ones in precedence; [rules] are
-   the rewrites they compiled, in the order the call gives them.
-   [states_fact] says that one of the call's rules states a fact, though
-   the binding may have been taken without it. *)
+   the rewrites they compiled, in the order the call gives them. *)
 datatype supplied_rule_binding = SuppliedRuleBinding of
   {bundle : simpLib.rewrite_bundle,pieces : simpLib.rewrite_bundle list,
    rules : (thm * simpLib.rewrite_source list) list,
-   states_fact : bool,
    controls : thm list,originals : thm list,
    positions : abstraction_position HOLset.set,
    witnessed : witnessed_rule list}
@@ -4225,8 +4224,7 @@ fun prepare_supplied_rules ss facts arguments =
       no_positions rules
   in SuppliedRuleBinding
        {bundle=simpLib.combine_rewrite_bundles pieces,pieces=pieces,
-        rules=rules,states_fact=List.exists #1 groups,
-        controls=controls,originals=originals,
+        rules=rules,controls=controls,originals=originals,
         positions=positions,witnessed=[]}
   end
 
@@ -4236,8 +4234,8 @@ fun supplied_rules_empty (SuppliedRuleBinding data) =
 (* The binding without the rules that state these facts.  Their
    abstraction positions stay. *)
 fun supplied_rules_without facts
-      (SuppliedRuleBinding {pieces,rules,states_fact,controls,originals,
-                            positions,witnessed,...}) =
+      (SuppliedRuleBinding {pieces,rules,controls,originals,positions,
+                            witnessed,...}) =
   let
     val left_out = stated_by facts
     val pieces = List.filter
@@ -4245,8 +4243,7 @@ fun supplied_rules_without facts
       pieces
   in SuppliedRuleBinding
        {bundle=simpLib.combine_rewrite_bundles pieces,pieces=pieces,
-        rules=List.filter (not o left_out o #1) rules,
-        states_fact=states_fact,controls=controls,
+        rules=List.filter (not o left_out o #1) rules,controls=controls,
         originals=List.filter (not o left_out) originals,
         positions=positions,witnessed=witnessed}
   end
@@ -4741,52 +4738,28 @@ datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
    written_out : (term -> bool) option,
-   without_facts : thm list -> bound_simplification,
-   without_ambient : thm list -> bound_simplification option}
+   without_facts : thm list -> bound_simplification}
 
 val bound_supplied_views = make_supplied_view_cache_after ()
 
 val same_theorems = Lib.list_eq (Lib.curry Portable.pointer_eq)
 
-fun is_among rewrites rewrite =
-  List.exists (Lib.curry Portable.pointer_eq rewrite) rewrites
-
-fun without_rewrites [] ss = ss
-  | without_rewrites rewrites ss =
-      simpLib.filter_rewrites_preserving_controls
-        (not o is_among rewrites o #2) ss
-
 fun simpset_rewrites ss =
   List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))
 
 (* [#without_facts state facts] is [state] prepared without the rewrites
-   of these facts of the call, and [#without_ambient state rewrites]
-   without these entries of its simpset, the policy as it was, or NONE
-   where filtering the finished simpset is no dearer: no reading without
-   the facts follows to share the work, or one of the entries is not the
-   ambient simpset's.
-   Taking rewrites out of a finished simpset replays the whole of its
-   history.  So the facts are left out by installing the other supplied
-   rules, and an invocation's states share the ambient simpsets that
-   lack the same rewrites.  The views of an invocation's facts and its
-   second reading ask for the same state, which is kept. *)
-fun bound_simplification_in ambient_without left_out provide_table early =
+   of these facts of the call, the policy as it was.  Taking them out of
+   the finished simpset would replay the whole of its history, so the
+   other supplied rules are installed again instead.  The views of an
+   invocation's facts and its second reading ask for the same state,
+   which is kept. *)
+fun bound_simplification_in prepared provide_table early =
   let
-    val prepared = ambient_without left_out
-    val supplied as SuppliedRuleBinding {rules,states_fact,...} =
+    val supplied as SuppliedRuleBinding {rules,...} =
       supplied_converse_rules early
     fun without_facts facts =
-      bound_simplification_in ambient_without left_out provide_table
+      bound_simplification_in prepared provide_table
         (supplied_converse_without facts early)
-    val entries = Susp.delay (fn () => simpset_rewrites prepared)
-    (* An entry can also be one of the call's own, so they are counted. *)
-    fun without_ambient rewrites =
-      if states_fact andalso
-         length (List.filter (is_among rewrites) (Susp.force entries)) =
-         length rewrites
-      then SOME (bound_simplification_in ambient_without
-                   (rewrites @ left_out) provide_table early)
-      else NONE
     val initial = if supplied_rules_empty supplied then prepared
       else install_supplied_rules supplied prepared
     fun viewed () =
@@ -4811,19 +4784,12 @@ fun bound_simplification_in ambient_without left_out provide_table early =
        {rules=supplied,policy=supplied_converse_policy early,initial=initial,
         viewed=Susp.delay viewed,
         written_out=supplied_written_out prepared supplied,
-        without_facts=memoUtil.keyed_memo same_theorems without_facts,
-        without_ambient=without_ambient}
+        without_facts=memoUtil.keyed_memo same_theorems without_facts}
   end
 
 fun make_bound_simplification prepare_runtime provide_table early =
-  let
-    val prepared = prepare_runtime (supplied_converse_working early)
-    fun ambient_without rewrites = without_rewrites rewrites prepared
-  in
-    bound_simplification_in
-      (memoUtil.bounded_memo 4 same_theorems ambient_without) []
-      provide_table early
-  end
+  bound_simplification_in (prepare_runtime (supplied_converse_working early))
+    provide_table early
 
 fun bound_simplification_simpset viewed (BoundSimplification data) =
   if viewed then Susp.force (#viewed data) else #initial data
@@ -5513,7 +5479,7 @@ fun prepare_invocation_rules ss facts arguments =
       prepare_supplied_rules ambient facts originals
     val rules = SuppliedRuleBinding
       {bundle= #bundle data,pieces= #pieces data,rules= #rules data,
-       states_fact= #states_fact data,controls=controls @ #controls data,
+       controls=controls @ #controls data,
        originals= #originals data,positions= #positions data,
        witnessed= List.concat (map #2 served)}
   in (ambient,rules) end
@@ -7393,15 +7359,147 @@ fun finish_rule_normal_form (policy : Traverse.child_first_policy) curry
        (#charge policy ();
         Conv.QCONV curry term))
 
-fun bound_rule_normal_form policy ss =
-  #normalize (simpLib.prepare_child_first policy ss) []
-
 fun transport_name cs from =
   clasetLib.fresh_rule_name_indexed
     {prefix = "__clasimp_transport_", from = from} cs
 
 fun support_preserved original derived =
   HOLset.isSubset (Thm.hypset derived, Thm.hypset original)
+
+(* The rewrites of the first list, a simpset's as [simpLib.rewrite_sources]
+   gives them, that the second, the list of the simpset without some of
+   them, lacks.  Rebuilding a simpset keeps the order of its rewrites. *)
+fun missing_rewrites (rewrite :: rewrites) (kept as rewrite' :: rest) =
+      let
+        fun same ((name : simpLib.thname option, theorem),
+                  (name', theorem')) =
+          Portable.pointer_eq (theorem, theorem') orelse
+          name = name' andalso aconv (concl theorem) (concl theorem')
+      in
+        if same (rewrite, rewrite') then missing_rewrites rewrites rest
+        else rewrite :: missing_rewrites rewrites kept
+      end
+  | missing_rewrites rewrites _ = rewrites
+
+(* The entries of a simpset's fragments, newest first, each with the
+   fragments whose procedures see it as context: those older than its
+   own. *)
+fun simpset_rewrite_readers ss =
+  let
+    fun add (fragment, (readers, entries)) =
+      let
+        val {rewrs, dprocs, relsimps, ...} = simpLib.dest_ssfrag fragment
+      in
+        (if null dprocs andalso null relsimps then readers
+         else fragment :: readers,
+         map (fn (name, theorem) => (name, theorem, readers)) rewrs @ entries)
+      end
+  in #2 (List.foldr add ([], []) (simpLib.ssfrags_of ss)) end
+
+(* The name of the entry a compiled rewrite of this name comes from. *)
+fun rewrite_entry_name {Thy, Name} =
+  let val base = Substring.dropr (fn c => c <> #".") (Substring.full Name)
+  in {Thy = Thy, Name = Substring.string (Substring.trimr 1 base)} end
+
+(* The positions whose pattern, one of [keys] with its fixed variables,
+   the term given is an instance of. *)
+fun positions_applying keys =
+  let
+    fun enter (((fixed, pattern), position), net) =
+      Ho_Net.enter (fixed, pattern,
+        (HOLset.addList (empty_tmset, fixed), pattern, position)) net
+    val net = List.foldl enter Ho_Net.empty keys
+    fun applies term (fixed, pattern, _) =
+      Lib.can (ho_match_term [] fixed pattern) term
+  in
+    fn term =>
+      map #3 (List.filter (applies term) (Ho_Net.lookup term net))
+  end
+
+(* The entries of [left_out] whose rewrites, as their names tell, apply
+   to a subterm of the term as it is stated. *)
+fun stated_effects ss left_out =
+  let
+    val names =
+      List.foldl
+        (fn ((position, (SOME {Thy, Name}, _, _)), names) =>
+              Symtab.cons_list (Thy ^ "$" ^ Name, position) names
+          | (_, names) => names)
+        Symtab.empty left_out
+    fun keys (SOME name, theorem) =
+          let val {Thy, Name} = rewrite_entry_name name
+          in
+            map (fn position => (rewrite_key theorem, position))
+              (Symtab.lookup_list names (Thy ^ "$" ^ Name))
+          end
+      | keys (NONE, _) = []
+    val applying =
+      positions_applying
+        (List.concat (map keys (#1 (simpLib.rewrite_sources ss []))))
+    fun collect (term, found) =
+      let val found = HOLset.addList (found, applying term)
+      in
+        if is_comb term then
+          collect (rand term, collect (rator term, found))
+        else if is_abs term then collect (body term, found)
+        else found
+      end
+  in
+    fn term => collect (term, HOLset.empty Int.compare)
+  end
+
+(* [rewrite_effects ss least left_out] is a function giving the entries,
+   among [left_out], that may change what [ss] does with a term it is
+   offered: those a compiled rewrite of which, an alias included, or a
+   procedure that reads them, applies to the term.  An entry is a
+   position in [simpset_rewrite_readers ss]; [least] is [ss] without
+   the entries [left_out].  A rewrite is traced to its entry by its name
+   and, among entries of one name, by its statement; one that neither
+   tells counts for all it may come from. *)
+fun rewrite_effects ss least left_out =
+  let
+    fun compiled simpset = #1 (simpLib.rewrite_sources simpset [])
+    fun statements theorem =
+      map (concl o #2 o simpLib.source_rewrite)
+        (List.concat (map #2
+          (simpLib.rewrite_bundle_rules
+             (simpLib.prepare_rewrite_bundle ss [theorem]))))
+    val named =
+      map (fn (position, (name, theorem, _)) =>
+             (position, name, Susp.delay (fn () => statements theorem)))
+        left_out
+    fun origins (name, theorem) =
+      let
+        val name = Option.map rewrite_entry_name name
+        fun states (_, _, statements) =
+          List.exists (aconv (concl theorem)) (Susp.force statements)
+        val candidates =
+          case List.filter (fn (_, name', _) => name = name') named of
+              [] => named
+            | [only] => [only]
+            | several =>
+                (case List.filter states several of
+                     [] => several
+                   | stated => stated)
+      in map #1 candidates end
+    fun reads (position, (_, theorem, readers)) =
+      List.concat (map (fn fragment =>
+        map (fn key => (key, position))
+          (case fragment_reads fragment of
+               SOME reads => reads theorem
+             | NONE => [([], mk_var ("x", alpha))])) readers)
+    fun rewrites (rewrite as (_, theorem)) =
+      map (fn position => (rewrite_key theorem, position)) (origins rewrite)
+  in
+    positions_applying
+      (List.concat
+         (map reads left_out @
+          map rewrites (missing_rewrites (compiled ss) (compiled least))))
+  end
+
+type transported_rule =
+  {index : int, source : clasetLib.transport_rule, theorem : thm,
+   excluded : int HOLset.set, needed : int HOLset.set}
 
 (* A simpset without some of its rewrites is built by replaying its
    history, which takes some four inferences for each rewrite.  Each
@@ -7413,26 +7511,32 @@ val rebuild_steps_per_rewrite = 4
 val rebuild_allowance_steps = 50000
 
 (* Keep the original declaration and add a certified view for the
-   simpset's representation. Exclude a rule's own rewrite statement or
-   an equivalence of which the rule is one direction.  The rules an [iff]
-   declaration contributes all exclude its rewrites, so the simpset
-   without them is built once for the rewrites it leaves out, not once
-   per rule: the rules are converted group by group and admitted in
-   their order.  A rule whose conversion spends its view allowance keeps
-   no view.
+   simpset's representation.  Exclude a rule's own rewrite statement or
+   an equivalence of which the rule is one direction.  A rule whose
+   conversion spends its view allowance keeps no view.
 
-   The rules that leave nothing out need no simpset of their own and come
-   first.  In a call that allocates its budget ([own_budget]) the others
-   may only spend what the search with the converted rules can spare: half
-   of what the call has left is kept for it, but they may spend the
-   allowance of one source in any case.  Their simpsets are counted apart,
-   up to as much again or [rebuild_allowance_steps], and are not charged
-   to the call.  A rule for which either is too little keeps no view.
+   Rebuilding the simpset without some rewrites is far dearer than
+   converting a rule, and the rules leave out different ones.  So the
+   rules that leave any out are converted together, without all the
+   rewrites any of them leaves out.  A rule's conversion there is the one
+   it has in its own simpset unless a rewrite left out only for the others
+   applies to a term the conversion was offered ([rewrite_effects]): the
+   rule is then converted again, with rules that leave none of these out.
+   Those that apply to the rule as it is stated are not left out for it in
+   the first place ([stated_effects]).
+
+   The rules that leave nothing out need no other simpset and come first.
+   In a call that allocates its budget ([own_budget]) the others may only
+   spend what the search with the converted rules can spare: half of what
+   the call has left is kept for it, but they may spend the allowance of
+   one source in any case.  Their simpsets are counted apart, up to as
+   much again or [rebuild_allowance_steps], and are not charged to the
+   call.  A rule for which either is too little keeps no view.
      A caller's budget bounds all the work and is charged for the
    simpsets too.  Nothing is kept from it, as a call that left out views
    for want of units would fail where it has to raise LimitReached. *)
-fun transport_claset_rules own_budget budget viewed
-      (state as BoundSimplification {without_ambient,...}) rules cs =
+fun transport_claset_rules _ _ _ _ [] _ = NONE
+  | transport_claset_rules own_budget budget viewed state rules cs =
   let
     val invocation_policy = bound_simplification_policy state
     val ss = bound_simplification_simpset viewed state
@@ -7459,119 +7563,166 @@ fun transport_claset_rules own_budget budget viewed
                (fn _ => Int.max (kept_for_search, rebuild_allowance_steps))
                (left ())}
       else budget
-    val rewrites = Susp.delay (fn () => simpset_rewrites ss)
+    val no_entries = HOLset.empty Int.compare
+    fun disjoint (left, right) =
+      HOLset.isEmpty (HOLset.intersection (left, right))
     fun rule_body theorem =
       boolSyntax.strip_imp_only (concl (Drule.SPEC_ALL theorem))
     fun equation theorem = boolSyntax.dest_eq (#2 (rule_body theorem))
     (* The same raw fragment entries the history filter reads, indexed
        once for all the rules by statement and by the two directions of
-       their equations, each with its position in the fragments. *)
-    val index = Susp.delay (fn () =>
+       their equations, each by its position in the fragments. *)
+    val entries = Vector.fromList (simpset_rewrite_readers ss)
+    val (statements, directions) =
       let
         fun cons key entry table =
           Redblackmap.insert
             (table, key,
              entry :: Option.getOpt (Redblackmap.peek (table, key), []))
-        fun add ((position, rewrite), (statements, directions)) =
-          let
-            val entry = (position, rewrite)
-            val directions =
-              case Lib.total equation rewrite of
-                  SOME (left, right) =>
-                    cons (left, right) entry
-                      (cons (right, left) entry directions)
-                | NONE => directions
-          in
-            (cons (concl rewrite) entry statements, directions)
-          end
+        fun add (position, (_, rewrite, _), (statements, directions)) =
+          (cons (concl rewrite) position statements,
+           case Lib.total equation rewrite of
+               SOME (left, right) =>
+                 cons (left, right) position
+                   (cons (right, left) position directions)
+             | NONE => directions)
       in
-        List.foldl add
+        Vector.foldli add
           (Redblackmap.mkDict Term.compare,
            Redblackmap.mkDict (Lib.pair_compare (Term.compare, Term.compare)))
-          (Lib.enumerate 0 (Susp.force rewrites))
-      end)
-    val ambient = Susp.delay (fn () => bound_rule_normal_form policy ss)
+          entries
+      end
     (* The rewrites a rule leaves out of the simpset it is transported
-       in, in their order in the fragments: its own statement, and an
-       equation of which the rule is one direction; none for the
-       ambient simpset. *)
+       in: its own statement, and an equation of which the rule is one
+       direction. *)
     fun excluded_by theorem =
       let
-        val (statements, directions) = Susp.force index
         val (premises, result) = rule_body theorem
-        fun entries table key =
+        fun found table key =
           Option.getOpt (Redblackmap.peek (table, key), [])
-        val found =
-          entries statements (concl theorem) @
-          List.concat
-            (map (fn premise => entries directions (result, premise))
-               premises)
-        fun position_order ((i, _), (j, _)) = Int.compare (i, j)
-        fun distinct ((i, rewrite) :: (rest as (j, _) :: _)) =
-              if i = j then distinct rest else rewrite :: distinct rest
-          | distinct [(_, rewrite)] = [rewrite]
-          | distinct [] = []
       in
-        distinct (Listsort.sort position_order found)
+        List.foldl (fn (premise, excluded) =>
+            HOLset.addList (excluded, found directions (result, premise)))
+          (HOLset.addList (no_entries, found statements (concl theorem)))
+          premises
       end
     fun affords_rebuild () =
       Option.getOpt (Option.map (fn units => units > 0) (spare ()), true)
       andalso
       ((searchBudget.charge_many rebuilds searchBudget.Normalization
-          (rebuild_steps_per_rewrite * length (Susp.force rewrites));
+          (rebuild_steps_per_rewrite * Vector.length entries);
         true)
        handle searchBudget.LimitReached _ => false)
-    fun conversion [] = SOME (Susp.force ambient)
-      | conversion excluded =
-          if affords_rebuild () then
-            SOME
-              (bound_rule_normal_form policy
-                 (case without_ambient excluded of
-                      SOME state => bound_simplification_simpset viewed state
-                    | NONE => without_rewrites excluded ss))
-          else NONE
     fun renew_allowance excluded =
-      case if null excluded then NONE else spare () of
+      case if HOLset.isEmpty excluded then NONE else spare () of
           NONE => #renew allowance ()
         | SOME units => #renew_up_to allowance units
+    val reduced = memoUtil.keyed_memo (Lib.curry HOLset.equal) (fn excluded =>
+      let
+        val rewrites =
+          map (fn position => #2 (Vector.sub (entries, position)))
+            (HOLset.listItems excluded)
+        fun keep (_, rewrite) =
+          not (List.exists (Lib.curry Portable.pointer_eq rewrite) rewrites)
+      in simpLib.filter_rewrites_preserving_controls keep ss end)
+    fun without excluded =
+      if HOLset.isEmpty excluded then ss else reduced excluded
     fun candidate (index, source) =
       (searchBudget.charge budget searchBudget.Candidate;
        let val theorem = clasetLib.transport_rule_theorem source
-       in SOME (index, (source, theorem, excluded_by theorem)) end
+       in
+         SOME {index = index, source = source, theorem = theorem,
+               excluded = excluded_by theorem, needed = no_entries}
+       end
        handle HOL_ERR _ => NONE)
-    fun same_exclusion (_, (_, _, excluded)) (_, (_, _, excluded')) =
-      Lib.list_eq (Lib.curry Portable.pointer_eq) excluded excluded'
-    (* Each group of rules that leave out the same rewrites is converted
-       in one simpset. *)
-    fun derive [] derived = derived
-      | derive (first :: rest) derived =
+    val candidates : transported_rule list =
+      List.mapPartial candidate
+        (ListPair.zip (List.tabulate (length rules, fn i => i), rules))
+    val (ordinary, others) =
+      List.partition (fn {excluded, ...} => HOLset.isEmpty excluded)
+        candidates
+    val left_out =
+      List.foldl (fn ({excluded, ...} : transported_rule, all) =>
+          HOLset.union (all, excluded)) no_entries others
+    fun entries_at positions =
+      map (fn position => (position, Vector.sub (entries, position)))
+        (HOLset.listItems positions)
+    fun stated_needs effects ({index, source, theorem, excluded, ...}
+                                : transported_rule) =
+      {index = index, source = source, theorem = theorem,
+       excluded = excluded,
+       needed = HOLset.difference (effects (concl theorem), excluded)}
+    (* Rules that all leave out the same need no other's rewrites. *)
+    val others =
+      if List.all (fn ({excluded, ...} : transported_rule) =>
+             HOLset.equal (excluded, left_out)) others
+      then others
+      else map (stated_needs (stated_effects ss (entries_at left_out))) others
+    (* The first rule always joins, so a round settles one at least. *)
+    fun join (rule as {excluded, needed, ...} : transported_rule,
+              (joined, out, kept, others)) =
+      if disjoint (needed, out) andalso disjoint (excluded, kept) then
+        (rule :: joined, HOLset.union (out, excluded),
+         HOLset.union (kept, needed), others)
+      else (joined, out, kept, rule :: others)
+    fun rounds [] views = views
+      | rounds rules views =
           let
-            val (group, others) = List.partition (same_exclusion first) rest
-            fun convert conv (index, (source, theorem, excluded)) =
+            val (joined, out, _, others) =
+              List.foldl join ([], no_entries, no_entries, []) rules
+            val effects = Susp.delay (fn () =>
+              rewrite_effects ss (without out) (entries_at out))
+            val reached = ref no_entries
+            fun observe term =
+              reached := HOLset.addList (!reached, Susp.force effects term)
+            fun normalizer prepare =
+              Susp.delay (fn () =>
+                #normalize (prepare policy (without out)) [])
+            val exact = normalizer simpLib.prepare_child_first
+            val observed =
+              normalizer (simpLib.prepare_child_first_observed observe)
+            fun convert ({index, source, theorem, excluded, needed}
+                           : transported_rule, (views, others)) =
               let
+                val take_back = searchBudget.checkpoint budget
+                val _ = reached := no_entries
+                val _ = renew_allowance excluded
+                fun all_needed () =
+                  HOLset.union
+                    (needed, HOLset.difference (!reached, excluded))
+                fun settled () = disjoint (all_needed (), out)
+                val normalize =
+                  Susp.force
+                    (if HOLset.isSubset (out, excluded) then exact
+                     else observed)
                 val curry =
                   curry_premises_except
                     (clasetLib.transport_rule_exemption source)
-              in
-                renew_allowance excluded;
-                (index,
-                 (source, theorem,
+                val view =
                   SOME
                     (Conv.CONV_RULE
-                       (finish_rule_normal_form policy curry conv) theorem)
+                       (finish_rule_normal_form policy curry normalize)
+                       theorem)
                   handle HOL_ERR _ => NONE
                        | Conv.UNCHANGED => NONE
+                       | e as searchBudget.LimitReached _ =>
+                           if settled () then raise e else NONE
                        | e =>
-                           if #exhausted allowance e then NONE
-                           else raise e))
+                           if #exhausted allowance e then NONE else raise e
+              in
+                if settled () then
+                  ((index, (source, theorem, view)) :: views, others)
+                else
+                  (take_back ();
+                   (views,
+                    {index = index, source = source, theorem = theorem,
+                     excluded = excluded, needed = all_needed ()} :: others))
               end
-            val converted =
-              case conversion (#3 (#2 first)) of
-                  SOME conv => map (convert conv) (first :: group)
-                | NONE => []
-          in
-            derive others (converted @ derived)
-          end
+            val (views, others) =
+              if HOLset.isEmpty out orelse affords_rebuild () then
+                List.foldl convert (views, others) joined
+              else (views, others)
+          in rounds others views end
     fun add ((_, (_, _, NONE)), state) = state
       | add ((_, (source, theorem, SOME derived)), state as (added, from)) =
           (if aconv (concl derived) (concl theorem) orelse
@@ -7591,14 +7742,9 @@ fun transport_claset_rules own_budget budget viewed
                        (SOME (admit name current), index)
                      end)
           handle HOL_ERR _ => state
-    val candidates =
-      List.mapPartial candidate
-        (ListPair.zip (List.tabulate (length rules, fn i => i), rules))
-    val (ordinary, others) =
-      List.partition (fn (_, (_, _, excluded)) => null excluded) candidates
     val derived =
       Listsort.sort (fn ((i, _), (j, _)) => Int.compare (i, j))
-        (derive (ordinary @ others) [])
+        (rounds others (rounds ordinary []))
   in
     #1 (List.foldl add (NONE, 0) derived)
   end
@@ -7853,10 +7999,7 @@ fun add_bound_fact_aliases [] state = state
             viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
             written_out= #written_out data,
             without_facts=
-              add_bound_fact_aliases aliases o #without_facts data,
-            without_ambient=
-              Option.map (add_bound_fact_aliases aliases) o
-              #without_ambient data}
+              add_bound_fact_aliases aliases o #without_facts data}
       end
 
 (* The supplied rules these views state, with the rewrite sources
@@ -8546,7 +8689,6 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
              [#bundle additional,#bundle supplied],
            pieces= #pieces additional @ #pieces supplied,
            rules= #rules additional @ #rules supplied,
-           states_fact= #states_fact additional orelse #states_fact supplied,
            controls= #controls additional @ #controls supplied,
            originals= #originals additional @ #originals supplied,
            positions=HOLset.union

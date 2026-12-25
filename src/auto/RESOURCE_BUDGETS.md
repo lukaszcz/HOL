@@ -279,8 +279,11 @@ the total, so the second can overdraw it.
   view spends is still charged, so about fifty rules whose transport
   loops spend AUTO's 1000000 and fail the call.
   A rule that is itself a rewrite, or one direction of one, is
-  transported in a simpset without it.  Such rules are transported last
-  and leave the search half of the normalizations the call had when it
+  transported in a simpset without it.  Such rules are transported last,
+  as many as possible together in a simpset without the rewrites any of
+  them leaves out.  One that is converted again, because a rewrite left
+  out for another applied, is charged for its last conversion only.
+  They leave the search half of the normalizations the call had when it
   began to transport its rules, though they may spend one source's
   allowance in any case.  Building their simpsets has an account of its
   own, of the same size but at least 50000: each costs 4 normalizations

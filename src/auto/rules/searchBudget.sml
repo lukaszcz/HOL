@@ -244,6 +244,27 @@ fun with_at_most (budget as Budget {limits, ...}) kind units f x =
 fun raise_after charge error =
   (charge () handle LimitReached _ => (); raise error)
 
+fun checkpoint budget =
+  let
+    val earlier = usage budget
+    fun refusals (Budget {refused, parent, ...}) =
+      (refused, !refused) ::
+      (case parent of NONE => [] | SOME ancestor => refusals ancestor)
+    val refused = refusals budget
+  in
+    fn () =>
+      let
+        val now = usage budget
+        fun back kind (units : usage -> int) =
+          refund_many budget kind (units now - units earlier)
+      in
+        back Candidate #candidates;
+        back Application #applications;
+        back Normalization #normalization;
+        List.app (op :=) refused
+      end
+  end
+
 type charger =
   {candidate : unit -> unit,
    application : unit -> unit,

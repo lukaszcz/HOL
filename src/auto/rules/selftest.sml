@@ -5175,6 +5175,31 @@ val _ =
 
 val _ =
   test
+    ("a checkpoint takes back charges and refusals on the whole chain",
+     fn () =>
+       let
+         fun limits n =
+           {candidates = SOME n, applications = NONE, normalization = NONE}
+         val root = searchBudget.create (limits 3)
+         val leaf = searchBudget.child root (limits 2)
+         fun charge budget = searchBudget.charge budget searchBudget.Candidate
+         fun counts () = map (#candidates o searchBudget.usage) [root, leaf]
+         val refused = searchBudget.refused_since leaf
+         val _ = charge root
+         val _ = charge leaf
+         val take_back = searchBudget.checkpoint leaf
+         val _ = charge leaf
+         val rejected =
+           (charge leaf; false) handle searchBudget.LimitReached _ => true
+         val before_undo = counts () = [3, 2] andalso isSome (refused ())
+         val _ = take_back ()
+       in
+         rejected andalso before_undo andalso counts () = [2, 1] andalso
+         not (isSome (refused ())) andalso (charge leaf; true)
+       end)
+
+val _ =
+  test
     ("bulk charges preserve nested exhaustion and prior usage",
      fn () =>
        let

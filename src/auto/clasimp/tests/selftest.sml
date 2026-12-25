@@ -5310,6 +5310,31 @@ val _ =
          tactic_fails (auto base) goal andalso valid_closes (auto ss) goal
        end)
 
+(* The inferences of a repeated failing CS_AUTO_TAC with these rules. *)
+fun transport_cost ss goal (sintros, sdests) =
+  let
+    val cs = add_sdests sdests (add_sintros sintros clasetLib.empty_cs)
+    val tactic = clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss
+    fun run () =
+      ignore (test_valid tactic goal) handle Feedback.HOL_ERR _ => ()
+    val _ = run ()
+    val meter = Count.mk_meter ()
+    val _ = run () handle e => (Count.counting_thms false; raise e)
+    val {prims, ...} = Count.read meter
+    val _ = Count.counting_thms false
+  in
+    prims
+  end
+
+val transport_intro =
+  Tactical.prove
+    (``!n. transport_q n ==> transport_p n``,
+     Rewrite.REWRITE_TAC [transport_p_def, transport_q_def])
+val transport_dest =
+  Tactical.prove
+    (``!n. transport_p n ==> transport_q n``,
+     Rewrite.REWRITE_TAC [transport_p_def, transport_q_def])
+
 (* Both directions of an equivalence leave out the same rewrite, so they
    are transported in one simpset without it. *)
 val _ =
@@ -5317,75 +5342,199 @@ val _ =
     ("the two directions of an equivalence share one transport simpset",
      fn () =>
        let
-         val intro =
-           Tactical.prove
-             (``!n. transport_q n ==> transport_p n``,
-              Rewrite.REWRITE_TAC [transport_p_def, transport_q_def])
-         val dest =
-           Tactical.prove
-             (``!n. transport_p n ==> transport_q n``,
-              Rewrite.REWRITE_TAC [transport_p_def, transport_q_def])
          val ss =
            simpLib.++
              (clasimpLib.clasimp_ss (), simpLib.rewrites [transport_bridge])
          val goal =
            ([``transport_r (n:num)``],
             ``transport_p (n:num) \/ transport_r (SUC n)``)
-         fun cost cs =
-           let
-             val tactic = clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss
-             fun run () =
-               ignore (test_valid tactic goal)
-               handle Feedback.HOL_ERR _ => ()
-             val _ = run ()
-             val meter = Count.mk_meter ()
-             val _ = run () handle e => (Count.counting_thms false; raise e)
-             val {prims, ...} = Count.read meter
-             val _ = Count.counting_thms false
-           in
-             prims
-           end
-         val none = cost clasetLib.empty_cs
-         val one = cost (add_sintros [("intro", intro)] clasetLib.empty_cs)
-         val other = cost (add_sdests [("dest", dest)] clasetLib.empty_cs)
+         val cost = transport_cost ss goal
+         val none = cost ([], [])
+         val one = cost ([("intro", transport_intro)], [])
+         val other = cost ([], [("dest", transport_dest)])
          val both =
-           cost (add_sdests [("dest", dest)]
-                   (add_sintros [("intro", intro)] clasetLib.empty_cs))
+           cost ([("intro", transport_intro)], [("dest", transport_dest)])
        in
          both - none < (one - none) + (other - none)
        end)
 
-(* Each of these rules leaves out a rewrite of its own, so each needs a
-   simpset of its own. *)
+(* Each of these rules leaves out a rewrite of its own.  Those of the first
+   kind can share a simpset; one of the second is rewritten with all that
+   the later ones leave out, so each needs a simpset of its own. *)
+val _ =
+  let
+    val count = 80
+    fun instance i = Thm.SPEC (numSyntax.term_of_int i) transport_bridge
+    fun link i =
+      let
+        val definition =
+          boolLib.new_definition
+            ("transport_link_" ^ Int.toString i ^ "_def",
+             ``^(mk_var ("transport_link_" ^ Int.toString i, ``:num -> bool``))
+                 n <=> (n = n)``)
+      in (#1 (boolSyntax.strip_comb (boolSyntax.lhs
+                (#2 (boolSyntax.strip_forall (concl definition))))),
+          definition)
+      end
+    val links = List.tabulate (count + 1, link)
+    fun next i =
+      let
+        val (this, this_def) = List.nth (links, i)
+        val (that, that_def) = List.nth (links, i + 1)
+      in
+        Tactical.prove
+          (``!n. ^this n <=> ^that n``,
+           Rewrite.REWRITE_TAC [this_def, that_def])
+      end
+    fun bounded (kind, rewrites) =
+      check
+        ("FORCE builds no more transport simpsets than its budget pays for: "
+         ^ kind,
+         fn () =>
+           let
+             fun intro (i, rewrite) =
+               ("own_simpset_" ^ Int.toString i,
+                Drule.GEN_ALL
+                  (#2 (Thm.EQ_IMP_RULE (Drule.SPEC_ALL rewrite))))
+             val cs =
+               add_sdests [("needed", transport_fact)]
+                 (add_sintros (Lib.enumerate 0 rewrites |> map intro)
+                    clasetLib.empty_cs)
+             val ss =
+               simpLib.++
+                 (clasimpLib.clasimp_ss (),
+                  simpLib.rewrites (transport_bridge :: rewrites))
+             val tactic = clasimpLib.CS_FORCE_TAC cs ss
+             val meter = Count.mk_meter ()
+             val failed =
+               tactic_fails tactic
+                 ([``transport_r (n:num)``], ``transport_q (SUC n)``)
+               handle e => (Count.counting_thms false; raise e)
+             val {prims, ...} = Count.read meter
+             val _ = Count.counting_thms false
+           in
+             failed andalso prims < 250000 andalso
+             valid_closes tactic
+               ([``transport_q (n:num)``], ``transport_r n``)
+           end)
+  in
+    List.app bounded
+      [("rules apart", List.tabulate (count, instance)),
+       ("rules in a chain", List.tabulate (count, next))]
+  end
+
+(* Each of these rules leaves out a rewrite of its own, which applies to
+   no term of the others. *)
 val _ =
   check
-    ("FORCE builds no more transport simpsets than its budget pays for",
+    ("rules that leave out different rewrites share one transport simpset",
      fn () =>
        let
-         val bridges =
-           List.tabulate
-             (80, fn i => Thm.SPEC (numSyntax.term_of_int i) transport_bridge)
-         fun intro (i, bridge) =
-           ("own_simpset_" ^ Int.toString i, #2 (Thm.EQ_IMP_RULE bridge))
-         val cs =
-           add_sdests [("needed", transport_fact)]
-             (add_sintros (Lib.enumerate 0 bridges |> map intro)
-                clasetLib.empty_cs)
+         val define = boolLib.new_definition
+         val predicates =
+           List.tabulate (8, fn i =>
+             let
+               val name = "transport_own_" ^ Int.toString i
+               val predicate = mk_var (name, ``:num -> bool``)
+               val number = numSyntax.term_of_int i
+             in
+               define (name ^ "_def",
+                 ``^predicate n <=> transport_p (n + ^number)``)
+             end)
          val ss =
-           simpLib.++
-             (clasimpLib.clasimp_ss (),
-              simpLib.rewrites (transport_bridge :: bridges))
-         val tactic = clasimpLib.CS_FORCE_TAC cs ss
-         val meter = Count.mk_meter ()
-         val failed =
-           tactic_fails tactic
-             ([``transport_r (n:num)``], ``transport_q (SUC n)``)
-           handle e => (Count.counting_thms false; raise e)
-         val {prims, ...} = Count.read meter
-         val _ = Count.counting_thms false
+           simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites predicates)
+         fun intro definition =
+           Drule.GEN_ALL
+             (#2 (Thm.EQ_IMP_RULE (Drule.SPEC_ALL definition)))
+         val rules =
+           Lib.mapi (fn i => fn definition =>
+             ("own_" ^ Int.toString i, intro definition)) predicates
+         val goal = ([``transport_r (n:num)``], ``transport_p (n:num)``)
+         val cost = transport_cost ss goal
+         val none = cost ([], [])
+         val one = cost ([hd rules], []) - none
+         val all = cost (rules, []) - none
        in
-         failed andalso prims < 250000 andalso
-         valid_closes tactic ([``transport_q (n:num)``], ``transport_r n``)
+         all < 3 * one
+       end)
+
+(* A rewrite that one rule leaves out still rewrites the others, also
+   where it applies only to a term another rewrite makes or to a side
+   condition. *)
+val _ =
+  let
+    val q_s =
+      Tactical.prove
+        (``!n. transport_q n <=> transport_s n``,
+         Rewrite.REWRITE_TAC [transport_q_def, transport_s_def])
+    val s_q =
+      Tactical.prove
+        (``!n. transport_s n ==> transport_q n``,
+         Rewrite.REWRITE_TAC [transport_q_def, transport_s_def])
+    val always_def =
+      boolLib.new_definition
+        ("transport_always_def", ``transport_always (n:num) <=> n = n``)
+    val condition =
+      Tactical.prove
+        (``!n. transport_always n``, Rewrite.REWRITE_TAC [always_def])
+    val conditional =
+      Tactical.prove
+        (``!n. transport_always n ==> (transport_p n <=> transport_s n)``,
+         Rewrite.REWRITE_TAC [transport_p_def, transport_s_def])
+    fun agree (name, rewrites, rule, goal) =
+      check
+        ("a rule another leaves its rewrite out for keeps its view: " ^ name,
+         fn () =>
+           let
+             val ss =
+               simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites rewrites)
+             fun closes sintros =
+               valid_closes
+                 (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}
+                    (add_sdests [("fact", transport_fact)]
+                       (add_sintros sintros clasetLib.empty_cs)) ss) goal
+           in
+             closes [] andalso closes [("other", rule)]
+           end)
+    val goal = ([``transport_s (n:num)``], ``transport_r (n:num)``)
+  in
+    List.app agree
+      [("a term that arises", [transport_bridge, q_s], s_q, goal),
+       ("a side condition", [conditional, condition], condition, goal),
+       ("used once", map BoundedRewrites.Once [transport_bridge, q_s], s_q,
+        goal)]
+  end
+
+(* The second rule leaves out a rewrite that applies to the first once
+   the bridge has, so the first is converted again; the work done twice
+   is charged once. *)
+val _ =
+  check
+    ("a call is not charged for a rule's repeated conversion",
+     fn () =>
+       let
+         val q_s =
+           Tactical.prove
+             (``!n. transport_q n <=> transport_s n``,
+              Rewrite.REWRITE_TAC [transport_q_def, transport_s_def])
+         val s_q =
+           Tactical.prove
+             (``!n. transport_s n ==> transport_q n``,
+              Rewrite.REWRITE_TAC [transport_q_def, transport_s_def])
+         val cs =
+           add_sdests [("fact", transport_fact)]
+             (add_sintros [("other", s_q)] clasetLib.empty_cs)
+         fun tactic budget goal _ =
+           clasetLib.with_claset cs
+             (fn () =>
+                clasimpLib.CLARSIMP_TAC_BUDGETED budget
+                  (map clasetLib.Simp [transport_bridge, q_s]) goal
+                  (Context.snapshot ())) ()
+       in
+         case replayed_charge tactic
+                ([``transport_s (n:num)``], ``transport_r (n:num)``) of
+             SOME (Leaves [], _) => true
+           | _ => false
        end)
 
 val _ =

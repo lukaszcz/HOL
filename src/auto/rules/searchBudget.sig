@@ -57,6 +57,11 @@ sig
      interrupt or a time limit, and the next charge is refused as well. *)
   val raise_after : (unit -> unit) -> exn -> 'a
 
+  (* [checkpoint budget] marks the present; the function it returns
+     refunds what the budget was charged since and forgets what it and its
+     ancestors refused, for an attempt whose work is done again. *)
+  val checkpoint : budget -> unit -> unit
+
   (* One charge callback per kind; [free_charger] charges nothing. *)
   type charger =
     {candidate : unit -> unit,
