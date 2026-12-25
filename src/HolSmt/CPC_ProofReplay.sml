@@ -2858,6 +2858,10 @@ local
     Library.specialised_law HolSmtTheory.smt_rdiv_reduction
   val ediv_total_bounds_law =
     Library.specialised_law HolSmtTheory.smt_ediv_total_bounds
+  val ediv_total_bounds_pos_law =
+    Library.specialised_law HolSmtTheory.smt_ediv_total_bounds_pos
+  val ediv_total_bounds_neg_law =
+    Library.specialised_law HolSmtTheory.smt_ediv_total_bounds_neg
   val emod_total_ediv_law =
     Library.specialised_law HolSmtTheory.smt_emod_total_ediv
   val abs_gt_law = Library.specialised_law HolSmtTheory.smt_int_abs_gt
@@ -13456,11 +13460,25 @@ local
              (Library.law_specl rdiv_reduction_law [a, b])
          | _ => raise ERR "arith_reduction"
              "real division reduction expects two operands")
+      (* cvc5 states only the case that holds for a literal divisor. *)
+      fun total_bounds (a, b) =
+        if intSyntax.is_int_literal b then
+          let
+            val (law, relation) =
+              if Arbint.< (intSyntax.int_of_term b, Arbint.zero) then
+                (ediv_total_bounds_neg_law, intSyntax.mk_less)
+              else (ediv_total_bounds_pos_law, intSyntax.mk_greater)
+          in
+            Thm.MP (Library.law_specl law [a, b])
+              (Drule.EQT_ELIM (SmtReplayCanon.ground_evaluate_conv
+                 (relation (b, intSyntax.zero_tm))))
+          end
+        else Library.law_specl ediv_total_bounds_law [a, b]
       fun total_div_reduction () =
         (case operands of
            [a, b] => let
              val equality = Thm.REFL reduction
-             val bounds = Library.law_specl ediv_total_bounds_law [a, b]
+             val bounds = total_bounds (a, b)
            in
              (Thm.CONJ equality bounds,
               ConjunctionProvenance (ArithReductionConjunction,
@@ -13474,7 +13492,7 @@ local
            [a, b] =>
              let
                val equality = Library.law_specl emod_total_ediv_law [a, b]
-               val bounds = Library.law_specl ediv_total_bounds_law [a, b]
+               val bounds = total_bounds (a, b)
              in
                (Thm.CONJ equality bounds,
                 ConjunctionProvenance (ArithReductionConjunction,

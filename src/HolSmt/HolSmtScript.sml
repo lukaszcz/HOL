@@ -2920,12 +2920,15 @@ QED
 
 Theorem smt_ediv_total_bounds:
   !u v.
-    (0 < v ==> v * smt_ediv_total u v <= u /\
+    (v > 0 ==> v * smt_ediv_total u v <= u /\
                u < v * (smt_ediv_total u v + 1)) /\
     (v < 0 ==> v * smt_ediv_total u v <= u /\
-               u < v * (smt_ediv_total u v - 1))
+               u < v * (smt_ediv_total u v + -1))
 Proof
-  rpt gen_tac >> CONJ_TAC
+  rpt gen_tac >>
+  rewrite_tac [Q.SPECL [`v`, `0`] integerTheory.int_gt,
+               GSYM integerTheory.int_sub] >>
+  CONJ_TAC
   >- (strip_tac >>
       `v <> 0` by intLib.ARITH_TAC >>
       MP_TAC (Q.SPEC `u:int`
@@ -2977,6 +2980,23 @@ Proof
                   >- ACCEPT_TAC (ASSUME ``(u % -v:int) < -v``)
                   >- ACCEPT_TAC
                     (ASSUME ``(u:int) = u / -v * -v + u % -v``)))))
+QED
+
+(* The bounds for a literal divisor, whose sign is known. *)
+Theorem smt_ediv_total_bounds_pos:
+  !u v.
+    v > 0 ==>
+    v * smt_ediv_total u v <= u /\ u < v * (smt_ediv_total u v + 1)
+Proof
+  metis_tac [smt_ediv_total_bounds]
+QED
+
+Theorem smt_ediv_total_bounds_neg:
+  !u v.
+    v < 0 ==>
+    v * smt_ediv_total u v <= u /\ u < v * (smt_ediv_total u v + -1)
+Proof
+  metis_tac [smt_ediv_total_bounds]
 QED
 
 (* cvc5's [arith-elim-lt]. *)
