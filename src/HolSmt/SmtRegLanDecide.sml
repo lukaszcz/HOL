@@ -13,16 +13,22 @@
    which is forced only for results that a theorem needs.
 
    Normal forms share subexpressions, and written out as terms they can be
-   exponentially large.  So in the proofs a compound normal form is a variable
-   v with a definition v = c v1 v2, a constructor applied to the terms of its
-   children, and every law is instantiated on such small terms.  The
-   definitions are the conjuncts of one hypothesis, and the facts that pairs
-   of expressions are related are the conjuncts of another.  No inference
-   depends on the size of a normal form.  GEN and INST traverse the
-   hypotheses, whose size is that of all normal forms together, so they are
-   applied to the theorem of all pairs, never pair by pair.  At the end the
-   variables are replaced by the expressions, and the definitions
-   discharged. *)
+   exponentially large; so can the input, which may share subexpressions too.
+   So in the proofs a compound normal form is a variable v with a definition
+   v = c v1 v2, a constructor applied to the terms of its children, and every
+   law is instantiated on such small terms.  The definitions are the
+   conjuncts of one hypothesis, and the facts that pairs of expressions are
+   related are the conjuncts of another.  An operator of the input is related
+   to its normal form by a theorem that mentions normal forms only,
+   |- reglan_equiv (op v1 v2) v.  GEN and INST traverse the hypotheses, whose
+   size is that of all normal forms together, so they are applied to the
+   theorem of all pairs, never pair by pair, and at the end once to the
+   conjunction of the theorems about the input.  Its variables are replaced
+   by the expressions there and the definitions discharged, and the input is
+   then related to its normal form from its leaves upwards by the congruence
+   laws.  A law has all its variables instantiated at once, which places an
+   expression without traversing it: no inference traverses a normal form or
+   the input written out as a tree. *)
 
 structure SmtRegLanDecide :> SmtRegLanDecide =
 struct
@@ -68,6 +74,7 @@ struct
   val string_tm = const "SmtStr"
   val in_re_tm = const "smt_in_re"
   val char_in_tm = const "reglan_char_in"
+  val lang_tm = const "re_lang"
 
   (* The variables of the proofs are generated, so that they differ from the
      variables of the expressions. *)
@@ -113,9 +120,9 @@ struct
         let val (l, r) = halves items
         in join (balanced leaf join l, balanced leaf join r) end
 
-  (* The terms as the conjuncts of one hypothesis, each with its key:
-     a theorem for each, by projections *)
-  fun assumed (items : ('a * term) list) : ('a * thm) list =
+  (* The conjuncts of a conjunction built as balanced, each with the key of
+     its item. *)
+  fun projections conjunction (items : ('a * 'b) list) : ('a * thm) list =
     let
       fun project (th, [(key, _)], found) = (key, th) :: found
         | project (th, items, found) =
@@ -124,12 +131,18 @@ struct
               project (CONJUNCT1 th, l, project (CONJUNCT2 th, r, found))
             end
     in
-      project (ASSUME (balanced snd mk_conj items), items, [])
+      project (conjunction, items, [])
     end
 
+  (* The terms as the conjuncts of one hypothesis, each with its key: a
+     theorem for each, by projections *)
+  fun assumed (items : ('a * term) list) : ('a * thm) list =
+    projections (ASSUME (balanced snd mk_conj items)) items
+
+  val conjoined = balanced (fn th => th) (fn (l, r) => CONJ l r)
+
   (* Discharge the hypothesis of assumed, given its conjuncts in order. *)
-  fun discharge conjuncts th =
-    PROVE_HYP (balanced (fn x => x) (fn (l, r) => CONJ l r) conjuncts) th
+  fun discharge conjuncts th = PROVE_HYP (conjoined conjuncts) th
 
   (* -------------------------------------------------------------------- *)
   (* Equivalence steps                                                    *)
@@ -147,18 +160,100 @@ struct
   val equal_equiv = mp reglan_eq_imp_equiv
   val char_chosen = mp reglan_equiv_chosen
   val char_rejected = mp reglan_equiv_rejected
+  (* |- v = r ==> reglan_equiv r v, and the same after a step to r *)
+  val folding = mp reglan_equiv_defined
+  val folding_after = mp reglan_equiv_folded
 
   fun trans th1 th2 = transitive (CONJ th1 th2)
 
-  (* A law |- reglan_equiv l r, or one with a single antecedent, instantiated
-     so that l is the given term. *)
-  fun rewr law tm = PART_MATCH equiv_lhs law tm
+  (* A law |- reglan_equiv l r instantiated so that l is the given term. *)
+  fun rewr law =
+    let
+      val law = SPEC_ALL law
+      val pattern = equiv_lhs (concl law)
+    in
+      fn tm => INST_TY_TERM (match_term pattern tm) law
+    end
 
-  fun apply law tm premises =
-    mp (PART_MATCH (equiv_lhs o snd o dest_imp) law tm)
-      (LIST_CONJ premises)
+  (* A law |- A ==> reglan_equiv l r instantiated so that l is the given term
+     and A the conjunction of the premises.  All variables are instantiated at
+     once: a variable of an expression is not taken for one of the law, and
+     the expressions are placed without being traversed. *)
+  fun apply law =
+    let
+      val law = SPEC_ALL law
+      val (antecedent, conclusion) = dest_imp (concl law)
+      val l = equiv_lhs conclusion
+      val pattern = mk_conj (mk_eq (l, l), antecedent)
+    in
+      fn tm => fn premises =>
+        let
+          val th = LIST_CONJ premises
+          val theta =
+            match_term pattern (mk_conj (mk_eq (tm, tm), concl th))
+        in
+          MP (INST_TY_TERM theta law) th
+        end
+    end
 
   fun cong2 law th1 th2 = mp law (CONJ th1 th2)
+
+  (* The compound expressions among the arguments of tm and among theirs, each
+     after its own. *)
+  fun compound_arguments tm =
+    let
+      val operators =
+        [concat_tm, union_tm, inter_tm, comp_tm, star_tm, loop_tm]
+      fun argument arg =
+        let val head = fst (strip_comb arg)
+        in
+          if is_comb arg andalso List.exists (same_const head) operators
+          then compound_arguments arg @ [arg]
+          else []
+        end
+    in
+      List.concat (List.map argument (snd (strip_comb tm)))
+    end
+
+  (* From |- A ==> reglan_equiv l r, the law
+     |- v1 = t1 /\ ... /\ A ==> reglan_equiv l' r', where each compound
+     expression t among the arguments in l is written as a variable v in l
+     and in r.  It takes the definitions of the operands of a normal form as
+     premises, and so opens and folds them in the step that applies it. *)
+  fun by_definitions law =
+    let
+      val law = SPEC_ALL law
+      val (assumptions, th) =
+        if is_imp_only (concl law) then
+          (strip_conj (fst (dest_imp (concl law))), UNDISCH law)
+        else ([], law)
+      fun name ([], equations, th) = (List.rev equations, th)
+        | name (t :: rest, equations, th) =
+            let
+              val v = genvar reglan_ty
+              val w = genvar reglan_ty
+              val equation = mk_eq (v, t)
+              val th =
+                SUBST [w |-> SYM (ASSUME equation)]
+                  (subst [t |-> w] (concl th)) th
+            in
+              name (List.map (subst [t |-> v]) rest, equation :: equations, th)
+            end
+      val (equations, th) =
+        name (compound_arguments (equiv_lhs (concl th)), [], th)
+      val premises = equations @ assumptions
+      val facts = CONJUNCTS (ASSUME (list_mk_conj premises))
+      val n = length equations
+      val th =
+        List.foldl (fn (fact, th) => PROVE_HYP fact th) th
+          (List.take (facts, n))
+      val th =
+        case List.drop (facts, n) of
+          [] => th
+        | others => PROVE_HYP (LIST_CONJ others) th
+    in
+      DISCH (list_mk_conj premises) th
+    end
 
   (* -------------------------------------------------------------------- *)
   (* Normal forms                                                         *)
@@ -262,16 +357,14 @@ struct
      (* |- v = definition, by the node; built when a proof first needs one,
         when every node is made *)
      definitions : (key, thm) Redblackmap.dict option ref,
-     (* the conversions of the subterms of the input, by number *)
-     converted : (key, normal) Redblackmap.dict ref,
-     (* numbers of the regular expressions of the input, equal for equal
-        ones: by pointer, and behind that by the operator and arguments, the
-        expressions among these by number.  Comparing the expressions
-        themselves would walk down two chains of operations to their
-        end. *)
-     numbers : int SmtPointerTable.table,
-     atoms : (term, int) Redblackmap.dict ref,
-     applications : (key, int) Redblackmap.dict ref}
+     (* the normal form of each subterm of the input, by pointer *)
+     converted : normal SmtPointerTable.table,
+     (* the literal words and ranges, which are evaluated once however often
+        they are written *)
+     leaves : (term, normal) Redblackmap.dict ref,
+     (* the theorems about normal forms that the input needs, newest first,
+        each with the place for its instance at the expressions *)
+     links : (thm option ref * thm Susp.susp) list ref}
 
   fun new_session () : session =
     {nodes = ref (Redblackmap.mkDict key_compare),
@@ -280,10 +373,9 @@ struct
      derivs = ref (Redblackmap.mkDict key_compare),
      facts = ref (Redblackmap.mkDict key_compare),
      definitions = ref NONE,
-     converted = ref (Redblackmap.mkDict key_compare),
-     numbers = SmtReplayCanon.new_pointer_table (),
-     atoms = ref (Redblackmap.mkDict Term.compare),
-     applications = ref (Redblackmap.mkDict key_compare)}
+     converted = SmtReplayCanon.new_pointer_table (),
+     leaves = ref (Redblackmap.mkDict Term.compare),
+     links = ref []}
 
   fun memo table key compute =
     case Redblackmap.peek (!table, key) of
@@ -317,21 +409,18 @@ struct
   (* |- term_of r = its definition, for a compound r *)
   fun definition s r = definition_at s (id_of r)
 
-  (* |- reglan_equiv r its definition, and back; r itself for a leaf *)
-  fun opened s r =
-    case definition_of r of
-      NONE => refl (term_of r)
-    | SOME _ => equal_equiv (definition s r)
-
+  (* |- reglan_equiv its definition r, for a compound r; r itself for a
+     leaf *)
   fun folded s r =
     case definition_of r of
       NONE => refl (term_of r)
-    | SOME _ => equal_equiv (SYM (definition s r))
+    | SOME _ => folding (definition s r)
 
   (* th, a theorem |- reglan_equiv l t where t is r or its definition, as one
      about r *)
   fun into s r th =
-    if aconv (rand (concl th)) (term_of r) then th else trans th (folded s r)
+    if aconv (rand (concl th)) (term_of r) then th
+    else folding_after (CONJ (definition s r) th)
 
   (* the result of a constructor that keeps its operands *)
   fun unchanged s r = proved (r, fn () => folded s r)
@@ -528,7 +617,9 @@ struct
        split : re -> re * re option,
        join : session -> re * re -> normal option,
        unit : shape, zero : shape,
-       cong : thm, assoc : thm, comm : thm, left_comm : thm, idem : thm,
+       cong : thm, comm : thm, idem : thm,
+       (* laws by definitions: of the first operand, the second or both *)
+       assoc : thm, assoc_back : thm, left_comm : thm,
        gather : thm, gather_left : thm,
        unit_left : thm, unit_right : thm, zero_left : thm, zero_right : thm}
 
@@ -552,19 +643,6 @@ struct
           let
             val (hx, tx) = #split l x
             val (hy, ty) = #split l y
-            (* |- raw = the operator applied to x and y, the ones marked
-               opened *)
-            fun split_raw (open_x, open_y) =
-              let
-                fun operand (false, r) = refl (term_of r)
-                  | operand (true, r) = opened s r
-              in
-                cong2 (#cong l) (operand (open_x, x)) (operand (open_y, y))
-              end
-            (* the law applied to raw with the operands opened *)
-            fun split_step opens law =
-              let val th = split_raw opens
-              in trans th (rewr law (rand (concl th))) end
             (* the list q, extended by the operands of t *)
             fun extend ((q, q_proof : unit -> thm), NONE) = (q, q_proof)
               | extend ((q, q_proof), SOME t) =
@@ -583,15 +661,14 @@ struct
                     (NONE, NONE) => NONE
                   | (SOME _, NONE) =>
                       SOME (fn () =>
-                        split_step (true, false) (#gather_left l))
-                  | (NONE, SOME t) =>
+                        apply (#gather_left l) raw [definition s x])
+                  | (NONE, SOME _) =>
                       SOME (fn () =>
-                        trans (split_raw (false, true))
-                          (mp reglan_equiv_sym
-                             (rewr (#assoc l)
-                               (mk (mk (term_of hx, term_of hy), term_of t)))))
+                        apply (#assoc_back l) raw [definition s y])
                   | (SOME _, SOME _) =>
-                      SOME (fn () => split_step (true, true) (#gather l))
+                      SOME (fn () =>
+                        apply (#gather l) raw
+                          [definition s x, definition s y])
                 val (r, r_proof) =
                   extend (extend ((#1 m, fn () => proof_of m), tx), ty)
               in
@@ -600,15 +677,16 @@ struct
                 | SOME step =>
                     proved (r, fn () => trans (step ()) (r_proof ()))
               end
-            (* h joined to the result of merging the rest, after the step *)
-            fun below (opens, step) h (rest, rest') =
+            (* h joined to the result of merging the rest, after the law has
+               taken h out of the operand *)
+            fun below (law, operand) h (rest, rest') =
               let
                 val tail as (m, _) = combine s lattice (rest, rest')
                 val r = node s (#join_shape l (h, m))
               in
                 proved (r, fn () =>
                   into s r
-                    (trans (split_step opens step)
+                    (trans (apply law raw [definition s operand])
                        (cong2 (#cong l) (refl (term_of h)) (proof_of tail))))
               end
             val first =
@@ -622,29 +700,35 @@ struct
                 if compare_normal (hx, hy) = LESS then
                   case tx of
                     NONE => unchanged s (node s (#join_shape l (x, y)))
-                  | SOME tx => below ((true, false), #assoc l) hx (tx, y)
+                  | SOME tx => below (#assoc l, x) hx (tx, y)
                 else
                   case ty of
                     NONE =>
                       law (node s (#join_shape l (y, x)), #comm l)
                   | SOME ty =>
-                      below ((false, true), #left_comm l) hy (x, ty)
+                      below (#left_comm l, y) hy (x, ty)
           end
       end)
 
   fun split_union r =
     case shape_of r of Union (h, t) => (h, SOME t) | _ => (r, NONE)
 
+  val union_assoc = by_definitions reglan_equiv_union_assoc
+  val union_assoc_back =
+    by_definitions (mp reglan_equiv_sym reglan_equiv_union_assoc)
+  val union_left_comm = by_definitions reglan_equiv_union_left_comm
+  val union_gather = by_definitions reglan_equiv_union_gather
+  val union_gather_left = by_definitions reglan_equiv_union_gather_left
+
   fun union_like (tag, split, join) =
     Semilattice
       {tag = tag, operator = union_tm, join_shape = Union, split = split,
        join = join, unit = Empty, zero = Universal,
-       cong = reglan_union_equiv, assoc = reglan_equiv_union_assoc,
-       comm = reglan_equiv_union_comm,
-       left_comm = reglan_equiv_union_left_comm,
+       cong = reglan_union_equiv, comm = reglan_equiv_union_comm,
        idem = reglan_equiv_union_idem,
-       gather = reglan_equiv_union_gather,
-       gather_left = reglan_equiv_union_gather_left,
+       assoc = union_assoc, assoc_back = union_assoc_back,
+       left_comm = union_left_comm, gather = union_gather,
+       gather_left = union_gather_left,
        unit_left = reglan_equiv_union_none_left,
        unit_right = reglan_equiv_union_none_right,
        zero_left = reglan_equiv_union_universal_left,
@@ -693,6 +777,15 @@ struct
 
   (* Of two loops of one expression from zero, followed by the same, the
      longer one absorbs the shorter one. *)
+  val (loop_absorbs, followed_loop_absorbs) =
+    let
+      val (assumption, _) = dest_imp (concl (SPEC_ALL reglan_equiv_union_loop))
+      val both = UNDISCH (SPEC_ALL reglan_equiv_union_loop)
+      fun law th = by_definitions (DISCH assumption (SPEC_ALL th))
+    in
+      (law (CONJUNCT1 both), law (CONJUNCT2 both))
+    end
+
   fun join_loops s (x, y) : normal option =
     case (bounded_loop x, bounded_loop y) of
       (SOME (body, i, t), SOME (body', k, t')) =>
@@ -703,31 +796,21 @@ struct
             | _ => false)
         then
           let
-            (* |- r = the loop it is, or that loop followed by its rest *)
-            fun opened_loop r =
+            (* the definitions of r, the loop or that loop followed by its
+               rest *)
+            fun loop_definitions r =
               case shape_of r of
-                Concat (h, rest) =>
-                  trans (opened s r)
-                    (cong2 reglan_concat_equiv (opened s h)
-                       (refl (term_of rest)))
-              | _ => opened s r
+                Concat (h, _) => [definition s h, definition s r]
+              | _ => [definition s r]
             fun absorb (shorter, longer) (i, k) () =
-              let
-                val laws =
-                  mp reglan_equiv_union_loop
-                    (ground_prove
-                       (numSyntax.mk_leq
-                          (numSyntax.mk_numeral i, numSyntax.mk_numeral k)))
-                val law =
-                  if Option.isSome t then SPEC_ALL (CONJUNCT2 laws)
-                  else CONJUNCT1 laws
-                val longer_th = opened_loop longer
-                val both =
-                  cong2 reglan_union_equiv (opened_loop shorter) longer_th
-              in
-                trans (trans both (rewr law (rand (concl both))))
-                  (mp reglan_equiv_sym longer_th)
-              end
+              apply
+                (if Option.isSome t then followed_loop_absorbs
+                 else loop_absorbs)
+                (list_mk_comb (union_tm, [term_of shorter, term_of longer]))
+                (loop_definitions shorter @ loop_definitions longer @
+                 [ground_prove
+                    (numSyntax.mk_leq
+                       (numSyntax.mk_numeral i, numSyntax.mk_numeral k))])
           in
             SOME
               (if Arbnum.<= (i, k) then proved (y, absorb (x, y) (i, k))
@@ -758,12 +841,14 @@ struct
        split = fn r =>
          case shape_of r of Inter (h, t) => (h, SOME t) | _ => (r, NONE),
        join = fn _ => fn _ => NONE, unit = Universal, zero = Empty,
-       cong = reglan_inter_equiv, assoc = reglan_equiv_inter_assoc,
-       comm = reglan_equiv_inter_comm,
-       left_comm = reglan_equiv_inter_left_comm,
+       cong = reglan_inter_equiv, comm = reglan_equiv_inter_comm,
        idem = reglan_equiv_inter_idem,
-       gather = reglan_equiv_inter_gather,
-       gather_left = reglan_equiv_inter_gather_left,
+       assoc = by_definitions reglan_equiv_inter_assoc,
+       assoc_back =
+         by_definitions (mp reglan_equiv_sym reglan_equiv_inter_assoc),
+       left_comm = by_definitions reglan_equiv_inter_left_comm,
+       gather = by_definitions reglan_equiv_inter_gather,
+       gather_left = by_definitions reglan_equiv_inter_gather_left,
        unit_left = reglan_equiv_inter_universal_left,
        unit_right = reglan_equiv_inter_universal_right,
        zero_left = reglan_equiv_inter_none_left,
@@ -783,14 +868,14 @@ struct
 
   fun union_of s = of_operands reglan_union_equiv (union s)
 
+  val concat_assoc = by_definitions reglan_equiv_concat_assoc
+  val concat_union = by_definitions reglan_equiv_concat_union
+
   fun concat s (x, y) : normal =
     memo (#pairs s) ([2, id_of x, id_of y], []) (fn () =>
       let
         val raw = list_mk_comb (concat_tm, [term_of x, term_of y])
         fun law (r, th) = by_law s (r, th, raw)
-        (* |- raw = the concatenation of the definition of x and y *)
-        fun opened_left () =
-          cong2 reglan_concat_equiv (opened s x) (refl (term_of y))
       in
         case (shape_of x, shape_of y) of
           (Empty, _) => law (x, reglan_equiv_concat_none_left)
@@ -803,15 +888,11 @@ struct
               val outer = concat s (x1, #1 inner)
             in
               proved (#1 outer, fn () =>
-                let val th = opened_left ()
-                in
-                  trans th
-                    (trans (rewr reglan_equiv_concat_assoc (rand (concl th)))
-                       (trans
-                          (cong2 reglan_concat_equiv (refl (term_of x1))
-                             (proof_of inner))
-                          (proof_of outer)))
-                end)
+                trans (apply concat_assoc raw [definition s x])
+                  (trans
+                     (cong2 reglan_concat_equiv (refl (term_of x1))
+                        (proof_of inner))
+                     (proof_of outer)))
             end
         | (Union (h, t), _) =>
             if Option.isSome (chars_of x) then
@@ -820,15 +901,15 @@ struct
               let val split = union_of s (concat s (h, y), concat s (t, y))
               in
                 proved (#1 split, fn () =>
-                  let val th = opened_left ()
-                  in
-                    trans th
-                      (trans (rewr reglan_equiv_concat_union (rand (concl th)))
-                         (proof_of split))
-                  end)
+                  trans (apply concat_union raw [definition s x])
+                    (proof_of split))
               end
         | _ => unchanged s (node s (Concat (x, y)))
       end)
+
+  val comp_comp = by_definitions reglan_equiv_comp_comp
+  val star_star = by_definitions reglan_equiv_star_star
+  val loop_star = by_definitions reglan_equiv_loop_star
 
   fun comp s x : normal =
     let
@@ -837,9 +918,7 @@ struct
     in
       case shape_of x of
         Comp y =>
-          proved (y, fn () =>
-            let val th = mp reglan_comp_equiv (opened s x)
-            in trans th (rewr reglan_equiv_comp_comp (rand (concl th))) end)
+          proved (y, fn () => apply comp_comp raw [definition s x])
       | Empty => law (node s Universal, reglan_equiv_comp_none)
       | Universal => law (node s Empty, reglan_equiv_comp_universal)
       | _ => unchanged s (node s (Comp x))
@@ -853,12 +932,7 @@ struct
     in
       case shape_of x of
         Star _ =>
-          proved (x, fn () =>
-            let val th = mp reglan_star_equiv (opened s x)
-            in
-              into s x
-                (trans th (rewr reglan_equiv_star_star (rand (concl th))))
-            end)
+          proved (x, fn () => apply star_star raw [definition s x])
       | Empty => law (node s Nil, reglan_equiv_star_none)
       | Nil => law (x, reglan_equiv_star_epsilon)
       | Universal => universal reglan_equiv_star_universal
@@ -884,17 +958,11 @@ struct
         law (node s Nil, reglan_equiv_loop_zero)
       else if (case shape_of x of Star _ => true | _ => false) then
         proved (x, fn () =>
-          let
-            val th =
-              apply reglan_loop_equiv raw [opened s x]
-          in
-            into s x
-              (trans th
-                 (apply reglan_equiv_loop_star (rand (concl th))
-                    [ground_prove
-                       (numSyntax.mk_less (numSyntax.term_of_int 0, n_tm)),
-                     ground_prove (numSyntax.mk_leq (i_tm, n_tm))]))
-          end)
+          apply loop_star raw
+            [definition s x,
+             ground_prove
+               (numSyntax.mk_less (numSyntax.term_of_int 0, n_tm)),
+             ground_prove (numSyntax.mk_leq (i_tm, n_tm))])
       else if nullable x andalso not (is_number Arbnum.zero i) then
         let val lower = loop s (x, Arbnum.zero, n)
         in
@@ -910,39 +978,68 @@ struct
       else unchanged s (node s (Loop (x, i, n)))
     end
 
-  (* Replace the variables by the expressions, sharing subterms, and discharge
-     the hypothesis about them: the one step whose cost depends on the number
-     of all nodes, and the last use of the definitions. *)
-  fun expand (s : session) th =
-    let
-      (* tm with each variable replaced by its expression *)
-      fun written full tm =
-        if is_comb tm then
-          mk_comb (written full (rator tm), written full (rand tm))
-        else
-          case Redblackmap.peek (full, tm) of
-            SOME e => e
-          | NONE => tm
-      (* children before parents; the expressions end up newest first, as the
-         definitions are *)
-      val (_, theta, expressions) =
-        List.foldr (fn ((_, (v, tm)), (full, theta, expressions)) =>
-          let val e = written full tm
-          in
-            (Redblackmap.insert (full, v, e), (v |-> e) :: theta,
-             e :: expressions)
-          end)
-          (Redblackmap.mkDict Term.compare, [], []) (!(#compounds s))
-      val th = INST theta th
+  (* A theorem about normal forms that a proof about the input needs: its
+     instance at the expressions, once the session is concluded. *)
+  fun later (s : session) proof =
+    let val instance = ref NONE
     in
-      case !(#definitions s) of
-        NONE => th
-      | SOME _ => discharge (List.map REFL expressions) th
+      #links s := (instance, proof) :: !(#links s);
+      fn () => valOf (!instance)
     end
+
+  (* Instantiate the theorems given to 'later', together: replace their
+     variables by the expressions, sharing subterms, and discharge the
+     hypothesis about them.  This is the one step whose cost depends on the
+     number of all nodes, and the last use of the definitions. *)
+  fun conclude (s : session) =
+    case !(#links s) of
+      [] => ()
+    | links =>
+        let
+          (* forcing the proofs makes the definitions, if any is needed *)
+          val proofs = List.map (Susp.force o #2) links
+          (* tm with each variable replaced by its expression *)
+          fun written full tm =
+            if is_comb tm then
+              mk_comb (written full (rator tm), written full (rand tm))
+            else
+              case Redblackmap.peek (full, tm) of
+                SOME e => e
+              | NONE => tm
+          (* children before parents; the expressions end up newest first, as
+             the definitions are *)
+          val (_, theta, expressions) =
+            List.foldr (fn ((_, (v, tm)), (full, theta, expressions)) =>
+              let val e = written full tm
+              in
+                (Redblackmap.insert (full, v, e), (v |-> e) :: theta,
+                 e :: expressions)
+              end)
+              (Redblackmap.mkDict Term.compare, [], []) (!(#compounds s))
+          val th = INST theta (conjoined proofs)
+          val th =
+            case !(#definitions s) of
+              NONE => th
+            | SOME _ => discharge (List.map REFL expressions) th
+        in
+          List.app (fn (instance, th) => instance := SOME th)
+            (projections th links)
+        end
 
   (* -------------------------------------------------------------------- *)
   (* Conversion of terms                                                  *)
   (* -------------------------------------------------------------------- *)
+
+  (* A subterm in an error message, by its head: written out, it can be
+     exponentially large. *)
+  fun described tm =
+    let
+      val (head, args) = strip_comb tm
+    in
+      if is_var head then "the variable " ^ fst (dest_var head)
+      else if null args then term_to_string head
+      else "an application of " ^ term_to_string head
+    end
 
   (* The code points of a literal string, with |- smtstr_rep t = [...]. *)
   fun literal t =
@@ -950,7 +1047,7 @@ struct
       val th = computeLib.EVAL_CONV (mk_comb (rep_tm, t))
       val (codes, _) = listSyntax.dest_list (rhs (concl th))
         handle HOL_ERR _ =>
-          raise ERR "literal" ("not a literal string: " ^ term_to_string t)
+          raise ERR "literal" ("not a literal string: " ^ described t)
     in
       (List.map numSyntax.int_of_term codes, th)
     end
@@ -1008,48 +1105,42 @@ struct
   fun number t =
     numSyntax.dest_numeral t
     handle HOL_ERR _ =>
-      raise ERR "number" ("not a numeral: " ^ term_to_string t)
+      raise ERR "number" ("not a numeral: " ^ described t)
 
-  (* the number of a regular expression: its operator and arguments, the
-     expressions among them by number, decide it *)
-  fun number_of (s : session) tm =
-    SmtPointerTable.memo (#numbers s) tm (fn () =>
-      let
-        fun next () =
-          Redblackmap.numItems (!(#atoms s)) +
-          Redblackmap.numItems (!(#applications s))
-        fun part t =
-          if Type.compare (type_of t, reglan_ty) = EQUAL then number_of s t
-          else memo (#atoms s) t next
-        val (head, args) = strip_comb tm
-        val parts = memo (#atoms s) head next :: List.map part args
-      in
-        memo (#applications s) (parts, []) next
-      end)
-
+  (* The normal form of an expression of the input, with the proof that the
+     expression, as it is given, is equivalent to it.  The proofs are forced
+     after the session is concluded. *)
   fun convert (s : session) tm : normal =
-    memo (#converted s) ([number_of s tm], []) (fn () =>
+    SmtPointerTable.memo (#converted s) tm (fn () =>
       let
         val (head, args) = strip_comb tm
         fun is c = same_const head c
         (* rewrite by a law and convert the result *)
-        fun expand law =
+        fun rewritten law =
           let
             val step = rewr law tm
             val next = convert s (rand (concl step))
           in
             proved (#1 next, fn () => trans step (proof_of next))
           end
+        (* an operator applied to the operands, given the congruence law and
+           the normal form of the operator applied to their normal forms *)
+        fun operator cong (built : normal) operands =
+          let val link = later s (#2 built)
+          in
+            proved (#1 built, fn () =>
+              trans (apply cong tm (List.map proof_of operands)) (link ()))
+          end
         fun unary cong build r =
+          let val a = convert s r
+          in operator cong (build (#1 a)) [a] end
+        fun binary cong build (r, t) =
           let
             val a = convert s r
-            val b = build (#1 a)
+            val b = convert s t
           in
-            proved (#1 b, fn () =>
-              trans (apply cong tm [proof_of a]) (proof_of b))
+            operator cong (build (#1 a, #1 b)) [a, b]
           end
-        fun binary cong build (r, t) =
-          of_operands cong build (convert s r, convert s t)
       in
         case args of
           [] =>
@@ -1060,27 +1151,34 @@ struct
             else not_closed tm
         | [a] =>
             if is to_re_tm then
-              let val (codes, rep) = literal a in word s (a, codes, rep) end
+              memo (#leaves s) tm (fn () =>
+                let
+                  val (codes, rep) = literal a
+                  val (r, proof) = word s (a, codes, rep)
+                  val link = later s proof
+                in
+                  proved (r, link)
+                end)
             else if is comp_tm then unary reglan_comp_equiv (comp s) a
             else if is star_tm then unary reglan_star_equiv (star s) a
-            else if is plus_tm then expand reglan_equiv_plus
-            else if is opt_tm then expand reglan_equiv_opt
+            else if is plus_tm then rewritten reglan_equiv_plus
+            else if is opt_tm then rewritten reglan_equiv_opt
             else not_closed tm
         | [a, b] =>
-            if is range_tm then range_of_strings s (tm, a, b)
+            if is range_tm then
+              memo (#leaves s) tm (fn () => range_of_strings s (tm, a, b))
             else if is concat_tm then
               binary reglan_concat_equiv (concat s) (a, b)
             else if is union_tm then
               binary reglan_union_equiv (union s) (a, b)
             else if is inter_tm then
               binary reglan_inter_equiv (inter s) (a, b)
-            else if is diff_tm then expand reglan_equiv_diff
-            else if is power_tm then expand reglan_equiv_power_loop
+            else if is diff_tm then rewritten reglan_equiv_diff
+            else if is power_tm then rewritten reglan_equiv_power_loop
             else not_closed tm
         | [r, i, n] =>
             if is loop_tm then
-              let
-                val bounds = (number i, number n)
+              let val bounds = (number i, number n)
               in
                 unary reglan_loop_equiv
                   (fn x => loop s (x, #1 bounds, #2 bounds)) r
@@ -1091,7 +1189,7 @@ struct
 
   and not_closed tm =
     raise ERR "convert"
-      ("not a closed regular expression: " ^ term_to_string tm)
+      ("not a closed regular expression: " ^ described tm)
 
   (* -------------------------------------------------------------------- *)
   (* Derivatives                                                          *)
@@ -1113,6 +1211,15 @@ struct
      assumed *)
   fun any_character member : character =
     {term = char_var, member = member, holds = ASSUME}
+
+  val deriv_chars = by_definitions reglan_deriv_chars
+  val deriv_concat_nullable = by_definitions reglan_deriv_concat_nullable
+  val deriv_concat_strict = by_definitions reglan_deriv_concat_strict
+  val deriv_union = by_definitions reglan_deriv_union
+  val deriv_inter = by_definitions reglan_deriv_inter
+  val deriv_comp = by_definitions reglan_deriv_comp
+  val deriv_star = by_definitions reglan_deriv_star
+  val deriv_loop = by_definitions reglan_deriv_loop
 
   val given_conv =
     DEPTH_CONV (REWR_CONV reglan_char_in_def) THENC reduceLib.REDUCE_CONV
@@ -1146,31 +1253,17 @@ struct
       val raw = derivative_of (term_of x)
       val d = deriv s c
       fun valid () = holds (numSyntax.mk_leq (chr, max_code_tm))
-      (* |- the derivative of x = what step proves of the derivative of its
-         definition *)
-      fun on_definition step =
-        case definition_of x of
-          NONE => step raw
-        | SOME _ =>
-            let
-              val th =
-                equal_equiv
-                  (AP_TERM (mk_comb (deriv_tm, chr)) (definition s x))
-            in
-              trans th (step (rand (concl th)))
-            end
-      fun law (r, th) =
-        proved (r, fn () => into s r (on_definition (rewr th)))
+      fun law (r, th) = proved (r, fn () => into s r (rewr th raw))
       (* a step by a derivative law into the constructor's raw form, then the
          normalisation of that form *)
       fun after (result : normal) step =
-        proved (#1 result, fn () =>
-          trans (on_definition step) (proof_of result))
+        proved (#1 result, fn () => trans (step ()) (proof_of result))
       fun both build lemma (y, z) =
         let val (p, q) = (d y, d z)
         in
           after (build (#1 p, #1 q))
-            (fn tm => apply lemma tm [proof_of p, proof_of q])
+            (fn () =>
+               apply lemma raw [definition s x, proof_of p, proof_of q])
         end
       (* |- the derivative of the character set r is the empty word if c is
          in one of its intervals, else nothing *)
@@ -1187,10 +1280,8 @@ struct
                     ground_prove
                       (numSyntax.mk_leq (code_tm b, max_code_tm))]))
         | Union (h, t) =>
-            trans
-              (equal_equiv
-                 (AP_TERM (mk_comb (deriv_tm, chr)) (definition s r)))
-              (mp reglan_deriv_chars (CONJ (of_set h) (of_set t)))
+            apply deriv_chars (derivative_of (term_of r))
+              [definition s r, of_set h, of_set t]
         | _ => raise ERR "derivative" "not a character set"
       fun of_chars intervals =
         let
@@ -1226,33 +1317,32 @@ struct
                   val dt = d t
                   val sum = union s (#1 left, #1 dt)
                 in
-                  after sum (fn tm =>
+                  after sum (fn () =>
                     trans
-                      (apply reglan_deriv_concat_nullable tm
-                         [EQT_ELIM (nullable_thm h), proof_of dh, proof_of dt])
+                      (apply deriv_concat_nullable raw
+                         [definition s x, EQT_ELIM (nullable_thm h),
+                          proof_of dh, proof_of dt])
                       (cong2 reglan_union_equiv (proof_of left)
                          (refl (term_of (#1 dt)))))
                 end
               else
-                after left (fn tm =>
-                  apply reglan_deriv_concat_strict tm
-                    [EQF_ELIM (nullable_thm h), proof_of dh])
+                after left (fn () =>
+                  apply deriv_concat_strict raw
+                    [definition s x, EQF_ELIM (nullable_thm h), proof_of dh])
             end
-        | Union (y, z) => both (union s) reglan_deriv_union (y, z)
-        | Inter (y, z) => both (inter s) reglan_deriv_inter (y, z)
+        | Union (y, z) => both (union s) deriv_union (y, z)
+        | Inter (y, z) => both (inter s) deriv_inter (y, z)
         | Comp y =>
             let val p = d y
             in
-              after (comp s (#1 p)) (fn tm =>
-                apply reglan_deriv_comp tm [valid (), proof_of p])
+              after (comp s (#1 p)) (fn () =>
+                apply deriv_comp raw [definition s x, valid (), proof_of p])
             end
         | Star y =>
             let val p = d y
             in
-              after (concat s (#1 p, x)) (fn tm =>
-                trans (apply reglan_deriv_star tm [proof_of p])
-                  (cong2 reglan_concat_equiv (refl (term_of (#1 p)))
-                     (folded s x)))
+              after (concat s (#1 p, x)) (fn () =>
+                apply deriv_star raw [definition s x, proof_of p])
             end
         | Loop (y, i, n) =>
             let
@@ -1264,10 +1354,11 @@ struct
               val whole = concat s (#1 p, #1 rest)
               val num = numSyntax.mk_numeral
             in
-              after whole (fn tm =>
+              after whole (fn () =>
                 trans
-                  (apply reglan_deriv_loop tm
-                     [ground_prove
+                  (apply deriv_loop raw
+                     [definition s x,
+                      ground_prove
                         (mk_eq (num n, numSyntax.mk_suc (num m))),
                       ground_prove
                         (mk_eq
@@ -1560,13 +1651,12 @@ struct
           val outside = ASSUME (numSyntax.mk_less (max_code_tm, char_var))
           val empty = node s Empty
           fun step z =
-            MP (PART_MATCH (equiv_lhs o snd o dest_imp) reglan_deriv_beyond
-                  (list_mk_comb (deriv_tm, [char_var, term_of z])))
-               outside
+            apply reglan_deriv_beyond
+              (list_mk_comb (deriv_tm, [char_var, term_of z])) [outside]
         in
           witness relation members goal (empty, step x) (empty, step y)
         end
-      fun split _ [] = raise ERR "step_theorem" "no interval"
+      fun split _ [] = raise ERR "successor_step" "no interval"
         | split above [last as ((lo, _), _, _)] =
             DISJ_CASES (mp reglan_char_in_split_last above)
               (in_interval last) beyond
@@ -1632,13 +1722,10 @@ struct
       explored
 
   (* |- reglan_closed property tree, from the steps of its pairs *)
-  fun closed_tree step property (Leaf (e as {pair = (x, y), ...}, _)) =
-        mp reglan_closed_pair
-          (* the law is instantiated by matching only its antecedent *)
-          (step e)
-    | closed_tree step property (Node (l, r, _)) =
+  fun closed_tree step (Leaf (e, _)) = mp reglan_closed_pair (step e)
+    | closed_tree step (Node (l, r, _)) =
         mp reglan_closed_union
-          (CONJ (closed_tree step property l) (closed_tree step property r))
+          (CONJ (closed_tree step l) (closed_tree step r))
 
   (* |- R a b for every pair of the tree *)
   fun memberships root =
@@ -1703,7 +1790,7 @@ struct
         case root of
           NONE => SPEC property reglan_closed_none
         | SOME t =>
-            closed_tree (pair_step s relation table property) property t
+            closed_tree (pair_step s relation table property) t
       (* quantifying and instantiating traverse the hypotheses, so each is
          done once, for all pairs together *)
       val relation_tm =
@@ -1730,9 +1817,11 @@ struct
   (* -------------------------------------------------------------------- *)
 
   fun normal_conv tm =
-    let val s = new_session ()
+    let
+      val s = new_session ()
+      val x = convert s tm
     in
-      expand s (proof_of (convert s tm))
+      conclude s; proof_of x
     end
 
   fun equiv_prove (r, t) =
@@ -1741,11 +1830,18 @@ struct
       val x = convert s r
       val y = convert s t
       val th = relate s Equivalence (#1 x, #1 y)
+      val related = later s (Susp.delay (fn () => th))
+      val () = conclude s
     in
-      expand s
-        (trans (proof_of x)
-           (trans th (mp reglan_equiv_sym (proof_of y))))
+      trans (proof_of x)
+        (trans (related ()) (mp reglan_equiv_sym (proof_of y)))
     end
+
+  val (word_var, left_lang_var, right_lang_var) =
+    (mk_var ("u", listSyntax.mk_list_type numSyntax.num),
+     mk_var ("x", reglan_ty), mk_var ("y", reglan_ty))
+
+  val right_var_of_subset = mk_var ("s", reglan_ty)
 
   fun subset_prove (r, t) =
     let
@@ -1753,16 +1849,19 @@ struct
       val x = convert s r
       val y = convert s t
       val th = relate s Inclusion (#1 x, #1 y)
-      (* the expressions are closed *)
-      val u = mk_var ("u", listSyntax.mk_list_type numSyntax.num)
-      fun semantics p =
-        SPEC u (PURE_ONCE_REWRITE_RULE [reglan_equiv_def] (proof_of p))
-      val x_th = semantics x
-      val assumption = lhs (concl x_th)
-      val step = MP (SPEC u th) (EQ_MP x_th (ASSUME assumption))
+      val related = later s (Susp.delay (fn () => th))
+      val () = conclude s
+      val x_th = proof_of x
+      val y_th = proof_of y
+      (* under the quantifier of the last premise, matching would traverse
+         the expressions *)
+      val law =
+        INST
+          [expression_var |-> r, left_lang_var |-> rand (concl x_th),
+           right_var_of_subset |-> t, right_lang_var |-> rand (concl y_th)]
+          reglan_equiv_subset
     in
-      GEN u
-        (expand s (DISCH assumption (EQ_MP (SYM (semantics y)) step)))
+      MP law (LIST_CONJ [x_th, y_th, related ()])
     end
 
   (* |- !c. facts about c ==> reglan_equiv (re_deriv c x) y, from the proof at
@@ -1858,18 +1957,11 @@ struct
       val s = new_session ()
       val start = convert s regex
       val (codes, rep) = literal string
+      val word = rhs (concl rep)
       (* every derivative, so that all nodes exist before the first proof *)
       val (last, steps) = derivatives s codes (#1 start)
-      (* |- smt_in_re string regex = re_lang regex codes *)
-      val opening =
-        CONV_RULE (RHS_CONV (RAND_CONV (REWR_CONV rep)))
-          (PART_MATCH lhs smt_in_re_rep tm)
-      (* |- smt_in_re string regex = re_lang start codes *)
-      val opening =
-        TRANS opening
-          (SPEC (rand (rhs (concl opening)))
-             (PURE_ONCE_REWRITE_RULE [reglan_equiv_def] (proof_of start)))
-      (* th is |- smt_in_re string regex = re_lang x (code::rest), and the
+      val lang = list_mk_comb (lang_tm, [term_of (#1 start), word])
+      (* th is |- re_lang start word = re_lang x (code::rest), and the
          derivative takes it to re_lang y rest.  The law is instantiated in
          one step: instantiating it again would traverse the rest. *)
       val law = SPEC_ALL reglan_lang_step
@@ -1883,13 +1975,33 @@ struct
         in
           TRANS th (MP (INST ((u |-> rest) :: theta) law) step)
         end
-      val th = List.foldl read opening steps
+      val th = List.foldl read (REFL lang) steps
       val nullability =
         TRANS
           (SYM (INST [expression_var |-> term_of last] re_nullable_lang))
           (nullable_thm last)
+      (* |- re_lang start word = T or F *)
+      val decided = later s (Susp.delay (fn () => TRANS th nullability))
+      val () = conclude s
+      (* |- smt_in_re string regex = re_lang regex word *)
+      val opening =
+        let
+          val law = SPEC_ALL smt_in_re_rep
+        in
+          TRANS (INST_TY_TERM (match_term (lhs (concl law)) tm) law)
+            (AP_TERM (mk_comb (lang_tm, regex)) rep)
+        end
+      (* |- re_lang regex word = re_lang start word *)
+      val start_th = proof_of start
+      val same_language =
+        MP
+          (INST
+             [expression_var |-> regex,
+              left_lang_var |-> rand (concl start_th), word_var |-> word]
+             reglan_equiv_lang)
+          start_th
     in
-      expand s (TRANS th nullability)
+      TRANS (TRANS opening same_language) (decided ())
     end
 
 end

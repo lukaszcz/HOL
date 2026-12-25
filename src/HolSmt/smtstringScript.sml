@@ -810,6 +810,35 @@ Proof
   simp [reglan_equiv_refl]
 QED
 
+(* A definition v = r, as an equivalence, and after a step to r. *)
+Theorem reglan_equiv_defined:
+  v = r ==> reglan_equiv r v
+Proof
+  simp [reglan_equiv_refl]
+QED
+
+Theorem reglan_equiv_folded:
+  v = r /\ reglan_equiv l r ==> reglan_equiv l v
+Proof
+  simp []
+QED
+
+(* What an equivalence of two expressions says of their languages, for
+   expressions too large to be rewritten in. *)
+Theorem reglan_equiv_lang:
+  reglan_equiv r x ==> (re_lang r u <=> re_lang x u)
+Proof
+  simp [reglan_equiv_def]
+QED
+
+Theorem reglan_equiv_subset:
+  reglan_equiv r x /\ reglan_equiv s y /\
+  (!u. re_lang x u ==> re_lang y u) ==>
+  !u. re_lang r u ==> re_lang s u
+Proof
+  simp [reglan_equiv_def]
+QED
+
 Theorem smt_in_re_equiv:
   reglan_equiv r s ==>
   (smt_in_re t r <=> smt_in_re t s)
