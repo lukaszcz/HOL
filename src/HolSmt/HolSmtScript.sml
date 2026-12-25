@@ -4473,3 +4473,28 @@ Theorem smt_seq_in_to_re:
 Proof
   simp [smt_seq_in_re_def, smt_seq_to_re_def]
 QED
+
+(* Equations between concatenations (SmtSeqEquations). *)
+
+Theorem list_eq_self_middle:
+  !x a b. (x = a ++ (x ++ b)) <=> (a = []) /\ (b = [])
+Proof
+  rpt gen_tac >>
+  reverse eq_tac >- simp [] >>
+  disch_then (mp_tac o AP_TERM ``LENGTH : 'a list -> num``) >>
+  REWRITE_TAC [listTheory.LENGTH_APPEND, GSYM listTheory.LENGTH_NIL] >>
+  decide_tac
+QED
+
+Theorem list_snoc_11:
+  !x y a b. (x ++ [a] = y ++ [b]) <=> (x = y) /\ (a = b)
+Proof
+  simp [GSYM listTheory.SNOC_APPEND, listTheory.SNOC_11] >>
+  metis_tac []
+QED
+
+Theorem not_iff_cases:
+  !p q. ~(p <=> q) <=> (p /\ ~q) \/ (~p /\ q)
+Proof
+  rpt Cases >> simp []
+QED
