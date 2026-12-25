@@ -3910,14 +3910,14 @@ val _ =
 
          val _ =
            seq.length
-             (clasetStep.depth_step_in_with (fn _ => ())
+             (clasetStep.depth_step_in_with NONE
                 (Context.snapshot ()) cs (clasetLib.unsafe_part cs) 1
                 (node, 1))
          val unsafe_runs = !observations
          val _ = observations := []
          val _ =
            seq.length
-             (clasetStep.depth_step_in_with (fn _ => ())
+             (clasetStep.depth_step_in_with NONE
                 (Context.snapshot ()) cs (clasetLib.dup_part cs) 1
                 (node, 1))
          val dup_runs = !observations
@@ -6112,7 +6112,7 @@ fun depth_solves cs bound node =
   List.exists
     (List.null o clasetGoal.goals o #2)
     (drain_steps
-      (clasetStep.depth_step_in_with (fn _ => ())
+      (clasetStep.depth_step_in_with NONE
          (Context.snapshot ()) cs (clasetLib.dup_part cs) bound (node, 1)))
 
 val _ =
@@ -7570,7 +7570,7 @@ val _ =
              clasetLib.empty_cs
          val safe_only =
            null
-             (clasetStep.fold_safe_saturation (fn _ => ())
+             (clasetStep.fold_safe_saturation NONE
                 (Context.snapshot ()) clasetLib.empty_cs
                 (clasetGoal.from_goal goal) op:: [])
        in

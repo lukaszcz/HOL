@@ -2435,10 +2435,22 @@ fun first_result sequence =
    steps that make the goal larger each time cost far more than their
    number tells.  A step at a goal that has grown to [n] times the size it
    had before the first step is charged [n - 1] normalizations more. *)
-fun charge_growth charge first now =
-  Lib.funpow
-    (clasetGoal.goal_size now div clasetGoal.goal_size first - 1)
-    (fn () => charge searchBudget.Normalization) ()
+fun charge_growth NONE _ = (fn _ => ())
+  | charge_growth (SOME charge) get_first =
+      let
+        val first_size =
+          Portable.HOLSusp.delay
+            (fn () => clasetGoal.goal_size (get_first ()))
+      in
+        fn get_now =>
+          Lib.funpow
+            (clasetGoal.goal_size (get_now ()) div
+             Portable.HOLSusp.force first_size - 1)
+            (fn () => charge searchBudget.Normalization) ()
+      end
+
+fun charge_if NONE _ = ()
+  | charge_if (SOME charge) kind = charge kind
 
 fun safe_steps_at_with charge step collect cs node pos initial =
   let
@@ -2448,12 +2460,14 @@ fun safe_steps_at_with charge step collect cs node pos initial =
       let val {asl, w, ...} = clasetGoal.goal_at current pos
       in (asl, w) end
 
+    val charge_step = charge_growth charge (fn () => goal_of node)
+
     fun next current =
-      (charge searchBudget.Candidate;
+      (charge_if charge searchBudget.Candidate;
        case first_result (step cs (current, pos)) of
            NONE => NONE
          | SOME result =>
-             (charge searchBudget.Application; SOME result))
+             (charge_if charge searchBudget.Application; SOME result))
 
     fun repeat (record, current) acc =
       let val collected = collect ((pos, record, current), acc)
@@ -2461,7 +2475,7 @@ fun safe_steps_at_with charge step collect cs node pos initial =
         if clasetGoal.goal_count current < initial_count then
           (collected, current)
         else
-          (charge_growth charge (goal_of node) (goal_of current);
+          (charge_step (fn () => goal_of current);
            case next current of
                NONE => (collected, current)
              | SOME result => repeat result collected)
@@ -2520,6 +2534,8 @@ fun recharged charge =
           else (charge kind; paid := !paid + 1)
       end
   end
+
+fun again recharge = Option.map (fn forcing => forcing ()) recharge
 
 fun safe_steps_at_in charge ctxt cs node pos =
   Option.mapPartial #1
@@ -2748,7 +2764,7 @@ fun saturated_step_in derive ctxt order =
          (fn () => closing_results cs input))
 
 fun general_step_in derive ctxt order cs (input as (node, _)) =
-  case safe_saturate_all_in (fn _ => ()) ctxt cs node of
+  case safe_saturate_all_in NONE ctxt cs node of
       SOME result => seq.result result
     | NONE => saturated_step_in derive ctxt order cs input
 
@@ -2759,12 +2775,12 @@ fun step_in_with derive ctxt cs = general_step_in derive ctxt Cut cs
    has no step. *)
 fun first_step_in_with charge ctxt cs node =
   let
-    val recharge = recharged charge
-    fun derive () = charge searchBudget.Candidate
+    val recharge = Option.map recharged charge
+    fun derive () = charge_if charge searchBudget.Candidate
   in
     seq.delay
       (fn () =>
-        case safe_saturate_all_in (recharge ()) ctxt cs node of
+        case safe_saturate_all_in (again recharge) ctxt cs node of
             SOME result => seq.result result
           | NONE =>
               first_nonempty
@@ -2968,7 +2984,7 @@ fun slow_step_in ctxt cs =
    order and not a choice. *)
 fun depth_step_in_with charge ctxt cs part bound (node, pos) =
   let
-    fun derive () = charge searchBudget.Candidate
+    fun derive () = charge_if charge searchBudget.Candidate
 
     fun solve_many _ _ 0 result = seq.result result
       | solve_many m target count (record, current) =
@@ -2987,11 +3003,11 @@ fun depth_step_in_with charge ctxt cs part bound (node, pos) =
        before them. *)
     and solve_one m (current, target) =
       let
-        val recharge = recharged charge
+        val recharge = Option.map recharged charge
       in
         seq.delay
           (fn () =>
-            case safe_steps_at_in (recharge ()) ctxt cs current target of
+            case safe_steps_at_in (again recharge) ctxt cs current target of
                 SOME (result as (_, safe_node)) =>
                   solve_many m target
                     (clasetGoal.child_count current safe_node) result

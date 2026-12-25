@@ -129,23 +129,28 @@ fun CS_CLARIFY_STEP_TAC cs = step_ntactic clasetStep.clarify_step_in cs
 
 (* [charge] is charged as [clasetStep.fold_safe_saturation] charges it. *)
 fun clarify_with charge cs first =
-  NTactical.NCHANGED
-    (NTactical.NREPEAT
-      (fn goal => fn ctxt =>
-        (clasetStep.charge_growth charge first goal;
-         charge searchBudget.Candidate;
-         seq.map
-           (fn result => (charge searchBudget.Application; result))
-           (CS_CLARIFY_STEP_TAC cs goal ctxt))))
-    first
+  let
+    val charge_step = clasetStep.charge_growth charge (fn () => first)
+  in
+    NTactical.NCHANGED
+      (NTactical.NREPEAT
+        (fn goal => fn ctxt =>
+          (charge_step (fn () => goal);
+           clasetStep.charge_if charge searchBudget.Candidate;
+           seq.map
+             (fn result =>
+                (clasetStep.charge_if charge searchBudget.Application; result))
+             (CS_CLARIFY_STEP_TAC cs goal ctxt))))
+      first
+  end
 
-fun CS_SAFE_TAC cs = safe_saturate (fn _ => ()) cs
+fun CS_SAFE_TAC cs = safe_saturate NONE cs
 fun CS_SAFE_TAC_BUDGETED budget cs =
-  safe_saturate (searchBudget.charge budget) cs
+  safe_saturate (SOME (searchBudget.charge budget)) cs
 
-fun CS_CLARIFY_TAC cs = clarify_with (fn _ => ()) cs
+fun CS_CLARIFY_TAC cs = clarify_with NONE cs
 fun CS_CLARIFY_TAC_BUDGETED budget cs =
-  clarify_with (searchBudget.charge budget) cs
+  clarify_with (SOME (searchBudget.charge budget)) cs
 
 (* The searches report at the classical.trace level of the tactic's
    context, read once when the tactic is run. *)
@@ -255,7 +260,7 @@ fun CS_SLOW_BEST_TAC cs goal ctxt =
 fun first_best search cs goal ctxt =
   solve
     (search (classical_level ctxt) solved
-       (expand_first (fn _ => ()) ctxt cs))
+       (expand_first NONE ctxt cs))
     goal ctxt
 
 fun CS_FIRST_BEST_TAC cs = first_best clasetSearch.BEST_FIRST cs
@@ -282,7 +287,7 @@ datatype budget_outcome =
 fun CS_FIRST_BEST_SESSION budget cs goal ctxt : budget_session =
   {frontier =
      clasetSearch.new_best_session (classical_level ctxt) budget solved
-       (expand_first (searchBudget.charge budget) ctxt cs)
+       (expand_first (SOME (searchBudget.charge budget)) ctxt cs)
        (clasetGoal.from_goal_in ctxt goal),
    budget = budget, goal = goal, ctxt = ctxt, pending = ref NONE,
    terminal = ref NONE, aborted = ref false}
@@ -362,10 +367,10 @@ fun bounded_depth_in_with charge ctxt {dup} cs bound initial =
     val search =
       clasetSearch.DEPTH_SOLVE (classical_level ctxt)
         (fn node =>
-          (charge searchBudget.Application;
+          (clasetStep.charge_if charge searchBudget.Application;
            seq.map
              (fn child =>
-               (charge searchBudget.Candidate; child))
+               (clasetStep.charge_if charge searchBudget.Candidate; child))
              (project_steps
                 (clasetStep.depth_step_in_with charge ctxt cs part bound
                    (node, 1)))))
@@ -374,7 +379,7 @@ fun bounded_depth_in_with charge ctxt {dup} cs bound initial =
   end
 
 fun bounded_depth_in ctxt config cs bound initial =
-  bounded_depth_in_with (fn _ => ()) ctxt config cs bound initial
+  bounded_depth_in_with NONE ctxt config cs bound initial
 
 fun CS_DEPTH_SOLVE_TAC config bound cs goal ctxt =
   solve (bounded_depth_in ctxt config cs bound) goal ctxt
@@ -383,7 +388,7 @@ fun CS_DEPTH_SOLVE_TAC_BUDGETED budget config bound cs =
   NTactical.DETERM
     (fn goal => fn ctxt =>
       solve
-        (bounded_depth_in_with (searchBudget.charge budget)
+        (bounded_depth_in_with (SOME (searchBudget.charge budget))
            ctxt config cs bound)
         goal ctxt)
 
@@ -410,7 +415,7 @@ fun CS_DEPTH_SESSION budget config bound cs goal ctxt : depth_session =
        ref
          (seq.delay
            (fn () =>
-             bounded_depth_in_with (searchBudget.charge budget)
+             bounded_depth_in_with (SOME (searchBudget.charge budget))
                ctxt config cs bound initial)),
      pending = ref NONE, budget = budget, goal = goal,
      ctxt = ctxt, aborted = ref false}

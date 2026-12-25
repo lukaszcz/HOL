@@ -44,7 +44,8 @@ sig
      result cut off by [charge] may be asked for again, and only the rest
      of its work is charged then. *)
   val first_step_in_with :
-    (searchBudget.kind -> unit) -> Context.t -> clasetLib.claset -> node ->
+    (searchBudget.kind -> unit) option -> Context.t ->
+    clasetLib.claset -> node ->
     (step_record * node) seq.seq
   (* [fast_step_in] is [step_in] for a depth-first search: past a safe
      rule's unifying step that binds an unknown of the goal, the unsafe
@@ -65,14 +66,21 @@ sig
      [charge_growth], the growth of the goal.  A one-shot caller restarts
      this fixed point after a work cutoff. *)
   val fold_safe_saturation :
-    (searchBudget.kind -> unit) -> Context.t -> clasetLib.claset -> node ->
+    (searchBudget.kind -> unit) option -> Context.t ->
+    clasetLib.claset -> node ->
     ((goalpos * step_record * node) * 'a -> 'a) -> 'a -> 'a
 
   (* [charge_growth charge first now] charges the normalizations for a safe
      step at the goal [now] that steps have made from [first]: one for each
-     time that [now] holds the size of [first] once more. *)
+     time that [now] holds the size of [first] once more.  Without a charge
+     no goal is asked for, and [charge_growth charge first], kept for the
+     steps from [first], measures [first] once. *)
   val charge_growth :
-    (searchBudget.kind -> unit) -> goal -> goal -> unit
+    (searchBudget.kind -> unit) option -> (unit -> goal) ->
+    (unit -> goal) -> unit
+  (* Nothing without a charge. *)
+  val charge_if :
+    (searchBudget.kind -> unit) option -> searchBudget.kind -> unit
 
   (* Wrapper-free application of one supplied rule through the ordinary
      child policy.  Each sequence result is one application alternative.
@@ -114,6 +122,6 @@ sig
      [first_step_in_with] does.  Safe and inst0 inferences cost nothing; an
      instp/part inference costs one unit. *)
   val depth_step_in_with :
-    (searchBudget.kind -> unit) -> Context.t -> clasetLib.claset ->
+    (searchBudget.kind -> unit) option -> Context.t -> clasetLib.claset ->
     clasetLib.claset_part -> int -> step
 end
