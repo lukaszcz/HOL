@@ -316,9 +316,12 @@ local
   val plain_shape : term_shape =
     {conjunction = false, regroups = false, binder = false}
 
+  (* The hash looks deep: the many terms of a bit-blasting proof differ only
+     far below their roots. *)
   fun new_term_shapes () : term_shape SmtPointerTable.table =
     SmtPointerTable.new
-      {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
+      {hint = SmtReplayImport.pointer_code 24, initial = 7,
+       plateau = Array.maxLen}
 
   val term_shapes = ref (new_term_shapes ())
 
@@ -683,8 +686,11 @@ local
     (* Compaction drops operand counts of disjunctions, which the right
        spine of a term that regroups them does not give. *)
     val provenance =
-      if #regroups (term_shape (#term located)) then #provenance located
-      else compact_live_provenance (#provenance located)
+      case #provenance located of
+        AtomicProvenance => AtomicProvenance
+      | full =>
+          if #regroups (term_shape (#term located)) then full
+          else compact_live_provenance full
     val result = {thm = theorem,
       located = {term = #term located, provenance = provenance},
       clause = #clause result}
