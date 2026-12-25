@@ -629,6 +629,14 @@ val NUMERALb = mk_comb(numSyntax.numeral_tm, b_num)
 val REAL_MUL_RID' = GSYM REAL_MUL_RID
 val REAL_POW_ADD' = GSYM REAL_POW_ADD
 val REAL_POW_INV' = GSYM REAL_POW_INV
+val REAL_INV_POW_INV =
+    PURE_REWRITE_RULE [REAL_INV_INV] (AP_TERM inv_tm (SPEC_ALL REAL_POW_INV))
+val REAL_DIV_POW_INV =
+    let val divisor = rand (lhs (concl REAL_INV_POW_INV))
+    in
+      (REWR_CONV real_div THENC RAND_CONV (REWR_CONV REAL_INV_POW_INV))
+        (mk_div(genvar real_ty, divisor))
+    end
 val REAL_POW_INV_NUMERAL' =
     REAL_POW_INV' |> SPECL [x_real, NUMERALa] |> GENL [x_real, a_num]
 val REAL_POW_POW_NUMERAL =
@@ -844,12 +852,12 @@ in
            leaveneg1 orelse
            length ts > 1 andalso List.exists is_negated (tl ts)
         then
-          elimdivs THENC REWRITE_CONV [REAL_INV_MUL'] THENC
+          elimdivs THENC REWRITE_CONV [REAL_INV_MUL', REAL_INV_POW_INV] THENC
           AC_Sort.sort mulsort THENC
           TRY_CONV (REWR_CONV REAL_MUL_LID) THENC
           AC_Sort.sort mulsort THENC
           REWRITE_CONV[POW_1, nonzerop_NUMERAL, POW_ONE, REAL_MUL_LID,
-                       REAL_MUL_RID, nonzerop_pow] THENC
+                       REAL_MUL_RID, nonzerop_pow, REAL_OVER1] THENC
           leading_coeff_norm leaveneg1
         else if not leaveneg1 then
           TRY_CONV (REWR_CONV REAL_NEG_MINUS1' THENC
@@ -869,17 +877,18 @@ in
                      else raise UNCHANGED
 
   fun REALMULCANON0 leaveneg1 =
-      PURE_REWRITE_CONV [REAL_NEGNEG, pow0, POW_1, REAL_OVER1] THENC
+      PURE_REWRITE_CONV [REAL_NEGNEG, pow0, POW_1, REAL_OVER1,
+                         REAL_INV_POW_INV] THENC
       interesting_negation THENC
       REALMULCANON00 leaveneg1 THENC
-      PURE_REWRITE_CONV [REAL_OVER1, REAL_MUL_LID]
+      PURE_REWRITE_CONV [REAL_MUL_LID]
   val REALMULCANON = REALMULCANON0 false
 end (* local *)
 
 val RMULCANON_ss = SSFRAG {
       ac = [], congs = [], dprocs = [], filter = NONE,
       name = SOME "RMULCANON",
-      rewrs = [],
+      rewrs = [(NONE, REAL_INV_POW_INV), (NONE, REAL_DIV_POW_INV)],
       convs = [
         {conv = K (K REALMULCANON), trace = 2,
          key = SOME ([], mk_mult(mk_var("x",real_ty), mk_var("y",real_ty))),
