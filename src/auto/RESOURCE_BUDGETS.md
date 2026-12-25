@@ -274,6 +274,18 @@ the total, so the second can overdraw it.
   cap bounds one source, not the invocation.  Every unit a rejected
   view spends is still charged, so about fifty rules whose transport
   loops spend AUTO's 1000000 and fail the call.
+  A rule that is itself a rewrite, or one direction of one, is
+  transported in a simpset without it.  Such rules are transported last
+  and leave the search half of the normalizations the call had when it
+  began to transport its rules, though they may spend one source's
+  allowance in any case.  Building their simpsets has an account of its
+  own, of the same size but at least 50000: each costs 4 normalizations
+  for each rewrite it replays, some 13000 with the default simpset, so
+  FORCE builds three.  A rule for which either is too little gets no
+  view, and the call goes on to search with the rules that have one.
+  The budget of a `_BUDGETED` tactic's caller is charged for these
+  simpsets as for the rest, with nothing kept for the search: the caller's
+  number bounds all the work, and LimitReached tells that it is spent.
 - The raw pass runs first; views are requested only if it leaves goals
   open, and the viewed pass shares the budget and the remaining
   `Once`/`Ntimes` allowances.  Building the cached ambient view tables

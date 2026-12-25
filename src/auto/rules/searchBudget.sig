@@ -26,6 +26,8 @@ sig
   val usage : budget -> usage
   val limits : budget -> limits
   val available : budget -> kind -> bool
+  (* The units the chain still admits; NONE if nothing bounds them. *)
+  val remaining : budget -> kind -> int option
   (* Charge before work starts.  A zero limit rejects its first unit.
      Raises LimitReached with the usage of the innermost exhausted budget,
      before any counter changes. *)

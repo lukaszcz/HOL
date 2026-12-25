@@ -83,22 +83,23 @@ fun refused_since (Budget {refused, ...}) =
       in if now = earlier then NONE else last end
   end
 
-fun available budget kind =
+fun remaining (budget as Budget {parent, ...}) kind =
   let
     val (used, limit) = counter budget kind
-    val Budget {parent, ...} = budget
+    val own = Option.map (fn maximum => maximum - !used) limit
+    val above =
+      Option.mapPartial (fn ancestor => remaining ancestor kind) parent
   in
-    case limit of
-        SOME maximum =>
-          !used < maximum andalso
-          (case parent of
-               NONE => true
-             | SOME ancestor => available ancestor kind)
-      | NONE =>
-          (case parent of
-               NONE => true
-             | SOME ancestor => available ancestor kind)
+    case (own, above) of
+        (SOME units, SOME units') => SOME (Int.min (units, units'))
+      | (NONE, _) => above
+      | _ => own
   end
+
+fun available budget kind =
+  case remaining budget kind of
+      NONE => true
+    | SOME units => units > 0
 
 fun charge (budget as Budget {parent, ...}) kind =
   let

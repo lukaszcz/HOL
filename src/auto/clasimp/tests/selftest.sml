@@ -5075,6 +5075,39 @@ val _ =
          both - none < (one - none) + (other - none)
        end)
 
+(* Each of these rules leaves out a rewrite of its own, so each needs a
+   simpset of its own. *)
+val _ =
+  check
+    ("FORCE builds no more transport simpsets than its budget pays for",
+     fn () =>
+       let
+         val bridges =
+           List.tabulate
+             (80, fn i => Thm.SPEC (numSyntax.term_of_int i) transport_bridge)
+         fun intro (i, bridge) =
+           ("own_simpset_" ^ Int.toString i, #2 (Thm.EQ_IMP_RULE bridge))
+         val cs =
+           add_sdests [("needed", transport_fact)]
+             (add_sintros (Lib.enumerate 0 bridges |> map intro)
+                clasetLib.empty_cs)
+         val ss =
+           simpLib.++
+             (clasimpLib.clasimp_ss (),
+              simpLib.rewrites (transport_bridge :: bridges))
+         val tactic = clasimpLib.CS_FORCE_TAC cs ss
+         val meter = Count.mk_meter ()
+         val failed =
+           tactic_fails tactic
+             ([``transport_r (n:num)``], ``transport_q (SUC n)``)
+           handle e => (Count.counting_thms false; raise e)
+         val {prims, ...} = Count.read meter
+         val _ = Count.counting_thms false
+       in
+         failed andalso prims < 250000 andalso
+         valid_closes tactic ([``transport_q (n:num)``], ``transport_r n``)
+       end)
+
 val _ =
   check
     ("contextual FORCE uses a persistent rule's certified view",

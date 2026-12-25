@@ -5140,6 +5140,8 @@ val _ =
                 | _ => false
        in
          local_limit andalso parent_limit andalso
+         searchBudget.remaining turn searchBudget.Candidate = SOME 0 andalso
+         searchBudget.remaining turn searchBudget.Application = NONE andalso
          not (searchBudget.available invocation
                 searchBudget.Candidate) andalso
          #candidates (searchBudget.usage turn) = 2 andalso

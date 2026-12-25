@@ -2864,20 +2864,26 @@ fun view_base_changes (old : view_base, new : view_base) =
    may spend [view_allowance_steps] normalization steps, each also charged
    to [caller_charge], whose exceptions propagate.  [charge] spends a step
    and raises an exception [exhausted] recognises once the source's steps
-   are spent; [renew] restarts the allowance for the next source, and
-   [used] counts the steps the current one spent. *)
+   are spent; [renew] restarts the allowance for the next source,
+   [renew_up_to] with no more than the steps given, and [used] counts the
+   steps the current one spent. *)
 val view_allowance_steps = 20000
 
 fun view_allowance caller_charge =
   let
     exception Exhausted
+    val granted = ref view_allowance_steps
     val remaining = ref view_allowance_steps
+    fun renew_up_to steps =
+      (granted := Int.min (steps, view_allowance_steps);
+       remaining := !granted)
   in
     {charge = fn () =>
-       if !remaining = 0 then raise Exhausted
+       if !remaining <= 0 then raise Exhausted
        else (remaining := !remaining - 1; caller_charge ()),
-     renew = fn () => remaining := view_allowance_steps,
-     used = fn () => view_allowance_steps - !remaining,
+     renew = fn () => renew_up_to view_allowance_steps,
+     renew_up_to = renew_up_to,
+     used = fn () => !granted - !remaining,
      exhausted = fn Exhausted => true | _ => false}
   end
 
@@ -7105,6 +7111,15 @@ fun transport_name cs from =
 fun support_preserved original derived =
   HOLset.isSubset (Thm.hypset derived, Thm.hypset original)
 
+(* A simpset without some of its rewrites is built by replaying its
+   history, which takes some four inferences for each rewrite.  Each
+   counts as a normalization, about what the call's other work costs. *)
+val rebuild_steps_per_rewrite = 4
+
+(* What a call that allocates its budget may spend on such simpsets,
+   however small the budget: three with the default simpset. *)
+val rebuild_allowance_steps = 50000
+
 (* Keep the original declaration and add a certified view for the
    simpset's representation. Exclude a rule's own rewrite statement or
    an equivalence of which the rule is one direction.  The rules an [iff]
@@ -7112,8 +7127,19 @@ fun support_preserved original derived =
    without them is built once for the rewrites it leaves out, not once
    per rule: the rules are converted group by group and admitted in
    their order.  A rule whose conversion spends its view allowance keeps
-   no view. *)
-fun transport_claset_rules budget viewed
+   no view.
+
+   The rules that leave nothing out need no simpset of their own and come
+   first.  In a call that allocates its budget ([own_budget]) the others
+   may only spend what the search with the converted rules can spare: half
+   of what the call has left is kept for it, but they may spend the
+   allowance of one source in any case.  Their simpsets are counted apart,
+   up to as much again or [rebuild_allowance_steps], and are not charged
+   to the call.  A rule for which either is too little keeps no view.
+     A caller's budget bounds all the work and is charged for the
+   simpsets too.  Nothing is kept from it, as a call that left out views
+   for want of units would fail where it has to raise LimitReached. *)
+fun transport_claset_rules own_budget budget viewed
       (state as BoundSimplification {without_ambient,...}) rules cs =
   let
     val invocation_policy = bound_simplification_policy state
@@ -7122,6 +7148,26 @@ fun transport_claset_rules budget viewed
     val policy =
       {charge = #charge allowance,
        keep_abstraction = #keep_abstraction invocation_policy}
+    fun left () =
+      if own_budget then
+        searchBudget.remaining budget searchBudget.Normalization
+      else NONE
+    val kept_for_search =
+      case left () of
+          SOME units =>
+            Int.max (0, Int.min (units div 2, units - view_allowance_steps))
+        | NONE => 0
+    fun spare () = Option.map (fn units => units - kept_for_search) (left ())
+    val rebuilds =
+      if own_budget then
+        searchBudget.create
+          {candidates = NONE, applications = NONE,
+           normalization =
+             Option.map
+               (fn _ => Int.max (kept_for_search, rebuild_allowance_steps))
+               (left ())}
+      else budget
+    val rewrites = Susp.delay (fn () => simpset_rewrites ss)
     fun rule_body theorem =
       boolSyntax.strip_imp_only (concl (Drule.SPEC_ALL theorem))
     fun equation theorem = boolSyntax.dest_eq (#2 (rule_body theorem))
@@ -7130,7 +7176,6 @@ fun transport_claset_rules budget viewed
        their equations, each with its position in the fragments. *)
     val index = Susp.delay (fn () =>
       let
-        val rewrites = simpset_rewrites ss
         fun cons key entry table =
           Redblackmap.insert
             (table, key,
@@ -7151,7 +7196,7 @@ fun transport_claset_rules budget viewed
         List.foldl add
           (Redblackmap.mkDict Term.compare,
            Redblackmap.mkDict (Lib.pair_compare (Term.compare, Term.compare)))
-          (Lib.enumerate 0 rewrites)
+          (Lib.enumerate 0 (Susp.force rewrites))
       end)
     val ambient = Susp.delay (fn () => bound_rule_normal_form policy ss)
     (* The rewrites a rule leaves out of the simpset it is transported
@@ -7177,12 +7222,26 @@ fun transport_claset_rules budget viewed
       in
         distinct (Listsort.sort position_order found)
       end
-    fun conversion [] = Susp.force ambient
+    fun affords_rebuild () =
+      Option.getOpt (Option.map (fn units => units > 0) (spare ()), true)
+      andalso
+      ((searchBudget.charge_many rebuilds searchBudget.Normalization
+          (rebuild_steps_per_rewrite * length (Susp.force rewrites));
+        true)
+       handle searchBudget.LimitReached _ => false)
+    fun conversion [] = SOME (Susp.force ambient)
       | conversion excluded =
-          bound_rule_normal_form policy
-            (case without_ambient excluded of
-                 SOME state => bound_simplification_simpset viewed state
-               | NONE => without_rewrites excluded ss)
+          if affords_rebuild () then
+            SOME
+              (bound_rule_normal_form policy
+                 (case without_ambient excluded of
+                      SOME state => bound_simplification_simpset viewed state
+                    | NONE => without_rewrites excluded ss))
+          else NONE
+    fun renew_allowance excluded =
+      case if null excluded then NONE else spare () of
+          NONE => #renew allowance ()
+        | SOME units => #renew_up_to allowance units
     fun candidate (index, source) =
       (searchBudget.charge budget searchBudget.Candidate;
        let val theorem = clasetLib.transport_rule_theorem source
@@ -7196,14 +7255,13 @@ fun transport_claset_rules budget viewed
       | derive (first :: rest) derived =
           let
             val (group, others) = List.partition (same_exclusion first) rest
-            val conv = conversion (#3 (#2 first))
-            fun convert (index, (source, theorem, _)) =
+            fun convert conv (index, (source, theorem, excluded)) =
               let
                 val curry =
                   curry_premises_except
                     (clasetLib.transport_rule_exemption source)
               in
-                #renew allowance ();
+                renew_allowance excluded;
                 (index,
                  (source, theorem,
                   SOME
@@ -7215,7 +7273,10 @@ fun transport_claset_rules budget viewed
                            if #exhausted allowance e then NONE
                            else raise e))
               end
-            val converted = map convert (first :: group)
+            val converted =
+              case conversion (#3 (#2 first)) of
+                  SOME conv => map (convert conv) (first :: group)
+                | NONE => []
           in
             derive others (converted @ derived)
           end
@@ -7241,9 +7302,11 @@ fun transport_claset_rules budget viewed
     val candidates =
       List.mapPartial candidate
         (ListPair.zip (List.tabulate (length rules, fn i => i), rules))
+    val (ordinary, others) =
+      List.partition (fn (_, (_, _, excluded)) => null excluded) candidates
     val derived =
       Listsort.sort (fn ((i, _), (j, _)) => Int.compare (i, j))
-        (derive candidates [])
+        (derive (ordinary @ others) [])
   in
     #1 (List.foldl add (NONE, 0) derived)
   end
@@ -7385,8 +7448,8 @@ fun transport_candidates budget ss goals candidates =
     List.filter related candidates
   end
 
-fun with_claset_transport budget viewed state get_candidates cs build initial
-      goal ctxt =
+fun with_claset_transport own_budget budget viewed state get_candidates cs
+      build initial goal ctxt =
   let
     fun initial_result () =
       case initial of
@@ -7404,7 +7467,8 @@ fun with_claset_transport budget viewed state get_candidates cs build initial
           transport_candidates budget
             (bound_simplification_simpset viewed state) sites candidates
       in
-        case transport_claset_rules budget viewed state relevant cs of
+        case transport_claset_rules own_budget budget viewed state relevant
+               cs of
           NONE => initial_result ()
         | SOME extended =>
           let
@@ -7664,7 +7728,7 @@ fun without_rewrites_of facts
 
 (* [facts] are the facts that may give the goal's normal forms new rules
    and rewrites. *)
-fun bound_fact_reading viewed consumer budget body base_cs facts
+fun bound_fact_reading viewed consumer own_budget budget body base_cs facts
       bound cs environment goal ctxt =
       let
         fun attempt state current =
@@ -7685,7 +7749,7 @@ fun bound_fact_reading viewed consumer budget body base_cs facts
             val start = if same then initial else attempt next fact_cs
             val completed =
               SOME (with_claset_transport
-                budget viewed next
+                own_budget budget viewed next
                 (transport_rule_inventory consumer base_cs cs) fact_cs
                 (fn current => body next current environment)
                 start goal ctxt)
@@ -7715,8 +7779,8 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
   let
     val facts = clasetFacts.facts environment
     fun reading_as closing facts state =
-      bound_fact_reading viewed consumer budget (body {closing=closing})
-        base_cs facts state cs environment
+      bound_fact_reading viewed consumer own_budget budget
+        (body {closing=closing}) base_cs facts state cs environment
     (* The readings after the first are taken only where they close the
        goal, see [clasetLib.closing_retry].  Each goal they search has an
        allowance, as no limit of the search's own ends it: safe rules can
