@@ -32,15 +32,18 @@ in units of the three kinds of work a `searchBudget` counts. An engine
 that uses up its turn keeps its search state and continues in its next
 turn with an allowance that doubles each time; the depth engine starts
 again from `depth` at each new bound. All turns are charged to the
-budget of the call as well.
+budget of the call as well, except those of the tableau search in a call
+of `FORCE_TAC` or `CS_FORCE_TAC`, which gives it a budget of its own for
+each goal. When the budget of such a call is spent, the depth engine has a
+last short turn, whose size is fixed, and then the tableau goes on alone.
 
 The default value is
 
 ``` hol4
-{best = {candidates = 5000, applications = 20, normalization = 500},
+{best = {candidates = 5000, applications = 500, normalization = 500},
  tableau = {candidates = 100000, applications = 500,
             normalization = 5000},
- depth = {candidates = 5000, applications = 20, normalization = 500},
+ depth = {candidates = 5000, applications = 500, normalization = 500},
  blast_depth = 8, classical_depth = 4}
 ```
 

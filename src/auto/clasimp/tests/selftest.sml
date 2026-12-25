@@ -6055,6 +6055,63 @@ val _ =
          #applications small_used = #applications large_used
        end)
 
+val force_maze_def = new_definition
+  ("force_maze_def", ``force_maze (level:num) (x:num) = T``)
+val force_exit_def = new_definition
+  ("force_exit_def", ``force_exit (x:num) = T``)
+val force_door_def = new_definition
+  ("force_door_def", ``force_door (x:num) = force_exit x``)
+val force_left_def = new_definition
+  ("force_left_def", ``force_left (x:num) = x``)
+val force_right_def = new_definition
+  ("force_right_def", ``force_right (x:num) = x``)
+
+(* Four choices of a way, and only the simplifier sees that one row
+   of ways leads to the exit.  A classical search finds that; the tableau
+   does not, and its first turn is as long as it may ever be. *)
+val _ =
+  check
+    ("FORCE's tableau leaves the classical engines the call's budget",
+     fn () =>
+       let
+         val num = numSyntax.term_of_int
+         fun rule tm =
+           clasetLib.Intro
+             (Tactical.prove
+                (tm, Rewrite.REWRITE_TAC
+                       [force_maze_def, force_exit_def, force_door_def]))
+         fun ways level =
+           map (fn way =>
+                  rule ``!x. force_maze ^(num (level + 1)) (^way x) ==>
+                             force_maze ^(num level) x``)
+             [``force_left``, ``force_right``]
+         val saved = !clasimpLib.force_schedule
+         val {best, depth, blast_depth, classical_depth, ...} = saved
+         val long =
+           {candidates = 1000000, applications = 10000,
+            normalization = 100000}
+       in
+         Portable.finally
+           (fn () => clasimpLib.force_schedule := saved)
+           (fn () =>
+             (clasimpLib.force_schedule :=
+                {best = best, tableau = long, depth = depth,
+                 blast_depth = blast_depth,
+                 classical_depth = classical_depth};
+              autoTestTimeout.apply
+                (Time.fromSeconds
+                   (if Systeml.ML_SYSNAME = "mosml" then 300 else 30))
+                (valid_closes
+                   (clasimpLib.FORCE_TAC
+                      (clasetLib.Simp force_door_def ::
+                       rule ``!x. force_door x ==> force_maze 4 x`` ::
+                       List.concat (List.tabulate (4, ways)))))
+                ([``force_exit (force_left (force_right
+                      (force_left (force_right a))))``],
+                 ``force_maze 0 a``)))
+           ()
+       end)
+
 fun scripted_force_engine name calls outcomes =
   let
     val pending = ref outcomes

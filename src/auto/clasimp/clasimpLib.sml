@@ -4941,8 +4941,13 @@ fun normalization_budget () =
    of a second.  FORCE_TAC's goals share one allowance, and a failing call
    is to end soon: most of those of the parity corpus spend the
    normalizations, and with 40% more of them they take ten times as
-   long. *)
+   long.  Its tableau search has an allowance of its own for each goal, so
+   that neither it nor the classical searches keep the others from their
+   proofs by what they spend. *)
 val force_limits : searchBudget.limits =
+  {candidates = SOME 100000, applications = SOME 10000,
+   normalization = SOME 100000}
+val tableau_limits : searchBudget.limits =
   {candidates = SOME 1000000, applications = SOME 10000,
    normalization = SOME 100000}
 val closing_limits : searchBudget.limits =
@@ -7713,21 +7718,21 @@ type force_schedule =
    blast_depth : int, classical_depth : int}
 
 (* The turns are counted in work, so that a call does the same on every
-   machine, and are to take about the same time.  Fitted to the calls of
-   the parity corpus (2026-12-25), a candidate takes 0.02 to 0.07
-   microseconds, a normalization 1 to 2, and an application of a
-   classical engine, with the simplification that follows it, up to
+   machine.  The tableau has more of it in a turn, as its steps are cheap.
+   Fitted to the calls of the parity corpus (2026-12-25), a candidate takes
+   0.02 to 0.07 microseconds, a normalization 1 to 2, and an application of
+   a classical engine, with the simplification that follows it, up to
    140. *)
 val force_schedule : force_schedule ref =
   ref
     {best =
-       {candidates = 5000, applications = 20,
+       {candidates = 5000, applications = 500,
         normalization = 500},
      tableau =
        {candidates = 100000, applications = 500,
         normalization = 5000},
      depth =
-       {candidates = 5000, applications = 20,
+       {candidates = 5000, applications = 500,
         normalization = 500},
      blast_depth = 8, classical_depth = 4}
 
@@ -7748,7 +7753,19 @@ fun valid_slice
       ({candidates, applications, normalization} : force_slice) =
   candidates > 0 andalso applications > 0 andalso normalization > 0
 
-fun force_search schedule budget cs search_cs goal ctxt =
+(* The classical depth search's turn when a call's budget is spent. *)
+val last_depth_turn : force_slice =
+  {candidates = 5000, applications = 50, normalization = 10000}
+
+(* The classical engines and the simplification share [budget], the call's.
+   If the call allocates it ([own_budget]), they do so as if there were no
+   tableau: its turns come between theirs, and what it spends is its own.
+   So it neither takes a proof from them nor loses one to them.  When the
+   budget is spent, the classical engines end after a last turn of the
+   depth search, and the tableau goes on alone.  A caller's budget is to
+   bound all the work of the call, so the tableau then shares it, and there
+   is no last turn. *)
+fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
   let
     val {best, tableau, depth, blast_depth, classical_depth} =
       schedule
@@ -7760,6 +7777,10 @@ fun force_search schedule budget cs search_cs goal ctxt =
       classicalLib.CS_FIRST_BEST_SESSION best_budget
         search_cs goal ctxt
     val best_slice = ref best
+    val tableau_budget =
+      if own_budget then searchBudget.create tableau_limits else budget
+    (* the limit of the call that the classical engines ran into *)
+    val spent = ref (NONE : exn option)
     val tableau_slice = ref tableau
     val tableau_current =
       ref
@@ -7820,7 +7841,7 @@ fun force_search schedule budget cs search_cs goal ctxt =
               | NONE =>
                   let
                     val turn =
-                      searchBudget.child budget
+                      searchBudget.child tableau_budget
                         (slice_limits (!tableau_slice))
                     val current =
                       (turn,
@@ -7839,15 +7860,19 @@ fun force_search schedule budget cs search_cs goal ctxt =
                 (tableau_current := NONE;
                  forceScheduler.Exhausted)
             | blastSearch.BudgetYielded {kind, resume, ...} =>
-                (limit kind;
-                 traceUtil.trace level 1
-                   (fn () =>
-                     "FORCE tableau depth " ^
-                     Int.toString blast_depth ^
-                     " resumes after a bounded turn");
-                 refill turn tableau_slice;
-                 tableau_current := SOME (turn, resume);
-                 forceScheduler.Yielded)
+                (if searchBudget.available tableau_budget kind then
+                   (traceUtil.trace level 1
+                      (fn () =>
+                        "FORCE tableau depth " ^
+                        Int.toString blast_depth ^
+                        " resumes after a bounded turn");
+                    refill turn tableau_slice;
+                    tableau_current := SOME (turn, resume);
+                    forceScheduler.Yielded)
+                 else if own_budget then
+                   (tableau_current := NONE;
+                    forceScheduler.Exhausted)
+                 else (limit kind; forceScheduler.Exhausted))
         end
 
     fun depth_turn () =
@@ -7891,15 +7916,54 @@ fun force_search schedule budget cs search_cs goal ctxt =
                      refill turn depth_slice;
                      forceScheduler.Yielded)
             end
+
+    (* First-best may spend the call's budget in its first turn, on
+       applications whose simplification is dear, where the depth search
+       finds a proof a few applications deep.  So when the budget is spent
+       the depth search has a short turn more.  Calls that are proved
+       before that do not pay for it. *)
+    fun last_turn () =
+      let
+        val {candidates, applications, normalization} = last_depth_turn
+        val _ = searchBudget.extend budget searchBudget.Candidate candidates
+        val _ =
+          searchBudget.extend budget searchBudget.Application applications
+        val _ =
+          searchBudget.extend budget searchBudget.Normalization
+            normalization
+        val turn = searchBudget.child budget (slice_limits last_depth_turn)
+        fun stages [] = forceScheduler.Exhausted
+          | stages (bound :: rest) =
+              case classicalLib.RESUME_DEPTH_SESSION
+                     (classicalLib.CS_DEPTH_SESSION turn {dup = false} bound
+                        search_cs goal ctxt) of
+                  classicalLib.DepthProved {result, ...} =>
+                    forceScheduler.Proved result
+                | classicalLib.DepthExhausted => stages rest
+                | classicalLib.DepthYielded _ => forceScheduler.Exhausted
+      in
+        stages (search_stages classical_depth)
+        handle searchBudget.LimitReached _ => forceScheduler.Exhausted
+      end
+
+    fun within_budget turn () =
+      if Option.isSome (!spent) then forceScheduler.Exhausted
+      else
+        turn ()
+        handle limit as searchBudget.LimitReached _ =>
+          (spent := SOME limit;
+           if own_budget then last_turn () else forceScheduler.Exhausted)
   in
     case forceScheduler.run
-           [best_turn, tableau_turn, depth_turn] of
+           [within_budget best_turn, tableau_turn,
+            within_budget depth_turn] of
         SOME result => result
-      | NONE => raise ERR "force_search"
-                  "all FORCE search engines exhausted"
+      | NONE =>
+          raise getOpt (!spent, ERR "force_search"
+                                  "all FORCE search engines exhausted")
   end
 
-fun force_driver name budget
+fun force_driver name own_budget budget
       ({policy,ss,simplify,add_simp,written_out,...} :
         simplification_driver) cs =
   let
@@ -7920,7 +7984,8 @@ fun force_driver name budget
        constructor constraints from which tableau search builds a witness. *)
     val safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC_BUDGETED budget search_cs)
-    val search = force_search schedule budget cs search_cs
+    val search =
+      force_search schedule own_budget budget cs search_cs
     val inventory = extensional_inventory ss
     val script =
       Tactical.EVERY
@@ -7938,7 +8003,7 @@ fun force_driver name budget
 
 fun CS_FORCE_TAC cs ss =
   CS_of_with "CS_FORCE_TAC" force_budget false
-    (force_driver "CS_FORCE_TAC") cs ss
+    (force_driver "CS_FORCE_TAC" {own_budget = true}) cs ss
 
 (* [engine] succeeds only by closing the goal. *)
 fun search_driver name engine
@@ -8086,8 +8151,9 @@ fun clarsimp_driver budget
 val CS_CLARSIMP_TAC =
   CS_of_with "CS_CLARSIMP_TAC" normalization_budget true clarsimp_driver
 
-fun force_bound budget viewed state =
-  force_driver "FORCE_TAC" budget (bound_simplification_driver viewed state)
+fun force_bound own_budget budget viewed state =
+  force_driver "FORCE_TAC" own_budget budget
+    (bound_simplification_driver viewed state)
 
 fun search_bound name engine viewed state =
   search_driver name engine (bound_simplification_driver viewed state)
@@ -8183,7 +8249,8 @@ fun auto_depth name bounds =
 
 fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts
-    (fn budget => deferred_bound_driver (force_bound budget))
+    (fn budget =>
+       deferred_bound_driver (force_bound {own_budget = true} budget))
 
 fun search name engine start arguments =
   searching_in_turns name
@@ -8218,7 +8285,8 @@ fun FORCE_TAC theorems = force "FORCE_TAC" in_context theorems
 
 fun FORCE_TAC_BUDGETED budget =
   public_bound_using_callers budget clasetLib.SearchFacts
-    (deferred_bound_driver (force_bound budget)) in_context
+    (deferred_bound_driver (force_bound {own_budget = false} budget))
+    in_context
 
 val FASTFORCE_TAC = search "FASTFORCE_TAC" fast_search in_context
 val SLOWSIMP_TAC = search "SLOWSIMP_TAC" slow_search in_context

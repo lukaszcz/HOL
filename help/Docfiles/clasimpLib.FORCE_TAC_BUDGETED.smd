@@ -14,8 +14,9 @@ clasimpLib.FORCE_TAC_BUDGETED :
 [`clasimpLib.FORCE_TAC`](#clasimpLib.FORCE_TAC) `thms` with the
 work of the whole call, simplification and search, charged to `budget`
 instead of to a fresh budget of fixed size for each call; usage
-accumulates over every call that shares `budget`. The turns of the searches are
-still set by [`clasimpLib.force_schedule`](#clasimpLib.force_schedule).
+accumulates over every call that shares `budget`. The tableau search has
+no budget of its own here. The turns of the searches are still set by
+[`clasimpLib.force_schedule`](#clasimpLib.force_schedule).
 
 ### Failure
 

@@ -2574,13 +2574,13 @@ val seed_below_def = new_definition
 val seed_upto_def = new_definition
   ("seed_upto_def", ``seed_upto (y:num) (w:num) = (y <= w)``)
 
-(* FORCE's best-first search and its classical depth search give the
-   unknown set such values too, each at the cost of a simplification.
-   With turns of as many steps as the tableau, which proves the goal, they
-   spent the budget of the call before it did. *)
+(* FORCE's best-first search gives the unknown set such values too, each at
+   the cost of a simplification, and spends the budget of the call in its
+   first turn.  The classical depth search proves the goal in a few steps,
+   but its turn comes after. *)
 val _ =
   check
-    ("FORCE's tableau comes to a cited rule about a set builder",
+    ("FORCE's depth search comes to a cited rule about a set builder",
      fn () =>
        let
          val rule =
