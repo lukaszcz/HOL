@@ -210,7 +210,7 @@ structure CVC = struct
       (Lib.K is_sat_file)
 
   val CVC_SMT_Oracle =
-    SmtLib.with_native_int_bv cvc_smt_oracle_with SmtLib.CVC_SIMP_TAC
+    SmtLib.with_interpreted_question cvc_smt_oracle_with SmtLib.CVC_SIMP_TAC
 
   fun proof_pre simp_tac goal =
     let

@@ -9066,55 +9066,109 @@ in
       PREDICATE_SET_SIMP_TAC g
 end
 
-  (* The interpreted question.  [simp_tac] leaves these set operators
-     uninterpreted where a set is applied; here such applications are
-     unfolded, before it and after it, since it exposes further ones below
-     UNION or INTER.  This is only asked after the first question, because
-     an unfolded membership is no longer connected to the same set elsewhere
-     in the goal, as in an equation. *)
-  fun INTERPRET_SIMP_TAC simp_tac =
-    let
-      val thms = [pred_setTheory.SPECIFICATION, pred_setTheory.DIFF_applied,
-        pred_setTheory.DELETE_applied, pred_setTheory.INSERT_applied]
-      val unfold = Tactical.THEN
-        (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE pureSimps.pure_ss thms),
-         simpLib.SIMP_TAC pureSimps.pure_ss thms)
-    in
-      Tactical.THEN (Tactical.THEN (unfold, simp_tac), unfold)
-    end
+  (* The interpreted question.  [simp_tac] leaves these constants of pred_set
+     uninterpreted; here they are unfolded to quantifiers and to the sets
+     applied to elements, before it and, for the applications that it
+     introduces, after it.  This is only asked after the first question,
+     because an unfolded membership is no longer connected to the same set
+     elsewhere in the goal, as in an equation. *)
+  local
+    open pred_setTheory
+
+    val applied = Rewrite.PURE_REWRITE_RULE [SPECIFICATION]
+
+    val membership = [SPECIFICATION, DIFF_applied, DELETE_applied,
+      INSERT_applied] @ List.map applied [IN_UNION, IN_INTER, IN_COMPL,
+      IN_IMAGE, IN_BIGUNION, IN_BIGINTER, IN_CROSS, IN_PREIMAGE, IN_COUNT,
+      IN_POW, IN_disjUNION, IN_FUNSET, IN_DFUNSET, HolSmtTheory.IN_setFST_smt,
+      HolSmtTheory.IN_setSND_smt, HolSmtTheory.IN_setL_smt,
+      HolSmtTheory.IN_setR_smt]
+
+    val definitions = [SUBSET_DEF, DISJOINT_DEF, PSUBSET_DEF, INJ_DEF,
+      SURJ_DEF, BIJ_DEF, SING_DEF, HAS_SIZE, pairwise_def, disjoint,
+      relationTheory.RC_DEF, REL_RESTRICT_DEF, equiv_on_def,
+      is_measure_maximal_def, refines_def, closure_comm_assoc_fun_def,
+      partition_def, from_def]
+
+    (* A set comprehension applied to an element. *)
+    val comprehension_conv = Conv.THENC
+      (Conv.REWR_CONV (Conv.GSYM SPECIFICATION),
+       simpLib.SIMP_CONV
+         (simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss]) [])
+
+    (* An equation with a set that is built by an operator, stated by
+       membership. *)
+    fun extensionality_conv tm =
+      let
+        val (left, right) = boolSyntax.dest_eq tm
+        val (_, range) = Type.dom_rng (Term.type_of left)
+      in
+        if range = Type.bool andalso
+           (Term.is_comb left orelse Term.is_comb right)
+        then Conv.REWR_CONV EXTENSION tm
+        else raise ERR "extensionality_conv" "not an operator on sets"
+      end
+
+    val membership_ss = simpLib.++ (pureSimps.pure_ss, simpLib.conv_ss
+      {name = "HolSmt set comprehension", trace = 2,
+       key = SOME ([], Term.list_mk_comb (Term.prim_mk_const
+         {Thy = "pred_set", Name = "GSPEC"}, [Term.mk_var ("f",
+         Type.--> (Type.beta, pairSyntax.mk_prod (Type.alpha, Type.bool))),
+         Term.mk_var ("x", Type.alpha)])),
+       conv = Lib.K (Lib.K comprehension_conv)})
+
+    val definition_ss = simpLib.++ (membership_ss, simpLib.conv_ss
+      {name = "HolSmt set equation", trace = 2,
+       key = SOME ([], boolSyntax.mk_eq (Term.mk_var ("s",
+         Type.--> (Type.alpha, Type.bool)), Term.mk_var ("t",
+         Type.--> (Type.alpha, Type.bool)))),
+       conv = Lib.K (Lib.K extensionality_conv)})
+
+    fun unfold ss thms = Tactical.THEN
+      (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE ss thms),
+       simpLib.SIMP_TAC ss thms)
+  in
+    fun INTERPRET_SIMP_TAC simp_tac =
+      Tactical.THEN
+        (Tactical.THEN
+           (unfold definition_ss (definitions @ membership), simp_tac),
+         unfold membership_ss membership)
+  end
 
   local
     fun same_goal ((assumptions, conclusion), (assumptions', conclusion')) =
       Term.aconv conclusion conclusion' andalso
       ListPair.allEq (fn (a, b) => Term.aconv a b) (assumptions, assumptions')
   in
-    (* The retry of a checked prover with the interpreted question, if that
-       differs from the first one.  [prover] takes the preprocessing tactic,
-       [simp_tac] is its ordinary one. *)
-    fun interpreted_retry prover simp_tac =
+    (* The query of the interpreted question, if it differs from the first
+       one's. *)
+    fun interpreted_query interpreted_tac first_tac goal =
       let
-        fun prepare goal =
-          let
-            val (query, validation) =
-              SolverSpec.simplify (INTERPRET_SIMP_TAC simp_tac) goal
-            val (first_query, _) = SolverSpec.simplify simp_tac goal
-          in
-            if same_goal (query, first_query) then NONE
-            else SOME (query, validation)
-          end
-        fun ask (query, validation) goal =
-          prover (fn _ => fn _ => ([query], validation)) goal
-          handle Feedback.HOL_ERR holerr =>
-            raise Feedback.mk_HOL_ERR (Feedback.top_structure_of holerr)
-              (Feedback.top_function_of holerr)
-              ("in the interpreted question (set operators unfolded): " ^
-               Feedback.message_of holerr)
+        val (query, validation) = SolverSpec.simplify interpreted_tac goal
+        val (first_query, _) = SolverSpec.simplify first_tac goal
       in
-        SolverSpec.prepared_retry
-          {after = [SolverSpec.Unknown, SolverSpec.Sat], prepare = prepare,
-           ask = ask}
+        if same_goal (query, first_query) then NONE
+        else SOME (query, validation)
       end
   end
+
+  (* The retry of a checked prover with the interpreted question.  [prover]
+     takes the preprocessing tactic, [simp_tac] is its ordinary one. *)
+  fun interpreted_retry prover simp_tac =
+    let
+      fun ask (query, validation) goal =
+        prover (fn _ => fn _ => ([query], validation)) goal
+        handle Feedback.HOL_ERR holerr =>
+          raise Feedback.mk_HOL_ERR (Feedback.top_structure_of holerr)
+            (Feedback.top_function_of holerr)
+            ("in the interpreted question (set operators unfolded): " ^
+             Feedback.message_of holerr)
+    in
+      SolverSpec.prepared_retry
+        {after = [SolverSpec.Unknown, SolverSpec.Sat],
+         prepare = interpreted_query (INTERPRET_SIMP_TAC simp_tac) simp_tac,
+         ask = ask}
+    end
 
   (* Preserve equality on native collections.  FUN_EQ_THM would turn it into
      a predicate equality before collection discovery can select Set or Bag. *)
@@ -9491,25 +9545,21 @@ end
       Tactical.THEN (Tactical.THEN (INT_BV_TAC, simp_tac false), INT_BV_TAC)
     end
 
-  (* An oracle first asks about the goal with these conversions
-     uninterpreted.  That abstraction is often much easier to solve (wide
-     native conversions are not), and its unsat answer holds for the goal.
-     Otherwise it asks again with the conversions translated natively. *)
-  fun with_native_int_bv oracle simp_tac (goal as (asms, concl)) =
-    let
-      val conversions = [wordsSyntax.w2n_tm, integer_wordSyntax.w2i_tm,
-                         integer_wordSyntax.i2w_tm]
-      fun conversion tm = List.exists (Term.same_const tm) conversions
-      fun mentions tm = Option.isSome (Lib.total (HolKernel.find_term
-        (fn t => Term.is_const t andalso conversion t)) tm)
-    in
-      case oracle (simp_tac false) goal of
-        result as SolverSpec.UNSAT _ => result
-      | result =>
-          if List.exists mentions (concl :: asms) then
-            oracle (NATIVE_INT_BV_SIMP_TAC simp_tac) goal
-          else result
-    end
+  (* An oracle first asks about the goal with these conversions and the set
+     operators uninterpreted.  That abstraction is often much easier to solve
+     (wide native conversions are not), and its unsat answer holds for the
+     goal.  Otherwise it asks the interpreted question, with the conversions
+     translated natively. *)
+  fun with_interpreted_question oracle simp_tac goal =
+    case oracle (simp_tac false) goal of
+      result as SolverSpec.UNSAT _ => result
+    | result =>
+        (case interpreted_query
+           (INTERPRET_SIMP_TAC (NATIVE_INT_BV_SIMP_TAC simp_tac))
+           (simp_tac false) goal of
+           NONE => result
+         | SOME (query, validation) =>
+             oracle (fn _ => fn _ => ([query], validation)) goal)
 
   datatype z3_roundtrip_expansion =
       Z3Inverse of Term.term

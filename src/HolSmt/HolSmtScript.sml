@@ -4855,3 +4855,29 @@ Theorem char_eq_ORD:
 Proof
   bossLib.metis_tac [stringTheory.ORD_CHR_RWT, stringTheory.CHR_ORD]
 QED
+
+(* Membership in the sets that the option, sum and pair types give. *)
+
+Theorem IN_setFST_smt:
+  !(x:'a) (p:'a # 'b). x IN setFST p <=> (x = FST p)
+Proof
+  simp_tac bool_ss [pairTheory.setFST_def, IN_DEF] >> bossLib.simp []
+QED
+
+Theorem IN_setSND_smt:
+  !(x:'b) (p:'a # 'b). x IN setSND p <=> (x = SND p)
+Proof
+  simp_tac bool_ss [pairTheory.setSND_def, IN_DEF] >> bossLib.simp []
+QED
+
+Theorem IN_setL_smt:
+  !(x:'a) (s:'a + 'b). x IN setL s <=> sum_CASE s (\a. x = a) (\b. F)
+Proof
+  gen_tac >> Cases >> bossLib.simp [sumTheory.setL_def, IN_DEF]
+QED
+
+Theorem IN_setR_smt:
+  !(x:'b) (s:'a + 'b). x IN setR s <=> sum_CASE s (\a. F) (\b. x = b)
+Proof
+  gen_tac >> Cases >> bossLib.simp [sumTheory.setR_def, IN_DEF]
+QED

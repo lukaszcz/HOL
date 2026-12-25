@@ -2003,6 +2003,15 @@ in
     (``(x = y) <=> (x.employed = y.employed) /\ (x.age = y.age)``,
       [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
 
+    (* predicates on sets, which the interpreted question states by
+       membership.  cvc5 has no arrays indexed by sets. *)
+
+    (``DISJOINT s t /\ (x:'a) IN s ==> x NOTIN t``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:'a) IN s ==> (f x : 'b) IN IMAGE f s``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:'a) IN BIGINTER P /\ s IN P ==> x IN s``, [thm_Z3, thm_Z3p]),
+
     (* records: field updates *)
 
     (``(x with employed := e).employed = e``,

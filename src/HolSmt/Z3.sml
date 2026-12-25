@@ -287,7 +287,7 @@ structure Z3 = struct
       (Lib.K is_sat_file)
 
   val z3_smt_oracle =
-    SmtLib.with_native_int_bv z3_smt_oracle_with SmtLib.Z3_SIMP_TAC
+    SmtLib.with_interpreted_question z3_smt_oracle_with SmtLib.Z3_SIMP_TAC
 
   (* Only Z3 4.x is supported: legacy 2.x/3.x proof support (PROOF_MODE) has
      been removed, and those binaries reject the 4.x command line outright.
