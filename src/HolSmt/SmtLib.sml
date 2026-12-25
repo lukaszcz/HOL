@@ -2082,9 +2082,21 @@ local
     (if same_const rator smt_seq_nth_tm then
        native_sequence_signature true (Term.type_of rator)
      else
+       let
+       (* a string may be an element of a sequence, but it is none *)
+       val string_elements = List.exists (fn part =>
+         Type.compare (Term.type_of part,
+           listSyntax.mk_list_type stringSyntax.string_ty) = EQUAL)
+         (tm :: rands)
+     in
        List.all (fn part =>
-         not (listSyntax.is_list_type (Term.type_of part)) orelse
-         is_native_sequence_type (Term.type_of part)) (tm :: rands)) andalso
+         let val ty = Term.type_of part in
+           not (listSyntax.is_list_type ty) orelse
+           is_native_sequence_type ty orelse
+           string_elements andalso
+             Type.compare (ty, stringSyntax.string_ty) = EQUAL
+         end) (tm :: rands)
+     end) andalso
     (listSyntax.is_nil tm orelse
     ((same_const rator intSyntax.int_injection orelse
       same_const rator int_of_num_tm) andalso
@@ -2802,7 +2814,9 @@ local
         "smtfp_mul_encoded_exponent", "smtfp_mul_shift_right",
         "smtfp_mul_divisor", "smtfp_mul_quotient",
         "smtfp_mul_remainder", "smtfp_mul_encode",
-        "smtfp_mul_circuit"])
+        "smtfp_mul_circuit",
+        (* the carrier injection of a float that is no atom *)
+        "smtfp_intro"])
 
   fun reject_unsupported_smtfloat_constant rator =
     if not (Term.is_const rator) then ()
@@ -3320,9 +3334,9 @@ local
           translate = true,
           notes =
             "HOL strings are rewritten through the proved str_inj transfer " ^
-            "kit; literals retain their content, other closed injected " ^
-            "occurrences are generalized to SMT-LIB String, and " ^
-            "bound-dependent ones apply str_inj as an uninterpreted " ^
+            "kit; literals retain their content, closed injected " ^
+            "variables and constants are generalized to SMT-LIB String, " ^
+            "and other injected terms apply str_inj as an uninterpreted " ^
             "function into String.  " ^
             "The HOL :string type itself is not the SMT String sort: a " ^
             "residual occurrence is emitted as an uninterpreted sort.  " ^
@@ -5603,6 +5617,12 @@ local
     fun mentions_bound_variable t =
       List.exists (fn v => Option.isSome (Redblackmap.peek (bounds, v)))
         (Term.free_vars t)
+    (* An image of a variable or a constant may be replaced by a fresh
+       constant of the solver.  Any other argument, such as an application,
+       is kept: equal arguments have equal images. *)
+    fun is_atomic_image argument =
+      Term.is_var argument orelse Term.is_const argument orelse
+      stringSyntax.is_string_literal argument
     fun translate_injected_string acc image =
       case Redblackmap.peek (tmdict, (image, 0)) of
         SOME declaration => (acc, ([], symbol declaration))
@@ -5626,28 +5646,19 @@ local
             raise ERR "translate_injected_float"
               "injected float binder was not transferred"
         | NONE =>
-          let
-            val _ =
-              if mentions_bound_variable float then
-                raise ERR "translate_injected_float"
-                  "non-atomic injected term depends on a bound variable"
-              else
-                ()
-          in
-            case Redblackmap.peek (tmdict, (image, 0)) of
-              SOME declaration => (acc, ([], symbol declaration))
-            | NONE =>
-              let
-                val name =
-                  tm_prefix ^ Int.toString (Redblackmap.numItems tmdict)
-                val tmdict = Redblackmap.insert (tmdict, (image, 0),
-                  (name,([],sort)))
-                val declaration =
-                  output_term_declaration regime name [] sort
-              in
-                ((tydict, tmdict), ([declaration], atom sort name))
-              end
-          end
+          (case Redblackmap.peek (tmdict, (image, 0)) of
+             SOME declaration => (acc, ([], symbol declaration))
+           | NONE =>
+             let
+               val name =
+                 tm_prefix ^ Int.toString (Redblackmap.numItems tmdict)
+               val tmdict = Redblackmap.insert (tmdict, (image, 0),
+                 (name,([],sort)))
+               val declaration =
+                 output_term_declaration regime name [] sort
+             in
+               ((tydict, tmdict), ([declaration], atom sort name))
+             end)
       end
     fun translate_injected_string_operation acc =
       let
@@ -6002,27 +6013,32 @@ local
                in atom sort name end))
     handle Redblackmap.NotFound =>
 
-    (* Each closed str_inj image is generalized to an SMT String value.
-       Proving the strengthened SMT formula over every Unicode string and
-       then using the tactic validation at this image is the sound
-       direction.  An image whose argument mentions a bound variable is
-       left to the application case below, which emits str_inj as an
-       uninterpreted function from the argument's sort to String. *)
+    (* The str_inj image of a variable or a constant is generalized to an
+       SMT String value.  Proving the strengthened SMT formula over every
+       Unicode string and then using the tactic validation at this image is
+       the sound direction.  Any other image is left to the application
+       case below, which emits str_inj as an uninterpreted function from
+       the argument's sort to String. *)
     (if is_injected_string tm then
-       let val image = normalize_image tm in
-         if not (mentions_bound_variable (dest_injected_string image))
+       let
+         val image = normalize_image tm
+         val argument = dest_injected_string image
+       in
+         if is_atomic_image argument andalso
+            not (mentions_bound_variable argument)
          then translate_injected_string acc image
               handle DispatchFailure e => raise NestedTranslation e
-         else raise ERR "translate_term" "not a closed injected string"
+         else raise ERR "translate_term" "not an atomic injected string"
        end
      else raise ERR "translate_term" "not an injected string")
     handle DispatchFailure _ =>
 
-    (* Each smtfp_intro image is generalized to an SMT FloatingPoint value.
-       The carrier theorem proves surjectivity, while the preprocessing
-       homomorphisms ensure that only intro-invariant native operations reach
-       this branch. *)
-    (if is_injected_float tm then
+    (* The smtfp_intro image of a variable or a constant is generalized to
+       an SMT FloatingPoint value.  The carrier theorem proves surjectivity,
+       while the preprocessing homomorphisms ensure that only intro-invariant
+       native operations reach this branch. *)
+    (if is_injected_float tm andalso
+        is_atomic_image (dest_injected_float (normalize_image tm)) then
        translate_injected_float acc
        handle DispatchFailure e => raise NestedTranslation e
      else
@@ -9174,8 +9190,13 @@ in
           val holds_data =
             boolSyntax.is_eq tm orelse boolSyntax.is_cond tm orelse
             pred_setSyntax.is_insert tm orelse
+            (* a character is data: CHR has no SMT-LIB operator *)
+            same_const head stringSyntax.chr_tm orelse
             (Term.is_const head andalso TypeBase.is_constructor head andalso
-             #Thy (Term.dest_thy_const head) <> "num")
+             (* the translation reads the numerals of num and of the
+                constructors of SMT strings and regular expressions *)
+             not (Lib.mem (#Thy (Term.dest_thy_const head))
+                    ["num", "smtstring"]))
           val _ =
             if holds_data andalso List.exists arithmetic arguments then ()
             else raise Conv.UNCHANGED
@@ -9185,12 +9206,49 @@ in
         end
     end
 
+  (* [data_num_conv] throughout a term.  The codes of a string literal are
+     no arithmetic. *)
+  fun data_num_depth_conv entangled tm =
+    if Lib.can native_string_literal tm orelse
+       stringSyntax.is_string_literal tm then raise Conv.UNCHANGED
+    else
+      Conv.THENC
+        (Conv.SUB_CONV (data_num_depth_conv entangled),
+         Conv.TRY_CONV (data_num_conv entangled)) tm
+
+  (* The arguments of the [Num]s in [tm] that are values held by data, each
+     with whether a variable of it is bound.  [\x. Num (f x)] is the image of
+     a bag [f], whose counts are not such values. *)
+  fun data_num_arguments bound (tm, found) =
+    if Term.is_abs tm then
+      let
+        val (v, body) = Term.dest_abs tm
+        fun applies_to_v t =
+          Term.is_comb t andalso Term.aconv (Term.rand t) v
+        val body =
+          if intSyntax.is_Num body andalso applies_to_v (Term.rand body)
+          then Term.rand body
+          else body
+      in
+        data_num_arguments (HOLset.add (bound, v)) (body, found)
+      end
+    else if intSyntax.is_Num tm then
+      let val argument = Term.rand tm in
+        data_num_arguments bound (argument,
+          (argument, List.exists (fn v => HOLset.member (bound, v))
+                       (Term.free_vars argument)) :: found)
+      end
+    else if Term.is_comb tm then
+      data_num_arguments bound (Term.rator tm,
+        data_num_arguments bound (Term.rand tm, found))
+    else found
+
   (* What relates int to num is assumed for each argument of a [Num] that is
      left: a value of type num that data holds. *)
   fun DATA_NUM_TAC goal =
     let
       val entangled = goal_entangles_num_and_word goal
-      val data = Conv.DEPTH_CONV (data_num_conv entangled)
+      val data = data_num_depth_conv entangled
       val conv =
         if entangled then data
         else Conv.THENC
@@ -9198,19 +9256,14 @@ in
              (expand_partial_conv missing_num_arguments)), data)
       fun num_facts (goal as (assumptions, conclusion)) =
         let
-          val terms = conclusion :: assumptions
-          val variables = Term.FVL terms Term.empty_tmset
-          val arguments = Lib.op_mk_set Term.aconv
-            (List.map Term.rand (List.concat (List.map
-              (HolKernel.find_terms intSyntax.is_Num) terms)))
-          fun free argument =
-            List.all (fn v => HOLset.member (variables, v))
-              (Term.free_vars argument)
-          val (ground, bound) = List.partition free arguments
+          val found = List.foldl (data_num_arguments Term.empty_varset) []
+            (conclusion :: assumptions)
+          val (bound, ground) = List.partition Lib.snd found
           (* Under a binder there is no instance to assume. *)
           val facts =
             List.map (fn argument =>
-              Thm.SPEC argument integerTheory.INT_OF_NUM) ground @
+              Thm.SPEC argument integerTheory.INT_OF_NUM)
+              (Lib.op_mk_set Term.aconv (List.map Lib.fst ground)) @
             (if List.null bound then [] else [integerTheory.INT_OF_NUM])
         in
           Tactical.MAP_EVERY Tactic.ASSUME_TAC facts goal
@@ -9220,6 +9273,29 @@ in
         (Tactical.THEN
            (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv),
          num_facts) goal
+    end
+
+  (* A string that data holds is an opaque value to the solver, so the
+     literals are told apart. *)
+  fun DISTINCT_STRINGS_TAC (goal as (assumptions, conclusion)) =
+    let
+      fun literals (tm, found) =
+        if stringSyntax.is_string_literal tm then HOLset.add (found, tm)
+        else if Lib.can native_string_literal tm then found
+        else if Term.is_comb tm then
+          literals (Term.rator tm, literals (Term.rand tm, found))
+        else if Term.is_abs tm then literals (Term.body tm, found)
+        else found
+      fun pairs [] = []
+        | pairs (first :: rest) =
+            List.map (fn other =>
+              Drule.EQF_ELIM (stringLib.string_EQ_CONV
+                (boolSyntax.mk_eq (first, other)))) rest @ pairs rest
+      val found = List.foldl literals Term.empty_tmset
+        (conclusion :: assumptions)
+    in
+      Tactical.MAP_EVERY Tactic.ASSUME_TAC (pairs (HOLset.listItems found))
+        goal
     end
 
   (* This tactic calls ASSUME_TAC on theorems that are deemed necessary for SMT
@@ -10129,6 +10205,7 @@ end
     HOL_STRING_TO_SMT_TAC THEN
     DATATYPE_TO_SMT_TAC THEN
     DATA_NUM_TAC THEN
+    DISTINCT_STRINGS_TAC THEN
     residual_ranges
   end
 
@@ -10238,8 +10315,10 @@ end
       SOME (Z3Ceiling (intrealSyntax.dest_INT_CEILING tm))
     else if listSyntax.is_cons tm andalso
             is_native_sequence_type (Term.type_of tm) then
+      (* Z3 proofs write a sequence of several elements, a literal too, as a
+         concatenation. *)
       let val (element, tail) = listSyntax.dest_cons tm in
-        if listSyntax.is_nil tail orelse listSyntax.is_cons tail then NONE
+        if listSyntax.is_nil tail then NONE
         else SOME (Z3SymbolicCons (element, tail))
       end
     else
@@ -10339,7 +10418,34 @@ end
     fun changed theorem =
       let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
       in not (Term.aconv lhs rhs) end
+    (* A string literal is translated as one constant, and the list under
+       ALL_DISTINCT as the arguments of [distinct].  Neither is a sequence
+       of the query. *)
     fun normalize pending input =
+      if Lib.can native_string_literal input then NONE
+      else if listSyntax.is_all_distinct input andalso
+              Lib.can listSyntax.dest_list
+                (listSyntax.dest_all_distinct input) then
+        Option.map (Thm.AP_TERM (Term.rator input))
+          (normalize_elements (Term.rand input))
+      else
+        normalize_term pending input
+    and normalize_elements list =
+      if listSyntax.is_nil list then NONE
+      else
+        let
+          val (element, tail) = listSyntax.dest_cons list
+          val cons = Term.rator (Term.rator list)
+        in
+          case (normalize 0 element, normalize_elements tail) of
+            (NONE, NONE) => NONE
+          | (first, rest) =>
+              SOME (Thm.MK_COMB
+                (Thm.MK_COMB (Thm.REFL cons,
+                   Option.getOpt (first, Thm.REFL element)),
+                 Option.getOpt (rest, Thm.REFL tail)))
+        end
+    and normalize_term pending input =
       let
         val children =
           if Term.is_abs input then

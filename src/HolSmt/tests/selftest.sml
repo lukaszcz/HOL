@@ -363,6 +363,8 @@ val _ = bossLib.Hol_datatype
   `smt_set_rec = <| smt_set : int -> bool; smt_size : int |>`
 
 val _ = bossLib.Hol_datatype `smt_light = SmtRed | SmtAmber | SmtGreen`
+val _ = bossLib.Hol_datatype
+  `smt_labelled = <| smt_label : string; smt_weight : num |>`
 
 val _ = new_constant ("smtlib_ho_rank2", ``:int -> bool -> int``)
 
@@ -2182,6 +2184,68 @@ in
     (``(f = (\n:num. n * 2)) ==> (f 3 = 6)``, [thm_CVC, thm_Z3]),
     (``MAP ($+ (1n)) [1;5] = [2;x] ==> x = 6``, [thm_Z3]),
     (``(f = ABS_DIFF) ==> (f 2 5 = 3)``, [thm_CVC, thm_Z3]),
+
+    (* a list, string or bag literal is read as written *)
+    (``[1;2] ++ (x:int list) ++ [3] = [1;2] ++ y ++ [3] ==> (x = y)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``[[T;F];[F]] ++ (x:bool list list) = [[T;F];[F]] ++ y ==>
+      (x = y)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(f:int list -> int) [1;2;3] = 0 /\ (x = [1;2;3]) ==>
+      (f x = 0)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``ALL_DISTINCT [1;2;3:int]``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STRCAT "ab" x = STRCAT "a" (STRCAT "b" x)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STRLEN (STRCAT "ab" x) = 2 + STRLEN x``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``x = #"a" ==> x <> #"b"``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``BAG_UNION b {|x:int|} = BAG_UNION c {|x|} ==> (b x = c x)``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+
+    (* equal arguments of a function into strings or floats have equal
+       values *)
+    (``(f:num->string) x = "a" /\ (f y = "b") ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(f:'a->string) x = "a" /\ (f y = "b") ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(f:num->'a->string) x u = "a" /\ (f y v = "b") /\ (x = y) ==>
+       u <> v``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(!f:num->string. (f x = "a") ==> P f) /\ (g y = "a") /\ (x = y) ==>
+       P (g:num->string)``,
+      [thm_Z3, thm_Z3p]),
+    (``(!x. (f:num->string) x = "a") ==> (f 1 = f 2)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STRCAT ((f:num->string) x) "b" = "ab" /\ (x = y) ==> (f y = "a")``,
+      [thm_CVC, thm_Z3]),
+    (``((h:num->smt_labelled) x).smt_label = "a" /\
+       ((h y).smt_label = "b") ==> x <> y``,
+      [thm_CVC, thm_Z3]),
+    (``(f:num->(8,24) float) x = a /\ (f y = b) /\ (x = y) ==> (a = b)``,
+      [thm_CVC, thm_Z3]),
+    (``float_is_zero ((f:num->(8,24) float) x) /\ (x = y) ==>
+       float_is_zero (f y)``,
+      [thm_CVC, thm_Z3]),
+
+    (* strings and characters as data are told apart *)
+    (``(x:string list) = ["a"] /\ (x = ["b"]) ==> F``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(f:num->string list) x = ["a"] /\ (f y = ["b"]) ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(f:num->string option) x = SOME "a" /\ (f y = SOME "b") ==>
+       x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(f:'a->string # num) x = ("a",1) /\ (f y = ("b",1)) ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(f:num->char list) x = [#"a"] /\ (f y = [#"b"]) ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:char option) = SOME #"a" /\ (x = SOME #"b") ==> F``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``MEM (x:string) ["a"; "b"] /\ x <> "a" ==> (x = "b")``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* a solver that lacks an operator leaves it uninterpreted *)
     (``(s = t) /\ (g (smtstring$smtstr_to_lower s) = (1:int)) ==> (g
