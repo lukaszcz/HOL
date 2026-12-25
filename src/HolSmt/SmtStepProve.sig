@@ -10,8 +10,10 @@ sig
      premises' conclusions to [target] is proved by the propositional
      skeleton, skeleton reduction with arithmetic atoms, and the provers
      of the theories that occur in it, then again after normalisation,
-     and last by bounded searches for strings and by the combination of
-     theories.  A HOL_ERR means that every method declined. *)
+     and last by bounded searches for strings, by the combination of
+     theories and by first-order search.  A HOL_ERR means that every method
+     declined.  The first-order search has no bound of its own once every
+     other method has declined: it may run until the caller's time limit. *)
   val prove : Thm.thm list -> Term.term -> Thm.thm
 
   (* some subterm has type num, int or real, the numbers inside word

@@ -297,6 +297,33 @@ struct
                 Thm.DISCH instance theorem) proof instances)
     end
 
+  fun name_shared t =
+    if not (SmtPointerTable.shared_enough 128 arguments
+              {hint = SmtResource.pointer_code, same = Portable.pointer_eq}
+              [t]) then (t, Lib.I)
+    else
+      let
+        val uses = SmtReplayCanon.new_pointer_table ()
+        val shared = ref (HOLset.empty Term.compare)
+        fun use argument =
+          if List.null (arguments argument) then ()
+          else
+            case SmtPointerTable.probe uses argument of
+              SmtPointerTable.Bound () =>
+                shared := HOLset.add (!shared, argument)
+            | SmtPointerTable.Unbound place =>
+                SmtPointerTable.settle uses place argument ()
+        val () = app_nodes (fn _ => List.app use) t
+        val (names, replace) = name_terms (HOLset.listItems (!shared))
+        val {whole, below} = rebuild replace
+      in
+        assuming names
+          (List.map (fn (variable, named) =>
+               (boolSyntax.mk_eq (variable, below named), Thm.REFL named))
+             names)
+          (whole t)
+      end
+
   fun oriented (a, b) =
     if Term.compare (a, b) = GREATER then boolSyntax.mk_eq (b, a)
     else boolSyntax.mk_eq (a, b)

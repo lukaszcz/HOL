@@ -286,6 +286,14 @@ struct
        equation = fn ty => closed_prove (fn theory => carries theory ty),
        goal = closed_prove (fn _ => true)}
 
+  (* First-order search, which also instantiates quantified premises.  It
+     reads a term as a tree, so shared subterms are named. *)
+  fun first_order target budget =
+    let val (named, back) = SmtCongruence.name_shared target in
+      Option.map back
+        (SmtResource.metis_rung (metisLib.METIS_PROVE []) named budget)
+    end
+
   (* The rungs of the theories in [theories] on each of [forms], a term with
      the way back from its theorem. *)
   fun deferred_rungs theories forms =
@@ -299,7 +307,7 @@ struct
   (* After every method declined [target]: once more on its normal form,
      which has the closed subterms evaluated.  Then the final methods on the
      normal form: the string searches, the [deferred] theories, the
-     combination of theories.  String evaluation reads a canonical
+     combination of theories and first-order search.  String evaluation reads a canonical
      form and evaluates closed subterms itself, so it is not repeated if
      evaluation is all that the two forms differ in. *)
   fun after_normalisation theories deferred target failure =
@@ -345,11 +353,14 @@ struct
             (target, Lib.I) :: (if changed then [(normalised, back)] else [])
           val combined =
             once (profile "combination" (combination theories))
+          fun last budget =
+            Option.map back
+              (profile "metis" (first_order normalised) budget)
         in
           (case search @ deferred_rungs deferred forms of
-             [] => SmtResource.budget_ladder combined []
+             [] => SmtResource.budget_ladder combined [last]
            | first :: rest =>
-               SmtResource.budget_ladder first (rest @ [combined]))
+               SmtResource.budget_ladder first (rest @ [combined, last]))
           handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR failure
         end
     in

@@ -944,4 +944,17 @@ struct
     handle Timeout.TIMEOUT _ =>
       raise ERR "with_metis_limit" "METIS exceeded 1 s of CPU time"
 
+  (* METIS as the last rung of a ladder: [Budgeted] it runs under the limit
+     above, and returns NONE if that is reached, so that the ladder runs it
+     again without a limit, after every other rung.  It then ends by success,
+     by failure or by the caller's time limit. *)
+  fun metis_rung f x budget =
+    let val run = SmtSharedFlag.with_setting metis_unlimited f in
+      case budget of
+        Unbudgeted => SOME (run x)
+      | Budgeted =>
+          (SOME (within_cpu_time max_metis_time run x)
+           handle Timeout.TIMEOUT _ => NONE)
+    end
+
 end

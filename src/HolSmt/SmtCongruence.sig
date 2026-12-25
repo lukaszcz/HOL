@@ -29,4 +29,10 @@ sig
   val close_equalities : (Type.hol_type -> bool) -> Term.term ->
                          Term.term * (Thm.thm -> Thm.thm)
 
+  (* [name_shared t] is [t], unless [t] is far larger written out as a tree
+     than as a graph.  Then [t'] has a variable in place of each subterm that
+     is used more than once, and states the equations that define them, so
+     that its tree is no larger than the graph of [t]. *)
+  val name_shared : Term.term -> Term.term * (Thm.thm -> Thm.thm)
+
 end
