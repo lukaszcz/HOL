@@ -9863,7 +9863,8 @@ val _ =
 
 (* As assumptions the implications split the goal into about a thousand
    goals, and each has a short proof.  Together their searches take more
-   than what one of them may spend. *)
+   than what one of them may spend.  Moscow ML needs about a minute for
+   them, and longer on a busy machine. *)
 val _ =
   check
     ("AUTO_TAC's second reading closes a thousand easy goals",
@@ -9880,7 +9881,9 @@ val _ =
          val witness = ASSUME ``(sg:num -> bool) b``
          val target = ``sc:bool``
        in
-         autoTestTimeout.apply (Time.fromSeconds 30)
+         autoTestTimeout.apply
+           (Time.fromSeconds
+              (if Systeml.ML_SYSNAME = "mosml" then 240 else 30))
            (fn () =>
               case clasimpLib.AUTO_TAC
                      (closing :: clasetLib.Intro witness :: implications)
