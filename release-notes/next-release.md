@@ -93,7 +93,9 @@ New features
     satisfiable.  A numeral larger than the largest word is now read modulo
     the word size.  `src/HolSmt/README` lists the constants.  String case
     mapping and search by a regular expression are sent to cvc5, and
-    `reglan_equiv` is SMT-LIB's equality of regular expressions.
+    `reglan_equiv` is SMT-LIB's equality of regular expressions.  A
+    quantifier applied to a predicate that is not an abstraction, as in
+    `$! P`, is now translated as a quantifier.
 
 -   `HolSmt` has an opt-in option, `SmtLib.drop_untranslatable_assumptions`,
     set for the calling thread with `Thread_Data.setmp`, under which the

@@ -8279,7 +8279,27 @@ local
         handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
     end
 
+  (* A quantifier applied to a predicate that is not an abstraction is not a
+     binder of the translation, which would leave [!] and [?]
+     uninterpreted. *)
+  fun quantifier_eta_conv tm =
+    let
+      val (quantifier, predicate) = Term.dest_comb tm
+      val _ =
+        if (Term.same_const quantifier boolSyntax.universal orelse
+            Term.same_const quantifier boolSyntax.existential) andalso
+           not (Term.is_abs predicate)
+        then () else raise Conv.UNCHANGED
+      val bound = Term.genvar
+        (Lib.fst (Type.dom_rng (Term.type_of predicate)))
+      val eta = Term.mk_abs (bound, Term.mk_comb (predicate, bound))
+    in
+      Thm.AP_TERM quantifier (Thm.SYM (Drule.ETA_CONV eta))
+    end
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
   val datatype_normalization_rungs = [
+    quantifier_eta_conv,
     constant_predicate_conv,
     datatype_destructor_normalize_conv,
     record_accessor_normalize_conv,
@@ -9169,7 +9189,7 @@ end
       HolSmtTheory.IN_setSND_smt, HolSmtTheory.IN_setL_smt,
       HolSmtTheory.IN_setR_smt]
 
-    val definitions = [SUBSET_DEF, DISJOINT_DEF, PSUBSET_DEF, INJ_DEF,
+    val definitions = [DISJOINT_DEF, PSUBSET_DEF, INJ_DEF,
       SURJ_DEF, BIJ_DEF, SING_DEF, HAS_SIZE, pairwise_def, disjoint,
       relationTheory.RC_DEF, REL_RESTRICT_DEF, equiv_on_def,
       is_measure_maximal_def, refines_def, closure_comm_assoc_fun_def,
@@ -9180,6 +9200,27 @@ end
       (Conv.REWR_CONV (Conv.GSYM SPECIFICATION),
        simpLib.SIMP_CONV
          (simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss]) [])
+
+    (* The first question has inclusion, but not these set operators: it is
+       stated by membership where that unfolds one of them. *)
+    val uninterpreted_sets = List.map
+      (fn (thy, name) => Term.prim_mk_const {Thy = thy, Name = name})
+      (("pair", "setFST") :: ("pair", "setSND") :: ("sum", "setL") ::
+       ("sum", "setR") ::
+       List.map (fn name => ("pred_set", name))
+         ["IMAGE", "BIGUNION", "BIGINTER", "CROSS", "PREIMAGE", "count",
+          "POW", "disjUNION", "FUNSET", "DFUNSET", "GSPEC"])
+
+    fun inclusion_conv tm =
+      let
+        fun uninterpreted t =
+          Term.is_const t andalso
+          List.exists (Term.same_const t) uninterpreted_sets
+      in
+        if Lib.can (HolKernel.find_term uninterpreted) tm then
+          Conv.REWR_CONV SUBSET_DEF tm
+        else raise ERR "inclusion_conv" "inclusion of interpreted sets"
+      end
 
     (* An equation with a set that is built by an operator, stated by
        membership. *)
@@ -9203,7 +9244,13 @@ end
        conv = Lib.K (Lib.K comprehension_conv)})
 
     val definition_ss = List.foldl (simpLib.++ o Lib.swap) membership_ss
-      [character_code_ss, Library.word_definition_ss, simpLib.conv_ss
+      [character_code_ss, Library.word_definition_ss, simpLib.std_conv_ss
+      {name = "HolSmt set inclusion",
+       pats = [pred_setSyntax.mk_subset
+         (Term.mk_var ("s", Type.--> (Type.alpha, Type.bool)),
+          Term.mk_var ("t", Type.--> (Type.alpha, Type.bool)))],
+       conv = inclusion_conv},
+       simpLib.conv_ss
       {name = "HolSmt set equation", trace = 2,
        key = SOME ([], boolSyntax.mk_eq (Term.mk_var ("s",
          Type.--> (Type.alpha, Type.bool)), Term.mk_var ("t",

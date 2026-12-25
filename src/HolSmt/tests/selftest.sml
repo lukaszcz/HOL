@@ -1987,6 +1987,9 @@ in
     (``OPTION_MAP (f:int->int) = g ==> OPTION_MAP f x = g x``,
       [thm_CVC, thm_Z3]),
 
+    (* a quantifier applied to a predicate that is no abstraction *)
+    (``$! (P:int->bool) ==> P 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* string case mapping and search by a regular expression are cvc5
        operators; equivalence of regular expressions is SMT-LIB equality *)
     (``smtstring$smtstr_to_upper (smtstring$SmtStr [97]) =
