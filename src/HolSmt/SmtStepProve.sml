@@ -184,20 +184,23 @@ struct
 
   (* After every method declined [target]: once more on its normal form,
      which has the closed subterms evaluated, and there the string searches.
-     String evaluation reads a canonical form, so it is not repeated if both
-     have the same.  The [deferred] theories come last. *)
+     String evaluation reads a canonical form and evaluates closed subterms
+     itself, so it is not repeated if evaluation is all that the two differ
+     in.  The [deferred] theories come last. *)
   fun after_normalisation theories deferred target failure =
     let
       val evaluate =
         Conv.THENC
           (SmtStringProve.ground_eval_conv,
            computeLib.CBV_CONV SmtFpProve.ground_eval_compset)
-      val normalisation =
-        profile "normalise"
-          (Conv.QCONV
-             (Conv.THENC
-                (SmtStringProve.evaluate_closed_conv evaluate,
-                 SmtReplayCanon.cpc_canon_conv))) target
+      val (evaluation, normalisation) =
+        profile "normalise" (fn () =>
+          let
+            val evaluation =
+              Conv.QCONV (SmtStringProve.evaluate_closed_conv evaluate) target
+            val canon = Conv.QCONV SmtReplayCanon.cpc_canon_conv
+              (boolSyntax.rhs (Thm.concl evaluation))
+          in (evaluation, Thm.TRANS evaluation canon) end) ()
       val normalised = boolSyntax.rhs (Thm.concl normalisation)
       val changed =
         not (SmtReplayCanon.equality_operands_alpha_equal
@@ -206,7 +209,9 @@ struct
       val strings = List.exists (fn theory => theory = Strings) theories
       fun evaluate () =
         not (strings andalso
-             Term.aconv (SmtStringProve.canonical_form target)
+             Term.aconv
+               (SmtStringProve.canonical_form
+                  (boolSyntax.rhs (Thm.concl evaluation)))
                (SmtStringProve.canonical_form normalised))
       fun again () =
         if changed then ladder (evaluate ()) theories normalised
