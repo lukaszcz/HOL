@@ -4962,8 +4962,8 @@ val _ = block (fn () =>
   end)
 
 (* Steps whose theory must prove two arguments equal before the applications
-   of an uninterpreted function to them are: only the combination of
-   theories by congruence replays them. *)
+   of a function it does not read to them are, or two values different: only
+   the combination of theories by congruence replays them. *)
 val _ = block (fn () =>
   let
     (* [expression] states [goal] from the names the translation gives the
@@ -4974,9 +4974,12 @@ val _ = block (fn () =>
           Parse.term_to_string goal)
         fun steps (translation : SmtLib.translation) =
           let
-            val names = List.map (fn tm =>
-              Redblackmap.find (#tmdict translation, (tm, 0))) vars
-            val expression = expression names
+            (* a variable or constant, applied to at most one argument *)
+            fun name tm =
+              case Redblackmap.peek (#tmdict translation, (tm, 0)) of
+                SOME name => name
+              | NONE => Redblackmap.find (#tmdict translation, (tm, 1))
+            val expression = expression (List.map name vars)
           in
             "(assume @p1 (not " ^ expression ^ "))" ^
             "(step @p2 " ^ expression ^ " :rule trust :args (" ^
@@ -5019,6 +5022,33 @@ val _ = block (fn () =>
                at x])
           end
       | two_values _ = die "expected x, f and a"
+    fun cases [p, x, y, z, f, a] =
+          let
+            fun at i = apply ("=", [select (f, i), a])
+            fun next i = apply ("+", [i, "1"])
+          in
+            apply ("=>",
+              [apply ("=>",
+                 [p, apply ("and",
+                       [apply ("<=", [x, y]), apply ("<=", [y, x])])]),
+               apply ("=>",
+                 [apply ("=>",
+                    [apply ("not", [p]), apply ("=", [next x, next z])]),
+                  apply ("=>",
+                    [apply ("and", [at y, at z]), at x])])])
+          end
+      | cases _ = die "expected p, x, y, z, f and a"
+    fun string_values [a] =
+          apply ("=>",
+            [apply ("=", [a, "\"a\""]),
+             apply ("=>", [apply ("=", [a, "\"b\""]), "false"])])
+      | string_values _ = die "expected a"
+    fun unread [x, y, f] =
+          apply ("=>",
+            [apply ("and",
+               [apply ("bvule", [x, y]), apply ("bvule", [y, x])]),
+             apply ("=", [apply (f, [x]), apply (f, [y])])])
+      | unread _ = die "expected x, y and f"
   in
     List.app check
       [(``(x:int) <= y /\ y <= x ==> (f:int->int) x = f y``,
@@ -5036,7 +5066,19 @@ val _ = block (fn () =>
        (* needs a case split *)
        (``1 <= (x:int) /\ x <= 2 /\ (f:int->int) 1 = a /\ f 2 = a ==>
           f x = a``,
-        [``x:int``, ``f:int->int``, ``a:int``], two_values)]
+        [``x:int``, ``f:int->int``, ``a:int``], two_values),
+       (* arithmetic with a truth value that it does not read *)
+       (``(p ==> (x:int) <= y /\ y <= x) ==> (~p ==> x + 1 = z + 1) ==>
+          (f:int->int) y = a /\ f z = a ==> f x = a``,
+        [``p:bool``, ``x:int``, ``y:int``, ``z:int``, ``f:int->int``,
+         ``a:int``], cases),
+       (* two values of one type *)
+       (``(a:smtstr) = SmtStr [97] ==> a = SmtStr [98] ==> F``,
+        [``a:smtstr``], string_values),
+       (* an operator that bit-blasting does not read *)
+       (``(x:word32) <=+ y /\ y <=+ x ==> word_log2 x = word_log2 y``,
+        [``x:word32``, ``y:word32``, ``word_log2 : word32 -> word32``],
+        unread)]
   end)
 
 fun replay_z3_translation label input (translation, query) =
