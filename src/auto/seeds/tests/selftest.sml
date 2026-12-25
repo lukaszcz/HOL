@@ -998,7 +998,9 @@ val _ =
        in
          List.all
            (fn tactic =>
-             terminates_within 20 (tactic [clasetLib.Iff negated])
+             terminates_within
+               (if Systeml.ML_SYSNAME = "mosml" then 180 else 20)
+               (tactic [clasetLib.Iff negated])
                ([], ``(seed_iff_p : num -> bool) seed_iff_n``))
            [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC,
             clasimpLib.BESTSIMP_TAC, clasimpLib.AUTO_TAC]
