@@ -4872,6 +4872,44 @@ val _ = block (fn () =>
         "(@purify " ^ f ^ " " ^ x ^ " " ^ x ^ ")", "not a function type")]
   end)
 
+(* Steps whose theory must prove two arguments equal before the applications
+   of an uninterpreted function to them are: only the combination of
+   theories by congruence replays them. *)
+val _ = block (fn () =>
+  let
+    fun check (goal, x, y, f, relation) =
+      let
+        val _ = testutils.tprint ("CPC trust by congruence: " ^
+          Parse.term_to_string goal)
+        fun steps (translation : SmtLib.translation) =
+          let
+            fun symbol tm =
+              Redblackmap.find (#tmdict translation, (tm, 0))
+            val x = symbol x and y = symbol y and f = symbol f
+            fun apply (g, a, b) = "(" ^ g ^ " " ^ a ^ " " ^ b ^ ")"
+            val expression = apply ("=>",
+              apply ("and", apply (relation, x, y), apply (relation, y, x)),
+              apply ("=", apply ("select", f, x), apply ("select", f, y)))
+          in
+            "(assume @p1 (not " ^ expression ^ "))" ^
+            "(step @p2 " ^ expression ^ " :rule trust :args (" ^
+              expression ^ "))" ^
+            "(step @p3 false :rule contra :premises (@p2 @p1))"
+          end
+        val th = replay_cpc_fixture ([], goal) steps
+      in
+        if null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal then
+          (check_oracle_tags "CPC trust by congruence" th; testutils.OK ())
+        else die "unexpected replayed theorem"
+      end
+  in
+    List.app check
+      [(``(x:int) <= y /\ y <= x ==> (f:int->int) x = f y``,
+        ``x:int``, ``y:int``, ``f:int->int``, "<="),
+       (``(x:word32) <=+ y /\ y <=+ x ==> (f:word32->int) x = f y``,
+        ``x:word32``, ``y:word32``, ``f:word32->int``, "bvule")]
+  end)
+
 fun replay_z3_translation label input (translation, query) =
   let
     fun post () path = Portable.bracket (fn () => TextIO.openIn path)
