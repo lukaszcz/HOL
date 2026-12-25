@@ -2380,8 +2380,9 @@ QED
 (* cvc5's [string_length_pos], as [smtstr_length_positive_split] states it
    for strings. *)
 Theorem smt_seq_length_positive_split:
-  ((&(LENGTH (s : 'a list)) = 0i) /\ (s = [])) \/ 0i < &(LENGTH s)
+  ((&(LENGTH (s : 'a list)) = 0i) /\ (s = [])) \/ &(LENGTH s) > 0i
 Proof
+  rewrite_tac [integerTheory.int_gt] >>
   Cases_on `s` >> simp []
 QED
 

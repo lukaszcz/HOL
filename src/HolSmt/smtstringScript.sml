@@ -3655,8 +3655,9 @@ Proof
 QED
 
 Theorem smtstr_length_positive_split:
-  (smtstr_len s = 0 /\ s = SmtStr []) \/ 0 < smtstr_len s
+  (smtstr_len s = 0 /\ s = SmtStr []) \/ smtstr_len s > 0
 Proof
+  rewrite_tac [integerTheory.int_gt] >>
   rw [smtstr_len_def] >>
   Cases_on `LENGTH (smtstr_rep s) = 0` >>
   fs [smtstr_rep_eq_nil, arithmeticTheory.NOT_ZERO_LT_ZERO]
