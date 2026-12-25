@@ -6168,8 +6168,9 @@ fun remembered_simplification simplify =
   end
 
 (* The simplification of the goals of one search that has no work budget of
-   its own.  It is prepared once, so that what it finds out about a side
-   condition serves the goals to come.
+   its own.  Where no rewrite has its uses counted (Once, Ntimes), it is
+   prepared once, so that what it finds out about a side condition serves
+   the goals to come.
 
    An assumption that sends the simplifier astray would use up a whole
    normalization budget at each goal that has it.  So [simplify] gives a
@@ -6202,6 +6203,13 @@ fun search_simp {cascade, budgets, spent} ss arguments =
       Portable.pointer_eq (ctxt, ctxt') andalso
       same_theorems theorems theorems'
     val too_long = ref (HOLset.empty goal_compare)
+    (* Preparing a simplification gives the bounded rewrites their uses
+       anew.  Each goal needs them: its uses are none of another's. *)
+    val once_for_all =
+      if List.exists is_bounded arguments orelse
+         List.exists is_bounded (simpset_rewrites ss)
+      then Lib.I
+      else memoUtil.bounded_memo 4 same
     fun prepare () =
       let
         val budget =
@@ -6217,7 +6225,7 @@ fun search_simp {cascade, budgets, spent} ss arguments =
            limit := !limit + units)
       in
         {budget = budget, used = used, allow = allow,
-         state = memoUtil.bounded_memo 4 same
+         state = once_for_all
                    (fn (ctxt, resolved) => simp_state ctxt budget ss resolved)}
       end
     val growing = prepare ()

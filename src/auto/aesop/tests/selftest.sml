@@ -5522,6 +5522,65 @@ val _ =
            ([``counted_s <> {}``], ``counted_G``)
        end)
 
+(* The first simplification spends the one use on the assumption, and what
+   it leaves needs the rewrite again. *)
+val _ =
+  check
+    ("AESOP_TAC gives each simplification the uses of a Once rewrite",
+     fn () =>
+       let
+         val _ = new_constant ("renewed_s", ``:num -> bool``)
+         val _ = new_constant ("renewed_P", ``:num -> bool``)
+         val renewed_f_def =
+           new_definition ("renewed_f_def",
+             ``renewed_f (s:num -> bool) = 0:num``)
+         val renewed_g_def =
+           new_definition ("renewed_g_def", ``renewed_g (x:num) = 0:num``)
+         fun holds statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC [renewed_f_def, renewed_g_def])
+         val member =
+           holds ``!s x. x IN s ==> (renewed_f s = renewed_g x)``
+         val once =
+           BoundedRewrites.Once
+             (holds ``!x. renewed_g x = renewed_f renewed_s``)
+         val goal =
+           ([``y IN (s:num -> bool)``, ``renewed_P (renewed_g y)``],
+            ``renewed_P (renewed_f s)``)
+       in
+         List.all
+           (fn rules => closes_goal (aesopLib.AESOP_TAC rules) goal)
+           [[member, once], [once, member]]
+       end)
+val _ =
+  check
+    ("AESOP_TAC uses a Once rewrite on two assumptions",
+     fn () =>
+       let
+         val _ = new_constant ("renewed_u", ``:num -> bool``)
+         val _ = new_constant ("renewed_v", ``:num -> bool``)
+         val renewed_R_def =
+           new_definition ("renewed_R_def",
+             ``renewed_R (e:num) (z:num) = T``)
+         val renewed_G_def =
+           new_definition ("renewed_G_def", ``renewed_G = T``)
+         fun holds statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC [renewed_R_def, renewed_G_def])
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+              [BoundedRewrites.Once
+                 (Conv.GSYM pred_setTheory.MEMBER_NOT_EMPTY),
+               clasetLib.Dest
+                 (holds ``!e. e IN renewed_u ==> renewed_R e c``),
+               clasetLib.Intro
+                 (holds ``!e z. renewed_R e z ==> renewed_G``)])
+           ([``renewed_u <> {}``, ``renewed_v <> {}``], ``renewed_G``)
+       end)
+
 (* Aesop introduces a negation, and its simplifier must not put the
    negation back: the two would take turns until the depth limit. *)
 val _ =
