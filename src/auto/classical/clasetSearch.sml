@@ -181,13 +181,16 @@ fun dependency_closure store goals =
    unknown side of the equation its source expanded to something other than
    the other side; [resumed] marks a state a checked search put back and now
    takes up.  [passed_over] holds the states the expansion leaves for last,
-   and is asked for them when [states] is exhausted. *)
+   and is asked for them when [states] is exhausted.  [opened] counts the
+   states of [open_steps] on the line to the frame's. *)
 type frame =
   {source : (node * int list) option, states : node seq.seq,
-   passed_over : unit -> node seq.seq, ancestors : node_set,
-   rebound : node -> bool, resumed : bool}
+   passed_over :
+     unit -> {valued : node seq.seq, open_steps : node seq.seq},
+   opened : int, ancestors : node_set, rebound : node -> bool,
+   resumed : bool}
 
-fun nothing_passed_over () = seq.empty
+fun nothing_passed_over () = {valued = seq.empty, open_steps = seq.empty}
 
 (* Compare as paths, treating the active subtree as one interval. *)
 fun compare_active_path [] _ = EQUAL
@@ -355,30 +358,38 @@ fun depth_search level {checked, select, expand} initial =
     val no_ancestors = empty_node_set
     fun ancestors_of [] = no_ancestors
       | ancestors_of ((frame : frame) :: _) = #ancestors frame
-    fun expansion_frame source ancestors =
+    fun expansion_frame source opened ancestors =
       let
         val pos = select source
         val active = List.nth (clasetGoal.goal_paths source, pos - 1)
         val {states, passed_over} = expand pos source
+        val noted = seq.map (note_transition source)
       in
         {source = SOME (source, active),
-         states = seq.map (note_transition source) states,
+         states = noted states,
          passed_over =
-           fn () => seq.map (note_transition source) (passed_over ()),
+           fn () =>
+             let val {valued, open_steps} = passed_over ()
+             in
+               {valued = noted valued, open_steps = noted open_steps}
+             end,
+         opened = opened,
          ancestors = node_set_add source ancestors,
          rebound =
            if checked then clasetGoal.rebinds_equation_side source pos
            else fn _ => false,
          resumed = false}
       end
-    fun frame_for source frames = expansion_frame source (ancestors_of frames)
+    fun frame_for source opened frames =
+      expansion_frame source opened (ancestors_of frames)
     fun grows current ancestors =
       node_set_exists
         (fn ancestor => clasetGoal.grows_over (ancestor, current)) ancestors
 
-    fun resumption current ancestors =
+    fun resumption current ({ancestors, opened, ...} : frame) : frame =
       {source = NONE, states = seq.result current,
-       passed_over = nothing_passed_over, ancestors = ancestors,
+       passed_over = nothing_passed_over, opened = opened,
+       ancestors = ancestors,
        rebound = fn _ => false, resumed = true}
 
     (* [queue] holds this round's frames in order, [next] the next
@@ -386,8 +397,11 @@ fun depth_search level {checked, select, expand} initial =
        done, [grown] holds the states put back for growing, oldest first,
        and the oldest is taken up once [since] expansions reach
        [allowance].  [last] holds the choices left for last, a stack for
-       each time some were, oldest first.  Once the stack is exhausted they
-       go before the grown states: a line that grows for ever always leaves
+       each time some were, those with fewest [opened] first, then oldest
+       first: a rule may leave an unknown open again and again, as
+       transitivity does, and a proof with few such steps must not wait
+       for a line with ever more.  Once the stack is exhausted they go
+       before the grown states: a line that grows for ever always leaves
        another grown state, while the allowance is counted beside the
        choices too. *)
     type rounds =
@@ -405,8 +419,21 @@ fun depth_search level {checked, select, expand} initial =
                    : rounds) last =
       {bound = bound, spent = spent, queue = queue, next = next,
        grown = grown, allowance = allowance, since = since, last = last}
-    fun leave_for_last (rounds : rounds) frames =
-      with_last rounds (#last rounds @ [frames])
+    fun leave_for_last (rounds : rounds) [] = rounds
+      | leave_for_last rounds (frames as frame :: _) =
+          let
+            val opened = #opened (frame : frame)
+            val (stack, others) =
+              Lib.partition (fn {opened = n, ...} : frame => n = opened)
+                frames
+            fun insert (older :: later) =
+                  if #opened (hd older : frame) <= opened then
+                    older :: insert later
+                  else stack :: older :: later
+              | insert [] = [stack]
+          in
+            leave_for_last (with_last rounds (insert (#last rounds))) others
+          end
     fun expanded work ({bound, spent, queue, next, grown, allowance, since,
                         last} : rounds) =
       {bound = bound, spent = spent + work, queue = queue, next = next,
@@ -466,30 +493,35 @@ fun depth_search level {checked, select, expand} initial =
               case seq.cases (#states frame) of
                   NONE =>
                     let
-                      val passed_over = #passed_over frame ()
+                      val {valued, open_steps} = #passed_over frame ()
+                      fun leave (opened, states, rounds) =
+                        if seq.null states then rounds
+                        else
+                          (traceUtil.trace level 2
+                             (fn () =>
+                               "depth-solve left passed-over steps for \
+                               \last");
+                           leave_for_last rounds
+                             [{source = #source frame, states = states,
+                               passed_over = nothing_passed_over,
+                               opened = opened,
+                               ancestors = #ancestors frame,
+                               rebound = #rebound frame,
+                               resumed = #resumed frame}])
+                      val opened = #opened frame
                     in
-                      case seq.cases passed_over of
-                          NONE => depth used turn rounds rest
-                        | SOME _ =>
-                            (traceUtil.trace level 2
-                               (fn () =>
-                                 "depth-solve left passed-over steps for \
-                                 \last");
-                             depth used turn
-                               (leave_for_last rounds
-                                  [{source = #source frame,
-                                    states = passed_over,
-                                    passed_over = nothing_passed_over,
-                                    ancestors = #ancestors frame,
-                                    rebound = #rebound frame,
-                                    resumed = #resumed frame}])
-                               rest)
+                      depth used turn
+                        (leave
+                           (opened + 1, open_steps,
+                            leave (opened, valued, rounds)))
+                        rest
                     end
                 | SOME (current, siblings) =>
                     let
                       val next_frame =
                         {source = #source frame, states = siblings,
                          passed_over = #passed_over frame,
+                         opened = #opened frame,
                          ancestors = #ancestors frame,
                          rebound = #rebound frame, resumed = #resumed frame}
                       val (discarded, last, rest1) =
@@ -517,6 +549,7 @@ fun depth_search level {checked, select, expand} initial =
                       fun held () =
                         {source = #source frame, states = seq.result current,
                          passed_over = nothing_passed_over,
+                         opened = #opened frame,
                          ancestors = #ancestors frame,
                          rebound = #rebound frame,
                          resumed = #resumed frame} :: rest1
@@ -524,7 +557,8 @@ fun depth_search level {checked, select, expand} initial =
                         (expansion_trace level "depth-solve"
                            (length used + 1) current;
                          depth used (worked work turn) (expanded work rounds)
-                           (frame_for current rest1 :: rest1))
+                           (frame_for current (#opened frame) rest1 ::
+                            rest1))
                     in
                       if fresh andalso List.null (clasetGoal.goals current)
                       then
@@ -548,7 +582,7 @@ fun depth_search level {checked, select, expand} initial =
                            (fn () => "depth-solve put back a state");
                          depth used turn rounds
                            (rest1 @
-                            [resumption current (#ancestors frame)]))
+                            [resumption current frame]))
                       else if checked andalso fresh andalso
                               grows current (#ancestors frame)
                       then
@@ -556,7 +590,7 @@ fun depth_search level {checked, select, expand} initial =
                            (fn () => "depth-solve put back a grown state");
                          depth used turn
                            (put_back_grown rounds
-                              (resumption current (#ancestors frame)))
+                              (resumption current frame))
                            rest1)
                       else if not checked then expand turn 0
                       else
@@ -594,7 +628,7 @@ fun depth_search level {checked, select, expand} initial =
       (fn () =>
         depth [] Alone (task first_bound [] [])
           [{source = NONE, states = seq.result initial,
-            passed_over = nothing_passed_over,
+            passed_over = nothing_passed_over, opened = 0,
             ancestors = no_ancestors, rebound = fn _ => false,
             resumed = false}])
   end

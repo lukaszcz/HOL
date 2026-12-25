@@ -17,12 +17,16 @@ sig
      something other than the other side
      ([clasetGoal.rebinds_equation_side]), is put back until the rest of
      the search is exhausted.  So are the states [passed_over] offers: the
-     search asks for them when an expansion's [states] are exhausted. *)
+     search asks for them when an expansion's [states] are exhausted, and
+     takes them up by the number of [open_steps] that led to them. *)
   val CHECKED_DEPTH_SOLVE :
     traceUtil.level ->
     {select : node -> int,
      expand : int -> node ->
-              {states : node seq.seq, passed_over : unit -> node seq.seq}} ->
+              {states : node seq.seq,
+               passed_over :
+                 unit -> {valued : node seq.seq,
+                          open_steps : node seq.seq}}} ->
     expansion
   val BEST_FIRST : traceUtil.level -> (node -> bool) -> expansion -> expansion
   val ASTAR : traceUtil.level -> (node -> bool) -> expansion -> expansion

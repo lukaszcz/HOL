@@ -2598,17 +2598,17 @@ fun lazy_append left right =
    that sends it back: there, once a safe rule's step has bound one, the
    unsafe steps follow the unifying ones.  Past a closing by an assumption
    or a contradiction that bound unknowns, the search is told of the
-   unsafe steps that give one of them another value: an assumption
-   [r a c] closes [r ?x c] where a sibling needs the [?x = f a] of the
-   rule [r x y ==> r (f x) y].  An unsafe step that leaves them all open,
-   as a transitivity rule's, would only lead to the same premise again,
-   without end, and there the closing stays a cut.  A search that draws
+   unsafe steps: an assumption [r a c] closes [r ?x c] where a sibling
+   needs the [?x = f a] of the rule [r x y ==> r (f x) y].  Those that
+   leave the unknowns open are told apart, as one may lead to the same
+   premise again without end: transitivity does.  A search that draws
    every alternative of the node it expands would pay for the unsafe
    steps at every binding, and keeps the cut. *)
 datatype unsafe_order =
     Appended
   | Cut
-  | CutUnlessBound of node -> (unit -> direct seq.seq) -> unit
+  | CutUnlessBound of
+      node -> {valued : direct seq.seq, open_steps : direct seq.seq} -> unit
 
 fun unsafe_rung derive order cs (input as (node, _)) =
   let
@@ -2685,10 +2685,15 @@ fun unsafe_rung derive order cs (input as (node, _)) =
                                  else
                                    (if List.null (!closed) then ()
                                     else
-                                      pass_over node
-                                        (fn () =>
-                                           seq.filter gives_value
-                                             (unsafe_steps ()));
+                                      let val steps = seq.delay unsafe_steps
+                                      in
+                                        pass_over node
+                                          {valued =
+                                             seq.filter gives_value steps,
+                                           open_steps =
+                                             seq.filter (not o gives_value)
+                                               steps}
+                                      end;
                                     seq.empty))
                     end
             end)
@@ -2764,13 +2769,15 @@ fun may_step_in ctxt cs (input as (node, pos)) =
 
    The value a step passed over gives an unknown is another guess, and one
    that leads on to further ones: [r x y ==> r (f x) y] gives [?x = f ?y],
-   then [?y = f ?z], without end.  So the step is taken only where every
-   other goal it changes, by that value, has a step or may still get one:
-   the others cannot be solved at any value the guesses come to. *)
+   then [?y = f ?z], without end.  So does a step that gives none.  So the
+   step is taken only where every other goal has a step or may still get
+   one: otherwise no value the guesses come to solves them all. *)
 fun fast_step_in ctxt cs (input as (node, pos)) =
   let
-    val passed_over = ref (NONE : (unit -> direct seq.seq) option)
-    fun keeps_others (_, next) =
+    val nothing = {valued = seq.empty, open_steps = seq.empty}
+    val passed_over =
+      ref (nothing : {valued : direct seq.seq, open_steps : direct seq.seq})
+    fun keeps_others unchanged (_, next) =
       let
         val shift = clasetGoal.child_count node next - 1
         fun kept index =
@@ -2779,26 +2786,36 @@ fun fast_step_in ctxt cs (input as (node, pos)) =
             val after = if before' < pos then before' else before' + shift
           in
             before' = pos orelse
-            boolSyntax.goal_eq (clasetGoal.render node before')
-              (clasetGoal.render next after) orelse
-            may_step_in ctxt cs (next, after)
+            (if boolSyntax.goal_eq (clasetGoal.render node before')
+                  (clasetGoal.render next after)
+             then Portable.HOLSusp.force (Vector.sub (unchanged, index))
+             else may_step_in ctxt cs (next, after))
           end
       in
         Lib.all kept (List.tabulate (clasetGoal.goal_count node, Lib.I))
       end
     fun pass_over at steps =
-      if Portable.pointer_eq (at, node) then passed_over := SOME steps else ()
+      if Portable.pointer_eq (at, node) then passed_over := steps else ()
   in
     {steps =
        general_step_in listUtil.no_checkpoint ctxt (CutUnlessBound pass_over)
          cs input,
      passed_over = fn () =>
-       case !passed_over of
-           NONE => seq.empty
-         | SOME steps =>
-             seq.filter keeps_others
-               (wrapped_step_in ctxt no_wrappers
-                  (fn _ => fn _ => steps ()) cs input)}
+       let
+         val {valued, open_steps} = !passed_over
+         val unchanged =
+           Vector.tabulate
+             (clasetGoal.goal_count node,
+              fn index =>
+                Portable.HOLSusp.delay
+                  (fn () => may_step_in ctxt cs (node, index + 1)))
+         fun kept steps =
+           seq.filter (keeps_others unchanged)
+             (wrapped_step_in ctxt no_wrappers (fn _ => fn _ => steps) cs
+                input)
+       in
+         {valued = kept valued, open_steps = kept open_steps}
+       end}
   end
 
 fun slow_step_in ctxt cs =

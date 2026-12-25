@@ -157,12 +157,18 @@ fun depth_driver step ctxt cs =
        let val {steps, passed_over} = step ctxt cs (node, pos)
        in
          {states = project_steps steps,
-          passed_over = project_steps o passed_over}
+          passed_over =
+            fn () =>
+              let val {valued, open_steps} = passed_over ()
+              in
+                {valued = project_steps valued,
+                 open_steps = project_steps open_steps}
+              end}
        end}
 
 fun slow_steps ctxt cs input =
   {steps = clasetStep.slow_step_in ctxt cs input,
-   passed_over = fn () => seq.empty}
+   passed_over = fn () => {valued = seq.empty, open_steps = seq.empty}}
 
 fun best_driver step ctxt cs =
   clasetSearch.BEST_FIRST (classical_level ctxt) solved

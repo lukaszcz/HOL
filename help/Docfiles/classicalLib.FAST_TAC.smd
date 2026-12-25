@@ -20,7 +20,8 @@ back beneath the rest of its line of search; a state that poses an
 ancestor's goals again about larger terms is put back and taken up after
 a doubling amount of other work. Where an assumption or a contradiction
 closed a goal by binding an unknown, unsafe rules that give the unknown
-another value are tried once the rest of the search is exhausted, unless
+another value or leave it open are tried once the rest of the search is
+exhausted, those after fewest rules that left one open first, unless
 no value they lead to can solve another goal. The search is fair: past a
 first work bound the depth-first search takes turns of equal, doubling
 work with a search of the alternatives it left in rounds under a doubling

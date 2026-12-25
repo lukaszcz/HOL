@@ -46,12 +46,15 @@ sig
   (* [fast_step_in] is [step_in] for a depth-first search: past a safe
      rule's unifying step that binds an unknown of the goal, the unsafe
      steps remain alternatives.  [passed_over], once [steps] is drawn to
-     its end, holds those that give another value to an unknown a closing
-     by an assumption or a contradiction bound. *)
+     its end, holds those past a closing by an assumption or a
+     contradiction that bound one: [valued] those that give it another
+     value, and [open_steps] those that leave it open. *)
   val fast_step_in :
     Context.t -> clasetLib.claset -> node * int ->
     {steps : (step_record * node) seq.seq,
-     passed_over : unit -> (step_record * node) seq.seq}
+     passed_over :
+       unit -> {valued : (step_record * node) seq.seq,
+                open_steps : (step_record * node) seq.seq}}
   val slow_step_in : Context.t -> clasetLib.claset -> step
 
   (* Fold each transition of a complete safe fixed point in replay order,

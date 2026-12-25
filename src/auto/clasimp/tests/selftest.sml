@@ -2486,32 +2486,36 @@ val _ =
 
 (* Not corpus entries.  The rule's premise [a IN ?P] closes against the
    assumption [a IN P], binding [?P], and the sibling [P SUBSET R] then
-   fails.  FAST's unsafe steps follow an assumption's binding only to give
-   the unknown another value, and this one leaves it open, so the rule is
-   not applied to that premise again, and again: the calls fail, whether
-   the rule is given as an introduction or as a fact.
+   fails.  Applied to that premise again, the rule leaves [?P SUBSET R] to
+   solve at another value.  No step of FAST meets that goal at any value,
+   so the calls fail.  FASTFORCE may go on for ever, as the simplifier
+   proves the goal at some values.  Both find a proof the rule has.
    Isabelle2025-2's fast and fastforce run past 10 seconds on the first
-   goal; on the second its fast fails at once and its fastforce, given the
-   fact, runs past 10 seconds. *)
+   goal; on the second its fast fails at once, as [R a] is no membership
+   there, and its fastforce, given the fact, runs past 10 seconds. *)
 val _ =
   check
-    ("FAST and FASTFORCE fail where a rule would recur on its premise",
+    ("a rule that recurs on its premise: FAST fails, proofs are found",
      fn () =>
        let
-         fun fails tactic goal =
-           (case autoTestTimeout.apply (Time.fromSeconds 10)
-                   (fn () => test_valid tactic goal) () of
-                _ => false)
-           handle HOL_ERR _ => true | autoTestTimeout.TIMEOUT _ => false
+         fun ends_with expected tactic conclusion =
+           (autoTestTimeout.apply (Time.fromSeconds 10)
+              (fn () =>
+                 SOME (null (#1 (test_valid tactic ([], conclusion))))
+                 handle HOL_ERR _ => NONE) () = expected)
+           handle autoTestTimeout.TIMEOUT _ => false
+         val fast = classicalLib.FAST_TAC [clasetLib.Intro subset_rule]
        in
+         List.all (ends_with NONE fast)
+           [``P SUBSET Q ==> a IN P ==> (a:num) IN R``,
+            ``P SUBSET Q ==> a IN P ==> (R:num -> bool) a``] andalso
          List.all
            (fn tactic =>
-              fails tactic ([],``P SUBSET Q ==> a IN P ==> (a:num) IN R``)
-              andalso
-              fails tactic
-                ([],``P SUBSET Q ==> a IN P ==> (R:num -> bool) a``))
-           [classicalLib.FAST_TAC [clasetLib.Intro subset_rule],
-            clasimpLib.FASTFORCE_TAC [subset_rule]]
+              List.all (ends_with (SOME true) tactic)
+                [``P SUBSET Q ==> Q SUBSET R ==> a IN P ==> (a:num) IN R``,
+                 ``P SUBSET Q ==> Q SUBSET R ==> a IN P ==>
+                   (R:num -> bool) a``])
+           [fast, clasimpLib.FASTFORCE_TAC [subset_rule]]
        end)
 
 (* An existential conclusion whose witness an assumption names is
@@ -9207,6 +9211,44 @@ val _ =
           [intro `later_p (later_f (later_f 0)) later_c`,
            intro `later_q later_c`], [],
         `?x z. later_r x 0 /\ later_p x z /\ later_q z`)]
+  end
+
+(* The rule leaves the unknown open, and its premises give it the value.
+   Each goal's first assumption about [later_r] is of no use.  The second
+   goal needs its rule twice after that closing, the third has two
+   unknowns. *)
+val _ =
+  let
+    fun closes (name, rule, assumptions, conclusion) =
+      check
+        ("a rule that leaves an unknown open is used after an assumption: " ^
+         name,
+         in_new_theory "ruleAfterAssumptionFixture"
+           (after_an_assumption
+              (fn {intro, ...} =>
+                 let val (useless, useful) = (hd assumptions, tl assumptions)
+                 in
+                   List.all
+                     (fn assumptions =>
+                        depth_searches_close
+                          (map Parse.Term assumptions, Parse.Term conclusion)
+                          [intro rule])
+                     [useless :: useful, useful @ [useless]]
+                 end)))
+  in
+    List.app closes
+      [("a premise binds it", `!y. later_q y ==> later_r 0 y`,
+        [`later_r 0 a`, `later_q b`, `(s:num -> bool) b`],
+        `?x. later_r 0 x /\ s x`),
+       ("transitivity",
+        `!x y z. later_r x y ==> later_r y z ==> later_r x z`,
+        [`later_r 0 a`, `later_r 0 b`, `later_r b c`, `later_r c d`,
+         `(s:num -> bool) d`],
+        `?x. later_r 0 x /\ s x`),
+       ("two unknowns", `!x y. later_p x y ==> later_r x y`,
+        [`later_r a b`, `later_p c d`, `(s:num -> bool) c`,
+         `(t:num -> bool) d`],
+        `?x y. later_r x y /\ s x /\ t y`)]
   end
 
 (* No rule for [later_q] fits a value the rule for [later_r] gives, and
