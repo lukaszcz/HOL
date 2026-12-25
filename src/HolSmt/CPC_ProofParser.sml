@@ -1879,6 +1879,13 @@ local
     | _ => raise ERR "cpc_update_parsefn"
         (token ^ " expects a selector and two arguments")
 
+  (* [@bv_empty] is what the reader leaves where the empty vector itself is
+     meant. *)
+  fun cpc_bv_empty_parsefn token indices args =
+    raise ERR "cpc_bv_empty_parsefn"
+      ("HOL has no bit-vector of width 0, which the CPC term " ^ token ^
+       " needs")
+
   (* Sorts that a proof can name although the logic of the goal does not have
      them.  [Char] is the element sort of [String] in cvc5's signature. *)
   fun with_cpc_sorts tydict =
@@ -1955,6 +1962,7 @@ local
         (("_", cpc_literal_parsefn) ::
          ("@re.empty", SmtLib_Theories.K_zero_zero empty_word_language) ::
          ("update", cpc_update_parsefn) ::
+         ("@bv_empty", cpc_bv_empty_parsefn) ::
          List.map (fn name => (name, cpc_tuple_parsefn))
            ["tuple", "tuple.unit", "tuple.select", "tuple.update"] @
          ("re.++", cpc_concat_parsefn "reglan_concat") ::
@@ -2133,152 +2141,6 @@ local
 
   fun is_raw_bv_empty (RawAtom "@bv_empty") = true
     | is_raw_bv_empty _ = false
-
-  fun raw_to_string (RawAtom token) = token
-    | raw_to_string (RawList entries) =
-        "(" ^ String.concatWith " " (List.map raw_to_string entries) ^ ")"
-
-  (* CPC writes a datatype update as [(update selector record value)] or
-     [((_ update selector) record value)]; both become
-     [(update (selector record) value)].
-
-     CPC represents a datatype tester as the parameterized application
-       (is Constructor scrutinee)
-     even when it occurs below equality or another proof argument.  The
-     shared SMT-LIB parser deliberately accepts only the standard indexed
-     spelling.  Normalize the complete raw occurrence tree before
-     elaboration so nested CPC testers take the same registered dictionary
-     path as ((_ is Constructor) scrutinee).  Malformed arities remain
-     untouched and therefore retain the ordinary parser diagnostic.
-     CPC also spells higher-order application (_ f x).  Normalize nested
-     occurrences to the shared parser's @ spelling, retaining genuine
-     indexed identifiers and the heads of indexed operator applications.
-
-     cvc5 prints a list of one operand as [(op x)], which becomes [x] for the
-     operators of [cpc_nary_operators].  It prints the bit-vector of width 0
-     as [@bv_empty] or [(@bv n 0)].  The names defined as it, empty operands
-     of [concat] and [@from_bools] and empty [let] bindings are normalised
-     away, so that the atom [@bv_empty] remains only where the empty vector
-     itself is meant. *)
-  fun normalize_cpc_term {indexed, zero_width} =
-    let
-      fun nary name = List.exists (Lib.equal name) cpc_nary_operators
-      fun empty_width (width as RawAtom token) =
-            if List.all Char.isDigit (String.explode token) then token = "0"
-            else zero_width width
-        | empty_width width = zero_width width
-      (* [empty]: the names that stand for the empty bit-vector here. *)
-      fun normalizer empty =
-        let
-          fun normalize raw = case raw of
-              RawList [RawAtom "is", RawAtom constructor, scrutinee] =>
-                tester constructor scrutinee
-            | RawList [RawAtom "is",
-                RawList [RawAtom "as", RawAtom constructor, _], scrutinee] =>
-                tester constructor scrutinee
-            | RawList [RawAtom "update", selector, record, value] =>
-                update selector record value
-            | RawList [RawList [RawAtom "_", RawAtom "update", selector],
-                record, value] => update selector record value
-            | RawList [RawAtom "set.insert",
-                RawList (RawAtom "@list" :: (elements as _ :: _)), set] =>
-                (* CPC packs the variadic element operands in a syntax-only
-                   list. *)
-                Lib.DIFF (RawList (RawAtom "set.insert" ::
-                  normalized_list (elements @ [set])))
-            | RawList [RawAtom "@purify", payload] =>
-                Lib.DIFF (normalized payload)
-            | RawList (RawAtom "@purify" :: (terms as _ :: _ :: _)) =>
-                Lib.DIFF (RawList (RawAtom "@" :: normalized_list terms))
-            | RawList [RawAtom "and"] => Lib.DIFF (RawAtom "true")
-            | RawList [RawAtom "or"] => Lib.DIFF (RawAtom "false")
-            | RawList ((head as RawAtom "concat") :: operands) =>
-                normalize_bits head operands
-            | RawList ((head as RawAtom "@from_bools") :: operands) =>
-                normalize_bits head operands
-            | RawList (entries as [RawAtom "@bv", _, width]) =>
-                if empty_width (normalized width) then Lib.DIFF raw_bv_empty
-                else normalize_entries entries
-            | RawList [RawAtom "let", RawList bindings, body] =>
-                normalize_let bindings body
-            | RawList (entries as [RawAtom operator, operand]) =>
-                if nary operator then Lib.DIFF (normalized operand)
-                else normalize_entries entries
-            | RawList (RawAtom "_" :: (operands as RawAtom name :: _)) =>
-                if indexed name then Lib.SAME
-                else Lib.DIFF
-                  (RawList (RawAtom "@" :: normalized_list operands))
-            | RawList (RawAtom "_" :: operands) =>
-                Lib.DIFF (RawList (RawAtom "@" :: normalized_list operands))
-            | RawList ((head as RawList (RawAtom "_" :: _)) :: operands) =>
-                (case Lib.delta_map normalize operands of
-                   Lib.SAME => Lib.SAME
-                 | Lib.DIFF operands =>
-                     Lib.DIFF (RawList (head :: operands)))
-            | RawList entries => normalize_entries entries
-            | RawAtom token =>
-                if not (HOLset.isEmpty empty) andalso
-                   HOLset.member (empty, provenance_key token)
-                then Lib.DIFF raw_bv_empty
-                else Lib.SAME
-          and tester constructor scrutinee =
-            Lib.DIFF (RawList
-              [RawList [RawAtom "_", RawAtom "is", RawAtom constructor],
-               normalized scrutinee])
-          and update selector record value =
-            Lib.DIFF (RawList [RawAtom "update",
-              RawList [selector, normalized record], normalized value])
-          (* The operands of [concat] and [@from_bools], which conses bits
-             onto a bit-vector. *)
-          and normalize_bits head operands =
-            let
-              val values = normalized_list operands
-              val kept = List.filter (not o is_raw_bv_empty) values
-              fun rebuilt entries = Lib.DIFF (RawList (head :: entries))
-            in
-              case (head, kept, List.rev kept) of
-                (_, [], _) => Lib.DIFF raw_bv_empty
-              | (RawAtom "concat", [only], _) => Lib.DIFF only
-              | (RawAtom "@from_bools", _,
-                 RawList (RawAtom "@from_bools" :: tail) :: bits) =>
-                  rebuilt (List.revAppend (bits, tail))
-              | _ => rebuilt kept
-            end
-          and normalize_let bindings body =
-            let
-              fun bind (RawList [RawAtom name, value], (kept, inner)) =
-                    let
-                      val value = normalized value
-                      val key = provenance_key name
-                    in
-                      if is_raw_bv_empty value then
-                        (kept, HOLset.add (inner, key))
-                      else
-                        (RawList [RawAtom name, value] :: kept,
-                         if HOLset.member (inner, key) then
-                           HOLset.delete (inner, key)
-                         else inner)
-                    end
-                | bind (binding, (kept, inner)) = (binding :: kept, inner)
-              val (kept, inner) = List.foldr bind ([], empty) bindings
-              val body = Lib.delta_apply (normalizer inner) body
-            in
-              Lib.DIFF
-                (if List.null kept then body
-                 else RawList [RawAtom "let", RawList kept, body])
-            end
-          and normalize_entries entries =
-            case Lib.delta_map normalize entries of
-              Lib.SAME => Lib.SAME
-            | Lib.DIFF entries => Lib.DIFF (RawList entries)
-          and normalized raw = Lib.delta_apply normalize raw
-          and normalized_list entries =
-            Lib.delta_apply (Lib.delta_map normalize) entries
-        in normalize end
-    in
-      fn raw =>
-        Lib.delta_apply (normalizer (!(cpc_bv_empty_names ()))) raw
-    end
 
   fun read_raw_term get_token =
     let
@@ -2809,18 +2671,9 @@ local
   (* Stream tokens from the normalized tree's list tails. *)
   fun elaborate_normalized_term dicts_ref raw =
     let
-      fun needs_bv_empty term = raise ERR "parse_located_term"
-        ("HOL has no bit-vector of width 0, which the CPC term " ^
-         raw_to_string term ^ " needs")
       val contains_let = ref false
-      fun enter_list entries =
-        (case entries of
-           RawAtom "let" :: _ => contains_let := true
-         | _ => ();
-         if List.exists is_raw_bv_empty entries then
-           needs_bv_empty (RawList entries)
-         else ())
-      val _ = if is_raw_bv_empty raw then needs_bv_empty raw else ()
+      fun enter_list (RawAtom "let" :: _) = contains_let := true
+        | enter_list _ = ()
       val (next_token, finished) = raw_token_stream_using enter_list raw
         (fn () => raise ERR "parse_located_term"
           "internal CPC occurrence token stream exhausted")
@@ -2842,21 +2695,175 @@ local
       else parsed_term
     end
 
-  fun normalize_located_term dicts_ref source =
+  (* The reader of proof terms.  It reads a term into the raw tree of its
+     normal form, rewriting each list as it closes, so that no pass over the
+     finished tree is needed.  These are all the rewrites.
+
+     - A datatype tester [(is C x)] or [(is (as C T) x)] becomes the standard
+       [((_ is C) x)].
+     - A datatype update [(update sel x v)] or [((_ update sel) x v)] becomes
+       [(update (sel x) v)].
+     - A higher-order application [(_ f x)] becomes [(@ f x)]; indexed
+       identifiers and the indexed heads of applications stay as they are.
+     - The list-packed elements of [set.insert] become its operands.
+     - [(@purify t)] is [t], and [(@purify f x y)] is [(@ f x y)].
+     - [(and)] is [true], [(or)] is [false], and an operator of
+       [cpc_nary_operators] applied to one operand is that operand.
+     - cvc5 prints the bit-vector of width 0 as [@bv_empty] or [(@bv n 0)].
+       That, and every name defined or let-bound as it, becomes the atom
+       [@bv_empty].  Empty operands of [concat] and [@from_bools], and empty
+       [let] bindings, are dropped, so that the atom remains only where the
+       empty vector itself is meant.  A [@from_bools] that ends another one
+       is spliced into it.
+
+     A list of any other shape, malformed ones included, stays as it is. *)
+
+  fun indexed_head dicts_ref name =
+    cpc_indexed_identifier (fn name =>
+      Option.isSome (Redblackmap.peek (#2 (!dicts_ref), name))) name
+
+  (* A width that does not elaborate on its own, such as one that uses a
+     bound name, is left to the elaboration of the whole term. *)
+  fun is_zero_width dicts_ref width =
     let
-      (* A width that does not elaborate here, such as one that uses a
-         bound name, is left to the elaboration of the whole term. *)
-      fun zero_width width =
+      fun elaborates_to_zero () =
         not (Arbnum.< (Arbnum.zero,
           cpc_bv_width (elaborate_normalized_term dicts_ref width)))
         handle Feedback.HOL_ERR _ => false
     in
-      normalize_cpc_term
-        {indexed = cpc_indexed_identifier (fn name => Option.isSome
-           (Redblackmap.peek (#2 (!dicts_ref), name))),
-         zero_width = zero_width}
-        source
+      case width of
+        RawAtom token =>
+          if List.all Char.isDigit (String.explode token) then token = "0"
+          else elaborates_to_zero ()
+      | _ => elaborates_to_zero ()
     end
+
+  fun is_nary operator = List.exists (Lib.equal operator) cpc_nary_operators
+
+  (* [concat] and [@from_bools], which conses bits onto a bit-vector. *)
+  fun rewrite_bits head operands =
+    let val kept = List.filter (not o is_raw_bv_empty) operands
+    in
+      case (head, kept, List.rev kept) of
+        (_, [], _) => raw_bv_empty
+      | ("concat", [only], _) => only
+      | ("@from_bools", _, RawList (RawAtom "@from_bools" :: tail) :: bits) =>
+          RawList (RawAtom head :: List.revAppend (bits, tail))
+      | _ => RawList (RawAtom head :: kept)
+    end
+
+  fun datatype_tester constructor scrutinee =
+    RawList [RawList [RawAtom "_", RawAtom "is", constructor], scrutinee]
+
+  fun datatype_update selector record value =
+    RawList [RawAtom "update", RawList [selector, record], value]
+
+  (* The normal form of the list [entries], each of them in normal form. *)
+  fun rewrite_list dicts_ref entries =
+    case entries of
+      RawAtom head :: operands =>
+        (case (head, operands) of
+           ("_", RawAtom name :: _) =>
+             if indexed_head dicts_ref name then RawList entries
+             else RawList (RawAtom "@" :: operands)
+         | ("_", _) => RawList (RawAtom "@" :: operands)
+         | ("concat", _) => rewrite_bits head operands
+         | ("@from_bools", _) => rewrite_bits head operands
+         | ("@bv", [_, width]) =>
+             if is_zero_width dicts_ref width then raw_bv_empty
+             else RawList entries
+         | ("is", [constructor as RawAtom _, scrutinee]) =>
+             datatype_tester constructor scrutinee
+         | ("is", [RawList [RawAtom "as", constructor as RawAtom _, _],
+             scrutinee]) => datatype_tester constructor scrutinee
+         | ("update", [selector, record, value]) =>
+             datatype_update selector record value
+         | ("set.insert",
+             [RawList (RawAtom "@list" :: (elements as _ :: _)), set]) =>
+             RawList (RawAtom head :: elements @ [set])
+         | ("@purify", [payload]) => payload
+         | ("@purify", _ :: _ :: _) => RawList (RawAtom "@" :: operands)
+         | ("let", [RawList [], body]) => body
+         | ("and", []) => RawAtom "true"
+         | ("or", []) => RawAtom "false"
+         | (_, [operand]) =>
+             if is_nary head then operand else RawList entries
+         | _ => RawList entries)
+    | [RawList [RawAtom "_", RawAtom "update", selector], record, value] =>
+        datatype_update selector record value
+    | _ => RawList entries
+
+  fun read_normal_term dicts_ref get_token =
+    let
+      val no_names = HOLset.empty String.compare
+      (* [empty]: the names that stand for the empty bit-vector here. *)
+      fun term empty "(" = list empty (get_token ())
+        | term _ ")" =
+            raise ERR "read_normal_term" "unexpected closing parenthesis"
+        | term empty token =
+            if not (HOLset.isEmpty empty) andalso
+               HOLset.member (empty, provenance_key token)
+            then raw_bv_empty
+            else RawAtom token
+      (* The list that [token] starts, after its "(". *)
+      and list _ ")" = RawList []
+        | list empty "let" = rewrite_list dicts_ref (let_entries empty)
+        | list empty "(" =
+            rewrite_list dicts_ref
+              (head_list empty (get_token ()) :: rest empty [])
+        | list empty token =
+            rewrite_list dicts_ref (RawAtom token :: rest empty [])
+      (* A list in head position: [(_ f i)] is an indexed identifier or
+         the indexed head of an application and stays as it is. *)
+      and head_list empty "_" = RawList (RawAtom "_" :: rest empty [])
+        | head_list empty token = list empty token
+      and rest empty entries =
+        case get_token () of
+          ")" => List.rev entries
+        | token => rest empty (term empty token :: entries)
+      and let_entries empty =
+        case get_token () of
+          ")" => [RawAtom "let"]
+        | "(" =>
+            let val (bindings, inner) = let_bindings empty empty []
+            in RawAtom "let" :: RawList bindings :: rest inner [] end
+        | token => RawAtom "let" :: term empty token :: rest empty []
+      (* A binding pairs a name with a value; it is not an application.  The
+         values are read outside the [let]; [inner] is for its body. *)
+      and let_bindings empty inner bindings =
+        case get_token () of
+          ")" => (List.rev bindings, inner)
+        | "(" =>
+            (case binding empty of
+               binding as [RawAtom name, value] =>
+                 let val key = provenance_key name
+                 in
+                   if is_raw_bv_empty value then
+                     let_bindings empty (HOLset.add (inner, key)) bindings
+                   else
+                     let_bindings empty
+                       (if HOLset.member (inner, key) then
+                          HOLset.delete (inner, key)
+                        else inner)
+                       (RawList binding :: bindings)
+                 end
+             | binding =>
+                 let_bindings empty inner (RawList binding :: bindings))
+        | token =>
+            let_bindings empty inner (term empty token :: bindings)
+      (* The entries of a binding, after its "(".  The name that it binds is
+         read as written, even if it stands for the empty vector outside. *)
+      and binding empty =
+        case get_token () of
+          ")" => []
+        | name => rest empty [term no_names name]
+    in term (!(cpc_bv_empty_names ())) (get_token ()) end
+
+  (* The normal form of a term that was read raw. *)
+  fun normalize_located_term dicts_ref source =
+    read_normal_term dicts_ref (Lib.fst (raw_token_stream source
+      (fn () => raise ERR "normalize_located_term"
+        "internal CPC occurrence token stream exhausted")))
 
   (* The raw occurrence tree retains each conjunction's operand boundaries. *)
   fun locate_normalized_term dicts_ref raw : located_term =
@@ -2871,11 +2878,11 @@ local
       (normalize_located_term dicts_ref source)
 
   fun parse_located_term dicts_ref get_token =
-    elaborate_located_term dicts_ref (read_raw_term get_token)
+    locate_normalized_term dicts_ref (read_normal_term dicts_ref get_token)
 
   fun parse_recorded_term dicts_ref get_token =
     elaborate_normalized_term dicts_ref
-      (normalize_located_term dicts_ref (read_raw_term get_token))
+      (read_normal_term dicts_ref get_token)
 
   fun unavailable_term reason term : located_term =
     {term = term, provenance = UnavailableProvenance reason}
@@ -2890,7 +2897,7 @@ local
 
   fun parse_argument dicts_ref get_token =
     let
-      val raw = normalize_located_term dicts_ref (read_raw_term get_token)
+      val raw = read_normal_term dicts_ref get_token
     in
       if is_raw_bv_empty raw then empty_bv_argument
       else locate_normalized_term dicts_ref raw
@@ -2898,7 +2905,7 @@ local
 
   fun parse_list_element dicts_ref get_token =
     let
-      val raw = normalize_located_term dicts_ref (read_raw_term get_token)
+      val raw = read_normal_term dicts_ref get_token
     in
       if is_raw_bv_empty raw then empty_cpc_list
       else elaborate_normalized_term dicts_ref raw
@@ -3665,8 +3672,8 @@ local
         else definition_start
       fun definition tokens =
         let
-          val raw = normalize_located_term dicts_ref
-            (read_raw_term (Library.undo_look_ahead tokens get_token))
+          val raw = read_normal_term dicts_ref
+            (Library.undo_look_ahead tokens get_token)
         in
           if is_raw_bv_empty raw then
             (add_bv_empty_name key;
@@ -4395,7 +4402,6 @@ in
   val read_raw_term = read_raw_term
   val raw_token_stream = raw_token_stream
   val cpc_nary_operators = cpc_nary_operators
-  val normalize_cpc_term = normalize_cpc_term
   val validate_raw_term = validate_raw_term
   val intern_cpc_term = intern_cpc_term
   val intern_cpc_shell = intern_cpc_shell
