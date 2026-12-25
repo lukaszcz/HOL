@@ -5833,10 +5833,9 @@ val _ =
          contains "cumulative choices pruned 0"
        end)
 
-(* Blast takes a goal's leading universals and implications apart once,
-   not again at every depth, and then searches as on the goal assuming
-   the premises, queued as the introductions queue them: the latest
-   first. *)
+(* The steps that take a goal's leading universals and implications apart
+   cost no depth.  They queue the premises the latest first, and the
+   search goes on as on the goal assuming them. *)
 val _ =
   test
     ("BLAST_TAC searches a goal's premises as the goal assuming them",
@@ -5857,8 +5856,9 @@ val _ =
              fun counters message =
                List.filter
                  (fn field =>
-                    not (String.isSubstring "search " field orelse
-                         String.isSubstring "reconstruction " field))
+                    not (List.exists (fn text => String.isSubstring text field)
+                           ["search ", "reconstruction ",
+                            "inferences performed"]))
                  (String.fields (fn c => c = #";") message)
            in
              (solved,
@@ -5871,6 +5871,63 @@ val _ =
          stated_solved andalso posed_solved andalso
          not (null posed_counts) andalso stated_counts = posed_counts
        end)
+
+(* A safe rule can conclude a universal, which the search must then not
+   have taken apart before it looks for the rules of the goal. *)
+val _ = Theory.new_constant ("whole_p", “:'a -> bool”)
+val _ = Theory.new_constant ("whole_o", bool)
+val whole_rel_def =
+  Definition.new_definition
+    ("whole_rel_def",
+     “whole_rel (w:'b) (z:'a) <=> whole_p z”)
+
+val _ =
+  let
+    fun rule statement =
+      clasetLib.SIntro
+        (Tactical.prove
+           (statement,
+            Rewrite.REWRITE_TAC [whole_rel_def] THEN
+            Tactical.REPEAT Tactic.STRIP_TAC THEN
+            Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC))
+    val universal =
+      rule “!z:'a. whole_p z ==> !w:'b. whole_rel w z”
+    val guarded =
+      rule “!z:'a. whole_p z ==> !w:'b. whole_o ==> whole_rel w z”
+  in
+    List.app
+      (fn (name, rule, goal) =>
+         test
+           ("BLAST_TAC applies a safe rule to " ^ name,
+            fn () =>
+              blast_solves (tableauLib.BLAST_TAC [rule])
+                ([“whole_p (a:'a)”], goal)))
+      [("a leading universal", universal, “!w:'b. whole_rel w (a:'a)”),
+       ("a universal under leading ones", universal,
+        “!v:'c. whole_o ==> !w:'b. whole_rel w (a:'a)”),
+       ("a universal implication", guarded,
+        “!w:'b. whole_o ==> whole_rel w (a:'a)”)]
+  end
+
+(* A universal or an implication closes with an equal one, however much
+   search its parts would need. *)
+val _ =
+  let
+    val universal =
+      “!w:'a. whole_p w <=> (whole_q w <=> (whole_o <=> whole_s w w))”
+    val implication = mk_imp (“whole_o”, universal)
+  in
+    List.app
+      (fn (name, goal) =>
+         test
+           ("BLAST_DEPTH_TAC closes at depth 0 " ^ name,
+            fn () => blast_solves (tableauLib.BLAST_DEPTH_TAC 0 []) goal))
+      [("a universal with an equal assumption", ([universal], universal)),
+       ("an implication of equal universals",
+        ([], mk_imp (universal, universal))),
+       ("an implication with an equal assumption",
+        ([implication], implication))]
+  end
 
 (* Isabelle's blast keys a free variable as an atom, so an application
    of one meets only the rules with a variable, or that free, at its

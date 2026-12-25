@@ -251,7 +251,7 @@ fun failed_stats summary search_time reconstruction_time =
      Time.toString reconstruction_time ^ "s")
 
 (* [next_depth] is given the statistics of the search that failed. *)
-fun search_depths given initial_depth next_depth goal ctxt =
+fun run_depths given initial_depth next_depth goal ctxt =
   let
     val cs = tableau_claset ctxt given
     (* Counters and timing are collected and reported only at blast.trace
@@ -320,39 +320,6 @@ fun search_depths given initial_depth next_depth goal ctxt =
           raise mk_HOL_ERR "tableauLib" "run_depths"
             "blast search found no reconstructible proof"
   end
-
-(* A goal's leading universals and implications are taken apart as the
-   search's introductions take them apart -- safe steps that instantiate
-   nothing -- but once for the whole search rather than again at every
-   depth.  The search queues an introduced premise ahead of the formulas
-   already on the branch, the latest first; it starts from the goal's
-   assumptions the oldest first ([blastRule.initialBranch]), so the
-   premises go to the oldest end, in the order the introductions queue
-   them. *)
-fun subgoal_part (goal as (_, w)) =
-  if boolSyntax.is_forall w then Tactic.GEN_TAC goal
-  else if boolSyntax.is_imp_only w then Tactic.DISCH_TAC goal
-  else Tactical.NO_TAC goal
-
-fun subgoal_parts (goal as (assumptions, _)) =
-  let
-    fun queued (taken, w) _ =
-      let
-        val (premises, earlier) =
-          Lib.split_after (length taken - length assumptions) taken
-      in
-        ([(earlier @ List.rev premises, w)],
-         fn [theorem] => theorem
-          | _ => raise mk_HOL_ERR "tableauLib" "subgoal_parts"
-                   "one theorem expected")
-      end
-  in
-    Tactical.THEN (Tactical.REPEAT subgoal_part, queued) goal
-  end
-
-fun run_depths given initial_depth next_depth =
-  Tactical.THEN
-    (subgoal_parts, search_depths given initial_depth next_depth)
 
 fun fixed_depth given depth = run_depths given (SOME depth) (fn _ => NONE)
 
