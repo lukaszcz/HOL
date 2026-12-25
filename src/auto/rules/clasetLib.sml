@@ -2709,7 +2709,7 @@ val assumed_hypotheses : term list Context.Data.slot =
      pp = fn _ => "<the given theorems' hypotheses>"}
 
 fun assuming theorems ctxt =
-  case List.concat (map Thm.hyp theorems) of
+  case List.concat (map (Thm.hyp o markerLib.strip_wrappers) theorems) of
       [] => ctxt
     | hypotheses =>
         Context.Data.update assumed_hypotheses

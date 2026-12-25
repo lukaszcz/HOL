@@ -10301,6 +10301,95 @@ val _ =
        ``?y : num. gf_p y``)
   end
 
+(* The same with the simplifier's steps outside the search: AUTO's own, on
+   which it may stop, and those between which the goal loses its last [x].
+   A goal left has the member under another name, so the cited theorem
+   still proves it. *)
+val _ =
+  let
+    val members = clasetLib.Simp (Conv.GSYM MEMBER_NOT_EMPTY)
+    val fact = ASSUME ``!y : num. y IN gf_set ==> gf_m y (x : num)``
+    val other = ASSUME ``!y : num. y IN gf_other ==> gf_n y (x' : num)``
+    val rule = ASSUME ``!y z : num. gf_m (y : num) z ==> gf_goal``
+    val brings = ASSUME ``gf_goal <=> gf_r (x : num)``
+    val brought = ASSUME ``(gf_r : num -> bool) x``
+    val equation = ASSUME ``x = 3n``
+    val of_that_x = ASSUME ``(gf_r : num -> bool) x ==> gf_goal``
+    val above_x = ASSUME ``!y : num. x <= y ==> gf_goal``
+    val free_x = Drule.SPECL [``x : num``, ``1n``] arithmeticTheory.LESS_EQ_ADD
+    val given =
+      List.concat (map hyp [fact, other, rule, brings, brought, equation,
+                        of_that_x, above_x])
+    fun proved_with facts tactic (goal as (asl, w)) () =
+      let
+        val (goals, validation) = tactic goal (Context.snapshot ())
+        fun prove goal =
+          Tactical.TAC_PROOF (goal, metisLib.METIS_TAC facts)
+        val theorem = validation (map prove goals)
+        val left = List.concat (map (fn (asl, w) => w :: asl) goals)
+      in
+        aconv (concl theorem) w andalso
+        not (List.exists is_genvar (free_varsl left)) andalso
+        List.all (fn h => boolSyntax.tmem h (asl @ given)) (hyp theorem)
+      end
+    fun check_proved (name, facts, tactic, goal) =
+      check
+        (name,
+         fn () =>
+           autoTestTimeout.apply (Time.fromSeconds 20)
+             (proved_with facts tactic goal) ()
+           handle autoTestTimeout.TIMEOUT _ => false | HOL_ERR _ => false)
+    val nonempty = ``gf_set <> {} : num -> bool``
+  in
+    List.app check_proved
+      [("AUTO leaves a member apart from a cited hypothesis' x",
+        [fact],
+        clasimpLib.AUTO_TAC [members, clasetLib.Intro fact],
+        ([nonempty], ``?y z : num. gf_m (y : num) z``)),
+       ("AUTO proves a goal with a member beside a hypothesis about an x",
+        [],
+        clasimpLib.AUTO_TAC
+          [members, clasetLib.Dest fact, clasetLib.Intro rule],
+        ([nonempty], ``gf_goal : bool``)),
+       ("AUTO does so when a cited equation rewrites that x",
+        [],
+        clasimpLib.AUTO_TAC
+          [members, clasetLib.Dest fact, clasetLib.Intro rule,
+           clasetLib.Simp equation],
+        ([nonempty], ``gf_goal : bool``)),
+       ("AUTO does so when two cited theorems speak of that x",
+        [],
+        clasimpLib.AUTO_TAC
+          [members, clasetLib.Intro of_that_x, clasetLib.Intro brought],
+        ([nonempty], ``gf_goal /\ ?y : num. y IN gf_set``)),
+       ("AUTO does so when one of them only has it free",
+        [],
+        clasimpLib.AUTO_TAC
+          [members, clasetLib.Intro above_x, clasetLib.Intro free_x],
+        ([nonempty], ``gf_goal /\ ?y : num. y IN gf_set``)),
+       ("CLARSIMP leaves a member and an x that a cited theorem brings",
+        [brought],
+        clasimpLib.CLARSIMP_TAC [members, clasetLib.Simp brings],
+        ([nonempty], ``gf_goal /\ ?y : num. y IN gf_set``)),
+       ("AUTO takes members of two sets beside two cited hypotheses",
+        [fact, other],
+        clasimpLib.AUTO_TAC
+          [members, clasetLib.Intro fact, clasetLib.Intro other],
+        ([nonempty, ``gf_other <> {} : num -> bool``],
+         ``(?y z : num. gf_m (y : num) z) /\ (?y : num. y IN gf_other) /\
+           (?y z : num. gf_n (y : num) z)``)),
+       ("FORCE takes a member beside a hypothesis about an x",
+        [],
+        clasimpLib.FORCE_TAC
+          [members, clasetLib.Dest fact, clasetLib.Intro rule],
+        ([nonempty], ``gf_goal : bool``)),
+       ("FORCE takes a member when the goal has lost the hypothesis' x",
+        [],
+        clasimpLib.FORCE_TAC
+          [members, clasetLib.Dest fact, clasetLib.Intro rule],
+        ([``x = 0n``, nonempty], ``gf_goal : bool``))]
+  end
+
 (* The rule leaves the type of [i] open, and with it the type of the member
    the simplifier takes from [gt_set i]. *)
 val _ =

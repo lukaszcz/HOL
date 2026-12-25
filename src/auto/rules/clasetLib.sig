@@ -289,6 +289,9 @@ sig
      through one of the theorems keeps them as hypotheses of the proof, and
      the parameters the search makes avoid their free variables. *)
   val assumed_hypotheses : term list Context.Data.slot
+  (* The context with those of the given theorems among them; the marks a
+     simplifier argument carries as hypotheses say nothing. *)
+  val assuming : thm list -> Context.t -> Context.t
 
   (* The fact environment belongs to the tactic application and retains
      the original theorems alongside lazily demanded schematic views. *)

@@ -5876,6 +5876,79 @@ fun redexes_reduced ss (goal as (assumptions, conclusion)) =
     else Tactical.ALL_TAC goal
   end
 
+fun unmentioned_in _ [] = []
+  | unmentioned_in (asl, w) hypotheses =
+      op_set_diff aconv (free_varsl hypotheses) (free_varsl (w :: asl))
+
+(* Whether the step named a variable it introduced like one of those given:
+   its validation then has no proof for theorems with a hypothesis about
+   them. *)
+fun introduces variables ((goals, validation) : goal list * validation) =
+  let
+    val about =
+      list_mk_comb
+        (genvar (boolSyntax.list_mk_fun (map type_of variables, bool)),
+         variables)
+    fun with_hypothesis (asl, w) =
+      Thm.mk_oracle_thm "ValidityCheck" (about :: asl, w)
+  in
+    (ignore (validation (map with_hypothesis goals)); false)
+    handle HOL_ERR _ => true
+  end
+
+(* The tactic, with the names of the given variables avoided.  The goal
+   gets an assumption that has them and says nothing: a new variable
+   applied to variables so called, which the theorem has true for any
+   arguments.  Their type is a new one, as a theorem may rewrite one of the
+   variables themselves.  NONE where a rewrite of the goal's whole
+   implication has taken the assumption in. *)
+fun avoiding variables (tactic : tactic) (asl, w) ctxt =
+  let
+    val new_type = Type.gen_tyvar ()
+    val named =
+      map (fn variable => mk_var (fst (dest_var variable), new_type))
+        variables
+    val names = genvar (boolSyntax.list_mk_fun (map type_of named, bool))
+    fun has_names asm = aconv (fst (strip_comb asm)) names
+    fun without_names (asl, w) = (List.filter (not o has_names) asl, w)
+    fun discharged theorem =
+      let
+        val says_nothing = list_mk_abs (named, boolSyntax.T)
+        val true_of_them =
+          Drule.EQT_ELIM
+            (Drule.LIST_BETA_CONV (list_mk_comb (says_nothing, named)))
+      in
+        Drule.PROVE_HYP true_of_them
+          (Thm.INST [names |-> says_nothing] theorem)
+      end
+    val (goals, validation) =
+      tactic (asl @ [list_mk_comb (names, named)], w) ctxt
+    val goals = map without_names goals
+  in
+    if List.exists (fn (asl, w) => List.exists (free_in names) (w :: asl))
+         goals
+    then NONE
+    else SOME (goals, discharged o validation)
+  end
+
+(* The simplifier names a variable it introduces, a member of a set that is
+   not empty say, apart from the goal it is given.  The hypotheses of the
+   invocation's theorems may fix a variable that the goal does not mention,
+   or no longer does.  Such a hypothesis would then speak of the introduced
+   variable, and the step that discharges it have no proof.  A step that
+   named a variable so is done again with the names avoided. *)
+fun apart_from_hypotheses (tactic : tactic) goal ctxt =
+  let val result = tactic goal ctxt
+  in
+    case unmentioned_in goal
+           (Context.Data.get clasetLib.assumed_hypotheses ctxt) of
+        [] => result
+      | unmentioned =>
+          if introduces unmentioned result then
+            Option.getOpt (avoiding unmentioned tactic goal ctxt, result)
+          else result
+  end
+
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,
                                     policy,...}) extras =
@@ -5889,8 +5962,10 @@ fun bound_global_simp config safe viewed
     (* Their payloads already belong to the bundle. Only the requirement
        checks recur here; recompiling the payload would grant fresh quotas. *)
   in
-    Tactical.THEN
-      (redexes_reduced ss, markerLib.mk_require_tac (fn _ => step) required)
+    apart_from_hypotheses
+      (Tactical.THEN
+         (redexes_reduced ss,
+          markerLib.mk_require_tac (fn _ => step) required))
   end
 
 fun instance_simp_bound use viewed
@@ -5931,8 +6006,9 @@ fun simp_state ctxt budget ss resolved =
     (budgeted_decisions ctxt budget) (charge_normalization budget) ss []
     resolved
 
-fun simp_with_state bound state =
-  deferred_view_tactic state (fn viewed => bound viewed state)
+fun simp_with_state bound state resolved goal ctxt =
+  deferred_view_tactic state (fn viewed => bound viewed state) goal
+    (clasetLib.assuming resolved ctxt)
 
 fun standalone_simp name bound ss arguments =
   failing_when_spent name (fn goal =>
@@ -5941,7 +6017,7 @@ fun standalone_simp name bound ss arguments =
       resolved_simp
         (fn resolved => fn current => fn ctxt =>
           simp_with_state bound (simp_state ctxt budget ss resolved)
-            current ctxt) arguments goal
+            resolved current ctxt) arguments goal
     end)
 
 val asm_full_simp = standalone_simp "asm_full_simp" asm_full_simp_bound
@@ -6048,7 +6124,7 @@ fun search_simp {cascade, reserve, spent} ss arguments =
         val before_goal = used ()
         val refused = searchBudget.refused_since budget
         fun simplify resolved current ctxt =
-          simp_with_state bound (state (ctxt, resolved)) current ctxt
+          simp_with_state bound (state (ctxt, resolved)) resolved current ctxt
         val outcome =
           keeping_answers_unless (isSome o refused)
             (fn () =>
