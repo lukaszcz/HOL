@@ -12433,9 +12433,16 @@ local
           raise ERR "trust"
             ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
              "conclusion=" ^ Library.term_to_string target)
+      (* Set when [replay_fp] has lowered the target and not proved it. *)
+      val lowering_declined = ref false
       fun replay_fp () =
         SmtFpProve.fp_prove_with_decompositions_and_arith
           arith_prove [] target
+        handle error as Feedback.HOL_ERR detail =>
+          (if SmtFpProve.declined_after_lowering detail then
+             lowering_declined := true
+           else ();
+           raise error)
       fun replay_fp_word_bridge () =
         let
           val sources = fp_bridge_sources target
@@ -13387,6 +13394,9 @@ local
           if candidate_validation then raise FpBindingCounterexample
           else raise ERR "trust" "normalized FP atom bridge is not valid"
       fun replay_fp_atom_bridge () =
+        if !lowering_declined then
+          raise ERR "trust" "the lowered target is not proved"
+        else
         let
           (* Matching a concrete cached bridge against a large FP circuit
              may traverse its unfolded tree.  This bounded rigid-skeleton

@@ -433,7 +433,15 @@ struct
              SmtResource.max_bitblast_term_nodes t;
            tier2_bitblast_uncapped decompositions t)) t
 
-  fun tier2_retained_prove word_prover decompositions target =
+  (* The error of the FP prover when it has lowered the whole target to
+     words and the word step declines them.  A caller has no need to lower
+     the target again. *)
+  val lowered_id = "tier2-lowered-words"
+
+  fun declined_after_lowering detail =
+    Feedback.top_function_of detail = lowered_id
+
+  fun tier2_retained_prove word_prover declined decompositions target =
     let
       val facts = List.map (fn ({equation, ...} : bit_decomposition) =>
         bit_decomposition_prove decompositions equation) decompositions
@@ -455,6 +463,9 @@ struct
       val equality = Thm.TRANS packed lowered
       val residue = boolSyntax.rhs (Thm.concl equality)
       val proof = word_circuit_prove_with word_prover residue
+        handle e =>
+          (if has_fp_theory_term residue then () else declined := true;
+           raise e)
     in Thm.EQ_MP (Thm.SYM equality) proof end
     handle HolSatLib.SAT_cex _ =>
         raise ERR "tier2_retained_prove" "word residue is not valid"
@@ -759,8 +770,11 @@ struct
              handles selected add/sub/mul goals, subject to D4. *)
           (profile "fp(6)(symbolic-arithmetic)" symbolic_prover) t
           continuation
+      val declined = ref false
       fun unsupported_fallback () =
-        profile "fp(7)(unsupported)" unsupported t
+        if !declined then
+          raise ERR lowered_id "the lowered words are not proved"
+        else profile "fp(7)(unsupported)" unsupported t
       fun later () =
         let
           val retry_tier2 = ref false
@@ -788,7 +802,8 @@ struct
             if !retry_tier2 then
               next_named_rung "tier2-retained"
                 (profile "fp(5a)(tier2-retained)"
-                  (tier2_retained_prove word_prover all_decompositions))
+                  (tier2_retained_prove word_prover declined
+                     all_decompositions))
                 t unsupported_fallback
             else unsupported_fallback ()
         in
