@@ -8941,7 +8941,7 @@ local
       [left, right] =>
         let
           val minimum = boolSyntax.mk_cond
-            (boolSyntax.mk_neg (arith_geq (left, right)), left, right)
+            (arith_less (left, right), left, right)
           val target = boolSyntax.mk_eq
             (arith_leq (minimum, right), boolSyntax.T)
         in
