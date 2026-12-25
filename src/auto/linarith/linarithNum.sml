@@ -3,10 +3,20 @@ struct
 
 open HolKernel Conv Drule Rewrite
 
-fun dest_lit tm =
-  Arbrat.fromNat (numSyntax.dest_numeral tm)
+fun dest_literal tm =
+  Arbint.fromNat (numSyntax.dest_numeral tm)
   handle HOL_ERR _ =>
-    Arbrat.+ (Arbrat.one, dest_lit (numSyntax.dest_suc tm))
+    Arbint.+ (Arbint.one, dest_literal (numSyntax.dest_suc tm))
+
+val quotient_value =
+  linarithData.quotient_value
+    {literal = dest_literal,
+     sums = [(numSyntax.plus_tm, Arbint.+), (numSyntax.mult_tm, Arbint.* )],
+     quotients = [(numSyntax.div_tm, Arbint.div),
+                  (numSyntax.mod_tm, Arbint.mod)]}
+
+fun dest_lit tm =
+  Arbrat.fromAInt (dest_literal tm handle HOL_ERR _ => quotient_value tm)
 
 fun mk_lit value = numSyntax.mk_numeral (Arbrat.toNat value)
 

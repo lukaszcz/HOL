@@ -12,6 +12,35 @@ fun dest_divmod {dest_div,dest_mod} tm =
       SOME args => SOME args
     | NONE => Lib.total dest_mod tm
 
+fun quotient_value
+      {literal : term -> Arbint.int,
+       sums : (term * (Arbint.int * Arbint.int -> Arbint.int)) list,
+       quotients : (term * (Arbint.int * Arbint.int -> Arbint.int)) list} =
+  let
+    fun fail message = raise ERR "quotient_value" message
+    fun nonzero (constant, function) =
+      (constant,
+       fn (dividend, divisor) =>
+         if divisor = Arbint.zero then fail "division by zero"
+         else function (dividend, divisor))
+    val quotients' = List.map nonzero quotients
+    val operators = quotients' @ sums
+    fun value tm =
+      literal tm handle HOL_ERR _ => apply operators tm
+    and apply table tm =
+      let
+        val (rator, right) = Term.dest_comb tm
+        val (operator, left) = Term.dest_comb rator
+      in
+        case List.find (fn (constant, _) => Term.aconv constant operator)
+               table of
+            SOME (_, function) => function (value left, value right)
+          | NONE => fail "not a quotient of literals"
+      end
+  in
+    apply quotients'
+  end
+
 fun injected_nonneg dest theorem tm =
   Option.map (fn numeral => Thm.SPEC numeral theorem) (Lib.total dest tm)
 

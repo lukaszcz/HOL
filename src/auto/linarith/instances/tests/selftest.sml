@@ -355,6 +355,44 @@ val _ =
           ``(abs y1 + abs y2 + abs y3 + abs y4 + abs y5 + abs y6 < 0) \/
             x < (0 : real) ==> F``])
 
+val _ =
+  check
+    ("a quotient of literals has its value in every row of a refutation",
+     fn () =>
+       List.all (valid_closes (linarithLib.LINARITH_TAC []))
+         (List.concat
+            (List.map
+               (fn equation =>
+                  [([``100 <= (c : int)``, equation], boolSyntax.F),
+                   ([``(c : int) <= -100``, equation], boolSyntax.F)])
+               [``0 % 5 = (c : int)``, ``7 % 3 = (c : int)``,
+                ``8 % 3 = (c : int)``, ``4 / 5 = (c : int)``,
+                ``9 / 2 = (c : int)``])))
+
+val _ =
+  check
+    ("LINARITH_TAC evaluates a quotient of literals",
+     fn () =>
+       List.all
+         (fn statement =>
+            valid_closes (linarithLib.LINARITH_TAC []) ([], statement))
+         [``0 % 5 = (c : int) /\ 1 <= c ==> F``,
+          ``4 / 5 = (c : int) ==> c = 0``,
+          ``9 / 2 = (c : int) ==> c = 4``,
+          ``-7 / 2 = (c : int) ==> c = -4``,
+          ``-7 % 3 = (c : int) ==> c = 2``,
+          ``7 % -3 = (c : int) ==> c = -2``,
+          ``-7 quot 2 = (c : int) ==> c = -3``,
+          ``-7 rem 2 = (c : int) ==> c = -1``,
+          ``(7 / 2) % 2 = (c : int) ==> c = 1``,
+          ``(7 + 1) % 3 = (c : int) ==> c = 2``,
+          ``x + 7 % 3 < 1 /\ (0 : int) <= x ==> F``,
+          ``(7 % 3) * x = 5 ==> x = (5 : int)``,
+          ``&(7 MOD 3) = (c : int) ==> c = 1``,
+          ``7 / 0 = (c : int) ==> c + 1 = 7 / 0 + 1``,
+          ``ABS 3 = (c : int) ==> c = 3``,
+          ``int_max 2 3 = (c : int) ==> c = 3``])
+
 (* The bound on a conditional between literals is the registry's and
    not one instance's: the carrier is the conditional's own type, so a
    registered instance has it without declaring anything.  The negative

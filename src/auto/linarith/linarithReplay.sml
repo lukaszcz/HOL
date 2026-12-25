@@ -532,9 +532,12 @@ fun compare_justs (Asm i, Asm j) = Int.compare (i, j)
    equation to every row its variable occurs in, so a sum of such rows can
    add the equation and take it away again.  It is then no part of the
    refutation, and left in it would be a hypothesis the search takes the
-   refutation to need.  A certificate in which nothing cancels is
-   answered as it is, with the rows it shares.  Rows are shared, so sums
-   are remembered by their node. *)
+   refutation to need.  Replay derives false from what is left because a
+   carrier's norm_conv reads a term as the search does, in whichever row
+   it stands.  A certificate in which nothing cancels is answered as it
+   is, with the rows it shares, and so is one in which everything does,
+   which refutes nothing.  Rows are shared, so sums are remembered by
+   their node. *)
 fun cancel_summands justification =
   let
     fun merge ([], right) = right
@@ -564,7 +567,7 @@ fun cancel_summands justification =
     val sum = summands justification
     val kept = List.filter (fn (_, n) => n <> Arbint.zero) sum
   in
-    if length kept = length sum then justification
+    if null kept orelse length kept = length sum then justification
     else Lib.end_itlist (Lib.curry Added) (map summand kept)
   end
 

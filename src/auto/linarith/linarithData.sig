@@ -8,6 +8,19 @@ sig
   val dest_divmod :
     {dest_div : term -> term * term,
      dest_mod : term -> term * term} -> term -> (term * term) option
+
+  (* The value of a quotient of literals, for a carrier's dest_lit.  The
+     term is one of the quotients between two terms with a value, the
+     second not zero; a term has a value if it is a literal, such a
+     quotient, or one of the sums between two terms with a value.  Any
+     other term raises.  The carrier's norm_conv has to evaluate the
+     same terms, or replay keeps an atom the search has no row for. *)
+  val quotient_value :
+    {literal : term -> Arbint.int,
+     sums : (term * (Arbint.int * Arbint.int -> Arbint.int)) list,
+     quotients : (term * (Arbint.int * Arbint.int -> Arbint.int)) list} ->
+    term -> Arbint.int
+
   val injected_nonneg : (term -> term) -> thm -> term -> thm option
 
   (* One carrier's implementation of everything the generic engine

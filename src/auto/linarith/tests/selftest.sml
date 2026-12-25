@@ -1487,15 +1487,21 @@ val _ =
                        HOLset.singleton Term.compare false_row)
        end)
 
+(* Of the second certificate no summand is left. *)
 val _ =
   check
     ("replay rejects a certificate that does not derive false",
      fn () =>
-       ((ignore (replay [num_leq num_x num_x] (Asm 0)); false)
-        handle Feedback.HOL_ERR error =>
-          Feedback.message_of error =
-            "Linear arithmetic should have refuted the assumptions " ^
-            "but failed to."))
+       List.all
+         (fn (assumption, certificate) =>
+            (ignore (replay [assumption] certificate); false)
+            handle Feedback.HOL_ERR error =>
+              Feedback.message_of error =
+                "Linear arithmetic should have refuted the assumptions " ^
+                "but failed to.")
+         [(num_leq num_x num_x, Asm 0),
+          (num_eq num_x num_three,
+           Added (Asm 0, Multiplied (Arbint.fromInt ~1, Asm 0)))])
 
 val _ =
   check
@@ -2346,6 +2352,20 @@ val _ =
        tactic_fails (linarithLib.LINARITH_TAC [])
          ([marked_subtraction], ``(b:num)<a``) andalso
        tactic_fails (linarithLib.SIMPLE_LINARITH_TAC []) marked_goal)
+
+val _ =
+  check
+    ("LINARITH_TAC evaluates a quotient of numerals",
+     fn () =>
+       List.all
+         (fn statement =>
+            valid_closes (linarithLib.LINARITH_TAC []) ([], statement))
+         [``7 MOD 3 = (c:num) ==> c = 1``,
+          ``9 DIV 2 = (c:num) ==> c = 4``,
+          ``(7 + 1) MOD 3 = (c:num) ==> c = 2``,
+          ``c + 7 MOD 3 < 1 ==> F``,
+          ``(7 MOD 3) * c = 5 ==> c = 5``,
+          ``7 MOD 0 = (c:num) ==> c + 1 = 7 MOD 0 + 1``])
 
 val _ =
   check

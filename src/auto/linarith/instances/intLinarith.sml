@@ -3,8 +3,19 @@ struct
 
 open HolKernel Conv Drule
 
+val quotient_value =
+  linarithData.quotient_value
+    {literal = intSyntax.int_of_term,
+     sums = [(intSyntax.plus_tm, Arbint.+), (intSyntax.minus_tm, Arbint.-),
+             (intSyntax.mult_tm, Arbint.* )],
+     quotients = [(intSyntax.div_tm, Arbint.div),
+                  (intSyntax.mod_tm, Arbint.mod),
+                  (intSyntax.quot_tm, Arbint.quot),
+                  (intSyntax.rem_tm, Arbint.rem)]}
+
 fun dest_lit tm =
-  Arbrat.fromAInt (intSyntax.int_of_term tm)
+  Arbrat.fromAInt
+    (intSyntax.int_of_term tm handle HOL_ERR _ => quotient_value tm)
 
 fun mk_lit value = intSyntax.term_of_int (Arbrat.toAInt value)
 
@@ -18,11 +29,24 @@ val ac_ops : linarithCancel.ac_ops =
    rid = integerTheory.INT_ADD_RID,
    ac_fallback = NONE}
 
+(* Evaluates the quotients dest_lit reads as literals, wherever the search
+   meets them: under the operators it takes apart.  What the search takes
+   for an atom must have one form in every row, or rows do not cancel: a
+   minimum of literals, say, is not to be evaluated only where it is the
+   whole side. *)
+fun quotients_conv tm =
+  if intSyntax.is_plus tm orelse intSyntax.is_minus tm orelse
+     intSyntax.is_mult tm
+  then BINOP_CONV quotients_conv tm
+  else if intSyntax.is_negated tm then RAND_CONV quotients_conv tm
+  else if Lib.can quotient_value tm then intReduce.REDUCE_CONV tm
+  else raise UNCHANGED
+
 val expression_conv =
   linarithCancel.mk_expression_conv intSyntax.int_ty
-    [TRY_CONV intLib.INT_POLY_CONV,
-     TRY_CONV intSimps.ADDR_CANON_CONV,
-     TRY_CONV intReduce.RED_CONV]
+    [quotients_conv,
+     TRY_CONV intLib.INT_POLY_CONV,
+     TRY_CONV intSimps.ADDR_CANON_CONV]
 
 val norm_conv =
   linarithCancel.mk_norm_conv
