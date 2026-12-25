@@ -4750,22 +4750,23 @@ val _ =
          null (!output)
        end)
 
-(* An implication fact with a flexible major premise becomes an unsafe
-   destruction that applies to every literal, so the search explodes
-   long before the largest bound.  As in Isabelle, only the bound or an
-   interrupt ends it, and the interrupt must take effect promptly. *)
+(* An assumed implication whose premise is headed by a bound variable
+   applies to every literal, so the search explodes long before the
+   largest bound.  As in Isabelle, only the bound or an interrupt ends it,
+   and the interrupt must take effect promptly.  The implication is not
+   cited: a citation has a second reading, and that one has a budget. *)
 val _ =
   test
     ("BLAST_TAC yields an exploding search to a time limit",
      fn () =>
        let
-         val step = ASSUME ``!P (x:'a). P x ==> P (f x)``
-         val goal = ([], ``(p:'a -> bool) a ==> q b``)
+         val goal =
+           ([``!P (x:'a). P x ==> P (f x)``], ``(p:'a -> bool) a ==> q b``)
          val timer = Timer.startRealTimer ()
          val timed_out =
            autoTestTimeout.preempt (Time.fromSeconds 2)
              (fn () =>
-                (test_valid (tableauLib.BLAST_TAC [step]) goal; false))
+                (test_valid (tableauLib.BLAST_TAC []) goal; false))
              ()
            handle autoTestTimeout.TIMEOUT _ => true
        in
