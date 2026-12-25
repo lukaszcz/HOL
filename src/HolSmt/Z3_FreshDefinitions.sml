@@ -1,8 +1,9 @@
 (* Copyright (c) 2026 The HOL4 developers. See COPYRIGHT for details. *)
 
-(* What the fresh variables of a Z3 proof stand for.  Everything here rests
-   on the terms that the proof states and on the variables that it declares,
-   never on how a variable is spelled. *)
+(* What the fresh variables of a Z3 proof stand for.  A link rests on the
+   terms that the proof states and on the variables that it declares.  Where
+   no link is stated, replay checks proposals; the number in the name of a
+   variable only orders them. *)
 
 structure Z3_FreshDefinitions :> Z3_FreshDefinitions =
 struct
@@ -114,15 +115,13 @@ struct
           | _ => NONE
         end
 
-  fun stated proof =
+  (* The rewrite conclusions of the steps of [proof], in step order, each
+     once. *)
+  fun rewrites proof =
     let
-      val vars = Z3_Proof.proof_vars proof
-      fun add equation (seen, links) =
-        if HOLset.member (seen, equation) then (seen, links)
-        else
-          case link vars equation of
-            NONE => (seen, links)
-          | SOME found => (HOLset.add (seen, equation), found :: links)
+      fun add equation (seen, found) =
+        if HOLset.member (seen, equation) then (seen, found)
+        else (HOLset.add (seen, equation), equation :: found)
       fun visit (node, found) =
         let
           val found =
@@ -132,12 +131,230 @@ struct
         in
           List.foldl visit found (Z3_Proof.proofterm_premises node)
         end
-      val (_, links) =
+      val (_, found) =
         Redblackmap.foldl (fn (_, node, found) => visit (node, found))
           (Term.empty_tmset, [])
           (Z3_Proof.proof_steps proof)
     in
-      List.rev links
+      List.rev found
+    end
+
+  fun stated proof =
+    List.mapPartial (link (Z3_Proof.proof_vars proof)) (rewrites proof)
+
+  val is_word = wordsSyntax.is_word_type o Term.type_of
+
+  (* Whether [term] applies an operation that bit-blasting reads, so that
+     its bits follow from those of its operands. *)
+  fun is_operation term =
+    wordsSyntax.is_word_literal term orelse
+    boolSyntax.is_cond term orelse
+    case boolSyntax.strip_comb term of
+      (_, []) => false
+    | (head, _) =>
+        Term.is_abs head orelse
+        Term.is_const head andalso
+        Lib.mem (#Thy (Term.dest_thy_const head))
+          ["words", "integer_word", "bitstring", "fcp", "HolSmt", "bool"]
+
+  (* The words that Z3 has to invent bits for: the maximal word terms of
+     [assertions] that are no operation and have no bound variable. *)
+  fun words_of assertions =
+    let
+      fun add assertion found =
+        let
+          val free = SmtReplayImport.free_variables_dag assertion
+          val owners = ref found
+          fun owner term =
+            is_word term andalso not (is_operation term) andalso
+            HOLset.isSubset (SmtReplayImport.free_variables_dag term, free)
+          fun record term =
+            owner term andalso
+            (if Lib.op_mem Term.aconv term (!owners) then ()
+             else owners := term :: !owners;
+             true)
+        in
+          SmtResource.app_dag_with_pruning record (fn _ => ()) assertion;
+          !owners
+        end
+    in
+      List.rev (List.foldl (fn (assertion, found) => add assertion found)
+        [] assertions)
+    end
+
+  (* [words] in the order in which they first occur in [terms]; those that
+     do not occur come last. *)
+  fun by_occurrence words terms =
+    let
+      val wanted = HOLset.addList (Term.empty_tmset, words)
+      val found = ref []
+      val seen = ref wanted
+      fun visit term =
+        if HOLset.member (!seen, term) then
+          (seen := HOLset.delete (!seen, term);
+           found := term :: !found)
+        else ()
+      val _ = List.app (fn term =>
+        SmtResource.app_dag_with_pruning
+          (fn node => HOLset.member (wanted, node) andalso (visit node; true))
+          (fn _ => ()) term) terms
+    in
+      List.rev (!found) @
+      List.filter (fn word => HOLset.member (!seen, word)) words
+    end
+
+  (* The number in the name of [variable], from the digits that end it. *)
+  fun number variable =
+    let
+      val name = Lib.fst (Term.dest_var variable)
+      val digits = Substring.string
+        (Substring.taker Char.isDigit (Substring.full name))
+    in
+      Int.fromString digits handle Overflow => NONE
+    end
+
+  (* Z3 writes the digit 0 after the number that it counts with. *)
+  fun positions variables =
+    let
+      val numbered = List.mapPartial
+        (fn variable =>
+           Option.map (fn n => (n, variable)) (number variable))
+        variables
+      val scale =
+        if List.all (fn (n, _) => n mod 10 = 0) numbered then 10 else 1
+    in
+      List.foldl
+        (fn ((n, variable), found) =>
+           Redblackmap.insert (found, variable, n div scale))
+        (Redblackmap.mkDict Term.compare) numbered
+    end
+
+  (* The proposals that give the first block of [words] the position
+     [start].  [names] are the positions and variables that need a
+     definition; [fixed] are the blocks, as first position and width, that
+     the proof states. *)
+  fun blocks viable fixed names words start =
+    let
+      val last = List.foldl (fn ((i, _), m) => Int.max (i, m)) ~1 names
+      (* The first position from [i] where [width] positions are free. *)
+      fun free width i =
+        case List.find (fn (j, w) => i < j + w andalso j < i + width) fixed
+        of
+          NONE => i
+        | SOME (j, w) => free width (j + w)
+      fun from (i, owners, definitions) =
+        if i > last orelse List.null owners then
+          if List.null definitions then seq.empty
+          else seq.result definitions
+        else choose (i, definitions) ([], owners)
+      and choose _ (_, []) = seq.empty
+        | choose (state as (i, definitions)) (before, owner :: after) =
+            let
+              fun this () =
+                let
+                  val width = Arbnum.toInt (wordsSyntax.size_of owner)
+                  val s = free width i
+                  val new = List.mapPartial
+                    (fn (j, name) =>
+                       if j < s orelse j >= s + width then NONE
+                       else SOME (boolSyntax.mk_eq (name,
+                         fcpSyntax.mk_fcp_index
+                           (owner, numSyntax.term_of_int (j - s)))))
+                    names
+                  val definitions = definitions @ new
+                in
+                  if List.null new orelse viable definitions then
+                    from (s + width, List.revAppend (before, after),
+                      definitions)
+                  else seq.empty
+                end
+            in
+              seq.append (seq.delay this)
+                (seq.delay (fn () =>
+                   choose state (owner :: before, after)))
+            end
+    in
+      seq.delay (fn () => from (start, words, []))
+    end
+
+  fun proposals {proof, defined, assertions} =
+    let
+      val vars = Z3_Proof.proof_vars proof
+      val terms = rewrites proof
+      fun undefined_bool variable =
+        Term.type_of variable = Type.bool andalso
+        HOLset.member (vars, variable) andalso
+        not (HOLset.member (defined, variable))
+      fun bools term =
+        List.filter undefined_bool
+          (HOLset.listItems (SmtReplayImport.free_variables_dag term))
+      val with_bools = List.mapPartial
+        (fn term =>
+           case bools term of
+             [] => NONE
+           | found =>
+               if SmtResource.exists_dag is_word term
+               then SOME (term, found)
+               else NONE) terms
+      val names = HOLset.listItems (List.foldl
+        (fn ((_, found), names) => HOLset.addList (names, found))
+        Term.empty_tmset with_bools)
+      (* The words that a stated link gives bits to, and their blocks. *)
+      val links = List.filter
+        (fn {definitions, ...} : link =>
+           List.all (fn definition =>
+             HOLset.member (defined, boolSyntax.lhs definition)) definitions)
+        (stated proof)
+      val linked = HOLset.addList
+        (Term.empty_tmset, List.map #source links)
+      val words = List.filter
+        (fn word => not (HOLset.member (linked, word)))
+        (if List.null names then [] else words_of assertions)
+      val position = positions
+        (names @ List.concat (List.map
+           (fn {definitions, ...} : link =>
+              List.map boolSyntax.lhs definitions) links))
+      (* A stated block, from its first bit. *)
+      fun block {source, definitions, ...} =
+        let
+          val definition = List.hd definitions
+          val (name, bit) = boolSyntax.dest_eq definition
+          val (_, index) = fcpSyntax.dest_fcp_index bit
+        in
+          Option.map
+            (fn i => (i - numSyntax.int_of_term index,
+               Arbnum.toInt (wordsSyntax.size_of source)))
+            (Redblackmap.peek (position, name))
+        end
+        handle Feedback.HOL_ERR _ => NONE
+      val fixed = List.mapPartial block links
+      val numbered = List.mapPartial
+        (fn name =>
+           Option.map (fn i => (i, name)) (Redblackmap.peek (position, name)))
+        names
+      val numbered = Listsort.sort
+        (fn ((i, _), (j, _)) => Int.compare (i, j)) numbered
+      val words = if List.null numbered then []
+                  else by_occurrence words terms
+      val owned = HOLset.addList (Term.empty_tmset, words)
+      val owned_rewrites =
+        if List.null words then []
+        else List.filter
+          (SmtResource.exists_dag (fn node => HOLset.member (owned, node)))
+          (List.map Lib.fst with_bools)
+      fun candidates viable =
+        case numbered of
+          [] => seq.empty
+        | (smallest, _) :: _ =>
+            let val zero = blocks viable fixed numbered words 0
+            in
+              if smallest = 0 then zero
+              else seq.append zero
+                (seq.delay (fn () =>
+                   blocks viable fixed numbered words smallest))
+            end
+    in
+      {rewrites = owned_rewrites, candidates = candidates}
     end
 
   (* Whether [x] and [y] can stand at the same place of the two sides: one

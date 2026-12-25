@@ -17,6 +17,23 @@ sig
      once.  Several links can define one name. *)
   val stated : Z3_Proof.proof -> link list
 
+  (* What the fresh Booleans of a proof can stand for where the proof states
+     no link: bits of the words of the assertions, one block of consecutive
+     numbers per word, bit 0 first.  [defined] holds the variables that have
+     a definition already.
+
+     [rewrites] are the rewrite conclusions with a Boolean that needs a
+     definition and a word that can own one.  [candidates viable] is the
+     lazy sequence of proposals, each a list of equations [k = word ' i].  A
+     proposal grows word by word; [viable] is asked about each part, and a
+     part that it refuses has no extension. *)
+  val proposals :
+    {proof : Z3_Proof.proof,
+     defined : Term.term HOLset.set,
+     assertions : Term.term list} ->
+    {rewrites : Term.term list,
+     candidates : (Term.term list -> bool) -> Term.term list seq.seq}
+
   (* Unification pairs the operands of two equations in the order in which
      they are written.  Each theorem is [|- right = right'], where [right']
      turns round equations of the Boolean skeleton of [right] whose operands
