@@ -1473,6 +1473,22 @@ val _ =
 
 val _ =
   check
+    ("replay takes no hypothesis from a summand that cancels",
+     fn () =>
+       let
+         val false_row = num_leq num_one num_zero
+         val equation = num_eq num_x num_three
+         val certificate =
+           Added (Added (Asm 0, Asm 1), Multiplied (Arbint.fromInt ~1, Asm 1))
+         val theorem = replay [false_row, equation] certificate
+       in
+         Term.aconv (Thm.concl theorem) boolSyntax.F andalso
+         HOLset.equal (Thm.hypset theorem,
+                       HOLset.singleton Term.compare false_row)
+       end)
+
+val _ =
+  check
     ("replay rejects a certificate that does not derive false",
      fn () =>
        ((ignore (replay [num_leq num_x num_x] (Asm 0)); false)

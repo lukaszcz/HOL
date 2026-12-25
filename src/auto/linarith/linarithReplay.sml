@@ -503,6 +503,71 @@ fun normalize_final theorem =
 fun implications_of theorem =
   linarithData.instance_implications (instance_of_thm theorem)
 
+(* A linear order on justifications, by which equal ones are found. *)
+fun compare_justs (Asm i, Asm j) = Int.compare (i, j)
+  | compare_justs (Nonneg a, Nonneg b) = Term.compare (a, b)
+  | compare_justs (LessD a, LessD b) = compare_justs (a, b)
+  | compare_justs (NotLessD a, NotLessD b) = compare_justs (a, b)
+  | compare_justs (NotLeD a, NotLeD b) = compare_justs (a, b)
+  | compare_justs (NotLeDD a, NotLeDD b) = compare_justs (a, b)
+  | compare_justs (Multiplied a, Multiplied b) =
+      Lib.pair_compare (Arbint.compare, compare_justs) (a, b)
+  | compare_justs (Added a, Added b) =
+      Lib.pair_compare (compare_justs, compare_justs) (a, b)
+  | compare_justs (a, b) =
+      let
+        fun rank (Asm _) = 0
+          | rank (Nonneg _) = 1
+          | rank (LessD _) = 2
+          | rank (NotLessD _) = 3
+          | rank (NotLeD _) = 4
+          | rank (NotLeDD _) = 5
+          | rank (Multiplied _) = 6
+          | rank (Added _) = 7
+      in
+        Int.compare (rank a, rank b)
+      end
+
+(* The certificate without the summands that cancel.  Elimination adds an
+   equation to every row its variable occurs in, so a sum of such rows can
+   add the equation and take it away again.  It is then no part of the
+   refutation, and left in it would be a hypothesis the search takes the
+   refutation to need.  A certificate in which nothing cancels is
+   answered as it is, with the rows it shares.  Rows are shared, so sums
+   are remembered by their node. *)
+fun cancel_summands justification =
+  let
+    fun merge ([], right) = right
+      | merge (left, []) = left
+      | merge (left as (why1, n1) :: rest1, right as (why2, n2) :: rest2) =
+          case compare_justs (why1, why2) of
+              LESS => (why1, n1) :: merge (rest1, right)
+            | GREATER => (why2, n2) :: merge (left, rest2)
+            | EQUAL => (why1, Arbint.+ (n1, n2)) :: merge (rest1, rest2)
+    val sums = memoUtil.bounded_memo 64
+      (fn left => fn right => Portable.pointer_eq (left, right))
+      (fn _ => ref NONE)
+    fun summands (Multiplied (n, why)) =
+          map (fn (why, m) => (why, Arbint.* (n, m))) (summands why)
+      | summands (why as Added (left, right)) =
+          let val result = sums why
+          in
+            case !result of
+                SOME sum => sum
+              | NONE =>
+                  let val sum = merge (summands left, summands right)
+                  in result := SOME sum; sum end
+          end
+      | summands why = [(why, Arbint.one)]
+    fun summand (why, n) =
+      if n = Arbint.one then why else Multiplied (n, why)
+    val sum = summands justification
+    val kept = List.filter (fn (_, n) => n <> Arbint.zero) sum
+  in
+    if length kept = length sum then justification
+    else Lib.end_itlist (Lib.curry Added) (map summand kept)
+  end
+
 fun mkthm_with checkpoint level assumption trace_assumptions justification =
   let
     val charge = Option.getOpt (checkpoint, fn () => ())
@@ -578,7 +643,7 @@ fun mkthm_with checkpoint level assumption trace_assumptions justification =
 
     val theorem =
       (charge ();
-       normalize_final (one justification)
+       normalize_final (one (cancel_summands justification))
        handle FalseReached theorem => theorem)
     val _ =
       linarithData.trace_thm level 2 "replayed certificate:" theorem
