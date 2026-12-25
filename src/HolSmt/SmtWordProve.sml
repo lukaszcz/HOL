@@ -400,7 +400,9 @@ struct
          bv_resource_prove_after_admission
            "bv-th-lemma" bv_concat_schema_prove target)
        (fn () =>
-         bv_resource_prove_after_admission
-           "bv-th-lemma" bv_th_lemma_prove_raw target)))
+         bv_resource_prove_after_admission "bv-th-lemma"
+           (SmtNonlinearAbstract.prove
+              (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw))
+           target)))
 
 end

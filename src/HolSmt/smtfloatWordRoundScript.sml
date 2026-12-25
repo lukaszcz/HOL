@@ -55,40 +55,82 @@ End
      ovf2     the carry gives the biased exponent of an infinity
 
    followed by the choice between overflow, a subnormal result and a normal
-   one.  [shape] only gives the width of the extended significand. *)
-Definition smtfp_word_round_fields_def:
-  smtfp_word_round_fields mode (sign : word1) (sig : 's word)
-      (exp_in : 'c word) (shape : 'd word) : 'w word # 't word =
+   one.  [shape] only gives the width of the extended significand.
+
+   Each value that is used more than once is the argument of the next stage,
+   not bound by [let]: the lowering to bits unfolds these definitions one at
+   a time, so that an argument is lowered once however often it is used. *)
+Definition smtfp_word_round_result_def:
+  smtfp_word_round_result mode (sign : word1) ovf1 ovf2
+      (significand : 'd word) (biased : 'w word) : 'w word # 't word =
+    if ovf1 \/ ovf2 then
+      smtfp_word_overflow_fields mode sign (ARB : ('t,'w) smtfp)
+    else if ~word_bit (dimindex (:'t)) significand then
+      (0w, w2w significand)
+    else (biased, w2w significand)
+End
+
+(* [exponent] is the unbiased exponent before the carry out of [sum]. *)
+Definition smtfp_word_round_carry_def:
+  smtfp_word_round_carry mode (sign : word1) ovf1 (exponent : 'c word)
+      (sum : 'd word) : 'w word # 't word =
+    let carry = word_bit (dimindex (:'t) + 1) sum in
+    let rounded_exponent = if carry then exponent + 1w else exponent in
+    let biased = (w2w rounded_exponent : 'w word) + n2w (INT_MAX (:'w)) in
+      smtfp_word_round_result mode sign ovf1
+        (carry /\ biased = UINT_MAXw)
+        (if carry then sum >>> 1 else sum) biased
+End
+
+Definition smtfp_word_round_add_def:
+  smtfp_word_round_add mode (sign : word1) ovf1 (exponent : 'c word)
+      (kept : 'd word) : 'w word # 't word =
+    smtfp_word_round_carry mode sign ovf1 exponent
+      ((kept >>> 2) +
+       (if smtfp_word_round_increment mode sign (word_bit 2 kept)
+             (word_bit 1 kept) (word_bit 0 kept) then 1w else 0w))
+End
+
+(* [n] is the width of the significand before the extension. *)
+Definition smtfp_word_round_sticky_def:
+  smtfp_word_round_sticky mode (sign : word1) ovf1 (exponent : 'c word)
+      (shifted : 'd word) (n : num) : 'w word # 't word =
+    smtfp_word_round_add mode sign ovf1 exponent
+      (shifted >>> (n + 2) ||
+       (if (n + 1 -- 0) shifted = 0w then 0w else 1w))
+End
+
+Definition smtfp_word_round_shift_def:
+  smtfp_word_round_shift mode (sign : word1) ovf1 (exponent : 'c word)
+      (sigma : 'c word) (extended : 'd word) (n : num) :
+      'w word # 't word =
+    let cap = n2w (dimindex (:'t) + 3) : 'c word in
+      smtfp_word_round_sticky mode sign ovf1 exponent
+        (if sigma < 0w then
+           smtfp_word_lsr_bv extended
+             (if -sigma <=+ cap then -sigma else cap)
+         else smtfp_word_lsl_bv extended sigma) n
+End
+
+Definition smtfp_word_round_normalise_def:
+  smtfp_word_round_normalise mode (sign : word1) (sig : 's word)
+      (exp_in : 'c word) (lz : 'c word) (shape : 'd word) :
+      'w word # 't word =
     let emax = n2w (INT_MAX (:'w)) : 'c word in
     let emin = 1w - emax in
     let ovf1 = (emax < exp_in \/ exp_in = emax /\ word_msb sig) in
-    let lz = smtfp_word_leading_zeros sig : 'c word in
     let tiny = (exp_in - lz + 1w - emin < 0w) in
-    let sigma = if tiny then exp_in - emin + 1w else lz in
-    let cap = n2w (dimindex (:'t) + 3) : 'c word in
-    let extended = (w2w sig : 'd word) << dimindex (:'s) in
-    let shifted =
-      if sigma < 0w then
-        smtfp_word_lsr_bv extended (if -sigma <=+ cap then -sigma else cap)
-      else smtfp_word_lsl_bv extended sigma in
-    let kept =
-      shifted >>> (dimindex (:'s) + 2) ||
-      (if (dimindex (:'s) + 1 -- 0) shifted = 0w then 0w else 1w) in
-    let inc =
-      smtfp_word_round_increment mode sign (word_bit 2 kept)
-        (word_bit 1 kept) (word_bit 0 kept) in
-    let sum = (kept >>> 2) + (if inc then 1w else 0w) in
-    let carry = word_bit (dimindex (:'t) + 1) sum in
-    let significand = if carry then sum >>> 1 else sum in
-    let exponent = if tiny then emin else exp_in - lz + 1w in
-    let rounded_exponent = if carry then exponent + 1w else exponent in
-    let biased = (w2w rounded_exponent : 'w word) + n2w (INT_MAX (:'w)) in
-    let ovf2 = (carry /\ biased = UINT_MAXw) in
-      if ovf1 \/ ovf2 then
-        smtfp_word_overflow_fields mode sign (ARB : ('t,'w) smtfp)
-      else if ~word_bit (dimindex (:'t)) significand then
-        (0w, w2w significand)
-      else (biased, w2w significand)
+      smtfp_word_round_shift mode sign ovf1
+        (if tiny then emin else exp_in - lz + 1w)
+        (if tiny then exp_in - emin + 1w else lz)
+        ((w2w sig : 'd word) << dimindex (:'s)) (dimindex (:'s))
+End
+
+Definition smtfp_word_round_fields_def:
+  smtfp_word_round_fields mode (sign : word1) (sig : 's word)
+      (exp_in : 'c word) (shape : 'd word) : 'w word # 't word =
+    smtfp_word_round_normalise mode sign sig exp_in
+      (smtfp_word_leading_zeros sig) shape
 End
 
 Definition smtfp_word_round_def:
@@ -111,6 +153,13 @@ Definition smtfp_word_round_capacity_def:
     integer_word$INT_MIN (:'c) <= w2i exp_in + &INT_MAX (:'w) - &lz
 End
 
+(* [smtfp_word_round_fields] and its stages *)
+val round_stages =
+  [smtfp_word_round_fields_def, smtfp_word_round_normalise_def,
+   smtfp_word_round_shift_def, smtfp_word_round_sticky_def,
+   smtfp_word_round_add_def, smtfp_word_round_carry_def,
+   smtfp_word_round_result_def]
+
 (* leading zeros *)
 
 Theorem smtfp_word_leading_zeros_value:
@@ -132,7 +181,7 @@ QED
 (* the shift *)
 
 (* The shifted word with its lower [k] bits gathered into the sticky bit. *)
-Theorem smtfp_word_sticky_shift[local]:
+Theorem smtfp_word_sticky_shift:
   0 < k /\ k < dimindex (:'a) ==>
   w2n ((w : 'a word) >>> k || (if (k - 1 -- 0) w = 0w then 0w else 1w)) =
   smtfp_jam (w2n w) k
@@ -886,7 +935,7 @@ Proof
      qpat_x_assum `&u - &d = _` (fn th => rewrite_tac [th]) >>
      COND_CASES_TAC >> rewrite_tac [] >> first_assum ACCEPT_TAC) >>
   qpat_x_assum `smtfp_word_round_fields _ _ _ _ _ = _` mp_tac >>
-  simp_tac bool_ss [smtfp_word_round_fields_def, LET_THM] >>
+  simp_tac bool_ss (LET_THM :: round_stages) >>
   BETA_TAC >>
   qpat_x_assum `dimindex (:'t) = t` (fn th =>
     assume_tac th >> rewrite_tac [th]) >>
@@ -1203,8 +1252,8 @@ Proof
    smtfp_word_overflow_fields mode sign (format : ('t,'w) smtfp)` by
     simp_tac bool_ss [smtfp_word_overflow_fields_def] >>
   mp_tac (INST_TYPE [``:'e`` |-> ``:'w``] smtfp_word_overflow_fields_exact) >>
-  asm_simp_tac bool_ss [smtfp_word_round_def, smtfp_word_round_fields_def,
-    LET_THM] >>
+  asm_simp_tac bool_ss
+    (smtfp_word_round_def :: LET_THM :: round_stages) >>
   Cases_on `smtfp_word_overflow_fields mode sign (format : ('t,'w) smtfp)` >>
   simp []
 QED
@@ -1219,6 +1268,7 @@ Proof
     (Cases >> simp [smtfp_word_round_increment_def]) >>
   `!k. word_bit k (0w : 'd word) = F` by simp [word_bit_def, word_0] >>
   `word_msb (0w : 's word) = F` by simp [word_msb_def, word_0] >>
-  asm_simp_tac (srw_ss()) [smtfp_word_round_def, smtfp_word_round_fields_def,
-    LET_THM, smtfp_word_lsr_bv_exact, smtfp_word_lsl_bv_exact]
+  asm_simp_tac (srw_ss())
+    ([smtfp_word_round_def, LET_THM, smtfp_word_lsr_bv_exact,
+      smtfp_word_lsl_bv_exact] @ round_stages)
 QED
