@@ -1216,9 +1216,6 @@ local
   fun canonical_term target =
     boolSyntax.rhs (Thm.concl (SmtReplayCanon.cpc_canon_conv target))
 
-  fun canonical_operand target = boolSyntax.rhs
-    (Thm.concl (SmtReplayCanon.cpc_operand_canon_conv target))
-
   (* Normalize the certificate conclusion with 'canon', check that the
      replayed result matches it, and map the result back to the conclusion
      the certificate declared. Semantic validation and checked nodewise
@@ -20623,19 +20620,8 @@ local
                 attempt canonical (fn () =>
                   attempt normalized fallbacks))))
         end
-      fun canonical_resolution () =
+      fun checked_resolution () =
         let
-          (* Compact chain resolution may omit the conclusion while recording
-             it as the first argument.  Keep that inferred endpoint available
-             for restoration; a two-argument binary resolution instead
-             records polarity and pivot, so its result is premise-derived. *)
-          val replay_target =
-            case (conclusion, args) of
-              (SOME target, _) => SOME target
-            | (NONE, [_, _]) => NONE
-            | (NONE, target :: _) =>
-                if #name rule = "chain_resolution" then NONE else SOME target
-            | (NONE, []) => NONE
           fun replay prems conclusion args =
             if #name rule <> "chain_resolution" then
               replay_resolution [] prems conclusion args
@@ -20658,92 +20644,8 @@ local
                 | NONE => fold (List.hd prems) (List.tl prems)
                     (List.take (args, count)) (List.drop (args, count))
               end
-          fun restore theorem =
-            case replay_target of
-              NONE => theorem
-            | SOME target =>
-                Thm.EQ_MP
-                  (Thm.SYM (SmtReplayCanon.cpc_operand_canon_conv target))
-                  theorem
-          fun restore_strong theorem =
-            restore_with strong_canon "strong" "resolution"
-              replay_target theorem
-          fun normalized_resolution () =
-            let
-              val normalized_prems = List.map
-                (Conv.CONV_RULE SmtReplayCanon.cpc_operand_canon_conv) prems
-              val normalized_conclusion =
-                Option.map canonical_operand conclusion
-              val normalized_args = List.map canonical_operand args
-            in
-              restore (replay normalized_prems
-                normalized_conclusion normalized_args)
-            end
-          fun integer_resolution () =
-            let
-              val integer_prems = List.map
-                (Conv.CONV_RULE cpc_integer_normal_form_conv) prems
-              val integer_conclusion = Option.map (fn target =>
-                boolSyntax.rhs
-                  (Thm.concl (cpc_integer_normal_form_conv target)))
-                conclusion
-              val integer_args = List.map (fn argument =>
-                boolSyntax.rhs
-                  (Thm.concl (cpc_integer_normal_form_conv argument))) args
-              val theorem = replay integer_prems
-                integer_conclusion integer_args
-            in
-              restore_with cpc_integer_normal_form_conv
-                "integer spelling" "resolution" replay_target theorem
-            end
         in
-        (require_declared "resolution"
-           (replay prems conclusion args)
-         handle Feedback.HOL_ERR _ =>
-           (normalized_resolution ()
-            handle Feedback.HOL_ERR _ =>
-              (integer_resolution ()
-               handle Feedback.HOL_ERR _ =>
-               let
-                val strong_prems =
-                  List.map (Conv.CONV_RULE strong_canon) prems
-                val strong_args = List.map (fn arg =>
-                  boolSyntax.rhs
-                    (Thm.concl (strong_canon arg))) args
-                val strong_conclusion = Option.map (fn target =>
-                  boolSyntax.rhs
-                    (Thm.concl (strong_canon target))) conclusion
-                val theorem =
-                  case strong_conclusion of
-                    SOME target =>
-                      if Term.aconv target boolSyntax.T then
-                        retain_all boolTheory.TRUTH strong_prems
-                      else replay strong_prems
-                        strong_conclusion strong_args
-                  | NONE => replay strong_prems
-                      strong_conclusion strong_args
-              in
-                restore_strong theorem
-              end)))
-        handle Feedback.HOL_ERR _ =>
-          (case replay_target of
-             SOME target =>
-               (arith_prove_from_prems prems target
-                handle Feedback.HOL_ERR holerr =>
-                  raise ERR "resolution"
-                    ("explicit target resolution failed; target=" ^
-                     Library.term_to_string target ^ "; premises=" ^
-                     String.concatWith "; "
-                       (List.map
-                         (Library.term_to_string o Thm.concl) prems) ^
-                     "; arithmetic fallback: " ^
-                     Feedback.message_of holerr))
-           | NONE => raise ERR "resolution"
-               ("canonical CPC clauses do not resolve; premises=" ^
-                String.concatWith "; "
-                  (List.map (Library.term_to_string o Thm.concl) prems) ^
-                "; arguments=" ^ String.concatWith "; "
-                  (List.map Library.term_to_string args)))
+          require_declared "resolution" (replay prems conclusion args)
         end
       fun occurrence_resolution_result () =
         let
@@ -20965,7 +20867,7 @@ local
           SOME result => result
         | NONE =>
             let
-              val theorem = canonical_resolution ()
+              val theorem = checked_resolution ()
               val recorded = case located_conclusion of
                   SOME target => SOME target
                 | NONE =>
