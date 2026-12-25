@@ -7237,19 +7237,12 @@ local
     Term.aconv rhs boolSyntax.T
   end
 
-  fun INT_DIVIDES_LITERAL_MOD_CONV tm =
+  fun positive_literal_divides_conv divisor tm =
   let
-    val (divisor, _) = intSyntax.dest_divides tm
     val zero = intSyntax.term_of_int Arbint.zero
-    val _ =
-      if intSyntax.is_int_literal divisor then ()
-      else raise ERR "INT_DIVIDES_LITERAL_MOD_CONV" "non-literal divisor"
     val pos_th =
       simpLib.SIMP_CONV intLib.int_ss []
         (intSyntax.mk_less (zero, divisor))
-    val _ =
-      if thm_rhs_is_true pos_th then ()
-      else raise ERR "INT_DIVIDES_LITERAL_MOD_CONV" "non-positive divisor"
     val nz_th =
       simpLib.SIMP_CONV intLib.int_ss []
         (boolSyntax.mk_neg (boolSyntax.mk_eq (divisor, zero)))
@@ -7264,6 +7257,18 @@ local
          boolTheory.COND_CLAUSES, boolTheory.AND_CLAUSES,
          boolTheory.OR_CLAUSES
        ]) tm
+  end
+
+  (* Divisibility by a positive literal becomes a zero remainder of SMT-LIB's
+     mod; any other divisor keeps the condition on a zero divisor. *)
+  fun INT_DIVIDES_MOD_CONV tm =
+  let
+    val (divisor, _) = intSyntax.dest_divides tm
+  in
+    if intSyntax.is_int_literal divisor andalso
+       Arbint.< (Arbint.zero, intSyntax.int_of_term divisor)
+    then positive_literal_divides_conv divisor tm
+    else Conv.REWR_CONV integerTheory.INT_DIVIDES_MOD0 tm
   end
 
   val num_transfer_rewrites = SmtLib_NumericStock.rewrites
@@ -9294,6 +9299,30 @@ end
       else (arithmetic, [])
     end
 
+  (* Constants of the supported theories that the translation has no symbol
+     for, stated by the operations it has.  A constant applied to fewer
+     arguments than its equation takes stays uninterpreted. *)
+  val definition_rewrites =
+    let open arithmeticTheory in
+      [PRE_SUB1, ODD_EVEN, EVEN_MOD2, DIV2_def, ABS_DIFF_def,
+       num_case_compute, CEILING_DIV_def, CEILING_MOD_def, bool_to_bit_def,
+       HolSmtTheory.MODEQ_MOD, HolSmtTheory.divides_MOD,
+       intExtensionTheory.SGN_def, realTheory.real_sgn,
+       realTheory.nonzerop_def, intrealTheory.frac_def]
+    end
+
+  val assumption_definition_ss =
+    simpLib.++ (pureSimps.pure_ss, simpLib.rewrites definition_rewrites)
+
+  (* The goal also closes, while their saturated subtraction is still in its
+     native form, the algebraic natural identities that lowering would turn
+     into nested ites. *)
+  val goal_definition_ss =
+    simpLib.++ (assumption_definition_ss, simpLib.rewrites
+      [HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
+       HolSmtTheory.num_ceiling_zero, arithmeticTheory.MAX_0,
+       arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE])
+
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
@@ -9319,12 +9348,8 @@ end
        closed positivity proof erase the whole pow term, including its nat
        exponent. *)
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_POS_LITERAL_CONV) THEN
-    (* Close algebraic natural identities while their saturated subtraction
-       is still in its native form, before lowering introduces nested ites. *)
-    (SIMP_TAC pureSimps.pure_ss
-      [HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
-       HolSmtTheory.num_ceiling_zero, arithmeticTheory.MAX_0,
-       arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE]) THEN
+    Tactic.RULE_ASSUM_TAC (SIMP_RULE assumption_definition_ss []) THEN
+    SIMP_TAC goal_definition_ss [] THEN
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
     (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
@@ -9375,8 +9400,8 @@ end
        Rewrite.PURE_REWRITE_TAC [pred_setTheory.IN_COMPL]
      else ALL_TAC) THEN
     Tactic.RULE_ASSUM_TAC
-      (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
-    Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV) THEN
+      (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_MOD_CONV)) THEN
+    Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_MOD_CONV) THEN
     Tactic.BETA_TAC THEN
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN

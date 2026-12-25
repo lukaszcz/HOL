@@ -689,6 +689,18 @@ in
 
     (* arithmetic operators: SUC, +, -, *, /, DIV, MOD, ABS, MIN, MAX *)
 
+    (* number constants that the translation states by their definitions, in
+       the conclusion and in assumptions *)
+
+    (``ABS_DIFF (m:num) n <= m + n``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``ODD n /\ (PRE n = m) ==> EVEN m``, [thm_Z3, thm_Z3p]),
+    (``num_CASE n T (\m. m < n)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``divides (m:num) 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``0 int_divides (x:int) <=> (x = 0)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``-1 <= SGN (x:int) /\ SGN x <= 1``, [thm_CVC, thm_Z3, thm_CVCp]),
+    (``0 <= real_sgn x * (x:real)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* num *)
 
     (``SUC 0 = 1``, thm_all),

@@ -4,7 +4,7 @@
 Theory HolSmt
 Ancestors[qualified]
   bool realax real intreal integer combin words integer_word rich_list
-  blast
+  blast divides
 
   val op >> = Tactical.>>
 
@@ -4687,3 +4687,29 @@ Theorem word_extract_empty:
 Proof
   rw [word_extract_def, WORD_BITS_ZERO, w2w_0]
 QED
+
+(* Number constants that the translation has no symbol for, stated by the
+   operations it has (SmtLib). *)
+
+Theorem MODEQ_MOD:
+  !n a b. MODEQ n a b <=> (a MOD n = b MOD n)
+Proof
+  Cases >| [
+    REWRITE_TAC [arithmeticTheory.MODEQ_DEF, arithmeticTheory.MULT_CLAUSES,
+      arithmeticTheory.ADD_CLAUSES, arithmeticTheory.MOD_0] >>
+    bossLib.simp [],
+    MATCH_MP_TAC arithmeticTheory.MODEQ_NONZERO_MODEQUALITY >>
+    REWRITE_TAC [prim_recTheory.LESS_0]
+  ]
+QED
+
+Theorem divides_MOD:
+  !a b. divides a b <=> (b MOD a = 0)
+Proof
+  Cases >| [
+    bossLib.simp [dividesTheory.ZERO_DIVIDES, arithmeticTheory.MOD_0],
+    GEN_TAC >> MATCH_MP_TAC dividesTheory.DIVIDES_MOD_0 >>
+    REWRITE_TAC [prim_recTheory.LESS_0]
+  ]
+QED
+
