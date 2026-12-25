@@ -3831,11 +3831,15 @@ local
   val cpc_parse_context =
     ThreadCell.new (fn () => ref (fn () => ()))
 
-  fun writes_private_fp (RawAtom token) =
+  (* Does elaborating the term record something that replay reads: the
+     variable of a private floating-point term, or the binder block of a
+     quantifier? *)
+  fun records_for_replay (RawAtom token) =
+        token = "forall" orelse
         String.isPrefix "@fp." token andalso
         List.exists (Lib.equal token) cpc_fp_private_names
-    | writes_private_fp (RawList entries) =
-        List.exists writes_private_fp entries
+    | records_for_replay (RawList entries) =
+        List.exists records_for_replay entries
 
   fun parse_step dicts_ref version known_ids record_unsupported id get_token =
     let
@@ -3947,9 +3951,9 @@ local
       (* A step of a rewrite rule that prints no conclusion states the
          instance of the rule with its arguments.  It is built when it is
          first asked for, from the parser state at the end of the parse; the
-         dictionaries are those of this step.  A private floating-point term
-         among the arguments gets its variable from the parse, so that replay
-         knows it: then the instance is built at once. *)
+         dictionaries are those of this step.  Where the arguments make its
+         elaboration record something that replay reads, it is built at once,
+         so that replay sees what it would after a printed conclusion. *)
       fun rule_instance () =
         if Option.isSome printed_conclusion orelse not is_rewrite then NONE
         else
@@ -3968,7 +3972,7 @@ local
                    Feedback.message_of holerr)
           in
             SOME
-              (if List.exists writes_private_fp entries then
+              (if List.exists records_for_replay entries then
                  let val built = build ()
                  in Susp.delay (fn () => built) end
                else Susp.delay (with_parse_context context build))
