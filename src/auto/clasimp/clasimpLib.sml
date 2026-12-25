@@ -6617,7 +6617,7 @@ fun steps_of_rewrites theorems =
    and not the simpset. *)
 val steps_of_sources =
   memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    (steps_of_rewrites o map #2)
+    (steps_of_rewrites o map snd)
 
 fun simpset_steps ss =
   [steps_of_sources (#1 (simpLib.rewrite_sources ss []))]

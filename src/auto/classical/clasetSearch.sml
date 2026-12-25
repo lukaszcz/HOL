@@ -238,7 +238,7 @@ fun within closure select meta =
 (* Whether an unknown of the closure was bound since the source. *)
 fun binds_since closure source child =
   clasetMeta.exists_new_binding
-    {term = within closure #1, ty = within closure #2}
+    {term = within closure fst, ty = within closure snd}
     (clasetGoal.store source) (clasetGoal.store child)
 
 (* Whether a binding made since the source bears on a goal still open: it
@@ -258,7 +258,7 @@ fun bears_on_open source child =
         (fn () => dependency_closure old (goals_left source child))
   in
     binds_since stood_on source child orelse
-    clasetMeta.denies_since (within stood_on #1) old new
+    clasetMeta.denies_since (within stood_on fst) old new
   end
 
 (* What becomes of the choices beneath the child on the stack.  Those of a
