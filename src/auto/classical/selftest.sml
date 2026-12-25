@@ -266,6 +266,55 @@ val _ =
          not (Option.isSome (clasetMeta.bind (permitted, eigen) store3))
        end)
 
+(* [bind] checks only some of the bindings again.  In each case but the
+   last two, a value brings in a parameter that an unknown bound earlier
+   may not hold, through the bindings between them. *)
+val _ =
+  test
+    ("bind keeps a parameter out of every binding that reaches it",
+     fn () =>
+       let
+         val (e1, e2) =
+           (Term.mk_var ("chain_eigen1", bool_ty),
+            Term.mk_var ("chain_eigen2", bool_ty))
+         fun meta allow store =
+           clasetMeta.new_meta {allow = allow, ty = bool_ty} store
+         fun bound (binding, store) =
+           the_store (clasetMeta.bind binding store)
+         fun rejects binding store =
+           not (Option.isSome (clasetMeta.bind binding store))
+         val negate = boolSyntax.mk_neg
+         val (m1, store0) = meta [e1] clasetMeta.empty
+         val (m2, store1) = meta [e1, e2] store0
+         val (m3, store2) = meta [e1, e2] store1
+         val two = bound ((m1, m2), store2)
+         val three = bound ((m2, m3), two)
+         val inner_first = bound ((m1, m2), bound ((m2, m3), store2))
+         val (m4, later) = meta [e1, e2] three
+         val newest = bound ((m3, negate m4), later)
+         val (f, function_store) =
+           clasetMeta.new_meta
+             {allow = [], ty = Type.--> (bool_ty, bool_ty)} store2
+         val applied = bound ((m1, Term.mk_comb (f, m2)), function_store)
+         val variable = Term.mk_var ("chain_variable", bool_ty)
+         fun function body = (f, Term.mk_abs (variable, body))
+         val used = bound (function (negate variable), applied)
+         val dropped = bound (function boolSyntax.T, applied)
+       in
+         List.all
+           (fn (last, store) =>
+             rejects (last, e2) store andalso
+             rejects (last, boolSyntax.mk_conj (e1, e2)) store andalso
+             Option.isSome (clasetMeta.bind (last, e1) store))
+           [(m2, two), (m3, three), (m3, inner_first), (m4, newest),
+            (m2, used)] andalso
+         (* An older store does not hold the chain. *)
+         Option.isSome (clasetMeta.bind (m2, e2) store2) andalso
+         rejects (m1, m2) (bound ((m2, e2), store2)) andalso
+         (* Normalized, the first value does not hold the parameter. *)
+         Option.isSome (clasetMeta.bind (m2, e2) dropped)
+       end)
+
 val _ =
   test
     ("eigen lookup follows type bindings within a matching name",

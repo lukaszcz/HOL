@@ -2521,3 +2521,28 @@ val _ =
                 [stated, quantified])
            [classicalLib.SAFE_TAC [], classicalLib.CLARIFY_TAC []]
        end)
+
+(* src/HOL/Set.thy:1676 @ f7e02b7e.  As an introduction the subset rule
+   applies to its own premise [a IN ?A] for ever, each time binding the
+   unknown to a term with a new one.  The proof is by another choice,
+   which the fair search takes once that line has spent the first work
+   bound: soon only if a step costs no more the longer the line. *)
+val _ =
+  check
+    ("FAST soon leaves a line that binds unknowns without end",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!a. (a:'a) IN A ==> A SUBSET B ==> a IN B``,
+              Tactical.EVERY
+                [Rewrite.REWRITE_TAC [pred_setTheory.SUBSET_DEF],
+                 Tactical.REPEAT Tactic.STRIP_TAC,
+                 Tactical.FIRST_ASSUM Tactic.MATCH_MP_TAC,
+                 Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC])
+       in
+         closes_within (if Systeml.ML_SYSNAME = "mosml" then 120 else 10)
+           (classicalLib.FAST_TAC [clasetLib.Intro rule])
+           ([], ``A SUBSET B ==>
+                  IMAGE (f:'a -> 'b) A SUBSET IMAGE f B``)
+       end)
