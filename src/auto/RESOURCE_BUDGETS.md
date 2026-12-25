@@ -170,14 +170,21 @@ a long simplification proves.
   to the call: 1000000 candidates, 10000 applications and 100000
   normalization units (`deeper_allowance`).  The call has all of it after
   150000 normalization units of its own and a proportional part of it
-  before; the first search for a goal has the part for 33000 units (220000
-  candidates) also where less is left.  What such searches use beyond the
-  earned part comes out of a pool of the call as large as the allowance
-  (`deeper_pool`).  A search that proves its goal uses up nothing of
-  either.  A call that the deeper searches do not help takes up to 10%
-  longer, and one that leaves many goals open some 25 ms.  Spending the
-  part only ends the search for that goal, and AUTO's second view of the
-  goal goes on with it on what the call has earned since.
+  before.  What a search uses beyond the part earned and not spent comes
+  out of a pool of the call as large as the allowance (`deeper_pool`), and
+  a search has at least the part for 33000 units, 220000 candidates, as
+  long as the pool lasts.  A search that proves its goal uses up nothing
+  of either, so a goal that needs up to 220000 candidates is proved alone
+  and beside any number of others that are proved; whether one that needs
+  more is proved depends on what the call has earned and on its other
+  goals.  A goal met again is searched again if the tableau at AUTO's own
+  depth did something else on it than before, as it does with a rule that
+  has become usable, or if the search may now go on for longer than the
+  earlier one.  The calls of the parity corpus that leave goals open take
+  12% to 14% longer for it, and any call at most some 25 ms and what it has
+  earned.  Spending the part only ends the search for that goal, and
+  AUTO's second view of the goal goes on with it on what the call has
+  earned since.
   The searches of FASTFORCE, SLOWSIMP and BESTSIMP, one for each reading
   of the goal and the facts, take turns on the one budget of the call
   (`searchTurns`).  A search that has expanded states of 65536 constants

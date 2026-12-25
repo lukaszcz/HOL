@@ -36,11 +36,11 @@ sig
     goal -> Context.t ->
     (goal list * validation) blastSearch.budget_outcome
 
-  (* CS_BLAST_DEPTH_TAC, but where it finds no proof, the reference says
-     whether the depth stopped any part of the search.  Where it did not,
-     no greater depth finds a proof. *)
+  (* CS_BLAST_DEPTH_TAC, but where it finds no proof, the reference is
+     given the statistics of the search.  Where they say that the depth
+     did not cut it, no greater depth finds a proof. *)
   val CS_BLAST_DEPTH_NOTING_TAC :
-    bool ref -> clasetLib.claset -> int -> tactic
+    blastSearch.statistics option ref -> clasetLib.claset -> int -> tactic
   (* The searches of CS_BLAST_DEPTH_RESUMABLE at the depths above the one
      given, in turn, until one finds a proof or is not stopped by its
      depth.  They yield where the budget is spent. *)

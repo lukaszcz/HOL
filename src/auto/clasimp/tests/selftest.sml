@@ -6180,13 +6180,14 @@ val _ =
            in
              Term.subst (map rename (Term.free_vars statement)) statement
            end
+         fun leaves_one_with theorems goal =
+           case clasimpLib.AUTO_TAC theorems goal (Context.snapshot ()) of
+               ([_], _) => true
+             | _ => false
          (* What the search for the one goal spends is not missed by the
             other, whichever comes first. *)
          fun leaves_one rule conclusion =
-           case clasimpLib.AUTO_TAC [rule] (three, conclusion)
-                  (Context.snapshot ()) of
-               ([_], _) => true
-             | _ => false
+           leaves_one_with [rule] (three, conclusion)
          fun works rule =
            List.all (closes rule)
              (List.tabulate (length two + 1, insert) @
@@ -6200,21 +6201,34 @@ val _ =
             in the second. *)
          closes transitive (other :: another :: chain 4) andalso
          (* The searches that prove their goals use up nothing: together
-            these need more than one call may spend on goals it leaves. *)
+            these need more than one call may spend on goals it leaves,
+            where each needs half of what a search is given. *)
+         proves transitive ([], numbered (other :: another :: three) 1) andalso
          proves transitive
            ([], boolSyntax.list_mk_conj
-                  (List.tabulate (20, numbered (other :: chain 4)))) andalso
+                  (List.tabulate
+                     (40, numbered (other :: another :: three)))) andalso
          (* The simplifier rewrites the rule's relation, so the rule in the
-            form that is of use comes to a goal already searched. *)
+            form that is of use comes to a goal already searched.  The goal
+            then has a search as if it were new, whatever a goal without a
+            proof has used up in between. *)
          let
            val stated = Term.subst [``chain_r`` |-> ``chain_t``]
            val restated =
              Rewrite.PURE_REWRITE_RULE
                [Conv.GSYM chain_t_def] transitive
-         in
-           proves_with
+           val theorems =
              [clasetLib.Simp chain_t_def, clasetLib.Dest restated]
-             (map stated (two @ [other]), stated goal)
+           val (first, second) = (link (0, 1), link (1, 2))
+           val (start, finish) =
+             (mk_comb (``chain_p``, num 0), mk_comb (``chain_q``, num 2))
+         in
+           proves_with theorems (map stated (two @ [other]), stated goal)
+           andalso
+           leaves_one_with theorems
+             ([], stated (boolSyntax.mk_conj
+                    (numbered [second, start, finish, other, first] 1,
+                     numbered [other, first, second, start] 2)))
          end
        end)
 

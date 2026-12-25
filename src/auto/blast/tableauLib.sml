@@ -356,10 +356,9 @@ fun run_depths given initial_depth next_depth =
 
 fun fixed_depth given depth = run_depths given (SOME depth) (fn _ => NONE)
 
-fun CS_BLAST_DEPTH_NOTING_TAC cut cs depth =
+fun CS_BLAST_DEPTH_NOTING_TAC failed cs depth =
   run_depths (Given cs) (SOME depth)
-    (fn {cut_by_depth, ...} : blastSearch.statistics =>
-       (cut := cut_by_depth; NONE))
+    (fn statistics => (failed := SOME statistics; NONE))
 
 fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
   fixed_depth (Given cs) depth goal ctxt

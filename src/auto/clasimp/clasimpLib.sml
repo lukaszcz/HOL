@@ -5036,13 +5036,14 @@ val closing_limits : searchBudget.limits =
      The call earns the allowance by what it has done before, as most
    goals AUTO_TAC leaves have no proof at any depth: all of it with
    [deeper_after] normalizations, a part of it with fewer.  So a candidate
-   is allowed for 0.15 normalizations.  The first search for a goal is
-   allowed the part for [deeper_least] normalizations also where less is
-   left, as long as [deeper_pool] lasts, which the goals the call leaves
-   open use up; the call can come to a goal again with other rules.
-   This is the most that keeps the time of the calls that leave goals open
-   within 10% of what it is without the deeper searches; on a goal of a
-   few assumptions it is some 5 ms. *)
+   is allowed for 0.15 normalizations.  A search is allowed the part for
+   [deeper_least] normalizations also where less is left, as long as
+   [deeper_pool] lasts, which the goals the call leaves open use up.
+     Most calls that leave goals open make one such search, and it goes to
+   its limit, so [deeper_least] is what they pay for it: 5 ms on a goal of
+   a few assumptions, which makes the calls of the parity corpus that leave
+   goals open 12% to 14% longer than without the deeper searches.  With 600000
+   candidates in place of 220000 they take 31% longer (2026-12-25). *)
 val deeper_allowance : searchBudget.usage =
   {candidates = 1000000, applications = 10000, normalization = 100000}
 val deeper_after = 150000
@@ -7740,10 +7741,14 @@ fun ended () = Open ended
 
 (* Runs searches one after the other, each on what the call that [call]
    is charged for has earned of [deeper_allowance] by now and has not
-   spent.  The first search for a goal is given the part for
-   [deeper_least] where that is more, so a goal whose search finds nothing
-   does not take from the next what that one needs.  What is given beyond
-   the earned comes out of [deeper_pool].
+   spent, or on the part for [deeper_least] where that is more, so a goal
+   whose search finds nothing does not take from the next what that one
+   needs.  What is given beyond the earned comes out of [deeper_pool].
+     The call can come to a goal again with other rules.  A rule that the
+   goal can use changes what the search at the given depth does.  Where
+   that search has done just what an earlier one for the goal did, by its
+   statistics, a deeper one would most likely repeat what the one before
+   did, so it follows only if it may go on for longer than that one.
      A search that proves its goal costs nothing: only the goals left open
    use up what later ones are given, however many the call proves.  A
    search that goes on does so on what the call has earned since. *)
@@ -7771,7 +7776,8 @@ fun deeper_searches call =
     val start = #normalization (searchBudget.usage call)
     val spent = ref nothing
     val pool = ref deeper_pool
-    val met = ref ([] : Abbrev.goal list)
+    val met =
+      ref ([] : (Abbrev.goal * blastSearch.statistics * int) list)
     fun left () =
       minus
         (part (Int.min
@@ -7818,25 +7824,39 @@ fun deeper_searches call =
                 Open again
               end
       end
-    fun search goal work =
+    fun search goal statistics work =
       let
-        val least =
-          if List.exists (boolSyntax.goal_eq goal) (!met) then nothing
-          else
-            (met := goal :: !met;
-             combine Int.min (part deeper_least, !pool))
         val earned = left ()
+        val least = combine Int.min (part deeper_least, !pool)
         val given = combine Int.max (earned, least)
-        val budget =
-          searchBudget.create
-            {candidates = SOME (#candidates given),
-             applications = SOME (#applications given),
-             normalization = SOME (#normalization given)}
+        val candidates = #candidates given
+        fun repeats (goal', statistics', candidates') =
+          candidates <= candidates' andalso
+          statistics = statistics' andalso
+          boolSyntax.goal_eq goal goal'
       in
-        go_on budget earned (nothing, nothing) (fn () => work budget)
+        if List.exists repeats (!met) then ended ()
+        else
+          let
+            val _ = met := (goal, statistics, candidates) :: !met
+            val budget =
+              searchBudget.create
+                {candidates = SOME (#candidates given),
+                 applications = SOME (#applications given),
+                 normalization = SOME (#normalization given)}
+          in
+            go_on budget earned (nothing, nothing)
+              (fn () => work budget)
+          end
       end
+    (* A search that its depth did not cut has tried all there is. *)
+    fun search_after goal (SOME statistics) work =
+          if #cut_by_depth (statistics : blastSearch.statistics) then
+            search goal statistics work
+          else ended ()
+      | search_after _ NONE _ = ended ()
   in
-    search
+    search_after
   end
 
 (* Try the witness-producing tableau at its invocation bound, then deepen
@@ -7854,7 +7874,7 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched}
   let
     val earlier =
       List.find (fn (goal', _) => boolSyntax.goal_eq goal goal') (!searched)
-    val cut = ref false
+    val failed = ref (NONE : blastSearch.statistics option)
     fun report engine bound tactic goal ctxt =
       let
         val result = tactic goal ctxt
@@ -7875,7 +7895,7 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched}
       if blast <= 0 orelse Option.isSome earlier then []
       else
         [report "tableau" blast
-           (tableau_tac cut tableau_cs blast)]
+           (tableau_tac failed tableau_cs blast)]
     val classical =
       map
         (fn bound =>
@@ -7888,12 +7908,10 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched}
           case earlier of
               SOME (_, go_on) => go_on ()
             | NONE =>
-                if !cut then
-                  deeper goal
-                    (fn budget =>
-                       tableauLib.CS_BLAST_DEEPER_RESUMABLE budget
-                         tableau_cs blast goal ctxt)
-                else ended ()
+                deeper goal (!failed)
+                  (fn budget =>
+                     tableauLib.CS_BLAST_DEEPER_RESUMABLE budget
+                       tableau_cs blast goal ctxt)
         fun searched_with go_on =
           searched := (goal, go_on) :: !searched
       in
@@ -7912,11 +7930,11 @@ val auto_engines =
      NTactical.DETERM (classicalLib.CS_DEPTH_SOLVE_TAC config bound cs)}
 
 (* The same searches, charged to [allowance]. *)
-fun allowed_tableau allowance cut cs depth goal ctxt =
+fun allowed_tableau allowance failed cs depth goal ctxt =
   case tableauLib.CS_BLAST_DEPTH_RESUMABLE allowance cs depth goal ctxt of
       blastSearch.BudgetFinished {result = SOME answer, ...} => answer
     | blastSearch.BudgetFinished {result = NONE, statistics} =>
-        (cut := #cut_by_depth statistics;
+        (failed := SOME statistics;
          raise ERR "allowed_tableau" "no proof at the given depth")
     | blastSearch.BudgetYielded {kind, usage, ...} =>
         raise searchBudget.LimitReached (kind, usage)
