@@ -36,6 +36,19 @@ sig
     goal -> Context.t ->
     (goal list * validation) blastSearch.budget_outcome
 
+  (* CS_BLAST_DEPTH_TAC, but where it finds no proof, the reference says
+     whether the depth stopped any part of the search.  Where it did not,
+     no greater depth finds a proof. *)
+  val CS_BLAST_DEPTH_NOTING_TAC :
+    bool ref -> clasetLib.claset -> int -> tactic
+  (* The searches of CS_BLAST_DEPTH_RESUMABLE at the depths above the one
+     given, in turn, until one finds a proof or is not stopped by its
+     depth.  They yield where the budget is spent. *)
+  val CS_BLAST_DEEPER_RESUMABLE :
+    searchBudget.budget -> clasetLib.claset -> int ->
+    goal -> Context.t ->
+    (goal list * validation) blastSearch.budget_outcome
+
   val depth_limit : int ref
 
   (* Fixed-depth tableau search only, with no reconstruction.  The result

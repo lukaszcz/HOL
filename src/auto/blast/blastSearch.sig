@@ -66,6 +66,7 @@ sig
      branches_created : int,
      branches_closed : int,
      choices_pruned : int,
+     cut_by_depth : bool,
      rule_cache_hits : int,
      rule_templates_taken : int,
      remaining_trail_assignments : int,
@@ -116,6 +117,10 @@ sig
      inference count.  md controls gamma requeueing, but is not itself a
      depth charge.  A closing rule can be admitted with a negative successor
      lim, so the maximum can exceed a nonnegative configured_depth.
+
+     cut_by_depth says whether the bound stopped any part of the search.
+     Where it did not, a search that found no proof finds none at a
+     greater depth.
 
      inferences_performed counts committed search transitions: successful
      equality substitutions, literal closures, and safe or unsafe rule

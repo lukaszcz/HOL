@@ -5564,7 +5564,7 @@ val _ =
            clasimpLib.CS_AUTO_TAC {blast = 0, depth = depth}
              (clasetLib.the_claset ()) simpLib.empty_ss
        in
-         tactic_fails (auto 1) goal andalso
+         tactic_fails (auto 0) goal andalso
          valid_closes (auto 2) goal andalso
          tactic_fails (depth_auto 0) depth_goal andalso
          valid_closes (depth_auto 1) depth_goal andalso
@@ -6118,6 +6118,63 @@ val _ =
                       (force_left (force_right a))))``],
                  ``force_maze 0 a``)))
            ()
+       end)
+
+val chain_r_def = new_definition
+  ("chain_r_def", ``chain_r (x:num) (y:num) = T``)
+val chain_p_def = new_definition ("chain_p_def", ``chain_p (x:num) = T``)
+val chain_q_def = new_definition ("chain_q_def", ``chain_q (x:num) = T``)
+val chain_s_def = new_definition ("chain_s_def", ``chain_s (x:num) = T``)
+
+(* The tableau spends a level on each assumption the transitivity is used
+   on, also where that does not help, so the depth a proof needs depends
+   on the order of the assumptions. *)
+val _ =
+  check
+    ("AUTO uses a transitivity whatever the assumptions' order",
+     fn () =>
+       let
+         val transitive =
+           Tactical.prove
+             (``!x y z. chain_r x y ==> chain_r y z ==> chain_r x z``,
+              Rewrite.REWRITE_TAC [chain_r_def])
+         fun num n = mk_var ("n" ^ Int.toString n, numSyntax.num)
+         fun link (m, n) =
+           list_mk_comb (``chain_r``, [num m, num n])
+         fun chain length =
+           List.tabulate (length, fn n => link (n, n + 1)) @
+           [mk_comb (``chain_p``, num 0), mk_comb (``chain_q``, num length)]
+         val (two, three) = (chain 2, chain 3)
+         val goal = ``?x y. chain_r x y /\ chain_p x /\ chain_q y``
+         val open_goal = ``?x y. chain_r x y /\ chain_p x /\ chain_s y``
+         val (other, another) = (link (10, 11), link (12, 13))
+         fun insert n =
+           List.take (two, n) @ [other] @ List.drop (two, n)
+         fun closes rule assumptions =
+           autoTestTimeout.apply
+             (Time.fromSeconds
+                (if Systeml.ML_SYSNAME = "mosml" then 300 else 30))
+             (valid_closes (clasimpLib.AUTO_TAC [rule]))
+             (assumptions, goal)
+         (* What the search for the one goal spends is not missed by the
+            other, whichever comes first. *)
+         fun leaves_one rule conclusion =
+           case clasimpLib.AUTO_TAC [rule] (three, conclusion)
+                  (Context.snapshot ()) of
+               ([_], _) => true
+             | _ => false
+         fun works rule =
+           List.all (closes rule)
+             (List.tabulate (length two + 1, insert) @
+              [other :: another :: two, two @ [other, another], three,
+               three @ [other, another]]) andalso
+           leaves_one rule (boolSyntax.mk_conj (goal, open_goal)) andalso
+           leaves_one rule (boolSyntax.mk_conj (open_goal, goal))
+       in
+         List.all works [transitive, clasetLib.Dest transitive] andalso
+         (* The search stops at its limit in the first view, and goes on
+            in the second. *)
+         closes transitive (other :: another :: chain 4)
        end)
 
 fun scripted_force_engine name calls outcomes =

@@ -4969,6 +4969,24 @@ val closing_limits : searchBudget.limits =
   {candidates = SOME 10000000, applications = #applications force_limits,
    normalization = #normalization force_limits}
 
+(* What the tableau may do in one AUTO_TAC call at depths greater than the
+   bound AUTO_TAC gives it.  A proof can need more depth than that for the
+   order of the assumptions alone: a rule applied to an assumption costs a
+   level, also where it does not help, and is not taken back.
+     The call earns the allowance by what it has done before, as most
+   goals AUTO_TAC leaves have no proof at any depth: all of it with
+   [deeper_after] normalizations, a part of it with fewer.  So a candidate
+   is allowed for 0.15 normalizations.  The first search for a goal is
+   allowed the part for [deeper_least] normalizations also where less is
+   left; the call can come to a goal again with other rules.
+   This is the most that keeps the time of the calls that leave goals open
+   within 10% of what it is without the deeper searches; on a goal of a
+   few assumptions it is some 5 ms. *)
+val deeper_allowance : searchBudget.usage =
+  {candidates = 1000000, applications = 10000, normalization = 100000}
+val deeper_after = 150000
+val deeper_least = 33000
+
 (* A tactic that allocates the work budget it runs under, where Isabelle's
    methods run without one, fails as any tactic does when the budget is
    spent: spending it is the method failing to find a proof, and a
@@ -7466,14 +7484,104 @@ fun search_stages limit =
     if limit <= 0 then [] else loop 1 []
   end
 
+(* What a search has come to: a proof, or none so far and the way to go on
+   with it. *)
+datatype deeper_search =
+    Closed of Abbrev.goal list * Abbrev.validation
+  | Open of unit -> deeper_search
+
+fun ended () = Open ended
+
+(* Runs searches one after the other, each on what the call that [call]
+   is charged for has earned of [deeper_allowance] by now and the searches
+   before it have not spent.  The first search for a goal is given the part
+   for [deeper_least] where that is more, so a goal whose search finds
+   nothing does not take from the next what that one needs.  A search that
+   goes on does so on what the call has earned since. *)
+fun deeper_searches call =
+  let
+    val start = #normalization (searchBudget.usage call)
+    val spent = ref {candidates = 0, applications = 0, normalization = 0}
+    val met = ref ([] : Abbrev.goal list)
+    (* In thousands, as Moscow ML's integers have 31 bits. *)
+    fun part whole units =
+      whole div 1000 * units div (deeper_after div 1000)
+    fun left least : searchBudget.usage =
+      let
+        val earned =
+          Int.min
+            (#normalization (searchBudget.usage call) - start, deeper_after)
+        fun of_kind kind =
+          Int.max
+            (part (kind deeper_allowance) earned - kind (!spent),
+             part (kind deeper_allowance) least)
+      in
+        {candidates = of_kind #candidates,
+         applications = of_kind #applications,
+         normalization = of_kind #normalization}
+      end
+    fun go_on budget work =
+      let
+        val used : searchBudget.usage = searchBudget.usage budget
+        fun settle () =
+          let
+            val now = searchBudget.usage budget
+            fun add kind = kind (!spent) + kind now - kind used
+          in
+            spent :=
+              {candidates = add #candidates,
+               applications = add #applications,
+               normalization = add #normalization}
+          end
+        fun extend () =
+          let val {candidates, applications, normalization} = left 0
+          in
+            searchBudget.extend budget searchBudget.Candidate candidates;
+            searchBudget.extend budget searchBudget.Application applications;
+            searchBudget.extend budget searchBudget.Normalization
+              normalization
+          end
+      in
+        case Portable.finally settle work () of
+            blastSearch.BudgetFinished {result = SOME answer, ...} =>
+              Closed answer
+          | blastSearch.BudgetFinished _ => ended ()
+          | blastSearch.BudgetYielded {resume, ...} =>
+              Open (fn () => (extend (); go_on budget resume))
+      end
+    fun search goal work =
+      let
+        val least =
+          if List.exists (boolSyntax.goal_eq goal) (!met) then 0
+          else (met := goal :: !met; deeper_least)
+        val {candidates, applications, normalization} = left least
+        val budget =
+          searchBudget.create
+            {candidates = SOME candidates, applications = SOME applications,
+             normalization = SOME normalization}
+      in
+        go_on budget (fn () => work budget)
+      end
+  in
+    search
+  end
+
 (* Try the witness-producing tableau at its invocation bound, then deepen
    the classical engine geometrically.  Deepening the tableau from depth
    one would repeat its whole frontier at every stage.  Both legs are
    bounded, and tableau witnesses are not hidden behind a complete
-   classical traversal. *)
-fun staged_auto_search {tableau_tac, depth_tac} {blast, depth}
-      tableau_cs classical_cs =
+   classical traversal.  Where both have failed and the bound has cut the
+   tableau, it goes on at greater depths, on the budget [deeper] gives
+   it.
+     [searched] holds the goals that have come to the deeper search with
+   the same [tableau_cs], each with the way to go on with that search: the
+   tableau would do the same again on them. *)
+fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched}
+      {blast, depth} tableau_cs classical_cs goal =
   let
+    val earlier =
+      List.find (fn (goal', _) => boolSyntax.goal_eq goal goal') (!searched)
+    val cut = ref false
     fun report engine bound tactic goal ctxt =
       let
         val result = tactic goal ctxt
@@ -7491,31 +7599,52 @@ fun staged_auto_search {tableau_tac, depth_tac} {blast, depth}
         result
       end
     val tableau =
-      if blast <= 0 then []
+      if blast <= 0 orelse Option.isSome earlier then []
       else
         [report "tableau" blast
-           (tableau_tac tableau_cs blast)]
+           (tableau_tac cut tableau_cs blast)]
     val classical =
       map
         (fn bound =>
           report "classical" bound
             (depth_tac {dup = false} bound classical_cs))
         (search_stages depth)
+    fun deepening goal ctxt =
+      let
+        val reached =
+          case earlier of
+              SOME (_, go_on) => go_on ()
+            | NONE =>
+                if !cut then
+                  deeper goal
+                    (fn budget =>
+                       tableauLib.CS_BLAST_DEEPER_RESUMABLE budget
+                         tableau_cs blast goal ctxt)
+                else ended ()
+        fun searched_with go_on =
+          searched := (goal, go_on) :: !searched
+      in
+        case reached of
+            Closed answer => (searched_with (fn () => reached); answer)
+          | Open go_on =>
+              (searched_with go_on; Tactical.NO_TAC goal ctxt)
+      end
   in
-    Tactical.FIRST (tableau @ classical)
+    Tactical.FIRST (tableau @ classical @ [deepening]) goal
   end
 
 val auto_engines =
-  {tableau_tac = tableauLib.CS_BLAST_DEPTH_TAC,
+  {tableau_tac = tableauLib.CS_BLAST_DEPTH_NOTING_TAC,
    depth_tac = fn config => fn bound => fn cs =>
      NTactical.DETERM (classicalLib.CS_DEPTH_SOLVE_TAC config bound cs)}
 
 (* The same searches, charged to [allowance]. *)
-fun allowed_tableau allowance cs depth goal ctxt =
+fun allowed_tableau allowance cut cs depth goal ctxt =
   case tableauLib.CS_BLAST_DEPTH_RESUMABLE allowance cs depth goal ctxt of
       blastSearch.BudgetFinished {result = SOME answer, ...} => answer
-    | blastSearch.BudgetFinished {result = NONE, ...} =>
-        raise ERR "allowed_tableau" "no proof at the given depth"
+    | blastSearch.BudgetFinished {result = NONE, statistics} =>
+        (cut := #cut_by_depth statistics;
+         raise ERR "allowed_tableau" "no proof at the given depth")
     | blastSearch.BudgetYielded {kind, usage, ...} =>
         raise searchBudget.LimitReached (kind, usage)
 
@@ -7561,7 +7690,7 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
    makes the allowance of one goal's search; the steps that split goals
    are charged then too, as the goals can be more than any budget
    admits. *)
-fun auto_driver own_budget {blast, depth}
+fun auto_driver own_budget searches {blast, depth}
       (closing :
          {rest : tactic, allowance : unit -> searchBudget.budget} option)
       ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,
@@ -7572,7 +7701,8 @@ fun auto_driver own_budget {blast, depth}
     val initial_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC cs)
     fun search_with engines =
-      staged_auto_search engines {blast = blast, depth = depth} cs search_cs
+      staged_auto_search engines searches {blast = blast, depth = depth}
+        cs search_cs
     val search =
       case closing of
           NONE => search_with auto_engines
@@ -7660,10 +7790,15 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
       in (ambient,rules) end
 
 (* The views of auto in one reading of the invocation's facts. *)
-fun auto_bound bounds {closing} state cs =
+fun auto_bound bounds deeper {closing} state cs =
   let
+    (* Both views search with the claset [cs] and leave many of the same
+       goals. *)
+    val searches =
+      {deeper = deeper,
+       searched = ref ([] : (Abbrev.goal * (unit -> deeper_search)) list)}
     fun driver viewed closing =
-      auto_driver true bounds closing
+      auto_driver true searches bounds closing
         (bound_simplification_driver viewed state) cs
   in
     case closing of
@@ -7674,13 +7809,21 @@ fun auto_bound bounds {closing} state cs =
       | NONE => deferred_view_tactic state (fn viewed => driver viewed NONE)
   end
 
+(* AUTO_TAC's body for one call. *)
+fun auto_body bounds budget =
+  auto_bound bounds (deeper_searches budget)
+
 (* [body] runs one reading; [closing] makes the allowance of one goal's
    search if the reading counts only where it closes the goal. *)
 fun CS_of_budget allocate safe_only body cs ss goal ctxt =
   let
     val consumer = if safe_only then clasetLib.SafeFacts
       else clasetLib.SearchFacts
-    fun run budget reading state current _ = body budget reading state current
+    fun run budget =
+      let val body = body budget
+      in fn reading => fn state => fn current => fn _ =>
+           body reading state current
+      end
   in
     case callback_binding_for ss of
         NONE =>
@@ -7723,7 +7866,7 @@ fun CS_of name safe_only body =
 
 fun CS_AUTO_TAC bounds =
   CS_of_readings "CS_AUTO_TAC" normalization_budget false
-    (fn _ => auto_bound bounds)
+    (auto_body bounds)
 
 type force_slice =
   {candidates : int, applications : int, normalization : int}
@@ -8253,14 +8396,12 @@ fun public_bound_using_with name allocate consumer make_body start
        in public_bound_using_checked true budget consumer (make_body budget)
             start arguments goal ctxt end)
 
-fun public_bound_using name consumer body =
-  public_bound_using_with name normalization_budget consumer (fn _ => body)
-
 fun in_context ctxt = (clasetLib.the_claset_of ctxt, clasimp_ss_of ctxt)
 fun explicit cs ss _ = (cs, ss)
 
 fun auto_depth name bounds =
-  public_bound_using name clasetLib.SearchFacts (auto_bound bounds)
+  public_bound_using_with name normalization_budget clasetLib.SearchFacts
+    (auto_body bounds)
 
 fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts

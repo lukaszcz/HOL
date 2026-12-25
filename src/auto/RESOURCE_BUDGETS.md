@@ -143,6 +143,17 @@ invocation budget, not the slice, so a small slice cannot restart it.
   100000 normalization units.  Spending it ends the reading in the same
   way, as does any goal that stays open, so at most one allowance is
   spent in vain.
+  Where AUTO's tableau and classical stages have failed on a goal and the
+  tableau was cut by its depth, the tableau goes on at greater depths.
+  All these searches of a call share one allowance, which is not charged
+  to the call: 1000000 candidates, 10000 applications and 100000
+  normalization units (`deeper_allowance`).  The call has all of it after
+  150000 normalization units of its own and a proportional part of it
+  before; the first search for a goal has the part for 33000 units (220000
+  candidates) also where less is left.  A call that the deeper searches do
+  not help takes up to 10% longer.  Spending the part only ends the search
+  for that goal, and AUTO's second view of the goal goes on with it on
+  what the call has earned since.
   The searches of FASTFORCE, SLOWSIMP and BESTSIMP, one for each reading
   of the goal and the facts, take turns on the one budget of the call
   (`searchTurns`).  A search that has expanded states of 65536 constants

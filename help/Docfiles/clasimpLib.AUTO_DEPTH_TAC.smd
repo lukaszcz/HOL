@@ -15,7 +15,11 @@ Runs `AUTO_TAC` with explicit tableau and classical-search bounds.
 changed: tableau search (as by `tableauLib.BLAST_DEPTH_TAC`) runs at bound
 `m`, and non-duplicating classical depth search (as by
 `classicalLib.CS_DEPTH_SOLVE_TAC`) at the bounds 1, 2, 4, ... doubling up
-to `n`. A bound of zero or less skips the corresponding search.
+to `n`. A bound of zero or less skips the corresponding search. The bounds
+say how far the first searches go: if both fail and the bound `m` cut the
+tableau search, it goes on at the bounds `m + 1`, `m + 2`, ... for a
+limited amount of work, which grows with what the call has done before.
+With `blast = 0` there is no tableau search at all.
 `AUTO_TAC` uses `{blast = 4, depth = 2}`.
 
 ### Failure

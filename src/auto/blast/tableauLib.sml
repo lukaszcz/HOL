@@ -250,6 +250,7 @@ fun failed_stats summary search_time reconstruction_time =
      "; reconstruction " ^
      Time.toString reconstruction_time ^ "s")
 
+(* [next_depth] is given the statistics of the search that failed. *)
 fun search_depths given initial_depth next_depth goal ctxt =
   let
     val cs = tableau_claset ctxt given
@@ -293,7 +294,7 @@ fun search_depths given initial_depth next_depth goal ctxt =
                     (#statistics report)
           in
             case #result report of
-                NONE => search (next_depth depth)
+                NONE => search (next_depth (#statistics report))
               | result => result
           end
 
@@ -355,6 +356,11 @@ fun run_depths given initial_depth next_depth =
 
 fun fixed_depth given depth = run_depths given (SOME depth) (fn _ => NONE)
 
+fun CS_BLAST_DEPTH_NOTING_TAC cut cs depth =
+  run_depths (Given cs) (SOME depth)
+    (fn {cut_by_depth, ...} : blastSearch.statistics =>
+       (cut := cut_by_depth; NONE))
+
 fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
   fixed_depth (Given cs) depth goal ctxt
 
@@ -369,8 +375,33 @@ fun CS_BLAST_DEPTH_RESUMABLE budget base_cs depth goal ctxt =
     blastSearch.searchGoalResumableForReplay ctxt budget cs depth goal accept
   end
 
-fun next_through limit depth =
-  if depth >= limit then NONE else SOME (depth + 1)
+(* A search the depth did not cut has tried all there is. *)
+fun CS_BLAST_DEEPER_RESUMABLE budget cs depth goal ctxt =
+  let
+    fun search depth =
+      let
+        fun continue outcome =
+          case outcome of
+              blastSearch.BudgetFinished
+                {result = NONE,
+                 statistics = {cut_by_depth = true, ...}} =>
+                search (depth + 1)
+            | blastSearch.BudgetFinished _ => outcome
+            | blastSearch.BudgetYielded
+                {kind, usage, trail_assignments, resume} =>
+                blastSearch.BudgetYielded
+                  {kind = kind, usage = usage,
+                   trail_assignments = trail_assignments,
+                   resume = fn () => continue (resume ())}
+      in
+        continue (CS_BLAST_DEPTH_RESUMABLE budget cs depth goal ctxt)
+      end
+  in
+    search (depth + 1)
+  end
+
+fun next_through limit ({configured_depth, ...} : blastSearch.statistics) =
+  if configured_depth >= limit then NONE else SOME (configured_depth + 1)
 
 (* Read global configuration when the tactic runs, like classicalLib's
    public tactics, rather than when its tactic value is constructed. *)

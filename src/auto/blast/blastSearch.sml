@@ -87,6 +87,7 @@ type statistics =
    branches_created : int,
    branches_closed : int,
    choices_pruned : int,
+   cut_by_depth : bool,
    rule_cache_hits : int,
    rule_templates_taken : int,
    remaining_trail_assignments : int,
@@ -1302,6 +1303,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     val closed = ref 0
     val created = ref 1
     val pruned = ref 0
+    val cut = ref false
     (* The splits whose leader is being searched, and those whose siblings
        are, innermost first.  A split's follower begins only once every
        branch its leader opened has closed, so its split is the innermost
@@ -1983,7 +1985,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                                branches - 1, brs)
                         end
                       else if limit < 0 then
-                        (rollbackAt mark; raise NEWBRANCHES)
+                        (cut := true; rollbackAt mark; raise NEWBRANCHES)
                       else
                         let
                           val assumptionsFor =
@@ -2080,12 +2082,14 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         lim' - instantiationPenalty (rule_count ())
                     in
                       rollbackAt unified;
-                      if retry_lim < 0 orelse not (!value_serves) orelse
+                      if not (!value_serves) orelse
                          List.exists
                            (fn {retried = SOME {copied, ...}, ...}
                                  : attempted_split => copied prems
                              | _ => false) within then
                         exhausted ()
+                      else if retry_lim < 0 then
+                        (cut := true; exhausted ())
                       else retry retry_lim (sharedLeads prems)
                     end
                 in
@@ -2200,7 +2204,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                              (fn () => closeUnsafe items rest))
 
               fun cascade () =
-                if lim < 0 then backtrack choices
+                if lim < 0 then (cut := true; backtrack choices)
                 else
                   preserve entry_mark
                     (fn DEST_EQ => SOME (fn () => closeLits lits)
@@ -2349,7 +2353,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
 
                   fun descend () =
                     if killsAllAlternatives lim' prems then
-                      (rollbackAt mark; raise NEWBRANCHES)
+                      (cut := true; rollbackAt mark; raise NEWBRANCHES)
                     else
                       let
                         val children =
@@ -2412,7 +2416,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                    noteAttempt = noteUnsafeRuleAttempt, fire = fire}
 
             in
-              if lim < 1 then backtrack choices
+              if lim < 1 then (cut := true; backtrack choices)
               else
                 preserve entry_mark
                   (fn NEWBRANCHES =>
@@ -2451,6 +2455,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
            branches_created = !created,
            branches_closed = !closed,
            choices_pruned = !pruned,
+           cut_by_depth = !cut,
            rule_cache_hits = blastRule.hitCount rule_cache,
            rule_templates_taken = blastRule.templatesTaken rule_cache,
            remaining_trail_assignments = trailSize state,

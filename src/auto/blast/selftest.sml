@@ -3522,6 +3522,50 @@ val _ =
 
 val _ =
   test
+    ("a tableau search says whether its depth cut it",
+     fn () =>
+       let
+         val p = mk_var ("p", bool)
+         val q = mk_var ("q", bool)
+         val cs =
+           add_intros [("left", boolTheory.OR_INTRO_THM1)]
+             clasetLib.empty_cs
+         fun outcome depth goal =
+           let
+             val {result, statistics} =
+               blastSearch.searchGoalForReplay (Context.snapshot ()) cs
+                 depth goal (fn proof => proof)
+           in
+             (Option.isSome result, #cut_by_depth statistics)
+           end
+         val goal = ([p], mk_disj (p, q))
+         val budget =
+           searchBudget.create
+             {candidates = SOME 0, applications = NONE,
+              normalization = NONE}
+         fun deeper goal =
+           tableauLib.CS_BLAST_DEEPER_RESUMABLE budget cs 0 goal
+             (Context.snapshot ())
+         fun closes (blastSearch.BudgetFinished
+                       {result = SOME ([], validation), ...}) =
+               Term.aconv (concl (validation [])) (#2 goal)
+           | closes _ = false
+         fun closes_with_more
+               (blastSearch.BudgetYielded {resume, ...}) =
+               (searchBudget.extend budget searchBudget.Candidate 100000;
+                closes (resume ()))
+           | closes_with_more _ = false
+         fun ends
+               (blastSearch.BudgetFinished {result = NONE, ...}) = true
+           | ends _ = false
+       in
+         outcome 0 goal = (false, true) andalso
+         outcome 1 ([q], p) = (false, false) andalso
+         closes_with_more (deeper goal) andalso ends (deeper ([q], p))
+       end)
+
+val _ =
+  test
     ("initial blast formulae all receive the duplication flag",
      fn () =>
        let
