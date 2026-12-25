@@ -4934,6 +4934,18 @@ fun normalization_budget () =
     {candidates = NONE, applications = NONE,
      normalization = SOME 1000000}
 
+(* The work of one FORCE_TAC call, and that of the searches of one reading
+   of AUTO_TAC's that counts only where it closes the goal.  The latter
+   is to stop searches that would never end, and AUTO_TAC proves goals
+   whose searches look at millions of candidates, which takes a fraction
+   of a second. *)
+val force_limits : searchBudget.limits =
+  {candidates = SOME 100000, applications = SOME 10000,
+   normalization = SOME 100000}
+val closing_limits : searchBudget.limits =
+  {candidates = SOME 10000000, applications = #applications force_limits,
+   normalization = #normalization force_limits}
+
 (* A tactic that allocates the work budget it runs under, where Isabelle's
    methods run without one, fails as any tactic does when the budget is
    spent: spending it is the method failing to find a proof, and a
@@ -7311,8 +7323,11 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
       bound_fact_reading viewed consumer budget (body {closing=closing})
         base_cs facts state cs environment
     (* The readings after the first are taken only where they close the
-       goal, see [clasetLib.closing_retry]. *)
-    val reading = reading_as true
+       goal, see [clasetLib.closing_retry].  Each has an allowance for
+       the searches that no limit of their own ends: safe rules can go on
+       for ever at any depth. *)
+    fun reading facts state =
+      reading_as (SOME (searchBudget.child budget closing_limits)) facts state
     fun premises goal =
       Option.map (reading facts)
         (without_rewrites_of (stated_premises environment goal) bound)
@@ -7320,7 +7335,7 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
     case clasetLib.fact_reading environment ctxt of
         clasetLib.FactRules =>
           clasetLib.closing_retry {own_budget = own_budget}
-            (reading_as false facts bound) premises goal ctxt
+            (reading_as NONE facts bound) premises goal ctxt
       | clasetLib.FactPremises =>
           let
             val (implications,others) =
@@ -7429,7 +7444,8 @@ fun search_stages limit =
    one would repeat its whole frontier at every stage.  Both legs are
    bounded, and tableau witnesses are not hidden behind a complete
    classical traversal. *)
-fun staged_auto_search {blast, depth} tableau_cs classical_cs =
+fun staged_auto_search {tableau_tac, depth_tac} {blast, depth}
+      tableau_cs classical_cs =
   let
     fun report engine bound tactic goal ctxt =
       let
@@ -7451,18 +7467,34 @@ fun staged_auto_search {blast, depth} tableau_cs classical_cs =
       if blast <= 0 then []
       else
         [report "tableau" blast
-           (tableauLib.CS_BLAST_DEPTH_TAC tableau_cs blast)]
+           (tableau_tac tableau_cs blast)]
     val classical =
       map
         (fn bound =>
           report "classical" bound
-            (NTactical.DETERM
-               (classicalLib.CS_DEPTH_SOLVE_TAC
-                  {dup = false} bound classical_cs)))
+            (depth_tac {dup = false} bound classical_cs))
         (search_stages depth)
   in
     Tactical.FIRST (tableau @ classical)
   end
+
+val auto_engines =
+  {tableau_tac = tableauLib.CS_BLAST_DEPTH_TAC,
+   depth_tac = fn config => fn bound => fn cs =>
+     NTactical.DETERM (classicalLib.CS_DEPTH_SOLVE_TAC config bound cs)}
+
+(* The same searches, charged to [allowance]. *)
+fun allowed_tableau allowance cs depth goal ctxt =
+  case tableauLib.CS_BLAST_DEPTH_RESUMABLE allowance cs depth goal ctxt of
+      blastSearch.BudgetFinished {result = SOME answer, ...} => answer
+    | blastSearch.BudgetFinished {result = NONE, ...} =>
+        raise ERR "allowed_tableau" "no proof at the given depth"
+    | blastSearch.BudgetYielded {kind, usage, ...} =>
+        raise searchBudget.LimitReached (kind, usage)
+
+fun allowed_engines allowance =
+  {tableau_tac = allowed_tableau allowance,
+   depth_tac = classicalLib.CS_DEPTH_SOLVE_TAC_BUDGETED allowance}
 
 type simplification_driver =
   {policy : Traverse.child_first_policy,ss : simpLib.simpset,
@@ -7498,10 +7530,11 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
               raise (if own_budget then e else spent))
 
 (* [closing] is NONE where the goals auto leaves are an answer.  Where
-   only a proof is, it is the tactic that has to close them; the steps
-   that split goals are charged then, as the goals can be more than any
-   budget admits. *)
-fun auto_driver own_budget {blast, depth} closing
+   only a proof is, it holds the tactic that has to close them and the
+   reading's allowance for searches; the steps that split goals are
+   charged then too, as the goals can be more than any budget admits. *)
+fun auto_driver own_budget {blast, depth}
+      (closing : {rest : tactic, allowance : searchBudget.budget} option)
       ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,
         written_out,...} : simplification_driver) cs =
   let
@@ -7510,7 +7543,11 @@ fun auto_driver own_budget {blast, depth} closing
     val initial_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC cs)
     val search =
-      staged_auto_search {blast = blast, depth = depth} cs search_cs
+      staged_auto_search
+        (case closing of
+             NONE => auto_engines
+           | SOME {allowance, ...} => allowed_engines allowance)
+        {blast = blast, depth = depth} cs search_cs
     val final_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC final_cs)
     val inventory = extensional_inventory ss
@@ -7546,7 +7583,7 @@ fun auto_driver own_budget {blast, depth} closing
       Tactical.CHANGED_TAC
         (case closing of
              NONE => complete simplification
-           | SOME rest => close_with rest simplification)
+           | SOME {rest, ...} => close_with rest simplification)
     val plain =
       script
         (with_extensionality_with (#charge policy) (#heads inventory)
@@ -7599,14 +7636,16 @@ fun auto_bound bounds {closing} state cs =
       auto_driver true bounds closing
         (bound_simplification_driver viewed state) cs
   in
-    if closing then
-      closing_view_tactic state
-        (fn viewed => fn rest => driver viewed (SOME rest))
-    else deferred_view_tactic state (fn viewed => driver viewed NONE)
+    case closing of
+        SOME allowance =>
+          closing_view_tactic state
+            (fn viewed => fn rest =>
+              driver viewed (SOME {rest = rest, allowance = allowance}))
+      | NONE => deferred_view_tactic state (fn viewed => driver viewed NONE)
   end
 
-(* [body] runs one reading; [closing] says that it counts only where it
-   closes the goal. *)
+(* [body] runs one reading; [closing] is its allowance if it counts only
+   where it closes the goal. *)
 fun CS_of_budget allocate safe_only body cs ss goal ctxt =
   let
     val consumer = if safe_only then clasetLib.SafeFacts
@@ -7674,10 +7713,7 @@ val force_schedule : force_schedule ref =
         normalization = 500},
      blast_depth = 8, classical_depth = 4}
 
-fun force_budget () =
-  searchBudget.create
-    {candidates = SOME 100000, applications = SOME 10000,
-     normalization = SOME 100000}
+fun force_budget () = searchBudget.create force_limits
 
 fun slice_limits
       ({candidates, applications, normalization} : force_slice) =

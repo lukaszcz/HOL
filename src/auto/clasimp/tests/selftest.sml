@@ -9725,3 +9725,27 @@ val _ =
               handle HOL_ERR _ => true) ()
          handle autoTestTimeout.TIMEOUT _ => false
        end)
+
+(* With the implication as an assumption, the tableau refutes its premise
+   and assumes [sr] of an unknown, and then a safe rule applies to its own
+   conclusions for ever, at any depth. *)
+val _ =
+  check
+    ("AUTO_TAC gives up a second reading whose safe rule never ends",
+     fn () =>
+       let
+         val step =
+           ASSUME ``!x:num. sp x ==> ?y:num. sp y /\ sr (sf x)``
+         val start = ASSUME ``!x:num. sr x ==> sp x``
+         val implication = ASSUME ``!x:num. (sr x ==> ss x) ==> st x``
+       in
+         autoTestTimeout.apply (Time.fromSeconds 10)
+           (fn () =>
+              (test_valid
+                 (clasimpLib.AUTO_TAC
+                    [clasetLib.SDest step, clasetLib.Dest start, implication])
+                 ([], ``(ss:num -> bool) a``);
+               false)
+              handle HOL_ERR _ => true) ()
+         handle autoTestTimeout.TIMEOUT _ => false
+       end)
