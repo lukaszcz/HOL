@@ -150,10 +150,13 @@ invocation budget, not the slice, so a small slice cannot restart it.
   normalization units (`deeper_allowance`).  The call has all of it after
   150000 normalization units of its own and a proportional part of it
   before; the first search for a goal has the part for 33000 units (220000
-  candidates) also where less is left.  A call that the deeper searches do
-  not help takes up to 10% longer.  Spending the part only ends the search
-  for that goal, and AUTO's second view of the goal goes on with it on
-  what the call has earned since.
+  candidates) also where less is left.  What such searches use beyond the
+  earned part comes out of a pool of the call as large as the allowance
+  (`deeper_pool`).  A search that proves its goal uses up nothing of
+  either.  A call that the deeper searches do not help takes up to 10%
+  longer, and one that leaves many goals open some 25 ms.  Spending the
+  part only ends the search for that goal, and AUTO's second view of the
+  goal goes on with it on what the call has earned since.
   The searches of FASTFORCE, SLOWSIMP and BESTSIMP, one for each reading
   of the goal and the facts, take turns on the one budget of the call
   (`searchTurns`).  A search that has expanded states of 65536 constants

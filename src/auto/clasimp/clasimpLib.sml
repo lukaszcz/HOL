@@ -5004,7 +5004,8 @@ val closing_limits : searchBudget.limits =
    [deeper_after] normalizations, a part of it with fewer.  So a candidate
    is allowed for 0.15 normalizations.  The first search for a goal is
    allowed the part for [deeper_least] normalizations also where less is
-   left; the call can come to a goal again with other rules.
+   left, as long as [deeper_pool] lasts, which the goals the call leaves
+   open use up; the call can come to a goal again with other rules.
    This is the most that keeps the time of the calls that leave goals open
    within 10% of what it is without the deeper searches; on a goal of a
    few assumptions it is some 5 ms. *)
@@ -5012,6 +5013,8 @@ val deeper_allowance : searchBudget.usage =
   {candidates = 1000000, applications = 10000, normalization = 100000}
 val deeper_after = 150000
 val deeper_least = 33000
+val deeper_pool : searchBudget.usage =
+  {candidates = 1000000, applications = 10000, normalization = 100000}
 
 (* A tactic that allocates the work budget it runs under, where Isabelle's
    methods run without one, fails as any tactic does when the budget is
@@ -7614,74 +7617,101 @@ datatype deeper_search =
 fun ended () = Open ended
 
 (* Runs searches one after the other, each on what the call that [call]
-   is charged for has earned of [deeper_allowance] by now and the searches
-   before it have not spent.  The first search for a goal is given the part
-   for [deeper_least] where that is more, so a goal whose search finds
-   nothing does not take from the next what that one needs.  A search that
-   goes on does so on what the call has earned since. *)
+   is charged for has earned of [deeper_allowance] by now and has not
+   spent.  The first search for a goal is given the part for
+   [deeper_least] where that is more, so a goal whose search finds nothing
+   does not take from the next what that one needs.  What is given beyond
+   the earned comes out of [deeper_pool].
+     A search that proves its goal costs nothing: only the goals left open
+   use up what later ones are given, however many the call proves.  A
+   search that goes on does so on what the call has earned since. *)
 fun deeper_searches call =
   let
-    val start = #normalization (searchBudget.usage call)
-    val spent = ref {candidates = 0, applications = 0, normalization = 0}
-    val met = ref ([] : Abbrev.goal list)
-    (* In thousands, as Moscow ML's integers have 31 bits. *)
-    fun part whole units =
-      whole div 1000 * units div (deeper_after div 1000)
-    fun left least : searchBudget.usage =
+    fun combine operation (a : searchBudget.usage, b : searchBudget.usage)
+          : searchBudget.usage =
       let
-        val earned =
-          Int.min
-            (#normalization (searchBudget.usage call) - start, deeper_after)
-        fun of_kind kind =
-          Int.max
-            (part (kind deeper_allowance) earned - kind (!spent),
-             part (kind deeper_allowance) least)
+        fun of_kind (kind : searchBudget.usage -> int) =
+          operation (kind a, kind b)
       in
         {candidates = of_kind #candidates,
          applications = of_kind #applications,
          normalization = of_kind #normalization}
       end
-    fun go_on budget work =
+    val plus = combine (op +)
+    val minus = combine (fn (a, b) => Int.max (a - b, 0))
+    val nothing : searchBudget.usage =
+      {candidates = 0, applications = 0, normalization = 0}
+    (* In thousands, as Moscow ML's integers have 31 bits. *)
+    fun part units =
+      combine (fn (whole, _) =>
+          whole div 1000 * units div (deeper_after div 1000))
+        (deeper_allowance, nothing)
+    val start = #normalization (searchBudget.usage call)
+    val spent = ref nothing
+    val pool = ref deeper_pool
+    val met = ref ([] : Abbrev.goal list)
+    fun left () =
+      minus
+        (part (Int.min
+           (#normalization (searchBudget.usage call) - start,
+            deeper_after)),
+         !spent)
+    (* [earned] is what the search was given of the earned, and the pair
+       what it has cost so far: of the earned, and of the pool. *)
+    fun go_on budget earned (paid_earned, paid_pool) work =
       let
-        val used : searchBudget.usage = searchBudget.usage budget
-        fun settle () =
+        fun refund () =
+          (spent := minus (!spent, paid_earned);
+           pool := plus (!pool, paid_pool))
+        fun charge () =
           let
-            val now = searchBudget.usage budget
-            fun add kind = kind (!spent) + kind now - kind used
+            val used = searchBudget.usage budget
+            val of_earned = combine Int.min (used, earned)
+            val of_pool = minus (used, earned)
           in
-            spent :=
-              {candidates = add #candidates,
-               applications = add #applications,
-               normalization = add #normalization}
-          end
-        fun extend () =
-          let val {candidates, applications, normalization} = left 0
-          in
-            searchBudget.extend budget searchBudget.Candidate candidates;
-            searchBudget.extend budget searchBudget.Application applications;
-            searchBudget.extend budget searchBudget.Normalization
-              normalization
+            refund ();
+            spent := plus (!spent, of_earned);
+            pool := minus (!pool, of_pool);
+            (of_earned, of_pool)
           end
       in
-        case Portable.finally settle work () of
+        case (work () handle e => (charge (); Portable.reraise e)) of
             blastSearch.BudgetFinished {result = SOME answer, ...} =>
-              Closed answer
-          | blastSearch.BudgetFinished _ => ended ()
+              (refund (); Closed answer)
+          | blastSearch.BudgetFinished _ => (charge (); ended ())
           | blastSearch.BudgetYielded {resume, ...} =>
-              Open (fn () => (extend (); go_on budget resume))
+              let
+                val paid = charge ()
+                fun again () =
+                  let
+                    val more = left ()
+                    val extend = searchBudget.extend budget
+                  in
+                    extend searchBudget.Candidate (#candidates more);
+                    extend searchBudget.Application (#applications more);
+                    extend searchBudget.Normalization (#normalization more);
+                    go_on budget (plus (earned, more)) paid resume
+                  end
+              in
+                Open again
+              end
       end
     fun search goal work =
       let
         val least =
-          if List.exists (boolSyntax.goal_eq goal) (!met) then 0
-          else (met := goal :: !met; deeper_least)
-        val {candidates, applications, normalization} = left least
+          if List.exists (boolSyntax.goal_eq goal) (!met) then nothing
+          else
+            (met := goal :: !met;
+             combine Int.min (part deeper_least, !pool))
+        val earned = left ()
+        val given = combine Int.max (earned, least)
         val budget =
           searchBudget.create
-            {candidates = SOME candidates, applications = SOME applications,
-             normalization = SOME normalization}
+            {candidates = SOME (#candidates given),
+             applications = SOME (#applications given),
+             normalization = SOME (#normalization given)}
       in
-        go_on budget (fn () => work budget)
+        go_on budget earned (nothing, nothing) (fn () => work budget)
       end
   in
     search

@@ -6131,6 +6131,8 @@ val chain_r_def = new_definition
 val chain_p_def = new_definition ("chain_p_def", ``chain_p (x:num) = T``)
 val chain_q_def = new_definition ("chain_q_def", ``chain_q (x:num) = T``)
 val chain_s_def = new_definition ("chain_s_def", ``chain_s (x:num) = T``)
+val chain_t_def = new_definition
+  ("chain_t_def", ``chain_t (x:num) (y:num) <=> chain_r x y``)
 
 (* The tableau spends a level on each assumption the transitivity is used
    on, also where that does not help, so the depth a proof needs depends
@@ -6156,12 +6158,24 @@ val _ =
          val (other, another) = (link (10, 11), link (12, 13))
          fun insert n =
            List.take (two, n) @ [other] @ List.drop (two, n)
-         fun closes rule assumptions =
+         fun proves_with theorems goal =
            autoTestTimeout.apply
              (Time.fromSeconds
                 (if Systeml.ML_SYSNAME = "mosml" then 300 else 30))
-             (valid_closes (clasimpLib.AUTO_TAC [rule]))
-             (assumptions, goal)
+             (valid_closes (clasimpLib.AUTO_TAC theorems)) goal
+         fun proves rule = proves_with [rule]
+         fun closes rule assumptions = proves rule (assumptions, goal)
+         (* The goal with [assumptions], on variables of its own. *)
+         fun numbered assumptions n =
+           let
+             val statement =
+               boolSyntax.mk_imp (boolSyntax.list_mk_conj assumptions, goal)
+             fun rename v =
+               v |-> mk_var (#1 (dest_var v) ^ "_" ^ Int.toString n,
+                             numSyntax.num)
+           in
+             Term.subst (map rename (Term.free_vars statement)) statement
+           end
          (* What the search for the one goal spends is not missed by the
             other, whichever comes first. *)
          fun leaves_one rule conclusion =
@@ -6180,7 +6194,24 @@ val _ =
          List.all works [transitive, clasetLib.Dest transitive] andalso
          (* The search stops at its limit in the first view, and goes on
             in the second. *)
-         closes transitive (other :: another :: chain 4)
+         closes transitive (other :: another :: chain 4) andalso
+         (* The searches that prove their goals use up nothing: together
+            these need more than one call may spend on goals it leaves. *)
+         proves transitive
+           ([], boolSyntax.list_mk_conj
+                  (List.tabulate (20, numbered (other :: chain 4)))) andalso
+         (* The simplifier rewrites the rule's relation, so the rule in the
+            form that is of use comes to a goal already searched. *)
+         let
+           val stated = Term.subst [``chain_r`` |-> ``chain_t``]
+           val restated =
+             Rewrite.PURE_REWRITE_RULE
+               [Conv.GSYM chain_t_def] transitive
+         in
+           proves_with
+             [clasetLib.Simp chain_t_def, clasetLib.Dest restated]
+             (map stated (two @ [other]), stated goal)
+         end
        end)
 
 fun scripted_force_engine name calls outcomes =

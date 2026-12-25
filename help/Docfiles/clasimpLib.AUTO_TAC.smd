@@ -53,8 +53,9 @@ classical steps, and then tries on each remaining goal, in turn, tableau
 search at resource bound 4, non-duplicating classical depth search at
 bounds 1 and 2, the latter with simplification as an unsafe wrapper, and
 tableau search at greater bounds. How far that last search goes grows with
-the work the call has done before. A final safe pass uses simplification
-as a safe wrapper. Goals that no search solves are left for the user.
+the work the call has done before, and it is shorter once it has failed on
+several goals of the call. A final safe pass uses simplification as a safe
+wrapper. Goals that no search solves are left for the user.
 
 Rule markers in `thms` change the claset for this call; `Simp th` and
 `Iff th` add a rewrite, or an `[iff]` declaration, for this call;
