@@ -9,7 +9,7 @@ selftest.uo: clasetSeedTheory.uo
 
 selftest.exe: selftest.uo NTactical.uo searchBudget.uo listUtil.uo \
               memoUtil.uo traceUtil.uo clasetFacts.uo \
-              clasetNet.uo clasetRules.uo \
+              clasetNet.uo clasetRules.uo typeReach.uo \
               clasetLib.uo clasetMarkerTheory.uo clasetSeedTheory.uo
 	$(HOLMOSMLC) -o $@ $<
 

@@ -3920,7 +3920,7 @@ val _ =
              {iff_prefix = "__selftest_controls_",
               extra_markers = fn ths => fn cs => (cs, ths),
               consumer = SafeFacts}
-             body empty_cs (SOME {base = (), extend = extend})
+             body empty_cs (SOME {base = (), extend = extend, steps = K []})
              (hd controls :: Simp boolTheory.AND_CLAUSES :: plain ::
               Iff boolTheory.IMP_CLAUSES :: tl controls)
          val _ = tactic ([], boolSyntax.T) (Context.snapshot ())

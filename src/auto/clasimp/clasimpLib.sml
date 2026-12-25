@@ -6610,6 +6610,21 @@ fun extend_invocation
 datatype invocation_rewrites = InvocationRewrites of
   {ambient : simpLib.simpset,supplied : thm list}
 
+fun steps_of_rewrites theorems =
+  typeReach.index (List.concat (map typeReach.rewrite_steps theorems))
+
+(* A simpset gives the same list at each call.  The memo keeps that list
+   and not the simpset. *)
+val steps_of_sources =
+  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    (steps_of_rewrites o map #2)
+
+fun simpset_steps ss =
+  [steps_of_sources (#1 (simpLib.rewrite_sources ss []))]
+
+fun invocation_steps (InvocationRewrites {ambient,supplied}) =
+  steps_of_rewrites supplied :: simpset_steps ambient
+
 fun extend_bound_invocation
       {iff_prefix,simp_rules,iff_rules,claset,
        simpset=InvocationRewrites {ambient,supplied},context} =
@@ -7021,7 +7036,8 @@ fun process_clasimp_args body base_cs base_ss =
             "simpset was not installed")
     base_cs (SOME
       {base=InvocationRewrites {ambient=base_ss,supplied=[]},
-       extend=extend_bound_invocation})
+       extend=extend_bound_invocation,
+       steps=invocation_steps})
 
 fun process_clasimp_bound_args consumer own_budget budget runtime body
       base_cs base_ss =
@@ -7046,7 +7062,8 @@ fun process_clasimp_bound_args consumer own_budget budget runtime body
             "simpset was not installed")
     base_cs (SOME
       {base=InvocationRewrites {ambient=base_ss,supplied=[]},
-       extend=extend_bound_invocation})
+       extend=extend_bound_invocation,
+       steps=invocation_steps})
 
 fun add_bound_fact_aliases [] state = state
   | add_bound_fact_aliases aliases (BoundSimplification data) =
@@ -7079,8 +7096,8 @@ fun fact_rewrites (SuppliedRuleBinding {rules,...}) views =
 (* Fact aliases retain compiled origins; normalization cannot spend them. *)
 fun transport_bound_facts viewed
       (state as BoundSimplification {rules,policy,without_facts,...})
-      environment =
-  case clasetFacts.schematic_views environment of
+      facts =
+  case map clasetFacts.schematic_view facts of
       [] => (state,[])
     | views =>
   let
@@ -7205,8 +7222,7 @@ fun states_an_equation term =
     else boolSyntax.is_eq body
   end
 
-fun premise_reading environment
-      (BoundSimplification {rules,without_facts,...}) (assumptions,_) =
+fun stated_premises environment (assumptions,_) =
   let
     fun inserted fact =
       let val statement = Thm.concl (clasetFacts.source fact)
@@ -7216,14 +7232,18 @@ fun premise_reading environment
         List.exists (Term.aconv statement) assumptions
       end
   in
-    case fact_rewrites rules
-           (map clasetFacts.schematic_view
-              (List.filter inserted (clasetFacts.facts environment))) of
-        [] => NONE
-      | facts => SOME (without_facts (map #1 facts))
+    List.filter inserted (clasetFacts.facts environment)
   end
 
-fun bound_fact_reading viewed consumer budget body base_cs
+fun without_rewrites_of facts
+      (BoundSimplification {rules,without_facts,...}) =
+  case fact_rewrites rules (map clasetFacts.schematic_view facts) of
+      [] => NONE
+    | rewrites => SOME (without_facts (map #1 rewrites))
+
+(* [facts] are the facts that may give the goal's normal forms new rules
+   and rewrites. *)
+fun bound_fact_reading viewed consumer budget body base_cs facts
       bound cs environment goal ctxt =
       let
         fun attempt state current =
@@ -7237,7 +7257,7 @@ fun bound_fact_reading viewed consumer budget body base_cs
         fun improve () =
           let
             val (next,transported) =
-              transport_bound_facts viewed bound environment
+              transport_bound_facts viewed bound facts
             val fact_cs = add_transported_facts consumer budget transported cs
             val same = Portable.pointer_eq (bound,next) andalso
               Portable.pointer_eq (cs,fact_cs)
@@ -7260,25 +7280,37 @@ fun bound_fact_reading viewed consumer budget body base_cs
       in case initial of (SOME ([],validate),_) => ([],validate)
            | _ => improve () end
 
-(* In the invocation's second reading, which inserts its implications,
-   the facts are read as premises only: read with their rewrites as
-   well, which the first reading did, each would take its inserted copy
-   away. *)
+(* Where the invocation inserts its implications, a fact read with its
+   rewrites as well, which the first reading did, would take its inserted
+   copy away.  So the implications are premises and nothing else there,
+   unless the search can meet one at a type that no copy has. *)
 fun bound_fact_views viewed consumer own_budget budget body base_cs
       bound cs environment goal ctxt =
   let
-    fun reading state =
-      bound_fact_reading viewed consumer budget body base_cs
+    val facts = clasetFacts.facts environment
+    fun reading facts state =
+      bound_fact_reading viewed consumer budget body base_cs facts
         state cs environment
-    val premises = Option.map reading o premise_reading environment bound
+    fun premises goal =
+      Option.map (reading facts)
+        (without_rewrites_of (stated_premises environment goal) bound)
   in
-    if clasetLib.reads_as_premises environment ctxt then
-      (case premises goal of
-           SOME tactic => tactic
-         | NONE => reading bound) goal ctxt
-    else
-      clasetLib.closing_retry {own_budget = own_budget} (reading bound)
-        premises goal ctxt
+    case clasetLib.fact_reading environment ctxt of
+        clasetLib.FactRules =>
+          clasetLib.closing_retry {own_budget = own_budget}
+            (reading facts bound) premises goal ctxt
+      | clasetLib.FactPremises =>
+          let
+            val (implications,others) =
+              List.partition clasetLib.assumed_only facts
+            val left_out = implications @ stated_premises environment goal
+          in
+            reading others
+              (Option.getOpt (without_rewrites_of left_out bound, bound))
+              goal ctxt
+          end
+      | clasetLib.FactPremisesAndRules =>
+          Option.getOpt (premises goal, reading facts bound) goal ctxt
   end
 
 fun process_clasimp_bound_fact_views viewed consumer own_budget budget

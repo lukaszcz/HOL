@@ -222,7 +222,8 @@ fun process_args_with consumer
         | NONE =>
             raise ERR "process_args" "simpset was not installed")
     base_claset
-    (SOME {base=base_simpset, extend=clasimpLib.extend_invocation})
+    (SOME {base=base_simpset, extend=clasimpLib.extend_invocation,
+           steps=clasimpLib.simpset_steps})
 
 fun process_args body =
   process_args_with clasetLib.SearchFacts body

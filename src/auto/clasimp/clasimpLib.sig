@@ -240,6 +240,7 @@ sig
      claset : clasetLib.claset, simpset : simpLib.simpset,
      context : Context.t} ->
     clasetLib.claset * simpLib.simpset
+  val simpset_steps : simpLib.simpset -> typeReach.steps list
 
   (* Shared packaging for theorem-list clasimp tactics. The body receives
      the temporary claset, temporary simpset, and unchanged simp controls.

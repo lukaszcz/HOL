@@ -5830,13 +5830,21 @@ val _ =
          fun spent tactic limit =
            (run (normalization limit) tactic; false)
            handle searchBudget.LimitReached _ => true
-         (* A first run pays for what it leaves cached for the others. *)
-         fun short tactic =
+         (* What a call costs once earlier runs have filled the caches, so
+            that one unit less than it is refused at the very last charge.
+            The first runs cost more, and how many do depends on the
+            tests before this one. *)
+         fun settled tactic previous =
            let
-             val _ = run (searchBudget.unbounded ()) tactic
              val funded = searchBudget.unbounded ()
              val _ = run funded tactic
              val needed = #normalization (searchBudget.usage funded)
+           in
+             if needed = previous then needed else settled tactic needed
+           end
+         fun short tactic =
+           let
+             val needed = settled tactic 0
            in
              List.all (spent tactic) [0, needed div 2, needed - 1]
            end
@@ -5844,6 +5852,50 @@ val _ =
          short clasimpLib.CLARSIMP_TAC_BUDGETED andalso
          short clasimpLib.FORCE_TAC_BUDGETED
        end)
+
+(* One implication is needed as a premise, for its own premise to be
+   proved, and the other as a rewrite, at a type that the goal does not
+   name: a rule brings it in, or a rewrite of the simpset. *)
+val _ =
+  let
+    fun proved (rules, term) =
+      Tactical.prove (term, Rewrite.REWRITE_TAC rules)
+    val given = new_definition ("both_given_def",
+      ``both_given (s:'a) = T``)
+    val wanted = new_definition ("both_wanted_def",
+      ``both_wanted (s:'a) = T``)
+    val holds = new_definition ("both_holds_def",
+      ``both_holds (x:'a) = T``)
+    val left = new_definition ("both_left_def",
+      ``both_left (x:'a) = x``)
+    val right = new_definition ("both_right_def",
+      ``both_right (x:'a) = x``)
+    val closed = new_definition ("both_closed_def", ``both_closed = T``)
+    val facts =
+      [proved ([wanted], ``!s:'a. both_given s ==> both_wanted s``),
+       proved ([left, right],
+         ``!x:'a. both_holds x ==> (both_left x = both_right x)``),
+       clasetLib.Intro (proved ([given], ``!s:num set. both_given s``))]
+    val by_rule =
+      proved ([closed], ``both_holds (both_left T) ==> both_closed``)
+    val by_rewrites =
+      [proved ([closed, holds], ``both_closed = both_holds (both_left T)``),
+       proved ([holds], ``both_holds (both_right T) = T``),
+       proved ([holds], ``both_holds T = T``)]
+    val target = ``both_wanted {3} /\ both_closed``
+  in
+    check
+      ("FASTFORCE_TAC rewrites by a fact at a type a rule brings in",
+       fn () =>
+         closes (clasimpLib.FASTFORCE_TAC (clasetLib.Intro by_rule :: facts))
+           ([``both_holds (both_right T)``, ``both_holds T``], target));
+    check
+      ("FASTFORCE_TAC rewrites by a fact at a type a rewrite brings in",
+       fn () =>
+         closes
+           (clasimpLib.FASTFORCE_TAC (map clasetLib.Simp by_rewrites @ facts))
+           ([], target))
+  end
 
 (* The simplifier takes a charge refused while it proves a condition for
    a condition it cannot prove, and goes on. *)
@@ -9467,3 +9519,18 @@ val _ =
        in
          short_ended andalso long_ended andalso long < 17.0 * short
        end)
+
+(* The search gives up where it does with the implication as an
+   assumption.  Read as a rewrite too, the implication takes its own
+   inserted copy apart in every goal the search visits. *)
+val _ =
+  check
+    ("FASTFORCE_TAC gives up beside an implication of other constants",
+     fn () =>
+       autoTestTimeout.apply (Time.fromSeconds 10)
+         (fn () =>
+            (test_valid (clasimpLib.FASTFORCE_TAC [pairwise_SUBSET])
+               ([], ``disjoint ((e:num set) INSERT c)``);
+             false)
+            handle HOL_ERR _ => true) ()
+       handle autoTestTimeout.TIMEOUT _ => false)

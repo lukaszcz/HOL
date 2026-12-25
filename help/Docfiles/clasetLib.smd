@@ -124,10 +124,11 @@ the call, inserting it only if it does not convert to one; other facts are
 inserted. A goal this leaves unproved is tried again with those
 implications inserted, as Isabelle's `using` gives them, and that attempt
 is kept only if it proves the goal. The tableau tactics also offer a fact
-with type variables the goal does not fix as an introduction rule: a safe
-one, or for an implication an unsafe one, in a last attempt that is made
-if the search can meet the implication at other types than it is inserted
-at. Explicit rule roles therefore require a rule marker.
+with type variables the goal does not fix as a safe introduction rule. If
+rules or rewrites can bring in an implication at types it is not inserted
+at, the second attempt also has it as an unsafe introduction rule in the
+tableau tactics, and as a rewrite in the tactics that simplify. Explicit
+rule roles therefore require a rule marker.
 
 Insertion uses `ASSUME_TAC`, at the type instances the goal determines for
 a fact's type variables. A fact's hypotheses therefore reach the proved

@@ -246,13 +246,14 @@ sig
   val invocation_claset : claset -> thm list -> claset * thm list
 
   (* [extend] is given the context the invocation's tactic is applied
-     in. *)
+     in.  [steps] are those of the simpset's rewrites. *)
   type 'a invocation_simpset =
     {base : 'a,
      extend :
        {iff_prefix : string, simp_rules : thm list, iff_rules : thm list,
         claset : claset, simpset : 'a, context : Context.t} ->
-       claset * 'a}
+       claset * 'a,
+     steps : 'a -> typeReach.steps list}
 
   (* Safe consumers insert each literal fact.  Search consumers declare
      each implication's schematic view as an unsafe Dest rule and insert
@@ -261,8 +262,8 @@ sig
      inserted (see closing_retry).  Tableau consumers also declare a
      schematic Intro view of an inserted fact with loose type variables:
      a safe one, or for an implication, whose premises become goals, an
-     unsafe one, in a last reading for the types the implication has no
-     copy at.  All routes share one invocation fact environment. *)
+     unsafe one, if the search can meet it at types it has no copy at.
+     All routes share one invocation fact environment. *)
   datatype fact_consumer = SafeFacts | SearchFacts | TableauFacts
 
   (* [closing_retry {own_budget} first retry] runs [first]; where it
@@ -275,9 +276,14 @@ sig
   val closing_retry :
     {own_budget : bool} -> tactic -> (goal -> tactic option) -> tactic
 
-  (* Whether the context is that of the second reading of the invocation
-     with this environment, which inserts its implications. *)
-  val reads_as_premises : clasetFacts.environment -> Context.t -> bool
+  (* How the invocation with this environment reads its implications in
+     this context: as rules, inserted as premises only, or inserted and
+     used as rules and rewrites as well. *)
+  datatype fact_reading =
+    FactRules | FactPremises | FactPremisesAndRules
+  val fact_reading : clasetFacts.environment -> Context.t -> fact_reading
+  (* The facts that are premises and nothing else in FactPremises. *)
+  val assumed_only : clasetFacts.fact -> bool
 
   (* The hypotheses of the theorems an invocation was given.  A step
      through one of the theorems keeps them as hypotheses of the proof, and
