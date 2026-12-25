@@ -5488,6 +5488,40 @@ val _ =
          not proved andalso !searches = 3
        end)
 
+(* Only the second search proves the goal, and the first has by then used
+   the supplied rewrite the once it may. *)
+val _ =
+  check
+    ("AESOP_TAC's second search has the uses of a Once rewrite anew",
+     fn () =>
+       let
+         val _ = new_constant ("counted_s", ``:num -> bool``)
+         val counted_R_def =
+           new_definition ("counted_R_def",
+             ``counted_R (e:num) (z:num) = T``)
+         val counted_G_def =
+           new_definition ("counted_G_def", ``counted_G = T``)
+         val counted_imp_def =
+           new_definition ("counted_imp_def",
+             ``counted_imp p q = (p ==> q)``)
+         fun holds definition statement =
+           Tactical.prove
+             (statement, Rewrite.REWRITE_TAC [definition])
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+              [clasetLib.Simp
+                 (BoundedRewrites.Once
+                    (Conv.GSYM pred_setTheory.MEMBER_NOT_EMPTY)),
+               clasetLib.Dest
+                 (holds counted_R_def
+                    ``!e. e IN counted_s ==> counted_R e 0``),
+               clasetLib.Intro
+                 (holds counted_G_def ``!e z. counted_R e z ==> counted_G``),
+               clasetLib.Simp (Conv.GSYM counted_imp_def)])
+           ([``counted_s <> {}``], ``counted_G``)
+       end)
+
 (* Aesop introduces a negation, and its simplifier must not put the
    negation back: the two would take turns until the depth limit. *)
 val _ =

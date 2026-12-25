@@ -3835,6 +3835,11 @@ fun with_witnessed_rewrites ss [] = ss
       simpLib.++ (ss, simpLib.name_ss "WITNESSED"
                         (simpLib.dproc_ss (witnessed_reducer rules)))
 
+fun is_bounded theorem =
+  case BoundedRewrites.dest_tagged_rewrite theorem of
+      (_,BoundedRewrites.BOUNDED _) => true
+    | _ => false
+
 fun same_statement (theorem,other) =
   Portable.pointer_eq (theorem,other) orelse
   (aconv (concl theorem) (concl other) andalso

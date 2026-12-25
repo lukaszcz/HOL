@@ -92,17 +92,20 @@ fun close_raw function_name config {negations, missed, budgets} claset
    needs none of them.  Each reading of the supplied facts has its own two
    searches, so that the second is made only for a reading that missed
    something.  All the searches of a call take their long simplifications
-   from its [budgets]. *)
-fun in_two_searches budgets close goal ctxt =
+   from its [budgets].  A simpset counts the uses of its Once and Ntimes
+   rewrites, so the second search simplifies with [renewed ()] where the
+   first may have used some up. *)
+fun in_two_searches budgets close (simpset, renewed) goal ctxt =
   let
     val missed = ref false
     fun search negations =
       close {negations = negations, missed = missed, budgets = budgets}
   in
-    search false goal ctxt
+    search false simpset goal ctxt
     handle error as HOL_ERR _ =>
       if !missed then
-        search true goal ctxt
+        search true
+          (case renewed of SOME make => make () | NONE => simpset) goal ctxt
       else raise error
   end
 
@@ -213,6 +216,26 @@ fun process_aesop_markers theorems claset =
     process 0 claset [] theorems
   end
 
+(* The claset and the simpset of a call, and how to make the simpset again
+   if the call supplies a rewrite whose uses are counted. *)
+fun extend_invocation
+      {iff_prefix, simp_rules, iff_rules, claset, simpset = (base, _),
+       context} =
+  let
+    fun extended () =
+      clasimpLib.extend_invocation
+        {iff_prefix = iff_prefix, simp_rules = simp_rules,
+         iff_rules = iff_rules, claset = claset, simpset = base,
+         context = context}
+    val (invocation_cs, invocation_ss) = extended ()
+    val renewed =
+      if List.exists clasimpLib.is_bounded (simp_rules @ iff_rules) then
+        SOME (fn () => #2 (extended ()))
+      else NONE
+  in
+    (invocation_cs, (invocation_ss, renewed))
+  end
+
 fun process_args_with consumer
       body base_claset base_simpset =
   clasetLib.with_invocation_fact_env
@@ -221,7 +244,7 @@ fun process_args_with consumer
      consumer=consumer}
     (fn cs => fn simpset => fn controls => fn environment =>
       case simpset of
-          SOME ss =>
+          SOME (ss, renewed) =>
             let
               (* Aesop's normalizer rewrites assumptions as well as the
                  target.  Propositional facts must remain there for safe
@@ -234,15 +257,21 @@ fun process_args_with consumer
                   (clasetFacts.equational_views environment)
             in
               fn goal => fn ctxt =>
-                body cs
-                  (clasimpLib.withhold_undone_clasimp_simps ctxt views ss)
-                  (controls @ views) goal ctxt
+                let
+                  val withhold =
+                    clasimpLib.withhold_undone_clasimp_simps ctxt views
+                in
+                  body cs
+                    (withhold ss,
+                     Option.map (fn make => withhold o make) renewed)
+                    (controls @ views) goal ctxt
+                end
             end
         | NONE =>
             raise ERR "process_args" "simpset was not installed")
     base_claset
-    (SOME {base=base_simpset, extend=clasimpLib.extend_invocation,
-           steps=clasimpLib.simpset_steps})
+    (SOME {base=(base_simpset, NONE), extend=extend_invocation,
+           steps=fn (ss, _) => clasimpLib.simpset_steps ss})
 
 fun process_args body =
   process_args_with clasetLib.SearchFacts body
@@ -251,8 +280,8 @@ fun process_safe_args body =
 
 fun CS_AESOP_TAC config claset simpset goal ctxt =
   in_two_searches (clasimpLib.whole_budgets ())
-    (fn how => close_raw "CS_AESOP_TAC" config how claset simpset [])
-    goal ctxt
+    (fn how => fn ss => close_raw "CS_AESOP_TAC" config how claset ss [])
+    (simpset, NONE) goal ctxt
 
 fun CS_AESOP_SAFE_TAC config claset simpset =
   changed (safe_raw "CS_AESOP_SAFE_TAC" config claset simpset [])
@@ -268,9 +297,9 @@ fun AESOP_TAC theorems goal ctxt =
     process_args
       (fn claset => fn simpset => fn controls =>
         in_two_searches budgets
-          (fn how =>
-            close_raw "AESOP_TAC" default_config how claset simpset
-              controls))
+          (fn how => fn ss =>
+            close_raw "AESOP_TAC" default_config how claset ss controls)
+          simpset)
       (clasetLib.the_claset_of ctxt)
       (aesopData.aesop_ss_of ctxt)
       theorems goal ctxt
@@ -279,7 +308,8 @@ fun AESOP_TAC theorems goal ctxt =
 fun AESOP_SAFE_TAC theorems goal ctxt =
   changed
       (process_safe_args
-        (safe_raw "AESOP_SAFE_TAC" default_config)
+        (fn claset => fn (simpset, _) =>
+          safe_raw "AESOP_SAFE_TAC" default_config claset simpset)
         (clasetLib.the_claset_of ctxt)
         (aesopData.aesop_ss_of ctxt)
         theorems) goal ctxt

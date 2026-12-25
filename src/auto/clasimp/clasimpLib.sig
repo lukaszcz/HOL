@@ -248,6 +248,9 @@ sig
      first. *)
   val simp_argument_can_fire : thm -> bool
 
+  (* Whether the theorem carries a bound on its uses (Once, Ntimes). *)
+  val is_bounded : thm -> bool
+
   val extend_invocation :
     {iff_prefix : string, simp_rules : thm list, iff_rules : thm list,
      claset : clasetLib.claset, simpset : simpLib.simpset,
