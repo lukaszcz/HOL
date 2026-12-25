@@ -4485,7 +4485,7 @@ Proof
 QED
 
 (* Word operations that the translation has no symbol for, stated by the
-   operations it has (Library.WORD_SIMP_TAC). *)
+   operations it has (Library.word_definition_ss). *)
 
 open wordsTheory arithmeticTheory
 
@@ -4531,7 +4531,8 @@ Proof
   Cases_on `j = dimindex(:'a) - 1 - n` >| [
     `dimindex(:'a) - 1 - j = n` by decide_tac >>
     asm_simp_tac std_ss [prim_recTheory.LESS_SUC_REFL,
-      prim_recTheory.LESS_REFL] >> Cases_on `w ' n` >> asm_simp_tac arith_ss [],
+      prim_recTheory.LESS_REFL] >>
+    Cases_on `w ' n` >> asm_simp_tac arith_ss [],
     `(dimindex(:'a) - 1 - j < SUC n) <=> (dimindex(:'a) - 1 - j < n)`
       by decide_tac >>
     asm_simp_tac std_ss [] >>
@@ -4606,7 +4607,8 @@ Proof
       asm_simp_tac std_ss [LESS_MOD]) >>
    `n2w (w2n x + w2n y + if c then 1 else 0) =
       x + y + (if c then 1w else 0w)` by
-     (Cases_on `c` >> ASM_REWRITE_TAC [GSYM word_add_n2w, n2w_w2n, WORD_ADD_0]) >>
+     (Cases_on `c` >>
+      ASM_REWRITE_TAC [GSYM word_add_n2w, n2w_w2n, WORD_ADD_0]) >>
    asm_simp_tac std_ss [w2n_n2w] >>
    `!s. (s MOD dimword(:'a) <> s) <=> dimword(:'a) <= s` by
      (rpt strip_tac >> Cases_on `s < dimword(:'a)` >> fs [] >>
@@ -4724,7 +4726,8 @@ Proof
    `dimindex (:'a) - 1 - (dimindex (:'a) - (m + 1)) = m` by decide_tac >>
    Cases_on `i + l <= m`
    >- (`MIN (i + l) m = i + l` by rw [MIN_DEF] >>
-       `~(dimindex (:'a) <= i + (dimindex (:'a) - (m + 1) + l))` by decide_tac >>
+       `~(dimindex (:'a) <= i + (dimindex (:'a) - (m + 1) + l))`
+         by decide_tac >>
        asm_simp_tac std_ss []) >>
    `MIN (i + l) m = m` by rw [MIN_DEF] >>
    `dimindex (:'a) <= i + (dimindex (:'a) - (m + 1) + l)` by decide_tac >>

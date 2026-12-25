@@ -7237,12 +7237,19 @@ local
     Term.aconv rhs boolSyntax.T
   end
 
-  fun positive_literal_divides_conv divisor tm =
+  fun INT_DIVIDES_LITERAL_MOD_CONV tm =
   let
+    val (divisor, _) = intSyntax.dest_divides tm
     val zero = intSyntax.term_of_int Arbint.zero
+    val _ =
+      if intSyntax.is_int_literal divisor then ()
+      else raise ERR "INT_DIVIDES_LITERAL_MOD_CONV" "non-literal divisor"
     val pos_th =
       simpLib.SIMP_CONV intLib.int_ss []
         (intSyntax.mk_less (zero, divisor))
+    val _ =
+      if thm_rhs_is_true pos_th then ()
+      else raise ERR "INT_DIVIDES_LITERAL_MOD_CONV" "non-positive divisor"
     val nz_th =
       simpLib.SIMP_CONV intLib.int_ss []
         (boolSyntax.mk_neg (boolSyntax.mk_eq (divisor, zero)))
@@ -7257,18 +7264,6 @@ local
          boolTheory.COND_CLAUSES, boolTheory.AND_CLAUSES,
          boolTheory.OR_CLAUSES
        ]) tm
-  end
-
-  (* Divisibility by a positive literal becomes a zero remainder of SMT-LIB's
-     mod; any other divisor keeps the condition on a zero divisor. *)
-  fun INT_DIVIDES_MOD_CONV tm =
-  let
-    val (divisor, _) = intSyntax.dest_divides tm
-  in
-    if intSyntax.is_int_literal divisor andalso
-       Arbint.< (Arbint.zero, intSyntax.int_of_term divisor)
-    then positive_literal_divides_conv divisor tm
-    else Conv.REWR_CONV integerTheory.INT_DIVIDES_MOD0 tm
   end
 
   val num_transfer_rewrites = SmtLib_NumericStock.rewrites
@@ -9066,12 +9061,60 @@ in
       PREDICATE_SET_SIMP_TAC g
 end
 
-  (* The interpreted question.  [simp_tac] leaves these constants of pred_set
-     uninterpreted; here they are unfolded to quantifiers and to the sets
-     applied to elements, before it and, for the applications that it
-     introduces, after it.  This is only asked after the first question,
-     because an unfolded membership is no longer connected to the same set
-     elsewhere in the goal, as in an equation. *)
+  (* Constants of the supported theories that the translation has no symbol
+     for, stated by the operations it has.  A constant applied to fewer
+     arguments than its equation takes stays uninterpreted. *)
+  val definition_rewrites =
+    let open arithmeticTheory in
+      [PRE_SUB1, ODD_EVEN, EVEN_MOD2, DIV2_def, ABS_DIFF_def,
+       num_case_compute, CEILING_DIV_def, CEILING_MOD_def, bool_to_bit_def,
+       HolSmtTheory.MODEQ_MOD, HolSmtTheory.divides_MOD,
+       intExtensionTheory.SGN_def, realTheory.real_sgn,
+       realTheory.nonzerop_def, intrealTheory.frac_def,
+       integerTheory.INT_DIVIDES_MOD0]
+    end @
+    let open HolSmtTheory in
+      [IS_SOME_smt, optionTheory.IS_NONE_EQ_NONE, OPTION_ALL_smt,
+       OPTION_APPLY_smt, OPTION_BIND_smt, OPTION_CHOICE_smt,
+       OPTION_GUARD_smt, OPTION_IGNORE_BIND_smt, OPTION_JOIN_smt,
+       OPTION_MAP_smt, OPTION_MAP2_smt, optionTheory.OPTION_MCOMP_def,
+       OPTREL_smt, ISL_smt, ISR_smt, SUM_ALL_smt, SUM_MAP_smt]
+    end @
+    let open pairTheory in
+      [UNCURRY, HolSmtTheory.FORALL_UNCURRY_smt,
+       HolSmtTheory.EXISTS_UNCURRY_smt, PAIR_MAP, PROD_ALL_def,
+       HolSmtTheory.LEX_smt, HolSmtTheory.RPROD_smt]
+    end @
+    let open combinTheory in
+      [I_THM, K_THM, S_THM, C_THM, W_THM, o_THM, APP_DEF, FAIL_THM,
+       RESTRICTION, ASSOC_DEF, COMM_DEF, FCOMM_DEF, LEFT_ID_DEF,
+       RIGHT_ID_DEF, MONOID_DEF, EXTENSIONAL_def]
+    end @
+    [boolTheory.RES_FORALL_THM, boolTheory.RES_EXISTS_THM] @
+    [listTheory.NULL_EQ, listTheory.SNOC_APPEND, listTheory.LIST_GUARD_def,
+     HolSmtTheory.oHD_smt] @
+    let open stringTheory in
+      [isLower_def, isUpper_def, isDigit_def, isAlpha_def, isHexDigit_def,
+       isAlphaNum_def, isPrint_def, isSpace_def, isGraph_def, isPunct_def,
+       isAscii_def, isCntrl_def, toLower_def, toUpper_def, char_lt_def,
+       char_le_def, char_gt_def, char_ge_def, char_size_def, STR_def,
+       IMPLODE_EXPLODE_I, ORD_11, CHR_ORD, ORD_CHR_RWT,
+       HolSmtTheory.char_eq_ORD]
+    end
+
+  (* The condition under which a character literal has its code. *)
+  val character_code_ss = simpLib.conv_ss
+    {name = "HolSmt character code", trace = 2,
+     key = SOME ([], numSyntax.mk_less (Term.mk_var ("n", numSyntax.num),
+       numSyntax.term_of_int 256)),
+     conv = Lib.K (Lib.K reduceLib.LT_CONV)}
+
+  (* The interpreted question.  [simp_tac] leaves these constants
+     uninterpreted; here they are unfolded by their definitions before it,
+     and the sets that this applies to elements again after it.  This is only
+     asked after the first question, because an unfolded constant is no longer
+     connected to the same constant elsewhere in the goal where it is not
+     unfolded, as in a partial application or an equation between sets. *)
   local
     open pred_setTheory
 
@@ -9117,12 +9160,13 @@ end
          Term.mk_var ("x", Type.alpha)])),
        conv = Lib.K (Lib.K comprehension_conv)})
 
-    val definition_ss = simpLib.++ (membership_ss, simpLib.conv_ss
+    val definition_ss = List.foldl (simpLib.++ o Lib.swap) membership_ss
+      [character_code_ss, Library.word_definition_ss, simpLib.conv_ss
       {name = "HolSmt set equation", trace = 2,
        key = SOME ([], boolSyntax.mk_eq (Term.mk_var ("s",
          Type.--> (Type.alpha, Type.bool)), Term.mk_var ("t",
          Type.--> (Type.alpha, Type.bool)))),
-       conv = Lib.K (Lib.K extensionality_conv)})
+       conv = Lib.K (Lib.K extensionality_conv)}]
 
     fun unfold ss thms = Tactical.THEN
       (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE ss thms),
@@ -9131,7 +9175,8 @@ end
     fun INTERPRET_SIMP_TAC simp_tac =
       Tactical.THEN
         (Tactical.THEN
-           (unfold definition_ss (definitions @ membership), simp_tac),
+           (unfold definition_ss
+              (definition_rewrites @ definitions @ membership), simp_tac),
          unfold membership_ss membership)
   end
 
@@ -9161,7 +9206,7 @@ end
         handle Feedback.HOL_ERR holerr =>
           raise Feedback.mk_HOL_ERR (Feedback.top_structure_of holerr)
             (Feedback.top_function_of holerr)
-            ("in the interpreted question (set operators unfolded): " ^
+            ("in the interpreted question (definitions unfolded): " ^
              Feedback.message_of holerr)
     in
       SolverSpec.prepared_retry
@@ -9367,67 +9412,6 @@ end
       else (arithmetic, [])
     end
 
-  (* Constants of the supported theories that the translation has no symbol
-     for, stated by the operations it has.  A constant applied to fewer
-     arguments than its equation takes stays uninterpreted. *)
-  val definition_rewrites =
-    let open arithmeticTheory in
-      [PRE_SUB1, ODD_EVEN, EVEN_MOD2, DIV2_def, ABS_DIFF_def,
-       num_case_compute, CEILING_DIV_def, CEILING_MOD_def, bool_to_bit_def,
-       HolSmtTheory.MODEQ_MOD, HolSmtTheory.divides_MOD,
-       intExtensionTheory.SGN_def, realTheory.real_sgn,
-       realTheory.nonzerop_def, intrealTheory.frac_def]
-    end @
-    let open HolSmtTheory in
-      [IS_SOME_smt, optionTheory.IS_NONE_EQ_NONE, OPTION_ALL_smt,
-       OPTION_APPLY_smt, OPTION_BIND_smt, OPTION_CHOICE_smt,
-       OPTION_GUARD_smt, OPTION_IGNORE_BIND_smt, OPTION_JOIN_smt,
-       OPTION_MAP_smt, OPTION_MAP2_smt, optionTheory.OPTION_MCOMP_def,
-       OPTREL_smt, ISL_smt, ISR_smt, SUM_ALL_smt, SUM_MAP_smt]
-    end @
-    let open pairTheory in
-      [UNCURRY, HolSmtTheory.FORALL_UNCURRY_smt,
-       HolSmtTheory.EXISTS_UNCURRY_smt, PAIR_MAP, PROD_ALL_def,
-       HolSmtTheory.LEX_smt, HolSmtTheory.RPROD_smt]
-    end @
-    let open combinTheory in
-      [I_THM, K_THM, S_THM, C_THM, W_THM, o_THM, APP_DEF, FAIL_THM,
-       RESTRICTION, ASSOC_DEF, COMM_DEF, FCOMM_DEF, LEFT_ID_DEF,
-       RIGHT_ID_DEF, MONOID_DEF, EXTENSIONAL_def]
-    end @
-    [boolTheory.RES_FORALL_THM, boolTheory.RES_EXISTS_THM] @
-    [listTheory.NULL_EQ, listTheory.SNOC_APPEND, listTheory.LIST_GUARD_def,
-     HolSmtTheory.oHD_smt] @
-    let open stringTheory in
-      [isLower_def, isUpper_def, isDigit_def, isAlpha_def, isHexDigit_def,
-       isAlphaNum_def, isPrint_def, isSpace_def, isGraph_def, isPunct_def,
-       isAscii_def, isCntrl_def, toLower_def, toUpper_def, char_lt_def,
-       char_le_def, char_gt_def, char_ge_def, char_size_def, STR_def,
-       IMPLODE_EXPLODE_I, ORD_11, CHR_ORD, ORD_CHR_RWT,
-       HolSmtTheory.char_eq_ORD]
-    end
-
-  (* The condition under which a character literal has its code. *)
-  val character_code_ss = simpLib.conv_ss
-    {name = "HolSmt character code", trace = 2,
-     key = SOME ([], numSyntax.mk_less (Term.mk_var ("n", numSyntax.num),
-       numSyntax.term_of_int 256)),
-     conv = Lib.K (Lib.K reduceLib.LT_CONV)}
-
-  val assumption_definition_ss =
-    simpLib.++
-      (simpLib.++ (pureSimps.pure_ss, character_code_ss),
-       simpLib.rewrites definition_rewrites)
-
-  (* The goal also closes, while their saturated subtraction is still in its
-     native form, the algebraic natural identities that lowering would turn
-     into nested ites. *)
-  val goal_definition_ss =
-    simpLib.++ (assumption_definition_ss, simpLib.rewrites
-      [HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
-       HolSmtTheory.num_ceiling_zero, arithmeticTheory.MAX_0,
-       arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE])
-
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
@@ -9453,8 +9437,12 @@ end
        closed positivity proof erase the whole pow term, including its nat
        exponent. *)
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_POS_LITERAL_CONV) THEN
-    Tactic.RULE_ASSUM_TAC (SIMP_RULE assumption_definition_ss []) THEN
-    SIMP_TAC goal_definition_ss [] THEN
+    (* Close algebraic natural identities while their saturated subtraction
+       is still in its native form, before lowering introduces nested ites. *)
+    (SIMP_TAC pureSimps.pure_ss
+      [HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
+       HolSmtTheory.num_ceiling_zero, arithmeticTheory.MAX_0,
+       arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE]) THEN
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
     (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
@@ -9505,8 +9493,8 @@ end
        Rewrite.PURE_REWRITE_TAC [pred_setTheory.IN_COMPL]
      else ALL_TAC) THEN
     Tactic.RULE_ASSUM_TAC
-      (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_MOD_CONV)) THEN
-    Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_MOD_CONV) THEN
+      (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
+    Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV) THEN
     Tactic.BETA_TAC THEN
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
@@ -9546,11 +9534,11 @@ end
       Tactical.THEN (Tactical.THEN (INT_BV_TAC, simp_tac false), INT_BV_TAC)
     end
 
-  (* An oracle first asks about the goal with these conversions and the set
-     operators uninterpreted.  That abstraction is often much easier to solve
-     (wide native conversions are not), and its unsat answer holds for the
-     goal.  Otherwise it asks the interpreted question, with the conversions
-     translated natively. *)
+  (* An oracle first asks about the goal with these conversions and the
+     constants of the interpreted question uninterpreted.  That abstraction
+     is often much easier to solve (wide native conversions are not), and its
+     unsat answer holds for the goal.  Otherwise it asks the interpreted
+     question, with the conversions translated natively. *)
   fun with_interpreted_question oracle simp_tac goal =
     case oracle (simp_tac false) goal of
       result as SolverSpec.UNSAT _ => result
