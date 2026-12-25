@@ -735,7 +735,7 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
       else (NONE, [], #premises fresh, (store1, conclusion_stood))
     val residual_terms = remaining @ #hyps fresh
     val _ =
-      if admit {store = store2, created = #terms (#metas fresh),
+      if admit {store = store2, created = #metas fresh,
                 residual = residual_terms}
       then ()
       else raise Match
@@ -1379,9 +1379,9 @@ fun held_back_results cs part (input as (node, pos)) =
     | SOME held =>
         let
           val offered = ref false
-          fun admit {store, created, residual} =
+          fun admit {store, created = {terms, types = _}, residual} =
             not (!offered andalso null residual andalso
-                 chooses_empty_sets node store created)
+                 chooses_empty_sets node store terms)
           fun note direct =
             (if null (#1 (direct_result direct)) andalso
                 chooses_empty_sets node (direct_store direct)
@@ -1403,16 +1403,21 @@ fun held_back_results cs part (input as (node, pos)) =
 
 (* The safe step opens a universal, and a rule that concludes one then
    meets nothing: [RA z ==> !w. RD w] at [RD w], or an induction rule.  So
-   a goal is offered these rules opened as well, after its other steps:
-   the safe ones by matching in the safe step, and all by unification in
-   the unsafe one.
+   a goal is offered these rules opened as well, after its other steps.
+   The unsafe step applies all of them, by unification.  The safe step
+   never comes back, and a rule declared safe can ask for more than what
+   is left of the goal needs, so only the safe step of a tactic that ends
+   after it ([final_safe_step_in]) applies them, by matching.
 
    They apply where the universal's variables become the names the goal
    introduced last and no assumption has ever mentioned them: there the
    goal is what is left of the universal.  Applied to other names, a rule
    such as [(!w. RR w z) ==> !v. RR z v] would meet its own premise without
-   end, and so would complete induction, once its hypothesis is used. *)
-fun opened_results mode cs parts (input as (node, pos)) =
+   end, and so would complete induction, once its hypothesis is used.
+   Names from before the search, as those of the safe steps a method takes
+   first, come after all its own, and in any order.
+     [admitted] is told what [rule_applications_admitting] tells [admit]. *)
+fun opened_results_admitting admitted mode cs parts (input as (node, pos)) =
   seq.delay
     (fn () =>
       let
@@ -1421,33 +1426,46 @@ fun opened_results mode cs parts (input as (node, pos)) =
           clasetLib.opened_candidates clasetMeta.is_meta part conclusion
         val candidates = List.concat (map candidates_of parts)
         val (asl, _) = clasetGoal.render node pos
-        val introduced =
-          if List.null candidates then []
+        val {handed_over, params} =
+          if List.null candidates then {handed_over = [], params = []}
           else
-            List.filter
-              (fn name => not (List.exists (free_in name) asl))
-              (clasetGoal.untouched_params node pos)
-        fun admit variables {store, created, residual = _} =
+            let
+              val {handed_over, params} = clasetGoal.untouched_names node pos
+              val unmentioned =
+                List.filter (fn name => not (List.exists (free_in name) asl))
+            in
+              {handed_over = unmentioned handed_over,
+               params = unmentioned params}
+            end
+        fun admit variables
+              (application as {store, created = {terms, types = _},
+                               residual = _}) =
           let
-            val opened = List.drop (created, length created - variables)
+            val opened = List.drop (terms, length terms - variables)
             (* The safe step splits a name that is a pair. *)
             val taken =
               List.concat
                 (map (clasetRules.pair_components o normalize_term store)
                    opened)
+            val takes = List.filter (fn name => tmem name taken)
+            val older = length params - length taken
           in
-            length taken <= length introduced andalso
-            List.all (fn name => tmem name taken)
-              (List.drop (introduced, length introduced - length taken))
-          end
+            if older >= 0 then
+              length (takes (List.drop (params, older))) = length taken
+            else
+              length (takes params) = length params andalso
+              length (takes handed_over) = ~older
+          end andalso admitted application
         fun results (variables, entry) =
           rule_applications_admitting (admit variables) all_tags no_note
             mode clasetUnify.LastArguments cs false all_tags
             (fn () => [entry]) input
       in
-        if List.null introduced then seq.empty
+        if List.null handed_over andalso List.null params then seq.empty
         else seq.flatten (seq.map results (seq.fromList candidates))
       end)
+
+val opened_results = opened_results_admitting (fn _ => true)
 
 (* A formula that is an unknown applied to arguments, [?P ?x], or the
    negation of one. *)
@@ -1863,22 +1881,6 @@ fun gen_results_in ctxt (input as (node, pos)) =
 
 fun safe_parts cs = [clasetLib.safe0_part cs, clasetLib.safep_part cs]
 
-fun safe_cascade_in ctxt cs input =
-  let val note_skip = skip_note ctxt
-  in
-    first_nonempty
-      [assume_or_eq_mp,
-       rule_results note_skip clasetUnify.Match cs false
-         (clasetLib.safe0_part cs) all_tags,
-       builtin_results_in ctxt,
-       swapped_builtin_results_in ctxt,
-       hyp_subst_results_in ctxt,
-       rule_results note_skip clasetUnify.Match cs false
-         (clasetLib.safep_part cs) all_tags,
-       opened_results clasetUnify.Match cs (safe_parts cs)]
-      input
-  end
-
 fun close_plain goal =
   let
     val node = clasetGoal.from_goal goal
@@ -1886,6 +1888,47 @@ fun close_plain goal =
     case seq.cases (assume_or_contradiction (node, 1)) of
         NONE => NONE
       | SOME (result, _) => SOME result
+  end
+
+(* The steps of the search ([before_rules] and [last] empty) and those of a
+   tactic that ends with them. *)
+fun safe_cascade_with {before_rules, last} ctxt cs input =
+  let val note_skip = skip_note ctxt
+  in
+    first_nonempty
+      ([assume_or_eq_mp,
+        rule_results note_skip clasetUnify.Match cs false
+          (clasetLib.safe0_part cs) all_tags,
+        builtin_results_in ctxt,
+        swapped_builtin_results_in ctxt,
+        hyp_subst_results_in ctxt] @
+       before_rules @
+       [rule_results note_skip clasetUnify.Match cs false
+          (clasetLib.safep_part cs) all_tags] @
+       last)
+      input
+  end
+
+fun safe_cascade_in ctxt =
+  safe_cascade_with {before_rules = [], last = []} ctxt
+
+(* The opened safe rules: those whose premises assumptions close, and the
+   others.  A premise may have no proof, so the others come after a goal's
+   remaining steps. *)
+fun matching_opened_rules cs =
+  let
+    val opened = opened_results clasetUnify.Match cs (safe_parts cs)
+    fun closed direct =
+      List.all (isSome o close_plain) (#1 (direct_result direct))
+  in
+    {closed = seq.filter closed o opened,
+     others = seq.filter (not o closed) o opened}
+  end
+
+fun final_safe_cascade_in ctxt cs =
+  let val {closed, others} = matching_opened_rules cs
+  in
+    safe_cascade_with {before_rules = [closed], last = [others]} ctxt cs
   end
 
 fun close_one_child direct =
@@ -2311,12 +2354,25 @@ fun unsafe_applications cs tagged input =
 fun unsafe_cascade cs input =
   unsafe_applications cs (fn () => unsafe_candidates cs input) input
 
-fun depth_cascade part cs input =
-  append_results (instp_cascade cs)
-    (append_results
-       (rule_results no_note clasetUnify.Unify cs false part all_tags)
-       (opened_results clasetUnify.Unify cs (safe_parts cs @ [part])))
-    input
+(* A depth-bounded search applies the opened safe rules that match the goal
+   and leave no unknown before these steps ([depth_step_in_with]).  Here are
+   the others: one that settles an unknown of the goal, or whose premises
+   keep an unknown of its own, as [RA z ==> !w. RD w] does. *)
+fun depth_cascade part cs (input as (node, pos)) =
+  let
+    fun left_over {store, created, residual} =
+      clasetGoal.has_unknowns node pos orelse
+      unresolved_in_premises store created residual
+  in
+    append_results (instp_cascade cs)
+      (append_results
+         (rule_results no_note clasetUnify.Unify cs false part all_tags)
+         (append_results
+            (opened_results_admitting left_over clasetUnify.Unify cs
+               (safe_parts cs))
+            (opened_results clasetUnify.Unify cs [part])))
+      input
+  end
 
 fun selected_direct goals validation available =
   case List.find
@@ -2441,7 +2497,7 @@ fun wrapped_step_in {written_too} ctxt apply_wrappers cascade cs
             seq.map remember (cascade cs (node, pos))
           else
             let
-              val temporary = clasetGoal.from_goal_in ctxt goal
+              val temporary = clasetGoal.from_changed_goal ctxt node pos goal
             in
               seq.map direct_result (cascade cs (temporary, 1))
             end
@@ -2548,8 +2604,11 @@ fun wrapped_step apply_wrappers cascade cs input =
    ([clasetGoal.is_safe_done]).  Only the substitution of an equation in a
    goal with unknowns depends on more, the other goals and what the unknowns
    may still be, and it is tried each time.  So are the wrappers: one of them
-   may have failed for want of a budget. *)
-fun safe_cascade_once_in ctxt cs (input as (node, pos)) =
+   may have failed for want of a budget.
+     The search's cascade and the final one share what they remember at a
+   goal, though the final one has more steps: a tactic takes its steps from
+   one of the two, at goals it has made itself. *)
+fun once_where_none cascade ctxt cs (input as (node, pos)) =
   seq.delay
     (fn () =>
       if clasetGoal.is_safe_done cs node pos then
@@ -2557,13 +2616,17 @@ fun safe_cascade_once_in ctxt cs (input as (node, pos)) =
           internal_hyp_subst_results_in ctxt input
         else seq.empty
       else
-        case seq.cases (safe_cascade_in ctxt cs input) of
+        case seq.cases (cascade ctxt cs input) of
             SOME (first, rest) => seq.cons first rest
           | NONE => (clasetGoal.set_safe_done cs node pos; seq.empty))
 
 fun safe_step_in ctxt cs =
   wrapped_step_in {written_too = false} ctxt clasetLib.app_safe_wrappers
-    (safe_cascade_once_in ctxt) cs
+    (once_where_none safe_cascade_in ctxt) cs
+
+fun final_safe_step_in ctxt cs =
+  wrapped_step_in {written_too = false} ctxt clasetLib.app_safe_wrappers
+    (once_where_none final_safe_cascade_in ctxt) cs
 
 fun clarify_step_in ctxt cs =
   wrapped_step_in {written_too = false} ctxt clasetLib.app_safe_wrappers
@@ -2675,12 +2738,15 @@ fun safe_saturation_with steps cs node initial =
     saturate node initial
   end
 
-fun fold_safe_saturation_with charge taken ctxt cs node collect initial =
+fun fold_saturation step charge taken ctxt cs node collect initial =
   safe_saturation_with
-    (safe_steps_at_with charge taken (safe_step_in ctxt) collect)
+    (safe_steps_at_with charge taken (step ctxt) collect)
     cs node initial
 
+fun fold_safe_saturation_with charge = fold_saturation safe_step_in charge
 fun fold_safe_saturation charge = fold_safe_saturation_with charge ignore
+fun fold_final_safe_saturation charge =
+  fold_saturation final_safe_step_in charge ignore
 
 (* [charge] ends a budgeted search among safe steps, which may go on for
    ever, and may cut it off there.  The search resumes by forcing the same
@@ -2709,8 +2775,7 @@ fun safe_steps_at_in charge taken ctxt cs node pos =
       cs node pos NONE)
 
 fun safe_saturate_all_in charge taken ctxt cs node =
-  fold_safe_saturation_with charge taken ctxt cs node
-    keep_last NONE
+  fold_safe_saturation_with charge taken ctxt cs node keep_last NONE
 
 (* Isabelle names the unsafe steps for what they may do: instantiate
    variables.  A step guesses when it leaves an unknown undetermined, and
@@ -3195,10 +3260,23 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
               | NONE => solve_unsafe m (current, target))
       end
 
+    (* An opened rule declared safe spends no depth, as no safe step does,
+       but the search can come back from it.  Where it leaves something to
+       prove, that may have no proof, and the search for one goes as deep as
+       the bound; so the steps that spend depth come first. *)
     and solve_unsafe m (current, target) =
       let
         val _ = tried (current, target)
+        fun solve_children m (result as (_, next)) =
+          solve_many m target (clasetGoal.child_count current next) result
         val closers = inst0_step_with derive cs (current, target)
+        fun opened choose =
+          seq.delay
+            (fn () =>
+              seq.bind
+                (wrapped_step_in {written_too = false} ctxt no_wrappers
+                  (choose o matching_opened_rules) cs (current, target))
+                (solve_children m))
         val branching =
           if m <= 0 then seq.empty
           else
@@ -3207,11 +3285,11 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
                 clasetLib.app_unsafe_wrappers
                 (guess_free_first (depth_cascade part)) cs
                 (current, target))
-              (fn result as (_, next) =>
-                solve_many (m - 1) target
-                  (clasetGoal.child_count current next) result)
+              (solve_children (m - 1))
       in
-        seq.append closers branching
+        seq.append closers
+          (seq.append (opened #closed)
+             (seq.append branching (opened #others)))
       end
   in
     if bound < 0 then seq.empty else solve_one bound (node, pos)

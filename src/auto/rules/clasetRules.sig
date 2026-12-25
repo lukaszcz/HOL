@@ -100,6 +100,9 @@ sig
      premise leaves. *)
   val stated_rule : rulespec -> thm -> thm
 
+  (* [UNCURRY f (a, b)], [FST (a, b)] and [SND (a, b)] reduced to [f a b],
+     [a] and [b], and beta redexes contracted, at every position. *)
+  val paired_conv : Abbrev.conv
   (* The terms a term pairs, at any depth, or the term itself. *)
   val pair_components : term -> term list
 

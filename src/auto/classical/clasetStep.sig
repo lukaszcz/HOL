@@ -31,6 +31,11 @@ sig
      built-in tactic calls.  A step without it snapshots the context at
      its invocation boundary. *)
   val safe_step_in : Context.t -> clasetLib.claset -> step
+  (* The safe step of a tactic that does not go on after its safe steps: at
+     what is left of a universal it also applies the safe rules that
+     conclude one.  A search has those among its unsafe steps, from which
+     it can come back. *)
+  val final_safe_step_in : Context.t -> clasetLib.claset -> step
   val clarify_step_in : Context.t -> clasetLib.claset -> step
   val inst_step_in : Context.t -> clasetLib.claset -> step
   val step_in : Context.t -> clasetLib.claset -> step
@@ -72,8 +77,13 @@ sig
     (searchBudget.kind -> unit) option -> Context.t ->
     clasetLib.claset -> node ->
     ((goalpos * step_record * node) * 'a -> 'a) -> 'a -> 'a
-  (* The same, and [taken] is run for each safe step, with the state and
-     the goal it is at. *)
+  (* The same with [final_safe_step_in]. *)
+  val fold_final_safe_saturation :
+    (searchBudget.kind -> unit) option -> Context.t ->
+    clasetLib.claset -> node ->
+    ((goalpos * step_record * node) * 'a -> 'a) -> 'a -> 'a
+  (* [fold_safe_saturation], and [taken] is run for each safe step, with the
+     state and the goal it is at. *)
   val fold_safe_saturation_with :
     (searchBudget.kind -> unit) option -> (node * int -> unit) ->
     Context.t -> clasetLib.claset -> node ->

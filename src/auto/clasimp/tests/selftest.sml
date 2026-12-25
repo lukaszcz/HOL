@@ -9894,6 +9894,66 @@ val _ =
     ("FORCE_TAC proves a small goal that a safe rule opens into many parts",
      in_new_theory "smallOpenedFixture" force_opens_small_goal)
 
+(* These tactics take the safe steps before they search, so that what a
+   universal in the goal became is all that the search is given.  A tactic
+   called by a claset's wrapper is given the same. *)
+fun applies_closed_rules () =
+  let
+    val definitions =
+      map new_definition
+        [("closed_a_def", ``closed_a (x:num) = T``),
+         ("closed_d_def", ``closed_d (x:num) = T``),
+         ("closed_r_def", ``closed_r (x:num) (y:num) = T``),
+         ("closed_c_def", ``closed_c = T``),
+         ("closed_o_def", ``closed_o = T``)]
+    val rule = opaque_rule definitions
+    val fact = ``closed_a c``
+    val tactics =
+      [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC,
+       clasimpLib.SLOWSIMP_TAC, clasimpLib.BESTSIMP_TAC]
+    val one = rule `!z. closed_a z ==> !w. closed_d w`
+    val two = rule `!z. closed_a z ==> !w v. closed_r w v`
+    val declared = add_sintros [("one", one)] clasetLib.empty_cs
+    fun in_wrapper tactic goal =
+      let
+        fun wrapper base =
+          NTactical.NORELSE
+            (NTactical.LIFT (tactic declared boolSimps.bool_ss), base)
+        val cs =
+          clasetLib.add_unsafe_wrapper ("closed", wrapper) clasetLib.empty_cs
+      in
+        clasetLib.with_claset cs
+          (closes_within 10 (classicalLib.FAST_TAC [])) goal
+      end
+    fun applied tactic =
+      List.all
+        (fn (th, goal) =>
+          List.all
+            (fn declare => closes_within 10 (tactic [declare th]) goal)
+            [clasetLib.Intro, clasetLib.SIntro])
+        [(one, ([fact], ``!w. closed_d w``)),
+         (one, ([fact], ``(!w. closed_d w) \/ closed_o``)),
+         (two, ([fact], ``!w v. closed_r w v``))]
+    (* The premise of the rule declared safe has no proof. *)
+    fun takes_back tactic =
+      closes_within 10
+        (tactic
+           [clasetLib.SIntro (rule `closed_c ==> !w. closed_d w`),
+            clasetLib.Intro (rule `!x. closed_d x`)])
+        ([], ``!w. closed_d w``)
+  in
+    List.all applied tactics andalso List.all takes_back tactics andalso
+    List.all (fn tactic => in_wrapper tactic ([fact], ``!w. closed_d w``))
+      [clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}, clasimpLib.CS_FORCE_TAC,
+       clasimpLib.CS_FASTFORCE_TAC, clasimpLib.CS_SLOWSIMP_TAC,
+       clasimpLib.CS_BESTSIMP_TAC]
+  end
+
+val _ =
+  check
+    ("a rule that concludes a universal applies after the safe steps",
+     in_new_theory "closedRulesFixture" applies_closed_rules)
+
 (* A cited fact is read as a rule first, and as an assumption where that
    fails.  Only the assumption proves the first goal: the fact's premise is
    an implication, which the rule for [turns_q] proves.  Transitivity as an

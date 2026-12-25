@@ -905,8 +905,8 @@ fun has_split_redex term =
 fun SPLIT_CONV_TAC goal ctxt =
   clasetNorm.aligned_result
     (Tactical.THEN
-       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE clasetNorm.paired_conv),
-        Tactic.CONV_TAC clasetNorm.paired_conv) goal ctxt)
+       (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE clasetRules.paired_conv),
+        Tactic.CONV_TAC clasetRules.paired_conv) goal ctxt)
 
 (* The parameter case of the same step.  A product parameter reaches a
    subgoal already stripped -- a rule's own bound variable becomes an

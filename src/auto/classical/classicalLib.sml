@@ -65,14 +65,13 @@ fun of_left_goal Caller _ _ theorem = theorem
 
 fun positions node = List.tabulate (clasetGoal.goal_count node, fn i => i + 1)
 
-fun safe_saturate successor charge cs goal ctxt =
+fun safe_saturate saturation successor charge cs goal ctxt =
   let
     val initial =
       {node = clasetGoal.from_goal_in ctxt goal,
        validation = initial_validation}
     val final =
-      clasetStep.fold_safe_saturation charge ctxt cs (#node initial)
-        accept_safe_transition initial
+      saturation charge ctxt cs (#node initial) accept_safe_transition initial
     val node = #node final
     val goals = map (left_goal successor node) (positions node)
     fun validation theorems =
@@ -148,7 +147,7 @@ fun step_ntactic step cs goal ctxt =
       (step ctxt cs (node, 1))
   end
 
-fun CS_SAFE_STEP_TAC cs = step_ntactic clasetStep.safe_step_in cs
+fun CS_SAFE_STEP_TAC cs = step_ntactic clasetStep.final_safe_step_in cs
 fun CS_CLARIFY_STEP_TAC cs = step_ntactic clasetStep.clarify_step_in cs
 
 (* The clarify steps, each from the goal the one before left, with the
@@ -196,9 +195,12 @@ fun clarify_with successor charge cs first =
 
 fun charged budget = Option.map searchBudget.charge budget
 
-fun CS_SAFE_TAC cs = safe_saturate Caller NONE cs
+fun CS_SAFE_TAC cs =
+  safe_saturate clasetStep.fold_final_safe_saturation Caller NONE cs
 fun CS_SAFE_TAC_BEFORE_SEARCH budget =
-  safe_saturate Search (charged budget)
+  safe_saturate clasetStep.fold_safe_saturation Search (charged budget)
+fun CS_SAFE_TAC_BEFORE_READING cs =
+  safe_saturate clasetStep.fold_safe_saturation Caller NONE cs
 
 fun CS_CLARIFY_TAC cs = clarify_with Caller NONE cs
 fun CS_CLARIFY_TAC_BEFORE_SEARCH budget =
@@ -688,7 +690,10 @@ fun SLOW_BEST_TAC theorems = closing CS_SLOW_BEST_TAC theorems
 fun FIRST_BEST_TAC theorems = closing CS_FIRST_BEST_TAC theorems
 fun ASTAR_TAC theorems = closing CS_ASTAR_TAC theorems
 fun SLOW_ASTAR_TAC theorems = closing CS_SLOW_ASTAR_TAC theorems
+(* Isabelle's deepen_tac is started at 4.  With duplicated rules one bound
+   more can take a hundred times as long, so a proof within the bound 2 is
+   looked for first. *)
 fun DEEPEN_TAC theorems =
-  closing (fn cs => CS_DEEPEN_TAC cs {start = 4}) theorems
+  closing (fn cs => CS_DEEPEN_TAC cs {start = 2}) theorems
 
 end

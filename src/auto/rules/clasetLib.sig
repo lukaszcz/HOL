@@ -320,6 +320,11 @@ sig
      simplifier argument carries as hypotheses say nothing. *)
   val assuming : thm list -> Context.t -> Context.t
 
+  (* The free variables of the goal the outermost invocation was given, or
+     NONE outside of one. *)
+  val posed_names :
+    term HOLset.set Portable.HOLSusp.susp option Context.Data.slot
+
   (* The fact environment belongs to the tactic application and retains
      the original theorems alongside lazily demanded schematic views. *)
   val with_invocation_fact_env :

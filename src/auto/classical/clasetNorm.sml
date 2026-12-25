@@ -380,19 +380,12 @@ fun restate_as target theorem =
   if Term.identical (concl theorem) target then theorem
   else EQ_MP (ALPHA (concl theorem) target) theorem
 
-(* A pair taken apart where it is written out: [UNCURRY f (a, b)] is
-   [f a b], [FST (a, b)] is [a] and [SND (a, b)] is [b], with every beta
-   redex this leaves contracted.  A goal comes to hold one when an unknown
+(* A goal comes to hold a pair written out where it is read when an unknown
    is bound to the pair, and the safe step that reduces it
    ([clasetReplay.SPLIT_CONV_TAC]) is the one to change the goal; a
    comparison reads it reduced. *)
-val paired_conv =
-  Conv.TOP_DEPTH_CONV
-    (Conv.FIRST_CONV
-       [Conv.REWR_CONV pairTheory.UNCURRY_DEF, Thm.BETA_CONV,
-        Conv.REWR_CONV pairTheory.FST, Conv.REWR_CONV pairTheory.SND])
-
-val paired_reduce_conv = Conv.QCONV (Conv.THENC (paired_conv, reduce_conv))
+val paired_reduce_conv =
+  Conv.QCONV (Conv.THENC (clasetRules.paired_conv, reduce_conv))
 
 fun paired_conclusion_rule arity =
   Conv.CONV_RULE (funpow arity Conv.RAND_CONV paired_reduce_conv)
@@ -437,7 +430,9 @@ fun align_conclusion target theorem =
                       meet a tupled abstraction applied to it leaves the
                       abstraction applied to that pair. *)
                    case carry (Conv.QCONV
-                                 (Conv.THENC (paired_conv, normalize_conv)))
+                                 (Conv.THENC
+                                    (clasetRules.paired_conv,
+                                     normalize_conv)))
                    of
                        SOME result => result
                      | NONE =>

@@ -51,7 +51,8 @@ datatype node =
               it, and how the goal read then ([is_safe_done]).  Every node
               that keeps the goal shares the entry. *)
            safe_done : (clasetLib.claset * goal * term list) option ref list,
-           untouched : term list list,
+           untouched :
+             {handed_over : term list, params : term list} list,
            avoids : term HOLset.set,
            rendering : term option ref,
            (* A rendering and its lookup spellings are pure functions of
@@ -271,13 +272,16 @@ fun root_paths goals =
    posed by [clasetNorm.align_goal]. *)
 fun reduced term = rhs (concl (clasetNorm.goal_reduce_conv term))
 
-fun create_avoiding fixed context {goals, store, level} =
+fun create_avoiding fixed handed_over context {goals, store, level} =
   let val count = length goals
   in
     make_node (ref Termtab.empty, ref Termtab.empty, context) goals count
       (register_params goals store) (clasetReplay.empty count) level
       (root_paths goals) (not_safe_done goals)
-      (map (fn {params, asl, ...} : cgoal => unmentioned asl params) goals) []
+      (map
+         (fn {params, asl, ...} : cgoal =>
+            {handed_over = unmentioned asl handed_over,
+             params = unmentioned asl params}) goals) []
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
@@ -286,23 +290,39 @@ fun create_avoiding fixed context {goals, store, level} =
    makes avoid the variables they fix. *)
 fun assumed_in ctxt = Context.Data.get clasetLib.assumed_hypotheses ctxt
 
-fun create_assuming assumed context =
-  create_avoiding (free_varsl assumed)
+fun create_assuming assumed names context =
+  create_avoiding (free_varsl assumed) names
     (Lib.op_union aconv context (map reduced assumed))
 
-fun create ctxt = create_assuming (assumed_in ctxt) []
+fun create ctxt = create_assuming (assumed_in ctxt) [] []
 
-fun from_goal_assuming assumed (asl, w) =
-  let val reduced_asl = map reduced asl
+fun from_goal_with assumed names_of (asl, w) =
+  let
+    val reduced_asl = map reduced asl
+    val reduced_w = reduced w
   in
-    create_assuming assumed reduced_asl
-      {goals = [{params = [], asl = reduced_asl, w = reduced w}],
+    create_assuming assumed (names_of reduced_w) reduced_asl
+      {goals = [{params = [], asl = reduced_asl, w = reduced_w}],
        store = clasetMeta.empty, level = 0}
   end
 
-val from_goal = from_goal_assuming []
+fun from_goal goal = from_goal_with [] (fn _ => []) goal
 
-fun from_goal_in ctxt = from_goal_assuming (assumed_in ctxt)
+fun from_goal_in ctxt =
+  let
+    val assumed = assumed_in ctxt
+    fun introduced w =
+      case Context.Data.get clasetLib.posed_names ctxt of
+          NONE => []
+        | SOME posed =>
+            List.filter
+              (fn name =>
+                 not (clasetMeta.is_meta name) andalso
+                 not (HOLset.member (Portable.HOLSusp.force posed, name)))
+              (free_vars w)
+  in
+    from_goal_with assumed (unmentioned assumed o introduced)
+  end
 
 fun goals (Node {goals, ...}) = goals
 fun goal_count (Node {goal_count, ...}) = goal_count
@@ -451,8 +471,12 @@ fun goal_at node pos = nth1 "goal_at" (goals node) pos
 fun safe_done_at (Node {safe_done, ...}) pos =
   nth1 "safe_done_at" safe_done pos
 
-fun untouched_params (Node {untouched, ...}) pos =
-  nth1 "untouched_params" untouched pos
+fun untouched_names (Node {untouched, ...}) pos =
+  nth1 "untouched_names" untouched pos
+
+fun from_changed_goal ctxt node pos =
+  let val {handed_over, params} = untouched_names node pos
+  in from_goal_with (assumed_in ctxt) (fn _ => handed_over @ params) end
 
 fun delete_nth function_name pos values =
   clasetNorm.delete_nth ("clasetGoal", function_name) values pos
@@ -488,10 +512,12 @@ fun replace_goal
       (not_safe_done children)
     val added =
       map (fn {asl, ...} : cgoal => new_assumptions old_asl asl) children
-    val old_untouched = untouched_params node pos
+    val {handed_over, params = old_untouched} = untouched_names node pos
     fun child_untouched ({params, ...} : cgoal, added) =
-      unmentioned added
-        (old_untouched @ List.drop (params, length old_params))
+      {handed_over = unmentioned added handed_over,
+       params =
+         unmentioned added
+           (old_untouched @ List.drop (params, length old_params))}
     val untouched' = splice1 "replace_goal" untouched pos
       (ListPair.map child_untouched (children, added))
     val written' =

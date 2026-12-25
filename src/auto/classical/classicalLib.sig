@@ -21,23 +21,29 @@ sig
 
   val CS_SAFE_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_CLARIFY_TAC : clasetLib.claset -> NTactical.ntactic
-  (* The same for a script that goes on with a search.  An atom the steps
-     reduced at a pair, as [UNCURRY f (a, b)] to [f a b], is left as it
-     stood: the search reduces it itself, and a rule about [UNCURRY f z]
-     meets it there.  Safe steps that do not end spend the budget: a
-     candidate for each step tried, an application for each made, and
-     normalizations as [clasetStep.charge_growth] says. *)
+  (* The same for a script that goes on with a search.  [CS_SAFE_TAC] also
+     applies safe rules that conclude a universal to what it leaves of one
+     ([clasetStep.final_safe_step_in]); here they are left to the search,
+     which can take them back.  An atom the steps reduced at a pair, as
+     [UNCURRY f (a, b)] to [f a b], is left as it stood: the search reduces
+     it itself, and a rule about [UNCURRY f z] meets it there.  Safe steps
+     that do not end spend the budget: a candidate for each step tried, an
+     application for each made, and normalizations as
+     [clasetStep.charge_growth] says. *)
   val CS_SAFE_TAC_BEFORE_SEARCH :
     searchBudget.budget option -> clasetLib.claset -> NTactical.ntactic
   val CS_CLARIFY_TAC_BEFORE_SEARCH :
     searchBudget.budget option -> clasetLib.claset -> NTactical.ntactic
+  (* [CS_SAFE_TAC] for a script that reads its facts again if this leaves a
+     goal: that reading can prove what a safe rule concluding a universal
+     would spoil, so none is applied. *)
+  val CS_SAFE_TAC_BEFORE_READING : clasetLib.claset -> NTactical.ntactic
   (* [CS_SAFE_CLOSE_TAC charge cs finish] takes the steps of
-     [CS_SAFE_TAC cs] and runs [finish] on the goals they leave, as
-     [CS_SAFE_TAC_BEFORE_SEARCH] leaves them, for a caller that needs a
-     proof or nothing.  Each goal is finished before the next one is
-     split, and the first that [finish] does not close ends the work: what
-     is open there is returned, with the goals after it as they are.
-     [charge] is called for each step. *)
+     [CS_SAFE_TAC_BEFORE_SEARCH NONE cs] and runs [finish] on the goals they
+     leave, for a caller that needs a proof or nothing.  Each goal is
+     finished before the next one is split, and the first that [finish]
+     does not close ends the work: what is open there is returned, with
+     the goals after it as they are.  [charge] is called for each step. *)
   val CS_SAFE_CLOSE_TAC :
     (unit -> unit) -> clasetLib.claset -> tactic -> tactic
   val CS_SAFE_STEP_TAC : clasetLib.claset -> NTactical.ntactic

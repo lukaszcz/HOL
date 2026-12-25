@@ -2888,6 +2888,21 @@ fun assuming theorems ctxt =
         Context.Data.update assumed_hypotheses
           (Lib.op_union aconv hypotheses) ctxt
 
+(* A tactic called within another, as by a claset's wrapper or an Aesop
+   rule, works on a part of the goal the outer one was given. *)
+val posed_names :
+    term HOLset.set Portable.HOLSusp.susp option Context.Data.slot =
+  Context.Data.new
+    {name = "clasetLib.posed_names", empty = NONE,
+     pp = fn _ => "<the free variables of the goal posed>"}
+
+fun posing (assumptions, conclusion) =
+  Context.Data.update posed_names
+    (fn NONE =>
+          SOME (Portable.HOLSusp.delay (fn () =>
+            Term.FVL (conclusion :: assumptions) Term.empty_tmset))
+      | outer => outer)
+
 (* The environment is scoped to the tactic application, where the goal and
    its fixed parameters are known.  Views are demanded by the consumer. *)
 fun with_invocation_fact_env_raw create_environment
@@ -2921,7 +2936,7 @@ fun with_invocation_fact_env_raw create_environment
         val environment = create_environment goal facts
       in
         body invocation_cs invocation_ss simp_controls environment goal
-          (assuming theorems ctxt)
+          (posing goal (assuming theorems ctxt))
       end))
 
 (* Whether the search can meet an implication of the invocation at types

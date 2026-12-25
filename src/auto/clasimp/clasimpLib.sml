@@ -8111,7 +8111,7 @@ fun auto_driver own_budget searches {blast, depth}
         | SOME {allowance, ...} =>
             fn goal => search_with (allowed_engines (allowance ())) goal
     val final_safe =
-      NTactical.DETERM (classicalLib.CS_SAFE_TAC final_cs)
+      NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_READING final_cs)
     val inventory = extensional_inventory ss
     val normalize =
       Tactical.TRY

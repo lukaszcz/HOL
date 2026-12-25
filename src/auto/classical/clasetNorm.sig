@@ -47,10 +47,7 @@ sig
   (* The theorem restated as a target its conclusion is alpha-equivalent
      to. *)
   val restate_as : term -> thm -> thm
-  (* [UNCURRY f (a, b)], [FST (a, b)] and [SND (a, b)] reduced to [f a b],
-     [a] and [b], at every position. *)
-  val paired_conv : conv
-  (* [paired_conv], then [reduce_conv]. *)
+  (* [clasetRules.paired_conv], then [reduce_conv]. *)
   val paired_reduce_conv : conv
   (* The rule with its conclusion, behind the given number of premises, so
      reduced. *)

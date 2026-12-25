@@ -8901,7 +8901,8 @@ val _ =
 local
   val definitions =
     map boolLib.new_definition
-      [("opened_a_def", ``opened_a (x:num) = T``),
+      [("opened_c_def", ``opened_c = T``),
+       ("opened_a_def", ``opened_a (x:num) = T``),
        ("opened_d_def", ``opened_d (x:num) = T``),
        ("opened_p_def", ``opened_p (x:num # num) = T``),
        ("opened_f_def", ``opened_f (x:num -> num) = T``),
@@ -8909,6 +8910,12 @@ local
        ("opened_t_def", ``opened_t (x:num) (y:num) (z:num) = T``)]
   fun rule statement =
     Tactical.prove (statement, Rewrite.REWRITE_TAC definitions)
+  fun paired statement =
+    Tactical.prove
+      (statement,
+       simpLib.SIMP_TAC boolSimps.bool_ss
+         [pairTheory.FORALL_PROD, pairTheory.UNCURRY_DEF, pairTheory.FST,
+          pairTheory.SND])
   val rules =
     map rule
       [``!z. opened_a z ==> !w. opened_d w``,
@@ -8926,6 +8933,7 @@ local
      ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
   val fact = ``opened_a a``
   val holds = ``opened_q : bool``
+  val of_constant = rule ``opened_c ==> !w. opened_d w``
 in
 val _ =
   List.app
@@ -8954,7 +8962,14 @@ val _ =
             closes_in_time (tactic [clasetLib.Intro numTheory.INDUCTION])
               ([``!m. opened_r m 0``,
                 ``!m n. opened_r m n ==> opened_r m (SUC n)``, holds],
-               boolSyntax.mk_conj (holds, ``!m n. opened_r m n``)));
+               boolSyntax.mk_conj (holds, ``!m n. opened_r m n``))
+            andalso
+            closes_in_time
+              (tactic [clasetLib.SIntro arithmeticTheory.COMPLETE_INDUCTION])
+              ([``opened_h 0 : bool``,
+                ``!n. opened_h n ==> opened_h (SUC n)``,
+                ``!n:num. (!m. m < n ==> opened_h m) ==> opened_h n``, holds],
+               boolSyntax.mk_conj (holds, ``!n. opened_h (n:num) : bool``)));
        test
          (name ^ " gives up on such a rule that asks for its own conclusion",
           fn () =>
@@ -8972,11 +8987,35 @@ val _ =
                   ``!v. opened_r a v``),
                  (rule ``!z. (!w. opened_r w z) ==> !v. opened_r z v``,
                   ``!u v. opened_r u v``),
-                 (Tactical.prove
-                    (``(!x y. q (x, y)) ==> !p:num # num. q p``,
-                     Rewrite.REWRITE_TAC [pairTheory.FORALL_PROD]),
-                  ``!p. opened_p p``)]
-            end)))
+                 (paired ``(!x y. q (x, y)) ==> !p:num # num. q p``,
+                  ``!p. opened_p p``),
+                 (rule ``(!x. opened_c ==> q x) ==> !x:num. q x``,
+                  ``!w. opened_d w``),
+                 (rule ``(!x. q x /\ opened_c) ==> !x:num. q x``,
+                  ``!w. opened_d w``),
+                 (paired ``(!p. UNCURRY r p) ==> !x:num y:num. r x y``,
+                  ``!w v. opened_r w v``),
+                 (paired ``(!p. r (FST p) (SND p)) ==> !x:num y:num. r x y``,
+                  ``!w v. opened_r w v``)]
+            end);
+       test
+         (name ^ " takes back a safe rule that asks for more than needed",
+          fn () =>
+            List.all
+              (fn (rules, goal) => closes_in_time (tactic rules) goal)
+              [([clasetLib.SIntro of_constant,
+                 clasetLib.Intro (rule ``!x. opened_d x``)],
+                ([], ``!w. opened_d w``)),
+               ([clasetLib.SIntro of_constant],
+                ([``!x. opened_a x ==> opened_d x``, ``!x. opened_a x``],
+                 ``!w. opened_d w``)),
+               ([clasetLib.SIntro
+                   (rule ``!z. opened_a z ==> !w. opened_r z w``)],
+                ([``!x y. opened_r x y``], ``!w. opened_r a w``)),
+               ([clasetLib.SIntro of_constant,
+                 clasetLib.SIntro numTheory.INDUCTION],
+                ([``opened_d 0``, ``!n. opened_d n ==> opened_d (SUC n)``],
+                 ``!w. opened_d w``))])))
     searches
 
 (* The hypothesis of an induction, once used, leaves the goal as it was
@@ -9009,6 +9048,17 @@ val _ =
             [clasetLib.SIntro (rule ``!z. opened_a z ==> !w. opened_r z w``)])
          ([fact, holds],
           boolSyntax.mk_conj (holds, ``!w. opened_r a w``)))
+
+val _ =
+  test
+    ("SAFE_TAC prefers such a rule where assumptions close its premises",
+     fn () =>
+       closes_in_time
+         (classicalLib.SAFE_TAC
+            [clasetLib.SIntro of_constant,
+             clasetLib.SIntro (rule ``!x. opened_a x ==> opened_d x``)])
+         ([``opened_c``, holds],
+          boolSyntax.mk_conj (holds, ``!w. opened_d w``)))
 end
 
 (* An unknown one goal applies to arguments, [?P od_b |- F], is settled by

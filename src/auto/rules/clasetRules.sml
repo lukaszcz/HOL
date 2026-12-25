@@ -646,25 +646,62 @@ fun bound_first kind th =
         (PERMUTE_PREMISES_RULE kind order th, moved)
     | _ => (th, [])
 
+val paired_conv =
+  Conv.TOP_DEPTH_CONV
+    (Conv.FIRST_CONV
+       [Conv.REWR_CONV pairTheory.UNCURRY_DEF, Thm.BETA_CONV,
+        Conv.REWR_CONV pairTheory.FST, Conv.REWR_CONV pairTheory.SND])
+
 fun pair_components tm =
   case total pairSyntax.dest_pair tm of
       SOME (left, right) => pair_components left @ pair_components right
     | NONE => [tm]
 
+(* A quantified term as the safe steps leave it: a variable of a product
+   type is written out as a pair of variables, at any depth, and what
+   reads a pair is reduced. *)
+fun read_apart (variables, body) =
+  let
+    fun written_out variable =
+      case total pairSyntax.dest_prod (type_of variable) of
+          SOME (first, second) =>
+            pairSyntax.mk_pair
+              (written_out (genvar first), written_out (genvar second))
+        | NONE => variable
+    val pairs = map written_out variables
+    val theta =
+      List.filter (not o is_var o #residue)
+        (ListPair.map op|-> (variables, pairs))
+    val body = if List.null theta then body else subst theta body
+  in
+    (List.concat (map pair_components pairs),
+     if Lib.can (find_term clasetNet.reads_pairs) body then
+       rhs (Thm.concl (Conv.QCONV paired_conv body))
+     else body)
+  end
+
 (* An introduction rule with the universal it concludes opened: that
    universal's variables become the last of the rule's own.  There is none
    where the universal holds an implication, which a search takes apart
-   too, nor where a premise is the universal itself, taken apart into
-   pairs: the opened rule would ask for its own conclusion. *)
+   too, nor where a premise asks for the universal itself, over a pair or
+   its components, in a conjunction, or under an antecedent that says
+   nothing of its variables: the opened rule would ask for its own
+   conclusion. *)
 fun open_conclusion th =
   let
     val {vars, core, prems, concl, ...} = rule_spine th
     val fixed = free_varsl (Thm.concl core :: hyp core)
     val fresh = variants no_checkpoint fixed (#1 (strip_forall concl))
-    fun asks_again conclusion prem =
-      let
-        val (own, asked) = strip_forall prem
-      in
+    fun asks_again (stated as (names, conclusion)) (own, given) asked =
+      if is_forall asked then
+        let val (variables, body) = read_apart (strip_forall asked)
+        in asks_again stated (variables @ own, given) body end
+      else if is_conj asked then
+        List.exists (asks_again stated (own, given)) (strip_conj asked)
+      else if is_imp_only asked then
+        let val (antecedent, consequent) = dest_imp_only asked
+        in asks_again stated (own, antecedent :: given) consequent end
+      else
         case total
           (match_terml (type_vars_in_term (Thm.concl core))
              (HOLset.addList (empty_tmset, fixed)) conclusion)
@@ -674,12 +711,14 @@ fun open_conclusion th =
           | SOME (theta, _) =>
               let
                 val taken =
-                  List.concat (map (pair_components o subst theta) fresh)
+                  List.concat (map (pair_components o subst theta) names)
+                fun asked_anew name =
+                  tmem name own andalso
+                  not (List.exists (free_in name) given)
               in
-                List.all (fn name => tmem name own) taken andalso
+                List.all asked_anew taken andalso
                 length (Lib.op_mk_set aconv taken) = length taken
               end
-      end
   in
     if List.null fresh then NONE
     else
@@ -688,7 +727,8 @@ fun open_conclusion th =
         val conclusion = Thm.concl opened
       in
         if is_imp_only conclusion orelse
-           List.exists (asks_again conclusion) prems
+           List.exists (asks_again (read_apart (fresh, conclusion)) ([], []))
+             prems
         then NONE
         else SOME (finish_rule vars fresh prems opened, length fresh)
       end

@@ -42,6 +42,8 @@ sig
   val termView :
     (unit -> unit) -> (term -> bool) -> bool ->
     term * term list -> (term * term list) view
+  (* Whether the term is [FST], [SND] or [UNCURRY]. *)
+  val reads_pairs : term -> bool
   (* The pair [FST s], [SND s] or [UNCURRY f s] reads, [s].  Where [s] is
      a schematic variable, or a pair so read from one, the unifier may
      still write it out as a pair, and [termView] offers the position as

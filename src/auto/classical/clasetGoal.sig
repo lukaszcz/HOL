@@ -20,8 +20,15 @@ sig
      order and get no special treatment. *)
   val from_goal : goal -> node
   (* As [from_goal], with the parameters it makes fresh with respect to
-     the variables the context's invocation fixes. *)
+     the variables the context's invocation fixes.  A variable of the
+     conclusion that the goal posed to the invocation does not have was
+     introduced since, and counts as untouched ([untouched_names]) if
+     nothing assumed mentions it. *)
   val from_goal_in : Context.t -> goal -> node
+  (* As [from_goal_in], for what a tactic made of the node's goal at the
+     position: its untouched names are those of that goal which the new
+     assumptions do not mention. *)
+  val from_changed_goal : Context.t -> node -> int -> goal -> node
   (* A node of the given goals, its parameters fresh with respect to the
      variables the context's invocation fixes, as [from_goal_in]. *)
   val create :
@@ -55,9 +62,11 @@ sig
      of one of its unknowns may give the rules a step. *)
   val is_safe_done : clasetLib.claset -> node -> int -> bool
   val set_safe_done : clasetLib.claset -> node -> int -> unit
-  (* The parameters of the goal that no assumption has mentioned since a
-     step introduced them, in the order in which they were introduced. *)
-  val untouched_params : node -> int -> term list
+  (* The names introduced on the way to the goal that no assumption has
+     mentioned since: the [params] introduced by the node's own steps, in
+     that order, and before them those the goal came with, in no order. *)
+  val untouched_names :
+    node -> int -> {handed_over : term list, params : term list}
   val set_store : store -> node -> node
   val set_level : int -> node -> node
 

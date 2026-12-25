@@ -9,8 +9,8 @@ classicalLib.DEEPEN_TAC : thm list -> tactic
 
 Solves a goal by iterative-deepening classical search.
 
-`DEEPEN_TAC thms` runs depth-bounded depth-first searches with bounds 4, 6,
-8 and 10, stopping at the first bound that yields a proof. Each search
+`DEEPEN_TAC thms` runs depth-bounded depth-first searches with bounds 2, 4,
+6, 8 and 10, stopping at the first bound that yields a proof. Each search
 first saturates with safe steps. Matching safe steps, unifying assumption
 and contradiction, and safe rules without premises consume no bound; other
 safe rules applied by unification and unsafe rules, in their duplicating
