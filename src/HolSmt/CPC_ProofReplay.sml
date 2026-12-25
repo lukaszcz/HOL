@@ -1278,19 +1278,6 @@ local
 
   (* Neutral arithmetic identities.  PURE_REWRITE_CONV builds its net when
      applied to the theorem list, so these nets are built once at load. *)
-  val int_neutral_arithmetic =
-    [integerTheory.INT_MUL_LZERO,
-     integerTheory.INT_MUL_RZERO,
-     integerTheory.INT_ADD_LID,
-     integerTheory.INT_ADD_RID]
-
-  val neutral_arithmetic_conv = Rewrite.PURE_REWRITE_CONV
-    (int_neutral_arithmetic @
-     [realTheory.REAL_MUL_LZERO,
-      realTheory.REAL_MUL_RZERO,
-      realTheory.REAL_ADD_LID,
-      realTheory.REAL_ADD_RID])
-
   (* cvc5 alternates between these definitionally equal integer spellings
      inside congruence sources and equality endpoints.  Keep one recursive,
      kernel-checked view so both terms follow the same semantic route. *)
@@ -1315,9 +1302,6 @@ local
     in
       Thm.TRANS canonical normalized
     end
-
-  val cpc_integer_normal_form_conv = compose_normal_form_conv
-    SmtReplayCanon.cpc_canon_conv cpc_integer_spelling_conv
 
   (* The only definition identities in the strong canonicalizer come from
      this proof's emitted-symbol records.  Build the rewrite net from that
@@ -1441,24 +1425,7 @@ local
       else Thm.ALPHA root canonical
     end
 
-  (* Apply only unconditional equations nodewise.  Conditional division
-     rewrites remain in the existing context-sensitive canonicalizer. *)
-  val cpc_dag_spelling_conv = SmtReplayCanon.dag_rewrite_conv
-    (Conv.FIRST_CONV (List.map Conv.REWR_CONV
-      (List.filter (boolSyntax.is_eq o Thm.concl)
-        (List.concat (List.map (Drule.CONJUNCTS o Drule.SPEC_ALL)
-          (SmtReplayCanon.cpc_alias_rewrites @
-           [boolTheory.IMP_DISJ_THM,
-            Conv.GSYM integerTheory.INT_NEG_LMUL,
-            integerTheory.INT_MUL_LID, integerTheory.INT_LT_LE1,
-            integerTheory.INT_ADD_LID,
-            integerTheory.EDIV_DEF, integerTheory.EMOD_DEF]))))))
-  val cpc_dag_orientation_conv = SmtReplayCanon.dag_orientation_conv
-    SmtReplayCanon.reorient_equality_conv
-  val cpc_dag_normal_form_conv = compose_normal_form_conv
-    cpc_dag_spelling_conv (compose_normal_form_conv cpc_dag_orientation_conv
-      canonical_term_conv)
-
+  (* cvc5's trans: the premises t1 = t2, t2 = t3, ... in this order *)
   fun replay_trans prems =
     case prems of
       [] => raise ERR "trans" "expected CPC equality premises"
@@ -1467,38 +1434,12 @@ local
           List.foldl (fn (next, accumulated) =>
             replay_reglan_trans accumulated next) first rest
         else
-        let
-          fun attempt work = SOME (work ()) handle Feedback.HOL_ERR _ => NONE
-          fun compose th accumulated =
-            if Term.aconv (Thm.concl accumulated) boolSyntax.T then
-              retain_support accumulated th
-            else if Term.aconv (Thm.concl th) boolSyntax.T then
-              retain_support th accumulated
-            else if is_reflexive_equality accumulated then
-              retain_support th accumulated
-            else if is_reflexive_equality th then
-              retain_support accumulated th
-            else case attempt (fn () => Thm.TRANS accumulated th) of
-              SOME result => result
-            | NONE =>
-              (case attempt (fn () => Thm.TRANS accumulated (Thm.SYM th)) of
-                 SOME result => result
-               | NONE =>
-                 (case attempt (fn () => Thm.TRANS (Thm.SYM accumulated) th) of
-                    SOME result => result
-                  | NONE =>
-                    (case attempt
-                        (fn () =>
-                          Thm.TRANS (Thm.SYM accumulated) (Thm.SYM th)) of
-                       SOME result => result
-                     | NONE => raise ERR "trans"
-                         ("canonical CPC equality premises do not compose; " ^
-                          "first=" ^ Library.thm_to_string accumulated ^
-                          "; next=" ^ Library.thm_to_string th))))
-        in
-          List.foldl (fn (th, accumulated) => compose th accumulated)
-            first rest
-        end
+          List.foldl (fn (next, accumulated) =>
+            Thm.TRANS accumulated next
+            handle Feedback.HOL_ERR _ => raise ERR "trans"
+              ("CPC equality premises do not compose; first=" ^
+               Library.thm_to_string accumulated ^ "; next=" ^
+               Library.thm_to_string next)) first rest
 
   fun equality_endpoint side provenance =
     case provenance of
@@ -1509,272 +1450,6 @@ local
         ("trans equality endpoint ambiguous: " ^ reason)
     | _ => UnavailableProvenance
         "trans premise lacks equality occurrence provenance"
-
-  (* A translated equality can be a purely propositional identity rather
-     than the bridge between the neighboring equality endpoints.  Recognize
-     such identities with a deliberately bounded kernel proof, so TRANS does
-     not have to normalize an increasingly shared Boolean context merely to
-     discover that the premise is logically neutral.  [on_bound] runs
-     before a refusal by a bound. *)
-  fun bounded_propositional_proof on_bound goal =
-    let
-      val node_limit = 256
-      val atom_limit = 16
-      val nodes = ref 0
-      val atoms = ref ([] : Term.term list)
-      fun add_atom term =
-        if List.exists (fn saved => Term.aconv saved term) (!atoms) then ()
-        else if List.length (!atoms) >= atom_limit then
-          (on_bound ();
-           raise ERR "trans" "propositional neutral atom bound exceeded")
-        else atoms := term :: !atoms
-      fun visit term =
-        let
-          val _ = nodes := !nodes + 1
-          val _ = !nodes <= node_limit orelse
-            (on_bound ();
-             raise ERR "trans" "propositional neutral node bound exceeded")
-        in
-          if Term.aconv term boolSyntax.T orelse
-             Term.aconv term boolSyntax.F then ()
-          else if boolSyntax.is_neg term then
-            visit (boolSyntax.dest_neg term)
-          else if boolSyntax.is_conj term then
-            let val (left, right) = boolSyntax.dest_conj term
-            in visit left; visit right end
-          else if boolSyntax.is_disj term then
-            let val (left, right) = boolSyntax.dest_disj term
-            in visit left; visit right end
-          else if boolSyntax.is_imp term then
-            let val (left, right) = boolSyntax.dest_imp term
-            in visit left; visit right end
-          else if boolSyntax.is_eq term andalso
-                  Type.compare
-                    (Term.type_of (boolSyntax.lhs term), Type.bool) = EQUAL
-          then
-            let val (left, right) = boolSyntax.dest_eq term
-            in visit left; visit right end
-          else add_atom term
-        end
-      val _ = visit goal
-    in tautLib.TAUT_PROVE goal end
-
-  fun propositional_tautology propositional theorem =
-    (ignore (propositional (Thm.concl theorem)); true)
-    handle Feedback.HOL_ERR _ => false
-
-  (* Canonical Boolean bodies may permute a quantified clause.  Lift the
-     checked body equality, proved by [propositional], so TRANS keeps the
-     next certificate endpoint. *)
-  fun quantified_boolean_equality_using propositional (left, right) =
-    let
-      (* Check before free-variable scans or substitutions touch the prefix. *)
-      fun check_prefix remaining term =
-        if not (boolSyntax.is_forall term) then ()
-        else if remaining = 0 then
-          raise ERR "trans" "quantified Boolean prefix limit exceeded"
-        else check_prefix (remaining - 1)
-          (SmtReplayImport.count_body (Term.rand term))
-      fun prove (left, right) =
-        let
-          val (left_variable, left_body) = boolSyntax.dest_forall left
-          val (right_variable, right_body) = boolSyntax.dest_forall right
-          val variable = Term.variant
-            (Term.free_vars left @ Term.free_vars right) left_variable
-          fun rename bound body =
-            Term.subst [{redex = bound, residue = variable}] body
-          val left_body = rename left_variable left_body
-          val right_body = rename right_variable right_body
-          val body_equality =
-            if boolSyntax.is_forall left_body andalso
-               boolSyntax.is_forall right_body then
-              prove (left_body, right_body)
-            else propositional (boolSyntax.mk_eq (left_body, right_body))
-        in
-          Thm.AP_TERM (Term.rator left) (Thm.ABS variable body_equality)
-        end
-    in
-      if boolSyntax.is_forall left andalso boolSyntax.is_forall right then
-        Lib.total (fn () =>
-          (check_prefix 256 left; check_prefix 256 right;
-           prove (left, right))) ()
-      else NONE
-    end
-
-  val quantified_boolean_equality =
-    quantified_boolean_equality_using (bounded_propositional_proof ignore)
-
-  (* Use canonical forms to recognize tautological support premises without
-     replacing the theorem stored for the CPC step.  Later rules can depend
-     on its exact shape (notably TRUE_ELIM consuming [T = p]). *)
-  fun replay_canonical_trans strong_canon prems =
-    let
-      (* E1(b): this terminal is the general canonical-form procedure for
-         CPC trans.  It derives totalization identities from this proof's
-         emitted-symbol table and otherwise uses only general canonical
-         conversions.  It is coverage-bearing, so it is never a fast path. *)
-      fun canonical_view theorem = expose_true_equality
-        (Conv.CONV_RULE (Conv.BINOP_CONV strong_canon) theorem)
-        handle Feedback.HOL_ERR _ => theorem
-             | Conv.UNCHANGED => theorem
-      fun compose (next, accumulated) =
-        (* A non-reflexive equality may normalize to [T] or [x = x], but
-           it is still the bridge to the next endpoint in a TRANS chain.
-           Only an originally reflexive theorem is neutral. *)
-        if is_reflexive_equality accumulated then
-          retain_support next accumulated
-        else if is_reflexive_equality next then
-          retain_support accumulated next
-        else
-          profile "CPC(rung:canonical_trans/canonical)" (fn () =>
-            replay_trans
-              [canonical_view accumulated, canonical_view next]) ()
-    in
-      case prems of
-        [] => raise ERR "trans" "expected CPC equality premises"
-      | first :: rest => List.foldl compose first rest
-    end
-
-  (* [propositional] recognizes a logically neutral premise once the
-     canonical bridges fail. *)
-  fun replay_canonical_trans_using propositional strong_canon
-      (premise_steps : replayed_step list) =
-    let
-      fun try work fallback =
-        work () handle Feedback.HOL_ERR _ => fallback ()
-                      | Conv.UNCHANGED => fallback ()
-      fun compose (next_step, accumulated_result) =
-        let
-          val (accumulated, accumulated_provenance) = accumulated_result
-          val next_result =
-            (step_theorem next_step, step_provenance next_step)
-          val (next, next_provenance) = next_result
-          (* Canonicalize only the two candidate middle endpoints, prove the
-             bridge between those exact terms, and compose the unmodified
-             oriented premise theorems around it.  Whole-equality conversion
-             can collapse a non-reflexive CPC bridge to T and lose which
-             outer endpoint this TRANS route selected. *)
-          val conversions = Vector.fromList
-            [SmtReplayCanon.cpc_canon_conv,
-             cpc_integer_spelling_conv,
-             strong_canon,
-             SmtReplayCanon.reorient_equality_conv]
-          (* Each orientation pairs two of the four premise endpoints, so
-             the same endpoint is normalized for several orientations.
-             Keep each endpoint's chain of normal forms, one theorem per
-             conversion applied, and extend it only when first needed. *)
-          val chains = Array.array (4, [] : Thm.thm list)
-          fun normalized index term rung =
-            let val chain = Array.sub (chains, index) in
-              if rung < List.length chain then
-                List.nth (chain, List.length chain - 1 - rung)
-              else
-                let
-                  val previous = if rung = 0 then NONE
-                    else SOME (normalized index term (rung - 1))
-                  val theorem = case previous of
-                      NONE => Thm.REFL term
-                    | SOME theorem =>
-                        Thm.TRANS theorem (Conv.QCONV
-                          (Vector.sub (conversions, rung - 1))
-                          (boolSyntax.rhs (Thm.concl theorem)))
-                in
-                  Array.update (chains, index,
-                    theorem :: Array.sub (chains, index));
-                  theorem
-                end
-            end
-          fun canonical_bridge accumulated_side next_side =
-            let
-              val accumulated' = if accumulated_side = 1 then accumulated
-                else Thm.SYM accumulated
-              val next' = if next_side = 0 then next else Thm.SYM next
-              val (_, middle_left) = boolSyntax.dest_eq
-                (Thm.concl accumulated')
-              val (middle_right, _) = boolSyntax.dest_eq (Thm.concl next')
-              fun finish left_norm right_norm =
-                let
-                  val bridge = Thm.TRANS left_norm (Thm.SYM right_norm)
-                  val theorem = Thm.TRANS accumulated'
-                    (Thm.TRANS bridge next')
-                  val provenance = EqualityProvenance
-                    (equality_endpoint (1 - accumulated_side)
-                       accumulated_provenance,
-                     equality_endpoint (1 - next_side) next_provenance)
-                in
-                  (theorem, provenance)
-                end
-              (* Rung 0 is the endpoints themselves: a bridge between equal
-                 middles needs no conversion. *)
-              fun refine rung =
-                if rung > Vector.length conversions then raise ERR "trans"
-                  "canonical middle endpoints have distinct normal forms"
-                else
-                  let
-                    val left_norm' =
-                      normalized accumulated_side middle_left rung
-                    val right_norm' =
-                      normalized (2 + next_side) middle_right rung
-                    val normalized_left = boolSyntax.rhs
-                      (Thm.concl left_norm')
-                    val normalized_right = boolSyntax.rhs
-                      (Thm.concl right_norm')
-                  in
-                    if Term.aconv normalized_left normalized_right then
-                      finish left_norm' right_norm'
-                    else if rung = 0 then refine 1
-                    else case quantified_boolean_equality_using propositional
-                        (normalized_left, normalized_right) of
-                      SOME bridge =>
-                        finish (Thm.TRANS left_norm' bridge) right_norm'
-                    | NONE => refine (rung + 1)
-                  end
-            in
-              refine 0
-            end
-          fun links first second =
-            Term.aconv (boolSyntax.rhs (Thm.concl first))
-              (boolSyntax.lhs (Thm.concl second))
-            handle Feedback.HOL_ERR _ => false
-          fun canonical_orientations () =
-            try (fn () => canonical_bridge 1 0) (fn () =>
-              try (fn () => canonical_bridge 1 1) (fn () =>
-                try (fn () => canonical_bridge 0 0) (fn () =>
-                  canonical_bridge 0 1)))
-        in
-          (* A reflexive premise is neutral.  Where it links the chain it
-             may still regroup operands, so it is composed like any other
-             premise, which keeps the metadata of the end points. *)
-          if is_reflexive_equality accumulated andalso
-             not (links accumulated next) then
-            (retain_support next accumulated, next_provenance)
-          else if is_reflexive_equality next andalso
-                  not (links accumulated next) then
-            (retain_support accumulated next, accumulated_provenance)
-          else
-            (* E1(b) general terminal.  Its deterministic normal-form
-               procedure accumulates kernel equalities through the shared
-               CPC and integer-spelling phases, the table-derived strong
-               phase, and a final equality orientation.  An earlier match is
-               a completed canonical comparison, not an optional cache route.
-               The original endpoint theorems and provenance remain
-               unchanged. *)
-            profile
-              "CPC(rung:canonical_trans/provenance-canonical)"
-              (fn () => canonical_orientations ()
-                handle Feedback.HOL_ERR error =>
-                  if propositional_tautology propositional accumulated then
-                    (retain_support next accumulated, next_provenance)
-                  else if propositional_tautology propositional next then
-                    (retain_support accumulated next, accumulated_provenance)
-                  else raise Feedback.HOL_ERR error) ()
-        end
-    in
-      case premise_steps of
-        [] => raise ERR "trans" "expected CPC equality premises"
-      | first :: rest => List.foldl compose
-          (step_theorem first, step_provenance first) rest
-    end
 
   (* cvc5's eq_resolve: the premises F and F = G, in this order *)
   fun replay_eq_resolve prems =
@@ -7231,218 +6906,9 @@ local
     prove_boolean_dag_tautology_within SmtResource.Budgeted
       chunk_depth prover stops leaf_conversion label goal
 
-  fun prove_boolean_dag_tautology_with_leaf_conversion
-      stops leaf_conversion label goal =
-    prove_boolean_dag_tautology_with_leaf_conversion_using
-      NONE HolSatLib.SAT_PROVE stops leaf_conversion label goal
-
   fun prove_boolean_dag_tautology_compact label goal =
     prove_boolean_dag_tautology_with_leaf_conversion_using
       (SOME 3) HolSatLib.SAT_PROVE [] (fn _ => NONE) label goal
-
-  fun prove_boolean_dag_tautology_stopping stops label goal =
-    prove_boolean_dag_tautology_with_leaf_conversion stops
-      (fn _ => NONE) label goal
-
-  fun prove_boolean_dag_tautology label goal =
-    prove_boolean_dag_tautology_stopping [] label goal
-
-  (* TRANS's last attempt at a logically neutral premise: the shared
-     circuit's SAT proof, unbounded.  A countermodel is a refusal. *)
-  fun propositional_circuit_proof goal =
-    prove_boolean_dag_tautology_within SmtResource.Unbudgeted NONE
-      HolSatLib.SAT_PROVE [] (fn _ => NONE) "cpc-trans-propositional" goal
-    handle HolSatLib.SAT_cex _ =>
-      raise ERR "trans" "premise is not a propositional tautology"
-
-  fun xor_graph_tautology target =
-    let
-      val normalization =
-        profile "CPC(xor_graph:simplify)"
-          (simpLib.SIMP_CONV (bossLib.srw_ss())
-            [HolSmtTheory.xor_def]) target
-        handle Conv.UNCHANGED => Thm.REFL target
-      val residue = boolSyntax.rhs (Thm.concl normalization)
-      val law =
-        if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
-        else
-          (profile "CPC(xor_graph:sat)"
-             (prove_boolean_dag_tautology "cpc-trans-xor-graph")
-             residue
-           handle HolSatLib.SAT_cex _ =>
-             raise ERR "xor_graph_tautology"
-               "normalized bridge is not propositionally valid")
-    in
-      Thm.EQ_MP (Thm.SYM normalization) law
-    end
-
-  fun prove_word_graph_tautology_uncached feature target =
-    let
-      fun trace_stage stage =
-        if cpc_trace_full () then
-          (Feedback.HOL_MESG ("CPC word graph " ^ stage);
-           TextIO.flushOut TextIO.stdOut)
-        else ()
-      fun node_conversion term =
-        SmtFpGraph.convert_word_projection term
-        handle Conv.UNCHANGED =>
-          (Conv.REWR_CONV
-             smtfloatReplayRoundingTheory.word_compare_index term
-           handle Feedback.HOL_ERR _ =>
-             (Conv.REWR_CONV HolSmtTheory.xor_def term
-              handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED))
-             | Empty => raise Conv.UNCHANGED
-             | Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-      fun legacy () = let
-      fun normalize_all term =
-        let
-          fun loop 0 theorem = theorem
-            | loop remaining theorem =
-                let
-                  val residue = boolSyntax.rhs (Thm.concl theorem)
-                  val next =
-                    SmtWordGraph.normalize_with_node_conversion
-                      node_conversion residue
-                    handle Conv.UNCHANGED => Thm.REFL residue
-                  val next_residue = boolSyntax.rhs (Thm.concl next)
-                in
-                  if Term.aconv residue next_residue then theorem
-                  else loop (remaining - 1) (Thm.TRANS theorem next)
-                end
-        in loop 8 (Thm.REFL term) end
-      val _ = trace_stage "normalize begin"
-      val conversion = SmtResource.with_bitblast_step_time
-        (feature ^ "-normalize") normalize_all target
-      val _ = trace_stage "normalize end"
-      val residue = boolSyntax.rhs (Thm.concl conversion)
-      (* Word-graph replay owns normalization of word/FP projections.  If it
-         made no change, defer the untouched Boolean formula to the checked
-         propositional/XOR rungs instead of bit-blasting the same circuit. *)
-      val _ = if Portable.pointer_eq (residue, target) then
-        raise Conv.UNCHANGED
-      else ()
-      fun sat suffix formula =
-        prove_boolean_dag_tautology (feature ^ suffix) formula
-      fun prove_residue () =
-        (if boolSyntax.is_eq residue andalso
-            Term.type_of (#1 (boolSyntax.dest_eq residue)) = Type.bool then
-           let
-             val (left, right) = boolSyntax.dest_eq residue
-             val forward = sat "-sat-forward"
-               (boolSyntax.mk_imp (left, right))
-             val reverse = sat "-sat-reverse"
-               (boolSyntax.mk_imp (right, left))
-           in Drule.IMP_ANTISYM_RULE forward reverse end
-         else sat "-sat" residue)
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "word_graph"
-            "residue is not a Boolean tautology"
-      val residue_theorem =
-        if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
-        else (trace_stage "sat begin"; prove_residue ())
-      val _ = trace_stage "sat end"
-      in Thm.EQ_MP (Thm.SYM conversion) residue_theorem end
-    in
-      if compact_word_target target then
-        SmtResource.with_bitblast_step_time (feature ^ "-normalize")
-          (SmtWordGraph.prove_with_node_conversion node_conversion) target
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "word_graph" "residue is not a Boolean tautology"
-             | HolSatLib.SAT_satisfiable _ =>
-          raise ERR "word_graph" "residue is not a Boolean tautology"
-      else legacy ()
-    end
-
-  (* Installed only by a replay owner. Immutable snapshots also let graph
-     force rollback discard successful work from an aborted callback. *)
-  type word_graph_signature =
-    {epochs : int * int, types : int KernelSig.symboltable,
-     terms : Type_dtype.holty KernelSig.symboltable}
-
-  fun word_graph_signature () : word_graph_signature =
-    let val context = Context.live () in
-      {epochs = (Type.type_epoch (), Term.term_epoch ()),
-       types = Context.typesig context, terms = Context.termsig context}
-    end
-
-  fun same_word_graph_signature
-      (left : word_graph_signature, right : word_graph_signature) =
-    #epochs left = #epochs right andalso
-    Portable.pointer_eq (#types left, #types right) andalso
-    Portable.pointer_eq (#terms left, #terms right)
-
-  type word_graph_tautology_memo =
-    {owner : unit ref, signature_witness : word_graph_signature,
-     limit : int, count : int,
-     entries : (Term.term * Term.term * Thm.thm) list}
-  val max_word_graph_tautology_entries = 2048
-  val word_graph_tautology_cache = ThreadCell.new (fn () =>
-    (NONE : word_graph_tautology_memo option))
-
-  fun new_word_graph_tautology_cache limit =
-    if Library.no_fastpath () then NONE
-    else SOME {owner = ref (), signature_witness = word_graph_signature (),
-      limit = Int.max (0, limit), count = 0, entries = []}
-
-  (* Restoring a context can change tables without changing retirement
-     epochs. Fence before inspecting keys, including restored checkpoints. *)
-  fun live_word_graph_tautology_cache () =
-    case !(word_graph_tautology_cache ()) of
-      NONE => NONE
-    | SOME (memo as {owner, signature_witness, limit, ...}) =>
-        let val current = word_graph_signature () in
-          if same_word_graph_signature (signature_witness, current) then
-            SOME memo
-          else
-            let
-              val empty = SOME {owner = owner, signature_witness = current,
-                limit = limit, count = 0, entries = []}
-              val _ = word_graph_tautology_cache () := empty
-            in empty end
-        end
-
-  fun prove_word_graph_tautology_using prove feature target =
-    if Library.no_fastpath () then prove feature target
-    else case live_word_graph_tautology_cache () of
-      NONE => prove feature target
-    | SOME {owner, signature_witness, entries, ...} =>
-        let
-          val (left, right) = boolSyntax.dest_eq target
-          fun same (saved_left, saved_right, _) =
-            Portable.pointer_eq (left, saved_left) andalso
-            Portable.pointer_eq (right, saved_right)
-        in
-          case List.find same entries of
-            SOME (_, _, theorem) => theorem
-          | NONE =>
-              let
-                val theorem = prove feature target
-                (* The worker may reenter this owner and publish work, or
-                   change owners/signatures. Never publish the old snapshot.
-                   Liveness only controls publication, not worker admission;
-                   its temporary hints cannot survive a signature restore. *)
-                val _ = case live_word_graph_tautology_cache () of
-                    NONE => ()
-                  | SOME {owner = current_owner,
-                      signature_witness = current_signature,
-                      limit, count, entries} =>
-                      if owner <> current_owner orelse
-                          not (same_word_graph_signature
-                            (signature_witness, current_signature)) orelse
-                          count >= limit orelse List.exists same entries orelse
-                          not (SmtReplayAttempt.new_live_check () target)
-                      then ()
-                      else word_graph_tautology_cache () := SOME
-                        {owner = owner,
-                         signature_witness = current_signature,
-                         limit = limit, count = count + 1,
-                         entries = (left, right, theorem) :: entries}
-              in theorem end
-        end
-
-  fun prove_word_graph_tautology feature target =
-    prove_word_graph_tautology_using
-      prove_word_graph_tautology_uncached feature target
 
   (* The dictionary of the theory operators, as the parsers hold it. *)
   val (theory_tydict, theory_base_tmdict) =
@@ -7775,217 +7241,39 @@ local
       fun same left right =
         shared_phase "compare" (fn () => shared_aconv left right)
       fun compose (next_step, (accumulated, accumulated_provenance)) =
-        if Term.aconv (Thm.concl accumulated) boolSyntax.T then
-          (retain_support accumulated (step_theorem next_step),
-           step_provenance next_step)
-        else if Term.aconv (Thm.concl (step_theorem next_step)) boolSyntax.T
-        then
-          (retain_support (step_theorem next_step) accumulated,
-           accumulated_provenance)
-        else
         let
           val next = step_theorem next_step
-          val (accumulated_left, accumulated_right) =
+          val (_, accumulated_right) =
             boolSyntax.dest_eq (Thm.concl accumulated)
-          val (next_left, next_right) =
-            boolSyntax.dest_eq (Thm.concl next)
-          (* The end points of [theorem] are the side [accumulated_side] of
-             [accumulated] and the side [next_side] of [next]. *)
-          fun result theorem (accumulated_side, next_side) =
-            let
-              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-              fun exact_if_conjunction_free term provenance =
-                case provenance of
-                  UnavailableProvenance reason =>
-                    conjunction_free_semantic_provenance reason term
-                | AmbiguousProvenance reason =>
-                    conjunction_free_semantic_provenance reason term
-                | exact => exact
-            in
-              (theorem, EqualityProvenance
-                (exact_if_conjunction_free left
-                   (equality_endpoint accumulated_side
-                     accumulated_provenance),
-                 exact_if_conjunction_free right
-                   (equality_endpoint next_side (step_provenance next_step))))
-            end
-          (* Diagnostic only: bounded syntax paths, no native printing,
-             abstraction opening, type comparison or semantic search. *)
-          fun diagnose_pair left right =
-            if not (cpc_trace_full ())
-            then ()
-            else
-              let
-                val remaining = ref 256
-                fun label term =
-                  if Term.is_const term then
-                    let val {Thy,Name,...} = Term.dest_thy_const term
-                    in Thy ^ "$" ^ Name end
-                  else if Term.is_var term then
-                    "var:" ^ #1 (Term.dest_var term)
-                  else if Term.is_comb term then "application"
-                  else "opaque-binder"
-                fun shape depth term =
-                  if depth = 0 then "..."
-                  else if Term.is_comb term then
-                    let val (operator,operand) = Term.dest_comb term in
-                      "(" ^ shape (depth-1) operator ^ " " ^
-                      shape (depth-1) operand ^ ")"
-                    end
-                  else label term
-                fun visit path first second =
-                  if Portable.pointer_eq (first,second) then NONE
-                  else if !remaining = 0 then SOME (path ^ " budget-stop")
-                  else
-                    (remaining := !remaining - 1;
-                     if Term.is_comb first andalso Term.is_comb second then
-                       let
-                         val (fo,fa) = Term.dest_comb first
-                         val (so,sa) = Term.dest_comb second
-                       in
-                         case visit (path ^ ".operator") fo so of
-                           NONE => visit (path ^ ".operand") fa sa
-                         | found => found
-                       end
-                     else if (Term.is_const first andalso
-                              Term.is_const second andalso
-                              Term.same_const first second) orelse
-                             (Term.is_var first andalso
-                              Term.is_var second andalso
-                              #1 (Term.dest_var first) =
-                              #1 (Term.dest_var second)) then NONE
-                     else SOME (path ^ " " ^ shape 4 first ^ " <> " ^
-                       shape 4 second))
-                val detail = case visit "root" left right of
-                    NONE => "same bounded syntax labels (types omitted)"
-                  | SOME detail => detail
-                val _ = Feedback.HOL_MESG ("CPC endpoint mismatch " ^ detail)
-              in TextIO.flushOut TextIO.stdOut end
-          val normal_forms = ref ([] : (Term.term * Thm.thm) list)
-          fun normal_form term =
-            case List.find (fn (saved, _) =>
-                Portable.pointer_eq (saved, term)) (!normal_forms) of
-              SOME (_, theorem) => theorem
-            | NONE =>
-                let
-                  val theorem = cpc_dag_normal_form_conv term
-                  val _ = normal_forms := (term, theorem) :: !normal_forms
-                in theorem end
-          fun canonical_pair allow_bridge left right =
-            if same left right then
-              (shared_phase "nodewise" (fn () =>
-                 SmtSkeletonProve.nodewise_equality left right),
-               Thm.REFL right)
-            else
-            let
-              val _ = diagnose_pair left right
-              val left_theorem = shared_phase "canonical_term"
-                (fn () => normal_form left)
-              val right_theorem = shared_phase "canonical_term"
-                (fn () => normal_form right)
-              val left_canonical = boolSyntax.rhs (Thm.concl left_theorem)
-              val right_canonical = boolSyntax.rhs (Thm.concl right_theorem)
-              val canonical_same =
-                Portable.pointer_eq (left_canonical, right_canonical) orelse
-                same left_canonical right_canonical
-              val (left_theorem, right_theorem) =
-                if canonical_same then (left_theorem, right_theorem)
-                else case quantified_boolean_equality
-                    (left_canonical, right_canonical) of
-                  SOME bridge =>
-                    (Thm.TRANS left_theorem bridge, right_theorem)
-                | NONE => if not allow_bridge then
-                  raise ERR "trans" "DAG equality normal forms differ"
-                else
-                  let
-                    val bridge_target = boolSyntax.mk_eq
-                      (left_canonical, right_canonical)
-                    fun after_word () =
-                      (SmtResource.or_else
-                         (fn () =>
-                           profile "CPC(rung:trans/XOR_GRAPH)"
-                             xor_graph_tautology bridge_target)
-                         (fn () =>
-                           SmtResource.or_else
-                             (fn () =>
-                               profile "CPC(rung:trans/XOR_TAUT)"
-                                 xor_tautology bridge_target)
-                             (fn () =>
-                               shared_phase "bridge_aci" (fn () =>
-                               replay_aci_norm_fallback
-                                 (SmtDatatypeProve.default_admission ())
-                                 bridge_target))))
-                    val bridge =
-                      SmtResource.or_else
-                        (fn () =>
-                          (shared_phase "bridge_word" (fn () =>
-                             prove_word_graph_tautology
-                               "cpc-trans-word" bridge_target)
-                           handle Conv.UNCHANGED => after_word ()
-                                | Feedback.HOL_ERR _ => after_word ()))
-                        (fn () =>
-                          raw_tautology tautLib.TAUT_PROVE
-                            "CPC(rung:trans/TAUT)" bridge_target)
-                  in
-                    (Thm.TRANS left_theorem bridge, right_theorem)
-                  end
-            in (left_theorem, right_theorem) end
-          fun right_left allow_bridge =
-            let
-              val (left_anchor, right_anchor) =
-                canonical_pair allow_bridge accumulated_right next_left
-              val accumulated = Thm.TRANS accumulated left_anchor
-              val next = Thm.TRANS (Thm.SYM right_anchor) next
-            in result (Thm.TRANS accumulated next) (0, 1) end
-          fun right_right allow_bridge =
-            let
-              val (left_anchor, right_anchor) =
-                canonical_pair allow_bridge accumulated_right next_right
-              val accumulated = Thm.TRANS accumulated left_anchor
-              val next = Thm.TRANS (Thm.SYM right_anchor) (Thm.SYM next)
-            in result (Thm.TRANS accumulated next) (0, 0) end
-          fun left_left allow_bridge =
-            let
-              val (left_anchor, right_anchor) =
-                canonical_pair allow_bridge accumulated_left next_left
-              val accumulated = Thm.TRANS (Thm.SYM accumulated) left_anchor
-              val next = Thm.TRANS (Thm.SYM right_anchor) next
-            in result (Thm.TRANS accumulated next) (1, 1) end
-          fun left_right allow_bridge =
-            let
-              val (left_anchor, right_anchor) =
-                canonical_pair allow_bridge accumulated_left next_right
-              val accumulated = Thm.TRANS (Thm.SYM accumulated) left_anchor
-              val next = Thm.TRANS
-                (Thm.SYM right_anchor) (Thm.SYM next)
-            in result (Thm.TRANS accumulated next) (1, 0) end
+          val (next_left, _) = boolSyntax.dest_eq (Thm.concl next)
+          val theorem =
+            if Portable.pointer_eq (accumulated_right, next_left) then
+              Thm.TRANS accumulated next
+            else if same accumulated_right next_left then
+              (* equal but not shared: state the equality of the middle
+                 terms node by node, which the kernel checks quickly *)
+              Thm.TRANS (Thm.TRANS accumulated
+                (shared_phase "nodewise" (fn () =>
+                   SmtSkeletonProve.nodewise_equality accumulated_right
+                     next_left))) next
+            else raise ERR "trans"
+              ("CPC equality premises do not compose; first=" ^
+               Library.thm_to_string accumulated ^ "; next=" ^
+               Library.thm_to_string next)
+          val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+          fun exact_if_conjunction_free term provenance =
+            case provenance of
+              UnavailableProvenance reason =>
+                conjunction_free_semantic_provenance reason term
+            | AmbiguousProvenance reason =>
+                conjunction_free_semantic_provenance reason term
+            | exact => exact
         in
-          if Portable.pointer_eq (accumulated_right, next_left) then
-            result (Thm.TRANS accumulated next) (0, 1)
-          else if same accumulated_right next_left then
-            right_left false
-          else if Portable.pointer_eq (accumulated_right, next_right) then
-            result (Thm.TRANS accumulated (Thm.SYM next)) (0, 0)
-          else if same accumulated_right next_right then
-            right_right false
-          else if Portable.pointer_eq (accumulated_left, next_left) then
-            result (Thm.TRANS (Thm.SYM accumulated) next) (1, 1)
-          else if same accumulated_left next_left then
-            left_left false
-          else if Portable.pointer_eq (accumulated_left, next_right) then
-            result (Thm.TRANS (Thm.SYM accumulated) (Thm.SYM next)) (1, 0)
-          else if same accumulated_left next_right then
-            left_right false
-          else
-            ((right_left false
-              handle Feedback.HOL_ERR _ => right_right false
-              handle Feedback.HOL_ERR _ => left_left false
-              handle Feedback.HOL_ERR _ => left_right false)
-             handle Feedback.HOL_ERR _ =>
-               (right_left true
-                handle Feedback.HOL_ERR _ => right_right true
-                handle Feedback.HOL_ERR _ => left_left true
-                handle Feedback.HOL_ERR _ => left_right true))
+          (theorem, EqualityProvenance
+            (exact_if_conjunction_free left
+               (equality_endpoint 0 accumulated_provenance),
+             exact_if_conjunction_free right
+               (equality_endpoint 1 (step_provenance next_step))))
         end
       val (theorem, provenance) =
         case premise_steps of
@@ -19922,19 +19210,6 @@ local
         if cpc_trace_full () then
           profile ("CPC(trans:" ^ name ^ ")") work ()
         else work ()
-      (* Canonical rung shared by trans and eq_resolve: replay canonically,
-         then restore the declared conclusion through the weak canonicalizer
-         and, failing that, the strong one. *)
-      fun canonical_rung name replay =
-        let val theorem = replay prems in
-          require_declared name theorem
-          handle Feedback.HOL_ERR _ =>
-            (restore_canonical_conclusion name conclusion
-               (SmtReplayCanon.cpc_canon_rule theorem)
-             handle Feedback.HOL_ERR _ =>
-               restore_strong_canonical_conclusion strong_canon
-                 name conclusion theorem)
-        end
       fun canonical_handler name replay =
         let val exposed = List.map expose_true_equality prems in
           require_declared name (replay exposed)
@@ -19950,290 +19225,6 @@ local
                  (List.map expose_true_equality
                    (List.map
                      (Conv.CONV_RULE strong_canon) exposed))))
-        end
-      fun arithmetic_bridge theorems target =
-        let
-          val hypotheses = HOLset.listItems
-            (HOLset.fromList Term.compare
-              (List.filter boolSyntax.is_eq
-                (List.concat (List.map Thm.hyp theorems))))
-          val assumptions = List.map Thm.ASSUME hypotheses
-          fun relation_bridge proposition =
-            let
-              val arithmetic_type = SmtReplayCanon.is_arith_type
-              fun private_integer_division tm =
-                let
-                  val (head, _) = boolSyntax.strip_comb tm
-                  val {Thy, Name, ...} = Term.dest_thy_const head
-                in
-                  Thy = "integer" andalso
-                  (Name = "ediv" orelse Name = "emod")
-                end
-                handle Feedback.HOL_ERR _ => false
-              fun total_integer_division tm =
-                let val (head, _) = boolSyntax.strip_comb tm in
-                  Term.is_const head andalso
-                  (Term.same_const head SmtReplayCanon.smt_ediv_total_tm
-                   orelse Term.same_const head
-                     SmtReplayCanon.smt_emod_total_tm)
-                end
-                handle Feedback.HOL_ERR _ => false
-              fun opaque_arithmetic tm =
-                arithmetic_type (Term.type_of tm) andalso
-                (boolSyntax.is_cond tm orelse intSyntax.is_div tm orelse
-                 intSyntax.is_mod tm orelse private_integer_division tm orelse
-                 total_integer_division tm)
-              fun is_relation tm =
-                Lib.can arith_dest_less tm orelse
-                Lib.can arith_dest_leq tm orelse
-                Lib.can arith_dest_greater tm orelse
-                Lib.can arith_dest_geq tm
-              fun normalize_arithmetic_equality tm =
-                let
-                  val (left, right) = boolSyntax.dest_eq tm
-                  val _ = arithmetic_type (Term.type_of left) andalso
-                          arithmetic_type (Term.type_of right) orelse
-                    raise Conv.UNCHANGED
-                in
-                  Conv.CHANGED_CONV
-                    (Conv.BINOP_CONV
-                      (Conv.QCONV
-                        SmtReplayCanon.arith_poly_norm_conversion)) tm
-                end
-              fun normalize_endpoint tm =
-                if is_relation tm orelse
-                   arithmetic_type (Term.type_of tm) then
-                  SmtReplayCanon.compose
-                    [neutral_arithmetic_conv,
-                     Conv.DEPTH_CONV normalize_arithmetic_equality,
-                     SmtReplayCanon.cpc_operand_canon_conv,
-                     SmtReplayCanon.arith_poly_norm_conversion]
-                    tm
-                else raise ERR "trans"
-                  "middle endpoint is not arithmetic"
-              fun normalized_prove target =
-                let
-                  val (target_left, target_right) =
-                    boolSyntax.dest_eq target
-                  val left_norm = normalize_endpoint target_left
-                  val right_norm = normalize_endpoint target_right
-                  val normalized_left =
-                    boolSyntax.rhs (Thm.concl left_norm)
-                  val normalized_right =
-                    boolSyntax.rhs (Thm.concl right_norm)
-                  val same = Term.aconv normalized_left normalized_right
-                  val _ = same orelse
-                    raise ERR "trans"
-                      "polynomial relation endpoints differ"
-                  val theorem = Thm.TRANS left_norm (Thm.SYM right_norm)
-                in theorem end
-              fun abstract_bridge () =
-                prove_from_prems_abstracting normalized_prove
-                  opaque_arithmetic [] proposition
-            in
-              abstract_bridge ()
-              handle Feedback.HOL_ERR _ => normalized_prove proposition
-            end
-          fun division_prove proposition =
-            let
-              val total_div = SmtReplayCanon.smt_ediv_total_tm
-              fun dest_total term =
-                let val (head, operands) = boolSyntax.strip_comb term in
-                  case operands of
-                    [dividend, divisor] =>
-                      if Term.same_const head total_div then
-                        (dividend, divisor)
-                      else raise ERR "trans" "not a totalized division"
-                  | _ => raise ERR "trans" "not a totalized division"
-                end
-              val pairs =
-                List.map intSyntax.dest_div
-                  (HolKernel.find_terms intSyntax.is_div proposition) @
-                List.map intSyntax.dest_mod
-                  (HolKernel.find_terms intSyntax.is_mod proposition) @
-                List.map dest_total
-                  (HolKernel.find_terms (Lib.can dest_total) proposition)
-              fun division_identities (dividend, divisor) =
-                let
-                  val nonzero = simpLib.SIMP_PROVE (bossLib.srw_ss ()) []
-                    (boolSyntax.mk_neg
-                      (boolSyntax.mk_eq (divisor, intSyntax.zero_tm)))
-                  val division = Thm.SPEC dividend
-                    (Thm.MP (Thm.SPEC divisor integerTheory.INT_DIVISION)
-                      nonzero)
-                  val identity = Thm.CONJUNCT1 division
-                in
-                  [identity, Thm.SYM identity]
-                end
-                handle Feedback.HOL_ERR _ => []
-              val identities = List.concat
-                (List.map division_identities pairs)
-              fun adapt theorem =
-                let
-                  val (theorem_left, theorem_right) =
-                    boolSyntax.dest_eq (Thm.concl theorem)
-                  val (target_left, target_right) =
-                    boolSyntax.dest_eq proposition
-                  fun polynomial_bridge left right =
-                    SmtReplayCanon.prove_polynomial_equality
-                      (boolSyntax.mk_eq (left, right))
-                in
-                  if Term.aconv theorem_left target_left then
-                    Thm.TRANS theorem
-                      (polynomial_bridge theorem_right target_right)
-                  else if Term.aconv theorem_right target_left then
-                    Thm.TRANS (Thm.SYM theorem)
-                      (polynomial_bridge theorem_left target_right)
-                  else if Term.aconv theorem_left target_right then
-                    Thm.TRANS
-                      (polynomial_bridge target_left theorem_right)
-                      (Thm.SYM theorem)
-                  else if Term.aconv theorem_right target_right then
-                    Thm.TRANS
-                      (polynomial_bridge target_left theorem_left) theorem
-                  else raise ERR "trans"
-                    "division identity has different endpoints"
-                end
-            in
-              (Lib.tryfind adapt identities
-               handle Feedback.HOL_ERR _ =>
-                 Tactical.TAC_PROOF (([], proposition),
-                   bossLib.FULL_SIMP_TAC bossLib.arith_ss
-                     (identities @
-                      [HolSmtTheory.smt_ediv_total_def,
-                       integerTheory.EDIV_DEF])))
-              handle Feedback.HOL_ERR holerr =>
-                raise ERR "trans"
-                  ("division identity proof failed; proposition=" ^
-                   Library.term_to_string proposition ^
-                   "; pairs=" ^ Int.toString (List.length pairs) ^
-                   "; identities=" ^ String.concatWith "; "
-                     (List.map
-                       (Library.term_to_string o Thm.concl) identities) ^
-                   "; underlying=" ^ Feedback.message_of holerr)
-            end
-          fun contradiction theorem =
-            let
-              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-              val (equality, proposition) =
-                if Term.aconv right boolSyntax.F then (theorem, left)
-                else if Term.aconv left boolSyntax.F then
-                  (Thm.SYM theorem, right)
-                else raise ERR "trans"
-                  "division contradiction premise is not false-valued"
-              val contradiction_thm = Thm.EQ_MP equality
-                (division_prove proposition)
-            in
-              Thm.MP (Thm.SPEC target boolTheory.FALSITY) contradiction_thm
-            end
-          fun false_valued theorem =
-            let val (left, right) = boolSyntax.dest_eq (Thm.concl theorem) in
-              Term.aconv left boolSyntax.F orelse
-              Term.aconv right boolSyntax.F
-            end
-            handle Feedback.HOL_ERR _ => false
-          fun fallback () =
-            (prove_from_prems division_prove
-               (assumptions @ theorems) target
-             handle Feedback.HOL_ERR _ =>
-               arith_prove_from_prems assumptions target)
-        in
-          relation_bridge target
-          handle Feedback.HOL_ERR _ =>
-          case List.find false_valued theorems of
-            SOME theorem =>
-              (contradiction theorem
-               handle Feedback.HOL_ERR division_error =>
-                 (fallback ()
-                  handle Feedback.HOL_ERR _ =>
-                    raise Feedback.HOL_ERR division_error))
-          | NONE => fallback ()
-        end
-      fun arithmetic_trans () =
-        let
-          fun oriented theorem reverse =
-            if reverse then Thm.SYM theorem else theorem
-          fun compose (next, accumulated) =
-            let
-              fun attempt reverse_accumulated reverse_next =
-                let
-                  val accumulated' =
-                    oriented accumulated reverse_accumulated
-                  val next' = oriented next reverse_next
-                  val (_, middle_left) =
-                    boolSyntax.dest_eq (Thm.concl accumulated')
-                  val (middle_right, _) =
-                    boolSyntax.dest_eq (Thm.concl next')
-                  val bridge = arithmetic_bridge [accumulated', next']
-                    (boolSyntax.mk_eq (middle_left, middle_right))
-                in
-                  Thm.TRANS (Thm.TRANS accumulated' bridge) next'
-                end
-            in
-              attempt false false
-              handle Feedback.HOL_ERR _ => attempt false true
-              handle Feedback.HOL_ERR _ => attempt true false
-              handle Feedback.HOL_ERR _ => attempt true true
-            end
-        in
-          case prems of
-            [] => raise ERR "trans" "expected CPC equality premises"
-          | first :: rest => List.foldl compose first rest
-        end
-      fun canonical_trans () =
-        let
-          fun direct () = require_declared "trans" (replay_trans prems)
-          fun evaluated_arithmetic () =
-            let
-              fun is_total subterm =
-                Term.is_const subterm andalso
-                (Term.same_const subterm SmtReplayCanon.smt_ediv_total_tm
-                 orelse Term.same_const subterm
-                   SmtReplayCanon.smt_emod_total_tm)
-              fun has_total theorem =
-                not (List.null
-                  (HolKernel.find_terms is_total (Thm.concl theorem)))
-              fun arithmetic_expression_equality theorem =
-                let
-                  val (left, right) =
-                    boolSyntax.dest_eq (Thm.concl theorem)
-                  fun arithmetic_operand tm =
-                    SmtReplayCanon.is_arith_type (Term.type_of tm)
-                in
-                  arithmetic_operand left andalso arithmetic_operand right
-                end
-                handle Feedback.HOL_ERR _ => false
-            in
-            if not (Option.isSome conclusion) andalso
-                (List.exists (fn premise => #rule_name premise = "evaluate")
-                   premise_steps orelse
-                 List.all arithmetic_expression_equality prems) andalso
-                List.exists has_total prems then
-              arithmetic_trans ()
-            else raise ERR "trans"
-              "no omitted evaluate endpoint for arithmetic preflight"
-            end
-          fun canonical () = canonical_rung "trans"
-            (replay_canonical_trans strong_canon)
-          fun fallback () =
-            case conclusion of
-              (* E1(b): general arithmetic implication proving is the
-                 coverage terminal after canonical composition. *)
-              SOME target =>
-                profile "CPC(rung:canonical_trans/general-arithmetic)"
-                  (fn () => arith_prove_from_prems prems target) ()
-            | NONE =>
-                (arithmetic_trans ()
-                 handle Feedback.HOL_ERR holerr =>
-                   raise ERR "trans"
-                     ("checked middle-equality reconstruction failed; " ^
-                      "premises=" ^ String.concatWith "; "
-                        (List.map Library.thm_to_string prems) ^
-                      "; underlying=" ^ Feedback.message_of holerr))
-        in
-          attempt direct (fn () =>
-            attempt evaluated_arithmetic (fn () =>
-              attempt canonical fallback))
         end
       fun checked_resolution () =
         let
@@ -20609,46 +19600,10 @@ local
                     "RegLan transitivity uses semantic language equivalence"
                     (require_declared "trans" (replay_trans prems))
                 else case conclusion of
-                  SOME _ => opaque (canonical_trans ())
-                | NONE =>
-                    (case SmtResource.or_else
-                       (fn () =>
-                         SOME (trans_phase "shared" (fn () =>
-                           replay_shared_trans_result premise_steps)))
-                       (fn () => NONE) of
-                       SOME result => result
-                     | NONE =>
-                    let
-                      fun canonical () =
-                        case SmtResource.current_budget () of
-                          SmtResource.Budgeted =>
-                            (replay_canonical_trans_using
-                               (bounded_propositional_proof
-                                  SmtResource.budget_breached)
-                               strong_canon premise_steps
-                             handle Feedback.HOL_ERR canonical_error =>
-                               (canonical_trans (),
-                                UnavailableProvenance
-                                  ("trans exact endpoint unavailable; " ^
-                                   "canonical: " ^
-                                   Feedback.message_of canonical_error ^
-                                   "; premises: " ^
-                                   String.concatWith "; "
-                                     (List.map (fn premise =>
-                                       Library.term_to_string
-                                         (Thm.concl
-                                           (step_theorem premise)) ^
-                                       " [" ^ provenance_shape
-                                         (step_provenance premise) ^ "]")
-                                       premise_steps))))
-                        | SmtResource.Unbudgeted =>
-                            replay_canonical_trans_using
-                              propositional_circuit_proof strong_canon
-                              premise_steps
-                      val (theorem, provenance) = canonical ()
-                    in trans_phase "result" (fn () =>
-                      exact_result provenance theorem) end)
-                    )
+                  SOME _ =>
+                    opaque (require_declared "trans" (replay_trans prems))
+                | NONE => trans_phase "shared" (fn () =>
+                    replay_shared_trans_result premise_steps))
            | HCong =>
                (if Option.getOpt
                      (Option.map is_reglan_equiv conclusion, false) orelse
@@ -21125,15 +20080,8 @@ local
              "CPC(chain:alignment)",
              "CPC(trans:shared/compare)",
              "CPC(trans:shared/nodewise)",
-             "CPC(trans:shared/canonical_term)",
-             "CPC(rung:trans/GRAPH_TAUT)_OK",
-             "CPC(rung:trans/TAUT)_OK",
-             "CPC(rung:trans/XOR_GRAPH)_OK",
-             "CPC(rung:trans/XOR_TAUT)_OK",
              "CPC(xor_tautology:simp)_OK",
-             "CPC(xor_tautology:taut)_OK",
-             "CPC(xor_graph:simplify)_OK",
-             "CPC(xor_graph:sat)_OK"]
+             "CPC(xor_tautology:taut)_OK"]
           val ranked = Listsort.sort
             (fn ((_, left), (_, right)) =>
               Time.compare (#usr right, #usr left)) results
@@ -21815,14 +20763,13 @@ local
          CPC_ProofParser.with_cpc_shell_scope action input)
     in Portable.finally restore run () end
 
-  fun reset_replay_memos limit =
+  fun reset_replay_memos () =
     (resolution_literal_normalizations () := Redblackmap.mkDict Term.compare;
      reset_fp_memos ();
      constructor_laws () := (if Library.no_fastpath () then NONE else
        SOME (List.tabulate (max_constructor_inputs,
                             fn _ => Term.genvar Type.bool),
              SmtSkeletonProve.new_sat_context ()));
-     word_graph_tautology_cache () := new_word_graph_tautology_cache limit;
      SmtWordGraph.clear_shared_schemas ())
 
 in
@@ -22680,7 +21627,7 @@ in
   (* The legacy receiver needs the same dynamic isolation as graph workers.
      In particular a nested replay must not erase its caller's FP/literal
      laws, and neither a normal exit nor an exception may retain this replay. *)
-  fun with_replay_memos_for limit action input =
+  fun with_replay_memos action input =
     let
       val literals = !(resolution_literal_normalizations ())
       val facts = !(fp_canonical_fact_laws ())
@@ -22689,7 +21636,6 @@ in
       val bridges = !(fp_atom_bridge_laws ())
       val checks = !(fp_source_checks ())
       val constructors = !(constructor_laws ())
-      val words = !(word_graph_tautology_cache ())
       fun restore () =
         (resolution_literal_normalizations () := literals;
          fp_canonical_fact_laws () := facts;
@@ -22697,11 +21643,10 @@ in
          fp_boolean_atom_normalizations () := booleans;
          fp_source_checks () := checks;
          fp_atom_bridge_laws () := bridges;
-         constructor_laws () := constructors;
-         word_graph_tautology_cache () := words)
+         constructor_laws () := constructors)
       (* Word schemas are shared within this replay only. *)
       fun run () = SmtWordGraph.with_shared_schemas
-        (fn input => (reset_replay_memos limit; action input)) input
+        (fn input => (reset_replay_memos (); action input)) input
     in
       (run () before restore ())
       handle error => (restore (); raise error)
@@ -22725,13 +21670,12 @@ in
         trace_check ("release command hints: literals=" ^
           Int.toString
             (Redblackmap.numItems (!(resolution_literal_normalizations ()))) ^
-          " words=" ^ Int.toString (case !(word_graph_tautology_cache ()) of
-            NONE => 0 | SOME {count,...} => count) ^ " fp=" ^
+          " fp=" ^
           Int.toString (Redblackmap.numItems (!(fp_atom_lowerings ()))) ^ "/" ^
           Int.toString
             (Redblackmap.numItems (!(fp_boolean_atom_normalizations ()))))
         else ()
-      val _ = reset_replay_memos max_word_graph_tautology_entries
+      val _ = reset_replay_memos ()
       val thm = profile "CPC(check:fp_private_abbreviations)"
         instantiate_cpc_fp_private_markers thm
       val _ = trace_check "private markers instantiated"
@@ -22760,7 +21704,7 @@ in
     end
   in
     fun check_proof_impl definitions bag_arrays args =
-      with_replay_memos_for max_word_graph_tautology_entries
+      with_replay_memos
         (fn (asl, g, proof : proof) => let
         val trace = cpc_trace_on ()
         val initial = initial_state definitions asl
