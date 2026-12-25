@@ -2612,7 +2612,8 @@ val _ =
               ``x3:real`` |-> x (n + 2)]
              ``(x3:real) = abs x2 - x1``
        in
-         closes_within 20 (clasimpLib.AUTO_TAC [])
+         closes_within (if Systeml.ML_SYSNAME = "mosml" then 180 else 20)
+           (clasimpLib.AUTO_TAC [])
            (List.tabulate (11, fn n => step (n + 1)),
             ``0 <= x3 + (x1:real)``)
        end)
