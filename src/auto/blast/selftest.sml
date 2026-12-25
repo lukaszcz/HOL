@@ -7804,7 +7804,9 @@ val _ =
            ``!x. ~once_bad x <=> once_good (once_tag x)``]
     val at_zero = iff [``~once_idle 0 <=> once_side 0``]
     fun ends attempt goal =
-      autoTestTimeout.apply (Time.fromSeconds 10) attempt goal
+      autoTestTimeout.apply
+        (Time.fromSeconds (if Systeml.ML_SYSNAME = "mosml" then 120 else 10))
+        attempt goal
       handle autoTestTimeout.TIMEOUT _ => false
   in
     List.app
