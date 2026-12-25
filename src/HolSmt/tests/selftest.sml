@@ -2225,6 +2225,11 @@ in
     (* Z3 names the bits of a word only in a later mkbv rewrite. *)
     (``(x:word32) <=+ y /\ y <=+ x ==> x = y``, [thm_Z3p_v4]),
     (``(x:word16) <> 65535w ==> x <+ x + 1w``, [thm_Z3p_v4]),
+    (* Z3 gives no definition of its Boolean names for the bits of a
+       word. *)
+    (``(x:13 word) <+ y /\ y <+ z ==> x <+ z``, [thm_Z3p_v4]),
+    (``(x:word32) <= y \/ y <= x``, [thm_Z3p_v4]),
+    (``((x:word16) && 1w = 0w) \/ (x && 1w = 1w)``, [thm_Z3p_v4]),
 
     (* Both sides of a word rewrite can be Boolean. *)
     (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
@@ -2243,7 +2248,7 @@ in
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
       [thm_CVCp_ho]),
     (``(r:smt_fun_rec).smt_fun a b = 1 ==> r = q ==>
-       (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho]),
+       (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho, thm_Z3p_v4]),
 
     (* CPC congruence under a binder block: the kernel's binder lift. *)
     (``!(a:'a) b s. a <> b /\ b IN s ==>
@@ -2704,6 +2709,10 @@ val _ = bossLib.Hol_datatype `smt_tree = SmtLeaf | SmtNode of smt_tree list`
 val _ = bossLib.Hol_datatype
   `smt_tri = SmtTriA | SmtTriB of int | SmtTriC of bool`
 val _ = new_constant ("smtlib_native_dt_uf", ``:smt_tri -> int``)
+val _ = bossLib.Hol_datatype
+  `smt_cyc = SmtCycLeaf | SmtCycNode of smt_cyc => 'a => smt_cyc`
+val _ = bossLib.Hol_datatype
+  `smt_seven = SmtS1 | SmtS2 | SmtS3 | SmtS4 | SmtS5 | SmtS6 | SmtS7`
 
 val proved_goals = [
   (* A definition that mentions no num goes to Z3 as an assertion; held_f
@@ -2741,7 +2750,20 @@ val proved_goals = [
      ``OUTL (s:int + bool) = OUTL (INR T : int + bool)``)),
   ([z3, cvc], ([``p:bool``],
      ``OUTL (INR p : int + bool) = OUTL (INR T : int + bool)``)),
-  ([cvc], ([``~word_bit 0 (x : word8)``], ``(x : word8) <> 1w``))]
+  ([cvc], ([``~word_bit 0 (x : word8)``], ``(x : word8) <> 1w``)),
+  (* Constructor cycles. *)
+  ([z3, cvc], ([],
+     ``~((x:num smt_cyc) = SmtCycNode y n z /\ y = SmtCycNode z m x)``)),
+  ([z3, cvc], ([],
+     ``~((x:num smt_cyc) = SmtCycNode y n z /\ y = SmtCycNode w m z /\
+         w = SmtCycNode z k x)``)),
+  ([z3, cvc], ([],
+     ``~((x:'a smt_cyc) = SmtCycNode y n z /\ y = SmtCycNode z m x)``)),
+  ([z3], ([], ``~((x:num list) = a::y /\ y = b::x)``)),
+  (* Eight variables over seven values: the exhaustive case analysis takes
+     thousands of splits. *)
+  ([z3, cvc], ([],
+     ``~ALL_DISTINCT [x1:smt_seven; x2; x3; x4; x5; x6; x7; x8]``))]
 
 val _ = List.app (fn (solvers, goal) =>
     block (fn () => List.app (fn solver => proves solver goal) solvers))
