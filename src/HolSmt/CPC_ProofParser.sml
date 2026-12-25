@@ -4239,8 +4239,8 @@ local
             end
         end
       (* The instance of a rewrite rule is built from the arguments as they
-         are written.  Its handler reads them as terms, and does without
-         those that are not. *)
+         are written.  A handler of the rule reads them as terms, and does
+         without those that are not. *)
       fun rewrite_step_args () =
         let
           val raw = read_raw_term get_token
@@ -4254,7 +4254,8 @@ local
               "internal CPC argument token stream exhausted"))
           val _ = next ()
         in
-          parse_args next handle Feedback.HOL_ERR _ => []
+          if #replay_handler rule = CPC_Proof.HStepProve then []
+          else parse_args next handle Feedback.HOL_ERR _ => []
         end
       fun attrs seen_premises seen_args premises args =
         case get_token () of

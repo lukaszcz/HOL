@@ -23503,6 +23503,7 @@ local
                replay_string datatype_admit state (#name rule)
                  prems conclusion args)
            | HArray => unsupported_step step
+           | HStepProve => unsupported_step step
            (* Unreachable: scope is replayed above, before the cache
               (the [handler = HScope] branch). *)
            | HScope => unsupported_step step)) ()

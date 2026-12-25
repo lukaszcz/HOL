@@ -29,8 +29,8 @@ struct
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
       | HQuantRewrite | HQuantUnusedVars | HRareInventory | HRefl
       | HReordering | HResolution | HRewrite | HScope | HSeqRewrite | HSets
-      | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HString | HSymm
-      | HTrans
+      | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HStepProve | HString
+      | HSymm | HTrans
       | HTrueElim | HTrueIntro | HTrust
 
   fun handler_name h =
@@ -123,6 +123,7 @@ struct
     | HSetsRewrite => "sets_rewrite"
     | HSkolemize => "skolemize"
     | HSplit => "split"
+    | HStepProve => "step_prove"
     | HString => "string"
     | HSymm => "symm"
     | HTrans => "trans"
@@ -1972,8 +1973,15 @@ struct
       | NONE => Redblackmap.peek (rule_index, name)
   end
 
+  (* A rewrite rule of cvc5 that has no handler of its own is proved from
+     its conclusion alone. *)
   fun lookup_rule version name =
-    case find_registered_rule name of
+    case (case find_registered_rule name of
+            SOME rule => SOME rule
+          | NONE =>
+              if CPC_RareInstance.is_rule name then
+                SOME (mk_rule RareRewrite (name, HStepProve))
+              else NONE) of
       SOME rule => if version_supported version rule then SOME rule else NONE
     | NONE => NONE
 
