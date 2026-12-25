@@ -720,9 +720,9 @@ fun copy_canonical checkpoint
   let
     val copies = ref ([] : (var * var) list)
 
-    fun copy_variable variable =
-      (checkpoint ();
-       case findMeasured checkpoint
+    fun copy_variable poll variable =
+      (poll ();
+       case findMeasured poll
               (fn (source, _) => source = variable) (!copies) of
            SOME (_, copy) => copy
          | NONE =>
@@ -732,36 +732,42 @@ fun copy_canonical checkpoint
                val _ =
                  case !variable of
                      NONE => ()
-                   | SOME term => copy := SOME (copy_term term)
+                   | SOME term => copy := SOME (copy_term poll term)
              in
                copy
              end)
 
-    and copy_term term =
-      (checkpoint ();
+    and copy_term poll term =
+      (poll ();
        case term of
            Const (name, args) =>
-             Const (name, mapMeasured checkpoint copy_term args)
+             Const (name, mapMeasured poll (copy_term poll) args)
          | Skolem (name, arguments, ty) =>
              Skolem
-               (name, mapMeasured checkpoint copy_variable arguments,
-                copy_term ty)
-         | Fvar (name, ty) => Fvar (name, copy_term ty)
+               (name, mapMeasured poll (copy_variable poll) arguments,
+                copy_term poll ty)
+         | Fvar (name, ty) => Fvar (name, copy_term poll ty)
          | Goal => Goal
          | False => False
-         | Var (variable, ty) => Var (copy_variable variable, copy_term ty)
+         | Var (variable, ty) =>
+             Var (copy_variable poll variable, copy_term poll ty)
          | Bound index => Bound index
-         | Abs (name, body) => Abs (name, copy_term body)
-         | left $ right => copy_term left $ copy_term right)
-    val premises' = mapMeasured checkpoint copy_term premises
-    val conclusion' = copy_term conclusion
+         | Abs (name, body) => Abs (name, copy_term poll body)
+         | left $ right => copy_term poll left $ copy_term poll right)
+    val premises' = mapMeasured checkpoint (copy_term checkpoint) premises
+    val conclusion' = copy_term checkpoint conclusion
     (* A cell no premise holds is copied afresh, and every other one is
-       met again in [copies], however late the pairing is asked for. *)
+       met again in [copies], however late the pairing is asked for.  That
+       may be a later search's reconstruction, as the rule's template is
+       kept: the search that made it has nothing to say then, and its
+       budget may be spent. *)
     fun copy_cells () =
-      let val {terms, types} = Portable.HOLSusp.force cells
+      let
+        val {terms, types} = Portable.HOLSusp.force cells
+        val copy = copy_term ignore
       in
-        {terms = map copy_term terms,
-         types = map (fn (ty, value) => (ty, copy_term value)) types}
+        {terms = map copy terms,
+         types = map (fn (ty, value) => (ty, copy value)) types}
       end
   in
     {outer = outer, hol_conclusion = hol_conclusion,

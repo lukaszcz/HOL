@@ -7291,6 +7291,60 @@ val _ =
            goal
        end)
 
+(* A search keeps the rules it converts for the searches after it.  A part
+   of one is made only when a proof is rebuilt, and by then the search that
+   converted the rule may have spent its budget. *)
+val _ =
+  test
+    ("a search that spent its budget spoils no rule for a later one",
+     fn () =>
+       let
+         fun later_search units =
+           let
+             fun predicate name =
+               let
+                 val constant = name ^ Int.toString units
+                 val variable = mk_var (constant, ``:num -> bool``)
+               in
+                 Definition.new_definition
+                   (constant ^ "_def", ``^variable (x:num) <=> T``)
+               end
+             val premise = predicate "kept_p"
+             val conclusion = predicate "kept_q"
+             fun at value definition =
+               Term.mk_comb
+                 (Term.rator (lhs (snd (strip_forall (concl definition)))),
+                  value)
+             val x = mk_var ("x", ``:num``)
+             (* No premise holds [y], so its cell is made afresh. *)
+             val statement =
+               list_mk_forall
+                 ([x, mk_var ("y", ``:num``)],
+                  mk_imp (at x premise, at x conclusion))
+             val rule =
+               Tactical.prove
+                 (statement, Rewrite.REWRITE_TAC [premise, conclusion])
+             val cs = add_intros [("kept", rule)] (clasetLib.the_claset ())
+             val budget =
+               searchBudget.create
+                 {candidates = SOME units, applications = NONE,
+                  normalization = NONE}
+             val _ =
+               blastSearch.searchGoalResumableForReplay
+                 (Context.snapshot ()) budget cs 1
+                 ([], at ``0n`` conclusion) (fn proof => proof)
+             (* The same statement as another theorem. *)
+             val cs =
+               add_intros [("kept", Thm.CONJUNCT1 (Thm.CONJ rule rule))]
+                 (clasetLib.the_claset ())
+           in
+             blast_solves (tableauLib.CS_BLAST_TAC cs [])
+               ([at ``0n`` premise], at ``0n`` conclusion)
+           end
+       in
+         List.all later_search (List.tabulate (24, fn n => 20 * (n + 1)))
+       end)
+
 (* Every fixed-depth run reports its depth, branches and inferences to the
    shared meter, so a caller can tell a searched proof from a rewritten
    one without reading blast's own statistics record. *)
