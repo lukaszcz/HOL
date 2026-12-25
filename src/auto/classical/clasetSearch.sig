@@ -14,6 +14,8 @@ sig
   (* The size of the states a depth search expands before a fair search of
      what it has left begins beside it. *)
   val first_bound : int
+  (* The work any step has, whatever the size of its state. *)
+  val step_work : int
   (* As DEPTH_SOLVE, expanding the goal at the position [select] picks.  A
      state grown over one of its ancestors ([clasetGoal.grows_over]), or
      one that bound the unknown side of the equation it expanded to
@@ -28,6 +30,7 @@ sig
   val CHECKED_DEPTH_SOLVE :
     traceUtil.level ->
     {select : node -> int,
+     waits : int -> node -> bool,
      expand : (unit -> bool) -> int -> node ->
               {states : node seq.seq,
                passed_over :

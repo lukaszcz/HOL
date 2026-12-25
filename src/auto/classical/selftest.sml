@@ -9710,3 +9710,34 @@ val _ =
          closes_in_time (classicalLib.FAST_TAC []) goal andalso
          closes_in_time (classicalLib.SLOW_TAC []) goal
        end)
+
+(* No value of [x] gives [stuck_n x] a step, and the goal beside it has
+   solutions without end: a search that went on there would not end. *)
+val stuck_all_def =
+  boolSyntax.new_definition ("stuck_all_def", ``stuck_all (n:num) = T``)
+val stuck_all_zero =
+  Tactical.prove (``stuck_all 0``, Rewrite.REWRITE_TAC [stuck_all_def])
+val stuck_all_suc =
+  Tactical.prove
+    (``!n. stuck_all n ==> stuck_all (SUC n)``,
+     Rewrite.REWRITE_TAC [stuck_all_def])
+
+val _ =
+  test
+    ("FAST_TAC and SLOW_TAC give up a goal no value of its unknown helps",
+     fn () =>
+       let
+         val rules = map clasetLib.Intro [stuck_all_zero, stuck_all_suc]
+         fun gives_up tactic =
+           autoTestTimeout.apply (Time.fromSeconds 5)
+             (fn () =>
+                (ignore
+                   (tactic rules ([], ``?x. stuck_n x /\ stuck_all x``)
+                      (Context.snapshot ()));
+                 false)
+                handle HOL_ERR _ => true) ()
+           handle autoTestTimeout.TIMEOUT _ => false
+       in
+         gives_up classicalLib.FAST_TAC andalso
+         gives_up classicalLib.SLOW_TAC
+       end)

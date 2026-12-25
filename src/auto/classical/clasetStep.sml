@@ -3359,14 +3359,16 @@ fun has_loose_rule cs (input as (node, pos)) =
     List.exists offers (rule_parts cs)
   end
 
-(* Whether the goal has a step, or may get one at a value of its unknowns.
-   It must not say no where a value gives a step, so what the unifier
-   cannot read is taken to become anything ([loosened]).  The steps that
-   read a formula need its unknown's value first: where the formula is an
-   unknown, or a side of the equation or the membership it states is one,
-   and where an assumption to substitute with holds one.  What a wrapper
-   does at a value is not known. *)
-fun may_step_in ctxt cs (input as (node, pos)) =
+(* Whether a value of its unknowns may give a goal without a step one.  It
+   must not say no where a value gives a step, so what the unifier cannot
+   read is taken to become anything ([loosened]).  The rules are tried by
+   unification, those that a safe step only matches too: what an instance
+   of the goal matches, the goal unifies with.  The steps that read a
+   formula need its unknown's value first: where the formula is an unknown,
+   or a side of the equation or the membership it states is one, and where
+   an assumption to substitute with holds one.  What a wrapper does at a
+   value is not known. *)
+fun may_get_step_in cs (input as (node, pos)) =
   let
     fun is_unknown tm =
       clasetMeta.is_meta (fst (boolSyntax.strip_comb tm))
@@ -3380,7 +3382,6 @@ fun may_step_in ctxt cs (input as (node, pos)) =
                | NONE => clasetNorm.has_unknown_membership tm)
     fun substitutes tm =
       is_eq tm andalso List.exists clasetMeta.is_meta (free_vars tm)
-    fun has_step results = not (seq.null results)
     fun may_get_one () =
       let
         val loose as (node', _) = loosened_goal input
@@ -3388,18 +3389,22 @@ fun may_step_in ctxt cs (input as (node, pos)) =
       in
         List.exists waits (w :: asl) orelse
         List.exists substitutes asl orelse
-        has_step (unifying_assumption_results loose) orelse
-        has_step (unifying_contradiction_results loose) orelse
+        not (seq.null (unifying_assumption_results loose)) orelse
+        not (seq.null (unifying_contradiction_results loose)) orelse
         has_loose_rule cs loose
       end
-    val has_unknowns = clasetGoal.has_unknowns node pos
   in
-    (has_unknowns andalso clasetLib.has_wrappers cs) orelse
-    has_step (safe_step_in ctxt cs input) orelse
-    has_step
-      (saturated_step_in listUtil.no_checkpoint ctxt Cut cs input) orelse
-    (has_unknowns andalso may_get_one ())
+    clasetGoal.has_unknowns node pos andalso
+    (clasetLib.has_wrappers cs orelse may_get_one ())
   end
+
+(* Whether the goal has a step or may get one. *)
+fun may_step_in ctxt cs (input as (node, pos)) =
+  (clasetLib.has_wrappers cs andalso clasetGoal.has_unknowns node pos) orelse
+  not (seq.null (safe_step_in ctxt cs input)) orelse
+  not (seq.null
+         (saturated_step_in listUtil.no_checkpoint ctxt Cut cs input)) orelse
+  may_get_step_in cs input
 
 (* A wrapper may run the step at another node; what is passed over there
    is no step of this one.

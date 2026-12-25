@@ -273,6 +273,7 @@ fun charging ({stepping, ...} : meter) =
 fun depth_driver meter step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
     {select = settled_position,
+     waits = fn pos => fn node => clasetStep.may_get_step_in cs (node, pos),
      expand = fn leave_out => fn pos => metered meter pos (fn node =>
        let val {steps, passed_over} =
              step leave_out (charging meter) ctxt cs (node, pos)
@@ -317,15 +318,13 @@ fun best_with meter cs goal ctxt =
    make it larger or give unknowns ever larger values, a unit of work is
    one to three microseconds.  Simplification goes by the whole state, and
    so does the size of the step. *)
-val step_work = 50
-
 fun cost_at (node, pos) : searchTurns.cost =
   let
     val {asl, w, ...} = clasetGoal.goal_at node pos
     val values = clasetMeta.binding_count (clasetGoal.store node)
   in
     {work =
-       step_work + clasetGoal.goal_size (asl, w) + values +
+       clasetSearch.step_work + clasetGoal.goal_size (asl, w) + values +
        clasetGoal.goal_count node,
      size = clasetGoal.formula_size node + values}
   end
@@ -342,7 +341,7 @@ fun charging_cost ({expanding, stepping} : searchTurns.meter) : meter =
     fun step input =
       if !expected > 0 then
         (expected := !expected - 1;
-         stepping {work = step_work, size = 0})
+         stepping {work = clasetSearch.step_work, size = 0})
       else stepping (cost_at input)
   in
     {expanding = expand, stepping = step, reaching = ignore}
@@ -408,7 +407,7 @@ val closing_step = 4
 fun closing_work (node, pos) =
   let val {asl, w, ...} = clasetGoal.goal_at node pos
   in
-    step_work + clasetGoal.goal_size (asl, w) +
+    clasetSearch.step_work + clasetGoal.goal_size (asl, w) +
     clasetGoal.goal_count node div 64
   end
 

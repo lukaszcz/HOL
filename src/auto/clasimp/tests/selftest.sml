@@ -4998,13 +4998,17 @@ fun force_battery (name, tactic) =
 val _ = List.app force_battery force_tactics
 
 (* The rule rewrites [stuck_f B] only once its [x] is known, and the goal
-   that settles it is another one. *)
+   that settles it is another one.  Beside a negated fact the goal the rule
+   leaves has a step, which leads back to it by way of [stuck_f B <> _]. *)
 val _ =
   let
     val rule = ``!A (x:num). x IN A ==> (stuck_f A = (stuck_g x : num))``
     val member = ``(y:num) IN B``
     val target = ``(stuck_p : num -> bool) (stuck_f (B : num -> bool))``
     fun goal fact = ([rule, member, fact], target)
+    val negated =
+      ([rule, member, ``~(stuck_p : num -> bool) (stuck_g (y:num))``],
+       boolSyntax.mk_neg target)
     fun rewrites (name, tactic) =
       check
         (name ^ " rewrites with an assumption once a sibling settles it",
@@ -5014,10 +5018,35 @@ val _ =
               ``(stuck_p : num -> bool)
                   (stuck_g (y:num) + (stuck_f (B : num -> bool) -
                                       stuck_g y))``] andalso
+           valid_closes tactic negated andalso
            tactic_fails tactic
              (goal ``(stuck_p : num -> bool) (stuck_g (z:num))``))
   in
     List.app rewrites force_tactics
+  end
+
+(* A value of [x] might let a simplification help with [stuck_n x], and the
+   goal beside it has solutions without end: the search among them ends. *)
+val _ =
+  let
+    val all_def = new_definition ("stuck_all_def", ``stuck_all (n:num) = T``)
+    fun holds goal = Tactical.prove (goal, Rewrite.REWRITE_TAC [all_def])
+    val rules =
+      map (clasetLib.Intro o holds)
+        [``stuck_all 0``, ``!n. stuck_all n ==> stuck_all (SUC n)``]
+    fun ends (name, tactic) =
+      check
+        (name ^ " ends its search beside a stuck goal",
+         fn () =>
+           autoTestTimeout.apply (Time.fromSeconds 30)
+             (fn () =>
+                tactic_fails (tactic rules)
+                  ([], ``?x. stuck_n x /\ stuck_all x``)) ()
+           handle autoTestTimeout.TIMEOUT _ => false)
+  in
+    List.app ends
+      [("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC),
+       ("SLOWSIMP_TAC", clasimpLib.SLOWSIMP_TAC)]
   end
 
 val _ =

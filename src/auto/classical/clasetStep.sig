@@ -54,6 +54,10 @@ sig
     (searchBudget.kind -> unit) option -> (node * int -> unit) ->
     Context.t -> clasetLib.claset -> node ->
     (step_record * node) seq.seq
+  (* Whether a value of its unknowns may give a goal that has no step one. *)
+  val may_get_step_in :
+    clasetLib.claset -> clasetGoal.node * int -> bool
+
   (* [fast_step_in] is [step_in] for a depth-first search: past a safe
      rule's unifying step that binds an unknown of the goal, the unsafe
      steps remain alternatives.  [passed_over], once [steps] is drawn to
