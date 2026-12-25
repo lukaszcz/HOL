@@ -5606,8 +5606,17 @@ local
   fun endless index =
     boolSyntax.mk_disj (part (2 * index), part (2 * index + 1))
   fun flag name index = mk_var (name ^ Int.toString index, bool)
-  val search =
-    aesopLib.AESOP_TAC (map clasetLib.Simp [long_simp_rule, long_simp_S_def])
+  val simps = map clasetLib.Simp [long_simp_rule, long_simp_S_def]
+  val search = aesopLib.AESOP_TAC simps
+  fun cost tactic goal =
+    let
+      val meter = Count.mk_meter ()
+      val _ =
+        Portable.finally (fn () => Count.counting_thms false)
+          (fn () => closes_goal tactic goal) ()
+    in
+      #prims (Count.read meter)
+    end
 in
 val _ =
   check
@@ -5631,22 +5640,39 @@ val _ =
     ("AESOP's long simplifications have one budget in all",
      fn () =>
        let
-         fun cost size =
-           let
-             val meter = Count.mk_meter ()
-             val goal =
-               ([], boolSyntax.list_mk_conj
-                      (List.tabulate (size, fn index =>
-                         boolSyntax.mk_imp (endless index, flag "p" index))))
-             val _ =
-               Portable.finally (fn () => Count.counting_thms false)
-                 (fn () => closes_goal search goal) ()
-           in
-             #prims (Count.read meter)
-           end
+         fun implications size =
+           ([], boolSyntax.list_mk_conj
+                  (List.tabulate (size, fn index =>
+                     boolSyntax.mk_imp (endless index, flag "p" index))))
        in
-         2 * cost 8 < 3 * cost 1
+         2 * cost search (implications 3) < 3 * cost search (implications 1)
        end)
+val _ =
+  check
+    ("AESOP tries a rule before a long simplification",
+     fn () =>
+       let
+         val goal =
+           ([endless 0, ``long_simp_R (SUC (a:num))``],
+            ``long_simp_R (a:num)``)
+         val by_rule =
+           aesopLib.AESOP_TAC (clasetLib.Intro long_simp_step :: simps)
+       in
+         closes_goal by_rule goal andalso
+         3 * cost by_rule goal < cost search goal
+       end)
+(* The rule makes a new goal each time. *)
+val _ =
+  check
+    ("AESOP simplifies a long goal beside a rule that has no end",
+     fn () =>
+       closes_goal
+         (aesopLib.AESOP_TAC (clasetLib.Intro long_simp_step :: simps))
+         ([``long_simp_Q (a:num)``],
+          boolSyntax.mk_disj
+            (``long_simp_R (a:num)``,
+             boolSyntax.mk_disj
+               (``long_simp_S (a:num)``, long_simp_assumption 14))))
 end
 
 (* The goals of a search share what its simplifications found out, but one

@@ -270,14 +270,13 @@ fun split_assignments ({terms, types} : dependencies)
      {terms = unassigned_terms, types = unassigned_types})
   end
 
-fun extend_priority priority aesopRule.RSafe = priority
-  | extend_priority priority (aesopRule.RNorm _) = priority
-  | extend_priority priority (aesopRule.RUnsafe percent) =
+fun extend_priority priority (aesopRule.RUnsafe percent) =
       if 1 <= percent andalso percent <= 100 then
         priority + Math.ln (Real.fromInt percent / 100.0)
       else
         raise ERR "extend_priority"
           "an unsafe rule percentage must be in the range 1--100"
+  | extend_priority priority _ = priority
 
 fun queue_compare
       ({prio = left, insertion = left_count, ...} : queue_entry,
@@ -410,6 +409,11 @@ fun rendered_results ctxt tactic node =
       (tactic rendered ctxt)
   end
 
+fun rule_is_for ({apply, ...} : rule) node =
+  case apply of
+      aesopRule.GuardedTactic (guard, _) => guard (clasetGoal.render node 1)
+    | _ => true
+
 (* One reading of a rule's alternatives for both engine phases: [aesopNorm]
    takes the unique one, the safe phase of [aesopSearch] commits to one and
    its unsafe phase installs them all. *)
@@ -419,6 +423,8 @@ fun rule_results_in ctxt meter ({apply, ...} : rule) node =
     | aesopRule.ContextualStep make_step =>
         seq.delay (fn () => engine_results (make_step ctxt meter) node)
     | aesopRule.RenderedTactic tactic =>
+        rendered_results ctxt tactic node
+    | aesopRule.GuardedTactic (_, tactic) =>
         rendered_results ctxt tactic node
     | aesopRule.MultiStep make_steps =>
         seq.flatten
@@ -750,16 +756,20 @@ fun queue_goal id prio (queue, insertion) =
   (searchHeap.add {goal = id, prio = prio, insertion = insertion} queue,
    insertion + 1)
 
-fun enqueue_goal id
+fun enqueue_goal_at percent id
       (tree as Tree (fields as {queue, next_insertion, ...})) =
   let
     val (queue', next_insertion') =
-      queue_goal id (#prio (goal tree id)) (queue, next_insertion)
+      queue_goal id
+        (extend_priority (#prio (goal tree id)) (aesopRule.RUnsafe percent))
+        (queue, next_insertion)
   in
     Tree
       (upd_tree fields (Fld #queue queue')
          (Fld #next_insertion next_insertion') $$)
   end
+
+val enqueue_goal = enqueue_goal_at 100
 
 fun create {node, unsafe_cursor} =
   case clasetGoal.goals node of
@@ -894,8 +904,8 @@ fun goal_with_cluster cluster_id (goal : goal) : goal =
 (* install_rapp range-checks the percentage first, in extend_priority. *)
 fun phase_probability aesopRule.RSafe = 100
   | phase_probability (aesopRule.RUnsafe percent) = percent
-  | phase_probability (aesopRule.RNorm _) =
-      raise ERR "install_rapp" "normalisation does not create rapp nodes"
+  | phase_probability _ =
+      raise ERR "install_rapp" "only safe and unsafe rules create rapp nodes"
 
 (* A rule application installs fresh goals with ids greater than its
    parent goal's id.  The same check also prevents ancestry cycles. *)

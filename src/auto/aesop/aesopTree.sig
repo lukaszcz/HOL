@@ -94,6 +94,8 @@ sig
   val changed : clasetGoal.node -> clasetGoal.node -> bool
   val cgoal_under : store -> cgoal -> cgoal
 
+  (* False where the rule is a guarded tactic that is not for the node. *)
+  val rule_is_for : rule -> clasetGoal.node -> bool
   (* Every alternative one rule offers on a node, as the replay records and
      the node each of them produces.  Normalisation and search read the same
      alternatives under different determinism requirements, so the reading
@@ -134,6 +136,8 @@ sig
   val exhaust_goal : gid -> tree -> tree
 
   val enqueue_goal : gid -> tree -> tree
+  (* As if an unsafe rule of this percentage had made the goal. *)
+  val enqueue_goal_at : int -> gid -> tree -> tree
   val pop_goal : tree -> gid option * tree
   (* Safe-goal completion must drain siblings even after another sibling
      makes their common unsafe search branch irrelevant. *)

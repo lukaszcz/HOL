@@ -5800,7 +5800,7 @@ val _ =
            end
          fun in_a_search ss theorems =
            let
-             val {simplify, whole} =
+             val {simplify, whole, ...} =
                clasimpLib.search_simp
                  {cascade = false, budgets = clasimpLib.whole_budgets (),
                   spent = fn () => ()} ss theorems

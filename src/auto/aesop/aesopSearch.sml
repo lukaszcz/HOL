@@ -586,12 +586,6 @@ fun safe_frontier tree =
       (aesopTree.goals tree)
   end
 
-fun unsafe_percent ({phase = aesopRule.RUnsafe percent, ...} :
-                    aesopRule.rule) =
-      percent
-  | unsafe_percent _ =
-      raise ERR "unsafe_percent" "a non-unsafe rule reached the unsafe phase"
-
 fun choose_unsafe (goal : aesopTree.goal) =
   case (#unsafe_cursor goal, #postponed goal) of
       ([], []) => NONE
@@ -602,7 +596,7 @@ fun choose_unsafe (goal : aesopTree.goal) =
         SOME
           (Rule rule, unsafe, [])
     | (rule :: unsafe, stored :: postponed) =>
-        if unsafe_percent rule >= postponed_percent then
+        if aesopRule.unsafe_percent rule >= postponed_percent then
           SOME
             (Rule rule, unsafe, stored :: postponed)
         else
@@ -748,13 +742,29 @@ fun bounded_safe_phase ctxt level budget safe_cache
     BoundedSafeRappLimit limited
 
 fun unsafe_phase ctxt level budget cache
-    ({max_rapps, ...} : aesop_config) id tree =
+    (config as {max_rapps, ...} : aesop_config) id tree =
   let val goal = aesopTree.goal tree id
   in
     case choose_unsafe goal of
         NONE =>
           (* ReadyForUnsafe already marks the normalised goal safe-done. *)
           UnsafeContinue tree
+      | SOME (Rule (rule as {name, phase = aesopRule.RLate percent, apply,
+                             once}), unsafe, postponed) =>
+          let
+            fun left rules =
+              aesopTree.set_search_state id
+                {safe_done = #safe_done goal, unsafe_cursor = rules,
+                 postponed = postponed} tree
+            val due =
+              {name = name, phase = aesopRule.RUnsafe 100, apply = apply,
+               once = once}
+          in
+            if aesopTree.rule_is_for rule (aesopTree.child_node ctxt goal) then
+              UnsafeContinue
+                (aesopTree.enqueue_goal_at percent id (left (due :: unsafe)))
+            else unsafe_phase ctxt level budget cache config id (left unsafe)
+          end
       | SOME (candidate, unsafe, postponed) =>
           let
             val (name, offered) =

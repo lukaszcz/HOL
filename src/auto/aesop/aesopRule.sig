@@ -4,10 +4,15 @@ sig
   type thm = Thm.thm
   type hol_type = Type.hol_type
 
+  (* [RLate percent]: an unsafe rule for which the goal waits.  It comes
+     after the goal's other rules, when the search would come to a goal of
+     [percent] of this one's success, and is then a rule of success 100.
+     A goal does not wait for a [GuardedTactic] that is not for it. *)
   datatype rphase =
       RNorm of int
     | RSafe
     | RUnsafe of int
+    | RLate of int
 
   (* A step is applied with the charger of the search applying it: a
      budgeted session's budget, [searchBudget.free_charger] otherwise.
@@ -19,11 +24,16 @@ sig
     | ContextualStep of
         Context.t -> searchBudget.charger -> clasetStep.step
     | RenderedTactic of NTactical.ntactic
+      (* a rendered tactic for the goals the predicate holds of *)
+    | GuardedTactic of (Abbrev.goal -> bool) * NTactical.ntactic
     | MultiStep of
         (Context.t -> searchBudget.charger -> clasetStep.step) list
 
   type rule =
     {name : string, phase : rphase, apply : rapply, once : bool}
+
+  (* What orders a goal's unsafe rules; 0 for a late one. *)
+  val unsafe_percent : rule -> int
 
   type safe_scaffold =
     {closers : rule list,
@@ -105,8 +115,8 @@ sig
   (* The simplification for the goals of one search.  [negations] is as for
      [claset_rules_with]; for [budgets] and [spent] see
      [clasimpLib.search_simp].  A goal for which the small allowance is too
-     little is simplified with a whole budget at once, or by an unsafe rule,
-     where the search comes to that. *)
+     little is simplified with a whole budget at once, or by a late rule
+     (see [rphase]). *)
   datatype whole = AtOnce | ByRule
   val simp_rule_with :
     {simpset : simpLib.simpset, controls : thm list,

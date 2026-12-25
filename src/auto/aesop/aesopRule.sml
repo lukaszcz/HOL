@@ -7,11 +7,13 @@ datatype rphase =
     RNorm of int
   | RSafe
   | RUnsafe of int
+  | RLate of int
 
 datatype rapply =
     EngineStep of searchBudget.charger -> clasetStep.step
   | ContextualStep of Context.t -> searchBudget.charger -> clasetStep.step
   | RenderedTactic of NTactical.ntactic
+  | GuardedTactic of (Abbrev.goal -> bool) * NTactical.ntactic
   | MultiStep of (Context.t -> searchBudget.charger -> clasetStep.step) list
 
 datatype tactic_index =
@@ -232,7 +234,7 @@ fun tactic_rules_for goal =
         | RSafe =>
             if goal_matches_index index goal then (norm, rule :: safe, unsafe)
             else rules
-        | RUnsafe _ =>
+        | _ =>
             if goal_matches_index index goal then (norm, safe, rule :: unsafe)
             else rules
   in
@@ -342,9 +344,9 @@ fun is_no_asms theorem =
 
 datatype whole = AtOnce | ByRule
 
-(* The rule that simplifies a goal with a whole budget comes before the
-   other unsafe ones: it does what the normalisation could not finish, and
-   others may have no end. *)
+(* A whole budget may be spent in vain where another rule proves the goal
+   at once, so that simplification comes late.  It cannot simply come last:
+   the goals of the other rules may have no end. *)
 fun simp_rule_with
       {simpset, controls, negations, budgets, whole = when, spent}
       : rule list =
@@ -354,23 +356,25 @@ fun simp_rule_with
        [p |- F] back into the [~p] that the search's negation introduction
        made it from, where the rules for [~p] apply again; a search that
        applies them to negated assumptions leaves [p] where it is. *)
-    fun rule phase tactic =
-      {name = "simp", phase = phase,
-       apply = RenderedTactic (NTactical.LIFT tactic), once = false}
+    fun rule phase apply =
+      {name = "simp", phase = phase, apply = apply, once = false}
+    fun norm tactic = rule (RNorm 0) (RenderedTactic (NTactical.LIFT tactic))
   in
     if List.exists is_no_asms controls then
-      [rule (RNorm 0) (simpLib.GEN_SIMP_TAC {safe = true} simpset controls)]
+      [norm (simpLib.GEN_SIMP_TAC {safe = true} simpset controls)]
     else
       let
-        val {simplify, whole} =
+        val {simplify, whole, long} =
           clasimpLib.search_simp
             {cascade = negations, budgets = budgets, spent = spent}
             simpset controls
       in
         case when of
-            AtOnce => [rule (RNorm 0) (Tactical.ORELSE (simplify, whole))]
+            AtOnce => [norm (Tactical.ORELSE (simplify, whole))]
           | ByRule =>
-              [rule (RNorm 0) simplify, rule (RUnsafe 100) whole]
+              [norm simplify,
+               rule (RLate default_percent)
+                 (GuardedTactic (long, NTactical.LIFT whole))]
       end
   end
 
@@ -540,7 +544,8 @@ fun candidate_classes candidates =
 fun unsafe_percent ({phase, ...} : rule) =
   case phase of
       RUnsafe percent => percent
-    | _ => raise ERR "unsafe_percent" "a safe rule reached unsafe ordering"
+    | RLate _ => 0
+    | _ => raise ERR "unsafe_percent" "not an unsafe rule"
 
 (* Claset candidates and registered tactic rules share one ordering, so a
    rule's declared success percentage alone decides when it is tried.  The
@@ -590,7 +595,7 @@ fun claset_rules_core
   in
     {norm = norm_builtins_with simp_norm @ norm_declarations @ norm_tactics,
      safe = safe,
-     unsafe = order_unsafe (simp_unsafe @ unsafe_claset @ unsafe_tactics),
+     unsafe = order_unsafe (unsafe_claset @ unsafe_tactics @ simp_unsafe),
      withheld = withheld}
   end
 

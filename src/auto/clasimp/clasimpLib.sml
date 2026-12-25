@@ -6187,13 +6187,14 @@ fun search_simp {cascade, budgets, spent} ss arguments =
          raise ERR "search_simp" "work budget spent without a proof")
     fun simplify goal =
       within (if !budgets > 0 then goal_allowance else spent_allowance) goal
+    fun long goal = !budgets > 0 andalso HOLset.member (!too_long, goal)
     fun whole goal =
-      if !budgets > 0 andalso HOLset.member (!too_long, goal) then
+      if long goal then
         within (Int.min (normalization_limit, !budgets)) goal
       else raise ERR "search_simp" "not a goal left for a whole budget"
   in
     {simplify = remembered_simplification simplify,
-     whole = remembered_simplification whole}
+     whole = remembered_simplification whole, long = long}
   end
 
 (* [commuted] is the alternative a goal's commuting instances give: see

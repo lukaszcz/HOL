@@ -149,15 +149,17 @@ sig
      gives each goal a small work allowance.  [whole] gives the budget of an
      application of the other forms to a goal for which that was too little,
      and fails at every other.  It takes from [budgets] what the goal used,
-     unless it is proved, and fails once they are spent.  [spent] is called
-     where a goal fails by using up its work.  The [cascade] form is for a
+     unless it is proved, and fails once they are spent.  [long] holds of
+     the goals [whole] would try.  [spent] is called where a goal fails by
+     using up its work.  The [cascade] form is for a
      search that introduces negations and implications itself: it neither
      moves an assumption into the conclusion nor assumes an antecedent. *)
   type whole_budgets
   val whole_budgets : unit -> whole_budgets
   val search_simp :
     {cascade : bool, budgets : whole_budgets, spent : unit -> unit} ->
-    simpLib.simpset -> thm list -> {simplify : tactic, whole : tactic}
+    simpLib.simpset -> thm list ->
+    {simplify : tactic, whole : tactic, long : goal -> bool}
 
   val add_simp_wrapper :
     simpLib.simpset -> thm list -> clasetLib.claset -> clasetLib.claset
