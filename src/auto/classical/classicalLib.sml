@@ -191,10 +191,9 @@ fun project_steps steps =
 fun expand_at step cs pos node =
   project_steps (step cs (node, pos))
 
-(* The first goal that does not stand on an unknown, or the first goal
-   when they all do.  A goal whose conclusion still carries an unknown is
-   closed only by a step that guesses it, while a sibling's proof may
-   settle it outright; see [clasetStep.depth_step_in_with]. *)
+(* The goal an unknown does not leave to a guess, where there is one: a
+   sibling's proof may settle the unknown outright; see
+   [clasetStep.depth_step_in_with]. *)
 fun settled_position node =
   clasetGoal.first_settled_position node
     {start = 1, count = clasetGoal.goal_count node}

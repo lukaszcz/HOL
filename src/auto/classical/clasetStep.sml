@@ -3125,10 +3125,9 @@ fun slow_step_in_with charges ctxt cs =
 fun slow_step_in ctxt cs = slow_step_in_with uncharged ctxt cs
 
 (* The children an inference leaves are solved one at a time, and the
-   one taken first is the first whose conclusion does not stand on an
-   unknown.  Nothing in such a conclusion constrains the unknown, so the
-   child is closed only by a step that guesses it, where a sibling's
-   proof may settle it outright: a rule whose conclusion carries an
+   one taken first is one no unknown leaves to a guess
+   ([clasetGoal.first_settled_position]), as a sibling's proof may settle
+   the unknown outright: a rule whose conclusion carries an
    unknown its remaining premises do not fix leaves exactly that pair,
    and solving the premise first would abandon a solvable conjunction,
    leaving the rule unusable at any bound.  Isabelle's

@@ -66,10 +66,13 @@ sig
   val fresh_eigen : node -> term -> term * store
 
   val goal_at : node -> int -> cgoal
-  (* The first position in the range whose goal does not stand on an
-     unknown -- a metavariable the store has not bound -- or [start] if
-     all do.  Nothing in such a conclusion constrains the unknown, so
-     only a step that guesses it closes the goal. *)
+  (* The position in the range to solve first; of equal ones the first.
+     An unknown is a metavariable the store has not bound.  A goal that
+     applies one to arguments, as [?P x] in its conclusion or among its
+     assumptions, comes after the goals that do not: a step can guess such
+     an unknown, [\x. F], where another goal's proof settles it.  Among
+     either, a goal whose conclusion mentions an unknown comes after one
+     whose conclusion does not. *)
   val first_settled_position : node -> {start : int, count : int} -> int
   val replace_goal : node ->
                      {pos : int, children : cgoal list, store : store} ->

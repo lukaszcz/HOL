@@ -8863,3 +8863,59 @@ val _ =
          ([fact, holds],
           boolSyntax.mk_conj (holds, ``!w. opened_r a w``)))
 end
+
+(* An unknown one goal applies to arguments, [?P od_b |- F], is settled by
+   a guess there and by a proof in a sibling, [od_r ?P].  Each goal below
+   leaves such a pair, the applied unknown a negated conjunct, under a
+   disjunction, an implication, an equation, an argument or a quantifier,
+   with one argument or two, and in either order; [od_rule] leaves it as
+   two premises. *)
+val _ = new_constant ("od_q", ``:num -> bool``)
+val _ = new_constant ("od_f", ``:num -> num``)
+val _ = new_constant ("od_g", ``:num -> num``)
+val _ = new_constant ("od_s", ``:num -> num -> bool``)
+val _ = new_constant ("od_r", ``:(num -> bool) -> bool``)
+val _ = new_constant ("od_r2", ``:(num -> num -> bool) -> bool``)
+val _ = new_constant ("od_r3", ``:(num -> num) -> bool``)
+val _ = new_constant ("od_b", ``:num``)
+val od_K_def = new_definition ("od_K_def", ``od_K = T``)
+val od_rule =
+  Tactical.prove
+    (``!P. od_r P /\ ~P od_b ==> od_K``, Rewrite.REWRITE_TAC [od_K_def])
+
+val guessed_goals : (string * thm list * Abbrev.goal) list =
+  let
+    val predicate = ``od_r (\z. od_q (od_f z))``
+    val refuted = ``~od_q (od_f od_b)``
+    val function = ``od_r3 (\z. od_f (od_g z))``
+    val asl = [predicate, refuted]
+  in
+    [("negated", [], (asl, ``?P. od_r P /\ ~P od_b``)),
+     ("negated first", [], (asl, ``?P. ~P od_b /\ od_r P``)),
+     ("in a disjunction", [], (asl, ``?P. od_r P /\ (~P od_b \/ od_K)``)),
+     ("in an implication", [], (asl, ``?P. od_r P /\ (P od_b ==> od_K)``)),
+     ("two arguments", [],
+      ([``od_r2 (\y z. od_s (od_f y) z)``, ``~od_s (od_f od_b) od_b``],
+       ``?P. od_r2 P /\ ~P od_b od_b``)),
+     ("under an equation", [],
+      ([function, ``~(od_f (od_g od_b) = od_b)``],
+       ``?h. od_r3 h /\ ~(h od_b = od_b)``)),
+     ("in an argument", [],
+      ([function, ``~od_q (od_f (od_g od_b))``],
+       ``?h. od_r3 h /\ ~od_q (h od_b)``)),
+     ("under a quantifier", [],
+      ([predicate, ``!x. ~od_q (od_f x)``], ``?P. od_r P /\ !x. ~P x``)),
+     ("in a cited rule's premise", [od_rule], (asl, ``od_K``))]
+  end
+
+val _ =
+  List.app
+    (fn (name, theorems, goal) =>
+       test
+         ("the goal that settles an applied unknown comes before the one \
+          \that guesses it: " ^ name,
+          fn () =>
+            List.all (fn tactic => closes_in_time (tactic theorems) goal)
+              [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+               classicalLib.DEEPEN_TAC]))
+    guessed_goals

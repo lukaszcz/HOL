@@ -451,17 +451,6 @@ fun is_safe_done cs node pos =
       SOME done => Portable.pointer_eq (done, cs)
     | NONE => false
 
-fun first_settled_position node {start, count} =
-  let
-    val unknown = clasetMeta.occurs_unbound (store node)
-    fun scan _ 0 _ = start
-      | scan pos remaining (({w, ...} : cgoal) :: rest) =
-          if unknown w then scan (pos + 1) (remaining - 1) rest else pos
-      | scan _ _ [] = start
-  in
-    scan start count (List.drop (goals node, start - 1))
-  end
-
 fun delete_nth function_name pos values =
   clasetNorm.delete_nth ("clasetGoal", function_name) values pos
 
@@ -889,6 +878,29 @@ fun held_back_spellings node pos =
 
 fun marked_terms terms =
   List.filter clasetMeta.is_meta (free_varsl terms)
+
+(* What the choice reads of a goal, least first: whether a formula applies
+   an unknown, then whether the conclusion mentions one. *)
+fun first_settled_position node {start, count} =
+  let
+    val mentions = List.exists clasetMeta.is_meta o free_vars
+    fun applies tm = mentions tm andalso clasetNorm.applies_unknown tm
+    fun openness pos =
+      let val (asl, w) = render node pos
+      in
+        (if List.exists applies (w :: asl) then 2 else 0) +
+        (if mentions w then 1 else 0)
+      end
+    fun scan pos (best as (settled, least)) =
+      if least = 0 orelse pos = start + count then settled
+      else
+        let val here = openness pos
+        in scan (pos + 1) (if here < least then (pos, here) else best) end
+  in
+    if count = 1 orelse not (clasetMeta.has_term_metas (store node)) then
+      start
+    else scan (start + 1) (start, openness start)
+  end
 
 fun undetermined_metas (Node {goals, store, undetermined, ...}) =
   case !undetermined of

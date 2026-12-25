@@ -173,6 +173,12 @@ fun unknown_membership tm =
 
 fun has_unknown_membership tm = Lib.can (find_term unknown_membership) tm
 
+fun applies_unknown tm =
+  if is_comb tm then
+    clasetMeta.is_meta (rator tm) orelse unknown_membership tm orelse
+    applies_unknown (rator tm) orelse applies_unknown (rand tm)
+  else is_abs tm andalso applies_unknown (body tm)
+
 val lookup_applied_conv =
   Conv.QCONV
     (Conv.REDEPTH_CONV

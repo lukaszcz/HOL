@@ -32,6 +32,9 @@ sig
   (* Whether [lookup_applied_conv] leaves a membership that [applied_conv]
      unfolds. *)
   val has_unknown_membership : term -> bool
+  (* Whether an unknown is applied to arguments somewhere in the term, a
+     membership in an unknown set included. *)
+  val applies_unknown : term -> bool
   (* [meeting_conv pattern] spells a term as the unifiers meet [pattern]
      in it: a membership facing an application unfolded, on either side. *)
   val meeting_conv : term -> conv
