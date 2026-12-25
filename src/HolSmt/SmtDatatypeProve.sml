@@ -11,15 +11,6 @@ struct
 
   val with_metis_limit = SmtResource.with_metis_limit
 
-  (* Clausification is exponential in the nesting of conditionals and case
-     expressions, so a replay rung gives METIS only targets up to this many
-     nodes rather than spend its second of CPU time clausifying; the bound
-     is above every target METIS proves in HolSmt's tests and examples. *)
-  val metis_max_target_nodes = 1000
-  fun metis_admits t =
-    SmtResource.term_nodes_up_to metis_max_target_nodes t <=
-      metis_max_target_nodes
-
   (* The total cap on one exhaustiveness proof attempt's datatype case
      splits (see datatype_split_fixpoint_tac).  Every split simplifies its
      branches of the goal again, so the cap shrinks with the initial
@@ -456,7 +447,7 @@ struct
 
   fun datatype_size_thms t =
     List.foldl (fn (ty, acc) => add_thms (size_thms_for_type ty) acc)
-      [] (datatype_types t)
+      [] (List.filter datatype_owned_type (datatype_types t))
 
   (* Large enums omit distinct_of; TypeBase instead installs EnumType's
      representation conversion. Reconstruct that checked proof locally,
@@ -1167,45 +1158,266 @@ struct
 
   fun exhaustiveness_prove t = exhaustiveness_with_fallback true t
 
-  fun acyclicity_with_limit exhausted t =
-    let
-      val _ = admit t
-      val thms = datatype_rewrite_thms t @ datatype_size_thms t
-      fun size_neq_from_eq eq =
+  (* The procedures below refute the negated target.  The assumptions of the
+     goal are facts, all of them but the newest ones simplified already. *)
+  fun datatype_equation tm =
+    boolSyntax.is_eq tm andalso
+    let val ty = Term.type_of (boolSyntax.lhs tm)
+    in ty <> Type.bool andalso has_constructors ty end
+
+  (* The equation turned so that its left side can be replaced by the right
+     one everywhere: a variable, or else a term that no constructor heads. *)
+  fun substitution th =
+    if not (datatype_equation (Thm.concl th)) then NONE
+    else
+      let
+        val (l,r) = boolSyntax.dest_eq (Thm.concl th)
+        val forward = not (HolKernel.free_in l r)
+        val backward = not (HolKernel.free_in r l)
+      in
+        if Term.is_var l andalso forward then SOME th
+        else if Term.is_var r andalso backward then SOME (Thm.SYM th)
+        else if not (constructor_headed l) andalso forward then SOME th
+        else if not (constructor_headed r) andalso backward then
+          SOME (Thm.SYM th)
+        else NONE
+      end
+
+  exception Refuted of Thm.thm
+
+  (* Close the facts under simplification with the datatype rewrites, which
+     include injectivity and distinctness, and under substitution along
+     their equations.  Only a fact that a substitution changes is simplified
+     again. *)
+  fun saturate conv (facts, []) = facts
+    | saturate conv (facts, fact :: pending) =
         let
-          val (l, r) = boolSyntax.dest_eq eq
-          val ty = Term.type_of l
-          val (size_fn, _) = TypeBase.size_of ty
-          val _ = admit size_fn
-          val _ = admit (boolSyntax.mk_eq
-            (Term.mk_comb (size_fn,l),Term.mk_comb (size_fn,r)))
+          val fact = Conv.CONV_RULE (Conv.QCONV conv) fact
+          val tm = Thm.concl fact
+          val _ = admit tm
         in
-          if ty = Type.bool orelse not (has_constructors ty) then
-            raise ERR "acyclicity_prove" "not a datatype equality"
+          if Term.aconv tm boolSyntax.F then raise Refuted fact
+          else if Term.aconv tm boolSyntax.T then
+            saturate conv (facts, pending)
+          else if boolSyntax.is_conj tm then
+            saturate conv (facts,
+              Thm.CONJUNCT1 fact :: Thm.CONJUNCT2 fact :: pending)
           else
-            Tactical.default_prover (boolSyntax.mk_neg eq,
-              Tactical.EVERY [
-                Tactic.DISCH_TAC,
-                Tactic.ASSUME_TAC (Thm.AP_TERM size_fn (Thm.ASSUME eq)),
-                bossLib.FULL_SIMP_TAC bossLib.arith_ss thms
-              ])
+            case substitution fact of
+              NONE => saturate conv (fact :: facts, pending)
+            | SOME equation =>
+                let
+                  val l = boolSyntax.lhs (Thm.concl equation)
+                  fun occurs th = HolKernel.free_in l (Thm.concl th)
+                  fun replace th = Drule.SUBS [equation] th
+                  val (hit,miss) = List.partition occurs facts
+                in
+                  saturate conv (miss, List.map replace hit @
+                    List.map (fn th => if occurs th then replace th else th)
+                      pending)
+                end
         end
-      fun attempt eq = SOME (size_neq_from_eq eq)
-        handle Feedback.HOL_ERR _ => NONE
-      val acyclic_thms = List.mapPartial attempt
-        (HolKernel.find_terms boolSyntax.is_eq t)
-    in
-      if List.null acyclic_thms then unsupported t
-      else if List.exists (fn th => Term.aconv (Thm.concl th) t)
-        acyclic_thms then Lib.first (fn th => Term.aconv (Thm.concl th) t)
-        acyclic_thms
-      else if not (metis_admits t) then
-        (exhausted acyclic_thms; unsupported t)
-      else with_metis_limit (fn () =>
-        metisLib.METIS_PROVE (acyclic_thms @ thms) t) ()
+
+  (* Saturate the newest [count] assumptions against the others. *)
+  fun saturate_tac conv count =
+    Tactical.POP_ASSUM_LIST (fn facts => fn goal =>
+      Tactical.MAP_EVERY Tactic.ASSUME_TAC
+        (List.rev (saturate conv
+          (List.drop (facts,count), List.take (facts,count)))) goal
+      handle Refuted falsity => Tactic.ACCEPT_TAC falsity goal)
+
+  (* Split on the term that [pick] selects from the facts and saturate each
+     branch with the constructor equation that it gets, until [pick] selects
+     none or [depth] splits were made; then [leaf]. *)
+  fun split_search conv pick leaf depth (goal as (facts,_)) =
+    case if depth = 0 then NONE else pick facts of
+      NONE => leaf goal
+    | SOME term =>
+        Tactical.THEN
+          (profile "datatype(split)" Tactic.STRIP_ASSUME_TAC
+             (nchotomy_for_term term),
+           Tactical.THEN (saturate_tac conv 1,
+             split_search conv pick leaf (depth - 1))) goal
+
+  fun refute conv search t =
+    Tactical.TAC_PROOF (([],t),
+      Tactical.THEN (Tactic.CCONTR_TAC,
+        Tactical.THEN (saturate_tac conv 1, search)))
+
+  fun simplification ss rewrites =
+    simpLib.SIMP_CONV ss
+      (boolTheory.DE_MORGAN_THM :: boolTheory.NOT_IMP :: rewrites)
+
+  (* A term that a case split can replace by constructor terms: a datatype
+     term no constructor heads, over the variables in [free]. *)
+  fun splittable free tm =
+    let val ty = Term.type_of tm in
+      ty <> Type.bool andalso has_constructors ty andalso
+      not (constructor_headed tm) andalso
+      List.all (fn v => HOLset.member (free,v)) (Term.free_vars tm)
     end
 
-  fun acyclicity_prove t = acyclicity_with_limit (fn _ => ()) t
+  fun free_set terms =
+    HOLset.fromList Term.compare (Term.free_varsl terms)
+
+  (* The laws of the selectors and testers of [ty]. *)
+  fun inspector_laws ty =
+    case TypeBase.fetch ty of
+      NONE => []
+    | SOME tyinfo => List.filter fitting (List.concat (List.map conjuncts
+        (SmtLib.replay_datatype_destructor_theorems tyinfo @
+         TypeBasePure.recognizers_of tyinfo @
+         Option.getOpt (Lib.total TypeBase.accessors_of ty, []))))
+
+  (* The selector or tester that [th] is a law of. *)
+  fun inspector th =
+    let
+      val body = #2 (boolSyntax.strip_forall (Thm.concl th))
+      val atom = if boolSyntax.is_neg body then boolSyntax.dest_neg body
+        else body
+      val application = if boolSyntax.is_eq atom then boolSyntax.lhs atom
+        else atom
+      val (head,argument) = Term.dest_comb application
+    in
+      if Term.is_const head andalso constructor_headed argument then SOME head
+      else NONE
+    end handle Feedback.HOL_ERR _ => NONE
+
+  (* The datatype rewrites of [t], with the laws of its selectors and
+     testers, and the constants these are about. *)
+  fun inspection_rewrites rewrites t =
+    let
+      val laws = List.concat (List.map inspector_laws (datatype_types t))
+    in
+      (add_thms laws (rewrites ()), List.mapPartial inspector laws)
+    end
+
+  (* The term that the tester [fact] is about. *)
+  fun tested inspectors fact =
+    let
+      val atom = if boolSyntax.is_neg fact then boolSyntax.dest_neg fact
+        else fact
+    in
+      case Lib.total TypeBase.dest_case atom of
+        SOME (_,scrutinee,_) => SOME scrutinee
+      | NONE =>
+          if Term.is_comb atom andalso Term.type_of atom = Type.bool andalso
+             List.exists (Term.same_const (Term.rator atom)) inspectors
+          then SOME (Term.rand atom) else NONE
+    end
+
+  (* The size function for [ty]: its own one for a datatype, with those of
+     the type arguments, and zero for anything else. *)
+  fun size_function ty =
+    if not (datatype_owned_type ty) then
+      Term.mk_abs (Term.genvar ty, numSyntax.zero_tm)
+    else
+      let
+        fun domains f = #1 (boolSyntax.strip_fun (Term.type_of f))
+        val (generic,_) = TypeBase.size_of ty
+        val generic = Term.inst
+          (Type.match_type (List.last (domains generic)) ty) generic
+        val arguments = List.take (domains generic,
+          length (domains generic) - 1)
+      in
+        Term.list_mk_comb (generic,
+          List.map (size_function o #1 o Type.dom_rng) arguments)
+      end
+
+  (* Refute the equations among the facts together: take the sizes of both
+     sides of each, evaluate them on the constructors, and let arithmetic
+     find the contradiction, with the size of any other term as a variable.
+     Equations of a cycle add up to one that has no solution. *)
+  fun size_tac size_thms (facts, w) =
+    let
+      fun sized fact =
+        let val tm = Thm.concl fact in
+          if datatype_equation tm andalso
+             datatype_owned_type (Term.type_of (boolSyntax.lhs tm))
+          then
+            SOME (Conv.CONV_RULE
+              (simpLib.SIMP_CONV numLib.std_ss size_thms)
+              (Thm.AP_TERM
+                (size_function (Term.type_of (boolSyntax.lhs tm))) fact)
+              handle Conv.UNCHANGED => fact)
+          else NONE
+        end
+      val equations =
+        List.mapPartial (sized o Thm.ASSUME) facts
+      val _ = not (List.null equations) orelse unsupported w
+      val size_functions = List.mapPartial (fn th =>
+        Lib.total (#1 o boolSyntax.strip_comb o boolSyntax.lhs o
+          #2 o boolSyntax.strip_forall o Thm.concl) th) size_thms
+      fun sizes (tm, found) =
+        if Term.is_comb tm then
+          if List.exists (Term.same_const (#1 (boolSyntax.strip_comb tm)))
+               size_functions
+          then
+            if List.exists (Term.aconv tm o #redex) found then found
+            else {redex = tm, residue = Term.genvar numSyntax.num} :: found
+          else sizes (Term.rator tm, sizes (Term.rand tm, found))
+        else found
+      val variables =
+        List.foldl (fn (th, found) => sizes (Thm.concl th, found)) []
+          equations
+      val target = List.foldr
+        (fn (th, rest) =>
+           boolSyntax.mk_imp (Term.subst variables (Thm.concl th), rest))
+        boolSyntax.F equations
+      val _ = admit target
+      val instance = Thm.INST
+        (List.map (fn {redex,residue} =>
+           {redex = residue, residue = redex}) variables)
+        (SmtArithProve.prove target)
+    in
+      Tactic.ACCEPT_TAC
+        (List.foldl (fn (th, implication) => Thm.MP implication th)
+          instance equations) (facts, w)
+    end
+
+  (* Refute an equation that holds only of a cyclic value: the equations
+     that follow from the negated target, taken together.  A tester among
+     the facts gives the constructor of its argument. *)
+  fun refute_cycle t =
+    let
+      val (rewrites, inspectors) =
+        inspection_rewrites (fn () => datatype_rewrite_thms t) t
+      val size_thms = datatype_size_thms t
+      val conv = simplification numLib.std_ss rewrites
+      val testers = List.length (List.filter
+        (fn tm => Option.isSome (tested inspectors tm))
+        (subterms t))
+      fun pick facts =
+        let val free = free_set facts in
+          List.find (splittable free)
+            (List.mapPartial (tested inspectors) facts)
+        end
+    in refute conv (split_search conv pick (size_tac size_thms) testers) t end
+
+  (* A cycle below other connectives: prove the negation of each equation
+     with one side inside the other, and simplify the target with these. *)
+  fun refute_cyclic_equations t =
+    let
+      fun cyclic tm =
+        datatype_equation tm andalso
+        let val (l,r) = boolSyntax.dest_eq tm in
+          not (Term.aconv l r) andalso
+          (HolKernel.free_in l r orelse HolKernel.free_in r l)
+        end
+      val equations = Lib.op_mk_set Term.aconv
+        (HolKernel.find_terms cyclic t)
+      val refuted = List.mapPartial (fn eq =>
+        Lib.total refute_cycle (boolSyntax.mk_neg eq)) equations
+    in
+      if List.null refuted then unsupported t
+      else case List.find (fn th => Term.aconv (Thm.concl th) t) refuted of
+        SOME th => th
+      | NONE => simpLib.SIMP_PROVE boolSimps.bool_ss refuted t
+    end
+
+  fun acyclicity_prove t =
+    (admit t;
+     refute_cycle t handle Feedback.HOL_ERR _ => refute_cyclic_equations t)
 
   datatype metis_mode = NoMetis | BoundedMetis | SharedMetis
 
@@ -1226,7 +1438,7 @@ struct
          | NONE => raise Conv.UNCHANGED
     in
       if null thms then unsupported t
-      else if metis_admits t then
+      else if SmtResource.metis_admits t then
         with_metis_limit (fn () => metisLib.METIS_PROVE thms t) ()
       else if mode = SharedMetis then
         (with_metis_limit compact () handle Conv.UNCHANGED => unsupported t)
@@ -1298,7 +1510,9 @@ struct
     in
       if Term.aconv (Thm.concl theorem) t then theorem else unsupported t
     end
-  fun direct_datatype_prove acyclicity mode t =
+  (* METIS comes last: a rewrite or a size argument that proves the target
+     is far cheaper than a failed search.  [further] rungs run before it. *)
+  fun direct_datatype_prove further mode t =
     let val _ = admit t
         val _ = profile "datatype(fragment-precondition)"
           require_datatype_fragment t
@@ -1313,70 +1527,30 @@ struct
           handle Feedback.HOL_ERR _ =>
           profile "datatype(exhaustiveness)"
             (exhaustiveness_with_rewrites rewrites fallback) t
-        fun finish () =
-          case mode of NoMetis => unsupported t
-          | _ => profile "datatype(metis)" (metis_datatype_prove mode) t
+        fun rung prove = SmtResource.budget_rung prove
+        val metis =
+          case mode of NoMetis => []
+          | _ => [rung (fn () =>
+              profile "datatype(metis)" (metis_datatype_prove mode) t)]
     in
-      (simplify immediate handle Feedback.HOL_ERR _ =>
-       profile "datatype(acyclicity)" acyclicity t)
-      handle Feedback.HOL_ERR _ =>
-        ((if immediate then finish () else
-            (simplify true handle Feedback.HOL_ERR _ => finish ()))
-         handle Feedback.HOL_ERR _ => unsupported t)
+      SmtResource.budget_ladder (rung (fn () => simplify immediate))
+        (rung (fn () => profile "datatype(acyclicity)" acyclicity_prove t) ::
+         (if immediate then [] else [rung (fn () => simplify true)]) @
+         List.map (fn prove => rung (fn () => prove t)) further @ metis)
+      handle Feedback.HOL_ERR _ => unsupported t
     end
-  fun datatype_prove t =
-    direct_datatype_prove acyclicity_prove SharedMetis t
-  (* Z3's datatype th-lemmas only: on a failure, generalize the lemma's
-     outermost compound case scrutinees. *)
+  fun datatype_prove t = direct_datatype_prove [] SharedMetis t
+  (* Z3's datatype th-lemmas only: also generalize the lemma's outermost
+     compound case scrutinees. *)
   fun datatype_prove_generalizing t =
-    let
-      fun prove acyclicity =
-        direct_datatype_prove acyclicity BoundedMetis t
-        handle Feedback.HOL_ERR _ =>
-          profile "datatype(generalized)" (generalized_exhaustiveness true) t
-    in
-      if not (boolSyntax.is_disj t) then
-        (prove acyclicity_prove handle Feedback.HOL_ERR _ => unsupported t)
-      else
-        let
-          val cycle_facts = ref []
-          fun remember thms = cycle_facts := thms
-          fun prove_disjunction () =
-            let
-              val (left,right) = boolSyntax.dest_disj t
-              fun fact term =
-                List.find (fn th => Term.aconv (Thm.concl th) term)
-                  (!cycle_facts)
-            in
-              case fact left of
-                SOME th => Thm.DISJ1 th right
-              | NONE =>
-                  case fact right of
-                    SOME th => Thm.DISJ2 left th
-                  | NONE => raise Conv.UNCHANGED
-            end
-          (* The native acyclicity rung supplied these checked cycle
-             facts when its METIS target bound was reached. Give all
-             remaining native rungs their original chance first. *)
-          fun retry_cycle () =
-            if null (!cycle_facts) then unsupported t
-            else
-              (profile "datatype(acyclicity-disjunction)" prove_disjunction ()
-               handle Feedback.HOL_ERR _ => unsupported t
-                    | Conv.UNCHANGED => unsupported t)
-        in
-          prove (acyclicity_with_limit remember)
-          handle Feedback.HOL_ERR _ => retry_cycle ()
-        end
-    end
-  (* Rewrite replay meets many targets no datatype procedure proves; each
-     metis attempt there spends its whole limit, and a later rewrite rung
-     proves the target instead.  This skips only the final metis search
-     over the datatype rewrites: the acyclicity rung still calls metis once
-     it has a size inequality for one of the target's equalities, which is
-     how acyclicity rewrites such as (x = C (D x)) = F replay. *)
+    direct_datatype_prove
+      [profile "datatype(generalized)" (generalized_exhaustiveness true)]
+      BoundedMetis t
+  (* Rewrite replay meets many targets no datatype procedure proves; a
+     METIS search on each of them spends its whole limit, and a later rewrite
+     rung proves the target instead. *)
   fun datatype_prove_without_metis t =
-    direct_datatype_prove acyclicity_prove NoMetis t
+    direct_datatype_prove [] NoMetis t
 
   (* Establish a datatype consequence under its actual HOL assumptions.  The
      closed implication is proved from TypeBase facts and then instantiated
@@ -1386,8 +1560,7 @@ struct
       val _ = List.app admit (conclusion :: assumptions)
       val implication = List.foldr boolSyntax.mk_imp conclusion assumptions
       val _ = admit implication
-      val theorem =
-        direct_datatype_prove acyclicity_prove BoundedMetis implication
+      val theorem = direct_datatype_prove [] BoundedMetis implication
     in
       List.foldl
         (fn (assumption, thm) => Thm.MP thm (Thm.ASSUME assumption))
