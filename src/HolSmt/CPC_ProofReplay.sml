@@ -2849,17 +2849,6 @@ local
   (* ~(y = 0) ==> y * (x / y) = x *)
   val real_div_lmul_law = Drule.SPEC_ALL realTheory.REAL_DIV_LMUL
 
-  (* x / 0 = 0 *)
-  val real_div_zero_law =
-    let
-      val x = Term.mk_var ("x", realSyntax.real_ty)
-      val zero = realSyntax.zero_tm
-    in
-      Thm.EQ_MP
-        (Thm.SYM (Drule.SPECL [x, zero] realTheory.REAL_DIV_ZERO))
-        (Thm.DISJ2 (boolSyntax.mk_eq (x, zero)) (Thm.REFL zero))
-    end
-
   (* Multi-operand laws, for Library.law_specl *)
   val ediv_reduction_law =
     Library.specialised_law HolSmtTheory.smt_ediv_reduction
@@ -3781,10 +3770,10 @@ local
                  wordsLib.WORD_ARITH_PROVE target)
         end
     | ("arith-div-total-zero-real", [term]) =>
-        law_instance real_div_zero_law (boolSyntax.mk_eq
+        law_instance SmtReplayCanon.real_div_zero_law (boolSyntax.mk_eq
           (realSyntax.mk_div (term, realSyntax.zero_tm), realSyntax.zero_tm))
     | ("arith-div-total-zero-int", [term]) =>
-        law_instance real_div_zero_law (boolSyntax.mk_eq
+        law_instance SmtReplayCanon.real_div_zero_law (boolSyntax.mk_eq
           (realSyntax.mk_div (intrealSyntax.mk_real_of_int term,
              realSyntax.zero_tm),
            realSyntax.zero_tm))
