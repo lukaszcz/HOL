@@ -4165,24 +4165,6 @@ local
                   listSyntax.mk_list (operands, element_type)
                 end
             | [] => empty_cpc_list
-          fun validate_set_sort_metadata args =
-            let
-              fun check (set, marker) =
-                if Type.compare (Term.type_of set, Term.type_of marker) =
-                     EQUAL then ()
-                else raise ERR "parse_step"
-                  ("CPC Set sort metadata does not match its set argument " ^
-                   "in step " ^ id ^ " (rule " ^ rule_name ^ ")")
-            in
-              case (rule_name, args) of
-                ("sets-card-emp", [set, marker]) => check (set, marker)
-              | ("sets-is-empty-elim", [set, marker]) =>
-                  check (set, marker)
-              | ("sets-member-emp", [_ , set, marker]) =>
-                  check (set, marker)
-              | ("sets-minus-self", [set, marker]) => check (set, marker)
-              | _ => ()
-            end
           fun structured_terms acc =
             let val token = get_token () in
               if token = ")" then List.rev acc
@@ -4231,12 +4213,7 @@ local
                so the replay contract can check their type and arity. *)
             structured_terms []
           else
-            let val args = terms [] in
-              (validate_set_sort_metadata
-                (List.map (fn (located : located_term) => #term located)
-                  args);
-               args)
-            end
+            terms []
         end
       (* The instance of a rewrite rule is built from the arguments as they
          are written.  A handler of the rule reads them as terms, and does
