@@ -1987,6 +1987,9 @@ in
     (``OPTION_MAP (f:int->int) = g ==> OPTION_MAP f x = g x``,
       [thm_CVC, thm_Z3]),
 
+    (* a set operator under an equation *)
+    (``s UNION t = u /\ (x:int) IN s ==> x IN u``, [thm_CVC, thm_Z3, thm_Z3p]),
+
     (* a quantifier applied to a predicate that is no abstraction *)
     (``$! (P:int->bool) ==> P 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 

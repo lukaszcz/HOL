@@ -9171,6 +9171,10 @@ end
        numSyntax.term_of_int 256)),
      conv = Lib.K (Lib.K reduceLib.LT_CONV)}
 
+  (* Whether the solver has the union, intersection and difference of two
+     sets as operators on sets that are equated or included. *)
+  datatype set_algebra = NativeSetAlgebra | UninterpretedSetAlgebra
+
   (* The interpreted question.  [simp_tac] leaves these constants
      uninterpreted; here they are unfolded by their definitions before it,
      and the sets that this applies to elements again after it.  This is only
@@ -9201,39 +9205,27 @@ end
        simpLib.SIMP_CONV
          (simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss]) [])
 
-    (* The first question has inclusion, but not these set operators: it is
-       stated by membership where that unfolds one of them. *)
-    val uninterpreted_sets = List.map
-      (fn (thy, name) => Term.prim_mk_const {Thy = thy, Name = name})
-      (("pair", "setFST") :: ("pair", "setSND") :: ("sum", "setL") ::
-       ("sum", "setR") ::
-       List.map (fn name => ("pred_set", name))
-         ["IMAGE", "BIGUNION", "BIGINTER", "CROSS", "PREIMAGE", "count",
-          "POW", "disjUNION", "FUNSET", "DFUNSET", "GSPEC"])
+    (* The first question has inclusion and equation of sets, but not every
+       set operator under them.  A relation between sets is stated by
+       membership where it mentions such an operator. *)
+    val pred_set_const = List.map (fn name =>
+      Term.prim_mk_const {Thy = "pred_set", Name = name})
 
-    fun inclusion_conv tm =
-      let
-        fun uninterpreted t =
-          Term.is_const t andalso
-          List.exists (Term.same_const t) uninterpreted_sets
-      in
-        if Lib.can (HolKernel.find_term uninterpreted) tm then
-          Conv.REWR_CONV SUBSET_DEF tm
-        else raise ERR "inclusion_conv" "inclusion of interpreted sets"
-      end
+    val unfolded_sets =
+      List.map (fn (thy, name) => Term.prim_mk_const {Thy = thy, Name = name})
+        [("pair", "setFST"), ("pair", "setSND"), ("sum", "setL"),
+         ("sum", "setR")] @
+      pred_set_const
+        ["IMAGE", "BIGUNION", "BIGINTER", "CROSS", "PREIMAGE", "count", "POW",
+         "disjUNION", "FUNSET", "DFUNSET", "GSPEC"]
 
-    (* An equation with a set that is built by an operator, stated by
-       membership. *)
-    fun extensionality_conv tm =
-      let
-        val (left, right) = boolSyntax.dest_eq tm
-        val (_, range) = Type.dom_rng (Term.type_of left)
-      in
-        if range = Type.bool andalso
-           (Term.is_comb left orelse Term.is_comb right)
-        then Conv.REWR_CONV EXTENSION tm
-        else raise ERR "extensionality_conv" "not an operator on sets"
-      end
+    fun mentions operators tm =
+      Lib.can (HolKernel.find_term (fn t => Term.is_const t andalso
+        List.exists (Term.same_const t) operators)) tm
+
+    fun unfold_relation operators theorem tm =
+      if mentions operators tm then Conv.REWR_CONV theorem tm
+      else raise ERR "unfold_relation" "no operator to unfold"
 
     val membership_ss = simpLib.++ (pureSimps.pure_ss, simpLib.conv_ss
       {name = "HolSmt set comprehension", trace = 2,
@@ -9243,28 +9235,36 @@ end
          Term.mk_var ("x", Type.alpha)])),
        conv = Lib.K (Lib.K comprehension_conv)})
 
-    val definition_ss = List.foldl (simpLib.++ o Lib.swap) membership_ss
+    fun definition_ss operators = List.foldl (simpLib.++ o Lib.swap)
+      membership_ss
       [character_code_ss, Library.word_definition_ss, simpLib.std_conv_ss
       {name = "HolSmt set inclusion",
        pats = [pred_setSyntax.mk_subset
          (Term.mk_var ("s", Type.--> (Type.alpha, Type.bool)),
           Term.mk_var ("t", Type.--> (Type.alpha, Type.bool)))],
-       conv = inclusion_conv},
+       conv = unfold_relation operators SUBSET_DEF},
        simpLib.conv_ss
       {name = "HolSmt set equation", trace = 2,
        key = SOME ([], boolSyntax.mk_eq (Term.mk_var ("s",
          Type.--> (Type.alpha, Type.bool)), Term.mk_var ("t",
          Type.--> (Type.alpha, Type.bool)))),
-       conv = Lib.K (Lib.K extensionality_conv)}]
+       conv = Lib.K (Lib.K (unfold_relation operators EXTENSION))}]
+
+    val native_algebra_ss = definition_ss unfolded_sets
+    val uninterpreted_algebra_ss = definition_ss
+      (pred_set_const ["UNION", "INTER", "DIFF"] @ unfolded_sets)
 
     fun unfold ss thms = Tactical.THEN
       (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE ss thms),
        simpLib.SIMP_TAC ss thms)
   in
-    fun INTERPRET_SIMP_TAC simp_tac =
+    fun INTERPRET_SIMP_TAC set_algebra simp_tac =
       Tactical.THEN
         (Tactical.THEN
-           (unfold definition_ss
+           (unfold
+              (case set_algebra of
+                 NativeSetAlgebra => native_algebra_ss
+               | UninterpretedSetAlgebra => uninterpreted_algebra_ss)
               (definition_rewrites @ definitions @ membership), simp_tac),
          unfold membership_ss membership)
   end
@@ -9288,7 +9288,7 @@ end
 
   (* The retry of a checked prover with the interpreted question.  [prover]
      takes the preprocessing tactic, [simp_tac] is its ordinary one. *)
-  fun interpreted_retry prover simp_tac =
+  fun interpreted_retry set_algebra prover simp_tac =
     let
       fun ask (query, validation) goal =
         prover (fn _ => fn _ => ([query], validation)) goal
@@ -9300,7 +9300,8 @@ end
     in
       SolverSpec.prepared_retry
         {after = [SolverSpec.Unknown, SolverSpec.Sat],
-         prepare = interpreted_query (INTERPRET_SIMP_TAC simp_tac) simp_tac,
+         prepare = interpreted_query
+           (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac,
          ask = ask}
     end
 
@@ -9628,12 +9629,13 @@ end
      is often much easier to solve (wide native conversions are not), and its
      unsat answer holds for the goal.  Otherwise it asks the interpreted
      question, with the conversions translated natively. *)
-  fun with_interpreted_question oracle simp_tac goal =
+  fun with_interpreted_question set_algebra oracle simp_tac goal =
     case oracle (simp_tac false) goal of
       result as SolverSpec.UNSAT _ => result
     | result =>
         (case interpreted_query
-           (INTERPRET_SIMP_TAC (NATIVE_INT_BV_SIMP_TAC simp_tac))
+           (INTERPRET_SIMP_TAC set_algebra
+              (NATIVE_INT_BV_SIMP_TAC simp_tac))
            (simp_tac false) goal of
            NONE => result
          | SOME (query, validation) =>
