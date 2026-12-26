@@ -19201,6 +19201,15 @@ local
           exact_result
             (conjunction_free_semantic_provenance reason term) theorem
         end
+      fun datatype_result prove =
+        let
+          val theorem = prove datatype_admit args
+          val provenance =
+            case located_args of
+              [located] => #provenance located
+            | _ => UnavailableProvenance
+                "datatype rule lacks its exact result argument"
+        in exact_result provenance theorem end
       (* Arithmetic relation rewrites construct both equality endpoints from
          their typed operands.  When the successful theorem contains no HOL
          conjunction at either endpoint, Atomic is exact: there is no erased
@@ -19908,16 +19917,8 @@ local
            | HDatatype => opaque ( replay_datatype datatype_admit args)
            | HDtSplit => opaque
                (replay_dt_split_with_admission datatype_admit args)
-           | HDtCycle => opaque (replay_dt_cycle datatype_admit args)
-           | HDatatypeEq =>
-               let
-                 val theorem = replay_datatype_eq datatype_admit args
-                 val provenance =
-                   case located_args of
-                     [located] => #provenance located
-                   | _ => UnavailableProvenance
-                       "datatype equality lacks its exact result argument"
-               in exact_result provenance theorem end
+           | HDtCycle => datatype_result replay_dt_cycle
+           | HDatatypeEq => datatype_result replay_datatype_eq
            | HResolution => occurrence_resolution_or_fallback ()
            | HBool => opaque ( replay_bool prems conclusion)
            | HArith => opaque ( replay_arith prems conclusion)
@@ -20655,19 +20656,31 @@ local
               ("extra hypothesis is not a conditional " ^
                "arithmetic consequence")))))))
       fun remove_hyp (hyp, result) =
-        Drule.PROVE_HYP (prove_hyp hyp) result
-        handle Feedback.HOL_ERR holerr =>
-          (case retry hyp result of
-             SOME theorem => theorem
-           | NONE => raise ERR "remove_extra_hyps"
-            ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
-             "bridges; hypothesis=" ^ Library.term_to_string hyp ^
-             "; attempted=[canonical assumption, opaque image finiteness, " ^
-             "array echo, " ^
-             "FP special values, " ^
-             "floor/ceiling negation, datatype normalization, conditional " ^
-             "arithmetic]; " ^
-             "underlying=" ^ Feedback.message_of holerr))
+        let
+          val primary = ref NONE
+          fun discharge () = Drule.PROVE_HYP (prove_hyp hyp) result
+            handle Feedback.HOL_ERR error =>
+              (primary := SOME error; raise Feedback.HOL_ERR error)
+          fun fallback _ =
+            case retry hyp result of
+              SOME theorem => SOME theorem
+            | NONE => raise ERR "remove_extra_hyps" "no additional bridge"
+        in
+          SmtResource.budget_ladder (SmtResource.budget_rung discharge)
+            [fallback]
+          handle Feedback.HOL_ERR error =>
+            let val holerr = Option.getOpt (!primary,error)
+            in raise ERR "remove_extra_hyps"
+              ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
+               "bridges; hypothesis=" ^ Library.term_to_string hyp ^
+               "; attempted=[canonical assumption, opaque image finiteness, " ^
+               "array echo, " ^
+               "FP special values, " ^
+               "floor/ceiling negation, datatype normalization, conditional " ^
+               "arithmetic]; " ^
+               "; underlying=" ^ Feedback.message_of holerr)
+            end
+        end
     in
       HOLset.foldl remove_hyp thm bad_hyps
     end

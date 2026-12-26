@@ -9677,6 +9677,21 @@ local
     with_step_prover "th_lemma(step)" premises target state
       (fn () => handler (state, premises, target))
 
+  fun z3_datatype_th_lemma_step (args as (state, premises, target)) =
+    let
+      val primary = ref NONE
+      fun datatype_proof () = z3_th_lemma_datatype args
+        handle error as Feedback.HOL_ERR _ =>
+          (primary := SOME error; raise error)
+      fun general () =
+        (state, profile "th_lemma(step)" (SmtStepProve.prove premises) target)
+    in
+      SmtResource.budget_ladder (SmtResource.budget_rung datatype_proof)
+        [SmtResource.budget_rung general]
+      handle error as Feedback.HOL_ERR _ =>
+        raise (Option.getOpt (!primary,error))
+    end
+
   fun zero_prems (state : state, proof : proof)
       (name : string)
       (z3_rule_fn : state * Term.term -> state * Thm.thm)
@@ -9937,7 +9952,7 @@ local
     | thm_of_proofterm (state_proof, TH_LEMMA_DATATYPE
         (metadata, pts, concl)) continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_step z3_th_lemma_datatype) (pts, concl) continuation []
+          z3_datatype_th_lemma_step (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_SEQ (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
