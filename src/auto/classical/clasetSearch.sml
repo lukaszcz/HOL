@@ -317,10 +317,11 @@ fun settle_choices child frames =
    state it is at is such a one, as [hopeless] says.  It then finds the
    lowest frame that was as hopeless, and gives up all that came of it.  A
    goal that only waits for a value has a step at that value, so no proof is
-   lost.  A look tries the steps of every goal, so there is the first after
-   [first_look] steps, and the next when their number has doubled.  Where a
-   line was given up others like it are likely, and the next look comes
-   [first_look] steps later.
+   lost.  There is a first look after [first_look] steps, and the next when
+   their number has doubled.  Where a line was given up others like it are
+   likely, and the next look comes [first_look] steps later.  A look tries
+   the steps of every goal, so it waits in each case until [look_share]
+   steps for each goal of the state have passed since the last one.
 
    A checked search is also fair.  A depth-first search follows its first
    alternative wherever it leads, and one that goes on for ever without
@@ -393,6 +394,7 @@ val first_due = 512
 val detour_share = 12
 val detour_allowance = 16384
 val first_look = 32
+val look_share = 8
 
 (* What a depth search comes to: a solution, or the end of its turn. *)
 datatype progress_step = Solution of node | Pause
@@ -403,12 +405,16 @@ fun depth_search level
       {checked, select, expand, waits, hopeless, going, pausing} initial =
   let
     val steps = ref 0
+    val looked_at = ref 0
     val look_at = ref first_look
     (* Whether a look at the state, if one is due, finds it hopeless. *)
     fun without_hope node =
-      checked andalso (steps := !steps + 1; !steps >= !look_at) andalso
+      checked andalso
+      (steps := !steps + 1; !steps >= !look_at) andalso
+      !steps - !looked_at >= look_share * clasetGoal.goal_count node andalso
       let val found = hopeless node
       in
+        looked_at := !steps;
         look_at := (if found then !steps + first_look else 2 * !steps);
         found
       end

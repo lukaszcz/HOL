@@ -11204,6 +11204,38 @@ val _ =
            proved andalso cost < 360000
          end))
 
+(* The search looks now and then whether a goal of its state can get no
+   step, and simplifies every goal for that.  With 90 goals such looks took
+   the call from 1.0 to 1.6 million inferences while they came after a
+   number of steps that did not depend on the goals. *)
+val _ =
+  check
+    ("FASTFORCE_TAC proves ninety goals without trying them all each time",
+     in_new_theory "fastforceManyGoalsFixture"
+       (fn () =>
+         let
+           val definitions =
+             map new_definition
+               [("ninety_p_def", ``ninety_p (x:num) = T``),
+                ("ninety_q_def", ``ninety_q (x:num) = T``)]
+           val rule =
+             opaque_rule definitions `!x. ninety_p x ==> ninety_q x`
+           val variables =
+             List.tabulate
+               (90, fn n => mk_var ("x" ^ Int.toString n, ``:num``))
+           val goal =
+             (map (fn x => ``ninety_p ^x``) variables,
+              boolSyntax.list_mk_conj
+                (map (fn x => ``ninety_q ^x``) variables))
+           val (proved, cost) =
+             metered
+               (fn () =>
+                  valid_closes
+                    (clasimpLib.FASTFORCE_TAC [clasetLib.Intro rule]) goal)
+         in
+           proved andalso cost < 1300000
+         end))
+
 (* The second reading of the cited implication gives a safe rule the
    premise that it replaces at every step.  In the third, the simplifier
    and the safe rule undo each other's steps.  The last two do not end in
