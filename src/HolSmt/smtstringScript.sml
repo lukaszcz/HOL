@@ -1007,6 +1007,17 @@ Proof
   simp [str_inj_def, SmtStr_11, MAP_ORD_11]
 QED
 
+Definition smtstr_project_def:
+  smtstr_project u = IMPLODE (MAP CHR (smtstr_rep u))
+End
+
+Theorem smtstr_project_inj:
+  smtstr_project (str_inj s) = s
+Proof
+  simp [smtstr_project_def, listTheory.MAP_MAP_o, combinTheory.o_DEF,
+        stringTheory.IMPLODE_EXPLODE_I]
+QED
+
 Theorem str_inj_STRCAT:
   str_inj (STRCAT s t) =
     smtstr_concat (str_inj s) (str_inj t)

@@ -662,13 +662,16 @@ the question states that the empty set is finite, how INSERT, UNION and
 DELETE preserve finiteness, and the corresponding implications for the
 images, differences, intersections and subsets in the goal.
 
-The interpreted question also states a defined constant or an operation on num
-that lacks arguments as a function of them, and an equation with a lambda that
-binds a num pointwise.
+The interpreted question expands partially applied defined constants,
+including word operations at numeral widths. It states an equation with a
+lambda that binds a num pointwise. It also lowers shifts and rotations by a
+variable natural amount to corresponding word operations.
 
-Both questions state a num that data holds, as in a list, pair or option, by
-its int value, a case analysis of a string by its emptiness, head and tail,
-and a shift or rotation by a num variable as one by a word.
+Both questions relate natural values held in lists, pairs or options to
+their integer images. They state a string case by its emptiness, head and
+tail. In a query that observes both string contents and HOL string data,
+the interpreted string operations use code-point images. A left inverse
+relates those images to the HOL data used by functions and constructors.
 
 A constant defined by recursion over a list, string or non-literal number, or
 by choice, stays uninterpreted, so that `sat` for a goal that mentions one

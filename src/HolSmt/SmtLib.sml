@@ -227,6 +227,7 @@ local
   fun apfst_K value input = Lib.apfst (Lib.K value) input
   val int_emod_tm = Term.prim_mk_const {Thy="integer", Name="emod"}
   val str_inj_tm = smtstring_const "str_inj"
+  val string_project_tm = smtstring_const "smtstr_project"
   val smtfp_intro_tm =
     Term.prim_mk_const {Thy = "smtfloat", Name = "smtfp_intro"}
   val smtstr_char_tm = smtstring_const "smtstr_char"
@@ -4412,7 +4413,7 @@ local
       else prefix
     end
 
-  fun translate_term_step abstract_image translate z3_numbers
+  fun translate_term_step (abstract_image, mixed_strings) translate z3_numbers
       regime apply_operator
       (acc as (tydict, tmdict), (bounds, tm)) =
   let
@@ -6087,7 +6088,12 @@ local
            else ()
        | NONE => ())
       handle DispatchFailure e => raise NestedTranslation e
-    val literal = Portable.total native_string_literal tm
+    val literal =
+      case Portable.total native_string_literal tm of
+        literal as SOME _ =>
+          if is_injected_string tm andalso mixed_strings () then NONE
+          else literal
+      | NONE => NONE
   in
     case literal of
       SOME text => (acc, ([], atom "String" text))
@@ -6650,7 +6656,7 @@ local
      application again, and expanding it again would repeat the body with
      fresh variables forever.  Report the failing operand instead, or else
      the repetition. *)
-  fun translate_term known_finite abstract_image z3_numbers
+  fun translate_term known_finite images z3_numbers
       regime apply_operator
       (input as (acc, (bounds, tm))) =
   if known_finite tm then
@@ -6676,7 +6682,7 @@ local
       let val enclosing = !(current_eta_expansions ()) in
         if List.exists (fn t => Term.identical t tm) enclosing then
           (List.app (fn operand =>
-             ignore (translate_term known_finite abstract_image
+             ignore (translate_term known_finite images
                z3_numbers regime apply_operator (acc, (bounds, operand))))
              (Lib.snd (boolSyntax.strip_comb tm));
            raise ERR "translate_term"
@@ -6684,15 +6690,15 @@ local
         else
           (current_eta_expansions () := tm :: enclosing;
            Portable.finally (fn () => current_eta_expansions () := enclosing)
-             (fn () => translate_term known_finite abstract_image
+             (fn () => translate_term known_finite images
                z3_numbers regime apply_operator child) ())
       end
     fun translate (child as (_, (_, child_tm))) =
       if is_eta_expansion_of tm child_tm then expand child
-      else translate_term known_finite abstract_image z3_numbers
+      else translate_term known_finite images z3_numbers
         regime apply_operator child
   in
-    translate_term_step abstract_image translate z3_numbers
+    translate_term_step images translate z3_numbers
       regime apply_operator input
     handle e as Feedback.HOL_ERR _ => remember e
          | e as NestedTranslation _ => remember e
@@ -7085,6 +7091,9 @@ local
                  !structured andalso !distinct)
             end
       in List.exists visit subterms end)
+    val mixed_strings = Susp.delay (fn () => List.exists (fn tm =>
+      Term.is_comb tm andalso same_const (Term.rator tm) string_project_tm)
+      subterms)
     val string_applications = preserve_applications is_injected_string
     val float_applications = preserve_applications is_injected_float
     fun abstract_image bounds tm =
@@ -7095,7 +7104,8 @@ local
           if is_injected_string tm then string_applications
           else float_applications
       in
-        if Susp.force applications orelse
+        if (is_injected_string tm andalso Susp.force mixed_strings) orelse
+           Susp.force applications orelse
            List.exists (fn v => Option.isSome (Redblackmap.peek (bounds, v)))
              (Term.free_vars argument)
         then raise ERR "translate_term" "dependent carrier image"
@@ -7147,7 +7157,8 @@ local
     fun translate (acc, tm) =
       let
         val (acc, (declarations, expression)) =
-          translate_term known_finite abstract_image
+          translate_term known_finite (abstract_image,
+            fn () => Susp.force mixed_strings)
             (case target of SOME {solver="Z3",...} => true | _ => false)
             regime apply_operator
             (acc, (bounds, tm))
@@ -9006,18 +9017,31 @@ in
     fun reject_reglan_positions (assumptions, conclusion) =
       let
         val types = ref (Redblackmap.mkDict Type.compare)
-        fun reaches seen ty =
-          same_type (ty, reglan_ty) orelse
-          (not (Type.is_vartype ty) andalso
-           not (List.exists (fn other => same_type (ty, other)) seen) andalso
-           List.exists (reaches (ty :: seen))
-             (Lib.snd (Type.dest_type ty) @ constructor_field_types ty))
         fun contains ty =
-          case Redblackmap.peek (!types, ty) of
-            SOME result => result
-          | NONE =>
-              let val result = reaches [] ty
-              in types := Redblackmap.insert (!types, ty, result); result end
+          let
+            fun search seen [] =
+                  (types := HOLset.foldl (fn (t, table) =>
+                     Redblackmap.insert (table, t, false)) (!types) seen;
+                   false)
+              | search seen (t :: rest) =
+                  case Redblackmap.peek (!types, t) of
+                    SOME true => true
+                  | SOME false => search seen rest
+                  | NONE =>
+                      if same_type (t, reglan_ty) then true
+                      else if HOLset.member (seen, t) then search seen rest
+                      else
+                        let
+                          val children =
+                            if Type.is_vartype t then []
+                            else Lib.snd (Type.dest_type t) @
+                                 constructor_field_types t
+                        in search (HOLset.add (seen, t)) (children @ rest) end
+            val result = search (HOLset.empty Type.compare) [ty]
+          in
+            types := Redblackmap.insert (!types, ty, result);
+            result
+          end
         fun binds tm =
           Term.is_abs tm andalso
           same_type (Term.type_of (Term.bvar tm), reglan_ty)
@@ -9284,27 +9308,114 @@ in
 
   val NUM_TO_INT_TAC = NUM_TO_INT_TAC_EXCEPT (fn _ => false)
 
-  (* For equality alone, use the same HOL string symbols as the
-     surrounding data. Transfer to the code-point carrier when the query
-     observes string contents. *)
+  fun is_hol_string tm =
+    same_type (Term.type_of tm, stringSyntax.string_ty)
+
+  fun observes_hol_string tm =
+    Term.is_const tm andalso
+    List.exists (fn head => same_const tm head andalso
+      Lib.can (Type.match_type (Term.type_of head)) (Term.type_of tm))
+      hol_string_observers
+
+  fun string_data_arguments (head, arguments) =
+    if observes_hol_string head orelse same_const head boolSyntax.equality then
+      []
+    else List.filter is_hol_string arguments
+
+  fun has_string_data roots =
+    List.exists (Library.exists_shared_subterm (fn tm =>
+      Term.is_comb tm andalso not (stringSyntax.is_string_literal tm) andalso
+      not (null (string_data_arguments (boolSyntax.strip_comb tm))))) roots
+
+  val hol_string_content_conv =
+    simpLib.SIMP_CONV hol_string_ss hol_string_content_rewrites
+
+  (* Content operators use the code-point carrier. A mixed goal also
+     compares strings as HOL data and retains those equalities. *)
   fun HOL_STRING_TO_SMT_TAC (goal as (asms, concl)) =
     let
       val roots = concl :: asms
       fun occurs predicate = List.exists
         (Library.exists_shared_subterm predicate) roots
       fun string_equality tm = boolSyntax.is_eq tm andalso
-        same_type (Term.type_of (boolSyntax.lhs tm), stringSyntax.string_ty)
-      fun observes tm = Term.is_const tm andalso
-        List.exists (fn head => same_const tm head andalso
-          Lib.can (Type.match_type (Term.type_of head)) (Term.type_of tm))
-          hol_string_observers
+        is_hol_string (boolSyntax.lhs tm)
+      fun transfer conv = Tactical.THEN
+        (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv) goal
     in
-      if occurs string_equality andalso not (occurs observes) then
+      if not (occurs string_equality) then transfer HOL_STRING_TO_SMT_CONV
+      else if not (List.exists
+        (Library.exists_shared_atom (Lib.K false) observes_hol_string) roots)
+      then Tactical.ALL_TAC goal
+      else if has_string_data roots then transfer hol_string_content_conv
+      else transfer HOL_STRING_TO_SMT_CONV
+    end
+
+  (* A left inverse links each observed string to its image. The image
+     equation also connects applications of the injection to the native
+     operators that express their contents. *)
+  fun STRING_DATA_BRIDGE_TAC (goal as (asms, concl)) =
+    let
+      val roots = concl :: asms
+      val observes = List.exists
+        (Library.exists_shared_atom (Lib.K false) observes_hol_string) roots
+    in
+      if not observes orelse not (has_string_data roots) then
         Tactical.ALL_TAC goal
       else
-        Tactical.THEN
-          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE HOL_STRING_TO_SMT_CONV),
-           Tactic.CONV_TAC HOL_STRING_TO_SMT_CONV) goal
+        let
+          val facts = ref empty_thmset
+          val inverse = Drule.GEN_ALL smtstringTheory.smtstr_project_inj
+          fun under bound =
+            let
+              val seen = SmtPointerTable.new
+                {hint = SmtReplayImport.pointer_code 4, initial = 31,
+                 plateau = Array.maxLen}
+              fun record term =
+                let
+                  val variables = List.filter (fn v => HOLset.member (bound, v))
+                    (Term.free_vars term)
+                  fun add theorem =
+                    let val fact = List.foldr (fn (v, th) => Thm.GEN v th)
+                      theorem variables
+                    in facts := HOLset.add (!facts, fact) end
+                  val inverse_at_term = Thm.SPEC term inverse
+                  val image =
+                    Term.rand (boolSyntax.lhs (Thm.concl inverse_at_term))
+                  fun describe_image () =
+                    let val theorem = hol_string_content_conv image in
+                      if Term.aconv image (boolSyntax.rhs (Thm.concl theorem))
+                      then () else add theorem
+                    end handle Conv.UNCHANGED => ()
+                in
+                  add inverse_at_term;
+                  describe_image ()
+                end
+              fun visit tm =
+                if not (SmtPointerTable.mark seen tm) then ()
+                else if stringSyntax.is_string_literal tm then ()
+                else if Term.is_abs tm then
+                  let val (v, body) = Term.dest_abs tm
+                  in under (HOLset.add (bound, v)) body end
+                else if Term.is_comb tm then
+                  let
+                    val (head, arguments) = boolSyntax.strip_comb tm
+                    val strings =
+                      if is_injected_string tm orelse
+                         (boolSyntax.is_eq tm andalso
+                          is_hol_string (boolSyntax.lhs tm))
+                      then arguments
+                      else string_data_arguments (head, arguments)
+                  in
+                    List.app record strings;
+                    visit head;
+                    List.app visit arguments
+                  end
+                else ()
+            in visit end
+          val visit = under Term.empty_varset
+          val _ = List.app visit roots
+        in Tactical.MAP_EVERY Tactic.ASSUME_TAC (HOLset.listItems (!facts)) goal
+        end
     end
 
   val NATIVE_FLOAT_TO_SMT_TAC =
@@ -9319,33 +9430,54 @@ in
 
   (* Where [missing] says that a constant lacks arguments, it is stated as
      a function of them. *)
-  fun expand_partial_conv missing tm =
-    if Term.is_abs tm then Conv.ABS_CONV (expand_partial_conv missing) tm
-    else
-      let
-        val (head, arguments) = boolSyntax.strip_comb tm
-        val head_theorem =
-          if Term.is_abs head then expand_partial_conv missing head
-          else Thm.REFL head
-        val theorem = List.foldl (fn (argument, theorem) =>
-          Thm.MK_COMB (theorem, expand_partial_conv missing argument))
-          head_theorem arguments
-        fun eta 0 function = Thm.REFL function
-          | eta count function =
-              let
-                val x = Term.genvar
-                  (Lib.fst (Type.dom_rng (Term.type_of function)))
-                val expanded = Thm.SYM (Drule.ETA_CONV
-                  (Term.mk_abs (x, Term.mk_comb (function, x))))
-              in
-                Conv.RIGHT_CONV_RULE (Conv.ABS_CONV (eta (count - 1)))
-                  expanded
-              end
-      in
-        if Term.is_const head then
-          Conv.RIGHT_CONV_RULE (eta (missing head arguments)) theorem
-        else theorem
-      end
+  fun expand_partial_conv missing =
+    let
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = Array.maxLen}
+      fun eta 0 function = Thm.REFL function
+        | eta count function =
+            let
+              val x = Term.genvar (Lib.fst (Type.dom_rng (Term.type_of function)))
+              val expanded = Thm.SYM (Drule.ETA_CONV
+                (Term.mk_abs (x, Term.mk_comb (function, x))))
+            in
+              Conv.RIGHT_CONV_RULE (Conv.ABS_CONV (eta (count - 1))) expanded
+            end
+      fun original tm NONE = Thm.REFL tm
+        | original _ (SOME theorem) = theorem
+      fun visit tm =
+        SmtPointerTable.memo seen tm (fn () =>
+          if Term.is_abs tm then
+            let val (v, body) = Term.dest_abs tm
+            in Option.map (Thm.ABS v) (visit body) end
+          else
+            let
+              val (head, arguments) = boolSyntax.strip_comb tm
+              val head_eq = if Term.is_abs head then visit head else NONE
+              val inputs = List.map (fn argument => (argument, visit argument))
+                arguments
+              val changed = Option.isSome head_eq orelse
+                List.exists (Option.isSome o Lib.snd) inputs
+              val count =
+                if Term.is_const head then missing head arguments else 0
+            in
+              if not changed andalso count = 0 then NONE
+              else
+                let
+                  val theorem = if not changed then Thm.REFL tm
+                    else List.foldl (fn ((argument, eq), th) =>
+                      Thm.MK_COMB (th, original argument eq))
+                      (original head head_eq) inputs
+                in
+                  SOME (if count = 0 then theorem
+                        else Conv.RIGHT_CONV_RULE (eta count) theorem)
+                end
+            end)
+    in fn tm => case visit tm of
+      SOME theorem => theorem
+    | NONE => raise Conv.UNCHANGED
+    end
 
   (* The operations on num are arithmetic only where they are applied to all
      their arguments. *)
@@ -9710,8 +9842,8 @@ in
 end
 
   (* Constants of the supported theories that the translation has no symbol
-     for, stated by the operations it has.  A constant applied to fewer
-     arguments than its equation takes stays uninterpreted. *)
+     for, stated by the operations it has in the interpreted question.
+     Partial applications can be expanded before these equations apply. *)
   val definition_rewrites =
     let open arithmeticTheory in
       [pred_setTheory.FINITE_EMPTY, pred_setTheory.FINITE_INSERT,
@@ -9737,7 +9869,7 @@ end
     end @
     let open pairTheory in
       [UNCURRY, HolSmtTheory.FORALL_UNCURRY_smt,
-       HolSmtTheory.EXISTS_UNCURRY_smt, PAIR_MAP, PROD_ALL_def,
+       HolSmtTheory.EXISTS_UNCURRY_smt, PAIR_MAP, PROD_ALL_def, SWAP_def,
        HolSmtTheory.LEX_smt, HolSmtTheory.RPROD_smt]
     end @
     let open combinTheory in
@@ -9747,7 +9879,7 @@ end
     end @
     [boolTheory.RES_FORALL_THM, boolTheory.RES_EXISTS_THM] @
     [listTheory.NULL_EQ, listTheory.SNOC_APPEND, listTheory.LIST_GUARD_def,
-     listTheory.UNIQUE_DEF, listTheory.SET_REL_def,
+     listTheory.UNIQUE_DEF, listTheory.SET_REL_def, listTheory.oEL_THM,
      HolSmtTheory.smt_list_mem, HolSmtTheory.smt_list_el,
      HolSmtTheory.smt_list_hd,
      rich_listTheory.common_prefixes_def, HolSmtTheory.oHD_smt] @
@@ -9756,7 +9888,7 @@ end
       [isLower_def, isUpper_def, isDigit_def, isAlpha_def, isHexDigit_def,
        isAlphaNum_def, isPrint_def, isSpace_def, isGraph_def, isPunct_def,
        isAscii_def, isCntrl_def, toLower_def, toUpper_def, char_lt_def,
-       char_le_def, char_gt_def, char_ge_def, char_size_def, STR_def,
+       char_le_def, char_gt_def, char_ge_def, char_size_def, STR_def, SUB_def,
        IMPLODE_EXPLODE_I, ORD_11, CHR_ORD, ORD_CHR_RWT,
        HolSmtTheory.char_eq_ORD, TOCHAR_def, char_compare_def,
        HolSmtTheory.DEST_STRING_smt]
@@ -9938,28 +10070,33 @@ end
           (Conv.RAND_CONV (Conv.RAND_CONV (Conv.REWR_CONV
             (Drule.ISPECL [set, other] pred_setTheory.INTER_COMM))))
           (implication pred_setTheory.INTER_FINITE set other)
-      fun set_facts set =
-        let
-          val arguments = Lib.snd (boolSyntax.strip_comb set)
-          fun first () = List.hd arguments
-          fun second () = List.nth (arguments, 1)
-        in
-          if is_app "IMAGE" 2 set then
-            implication pred_setTheory.IMAGE_FINITE (second ()) (first ()) ::
-            set_facts (second ())
-          else if is_app "DIFF" 2 set then
-            implication pred_setTheory.FINITE_DIFF (first ()) (second ()) ::
-            set_facts (first ())
-          else if is_app "INTER" 2 set then
-            implication pred_setTheory.INTER_FINITE (first ()) (second ()) ::
-            inter_right (second ()) (first ()) ::
-            set_facts (first ()) @ set_facts (second ())
-          else if is_app "UNION" 2 set then
-            set_facts (first ()) @ set_facts (second ())
-          else if is_app "INSERT" 2 set then set_facts (second ())
-          else if is_app "DELETE" 2 set then set_facts (first ())
-          else []
-        end
+      fun set_facts seen set facts =
+        if not (SmtPointerTable.mark seen set) then facts
+        else
+          let
+            val arguments = Lib.snd (boolSyntax.strip_comb set)
+            fun first () = List.hd arguments
+            fun second () = List.nth (arguments, 1)
+          in
+            if is_app "IMAGE" 2 set then
+              set_facts seen (second ())
+                (implication pred_setTheory.IMAGE_FINITE
+                  (second ()) (first ()) :: facts)
+            else if is_app "DIFF" 2 set then
+              set_facts seen (first ())
+                (implication pred_setTheory.FINITE_DIFF
+                  (first ()) (second ()) :: facts)
+            else if is_app "INTER" 2 set then
+              set_facts seen (first ()) (set_facts seen (second ())
+                (implication pred_setTheory.INTER_FINITE
+                   (first ()) (second ()) ::
+                 inter_right (second ()) (first ()) :: facts))
+            else if is_app "UNION" 2 set then
+              set_facts seen (first ()) (set_facts seen (second ()) facts)
+            else if is_app "INSERT" 2 set then set_facts seen (second ()) facts
+            else if is_app "DELETE" 2 set then set_facts seen (first ()) facts
+            else facts
+          end
       fun subset_fact inclusion =
         let val (subset, set) = pred_setSyntax.dest_subset inclusion
         in implication pred_setTheory.SUBSET_FINITE set subset end
@@ -9967,16 +10104,34 @@ end
       fun finite_facts_tac (goal as (assumptions, conclusion)) =
         let
           val terms = conclusion :: assumptions
-          fun found predicate =
-            Lib.op_mk_set Term.aconv
-              (List.concat (List.map (HolKernel.find_terms predicate) terms))
-          val applications = found (fn tm =>
-            Term.is_comb tm andalso same_const finite_tm (Term.rator tm))
+          val seen = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = Array.maxLen}
+          val applications = ref []
+          val subsets = ref []
+          fun scan tm =
+            if not (SmtPointerTable.mark seen tm) then ()
+            else if Term.is_comb tm then
+              let val (rator, rand) = Term.dest_comb tm in
+                if same_const finite_tm rator then
+                  applications := rand :: !applications
+                else if pred_setSyntax.is_subset tm then
+                  subsets := tm :: !subsets
+                else ();
+                scan rator;
+                scan rand
+              end
+            else if Term.is_abs tm then scan (Term.body tm)
+            else ()
+          val _ = List.app scan terms
           val facts =
-            if List.null applications then []
+            if List.null (!applications) then []
             else
-              List.concat (List.map (set_facts o Term.rand) applications) @
-              List.map subset_fact (found pred_setSyntax.is_subset)
+              let val sets = SmtPointerTable.new
+                {hint = SmtReplayImport.pointer_code 4, initial = 31,
+                 plateau = Array.maxLen}
+              in List.foldl (fn (set, facts) => set_facts sets set facts)
+                (List.map subset_fact (!subsets)) (!applications) end
           (* an occurrence under a binder has no instance *)
           val variables = Term.FVL terms Term.empty_tmset
           fun usable fact =
@@ -9989,7 +10144,7 @@ end
 
     (* The number of arguments of each constant that the equations above
        define. *)
-    val defined_arities =
+    fun definition_arities theorems =
       let
         fun arity (theorem, arities) =
           List.foldl (fn (clause, arities) =>
@@ -10011,18 +10166,31 @@ end
             arities (boolSyntax.strip_conj
               (Lib.snd (boolSyntax.strip_forall (Thm.concl theorem))))
       in
-        List.foldl arity [] (definition_rewrites @ definitions)
+        List.foldl arity [] theorems
       end
 
-    (* the arguments that a defined constant lacks *)
-    fun missing_arguments head arguments =
-      case List.find (same_const head o Lib.fst) defined_arities of
-        SOME (_, arity) => Int.max (0, arity - List.length arguments)
-      | NONE => 0
+    val defined_arities = definition_arities (definition_rewrites @ definitions)
+    val word_arities =
+      List.filter (fn (head, _) =>
+        Lib.mem (#Thy (Term.dest_thy_const head)) ["words", "integer_word"])
+        (definition_arities Library.word_definitions) @
+      List.map (fn (head, _) =>
+        (head, List.length (Lib.fst (boolSyntax.strip_fun (Term.type_of head)))))
+        Library.word_definition_conversions
 
-    fun is_partial_application tm =
-      let val (head, arguments) = boolSyntax.strip_comb tm in
-        Term.is_const head andalso missing_arguments head arguments > 0
+    (* The word registrations are expanded at instantiated numeral widths. *)
+    fun missing_arguments head arguments =
+      let
+        fun find arities = List.find (same_const head o Lib.fst) arities
+        fun remaining (_, arity) = Int.max (0, arity - List.length arguments)
+      in
+        case find defined_arities of
+          SOME arity => remaining arity
+        | NONE =>
+            case find word_arities of
+              SOME arity =>
+                if Library.fixed_word_widths head then remaining arity else 0
+            | NONE => 0
       end
 
     (* No transfer reaches a num that a lambda binds, so an equation with a
@@ -10063,17 +10231,24 @@ end
         (* The equations come first, so that those that are about a partial
            application, as for a predicate on the characters of a string,
            still find it. *)
-        val expand = expand_partial_conv missing_arguments
         fun contains property (assumptions, conclusion) =
-          List.exists (Lib.can (HolKernel.find_term property))
+          List.exists (Library.exists_shared_subterm property)
             (conclusion :: assumptions)
         fun convert conv =
           Tactical.THEN
             (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
         fun partial_applications_tac goal =
-          if contains is_partial_application goal then
-            Tactical.THEN (convert expand, definitions_tac) goal
-          else Tactical.ALL_TAC goal
+          let
+            val expand = expand_partial_conv missing_arguments
+            val changed = ref false
+            fun conv tm =
+              let val theorem = expand tm
+              in changed := true; theorem end
+          in
+            Tactical.THEN (convert conv, fn next =>
+              if !changed then definitions_tac next else Tactical.ALL_TAC next)
+              goal
+          end
         fun pointwise_tac goal =
           if contains is_num_lambda_equation goal then
             convert (Conv.TRY_CONV (Conv.TOP_DEPTH_CONV pointwise_conv)) goal
@@ -10464,7 +10639,8 @@ end
     DATA_NUM_TAC (if preserve_native_bags then Standard27
                   else Z3LambdaArray) THEN
     DISTINCT_STRINGS_TAC THEN
-    residual_ranges) g
+    residual_ranges THEN
+    STRING_DATA_BRIDGE_TAC) g
   end
 
   fun SIMP_TAC simp_let =

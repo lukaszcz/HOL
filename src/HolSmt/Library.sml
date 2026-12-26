@@ -1626,7 +1626,16 @@ struct
   (* The definitions above that are not equations to rewrite with: they hold
      for a literal width, argument or bound only.  A constant at a type whose
      width is not a numeral stays as it is. *)
-  val word_definition_convs = let
+  fun fixed_word_widths tm =
+    let
+      fun fixed ty =
+        if wordsSyntax.is_word_type ty then
+          Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty)
+        else if Type.is_vartype ty then false
+        else List.all fixed (Lib.snd (Type.dest_type ty))
+    in fixed (Term.type_of tm) end
+
+  val word_definition_conversions = let
     open Conv
 
     fun failed function message =
@@ -1764,8 +1773,7 @@ struct
         else REWR_CONV HolSmtTheory.word_sdiv_smt_bvsdiv tm
       end
   in
-    map word_convertor
-      [(wordsSyntax.word_T_tm, width_constant),
+    [(wordsSyntax.word_T_tm, width_constant),
        (wordsSyntax.word_H_tm, width_constant),
        (wordsSyntax.word_L_tm, width_constant),
        (wordsSyntax.bit_count_upto_tm, bit_count_upto),
@@ -1785,6 +1793,11 @@ struct
        (wordsSyntax.saturate_mul_tm, saturate_mul),
        (integer_wordSyntax.word_sdiv_tm, sdiv)]
   end
+
+  val word_definition_convs = List.map (fn (head, conv) =>
+    word_convertor (head, fn tm =>
+      if fixed_word_widths (Lib.fst (boolSyntax.strip_comb tm)) then conv tm
+      else raise Conv.UNCHANGED)) word_definition_conversions
 
   (* The interpreted question unfolds these (SmtLib.INTERPRET_SIMP_TAC). *)
   val word_definition_ss = simpLib.merge_ss
