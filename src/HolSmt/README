@@ -427,10 +427,12 @@ Arithmetic replay can reject a goal using a sampled counterexample. Early
 linear trials can simplify plain polynomials or treat products and symbolic
 divisors as opaque. Direct product bounds can be tried before refutation.
 SmtNonlinearProve tests the available facts by linear arithmetic over
-monomials before deriving products or splitting branches. Its shared-term
-refutation can run before normalization that would unfold divisors or
-expand shared operands. The ladder can retry a method that exhausted its
-initial budget after the other methods decline.
+monomials before deriving products or splitting branches. Nested divisions
+and heavily shared arithmetic can put this refutation first. Native trials
+can consume distinct conjuncts projected from shared premises and transport
+the proof back to the original goal. The ladder retains the applicable
+methods when reordering and can retry a method that exhausted its initial
+budget after the other methods decline.
 Definitions for translator-emitted operators are selected from the exact
 `EncodedSymbol` records of the current translation, never from constant
 names.  In particular, `bvcomp` replay unfolds its recorded definition and

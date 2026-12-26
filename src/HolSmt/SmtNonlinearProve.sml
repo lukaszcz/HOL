@@ -261,10 +261,28 @@ struct
 
   fun bound theorem = Term.rand (Thm.concl theorem)
 
-  val push_real_of_int = Conv.QCONV (Rewrite.PURE_REWRITE_CONV
+  val push_injection = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
     [intrealTheory.real_of_int_add, intrealTheory.real_of_int_sub,
      intrealTheory.real_of_int_neg, intrealTheory.real_of_int_mul,
-     intrealTheory.real_of_int_num, HolSmtTheory.real_of_int_pow])
+     intrealTheory.real_of_int_num, HolSmtTheory.real_of_int_pow]
+
+  fun push_real_of_int tm =
+    let
+      val visit = ref (fn _ : Term.term => NONE : Thm.thm option)
+      fun node t =
+        if Term.is_comb t andalso
+           Term.same_const (Term.rator t) intrealSyntax.real_of_int_tm then
+          (case Lib.total push_injection t of
+             NONE => NONE
+           | SOME equation =>
+               SOME (case !visit (boolSyntax.rhs (Thm.concl equation)) of
+                   NONE => equation
+                 | SOME next => Thm.TRANS equation next))
+        else NONE
+      val rewrite = SmtReplayCanon.new_shared_rewriter
+        SmtReplayTermBridge.exact_left {whole = fn _ => NONE, node = node}
+      val () = visit := rewrite
+    in case rewrite tm of SOME equation => equation | NONE => Thm.REFL tm end
 
   fun rand_rand conv = Conv.CONV_RULE (Conv.RAND_CONV conv)
 
@@ -863,22 +881,26 @@ struct
 
   fun apply_each convs tm =
     List.foldl (fn (conv, theorem) =>
-      Thm.TRANS theorem (conv (boolSyntax.rhs (Thm.concl theorem)))
-      handle Conv.UNCHANGED => theorem
-           | Feedback.HOL_ERR _ => theorem) (Thm.REFL tm) convs
+      (let val next = boolSyntax.rhs (Thm.concl theorem) in
+         Thm.TRANS theorem (SmtReplayTermBridge.exact_left next (conv next))
+       end
+       handle Conv.UNCHANGED => theorem
+            | Feedback.HOL_ERR _ => theorem)) (Thm.REFL tm) convs
 
   (* |- tm = tm' with [extra] and the normalisations applied to every shared
      node once; [NONE] if nothing changes *)
-  fun normalise atoms extra tm =
+  fun normalise (atoms : atoms) extra tm =
     let
       (* [extra] sees operands and absolute values in normal form *)
+      val order = #order atoms
       val convs =
         [comparison_conv, operand_conv atoms, abs_conv] @ extra @
         [positive_literal_divisor, boolean_conv]
       fun node tm =
         let val theorem = apply_each convs tm
         in
-          if Term.aconv tm (boolSyntax.rhs (Thm.concl theorem)) then NONE
+          if order (tm, boolSyntax.rhs (Thm.concl theorem)) = EQUAL
+          then NONE
           else SOME theorem
         end
     in
@@ -927,14 +949,42 @@ struct
   val is_conditional = SmtResource.exists_dag boolSyntax.is_cond
 
   (* Keep one checked projection of each conjunct of the shared formula. *)
-  fun fold_conjuncts seen visit state theorem =
-    let val t = Thm.concl theorem in
-      if not (SmtPointerTable.mark seen t) then state
-      else if boolSyntax.is_conj t then
-        let val (l, r) = Drule.CONJ_PAIR theorem in
-          fold_conjuncts seen visit (fold_conjuncts seen visit state l) r
+  fun conjunct_folder seen on_repeat visit =
+    let
+      fun fold state theorem =
+        let val t = Thm.concl theorem in
+          if not (SmtPointerTable.mark seen t) then (on_repeat (); state)
+          else if boolSyntax.is_conj t then
+            let val (l, r) = Drule.CONJ_PAIR theorem in fold (fold state l) r end
+          else visit state theorem
         end
-      else visit state theorem
+    in fold end
+
+  (* Present shared conjunctions as ordered distinct premises to a native
+     proof method, then recover the original implications by projection. *)
+  fun project_implications target =
+    let val (premises, conclusion) = boolSyntax.strip_imp_only target in
+      if not (List.exists boolSyntax.is_conj premises) then
+        NONE
+      else
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          val repeated = ref false
+          val collect = conjunct_folder seen (fn () => repeated := true)
+            (fn acc => fn th => th :: acc)
+          val facts = List.foldl (fn (premise, facts) =>
+            collect facts (Thm.ASSUME premise)) [] premises
+        in
+          if !repeated then
+            let
+              val facts = List.rev facts
+              val compact = boolSyntax.list_mk_imp (List.map Thm.concl facts,
+                conclusion)
+              fun restore theorem = List.foldr (fn (p, th) => Thm.DISCH p th)
+                (Drule.LIST_MP facts theorem) premises
+            in SOME (compact, restore) end
+          else NONE
+        end
     end
 
   fun add atoms branch theorem =
@@ -942,7 +992,8 @@ struct
       val seen = Susp.delay SmtReplayCanon.new_pointer_table
       fun formula branch theorem =
         if boolSyntax.is_conj (Thm.concl theorem) then
-          fold_conjuncts (Susp.force seen) literal branch theorem
+          conjunct_folder (Susp.force seen) (fn () => ()) literal branch
+            theorem
         else literal branch theorem
       and literal (branch as {facts, literals, units, guards, cases} : branch)
                   theorem =
@@ -974,10 +1025,10 @@ struct
                   fun complement unit =
                     let val other = Thm.concl unit in
                       if boolSyntax.is_neg concl andalso
-                         Term.aconv other (boolSyntax.dest_neg concl)
+                         #order atoms (other, boolSyntax.dest_neg concl) = EQUAL
                       then contradiction (theorem, unit)
                       else if boolSyntax.is_neg other andalso
-                              Term.aconv concl (boolSyntax.dest_neg other)
+                              #order atoms (concl, boolSyntax.dest_neg other) = EQUAL
                       then contradiction (unit, theorem)
                       else ()
                     end
@@ -1117,10 +1168,31 @@ struct
       | t :: ts => List.foldl (fn (u, v) => intSyntax.mk_plus (v, u)) t ts
     end
 
+  (* Open the dividend binder on the small schema. Substituting a symbolic
+     divisor under that binder can reopen and copy every path to it. *)
+  val negative_divisor =
+    let
+      val ty = intSyntax.int_ty
+      val a = Term.genvar ty
+      val d = Term.genvar ty
+      val rule = Thm.SPEC d HolSmtTheory.smt_int_negative_divisor
+      val (premise, _) = boolSyntax.dest_imp (Thm.concl rule)
+      val laws = Drule.CONJUNCTS (Thm.MP rule (Thm.ASSUME premise))
+      fun schema index = Thm.DISCH premise (Thm.SPEC a (List.nth (laws, index)))
+      val remainder = schema 1
+      val quotient = schema 2
+      fun instantiate operation dividend divisor fact =
+        Thm.MP (Thm.INST [{redex = a, residue = dividend},
+                          {redex = d, residue = divisor}]
+          (case operation of SmtReplayCanon.Remainder => remainder
+                           | SmtReplayCanon.Quotient => quotient)) fact
+    in instantiate end
+
   (* Rewrites the left side of [equation] only: the variables of a fact that
      a split justifies are not to be instantiated. *)
-  fun exactly equation tm =
-    if Term.aconv tm (boolSyntax.lhs (Thm.concl equation)) then equation
+  fun exactly order equation tm =
+    if order (tm, boolSyntax.lhs (Thm.concl equation)) = EQUAL then
+      SmtReplayTermBridge.exact_left tm equation
     else raise Conv.UNCHANGED
 
   (* |- F from the hypotheses of the theorems of the branch and the
@@ -1157,34 +1229,37 @@ struct
   and split_sign context branch d rest =
     let
       val atoms = #atoms context
+      val order = #order atoms
       val nonnegative = intSyntax.mk_leq (intSyntax.zero_tm, d)
       val negative = intSyntax.mk_less (d, intSyntax.zero_tm)
       val total = Thm.SPEC d HolSmtTheory.smt_int_sign
       val remaining = Susp.delay (fn () => rest)
       fun case_nonnegative fact =
         split_on context branch fact remaining
-          [exactly (apply_rule (Thm.CONJUNCT1
+          [exactly order (apply_rule (Thm.CONJUNCT1
              HolSmtTheory.smt_int_abs_sign) fact)]
       fun case_negative fact =
         let
-          val laws = Drule.CONJUNCTS
-            (apply_rule HolSmtTheory.smt_int_negative_divisor fact)
-          val absolute = exactly (List.nth (laws, 0))
-          (* The divisor is a subterm of the new term, so the law is applied
-             once; [divisor] normalises the new divisor inside it. *)
-          fun division law divisor tm =
+          val absolute = exactly order (apply_rule (Thm.CONJUNCT2
+             HolSmtTheory.smt_int_abs_sign) fact)
+          (* The rewritten divisor is under a negation in the quotient. *)
+          val operand = Conv.RAND_CONV (int_poly_conv atoms)
+          fun division tm =
             case dest_division tm of
-              SOME (_, a, b) =>
-                if Term.aconv b d then
-                  Conv.THENC (exactly (Thm.SPEC a law), divisor) tm
+              SOME (operation, a, b) =>
+                if order (b, d) = EQUAL then
+                  let
+                    val equation = exactly order
+                      (negative_divisor operation a d fact) tm
+                    val rhs = boolSyntax.rhs (Thm.concl equation)
+                    val normalize = case operation of
+                        SmtReplayCanon.Remainder => operand
+                      | SmtReplayCanon.Quotient => Conv.RAND_CONV operand
+                  in Thm.TRANS equation
+                       (SmtReplayTermBridge.exact_left rhs (normalize rhs)) end
                 else raise Conv.UNCHANGED
             | NONE => raise Conv.UNCHANGED
-          val operand = Conv.RAND_CONV (int_poly_conv atoms)
-        in
-          split_on context branch fact remaining
-            [absolute, division (List.nth (laws, 1)) operand,
-             division (List.nth (laws, 2)) (Conv.RAND_CONV operand)]
-        end
+        in split_on context branch fact remaining [absolute, division] end
     in
       case refuted_quickly atoms branch (Thm.ASSUME negative) of
         SOME contradiction =>
@@ -1222,7 +1297,7 @@ struct
       val negation = boolSyntax.mk_neg condition
       fun with_rewrite fact equation =
         split_on context branch fact (#signs context)
-          [exactly equation]
+          [exactly (#order atoms) equation]
       fun holds fact = with_rewrite fact (Drule.EQT_INTRO fact)
       fun fails fact = with_rewrite fact (Drule.EQF_INTRO fact)
     in
@@ -1408,12 +1483,9 @@ struct
       List.rev divisors @ arguments
     end
 
-  val has_division = SmtResource.exists_dag
-    SmtReplayCanon.is_euclidean_application
-
   (* An equation that follows from equations by the ring axioms, which say
      nothing about division and on which its search may not terminate. *)
-  fun ring_prove tm =
+  fun ring_prove has_division tm =
     let
       val (antecedents, conclusion) = boolSyntax.strip_imp_only tm
       val ty = Term.type_of (#1 (boolSyntax.dest_eq conclusion))
@@ -1421,7 +1493,7 @@ struct
         if ty = intSyntax.int_ty then intLib.INT_RING
         else if ty = realSyntax.real_ty then RealField.REAL_RING
         else raise ERR "ring_prove" "not an equation between numbers"
-      val _ = if has_division tm then raise ERR "ring_prove" "division" else ()
+      val _ = if has_division () then raise ERR "ring_prove" "division" else ()
       fun check t =
         if Term.type_of (#1 (boolSyntax.dest_eq t)) = ty then ()
         else raise ERR "ring_prove" "antecedent is not a ring equation"
@@ -1430,8 +1502,9 @@ struct
         let
           val seen = SmtReplayCanon.new_pointer_table ()
           fun collect equations th = (check (Thm.concl th); th :: equations)
+          val project = conjunct_folder seen (fn () => ()) collect
           val equations = List.rev (List.foldl (fn (p, acc) =>
-            fold_conjuncts seen collect acc (Thm.ASSUME p)) [] antecedents)
+            project acc (Thm.ASSUME p)) [] antecedents)
           val goal = boolSyntax.list_mk_imp (List.map Thm.concl equations,
             conclusion)
         in
@@ -1463,41 +1536,101 @@ struct
       Thm.EQ_MP (Thm.SYM prepared) theorem
     end
 
-  (* Division facts hold for every dividend. Try a variable in place of a
-     dividend that itself contains a division. *)
-  fun nested_dividends tm =
+  (* Schedule the compact proof when either operand contains a division.
+     Dividend abstraction itself only applies to the Euclidean laws. *)
+  val other_divisions =
+    [numSyntax.div_tm, numSyntax.mod_tm, intSyntax.div_tm, intSyntax.mod_tm,
+     intSyntax.quot_tm, intSyntax.rem_tm, realSyntax.div_tm,
+     SmtReplayCanon.smt_rdiv_tm]
+
+  fun is_division t =
+    if Term.is_comb t andalso Term.is_comb (Term.rator t) then
+      let val head = Term.rator (Term.rator t) in
+        SmtReplayCanon.is_euclidean_application t orelse
+        List.exists (Term.same_const head) other_divisions
+      end
+    else false
+
+  fun plan tm =
     let
-      val contains = SmtReplayCanon.new_pointer_table ()
-      val dividends = ref (HOLset.empty (SmtSkeletonProve.new_semantic_order ()))
+      val contains = Susp.delay SmtReplayCanon.new_pointer_table
+      fun contains_division t =
+        let val seen = Susp.force contains in
+          case SmtPointerTable.probe seen t of
+            SmtPointerTable.Bound result => result
+          | SmtPointerTable.Unbound place =>
+              let
+                val result = is_division t orelse
+                  List.exists contains_division (SmtResource.term_children t)
+                val () = SmtPointerTable.settle seen place t result
+              in result end
+        end
       fun nested t =
-        case SmtPointerTable.probe contains t of
-          SmtPointerTable.Bound result => result
-        | SmtPointerTable.Unbound place =>
+        contains_division (Term.rand (Term.rator t)) orelse
+        contains_division (Term.rand t)
+      val sites = Susp.delay (fn () =>
+        if Library.exists_shared_subterm is_division tm then
+          let
+            val found = ref []
+            val () = SmtResource.app_dag
+              (fn t => if is_division t then found := t :: !found else ()) tm
+          in List.rev (!found) end
+        else [])
+      val euclidean = Susp.delay (fn () => List.filter
+        SmtReplayCanon.is_euclidean_application (Susp.force sites))
+      val has_nested = Susp.delay (fn () => List.exists nested (Susp.force sites))
+      fun has_euclidean () = not (null (Susp.force euclidean))
+      fun abstractions () =
+        let
+          val seen = Susp.delay SmtReplayCanon.new_pointer_table
+          val found = ref (HOLset.empty (SmtSkeletonProve.new_semantic_order ()))
+          fun add t = found := HOLset.add (!found, t)
+          fun shares_application t =
             let
-              val result = Option.isSome (dest_division t) orelse
-                List.exists nested (SmtResource.term_children t)
-            in
-              SmtPointerTable.settle contains place t result;
-              result
-            end
-      fun note t =
-        case dest_division t of
-          SOME (_, a, _) =>
-            if nested a then dividends := HOLset.add (!dividends, a) else ()
-        | NONE => ()
-      val () = SmtResource.app_dag note tm
+              val nodes = SmtReplayCanon.new_pointer_table ()
+              fun visit u = Term.is_comb u andalso
+                (not (SmtPointerTable.mark nodes u) orelse
+                 visit (Term.rator u) orelse visit (Term.rand u))
+            in visit t end
+          (* Keep the operators the integer refuter interprets. An opaque
+             divisor atom can stand for any value, including one expressed
+             by a large shared application. *)
+          val transparent = abs_tm :: intSyntax.min_tm :: intSyntax.max_tm ::
+            ring_operators
+          fun collect t =
+            if Term.is_comb t andalso Term.type_of t = intSyntax.int_ty andalso
+               SmtPointerTable.mark (Susp.force seen) t andalso
+               not (intSyntax.is_int_literal t) then
+              let val (head, args) = boolSyntax.strip_comb t in
+                if is_division t orelse boolSyntax.is_cond t orelse
+                   List.exists (Term.same_const head) transparent then
+                  List.app collect args
+                else if shares_application t then add t else ()
+              end
+            else ()
+          fun note t =
+            (case dest_division t of
+               SOME (_, a, _) => if contains_division a then add a else ()
+             | NONE => ();
+             collect (Term.rand t))
+        in
+          List.app note (Susp.force euclidean);
+          HOLset.listItems (!found)
+        end
+      fun prove () =
+        ring_prove has_euclidean tm
+        handle Feedback.HOL_ERR _ =>
+          case abstractions () of
+            [] => refutation tm
+          | atoms =>
+              (Library.prove_abstracting_atoms_with {native_fallback = false}
+                 refutation atoms tm
+               handle Feedback.HOL_ERR _ => refutation tm)
     in
-      HOLset.listItems (!dividends)
+      {euclidean = has_euclidean, nested = fn () => Susp.force has_nested,
+       prove = prove}
     end
 
-  fun prove tm =
-    ring_prove tm
-    handle Feedback.HOL_ERR _ =>
-      case nested_dividends tm of
-        [] => refutation tm
-      | dividends =>
-          (Library.prove_abstracting_atoms_with {native_fallback = false}
-             refutation dividends tm
-           handle Feedback.HOL_ERR _ => refutation tm)
+  fun prove tm = #prove (plan tm) ()
 
 end

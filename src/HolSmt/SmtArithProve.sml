@@ -32,10 +32,12 @@ struct
       end
     fun dest_lower_bound tm = SOME (intSyntax.dest_leq tm)
       handle Feedback.HOL_ERR _ => NONE
+    val order = SmtSkeletonProve.new_semantic_order ()
     fun lower_bounds_for x =
       List.mapPartial (fn tm =>
         case dest_lower_bound tm of
-          SOME (lower, upper) => if upper ~~ x then SOME lower else NONE
+          SOME (lower, upper) =>
+          if order (upper, x) = EQUAL then SOME lower else NONE
         | NONE => NONE) asl
     fun candidate_tacs (x, y) =
       List.concat (map (fn x_lower =>
@@ -125,9 +127,10 @@ struct
     val le_zero_vars = List.mapPartial dest_neg_le_zero lits
     val ge_zero_vars = List.mapPartial dest_neg_ge_zero lits
 
+    val order = SmtSkeletonProve.new_semantic_order ()
     fun find_bound_pair x =
-      List.exists (fn y => x ~~ y) le_zero_vars andalso
-      List.exists (fn y => x ~~ y) ge_zero_vars
+      List.exists (fn y => order (x, y) = EQUAL) le_zero_vars andalso
+      List.exists (fn y => order (x, y) = EQUAL) ge_zero_vars
 
     fun prove_for_factor (x, y) =
       if find_bound_pair x then
@@ -151,8 +154,38 @@ struct
     Lib.tryfind prove_from_lit lits
   end
 
-  val SMT_RDIV_CANCEL_CLAUSE = HolSmtTheory.SMT_RDIV_CANCEL_CLAUSE
-  val SMT_RDIV_INTRO_CANCEL_CLAUSE = HolSmtTheory.SMT_RDIV_INTRO_CANCEL_CLAUSE
+  (* An exact instance of a closed real division schema. Give each pattern
+     occurrence its own name so matching never compares repeated operands.
+     The endpoint proof checks that the chosen instance matches all of them. *)
+  fun rdiv_instance schema =
+    let
+      val names = ref []
+      fun linearize t =
+        if Term.is_var t then
+          let val name = Term.genvar (Term.type_of t) in
+            names := (name, t) :: !names; name
+          end
+        else if Term.is_comb t then
+          Term.mk_comb (linearize (Term.rator t), linearize (Term.rand t))
+        else t
+      val pattern = linearize (Thm.concl schema)
+      val variables = !names
+      fun replacement bindings (name, var) =
+        {redex = var, residue = Option.getOpt
+          (Lib.subst_assoc (Term.aconv name) bindings, name)}
+      fun instance t =
+        let
+          val (bindings, _) = Term.match_term pattern t
+          val substitution = Lib.subst_keep_last Term.aconv
+            (List.map (replacement bindings) variables)
+          val theorem = Thm.INST substitution schema
+        in Thm.EQ_MP (SmtReplayTermBridge.nodewise_equality
+             (Thm.concl theorem) t) theorem end
+    in instance end
+
+  val rdiv_cancel = rdiv_instance HolSmtTheory.SMT_RDIV_CANCEL_CLAUSE
+  val rdiv_intro_cancel =
+    rdiv_instance HolSmtTheory.SMT_RDIV_INTRO_CANCEL_CLAUSE
 
   val ground_subterm_eval_max_nodes = 4096
   val ground_subterm_eval_max_calls = 8
@@ -592,7 +625,7 @@ struct
         handle Conv.UNCHANGED => Thm.REFL t
       val t' = boolSyntax.rhs (Thm.concl t_eq_t')
     in
-      if Term.aconv t t' then
+      if SmtSkeletonProve.new_semantic_order () (t, t') = EQUAL then
         raise ERR "arith_prove_after_simp" "simplification made no progress"
       else
         exact_conclusion t (Thm.EQ_MP (Thm.SYM t_eq_t') (arith_prove_linear t'))
@@ -952,9 +985,6 @@ struct
       end
   end
 
-  val has_division =
-    SmtResource.exists_dag SmtReplayCanon.is_euclidean_application
-
   (* An equivalence is proved as two implications, up to the first that
      [prover] declines. *)
   fun by_directions prover t =
@@ -993,25 +1023,44 @@ struct
       not (intSyntax.is_int_literal a orelse intSyntax.is_int_literal b)
     end)
 
-  (* Try the ordinary arithmetic methods before the exact nonlinear
-     refuter.  A timed search resumes only if the other methods decline. *)
+  (* The shape determines the order of the applicable methods. A timed
+     search resumes only if the other methods decline. *)
   fun arithmetic_search t =
     let
       val nonlinear = Library.is_nonlinear t
-      val division = Susp.delay (fn () => has_division t)
+      val {euclidean, nested, prove} = SmtNonlinearProve.plan t
       val conditions = Susp.delay (fn () => SmtResource.exists_dag
         boolSyntax.is_cond t)
-      val simplify_first = nonlinear andalso not (Susp.force division) andalso
+      val simplify_first = nonlinear andalso not (euclidean ()) andalso
         not (Susp.force conditions)
       val trial = SmtResource.max_split_query_time
       (* Give the preliminary tests on products one CPU clock tick. The
          ladder can retry either one after the other methods have declined. *)
       val brief = if nonlinear then Time.fromReal SmtThreadClock.tick
                   else trial
+      fun symbolic tm = SmtReplayCanon.is_euclidean_application tm andalso
+        not (intSyntax.is_int_literal (Term.rand tm))
+      fun expensive_sharing () =
+        SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
+          arith_split_max_target_nodes andalso
+        let val {tree_nodes, dag_nodes} = SmtResource.term_measure t in
+          tree_nodes - dag_nodes > arith_split_max_target_nodes
+        end
+      val shared = Susp.delay expensive_sharing
+      val compact = Susp.delay (fn () =>
+        if boolSyntax.is_imp_only t andalso Susp.force shared then
+          SmtNonlinearProve.project_implications t
+        else NONE)
+      fun native method () =
+        case Susp.force compact of
+          NONE => method t
+        | SOME (goal, restore) => exact_conclusion t (restore (method goal))
       fun limited time name method =
-        SmtResource.limited_rung time (profile name method) t
+        SmtResource.limited_rung time (profile name (native method)) ()
       fun linear budget = SmtResource.limited_rung trial
-        (if simplify_first then arith_prove_linear else linear_rungs) t budget
+        (native (if simplify_first then
+           profile "arith(4)(linear)" arith_prove_linear else linear_rungs))
+        () budget
       fun preliminary budget =
         if simplify_first then
           limited brief "arith(3)(srw-normalize)" arith_prove_after_simp budget
@@ -1025,47 +1074,36 @@ struct
         "arith(6)(real-zero-factor)" real_zero_factor_clause_prove
       fun refuter budget =
         let
-          val time = if Susp.force division then
+          val time = if euclidean () then
             SmtResource.max_step_time_for "Arithmetic" else trial
-        in limited time "arith(nonlinear)" SmtNonlinearProve.prove budget end
+        in
+          SmtResource.limited_rung time (profile "arith(nonlinear)" prove)
+            () budget
+        end
       val sos = on_shape trial
         (not o Library.contains_nonpolynomial_arithmetic)
         "arith(7)(nla)" Library.nla_prove
       val products = if nonlinear then [product, real_factor] else []
       val last = if nonlinear then [sos] else []
-      fun symbolic tm = SmtReplayCanon.is_euclidean_application tm andalso
-        not (intSyntax.is_int_literal (Term.rand tm))
-      fun expensive_sharing () =
-        SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
-          arith_split_max_target_nodes andalso
-        let val {tree_nodes, dag_nodes} = SmtResource.term_measure t in
-          tree_nodes - dag_nodes > arith_split_max_target_nodes
-        end
+      val staged = nonlinear orelse
+        (euclidean () andalso SmtResource.exists_dag symbolic t)
+      val (first, early, later) =
+        if staged then
+          if nonlinear andalso
+             Library.is_nonlinear (#2 (boolSyntax.strip_imp_only t)) andalso
+             not (Susp.force conditions) then
+            (preliminary, products, linear :: last)
+          else (preliminary, [], linear :: (products @ last))
+        else (linear, [], [])
     in
-      if (nonlinear orelse Susp.force division) andalso expensive_sharing ()
-      then
-        (* The refuter's linear phase reads the shared facts directly. Put
-           the tree-based conversions later when unfolding would be costly. *)
-        SmtResource.budget_ladder refuter (linear :: (products @ last))
-      else if nonlinear orelse
-         (Susp.force division andalso SmtResource.exists_dag symbolic t) then
-        (* Try linear arithmetic first. Plain polynomials get a brief
-           simplification pass. For conditional terms or symbolic division,
-           run the dedicated refuter before the case-splitting normalizer. *)
-        let
-          val (early, late) =
-            if nonlinear andalso
-               Library.is_nonlinear (#2 (boolSyntax.strip_imp_only t)) andalso
-               not (Susp.force conditions) then
-              (products, [])
-            else ([], products)
-        in
-          SmtResource.budget_ladder preliminary
-            (early @ [refuter, linear] @ late @ last)
-        end
-      else if Susp.force division then
-        SmtResource.budget_ladder linear [refuter]
-      else linear_rungs t
+      if ((nonlinear orelse euclidean ()) andalso Susp.force shared)
+         orelse nested () then
+        (* Shared refutation reads the original facts directly. Run it before
+           the normalization of large DAGs or nested division operands. *)
+        SmtResource.budget_ladder refuter (first :: (early @ later))
+      else if staged orelse euclidean () then
+        SmtResource.budget_ladder first (early @ refuter :: later)
+      else native linear_rungs ()
     end
 
   (* Keep a power opaque on the first pass when its degree alone would
@@ -1233,17 +1271,19 @@ struct
         in units @ others end
     end
 
-  (* These proofs neither normalize arithmetic nor split any cases. *)
+  (* Try the checked equality shortcut, then the two exact cancellation
+     instances. The equality bridge retains both supplied endpoints. *)
   fun direct t =
-    if boolSyntax.is_eq t andalso
-       let val (l, r) = boolSyntax.dest_eq t in Term.aconv l r end then
-      Thm.REFL (boolSyntax.lhs t)
-    else
+    let val (l, r) = boolSyntax.dest_eq t in
+      if Portable.pointer_eq (l, r) then Thm.REFL l
+      else SmtReplayTermBridge.nodewise_equality l r
+    end
+    handle Feedback.HOL_ERR _ =>
       (profile "arith(1)(rdiv-intro-cancel)"
-         (Library.exact_inst SMT_RDIV_INTRO_CANCEL_CLAUSE) t
+         rdiv_intro_cancel t
        handle Feedback.HOL_ERR _ =>
          profile "arith(2)(rdiv-cancel)"
-           (Library.exact_inst SMT_RDIV_CANCEL_CLAUSE) t)
+           rdiv_cancel t)
 
   fun decide method t =
     direct t handle Feedback.HOL_ERR _ =>
@@ -1257,9 +1297,10 @@ struct
     let
       val assumed = Thm.ASSUME (boolSyntax.mk_eq (atom, value))
       val free = Susp.delay (fn () => SmtReplayImport.free_variables_dag atom)
+      val order = SmtSkeletonProve.new_semantic_order ()
       fun whole s =
-        if Term.aconv s atom then SOME (SOME (Thm.TRANS
-          (Thm.ALPHA s atom) assumed))
+        if order (s, atom) = EQUAL then SOME (SOME
+          (SmtReplayTermBridge.exact_left s assumed))
         else if Term.is_abs s then
           let val _ = SmtResource.term_children s in
             if HOLset.member (Susp.force free, #1 (Term.dest_abs s))
@@ -1268,7 +1309,8 @@ struct
         else NONE
       fun node s = SOME (bool_simplify s) handle Conv.UNCHANGED => NONE
     in
-      SmtReplayCanon.rewrite_shared {whole = whole, node = node} t
+      SmtReplayCanon.new_shared_rewriter SmtReplayTermBridge.exact_left
+      {whole = whole, node = node} t
     end
 
   fun case_prover () =
