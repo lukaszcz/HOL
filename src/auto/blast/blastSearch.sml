@@ -1450,6 +1450,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
     exception INTERRUPTED
     exception STOP_EXCEPTION of exn
     exception YIELDED
+    datatype 'a move = Next of unit -> 'a move | Done of 'a
     val suspended = ref NONE
     val suspended_limit = ref NONE
     val state = newState ()
@@ -2037,50 +2038,50 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
        choices_pruned = !pruned,
        goal_frees = blastRule.goalFrees rule_cache}
 
-    (* A yielded child keeps its backtracking handler when resumed.  The
-       closure saved by the deepest prv call restarts only that call; each
-       enclosing handler wraps it on the way out.  A budget limit that
-       ends the search between two prv calls has rolled the trail back to
-       [mark], where the enclosing call was entered, so the work is
-       started again with the assignments it was started with. *)
+    (* Every alternative is in tail position. Keep its failure handler
+       here rather than on the ML stack: a proof with many siblings can
+       have thousands of handlers around the last one, even at depth 1.
+       A yield keeps them all; backtracking pops them to the one that
+       takes the exception. *)
+    val pending = ref []
+    fun protect action =
+      let
+        fun recover exn =
+          case !pending of
+              [] => raise exn
+            | handler :: rest =>
+                (pending := rest;
+                 case handler exn of
+                     SOME work => Next work
+                   | NONE => recover exn)
+        fun loop work =
+          case work () handle YIELDED => raise YIELDED | exn => recover exn of
+              Next next => loop next
+            | Done result => result
+      in loop action end
+
+    (* A budget limit reached between two prv calls has rolled the trail
+       back to the entry mark. Restart that action with precisely the
+       assignments with which it was started. Its recovery runs outside
+       the handler, with the assignments at the time of recovery. *)
     fun preserve mark handler action =
       let
-        fun suspend limit resume =
-          (suspended_limit := SOME limit;
-           suspended := SOME resume;
-           raise YIELDED)
-        fun continue_with resume =
-          let val next = valOf (!suspended)
-          in
-            suspended := SOME (fn () => resume next);
-            raise YIELDED
-          end
-        fun restartable run work =
+        fun restartable work () =
           let val assignments = assignmentsSince state mark
           in
             work ()
-            handle YIELDED => continue_with run
-                 | searchBudget.LimitReached limit =>
-                     suspend limit
-                       (fn () =>
-                          (restoreAssignments state (mark, assignments);
-                           run work))
+            handle searchBudget.LimitReached limit =>
+              (suspended_limit := SOME limit;
+               suspended := SOME (fn () =>
+                 (restoreAssignments state (mark, assignments);
+                  restartable work ()));
+               raise YIELDED)
           end
-        fun run_work work =
-          restartable run_work work
-          handle exn =>
-            (case handler exn of
-                 SOME recover => run_recover recover
-               | NONE => raise exn)
-        and run_recover recover = restartable run_recover recover
       in
-        if resumable then run_work action
-        else
-          (action ()
-           handle exn =>
-             case handler exn of
-                 SOME recover => recover ()
-               | NONE => raise exn)
+        if resumable then
+          (pending := (Option.map restartable o handler) :: !pending;
+           Next (restartable action))
+        else (pending := handler :: !pending; action ())
       end
 
     (* The rule loop both expansion arms share.  [fire] receives each rule
@@ -2195,11 +2196,28 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
          states = states}
       end
 
-    fun prv (tacs, trace, choices, open_count, brs) =
+    fun prv input =
+      if not resumable then advance 0 (!attempted) (!followed) input
+      else Next (fn () =>
+        let
+          val entry_mark = trailSize state
+          val entry_attempted = !attempted
+          val entry_followed = !followed
+        in
+          advance entry_mark entry_attempted entry_followed input
+          handle searchBudget.LimitReached limit =>
+            (clearTo state entry_mark;
+             suspended_limit := SOME limit;
+             suspended :=
+               SOME (fn () =>
+                 (attempted := entry_attempted;
+                  followed := entry_followed;
+                  prv input));
+             raise YIELDED)
+        end)
+    and advance entry_mark entry_attempted entry_followed
+          (tacs, trace, choices, open_count, brs) =
       let
-        val entry_mark = if resumable then trailSize state else 0
-        val entry_attempted = !attempted
-        val entry_followed = !followed
         (* The splits whose last sibling has not yet closed. *)
         fun leave (stack as ({finish, ...} : attempted_split) :: rest) =
               (case (finish, brs) of
@@ -2233,7 +2251,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                             "PROOF FAILED for depth " ^ Int.toString depth);
                        backtrack choices))
                 | _ => NONE)
-              (fn () => cont (proofOf (tacs, trace)))
+              (fn () => Done (cont (proofOf (tacs, trace))))
         | brs0 as
             ({pairs = (((formula, md) :: safe, unsafe) :: pairs),
               lits, vars, lim, assumptions, states} : search_branch) :: brs =>
@@ -2917,17 +2935,6 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                           (fn () => deeper rules)
             end
         | _ :: _ => backtrack choices)
-      handle searchBudget.LimitReached (kind, usage) =>
-        if resumable then
-          (clearTo state entry_mark;
-           suspended_limit := SOME (kind, usage);
-           suspended :=
-             SOME (fn () =>
-               (attempted := entry_attempted;
-                followed := entry_followed;
-                prv (tacs, trace, choices, open_count, brs)));
-           raise YIELDED)
-        else raise searchBudget.LimitReached (kind, usage)
       end
 
     fun report completion result =
@@ -2957,7 +2964,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
       end
 
     fun execute work =
-      (report Completed (SOME (work ()))
+      (report Completed (SOME (protect work))
        handle PROVE => report Completed NONE
             | INTERRUPTED =>
                 (cleanupRun INTERRUPTED;
