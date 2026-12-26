@@ -9192,18 +9192,20 @@ fun rule_exemptions source : rule_exemptions =
 
 (* Whether a rule's view states what the claset has the rule as.  The
    rule's conjoined premises are curried there but for the one [exemption]
-   names, and the search reads terms up to [clasetNorm.reduce_conv], so
-   [?!x. P x] as [$?! P].  With a view that differs only so, the goal would
-   be searched again with the same rules. *)
+   names, and the search matches a rule's terms up to eta, so [?!x. P x]
+   as [$?! P].  With a view that differs only so, the goal would be searched
+   again with the same rules.  A premise [Q (FST (x,y))] is not matched as
+   [Q x] is, although [clasetNorm.reduce_conv] makes it that. *)
 fun restates exemption theorem view =
   let
     fun result conversion term =
       boolSyntax.rhs (concl (Conv.QCONV conversion term))
-    val reduced = result clasetNorm.reduce_conv
+    val contracted = result (Conv.TOP_DEPTH_CONV Drule.ETA_CONV)
     val curried = result (curry_premises_except exemption)
   in
     aconv (concl view) (concl theorem) orelse
-    aconv (reduced (concl view)) (reduced (curried (concl theorem)))
+    aconv (contracted (concl view))
+      (contracted (curried (concl theorem)))
   end
 
 type transported_rule =

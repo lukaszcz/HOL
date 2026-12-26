@@ -6353,6 +6353,83 @@ val _ =
          10 * (other - one) < one - none
        end)
 
+(* The search matches neither [Q (FST (x,y))] nor [(\u v. R v u) x y] with
+   what the simpset makes of it. *)
+val transport_pair_def =
+  new_definition
+    ("transport_pair_def",
+     ``transport_pair (p:num # num) <=> FST p = 0 \/ SND p = 0``)
+val transport_rel_def =
+  new_definition
+    ("transport_rel_def", ``transport_rel (m:num) (n:num) <=> n = 0``)
+val _ = Datatype.Datatype
+  `transport_record = <| transport_left : num; transport_right : num |>`
+
+val _ =
+  check
+    ("a claset rule that only the simpset can reduce is used reduced",
+     fn () =>
+       let
+         fun rule statement =
+           Tactical.prove
+             (statement,
+              simpLib.SIMP_TAC (BasicProvers.srw_ss ())
+                [transport_p_def, transport_q_def, transport_r_def,
+                 transport_pair_def, transport_rel_def])
+         val first =
+           clasetLib.Dest
+             (rule ``!x y. transport_q (FST (x,y)) ==> transport_pair (x,y)``)
+         val second =
+           clasetLib.Dest
+             (rule ``!x y. transport_q (SND (x,y)) ==> transport_pair (x,y)``)
+         val both =
+           clasetLib.Dest
+             (rule ``!x y. transport_q (FST (x,y)) /\
+                           transport_r (SND (x,y)) ==> transport_pair (x,y)``)
+         val field =
+           clasetLib.Dest
+             (rule ``!x y. transport_q (<| transport_left := x;
+                                           transport_right := y
+                                        |>.transport_left) ==>
+                           transport_p x``)
+         val swapped =
+           clasetLib.Dest
+             (rule ``!x y. (\u v. transport_rel v u) x y ==> transport_p x``)
+         val for_all =
+           clasetLib.Dest
+             (rule ``!x. (!y. (\u v. transport_rel v u) x y) ==>
+                         transport_p x``)
+         val introduced =
+           clasetLib.Intro
+             (rule ``!x y. transport_rel y x ==> transport_q (FST (x,y))``)
+         val eliminated =
+           clasetLib.Elim
+             (rule ``!x y w. transport_q (FST (x,y)) ==>
+                             (transport_pair (x,y) ==> w) ==> w``)
+         val pair = ``transport_pair (a,b)``
+         val calls =
+           [(first, ([``transport_q (FST (a:num,b:num))``], pair)),
+            (first, ([``transport_q a``], pair)),
+            (first, ([``transport_q a``], ``?y. transport_pair (a,y)``)),
+            (second, ([``transport_q b``], pair)),
+            (both, ([``transport_q a``, ``transport_r b``], pair)),
+            (field, ([``transport_q a``], ``transport_p a``)),
+            (swapped, ([``transport_rel b a``], ``transport_p a``)),
+            (for_all, ([``!y. transport_rel y a``], ``transport_p a``)),
+            (introduced, ([``transport_rel b a``], ``transport_q a``)),
+            (eliminated, ([``transport_q a``], pair))]
+         fun proved (fact, goal) tactic =
+           Lib.can Tactical.TAC_PROOF (goal, tactic [fact])
+       in
+         List.all
+           (fn call =>
+             List.all (proved call)
+               [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+                clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC,
+                clasimpLib.BESTSIMP_TAC])
+           calls
+       end)
+
 (* FORCE tries the goal without the simpset's views and with them, which
    the tableau does not use. *)
 val _ =
