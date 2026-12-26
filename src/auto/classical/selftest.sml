@@ -9791,3 +9791,34 @@ val _ =
          closes_in_time (classicalLib.BEST_TAC rules) goal andalso
          closes_in_time (classicalLib.SLOW_BEST_TAC rules) goal
        end)
+
+(* The search of the first reading spends its normalizations.  That of the
+   second makes as many as there are for it and fails, so that nothing is
+   refused; the readings were run again and again after that. *)
+val _ =
+  test
+    ("readings end that have just used up what they may spend",
+     fn () =>
+       let
+         val budget =
+           searchBudget.create
+             {candidates = NONE, applications = NONE, normalization = SOME 2}
+         fun spending count (_ : searchTurns.meter) (_ : Abbrev.goal)
+               (_ : Context.t) =
+           (searchBudget.charge_many budget searchBudget.Normalization count;
+            seq.empty)
+         fun readings turns goal ctxt =
+           searchTurns.search turns (spending 3) goal ctxt
+           handle HOL_ERR _ =>
+             searchTurns.search turns (spending 2) goal ctxt
+         val limit = if Systeml.ML_SYSNAME = "mosml" then 120 else 10
+       in
+         autoTestTimeout.apply (Time.fromSeconds limit)
+           (fn () =>
+             (searchTurns.taking_turns
+                {charge = fn _ => (), budget = budget} readings ([], ``T``)
+                (Context.snapshot ());
+              false)
+             handle searchBudget.LimitReached _ => true) ()
+         handle autoTestTimeout.TIMEOUT _ => false
+       end)

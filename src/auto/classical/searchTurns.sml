@@ -342,9 +342,11 @@ fun taking_turns {charge, budget} body goal ctxt =
 
     (* [cut] says that the last run of the body may have left out readings,
        as the account they were charged to was spent.  When the searches
-       before those have failed, there is room for them. *)
+       before those have failed, there is room for them in the first one's,
+       unless that is spent too. *)
     fun is_cut () =
-      is_others turns andalso (is_spent others orelse is_exhausted budget)
+      not (is_spent first) andalso is_others turns andalso
+      (is_spent others orelse is_exhausted budget)
 
     (* Sets the turns of the next round, and gives the searches that have
        one: all, or those that are catching up with the first. *)
