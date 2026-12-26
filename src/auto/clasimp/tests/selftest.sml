@@ -12177,6 +12177,137 @@ val _ =
     [("SAFE_TAC", classicalLib.SAFE_TAC),
      ("AUTO_TAC", clasimpLib.AUTO_TAC)]
 
+(* Where the first pass has spent its tableau on the rules it is given, the
+   second still proves the goal: a cited rewrite has rewritten the goal, and
+   only with the simplifier's views does the rule meet it. *)
+val _ =
+  in_new_theory "second_pass"
+    (fn () =>
+      let
+        val _ = new_constant ("second_p", ``:num -> bool``)
+        val second_e_def =
+          new_definition ("second_e_def", ``second_e (x:num) (y:num) = F``)
+        val second_a_def =
+          new_definition ("second_a_def", ``second_a (x:num) = T``)
+        val second_b_def =
+          new_definition ("second_b_def", ``second_b (x:num) = T``)
+        fun rule tm =
+          Tactical.prove
+            (tm,
+             Rewrite.REWRITE_TAC [second_e_def, second_a_def, second_b_def])
+        val numeral = numSyntax.term_of_int
+        fun chain n = rule ``!x. second_e ^(numeral n) x ==> second_p x``
+      in
+        check
+          ("FORCE goes on to the simplifier's views from a spent tableau",
+           fn () =>
+             closes
+               (clasimpLib.FORCE_TAC
+                  (clasetLib.Simp (rule ``!x. second_a x <=> second_b x``) ::
+                   clasetLib.Intro (rule ``!x. second_e 7 x ==> second_a x``)
+                   :: map (clasetLib.Intro o chain) [1, 2, 3, 4, 5]))
+               ([``second_e 7 3``, ``~second_p 0``, ``second_e 5 1``],
+                ``second_a 3``))
+      end) ()
+
+(* The tupled abstractions, [FST] and [SND] of assumptions the proof does
+   not use are reduced together.  One by one, the simplifier would read all
+   the other assumptions again after each. *)
+val _ =
+  in_new_theory "idle_pairs"
+    (fn () =>
+      let
+        val _ = new_constant ("idle_p", ``:num -> bool``)
+        val _ = new_constant ("idle_e", ``:num -> num -> bool``)
+        val idle_q_def = new_definition ("idle_q_def", ``idle_q (x:num) = T``)
+        val rule =
+          Tactical.prove
+            (``!x. idle_p x ==> idle_q x``, Rewrite.REWRITE_TAC [idle_q_def])
+        val numeral = numSyntax.term_of_int
+        fun beside kind n =
+          (``idle_p 0`` ::
+             List.tabulate
+               (n, fn i => kind (numeral i, numeral (i + 1))),
+           ``idle_q 0``)
+        fun atom (x, y) = ``idle_e ^x ^y``
+        fun tupled (x, y) = ``UNCURRY idle_e (^x, ^y)``
+        fun projected (x, y) = ``idle_e (FST (^x, T)) (SND (F, ^y))``
+        fun reduction tactic kind n =
+          inferences tactic (beside kind n) -
+          inferences tactic (beside atom n)
+        fun in_proportion tactic kind =
+          2 * reduction tactic kind 100 < 5 * reduction tactic kind 50
+      in
+        List.app
+          (fn (name, tactic) =>
+            check
+              (name ^ " reduces the pairs of many assumptions at once",
+               fn () =>
+                 List.all (in_proportion (tactic [clasetLib.Dest rule]))
+                   [tupled, projected]))
+          [("FORCE", clasimpLib.FORCE_TAC), ("AUTO", clasimpLib.AUTO_TAC)];
+        check
+          ("FORCE proves a goal beside 200 pairs",
+           fn () =>
+             closes (clasimpLib.FORCE_TAC [clasetLib.Dest rule])
+               (beside tupled 200))
+      end) ()
+
+(* A rewrite stated about a pair as a whole meets [UNCURRY R (a, b)], and
+   not [R a b]: wherever the rewrite is given, the assumption stays as it
+   is written. *)
+val _ =
+  in_new_theory "whole_pairs"
+    (fn () =>
+      let
+        val whole_r_def =
+          new_definition ("whole_r_def", ``whole_r (x:num) (y:num) = (x = y)``)
+        val whole_f_def =
+          new_definition ("whole_f_def", ``whole_f (x:num) (y:num) = x + y``)
+        val whole_g_def =
+          new_definition
+            ("whole_g_def", ``whole_g z = whole_r (FST z) (SND z)``)
+        val whole_h_def =
+          new_definition
+            ("whole_h_def", ``whole_h z = whole_f (FST z) (SND z)``)
+        val _ = new_constant ("whole_q", ``:num -> bool``)
+        val _ = new_constant ("whole_c", ``:bool``)
+        fun rule tm =
+          Tactical.prove
+            (tm,
+             Rewrite.REWRITE_TAC
+               [whole_g_def, whole_h_def, pairTheory.UNCURRY])
+        val relation = ``!z. UNCURRY whole_r z <=> whole_g z``
+        val function = ``!z. UNCURRY whole_f z = whole_h z``
+        val cases =
+          [(relation, ``UNCURRY whole_r (3, 5)``, ``whole_g (3, 5)``),
+           (function, ``whole_q (UNCURRY whole_f (3, 5))``,
+            ``whole_q (whole_h (3, 5))``)]
+        fun both tactic more (_, left, right) =
+          closes tactic (left :: more, right) andalso
+          closes tactic (right :: more, left)
+        fun cited tactic wrap (case_ as (statement, _, _)) =
+          both (tactic [clasetLib.Simp (wrap (rule statement))]) [] case_
+        fun assumed tactic (case_ as (statement, _, _)) =
+          both (tactic []) [statement] case_ andalso
+          both (tactic []) [``whole_c ==> ^statement``, ``whole_c``] case_
+      in
+        List.app
+          (fn (name, tactic) =>
+            check
+              (name ^ " keeps a pair that a rewrite is stated about",
+               fn () =>
+                 List.all
+                   (fn case_ =>
+                     cited tactic Lib.I case_ andalso
+                     cited tactic BoundedRewrites.Once case_ andalso
+                     assumed tactic case_)
+                   cases))
+          [("FORCE", clasimpLib.FORCE_TAC), ("AUTO", clasimpLib.AUTO_TAC),
+           ("FASTFORCE", clasimpLib.FASTFORCE_TAC),
+           ("CLARSIMP", clasimpLib.CLARSIMP_TAC)]
+      end) ()
+
 (* The replay of a tableau leaves out the steps its proof does not use; what
    remains has to be a proof of the goal, whatever such a step did. *)
 val _ =

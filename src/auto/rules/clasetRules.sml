@@ -646,11 +646,21 @@ fun bound_first kind th =
         (PERMUTE_PREMISES_RULE kind order th, moved)
     | _ => (th, [])
 
-val paired_conv =
-  Conv.TOP_DEPTH_CONV
-    (Conv.FIRST_CONV
-       [Conv.REWR_CONV pairTheory.UNCURRY_DEF, Thm.BETA_CONV,
-        Conv.REWR_CONV pairTheory.FST, Conv.REWR_CONV pairTheory.SND])
+fun paired_conv_where reducible =
+  let
+    val reduce_pair =
+      Conv.FIRST_CONV
+        (map Conv.REWR_CONV
+           [pairTheory.UNCURRY_DEF, pairTheory.FST, pairTheory.SND])
+    fun reduce tm =
+      if Option.isSome (clasetNet.read_pair tm) andalso reducible tm then
+        reduce_pair tm
+      else Thm.BETA_CONV tm
+  in
+    Conv.TOP_DEPTH_CONV reduce
+  end
+
+val paired_conv = paired_conv_where (fn _ => true)
 
 fun pair_components tm =
   case total pairSyntax.dest_pair tm of

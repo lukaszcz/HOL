@@ -5172,11 +5172,170 @@ fun supplied_written_out ss (SuppliedRuleBinding {originals,...}) =
              states_a_side (Susp.force normalized) term))
         end
 
+(* A step before the search leaves [UNCURRY f (a, b)], [FST (a, b)] and
+   [SND (a, b)] as the goal has them.  The simplifier would reduce the
+   assumptions that hold one one after the other, and read all the others
+   again after each, so they are reduced before it starts
+   ([redexes_reduced]).
+
+   A rewrite may be stated about such a term as it stands: [UNCURRY R z]
+   is rewritten at [z = (a, b)], and [R a b] is not.  Each rewrite is asked
+   once.  One that states no more than the reduction, once the pairs it
+   reads are written out, is no reason to keep the term; what the left
+   sides of the others read goes into a net, and a term that may meet one
+   of them is kept.  So is a term that the simpset has no rewrite to
+   reduce. *)
+datatype pair_role =
+  NeedsFunction | NeedsPair | NeedsFirst | NeedsSecond | Pair | OtherRole
+
+(* Whether a term reads a pair, and whether it reads one written out.  The
+   fold reads the term as it is stored. *)
+val pair_readings =
+  let
+    fun role constant =
+      if same_const constant pairSyntax.uncurry_tm then NeedsFunction
+      else if clasetNet.reads_pairs constant then NeedsPair
+      else if same_const constant pairSyntax.comma_tm then NeedsFirst
+      else OtherRole
+    fun applied NeedsFunction = NeedsPair
+      | applied NeedsFirst = NeedsSecond
+      | applied NeedsSecond = Pair
+      | applied _ = OtherRole
+    fun atom _ tm =
+      let val role = if is_const tm then role tm else OtherRole
+      in
+        (role, {reads = role = NeedsPair orelse role = NeedsFunction,
+                written_out = false})
+      end
+    fun comb _ (function, {reads, written_out})
+          (argument, {reads = reads', written_out = written_out'}) =
+      (applied function,
+       {reads = reads orelse reads',
+        written_out =
+          written_out orelse written_out' orelse
+          function = NeedsPair andalso argument = Pair})
+  in
+    #2 o
+    raw_fold
+      {atom = atom,
+       bv = fn _ => fn _ =>
+              (OtherRole, {reads = false, written_out = false}),
+       comb = comb,
+       abs = fn _ => fn _ => fn (_, readings) => (OtherRole, readings)} 0
+  end
+
+(* [reduced] holds left sides that the reduction alone rewrites, [kept] the
+   terms that other rewrites are stated about. *)
+type pair_rewrites = {reduced : term list, kept : unit Ho_Net.net}
+
+val pair_variable = #1 o boolSyntax.strip_comb
+
+(* The subterms that read a pair written out, or what may be one in an
+   instance. *)
+val pair_readers =
+  find_terms
+    (fn tm =>
+       case clasetNet.read_pair tm of
+           SOME pair =>
+             is_var (pair_variable pair) orelse pairSyntax.is_pair pair
+         | NONE => false)
+
+fun keep_readers fixed readers kept =
+  List.foldl (fn (tm, net) => Ho_Net.enter (fixed, tm, ()) net) kept readers
+
+fun add_pair_rewrite ((conditional, left, right),
+                      rewrites as {reduced, kept} : pair_rewrites) =
+  case pair_readers left of
+      [] => rewrites
+    | readers =>
+        let
+          fun written_out pair =
+            if is_var pair then
+              let
+                val (first, second) = pairSyntax.dest_prod (type_of pair)
+              in
+                SOME
+                  (pair |-> pairSyntax.mk_pair (genvar first, genvar second))
+              end
+            else NONE
+          val theta =
+            List.mapPartial written_out
+              (op_mk_set aconv
+                 (List.mapPartial clasetNet.read_pair readers))
+          val left = Term.subst theta left
+          fun reduct tm =
+            boolSyntax.rhs (Thm.concl (Conv.QCONV clasetRules.paired_conv tm))
+        in
+          if not (aconv (reduct left) (reduct (Term.subst theta right))) then
+            {reduced = reduced, kept = keep_readers [] readers kept}
+          else if conditional then rewrites
+          else {reduced = left :: reduced, kept = kept}
+        end
+
+(* What a theorem rewrites: its equations, and its other statements to a
+   truth value. *)
+fun pair_statements conditional tm =
+  let
+    val body = #2 (boolSyntax.strip_forall tm)
+  in
+    if boolSyntax.is_conj body then
+      List.concat
+        (map (pair_statements conditional) (boolSyntax.strip_conj body))
+    else if boolSyntax.is_imp_only body then
+      pair_statements true (#2 (boolSyntax.dest_imp_only body))
+    else if boolSyntax.is_eq body then
+      [(conditional, boolSyntax.lhs body, boolSyntax.rhs body)]
+    else [(conditional, body, boolSyntax.T)]
+  end
+
+fun add_pair_rewrites theorems rewrites =
+  let
+    fun add (theorem, rewrites) =
+      if #reads (pair_readings (Thm.concl theorem)) then
+        List.foldl add_pair_rewrite rewrites
+          (pair_statements false (Thm.concl theorem))
+      else rewrites
+  in
+    List.foldl add rewrites theorems
+  end
+
+val no_pair_rewrites = {reduced = [], kept = Ho_Net.empty}
+
+(* A formula of the goal is a rewrite at the variables it binds, now or
+   after a step. *)
+fun keep_stated (formula, kept) =
+  if #reads (pair_readings formula) then
+    let
+      val fixed = free_vars formula
+      fun reads_bound reader =
+        case clasetNet.read_pair reader of
+            SOME pair =>
+              is_var (pair_variable pair) andalso
+              not (boolSyntax.tmem (pair_variable pair) fixed)
+          | NONE => false
+    in
+      keep_readers fixed (List.filter reads_bound (pair_readers formula))
+        kept
+    end
+  else kept
+
+fun pair_reduction ({reduced, kept} : pair_rewrites) (assumptions, w) =
+  let
+    val kept = List.foldl keep_stated kept (w :: assumptions)
+  in
+    clasetRules.paired_conv_where
+      (fn tm =>
+         List.exists (fn left => Lib.can (match_term left) tm) reduced
+         andalso null (Ho_Net.lookup tm kept))
+  end
+
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
    checkpoint : (unit -> unit -> unit) option,
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
    written_out : (term -> bool) option,
+   pairs : {initial : pair_rewrites Susp.susp,
+            viewed : pair_rewrites Susp.susp},
    without_facts : thm list -> bound_simplification}
 
 val bound_supplied_views = make_supplied_view_cache_after ()
@@ -5194,7 +5353,7 @@ fun simpset_rewrites ss =
    which is kept. *)
 fun bound_simplification_in checkpoint prepared provide_table early =
   let
-    val supplied as SuppliedRuleBinding {rules,...} =
+    val supplied as SuppliedRuleBinding {rules,witnessed,...} =
       supplied_converse_rules early
     fun without_facts facts =
       bound_simplification_in checkpoint prepared provide_table
@@ -5219,10 +5378,18 @@ fun bound_simplification_in checkpoint prepared provide_table early =
               (with_ambient,simpLib.name_ss "SUPPLIED_REWRITE_PRECEDENCE"
                 (simpLib.rewrite_views originals))
       in add_supplied_views binding ordered end
+    val viewed = Susp.delay viewed
+    val statements =
+      map (#2 o simpLib.source_rewrite) (List.concat (map #2 rules)) @
+      map #theorem witnessed
+    fun pairs_of ss =
+      add_pair_rewrites (statements @ simpset_rewrites ss) no_pair_rewrites
   in BoundSimplification
        {rules=supplied,policy=supplied_converse_policy early,
         checkpoint=checkpoint,initial=initial,
-        viewed=Susp.delay viewed,
+        viewed=viewed,
+        pairs={initial=Susp.delay (fn () => pairs_of initial),
+               viewed=Susp.delay (fn () => pairs_of (Susp.force viewed))},
         written_out=supplied_written_out prepared supplied,
         without_facts=memoUtil.keyed_memo same_theorems without_facts}
   end
@@ -5233,6 +5400,10 @@ fun make_bound_simplification checkpoint prepare_runtime provide_table early =
 
 fun bound_simplification_simpset viewed (BoundSimplification data) =
   if viewed then Susp.force (#viewed data) else #initial data
+
+fun bound_pair_rewrites viewed
+      (BoundSimplification {pairs={initial,viewed=with_views},...}) =
+  Susp.force (if viewed then with_views else initial)
 
 fun bound_simplification_policy (BoundSimplification data) = #policy data
 fun bound_written_out (BoundSimplification data) = #written_out data
@@ -6629,23 +6800,33 @@ fun reduces_redexes ss =
      simpLib.dest_ssfrag)
     (simpLib.ssfrags_of ss)
 
-val reduce_redexes = Conv.QCONV (Conv.REDEPTH_CONV Thm.BETA_CONV)
-
-fun redexes_reduced ss (goal as (assumptions, conclusion)) =
+fun formulas_reduced holds conversion (goal as (assumptions, conclusion)) =
   let
-    val in_assumptions = List.exists holds_redex assumptions
-    val in_conclusion = holds_redex conclusion
+    val in_assumptions = List.exists holds assumptions
+    val in_conclusion = holds conclusion
   in
-    if (in_assumptions orelse in_conclusion) andalso reduces_redexes ss
-    then
-      Tactical.THEN
-        (if in_assumptions then
-           Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE reduce_redexes)
-         else Tactical.ALL_TAC,
-         if in_conclusion then Tactic.CONV_TAC reduce_redexes
-         else Tactical.ALL_TAC) goal
+    if in_assumptions orelse in_conclusion then
+      let val reduce = Conv.QCONV (conversion goal)
+      in
+        Tactical.THEN
+          (if in_assumptions then
+             Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE reduce)
+           else Tactical.ALL_TAC,
+           if in_conclusion then Tactic.CONV_TAC reduce
+           else Tactical.ALL_TAC) goal
+      end
     else Tactical.ALL_TAC goal
   end
+
+fun redexes_reduced viewed state =
+  if reduces_redexes (bound_simplification_simpset viewed state) then
+    Tactical.THEN
+      (formulas_reduced holds_redex
+         (fn _ => Conv.REDEPTH_CONV Thm.BETA_CONV),
+       formulas_reduced (#written_out o pair_readings)
+         (fn goal =>
+            pair_reduction (bound_pair_rewrites viewed state) goal))
+  else Tactical.ALL_TAC
 
 fun unmentioned_in _ [] = []
   | unmentioned_in (asl, w) hypotheses =
@@ -6769,7 +6950,7 @@ fun bound_global_simp config safe viewed
   in
     apart_from_hypotheses
       (Tactical.THEN
-         (redexes_reduced ss,
+         (redexes_reduced viewed state,
           markerLib.mk_require_tac (fn _ => step) required))
   end
 
@@ -8459,10 +8640,15 @@ fun add_bound_fact_aliases [] state = state
       let
         fun install ss = simpLib.++ (ss,simpLib.name_ss "CLASIMP_FACT_VIEWS"
           (simpLib.rewrite_views aliases))
+        fun and_aliases pairs =
+          Susp.delay (fn () =>
+            add_pair_rewrites (map #2 aliases) (Susp.force pairs))
+        val {initial,viewed} = #pairs data
       in BoundSimplification
            {rules= #rules data,policy= #policy data,
             checkpoint= #checkpoint data,initial=install (#initial data),
             viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
+            pairs={initial=and_aliases initial,viewed=and_aliases viewed},
             written_out= #written_out data,
             without_facts=
               add_bound_fact_aliases aliases o #without_facts data}
