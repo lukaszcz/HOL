@@ -102,6 +102,9 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   makes one step for four of the first.  When the first has failed, the
   second goes on until a branch is more than 2500 steps away, those not
   counted that closed the other branches of a safe step.
+  If it finds no proof, a third search has as many steps: it opens the
+  goal's own assumptions the last one first, and what comes from them as
+  it comes.
 - Order and linarith are one-shot: extending the budget permits a retry,
   not a resumption.
 

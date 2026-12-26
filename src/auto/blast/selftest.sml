@@ -745,22 +745,42 @@ val _ =
                        !x. x IN ^hyp_rule_s ==> ~(x IN ^hyp_rule_t)``,
                      REWRITE_TAC [IN_DISJOINT] THEN PROVE_TAC []))
        in
-         closes_by_hypothesis_rule (clasetLib.SDest rule)
+         closes_by_hypothesis_rule (clasetLib.Dest rule)
            ([disjoint, ``^hyp_rule_a IN ^hyp_rule_s``,
              ``^hyp_rule_a IN ^hyp_rule_t``], hyp_rule_q)
        end)
 
-(* Below, the hypothesis [u = u] fixes the goal's [u], which occurs in
-   the rule only away from its major premise, and [s] is a parameter. *)
+(* With complementary sets, the same destruction is reversible. *)
+val _ =
+  test
+    ("blast applies a safe destruction with two fixed goal variables",
+     fn () =>
+       let
+         val complements =
+           ``!x. x IN ^hyp_rule_s <=> ~(x IN ^hyp_rule_t)``
+         val rule =
+           Drule.UNDISCH
+             (prove (``^complements ==>
+                       !x. x IN ^hyp_rule_s ==> ~(x IN ^hyp_rule_t)``,
+                     PROVE_TAC []))
+       in
+         closes_by_hypothesis_rule (clasetLib.SDest rule)
+           ([complements, ``^hyp_rule_a IN ^hyp_rule_s``,
+             ``^hyp_rule_a IN ^hyp_rule_t``], hyp_rule_q)
+       end)
+
+(* The hypothesis fixes [u], which occurs in the rule only away from
+   its major premise.  The union with [u DIFF u] preserves [s]. *)
 val hyp_rule_fixed = ``^hyp_rule_u = ^hyp_rule_u``
-val hyp_rule_goal =
+fun hyp_rule_goal extra =
   ([hyp_rule_fixed, ``^hyp_rule_a IN ^hyp_rule_s``,
-    ``~(^hyp_rule_a IN ^hyp_rule_s UNION ^hyp_rule_u)``], hyp_rule_q)
+    ``~(^hyp_rule_a IN ^hyp_rule_s UNION ^extra)``], hyp_rule_q)
 
 val hyp_rule_elim =
   Drule.UNDISCH
     (prove (``^hyp_rule_fixed ==>
-              !s x q. x IN s ==> ~(x IN s UNION ^hyp_rule_u) ==> q``,
+              !s x q. x IN s ==>
+                      ~(x IN s UNION (^hyp_rule_u DIFF ^hyp_rule_u)) ==> q``,
             REWRITE_TAC [IN_UNION] THEN PROVE_TAC []))
 
 val _ =
@@ -769,7 +789,7 @@ val _ =
      \goal variable",
      fn () =>
        closes_by_hypothesis_rule (clasetLib.SElim hyp_rule_elim)
-         hyp_rule_goal)
+         (hyp_rule_goal ``^hyp_rule_u DIFF ^hyp_rule_u``))
 
 val _ =
   test
@@ -777,7 +797,7 @@ val _ =
      \goal variable",
      fn () =>
        closes_by_hypothesis_rule (clasetLib.Elim hyp_rule_elim)
-         hyp_rule_goal)
+         (hyp_rule_goal ``^hyp_rule_u DIFF ^hyp_rule_u``))
 
 (* A rule may bind a variable that its hypothesis has free: the
    hypothesis [x IN u] fixes the goal's [x], while the rule's own [x] is
@@ -789,15 +809,17 @@ val _ =
     val rule =
       Drule.ADD_ASSUM fixed
         (prove (``!x:'a. x IN ^hyp_rule_s ==>
-                         x IN ^hyp_rule_s UNION ^hyp_rule_u``,
-                REWRITE_TAC [IN_UNION] THEN PROVE_TAC []))
+                         x IN ^hyp_rule_s UNION
+                              (^hyp_rule_u DIFF ^hyp_rule_u)``,
+                REWRITE_TAC [IN_UNION, IN_DIFF] THEN PROVE_TAC []))
   in
     test
       ("blast applies a rule binding a variable its hypothesis has free",
        fn () =>
          closes_by_hypothesis_rule (clasetLib.SIntro rule)
            ([fixed, ``^hyp_rule_a IN ^hyp_rule_s``],
-            ``^hyp_rule_a IN ^hyp_rule_s UNION ^hyp_rule_u``))
+            ``^hyp_rule_a IN ^hyp_rule_s UNION
+                             (^hyp_rule_u DIFF ^hyp_rule_u)``))
   end
 
 (* The destruction's conclusion feeds itself: [s] matches [s UNION u].
@@ -814,7 +836,7 @@ val _ =
                (prove (``^hyp_rule_fixed ==>
                          !s x. x IN s ==> x IN s UNION ^hyp_rule_u``,
                        REWRITE_TAC [IN_UNION] THEN PROVE_TAC []))))
-         hyp_rule_goal)
+         (hyp_rule_goal hyp_rule_u))
 
 val _ =
   test
@@ -1217,6 +1239,15 @@ fun rule_skolem_dependencies
   List.concat
     (map skolem_dependencies (pattern :: List.concat premises))
 
+(* Specialising a constant argument keeps the quantified premise
+   equivalent to the conclusion while still introducing a Skolem. *)
+fun cache_specialization pred x =
+  let val y = mk_var ("cache_y", type_of x)
+  in
+    prove (``!^pred ^x. (!^y. ^pred (K ^x ^y)) ==> ^pred ^x``,
+           REWRITE_TAC [combinTheory.K_THM])
+  end
+
 val _ =
   test
     ("cached rules freshen locals but preserve branch dependencies",
@@ -1226,12 +1257,8 @@ val _ =
          val branch = ref NONE
          val alpha = Type.mk_vartype "'cache_a"
          val x = mk_var ("cache_x", alpha)
-         val y = mk_var ("cache_y", alpha)
          val pred = mk_var ("cache_P", alpha --> bool)
-         val universal = mk_forall (y, mk_comb (pred, y))
-         val specializing =
-           GENL [pred, x]
-             (DISCH universal (SPEC x (ASSUME universal)))
+         val specializing = cache_specialization pred x
          val formula =
            mkGoal (blastRule.fromGoalTerm (mk_comb (pred, x)))
          val claset =
@@ -1282,12 +1309,15 @@ val _ =
          val specializing =
            GENL (pred :: witnesses)
              (DISCH universal
-                (List.foldl (fn (w, th) => SPEC w th)
-                   (ASSUME universal) witnesses))
+                (CONJ (List.foldl (fn (w, th) => SPEC w th)
+                         (ASSUME universal) witnesses)
+                      (ASSUME universal)))
          val cs =
            add_sintros [("cache_large_specializing", specializing)]
              clasetLib.empty_cs
-         val formula = mkGoal (blastRule.fromGoalTerm (apply witnesses))
+         val formula =
+           mkGoal (blastRule.fromGoalTerm
+                     (mk_conj (apply witnesses, universal)))
          val cache = blastRule.newCache traceUtil.silent
          val branch = ref NONE
          fun skolem_name (Skolem (name, [dependency], _)) =
@@ -1411,8 +1441,8 @@ val _ =
          val result = mk_var ("cache_result", bool)
          val universal =
            GENL [any, result]
-             (DISCH any (DISCH ``T ==> ^result``
-                (MP (ASSUME ``T ==> ^result``) boolTheory.TRUTH)))
+             (DISCH any (DISCH ``^any ==> ^result``
+                (MP (ASSUME ``^any ==> ^result``) (ASSUME any))))
          val claset =
            clasetLib.add_selims [("cache_any_safe", universal)]
              (clasetLib.add_rules
@@ -2427,10 +2457,7 @@ val _ =
        let
          val predicate = mk_var ("copy_scope_P", bool --> bool)
          val x = mk_var ("copy_scope_x", bool)
-         val universal = mk_forall (x, mk_comb (predicate, x))
-         val theorem =
-           GENL [predicate, x]
-             (DISCH universal (SPEC x (ASSUME universal)))
+         val theorem = cache_specialization predicate x
          val spec = {kind = clasetRules.Intro, safe = true, prio = NONE}
          val cs = clasetLib.empty_cs
            |> clasetLib.add_derived_rule spec ("scope_first", theorem)
@@ -2887,16 +2914,12 @@ val _ =
                 (CONJ (CONJUNCT2 qp_assumption)
                    (CONJUNCT1 qp_assumption)))
          val major = mk_disj (p, q)
-         val side = mk_conj (r, p)
+         val side = mk_conj (mk_imp (q, r), mk_imp (p, r))
          val conjunctive_elim =
-           GENL [p, q, r]
-             (DISCH major
-                (DISCH side (CONJUNCT1 (ASSUME side))))
-         val specializing =
-           GENL [pred, x]
-             (DISCH (mk_forall (x, mk_comb (pred, x)))
-                (SPEC x
-                   (ASSUME (mk_forall (x, mk_comb (pred, x))))))
+           prove (list_mk_forall
+                    ([p, q, r], mk_imp (major, mk_imp (side, r))),
+                  PROVE_TAC [])
+         val specializing = cache_specialization pred x
          val safe_intro_cs =
            add_sintros
              [("matrix_canonical_intro", boolTheory.AND_INTRO_THM),
@@ -6000,7 +6023,8 @@ val _ =
 (* A safe rule can conclude a universal, which the search must then not
    have taken apart before it looks for the rules of the goal. *)
 val _ = Theory.new_constant ("whole_p", “:'a -> bool”)
-val _ = Theory.new_constant ("whole_o", bool)
+(* The guard must hold for the guarded universal to imply its premise. *)
+val whole_o_def = Definition.new_definition ("whole_o_def", “whole_o = T”)
 val whole_rel_def =
   Definition.new_definition
     ("whole_rel_def",
@@ -6034,19 +6058,21 @@ val _ =
         “!w:'b. whole_o ==> whole_rel w (a:'a)”)]
   end
 
-(* Such a rule may ask for what has no proof, and the search's own step
-   for the universal lead to one. *)
+(* Such a rule may ask for an equivalent premise for which the search
+   has no rule.  Its own step for the universal can still find a proof. *)
 val _ =
   let
-    val whole_no_def =
-      Definition.new_definition ("whole_no_def", “whole_no <=> F”)
+    val whole_all_def =
+      Definition.new_definition
+        ("whole_all_def", “whole_all (p:'a -> bool) <=> !w. p w”)
     val whole_t_def =
       Definition.new_definition ("whole_t_def", “whole_t (x:'a) <=> T”)
     fun prove statement =
       Tactical.prove
-        (statement, Rewrite.REWRITE_TAC [whole_no_def, whole_t_def])
-    val asks_too_much =
-      clasetLib.SIntro (prove “whole_no ==> !w:'a. whole_p w”)
+        (statement, Rewrite.REWRITE_TAC [whole_all_def, whole_t_def])
+    val asks_for_all =
+      clasetLib.SIntro
+        (prove “whole_all (whole_p:'a -> bool) ==> !w:'a. whole_p w”)
   in
     List.app
       (fn (name, rules, goal) =>
@@ -6054,11 +6080,12 @@ val _ =
            ("BLAST_TAC takes a universal apart where a safe rule fails: " ^
             name,
             fn () => blast_solves (tableauLib.BLAST_TAC rules) goal))
-      [("assumptions", [asks_too_much],
+      [("assumptions", [asks_for_all],
         ([“!x:'a. whole_o ==> whole_p x”, “whole_o”],
          “!w:'a. whole_p w”)),
        ("a rule",
-        [clasetLib.SIntro (prove “whole_no ==> !w:'a. whole_t w”),
+        [clasetLib.SIntro
+           (prove “whole_all (whole_t:'a -> bool) ==> !w:'a. whole_t w”),
          clasetLib.Intro (prove “!x:'a. whole_t x”)],
         ([], “!w:'a. whole_t w”))]
   end
@@ -6859,6 +6886,8 @@ val _ =
      fn () =>
        let
          val p = mk_var ("blast_selim_conflict", Type.bool)
+         (* The wrong kind is deliberate: this tests the conflict warning,
+            not an introduction step.  The goal closes by assumption. *)
          val cs = add_sintros
            [("blast_not_imp", boolTheory.TRUTH),
             ("already_intro", clasetSeedTheory.NOT_FORALL_CELIM_THM)]
@@ -7039,7 +7068,7 @@ val blast_set_common_rules =
    clasetLib.SIntro SET_UNION_CI,
    clasetLib.SElim SET_UNION_E,
    clasetLib.SIntro SET_SINGLETON_I,
-   clasetLib.SDest SET_SINGLETON_E]
+   clasetLib.SElim SET_SINGLETON_E]
 
 (* A set former reaches an engine only through a rule's variable, and the
    crossing writes [P x] as [x IN P], so the beta redex an instantiation
@@ -8266,9 +8295,10 @@ val _ =
   end
 
 (* A safe rule takes the assumption it opens from the branch, so [a = b] is
-   used before [first_p a] is opened, wherever the two stand. *)
+   used before [first_p a] is opened, wherever the two stand.  Its new
+   spelling is equivalent, but the reverse rule is not in the claset. *)
 val _ = Theory.new_constant ("first_p", ``:num -> bool``)
-val first_q_def = new_definition ("first_q_def", ``first_q (x:num) <=> T``)
+val first_q_def = new_definition ("first_q_def", ``first_q x <=> first_p x``)
 
 val _ =
   test
@@ -8325,16 +8355,20 @@ val _ =
 
 (* A safe rule that gives back the assumption it opens doesn't open it
    again.  The assumption stays for unsafe rules and to close a branch. *)
-val _ = Theory.new_constant ("again_s", ``:num -> num -> bool``)
-val _ = Theory.new_constant ("again_r", ``:num -> num -> bool``)
-val again_t_def = new_definition ("again_t_def", ``again_t (x:num) <=> T``)
+val _ = Theory.new_constant ("again_t", ``:num -> bool``)
+val again_s_def =
+  new_definition ("again_s_def", ``again_s x (y:num) <=> again_t x``)
+(* Either alternative with [again_r] entails [again_s x y] too. *)
+val again_r_def =
+  new_definition ("again_r_def",
+                  ``again_r (x:num) y <=> (x = y) /\ (!z. again_t z)``)
 val again_back =
   Tactical.prove
     (``!x y. again_s x y ==> again_s x y \/ again_r y y``,
      Tactical.REPEAT Tactic.STRIP_TAC THEN Rewrite.ASM_REWRITE_TAC [])
 val again_on =
   Tactical.prove
-    (``!x y. again_s x y ==> again_t x``, Rewrite.REWRITE_TAC [again_t_def])
+    (``!x y. again_s x y ==> again_t x``, Rewrite.REWRITE_TAC [again_s_def])
 
 val _ =
   List.app
@@ -8380,11 +8414,14 @@ val _ =
 
 (* A safe rule takes the assumption it opens from the branch, but what it
    asks for beside may need that assumption: the rule below meets both its
-   premises with [twice_s a a]. *)
-val twice_p_def = new_definition ("twice_p_def", ``twice_p (x:num) <=> T``)
-val twice_q_def = new_definition ("twice_q_def", ``twice_q (x:num) <=> T``)
+   premises with [twice_s a a].  The arguments matter to matching, not to
+   the proposition: the second premise is implied by the first, and the
+   result recovers it. *)
+val _ = Theory.new_constant ("twice_p", ``:num -> bool``)
+val twice_q_def =
+  new_definition ("twice_q_def", ``twice_q (z:num) <=> ?x. twice_p x``)
 val twice_s_def =
-  new_definition ("twice_s_def", ``twice_s (x:num) y <=> (x = y)``)
+  new_definition ("twice_s_def", ``twice_s (x:num) (y:num) <=> twice_q x``)
 
 val _ =
   test
@@ -8394,11 +8431,12 @@ val _ =
          val unsafe =
            Tactical.prove
              (``!x. twice_p x ==> twice_s x x``,
-              Rewrite.REWRITE_TAC [twice_s_def])
+              Rewrite.REWRITE_TAC [twice_s_def, twice_q_def] THEN
+              PROVE_TAC [])
          val safe =
            Tactical.prove
              (``!x y z. twice_s x y ==> twice_s y z ==> twice_q z``,
-              Rewrite.REWRITE_TAC [twice_q_def])
+              Rewrite.REWRITE_TAC [twice_s_def, twice_q_def])
        in
          blast_solves
            (tableauLib.BLAST_TAC
@@ -8409,7 +8447,8 @@ val _ =
 (* Here the assumption is needed on the way to the premise that the rule
    asks for, and on the branch the rule goes on with. *)
 val _ = Theory.new_constant ("beside_g", ``:num -> bool``)
-val _ = Theory.new_constant ("beside_h", ``:num -> bool``)
+val beside_h_def =
+  new_definition ("beside_h_def", ``beside_h x <=> beside_g x``)
 
 val _ =
   List.app
@@ -8432,3 +8471,36 @@ val _ =
      ("after the rule",
       [``~beside_g a``, ``beside_h b ==> beside_g a``, ``beside_h a``,
        ``beside_h b``])]
+
+(* From [turn_s c c] and the rules the goal follows for [c].  Only with
+   the goal's own assumptions taken last first, and what comes from them as
+   it comes, is that within the depth: the other formulas, opened before,
+   leave too little of it. *)
+val turn_p_def = new_definition ("turn_p_def", ``turn_p (x:num) <=> T``)
+val turn_q_def = new_definition ("turn_q_def", ``turn_q (x:num) <=> T``)
+val turn_r_def =
+  new_definition ("turn_r_def", ``turn_r (x:num) (y:num) <=> T``)
+val _ = Theory.new_constant ("turn_a", ``:num -> bool``)
+val _ = Theory.new_constant ("turn_s", ``:num -> num -> bool``)
+
+val _ =
+  test
+    ("BLAST_DEPTH_TAC takes the goal's own assumptions last first",
+     fn () =>
+       let
+         fun rule goal =
+           clasetLib.Dest
+             (Tactical.prove
+               (goal, Rewrite.REWRITE_TAC [turn_p_def, turn_q_def]))
+         val rules =
+           map rule
+             [``!x y. turn_s x y ==> turn_q y \/ turn_q y``,
+              ``!x y. turn_r x y ==> turn_s y y ==> turn_p x``]
+         val asms =
+           [``!x. turn_q x ==> turn_r x x``,
+            ``!x y. turn_p x ==> turn_a y ==> turn_r y y``, ``turn_s c c``,
+            ``?y. turn_s 0 y /\ turn_p y``, ``turn_a c``]
+       in
+         blast_solves (tableauLib.BLAST_DEPTH_TAC 3 rules)
+           (asms, ``?x. turn_r x x /\ turn_p x``)
+       end)
