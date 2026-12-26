@@ -3631,6 +3631,55 @@ val _ =
             (image, ``ovr_j (IMAGE SUC {x | x < 3n})``)]
        end)
 
+(* The growing rule has no use here, and the counted rewrite is wanted by
+   the pass with the rule in full as well as by the one without. *)
+val _ =
+  let
+    val cut_g_def = new_definition ("cut_g_def", ``cut_g (s:num -> bool) = s``)
+    val cut_k_def = new_definition ("cut_k_def", ``cut_k P = {x:num | P x}``)
+    val cut_z_def = new_definition ("cut_z_def", ``cut_z (s:num -> bool) = T``)
+    val cut_a_def = new_definition ("cut_a_def", ``cut_a = 3n``)
+    val cut_b_def = new_definition ("cut_b_def", ``cut_b = 3n``)
+    fun settled statement =
+      Tactical.prove
+        (statement,
+         Rewrite.REWRITE_TAC
+           [cut_g_def, cut_k_def, cut_z_def, cut_a_def, cut_b_def])
+    val grows =
+      settled
+        ``!P. cut_z (cut_g (cut_g {x | P x})) ==> (cut_g {x | P x} = cut_k P)``
+    val equal = settled ``cut_a = cut_b``
+    fun both facts = [facts, List.rev facts]
+    val counted =
+      [BoundedRewrites.Once equal, BoundedRewrites.Ntimes equal 2]
+  in
+    check
+      ("a rule read at ever larger sets costs little beside a counted rewrite",
+       fn () =>
+         let
+           val goal =
+             ([], ``cut_z (cut_g t) /\ cut_a < 7 ==> 7 <= cut_b ==> F``)
+           fun cheap facts =
+             case charged
+                    (fn units => clasimpLib.CLARSIMP_TAC_BUDGETED units facts)
+                    (SOME 10000) goal of
+                 (Leaves [], _) => true
+               | _ => false
+         in
+           List.all cheap
+             (List.concat (map (fn rewrite => both [rewrite, grows]) counted))
+         end);
+    check
+      ("a counted rewrite has all its uses when a simplification is redone",
+       fn () =>
+         List.all
+           (fn facts =>
+              leaves_term ``cut_z (cut_g t) /\ cut_b < 7``
+                (clasimpLib.CLARSIMP_TAC facts)
+                ([], ``cut_z (cut_g t) /\ cut_a < 7``))
+           (List.concat (map (fn rewrite => both [rewrite, grows]) counted)))
+  end
+
 val _ =
   check
     ("an equation's condition read at a set grows until a fact proves it",

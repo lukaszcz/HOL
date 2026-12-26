@@ -4892,13 +4892,25 @@ fun stated_by theorems =
   end
 
 (* [bundle] installs [pieces], the later ones in precedence; [rules] are
-   the rewrites they compiled, in the order the call gives them. *)
+   the rewrites they compiled, in the order the call gives them.  [counters]
+   hold the remaining uses of those with a bound. *)
 datatype supplied_rule_binding = SuppliedRuleBinding of
   {bundle : simpLib.rewrite_bundle,pieces : simpLib.rewrite_bundle list,
    rules : (thm * simpLib.rewrite_source list) list,
-   controls : thm list,originals : thm list,
+   controls : thm list,originals : thm list,counters : int ref list,
    positions : abstraction_position HOLset.set,
    witnessed : witnessed_rule list}
+
+(* [ss], and the counters of the bounded rewrites made with it so far. *)
+fun with_noted_counters ss =
+  let
+    val counters = ref ([] : int ref list)
+    fun note (rewrite as (_,BoundedRewrites.BOUNDED counter)) =
+          (counters := counter :: !counters; [rewrite])
+      | note rewrite = [rewrite]
+    val noting = simpLib.SSFRAG
+      {name=NONE,convs=[],rewrs=[],ac=[],filter=SOME note,dprocs=[],congs=[]}
+  in (simpLib.++ (ss,noting),fn () => !counters) end
 
 (* Bind before any first pass; deferred views must retain these origins.
    A rule that states one of the call's facts is a piece of its own, so
@@ -4915,6 +4927,9 @@ fun prepare_supplied_rules ss facts arguments =
             (false,theorems) :: rest => (false,theorem :: theorems) :: rest
           | _ => (false,[theorem]) :: groups
     val groups = List.foldr group [] originals
+    val (ss,counters) =
+      if List.exists is_bounded originals then with_noted_counters ss
+      else (ss,K [])
     val compiled = map (simpLib.prepare_rewrite_bundle ss o #2) groups
     val rules = List.concat (map simpLib.rewrite_bundle_rules compiled)
     val pieces = List.rev compiled
@@ -4926,7 +4941,7 @@ fun prepare_supplied_rules ss facts arguments =
   in SuppliedRuleBinding
        {bundle=simpLib.combine_rewrite_bundles pieces,pieces=pieces,
         rules=rules,controls=controls,originals=originals,
-        positions=positions,witnessed=[]}
+        counters=counters (),positions=positions,witnessed=[]}
   end
 
 fun supplied_rules_empty (SuppliedRuleBinding data) =
@@ -4935,8 +4950,8 @@ fun supplied_rules_empty (SuppliedRuleBinding data) =
 (* The binding without the rules that state these facts.  Their
    abstraction positions stay. *)
 fun supplied_rules_without facts
-      (SuppliedRuleBinding {pieces,rules,controls,originals,positions,
-                            witnessed,...}) =
+      (SuppliedRuleBinding {pieces,rules,controls,originals,counters,
+                            positions,witnessed,...}) =
   let
     val left_out = stated_by facts
     val pieces = List.filter
@@ -4946,7 +4961,7 @@ fun supplied_rules_without facts
        {bundle=simpLib.combine_rewrite_bundles pieces,pieces=pieces,
         rules=List.filter (not o left_out o #1) rules,controls=controls,
         originals=List.filter (not o left_out) originals,
-        positions=positions,witnessed=witnessed}
+        counters=counters,positions=positions,witnessed=witnessed}
   end
 
 fun install_supplied_rules
@@ -5714,8 +5729,9 @@ fun bound_transports viewed (BoundSimplification data) ctxt =
 (* [make false] first; its residual goals continue with [make true] under
    the same bound occurrences, normalization callback and invocation
    budget, and if that fails on any of them the raw result stands.
-   With a [checkpoint] of the budget, [make false] is tried without growing
-   chains, and what that takes is given back where it was in vain.  If
+   With a [checkpoint] of the budget and of the uses that the call's counted
+   rewrites have left, [make false] is tried without growing chains, and
+   what that takes is given back where it was in vain.  If
    [make false] fails, [make true] runs on the goal, and the first error
    is reported if that fails too. *)
 fun raw_then_viewed checkpoint make goal ctxt =
@@ -6411,24 +6427,30 @@ fun prepare_invocation_rules ss facts arguments =
     val rules = SuppliedRuleBinding
       {bundle= #bundle data,pieces= #pieces data,rules= #rules data,
        controls=controls @ #controls data,
-       originals= #originals data,positions= #positions data,
-       witnessed=witnessed}
+       originals= #originals data,counters= #counters data,
+       positions= #positions data,witnessed=witnessed}
   in (ambient,rules) end
 
-(* Whether the simpset has a rewrite whose uses are counted: a pass that is
-   made again would find them used up. *)
+(* Whether the simpset itself has a rewrite whose uses are counted: a pass
+   that is made again would find them used up. *)
 val counts_uses =
   memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
     (List.exists is_bounded o simpset_rewrites)
 
 fun prepare_bound_rules level runtime budget ambient
-      (rules as SuppliedRuleBinding {originals,...}) =
+      (rules as SuppliedRuleBinding {counters,...}) =
   let
     val early =
       bound_converses (charge_normalization budget) ambient rules
-    val checkpoint =
-      if List.exists is_bounded originals orelse counts_uses ambient then NONE
-      else SOME (fn () => searchBudget.checkpoint budget)
+    fun checkpoint () =
+      let
+        val take_back = searchBudget.checkpoint budget
+        val uses = map (fn counter => (counter,!counter)) counters
+      in
+        fn () =>
+          (take_back (); List.app (fn (counter,left) => counter := left) uses)
+      end
+    val checkpoint = if counts_uses ambient then NONE else SOME checkpoint
     val _ =
       trace_suspended_converses level (supplied_converse_suspended early)
     val working = working_simpset_of ambient
@@ -9840,6 +9862,7 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
            rules= #rules additional @ #rules supplied,
            controls= #controls additional @ #controls supplied,
            originals= #originals additional @ #originals supplied,
+           counters= #counters additional @ #counters supplied,
            positions=HOLset.union
              (#positions additional,#positions supplied),
            witnessed= #witnessed additional @ #witnessed supplied}
