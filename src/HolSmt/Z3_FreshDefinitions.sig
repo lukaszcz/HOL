@@ -13,34 +13,37 @@ sig
     equation : Term.term
   }
 
-  (* The links that the steps of a proof state, in step order, each equation
-     once.  Several links can define one name. *)
-  val stated : Z3_Proof.proof -> link list
+  type proof_data
+  type rewrite = {target : Term.term,
+                  variables : Term.term HOLset.set Susp.susp}
 
-  (* What the fresh Booleans of a proof can stand for where the proof states
-     no link: bits of the words of the assertions, one block of consecutive
-     numbers per word, bit 0 first.  [defined] holds the variables that have
-     a definition already.
+  (* Share rewrite enumeration, free variables and stated links. *)
+  val prepare : Z3_Proof.proof -> proof_data
+  val rewrites : proof_data -> rewrite list
+  val stated : proof_data -> link list
+  val numbered : Term.term -> bool
 
-     [rewrites] are the rewrite conclusions with a Boolean that needs a
-     definition and a word that can own one.  [candidates viable] is the
-     lazy sequence of proposals, each a list of equations [k = word ' i].  A
-     proposal grows word by word; [viable] is asked about each part, and a
-     part that it refuses has no extension. *)
+  type owner = {id : int, word : Term.term, width : IntInf.int}
+  type assignment = {owner : int, bit : IntInf.int,
+                     definition : Term.term Susp.susp}
+  type proposal = (Term.term, assignment) Redblackmap.dict
+
+  (* Each proposal covers the eligible names of every required claim.
+     [targets] supply the checked-normalized rewrites and their numbered
+     undefined Booleans. [viable] may prune a prefix after one more block. *)
   val proposals :
-    {proof : Z3_Proof.proof,
+    {data : proof_data,
      defined : Term.term HOLset.set,
-     assertions : Term.term list} ->
-    {rewrites : Term.term list,
-     candidates : (Term.term list -> bool) -> Term.term list seq.seq}
+     assertions : Term.term list,
+     targets : (Term.term * Term.term list) list} ->
+    {claims : {target : Term.term, names : Term.term list,
+               owners : int Redblackset.set} list,
+     owners : owner list,
+     candidates : (Term.term list * proposal -> bool) -> proposal seq.seq}
 
-  (* Unification pairs the operands of two equations in the order in which
-     they are written.  Each theorem is [|- right = right'], where [right']
-     turns round equations of the Boolean skeleton of [right] whose operands
-     pair with those of [left] the other way round; a negation on one side
-     only is passed over.  A variable of [flexible], alone or applied, pairs
-     with any term.  The list is empty if no equation can be turned. *)
-  val turned_equations : Term.term HOLset.set -> Term.term * Term.term ->
-    Thm.thm list
+  (* Lazily match independently oriented equations within two terms. Each
+     candidate passed to [check] proves [|- right = right']. *)
+  val turn_equations : Term.term HOLset.set ->
+    (Thm.thm -> 'a option) -> Term.term * Term.term -> 'a option
 
 end

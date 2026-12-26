@@ -481,24 +481,23 @@ struct
       in visit (root, 0) < 0 handle Answer answer => answer end
   end
 
-  fun term_children term =
+  (* A binder below one already opened needs no extra raw-size check. *)
+  fun term_binder_under under term =
+    if under orelse Option.isSome
+        (SmtReplayImport.bounded_raw_size max_bv_replay_term_nodes term)
+    then Term.dest_abs term
+    else raise_limit "term_children"
+      ("binder body of more than " ^
+       Int.toString max_bv_replay_term_nodes ^ " nodes as a tree")
+
+  fun term_children_under under term =
     if Term.is_comb term then
       let val (operator, operand) = Term.dest_comb term
       in [operator, operand] end
-    else if Term.is_abs term then
-      (case SmtReplayImport.bounded_raw_size max_bv_replay_term_nodes term of
-         NONE => raise_limit "term_children"
-           ("binder body of more than " ^
-            Int.toString max_bv_replay_term_nodes ^ " nodes as a tree")
-       | SOME _ => [#2 (Term.dest_abs term)])
+    else if Term.is_abs term then [#2 (term_binder_under under term)]
     else []
 
-  (* term_children for a walk that is [under] a binder term_children opened.
-     A binder there needs no check of its own: its raw size is less than
-     the outer binder's. *)
-  fun term_children_under under term =
-    if under andalso Term.is_abs term then [#2 (Term.dest_abs term)]
-    else term_children term
+  val term_children = term_children_under false
 
   type bounded_structure = {
     dag_nodes : int,
@@ -763,24 +762,27 @@ struct
      every path through its unfolded tree.  Finding a witness ends the scan;
      an incomplete bounded scan fails with a limit error, never false
      absence. *)
-  fun contains_with_pruning prune predicate root =
+  fun contains_with_children children predicate root =
     let
       exception Found
       val maximum = max_bv_replay_term_nodes
-      fun inspect node =
-        if not (prune node) andalso predicate node then raise Found else ()
-      fun children depth node =
-        if prune node then [] else term_children_under (depth > 0) node
+      fun inspect node = if predicate node then raise Found else ()
     in
       (let
          val nodes = walk_dag children inspect (fn n => n <= maximum) root
        in
          if nodes <= maximum then false
-         else raise_limit "contains_with_pruning"
+         else raise_limit "contains_with_children"
            ("DAG of more than " ^ Int.toString maximum ^ " nodes")
        end)
       handle Found => true
     end
+
+  fun contains_with_pruning prune =
+    contains_with_children
+      (fn depth => fn node =>
+         if prune node then [] else term_children_under (depth > 0) node)
+      o (fn predicate => fn node => not (prune node) andalso predicate node)
 
   val contains = contains_with_pruning (fn _ => false)
 
@@ -790,6 +792,48 @@ struct
      tenth of their budget. *)
   fun within_cpu_time budget f x =
     SmtThreadClock.apply_within_budget budget f x
+
+  (* A slice belongs to the calling thread. Preserve a timeout raised by
+     the work, so it is distinct from this envelope expiring. *)
+  fun try_cpu_slice budget work x =
+    let
+      exception WorkTimeout of Time.time
+      fun protect x = work x handle Timeout.TIMEOUT t => raise WorkTimeout t
+    in
+      (SOME (within_cpu_time budget protect x)
+       handle Timeout.TIMEOUT _ => NONE)
+      handle WorkTimeout t => raise Timeout.TIMEOUT t
+    end
+
+  datatype candidate_budget = Initial | Slice of Time.time | Unlimited
+  datatype 'a candidate_result = Chosen of 'a | Declined | Deferred
+
+  (* Try every fresh candidate before increasing the slices of those that
+     need more time. One remaining candidate has no competition. *)
+  fun search_candidates initial_slice examine candidates =
+    let
+      fun retry _ [] = NONE
+        | retry _ [last] =
+            (case examine Unlimited last of Chosen result => SOME result
+             | _ => NONE)
+        | retry slice candidates = pass slice candidates []
+      and pass slice [] deferred =
+            retry (Time.+ (slice, slice)) (List.rev deferred)
+        | pass slice [last] [] = retry slice [last]
+        | pass slice (candidate :: remaining) deferred =
+            (case examine (Slice slice) candidate of
+               Chosen result => SOME result
+             | Declined => pass slice remaining deferred
+             | Deferred => pass slice remaining (candidate :: deferred))
+      fun first candidates deferred =
+        case seq.cases candidates of
+          NONE => retry initial_slice (List.rev deferred)
+        | SOME (candidate, remaining) =>
+            case examine Initial candidate of
+              Chosen result => SOME result
+            | Declined => first remaining deferred
+            | Deferred => first remaining (candidate :: deferred)
+    in first candidates [] end
 
   fun raise_step_time_limit category case_id budget =
     raise_limit "with_resource_step_time"
@@ -818,8 +862,7 @@ struct
         f x handle Timeout.TIMEOUT _ =>
           raise_step_time_limit category case_id budget
     in
-      SOME (within_cpu_time budget work x)
-      handle Timeout.TIMEOUT _ => NONE
+      try_cpu_slice budget work x
     end
 
   datatype step_budget = Budgeted | Unbudgeted
