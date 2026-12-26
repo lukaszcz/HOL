@@ -6226,6 +6226,27 @@ val _ =
            (List.tabulate (4, costs))
        end)
 
+(* The cited equation turns a declared rewrite round, which the call then
+   leaves out.  The views that neither touches are those of the last call,
+   so this costs two or three copies of the simpset; deriving all of them
+   again made it six. *)
+val _ =
+  check
+    ("a cited equation against a declared one keeps the other views",
+     fn () =>
+       let
+         fun call facts =
+           outcome (clasimpLib.AUTO_TAC facts) ([], ``transport_r (n:num)``)
+         val _ = call []
+         val (_, cost) =
+           metered (fn () => call [Conv.GSYM pred_setTheory.IMAGE_UNION])
+         val (_, copy) =
+           metered (fn () =>
+             simpLib.remove_ssfrags ["ORDER"] (clasimpLib.clasimp_ss ()))
+       in
+         2 * cost < 7 * copy
+       end)
+
 (* Each of these rules leaves out a rewrite of its own.  Those of the first
    kind can share a simpset; one of the second is rewritten with all that
    the later ones leave out, so each needs a simpset of its own. *)
@@ -9006,8 +9027,8 @@ val _ = (tprint "incremental LHS view tables equal fresh derivations";
 (* ORDER_DP decides the source's literal [RSUBSET order_r order_t] once
    the rewrites give it an order and a chain of facts, and so gives the
    source a view.  Each simpset is built on the one before it: the view
-   comes with the fact that completes the chain, and stays when an
-   unrelated rewrite is added. *)
+   comes with the fact that completes the chain, be it an equation, and
+   stays when an unrelated rewrite is added. *)
 fun order_reads_fixture () =
   let
     val saved = Context.snapshot ()
@@ -9030,6 +9051,7 @@ fun order_reads_fixture () =
           proof ``order_o (relation$RSUBSET order_r order_t) = order_k``
         val first = proof ``relation$RSUBSET order_r order_s``
         val second = proof ``relation$RSUBSET order_s order_t``
+        val equal = proof ``order_s = order_t``
         val axiom = Thm.INST_TYPE
           (map (fn variable => {redex = variable,residue = ``:num``})
             (type_vars_in_term (concl relationTheory.RSUBSET_WeakOrder)))
@@ -9049,6 +9071,9 @@ fun order_reads_fixture () =
         follows_views ``order_p (order_o T)`` ``order_p order_k``
           [(ordered_ss,ordered,false),
            (first_ss,also "order_first" first ordered,false),
+           (named "order_equal" equal first_ss,
+            also "order_equal" equal (also "order_first" first ordered),
+            true),
            (chained_ss,chained,true),
            (named "order_unrelated" unrelated chained_ss,
             also "order_unrelated" unrelated chained,true)]

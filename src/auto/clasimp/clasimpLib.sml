@@ -2998,20 +2998,27 @@ fun is_eta_redex abstraction =
     not (free_in variable (rator body))
   end
 
-fun position_policy charge positions : Traverse.child_first_policy =
+(* Keeps an eta-redex at one of [positions]; [observe] is told each
+   position that is looked up. *)
+fun observed_position_policy observe charge positions
+      : Traverse.child_first_policy =
   let
     fun keep tm =
       not (is_eta_redex (rand tm)) orelse
       let
         val (head, args) = strip_comb tm
         val {Name, ...} = Term.dest_thy_constid head
+        val position = (Name, length args)
+        val _ = observe position
       in
-        HOLset.member (positions, (Name, length args))
+        HOLset.member (positions, position)
       end
       handle HOL_ERR _ => false
   in
     {charge=charge, keep_abstraction=keep}
   end
+
+val position_policy = observed_position_policy (fn _ => ())
 
 fun abstraction_policy charge ss arguments =
   let
@@ -3040,7 +3047,8 @@ type decision_base =
    hypothesis. *)
 type lhs_view_entry =
   {origin : simpLib.rewrite_source, view : thm option,
-   footprint : term list, normalization : int}
+   footprint : term list, consulted : abstraction_position HOLset.set,
+   normalization : int}
 
 fun rename_view_variables theorem =
   let
@@ -3100,23 +3108,33 @@ fun remove_present_frags names ss =
    offered every term a derivation visits, with the rewrites as its
    context, so a change of a rewrite it reads can change any entry its
    answer reaches.  What a procedure fragment reads is its [reads]: the
-   keys of the terms a context theorem can change its answer on, none
-   for a theorem it does not read (see [declare_context_reads]).  A
+   terms a context theorem can change its answer on, none for a theorem
+   it does not read (see [declare_context_reads]).  A
    relational procedure reads the theorems of its relation and of the
    relations its subset theorems name, and changes its answer on the
    terms their left-hand sides match, as simpLib's relational reducer
    stores them.  A base whose procedures all declare their reads has
    [reads], the union, and a change of rewrites makes stale the entries
-   that the changed rewrites' own keys and the keys their reads give
-   reach; one with a procedure that declares none has no [reads], and
-   any change of rewrites makes every entry stale. *)
-type context_reads = thm -> (term list * term) list
+   that the changed rewrites' own keys and their reads reach; one with a
+   procedure that declares none has no [reads], and any change of
+   rewrites makes every entry stale. *)
+datatype reach =
+    (* The terms that a rewrite with this key, its fixed variables and
+       its left-hand side, may apply to. *)
+    Matching of term list * term
+    (* The literals [r x y] and [~r x y], for any [r], with [x] and [y] of
+       an instance of this type, in a derivation that has a theorem or an
+       assumption naming an order predicate. *)
+  | Literals of hol_type
+type context_reads = thm -> reach list
 
 type view_base =
   {core : simpLib.simpset Susp.susp,
    derivation : simpLib.simpset Susp.susp,
    procedures : simpLib.ssfrag list Susp.susp,
-   reads : context_reads option}
+   reads : context_reads option,
+   (* Whether the order procedure sees a rewrite that names an order. *)
+   ordered : bool Susp.susp}
 
 val bottom_up_fragment_name = "clasimp-bottom-up"
 
@@ -3124,8 +3142,11 @@ val declared_reads =
   ref (Binarymap.mkDict String.compare
          : (string, context_reads) Binarymap.dict)
 
-fun declare_context_reads (name, reads) =
+fun declare_reach (name, reads) =
   declared_reads := Binarymap.insert (!declared_reads, name, reads)
+
+fun declare_context_reads (name, reads) =
+  declare_reach (name, map Matching o reads)
 
 (* The bottom-up layer's procedures read no context, and neither do the
    read statements, the bounded-membership reducer among the weak
@@ -3137,23 +3158,50 @@ val _ = declare_context_reads (read_statements_name, K [])
 val _ = declare_context_reads ("CONGWEAK", K [])
 val _ = declare_context_reads ("patternMatchesSimp", K [])
 
+fun names_order theorem = orderData.has_order_axiom [theorem]
+
+(* A procedure sees the rewrites of the fragments added after it. *)
+fun order_sees_order ss =
+  let
+    fun newer [] = []
+      | newer (fragment :: rest) =
+          if simpLib.frag_name fragment = SOME "ORDER" then rest
+          else newer rest
+  in
+    List.exists (List.exists names_order o simpLib.frag_rewrites)
+      (newer (List.rev (simpLib.ssfrags_of ss)))
+  end
+
+(* The type whose terms [tm] relates, if it is a literal. *)
+fun literal_type tm =
+  let
+    val atom = Option.getOpt (Lib.total boolSyntax.dest_neg tm, tm)
+    val (domain, range) = Type.dom_rng (type_of (rator (rator atom)))
+  in
+    if range = (domain --> bool) then SOME domain else NONE
+  end
+  handle HOL_ERR _ => NONE
+
 (* orderLib's ORDER_DP decides a literal of an order from the contexts
    the order axioms among its context theorems give, and from the facts
    the top-level conjuncts of the others state.  A theorem with an
    order axiom can give a context for any relation, as can one whose
-   relation is loose, and an equation or its negation joins the chains
-   of every relation on its type: each of those reaches every term.  A
-   fact [R a b] reaches the literals of the contexts it can be a fact
-   of -- [R] itself, its strict part, its reflexive closure, the strict
-   part of that, and the relation a strict or reflexive spelling is
-   of -- and the equations of [R]'s domain, which antisymmetry decides.
+   relation is loose: each of those reaches every term.  An equation or
+   its negation joins the chains of every relation on its type, and so
+   reaches the literals of that type, where the procedure has an order to
+   decide them in; a relation inside it can be the one that literals of
+   the type it relates are decided in.  A fact [R a b] reaches the
+   literals of the contexts it can be a fact of -- [R] itself, its
+   strict part, its reflexive closure, the strict part of that, and the
+   relation a strict or reflexive spelling is of -- and the equations of
+   [R]'s domain, which antisymmetry decides.
    A conjunct that is no binary application states no fact.  The
    procedure leaves linarith's relations to it (see add_ambient_order),
    so a conjunct naming orders only of those is not read at all. *)
 local
   val strord = prim_mk_const {Thy = "relation", Name = "STRORD"}
   val reflexive_closure = prim_mk_const {Thy = "relation", Name = "RC"}
-  val every = ([], mk_var ("x", bool))
+  val every = Matching ([], mk_var ("x", bool))
   val mk_icomb = boolSyntax.mk_icomb
   fun binary atom =
     let val (operator, right) = dest_comb atom
@@ -3187,7 +3235,10 @@ local
           | SOME (relation, left, right) =>
               if is_const relation andalso
                  same_const relation boolSyntax.equality
-              then NONE
+              then SOME (map Literals
+                     (type_of left ::
+                      List.mapPartial literal_type
+                        (find_terms (null o type_vars_in_term) atom)))
               else if not (is_const relation) andalso loose relation
               then NONE
               else if type_of left <> type_of right then
@@ -3202,9 +3253,9 @@ local
                     List.concat (map spellings (spelt_of relation))
                 in
                   SOME
-                    ((fixed, boolSyntax.mk_eq (x, y)) ::
-                     map (fn r => (fixed, list_mk_comb (r, [x, y])))
-                       relations)
+                    (map (fn key => Matching (fixed, key))
+                       (boolSyntax.mk_eq (x, y) ::
+                        map (fn r => list_mk_comb (r, [x, y])) relations))
                 end
       fun conjunct_keys term =
         if boolSyntax.is_conj term then
@@ -3231,7 +3282,7 @@ in
     else fact_reads theorem
 end
 
-val _ = declare_context_reads ("ORDER", order_reads)
+val _ = declare_reach ("ORDER", order_reads)
 
 (* As simpLib's relational reducer files a context theorem
    ([simpLib.mk_reducer]'s munger): conjuncts and the conclusions of
@@ -3262,7 +3313,7 @@ fun relational_reads ({refl, subsets, ...} : simpLib.relsimpdata) =
               keys strip fixed right
             else if Opening.samerel relation operator orelse
                     List.exists (aconv operator) subset_relations
-            then [(fixed, left)]
+            then [Matching (fixed, left)]
             else []
   in
     (* Whether a theorem has keys does not depend on the names of its
@@ -3421,9 +3472,11 @@ fun strip_view_procedures ss : view_base =
         List.foldr (fn (fragment, ss) => simpLib.++ (ss, fragment))
           (Susp.force core) named
       else strip [linarith]
+    val derivation = Susp.delay derivation
   in
     {core = core,
-     derivation = Susp.delay derivation,
+     derivation = derivation,
+     ordered = Susp.delay (fn () => order_sees_order (Susp.force derivation)),
      procedures =
        Susp.delay (fn () => List.filter is_procedure_fragment fragments),
      reads = reads}
@@ -3443,6 +3496,7 @@ fun layered_view_base add ({core, derivation, reads, ...} : view_base)
   let val derivation = Susp.delay (fn () => add (Susp.force derivation))
   in
     {core = core, derivation = derivation,
+     ordered = Susp.delay (fn () => order_sees_order (Susp.force derivation)),
      procedures = Susp.delay (fn () =>
        List.filter is_procedure_fragment
          (simpLib.ssfrags_of (Susp.force derivation))),
@@ -3459,11 +3513,15 @@ fun either_reads (old : view_base, new : view_base) : context_reads option =
 
 (* Whether views derived from two bases may differ beyond what changed
    among their rewrites: by the keyed conversions that changed ([keys])
-   or in all ([rebuild]).  Where one has a procedure that declares no
+   or in all ([rebuild]).  A base shares its procedures, delayed, only
+   with one made of it by suspending rewrites, which changes nothing
+   else.  Where one has a procedure that declares no
    reads, any change makes every entry stale, so the derivations are
    compared as they are, and their cores are not built. *)
 fun view_base_changes (old : view_base, new : view_base) =
-  case either_reads (old, new) of
+  if Portable.pointer_eq (#procedures old, #procedures new) then
+    {keys = [], rebuild = false}
+  else case either_reads (old, new) of
       SOME _ =>
         let
           val {keys, rebuild, ...} = simpLib.rewrite_context_changes
@@ -3513,7 +3571,8 @@ fun view_allowance caller_charge =
    whatever the goal.  Each source has an allowance of 20000
    normalization steps, each also charged to [caller_charge], whose
    exceptions propagate.  The footprint is every term the derivation
-   inspected, for dependency invalidation. *)
+   inspected, and [consulted] every abstraction position it looked up,
+   for dependency invalidation. *)
 fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
   let
     datatype candidate_result =
@@ -3522,6 +3581,9 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
     val callback_failure = ref (NONE : exn option)
     val footprint = ref (HOLset.empty Term.compare)
     fun remember tm = footprint := HOLset.add (!footprint, tm)
+    val consulted = ref no_positions
+    fun consult position =
+      consulted := HOLset.add (!consulted, position)
     fun inventory tm =
       (remember tm;
        if is_comb tm then (inventory (rator tm); inventory (rand tm))
@@ -3531,7 +3593,8 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
       view_allowance (fn () =>
         caller_charge ()
           handle e => (callback_failure := SOME e; raise e))
-    val policy = position_policy (#charge allowance) positions
+    val policy =
+      observed_position_policy consult (#charge allowance) positions
     val prepared =
       simpLib.prepare_child_first_observed remember policy base
     fun candidate theorem =
@@ -3594,6 +3657,7 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
         val _ = #renew allowance ()
         val _ = callback_failure := NONE
         val _ = footprint := HOLset.empty Term.compare
+        val _ = consulted := no_positions
         val view =
           derive theorem
           handle HOL_ERR _ =>
@@ -3606,6 +3670,7 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
       in
         {origin=origin, view=view,
          footprint=HOLset.listItems (!footprint),
+         consulted= !consulted,
          normalization= #used allowance ()}
       end
   in one end
@@ -3665,9 +3730,12 @@ fun supplied_view_associations entries = List.mapPartial
 
 type source_set = simpLib.rewrite_source HOLset.set
 type source_index = (simpLib.rewrite_source,lhs_view_entry) Binarymap.dict
-(* The footprint terms of what is kept, by head constant. *)
+(* The footprint terms of what is kept, by head constant, and what has a
+   literal in its footprint and an order to decide it in, by the type of
+   the terms related. *)
 type 'a dependency_index =
-  (KernelSig.kernelid,(term * 'a) list) Binarymap.dict
+  {heads : (KernelSig.kernelid,(term * 'a) list) Binarymap.dict,
+   literals : (hol_type,'a list) Binarymap.dict}
 
 (* What the linear-arithmetic procedures read besides a simpset. *)
 type arithmetic_data =
@@ -3680,21 +3748,21 @@ type rule_exemptions =
 
 (* A claset rule's view in a table's simpset, NONE if it has none there,
    with the work of the conversion.  The footprints of the views are in
-   [heads], under their numbers. *)
+   [dependencies], under their numbers. *)
 type kept_transport =
   {number : int,theorem : thm,exemptions : rule_exemptions,
    view : thm option,spent : searchBudget.usage}
 type transport_table =
   {data : arithmetic_data,count : int,
    views : kept_transport list Termtab.table,
-   heads : int dependency_index}
+   dependencies : int dependency_index}
 type converse_rewriter = simpLib.rewrite_source * conv Susp.susp option
 type rewrite_pattern_index = (converse_rewriter * hol_type) Net.net
 datatype lhs_view_table = LHSViewTable of
   {simpset : simpLib.simpset, base : view_base Susp.susp,
    sources : simpLib.rewrite_source list, entries : lhs_view_entry list,
    index : source_index Susp.susp,
-   heads : simpLib.rewrite_source dependency_index Susp.susp,
+   dependencies : simpLib.rewrite_source dependency_index Susp.susp,
    positions : abstraction_position HOLset.set,
    generation : int,transports : transport_table option ref}
 
@@ -3766,60 +3834,108 @@ fun table_source_index entries =
       Binarymap.insert (sources,#origin entry,entry))
     (Binarymap.mkDict source_compare) entries
 
-fun no_dependencies () = Binarymap.mkDict KernelSig.id_compare
+fun no_dependencies () : 'a dependency_index =
+  {heads=Binarymap.mkDict KernelSig.id_compare,
+   literals=Binarymap.mkDict Type.compare}
 
 fun no_transports data : transport_table =
-  {data=data,count=0,views=Termtab.empty,heads=no_dependencies ()}
+  {data=data,count=0,views=Termtab.empty,
+   dependencies=no_dependencies ()}
 
-fun add_dependencies origin footprint heads =
+(* The types of the literals of a conversion with this footprint, where it
+   has an order to decide them in: one its base names, if [ordered], or
+   one that a term it visited names. *)
+fun decided_types ordered footprint =
+  if ordered orelse
+     List.exists (orderData.order_predicate o fst o strip_comb) footprint
+  then Lib.mk_set (List.mapPartial literal_type footprint)
+  else []
+
+fun add_dependencies ordered origin footprint
+      ({heads,literals} : 'a dependency_index) : 'a dependency_index =
   let
-    fun add (tm,found) =
+    fun enter (key,item,index) =
+      Binarymap.insert (index,key,item ::
+        Option.getOpt (Binarymap.peek (index,key),[]))
+    fun add_head (tm,index) =
       case Lib.total Term.dest_thy_constid (fst (strip_comb tm)) of
-          NONE => found
-        | SOME {Name,...} =>
-            Binarymap.insert (found,Name,(tm,origin) ::
-              Option.getOpt (Binarymap.peek (found,Name),[]))
-  in List.foldl add heads footprint end
+          NONE => index
+        | SOME {Name,...} => enter (Name,(tm,origin),index)
+  in
+    {heads=List.foldl add_head heads footprint,
+     literals=List.foldl (fn (ty,index) => enter (ty,origin,index)) literals
+       (decided_types ordered footprint)}
+  end
 
-fun table_dependency_index entries =
+fun table_dependency_index ordered entries =
   List.foldl
-    (fn (entry : lhs_view_entry,heads) =>
-      add_dependencies (#origin entry) (#footprint entry) heads)
+    (fn (entry : lhs_view_entry,index) =>
+      add_dependencies ordered (#origin entry) (#footprint entry) index)
     (no_dependencies ()) entries
 
-fun reading_net keys =
+fun reading_net reaches =
   List.foldl
-    (fn ((fixed,pattern),net) => Ho_Net.enter (fixed,pattern,()) net)
-    Ho_Net.empty keys
+    (fn (Matching (fixed,pattern),net) => Ho_Net.enter (fixed,pattern,()) net
+      | (Literals _,net) => net)
+    Ho_Net.empty reaches
+
+fun relates_instances reaches =
+  let
+    val types = Lib.mk_set (List.mapPartial
+      (fn Literals ty => SOME ty | Matching _ => NONE) reaches)
+  in
+    fn domain => List.exists (fn ty => Lib.can (match_type ty) domain) types
+  end
+
+(* Whether a conversion with this footprint met one of the terms that
+   [reaches] describe. *)
+fun reaches_footprint ordered reaches =
+  let
+    val net = reading_net reaches
+    val related = relates_instances reaches
+  in
+    fn footprint =>
+      List.exists (fn tm => not (null (Ho_Net.lookup tm net))) footprint
+      orelse List.exists related (decided_types ordered footprint)
+  end
 
 (* The constant a term with this key begins with. *)
-fun key_head (_,pattern) =
+fun key_head pattern =
   Option.map #Name
     (Lib.total Term.dest_thy_constid (fst (strip_comb pattern)))
 
-(* The origins with a footprint term that the simplifier's net would try
-   one of the keys on, added to [none].  NONE when a key has no constant
-   head: it reaches every term. *)
-fun reached_origins none heads keys =
-  let
-    val net = reading_net keys
-    fun reached ((tm,origin),found) =
-      if HOLset.member (found,origin) orelse null (Ho_Net.lookup tm net)
-      then found
-      else HOLset.add (found,origin)
-    fun add (key,SOME (names,found)) =
-          (case key_head key of
-               NONE => NONE
-             | SOME name =>
-                 if Lib.mem name names then SOME (names,found)
-                 else
-                   SOME (name::names,
-                         List.foldl reached found
-                           (Option.getOpt (Binarymap.peek (heads,name),[]))))
-      | add (_,NONE) = NONE
-  in
-    Option.map #2 (List.foldl add (SOME ([],none)) keys)
-  end
+(* A key without a constant head is taken to reach every term. *)
+fun reaches_every (Matching (_,pattern)) =
+      not (Option.isSome (key_head pattern))
+  | reaches_every (Literals _) = false
+
+(* The origins with a footprint term that is one of those [reaches]
+   describe, added to [none]: for a key, one that the simplifier's net
+   would try it on.  NONE when one of them reaches every term. *)
+fun reached_origins none ({heads,literals} : 'a dependency_index) reaches =
+  if List.exists reaches_every reaches then NONE
+  else
+    let
+      val net = reading_net reaches
+      val related = relates_instances reaches
+      fun reached ((tm,origin),found) =
+        if HOLset.member (found,origin) orelse null (Ho_Net.lookup tm net)
+        then found
+        else HOLset.add (found,origin)
+      val names = Lib.mk_set (List.mapPartial
+        (fn Matching (_,pattern) => key_head pattern | Literals _ => NONE)
+        reaches)
+      val matched = List.foldl
+        (fn (name,found) =>
+          List.foldl reached found
+            (Option.getOpt (Binarymap.peek (heads,name),[])))
+        none names
+    in
+      SOME (Binarymap.foldl
+        (fn (domain,origins,found) =>
+          if related domain then HOLset.addList (found,origins) else found)
+        matched literals)
+    end
 
 (* Pairs each source of [added] with a source of [removed] that has the
    same name and theorem, where there is one; returns the unpaired ones
@@ -3994,25 +4110,29 @@ fun rewrites_reach NONE _ = NONE
       in
         if List.exists fact rewrites then NONE
         else
-          SOME (map rewrite_key rewrites @ List.concat (map reads theorems))
+          SOME (map (Matching o rewrite_key) rewrites @
+                List.concat (map reads theorems))
       end
 
 (* The transports kept with a table, for a call that adds rewrites with
-   these [keys] to its simpset; NONE if they reach every term.  [find]
-   gives what is kept for a rule the keys do not reach.  [keep] keeps a
+   this reach to its simpset; NONE if they reach every term.  [find]
+   gives what is kept for a rule that they do not reach.  [keep] keeps a
    conversion of the call where they reach nothing it was offered, so that
    it is the one the table's own simpset gives. *)
 fun kept_transports _ _ NONE = {find=fn _ => NONE,keep=NONE}
-  | kept_transports (LHSViewTable {transports,...}) data (SOME keys) =
+  | kept_transports (LHSViewTable {transports,base,...}) data
+      (SOME reaches) =
       let
+        val ordered = Susp.force (#ordered (Susp.force base))
         val start =
           case !transports of
               SOME table =>
                 if same_arithmetic (#data table) data then table
                 else no_transports data
             | NONE => no_transports data
-        val reached = reached_origins no_numbers (#heads start) keys
-        val net = reading_net keys
+        val reached =
+          reached_origins no_numbers (#dependencies start) reaches
+        val touched = reaches_footprint ordered reaches
         fun find (theorem,exemptions) =
           case reached of
               NONE => NONE
@@ -4025,16 +4145,17 @@ fun kept_transports _ _ NONE = {find=fn _ => NONE,keep=NONE}
                   (Termtab.lookup_list (#views start) (concl theorem))
         val table = ref start
         fun keep footprint (theorem,exemptions) (view,spent) =
-          if List.exists (not o null o Lib.C Ho_Net.lookup net) footprint
-          then ()
+          if touched footprint then ()
           else
             let
-              val {data,count,views,heads} = !table
+              val {data,count,views,dependencies} = !table
               val kept = {number=count,theorem=theorem,exemptions=exemptions,
                           view=view,spent=spent}
               val next = {data=data,count=count+1,
                           views=Termtab.cons_list (concl theorem,kept) views,
-                          heads=add_dependencies count footprint heads}
+                          dependencies=
+                            add_dependencies ordered count footprint
+                              dependencies}
             in table := next; transports := SOME next end
       in
         {find=find,keep=if Option.isSome reached then SOME keep else NONE}
@@ -4050,11 +4171,8 @@ fun retained index source =
 
 (* What changed among the rewrites since a table was made: the new
    sources that keep the entry of one the table lost
-   ([pair_moved_sources]), the keys that the other changed rewrites
-   have themselves and through what the procedures of the bases read of
-   them, and whether these leave no entry of use ([all_stale]), as a key
-   without a head does, for it reaches every term. *)
-fun changed_rewrites base sources (LHSViewTable old) =
+   ([pair_moved_sources]), and the others. *)
+fun changed_rewrites sources (LHSViewTable old) =
   let
     val index = Susp.force (#index old)
     (* Append-mostly inventories share their unchanged suffix. *)
@@ -4124,9 +4242,18 @@ fun changed_rewrites base sources (LHSViewTable old) =
             (fn (source,_) => not (HOLset.member (set,source)))
             moved
         end
-    val changed = added @ removed @ reordered
+  in
+    {moved = moved, changed = added @ removed @ reordered}
+  end
+
+(* The keys that the changed rewrites have themselves and through what the
+   procedures of the table's base and of [base] read of them, and whether
+   these leave no entry of use ([all_stale]), as a key without a head
+   does, for it reaches every term. *)
+fun reach_of_changes base (LHSViewTable old) {moved, changed} =
+  let
     val rewrites = map (#2 o simpLib.source_rewrite) changed
-    val keys = map rewrite_key rewrites
+    val keys = map (Matching o rewrite_key) rewrites
   in
     case either_reads (Susp.force (#base old),Susp.force base) of
         NONE =>
@@ -4137,20 +4264,22 @@ fun changed_rewrites base sources (LHSViewTable old) =
             val keys = keys @ List.concat (map reads rewrites)
           in
             {moved = moved, keys = keys,
-             all_stale = not (List.all (Option.isSome o key_head) keys)}
+             all_stale = List.exists reaches_every keys}
           end
   end
 
 (* A table as another's predecessor. *)
 fun predecessor base sources table =
-  (table,Susp.delay (fn () => changed_rewrites base sources table))
+  (table,Susp.delay (fn () =>
+     reach_of_changes base table (changed_rewrites sources table)))
 
 (* A table for [ss] that reuses [previous]'s entries for the sources whose
    footprint no changed rewrite key reaches: a key reaches a footprint
    term the simplifier's net would try it on.  A new source paired with
    one the predecessor lost keeps that source's entry and is no change.
-   A table is rederived whole when its base changed otherwise
-   ([view_base_changes]) or its abstraction positions changed.  The
+   An entry that consulted an abstraction position which only one of the
+   two tables has is derived anew.  A table is rederived whole when its
+   base changed otherwise ([view_base_changes]).  The
    bases are compared last: that may build a simpset for each, which is
    no use where every entry is stale already. *)
 fun update_lhs_view_table_with_positions previous base ss positions =
@@ -4172,20 +4301,27 @@ fun update_lhs_view_table_with_positions previous base ss positions =
                     SOME no_sources
                   else if Option.isSome (either_reads bases)
                   then
-                    reached_origins no_sources (Susp.force (#heads old))
-                      (keys @ conversions)
+                    reached_origins no_sources
+                      (Susp.force (#dependencies old))
+                      (keys @ map Matching conversions)
                   else NONE
                 end
               val selected =
-                if all_stale orelse
-                   not (HOLset.equal (#positions old,positions))
-                then NONE else reached ()
+                if all_stale then NONE else reached ()
             in
               (Susp.force (#index old),selected,moved)
             end
     val moved_from = List.foldl
       (fn ((source,old),map) => Binarymap.insert (map,source,old))
       (Binarymap.mkDict source_compare) moved
+    val repositioned = case previous of
+        NONE => no_positions
+      | SOME (LHSViewTable old,_) =>
+          HOLset.union (HOLset.difference (#positions old,positions),
+                        HOLset.difference (positions,#positions old))
+    fun undisturbed (entry : lhs_view_entry) =
+      HOLset.isEmpty
+        (HOLset.intersection (#consulted entry,repositioned))
     fun reusable source =
       case dirty of
           NONE => NONE
@@ -4195,7 +4331,9 @@ fun update_lhs_view_table_with_positions previous base ss positions =
                 (Binarymap.peek (moved_from,source),source)
             in
               if HOLset.member (found,origin) then NONE
-              else retained old_index origin
+              else
+                Option.mapPartial (Option.filter undisturbed)
+                  (retained old_index origin)
             end
     val derive = Susp.delay (fn () =>
       prepare_lhs_view_derivation_with_positions (fn () => ())
@@ -4205,16 +4343,20 @@ fun update_lhs_view_table_with_positions previous base ss positions =
           NONE => Susp.force derive source
         | SOME old =>
           {origin=source,view= #view old,footprint= #footprint old,
-           normalization= #normalization old}
+           consulted= #consulted old,normalization= #normalization old}
     val entries = map obtain sources
     (* Only predecessor reuse needs these indices. *)
     val index = Susp.delay (fn () => table_source_index entries)
-    val heads = Susp.delay (fn () => table_dependency_index entries)
+    val dependencies =
+      Susp.delay (fn () =>
+        table_dependency_index
+          (Susp.force (#ordered (Susp.force base))) entries)
     val _ = view_generation := !view_generation + 1
   in
     LHSViewTable
       {simpset=ss,base=base,sources=sources,entries=entries,index=index,
-       heads=heads,positions=positions,generation= !view_generation,
+       dependencies=dependencies,positions=positions,
+       generation= !view_generation,
        transports=ref NONE}
   end
 
@@ -5376,9 +5518,14 @@ fun store_supplied_memo memo scanned previous matches entry =
     memo := entry::kept
   end
 
+(* [working] is the ambient simpset, or where the rules suspend converses,
+   what is left without those and without the decision procedures;
+   [decisions] is the decision base of the ambient simpset without the
+   converses. *)
 datatype supplied_converse_binding = SuppliedConverseBinding of
   {rules : supplied_rule_binding,
-   working : simpLib.simpset,positions : abstraction_position HOLset.set,
+   working : simpLib.simpset,decisions : decision_base Susp.susp,
+   positions : abstraction_position HOLset.set,
    suspended : simpLib.rewrite_source list,charge : unit -> unit}
 
 (* [index] names the patterns, which depend on the rewrites alone;
@@ -5389,7 +5536,7 @@ type converse_inventory =
    positions : abstraction_position HOLset.set,
    patterns : rewrite_pattern_index}
 
-fun make_supplied_converse_cache () =
+fun make_supplied_converse_cache decision_base_of =
   let
     val inventories = ref ([] : converse_inventory list)
     val generation = ref 0
@@ -5399,7 +5546,7 @@ fun make_supplied_converse_cache () =
        without the suspended rewrites, megabytes of nets; a run of one
        goal's rules on other goals has found its suspension up to fourth
        from the front. *)
-    val masked = ref ([] : (int * source_set * simpLib.simpset) list)
+    val masked = ref ([] : (int * source_set * decision_base) list)
     (* The last index built and the rewrites it indexes, which the
        next simpset's index starts from. *)
     val last_index = ref (NONE :
@@ -5436,18 +5583,30 @@ fun make_supplied_converse_cache () =
               val kept = List.take
                 (!inventories,Int.min (7,length (!inventories)))
             in inventories := data::kept; data end
-    fun working (data : converse_inventory) suspended =
-      if HOLset.isEmpty suspended then #simpset data
-      else case List.find
+    fun masked_base (data : converse_inventory) suspended =
+      case List.find
         (fn (generation,previous,_) => generation = #generation data andalso
           HOLset.equal (previous,suspended)) (!masked) of
-          SOME (_,_,ss) => ss
+          SOME (_,_,base) => base
         | NONE =>
             let
-              val ss = simpLib.suspend_rewrite_sources
-                (HOLset.listItems suspended) (#simpset data)
+              val {stripped,order,linarith,reads,solver} =
+                decision_base_of (#simpset data)
+              val base =
+                {stripped = simpLib.suspend_rewrite_sources
+                   (HOLset.listItems suspended) stripped,
+                 order = order,linarith = linarith,reads = reads,
+                 solver = solver}
               val kept = List.take (!masked,Int.min (4,length (!masked)))
-            in masked := (#generation data,suspended,ss)::kept; ss end
+            in masked := (#generation data,suspended,base)::kept; base end
+    fun working ambient NONE _ = unsuspended ambient
+      | working ambient (SOME data) suspended =
+          if HOLset.isEmpty suspended then unsuspended ambient
+          else
+            let val base = masked_base data suspended
+            in (#stripped base,Susp.delay (fn () => base)) end
+    and unsuspended ambient =
+      (ambient,Susp.delay (fn () => decision_base_of ambient))
     fun bind caller_charge ambient
           (binding as SuppliedRuleBinding {rules,positions,...}) =
       let
@@ -5493,14 +5652,13 @@ fun make_supplied_converse_cache () =
         val suspended = case input of NONE => no_sources
           | SOME data => HOLset.addList
               (no_sources,List.concat (map (detect data) rules))
-        val working = case input of NONE => ambient
-          | SOME data => working data suspended
+        val (working,decisions) = working ambient input suspended
         val effective_positions =
           if HOLset.isEmpty suspended then initial_positions
           else joined_positions (positions,positions_of_sources
             (#1 (simpLib.rewrite_sources working [])))
       in SuppliedConverseBinding
-           {rules=binding,working=working,
+           {rules=binding,working=working,decisions=decisions,
             positions=effective_positions,charge=caller_charge,
             suspended=HOLset.listItems suspended}
       end
@@ -5508,6 +5666,8 @@ fun make_supplied_converse_cache () =
 
 fun supplied_converse_rules (SuppliedConverseBinding data) = #rules data
 fun supplied_converse_working (SuppliedConverseBinding data) = #working data
+fun supplied_converse_decisions (SuppliedConverseBinding data) =
+  Susp.force (#decisions data)
 fun supplied_converse_policy (SuppliedConverseBinding data) =
   position_policy (#charge data) (#positions data)
 fun supplied_converse_suspended (SuppliedConverseBinding data) =
@@ -5516,9 +5676,11 @@ fun supplied_converse_suspended (SuppliedConverseBinding data) =
 (* The binding without the rules that state these facts.  The ambient
    rewrites the facts suspended stay so. *)
 fun supplied_converse_without facts
-      (SuppliedConverseBinding {rules,working,positions,charge,suspended}) =
+      (SuppliedConverseBinding
+         {rules,working,decisions,positions,charge,suspended}) =
   SuppliedConverseBinding
     {rules=supplied_rules_without facts rules,working=working,
+     decisions=decisions,
      positions=positions,charge=charge,suspended=suspended}
 
 fun make_supplied_view_cache_after () =
@@ -5553,28 +5715,37 @@ fun make_supplied_view_cache_after () =
                     #positions table
                   else positions_of_sources
                     (#1 (simpLib.rewrite_sources ss []))
-                (* ss is the table's simpset or its suspension by
-                   `suspended`: the converse binding makes its working
-                   simpset by suspending exactly those sources of the
+                (* ss is the table's simpset, or without its decision
+                   procedures the suspension of that by `suspended`: the
+                   converse binding suspends exactly those sources of the
                    ambient one.  So the base is the table's base,
-                   suspended the same way. *)
+                   suspended the same way, which has been done already
+                   where the derivation is the table's simpset and has no
+                   such procedures. *)
                 val base =
                   if Portable.pointer_eq (ss,#simpset table) then #base table
                   else Susp.delay (fn () =>
                     let
-                      val {core,derivation,procedures,reads} =
+                      val {core,derivation,procedures,reads,ordered} =
                         Susp.force (#base table)
-                      val suspend = simpLib.suspend_rewrite_sources
-                        (HOLset.listItems suspended)
+                      fun suspend full = Susp.delay (fn () =>
+                        if Portable.pointer_eq
+                             (Susp.force full,#simpset table)
+                           andalso not (carries_decisions (Susp.force full))
+                        then ss
+                        else simpLib.suspend_rewrite_sources
+                          (HOLset.listItems suspended) (Susp.force full))
                     in
-                      {core = Susp.delay (fn () => suspend (Susp.force core)),
-                       derivation =
-                         Susp.delay (fn () => suspend (Susp.force derivation)),
-                       procedures = procedures, reads = reads}
+                      {core = suspend core,derivation = suspend derivation,
+                       procedures = procedures, reads = reads,
+                       ordered = ordered}
                     end)
                 val next = update_lhs_view_table_with_positions
-                  (SOME (predecessor base
-                     (simpLib.rewrite_source_handles ss) ambient)) base ss
+                  (SOME (ambient,Susp.delay (fn () =>
+                     reach_of_changes base ambient
+                       {moved = [],
+                        changed = HOLset.listItems effective_suspension})))
+                  base ss
                   (HOLset.union (positions,supplied))
                 val kept = List.take
                   (!adjusted,Int.min (1,length (!adjusted)))
@@ -5592,7 +5763,7 @@ fun make_supplied_view_cache_after () =
         (sources,#sources entry)
     fun rebind (source,old : lhs_view_entry) : lhs_view_entry =
       {origin=source,view= #view old,footprint= #footprint old,
-       normalization= #normalization old}
+       consulted= #consulted old,normalization= #normalization old}
     fun bind (SuppliedConverseBinding data) ambient =
       let
         val SuppliedRuleBinding {rules,positions=supplied_positions,...} =
@@ -5971,7 +6142,7 @@ fun bound_simplification_in checkpoint prepared provide_table early =
 
 fun make_bound_simplification checkpoint prepare_runtime provide_table early =
   bound_simplification_in checkpoint
-    (prepare_runtime (supplied_converse_working early)) provide_table early
+    (prepare_runtime (supplied_converse_decisions early)) provide_table early
 
 fun bound_simplification_simpset viewed (BoundSimplification data) =
   if viewed then Susp.force (#viewed data) else #initial data
@@ -5991,9 +6162,10 @@ fun bound_transports viewed (BoundSimplification data) ctxt =
       let
         val {table as LHSViewTable {base,...},rewrites,served} =
           Susp.force (#additions data)
-        val keys = Option.map (fn keys => map (pair []) served @ keys)
+        val reaches = Option.map
+          (fn reaches => map (fn tm => Matching ([],tm)) served @ reaches)
           (rewrites_reach (#reads (Susp.force base)) rewrites)
-      in kept_transports table (arithmetic_data ctxt) keys end
+      in kept_transports table (arithmetic_data ctxt) reaches end
   in
     if viewed then of_table () else {find=fn _ => NONE,keep=NONE}
   end
@@ -6398,6 +6570,7 @@ val {get = _, get_of = clasimp_derived_of} =
                        {core = Susp.delay (fn () => simpLib.empty_ss),
                         derivation = Susp.delay (fn () => simpLib.empty_ss),
                         procedures = Susp.delay (fn () => []),
+                        ordered = Susp.delay (fn () => false),
                         reads = SOME (K [])}))
                     simpLib.empty_ss})
 
@@ -6584,7 +6757,7 @@ fun charge_normalization budget () =
    context; the simpset itself keeps the static ones.  Without linarith's
    turn (see [then_reading]) the read statements give back what the
    simplifier charges for the terms they turn down. *)
-fun budgeted_decisions_of ctxt budget
+fun budgeted_decisions ctxt budget
       ({stripped, order, linarith, reads, solver} : decision_base) =
   let
     val with_order =
@@ -6618,11 +6791,9 @@ fun budgeted_decisions_of ctxt budget
     else with_linarith
   end
 
-fun budgeted_decisions ctxt budget ss =
-  budgeted_decisions_of ctxt budget
-    (working_plain_decision_base (working_simpset_of ss))
-
-val bound_converses = make_supplied_converse_cache ()
+val bound_converses =
+  make_supplied_converse_cache
+    (working_plain_decision_base o working_simpset_of)
 
 fun strip_requirements theorem =
   let
@@ -8834,18 +9005,30 @@ fun rewrite_entry_name {Thy, Name} =
   let val base = Substring.dropr (fn c => c <> #".") (Substring.full Name)
   in {Thy = Thy, Name = Substring.string (Substring.trimr 1 base)} end
 
-(* The positions whose pattern, one of [keys] with its fixed variables,
-   the term given is an instance of. *)
-fun positions_applying keys =
+(* The positions of those among [reaches] that the term given is one of
+   the terms of: an instance of the pattern, or a literal of the type. *)
+fun positions_applying reaches =
   let
-    fun enter (((fixed, pattern), position), net) =
-      Ho_Net.enter (fixed, pattern,
-        (HOLset.addList (empty_tmset, fixed), pattern, position)) net
-    val net = List.foldl enter Ho_Net.empty keys
+    fun enter ((Matching (fixed, pattern), position), net) =
+          Ho_Net.enter (fixed, pattern,
+            (HOLset.addList (empty_tmset, fixed), pattern, position)) net
+      | enter ((Literals _, _), net) = net
+    val net = List.foldl enter Ho_Net.empty reaches
+    fun relating term =
+      case literal_type term of
+          NONE => []
+        | SOME domain =>
+            List.mapPartial
+              (fn (Literals ty, position) =>
+                    if Lib.can (match_type ty) domain then SOME position
+                    else NONE
+                | (Matching _, _) => NONE)
+              reaches
     fun applies term (fixed, pattern, _) =
       Lib.can (ho_match_term [] fixed pattern) term
   in
     fn term =>
+      relating term @
       map #3 (List.filter (applies term) (Ho_Net.lookup term net))
   end
 
@@ -8862,7 +9045,7 @@ fun stated_effects ss left_out =
     fun keys (SOME name, theorem) =
           let val {Thy, Name} = rewrite_entry_name name
           in
-            map (fn position => (rewrite_key theorem, position))
+            map (fn position => (Matching (rewrite_key theorem), position))
               (Symtab.lookup_list names (Thy ^ "$" ^ Name))
           end
       | keys (NONE, _) = []
@@ -8920,9 +9103,10 @@ fun rewrite_effects ss least left_out =
         map (fn key => (key, position))
           (case fragment_reads fragment of
                SOME reads => reads theorem
-             | NONE => [([], mk_var ("x", alpha))])) readers)
+             | NONE => [Matching ([], mk_var ("x", alpha))])) readers)
     fun rewrites (rewrite as (_, theorem)) =
-      map (fn position => (rewrite_key theorem, position)) (origins rewrite)
+      map (fn position => (Matching (rewrite_key theorem), position))
+        (origins rewrite)
   in
     positions_applying
       (List.concat
@@ -10813,9 +10997,9 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       (goal as (_,target)) ctxt =
   let
     val (cs,ss) = start ctxt
-    fun runtime ss = simpLib.set_subgoaler
+    fun runtime decisions = simpLib.set_subgoaler
       (witness_subgoaler_budgeted ctxt budget)
-      (budgeted_decisions ctxt budget ss)
+      (budgeted_decisions ctxt budget decisions)
     val (goals,validation) =
       process_clasimp_bound_fact_views true consumer own_budget budget
         runtime (fn reading => fn state => fn cs => fn _ =>

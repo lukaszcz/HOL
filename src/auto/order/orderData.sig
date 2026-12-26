@@ -55,6 +55,9 @@ sig
      conclusions rather than a rewrite of each. *)
   val has_order_axiom : thm list -> bool
 
+  (* Whether a term is one of the order predicates these theorems name. *)
+  val order_predicate : term -> bool
+
   (* The theorems a procedure takes into its context, and whether one of
      them names an order predicate.  A theorem that names order
      predicates only of relations [decided] holds of is left out: another
