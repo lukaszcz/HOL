@@ -1931,7 +1931,7 @@ struct
   (* Establish a datatype consequence under its actual HOL assumptions.  The
      closed implication is proved from TypeBase facts and then instantiated
      with ASSUME, so callers never discard or manufacture hypotheses. *)
-  fun datatype_consequence_prove mode (assumptions, conclusion) =
+  fun consequence_with_retry remember (assumptions, conclusion) =
     let
       val _ = List.app admit (conclusion :: assumptions)
       val implication = List.foldr boolSyntax.mk_imp conclusion assumptions
@@ -1939,10 +1939,8 @@ struct
       fun discharge theorem = List.foldl
         (fn (assumption, thm) => Thm.MP thm (Thm.ASSUME assumption))
         theorem assumptions
-      val mode = case mode of
-          DeferMetis remember => DeferMetis (fn retry =>
-            remember (fn () => Option.map discharge (retry ())))
-        | mode => mode
+      val mode = DeferMetis (fn retry =>
+        remember (fn () => Option.map discharge (retry ())))
     in
       discharge (direct_datatype_prove [] mode implication)
     end
@@ -1950,14 +1948,12 @@ struct
   in
     {prove=protect datatype_prove,
      prove_without_metis=protect datatype_prove_without_metis,
-     prove_generalizing=protect (datatype_prove_generalizing RetryMetis),
      generalizing_with_retry=fn remember =>
        protect (datatype_prove_generalizing (DeferMetis remember)),
      exhaustiveness=protect exhaustiveness_prove,
      acyclicity=protect acyclicity_prove,
-     consequence=protect (datatype_consequence_prove RetryMetis),
      consequence_with_retry=fn remember =>
-       protect (datatype_consequence_prove (DeferMetis remember)),
+       protect (consequence_with_retry remember),
      rewrites=protect datatype_rewrite_thms,
      with_simpset=fn prove => protect (fn () =>
        with_exported_rewrites prove) ()}
@@ -2002,8 +1998,6 @@ struct
     #acyclicity (checked_procedures admit) t
   fun datatype_prove_without_metis_with_admission admit t =
     #prove_without_metis (checked_procedures admit) t
-  fun datatype_prove_generalizing_with_admission admit t =
-    #prove_generalizing (checked_procedures admit) t
   (* Only the owner constructing the default check receives this prover.
      Caller-supplied admission continues to use the ordinary checked API.
      Retrying uses the same check for the named exhaustion proof; kernel
@@ -2028,9 +2022,6 @@ struct
         end
     in {admit=admit,prove=prove} end
 
-  fun datatype_consequence_prove (assumptions,conclusion) =
-    #consequence (checked_procedures (default_admission ()))
-      (assumptions,conclusion)
   fun datatype_consequence_with_retry remember (assumptions,conclusion) =
     #consequence_with_retry (checked_procedures (default_admission ()))
       remember (assumptions,conclusion)
