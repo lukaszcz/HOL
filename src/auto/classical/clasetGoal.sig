@@ -98,11 +98,16 @@ sig
   (* The position in the range to solve first; of equal ones the first.
      An unknown is a metavariable the store has not bound.  A goal that
      applies one to arguments, as [?P x] in its conclusion or among its
-     assumptions, comes after the goals that do not: a step can guess such
-     an unknown, [\x. F], where another goal's proof settles it.  Among
-     either, a goal whose conclusion mentions an unknown comes after one
-     whose conclusion does not. *)
+     assumptions, or has a membership [x IN ?A], comes after the goals that
+     do not: a step can guess such an unknown, [\x. F], where another
+     goal's proof settles it.  Among either, a goal whose conclusion
+     mentions an unknown comes after one whose conclusion does not. *)
   val first_settled_position : node -> {start : int, count : int} -> int
+  (* The same but for a membership [x IN ?A] that the goal is to show and
+     holds one to close with: that is no guess.  So the assumption [y IN B]
+     settles the conclusion [?x IN ?A], and with the conclusion [F] the
+     assumption [~(?x IN ?A)]. *)
+  val first_closable_position : node -> {start : int, count : int} -> int
   (* Of the goals sharing an unknown with those at the positions given, the
      one to solve first, if there is any. *)
   val position_settling : node -> int list -> int option

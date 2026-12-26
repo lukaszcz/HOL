@@ -58,9 +58,9 @@ sig
      fair search of a depth-first engine (see
      [clasetSearch.CHECKED_DEPTH_SOLVE]).  Each application to [turns]
      and [engine] is a reading, whose searches the tactic makes for the
-     goals it is applied to. *)
+     goals it is applied to; [#first meter] says that it is the first. *)
   type meter =
     {expanding : cost -> unit, stepping : cost -> unit,
-     going : {fair : bool} -> bool}
+     going : {fair : bool} -> bool, first : bool}
   val search : turns -> (meter -> NTactical.ntactic) -> tactic
 end

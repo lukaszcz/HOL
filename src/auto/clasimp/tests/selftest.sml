@@ -1813,6 +1813,36 @@ val _ =
          ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``],
           ``(P : num -> bool) (witnessed_f B)``))
 
+(* Where no assumption is a member of the unknown set, a guess closes that
+   goal, and the goal that settles the set comes first.  The assumption
+   that another element is a member of [B] closes none of them. *)
+val _ =
+  let
+    val chosen =
+      [``(R : num set -> bool) {z | Q (h z : num)}``,
+       ``c IN (B : num set)``]
+    val held = ``(Q : num -> bool) (h (b : num) : num)``
+    val denied = boolSyntax.mk_neg held
+  in
+    List.app
+      (fn (name, assumptions, goal) =>
+         check
+           ("a set is settled before it is guessed: " ^ name,
+            fn () =>
+              List.all
+                (fn tactic => valid_closes (tactic []) (assumptions, goal))
+                [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC,
+                 clasimpLib.FORCE_TAC]))
+      [("a member", held :: chosen,
+        ``?A. b IN A /\ (R : num set -> bool) A``),
+       ("no member", denied :: chosen,
+        ``?A. b NOTIN A /\ (R : num set -> bool) A``),
+       ("some member", held :: chosen,
+        ``?A. (?x. x IN A) /\ (R : num set -> bool) A``),
+       ("some element outside", denied :: chosen,
+        ``?A. (?x. x NOTIN A) /\ (R : num set -> bool) A``)]
+  end
+
 (* With two members of [B] in context the rule cannot tell which the
    goal wants; the equation itself names the member, in either order of
    the assumptions and as premises. *)
@@ -5351,6 +5381,40 @@ val _ =
              (goal ``(stuck_p : num -> bool) (stuck_g (z:num))``))
   in
     List.app rewrites force_tactics
+  end
+
+(* Several parts, each to be rewritten with an assumption by a value that
+   another goal settles.  Which goal comes next decides how much a search
+   does for such a proof, and the search in the other order of the goals
+   finds these. *)
+val _ =
+  let
+    val rule = ``!A (x:num). x IN A ==> (stuck_f A = (stuck_g x : num))``
+    fun set i = mk_var ("B" ^ Int.toString i, ``:num -> bool``)
+    fun element i = mk_var ("y" ^ Int.toString i, ``:num``)
+    fun member i = ``^(element i) IN ^(set i)``
+    fun goal relates indices order =
+      (rule ::
+       (map member indices @
+        map (fn i => relates i ``stuck_g ^(element i) : num``) indices),
+       boolSyntax.list_mk_conj
+         (map (fn i => relates i ``stuck_f ^(set i) : num``) (order indices)))
+    fun by_number i tm =
+      ``~(stuck_r : num -> num -> bool) ^(numSyntax.term_of_int i) ^tm``
+    fun alike _ tm = ``~(stuck_p : num -> bool) ^tm``
+    val four = goal by_number [1, 2, 3, 4] I
+    val six = goal alike [1, 2, 3, 4, 5, 6] List.rev
+    fun rewrites (name, tactic) =
+      (check
+         (name ^ " rewrites four parts, each by an assumption of its own",
+          fn () => valid_closes tactic four);
+       check
+         (name ^ " rewrites six parts, each by an assumption of its own",
+          fn () => valid_closes tactic six))
+  in
+    List.app rewrites
+      [("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC []),
+       ("SLOWSIMP_TAC", clasimpLib.SLOWSIMP_TAC [])]
   end
 
 (* A value of [x] might let a simplification help with [stuck_n x], and the

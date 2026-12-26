@@ -14,7 +14,7 @@ all: $(DEFAULT_TARGETS) selftest.exe
 clasetNorm.uo: clasetMeta.uo
 clasetUnify.uo: clasetNorm.uo clasetMeta.uo
 clasetReplay.uo: clasetNorm.uo clasetMeta.uo
-clasetGoal.uo: clasetNorm.uo clasetMeta.uo clasetReplay.uo
+clasetGoal.uo: clasetNorm.uo clasetMeta.uo clasetUnify.uo clasetReplay.uo
 clasetStep.uo: clasetNorm.uo clasetMeta.uo clasetUnify.uo \
                clasetReplay.uo clasetGoal.uo
 clasetSearch.uo: clasetNorm.uo clasetMeta.uo clasetGoal.uo searchHeap.uo

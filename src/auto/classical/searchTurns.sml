@@ -41,7 +41,7 @@ datatype progress =
 type cost = {work : int, size : int}
 type meter =
   {expanding : cost -> unit, stepping : cost -> unit,
-   going : {fair : bool} -> bool}
+   going : {fair : bool} -> bool, first : bool}
 
 (* [again] forgets the expansion the search is at, which is then made again
    from its beginning.  [led] says that a depth-first search has had the
@@ -274,7 +274,8 @@ fun search (turns as {charge, first, others, budget, readings, searches,
             else leading orelse not (!led andalso is_spent first)
           end
         val meter =
-          {expanding = expanding, stepping = stepping, going = going}
+          {expanding = expanding, stepping = stepping, going = going,
+           first = reading = 0}
         val made =
           {reading = reading, goal = goal, ctxt = ctxt, left = left,
            trace = trace, pending = ref 0, again = again, led = led,

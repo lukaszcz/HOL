@@ -29,10 +29,15 @@ sig
      it has such steps.
      [going] is told at each state, once there are two searches, whether
      the fair one is there, and says whether the one that is there may go
-     on.  It must let one of the two do so. *)
+     on.  It must let one of the two do so.
+     [select_beside] is for a second such search: it has a share of the
+     first one's work once the two choices have differed, and goes on for
+     some time after the first has failed.  [going] takes it for a fair
+     one. *)
   val CHECKED_DEPTH_SOLVE :
     traceUtil.level ->
     {select : node -> int,
+     select_beside : (node -> int) option,
      waits : int -> node -> bool,
      expand : (unit -> bool) -> int -> node ->
               {states : node seq.seq,

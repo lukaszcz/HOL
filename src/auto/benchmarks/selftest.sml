@@ -4960,6 +4960,41 @@ val valid_closes = linarithCorpus.valid_closes
 val tactic_fails = linarithCorpus.tactic_fails
 val residual = linarithCorpus.residual
 
+(* Beside the search in one order of the goals a depth-first search makes a
+   second one in another order, bounded by the work of the first.  The
+   second order alone has no end here, as a rule about [PERM] applies again
+   and again to unknowns of its own.  FAST_TAC cannot prove the goal; it
+   fails after 2600 inferences. *)
+val _ =
+  check
+    ("FAST_TAC ends where the second order of the goals has no end",
+     fn () =>
+       let
+         val {goal, ...} =
+           goal_named "product_type_L1171_snd_image_Sigma" benchListMap.goals
+         val _ = Count.counting_thms true
+         val _ = Count.reset_thm_count ()
+         val ended =
+           Timeout.apply (Time.fromSeconds 30)
+             (fn () =>
+                (ignore (residual (classicalLib.FAST_TAC []) ([], goal))
+                 handle HOL_ERR _ => ();
+                 true)) ()
+           handle Timeout.TIMEOUT _ => false
+         val count = #total (Count.thm_count ())
+         val _ = Count.counting_thms false
+       in
+         ended andalso count < 10000
+       end)
+
+(* The second search finds this proof, and the first alone has no end. *)
+val _ =
+  check
+    ("FAST_TAC proves a set the greatest lower bound of two",
+     fn () =>
+       let val {goal, ...} = goal_named "set_theory_L22" benchSets.goals
+       in valid_closes (classicalLib.FAST_TAC []) ([], goal) end)
+
 (* A selftest binary starts with no theory segment open, so the
    constants below have nowhere to be defined until one is. *)
 val _ = Theory.new_theory "benchMetisSelftest"

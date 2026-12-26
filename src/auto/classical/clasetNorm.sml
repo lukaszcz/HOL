@@ -167,15 +167,16 @@ val applied_conv = Conv.QCONV (Conv.REDEPTH_CONV applied_step)
    ([blastTerm.crossing]); Isabelle's [x : ?A] keeps its constant head
    likewise.  [clasetStep.held_back_results] asks for its applied
    spelling after the rest. *)
+fun is_membership tm = is_comb tm andalso membership_operator (rator tm)
+
 fun unknown_membership tm =
-  is_comb tm andalso membership_operator (rator tm) andalso
-  clasetMeta.is_meta (rand tm)
+  is_membership tm andalso clasetMeta.is_meta (rand tm)
 
 fun has_unknown_membership tm = Lib.can (find_term unknown_membership) tm
 
 fun applies_unknown tm =
   if is_comb tm then
-    clasetMeta.is_meta (rator tm) orelse unknown_membership tm orelse
+    clasetMeta.is_meta (rator tm) orelse
     applies_unknown (rator tm) orelse applies_unknown (rand tm)
   else is_abs tm andalso applies_unknown (body tm)
 
@@ -192,12 +193,11 @@ val lookup_applied_conv =
    pattern holds at a position is what the term is spelt to there. *)
 fun meeting_conv pattern tm =
   let
-    fun membership t = is_comb t andalso membership_operator (rator t)
-    fun application t = is_comb t andalso not (membership t)
+    fun application t = is_comb t andalso not (is_membership t)
   in
-    if membership tm andalso application pattern then
+    if is_membership tm andalso application pattern then
       Conv.THENC (unfold_membership, meeting_conv pattern) tm
-    else if membership pattern andalso application tm then
+    else if is_membership pattern andalso application tm then
       Conv.THENC (Conv.REWR_CONV applied_thm, meeting_conv pattern) tm
     else if is_comb tm andalso is_comb pattern then
       Conv.COMB2_CONV

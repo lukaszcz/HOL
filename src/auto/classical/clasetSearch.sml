@@ -376,7 +376,13 @@ val first_due = 512
 val detour_share = 12
 val detour_allowance = 16384
 
-fun depth_search level {checked, select, expand, waits, going} initial =
+(* What a depth search comes to: a solution, or the end of its turn. *)
+datatype progress_step = Solution of node | Pause
+
+(* [pausing] is told the work of each expansion, and says whether the search
+   is to pause after it. *)
+fun depth_search level {checked, select, expand, waits, going, pausing}
+      initial =
   let
     val no_ancestors = empty_node_set
     val alone = ref true
@@ -793,19 +799,25 @@ fun depth_search level {checked, select, expand, waits, going} initial =
                       fun expand turn work =
                         (expansion_trace level "depth-solve"
                            (length (#used run) + 1) current;
-                         depth (charged work run) (worked work turn)
-                           (expanded work rounds)
-                           (frame_for run turn current
-                              (if untouched then #stuck frame else NONE)
-                              (#opened frame) rest1 ::
-                            rest1))
+                         let
+                           val pause = pausing (step_work + work)
+                           val rest =
+                             depth (charged work run) (worked work turn)
+                               (expanded work rounds)
+                               (frame_for run turn current
+                                  (if untouched then #stuck frame else NONE)
+                                  (#opened frame) rest1 ::
+                                rest1)
+                         in
+                           if pause then seq.cons Pause rest else rest
+                         end)
                     in
                       if fresh andalso List.null (clasetGoal.goals current)
                       then
                         if member_node current (#used run) then
                           depth run turn rounds rest1
                         else
-                          seq.cons current
+                          seq.cons (Solution current)
                             (depth (with_used run (current :: #used run)) turn
                                rounds rest1)
                       else if fresh andalso
@@ -873,16 +885,105 @@ fun depth_search level {checked, select, expand, waits, going} initial =
           Alone (task first_bound [] []) [initial_frame ()])
   end
 
-fun DEPTH_SOLVE level expand =
-  depth_search level
-    {checked = false, select = fn _ => 1, waits = fn _ => fn _ => false,
-     expand = fn _ => fn _ => fn node =>
-       {states = expand node, passed_over = nothing_passed_over},
-     going = fn _ => true}
-fun CHECKED_DEPTH_SOLVE level {select, expand, waits, going} =
-  depth_search level
-    {checked = true, select = select, expand = expand, waits = waits,
-     going = going}
+fun DEPTH_SOLVE level expand initial =
+  seq.mapPartial (fn Solution node => SOME node | Pause => NONE)
+    (depth_search level
+       {checked = false, select = fn _ => 1,
+        waits = fn _ => fn _ => false,
+        expand = fn _ => fn _ => fn node =>
+          {states = expand node, passed_over = nothing_passed_over},
+        going = fn _ => true, pausing = fn _ => false} initial)
+
+(* Which goal a search takes first decides what it finds within its work,
+   and no choice is best for every goal.  So where [select_beside] gives
+   another choice than [select], a second search, by [select_beside] and
+   from the root, goes on beside the first.  It has a detour of its own, as
+   the first one's allowance is no more than that search needs.
+   The first search takes the steps it would take alone.  The second gets a
+   turn once the first has done [beside_from] work and a state had the
+   choices differ, and again each time that work has doubled, up to a
+   [beside_share]th of it, so that a proof of the first costs little more.
+   That share finds a proof too where the first goes on for ever.  Once the
+   first is exhausted without a proof, the second may do up to
+   [beside_after] times its work.  The proofs known to need the second
+   search take at most 4.2 times as much for conjunctions of five parts, and
+   up to eight for one of eight. *)
+val beside_from = 512
+val beside_share = 8
+val beside_after = 8
+
+fun CHECKED_DEPTH_SOLVE level
+      {select, select_beside, expand, waits, going} initial =
+  let
+    fun search {select, going} =
+      let
+        val spent = ref 0
+        val due = ref 0
+        fun pausing work = (spent := !spent + work; !spent >= !due)
+      in
+        {spent = spent, due = due,
+         progress =
+           seq.delay (fn () =>
+             depth_search level
+               {checked = true, select = select, expand = expand,
+                waits = waits, going = going, pausing = pausing} initial)}
+      end
+    val differed = ref false
+    fun select_noting beside node =
+      let val pos = select node
+      in
+        if !differed orelse beside node = pos then () else differed := true;
+        pos
+      end
+    val {spent, due, progress} =
+      search
+        {select =
+           case select_beside of
+               SOME beside => select_noting beside
+             | NONE => select,
+         going = going}
+    val second =
+      search
+        {select = Option.getOpt (select_beside, select),
+         going = fn _ => true}
+    (* An exception from [expand] stops a search, and it is then entered
+       again from its beginning, so each turn sets its bound anew. *)
+    fun first solved bound beside progress =
+      seq.delay (fn () =>
+        (due := bound;
+         case seq.cases progress of
+             SOME (Solution node, progress) =>
+               seq.cons node (first true bound beside progress)
+           | SOME (Pause, progress) =>
+               if !differed andalso not solved andalso going {fair = true}
+               then turn bound beside progress
+               else first solved (2 * bound) beside progress
+           | NONE =>
+               if solved orelse not (!differed) then seq.empty
+               else
+                 (traceUtil.trace level 2
+                    (fn () => "depth-solve goes on in the other order");
+                  last (beside_after * !spent) beside)))
+    and turn bound beside progress =
+      seq.delay (fn () =>
+        (#due second := bound div beside_share;
+         case seq.cases beside of
+             SOME (Solution node, beside) =>
+               seq.cons node (turn bound beside progress)
+           | SOME (Pause, beside) => back bound beside progress
+           | NONE => back bound seq.empty progress))
+    and back bound beside progress =
+      (ignore (going {fair = false});
+       first false (2 * bound) beside progress)
+    and last bound beside =
+      seq.delay (fn () =>
+        (#due second := bound;
+         case seq.cases beside of
+             SOME (Solution node, beside) => seq.cons node (last bound beside)
+           | _ => seq.empty))
+  in
+    first false beside_from (#progress second) progress
+  end
 
 val split_satisfied = Lib.partition
 

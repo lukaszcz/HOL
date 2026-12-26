@@ -1235,19 +1235,52 @@ fun goal_terms (Node {goals, written, ...}) =
 fun marked_terms terms =
   List.filter clasetMeta.is_meta (free_varsl terms)
 
+(* Whether the goal has a membership in an unknown set that is as open to a
+   guess as an applied unknown.  The one the goal is to show is not, if the
+   goal holds one that it unifies with: the conclusion, or where that is
+   [F], one an assumption denies.  Any other says too little of its set: one
+   the goal holds, one denied beside another conclusion, and one further in,
+   as in [?x. x IN ?A]. *)
+fun guesses_set store (asl, conclusion) =
+  let
+    val config =
+      {mode = clasetUnify.Unify, rule_metas = {terms = [], types = []},
+       imitate = clasetUnify.NoImitation}
+    fun closes tm held =
+      clasetNorm.is_membership held andalso
+      isSome (clasetUnify.unify store config (tm, held))
+    fun settled tm =
+      clasetNorm.is_membership tm andalso List.exists (closes tm) asl
+    fun guessed shown tm =
+      clasetNorm.has_unknown_membership tm andalso
+      not (shown andalso settled tm)
+    val refutes = Feq conclusion
+    fun guessed_assumption tm =
+      if refutes andalso is_neg tm then guessed true (dest_neg tm)
+      else guessed false tm
+  in
+    guessed true conclusion orelse List.exists guessed_assumption asl
+  end
+
+fun has_unknown_set _ (asl, conclusion) =
+  List.exists clasetNorm.has_unknown_membership (conclusion :: asl)
+
 (* What the choice reads of a goal, least first: whether a formula applies
-   an unknown, then whether the conclusion mentions one. *)
-fun openness node pos w =
+   an unknown or a membership is one to guess, as [guesses] says, then
+   whether the conclusion mentions an unknown. *)
+fun openness guesses node pos w =
   let
     val mentions = List.exists clasetMeta.is_meta o free_vars
     fun applies tm = mentions tm andalso clasetNorm.applies_unknown tm
     val (asl, conclusion) = render node pos
   in
-    (if List.exists applies (conclusion :: asl) then 2 else 0) +
+    (if List.exists applies (conclusion :: asl) orelse
+        guesses (store node) (asl, conclusion)
+     then 2 else 0) +
     (if clasetMeta.occurs_unbound (store node) w then 1 else 0)
   end
 
-fun first_settled_position node {start, count} =
+fun first_position guesses node {start, count} =
   let
     val open_conclusion = clasetMeta.occurs_unbound (store node)
     (* A goal can go before one that applies no unknown only by its
@@ -1257,7 +1290,7 @@ fun first_settled_position node {start, count} =
           else if least = 1 andalso open_conclusion w then
             scan (pos + 1) best rest
           else
-            let val here = openness node pos w
+            let val here = openness guesses node pos w
             in
               scan (pos + 1) (if here < least then (pos, here) else best) rest
             end
@@ -1267,6 +1300,9 @@ fun first_settled_position node {start, count} =
       start
     else scan start (start, 4) (List.drop (goals node, start - 1))
   end
+
+val first_settled_position = first_position has_unknown_set
+val first_closable_position = first_position guesses_set
 
 (* The unbound unknowns of the terms. *)
 fun open_metas store terms =
@@ -1293,7 +1329,8 @@ fun position_settling node stuck =
         not (Lib.mem pos stuck) andalso
         not (HOLset.isEmpty (HOLset.intersection (wanted, here)))
       fun sooner (pos, best) =
-        let val here = openness node pos (#w (goal_at node pos))
+        let
+          val here = openness has_unknown_set node pos (#w (goal_at node pos))
         in
           case best of
               SOME (_, least) =>

@@ -203,6 +203,10 @@ fun settled_position node =
   clasetGoal.first_settled_position node
     {start = 1, count = clasetGoal.goal_count node}
 
+fun closable_position node =
+  clasetGoal.first_closable_position node
+    {start = 1, count = clasetGoal.goal_count node}
+
 fun expand_first charge tried ctxt cs node =
   project_steps (clasetStep.first_step_in_with charge tried ctxt cs node)
 
@@ -233,16 +237,18 @@ fun solve search goal ctxt =
    goes back to, each time it looks there for a further alternative.
    [going] is told at each state, once a depth-first search has a fair one
    beside it, whether it is the fair one that is there, and says whether
-   that may go on. *)
+   that may go on.  [both_orders] says whether a depth-first search is made
+   in the other order of the goals too.  Another reading of the goal mostly
+   repeats the steps of the first, so only that one's searches are. *)
 type meter =
   {expanding : clasetGoal.node * int -> unit,
    stepping : clasetGoal.node * int -> unit,
    reaching : clasetGoal.node * int -> unit,
-   going : {fair : bool} -> bool}
+   going : {fair : bool} -> bool, both_orders : bool}
 
 val unmetered : meter =
   {expanding = ignore, stepping = ignore, reaching = ignore,
-   going = fn _ => true}
+   going = fn _ => true, both_orders = true}
 
 fun metered ({expanding, ...} : meter) pos expand node =
   (expanding (node, pos); expand node)
@@ -275,9 +281,11 @@ fun metered_returns ({reaching, ...} : meter) input =
 fun charging ({stepping, ...} : meter) =
   {derive = listUtil.no_checkpoint, taken = stepping} : clasetStep.charges
 
-fun depth_driver (meter as {going, ...} : meter) step ctxt cs =
+fun depth_driver (meter as {going, both_orders, ...} : meter) step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
-    {select = settled_position, going = going,
+    {select = settled_position,
+     select_beside = if both_orders then SOME closable_position else NONE,
+     going = going,
      waits = fn pos => fn node => clasetStep.may_get_step_in cs (node, pos),
      expand = fn leave_out => fn pos => metered meter pos (fn node =>
        let val {steps, passed_over} =
@@ -351,7 +359,7 @@ fun cost_at (node, pos) : searchTurns.cost =
    as the state's size, and a large goal needs them all.  These are charged
    as steps only.  Those that come after them are likely not to end, and
    are charged their whole cost. *)
-fun charging_cost ({expanding, stepping, going} : searchTurns.meter)
+fun charging_cost ({expanding, stepping, going, first} : searchTurns.meter)
       : meter =
   let
     val expected = ref 0
@@ -363,7 +371,8 @@ fun charging_cost ({expanding, stepping, going} : searchTurns.meter)
          stepping {work = clasetSearch.step_work, size = 0})
       else stepping (cost_at input)
   in
-    {expanding = expand, stepping = step, reaching = ignore, going = going}
+    {expanding = expand, stepping = step, reaching = ignore, going = going,
+     both_orders = first}
   end
 
 (* A search in a second reading of the goal charges the budget of that
@@ -403,7 +412,8 @@ fun weighed_meter_in {weight, look} ctxt : meter =
     val step = charge (fn input => look + search_work input)
   in
     {expanding = step, stepping = step, reaching = charge search_work,
-     going = #going unmetered}
+     going = #going unmetered,
+     both_orders = not (Option.isSome (clasetLib.reading_budget ctxt))}
   end
 
 val meter_in = weighed_meter_in {weight = 3, look = 0}
@@ -497,12 +507,13 @@ fun CS_SLOW_BEST_TAC cs goal ctxt =
     (best_driver (meter_in ctxt) clasetStep.slow_step_in_with ctxt cs)
     goal ctxt
 
-fun both ({expanding, stepping, reaching, going} : meter)
+fun both ({expanding, stepping, reaching, going, both_orders} : meter)
       (other : meter) : meter =
   {expanding = fn input => (expanding input; #expanding other input),
    stepping = fn input => (stepping input; #stepping other input),
    reaching = fn input => (reaching input; #reaching other input),
-   going = fn side => going side andalso #going other side}
+   going = fn side => going side andalso #going other side,
+   both_orders = both_orders andalso #both_orders other}
 
 fun in_turns engine turns cs =
   searchTurns.search turns
