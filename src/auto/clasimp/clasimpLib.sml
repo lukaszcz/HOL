@@ -9745,9 +9745,10 @@ fun transport_rule_inventory consumer base_cs cs () =
 (* Only declarations connected to the goal's vocabulary need a new
    normal-form view.  A rule about P is, too, where the simpset presents
    the goal as Q and rewrites P to Q, in any number of steps; one about
-   what else those rewrites bring is not.  [simplified] says that [goals]
-   have what the simpset leaves of the goal, so that they are not
-   followed further. *)
+   what else those rewrites bring is not.  What a connected declaration
+   leaves to prove, or draws from an assumption, counts as the goal does.
+   [simplified] says that [goals] have what the simpset leaves of the
+   goal, so that they are not followed further. *)
 fun transport_candidates simplified budget ss goals candidates =
   let
     (* A constant is keyed by name alone, as [same_const] compares. *)
@@ -9755,43 +9756,50 @@ fun transport_candidates simplified budget ss goals candidates =
       let val {Thy, Name, ...} = dest_thy_const head in (Thy, Name) end
     val head_compare = Lib.pair_compare (String.compare, String.compare)
     val no_heads = HOLset.empty head_compare
-    fun fold_heads add term state =
-      if boolSyntax.is_forall term then
-        fold_heads add (snd (boolSyntax.dest_forall term)) state
-      else if boolSyntax.is_exists term then
-        fold_heads add (snd (boolSyntax.dest_exists term)) state
-      else if is_abs term then
-        fold_heads add (snd (dest_abs term)) state
-      else if boolSyntax.is_imp term then
-        let val (left, right) = boolSyntax.dest_imp term
-        in fold_heads add right (fold_heads add left state) end
-      else if boolSyntax.is_conj term then
-        let val (left, right) = boolSyntax.dest_conj term
-        in fold_heads add right (fold_heads add left state) end
-      else if boolSyntax.is_disj term then
-        let val (left, right) = boolSyntax.dest_disj term
-        in fold_heads add right (fold_heads add left state) end
-      else if boolSyntax.is_neg term then
-        fold_heads add (boolSyntax.dest_neg term) state
-      else if boolSyntax.is_eq term then
-        let val (left, right) = boolSyntax.dest_eq term
-        in fold_heads add right (fold_heads add left state) end
-      else
-        let
-          val (head, arguments) = strip_comb term
-          val state =
-            if is_const head andalso
-               not (aconv head boolSyntax.T) andalso
-               not (aconv head boolSyntax.F) then
-              add (state, key head)
-            else state
-        in
-          List.foldl (fn (argument, state) =>
-            fold_heads add argument state) state arguments
-        end
+    (* The truth values connect nothing. *)
+    fun is_named head =
+      is_const head andalso not (aconv head boolSyntax.T) andalso
+      not (aconv head boolSyntax.F)
+    fun fold_heads add equation =
+      let
+        fun fold term state =
+          if boolSyntax.is_forall term then
+            fold (snd (boolSyntax.dest_forall term)) state
+          else if boolSyntax.is_exists term then
+            fold (snd (boolSyntax.dest_exists term)) state
+          else if is_abs term then
+            fold (snd (dest_abs term)) state
+          else if boolSyntax.is_imp term then
+            let val (left, right) = boolSyntax.dest_imp term
+            in fold right (fold left state) end
+          else if boolSyntax.is_conj term then
+            let val (left, right) = boolSyntax.dest_conj term
+            in fold right (fold left state) end
+          else if boolSyntax.is_disj term then
+            let val (left, right) = boolSyntax.dest_disj term
+            in fold right (fold left state) end
+          else if boolSyntax.is_neg term then
+            fold (boolSyntax.dest_neg term) state
+          else if boolSyntax.is_eq term then
+            let val (left, right) = boolSyntax.dest_eq term
+            in fold right (fold left (equation (type_of left) state)) end
+          else
+            let
+              val (head, arguments) = strip_comb term
+              val state =
+                if is_named head then
+                  add (state, key head)
+                else state
+            in
+              List.foldl (fn (argument, state) =>
+                fold argument state) state arguments
+            end
+      in
+        fold
+      end
     fun head_of side =
       let val (head, _) = strip_comb side
-      in if is_const head then SOME (key head) else NONE end
+      in if is_named head then SOME (key head) else NONE end
     (* The heads of the statements that [side] joins by connectives and
        quantifiers.  An equation has the head of its left side, or of the
        right one if that is a variable. *)
@@ -9813,7 +9821,45 @@ fun transport_candidates simplified budget ss goals candidates =
         case head_of side of
             SOME head => [head]
           | NONE => []
-    fun collect term heads = fold_heads HOLset.add term heads
+    (* A declaration or a rewrite can apply to every equation of a type.
+       So an equation counts by its type too: [equation_heads fixed ty] is
+       what one at [ty] adds, and [matching_equations ty] what a pattern at
+       [ty] is met by.  A type is written as the types it is an instance
+       of, itself last.  Its variables stand for any type, except where
+       they are [fixed], as a goal's are. *)
+    fun type_names fixed ty =
+      if is_vartype ty then
+        if fixed then ["", dest_vartype ty] else [""]
+      else
+        case Lib.total dom_rng ty of
+            SOME (_, range) =>
+              "" :: map (fn name => "fun " ^ name) (type_names fixed range)
+          | NONE => ["", #1 (dest_type ty)]
+    val (equation, instance) = ("=", "=<")
+    fun equation_heads fixed ty =
+      let val (others, own) = Lib.front_last (type_names fixed ty)
+      in (equation, own) :: map (fn name => (instance, name)) others end
+    fun matching_equations ty =
+      let val names = type_names false ty
+      in
+        (instance, List.last names) ::
+        map (fn name => (equation, name)) names
+      end
+    fun is_equation_head (mark, _) = mark = equation orelse mark = instance
+    fun collect fixed term heads =
+      fold_heads HOLset.add
+        (fn ty => fn heads => HOLset.addList (heads, equation_heads fixed ty))
+        term heads
+    (* What [side] is met by: its stated heads, or the equations that one
+       without such heads is met by. *)
+    fun matched_heads side =
+      case stated_heads side of
+          [] =>
+            (case Lib.total boolSyntax.dest_eq
+                    (snd (boolSyntax.strip_forall side)) of
+                 SOME (left, _) => matching_equations (type_of left)
+               | NONE => [])
+        | heads => heads
     (* The heads a rewrite takes away and those it brings. *)
     fun bridge theorem =
       let
@@ -9824,27 +9870,31 @@ fun transport_candidates simplified budget ss goals candidates =
             (snd (boolSyntax.strip_forall (concl theorem)))
         val (left, right) = dest_eq body
       in
-        case stated_heads left of
+        case matched_heads left of
             [] => NONE
-          | heads => SOME (heads, HOLset.listItems (collect right no_heads))
+          | heads =>
+              SOME (heads, HOLset.listItems (collect false right no_heads))
       end
       handle HOL_ERR _ => NONE
     val rewrites = simpset_rewrites ss
     val bridges = List.mapPartial bridge rewrites
     fun collect_goal ((assumptions, target), heads) =
-      List.foldl (fn (term, found) => collect term found)
-        (collect target heads) assumptions
+      List.foldl (fn (term, found) => collect true term found)
+        (collect true target heads) assumptions
     val goal_heads = List.foldl collect_goal no_heads goals
-    (* All that the links lead to from [heads]. *)
-    fun reached links heads =
+    fun adjacency_of links =
       let
         fun link ((from, to), adjacency) =
           List.foldl (fn (head, adjacency) =>
               Redblackmap.insert (adjacency, head,
                 to @ getOpt (Redblackmap.peek (adjacency, head), [])))
             adjacency from
-        val adjacency =
-          List.foldl link (Redblackmap.mkDict head_compare) links
+      in
+        List.foldl link (Redblackmap.mkDict head_compare) links
+      end
+    (* All that the links lead to from [heads]. *)
+    fun reached adjacency heads =
+      let
         fun discover (head, result as (seen, pending)) =
           if HOLset.member (seen, head) then result
           else (HOLset.add (seen, head), head :: pending)
@@ -9858,18 +9908,72 @@ fun transport_candidates simplified budget ss goals candidates =
       in
         visit (HOLset.listItems heads) heads
       end
-    val presented =
-      if simplified then goal_heads else reached bridges goal_heads
+    val forward = Susp.delay (fn () => adjacency_of bridges)
+    (* That a goal has an equation does not connect it to every rewrite
+       that brings one of its type. *)
+    val backward =
+      adjacency_of
+        (map (fn (left, right) =>
+                (List.filter (not o is_equation_head) right, left)) bridges)
+    (* The heads that a declaration applies to, and those of what it then
+       leaves.  One that applies to a variable has none of the first, and
+       may apply to any goal.  What it says of the variable is an instance of
+       what the goal says already, so only what it states besides counts. *)
+    fun rule_link source =
+      let
+        val (premises, conclusion) =
+          boolSyntax.strip_imp_only
+            (snd (boolSyntax.strip_forall
+                    (concl (clasetLib.transport_rule_theorem source))))
+        val (matched, left) =
+          case (clasetLib.stored_rule_exemption source, premises) of
+              (clasetRules.ExemptFirst, major :: others) =>
+                ([major], conclusion :: others)
+            | (clasetRules.ExemptLast, _) => (premises, [conclusion])
+            | _ => ([conclusion], premises)
+      in
+        case List.concat (map matched_heads matched) of
+            [] =>
+              ([],
+               HOLset.addList
+                 (no_heads, List.concat (map stated_heads left)))
+          | heads =>
+              (heads,
+               List.foldl (fn (term, found) => collect false term found)
+                 no_heads left)
+      end
+    fun connected presented links =
+      let
+        val relevant = reached backward presented
+        val (applied, others) =
+          List.partition
+            (fn (heads, _) =>
+               null heads orelse
+               List.exists (fn head => HOLset.member (relevant, head)) heads)
+            links
+        val left =
+          List.foldl (fn ((_, heads), found) => HOLset.union (found, heads))
+            no_heads applied
+      in
+        if HOLset.isSubset (left, presented) then relevant
+        else
+          connected
+            (HOLset.union (presented, reached (Susp.force forward) left))
+            others
+      end
     val relevant =
-      reached (map (fn (left, right) => (right, left)) bridges) presented
+      connected
+        (if simplified then goal_heads
+         else reached (Susp.force forward) goal_heads)
+        (map rule_link candidates)
     (* One relevant head suffices, regardless of its position. *)
     exception RelevantHead
     fun check_head ((), head) =
       if HOLset.member (relevant, head) then raise RelevantHead else ()
     fun related source =
       (searchBudget.charge budget searchBudget.Candidate;
-       fold_heads check_head (concl (clasetLib.transport_rule_theorem source))
-         ();
+       fold_heads check_head (K I)
+         (concl (clasetLib.transport_rule_theorem source)) ();
        false)
       handle RelevantHead => true
   in

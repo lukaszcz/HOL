@@ -6378,6 +6378,70 @@ val _ =
          cost ``!n. way_k n ==> way_z n`` <= cost ``!n. way_k n ==> way_l n``
        end)
 
+(* [tie_r] is what the goal's [tie_j] is rewritten from, but only the other
+   rules tie [tie_j] to the goal. *)
+val _ =
+  let
+    fun define (name, body) =
+      new_definition (name ^ "_def",
+        boolSyntax.mk_eq
+          (mk_comb (mk_var (name, ``:num -> bool``), ``n:num``), body))
+    val definitions =
+      map define
+        [("tie_w", ``F``), ("tie_v", ``F``), ("tie_u", ``F``),
+         ("tie_r", ``F``), ("tie_j", ``T``), ("tie_s", ``T``),
+         ("tie_p", ``T``)]
+    fun prove statement =
+      Tactical.prove
+        (statement, simpLib.SIMP_TAC boolSimps.bool_ss definitions)
+    val goal = ([``tie_w 0``], ``{0:num} SUBSET {n | tie_p n}``)
+    fun closes rules () =
+      valid_closes
+        (clasimpLib.FORCE_TAC
+           ([clasetLib.Simp (prove ``!n. tie_r n <=> ~tie_j n``),
+             clasetLib.SDest (prove ``!n. tie_w n ==> tie_v n``)] @
+            map (clasetLib.SIntro o prove) rules)) goal
+  in
+    check
+      ("FORCE_TAC simplifies a rule that another rule ties to the goal",
+       closes [``!n. ~tie_j n ==> tie_p n``, ``!n. tie_v n ==> tie_r n``]);
+    check
+      ("FORCE_TAC simplifies a rule that two rules tie to the goal",
+       closes
+         [``!n. tie_s n ==> tie_p n``, ``!n. ~tie_j n ==> tie_s n``,
+          ``!n. tie_u n ==> tie_r n``, ``!n. tie_v n ==> tie_u n``])
+  end
+
+(* The rule for set equations applies to a variable set only. *)
+val _ =
+  check
+    ("the rule for set equations connects no set to a goal without sets",
+     fn () =>
+       let
+         fun define name =
+           new_definition (name ^ "_def",
+             boolSyntax.mk_eq
+               (mk_comb (mk_var (name, ``:num -> bool``), ``n:num``),
+                ``n = 0``))
+         val definitions = map define ["untied_g", "untied_h", "untied_k"]
+         val equation =
+           Tactical.prove
+             (``!s t:'a -> bool. s SUBSET t ==> t SUBSET s ==> (s = t)``,
+              Tactical.THEN
+                (Rewrite.REWRITE_TAC [boolTheory.AND_IMP_INTRO],
+                 Tactic.MATCH_ACCEPT_TAC pred_setTheory.SUBSET_ANTISYM))
+         val unrelated =
+           Tactical.prove
+             (``!n. untied_k n ==> {n} SUBSET {0:num}``,
+              simpLib.SIMP_TAC (clasimpLib.clasimp_ss ()) definitions)
+         val goal = ([``untied_h (n:num)``], ``untied_g (n:num)``)
+         fun cost rules =
+           transport_cost (clasimpLib.clasimp_ss ()) goal (rules, [])
+       in
+         cost [("equation", equation), ("unrelated", unrelated)] <=
+           cost [("unrelated", unrelated)]
+       end)
+
 (* The simpset curries the first rule and writes its [?!x. transport_q x]
    as [$?! transport_q], as the search itself reads them. *)
 val _ =
