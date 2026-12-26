@@ -413,6 +413,50 @@ fun unify store (config : config) pair =
           case attempt () of
               NONE => crossed ()
             | success => success
+        fun is_unknown term =
+          flexible_term config term andalso
+          not (term_is_rule (#rule_metas config) term)
+        (* A sum with an unknown of the goal as a summand meets a
+           successor as the sum that this is: [?n + t] meets
+           [SUC (SUC t)] as [2 + t], and [SUC (m + t)] as [SUC m + t].
+           The simplifier writes [t + 2] with successors.  Of two unknown
+           summands the second takes the number, as it is there. *)
+        fun summed (sum, successor) =
+          let
+            val (first, second) = numSyntax.dest_plus sum
+            fun meets (first', second') =
+              fold_pairs descend typed_store
+                ([first, second], [first', second'])
+            fun predecessor (count, term) =
+              if numSyntax.is_suc term then
+                predecessor (count + 1, numSyntax.dest_suc term)
+              else (count, term)
+            fun with_successors (count, term) =
+              funpow count numSyntax.mk_suc term
+            val (count, base) = predecessor (0, successor)
+            fun as_offset () =
+              let val offset = numSyntax.term_of_int count
+              in
+                if is_unknown second then meets (base, offset)
+                else meets (offset, base)
+              end
+          in
+            if not (is_unknown first orelse is_unknown second) then NONE
+            else
+              case as_offset () of
+                  NONE =>
+                    if numSyntax.is_plus base then
+                      let val (left, right) = numSyntax.dest_plus base
+                      in
+                        if is_unknown first then
+                          meets (with_successors (count, left), right)
+                        else meets (left, with_successors (count, right))
+                      end
+                    else NONE
+                | success => success
+          end
+        fun meets_successor (sum, successor) =
+          numSyntax.is_suc successor andalso numSyntax.is_plus sum
       in
         (* Function prefixes keep their rigid heads. A disagreement can
            succeed only if membership unfolding changes one of them. *)
@@ -420,7 +464,12 @@ fun unify store (config : config) pair =
         else if is_const left_head andalso is_const right_head andalso
                 not (membership_head left_head orelse
                      membership_head right_head)
-        then NONE
+        then
+          if meets_successor (left, right) then
+            summed (left, right)
+          else if meets_successor (right, left) then
+            summed (right, left)
+          else NONE
         else with_crossing try_patterns
       end
   in

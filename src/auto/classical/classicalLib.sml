@@ -113,13 +113,16 @@ fun clarify_with successor charge cs first =
     fun next_step cs node ctxt =
       Option.map #1 (seq.cases (clasetStep.clarify_step_in ctxt cs (node, 1)))
       handle HOL_ERR _ => NONE
-    fun repeat atoms goal ctxt =
+    fun repeat ancestors atoms goal ctxt =
       let
         val _ = charge_step (fn () => goal)
         val _ = clasetStep.charge_if charge searchBudget.Candidate
         val node = node_of ctxt goal atoms
+        fun extend step =
+          Option.map (fn trail => (step, trail))
+            (clasetStep.extend_branch ancestors node 1)
       in
-        case next_step cs node ctxt of
+        case Option.mapPartial extend (next_step cs node ctxt) of
             NONE =>
               if successor = Caller orelse null atoms then
                 Tactical.ALL_TAC goal ctxt
@@ -127,21 +130,21 @@ fun clarify_with successor charge cs first =
                 ([left_goal successor node 1],
                  clasetNorm.align_goal goal o
                  of_left_goal successor node 1 o hd)
-          | SOME (record, next) =>
+          | SOME ((record, next), trail) =>
               let
                 val _ = clasetStep.charge_if charge searchBudget.Application
                 val step =
                   caller_result goal
                     (clasetGoal.render_goals next,
                      clasetStep.validation_of record)
-                fun at pos = repeat (clasetGoal.written_at next pos)
+                fun at pos = repeat trail (clasetGoal.written_at next pos)
               in
                 Tactical.THENL
                   (fn _ => fn _ => step, map at (positions next)) goal ctxt
               end
       end
   in
-    NTactical.NCHANGED (NTactical.LIFT (repeat [])) first
+    NTactical.NCHANGED (NTactical.LIFT (repeat Termtab.empty [])) first
   end
 
 fun charged budget = Option.map searchBudget.charge budget
@@ -479,16 +482,24 @@ fun safe_close splitting charge cs finish goal ctxt =
       null (#proofs step) andalso not (restates step)
     val charge_reading =
       reading_charge (simplifying_weight * closing_step) ctxt closing_work
+    val ancestors = ref Termtab.empty
     fun step node pos : closing_split option =
       case seq.cases (clasetStep.safe_step_in ctxt cs (node, pos)) of
           NONE => NONE
         | SOME ((record, next), _) =>
-            (charge ();
-             charge_reading (node, pos);
-             SOME {parent = node, pos = pos, children = next,
-                   count = clasetGoal.child_count node next,
-                   validation = clasetStep.validation_of record,
-                   proofs = []})
+            let
+              val count = clasetGoal.child_count node next
+              fun accept extended =
+                (ancestors := extended;
+                 charge ();
+                 charge_reading (node, pos);
+                 {parent = node, pos = pos, children = next, count = count,
+                  validation = clasetStep.validation_of record, proofs = []})
+            in
+              if count = 0 then SOME (accept (!ancestors))
+              else Option.map accept
+                     (clasetStep.extend_branch (!ancestors) node pos)
+            end
     val kept = ref (Redblackmap.mkDict Term.compare)
     fun kept_for w = Option.getOpt (Redblackmap.peek (!kept, w), [])
     fun keep theorem =

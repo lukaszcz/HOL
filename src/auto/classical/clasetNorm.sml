@@ -174,6 +174,18 @@ fun unknown_membership tm =
 
 fun has_unknown_membership tm = Lib.can (find_term unknown_membership) tm
 
+fun has_unknown_summand tm =
+  let
+    fun is_unknown summand =
+      clasetMeta.is_meta (fst (boolSyntax.strip_comb summand))
+    fun unknown_summand sum =
+      numSyntax.is_plus sum andalso
+      let val (left, right) = numSyntax.dest_plus sum
+      in is_unknown left orelse is_unknown right end
+  in
+    Lib.can (find_term unknown_summand) tm
+  end
+
 fun unknowns_used terms =
   let
     fun use_of tm (used as {applied, bare}) =
@@ -405,12 +417,69 @@ val paired_reduce_conv =
 fun paired_conclusion_rule arity =
   Conv.CONV_RULE (funpow arity Conv.RAND_CONV paired_reduce_conv)
 
+(* Successors and numeral summands, gathered into one numeral at the end of
+   each sum: [SUC (SUC t)] and [2 + t] are both [t + 2]. *)
+local
+  fun number name = mk_var (name, numSyntax.num)
+  val a = number "a" and b = number "b"
+  val m = number "m" and n = number "n"
+  val add = numSyntax.mk_plus
+  fun law sides = Drule.EQT_ELIM (Arith.ARITH_CONV (boolSyntax.mk_eq sides))
+  val successor = arithmeticTheory.ADD1
+  val successor_of_sum = arithmeticTheory.ADD_SUC
+  val exchanged = arithmeticTheory.ADD_COMM
+  val both =
+    law (add (add (a, m), add (b, n)), add (add (a, b), add (m, n)))
+  val from_first = law (add (add (a, m), b), add (add (a, b), m))
+  val from_second = arithmeticTheory.ADD_ASSOC
+  fun is_offset tm =
+    numSyntax.is_plus tm andalso
+    numSyntax.is_numeral (snd (numSyntax.dest_plus tm))
+  fun gather tm =
+    if numSyntax.is_suc tm then
+      let val operand = numSyntax.dest_suc tm
+      in
+        if numSyntax.is_numeral operand then Arithconv.SUC_CONV tm
+        else if is_offset operand then
+          Conv.THENC
+            (Conv.REWR_CONV successor_of_sum,
+             Conv.RAND_CONV Arithconv.SUC_CONV) tm
+        else Conv.REWR_CONV successor tm
+      end
+    else if numSyntax.is_plus tm then
+      let
+        val (left, right) = numSyntax.dest_plus tm
+      in
+        if numSyntax.is_numeral left then
+          if numSyntax.is_numeral right then Arithconv.ADD_CONV tm
+          else Conv.THENC (Conv.REWR_CONV exchanged, gather) tm
+        else
+          case (is_offset left, is_offset right) of
+              (true, true) =>
+                Conv.THENC
+                  (Conv.REWR_CONV both,
+                   Conv.RAND_CONV Arithconv.ADD_CONV) tm
+            | (true, false) =>
+                if numSyntax.is_numeral right then
+                  Conv.THENC
+                    (Conv.REWR_CONV (Conv.GSYM from_second),
+                     Conv.RAND_CONV Arithconv.ADD_CONV) tm
+                else Conv.REWR_CONV from_first tm
+            | (false, true) => Conv.REWR_CONV from_second tm
+            | (false, false) => raise Conv.UNCHANGED
+      end
+    else raise Conv.UNCHANGED
+in
+  val gather_conv = Conv.QCONV (Conv.DEPTH_CONV (Conv.CHANGED_CONV gather))
+end
+
 (* A term with what it reads as in each spelling a comparison comes to,
    worked out once and only where a comparison asks for it. *)
 type readings =
   {term : term, normal : thm Portable.HOLSusp.susp,
    applied : thm Portable.HOLSusp.susp, paired : thm Portable.HOLSusp.susp,
-   reads_pair : bool Portable.HOLSusp.susp}
+   reads_pair : bool Portable.HOLSusp.susp,
+   gathered : thm Portable.HOLSusp.susp}
 
 fun readings term : readings =
   let
@@ -426,7 +495,11 @@ fun readings term : readings =
             (Conv.THENC (clasetRules.paired_conv, normalize_conv))),
      reads_pair =
        Portable.HOLSusp.delay
-         (fn () => Lib.can (find_term clasetNet.reads_pairs) term)}
+         (fn () => Lib.can (find_term clasetNet.reads_pairs) term),
+     gathered =
+       reading (Conv.QCONV
+         (Conv.EVERY_CONV [clasetRules.paired_conv, normalize_conv,
+                           applied_conv, gather_conv]))}
   end
 
 (* The rule that takes a proof of the second term to one of the first,
@@ -447,6 +520,9 @@ fun restating (target : readings) (conclusion : readings) =
       end
     fun reads_pair (side : readings) =
       Portable.HOLSusp.force (#reads_pair side)
+    fun has test (side : readings) = Lib.can (find_term test) (#term side)
+    fun sum_meets_successor (sum, successor) =
+      has numSyntax.is_suc successor andalso has numSyntax.is_plus sum
   in
     if aconv (#term conclusion) (#term target) then
       SOME (restate_as (#term target))
@@ -469,9 +545,22 @@ fun restating (target : readings) (conclusion : readings) =
                       meet a tupled abstraction applied to it leaves the
                       abstraction applied to that pair.  Where neither
                       side reads a pair, this is the normal form again. *)
-                   if reads_pair target orelse reads_pair conclusion then
-                     carry (fn side : readings => #paired side)
-                   else NONE)
+                   let
+                     fun paired () =
+                       if reads_pair target orelse reads_pair conclusion then
+                         carry (fn side : readings => #paired side)
+                       else NONE
+                   in
+                     case paired () of
+                         SOME rule => SOME rule
+                       | NONE =>
+                           (* A sum and a pair may occur together: gather
+                              after normalizing the pair and memberships. *)
+                           if sum_meets_successor (target, conclusion) orelse
+                              sum_meets_successor (conclusion, target) then
+                             carry (fn side : readings => #gathered side)
+                           else NONE
+                   end)
   end
 
 fun align_conclusion target theorem =

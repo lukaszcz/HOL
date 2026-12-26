@@ -32,6 +32,8 @@ sig
   (* Whether [lookup_applied_conv] leaves a membership that [applied_conv]
      unfolds. *)
   val has_unknown_membership : term -> bool
+  (* Whether the term holds a sum of numbers with an unknown summand. *)
+  val has_unknown_summand : term -> bool
   val is_membership : term -> bool
   val unknown_membership : term -> bool
   (* The unknowns that the terms apply to arguments somewhere, and those that

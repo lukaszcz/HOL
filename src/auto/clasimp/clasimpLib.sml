@@ -1365,6 +1365,60 @@ in
             else answer ()
           end
 
+  (* A witnessed rewrite may duplicate its argument at every level of
+     an assumption. If most of the goal is in such atoms, first try
+     their propositional use only. The names are shared across the
+     assumptions. Only a closed proof is useful, and instantiating the
+     names in that proof restores the original assumptions. *)
+  fun short_goal (goal as (asl, w)) =
+    let
+      val target = clasetGoal.term_size w
+      fun collect (tm, acc as (atoms, saved)) =
+        if boolSyntax.is_imp_only tm orelse boolSyntax.is_conj tm orelse
+           boolSyntax.is_disj tm then
+          collect (rand tm, collect (boolSyntax.lhand tm, acc))
+        else if boolSyntax.is_neg tm then collect (rand tm, acc)
+        else
+          let val n = clasetGoal.term_size tm
+          in
+            if n <= target then acc
+            else (HOLset.add (atoms, tm), saved + n - 1)
+          end
+      val (atoms, saved) = List.foldl collect (Term.empty_tmset, 0) asl
+    in
+      if saved = 0 orelse 2 * saved < clasetGoal.goal_size goal then NONE
+      else
+        let
+          val names =
+            map (fn tm => tm |-> genvar bool) (HOLset.listItems atoms)
+          val restore = map (fn {redex, residue} => residue |-> redex) names
+        in SOME ((map (Term.subst names) asl, w), Thm.INST restore) end
+    end
+
+  (* Take the same share as a trial with the witnessed rules. If it
+     leaves goals the original pass gets back its budget and counters. *)
+  fun try_short (simplify : tactic) goal ctxt =
+    case current_first () of
+        NONE => simplify goal ctxt
+      | checkpoint as SOME {mark, within_share} =>
+          case short_goal goal of
+              NONE => simplify goal ctxt
+            | SOME (short, restore) =>
+                let
+                  val take_back = mark ()
+                  val outer = current_growth ()
+                  fun trial () =
+                    (ThreadLocal.set (first, NONE);
+                     within_share (fn () => simplify short ctxt))
+                  val (answer, proved) = Portable.finally
+                    (fn () => (ThreadLocal.set (first, checkpoint);
+                               ThreadLocal.set (growth, outer)))
+                    outcome trial
+                in
+                  if proved then ([], restore o #2 (answer ()))
+                  else (take_back (); simplify goal ctxt)
+                end
+
   (* The conditions of the rules at a term come between its refusal and
      the procedure, so each keeps its own refusals. *)
   fun with_own_refusals f =
@@ -2737,9 +2791,10 @@ local
       if numSyntax.is_numeral operand then raise Conv.UNCHANGED
       else Thm.SPEC operand rule
     end
+  fun conversion name key conv =
+    {name = name, trace = 2, key = SOME ([], key), conv = K (K conv)}
   fun entry (name, key, rule, summand) =
-    {name = name, trace = 2, key = SOME ([], key),
-     conv = K (K (successor_conv rule summand))}
+    conversion name key (successor_conv rule summand)
   val n = mk_var ("n", numSyntax.num)
   fun sum (left, right) =
     numSyntax.mk_plus (left, right)
@@ -2751,6 +2806,42 @@ local
            Rewrite.REWRITE_TAC
              [arithmeticTheory.TWO, arithmeticTheory.ONE,
               arithmeticTheory.ADD_CLAUSES])
+  (* Bring a successor out of either summand so that AC sees the rest
+     of the sum.  Use conversions, not rewrites: SUC_FILTER would also
+     take a numeral for a successor and expand it one unit at a time.
+     Keep offsets one and two as above, but gather the third successor
+     and every further one into a numeral. *)
+  fun literal_rewrite (name, law) =
+    conversion name (boolSyntax.lhs (concl (Drule.SPEC_ALL law)))
+      (Conv.REWR_CONV law)
+  val add_successors =
+    map literal_rewrite
+      [("SUC_add", Thm.CONJUNCT2 arithmeticTheory.ADD),
+       ("add_SUC", Conv.GSYM arithmeticTheory.ADD_SUC),
+       ("SUC_three", Drule.EQT_ELIM
+          (Arith.ARITH_CONV ``SUC (SUC (SUC n)) = n + 3``))]
+  (* AC associates to the right.  Only push SUC down that spine if it
+     reaches an offset to increment; otherwise add_SUC would undo it. *)
+  fun gather term =
+    let
+      fun offset t =
+        numSyntax.is_numeral t andalso not (aconv t numSyntax.zero_tm)
+        andalso not (aconv t one)
+      fun push conv =
+        Conv.THENC (Conv.REWR_CONV arithmeticTheory.ADD_SUC,
+                    Conv.RAND_CONV conv)
+      fun descend sum =
+        let val (left, right) = numSyntax.dest_plus sum
+        in
+          if offset right then push Arithconv.SUC_CONV
+          else if offset left then
+            Conv.THENC
+              (Conv.RAND_CONV (Conv.REWR_CONV arithmeticTheory.ADD_COMM),
+               push Arithconv.SUC_CONV)
+          else if numSyntax.is_plus right then push (descend right)
+          else raise Conv.UNCHANGED
+        end
+    in descend (numSyntax.dest_suc term) term end
   (* A law [!n. l n = r n], applied to the instances of [l n] alone: the
      key net does not check that both occurrences of [n] agree. *)
   fun cancellation (name, statement) =
@@ -2764,21 +2855,29 @@ local
     in
       {name = name, trace = 2, key = SOME ([], pattern), conv = K (K conv)}
     end
+  val offsets =
+    [("add_Suc_right", sum (n, one), Conv.GSYM arithmeticTheory.ADD1, first),
+     ("add_Suc", sum (one, n), Conv.GSYM arithmeticTheory.SUC_ONE_ADD, second),
+     ("add_2_eq_Suc'", sum (n, two), add_two, first),
+     ("add_2_eq_Suc", sum (two, n),
+      Rewrite.ONCE_REWRITE_RULE [arithmeticTheory.ADD_COMM] add_two, second)]
 in
+  (* Outside numeral evaluation a sum can be read as a successor even
+     when the other summand is a numeral.  Do not expand bare numerals. *)
+  val offset_conv =
+    Conv.FIRST_CONV (map (fn (_, _, law, _) => Conv.REWR_CONV law) offsets)
+  fun has_offset term =
+    let fun small t = aconv t one orelse aconv t two
+    in numSyntax.is_plus term andalso
+       (small (first term) orelse small (second term))
+    end
   val successor_ss =
     simpLib.SSFRAG
       {name = SOME "SUCCESSOR", ac = [], congs = [], dprocs = [],
        filter = NONE, rewrs = [],
        convs =
-         map entry
-           [("add_Suc_right", sum (n, one),
-             Conv.GSYM arithmeticTheory.ADD1, first),
-            ("add_Suc", sum (one, n),
-             Conv.GSYM arithmeticTheory.SUC_ONE_ADD, second),
-            ("add_2_eq_Suc'", sum (n, two), add_two, first),
-            ("add_2_eq_Suc", sum (two, n),
-             Rewrite.ONCE_REWRITE_RULE [arithmeticTheory.ADD_COMM] add_two,
-             second)] @
+         map entry offsets @ add_successors @
+         [conversion "SUC_offset" ``SUC (m + n)`` gather] @
          map cancellation
            [("nateq_cancel_sums", ``!n. (SUC n = n) <=> F``),
             ("nateq_cancel_sums'", ``!n. (n = SUC n) <=> F``),
@@ -2814,6 +2913,9 @@ local
          | SOME (variable, body) => free_occurrences variable body <= 1)
     end
 in
+  fun let_simp_conv term =
+    if trivial_let term then Conv.REWR_CONV boolTheory.LET_THM term
+    else raise Conv.UNCHANGED
   val let_simp_ss =
     simpLib.SSFRAG
       {name = SOME "LET_SIMP", ac = [], congs = [], dprocs = [],
@@ -2821,9 +2923,7 @@ in
        convs =
          [{name = "let_simp", trace = 2,
            key = SOME ([], ``LET (function : 'a -> 'b) value``),
-           conv = K (K (fn term =>
-             if trivial_let term then Conv.REWR_CONV boolTheory.LET_THM term
-             else raise Conv.UNCHANGED))}]}
+           conv = K (K let_simp_conv)}]}
 end
 
 (* numSimps' SUC_FILTER derives from a rule about [f (SUC n)] the
@@ -4134,6 +4234,11 @@ type transport_table =
   {data : arithmetic_data,count : int,
    views : kept_transport list Termtab.table,
    dependencies : int dependency_index}
+(* Positions in the raw rewrite history, not the compiled rewrite net.
+   Supplied rewrites may change that history even for the same view table. *)
+type exclusion_index =
+  {statements : term vector, exact : int list Termtab.table,
+   sides : (term * int) list Termtab.table}
 type converse_rewriter = simpLib.rewrite_source * conv Susp.susp option
 type rewrite_pattern_index = (converse_rewriter * hol_type) Net.net
 datatype lhs_view_table = LHSViewTable of
@@ -4142,7 +4247,8 @@ datatype lhs_view_table = LHSViewTable of
    index : source_index Susp.susp,
    dependencies : simpLib.rewrite_source dependency_index Susp.susp,
    positions : abstraction_position HOLset.set,
-   generation : int,transports : transport_table option ref}
+   generation : int,transports : transport_table option ref,
+   exclusions : exclusion_index option ref}
 
 fun lhs_view_table_entries (LHSViewTable data) = #entries data
 
@@ -4739,7 +4845,7 @@ fun update_lhs_view_table_with_positions previous base ss positions =
       {simpset=ss,base=base,sources=sources,entries=entries,index=index,
        dependencies=dependencies,positions=positions,
        generation= !view_generation,
-       transports=ref NONE}
+       transports=ref NONE,exclusions=ref NONE}
   end
 
 fun update_lhs_view_table previous base ss =
@@ -8119,6 +8225,11 @@ fun bound_global_simp config safe viewed
       (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
          policy {safe=safe} config (remembering_simpset ss)
          (#bundle data) (controls @ extras))
+    (* IgnAsm must match the original formulas, not their names. *)
+    val step =
+      if null (#witnessed data) orelse not (null (#counters data)) orelse
+         List.exists is_assumption_control controls then step
+      else try_short step
     (* Their payloads already belong to the bundle. Only the requirement
        checks recur here; recompiling the payload would grant fresh quotas. *)
   in
@@ -9855,16 +9966,51 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
        position in the fragments, with the statement and the sides of an
        equation. *)
     val entries = Vector.fromList (simpset_rewrite_readers ss)
+    (* Keep just the last index with the view table.  Check every position:
+       the invocation can add rewrites of its own.  Use identity rather
+       than alpha equivalence here, since stripping quantifiers exposes
+       the names of bound variables in the equation sides. *)
     val stated = Susp.delay (fn () =>
-      Vector.foldri
-        (fn (position, (_, rewrite, _), found) =>
-           let val statement = concl rewrite
-           in
-             (position, statement,
-              Lib.total boolSyntax.dest_eq (#2 (rule_body statement)))
-             :: found
-           end)
-        [] entries)
+      let
+        val cache =
+          if viewed then
+            let
+              val BoundSimplification data = state
+              val LHSViewTable table = #table (Susp.force (#additions data))
+            in #exclusions table end
+          else ref NONE
+        fun statement (_, rewrite, _) = concl rewrite
+        fun current statements =
+          let
+            fun same i =
+              i = Vector.length entries orelse
+              (Portable.pointer_eq (Vector.sub (statements, i),
+                                    statement (Vector.sub (entries, i)))
+               andalso same (i + 1))
+          in
+            Vector.length statements = Vector.length entries andalso same 0
+          end
+        fun enter (i, tm, (exact, sides)) =
+          (Termtab.cons_list (tm, i) exact,
+           case Lib.total boolSyntax.dest_eq (#2 (rule_body tm)) of
+               NONE => sides
+             | SOME (l, r) =>
+                 Termtab.cons_list (l, (r, i))
+                   (Termtab.cons_list (r, (l, i)) sides))
+        fun build () =
+          let
+            val statements = Vector.map statement entries
+            val (exact, sides) =
+              Vector.foldri enter (Termtab.empty, Termtab.empty) statements
+            val index =
+              {statements = statements, exact = exact, sides = sides}
+          in cache := SOME index; index end
+      in
+        case !cache of
+            SOME index =>
+              if current (#statements index) then index else build ()
+          | NONE => build ()
+      end)
     (* The rewrites a rule leaves out of the simpset it is transported
        in: its own statement, and an equation of which the rule is one
        direction. *)
@@ -9872,20 +10018,17 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
       let
         val statement = concl theorem
         val (premises, result) = rule_body statement
-        fun is_direction (left, right) =
-          let
-            fun from (premise, conclusion) =
-              aconv conclusion result andalso
-              List.exists (aconv premise) premises
-          in from (left, right) orelse from (right, left) end
-        fun left_out ((position, stated, equation), excluded) =
-          if aconv stated statement orelse
-             (case equation of
-                  SOME sides => is_direction sides
-                | NONE => false)
-          then HOLset.add (excluded, position)
+        val {exact, sides, ...} = Susp.force stated
+        val own =
+          HOLset.addList (no_entries, Termtab.lookup_list exact statement)
+        fun direction ((premise, position), excluded) =
+          if List.exists (aconv premise) premises then
+            HOLset.add (excluded, position)
           else excluded
-      in List.foldl left_out no_entries (Susp.force stated) end
+      in
+        if null premises then own
+        else List.foldl direction own (Termtab.lookup_list sides result)
+      end
     fun affords_rebuild () =
       Option.getOpt (Option.map (fn units => units > 0) (spare ()), true)
       andalso
@@ -10133,8 +10276,13 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
     val derived =
       Listsort.sort (fn ((i, _), (j, _)) => Int.compare (i, j))
         (rounds 1 others views)
+    fun successor_view (_, (_, _, SOME view)) =
+          Lib.can (HolKernel.find_term numSyntax.is_suc) (concl view)
+      | successor_view _ = false
+    fun has_successor () = List.exists successor_view derived
   in
-    #1 (List.foldl add (NONE, 0) derived)
+    Option.map (fn extended => (extended, has_successor))
+      (#1 (List.foldl add (NONE, 0) derived))
   end
 
 (* Transport the claset only if the fact views leave a residue. *)
@@ -10149,8 +10297,7 @@ fun transport_rule_inventory consumer base_cs cs () =
    leaves to prove, or draws from an assumption, counts as the goal does.
    [simplified] says that [goals] have what the simpset leaves of the
    goal, so that they are not followed further. *)
-fun transport_candidates simplified budget ss goals candidates =
-  let
+local
     (* A constant is keyed by name alone, as [same_const] compares. *)
     fun key head =
       let val {Thy, Name, ...} = dest_thy_const head in (Thy, Name) end
@@ -10261,13 +10408,11 @@ fun transport_candidates simplified budget ss goals candidates =
                | NONE => [])
         | heads => heads
     (* The heads a rewrite takes away and those it brings. *)
-    fun bridge theorem =
+    fun bridge statement =
       let
-        val _ = searchBudget.charge budget searchBudget.Candidate
         (* Opening the quantifiers is enough to inspect constant heads. *)
         val (_, body) =
-          boolSyntax.strip_imp_only
-            (snd (boolSyntax.strip_forall (concl theorem)))
+          boolSyntax.strip_imp_only (snd (boolSyntax.strip_forall statement))
         val (left, right) = dest_eq body
       in
         case matched_heads left of
@@ -10276,12 +10421,6 @@ fun transport_candidates simplified budget ss goals candidates =
               SOME (heads, HOLset.listItems (collect false right no_heads))
       end
       handle HOL_ERR _ => NONE
-    val rewrites = simpset_rewrites ss
-    val bridges = List.mapPartial bridge rewrites
-    fun collect_goal ((assumptions, target), heads) =
-      List.foldl (fn (term, found) => collect true term found)
-        (collect true target heads) assumptions
-    val goal_heads = List.foldl collect_goal no_heads goals
     fun adjacency_of links =
       let
         fun link ((from, to), adjacency) =
@@ -10308,25 +10447,31 @@ fun transport_candidates simplified budget ss goals candidates =
       in
         visit (HOLset.listItems heads) heads
       end
-    val forward = Susp.delay (fn () => adjacency_of bridges)
-    (* That a goal has an equation does not connect it to every rewrite
-       that brings one of its type. *)
-    val backward =
-      adjacency_of
-        (map (fn (left, right) =>
-                (List.filter (not o is_equation_head) right, left)) bridges)
+    (* Keep the last pair of maps. Compare every rewrite statement by
+       identity: invocations can add rewrites to the same ambient simpset.
+       Neither the goal nor the search budget enters these maps. *)
+    fun rewrite_maps statements =
+      let
+        val bridges = List.mapPartial bridge statements
+        val forward = Susp.delay (fn () => adjacency_of bridges)
+        (* That a goal has an equation does not connect it to every
+           rewrite that brings one of its type. *)
+        fun reverse (left, right) =
+          (List.filter (not o is_equation_head) right, left)
+      in (forward, adjacency_of (map reverse bridges)) end
+    val rewrite_links =
+      memoUtil.keyed_memo (Lib.list_eq (Lib.curry Portable.pointer_eq))
+        rewrite_maps
     (* The heads that a declaration applies to, and those of what it then
        leaves.  One that applies to a variable has none of the first, and
        may apply to any goal.  What it says of the variable is an instance of
        what the goal says already, so only what it states besides counts. *)
-    fun rule_link source =
+    fun rule_link (exemption, statement) =
       let
         val (premises, conclusion) =
-          boolSyntax.strip_imp_only
-            (snd (boolSyntax.strip_forall
-                    (concl (clasetLib.transport_rule_theorem source))))
+          boolSyntax.strip_imp_only (snd (boolSyntax.strip_forall statement))
         val (matched, left) =
-          case (clasetLib.stored_rule_exemption source, premises) of
+          case (exemption, premises) of
               (clasetRules.ExemptFirst, major :: others) =>
                 ([major], conclusion :: others)
             | (clasetRules.ExemptLast, _) => (premises, [conclusion])
@@ -10342,6 +10487,27 @@ fun transport_candidates simplified budget ss goals candidates =
                List.foldl (fn (term, found) => collect false term found)
                  no_heads left)
       end
+    (* The same statement can match at a different premise when stored
+       as a different kind of rule. *)
+    fun rule_key source =
+      (clasetLib.stored_rule_exemption source,
+       concl (clasetLib.transport_rule_theorem source))
+    fun same_rule (exemption, statement) (other, term) =
+      exemption = other andalso Portable.pointer_eq (statement, term)
+    val rule_links =
+      memoUtil.keyed_memo (Lib.list_eq same_rule) (map rule_link)
+in
+fun transport_candidates simplified budget ss goals candidates =
+  let
+    val rewrites = simpset_rewrites ss
+    (* Charge one candidate per rewrite even on a hit. *)
+    val _ = searchBudget.charge_many budget searchBudget.Candidate
+              (length rewrites)
+    val (forward, backward) = rewrite_links (map concl rewrites)
+    fun collect_goal ((assumptions, target), heads) =
+      List.foldl (fn (term, found) => collect true term found)
+        (collect true target heads) assumptions
+    val goal_heads = List.foldl collect_goal no_heads goals
     fun connected presented links =
       let
         val relevant = reached backward presented
@@ -10365,7 +10531,7 @@ fun transport_candidates simplified budget ss goals candidates =
       connected
         (if simplified then goal_heads
          else reached (Susp.force forward) goal_heads)
-        (map rule_link candidates)
+        (rule_links (map rule_key candidates))
     (* One relevant head suffices, regardless of its position. *)
     exception RelevantHead
     fun check_head ((), head) =
@@ -10379,6 +10545,7 @@ fun transport_candidates simplified budget ss goals candidates =
   in
     List.filter related candidates
   end
+end
 
 (* Whether a cited rewrite has no use left. *)
 fun uses_spent
@@ -10418,9 +10585,41 @@ fun with_claset_transport own_budget budget viewed state get_candidates cs
             else initial_result ()
         | ((NONE, _), SOME next) => next
         | _ => initial_result ()
+    (* Search can see the caller's fact before simplification, then see
+       it evaluated to a numeral, neither of which meets the successor
+       in a rule view.  Only after that search fails, read small sums
+       as in the view, unfolding trivial lets but not evaluating them. *)
+    fun at_offsets extended has_successor =
+      let
+        val ss = bound_simplification_simpset viewed state
+        val holds = Lib.can (HolKernel.find_term has_offset)
+        val charge = #charge (bound_simplification_policy state)
+        val present = frag_present ss
+        val unfold = present "LET_SIMP"
+        fun step term =
+          (charge ();
+           if has_offset term then offset_conv term
+           else if unfold andalso boolSyntax.is_let term then
+             let_simp_conv term
+           else raise Conv.UNCHANGED)
+      in
+        if present "SUCCESSOR" andalso has_successor () then
+          let
+            val spell = formulas_reduced holds (K (Conv.DEPTH_CONV step))
+            val retry = Tactical.THEN (Tactical.CHANGED_TAC spell,
+                                       build extended)
+          in
+            case retry goal ctxt of
+                closed as ([], _) => closed
+              | _ => initial_result ()
+          end
+        else initial_result ()
+      end
     fun improve candidates =
       case viewed_claset candidates of
-          SOME extended => again extended
+          SOME (extended, has_successor) =>
+            (again extended handle HOL_ERR _ =>
+               at_offsets extended has_successor)
         | NONE =>
             if Option.isSome (#1 initial) andalso uses_spent state
             then again cs
@@ -11642,12 +11841,37 @@ fun search_driver name engine
       NTactical.DETERM (classicalLib.CS_CLARIFY_TAC_BEFORE_SEARCH NONE cs)
     val inventory = extensional_inventory ss
     val search = engine (#add search_simp cs)
+    (* The second reading gives each goal a share of its work.  Where a
+       conjunction meets case splits, searching the whole can spend that
+       share on the product of the cases and the conjuncts.  Finish the
+       safe steps' goals separately there, so each proof earns the next
+       its share.  If the first goal still has the original assumptions,
+       search the whole instead: another conjunct may refute the line
+       immediately.  Do not return an open part for another reading. *)
+    fun finish (goal as (asl, w)) ctxt =
+      if Option.isSome (clasetLib.reading_budget ctxt) andalso
+         boolSyntax.is_conj w then
+        let
+          exception Together
+          val first = ref true
+          fun part (child as (assumptions, _)) =
+            if !first andalso
+               ListPair.allEq (Lib.uncurry aconv) (asl, assumptions) then
+              raise Together
+            else (first := false; search child)
+        in
+          must_close name
+            (classicalLib.CS_SAFE_CLOSE_TAC (#charge policy) cs part)
+            goal ctxt
+          handle Together => search goal ctxt
+        end
+      else classicalLib.CS_SEARCH_APART (#charge policy) cs search goal ctxt
   in
     Tactical.EVERY
       [Tactical.TRY clarify,
        Tactical.TRY
          (extensional_normalize_with (#charge policy) inventory written_out),
-       classicalLib.CS_SEARCH_APART (#charge policy) cs search]
+       finish]
   end
 
 (* The readings of a call -- without and with the simplifier's views, then

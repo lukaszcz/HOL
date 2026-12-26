@@ -128,6 +128,8 @@ sig
      settles the conclusion [?x IN ?A], and with the conclusion [F] the
      assumption [~(?x IN ?A)]. *)
   val first_closable_position : node -> {start : int, count : int} -> int
+  (* Whether the goal holds a sum with an unknown summand. *)
+  val sums_unknown : node -> int -> bool
   (* Of the goals sharing an unknown with those at the positions given, the
      one to solve first, if there is any. *)
   val position_settling : node -> int list -> int option
@@ -161,6 +163,10 @@ sig
   (* Equality and ordering ignore replay/search bookkeeping.  Parameters are
      canonically rebound, so both operations respect alpha-conversion. *)
   val canonical_rendering : node -> term
+  (* One goal, including its kept spellings, up to renaming its parameters.
+     A parameter absent from the formulas is left out: opening a universal
+     again can replace a name by a fresh one without changing the goal. *)
+  val open_goal_key : node -> int -> term
   (* [grows_over (ancestor, child)]: the child is larger and poses the
      ancestor's goals again, in order among its own, each under the same
      assumptions and with a conclusion in which the ancestor's embeds

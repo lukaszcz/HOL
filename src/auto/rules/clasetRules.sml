@@ -698,9 +698,28 @@ fun open_conclusion th =
   let
     val {vars, core, prems, concl, ...} = rule_spine th
     val fixed = free_varsl (Thm.concl core :: hyp core)
-    val fresh = variants no_checkpoint fixed (#1 (strip_forall concl))
+    (* [$! (R x)] and [!y. R x y] are the same universal.  Expose the
+       binder only for the opened alternative, not in the stored rule.
+       Check premises in the same spelling to detect self applications. *)
+    fun contracted tm =
+      is_comb tm andalso same_const (rator tm) universal andalso
+      not (is_abs (rand tm))
+    fun expand tm =
+      let
+        val pred = rand tm
+        val v = variant (free_vars pred)
+                        (mk_var ("y", #1 (Type.dom_rng (type_of pred))))
+      in
+        Thm.AP_TERM (rator tm)
+          (Thm.SYM (Drule.ETA_CONV (mk_abs (v, mk_comb (pred, v)))))
+      end
+    val expansion = if contracted concl then SOME (expand concl) else NONE
+    val body = case expansion of NONE => concl | SOME eq => rhs (Thm.concl eq)
+    val fresh = variants no_checkpoint fixed (#1 (strip_forall body))
     fun asks_again (stated as (names, conclusion)) (own, given) asked =
-      if is_forall asked then
+      if contracted asked then
+        asks_again stated (own, given) (rhs (Thm.concl (expand asked)))
+      else if is_forall asked then
         let val (variables, body) = read_apart (strip_forall asked)
         in asks_again stated (variables @ own, given) body end
       else if is_conj asked then
@@ -730,7 +749,9 @@ fun open_conclusion th =
     if List.null fresh then NONE
     else
       let
-        val opened = Drule.SPECL fresh (apply_assumed core prems)
+        val result = apply_assumed core prems
+        val opened = Drule.SPECL fresh
+          (case expansion of NONE => result | SOME eq => Thm.EQ_MP eq result)
         val conclusion = Thm.concl opened
       in
         if is_imp_only conclusion orelse

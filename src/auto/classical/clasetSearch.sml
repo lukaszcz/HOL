@@ -141,13 +141,13 @@ fun dependency_closure store goal_terms =
    takes up.  [passed_over] holds the states the expansion leaves for last,
    and is asked for them when [states] is exhausted.  [opened] counts the
    states of [open_steps] on the line to the frame's.  [stuck] is SOME in a
-   checked search as long as every step the frame has tried only led back.
-   Should [passed_over] turn out empty too, [goals], the expanded one
-   first, have no step at the source, and [repeated] holds the ancestors of
-   the source the steps led back to.  [parent] is the [stuck] of the frame
-   beneath before it tried the step to the source, and NONE where that
-   frame is not the parent. *)
-type stuck = {goals : int list, repeated : node list} option
+   checked search.  [goals], the expanded one first, have no step at the
+   source if [passed_over] turns out empty too and every step the frame has
+   tried only led back; [repeated] holds the ancestors of the source these
+   led back to, and [stepped] tells that one led elsewhere.  [parent] is the
+   [stuck] of the frame beneath before it tried the step to the source, and
+   NONE where that frame is not the parent or had stepped before. *)
+type stuck = {goals : int list, repeated : node list, stepped : bool} option
 
 type frame =
   {source : (node * int list) option, states : node seq.seq,
@@ -292,7 +292,10 @@ fun settle_choices child frames =
    state settles: a simplification, an equation to substitute with or a
    rule at an applied unknown may then come to apply.  Where every step
    only leads back to an ancestor the goal is as stuck: the state the
-   steps come back to is then the one that has none.  So a checked search
+   steps come back to is then the one that has none.  So is a goal that has
+   a sum with an unknown summand, once its steps are exhausted: of the many
+   sums that a number is, the unifier reads one, and the others are met
+   only at the value.  So a checked search
    goes on from such a state at a goal sharing an unknown with the stuck
    one, if [waits] says that a value may give the stuck goal a step.  Most
    of these states are dead, and the goal beside may have values without
@@ -485,7 +488,8 @@ fun depth_search level
            else fn _ => false,
          resumed = false,
          stuck =
-           if checked then SOME {goals = pos :: stuck, repeated = []}
+           if checked then
+            SOME {goals = pos :: stuck, repeated = [], stepped = false}
            else NONE,
          parent = parent}
       end
@@ -497,13 +501,20 @@ fun depth_search level
        resumed = resumed, stuck = stuck, parent = parent}
     (* The frame's stuck goals, once a step has led back to [nodes]. *)
     fun led_back nodes ({source = SOME (source, _), ...} : frame)
-          (SOME {goals, repeated}) =
+          (SOME {goals, repeated, stepped}) =
           SOME {goals = goals,
                 repeated =
                   List.filter
                     (fn node => not (clasetGoal.equal (node, source))) nodes @
-                  repeated}
+                  repeated,
+                stepped = stepped}
       | led_back _ _ _ = NONE
+    (* The same once a step may lead elsewhere, and before one did. *)
+    fun after_step (SOME {goals, repeated, ...} : stuck) : stuck =
+          SOME {goals = goals, repeated = repeated, stepped = true}
+      | after_step NONE = NONE
+    fun before_step (SOME {stepped = true, ...} : stuck) : stuck = NONE
+      | before_step stuck = stuck
     (* The frame without a step taken up at another goal, where a value of
        its unknowns may give the goal expanded a step. *)
     fun settling_frame ({source = SOME (source, _), opened, ancestors, ...}
@@ -804,7 +815,7 @@ fun depth_search level
                                resumed = #resumed frame, stuck = NONE,
                                parent = NONE}])
                       val opened = #opened frame
-                      fun exhausted (SOME {goals, repeated = []}) =
+                      fun settled goals =
                             (case settling_frame frame goals of
                                  NONE => (run, rounds, rest)
                                | SOME other =>
@@ -818,6 +829,15 @@ fun depth_search level
                                     in
                                       (run, rounds, rest)
                                     end))
+                      fun sums_unknown (pos :: _) (SOME (source, _)) =
+                            clasetGoal.sums_unknown source pos
+                        | sums_unknown _ _ = false
+                      fun exhausted (SOME {goals, stepped = true, ...}) =
+                            if sums_unknown goals (#source frame) then
+                              settled goals
+                            else (run, rounds, rest)
+                        | exhausted (SOME {goals, repeated = [], ...}) =
+                            settled goals
                         | exhausted (SOME {repeated, ...}) =
                             (case (#parent frame, rest) of
                                  (stuck as SOME _, below :: older) =>
@@ -846,7 +866,8 @@ fun depth_search level
                          opened = #opened frame,
                          ancestors = #ancestors frame,
                          rebound = #rebound frame, resumed = #resumed frame,
-                         stuck = NONE, parent = #parent frame}
+                         stuck = after_step (#stuck frame),
+                         parent = #parent frame}
                       val (discarded, last, rest1) =
                         settle_choices current (next_frame :: rest)
                       val _ =
@@ -901,7 +922,9 @@ fun depth_search level
                              depth (charged work run) (worked work turn)
                                (expanded work rounds)
                                (frame_for current
-                                  (if untouched then #stuck frame else NONE)
+                                  (if untouched then
+                                     before_step (#stuck frame)
+                                   else NONE)
                                   (#opened frame) rest1 ::
                                 rest1)
                          in

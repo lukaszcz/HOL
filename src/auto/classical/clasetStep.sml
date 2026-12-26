@@ -3049,7 +3049,25 @@ fun charge_growth NONE _ = (fn _ => ())
 fun charge_if NONE _ = ()
   | charge_if (SOME charge) kind = charge kind
 
-fun safe_steps_at_with charge taken step collect cs node pos initial =
+(* Safe steps spend no depth.  Remember their source goals along each
+   branch, not whole nodes: a rule can leave other premises beside the
+   repeated one.  A split extends the path, so a sibling that moves into
+   the same position does not inherit the steps taken in its neighbour. *)
+fun extend_branch ancestors node pos =
+  let
+    val key = clasetGoal.open_goal_key node pos
+    val path = List.nth (clasetGoal.goal_paths node, pos - 1)
+    fun prefix [] _ = true
+      | prefix (x :: xs) (y :: ys) = x = y andalso prefix xs ys
+      | prefix _ [] = false
+  in
+    if List.exists (fn old => prefix old path)
+         (Termtab.lookup_list ancestors key)
+    then NONE
+    else SOME (Termtab.cons_list (key, path) ancestors)
+  end
+
+fun safe_steps_at_with charge taken step collect cs node pos initial trail =
   let
     val initial_count = clasetGoal.goal_count node
 
@@ -3059,28 +3077,32 @@ fun safe_steps_at_with charge taken step collect cs node pos initial =
 
     val charge_step = charge_growth charge (fn () => goal_of node)
 
-    fun next current =
+    fun next current ancestors =
       (charge_if charge searchBudget.Candidate;
        case first_result (step cs (current, pos)) of
            NONE => NONE
-         | SOME result =>
-             (charge_if charge searchBudget.Application;
-              taken (current, pos);
-              SOME result))
+         | SOME (result as (_, child)) =>
+             Option.map
+               (fn extended =>
+                  (charge_if charge searchBudget.Application;
+                   taken (current, pos);
+                   (result, extended)))
+               (if clasetGoal.child_count current child = 0 then SOME ancestors
+                else extend_branch ancestors current pos))
 
-    fun repeat (record, current) acc =
+    fun repeat ((record, current), ancestors) acc =
       let val collected = collect ((pos, record, current), acc)
       in
         if clasetGoal.goal_count current < initial_count then
-          (collected, current)
+          (collected, current, ancestors)
         else
           (charge_step (fn () => goal_of current);
-           case next current of
-               NONE => (collected, current)
+           case next current ancestors of
+               NONE => (collected, current, ancestors)
              | SOME result => repeat result collected)
       end
   in
-    case next node of
+    case next node trail of
         NONE => NONE
       | SOME result => SOME (repeat result initial)
   end
@@ -3089,25 +3111,25 @@ fun keep_last ((_, record, next), _) = SOME (record, next)
 
 fun safe_saturation_with steps cs node initial =
   let
-    fun first_goal current acc =
+    fun first_goal current acc ancestors =
       let
         val count = clasetGoal.goal_count current
         fun inspect pos =
           if pos > count then NONE
           else
-            case steps cs current pos acc of
+            case steps cs current pos acc ancestors of
                 NONE => inspect (pos + 1)
               | result => result
       in
         inspect 1
       end
 
-    fun saturate current acc =
-      case first_goal current acc of
+    fun saturate current acc ancestors =
+      case first_goal current acc ancestors of
           NONE => acc
-        | SOME (collected, next) => saturate next collected
+        | SOME (collected, next, extended) => saturate next collected extended
   in
-    saturate node initial
+    saturate node initial Termtab.empty
   end
 
 fun fold_saturation step charge taken ctxt cs node collect initial =
@@ -3141,10 +3163,11 @@ fun recharged charge =
 
 fun again recharge = Option.map (fn forcing => forcing ()) recharge
 
-fun safe_steps_at_in charge taken ctxt cs node pos =
-  Option.mapPartial #1
-    (safe_steps_at_with charge taken (safe_step_in ctxt) keep_last
-      cs node pos NONE)
+fun safe_steps_at_in charge taken ctxt cs node pos ancestors =
+  case safe_steps_at_with charge taken (safe_step_in ctxt) keep_last
+         cs node pos NONE ancestors of
+      SOME (SOME result, _, extended) => SOME (result, extended)
+    | _ => NONE
 
 fun safe_saturate_all_in charge taken ctxt cs node =
   fold_safe_saturation_with charge taken ctxt cs node keep_last NONE
@@ -3394,6 +3417,23 @@ fun first_step_in_with charge tried ctxt cs node =
   let
     val recharge = Option.map recharged charge
     fun derive () = charge_if charge searchBudget.Candidate
+    fun steps_at pos =
+      (tried (node, pos);
+       saturated_step_in derive ctxt Cut cs (node, pos))
+    (* The unifier reads one of the sums that a number is, so where a goal
+       has a sum with an unknown summand, the goal that may settle the
+       unknown is tried beside it. *)
+    fun steps_beside pos () =
+      case clasetGoal.position_settling node [pos] of
+          SOME other => steps_at other
+        | NONE => seq.empty
+    fun steps_for pos =
+      let val steps = steps_at pos
+      in
+        if clasetGoal.sums_unknown node pos andalso not (seq.null steps)
+        then lazy_append steps (steps_beside pos)
+        else steps
+      end
   in
     seq.delay
       (fn () =>
@@ -3402,10 +3442,7 @@ fun first_step_in_with charge tried ctxt cs node =
           | NONE =>
               first_nonempty
                 (List.tabulate (clasetGoal.goal_count node,
-                   fn index => fn node =>
-                     (tried (node, index + 1);
-                      saturated_step_in derive ctxt Cut cs
-                        (node, index + 1))))
+                                fn index => fn _ => steps_for (index + 1)))
                 node)
   end
 
@@ -3674,8 +3711,8 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
   let
     fun derive () = charge_if charge searchBudget.Candidate
 
-    fun solve_many _ _ 0 result = seq.result result
-      | solve_many m target count (record, current) =
+    fun solve_many _ _ _ 0 result = seq.result result
+      | solve_many ancestors m target count (record, current) =
           let
             (* The children occupy [target] upwards, and solving one
                moves the rest down into its place, so the offset is
@@ -3683,35 +3720,42 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
             val settled = clasetGoal.first_settled_position current
               {start = target, count = count}
           in
-            seq.bind (solve_one m (current, settled))
-              (solve_many m target (count - 1))
+            seq.bind (solve_one ancestors m (current, settled))
+              (solve_many ancestors m target (count - 1))
           end
 
     (* Delayed, so that a cut among the safe steps keeps what was found
        before them. *)
-    and solve_one m (current, target) =
+    and solve_one ancestors m (current, target) =
       let
         val recharge = Option.map recharged charge
       in
         seq.delay
           (fn () =>
             case safe_steps_at_in (again recharge) tried ctxt cs current
-                   target of
-                SOME (result as (_, safe_node)) =>
-                  solve_many m target
+                   target ancestors of
+                SOME (result as (_, safe_node), extended) =>
+                  solve_many extended m target
                     (clasetGoal.child_count current safe_node) result
-              | NONE => solve_unsafe m (current, target))
+              | NONE => solve_unsafe ancestors m (current, target))
       end
 
     (* An opened rule declared safe spends no depth, as no safe step does,
        but the search can come back from it.  Where it leaves something to
        prove, that may have no proof, and the search for one goes as deep as
        the bound; so the steps that spend depth come first. *)
-    and solve_unsafe m (current, target) =
+    and solve_unsafe ancestors m (current, target) =
       let
         val _ = tried (current, target)
-        fun solve_children m (result as (_, next)) =
-          solve_many m target (clasetGoal.child_count current next) result
+        fun solve_children trail m (result as (_, next)) =
+          solve_many trail m target
+            (clasetGoal.child_count current next) result
+        (* A step that spends depth starts a new stretch of free steps.
+           For the others the trail belongs to this alternative alone. *)
+        fun free_step result =
+          case extend_branch ancestors current target of
+              NONE => seq.empty
+            | SOME extended => solve_children extended m result
         val closers = inst0_step_with derive cs (current, target)
         fun opened choose =
           seq.delay
@@ -3719,7 +3763,7 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
               seq.bind
                 (wrapped_step_in {written_too = false} ctxt no_wrappers
                   (choose o matching_opened_rules) cs (current, target))
-                (solve_children m))
+                free_step)
         val branching =
           if m <= 0 then seq.empty
           else
@@ -3728,16 +3772,16 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
                 clasetLib.app_unsafe_wrappers
                 (guess_free_first (depth_cascade part)) cs
                 (current, target))
-              (solve_children (m - 1))
+              (solve_children Termtab.empty (m - 1))
         (* As free as the safe split step it stands for. *)
         fun split () =
           seq.bind
             (direct_step (left_split_results_in ctxt) (current, target))
-            (solve_children m)
+            free_step
         fun split_unknown () =
           seq.bind
             (direct_step (split_unknown_results_in derive) (current, target))
-            (solve_children m)
+            free_step
       in
         seq.append closers
           (seq.append (opened #closed)
@@ -3746,7 +3790,7 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
                    (seq.append (opened #others) (seq.delay split_unknown)))))
       end
   in
-    if bound < 0 then seq.empty else solve_one bound (node, pos)
+    if bound < 0 then seq.empty else solve_one Termtab.empty bound (node, pos)
   end
 
 end

@@ -84,6 +84,12 @@ sig
   val slow_step_in : Context.t -> clasetLib.claset -> step
   val slow_step_in_with : charges -> Context.t -> clasetLib.claset -> step
 
+  (* The same safe-step ancestry check for saturation and for closing a
+     branch at a time. NONE if this goal has already been expanded on the
+     current path. *)
+  val extend_branch : int list list Termtab.table -> node -> int ->
+                      int list list Termtab.table option
+
   (* Fold each transition of a complete safe fixed point in replay order,
      charging each candidate safe step, each accepted transition and, by
      [charge_growth], the growth of the goal.  A one-shot caller restarts

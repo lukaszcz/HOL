@@ -721,7 +721,7 @@ fun written_at (Node {written, ...}) pos =
 
 (* The atoms as they stood decide which rules a goal meets
    ([written_spellings]), so goals apart in them are not one. *)
-fun canonical_cgoal node index ({params, ...} : cgoal) =
+fun canonical_cgoal live_only node index ({params, ...} : cgoal) =
   let
     val normalize = norm_term (store node)
     val params' = map normalize params
@@ -731,9 +731,17 @@ fun canonical_cgoal node index ({params, ...} : cgoal) =
       case written_at node (index + 1) of
           [] => shown
         | atoms => mk_conj (encode_list (map normalize atoms), shown)
+    val binders =
+      if live_only andalso not (null params') then
+        let val used = FVLset [body]
+        in List.filter (fn v => HOLset.member (used, v)) params' end
+      else params'
   in
-    list_mk_forall (params', body)
+    list_mk_forall (binders, body)
   end
+
+fun open_goal_key node pos =
+  canonical_cgoal true node (pos - 1) (goal_at node pos)
 
 fun canonical_rendering
       (node as Node {rendering, ...}) =
@@ -742,7 +750,7 @@ fun canonical_rendering
     | NONE =>
         let
           val computed =
-            encode_list (Lib.mapi (canonical_cgoal node) (goals node))
+            encode_list (Lib.mapi (canonical_cgoal false node) (goals node))
           val _ = rendering := SOME computed
         in
           computed
@@ -768,9 +776,18 @@ type form =
 
 fun form node : form =
   let
-    val numbered =
-      Portable.HOLSusp.delay
-        (fn () => clasetMeta.numbered (canonical_rendering node))
+    (* Opening a universal again may add a parameter and leave the old
+       one unused. Such a binder does not distinguish frontier states,
+       unless an unknown can still take it as a value. Keep the actual
+       size, including all binders, for scheduling the search. *)
+    fun number_goals () =
+      let val all = clasetMeta.numbered (canonical_rendering node)
+      in
+        if null (#2 all) andalso #parameters (sized node) > 0 then
+          (encode_list (Lib.mapi (canonical_cgoal true node) (goals node)), [])
+        else all
+      end
+    val numbered = Portable.HOLSusp.delay number_goals
     fun freedom () =
       case Portable.HOLSusp.force numbered of
           (_, []) => []
@@ -788,7 +805,7 @@ fun form node : form =
               map number params :: map admitted metas
             end
   in
-    {size = size node, numbered = numbered,
+    {size = formula_size node, numbered = numbered,
      freedom = Portable.HOLSusp.delay freedom}
   end
 
@@ -1454,6 +1471,11 @@ fun undetermined_metas
 
 fun has_unknowns node pos =
   #needs_record (input_at node pos)
+
+fun sums_unknown node pos =
+  has_unknowns node pos andalso
+  let val (asl, w) = render node pos
+  in List.exists clasetNorm.has_unknown_summand (w :: asl) end
 
 fun occurs_elsewhere node pos meta =
   let

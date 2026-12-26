@@ -2398,6 +2398,11 @@ val _ =
          List.all good cases
        end)
 
+val double_neg_dest =
+  Drule.GEN_ALL
+    (fst (Thm.EQ_IMP_RULE
+      (Drule.SPEC_ALL (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES))))
+
 (* [rule_origin] recovers the declaration an applied theorem came from by
    comparing the theorem against the canonicalisation the claset stored for
    that declaration.  Probing with forms rebuilt by clasetRules.ext_info
@@ -2415,11 +2420,9 @@ val _ =
          open clasetStep
          val origin_p = Term.mk_var ("origin_p", bool_ty)
          val origin_q = Term.mk_var ("origin_q", bool_ty)
-         val conjunction = boolSyntax.mk_conj (origin_p, origin_q)
          val intro_thm =
            DISCH origin_p (DISJ1 (ASSUME origin_p) origin_q)
-         val dest_thm =
-           DISCH conjunction (CONJUNCT1 (ASSUME conjunction))
+         val dest_thm = double_neg_dest
          val unsafe_intro =
            {kind = clasetRules.Intro, safe = false, prio = NONE}
          val safe_intro =
@@ -2444,7 +2447,7 @@ val _ =
               {rl = (plain, swapped), dup_rl = (dup, dup_swapped), ...}) =
            declared unsafe_intro ("origin_unsafe", intro_thm)
          val (safe_cs, safe_orig, {rl = (safe_plain, _), ...}) =
-           declared safe_intro ("origin_safe", intro_thm)
+           declared safe_intro ("origin_safe", boolTheory.AND_INTRO_THM)
          val (dest_cs, dest_orig, {rl = (dest_plain, _), ...}) =
            declared safe_dest ("origin_dest", dest_thm)
          (* A claset the scan has to look past its first declaration in. *)
@@ -2538,7 +2541,8 @@ val _ =
          val x = Term.mk_var ("unfixed_x", bool_ty)
          val predicate =
            Term.mk_var ("unfixed_predicate", bool_ty --> bool_ty)
-         val premise = Term.mk_comb (predicate, x)
+         (* Even a reflexivity premise must not introduce an unknown. *)
+         val premise = concl (REFL (Term.mk_comb (predicate, x)))
          val rule = GEN x (DISCH premise boolTheory.TRUTH)
          val cs =
            add_sintros [("unfixed", rule)] clasetLib.empty_cs
@@ -2604,8 +2608,8 @@ val _ =
      fn () =>
        let
          val negative = boolSyntax.mk_neg goal_p
-         val target = boolSyntax.mk_disj (negative, goal_q)
-         val rule = DISCH negative (DISJ1 (ASSUME negative) goal_q)
+         val target = boolSyntax.mk_disj (negative, boolSyntax.F)
+         val rule = DISCH negative (DISJ1 (ASSUME negative) boolSyntax.F)
          val cs =
            add_sintros [("negative", rule)]
              clasetLib.empty_cs
@@ -2907,18 +2911,16 @@ val _ =
          val initial_names = global_rule_names ()
          val a = Term.mk_var ("leak_a", Type.ind)
          val p = Term.mk_var ("leak_p", Type.ind --> Type.bool)
-         val q = Term.mk_var ("leak_q", Type.ind --> Type.bool)
          val pa = mk_comb (p, a)
-         val qa = mk_comb (q, a)
-         val disjunction = boolSyntax.mk_disj (pa, qa)
-         val local_rule = DISCH pa (DISJ1 (ASSUME pa) qa)
+         val disjunction = boolSyntax.mk_disj (pa, boolSyntax.F)
+         val local_rule = DISCH pa (DISJ1 (ASSUME pa) boolSyntax.F)
          val marker = clasetLib.SIntro local_rule
          val success_goal = ([pa], disjunction)
-         val _ =
-           test_valid (classicalLib.SAFE_TAC [marker]) success_goal
-         val _ =
-           tactic_fails (classicalLib.SAFE_TAC [marker]) ([], goal_p)
+         val tactic = classicalLib.SAFE_TAC [marker]
        in
+         null (#1 (test_valid tactic success_goal)) andalso
+         initial_names = global_rule_names () andalso
+         tactic_fails tactic ([], goal_p) andalso
          initial_names = global_rule_names ()
        end)
 
@@ -3307,18 +3309,18 @@ val _ =
     ("CLARIFY accepts weight 1 and asserts its exact residue",
      fn () =>
        let
-         val implication = boolSyntax.mk_imp (phase1_qa, phase1_pa)
+         val iff = boolSyntax.mk_eq (phase1_qa, phase1_pa)
+         val intro = fst (EQ_IMP_RULE (ASSUME iff))
          val cs =
-           add_sintros [("clarify-one", ASSUME implication)]
-             clasetLib.empty_cs
-         val goal = ([implication], phase1_pa)
+           add_sintros [("clarify-one", intro)] clasetLib.empty_cs
+         val goal = ([iff], phase1_pa)
        in
          case first_step (clasetStep.clarify_step_in (Context.snapshot ()))
                 cs goal of
              NONE => false
            | SOME (record, node) =>
                same_goals (rendered_goals node)
-                 [([implication], phase1_qa)] andalso
+                 [([iff], phase1_qa)] andalso
                valid_step goal (record, node)
        end)
 
@@ -3568,7 +3570,7 @@ val _ =
             clasetLib.Intro boolTheory.EQ_EXT,
             clasetLib.SElim boolTheory.OR_ELIM_THM,
             clasetLib.Elim clasetSeedTheory.FORALL_ELIM_THM,
-            clasetLib.SDest boolTheory.OR_ELIM_THM,
+            clasetLib.SDest double_neg_dest,
             clasetLib.Dest clasetSeedTheory.FORALL_ELIM_THM,
             clasetLib.Del "not-present"]
          val passthrough =
@@ -3872,7 +3874,7 @@ val _ =
          val predicate =
            Term.mk_var ("slow_append_p", Type.ind --> Type.bool)
          val proposition = Term.mk_var ("slow_append_q", Type.bool)
-         val premise = mk_comb (predicate, witness)
+         val premise = concl (REFL (mk_comb (predicate, witness)))
          val safe_rule =
            GENL [predicate, witness]
              (DISCH premise boolTheory.TRUTH)
@@ -3891,10 +3893,12 @@ val _ =
              (clasetStep.slow_step_in (Context.snapshot ()) cs (node, 1))
          fun child_target (_, result_node) =
            #2 (the_singleton (rendered_goals result_node))
+         fun reflexive step =
+           let val (l, r) = boolSyntax.dest_eq (child_target step)
+           in is_comb l andalso aconv l r end
        in
          length fast = 1 andalso length slow = 2 andalso
-         is_comb (child_target (hd fast)) andalso
-         is_comb (child_target (hd slow)) andalso
+         reflexive (hd fast) andalso reflexive (hd slow) andalso
          clasetMeta.is_meta (child_target (List.nth (slow, 1)))
        end)
 
@@ -3909,14 +3913,9 @@ val _ =
    the order changes, the alternatives do not. *)
 val guess_order_p = Term.mk_var ("guess_order_p", Type.bool)
 
-val guess_order_dest =
-  Drule.GEN_ALL
-    (fst (Thm.EQ_IMP_RULE
-      (Drule.SPEC_ALL (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES))))
-
 val guess_order_cs =
   add_intros [("guess-order-free", boolTheory.OR_INTRO_THM1)]
-    (add_sdests [("guess-order-guess", guess_order_dest)]
+    (add_sdests [("guess-order-guess", double_neg_dest)]
       clasetLib.empty_cs)
 
 fun guess_order_node assumption store =
@@ -3949,7 +3948,7 @@ fun guess_order_expected rules =
   case rules of
       [free, guess, swapped] =>
         aconv free (concl boolTheory.OR_INTRO_THM1) andalso
-        aconv guess (concl guess_order_dest) andalso
+        aconv guess (concl double_neg_dest) andalso
         aconv swapped (concl boolTheory.OR_INTRO_THM1)
     | _ => false
 
@@ -6458,7 +6457,10 @@ val _ =
          val available = mk_comb (predicate, constant)
          val unsafe_p = Term.mk_var ("driver_slow_u", Type.bool)
          val reflexive = boolSyntax.mk_eq (schematic, schematic)
-         val blocked = boolSyntax.mk_imp (reflexive, boolSyntax.F)
+         (* True for every instance, but this claset has no rule for
+            double negation. *)
+         val blocked = boolSyntax.mk_imp
+           (reflexive, boolSyntax.mk_neg (boolSyntax.mk_neg reflexive))
          val inst_rule =
            GEN schematic (DISCH blocked boolTheory.TRUTH)
          val unsafe_rule =
@@ -6955,11 +6957,11 @@ val member_f =
     ("member_f", (Type.ind --> bool_ty) --> (Type.ind --> bool_ty))
 val member_fp = mk_comb (member_f, member_p)
 
-fun member_step implication goal expected =
+fun member_step iff goal expected =
   let
+    val intro = GEN member_x (fst (EQ_IMP_RULE (SPEC member_x (ASSUME iff))))
     val cs =
-      add_sintros [("member-crossing", ASSUME implication)]
-        clasetLib.empty_cs
+      add_sintros [("member-crossing", intro)] clasetLib.empty_cs
   in
     case first_step safe_step cs goal of
         NONE => false
@@ -6973,16 +6975,15 @@ val _ =
     ("a rule stated with IN reaches an applied goal atom",
      fn () =>
        let
-         val implication =
+         val iff =
            boolSyntax.mk_forall
              (member_x,
-              boolSyntax.mk_imp
+              boolSyntax.mk_eq
                 (mk_comb (member_q, member_x),
                  member_in member_x member_p))
-         val goal = ([implication], mk_comb (member_p, member_a))
+         val goal = ([iff], mk_comb (member_p, member_a))
        in
-         member_step implication goal
-           ([implication], mk_comb (member_q, member_a))
+         member_step iff goal ([iff], mk_comb (member_q, member_a))
        end)
 
 val _ =
@@ -6990,16 +6991,15 @@ val _ =
     ("an applied rule reaches a goal atom stated with IN",
      fn () =>
        let
-         val implication =
+         val iff =
            boolSyntax.mk_forall
              (member_x,
-              boolSyntax.mk_imp
+              boolSyntax.mk_eq
                 (member_in member_x member_q,
                  mk_comb (member_p, member_x)))
-         val goal = ([implication], member_in member_a member_p)
+         val goal = ([iff], member_in member_a member_p)
        in
-         member_step implication goal
-           ([implication], member_in member_a member_q)
+         member_step iff goal ([iff], member_in member_a member_q)
        end)
 
 val _ =
@@ -7007,16 +7007,15 @@ val _ =
     ("an applied rule over a compound set reaches a goal atom stated with IN",
      fn () =>
        let
-         val implication =
+         val iff =
            boolSyntax.mk_forall
              (member_x,
-              boolSyntax.mk_imp
+              boolSyntax.mk_eq
                 (mk_comb (member_q, member_x),
                  mk_comb (member_fp, member_x)))
-         val goal = ([implication], member_in member_a member_fp)
+         val goal = ([iff], member_in member_a member_fp)
        in
-         member_step implication goal
-           ([implication], mk_comb (member_q, member_a))
+         member_step iff goal ([iff], mk_comb (member_q, member_a))
        end)
 
 val _ =
@@ -7024,16 +7023,15 @@ val _ =
     ("a rule stated with IN over a compound set reaches an applied goal atom",
      fn () =>
        let
-         val implication =
+         val iff =
            boolSyntax.mk_forall
              (member_x,
-              boolSyntax.mk_imp
+              boolSyntax.mk_eq
                 (mk_comb (member_q, member_x),
                  member_in member_x member_fp))
-         val goal = ([implication], mk_comb (member_fp, member_a))
+         val goal = ([iff], mk_comb (member_fp, member_a))
        in
-         member_step implication goal
-           ([implication], mk_comb (member_q, member_a))
+         member_step iff goal ([iff], mk_comb (member_q, member_a))
        end)
 
 (* A step states its children in the spelling the tactic that produced them
@@ -7691,18 +7689,18 @@ val _ =
              #candidates cold - #candidates warm = clash_pairs
          | _ => false)
 
-val growing_def =
-  new_definition ("growing_def", ``growing (n:num) <=> T``)
-val grown_def = new_definition ("grown_def", ``grown <=> T``)
+val _ = new_constant ("growing", ``:num -> bool``)
+val grown_def = new_definition ("grown_def", ``grown <=> growing 0``)
 
-(* The unsafe rule leaves a goal at which the safe rule applies for ever:
-   only its budget ends the search. *)
+(* Wrapping the argument in the identity preserves the proposition but
+   grows the goal for ever. Only the budget ends the search. *)
 val growing_cs =
   let
     fun rule goal =
-      Tactical.prove (goal, Rewrite.REWRITE_TAC [growing_def, grown_def])
+      Tactical.prove
+        (goal, Rewrite.REWRITE_TAC [combinTheory.I_THM, grown_def])
   in
-    add_sintros [("growing", rule ``!n. growing (SUC n) ==> growing n``)]
+    add_sintros [("growing", rule ``!n. growing (I n) ==> growing n``)]
       (add_intros [("grown", rule ``growing 0 ==> grown``)]
          clasetLib.empty_cs)
   end
@@ -9402,6 +9400,20 @@ val _ =
        fn () => spellings (classicalLib.CLARIFY_TAC []))
   end
 
+(* The search does not know the definitions of the test predicates. Give
+   it the converse of each safe introduction as an ordinary destruction,
+   so that an assumption of the conclusion recovers the premise. *)
+fun directions iff =
+  let
+    val (xs, _) = boolSyntax.strip_forall (concl iff)
+    val (forward, backward) = EQ_IMP_RULE (Drule.SPECL xs iff)
+  in
+    (GENL xs forward, GENL xs backward)
+  end
+
+fun reversible_intro (forward, backward) =
+  [clasetLib.SIntro forward, clasetLib.Dest backward]
+
 (* A rule that concludes a universal applies to a goal that is one also
    after the safe step has opened it, and only there: the rule about
    [opened_r] and the one about pairs would otherwise meet their own
@@ -9432,14 +9444,15 @@ local
        simpLib.SIMP_TAC boolSimps.bool_ss
          [pairTheory.FORALL_PROD, pairTheory.UNCURRY_DEF, pairTheory.FST,
           pairTheory.SND])
+  fun views statement = directions (rule statement)
+  val of_index = views ``!z. opened_a z <=> !w. opened_r z w``
   val rules =
-    map rule
-      [``!z. opened_a z ==> !w. opened_d w``,
-       ``!z. opened_a z ==> !w. opened_r w z``,
-       ``!z. opened_a z ==> !w. opened_r z w``,
-       ``!z. opened_a z ==> !w v. opened_t w v z``,
-       ``!z. opened_a z ==> !p. opened_p p``,
-       ``!z. opened_a z ==> !f. opened_f f``]
+    [views ``!z. opened_a z <=> !w. opened_d w``,
+     views ``!z. opened_a z <=> !w. opened_r w z``,
+     of_index,
+     views ``!z. opened_a z <=> !w v. opened_t w v z``,
+     views ``!z. opened_a z <=> !p. opened_p p``,
+     views ``!z. opened_a z <=> !f. opened_f f``]
   val universals =
     [``!w. opened_d w``, ``!w. opened_r w a``, ``!w. opened_r a w``,
      ``!w v. opened_t w v a``, ``!p. opened_p p``, ``!f. opened_f f``]
@@ -9449,8 +9462,21 @@ local
      ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
   val fact = ``opened_a a``
   val holds = ``opened_q : bool``
-  val of_constant = rule ``opened_c ==> !w. opened_d w``
+  val of_constant = reversible_intro (views ``opened_c <=> !w. opened_d w``)
 in
+val _ =
+  test
+    ("FAST_TAC opens an eta-contracted universal conclusion",
+     fn () =>
+       let
+         val intro = Conv.CONV_RULE
+           (Conv.BINDER_CONV (Conv.RAND_CONV (Conv.RAND_CONV Drule.ETA_CONV)))
+           (rule ``!z. opened_a z ==> !w. opened_r z w``)
+       in
+         closes_in_time (classicalLib.FAST_TAC [clasetLib.Intro intro])
+           ([fact], ``!w. opened_r a w``)
+       end)
+
 val _ =
   List.app
     (fn (name, tactic) =>
@@ -9460,12 +9486,12 @@ val _ =
             ListPair.allEq
               (fn (th, universal) =>
                 List.all
-                  (fn declare =>
-                    List.all (closes_in_time (tactic [declare th]))
+                  (fn declared =>
+                    List.all (closes_in_time (tactic declared))
                       [([fact], universal),
                        ([fact, holds], boolSyntax.mk_conj (holds, universal)),
                        ([fact, holds], boolSyntax.mk_conj (universal, holds))])
-                  [clasetLib.Intro, clasetLib.SIntro])
+                  [[clasetLib.Intro (fst th)], reversible_intro th])
               (rules, universals));
        test
          (name ^ " applies an induction rule given as an introduction",
@@ -9539,21 +9565,18 @@ val _ =
                   ``!w v. opened_r w v``)]
             end);
        test
-         (name ^ " takes back a safe rule that asks for more than needed",
+         (name ^ " takes back a safe rule whose premise is out of reach",
           fn () =>
             List.all
               (fn (rules, goal) => closes_in_time (tactic rules) goal)
-              [([clasetLib.SIntro of_constant,
-                 clasetLib.Intro (rule ``!x. opened_d x``)],
+              [(of_constant @ [clasetLib.Intro (rule ``!x. opened_d x``)],
                 ([], ``!w. opened_d w``)),
-               ([clasetLib.SIntro of_constant],
+               (of_constant,
                 ([``!x. opened_a x ==> opened_d x``, ``!x. opened_a x``],
                  ``!w. opened_d w``)),
-               ([clasetLib.SIntro
-                   (rule ``!z. opened_a z ==> !w. opened_r z w``)],
+               (reversible_intro of_index,
                 ([``!x y. opened_r x y``], ``!w. opened_r a w``)),
-               ([clasetLib.SIntro of_constant,
-                 clasetLib.SIntro numTheory.INDUCTION],
+               (of_constant @ [clasetLib.SIntro numTheory.INDUCTION],
                 ([``opened_d 0``, ``!n. opened_d n ==> opened_d (SUC n)``],
                  ``!w. opened_d w``))])))
     searches
@@ -9625,12 +9648,12 @@ local
         closes_in_time (tactic (steps @ others))
           ([``opened_first``], ``!w. opened_d w``))
       (orders steps)
-  fun either_way (steps, others, statement) =
-    [(steps, others @ [clasetLib.Intro (rule statement)]),
-     (steps, others @ [clasetLib.SIntro (rule statement)])]
-  val from_need = ``opened_need ==> !w. opened_d w``
-  val from_middle = ``opened_middle ==> !w. opened_d w``
-  val safe = clasetLib.SIntro (rule ``opened_wrong ==> opened_middle``)
+  fun either_way (steps, others, th) =
+    [(steps, others @ [clasetLib.Intro (fst th)]),
+     (steps, others @ reversible_intro th)]
+  val from_need = views ``opened_need <=> !w. opened_d w``
+  val from_middle = views ``opened_middle <=> !w. opened_d w``
+  val safe = reversible_intro (views ``opened_wrong <=> opened_middle``)
 in
 val _ =
   List.app
@@ -9656,7 +9679,7 @@ val _ =
           (name ^ " applies such a rule after an elimination for the goal",
            fn () =>
              List.all (proves_in_all_orders tactic)
-               [([clasetLib.Intro (rule from_need), idle,
+               [([clasetLib.Intro (fst from_need), idle,
                   clasetLib.Elim
                     (rule ``opened_first ==> (opened_need ==> opened_d w) ==>
                             opened_d w``)], [])]);
@@ -9665,20 +9688,91 @@ val _ =
            fn () =>
              proves
                [([idle, need],
-                 [safe, dest ``opened_need ==> opened_middle``], from_middle),
+                 safe @ [dest ``opened_need ==> opened_middle``], from_middle),
                 ([idle, need],
-                 [safe, dest ``opened_need ==> opened_middle``],
-                 ``opened_middle \/ opened_c ==> !w. opened_d w``),
+                 safe @ [dest ``opened_need ==> opened_middle``],
+                 views ``opened_middle \/ opened_c <=> !w. opened_d w``),
                 ([idle, need],
-                 [clasetLib.SIntro (rule ``opened_wrong ==> opened_a x``),
-                  dest ``opened_need ==> !x. opened_a x``],
-                 ``(!x. opened_a x) ==> !w. opened_d w``),
+                 reversible_intro (views ``opened_wrong <=> opened_a x``) @
+                 [dest ``opened_need ==> !x. opened_a x``],
+                 views ``(!x. opened_a x) <=> !w. opened_d w``),
                 ([idle, dest ``opened_first ==> !p. opened_p p``],
-                 [clasetLib.SIntro
-                    (rule ``opened_wrong ==> opened_p (x, y)``)],
-                 ``(!p. opened_p p) ==> !w. opened_d w``)])
+                 reversible_intro (views ``opened_wrong <=> opened_p (x, y)``),
+                 views ``(!p. opened_p p) <=> !w. opened_d w``)])
       end)
     [("FAST_TAC", classicalLib.FAST_TAC), ("SLOW_TAC", classicalLib.SLOW_TAC)]
+end
+
+(* Both rules are reversible.  Each round leaves the same open goal,
+   with a fresh parameter in place of the previous one. *)
+local
+  val mutual =
+    map rule [``(!w. opened_a w) ==> !v. opened_d v``,
+              ``(!w. opened_d w) ==> !v. opened_a v``]
+  val universal = ``!v. opened_a v``
+  val holds = ``opened_c``
+  val safe = classicalLib.SAFE_TAC (map clasetLib.SIntro mutual)
+  val depth =
+    NTactical.DETERM
+      (classicalLib.CS_DEPTH_SOLVE_TAC {dup = false} 2
+         (add_sintros (ListPair.zip (["to_d", "to_a"], mutual))
+            (clasetLib.the_claset ())))
+  fun within check =
+    autoTestTimeout.preempt (Time.fromSeconds 3) check ()
+    handle autoTestTimeout.TIMEOUT _ => false
+in
+val _ =
+  test
+    ("SAFE_TAC stops at the repeated goal and finishes its siblings",
+     fn () => within (fn () =>
+       let
+         fun residues w = #1 (test_valid safe ([holds], w))
+       in
+         same_goals (residues (boolSyntax.mk_conj (universal, holds)))
+                    [([holds], ``$! opened_a``)] andalso
+         (case residues universal of
+              [(asl, w)] =>
+                let val v = rand w
+                in
+                  is_var v andalso
+                  boolSyntax.goal_eq (asl, boolSyntax.mk_forall (v, w))
+                                     ([holds], universal)
+                end
+            | _ => false)
+       end))
+
+val _ =
+  test
+    ("best-first search exhausts repeated universal introductions",
+     fn () => within (fn () =>
+       tactic_fails (classicalLib.FIRST_BEST_TAC (map clasetLib.SIntro mutual))
+         ([], universal)))
+
+val _ =
+  test
+    ("clarification and safe closing stop at a repeated premise",
+     fn () => within (fn () =>
+       let
+         val cs = add_sintros
+           [("to_d", rule ``!x. opened_a x ==> opened_d x``),
+            ("to_a", rule ``!x. opened_d x ==> opened_a x``)]
+           (clasetLib.the_claset ())
+         val close = classicalLib.CS_SAFE_CLOSE_TAC ignore cs Tactical.ALL_TAC
+         val clarify = NTactical.DETERM (classicalLib.CS_CLARIFY_TAC cs)
+       in
+         same_goals (#1 (test_valid clarify ([], ``T ==> opened_a x``)))
+                    [([boolSyntax.T], ``opened_a x``)] andalso
+         same_goals (#1 (test_valid close ([], ``opened_a x /\ p``)))
+                    [([], ``opened_a x``), ([], ``p:bool``)]
+       end))
+
+val _ =
+  test
+    ("bounded depth backtracks at a repeated open goal",
+     fn () => within (fn () =>
+       tactic_fails depth ([holds], universal) andalso
+       List.all (fn tac => null (#1 (test_valid tac
+         ([``!x. opened_d x``], universal)))) [safe, depth]))
 end
 
 (* What is left of the universal is as safe a goal for the rule. *)
@@ -9687,8 +9781,7 @@ val _ =
     ("SAFE_TAC applies a safe rule that concludes a universal to one",
      fn () =>
        closes_in_time
-         (classicalLib.SAFE_TAC
-            [clasetLib.SIntro (rule ``!z. opened_a z ==> !w. opened_r z w``)])
+         (classicalLib.SAFE_TAC (reversible_intro of_index))
          ([fact, holds],
           boolSyntax.mk_conj (holds, ``!w. opened_r a w``)))
 
@@ -9698,8 +9791,8 @@ val _ =
      fn () =>
        closes_in_time
          (classicalLib.SAFE_TAC
-            [clasetLib.SIntro of_constant,
-             clasetLib.SIntro (rule ``!x. opened_a x ==> opened_d x``)])
+            (of_constant @
+             reversible_intro (views ``!x. opened_a x <=> opened_d x``)))
          ([``opened_c``, holds],
           boolSyntax.mk_conj (holds, ``!w. opened_d w``)))
 end
@@ -9794,15 +9887,14 @@ fun unc_rule tm =
     (tm,
      Rewrite.REWRITE_TAC
        [unc_A_def, unc_P_def, unc_R_def, unc_holds_def, pairTheory.UNCURRY])
-val unc_intro =
-  unc_rule ``!z. unc_P z ==>
-                 unc_A (UNCURRY (f : 'a -> 'b -> 'c) z)``
-val unc_dest =
-  unc_rule ``!z. unc_A (UNCURRY (f : 'a -> 'b -> 'c) z) ==> unc_P z``
+val (unc_intro, unc_dest) =
+  directions
+    (unc_rule ``!z. unc_P z <=> unc_A (UNCURRY (f : 'a -> 'b -> 'c) z)``)
 val unc_head =
   unc_rule ``!z. unc_P z ==> UNCURRY (unc_R : 'a -> 'b -> bool) z``
 val unc_any_head =
-  unc_rule ``!r z. unc_holds r z ==> UNCURRY (r : 'a -> 'b -> bool) z``
+  directions
+    (unc_rule ``!r z. unc_holds r z <=> UNCURRY (r : 'a -> 'b -> bool) z``)
 val unc_exists =
   unc_rule ``!z. unc_P z ==>
                  ?w : 'd. unc_R w (UNCURRY (f : 'a -> 'b -> 'c) z)``
@@ -9812,18 +9904,20 @@ val unc_goals =
     val atom = ``unc_A (UNCURRY (f : 'a -> 'b -> 'c) (a, b))``
   in
     [("an introduction", [clasetLib.Intro unc_intro], ([pair], atom)),
-     ("a safe introduction", [clasetLib.SIntro unc_intro], ([pair], atom)),
+     ("a safe introduction", reversible_intro (unc_intro, unc_dest),
+      ([pair], atom)),
      ("a destruction", [clasetLib.Dest unc_dest], ([atom], pair)),
-     ("a safe destruction", [clasetLib.SDest unc_dest], ([atom], pair)),
+     ("a safe destruction",
+      [clasetLib.SDest unc_dest, clasetLib.Intro unc_intro], ([atom], pair)),
      ("an introduction, at a pair variable", [clasetLib.Intro unc_intro],
       ([``unc_P (q : 'a # 'b)``],
        ``unc_A (UNCURRY (f : 'a -> 'b -> 'c) q)``)),
      ("an introduction of a relation", [clasetLib.Intro unc_head],
       ([pair], ``UNCURRY (unc_R : 'a -> 'b -> bool) (a, b)``)),
-     ("an introduction of any relation", [clasetLib.Intro unc_any_head],
+     ("an introduction of any relation", [clasetLib.Intro (fst unc_any_head)],
       ([``unc_holds (r : 'a -> 'b -> bool) (a, b)``],
        ``UNCURRY (r : 'a -> 'b -> bool) (a, b)``)),
-     ("a safe introduction of any relation", [clasetLib.SIntro unc_any_head],
+     ("a safe introduction of any relation", reversible_intro unc_any_head,
       ([``unc_holds (r : 'a -> 'b -> bool) (a, b)``],
        ``UNCURRY (r : 'a -> 'b -> bool) (a, b)``)),
      ("an introduction, below a quantifier", [clasetLib.Intro unc_exists],
@@ -9866,6 +9960,15 @@ val _ =
               Tactical.THEN
                 (Tactical.REPEAT Tactic.STRIP_TAC, Tactic.RES_TAC)))
       end
+    (* Keep the variable head and the undetermined relation, but take
+       both cases: the conclusion implies both premises for every r. *)
+    val by_cases =
+      Tactical.prove
+        (``((r : 'a -> 'b -> bool) x y ==> s x y) /\
+           (~r x y ==> s x y) ==> s x y``,
+         Tactical.THEN
+           (Tactic.ASM_CASES_TAC ``(r : 'a -> 'b -> bool) x y``,
+            Rewrite.ASM_REWRITE_TAC []))
     (* The rule names no abstraction, but an unknown relation. *)
     fun about_any_relation (kind, relation) =
       let
@@ -9875,7 +9978,7 @@ val _ =
           let
             val atom = ``UNCURRY (r : 'a -> 'b -> bool) ^pair``
             val holds = ``unc_holds (r : 'a -> 'b -> bool) ^pair``
-            val intro = unc_rule ``^holds ==> ^atom``
+            val (intro, dest) = directions (unc_rule ``^holds <=> ^atom``)
             val elim =
               Tactical.prove
                 (``^atom ==> (^holds ==> q) ==> q``,
@@ -9884,18 +9987,14 @@ val _ =
                     Tactical.FIRST_ASSUM Tactic.MATCH_MP_TAC,
                     Rewrite.ASM_REWRITE_TAC [unc_holds_def]])
           in
-            map (fn (name, rule, goal) =>
+            map (fn (name, rules, goal) =>
                    (name ^ " of any relation at " ^ place ^ ", " ^ kind,
-                    [rule], goal))
-              [("an introduction", clasetLib.Intro intro, ([held], written)),
-               ("a safe introduction", clasetLib.SIntro intro,
+                    rules, goal))
+              [("an introduction", [clasetLib.Intro intro], ([held], written)),
+               ("a safe introduction", reversible_intro (intro, dest),
                 ([held], written)),
-               ("a destruction",
-                clasetLib.Dest (unc_rule ``^atom ==> ^holds``),
-                ([written], held)),
-               ("an elimination",
-                clasetLib.Elim elim,
-                ([written], held))]
+               ("a destruction", [clasetLib.Dest dest], ([written], held)),
+               ("an elimination", [clasetLib.Elim elim], ([written], held))]
           end
       in
         List.concat
@@ -9909,7 +10008,7 @@ val _ =
        ("an introduction of a quantifier", [clasetLib.Intro (intro all)],
         ([pair], at all)),
        ("a safe introduction of a quantifier",
-        [clasetLib.SIntro (intro all)], ([pair], at all)),
+        reversible_intro (intro all, dest all), ([pair], at all)),
        ("a destruction of a conjunction", [clasetLib.Dest (dest conj)],
         ([at conj], pair)),
        ("an elimination of a conjunction", [clasetLib.Elim (elim conj)],
@@ -9920,8 +10019,12 @@ val _ =
               ``unc_holds (r : 'a -> 'b -> bool) z ==> UNCURRY r z``)],
         ([at ``\(x, y). ~unc_R (y : 'b) (x : 'a)``],
          ``~unc_R (b : 'b) (a : 'a)``)),
+       ("a negation beside a rule headed by a variable",
+        [clasetLib.Intro unc_sub],
+        ([``~unc_R (b : 'b) (a : 'a)``],
+         at ``\(x, y). ~unc_R (y : 'b) (x : 'a)``)),
        ("a negation beside a safe rule headed by a variable",
-        [clasetLib.SIntro unc_sub],
+        [clasetLib.SIntro by_cases],
         ([``~unc_R (b : 'b) (a : 'a)``],
          at ``\(x, y). ~unc_R (y : 'b) (x : 'a)``)),
        ("no rule for it", [],
