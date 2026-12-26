@@ -88,7 +88,7 @@ described in `../RESOURCE_BUDGETS.md`.
   `t`, and `g 0 = f 0` names `g` as `f`, as reflexivity does in
   Isabelle.  A name that makes a condition such as `!m. m < n ==> f m =
   g m` an equation of `f` with itself is not taken for the rewrite, which
-  would only unfold `f`.  The rule rewrites only when one
+  would only unfold `f`.  Ordinarily the rule rewrites only when one
   witness remains; with several, the rewrite to `T` of the whole
   equation, in either orientation, chooses.  Where that equation leaves a
   variable of the conditions open and the context names nothing for it,
@@ -121,6 +121,11 @@ described in `../RESOURCE_BUDGETS.md`.
   The first simplification of a goal is tried without these rewrites
   and made again with them, within a share of the budget, where that
   leaves a goal and one was there to be tried (`with_witnesses_last`).
+  In that share, any witness can serve if it proves the whole goal.
+  A universal in the context need not stop an open condition being
+  simplified to find one. If the choice leaves goals or spends the
+  share, the ordinary pass gets back its budget and counted rewrites.
+  No cached answer that depends on the choice serves that pass.
   A term that one of them makes is walked anew, and what is nested in it
   with it.  So a traversal that tries them remembers which terms it found
   in normal form, with what the finding depended on, as for an answer,

@@ -644,7 +644,11 @@ in
   fun keeping_answers_unless spent f =
     let val outer = current ()
     in
-      ThreadLocal.set (answers_cut_short, SOME spent);
+      ThreadLocal.set
+        (answers_cut_short,
+         SOME (case outer of
+                   NONE => spent
+                 | SOME earlier => fn () => spent () orelse earlier ()));
       Portable.finally
         (fn () => ThreadLocal.set (answers_cut_short, outer)) f ()
     end
@@ -750,6 +754,11 @@ local
   val first : (trial * checkpoint) option ThreadLocal.t =
     ThreadLocal.new ()
   fun current_first () = Option.join (ThreadLocal.get first)
+  (* An arbitrary witness can suffice to prove the whole goal but must
+     not determine the form of a goal we leave. The flag is set at the
+     first departure from the usual simplification. *)
+  val choosing : bool ref option ThreadLocal.t = ThreadLocal.new ()
+  fun current_choice () = Option.join (ThreadLocal.get choosing)
   fun meet circumstance =
     (case (circumstance, current_growth ()) of
          (Chain_cut, Trying) => ThreadLocal.set (growth, Tried)
@@ -1330,6 +1339,28 @@ in
       else Portable.finally leave attempt ()
     end
 
+  fun may_choose () =
+    case current_choice () of
+        NONE => false
+      | SOME used => (used := true; true)
+
+  (* Try a name the context supplies even where it supplies two. Where
+     that leaves a goal, start again with the usual requirement of a
+     unique result. No answer depending on a choice may serve the retry. *)
+  fun trying_names restore run =
+    let
+      val saved = current_choice ()
+      val used = ref false
+      fun attempt () =
+        (ThreadLocal.set (choosing, SOME used);
+         keeping_answers_unless (fn () => !used) run)
+      val (answer, proof) = Portable.finally
+        (fn () => ThreadLocal.set (choosing, saved)) outcome attempt
+    in
+      if proof orelse not (!used) then answer ()
+      else (restore (); run ())
+    end
+
   (* [run ()], a goal's simplification.  The first one of a pass that is
      tried leaves the witnessed rules out: other rewrites may prove the
      goal, and those rules are tried at every term before them.  If it
@@ -1355,11 +1386,12 @@ in
             val (answer, in_vain) =
               Portable.finally
                 (fn () => ThreadLocal.set (witnesses, Taken)) attempt ()
+            fun restore () =
+              (take_back (); ThreadLocal.set (growth, before_it))
           in
             if in_vain then
-              (take_back ();
-               ThreadLocal.set (growth, before_it);
-               within_share run
+              (restore ();
+               trying_names restore (fn () => within_share run)
                handle searchBudget.LimitReached _ =>
                  (take_back ();
                   ThreadLocal.set (growth, Tried);
@@ -5405,6 +5437,13 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
            | Impossible => ()
     val _ = attempt false reduce
     val _ = if null (!found) then attempt true reduce_to_names else ()
+    (* [possible] keeps an open condition as it stands in the presence
+       of any universal. Where that found no name, simplifying it may
+       expose one: [x IN A] reads as [A x] beside [!z. P (f z)]. *)
+    val _ =
+      if general andalso null (!found) andalso not (#fact rule) andalso
+         may_choose () then attempt false reduce_to_names
+      else ()
     fun closed_holds (conjunct, simplified) =
       free_in_any variables conjunct orelse
       from_context conjunct orelse
@@ -5455,17 +5494,18 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
         Drule.PROVE_HYP (Thm.EQ_MP (Thm.SYM reduction) proof)
           (choose variables)
       end
+    fun result theorem =
+      (theorem, List.filter
+         (fn v => free_in_any [v] (Thm.concl theorem)) variables)
   in
     case !found of
-        [theorem] =>
-          (theorem,
-           List.filter
-             (fn v => free_in_any [v] (Thm.concl theorem)) variables)
-      | [] =>
+        [] =>
           if #fact rule andalso not (null variables) then
             (for_some_value (), [])
           else raise ERR "witnessed_rewrite" "no witness"
-      | _ => raise ERR "witnessed_rewrite" "several witnesses"
+      | theorem :: others =>
+          if null others orelse may_choose () then result theorem
+          else raise ERR "witnessed_rewrite" "several witnesses"
   end
 
 val no_witnessed_rule = ERR "witnessed_reducer" "no rule"

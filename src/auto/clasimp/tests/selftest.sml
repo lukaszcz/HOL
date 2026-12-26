@@ -2058,6 +2058,30 @@ val _ =
           ([], ``b IN (B : num set) ==> a IN B ==>
                  witnessed_f B = witnessed_g b``)])
 
+val _ =
+  check
+    ("either member suffices for a proof, neither determines a residual",
+     fn () =>
+       let
+         val all = ``!z. (P : num -> bool) (witnessed_g z)``
+         val other = ``!z. (X : num -> bool) (witnessed_g z)``
+         val w = ``(P : num -> bool) (witnessed_f B)``
+         val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+         fun check_members members =
+           let val open_goal = (members @ [other], w)
+           in
+             valid_closes (simp [witnessed_rule]) (members @ [all], w) andalso
+             valid_closes (clasimpLib.CLARSIMP_TAC [witnessed_rule])
+               (all :: members, w) andalso
+             leaves [open_goal] (simp [witnessed_rule]) open_goal
+           end
+       in
+         List.all check_members
+           [[``a IN (B : num set)``, ``b IN (B : num set)``],
+            [``(B : num set) a``, ``(B : num set) b``],
+            [``(B : num set) a``]]
+       end)
+
 (* A condition that becomes [x = t] names [x] where the context names
    nothing: [x IN {a}], also where the term has another left-hand side
    below it, and an equation that is stated about a member. *)
