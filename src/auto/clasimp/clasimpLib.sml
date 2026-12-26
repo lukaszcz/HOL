@@ -6811,9 +6811,9 @@ fun simp_state ctxt budget ss resolved =
     (budgeted_decisions ctxt budget) budget ss []
     resolved
 
-fun simp_with_state bound state resolved goal ctxt =
-  deferred_view_tactic state (fn viewed => bound viewed state) goal
-    (clasetLib.assuming resolved ctxt)
+fun simp_with_state bound state resolved =
+  clasetLib.assuming resolved
+    (deferred_view_tactic state (fn viewed => bound viewed state))
 
 fun standalone_simp name bound ss arguments =
   failing_when_spent name (fn goal =>

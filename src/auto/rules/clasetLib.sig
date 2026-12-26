@@ -313,9 +313,11 @@ sig
      through one of the theorems keeps them as hypotheses of the proof, and
      the parameters the search makes avoid their free variables. *)
   val assumed_hypotheses : term list Context.Data.slot
-  (* The context with those of the given theorems among them; the marks a
-     simplifier argument carries as hypotheses say nothing. *)
-  val assuming : thm list -> Context.t -> Context.t
+  (* The tactic with those of the given theorems among them; the marks a
+     simplifier argument carries as hypotheses say nothing.  The theorem it
+     proves has a hypothesis that the goal assumes in another spelling, up
+     to beta, eta and pairs, as the goal spells it. *)
+  val assuming : thm list -> tactic -> tactic
 
   (* The free variables of the goal the outermost invocation was given, or
      NONE outside of one. *)

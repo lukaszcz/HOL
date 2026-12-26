@@ -11681,6 +11681,46 @@ val _ =
           | _ => false)
        handle autoTestTimeout.TIMEOUT _ => false | HOL_ERR _ => false)
 
+(* The search takes a cited theorem's hypothesis for an assumption that is
+   spelt otherwise.  The proof may keep it only as the goal has it. *)
+val _ =
+  in_new_theory "spelt_otherwise"
+    (fn () =>
+      let
+        val _ = app (fn name => new_constant (name, ``:num -> bool``))
+                  ["spelt_p", "spelt_r", "spelt_s"]
+        val spelt_q_def =
+          new_definition ("spelt_q_def", ``spelt_q (n:num) = T``)
+        val rule =
+          Tactical.prove
+            (``!x. spelt_p x ==> spelt_q x``,
+             Rewrite.REWRITE_TAC [spelt_q_def])
+        val cases =
+          [(``$! spelt_r``, ``!x. spelt_r x``),
+           (``!x. spelt_r x``, ``$! spelt_r``),
+           (``(\x. spelt_r x /\ spelt_s x) 1``, ``spelt_r 1 /\ spelt_s 1``),
+           (``spelt_r 1 /\ spelt_s 1``, ``(\x. spelt_r x /\ spelt_s x) 1``),
+           (``UNCURRY (\x y. spelt_r x /\ spelt_s y) (1, 2)``,
+            ``spelt_r 1 /\ spelt_s 2``)]
+        fun proves tactic (hypothesis, assumption) =
+          let val cited = Drule.ADD_ASSUM hypothesis rule
+          in
+            closes (tactic [clasetLib.Dest cited])
+              ([assumption, ``spelt_p 0``], ``spelt_q 0``) andalso
+            closes (tactic [clasetLib.Intro cited])
+              ([assumption, ``spelt_p 0``], ``?x. spelt_q x``)
+          end
+      in
+        List.app
+          (fn (name, tactic) =>
+            check
+              (name ^
+               " discharges a cited hypothesis the goal spells otherwise",
+               fn () => List.all (proves tactic) cases))
+          [("AUTO", clasimpLib.AUTO_TAC), ("FORCE", clasimpLib.FORCE_TAC),
+           ("FASTFORCE", clasimpLib.FASTFORCE_TAC)]
+      end) ()
+
 (* A cited hypothesis fixes a variable, and the proof may hold only for it
    as it is.  The simplifier brings it into the goal with a rewrite, and
    the assumption says only later which number the goal is about; or it

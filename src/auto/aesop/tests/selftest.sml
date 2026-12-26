@@ -6007,3 +6007,38 @@ val _ =
              clasetLib.Intro redex_rule])
          ([``redex_set <> {}``, ``redex_q (FST (m : num, n : num)) : bool``],
           ``?n. redex_p n``))
+
+(* The search takes a cited theorem's hypothesis for an assumption that is
+   spelt otherwise.  The proof may keep it only as the goal has it, whether
+   the theorem is needed or not. *)
+val _ =
+  check
+    ("AESOP_TAC discharges a cited hypothesis the goal spells otherwise",
+     fn () =>
+       let
+         val _ = app (fn name => new_constant (name, ``:num -> bool``))
+                   ["spelt_p", "spelt_r", "spelt_s"]
+         val spelt_q_def =
+           new_definition ("spelt_q_def", ``spelt_q (n:num) = T``)
+         val spelt_t_def =
+           new_definition ("spelt_t_def", ``spelt_t (n:num) = T``)
+         fun rule hypotheses statement =
+           clasetLib.Dest
+             (List.foldl (Lib.uncurry Drule.ADD_ASSUM)
+                (Tactical.prove
+                   (statement,
+                    Rewrite.REWRITE_TAC [spelt_q_def, spelt_t_def]))
+                hypotheses)
+         val needed = ``!x. spelt_p x ==> spelt_q x``
+         val idle = ``!x. spelt_s x ==> spelt_t x``
+         val conjunction = ``spelt_r 1 /\ spelt_s 1``
+         val redex = ``(\x. spelt_r x /\ spelt_s x) 1``
+       in
+         List.all
+           (fn (rules, assumption) =>
+              closes_goal (aesopLib.AESOP_TAC rules)
+                ([assumption, ``spelt_p 0``], ``spelt_q 0``))
+           [([rule [``!x. spelt_r x``] needed], ``$! spelt_r``),
+            ([rule [conjunction] needed], redex),
+            ([rule [conjunction] idle, rule [] needed], redex)]
+       end)

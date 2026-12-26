@@ -2882,12 +2882,46 @@ val assumed_hypotheses : term list Context.Data.slot =
     {name = "clasetLib.assumed_hypotheses", empty = [],
      pp = fn _ => "<the given theorems' hypotheses>"}
 
-fun assuming theorems ctxt =
+(* The search reads its goal reduced, so it takes such a hypothesis for an
+   assumption that is spelt otherwise.  The theorem of the whole goal may
+   have it only as the goal does. *)
+fun spelt_as_assumed assumptions theorem =
+  let
+    val reduce =
+      Conv.QCONV
+        (Conv.THENC (clasetRules.paired_conv, Conv.DEPTH_CONV Drule.ETA_CONV))
+    val reduced = Portable.HOLSusp.delay (fn () => map reduce assumptions)
+    fun respell (hypothesis, theorem) =
+      if tmem hypothesis assumptions then theorem
+      else
+        let
+          val equation = reduce hypothesis
+          fun meets equation' =
+            aconv (rhs (concl equation)) (rhs (concl equation'))
+        in
+          case List.find meets (Portable.HOLSusp.force reduced) of
+              SOME equation' =>
+                PROVE_HYP
+                  (EQ_MP (TRANS equation' (SYM equation))
+                     (ASSUME (lhs (concl equation')))) theorem
+            | NONE => theorem
+        end
+  in
+    List.foldl respell theorem (Thm.hyp theorem)
+  end
+
+fun assuming theorems (tactic : tactic) (goal as (assumptions, _)) ctxt =
   case List.concat (map (Thm.hyp o markerLib.strip_wrappers) theorems) of
-      [] => ctxt
+      [] => tactic goal ctxt
     | hypotheses =>
-        Context.Data.update assumed_hypotheses
-          (Lib.op_union aconv hypotheses) ctxt
+        let
+          val (goals, validation) =
+            tactic goal
+              (Context.Data.update assumed_hypotheses
+                 (Lib.op_union aconv hypotheses) ctxt)
+        in
+          (goals, spelt_as_assumed assumptions o validation)
+        end
 
 (* A tactic called within another, as by a claset's wrapper or an Aesop
    rule, works on a part of the goal the outer one was given. *)
@@ -2936,8 +2970,9 @@ fun with_invocation_fact_env_raw create_environment
           extra_markers leftovers classical_cs
         val environment = create_environment goal facts
       in
-        body invocation_cs invocation_ss simp_controls environment goal
-          (posing goal (assuming theorems ctxt))
+        assuming theorems
+          (body invocation_cs invocation_ss simp_controls environment) goal
+          (posing goal ctxt)
       end))
 
 (* Whether the search can meet an implication of the invocation at types
