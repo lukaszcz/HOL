@@ -214,7 +214,7 @@ described in `../RESOURCE_BUDGETS.md`.
    facts and claset rules are transported through certified views and
    the tactic is retried with the originals installed; transported rules
    keep their declared role, and a safe consumer gains no unsafe rule.
-   A view that states only what the claset has the rule as (`restates`)
-   is none.  Where no rule has a view, a call that leaves goals still
-   makes the retry if a `Once`/`Ntimes` allowance is used up: it goes
-   without that rewrite.
+   A view that is, up to eta, what the claset has the rule as
+   (`restates`) is none.  Where no rule has a view, a call that leaves
+   goals still makes the retry if a `Once`/`Ntimes` allowance is used up:
+   it goes without that rewrite.

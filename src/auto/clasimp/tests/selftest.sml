@@ -11967,6 +11967,53 @@ val _ =
     ("a rule that restates its goal is passed over unless it gives a value",
      in_new_theory "restatingRulesFixture" restating_rules)
 
+(* A view keeps the fact that the middle rule gives in the form that the
+   simpset gives the last rule's premise.  The claset has that rule with
+   its two inequalities conjoined, which the premise does not meet. *)
+fun nested_premises () =
+  let
+    val definitions =
+      map new_definition
+        [("nested_w_def", ``nested_w (x:num) = T``),
+         ("nested_v_def", ``nested_v (x:num) = T``),
+         ("nested_c_def", ``nested_c (x:num) = T``),
+         ("nested_d_def", ``nested_d (x:num) = T``),
+         ("nested_e_def", ``nested_e (x:num) = T``),
+         ("nested_n_def", ``nested_n (x:num) = T``),
+         ("nested_k_def", ``nested_k (x:num) = T``)]
+    val rule = opaque_rule definitions
+    val unfolded =
+      clasetLib.Simp
+        (rule `!x. nested_d x <=>
+                   !y. x <= y /\ y <= x ==> nested_c y`)
+    val both =
+      clasetLib.Simp (rule `!x. nested_n x <=> nested_w x /\ nested_e x`)
+    fun rules destruct =
+      [destruct (rule `!x. nested_w x ==> nested_v x`),
+       destruct
+         (rule `!x. nested_v x ==>
+                    !y. x <= y /\ y <= x ==> nested_c y`),
+       destruct (rule `!x. nested_d x ==> nested_k x`)]
+    val goal = ``nested_k 0``
+    val calls =
+      [(clasimpLib.CLARSIMP_TAC, clasetLib.SDest, ``nested_w 0``),
+       (clasimpLib.AUTO_TAC, clasetLib.SDest, ``nested_w 0``),
+       (clasimpLib.AUTO_TAC, clasetLib.Dest, ``nested_n 0``),
+       (clasimpLib.FASTFORCE_TAC, clasetLib.SDest, ``nested_n 0``),
+       (clasimpLib.FASTFORCE_TAC, clasetLib.Dest, ``nested_n 0``)]
+  in
+    List.all
+      (fn (tactic, destruct, fact) =>
+        closes_within 10 (tactic (unfolded :: both :: rules destruct))
+          ([fact], goal))
+      calls
+  end
+
+val _ =
+  check
+    ("a claset rule is used with a premise below its conclusion curried",
+     in_new_theory "nestedPremisesFixture" nested_premises)
+
 (* What a safe step costs is the size of its goal, not how much larger the
    goal is than it was.  A rule opens one small assumption into seventy
    parts, and another then takes 300 steps at one of them: FORCE_TAC spent

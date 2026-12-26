@@ -4121,11 +4121,6 @@ type 'a dependency_index =
 type arithmetic_data =
   {facts : thm list,splits : thm list,generation : int}
 
-(* The premise that a claset rule's view keeps whole, and the one that the
-   claset's own form of the rule does. *)
-type rule_exemptions =
-  {view : clasetRules.spine_exemption,stored : clasetRules.spine_exemption}
-
 (* A claset rule's view in a table's simpset, NONE if it has none there,
    with the work of the conversion and the number of simpsets without some
    rewrites that were built for it.  [cut] says that the conversion had
@@ -4133,7 +4128,7 @@ type rule_exemptions =
    with more it may have a view.  The footprints of the views are in
    [dependencies], under their numbers. *)
 type kept_transport =
-  {number : int,theorem : thm,exemptions : rule_exemptions,
+  {number : int,theorem : thm,exemption : clasetRules.spine_exemption,
    view : thm option,spent : searchBudget.usage,cut : bool,round : int}
 type transport_table =
   {data : arithmetic_data,count : int,
@@ -4520,23 +4515,23 @@ fun kept_transports _ _ NONE = {find=fn _ => NONE,keep=NONE}
         val reached =
           reached_origins no_numbers (#dependencies start) reaches
         val touched = reaches_footprint ordered reaches
-        fun find (theorem,exemptions) =
+        fun find (theorem,exemption) =
           case reached of
               NONE => NONE
             | SOME reached =>
                 List.find
                   (fn (kept : kept_transport) =>
-                    #exemptions kept = exemptions andalso
+                    #exemption kept = exemption andalso
                     same_statement (#theorem kept,theorem) andalso
                     not (HOLset.member (reached,#number kept)))
                   (Termtab.lookup_list (#views start) (concl theorem))
         val table = ref start
-        fun keep footprint (theorem,exemptions) {view,spent,cut,round} =
+        fun keep footprint (theorem,exemption) {view,spent,cut,round} =
           if touched footprint then ()
           else
             let
               val {data,count,views,dependencies} = !table
-              val kept = {number=count,theorem=theorem,exemptions=exemptions,
+              val kept = {number=count,theorem=theorem,exemption=exemption,
                           view=view,spent=spent,cut=cut,round=round}
               val next = {data=data,count=count+1,
                           views=Termtab.cons_list (concl theorem,kept) views,
@@ -9620,26 +9615,24 @@ fun charge_usage budget
    searchBudget.charge_many budget searchBudget.Application applications;
    searchBudget.charge_many budget searchBudget.Normalization normalization)
 
-fun rule_exemptions source : rule_exemptions =
-  {view = clasetLib.transport_rule_exemption source,
-   stored = clasetLib.stored_rule_exemption source}
-
-(* Whether a rule's view states what the claset has the rule as.  The
-   rule's conjoined premises are curried there but for the one [exemption]
-   names, and the search matches a rule's terms up to eta, so [?!x. P x]
-   as [$?! P].  With a view that differs only so, the goal would be searched
-   again with the same rules.  A premise [Q (FST (x,y))] is not matched as
-   [Q x] is, although [clasetNorm.reduce_conv] makes it that. *)
-fun restates exemption theorem view =
+(* Whether a rule's view states what the claset has the rule as, so that
+   the goal would be searched again with the same rules.  Every step made
+   with the one must be made with the other, by the search and by the
+   simplifier, and leave the same formulas.  That is certain up to eta:
+   the search matches [?!x. P x] and [$?! P] alike, and a simpset that
+   writes a rule's quantifier so does the same with the goal's.  It is not
+   for a conjoined premise and its curried form, not even below the rule's
+   own premises.  A fact [!x. P x /\ Q x ==> R x] that a rule gives does
+   not meet a premise [!x. P x ==> Q x ==> R x], nor does the search match
+   [Q (FST (x,y))] as [Q x].  A rule that differs in more keeps its view. *)
+fun restates theorem view =
   let
-    fun result conversion term =
-      boolSyntax.rhs (concl (Conv.QCONV conversion term))
-    val contracted = result (Conv.TOP_DEPTH_CONV Drule.ETA_CONV)
-    val curried = result (curry_premises_except exemption)
+    fun contracted theorem =
+      boolSyntax.rhs (concl
+        (Conv.QCONV (Conv.TOP_DEPTH_CONV Drule.ETA_CONV) (concl theorem)))
   in
     aconv (concl view) (concl theorem) orelse
-    aconv (contracted (concl view))
-      (contracted (curried (concl theorem)))
+    aconv (contracted view) (contracted theorem)
   end
 
 type transported_rule =
@@ -9793,7 +9786,8 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
       (searchBudget.charge budget searchBudget.Candidate;
        let
          val theorem = clasetLib.transport_rule_theorem source
-         val kept = find (theorem, rule_exemptions source)
+         val kept =
+           find (theorem, clasetLib.transport_rule_exemption source)
        in
          SOME ({index = index, source = source, theorem = theorem,
                 excluded =
@@ -9830,16 +9824,16 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
            normalization = made};
         viewed_rule rule (if normalization <= steps then view else NONE)
       end
-    fun derived normalize (theorem, exemptions : rule_exemptions) =
+    fun derived normalize (theorem, exemption) =
       let
         val derived =
           Conv.CONV_RULE
             (finish_rule_normal_form policy
-               (curry_premises_except (#view exemptions)) normalize)
+               (curry_premises_except exemption) normalize)
             theorem
       in
         if aconv (concl derived) boolSyntax.T orelse
-           restates (#stored exemptions) theorem derived
+           restates theorem derived
         then NONE
         else SOME derived
       end
@@ -9888,7 +9882,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
           let
             val (view, store) =
               converted steps (Susp.force normalize_ordinary)
-                (theorem, rule_exemptions source)
+                (theorem, clasetLib.transport_rule_exemption source)
           in store 0; viewed_rule rule view end
       in
         case kept of
@@ -9969,7 +9963,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                      else observed)
                 val (view, store) =
                   converted steps normalize
-                    (theorem, rule_exemptions source)
+                    (theorem, clasetLib.transport_rule_exemption source)
                   handle e as searchBudget.LimitReached _ =>
                     if settled () then raise e else (NONE, fn _ => ())
               in
