@@ -2769,13 +2769,21 @@ local
         String.concatWith ", " (List.map term_with_types (Thm.hyp thm)) ^
         " |- " ^ term_with_types (Thm.concl thm))
     end)
+  fun check_fraction (label, divisor) =
+    check ("CVC_TAC division by " ^ label)
+      [``(a:real) / ^divisor < x``] ``(a:real) / ^divisor <= x``
 in
+  val _ = List.app check_fraction
+    [("1/3", ``(1:real) / 3``), ("2/3", ``(2:real) / 3``),
+     ("1/2", ``(1:real) / 2``), ("~(1/3)", ``~((1:real) / 3)``)]
   val _ = check "CVC_TAC nested inline lambda"
     [``(i:int) < j``, ``(f:(int -> int) -> int) (\b:int. i + 1) = y``]
     ``(i:int) <= j``
   val _ = check "CVC_TAC nested lambda with free source name"
     [``(f:(int -> int) -> int) (\b:int. b0 + 1) = y``]
     ``(f:(int -> int) -> int) (\b:int. b0 + 1) <= y``
+  val _ = check "CVC_TAC real division with a symbolic divisor"
+    [``(a:real) / b < x``] ``(a:real) / b <= x``
 end
 
 (* The oracle tactic reports the goal's negation satisfiable. *)
@@ -4554,6 +4562,23 @@ val _ = block (fn () =>
              HOLset.addList (Term.empty_tmset, assumptions))
         then () else die "wrong arithmetic endpoint sequent"
       end
+    fun evaluation argument value =
+      let val equation = "(= " ^ argument ^ " " ^ value ^ ")" in
+        "(assume @p1 (not " ^ equation ^ "))" ^
+        "(step @p2 " ^ equation ^ " :rule evaluate :args (" ^ argument ^ "))" ^
+        "(step @p3 false :rule contra :premises (@p2 @p1))"
+      end
+    val _ = check []
+      ``HolSmt$smt_rdiv (real_of_int 1)
+         (HolSmt$smt_rdiv (real_of_int 1) (real_of_int 3)) = 3``
+      (evaluation "(/ (to_real 1) (/ (to_real 1) (to_real 3)))" "3/1")
+    val _ =
+      (check [] ``HolSmt$smt_rdiv (real_of_int 1) (real_of_int 0) = 0``
+         (evaluation "(/ (to_real 1) (to_real 0))" "0/1");
+       die "accepted a declared value for SMT real division by zero")
+      handle Feedback.HOL_ERR e =>
+        if String.isSubstring "(rule evaluate)" (Feedback.message_of e) then ()
+        else raise Feedback.HOL_ERR e
     fun aci goal expression =
       check [] goal
         ("(assume @p1 (not " ^ expression ^ "))" ^
@@ -5552,6 +5577,131 @@ val _ = new_constant ("test_collection_predicate", ``:(int -> num) -> bool``)
 val _ = new_constant ("test_count_property", ``:int -> bool``)
 val _ = new_constant ("test_bag_indexed_set", ``:(int -> num) -> bool``)
 val _ = new_constant ("test_constructor_bag_at", ``:int -> int -> num``)
+
+val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  let
+    val guard = ``(i:int) < j``
+    val order = ``(i:int) <= j``
+    val member = ``BAG_IN (x:int) (b:int -> num)``
+    val sum = ``sum_CASE (u:int + int) Num Num``
+    val shared = ``option_CASE (u:int option)
+      ((\k:int. sum_CASE (v:int+int) Num Num) j)
+      (\y. Num y) = (EMPTY_BAG:int->num) x``
+    val equal_cases = ``sum_CASE (v:int+int) Num Num =
+      sum_CASE (w:int+int) Num Num``
+    val redex = ``option_CASE (u:int option)
+      ((\z:bool. T) (BAG_IN (x:int) (\k:int. Num i))) (\y. T)``
+    val equal_nums = [``Num (i:int) = (n:num)``,``Num (j:int) = n``]
+    val equal_lambdas = ``(\k:int. Num i) = (\k:int. Num j)``
+    val left_member = ``(\k:int. Num i) IN (s:(int->num)->bool)``
+    val right_member = ``(\k:int. Num j) IN (s:(int->num)->bool)``
+    val cast_independent = ``(&(case (u:int option) of NONE => Num i
+      | SOME (y:int) => Num j):int) = k``
+    val cast_selector = ``(&(case (u:int option) of NONE => Num i
+      | SOME y => Num y):int) = k``
+    fun contains parts script =
+      List.all (fn part => String.isSubstring part script) parts
+    fun any_wire _ = true
+    val fixtures =
+      [("independent case casts", [cast_independent],
+        contains ["(ite ((_ is ctor_Option_Int_NONE) v3)",
+                  "(v4 v0) (v4 v1))"]),
+       ("selector case cast", [cast_selector],
+        contains ["(ite ((_ is ctor_Option_Int_NONE) v3)",
+                  "(v4 v0) (v4 (abs (sel_Option_Int_"]),
+       ("direct case equality", [``case (u:int option) of NONE => T
+           | SOME y => Num y = Num 1``], any_wire),
+       ("nullary case branch", [``option_CASE (u:int option)
+          ((\k:int. Num (-1)) j) (\y. Num y) = Num 1``], any_wire),
+       ("shared pre-applied case", [shared,equal_cases], any_wire),
+       ("shared pre-applied case reversed", [equal_cases,shared], any_wire),
+       ("shared conditional case", [shared,``(if p then
+          sum_CASE (v:int+int) Num Num else sum_CASE (w:int+int) Num Num) =
+          sum_CASE (w:int+int) Num Num``], any_wire),
+       ("mixed conditional count", [member,``case (u:int option) of
+          NONE => T | SOME y => (if y < 0 then b y else (b:int->num) x) =
+          Num y``], any_wire),
+       ("case beside conditional count", [member,``^sum =
+          (if p then (b:int->num) x else b y)``], any_wire),
+       ("mixed case arms", [``option_CASE (u:int option) ((EMPTY_BAG:int->num) x)
+          Num = option_CASE (v:int option) ((EMPTY_BAG:int->num) x) Num``],
+          any_wire),
+       ("LET binding Num", [member,``case (u:int option) of NONE => T
+          | SOME y => let q = Num y in q = (b:int->num) y``], any_wire),
+       ("LET binding a count", [member,``case (u:int option) of NONE => T
+          | SOME y => let q = (b:int->num) y in q = Num y``], any_wire),
+       ("case compared with LET alias", [member,
+          ``let n = (b:int->num) x in ^sum = n``], any_wire),
+       ("declared bag argument", [member,
+          ``test_collection_predicate (b:int->num)``,
+          ``case (u:int option) of NONE => T | SOME y =>
+            test_collection_predicate (\k. Num (k+y))``], any_wire),
+       ("eta-expanded Num branch", [``option_CASE (u:int option)
+          Num (\y k. Num (k+y)) = Num``], any_wire),
+       ("function domain", [``(f:num->bool) ^sum``], any_wire),
+       ("constructor domain", [member,``SOME ^sum = SOME ((b:int->num) x)``],
+          any_wire),
+       ("SET DELETE element", [``(s:num set) DELETE ^sum = t``], any_wire),
+       ("update index", [``((^sum =+ (i:int)) (f:num->int)) = f``],
+          any_wire),
+       ("update value", [``(((i:int) =+ ^sum) (f:int->num)) = f``],
+          any_wire),
+       ("parsed bag element", [``BAG_IN (x:num) (\k:num.
+          if k = ^sum then 1 else 0)``], any_wire),
+       ("sequence result application",
+          [``smt_seq_nth [f:num->bool] 0 ^sum``], any_wire)]
+    val trans = Z3.goal_to_SmtLib_with_get_proof_translation_for_version
+      (SOME (Z3.version_string ()))
+    fun check translate mode (name,premises,conclusion,wire) =
+      run_test (fn () =>
+        let
+          val label = "Z3 numeric case " ^ name ^ " " ^ mode
+          val _ = testutils.tprint label
+          val input = (premises,conclusion)
+          val result as (translation,query) = translate input
+          val (sent,goal) = SmtLib.sent_goal translation input
+          val _ = if ListPair.allEq (fn (a,b) => Term.identical a b)
+              (sent,premises) andalso
+              goal ~~ conclusion andalso wire (String.concat query)
+            then () else die (String.concat query)
+          val th = replay_z3_translation label input result
+        in
+          if Thm.concl th ~~ conclusion andalso
+             List.all (fn h => List.exists (Term.aconv h) premises)
+               (Thm.hyp th) then
+            (check_oracle_tags label th; testutils.OK ())
+          else die (Hol_pp.thm_to_string th)
+        end)
+    val inputs = List.map (fn (name,premises,wire) =>
+      (name,guard::premises,order,wire)) fixtures @
+      [("equally opaque lambdas",redex::equal_nums,equal_lambdas,any_wire),
+       ("opaque lambda set membership",
+        redex::equal_nums @ [equal_lambdas,right_member],left_member,any_wire),
+       ("opaque lambda direct application",
+        redex::equal_nums,
+        ``(\k:int. Num i) x = (n:num)``,any_wire)]
+    val _ = List.app (fn (mode,translate) =>
+      List.app (check translate mode) inputs)
+      [("strict",trans),("permissive",Thread_Data.setmp
+        SmtLib.drop_untranslatable_assumptions (SOME true) trans)]
+    (* Exercise the public path in which a bag is rewritten to Num of an
+       integer count, and the proof needs an assumption using the case. *)
+    val claim = ``SOME ^sum = SOME ((b:int->num) x)``
+    val q = Term.mk_var ("case_result",Type.bool)
+    val input = ([guard,member,claim,boolSyntax.mk_imp (claim,q)],q)
+    val _ = run_test (fn () =>
+      let
+        val label = "Z3 numeric case constructor and bag count checked proof"
+        val _ = testutils.tprint label
+        val th = Tactical.TAC_PROOF (input,HolSmtLib.Z3_TAC)
+      in
+        if Thm.concl th ~~ q andalso
+           List.exists (Term.aconv claim) (Thm.hyp th) then
+          (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end)
+  in () end)
 
 val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
@@ -6821,6 +6971,29 @@ val _ = block (fn () =>
          ("CPC rejects ill-typed inline purification in exists-elim",
           step "@t3" "false", "attempt to match different tyops")]
     end) ())
+
+val _ = block (fn () =>
+  let
+    fun check (name, configured, tac) divisor = run_test (fn () =>
+      if not configured then () else
+      let
+        val replace_divisor = Term.subst [``d:real`` |-> divisor]
+        val premise = replace_divisor ``(a:real) / d < x``
+        val conclusion = replace_divisor ``(a:real) / d <= x``
+        val label = name ^ " checks division by " ^ term_with_types divisor
+        val _ = testutils.tprint label
+        val th = Tactical.TAC_PROOF (([premise], conclusion), tac)
+      in
+        if Term.aconv (Thm.concl th) conclusion andalso
+           ListPair.allEq (fn (a,b) => Term.aconv a b) (Thm.hyp th, [premise])
+        then (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end)
+    val negative = ``~(1/3):real``
+  in
+    List.app (check z3) [``1/3:real``, negative, ``2/3:real``, ``1/2:real``];
+    check cvc negative
+  end)
 
 val () =
   case List.rev (!failures) of

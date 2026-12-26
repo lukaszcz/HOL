@@ -24,17 +24,9 @@ ifdef HOL4_SELFTEST_SHARD
 HOLSMT_SELFTEST_SHARDS = $(HOL4_SELFTEST_SHARD)
 else
 HOLSMT_SELFTEST_SHARDS = 0/8 1/8 2/8 3/8 4/8 5/8 6/8 7/8
-endif
-
-HOLSMT_SELFTEST_LOGS = $(patsubst %,holsmt-selftest-%.log,\
-  $(subst /,-,$(HOLSMT_SELFTEST_SHARDS)))
 
 # The shards are memory-heavy. Keep their individual logs, but chain the
 # full matrix so a parallel jobserver cannot run multiple heaps at once.
-# Poly/ML's direct runner interprets this configurable cap in MiB.
-ifndef HOLSMT_SELFTEST_MAXHEAP
-HOLSMT_SELFTEST_MAXHEAP = 2800
-endif
 holsmt-selftest-1-8.log: holsmt-selftest-0-8.log
 holsmt-selftest-2-8.log: holsmt-selftest-1-8.log
 holsmt-selftest-3-8.log: holsmt-selftest-2-8.log
@@ -42,19 +34,28 @@ holsmt-selftest-4-8.log: holsmt-selftest-3-8.log
 holsmt-selftest-5-8.log: holsmt-selftest-4-8.log
 holsmt-selftest-6-8.log: holsmt-selftest-5-8.log
 holsmt-selftest-7-8.log: holsmt-selftest-6-8.log
+endif
 
+HOLSMT_SELFTEST_LOGS = $(patsubst %,holsmt-selftest-%.log,\
+  $(subst /,-,$(HOLSMT_SELFTEST_SHARDS)))
+SELFTEST_SHARD = $(subst -,/,$(patsubst holsmt-selftest-%.log,%,$@))
 all: $(HOLSMT_SELFTEST_LOGS)
 
 ifdef POLY
+# Poly/ML's direct runner interprets this configurable cap in MiB.
+ifndef HOLSMT_SELFTEST_MAXHEAP
+HOLSMT_SELFTEST_MAXHEAP = 2800
+endif
+# Exact rules let Holmake discover prerequisites on a clean tree.
 # A .uo is a source-loading manifest on Poly/ML, not compiled ML code.
 # Restore the replay heap rather than compile the library in every shard.
-holsmt-selftest-%.log: selftest.uo $(HOLHEAP)
-	$(tee HOL4_SELFTEST_SHARD=$(subst -,/,$*) $(HOLDIR)/bin/hol \
+$(HOLSMT_SELFTEST_LOGS): selftest.uo $(HOLHEAP)
+	$(tee HOL4_SELFTEST_SHARD=$(SELFTEST_SHARD) $(HOLDIR)/bin/hol \
 	  --gcthreads=1 --maxheap $(HOLSMT_SELFTEST_MAXHEAP) run \
 	  --holstate=$(HOLHEAP) selftest 2>&1,$@)
 else
-holsmt-selftest-%.log: selftest.exe
-	$(tee HOL4_SELFTEST_SHARD=$(subst -,/,$*) ./selftest.exe 2>&1,$@)
+$(HOLSMT_SELFTEST_LOGS): selftest.exe
+	$(tee HOL4_SELFTEST_SHARD=$(SELFTEST_SHARD) ./selftest.exe 2>&1,$@)
 endif
 endif
 
