@@ -435,17 +435,19 @@ local
   fun is_offset tm =
     numSyntax.is_plus tm andalso
     numSyntax.is_numeral (snd (numSyntax.dest_plus tm))
+in
+  fun successor_offset tm =
+    let val operand = numSyntax.dest_suc tm
+    in
+      if numSyntax.is_numeral operand then Arithconv.SUC_CONV tm
+      else if is_offset operand then
+        Conv.THENC
+          (Conv.REWR_CONV successor_of_sum,
+           Conv.RAND_CONV Arithconv.SUC_CONV) tm
+      else Conv.REWR_CONV successor tm
+    end
   fun gather tm =
-    if numSyntax.is_suc tm then
-      let val operand = numSyntax.dest_suc tm
-      in
-        if numSyntax.is_numeral operand then Arithconv.SUC_CONV tm
-        else if is_offset operand then
-          Conv.THENC
-            (Conv.REWR_CONV successor_of_sum,
-             Conv.RAND_CONV Arithconv.SUC_CONV) tm
-        else Conv.REWR_CONV successor tm
-      end
+    if numSyntax.is_suc tm then successor_offset tm
     else if numSyntax.is_plus tm then
       let
         val (left, right) = numSyntax.dest_plus tm
@@ -469,7 +471,6 @@ local
             | (false, false) => raise Conv.UNCHANGED
       end
     else raise Conv.UNCHANGED
-in
   val gather_conv = Conv.QCONV (Conv.DEPTH_CONV (Conv.CHANGED_CONV gather))
 
   (* Exchanging an offset needs no new replay instruction: [gather_conv]

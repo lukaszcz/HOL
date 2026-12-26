@@ -11885,11 +11885,6 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched, new_steps}
       goal
   end
 
-val auto_engines =
-  {tableau_tac = tableauLib.CS_BLAST_DEPTH_NOTING_TAC,
-   depth_tac = fn config => fn bound => fn cs =>
-     NTactical.DETERM (classicalLib.CS_DEPTH_SOLVE_TAC config bound cs)}
-
 (* The same searches, charged to [allowance]. *)
 fun allowed_tableau allowance failed cs depth goal ctxt =
   case tableauLib.CS_BLAST_DEPTH_RESUMABLE allowance cs depth goal ctxt of
@@ -11899,6 +11894,46 @@ fun allowed_tableau allowance failed cs depth goal ctxt =
          raise ERR "allowed_tableau" "no proof at the given depth")
     | blastSearch.BudgetYielded {kind, usage, ...} =>
         raise searchBudget.LimitReached (kind, usage)
+
+(* Simplification keeps successors for recursive definitions. The tableau
+   can match [P (a + n)] against [P (a + 2)], but not against the [P (SUC
+   (SUC a))] this leaves. After the ordinary tableau has failed, try the
+   offsets at the same depth, within the share for a witnessed proof.
+   Neither a failure nor the changed spelling reaches the deeper search. *)
+fun offset_tableau budget (BoundSimplification state) cs depth
+      (goal as (asl,w)) ctxt =
+  let
+    val SuppliedRuleBinding data = #rules state
+    fun has test = List.exists (Lib.can (find_term test)) (w :: asl)
+    fun gather tm =
+      (searchBudget.charge budget searchBudget.Normalization;
+       if numSyntax.is_suc tm then clasetNorm.successor_offset tm
+       else raise Conv.UNCHANGED)
+    fun attempt () =
+      Tactical.THEN
+        (formulas_reduced (Lib.can (find_term numSyntax.is_suc))
+           (fn _ => Conv.DEPTH_CONV gather),
+         allowed_tableau budget (ref NONE) cs depth) goal ctxt
+    fun fail () = Tactical.NO_TAC goal ctxt
+  in
+    case #checkpoint state of
+        NONE => fail ()
+      | SOME saved =>
+          if #own_budget state andalso null (#controls data) andalso
+             null (#counters data) andalso has numSyntax.is_suc andalso
+             has (fn t => numSyntax.is_plus t andalso not (has_offset t))
+             andalso frag_present (#initial state) "SUCCESSOR" then
+            try_proof saved attempt fail
+          else fail ()
+  end
+
+fun auto_engines budget state =
+  {tableau_tac = fn failed => fn cs => fn depth =>
+     Tactical.ORELSE
+       (tableauLib.CS_BLAST_DEPTH_NOTING_TAC failed cs depth,
+        offset_tableau budget state cs depth),
+   depth_tac = fn config => fn bound => fn cs =>
+     NTactical.DETERM (classicalLib.CS_DEPTH_SOLVE_TAC config bound cs)}
 
 fun allowed_engines allowance =
   {tableau_tac = allowed_tableau allowance,
@@ -11970,7 +12005,7 @@ fun keeping_progress own_budget budget script goal ctxt =
    split goals are charged then too, as the goals can be more than any
    budget admits.  Such a reading has no deeper search: no proof is known
    that needs it there. *)
-fun auto_driver budget {deeper, searched, failures} {blast, depth}
+fun auto_driver budget state {deeper, searched, failures} {blast, depth}
       (closing :
          {rest : tactic,
           allowance : Context.t -> searchBudget.budget} option)
@@ -11988,7 +12023,7 @@ fun auto_driver budget {deeper, searched, failures} {blast, depth}
         {blast = blast, depth = depth} cs search_cs
     val search =
       case closing of
-          NONE => search_with auto_engines (SOME deeper)
+          NONE => search_with (auto_engines budget state) (SOME deeper)
         | SOME {allowance, ...} =>
             fn goal => fn ctxt =>
               search_with (allowed_engines (allowance ctxt)) NONE goal ctxt
@@ -12084,7 +12119,7 @@ fun auto_bound bounds budget deeper {closing} state cs =
        searched = ref ([] : (Abbrev.goal * (unit -> deeper_search)) list),
        failures = ref []}
     fun driver viewed closing =
-      auto_driver budget searches bounds closing
+      auto_driver budget state searches bounds closing
         (bound_simplification_driver viewed state) cs
   in
     case closing of

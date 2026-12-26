@@ -365,6 +365,13 @@ the total, so the second can overdraw it.
   at most 10,000 candidates and 10,000 normalizations.  Where these are
   spent, they are given back, the try goes on from the simplification
   without the rewrites, and counts as one that cut a chain.
+  The same limits apply when FASTFORCE, SLOWSIMP or BESTSIMP tries to
+  close an existential directly with the witnesses its assumptions give.
+  AUTO also uses them when a sum meets a successor and the first tableau
+  has failed. It tries the successor as an offset at the original depth,
+  charging normalization for the conversion and the call's budget for
+  the tableau. Neither trial can leave subgoals: on a miss it returns
+  its charges and the usual search continues on the original goal.
 - That budget's `Normalization` charge is the child-first policy charge
   for the whole invocation: mutual simplification, search wrappers,
   extensional steps, FORCE's initial simplification and target

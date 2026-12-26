@@ -6698,6 +6698,22 @@ val _ =
          valid_closes tactic (rev facts, goal)
        end)
 
+val _ =
+  check
+    ("AUTO can take a summand from a chain of successors",
+     fn () =>
+       let
+         val facts =
+           [``P (SUC (SUC a)) : bool``,
+            ``!n. P (a + n : num) ==> Q1 n``,
+            ``!n:num. Q1 n ==> Q2 n``, ``!n:num. Q2 n ==> Q3 n``]
+         val goal = ``?n:num. Q3 n : bool``
+         val tactic = clasimpLib.AUTO_TAC []
+       in
+         valid_closes tactic (facts, goal) andalso
+         valid_closes tactic (rev facts, goal)
+       end)
+
 (* What a function returns, with the primitive inferences it makes. *)
 fun metered run =
   let

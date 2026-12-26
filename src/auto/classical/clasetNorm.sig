@@ -34,6 +34,9 @@ sig
   val has_unknown_membership : term -> bool
   (* Whether the term holds a sum of numbers with an unknown summand. *)
   val has_unknown_summand : term -> bool
+  (* One successor as an offset; increment a numeral already on the right
+     of a sum. For use bottom-up. *)
+  val successor_offset : conv
   (* Exchange the summands of outermost sums with a numeral summand.
      NONE if there are none. [align_conclusion] accepts either order. *)
   val exchange_offsets : term -> term option
