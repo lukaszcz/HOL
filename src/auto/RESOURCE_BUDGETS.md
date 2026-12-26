@@ -356,20 +356,20 @@ the total, so the second can overdraw it.
   extensional steps, FORCE's initial simplification and target
   restoration.  The order and linarith decision fragments of the working
   simpset are replaced by budgeted copies charging the same budget.
-- Rewrite LHS views and fact/rule transport have a private cap for each
-  source or view: the square of the size of its statement in
-  normalization units, but at least 20000.  A normalisation that ends
-  rewrites the subterms and goes over what each rewrite leaves, so its
-  cost grows that way: `LENGTH` of twenty numerals takes 43000 units at
-  size 277.  A rule has more than 20000 only while the call can spare it
-  (see below).  The units are also charged to the caller's callback;
-  exhausting the cap only rejects that view, while the invocation's
-  `LimitReached` propagates.  Every unit a rejected view spends is still
-  charged.  So once a rule or fact has spent its cap, the later ones of
-  the call have half as many units, and 20000 at the most, but 1000 in
-  any case: all the rules whose transport loops cost little more than
-  the first.  Known limitation: after five of them a rule whose view
-  takes more than 1000 units has none.
+- Rewrite LHS views and fact/rule transport have a private cap of 20000
+  normalization units for each source or view.  A claset rule has the
+  square of the size of its statement, if that is more and the call can
+  spare it (see below).  A normalisation that ends rewrites the subterms
+  and goes over what each rewrite leaves, so its cost grows that way:
+  `LENGTH` of twenty numerals takes 43000 units at size 277.  The units
+  are also charged to the caller's callback; exhausting the cap only
+  rejects that view, while the invocation's `LimitReached` propagates.
+  Every unit a rejected view spends is still charged.  So once a rule has
+  spent its cap, the later ones of the call have half as many units, but
+  20000 in any case.  When the call would then have less than another
+  20000 left, a rule or fact has 1000, so that those whose transport loops
+  leave the search some, however many they are.  Known limitation: after
+  about fifty of them one whose view takes more than 1000 units has none.
   A rule that is itself a rewrite, or one direction of one, is
   transported in a simpset without it.  Such rules are transported last,
   as many as possible together in a simpset without the rewrites any of

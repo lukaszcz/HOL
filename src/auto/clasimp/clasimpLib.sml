@@ -3890,60 +3890,66 @@ fun view_base_changes (old : view_base, new : view_base) =
         in {keys = keys, rebuild = rebuild} end
 
 (* The private allowance of a view (RESOURCE_BUDGETS.md): each source
-   may spend the normalization steps [view_steps] gives its statement, each
-   also charged to [caller_charge], whose exceptions propagate.  [charge]
-   spends a step and raises an exception [exhausted] recognises once the
-   source's steps are spent; [renew] restarts the allowance with the steps
-   for the next source, and [used] counts the steps the current one
-   spent.
+   may spend [view_allowance_steps] normalization steps, each also charged
+   to [caller_charge], whose exceptions propagate.  [charge] spends a step
+   and raises an exception [exhausted] recognises once the source's steps
+   are spent; [renew] restarts the allowance for the next source, and
+   [used] counts the steps the current one spent.
      [renew_shared] is for the sources of one call, which pays for each
-   that is rewritten for ever.  Once one has spent its steps to no end, the
-   later ones have no more than half as many, nor more than
-   [view_allowance_steps], but [least_view_steps] in any case.  It returns
-   the steps it grants, and [count] counts the steps of a conversion that
-   is kept and not made again. *)
+   that is rewritten for ever, and gives a source the steps asked for.
+   Once one has spent its steps to no end, the later ones have no more than
+   half as many, but [view_allowance_steps] in any case.  When the call
+   would then have less than another [view_allowance_steps] of the steps it
+   has [left], they have [least_view_steps], so that the search still has
+   some.  It returns the steps it grants, and [count] counts the steps of a
+   conversion that is kept and not made again. *)
 val view_allowance_steps = 20000
 val least_view_steps = 1000
 
-(* A normalisation that ends rewrites the subterms of a statement and goes
-   over what each rewrite leaves, so its steps grow with the square of the
-   statement's size.  Moscow ML's integers have 31 bits. *)
-fun view_steps statement =
-  let val size = clasetGoal.goal_size ([], statement)
-  in Int.max (view_allowance_steps, size * size) end
-  handle Overflow => valOf Int.maxInt
-
-fun view_allowance caller_charge =
+fun view_allowance left caller_charge =
   let
     exception Exhausted
     val granted = ref view_allowance_steps
     val remaining = ref view_allowance_steps
-    val most = ref (valOf Int.maxInt)
+    val most = ref NONE
     fun renew steps = (granted := steps; remaining := steps)
+    fun affords_another () =
+      case left () of
+          SOME units => units >= 2 * view_allowance_steps
+        | NONE => true
     fun renew_shared steps =
       (if !remaining = 0 then
-         most :=
-           Int.max
-             (least_view_steps,
-              Int.min (view_allowance_steps, !granted div 2))
+         most := SOME (Int.max (view_allowance_steps, !granted div 2))
        else ();
-       renew (Int.min (steps, !most));
+       renew
+         (case !most of
+              NONE => steps
+            | SOME most =>
+                Int.min
+                  (steps,
+                   if affords_another () then most else least_view_steps));
        !granted)
   in
     {charge = fn () =>
        if !remaining <= 0 then raise Exhausted
        else (remaining := !remaining - 1; caller_charge ()),
-     renew = renew,
+     renew = fn () => renew view_allowance_steps,
      renew_shared = renew_shared,
      count = fn steps => remaining := !remaining - steps,
      used = fn () => !granted - !remaining,
      exhausted = fn Exhausted => true | _ => false}
   end
 
+(* The normalization steps left to a call that allocates its budget. *)
+fun steps_left own_budget budget () =
+  if own_budget then
+    searchBudget.remaining budget searchBudget.Normalization
+  else NONE
+
 (* A view restates a source with its left-hand side's arguments in the
    normal form of [base].  Every source of the inventory is a candidate,
-   whatever the goal.  Each source has the allowance of its statement
-   ([view_steps]), and each step is also charged to [caller_charge], whose
+   whatever the goal.  Each source has an allowance of 20000
+   normalization steps, each also charged to [caller_charge], whose
    exceptions propagate.  The footprint is every term the derivation
    inspected, and [consulted] every abstraction position it looked up,
    for dependency invalidation. *)
@@ -3964,7 +3970,7 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
        else if is_abs tm then inventory (#2 (dest_abs tm))
        else ())
     val allowance =
-      view_allowance (fn () =>
+      view_allowance (K NONE) (fn () =>
         caller_charge ()
           handle e => (callback_failure := SOME e; raise e))
     val policy =
@@ -4028,7 +4034,7 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
     fun one origin : lhs_view_entry =
       let
         val (_, theorem) = simpLib.source_rewrite origin
-        val _ = #renew allowance (view_steps (concl theorem))
+        val _ = #renew allowance ()
         val _ = callback_failure := NONE
         val _ = footprint := HOLset.empty Term.compare
         val _ = consulted := no_positions
@@ -6814,14 +6820,14 @@ local
      spends the allowance. *)
   fun normal_form ss =
     let
-      val allowance = view_allowance (fn () => ())
+      val allowance = view_allowance (K NONE) (fn () => ())
       val normalize =
         #normalize
           (simpLib.prepare_child_first
              {charge = #charge allowance, keep_abstraction = K false} ss) []
     in
       fn right =>
-        (#renew allowance (view_steps right);
+        (#renew allowance ();
          SOME (boolSyntax.rhs (concl (normalize right))
                handle Conv.UNCHANGED => right))
         handle e => if #exhausted allowance e then NONE else raise e
@@ -9649,6 +9655,15 @@ val rebuild_steps_per_rewrite = 4
    however small the budget: three with the default simpset. *)
 val rebuild_allowance_steps = 50000
 
+(* What a rule's view may spend, if the call can spare it: a normalisation
+   that ends rewrites the subterms of a statement and goes over what each
+   rewrite leaves, so its steps grow with the square of the statement's
+   size.  Moscow ML's integers have 31 bits. *)
+fun view_steps statement =
+  let val size = clasetGoal.goal_size ([], statement)
+  in Int.max (view_allowance_steps, size * size) end
+  handle Overflow => valOf Int.maxInt
+
 (* Keep the original declaration and add a certified view for the
    simpset's representation.  Exclude a rule's own rewrite statement or
    an equivalence of which the rule is one direction.  A rule whose
@@ -9685,14 +9700,11 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
   let
     val invocation_policy = bound_simplification_policy state
     val ss = bound_simplification_simpset viewed state
-    val allowance = view_allowance (#charge invocation_policy)
+    val left = steps_left own_budget budget
+    val allowance = view_allowance left (#charge invocation_policy)
     val policy =
       {charge = #charge allowance,
        keep_abstraction = #keep_abstraction invocation_policy}
-    fun left () =
-      if own_budget then
-        searchBudget.remaining budget searchBudget.Normalization
-      else NONE
     val kept_for_search =
       case left () of
           SOME units =>
@@ -10387,7 +10399,7 @@ fun fact_rewrites (SuppliedRuleBinding {rules,...}) views =
   end
 
 (* Fact aliases retain compiled origins; normalization cannot spend them. *)
-fun transport_bound_facts viewed
+fun transport_bound_facts own_budget budget viewed
       (state as BoundSimplification {rules,policy,without_facts,...})
       facts =
   case map clasetFacts.schematic_view facts of
@@ -10397,7 +10409,10 @@ fun transport_bound_facts viewed
     val (theorems,sources) = ListPair.unzip (fact_rewrites rules views)
     val basis = bound_simplification_simpset viewed
       (if null theorems then state else without_facts theorems)
-    val allowance = view_allowance (#charge policy)
+    val allowance =
+      view_allowance (steps_left own_budget budget) (#charge policy)
+    fun renew () =
+      ignore (#renew_shared allowance view_allowance_steps)
     val local_policy =
       {charge= #charge allowance,keep_abstraction= #keep_abstraction policy}
     val prepared = simpLib.prepare_child_first local_policy basis
@@ -10433,7 +10448,7 @@ fun transport_bound_facts viewed
     fun alias source =
       let
         val theorem = #2 (simpLib.source_rewrite source)
-        val _ = #renew_shared allowance (view_steps (concl theorem))
+        val _ = renew ()
       in
         case candidate theorem of
             NONE => NONE
@@ -10449,8 +10464,7 @@ fun transport_bound_facts viewed
            | e => if #exhausted allowance e then NONE else raise e
     fun transport (view : clasetFacts.view) =
       let
-        val _ =
-          #renew_shared allowance (view_steps (concl (#theorem view)))
+        val _ = renew ()
         val conversion = finish_rule_normal_form local_policy curry_premises
           (#normalize prepared [])
         val derived = clasetFacts.transport_view conversion view
@@ -10551,7 +10565,7 @@ fun bound_fact_reading viewed consumer own_budget budget body base_cs facts
         fun improve () =
           let
             val (next,transported) =
-              transport_bound_facts viewed bound facts
+              transport_bound_facts own_budget budget viewed bound facts
             val fact_cs = add_transported_facts consumer budget transported cs
             val same = Portable.pointer_eq (bound,next) andalso
               Portable.pointer_eq (cs,fact_cs)

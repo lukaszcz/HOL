@@ -6014,20 +6014,22 @@ val _ =
        end)
 
 (* The steps of the normalization grow with the square of the list. *)
-fun transports_length count =
+fun length_rule count =
   let
     val numbers =
       List.tabulate
         (count, fn index => numSyntax.term_of_int (1000 + index))
     val length =
       listSyntax.mk_length (listSyntax.mk_list (numbers, numSyntax.num))
-    val rule =
-      Tactical.prove
-        (``transport_v ^length``, Rewrite.REWRITE_TAC [transport_v_def])
   in
-    valid_closes (clasimpLib.AUTO_TAC [clasetLib.Intro rule])
-      ([], ``transport_v ^(numSyntax.term_of_int count)``)
+    Tactical.prove
+      (``transport_v ^length``, Rewrite.REWRITE_TAC [transport_v_def])
   end
+fun length_goal count =
+  ([], ``transport_v ^(numSyntax.term_of_int count)``) : goal
+fun transports_length count =
+  valid_closes (clasimpLib.AUTO_TAC [clasetLib.Intro (length_rule count)])
+    (length_goal count)
 val _ =
   check
     ("a rule about a list of twenty numbers is transported",
@@ -6076,38 +6078,38 @@ val _ =
    and the call goes on, closing the goal with the other rule's view,
    instead of spending the invocation's budget on the loops, however many
    there are. *)
-fun proves_beside_looping_rules count =
+val transport_cycle =
+  Tactical.prove
+    (``!n. transport_t n <=> transport_u n``,
+     Rewrite.REWRITE_TAC [transport_t_def, transport_u_def])
+val looping_transport =
+  Tactical.prove
+    (``!n. transport_t n ==> transport_r n``,
+     Rewrite.REWRITE_TAC [transport_t_def, transport_r_def])
+fun add_looping_rules count =
   let
-    val cycle =
-      Tactical.prove
-        (``!n. transport_t n <=> transport_u n``,
-         Rewrite.REWRITE_TAC [transport_t_def, transport_u_def])
-    val looping =
-      Tactical.prove
-        (``!n. transport_t n ==> transport_r n``,
-         Rewrite.REWRITE_TAC [transport_t_def, transport_r_def])
     val n = ``n:num``
     fun looping_at index =
       ("looping_transport_" ^ Int.toString index,
        Thm.GEN n
          (Thm.SPEC
             (numSyntax.mk_plus (n, numSyntax.term_of_int index))
-            looping))
-    val goal = ([``transport_q (n:num)``], ``transport_r n``)
-    val cs =
-      add_sdests
-        (("persistent_transport", transport_fact) ::
-         List.tabulate (count, looping_at))
-        clasetLib.empty_cs
-    val ss =
-      simpLib.++
-        (clasimpLib.clasimp_ss (),
-         simpLib.rewrites [transport_bridge, cycle, Conv.GSYM cycle])
-  in
-    valid_closes
-      (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss) goal
-    handle searchBudget.LimitReached _ => false
-  end
+            looping_transport))
+  in add_sdests (List.tabulate (count, looping_at)) end
+val looping_ss =
+  simpLib.++
+    (clasimpLib.clasimp_ss (),
+     simpLib.rewrites
+       [transport_bridge, transport_cycle, Conv.GSYM transport_cycle])
+fun closes_beside_looping_rules cs goal =
+  valid_closes (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs looping_ss)
+    goal
+  handle searchBudget.LimitReached _ => false
+fun proves_beside_looping_rules count =
+  closes_beside_looping_rules
+    (add_sdests [("persistent_transport", transport_fact)]
+       (add_looping_rules count clasetLib.empty_cs))
+    ([``transport_q (n:num)``], ``transport_r n``)
 val _ =
   check
     ("a rule whose transport loops keeps no view and the call goes on",
@@ -6116,6 +6118,46 @@ val _ =
   check
     ("sixty rules whose transports loop do not spend the call's budget",
      fn () => proves_beside_looping_rules 60)
+val _ =
+  check
+    ("a rule before or after ten whose transports loop is transported",
+     fn () =>
+       let
+         val (_, major) = length_goal 12
+         val rule =
+           Tactical.prove
+             (boolSyntax.mk_imp
+                (concl (length_rule 12), ``transport_v 1``),
+              Rewrite.REWRITE_TAC [transport_v_def])
+         val add_length = add_sdests [("length_transport", rule)]
+         val add_looping = add_looping_rules 10
+         fun closes cs =
+           closes_beside_looping_rules cs ([major], ``transport_v 1``)
+       in
+         closes (add_length (add_looping clasetLib.empty_cs)) andalso
+         closes (add_looping (add_length clasetLib.empty_cs))
+       end)
+val _ =
+  check
+    ("a long fact whose transport loops does not spend the call's budget",
+     fn () =>
+       let
+         val (f, n) = (``f:num -> num``, ``n:num``)
+         val argument =
+           Lib.funpow 500 (fn term => mk_comb (f, term)) n
+         val long =
+           Thm.GENL [f, n] (Thm.SPEC argument looping_transport)
+         val rewrites =
+           map clasetLib.Simp
+             [transport_bridge, transport_cycle,
+              Conv.GSYM transport_cycle]
+       in
+         valid_closes
+           (clasimpLib.AUTO_TAC
+              (long :: clasetLib.Dest transport_fact :: rewrites))
+           ([``transport_q (n:num)``], ``transport_r n``)
+         handle searchBudget.LimitReached _ => false
+       end)
 
 val _ =
   check
