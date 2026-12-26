@@ -13115,21 +13115,21 @@ fun with_links name body =
       val goal =
         ``?x y. tr_r a x /\ (tr_u:num -> num -> bool) x y /\ tr_q y``
     in
-      body (clasimpLib.AUTO_TAC [clasetLib.Intro transitive])
-        (assumptions, goal)
+      body (fn rules => clasimpLib.AUTO_TAC
+              (rules @ [clasetLib.Intro transitive])) (assumptions, goal)
     end)
 
 val _ =
   check
     ("AUTO_TAC follows four links beside a wrong one",
-     with_links "linksFixture" valid_closes)
+     with_links "linksFixture" (fn auto => valid_closes (auto [])))
 
 (* The five implications are tried before the existential. Giving each
    a separate deeper search used up what the four links need. *)
 val _ =
   check
     ("AUTO_TAC follows four links beside open goals of one form",
-     with_links "linksBesideFixture" (fn tactic => fn (assumptions, goal) =>
+     with_links "linksBesideFixture" (fn auto => fn (assumptions, goal) =>
        let
          val chain = List.filter (not o aconv ``tr_r a w``) assumptions
          fun variable name i = mk_var (name ^ Int.toString i, ``:num``)
@@ -13142,7 +13142,39 @@ val _ =
            (goal :: map boolSyntax.mk_imp parts)
        in
          leaves (map (fn (a, w) => (a :: chain, w)) parts)
-           tactic (chain, target)
+           (auto []) (chain, target)
+       end))
+
+(* The rule's hypothesis, not a goal assumption, fixes v1. Sharing the
+   deeper search across v1 and v2 here would either miss a proof or
+   change the hypothesis of the proof returned for the second goal. *)
+val _ =
+  check
+    ("AUTO_TAC does not rename a variable fixed by a rule hypothesis",
+     with_links "fixedLinksFixture" (fn auto => fn (assumptions, _) =>
+       let
+         val _ = new_constant ("tr_f", ``:num -> num -> bool``)
+         val rule = ASSUME ``!y:num. tr_q y ==> tr_f y v1``
+         val chain = List.filter (not o aconv ``tr_r a w``) assumptions
+         fun last v =
+           ``?x y. tr_r a x /\ (tr_u:num -> num -> bool) x y /\ tr_f y ^v``
+         val first = last ``v1:num``
+         val other = last ``v2:num``
+         fun one target =
+           let
+             val (left, validate) = auto [clasetLib.Intro rule]
+               (chain, target) (Context.snapshot ())
+             val allowed = other :: chain @ hyp rule
+           in
+             ListPair.allEq same_goal (left, [(chain, other)]) andalso
+             let val th = validate [ASSUME other]
+             in aconv (concl th) target andalso
+                List.all (fn h => boolSyntax.tmem h allowed) (hyp th)
+             end
+           end
+       in
+         one (boolSyntax.mk_conj (first, other)) andalso
+         one (boolSyntax.mk_conj (other, first))
        end))
 
 (* With the implication as an assumption, the tableau refutes its premise

@@ -286,10 +286,11 @@ the total, so the second can overdraw it.
   has become usable, or if the search may now go on for longer than the
   earlier one.  With the same claset and the same search statistics at
   AUTO's own depth, goals differing only by a renaming of free variables
-  share a deeper search if the first had at least the allowance of the
-  next.  The renaming fixes the variables of the rules' hypotheses.  A
-  proof is instantiated for each goal; otherwise the next turn resumes
-  the shared search where its last turn ended.  AUTO's second view goes
+  share a deeper search unless the next goal has a larger allowance of
+  the kind that stopped the search.  The renaming fixes the variables of
+  the rules' hypotheses.  A proof is instantiated for each goal whatever
+  its allowance; otherwise the next turn resumes the shared search where
+  its last turn ended.  AUTO's second view goes
   on with what the call has earned since.
   Before sharing, calls of the parity corpus that left goals open took
   12% to 14% longer for deepening, and any call at most some 25 ms and

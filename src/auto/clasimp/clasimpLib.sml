@@ -11168,25 +11168,30 @@ fun variables_fixed_by claset =
    Leave fixed variables alone and keep unknowns of an enclosing search
    distinct from ordinary variables. *)
 fun goal_renaming fixed ((asl, w), (asl', w')) =
-  if length asl <> length asl' then NONE else
   let
-    val pattern = boolSyntax.list_mk_conj (w :: asl)
-    val instance = boolSyntax.list_mk_conj (w' :: asl')
-    fun count term = HOLset.numItems (Term.FVL [term] Term.empty_tmset)
-    fun allowed {redex, residue} =
-      is_var residue andalso
-      clasetMeta.is_meta redex = clasetMeta.is_meta residue andalso
-      let val pinned = fixed ()
-      in
-        not (HOLset.member (pinned, redex)) andalso
-        not (HOLset.member (pinned, residue))
-      end
+    (* Match the conclusions before even walking the assumption lists.
+       The identities kept by raw_match count on both sides: no other
+       variable can be renamed to one of them. *)
+    fun injective used [] = true
+      | injective used ({redex, residue} :: more) =
+          is_var residue andalso not (HOLset.member (used, residue)) andalso
+          clasetMeta.is_meta redex = clasetMeta.is_meta residue andalso
+          let val pinned = fixed ()
+          in
+            not (HOLset.member (pinned, redex)) andalso
+            not (HOLset.member (pinned, residue)) andalso
+            injective (HOLset.add (used, residue)) more
+          end
+    fun match [] [] ((rename, ids), _) =
+          if injective ids rename then SOME rename else NONE
+      | match (t :: ts) (u :: us) ((rename, ids), (_, types)) =
+          (case Term.raw_match types ids t u (rename, []) of
+               next as (_, ([], _)) => match ts us next
+             | _ => NONE)
+      | match _ _ _ = NONE
   in
-    case Lib.total (Term.match_term pattern) instance of
-        SOME (rename, []) =>
-          if List.all allowed rename andalso count pattern = count instance
-          then SOME rename else NONE
-      | _ => NONE
+    match (w :: asl) (w' :: asl') (([], Term.empty_tmset), ([], []))
+    handle HOL_ERR _ => NONE
   end
 
 (* Runs searches one after the other, each on what the call that [call]
@@ -11227,6 +11232,7 @@ fun deeper_searches call =
     val spent = ref nothing
     val pool = ref deeper_pool
     val met = ref []
+    val started = ref []
     val fixed_by =
       memoUtil.keyed_memo
         (fn cs => fn cs' => Portable.pointer_eq (cs, cs'))
@@ -11239,7 +11245,7 @@ fun deeper_searches call =
          !spent)
     (* [earned] is what the search was given of the earned, and the pair
        what it has cost so far: of the earned, and of the pool. *)
-    fun go_on budget earned (paid_earned, paid_pool) work =
+    fun go_on covers budget earned (paid_earned, paid_pool) work =
       let
         fun refund () =
           (spent := minus (!spent, paid_earned);
@@ -11260,9 +11266,22 @@ fun deeper_searches call =
             blastSearch.BudgetFinished {result = SOME answer, ...} =>
               (refund (); Closed answer)
           | blastSearch.BudgetFinished _ => (charge (); ended ())
-          | blastSearch.BudgetYielded {resume, ...} =>
+          | blastSearch.BudgetYielded {kind, resume, ...} =>
               let
                 val paid = charge ()
+                (* More of another kind cannot get a new search past
+                   this refusal. Check the current limit, including any
+                   extensions made on earlier turns. *)
+                val limits = searchBudget.limits budget
+                fun enough (given : searchBudget.usage) =
+                  case kind of
+                      searchBudget.Candidate =>
+                        #candidates given <= valOf (#candidates limits)
+                    | searchBudget.Application =>
+                        #applications given <= valOf (#applications limits)
+                    | searchBudget.Normalization =>
+                        #normalization given <= valOf (#normalization limits)
+                val _ = covers := enough
                 fun again () =
                   let
                     val more = left ()
@@ -11271,15 +11290,15 @@ fun deeper_searches call =
                     extend searchBudget.Candidate (#candidates more);
                     extend searchBudget.Application (#applications more);
                     extend searchBudget.Normalization (#normalization more);
-                    go_on budget (plus (earned, more)) paid resume
+                    go_on covers budget (plus (earned, more)) paid resume
                   end
               in
                 Open again
               end
       end
     (* The tableau sees the goal's free variables only as fresh Skolems.
-       Renamings therefore share one deeper search if the first goal had
-       at least the allowance of the second. Its continuation can be
+       Renamings therefore share one deeper search unless the second
+       could go farther than the first. Its continuation can be
        called only once: each goal resumes the search where the last one
        left it. The tableau closes its goal outright, so the renaming
        alone takes a proof back to the goal that asks for it. *)
@@ -11301,34 +11320,42 @@ fun deeper_searches call =
         val earned = left ()
         val least = combine Int.min (part deeper_least, !pool)
         val given = combine Int.max (earned, least)
-        fun repeats (goal', statistics', first, _, _) =
-          #candidates given <= #candidates (first : searchBudget.usage)
-          andalso statistics = statistics' andalso
-          boolSyntax.goal_eq goal goal'
-        fun previous (goal', statistics', first, cs', state) =
+        fun repeats (goal', statistics', candidates) =
+          #candidates given <= candidates andalso
+          statistics = statistics' andalso boolSyntax.goal_eq goal goal'
+        (* A proof needs no allowance. Prefer it to an open search, even
+           if a newer search of the same form has a larger allowance. *)
+        fun previous proved (goal', statistics', covers, cs', state) =
           if Portable.pointer_eq (cs, cs') andalso statistics = statistics'
-             andalso combine Int.max (given, first) = first then
-            Option.map (shared state)
-              (goal_renaming (fn () => fixed_by cs) (goal', goal))
+             andalso (case !state of Closed _ => proved | _ => not proved)
+             andalso (proved orelse !covers given)
+          then Option.map (shared state)
+                 (goal_renaming (fn () => fixed_by cs) (goal', goal))
           else NONE
+        fun start () =
+          let
+            val budget =
+              searchBudget.create
+                {candidates = SOME (#candidates given),
+                 applications = SOME (#applications given),
+                 normalization = SOME (#normalization given)}
+            val covers = ref (K true)
+            val state = ref (go_on covers budget earned (nothing, nothing)
+                               (fn () => work budget))
+          in
+            started := (goal, statistics, covers, cs, state) :: !started;
+            shared state []
+          end
       in
-        if List.exists repeats (!met) then ended ()
-        else
-          case Lib.get_first previous (!met) of
-              SOME result => result
-            | NONE =>
-                let
-                  val budget =
-                    searchBudget.create
-                      {candidates = SOME (#candidates given),
-                       applications = SOME (#applications given),
-                       normalization = SOME (#normalization given)}
-                  val state = ref (go_on budget earned (nothing, nothing)
-                                     (fn () => work budget))
-                in
-                  met := (goal, statistics, given, cs, state) :: !met;
-                  shared state []
-                end
+        case Lib.get_first (previous true) (!started) of
+            SOME answer => answer
+          | NONE =>
+              if List.exists repeats (!met) then ended ()
+              else
+                (met := (goal, statistics, #candidates given) :: !met;
+                 case Lib.get_first (previous false) (!started) of
+                     SOME answer => answer
+                   | NONE => start ())
       end
     (* A search that its depth did not cut has tried all there is. *)
     fun search_after cs goal (SOME statistics) work =
