@@ -17,7 +17,7 @@ sig
 
   (* A proof's [goal_frees] are the free variables of the goal, and those
      that the hypotheses of its rules fix, by the names of the Skolems
-     standing for them.
+     and Fvars standing for them.
 
      The steps a search records; blastReconstruct replays them in order.
      Assumption positions count from 1 in the replay goal's assumptions;

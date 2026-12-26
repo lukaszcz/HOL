@@ -7809,6 +7809,36 @@ val _ =
           proves (mk_var ("fixed_witness_m", ``:num -> num -> bool``)))
   end
 
+(* Substitution with k = a has to leave k for the introduction, in
+   either order of the equation.  Only the cited hypotheses mention k. *)
+val _ =
+  let
+    val _ = new_constant ("fixed_source", ``:num -> bool``)
+    val _ = new_constant ("fixed_target", ``:num -> bool``)
+    val target = ASSUME ``fixed_target k``
+    fun proves equation goal =
+      let
+        val source = ASSUME equation
+        val rules = [clasetLib.Dest source, clasetLib.Intro target]
+        val (left, validate) =
+          tableauLib.BLAST_TAC rules goal (Context.snapshot ())
+        val th = validate []
+        val allowed = #1 goal @ hyp source @ hyp target
+      in
+        null left andalso Term.aconv (concl th) (#2 goal) andalso
+        List.all (fn h => tmem h allowed) (hyp th)
+      end
+      handle HOL_ERR _ => false
+    fun both goal () =
+      proves ``!y. fixed_source y ==> (k = y)`` goal andalso
+      proves ``!y. fixed_source y ==> (y = k)`` goal
+  in
+    test ("BLAST_TAC substitutes a cited variable for a goal variable",
+          both ([``fixed_source a``], ``fixed_target a``));
+    test ("BLAST_TAC substitutes a cited variable for a parameter",
+          both ([], ``!a. fixed_source a ==> fixed_target a``))
+  end
+
 (* Isabelle's blast proves [using_k] from [p 3] and [q 4] using
    [p 3 /\ q 4 ==> using_k]: the inserted implication is taken apart and
    its premise proved from the assumptions.  The destruction rule the

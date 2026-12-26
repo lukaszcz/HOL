@@ -106,9 +106,9 @@ fun instantiate unassigned translation conclusion_target
       ({outer = cell_outer, cells, conclusion} : blastRule.instance) =
   let
     val {terms, types} = Portable.HOLSusp.force cells
-    (* All the fixed variables of a rule have Skolems. *)
-    fun free _ = failure "instantiate" "a rule variable has no HOL term"
-    val atoms = {skolem = translation, fvar = free}
+    (* A variable only a rule's hypothesis fixes is a free variable,
+       not a parameter.  Both have names private to the search. *)
+    val atoms = {skolem = translation, fvar = translation}
     fun is_conclusion variable =
       case conclusion of
           SOME target => aconv variable target

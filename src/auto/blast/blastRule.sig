@@ -157,7 +157,7 @@ sig
     unassigned ->
     {skolem : string -> hol_term, fvar : string -> hol_term} ->
     hol_type -> pterm -> hol_term
-  (* The goal's free variables by the names of the Skolems standing for
-     them. *)
+  (* The goal's free variables and those fixed by rule hypotheses, by
+     the fresh names of their Skolems and Fvars. *)
   val goalFrees : cache -> (string, hol_term) Redblackmap.dict
 end

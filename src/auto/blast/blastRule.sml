@@ -334,7 +334,7 @@ fun member_term_measured checkpoint tm =
   existsMeasured checkpoint (Term.aconv tm)
 
 fun translatorMeasured checkpoint
-      {rigid_types, goal_frees, rule_vars, term_map, type_map, fixed} =
+      {rigid_types, fresh_atom, rule_vars, term_map, type_map, fixed} =
   let
 
     fun type_variable ty =
@@ -386,17 +386,16 @@ fun translatorMeasured checkpoint
              if member_term_measured checkpoint tm rule_vars then
                fresh_variable tm
                  (fn () => Var (ref NONE, atom_type (type_of tm)))
-             else if goal_frees then
-               fresh_variable tm
-                 (fn () =>
-                    Skolem
-                      (freshName () "*Free*", [], atom_type (type_of tm)))
              else
-               case fixed tm of
-                   SOME goal_term => goal_term
+               case fresh_atom of
+                   SOME make =>
+                     fresh_variable tm (fn () => make (atom_type (type_of tm)))
                  | NONE =>
-                     let val (name, ty) = dest_var tm
-                     in Fvar (name, atom_type ty) end)
+                     case fixed tm of
+                         SOME goal_term => goal_term
+                       | NONE =>
+                           let val (name, ty) = dest_var tm
+                           in Fvar (name, atom_type ty) end)
 
     fun from depth bounds tm =
       let
@@ -569,11 +568,16 @@ fun crossed_goal (assumptions, conclusion) =
 
 fun no_fixed _ = NONE
 
-fun goal_translator checkpoint goal_terms =
+fun rigid_translator make checkpoint goal_terms =
   translatorMeasured checkpoint
-    {rigid_types = true, goal_frees = true, rule_vars = [],
+    {rigid_types = true, fresh_atom = SOME make, rule_vars = [],
      term_map = goal_terms,
      type_map = ref (Redblackmap.mkDict Type.compare), fixed = no_fixed}
+
+val goal_translator =
+  rigid_translator (fn ty => Skolem (freshName () "*Free*", [], ty))
+val fixed_translator =
+  rigid_translator (fn ty => Fvar (freshName () "*Fixed*", ty))
 
 fun fromGoalTerm tm =
   goal_translator (fn () => ()) (ref (Redblackmap.mkDict Term.compare)) tm
@@ -682,7 +686,7 @@ fun compute_canonical_data checkpoint fixed is_elim theorem =
     val type_map = ref (Redblackmap.mkDict Type.compare)
     val from =
       translatorMeasured checkpoint
-        {rigid_types = false, goal_frees = false, rule_vars = outer,
+        {rigid_types = false, fresh_atom = NONE, rule_vars = outer,
          term_map = term_map, type_map = type_map, fixed = fixed}
     val stated = stated_crossed_with hole
     val premises =
@@ -806,8 +810,11 @@ fun copy_canonical checkpoint
    mention one term.  A rule derived from an assumption about a goal
    relation [r] is about [r], not about a constant named r.  A cited
    hypothesis may fix a variable the goal itself does not mention.  Keep
-   its Skolem too: a step with another rule may need it as a witness, and
-   replay must recover it without seeing the rule that fixed it.  The rule's
+   it in the same table, for other rules to use as a witness, but as a
+   free variable: substitution with an equation between it and a goal
+   parameter must eliminate the parameter, not the free variable that
+   the other rules still mention.  Use a fresh name, as two HOL variables
+   of different types can have the same name.  The rule's
    other free variables are its parameters, bound before it reaches
    here (clasetRules.generalise_parameters), and no copy of the rule
    renames a goal Skolem ([rule_copier]). *)
@@ -818,7 +825,7 @@ fun canonical_dataMeasured checkpoint (Cache {goal_terms, ...}) is_elim
       fun fixed tm =
         case Redblackmap.peek (!goal_terms, tm) of
             SOME value => SOME value
-          | NONE => SOME (goal_translator checkpoint goal_terms tm)
+          | NONE => SOME (fixed_translator checkpoint goal_terms tm)
     in compute_canonical_data checkpoint fixed is_elim theorem end
   else
     let
@@ -2686,6 +2693,8 @@ fun holTerm unassigned {skolem, fvar} expected term =
 fun goalFrees (Cache {goal_terms, ...}) =
   Redblackmap.foldl
     (fn (free, Skolem (name, [], _), names) =>
+          Redblackmap.insert (names, name, free)
+      | (free, Fvar (name, _), names) =>
           Redblackmap.insert (names, name, free)
       | (_, _, names) => names)
     (Redblackmap.mkDict String.compare) (!goal_terms)
