@@ -1770,6 +1770,86 @@ val _ =
          closes (simp markerLib.NoAsms) ([], boolSyntax.mk_eq (v, w))
        end)
 
+(* A match may need the inner summand rather than the offset pulled
+   out to the top. The arguments of a single atom can constrain it. *)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+       check
+         (name ^ " keeps a summand for a nested or repeated unknown",
+          fn () =>
+            valid_closes (tactic [])
+              ([``P (a + (2 + b) : num) : bool``],
+               ``?n. P (a + (b + n) : num) : bool``) andalso
+            valid_closes (tactic [])
+              ([``R (a + (b + 1) : num) (a:num) : bool``],
+               ``?m n. R (m + n : num) m : bool``)))
+    [("AUTO", clasimpLib.AUTO_TAC), ("FORCE", clasimpLib.FORCE_TAC),
+     ("FASTFORCE", clasimpLib.FASTFORCE_TAC),
+     ("SLOWSIMP", clasimpLib.SLOWSIMP_TAC),
+     ("BESTSIMP", clasimpLib.BESTSIMP_TAC)]
+
+val _ =
+  List.app
+    (fn (name, tactic) =>
+       check
+         (name ^ " keeps sums for cited equations and below a function",
+          fn () =>
+            valid_closes (tactic [Drule.GEN_ALL arithmeticTheory.FUNPOW_ADD])
+              ([], ``FUNPOW (f:'a -> 'a) (a + (b + 1)) x =
+                     FUNPOW f a (FUNPOW f (b + 1) x)``) andalso
+            valid_closes (tactic [arithmeticTheory.ADD1,
+                                  arithmeticTheory.EXP_ADD])
+              ([], ``(x:num) ** SUC a = x ** a * x``) andalso
+            valid_closes (tactic [arithmeticTheory.SUC_ADD_SYM])
+              ([``P (SUC (a + b)) : bool``], ``P (SUC b + a) : bool``) andalso
+            valid_closes (tactic [])
+              ([``h (a + 5n) = (c:num)``, ``G (c:num) : bool``],
+               ``G (h (2 + (3 + a) : num) : num) : bool``)))
+    [("AUTO", clasimpLib.AUTO_TAC), ("CLARSIMP", clasimpLib.CLARSIMP_TAC),
+     ("asm_full_simp", clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()))]
+
+(* In the sum spelling the conclusion can become identical to an
+   ignored assumption, even though its successor spelling is not. *)
+val _ =
+  check
+    ("a sum retry does not close by an ignored assumption",
+     fn () =>
+       let
+         val ss = clasimpLib.clasimp_ss ()
+         val goal = ([``offset_opaque (n + 5)``, ``beside : bool``],
+                     ``offset_opaque (2 + (3 + n))``)
+         fun check tactic =
+           not (closes (tactic [markerLib.NoAsms]) goal) andalso
+           not (closes (tactic [markerLib.IgnAsm [QUOTE "offset_opaque _"]])
+                       goal) andalso
+           closes (tactic [markerLib.IgnAsm [QUOTE "beside"]]) goal
+       in
+         List.all check
+           [clasimpLib.asm_full_simp ss, clasimpLib.safe_asm_full_simp ss,
+            clasimpLib.CS_CLARSIMP_USING_TAC (clasetLib.the_claset ()) ss,
+            clasimpLib.AUTO_TAC]
+       end)
+
+(* If the proof by sums runs between the readings of the fact, it
+   spends the allowance for assuming the implication. *)
+val _ =
+  check
+    ("a sum retry waits for the second reading of the fact",
+     fn () =>
+       let
+         val def = new_definition ("offset_step_def",
+                                   ``offset_step (x:num) = T``)
+         val step = Tactical.prove
+           (``!x. offset_step x ==> offset_step (SUC x)``,
+            Rewrite.REWRITE_TAC [def])
+         val facts = [``P (t + 1n) : bool``, ``P (b + (c + t) : num) : bool``,
+                      ``offset_step (b + c)``, ``G (b + c : num) : bool``]
+         val goal = ``?n. P (n + t : num) /\ offset_step n``
+       in
+         valid_closes (clasimpLib.FASTFORCE_TAC [step]) (facts, goal)
+       end)
+
 (* An arithmetic side condition reaches the arithmetic solver as it
    stands where simplification would leave it outside arithmetic:
    SUB_RIGHT_LESS turns EL_MAP's [LENGTH l - (i + 1) < LENGTH l] into

@@ -33,6 +33,16 @@ described in `../RESOURCE_BUDGETS.md`.
   `weaken_cond_congruence`).  The condition is simplified; the branches
   are left to the case split (`split_ss`), so a recursive equation
   whose right-hand side is a conditional does not unfold without end.
+- **Successors and sums** (`sum_reading`). The successor conversions
+  can hide a summand from a rule or an unknown. If an offset or a
+  successor summand occurs and the ordinary call has no proof, the
+  original goal may be tried without those conversions. This is a
+  closing alternative after both readings of the facts, not a pass on
+  the residual goals. It keeps ignored assumptions out of the proof
+  and does not recompile counted rewrites. A supplied equation in the
+  opposite direction, e.g. `ADD1`, can also close by safe simplification
+  in the sum spelling before search (`preferred_sums`); failure restores
+  the checkpoint.
 - **Conditional predicate readings** (`with_read_conditions`). Where a
   supplied rewrite has a conditional reading at a set, a closing trial
   reads membership as application and builders as predicates throughout

@@ -2900,15 +2900,19 @@ in
   val backwards =
     map (concl o Drule.SPEC_ALL)
       (arithmeticTheory.ADD_ASSOC :: arithmeticTheory.ADD_SUC ::
+       arithmeticTheory.SUC_ADD_SYM ::
        Conv.GSYM (Thm.CONJUNCT2 arithmeticTheory.ADD) ::
        map (fn (_, _, th, _) => Conv.GSYM th) offsets)
+  fun reverses_sum tm =
+    boolSyntax.is_eq tm andalso numSyntax.is_plus (boolSyntax.rhs tm) andalso
+    List.exists (fn rule => Lib.can (Term.match_term rule) tm) backwards
   fun agree (pair as (theorem, control)) =
-    let val tm = concl theorem
+    let val (conditions, tm) = boolSyntax.strip_imp_only (concl theorem)
     in
-      if boolSyntax.is_eq tm andalso numSyntax.is_plus (boolSyntax.rhs tm)
-         andalso
-         List.exists (fn rule => Lib.can (Term.match_term rule) tm) backwards
-      then [(Thm.SYM theorem, control)] else [pair]
+      if reverses_sum tm then
+        [(Conv.CONV_RULE (equation_conv (length conditions) Conv.SYM_CONV)
+            theorem, control)]
+      else [pair]
     end
   val successor_ss =
     simpLib.SSFRAG
@@ -8556,17 +8560,62 @@ fun with_read_conditions views
           else step goal ctxt
   end
 
+(* What reads as a successor may be a summand a rule or an unknown
+   needs to match. Try sums as sums too, but only to close the original
+   goal. In particular this retry belongs outside both readings of the
+   facts: spending their allowance between them can lose the second
+   reading's proof. Do not recompile a rewrite with a bound on its uses. *)
+val keep_sums = memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
+  (remove_present_frags ["SUCCESSOR"])
+
+fun sum_reading own_budget budget ss arguments make =
+  let
+    fun rewritten tm =
+      numSyntax.is_plus tm andalso
+        (has_offset tm orelse numSyntax.is_suc (rand tm) orelse
+         numSyntax.is_suc (rand (rator tm)))
+    (* The kept spelling may make the conclusion identical to an
+       ignored assumption. Keep it out even of the final identity step. *)
+    fun selected [] = make (keep_sums ss)
+      | selected controls =
+          markerLib.process_taclist_then_bind {arg = controls}
+            (fn _ => fn _ => fn given => fn (_, w) =>
+               make (keep_sums ss) (map concl given, w))
+    fun other (asl, w) =
+      if (List.exists (Lib.can (find_term rewritten)) (w :: asl) orelse
+          List.exists (Lib.can (find_term rewritten) o concl) arguments)
+         andalso frag_present ss "SUCCESSOR" andalso not (counts_uses ss)
+      then
+        let
+          val {simp_rules, iff_rules, simp_controls, rest} =
+            clasetLib.classify_simp_args arguments
+        in
+          if List.all is_assumption_control simp_controls andalso
+             not (List.exists (is_bounded o strip_requirements)
+                    (simp_rules @ iff_rules @ rest))
+          then SOME (selected simp_controls)
+          else NONE
+        end
+      else NONE
+  in
+    clasetLib.closing_retry
+      {own_budget = if own_budget then SOME budget else NONE} (make ss) other
+  end
+
 fun standalone_simp name bound ss arguments =
   failing_when_spent name (fn goal =>
-    let val budget = normalization_budget ()
+    let
+      val budget = normalization_budget ()
+      fun make resolved base current ctxt =
+        let val state = simp_state true ctxt budget base resolved
+        in
+          with_read_conditions (fn () => []) state
+            (simp_with_state (bound budget) state resolved) current ctxt
+        end
     in
       resolved_simp
-        (fn resolved => fn current => fn ctxt =>
-          let val state = simp_state true ctxt budget ss resolved
-          in
-            with_read_conditions (fn () => []) state
-              (simp_with_state (bound budget) state resolved) current ctxt
-          end) arguments goal
+        (fn resolved => sum_reading true budget ss resolved (make resolved))
+        arguments goal
     end)
 
 val asm_full_simp =
@@ -10872,6 +10921,34 @@ fun process_clasimp_args body base_cs base_ss =
        extend=extend_bound_invocation,
        steps=invocation_steps})
 
+(* A supplied law such as ADD1 asks for the sum spelling explicitly.
+   See whether simplification in that spelling alone is enough before
+   searching with the law oriented the other way. *)
+fun preferred_sums ambient arguments prepare (BoundSimplification state)
+      step goal ctxt =
+  let
+    val SuppliedRuleBinding data = #rules state
+    fun reverses th =
+      reverses_sum (#2 (boolSyntax.strip_imp_only
+                       (#2 (boolSyntax.strip_forall (concl th)))))
+  in
+    case #checkpoint state of
+        NONE => step goal ctxt
+      | SOME {mark, within_share} =>
+          if #own_budget state andalso List.exists reverses arguments andalso
+             null (#controls data) andalso null (#counters data) andalso
+             frag_present ambient "SUCCESSOR" then
+            let
+              val restore = mark ()
+              fun go () = safe_asm_full_simp_bound false
+                (prepare (keep_sums ambient)) goal ctxt
+              val (answer, proof) = outcome (fn () => within_share go)
+            in
+              if proof then answer () else (restore (); step goal ctxt)
+            end
+          else step goal ctxt
+  end
+
 fun process_clasimp_bound_args consumer own_budget budget runtime body
       base_cs base_ss =
   clasetLib.with_invocation_fact_env_budgeted {own_budget = own_budget} budget
@@ -10883,15 +10960,17 @@ fun process_clasimp_bound_args consumer own_budget budget runtime body
             markerLib.LLABEL_RES_THEN
               (fn arguments => fn goal => fn ctxt =>
                 let
-                  val bound =
+                  fun prepare base =
                     prepare_bound_simplification own_budget
                       (traceUtil.level_of tracer ctxt) runtime budget
-                      (withhold_undone_clasimp_simps ctxt arguments ambient)
+                      (withhold_undone_clasimp_simps ctxt arguments base)
                       (fact_theorems environment) arguments
-                in
-                  with_read_conditions
+                  val bound = prepare ambient
+                  val step = with_read_conditions
                     (fn () => clasetFacts.schematic_views environment) bound
-                    (body bound cs environment) goal ctxt
+                    (body bound cs environment)
+                in
+                  preferred_sums ambient arguments prepare bound step goal ctxt
                 end)
               (controls @ fact_theorems environment @ supplied)
         | NONE => raise ERR "process_clasimp_bound_args"
@@ -12372,10 +12451,12 @@ fun public_bound_using_unchecked own_budget budget consumer body start
     fun runtime decisions = simpLib.set_subgoaler
       (witness_subgoaler_budgeted ctxt budget)
       (budgeted_decisions ctxt budget decisions)
-    val (goals,validation) =
+    fun make base =
       process_clasimp_bound_fact_views true consumer own_budget budget
         runtime (fn reading => fn state => fn cs => fn _ =>
-          body reading state cs) cs ss theorems goal ctxt
+          body reading state cs) cs base theorems
+    val (goals,validation) =
+      sum_reading own_budget budget ss theorems make goal ctxt
   in (goals,restore_normalized_target target validation) end
 
 (* The call's plain theorems enter the goal as assumptions, so a driver
