@@ -1393,11 +1393,11 @@ fun traceState level depth branches =
        "Blast trace at depth " ^ Int.toString depth ^ ":\n" ^
        String.concatWith "\n" (map branchString (branches ())))
 
+datatype checkpoints = Poll of unit -> bool | Charge of searchBudget.budget
+
 datatype instrumentation =
     Stats
-  | On of
-      {debug : bool, stop : unit -> bool,
-       budget : searchBudget.budget option}
+  | On of {debug : bool, checks : checkpoints}
 
 datatype 'a budget_outcome =
     BudgetFinished of {result : 'a option, statistics : statistics}
@@ -1576,7 +1576,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                  traceState trace_level depth (fn () => projectBranches brs),
                inference, ruleInference, result, plainWorkers)
             end
-        | On {debug, stop, budget} =>
+        | On {debug, checks} =>
             let
               val inferences = ref 0
               val maximum_resource_cost = ref 0
@@ -1594,22 +1594,27 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
               val literal_successes = ref 0
               val emergency_cleanups = ref 0
 
-              fun charge kind =
-                case budget of
-                    NONE => ()
-                  | SOME owned => searchBudget.charge owned kind
-
-              fun checkpoint_kind kind () =
-                let
-                  val _ = charge kind
-                  val _ = checkpoints := !checkpoints + 1
-                  val requested =
-                    stop () handle exn => raise STOP_EXCEPTION exn
-                in
-                  if requested then raise INTERRUPTED else ()
-                end
-
-              val checkpoint = checkpoint_kind searchBudget.Candidate
+              (* Budgeted searches have no stop predicate. Pick the
+                 callbacks once, keeping its exception handler out of
+                 their innermost loops. *)
+              val (checkpoint, normalize, apply) =
+                case checks of
+                    Poll stop =>
+                      let
+                        fun poll () =
+                          (checkpoints := !checkpoints + 1;
+                           if stop () handle exn => raise STOP_EXCEPTION exn
+                           then raise INTERRUPTED else ())
+                      in (poll, poll, fn () => ()) end
+                  | Charge budget =>
+                      let
+                        val {candidate, normalization, application} =
+                          searchBudget.charger budget
+                        fun count charge () =
+                          (charge (); checkpoints := !checkpoints + 1)
+                      in
+                        (count candidate, count normalization, application)
+                      end
 
               fun entry brs =
                 (checkpoint ();
@@ -1623,10 +1628,10 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                    traceState trace_level depth
                      (fn () => projectBranches brs))
               fun inference () =
-                (charge searchBudget.Application;
+                (apply ();
                  inferences := !inferences + 1)
               fun ruleInference lim =
-                (charge searchBudget.Application;
+                (apply ();
                  inferences := !inferences + 1;
                  maximum_resource_cost :=
                    Int.max (!maximum_resource_cost, depth - lim))
@@ -1669,13 +1674,11 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                   | _ =>
                       clearToWith emergencyCleanup cleanup_state mark
 
-              fun checkpointRollbackWith kind mark =
-                checkpoint_kind kind ()
-                handle exn =>
+              fun checkpointRollbackWith check mark =
+                check () handle exn =>
                   (cleanupException exn state mark; raise exn)
 
-              fun checkpointRollback mark =
-                checkpointRollbackWith searchBudget.Candidate mark
+              val checkpointRollback = checkpointRollbackWith checkpoint
 
               fun phaseResult () : phase_statistics =
                 {emergency_cleanup_assignments = !emergency_cleanups,
@@ -1698,6 +1701,41 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                  to roll the trail back to that step's mark first. *)
               fun at mark () = checkpointRollback mark
 
+              (* Branch variable lists are sets: initSearchBranch and
+                 foldPremVars insert each variable at most once. With no
+                 assignments vars_in_vars_measured simply reverses the
+                 list. It polls once for the list cell, once for Var,
+                 once per earlier variable and once for the dummy type.
+                 Charge those polls together only if all fit. Otherwise
+                 keep the exact point of refusal and rollback. *)
+              fun live mark vars =
+                let
+                  fun ordinary () = vars_in_vars_measured (at mark) vars
+                  fun batch budget =
+                    let
+                      val kind = searchBudget.Candidate
+                      val left = searchBudget.remaining budget kind
+                      fun cost n total [] = SOME total
+                        | cost n total (v :: vs) =
+                            if isSome (!v) orelse
+                               (case left of SOME k => k - total < n
+                                           | NONE => false)
+                            then NONE
+                            else cost (n + 1) (total + n) vs
+                    in
+                      case cost 3 0 vars handle Overflow => NONE of
+                          NONE => ordinary ()
+                        | SOME total =>
+                            (searchBudget.charge_many budget kind total;
+                             checkpoints := !checkpoints + total;
+                             List.rev vars)
+                    end
+                in
+                  case checks of
+                      Poll _ => ordinary ()
+                    | Charge budget => if null vars then [] else batch budget
+                end
+
               val measuredWorkers =
                 {checkpointAt=checkpointRollback,
                  rollbackAt=fn mark =>
@@ -1711,8 +1749,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                  noteLiteralSuccess=literalSuccess,
                  addVarsAt=fn mark =>
                    add_term_vars_measured (at mark),
-                 varsInVarsAt=fn mark =>
-                   vars_in_vars_measured (at mark),
+                 varsInVarsAt=live,
                  foldPremVarsAt=fn mark =>
                    foldPremVarsMeasured (at mark),
                  unifyAt=fn mark =>
@@ -1727,9 +1764,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                    pruneMeasured (at mark) state pruned,
                  equalSubstAt=fn mark =>
                    equalTrackedSubstMeasured
-                     (fn () =>
-                       checkpointRollbackWith
-                         searchBudget.Normalization mark),
+                     (fn () => checkpointRollbackWith normalize mark),
                  joinMdAt=fn mark =>
                    joinTrackedMdMeasured (at mark),
                  negGoalsAt=fn mark =>
@@ -1759,9 +1794,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                    mayUndoMeasured (at mark),
                  normAt=fn mark =>
                    normMeasured
-                     (fn () =>
-                       checkpointRollbackWith
-                         searchBudget.Normalization mark),
+                     (fn () => checkpointRollbackWith normalize mark),
                  mergeUnsafe=appendMeasured checkpoint,
                  (* The search polls once per formula it takes in. *)
                  initialFormulasOf=fn goal =>
@@ -3111,7 +3144,7 @@ fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
            {trace_level = trace_level, keep_history = true,
             resumable = false, order = Usual, step = fn _ => ()}
            (blastRule.newCache trace_level) AbandonOwned
-           (On {debug = debug, stop = stop, budget = NONE})
+           (On {debug = debug, checks = Poll stop})
            claset depth (blastRule.crossed_goal goal) cont of
         RunDone report => report
       | RunYielded _ => raise Fail "unbudgeted tableau yielded"
@@ -3142,8 +3175,7 @@ fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
     fun start () =
       convert
         (searchInTurns ctxt true
-           (On {debug = false, stop = fn () => false,
-                budget = SOME budget}) claset depth goal cont)
+           (On {debug = false, checks = Charge budget}) claset depth goal cont)
       handle searchBudget.LimitReached (kind, usage) =>
         BudgetYielded
           {kind = kind, usage = usage, trail_assignments = 0,
@@ -3157,8 +3189,7 @@ fun searchGoalForReplay ctxt claset depth goal cont =
     val instrumentation =
       case clasetLib.reading_budget ctxt of
           NONE => Stats
-        | budget =>
-            On {debug = false, stop = fn () => false, budget = budget}
+        | SOME budget => On {debug = false, checks = Charge budget}
   in
     case searchInTurns ctxt false instrumentation claset depth goal cont of
         RunDone finished =>

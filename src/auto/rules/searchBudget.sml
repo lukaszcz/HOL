@@ -274,9 +274,24 @@ val free_charger : charger =
   {candidate = fn () => (), application = fn () => (),
    normalization = fn () => ()}
 
-fun charger budget : charger =
-  {candidate = fn () => charge budget Candidate,
-   application = fn () => charge budget Application,
-   normalization = fn () => charge budget Normalization}
+(* A root charge has only one counter to check. Bind that counter once,
+   but read the current limit on every poll: a caller may extend a budget
+   or temporarily lower its limit between polls. *)
+fun charger (budget as Budget {parent, limits, candidates, applications,
+                               normalization, ...}) : charger =
+  let
+    fun bind kind counter limit =
+      case parent of
+          SOME _ => (fn () => charge budget kind)
+        | NONE => fn () =>
+            (case limit (!limits) of
+                 NONE => ()
+               | SOME n => if !counter >= n then refuse budget kind else ();
+             counter := !counter + 1)
+  in
+    {candidate = bind Candidate candidates #candidates,
+     application = bind Application applications #applications,
+     normalization = bind Normalization normalization #normalization}
+  end
 
 end

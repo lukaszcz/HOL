@@ -2369,24 +2369,41 @@ local
             (SOME 20000) (assumptions, goal) of
          (Leaves [], _) => true
        | _ => false)
+  val _ = new_constant ("witnessed_guard", ``:num -> bool``)
+  val guarded_rule = Tactical.prove
+    (``!A x. x IN A /\ witnessed_guard x ==>
+             witnessed_f A = witnessed_g x``,
+     Rewrite.REWRITE_TAC definitions)
+  val givens = [``y IN (B : num set)``, ``witnessed_guard y``,
+                ``(P : num -> bool) (witnessed_g y)``]
 in
 val _ =
   check
     ("a conjunctive witness closes beside a deeply nested assumption",
      fn () =>
+       valid_closes (clasimpLib.FORCE_TAC [guarded_rule])
+         (givens @ [``(P : num -> bool) (witnessed_f ^(nested 100)) ==>
+                      witnessed_guard 7``],
+          ``(P : num -> bool) (witnessed_f B)``))
+
+(* Splitting the assumptions leaves a small case between two cases
+   with a large atom. Closing it must not make search traverse that
+   atom in the next case. *)
+val _ =
+  check
+    ("FASTFORCE can name a large atom after closing a smaller case",
+     fn () =>
        let
-         val _ = new_constant ("witnessed_guard", ``:num -> bool``)
-         val rule = Tactical.prove
-           (``!A x. x IN A /\ witnessed_guard x ==>
-                    witnessed_f A = witnessed_g x``,
-            Rewrite.REWRITE_TAC definitions)
+         val large = ``(P : num -> bool) (witnessed_f ^(nested 700))``
+         val goal =
+           (givens @ [``witnessed_guard 1 \/ ^large``,
+                      ``witnessed_guard 1 ==> witnessed_guard 2``,
+                      ``^large ==> witnessed_guard 2``],
+            ``(P : num -> bool) (witnessed_f B) /\ witnessed_guard 2``)
        in
-         valid_closes (clasimpLib.FORCE_TAC [rule])
-           ([``y IN (B : num set)``, ``witnessed_guard y``,
-             ``(P : num -> bool) (witnessed_g y)``,
-             ``(P : num -> bool) (witnessed_f ^(nested 100)) ==>
-               witnessed_guard 7``],
-            ``(P : num -> bool) (witnessed_f B)``)
+         autoTestTimeout.apply (Time.fromSeconds 5)
+           (valid_closes (clasimpLib.FASTFORCE_TAC [guarded_rule])) goal
+         handle autoTestTimeout.TIMEOUT _ => false
        end)
 
 val _ =

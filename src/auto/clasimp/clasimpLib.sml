@@ -743,9 +743,11 @@ local
   val witnesses : witnesses ThreadLocal.t = ThreadLocal.new ()
   fun current_witnesses () =
     Option.getOpt (ThreadLocal.get witnesses, Taken)
-  (* What gives back the work of the first simplification of a pass that
-     is tried, until that is made. *)
-  val first : checkpoint option ThreadLocal.t =
+  (* Only the first ordinary simplification may defer witnessed rules.
+     Closing a goal with no large atoms to name need not stop its
+     siblings from trying names. A failed trial still ends that offer. *)
+  datatype trial = Initial | ShortOnly
+  val first : (trial * checkpoint) option ThreadLocal.t =
     ThreadLocal.new ()
   fun current_first () = Option.join (ThreadLocal.get first)
   fun meet circumstance =
@@ -1317,7 +1319,7 @@ in
       fun attempt () =
         let
           val _ = ThreadLocal.set (growth, Trying)
-          val _ = ThreadLocal.set (first, SOME checkpoint)
+          val _ = ThreadLocal.set (first, SOME (Initial, checkpoint))
           val (answer, proved) = outcome run
         in
           if not proved andalso current_growth () = Tried then NONE
@@ -1340,7 +1342,8 @@ in
   fun with_witnesses_last run =
     case current_first () of
         NONE => run ()
-      | SOME ({mark, within_share} : checkpoint) =>
+      | SOME (ShortOnly, _) => (ThreadLocal.set (first, NONE); run ())
+      | SOME (Initial, {mark, within_share}) =>
           let
             val before_it = current_growth ()
             val take_back = mark ()
@@ -1372,7 +1375,11 @@ in
      names in that proof restores the original assumptions. *)
   fun short_goal (goal as (asl, w)) =
     let
-      val target = clasetGoal.term_size w
+      (* An atom may be just a rewrite away from the conclusion even
+         if it is slightly larger. Name only atoms larger than both
+         the conclusion and the mean size of a formula in the goal. *)
+      val total = clasetGoal.goal_size goal
+      val target = Int.max (clasetGoal.term_size w, total div (1 + length asl))
       fun collect (tm, acc as (atoms, saved)) =
         if boolSyntax.is_imp_only tm orelse boolSyntax.is_conj tm orelse
            boolSyntax.is_disj tm then
@@ -1386,7 +1393,7 @@ in
           end
       val (atoms, saved) = List.foldl collect (Term.empty_tmset, 0) asl
     in
-      if saved = 0 orelse 2 * saved < clasetGoal.goal_size goal then NONE
+      if saved = 0 orelse 2 * saved < total then NONE
       else
         let
           val names =
@@ -1400,9 +1407,14 @@ in
   fun try_short (simplify : tactic) goal ctxt =
     case current_first () of
         NONE => simplify goal ctxt
-      | checkpoint as SOME {mark, within_share} =>
+      | saved as SOME (_, checkpoint as {mark, within_share}) =>
           case short_goal goal of
-              NONE => simplify goal ctxt
+              NONE =>
+                (case simplify goal ctxt of
+                     proof as ([], _) =>
+                       (ThreadLocal.set (first, SOME (ShortOnly, checkpoint));
+                        proof)
+                   | result => result)
             | SOME (short, restore) =>
                 let
                   val take_back = mark ()
@@ -1411,7 +1423,7 @@ in
                     (ThreadLocal.set (first, NONE);
                      within_share (fn () => simplify short ctxt))
                   val (answer, proved) = Portable.finally
-                    (fn () => (ThreadLocal.set (first, checkpoint);
+                    (fn () => (ThreadLocal.set (first, saved);
                                ThreadLocal.set (growth, outer)))
                     outcome trial
                 in
@@ -10496,19 +10508,7 @@ local
       exemption = other andalso Portable.pointer_eq (statement, term)
     val rule_links =
       memoUtil.keyed_memo (Lib.list_eq same_rule) (map rule_link)
-in
-fun transport_candidates simplified budget ss goals candidates =
-  let
-    val rewrites = simpset_rewrites ss
-    (* Charge one candidate per rewrite even on a hit. *)
-    val _ = searchBudget.charge_many budget searchBudget.Candidate
-              (length rewrites)
-    val (forward, backward) = rewrite_links (map concl rewrites)
-    fun collect_goal ((assumptions, target), heads) =
-      List.foldl (fn (term, found) => collect true term found)
-        (collect true target heads) assumptions
-    val goal_heads = List.foldl collect_goal no_heads goals
-    fun connected presented links =
+    fun connected (maps as (forward, backward), links, presented) =
       let
         val relevant = reached backward presented
         val (applied, others) =
@@ -10524,14 +10524,32 @@ fun transport_candidates simplified budget ss goals candidates =
         if HOLset.isSubset (left, presented) then relevant
         else
           connected
-            (HOLset.union (presented, reached (Susp.force forward) left))
-            others
+            (maps, others,
+             HOLset.union (presented, reached (Susp.force forward) left))
       end
-    val relevant =
-      connected
-        (if simplified then goal_heads
-         else reached (Susp.force forward) goal_heads)
-        (rule_links (map rule_key candidates))
+    (* The closure depends only on the two link tables and a set of
+       heads. Remember the last one, not the terms that presented it.
+       Selection and its charges still run on the current declarations. *)
+    fun same_links (maps, links, heads) (maps', links', heads') =
+      Portable.pointer_eq (maps, maps') andalso
+      Portable.pointer_eq (links, links') andalso HOLset.equal (heads, heads')
+    val closure = memoUtil.keyed_memo same_links connected
+in
+fun transport_candidates simplified budget ss goals candidates =
+  let
+    val rewrites = simpset_rewrites ss
+    (* Charge one candidate per rewrite even on a hit. *)
+    val _ = searchBudget.charge_many budget searchBudget.Candidate
+              (length rewrites)
+    val maps as (forward, _) = rewrite_links (map concl rewrites)
+    fun collect_goal ((assumptions, target), heads) =
+      List.foldl (fn (term, found) => collect true term found)
+        (collect true target heads) assumptions
+    val goal_heads = List.foldl collect_goal no_heads goals
+    val presented = if simplified then goal_heads
+                    else reached (Susp.force forward) goal_heads
+    val relevant = closure (maps, rule_links (map rule_key candidates),
+                            presented)
     (* One relevant head suffices, regardless of its position. *)
     exception RelevantHead
     fun check_head ((), head) =
