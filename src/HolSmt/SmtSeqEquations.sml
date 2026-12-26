@@ -625,6 +625,13 @@ struct
 
   fun lookup table t = Redblackmap.peek (table, t)
 
+  fun memo table f t =
+    case SmtPointerTable.probe table t of
+      SmtPointerTable.Bound result => result
+    | SmtPointerTable.Unbound place =>
+        let val result = f t
+        in SmtPointerTable.settle table place t result; result end
+
   (* |- P h, for the bound [P], from |- h <= 196607, and back *)
   fun to_predicate h bound =
     Thm.EQ_MP
@@ -697,71 +704,88 @@ struct
     end
 
   (* |- EVERY (\c. c <= 196607) l *)
-  fun every_of (known : knowledge) l =
-    case lookup (#every known) l of
-      SOME theorem => SOME theorem
-    | NONE =>
-        if listSyntax.is_nil l then
-          SOME (Drule.EQT_ELIM
-                  (Drule.ISPEC code_point_predicate every_nil))
-        else if listSyntax.is_cons l then
-          let val (h, t) = listSyntax.dest_cons l in
-            case (bound_of known h, every_of known t) of
-              (SOME first, SOME rest) =>
-                SOME (Thm.EQ_MP
-                  (Thm.SYM
-                     (at numSyntax.num [code_point_predicate, h, t]
-                        every_cons))
-                  (Thm.CONJ (to_predicate h first) rest))
-            | _ => NONE
-          end
-        else if listSyntax.is_append l then
-          let val (a, b) = listSyntax.dest_append l in
-            case (every_of known a, every_of known b) of
-              (SOME first, SOME rest) =>
-                SOME (Thm.EQ_MP
-                  (Thm.SYM
-                     (at numSyntax.num [code_point_predicate, a, b]
-                        listTheory.EVERY_APPEND))
-                  (Thm.CONJ first rest))
-            | _ => NONE
-          end
-        else
-          case args_of smtstr_rep_tm 1 l of
-            SOME [s] =>
-              SOME (Drule.ISPEC s smtstr_rep_bound)
-          | _ => NONE
+  fun every_of (known : knowledge) root =
+    let
+      val seen = Susp.delay SmtReplayCanon.new_pointer_table
+      fun read l =
+        if listSyntax.is_append l then memo (Susp.force seen) prove l
+        else prove l
+      and prove l =
+        case lookup (#every known) l of
+          SOME theorem => SOME theorem
+        | NONE =>
+            if listSyntax.is_nil l then
+              SOME (Drule.EQT_ELIM
+                      (Drule.ISPEC code_point_predicate every_nil))
+            else if listSyntax.is_cons l then
+              let val (h, t) = listSyntax.dest_cons l in
+                case (bound_of known h, read t) of
+                  (SOME first, SOME rest) =>
+                    SOME (Thm.EQ_MP
+                      (Thm.SYM
+                         (at numSyntax.num [code_point_predicate, h, t]
+                            every_cons))
+                      (Thm.CONJ (to_predicate h first) rest))
+                | _ => NONE
+              end
+            else if listSyntax.is_append l then
+              let val (a, b) = listSyntax.dest_append l in
+                case (read a, read b) of
+                  (SOME first, SOME rest) =>
+                    SOME (Thm.EQ_MP
+                      (Thm.SYM
+                         (at numSyntax.num [code_point_predicate, a, b]
+                            listTheory.EVERY_APPEND))
+                      (Thm.CONJ first rest))
+                | _ => NONE
+              end
+            else
+              case args_of smtstr_rep_tm 1 l of
+                SOME [s] =>
+                  SOME (Drule.ISPEC s smtstr_rep_bound)
+              | _ => NONE
+    in read root end
 
   (* What [|- EVERY P l] says about the parts of [l]. *)
-  fun note_every theorem (known : knowledge) =
+  fun note_every theorem known =
     let
-      val l = Term.rand (Thm.concl theorem)
-      val {solved, bounds, every} = known
-    in
-      if listSyntax.is_nil l then known
-      else if listSyntax.is_cons l then
+      val seen = Susp.delay SmtReplayCanon.new_pointer_table
+      fun note theorem (known : knowledge) =
         let
-          val (h, t) = listSyntax.dest_cons l
-          val (first, rest) = Drule.CONJ_PAIR (Thm.EQ_MP
-            (at numSyntax.num [code_point_predicate, h, t] every_cons)
-            theorem)
+          val l = Term.rand (Thm.concl theorem)
+          val {solved, bounds, every} = known
         in
-          note_every rest
-            {solved = solved, every = every,
-             bounds =
-               Redblackmap.insert (bounds, h, RepBound (from_predicate first))}
+          if listSyntax.is_nil l then known
+          else if listSyntax.is_cons l then
+            let
+              val (h, t) = listSyntax.dest_cons l
+              val (first, rest) = Drule.CONJ_PAIR (Thm.EQ_MP
+                (at numSyntax.num [code_point_predicate, h, t] every_cons)
+                theorem)
+            in
+              note rest
+                {solved = solved, every = every,
+                 bounds = Redblackmap.insert
+                   (bounds, h, RepBound (from_predicate first))}
+            end
+          else if listSyntax.is_append l then
+            let val table = Susp.force seen in
+              case SmtPointerTable.probe table l of
+                SmtPointerTable.Bound () => known
+              | SmtPointerTable.Unbound place =>
+                  let
+                    val (a, b) = listSyntax.dest_append l
+                    val (first, rest) = Drule.CONJ_PAIR (Thm.EQ_MP
+                      (at numSyntax.num [code_point_predicate, a, b]
+                         listTheory.EVERY_APPEND) theorem)
+                    val () = SmtPointerTable.settle table place l ()
+                  in note rest (note first known) end
+            end
+          else
+            {solved = solved, bounds = bounds,
+             every = Redblackmap.insert (every, l, theorem)}
         end
-      else if listSyntax.is_append l then
-        let
-          val (a, b) = listSyntax.dest_append l
-          val (first, rest) = Drule.CONJ_PAIR (Thm.EQ_MP
-            (at numSyntax.num [code_point_predicate, a, b]
-               listTheory.EVERY_APPEND) theorem)
-        in note_every rest (note_every first known) end
-      else
-        {solved = solved, bounds = bounds,
-         every = Redblackmap.insert (every, l, theorem)}
-    end
+    in note theorem known end
 
   fun el_conv t =
     let val (index, _) = listSyntax.dest_el t in
@@ -813,12 +837,6 @@ struct
     let
       val reps = SmtReplayCanon.new_pointer_table ()
       val lengths = SmtReplayCanon.new_pointer_table ()
-      fun memo table f t =
-        case SmtPointerTable.probe table t of
-          SmtPointerTable.Bound result => result
-        | SmtPointerTable.Unbound place =>
-            let val result = f t
-            in SmtPointerTable.settle table place t result; result end
       fun join operator (first, second) =
         Thm.MK_COMB (Thm.AP_TERM operator first, second)
       fun operator_of t = Term.rator (Term.rator t)
@@ -1545,18 +1563,13 @@ struct
 
   (* |- side = first ++ rest, for the first component of a side *)
   fun apart_head side =
-    let
-      val keep = opaque_for [side]
-      val flat = flatten keep side
-      val t = rhs_of flat
-    in
-      if listSyntax.is_cons t then
-        let val (head, rest) = listSyntax.dest_cons t
-        in
-          Thm.TRANS flat
-            (Drule.ISPECL [head, rest] rich_listTheory.CONS_APPEND)
+    let val element_ty = listSyntax.dest_list_type (Term.type_of side) in
+      if listSyntax.is_cons side then
+        let val (head, rest) = listSyntax.dest_cons side in
+          at element_ty [head, rest] rich_listTheory.CONS_APPEND
         end
-      else flat
+      else if listSyntax.is_append side then Thm.REFL side
+      else Thm.SYM (at element_ty [side] listTheory.APPEND_NIL)
     end
 
   (* |- l = r with the first components of l and r apart *)
@@ -1573,12 +1586,16 @@ struct
      the rests. *)
   fun cut_of refused (st : state) groups th =
     let
-      val apart = apart_heads th
-      val (left, right) = sides apart
-      val (x, rest_x) = listSyntax.dest_append left
-      val (y, rest_y) = listSyntax.dest_append right
+      val (left, right) = sides th
+      val element_ty = listSyntax.dest_list_type (Term.type_of left)
+      fun leading t =
+        if listSyntax.is_cons t then
+          listSyntax.mk_list ([#1 (listSyntax.dest_cons t)], element_ty)
+        else if listSyntax.is_append t then #1 (listSyntax.dest_append t)
+        else t
       val same = boolSyntax.mk_eq
-        (listSyntax.mk_length x, listSyntax.mk_length y)
+        (listSyntax.mk_length (leading left),
+         listSyntax.mk_length (leading right))
       val read = tidy (#known st) same
       val goal = rhs_of read
       val equal =
@@ -1587,12 +1604,16 @@ struct
         else implied refused st groups goal
     in
       Option.map (fn equal =>
-        Thm.EQ_MP
-          (Thm.MP
-             (at (listSyntax.dest_list_type (Term.type_of x))
-               [x, rest_x, y, rest_y] append_11_length)
-             (Thm.EQ_MP (Thm.SYM read) equal))
-          apart) equal
+        let
+          val apart = apart_heads th
+          val (l, r) = sides apart
+          val (x, rest_x) = listSyntax.dest_append l
+          val (y, rest_y) = listSyntax.dest_append r
+        in
+          Thm.EQ_MP
+            (Thm.MP (at element_ty [x, rest_x, y, rest_y] append_11_length)
+              (Thm.EQ_MP (Thm.SYM read) equal)) apart
+        end) equal
     end
 
   (* |- F or a split, for an equation whose sides have the same segments:
@@ -1879,18 +1900,12 @@ struct
             unknowns (HOLset.listItems (variables_of literal)))
           unknowns (Listsort.sort Term.compare numbers)
       val renamed = SmtReplayCanon.new_pointer_table ()
-      fun rename t =
-        case SmtPointerTable.probe renamed t of
-          SmtPointerTable.Bound result => result
-        | SmtPointerTable.Unbound place =>
-            let
-              val result =
-                if Term.is_comb t then
-                  Term.mk_comb (rename (Term.rator t), rename (Term.rand t))
-                else if Term.is_var t then
-                  Option.getOpt (lookup unknowns t, t)
-                else t
-            in SmtPointerTable.settle renamed place t result; result end
+      fun rename t = memo renamed rename_node t
+      and rename_node t =
+        if Term.is_comb t then
+          Term.mk_comb (rename (Term.rator t), rename (Term.rand t))
+        else if Term.is_var t then Option.getOpt (lookup unknowns t, t)
+        else t
     in
       (List.rev named, Listsort.sort Term.compare (List.map rename numbers))
     end

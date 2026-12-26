@@ -1521,15 +1521,24 @@ struct
   (* The clauses that evaluate the Boolean connectives of a term whose
      parts are evaluated *)
   val connective_clauses =
-    Drule.SPEC_ALL boolTheory.REFL_CLAUSE ::
     Drule.CONJUNCTS boolTheory.NOT_CLAUSES @
     List.concat (List.map (Drule.CONJUNCTS o Drule.SPEC_ALL)
       [boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES,
        boolTheory.IMP_CLAUSES, boolTheory.EQ_CLAUSES,
        boolTheory.COND_CLAUSES])
 
+  (* The equal operands of a normalized proposition can be separate DAGs. *)
+  fun reflexive_connective t =
+    let
+      val (left, right) = boolSyntax.dest_eq t
+      val equality =
+        if Portable.pointer_eq (left, right) then Thm.REFL left
+        else SmtReplayTermBridge.nodewise_equality left right
+    in Drule.EQT_INTRO equality end
+
   val connective_conv =
-    Conv.FIRST_CONV (List.map Conv.REWR_CONV connective_clauses)
+    Conv.FIRST_CONV
+      (reflexive_connective :: List.map Conv.REWR_CONV connective_clauses)
 
   (* Every equation between strings in [t] in normal form, then the
      Boolean connectives: enough where only concatenation matters, with
