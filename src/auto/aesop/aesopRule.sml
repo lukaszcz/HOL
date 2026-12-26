@@ -458,7 +458,7 @@ fun unique_candidates candidates =
 
 (* Classifying and building rules uses canonical forms the claset
    already derived when the declarations were installed. *)
-fun declaration_candidates budget claset negations conclusion assumptions
+fun declaration_candidates budget claset negations conclusions assumptions
       qvars =
   let
     val checkpoint =
@@ -502,7 +502,8 @@ fun declaration_candidates budget claset negations conclusion assumptions
             end
         | _ => map hypothesis assumptions
     val main =
-      map main_candidate (target_rules conclusion @ List.concat hypotheses)
+      map main_candidate
+        (List.concat (map target_rules conclusions @ hypotheses))
   in
     if negations then
       (unique_candidates
@@ -569,6 +570,102 @@ fun divide_connective_rules candidates =
       else (candidate :: declared, connective)
   in List.foldr place ([], []) candidates end
 
+(* The other safe rules that the claset has for the connectives. *)
+val basic_rules =
+  connective_rules @
+  map concl
+    [boolTheory.EQ_REFL, boolTheory.IMP_F,
+     clasetSeedTheory.CONJ_ELIM_THM, clasetSeedTheory.DISJ_CINTRO_THM,
+     clasetSeedTheory.EXISTS_ELIM_THM, clasetSeedTheory.EX1_ELIM_THM,
+     clasetSeedTheory.EX_EX1_INTRO_THM]
+
+(* What the basic rules and the splits may lay open of a formula that is an
+   assumption, or the conclusion. *)
+datatype position = Assumed | Concluded
+
+fun opposite Assumed = Concluded
+  | opposite Concluded = Assumed
+
+fun immediate_parts (position, tm) =
+  let
+    fun here part = (position, part)
+    fun there part = (opposite position, part)
+    fun both part = [here part, there part]
+    fun arguments () = (boolSyntax.lhand tm, rand tm)
+    fun body () = [here (#2 (dest_abs (rand tm)))]
+  in
+    if boolSyntax.is_neg tm then [there (rand tm)]
+    else if boolSyntax.is_conj tm orelse boolSyntax.is_disj tm then
+      let val (left, right) = arguments () in [here left, here right] end
+    else if boolSyntax.is_imp_only tm then
+      let val (left, right) = arguments () in [there left, here right] end
+    else if boolSyntax.is_eq tm andalso type_of (rand tm) = Type.bool then
+      let val (left, right) = arguments () in both left @ both right end
+    else if boolSyntax.is_cond tm then
+      let val (test, yes, no) = boolSyntax.dest_cond tm
+      in both test @ [here yes, here no] end
+    else if TypeBase.is_case tm then
+      map (here o #2) (#3 (TypeBase.dest_case tm))
+    else if (position = Assumed andalso
+             (boolSyntax.is_exists tm orelse boolSyntax.is_exists1 tm))
+            orelse position = Concluded andalso boolSyntax.is_forall tm
+    then body () handle HOL_ERR _ => []
+    else []
+  end
+
+fun parts_below formulas =
+  let
+    fun compare ((position, tm), (position', tm')) =
+      if position = position' then Term.compare (tm, tm')
+      else if position = Assumed then LESS
+      else GREATER
+    fun add (part, parts) =
+      if HOLset.member (parts, part) then parts
+      else below (part, HOLset.add (parts, part))
+    and below (formula, parts) =
+      List.foldl add parts (immediate_parts formula)
+  in
+    HOLset.listItems (List.foldl below (HOLset.empty compare) formulas)
+  end
+
+(* A simplification that splits a goal takes such a formula apart. *)
+fun is_taken_apart tm =
+  if boolSyntax.is_neg tm then is_taken_apart (rand tm)
+  else
+    boolSyntax.is_conj tm orelse boolSyntax.is_disj tm orelse
+    boolSyntax.is_imp_only tm orelse boolSyntax.is_forall tm orelse
+    boolSyntax.is_exists tm orelse boolSyntax.is_exists1 tm orelse
+    (boolSyntax.is_eq tm andalso type_of (rand tm) = Type.bool) orelse
+    can (find_term (fn part =>
+           boolSyntax.is_cond part orelse TypeBase.is_case part)) tm
+
+(* Whether the claset has a safe rule of its own for a formula inside the
+   goal that the basic rules lay open.  What is concluded can become a
+   negated assumption as well. *)
+fun opens_for_a_rule claset conclusion assumptions qvars =
+  let
+    fun is_own ({declaration = {spec, thm, ...}, ...} : candidate) =
+      #safe spec andalso #kind spec <> clasetRules.Norm andalso
+      not (List.exists (aconv (concl thm)) basic_rules)
+    fun applies conclusions assumptions =
+      List.exists is_own
+        (#1 (declaration_candidates NONE claset false conclusions assumptions
+               qvars))
+    fun has_rule (position, part) =
+      is_taken_apart part andalso
+      (case position of
+           Assumed => applies [] [part]
+         | Concluded =>
+             applies [part]
+               (if boolSyntax.is_neg part then []
+                else [boolSyntax.mk_neg part]))
+  in
+    List.exists has_rule
+      (parts_below
+         ((Concluded, conclusion) ::
+          map (fn assumption => (Assumed, assumption)) assumptions))
+  end
+
 fun unsafe_percent ({phase, ...} : rule) =
   case phase of
       RUnsafe percent => percent
@@ -598,7 +695,7 @@ fun claset_rules_core
        budget} =
   let
     val (candidates, withheld) =
-      declaration_candidates budget claset negations conclusion assumptions
+      declaration_candidates budget claset negations [conclusion] assumptions
         qvars
     val (safe0_candidates, safep_candidates, forward_candidates,
          unsafe_candidates) = candidate_classes candidates
@@ -615,7 +712,21 @@ fun claset_rules_core
     (* A simplification that makes several goals does the work of the basic
        rules that split a connective, and of the splits below, so it comes
        before them.  It comes after the other rules of the claset: one of
-       these may need the formula that it takes apart. *)
+       these may need the formula that it takes apart.  Where such a rule
+       may need a formula that the basic rules lay open first, the
+       simplification comes after these too. *)
+    fun standing_back (rule as {name, phase, apply, once} : rule) =
+      case apply of
+          GuardedTactic (guard, tactic) =>
+            {name = name, phase = phase, once = once,
+             apply =
+               GuardedTactic
+                 (fn goal =>
+                    guard goal andalso
+                    not (opens_for_a_rule claset conclusion assumptions
+                           qvars),
+                  tactic)}
+        | _ => rule
     val splits = split_rules ctxt
     val (norm_tactics, safe_tactics, unsafe_tactics) =
       tactic_rules_for (assumptions, conclusion)
@@ -624,8 +735,8 @@ fun claset_rules_core
        safe0_claset = safe0,
        safe_forward = forwards,
        safep_claset =
-         map (candidate_rule mode) declared @ simp_safe @
-         map (candidate_rule mode) connective,
+         map (candidate_rule mode) declared @ map standing_back simp_safe @
+         map (candidate_rule mode) connective @ simp_safe,
        conclusion_splits = #conclusion splits,
        assumption_splits = #assumption splits @ safe_tactics}
   in

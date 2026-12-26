@@ -6061,6 +6061,61 @@ val _ =
 
 val _ =
   check
+    ("AESOP applies a safe rule to a formula that it opens a goal for",
+     fn () =>
+       let
+         fun rules statement elimination =
+           let
+             fun holds tm =
+               Tactical.prove
+                 (tm,
+                  Rewrite.REWRITE_TAC
+                    [many_cases_P_def, many_cases_Q_def, many_cases_S_def])
+           in
+             [clasetLib.SDest (holds statement),
+              clasetLib.SElim (holds elimination)]
+           end
+         fun closes premise rules =
+           let
+             val conclusion = ``many_cases_S 0``
+             val other = flag "p" 0
+             val junk =
+               List.tabulate (3, fn index =>
+                 let
+                   val x =
+                     Term.mk_var ("z" ^ Int.toString index, numSyntax.num)
+                 in boolSyntax.mk_eq (x, x) end)
+           in
+             List.all
+               (fn rule =>
+                 closes_goal (aesopLib.AESOP_TAC [rule])
+                   ([], boolSyntax.mk_conj
+                          (boolSyntax.T,
+                           boolSyntax.mk_imp (premise, conclusion))) andalso
+                 closes_goal (aesopLib.AESOP_TAC [rule])
+                   (junk @
+                    [boolSyntax.mk_disj (premise, other),
+                     boolSyntax.mk_imp (other, conclusion)],
+                    conclusion))
+               rules
+           end
+       in
+         closes ``~(many_cases_P 0 /\ many_cases_Q 0)``
+           (rules
+              ``!x. ~(many_cases_P x /\ many_cases_Q x) ==> many_cases_S x``
+              ``!x p. ~(many_cases_P x /\ many_cases_Q x) ==>
+                      (many_cases_S x ==> p) ==> p``)
+         andalso
+         closes ``?y. many_cases_P y /\ (many_cases_Q y \/ y = 0)``
+           (rules
+              ``!x. (?y. many_cases_P y /\ (many_cases_Q y \/ y = x)) ==>
+                    many_cases_S x``
+              ``!x p. (?y. many_cases_P y /\ (many_cases_Q y \/ y = x)) ==>
+                      (many_cases_S x ==> p) ==> p``)
+       end)
+
+val _ =
+  check
     ("AESOP proves a long goal through many that are as long",
      fn () =>
        let

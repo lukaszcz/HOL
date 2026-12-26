@@ -118,7 +118,8 @@ sig
      little is simplified with a whole budget at once, or by a late rule
      (see [rphase]).  A simplification that makes several goals is a safe
      rule, tried after those of the claset but for its basic rules that
-     split a connective. *)
+     split a connective.  It is tried after these too where they may lay
+     open a formula for another rule of the claset. *)
   datatype whole = AtOnce | ByRule
   val simp_rule_with :
     {simpset : simpLib.simpset, controls : thm list,
