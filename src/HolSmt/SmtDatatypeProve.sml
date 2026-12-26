@@ -1313,6 +1313,20 @@ struct
   fun free_set terms =
     SmtReplayImport.FVL_dag terms Term.empty_tmset
 
+  (* Fewest constructors first, so that the branches stay few. *)
+  fun first_split terms =
+    let
+      fun measure tm = List.length (constructors_of (Term.type_of tm))
+      fun better (tm, best as (least, _)) =
+        let val here = measure tm
+        in if here < least then (here, tm) else best end
+    in
+      case terms of
+        [] => NONE
+      | first :: rest =>
+          SOME (#2 (List.foldl better (measure first, first) rest))
+    end
+
   (* The laws of the selectors and testers of [ty]. *)
   fun inspector_laws ty =
     case TypeBase.fetch ty of
@@ -1557,9 +1571,10 @@ struct
                      else NONE end
                 else inspect atom
         in
-          List.find (fn tm => not (HOLset.member (split,tm)) andalso
-                             splittable free tm andalso relevant tm)
-            (List.mapPartial argument facts)
+          first_split (List.filter
+            (fn tm => not (HOLset.member (split,tm)) andalso
+                      splittable free tm andalso relevant tm)
+            (List.mapPartial argument facts))
         end
       fun leaf facts =
         size_refutation size_thms (close_facts conv inspect facts) t
@@ -1661,20 +1676,6 @@ struct
            else ())
       val _ = List.app (descend true) facts
     in List.rev (!found) end
-
-  (* Fewest constructors first, so that the branches stay few. *)
-  fun first_split terms =
-    let
-      fun measure tm = List.length (constructors_of (Term.type_of tm))
-      fun better (tm, best as (least, _)) =
-        let val here = measure tm
-        in if here < least then (here, tm) else best end
-    in
-      case terms of
-        [] => NONE
-      | first :: rest =>
-          SOME (#2 (List.foldl better (measure first, first) rest))
-    end
 
   fun exhaustiveness_on (thms,inspectors) fallback t =
     let
