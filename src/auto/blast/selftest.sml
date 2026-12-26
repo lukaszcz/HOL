@@ -8264,3 +8264,25 @@ val _ =
        ("an assumption that a rule leads to", [ends, leads],
         ([``typed_lone (s:num list)``], ``typed_end``))]
   end
+
+(* A safe rule takes the assumption it opens from the branch, so [a = b] is
+   used before [first_p a] is opened, wherever the two stand. *)
+val _ = Theory.new_constant ("first_p", ``:num -> bool``)
+val first_q_def = new_definition ("first_q_def", ``first_q (x:num) <=> T``)
+
+val _ =
+  test
+    ("BLAST_TAC substitutes with an equation before a safe rule takes a fact",
+     fn () =>
+       let
+         val rule =
+           Tactical.prove
+             (``!x. first_p x ==> first_q x``,
+              Rewrite.REWRITE_TAC [first_q_def])
+         val asms = [``first_p a``, ``(a:num) = b``, ``~first_p b``]
+         fun solves asms =
+           blast_solves (tableauLib.BLAST_TAC [clasetLib.SDest rule])
+             (asms, ``F``)
+       in
+         solves asms andalso solves (List.rev asms)
+       end)

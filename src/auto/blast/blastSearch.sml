@@ -330,47 +330,6 @@ fun joinTrackedMd md formulas =
   if md then map (fn formula => (formula, true)) formulas
   else joinTrackedMdMeasured (fn () => ()) false formulas
 
-fun initSearchBranchWith checkpoint addVars fresh (formulas, lim) :
-      search_branch =
-  let
-    fun make [] = ([], [])
-      | make (term :: rest) =
-          let
-            val _ = checkpoint ()
-            val (tracked, assumptions) = make rest
-          in
-            if isGoal term then
-              (unopened untouched (term, NONE) :: tracked,
-               assumptions)
-            else
-              let val token = fresh ()
-              in
-                (unopened untouched (term, SOME token) :: tracked,
-                 (token, term) :: assumptions)
-              end
-          end
-    val (tracked, assumptions) = make formulas
-    val vars = addVars (formulas, [])
-  in
-    (* The queue takes a goal's assumptions the oldest first, as
-       [blastRule.initialBranch] lists them; the model, which recorded
-       positions refer to, keeps the goal's own order. *)
-    {pairs = [(map (fn formula => (formula, true)) tracked, [])],
-     lits = [], vars = vars, lim = lim, assumptions = List.rev assumptions,
-     states = []}
-  end
-
-fun initSearchBranch fresh arguments =
-  initSearchBranchWith (fn () => ()) add_terms_vars fresh arguments
-
-fun initSearchBranchMeasured checkpoint fresh arguments =
-  initSearchBranchWith checkpoint (add_terms_vars_measured checkpoint)
-    fresh arguments
-
-(* The projection drops the tokens, so they need not be fresh. *)
-fun initBranch arguments =
-  projectBranch (initSearchBranch (fn () => 0) arguments)
-
 fun lengthMeasured checkpoint values =
   let
     fun count [] n = n
@@ -1097,6 +1056,58 @@ fun destEqWith checkpoint equal term =
       | _ => raise DEST_EQ
   end
 
+(* Whether [term] is an equation to substitute with. *)
+fun substitutes checkpoint term =
+  (destEqWith checkpoint aconv term; true) handle DEST_EQ => false
+
+fun initSearchBranchWith checkpoint addVars fresh (formulas, lim) :
+      search_branch =
+  let
+    fun make [] = ([], [])
+      | make (term :: rest) =
+          let
+            val _ = checkpoint ()
+            val (tracked, assumptions) = make rest
+          in
+            if isGoal term then
+              (unopened untouched (term, NONE) :: tracked,
+               assumptions)
+            else
+              let val token = fresh ()
+              in
+                (unopened untouched (term, SOME token) :: tracked,
+                 (token, term) :: assumptions)
+              end
+          end
+    val (tracked, assumptions) = make formulas
+    val (goals, others) = List.partition (not o isSome o trackedToken) tracked
+    val (equations, others) =
+      List.partition (substitutes checkpoint o trackedTerm) others
+    val vars = addVars (formulas, [])
+  in
+    (* The queue takes a goal's assumptions the oldest first, as
+       [blastRule.initialBranch] lists them, but first the equations to
+       substitute with: a rule that comes before one may take the formula
+       from the branch that closes it afterwards.  The model, which recorded
+       positions refer to, keeps the goal's own order. *)
+    {pairs =
+       [(map (fn formula => (formula, true)) (goals @ equations @ others),
+         [])],
+     lits = [], vars = vars, lim = lim, assumptions = List.rev assumptions,
+     states = []}
+  end
+
+fun initSearchBranch fresh arguments =
+  initSearchBranchWith (fn () => ()) add_terms_vars fresh arguments
+
+fun initSearchBranchMeasured checkpoint fresh arguments =
+  initSearchBranchWith checkpoint (add_terms_vars_measured checkpoint)
+    fresh arguments
+
+(* The projection drops the tokens, so they need not be fresh. *)
+fun initBranch arguments =
+  projectBranch (initSearchBranch (fn () => 0) arguments)
+
 fun equalTrackedSubstWith checkpoint equal function
       (formula,
        {pairs, lits, vars, lim, assumptions, states} : search_branch) =
@@ -1774,9 +1785,7 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
             val _ = checkpointAt mark
             val here = trailSize state
             val term = normAt mark term
-            val equation =
-              (destEqWith (fn () => checkpointAt mark) aconv term; true)
-              handle DEST_EQ => false
+            val equation = substitutes (fn () => checkpointAt mark) term
             fun plain premise =
               levels > 0 andalso List.all (stands (levels - 1)) premise
             fun disturbs concerns copy template =
