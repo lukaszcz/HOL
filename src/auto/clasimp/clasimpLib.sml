@@ -4126,7 +4126,8 @@ fun discharge_from context condition =
    goal wants, and the eq_True variant, which matches the whole
    equation, chooses there.  Where the context names nothing for a
    variable that the equation does not have, the conditions may still
-   hold for some value, as [?x. x IN {a; b}] does. *)
+   hold for some value, as [?x. x IN {a; b}] does.  With the theorem
+   come the variables in it that the conditions say nothing of. *)
 fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
       context term =
   let
@@ -4253,8 +4254,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
           SOME proof => proof
         | NONE => raise ERR "witnessed_rewrite" "undischarged"
     fun finish theorem conditions reductions variables =
-      if free_in_any variables (Thm.concl theorem) orelse
-         not (#fact rule) andalso
+      if not (#fact rule) andalso
          ListPair.exists says_nothing (stated_conditions, conditions)
       then ()
       else
@@ -4376,9 +4376,13 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
       end
   in
     case !found of
-        [theorem] => theorem
+        [theorem] =>
+          (theorem,
+           List.filter
+             (fn v => free_in_any [v] (Thm.concl theorem)) variables)
       | [] =>
-          if #fact rule andalso not (null variables) then for_some_value ()
+          if #fact rule andalso not (null variables) then
+            (for_some_value (), [])
           else raise ERR "witnessed_rewrite" "no witness"
       | _ => raise ERR "witnessed_rewrite" "several witnesses"
   end
@@ -4391,8 +4395,9 @@ val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
    right-hand side is simplified at once, and the rewrite is made, with
    that result, only where the left-hand side is not in it.  Meanwhile
    the left-hand side is on trial, and is not rewritten again: that would
-   only try all its rules once more. *)
-fun settled simplify theorem =
+   only try all its rules once more.  The variables in [unnamed] may
+   stand for anything, so the result must not have them. *)
+fun settled simplify (theorem, unnamed) =
   let
     val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
     val result =
@@ -4402,6 +4407,8 @@ fun settled simplify theorem =
   in
     if Term.free_in left (boolSyntax.rhs (Thm.concl result)) then
       raise ERR "settled" "the rewrite is undone"
+    else if free_in_any unnamed (Thm.concl result) then
+      raise ERR "settled" "a variable is left without a name"
     else result
   end
 
@@ -4508,14 +4515,15 @@ fun witnessed_reducer (rules : witnessed_rule list) =
                      if tried andalso not (#fact rule) then NONE
                      else
                        let
-                         val theorem =
+                         val rewrite =
                            witnessed_rewrite rule
                              {simplify = conv, stack = stack,
                               limit = cond_depth}
                              theorems term
                        in
-                         SOME (if #fact rule then Drule.EQT_INTRO theorem
-                               else settled (conv stack) theorem)
+                         SOME (if #fact rule then
+                                 Drule.EQT_INTRO (fst rewrite)
+                               else settled (conv stack) rewrite)
                        end
                        handle HOL_ERR _ => NONE
                  in

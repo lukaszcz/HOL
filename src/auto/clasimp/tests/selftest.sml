@@ -2368,6 +2368,38 @@ val _ =
     tactics
 end
 
+(* Where a condition holds whatever its variable is, the rewrite is made
+   if simplification takes the variable out of the result. *)
+local
+  val unnamed_f_def =
+    new_definition ("unnamed_f_def", ``unnamed_f (n : num) = 0n``)
+  val unnamed_h_def =
+    new_definition ("unnamed_h_def", ``unnamed_h (n : num) = 0n``)
+  val unnamed_l_def =
+    new_definition ("unnamed_l_def",
+      ``unnamed_l (g : num -> num) (n : num) = 0n``)
+  val prove_from =
+    fn statement =>
+      Tactical.prove
+        (statement,
+         Rewrite.REWRITE_TAC [unnamed_f_def, unnamed_h_def, unnamed_l_def])
+  val below_rule =
+    prove_from
+      ``!n g. (!m. m < n ==> (unnamed_f m = g m)) ==>
+              (unnamed_f n = unnamed_l g n)``
+  val result_rule = prove_from ``!g n. unnamed_l g n = unnamed_h n``
+in
+val _ =
+  check
+    ("a witnessed rewrite is made where its variable does not stay",
+     fn () =>
+       List.all
+         (valid_closes (clasimpLib.CLARSIMP_TAC [below_rule, result_rule]))
+         [([], ``unnamed_f 0 = unnamed_h 0``),
+          ([``n < 1``], ``unnamed_f n = unnamed_h n``),
+          ([``(P : num -> bool) (unnamed_h 0)``], ``P (unnamed_f 0) : bool``)])
+end
+
 (* Naming three variables from ten members, under a further condition
    nothing discharges, is a search over the members, not a proof
    attempt for each of the thousand namings: the call comes back within
