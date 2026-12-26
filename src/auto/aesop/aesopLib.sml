@@ -29,21 +29,21 @@ fun qvars_of store ({asl, w, ...} : clasetGoal.cgoal) =
     else Term.empty_tmset
   end
 
-fun rule_source ctxt budget claset negations simp
+fun rule_source ctxt budget claset negations split_last simp
       ({mode, cgoal = cgoal as {asl, w, ...}, store} :
        {mode : clasetUnify.mode, cgoal : clasetGoal.cgoal,
         store : clasetMeta.store}) =
-  aesopRule.claset_rules_with budget
+  aesopRule.search_rules split_last budget
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = w,
      assumptions = asl, qvars = qvars_of store cgoal, negations = negations,
      simp = simp}
 
 (* The goals that the next safe step of the search splits the goal into. *)
-fun pieces ctxt claset negations goal =
+fun pieces ctxt claset negations split_last goal =
   let
     val node = clasetGoal.from_goal_in ctxt goal
     val {safe, ...} =
-      rule_source ctxt NONE claset negations []
+      rule_source ctxt NONE claset negations split_last []
         {mode = clasetUnify.Match, cgoal = hd (clasetGoal.goals node),
          store = clasetGoal.store node}
   in
@@ -61,10 +61,10 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
     val simp = aesopRule.simp_rule_with
       {simpset = simpset, controls = [], negations = false, anew = true,
        budgets = clasimpLib.whole_budgets (), whole = aesopRule.ByRule,
-       pieces = pieces ctxt claset false, spent = fn () => ()}
+       pieces = pieces ctxt claset false false, spent = fn () => ()}
   in
     aesopSearch.new_budget_session_in ctxt budget config
-      (fn owned => rule_source ctxt (SOME owned) claset false simp)
+      (fn owned => rule_source ctxt (SOME owned) claset false false simp)
       (initial_tree ctxt goal)
   end
 
@@ -76,18 +76,28 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
    form.  The one without counts the uses of a Once or Ntimes rewrite for
    the whole search, so that a commutative law comes to an end, and the
    other for each simplification. *)
-fun close_raw function_name config {negations, missed, budgets} claset
-      simpset simp_controls goal ctxt =
+fun close_raw function_name config
+      {negations, missed, budgets, by_parts, split_last}
+      claset simpset simp_controls goal ctxt =
   let
     val _ = check_config function_name config
+    val parts = pieces ctxt claset negations split_last
     val simp = aesopRule.simp_rule_with
       {simpset = simpset, controls = simp_controls, negations = negations,
        anew = negations, budgets = budgets, whole = aesopRule.ByRule,
-       pieces = pieces ctxt claset negations,
+       pieces = parts,
        spent = fn () => missed := true}
     fun source input =
       let
-        val rules = rule_source ctxt NONE claset negations simp input
+        (* With fresh uses for each goal, let a safe split give each
+           conjunct its own simplification.  In particular, implication
+           introduction can then precede a rewrite of the implication. *)
+        val {asl, w, ...} : clasetGoal.cgoal = #cgoal input
+        val split =
+          by_parts andalso boolSyntax.is_conj w andalso
+          not (null (parts (asl, w)))
+        val rules = rule_source ctxt NONE claset negations split_last
+                      (if split then [] else simp) input
       in
         if #withheld rules then missed := true else ();
         rules
@@ -105,26 +115,32 @@ fun close_raw function_name config {negations, missed, budgets} claset
            Tactical.NO_TAC goal ctxt)
   end
 
-(* The rules for negated assumptions are left out at first.  In one search
-   with the others they would use up the rule applications of a proof that
-   needs none of them.  Each reading of the supplied facts has its own two
+(* Ordinarily the rules for negated assumptions are left out at first:
+   they might use up the rule applications of a proof that needs none of
+   them.  A bounded fact, however, can be needed in several goals.  Try
+   the search that renews its uses first: it also leaves the assumptions
+   in place instead of repeatedly rebuilding and rewriting implications.
+   The second search also tries declared rules on whole formulas before
+   the basic rules split them, where the weights gave the split priority.
+   Each reading of the supplied facts has its own two
    searches, so that the second is made only for a reading that missed
    something.  All the searches of a call take their long simplifications
    from its [budgets], and each may use some of them.  A simpset counts the
    uses of its Once and Ntimes rewrites, so the second search simplifies
    with [renewed ()] where the first may have used some up. *)
-fun in_two_searches budgets close (simpset, renewed) goal ctxt =
+fun in_two_searches bounded budgets close (simpset, renewed) goal ctxt =
   let
     val missed = ref false
     fun search negations simpset goal ctxt =
       (clasimpLib.begin_search budgets;
-       close {negations = negations, missed = missed, budgets = budgets}
+       close {negations = negations, missed = missed, budgets = budgets,
+              by_parts = bounded andalso negations, split_last = !missed}
          simpset goal ctxt)
   in
-    search false simpset goal ctxt
+    search bounded simpset goal ctxt
     handle error as HOL_ERR _ =>
       if !missed then
-        search true
+        search (not bounded)
           (case renewed of SOME make => make () | NONE => simpset) goal ctxt
       else raise error
   end
@@ -184,7 +200,7 @@ fun safe_replay tree =
 fun safe_raw function_name config claset simpset simp_controls goal ctxt =
   let
     val _ = check_config function_name config
-    val source = rule_source ctxt NONE claset true
+    val source = rule_source ctxt NONE claset true false
       (aesopRule.simp_rule_with
          {simpset = simpset, controls = simp_controls, negations = true,
           anew = true, budgets = clasimpLib.whole_budgets (),
@@ -300,7 +316,7 @@ fun process_safe_args body =
   process_args_with clasetLib.SafeFacts body
 
 fun CS_AESOP_TAC config claset simpset goal ctxt =
-  in_two_searches (clasimpLib.whole_budgets ())
+  in_two_searches false (clasimpLib.whole_budgets ())
     (fn how => fn ss => close_raw "CS_AESOP_TAC" config how claset ss [])
     (simpset, NONE) goal ctxt
 
@@ -317,7 +333,7 @@ fun AESOP_TAC theorems goal ctxt =
   in
     process_args
       (fn claset => fn simpset => fn controls =>
-        in_two_searches budgets
+        in_two_searches (List.exists clasimpLib.is_bounded controls) budgets
           (fn how => fn ss =>
             close_raw "AESOP_TAC" default_config how claset ss controls)
           simpset)

@@ -400,7 +400,7 @@ fun distinct_prop count =
   if count <= 0 then opaque_prop
   else Term.mk_comb (opaque_wrapper, distinct_prop (count - 1))
 
-val assembly_p = distinct_prop 1
+val assembly_p = boolSyntax.mk_eq (opaque_prop, opaque_prop)
 val assembly_q = distinct_prop 2
 val assembly_r = distinct_prop 3
 val assembly_s = distinct_prop 4
@@ -510,10 +510,9 @@ fun first_engine_record rule goal =
            | NONE => NONE)
     | _ => NONE
 
-val elim_p = Term.mk_var ("aesop_elim_p", Type.bool)
+val elim_p = boolSyntax.mk_disj (distinct_prop 1, distinct_prop 2)
 val elim_q = Term.mk_var ("aesop_elim_q", Type.bool)
-val elim_theorem =
-  DISCH elim_p (DISCH elim_q (ASSUME elim_q))
+val elim_theorem = boolTheory.OR_ELIM_THM
 val dest_theorem =
   DISCH elim_p (ASSUME elim_p)
 val elim_dest_cs =
@@ -3069,7 +3068,7 @@ fun replay_dropped_source
   let
     val all_elim =
       aesopRule.apply_rule
-        {name = "dropped-all-elim", phase = aesopRule.RSafe,
+        {name = "dropped-all-elim", phase = aesopRule.RUnsafe 50,
          theorem = replay_all_elim, mode = mode}
     val exists_intro =
       aesopRule.apply_rule
@@ -3080,10 +3079,10 @@ fun replay_dropped_source
     {norm = [],
      safe =
        {closers = aesopRule.closers (),
-        safe0_claset = [all_elim], safe_forward = [],
+        safe0_claset = [], safe_forward = [],
         safep_claset = [], conclusion_splits = [],
         assumption_splits = []},
-     unsafe = [exists_intro], withheld = false}
+     unsafe = [exists_intro, all_elim], withheld = false}
   end
 
 val replay_dropped_goal =
@@ -5488,26 +5487,22 @@ val _ =
          not proved andalso !searches = 3
        end)
 
+local
+  val _ = new_constant ("counted_s", ``:num -> bool``)
+  val counted_R_def =
+    new_definition ("counted_R_def", ``counted_R (e:num) (z:num) = T``)
+  val counted_G_def = new_definition ("counted_G_def", ``counted_G = T``)
+  val counted_imp_def =
+    new_definition ("counted_imp_def", ``counted_imp p q = (p ==> q)``)
+  fun holds definition statement =
+    Tactical.prove (statement, Rewrite.REWRITE_TAC [definition])
+in
 (* Only the second search proves the goal, and the first has by then used
    the supplied rewrite the once it may. *)
 val _ =
   check
     ("AESOP_TAC's second search has the uses of a Once rewrite anew",
      fn () =>
-       let
-         val _ = new_constant ("counted_s", ``:num -> bool``)
-         val counted_R_def =
-           new_definition ("counted_R_def",
-             ``counted_R (e:num) (z:num) = T``)
-         val counted_G_def =
-           new_definition ("counted_G_def", ``counted_G = T``)
-         val counted_imp_def =
-           new_definition ("counted_imp_def",
-             ``counted_imp p q = (p ==> q)``)
-         fun holds definition statement =
-           Tactical.prove
-             (statement, Rewrite.REWRITE_TAC [definition])
-       in
          closes_goal
            (aesopLib.AESOP_TAC
               [clasetLib.Simp
@@ -5519,8 +5514,36 @@ val _ =
                clasetLib.Intro
                  (holds counted_G_def ``!e z. counted_R e z ==> counted_G``),
                clasetLib.Simp (Conv.GSYM counted_imp_def)])
-           ([``counted_s <> {}``], ``counted_G``)
+           ([``counted_s <> {}``], ``counted_G``))
+
+(* Splitting first lets the search introduce the implication before a
+   rewrite hides it.  Both conjuncts need the same bounded fact. *)
+val _ =
+  check
+    ("AESOP_TAC can use a bounded fact in separate conjuncts",
+     fn () =>
+       let
+         val _ = new_constant ("counted_t", ``:num -> bool``)
+         val rules =
+           [BoundedRewrites.Once (Conv.GSYM pred_setTheory.MEMBER_NOT_EMPTY),
+            clasetLib.Dest
+              (holds counted_R_def ``!e. e IN counted_s ==> counted_R e c``),
+            clasetLib.Intro
+              (holds counted_G_def ``!e z. counted_R e z ==> counted_G``)]
+         val hide = Conv.GSYM counted_imp_def
+         val goal =
+           ([``counted_s <> {}``],
+            ``counted_G /\ (counted_t <> {} ==> ?e. e IN counted_t)``)
+       in
+         List.all
+           (fn n =>
+              valid_closes
+                (aesopLib.AESOP_TAC
+                   (rules @ [clasetLib.Simp (BoundedRewrites.Ntimes hide n)]))
+                goal)
+           [1, 2]
        end)
+end
 
 (* The first simplification spends the one use on the assumption, and what
    it leaves needs the rewrite again. *)
@@ -6026,37 +6049,74 @@ val _ =
          closes_goal search (goal 3) andalso closes_goal search (goal 6)
          andalso cost search (goal 6) < 6 * cost search (goal 3)
        end)
+
+(* Each safe rule replaces a formula by its name.  Supply the converse
+   as an ordinary rule, not a rewrite that would close the goal by simp. *)
+val _ = new_constant ("case_P", ``:num -> bool``)
+val _ = new_constant ("case_Q", ``:num -> bool``)
+fun case_rules definition extra =
+  let
+    val (unpack, pack) = EQ_IMP_RULE (Drule.SPEC_ALL definition)
+    val back = clasetLib.Dest (Drule.GEN_ALL unpack)
+    val dest = Drule.GEN_ALL pack
+  in
+    map (fn rule => [rule, back])
+      (clasetLib.SDest dest ::
+       clasetLib.SElim (clasetRules.MAKE_ELIM_RULE dest) :: extra)
+  end
+
+val case_either_def =
+  new_definition
+    ("case_either_def", ``case_either x = (case_P x \/ case_Q x)``)
+
 val _ =
   check
     ("AESOP applies a safe rule to a disjunction before simplifying it",
      fn () =>
        let
-         fun holds statement =
-           Tactical.prove
-             (statement,
-              Rewrite.REWRITE_TAC
-                [many_cases_P_def, many_cases_Q_def, many_cases_S_def])
-         val destruction =
-           holds ``!x. many_cases_P x \/ many_cases_Q x ==> many_cases_S x``
-         val elimination =
-           holds ``!x p. many_cases_P x \/ many_cases_Q x ==>
-                         (many_cases_S x ==> p) ==> p``
+         val either = case_either_def
          val two_cases =
-           holds ``!x p. many_cases_P x \/ many_cases_Q x ==>
-                         (many_cases_S x ==> p) ==>
-                         (many_cases_S x /\ many_cases_P x ==> p) ==> p``
-         val disjunction = ``many_cases_P 0 \/ many_cases_Q 0``
+           Tactical.prove
+             (``!x p. case_P x \/ case_Q x ==>
+                      (case_either x ==> p) ==>
+                      (case_either x /\ case_P x ==> p) ==> p``,
+              Tactical.THEN (Rewrite.REWRITE_TAC [either], tautLib.TAUT_TAC))
+         val disjunction = ``case_P 0 \/ case_Q 0``
          fun closes formula =
            List.all
-             (fn rule =>
-               closes_goal (aesopLib.AESOP_TAC [rule])
-                 ([formula], ``many_cases_S 0``))
-             [clasetLib.SDest destruction, clasetLib.SElim elimination,
-              clasetLib.SElim two_cases]
+             (fn rules =>
+               valid_closes (aesopLib.AESOP_TAC rules)
+                 ([formula], ``case_either 0``))
+             (case_rules either [clasetLib.SElim two_cases])
        in
          closes disjunction andalso
          (* The simplifier changes this one, and splits it as well. *)
          closes (boolSyntax.mk_conj (boolSyntax.T, disjunction))
+       end)
+
+val _ =
+  check
+    ("AESOP can return to a weighted rule after a disjunction split",
+     fn () =>
+       let
+         val (unpack, pack) = EQ_IMP_RULE (Drule.SPEC_ALL case_either_def)
+         fun add safe weight name th =
+           clasetLib.add_rule
+             {kind = clasetRules.Dest, safe = safe, prio = weight}
+             (name, Drule.GEN_ALL th)
+         fun closes weight =
+           let
+             val cs = clasetLib.the_claset ()
+               |> add false NONE "unpack" unpack
+               |> add true (SOME weight) "pack" pack
+           in
+             valid_closes
+               (aesopLib.CS_AESOP_TAC aesopLib.default_config cs
+                  (clasimpLib.clasimp_ss ()))
+               ([``case_P 0 \/ case_Q 0``], ``case_either 0``)
+           end
+       in
+         List.all closes [1, 3, 5]
        end)
 
 (* The conclusion's own theorem is cited, so the first goal of a search has
@@ -6298,20 +6358,16 @@ val _ =
     ("AESOP applies a safe rule to a formula that it opens a goal for",
      fn () =>
        let
-         fun rules statement elimination =
+         val not_both =
+           new_definition ("case_not_both_def",
+             ``case_not_both x = ~(case_P x /\ case_Q x)``)
+         val found =
+           new_definition ("case_found_def",
+             ``case_found x = (?y. case_P y /\ (case_Q y \/ y = x))``)
+         fun closes definition =
            let
-             fun holds tm =
-               Tactical.prove
-                 (tm,
-                  Rewrite.REWRITE_TAC
-                    [many_cases_P_def, many_cases_Q_def, many_cases_S_def])
-           in
-             [clasetLib.SDest (holds statement),
-              clasetLib.SElim (holds elimination)]
-           end
-         fun closes premise rules =
-           let
-             val conclusion = ``many_cases_S 0``
+             val (conclusion, premise) =
+               boolSyntax.dest_eq (concl (SPEC ``0n`` definition))
              val other = flag "p" 0
              val junk =
                List.tabulate (3, fn index =>
@@ -6321,31 +6377,20 @@ val _ =
                  in boolSyntax.mk_eq (x, x) end)
            in
              List.all
-               (fn rule =>
-                 closes_goal (aesopLib.AESOP_TAC [rule])
+               (fn rules =>
+                 valid_closes (aesopLib.AESOP_TAC rules)
                    ([], boolSyntax.mk_conj
                           (boolSyntax.T,
                            boolSyntax.mk_imp (premise, conclusion))) andalso
-                 closes_goal (aesopLib.AESOP_TAC [rule])
+                 valid_closes (aesopLib.AESOP_TAC rules)
                    (junk @
                     [boolSyntax.mk_disj (premise, other),
                      boolSyntax.mk_imp (other, conclusion)],
                     conclusion))
-               rules
+               (case_rules definition [])
            end
        in
-         closes ``~(many_cases_P 0 /\ many_cases_Q 0)``
-           (rules
-              ``!x. ~(many_cases_P x /\ many_cases_Q x) ==> many_cases_S x``
-              ``!x p. ~(many_cases_P x /\ many_cases_Q x) ==>
-                      (many_cases_S x ==> p) ==> p``)
-         andalso
-         closes ``?y. many_cases_P y /\ (many_cases_Q y \/ y = 0)``
-           (rules
-              ``!x. (?y. many_cases_P y /\ (many_cases_Q y \/ y = x)) ==>
-                    many_cases_S x``
-              ``!x p. (?y. many_cases_P y /\ (many_cases_Q y \/ y = x)) ==>
-                      (many_cases_S x ==> p) ==> p``)
+         closes not_both andalso closes found
        end)
 
 val _ =
@@ -6554,21 +6599,20 @@ val _ =
 (* The condition of a cited rewrite may have a variable that only its
    right-hand side shares, and a second one lead back.  The simplifier
    rewrites the two sides of the conclusion to one term by the first. *)
+local
+  val image_def =
+    new_definition ("witness_f_def", ``witness_f (A : num set) = 0n``)
+  val value_def =
+    new_definition ("witness_g_def", ``witness_g (x : num) = 0n``)
+  fun prove statement =
+    Tactical.prove (statement, Rewrite.REWRITE_TAC [image_def, value_def])
+  val rule = prove ``!A x. x IN A ==> (witness_f A = witness_g x)``
+in
 val _ =
   check
     ("AESOP_TAC rewrites by a rule whose condition gives the result",
      fn () =>
        let
-         val image_def =
-           new_definition ("witness_f_def",
-             ``witness_f (A : num set) = 0n``)
-         val value_def =
-           new_definition ("witness_g_def", ``witness_g (x : num) = 0n``)
-         fun prove statement =
-           Tactical.prove
-             (statement, Rewrite.REWRITE_TAC [image_def, value_def])
-         val rule =
-           prove ``!A x. x IN A ==> (witness_f A = witness_g x)``
          val back = prove ``!x. witness_g x = witness_f witness_S``
        in
          List.all
@@ -6577,3 +6621,44 @@ val _ =
              ``witness_g y = witness_g z``),
             ([``y IN (B : num set)``], ``witness_f B = witness_g y``)]
        end)
+
+(* The cases use a large proposition twice but need not look inside it.
+   Rewriting there would duplicate the inner argument at each level. *)
+val _ =
+  check
+    ("AESOP_TAC uses the same large proposition in two assumptions",
+     fn () =>
+       let
+         val _ = new_constant ("witness_U", ``:num set``)
+         val other_def =
+           new_definition ("witness_h_def", ``witness_h (x : num) = 0n``)
+         val grow =
+           Tactical.prove
+             (``!x. witness_g x = if long_simp_Q x then witness_f witness_U
+                                  else witness_h x``,
+              Rewrite.REWRITE_TAC
+                [value_def, image_def, other_def, boolTheory.COND_ID])
+         fun cost p =
+           let
+             val goal =
+               ([``y IN (B : num set)``, ``long_simp_Q y``,
+                 ``long_simp_P (witness_g y)``, ``long_simp_Q 1 \/ ^p``,
+                 ``long_simp_Q 1 ==> long_simp_Q 2``,
+                 ``^p ==> long_simp_Q 2``],
+                ``long_simp_P (witness_f B) /\ long_simp_Q 2``)
+             fun run goal =
+               let
+                 val meter = Count.mk_meter ()
+                 val closed =
+                   valid_closes (aesopLib.AESOP_TAC [rule, grow]) goal
+               in (closed, #prims (Count.read meter)) end
+           in
+             Portable.finally (fn () => Count.counting_thms false) run goal
+           end
+         val (short, small) = cost ``p:bool``
+         val deep = funpow 16 (fn s => ``{witness_f ^s}``) ``B : num set``
+         val (long, large) = cost ``long_simp_P (witness_f ^deep)``
+       in
+         short andalso long andalso large < 5 * small
+       end)
+end

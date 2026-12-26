@@ -48,9 +48,9 @@ sig
      conclusion_splits : rule list,
      assumption_splits : rule list}
 
-  (* [withheld]: an introduction rule applies, in its swapped form, to a
-     negated assumption of the goal, and the call did not ask for such
-     rules. *)
+  (* [withheld]: an introduction rule for a negated assumption was
+     omitted, or a basic connective split precedes a declared rule
+     which may need the unsplit formula. *)
   type ruleset =
     {norm : rule list, safe : safe_scaffold, unsafe : rule list,
      withheld : bool}
@@ -164,14 +164,12 @@ sig
      [negations] asks for the introduction rules that apply to negated
      assumptions, after the others; it goes with a simplifier that leaves
      the assumptions of a goal [F] where they are. *)
-  val claset_rules_with :
-    searchBudget.budget option ->
-    {ctxt : Context.t,
-     claset : clasetLib.claset,
-     mode : clasetUnify.mode,
-     conclusion : term,
-     assumptions : term list,
-     qvars : term HOLset.set,
-     negations : bool,
-     simp : rule list} -> ruleset
+  type query =
+    {ctxt : Context.t, claset : clasetLib.claset, mode : clasetUnify.mode,
+     conclusion : term, assumptions : term list, qvars : term HOLset.set,
+     negations : bool, simp : rule list}
+  val claset_rules_with : searchBudget.budget option -> query -> ruleset
+  (* In a second search, [true] delays the basic connective splits
+     until the other safe claset rules have had their turn. *)
+  val search_rules : bool -> searchBudget.budget option -> query -> ruleset
 end

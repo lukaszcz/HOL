@@ -688,17 +688,33 @@ val connective_rules =
      boolTheory.OR_ELIM_THM, clasetSeedTheory.IMP_CELIM_THM,
      clasetSeedTheory.IFF_CELIM_THM]
 
-(* Sets apart those of them that no other rule follows, which leaves the
-   order as it is. *)
-fun divide_connective_rules candidates =
+(* Ordinarily set apart only the trailing connective rules, preserving
+   the declared order. A split can hide the whole formula from a later
+   rule. Report this to the search, which can try that rule before the
+   split if the first order did not yield a proof. *)
+fun divide_connective_rules split_last candidates =
   let
     fun is_connective ({declaration = {thm, ...}, ...} : candidate) =
       List.exists (aconv (concl thm)) connective_rules
-    fun place (candidate, (declared, connective)) =
-      if null declared andalso is_connective candidate then
-        ([], candidate :: connective)
-      else (candidate :: declared, connective)
-  in List.foldr place ([], []) candidates end
+    (* Two introductions were both fetched for the conclusion. Two
+       eliminations can have been fetched for unrelated assumptions. *)
+    fun major_head ({theorem, ...} : candidate) =
+      let val (_, implication) = boolSyntax.strip_forall (concl theorem)
+      in #1 (strip_comb (boolSyntax.lhand implication)) end
+    fun competes (split : candidate) (other : candidate) =
+      #elim split = #elim other andalso not (is_connective other) andalso
+      (not (#elim split) orelse
+       let val head = major_head other
+       in not (is_const head) orelse same_const head (major_head split) end)
+    fun place (candidate, (declared, connective, missed)) =
+      if (not split_last andalso missed) orelse not (is_connective candidate)
+      then (candidate :: declared, connective, missed)
+      else if null declared then (declared, candidate :: connective, missed)
+      else if List.exists (competes candidate) declared then
+        if split_last then (declared, candidate :: connective, missed)
+        else (candidate :: declared, connective, true)
+      else (candidate :: declared, connective, missed)
+  in List.foldr place ([], [], false) candidates end
 
 (* The other safe rules that the claset has for the connectives. *)
 val basic_rules =
@@ -821,7 +837,7 @@ fun order_unsafe rules =
     else map #2 (Listsort.sort compare (Lib.enumerate 0 rules))
   end
 
-fun claset_rules_core
+fun claset_rules_core split_last
       {ctxt, claset, mode, conclusion, assumptions, qvars, negations, simp,
        budget} =
   let
@@ -831,7 +847,8 @@ fun claset_rules_core
     val (safe0_candidates, safep_candidates, forward_candidates,
          unsafe_candidates) = candidate_classes candidates
     val safe0 = map (candidate_rule mode) safe0_candidates
-    val (declared, connective) = divide_connective_rules safep_candidates
+    val (declared, connective, missed) =
+      divide_connective_rules split_last safep_candidates
     val forwards = map (candidate_rule mode) forward_candidates
     (* A step that settles an unknown of the goal is a choice, which the
        combined rule does not make. *)
@@ -881,22 +898,29 @@ fun claset_rules_core
     {norm = norm_builtins_with simp_norm @ norm_declarations @ norm_tactics,
      safe = safe,
      unsafe = order_unsafe (unsafe_claset @ unsafe_tactics @ simp_unsafe),
-     withheld = withheld}
+     withheld = withheld orelse missed}
   end
 
 fun claset_rules
       {ctxt, claset, mode, conclusion, assumptions, qvars, simp_args} =
-  claset_rules_core
+  claset_rules_core false
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = conclusion,
      assumptions = assumptions, qvars = qvars, negations = true,
      simp = [simp_rule simp_args], budget = NONE}
 
-fun claset_rules_with budget
+type query =
+  {ctxt : Context.t, claset : clasetLib.claset, mode : clasetUnify.mode,
+   conclusion : term, assumptions : term list, qvars : term HOLset.set,
+   negations : bool, simp : rule list}
+
+fun search_rules split_last budget
       {ctxt, claset, mode, conclusion, assumptions, qvars, negations,
        simp} =
-  claset_rules_core
+  claset_rules_core split_last
     {ctxt = ctxt, claset = claset, mode = mode, conclusion = conclusion,
      assumptions = assumptions, qvars = qvars, negations = negations,
      simp = simp, budget = budget}
+
+val claset_rules_with = search_rules false
 
 end
