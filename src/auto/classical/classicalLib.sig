@@ -50,8 +50,9 @@ sig
   val CS_SAFE_CLOSE_TAC :
     (unit -> unit) -> clasetLib.claset -> tactic -> tactic
   (* [search], which closes the goal or fails.  A second reading has the
-     cited implications among its assumptions, and the safe steps split the
-     goal at each of them, so there [CS_SAFE_CLOSE_TAC] runs it. *)
+     cited implications among its assumptions.  Where the safe steps split
+     the goal at one of them, [search] runs on the parts as [finish] does
+     above, but the first part that it leaves open fails the whole. *)
   val CS_SEARCH_APART :
     (unit -> unit) -> clasetLib.claset -> tactic -> tactic
   val CS_SAFE_STEP_TAC : clasetLib.claset -> NTactical.ntactic

@@ -12621,6 +12621,34 @@ val _ =
        ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
   end
 
+(* The cited implications are quantified, so no safe step splits the goal at
+   one of them.  The two parts of the conjunction are then searched as one
+   goal, once without the simplifier's views and once with them.  A search
+   of the first part alone, before that of the whole, made it half as dear
+   again as the first part is by itself. *)
+val _ =
+  let
+    fun level name index =
+      Term.mk_var (name ^ Int.toString index, ``:num -> bool``)
+    fun link name index =
+      Thm.ASSUME
+        ``!x:num. ^(level name index) x ==> ^(level "sl" (index + 1)) x``
+    val links = [link "sl" 0, link "sm" 0, link "sl" 1, link "sm" 1]
+    val top = ``^(level "sl" 2) (0:num)``
+  in
+    List.app
+      (fn (name, tactic : thm list -> tactic) =>
+       check
+         (name ^ " searches no part of a goal before the whole",
+          fn () =>
+            let val cost = inferences (tactic links)
+            in
+              5 * cost ([], ``^top /\ st``) < 6 * cost ([], top)
+            end))
+      [("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC),
+       ("BESTSIMP_TAC", clasimpLib.BESTSIMP_TAC)]
+  end
+
 (* Each half has the simplifier take a member from a set that is not empty,
    and it sees one goal at a time: the names it gives the two members may
    be the same.  Best-first search has both goals open. *)

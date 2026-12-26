@@ -460,9 +460,23 @@ fun proves theorem (asl, w) =
    If the proof of a child proves the goal of the step, it uses nothing that
    the step made, and the other children need none.  Implications with one
    premise make goals with one conclusion at each split, so the proofs of
-   children are also kept, by conclusion, for the children to come. *)
-fun CS_SAFE_CLOSE_TAC charge cs finish goal ctxt =
+   children are also kept, by conclusion, for the children to come.
+
+   With [splitting], [finish] has the goals apart only if an implication
+   split one, which leaves its conclusion as it is.  It has the caller's
+   goal otherwise, or a search would repeat for one part what it may refute
+   sooner at another. *)
+fun safe_close splitting charge cs finish goal ctxt =
   let
+    fun restates ({parent, pos, children, count, ...} : closing_split) =
+      let
+        val (_, w) = clasetGoal.render parent pos
+        fun same i = aconv w (#2 (clasetGoal.render children (pos + i)))
+      in
+        1 < count andalso List.all same (List.tabulate (count, Lib.I))
+      end
+    fun unsplit (step : closing_split) =
+      null (#proofs step) andalso not (restates step)
     val charge_reading =
       reading_charge (simplifying_weight * closing_step) ctxt closing_work
     fun step node pos : closing_split option =
@@ -536,11 +550,10 @@ fun CS_SAFE_CLOSE_TAC charge cs finish goal ctxt =
               work (next :: steps) (#children next) pos
             else child (next :: steps)
         | NONE =>
+            if splitting andalso List.all unsplit steps then finish goal ctxt
+            else
             let
-              val current = left_goal Search node pos
-              val (opened, prove) =
-                finish current ctxt
-                handle HOL_ERR _ => Tactical.ALL_TAC current ctxt
+              val (opened, prove) = finish (left_goal Search node pos) ctxt
               val proof = of_left_goal Search node pos o prove
             in
               if null opened then closed steps (proof [])
@@ -559,9 +572,12 @@ fun CS_SAFE_CLOSE_TAC charge cs finish goal ctxt =
     work [] (clasetGoal.from_goal_in ctxt goal) 1
   end
 
+fun CS_SAFE_CLOSE_TAC charge cs finish =
+  safe_close false charge cs (Tactical.ORELSE (finish, Tactical.ALL_TAC))
+
 fun CS_SEARCH_APART charge cs search goal ctxt =
   if Option.isSome (clasetLib.reading_budget ctxt) then
-    CS_SAFE_CLOSE_TAC charge cs search goal ctxt
+    safe_close true charge cs search goal ctxt
   else search goal ctxt
 
 fun CS_FAST_TAC cs goal ctxt = fast_with (meter_in ctxt) cs goal ctxt
