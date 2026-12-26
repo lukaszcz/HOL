@@ -1117,7 +1117,7 @@ val custom_norm_simp =
   hd (aesopRule.simp_rule_with
     {simpset =
        simpLib.++ (simpLib.empty_ss, simpLib.rewrites [norm_3_to_2]),
-     controls = [], negations = true,
+     controls = [], negations = true, anew = true,
      budgets = clasimpLib.whole_budgets (), whole = aesopRule.AtOnce,
      spent = fn () => ()})
 val negative_norm =
@@ -5579,6 +5579,37 @@ val _ =
                clasetLib.Intro
                  (holds ``!e z. renewed_R e z ==> renewed_G``)])
            ([``renewed_u <> {}``, ``renewed_v <> {}``], ``renewed_G``)
+       end)
+
+(* The law would turn the operands round at every simplification, for
+   ever. *)
+val _ =
+  check
+    ("AESOP_TAC proves a goal beside Once of a commutative law",
+     fn () =>
+       let
+         fun definition name statement = new_definition (name, statement)
+         val op_def =
+           definition "commuted_op_def" ``commuted_op (x:num) (y:num) = 0:num``
+         val P_def = definition "commuted_P_def" ``commuted_P (x:num) = T``
+         val Q_def = definition "commuted_Q_def" ``commuted_Q (x:num) = T``
+         val R_def = definition "commuted_R_def" ``commuted_R (x:num) = T``
+         val S_def = definition "commuted_S_def" ``commuted_S (x:num) = T``
+         fun holds statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC [op_def, P_def, Q_def, R_def, S_def])
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+              (BoundedRewrites.Once
+                 (holds ``!x y. commuted_op x y = commuted_op y x``) ::
+               map (clasetLib.Intro o holds)
+                 [``!x. commuted_Q x ==> commuted_R x ==> commuted_S x``,
+                  ``!x. commuted_P x ==> commuted_Q x``,
+                  ``!x. commuted_P x ==> commuted_R x``]))
+           ([``commuted_P (commuted_op a b)``],
+            ``commuted_S (commuted_op b a)``)
        end)
 
 (* Aesop introduces a negation, and its simplifier must not put the

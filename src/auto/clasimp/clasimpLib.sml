@@ -6782,9 +6782,11 @@ fun remembered_simplification simplify =
   end
 
 (* The simplification of the goals of one search that has no work budget of
-   its own.  Where no rewrite has its uses counted (Once, Ntimes), it is
-   prepared once, so that what it finds out about a side condition serves
-   the goals to come.
+   its own.  It is prepared once, so that what it finds out about a side
+   condition serves the goals to come.  The uses of a rewrite that has them
+   counted (Once, Ntimes) are then for the whole search.  With [anew] such
+   a rewrite has them again at each simplification, which is prepared for
+   it.
 
    An assumption that sends the simplifier astray would use up a whole
    normalization budget at each goal that has it.  So [simplify] gives a
@@ -6803,13 +6805,17 @@ fun remembered_simplification simplify =
    allowance counts in the [whole_budgets]: cut off before it has read the
    goal, the simplification would be made anew for all that the search
    splits off. *)
+fun counts_uses ss arguments =
+  List.exists is_bounded arguments orelse
+  List.exists is_bounded (simpset_rewrites ss)
+
 val goal_allowance = 10000
 val reading_units = 22
 val spent_allowance = 3000
 type whole_budgets = int ref
 fun whole_budgets () = ref 1000000
 
-fun search_simp {cascade, budgets, spent} ss arguments =
+fun search_simp {cascade, anew, budgets, spent} ss arguments =
   let
     val bound =
       if cascade then cascade_safe_simp_bound else safe_asm_full_simp_bound
@@ -6817,12 +6823,8 @@ fun search_simp {cascade, budgets, spent} ss arguments =
       Portable.pointer_eq (ctxt, ctxt') andalso
       same_theorems theorems theorems'
     val too_long = ref (HOLset.empty goal_compare)
-    (* Preparing a simplification gives the bounded rewrites their uses
-       anew.  Each goal needs them: its uses are none of another's. *)
     val once_for_all =
-      if List.exists is_bounded arguments orelse
-         List.exists is_bounded (simpset_rewrites ss)
-      then Lib.I
+      if anew andalso counts_uses ss arguments then Lib.I
       else memoUtil.bounded_memo 4 same
     fun prepare () =
       let

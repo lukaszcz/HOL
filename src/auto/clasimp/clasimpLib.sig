@@ -145,7 +145,13 @@ sig
   val asm_full_simp : simpLib.simpset -> thm list -> tactic
   val safe_asm_full_simp : simpLib.simpset -> thm list -> tactic
 
-  (* The safe form for the goals of one search, prepared once.  [simplify]
+  (* Whether the simpset or the theorems have a rewrite with a count of its
+     uses. *)
+  val counts_uses : simpLib.simpset -> thm list -> bool
+
+  (* The safe form for the goals of one search, prepared once, or with
+     [anew] once for each simplification if it [counts_uses]: the uses are
+     for the whole search or for each simplification.  [simplify]
      gives each goal a small work allowance.  [whole] gives the budget of an
      application of the other forms to a goal for which that was too little,
      and fails at every other.  It takes from [budgets] what the goal used,
@@ -157,7 +163,8 @@ sig
   type whole_budgets
   val whole_budgets : unit -> whole_budgets
   val search_simp :
-    {cascade : bool, budgets : whole_budgets, spent : unit -> unit} ->
+    {cascade : bool, anew : bool, budgets : whole_budgets,
+     spent : unit -> unit} ->
     simpLib.simpset -> thm list ->
     {simplify : tactic, whole : tactic, long : goal -> bool}
 

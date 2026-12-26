@@ -113,15 +113,15 @@ sig
     {name : string, theorem : thm} ->
     {conclusion : rule, assumption : rule}
   (* The simplification for the goals of one search.  [negations] is as for
-     [claset_rules_with]; for [budgets] and [spent] see
+     [claset_rules_with]; for [anew], [budgets] and [spent] see
      [clasimpLib.search_simp].  A goal for which the small allowance is too
      little is simplified with a whole budget at once, or by a late rule
      (see [rphase]). *)
   datatype whole = AtOnce | ByRule
   val simp_rule_with :
     {simpset : simpLib.simpset, controls : thm list,
-     negations : bool, budgets : clasimpLib.whole_budgets, whole : whole,
-     spent : unit -> unit} -> rule list
+     negations : bool, anew : bool, budgets : clasimpLib.whole_budgets,
+     whole : whole, spent : unit -> unit} -> rule list
   val simp_rule : thm list -> rule
 
   (* The penalty-zero built-ins have this fixed order: implication

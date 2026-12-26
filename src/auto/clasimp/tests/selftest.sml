@@ -6779,7 +6779,8 @@ val _ =
            let
              val {simplify, whole, ...} =
                clasimpLib.search_simp
-                 {cascade = false, budgets = clasimpLib.whole_budgets (),
+                 {cascade = false, anew = true,
+                  budgets = clasimpLib.whole_budgets (),
                   spent = fn () => ()} ss theorems
            in
              Tactical.ORELSE (simplify, whole)

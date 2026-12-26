@@ -47,7 +47,7 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
     val _ = check_config "CS_AESOP_SESSION" config
     val ctxt = Context.snapshot ()
     val simp = aesopRule.simp_rule_with
-      {simpset = simpset, controls = [], negations = false,
+      {simpset = simpset, controls = [], negations = false, anew = true,
        budgets = clasimpLib.whole_budgets (), whole = aesopRule.ByRule,
        spent = fn () => ()}
   in
@@ -61,14 +61,16 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
    [missed]: it withheld one, or its simplifier may have taken turns with
    the negation introduction until the depth limit.  So it does where a
    simplification used up its work: the other search simplifies in another
-   form. *)
+   form.  The one without counts the uses of a Once or Ntimes rewrite for
+   the whole search, so that a commutative law comes to an end, and the
+   other for each simplification. *)
 fun close_raw function_name config {negations, missed, budgets} claset
       simpset simp_controls goal ctxt =
   let
     val _ = check_config function_name config
     val simp = aesopRule.simp_rule_with
       {simpset = simpset, controls = simp_controls, negations = negations,
-       budgets = budgets, whole = aesopRule.ByRule,
+       anew = negations, budgets = budgets, whole = aesopRule.ByRule,
        spent = fn () => missed := true}
     fun source input =
       let
@@ -83,7 +85,10 @@ fun close_raw function_name config {negations, missed, budgets} claset
         aesopSearch.SearchProved tree =>
           aesopSearch.REPLAY_TAC tree goal ctxt
       | aesopSearch.SearchFailed {depth_limited, ...} =>
-          (if depth_limited then missed := true else ();
+          (if depth_limited orelse
+              clasimpLib.counts_uses simpset simp_controls
+           then missed := true
+           else ();
            Tactical.NO_TAC goal ctxt)
   end
 
@@ -167,7 +172,8 @@ fun safe_raw function_name config claset simpset simp_controls goal ctxt =
     val source = rule_source ctxt NONE claset true
       (aesopRule.simp_rule_with
          {simpset = simpset, controls = simp_controls, negations = true,
-          budgets = clasimpLib.whole_budgets (), whole = aesopRule.AtOnce,
+          anew = true, budgets = clasimpLib.whole_budgets (),
+          whole = aesopRule.AtOnce,
           spent = fn () => ()})
     val tree = initial_tree ctxt goal
   in
