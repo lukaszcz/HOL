@@ -148,7 +148,9 @@ numbers:
 - 1000000 (`normalization_limit`) at once for the first goal of a search,
   if its allowance was too little and the goals that the next safe step
   splits it into would repeat the work: what they share needs more than
-  10000 alone, or one of them is split again.
+  10000 alone, or one of them is split again.  Not where the goal has all
+  parts of one whose simplification took more than 10000 in vain in the
+  same call: that goal waits for the late rule.
 - 1000000 for any other goal that was cut off when it is simplified
   again, once, by a rule that comes after the others, when the search
   would come to a goal of half its success (`aesopRule.RLate`).
@@ -161,7 +163,8 @@ numbers:
 - Nothing for a goal that has all parts of one for which 1000000 was too
   little in the same call.
 - 1000000 (`whole_budgets`) for all simplifications of a call that are cut
-  off or leave their goal as it was.  In the normalisation only what a
+  off or in vain: they leave their goal as it was, or make several goals of
+  it that are not smaller in all.  In the normalisation only what a
   goal takes beyond the 10000 counts, and the first goal of a search is
   free.
 - 3000 (`spent_allowance`) in place of the 10000 once that total is spent.

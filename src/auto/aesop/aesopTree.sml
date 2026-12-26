@@ -424,8 +424,10 @@ fun rule_results_in ctxt meter ({apply, ...} : rule) node =
         seq.delay (fn () => engine_results (make_step ctxt meter) node)
     | aesopRule.RenderedTactic tactic =>
         rendered_results ctxt tactic node
-    | aesopRule.GuardedTactic (_, tactic) =>
-        rendered_results ctxt tactic node
+    | aesopRule.GuardedTactic (guard, tactic) =>
+        if guard (clasetGoal.render node 1) then
+          rendered_results ctxt tactic node
+        else seq.empty
     | aesopRule.MultiStep make_steps =>
         seq.flatten
           (seq.fromList

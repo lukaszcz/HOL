@@ -116,7 +116,8 @@ sig
      [claset_rules_with]; for [anew], [budgets], [pieces] and [spent] see
      [clasimpLib.search_simp].  A goal for which the small allowance is too
      little is simplified with a whole budget at once, or by a late rule
-     (see [rphase]). *)
+     (see [rphase]).  A simplification that makes several goals is a safe
+     rule. *)
   datatype whole = AtOnce | ByRule
   val simp_rule_with :
     {simpset : simpLib.simpset, controls : thm list,

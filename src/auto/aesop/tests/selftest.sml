@@ -5939,6 +5939,9 @@ val _ =
            2 * cost search goal < 5 * cost search one
        in
          closes_goal search one andalso
+         once
+           (boolSyntax.mk_disj (flag "p" 0, flag "q" 0) :: assumptions,
+            boolSyntax.mk_disj (flag "r" 0, flag "p" 0)) andalso
          List.all (fn conclusion => once (assumptions, conclusion))
            [boolSyntax.mk_conj (flag "r" 0, parts),
             boolSyntax.mk_eq (flag "r" 0, parts),
@@ -5962,9 +5965,9 @@ fun counted_part size index =
         (listSyntax.mk_list
            (List.tabulate (size, fn n => element (1000 * index + n)),
             numSyntax.num))])
-fun holds_counted statement =
-  clasetLib.Intro
-    (Tactical.prove (statement, Rewrite.REWRITE_TAC [counted_def]))
+fun counted_theorem statement =
+  Tactical.prove (statement, Rewrite.REWRITE_TAC [counted_def])
+val holds_counted = clasetLib.Intro o counted_theorem
 fun counted size index =
   list_mk_comb (``counted``, [numeral index, numeral size])
 fun counted_rule size =
@@ -5978,6 +5981,52 @@ val _ =
      fn () =>
        closes_goal (aesopLib.AESOP_TAC [counted_rule 10])
          ([], boolSyntax.list_mk_conj (List.tabulate (20, counted_part 10))))
+val _ =
+  check
+    ("AESOP simplifies a long disjunction of assumptions once",
+     fn () =>
+       let
+         val rule = counted_theorem ``!i. counted i 10 ==> counted 100 0``
+         fun goal count =
+           ([boolSyntax.list_mk_disj
+               (List.tabulate (count, counted_part 10))],
+            ``counted 100 0``)
+         val search = aesopLib.AESOP_TAC [clasetLib.Dest rule]
+       in
+         closes_goal search (goal 5) andalso closes_goal search (goal 20)
+         andalso cost search (goal 20) < 6 * cost search (goal 5)
+       end)
+
+(* The proof needs none of the 64 cases.  They are more than the goal was,
+   so making them is no step, and it is not repeated when the fact is there
+   too. *)
+val many_cases_P_def =
+  new_definition ("many_cases_P_def", ``many_cases_P (n:num) = T``)
+val many_cases_Q_def =
+  new_definition ("many_cases_Q_def", ``many_cases_Q (n:num) = T``)
+val many_cases_S_def =
+  new_definition ("many_cases_S_def", ``many_cases_S (n:num) = T``)
+val _ =
+  check
+    ("AESOP simplifies in vain only once a goal that has many cases",
+     fn () =>
+       let
+         val fact =
+           Tactical.prove
+             (``(?x. many_cases_P x) /\ (?x. many_cases_Q x) ==>
+                many_cases_S 0``,
+              Rewrite.REWRITE_TAC [many_cases_S_def])
+         fun goal count =
+           (List.tabulate (count, fn index =>
+              boolSyntax.mk_disj (flag "p" index, flag "q" index)) @
+            [``many_cases_P 3 /\ many_cases_Q 4``],
+            ``many_cases_S 0``)
+         val search = aesopLib.AESOP_TAC [fact]
+       in
+         closes_goal search (goal 3) andalso closes_goal search (goal 6)
+         andalso cost search (goal 6) < 6 * cost search (goal 3)
+       end)
+
 val _ =
   check
     ("AESOP proves a long goal through many that are as long",

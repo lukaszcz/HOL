@@ -365,16 +365,21 @@ fun simp_rule_with
       [norm (simpLib.GEN_SIMP_TAC {safe = true} simpset controls)]
     else
       let
-        val {simplify, whole, long} =
+        val {simplify, whole, long, apart} =
           clasimpLib.search_simp
             {cascade = negations, anew = anew, budgets = budgets,
              pieces = pieces, spent = spent}
             simpset controls
+        (* A norm rule must not split its goal. *)
+        fun splitting tactic =
+          rule RSafe (GuardedTactic (apart, NTactical.LIFT tactic))
       in
         case when of
-            AtOnce => [norm (Tactical.ORELSE (simplify, whole))]
+            AtOnce =>
+              let val both = Tactical.ORELSE (simplify, whole)
+              in [norm both, splitting both] end
           | ByRule =>
-              [norm simplify,
+              [norm simplify, splitting simplify,
                rule (RLate default_percent)
                  (GuardedTactic (long, NTactical.LIFT whole))]
       end
@@ -584,12 +589,14 @@ fun claset_rules_core
     val norm_declarations =
       map (candidate_rule clasetUnify.Match o main_candidate)
         (clasetLib.norm_rules claset)
-    val (simp_norm, simp_unsafe) = List.partition is_norm simp
+    val (simp_norm, simp_others) = List.partition is_norm simp
+    val (simp_safe, simp_unsafe) =
+      List.partition (fn rule => #phase rule = RSafe) simp_others
     val splits = split_rules ctxt
     val (norm_tactics, safe_tactics, unsafe_tactics) =
       tactic_rules_for (assumptions, conclusion)
     val safe =
-      {closers = closers (),
+      {closers = closers () @ simp_safe,
        safe0_claset = safe0,
        safe_forward = forwards,
        safep_claset = safep,

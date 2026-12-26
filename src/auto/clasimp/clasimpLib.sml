@@ -7242,7 +7242,17 @@ fun remembered_simplification simplify =
    allowance alone, or each remainder of a long conjunction would use as
    much in vain as the conjunction did.  One that still has them all waits
    for its long simplification.  Where a whole budget was too little, it
-   gets none: [given_up] holds the parts of those goals. *)
+   gets none: [given_up] holds the parts of those goals.
+
+   A simplification that takes a goal apart does not normalise it, so a
+   search makes it a step of its own: [apart] holds of those goals.  It does
+   so only where the goals are smaller in all than the goal was.  Eight
+   disjunctions among the assumptions give 256 goals, and where the search
+   can do without the cases that would be a poor step.  The work was then
+   in vain, as it is where a goal stays as it was.  [in_vain] holds the
+   parts of those goals: a first goal that has them all, a cited fact
+   beside them say, has its whole budget only when the search comes to
+   it. *)
 fun goal_parts (asl, w) =
   let
     fun add (tm, parts) =
@@ -7256,6 +7266,9 @@ fun goal_parts (asl, w) =
       else HOLset.add (parts, tm)
   in List.foldl add empty_tmset (w :: asl) end
 
+fun size_of goals =
+  List.foldl (fn (goal, n) => clasetGoal.goal_size goal + n) 0 goals
+
 fun counts_uses ss arguments =
   List.exists is_bounded arguments orelse
   List.exists is_bounded (simpset_rewrites ss)
@@ -7263,13 +7276,15 @@ fun counts_uses ss arguments =
 val goal_allowance = 10000
 val reading_units = 22
 val spent_allowance = 3000
-type whole_budgets = {left : int ref, given_up : term HOLset.set list ref}
+type whole_budgets =
+  {left : int ref, given_up : term HOLset.set list ref,
+   in_vain : term HOLset.set list ref}
 fun whole_budgets () : whole_budgets =
-  {left = ref 1000000, given_up = ref []}
+  {left = ref 1000000, given_up = ref [], in_vain = ref []}
 
 fun search_simp
-      {cascade, anew, budgets = {left, given_up} : whole_budgets, pieces,
-       spent}
+      {cascade, anew, budgets = {left, given_up, in_vain} : whole_budgets,
+       pieces, spent}
       ss arguments =
   let
     val bound =
@@ -7278,6 +7293,7 @@ fun search_simp
       Portable.pointer_eq (ctxt, ctxt') andalso
       same_theorems theorems theorems'
     val too_long = ref (HOLset.empty goal_compare)
+    val taken_apart = ref (HOLset.empty goal_compare)
     val cut_off = ref []
     val rate = ref reading_units
     val first = ref true
@@ -7316,36 +7332,42 @@ fun search_simp
         fun simplify resolved current ctxt =
           simp_with_state bound (state (ctxt, resolved)) resolved current ctxt
         fun taken () = used () - before_goal
-        fun count () = left := !left - Int.max (0, taken () - free)
+        fun count free = left := !left - Int.max (0, taken () - free)
         val outcome =
           keeping_answers_unless (isSome o refused)
             (fn () =>
                giving_back budget (fn () =>
                  Simplified (resolved_simp simplify arguments goal ctxt)
                  handle error as HOL_ERR _ => Unchanged error))
-          handle error => searchBudget.raise_after count error
+          handle error => searchBudget.raise_after (fn () => count free) error
         (* A simplification can end, having taken for unprovable a condition
            that the budget cut off. *)
         val limit =
           case outcome of
               Simplified ([], _) => NONE
             | _ => refused ()
-        val in_vain =
-          isSome limit orelse
-          (case outcome of
-               Simplified ([left], _) => goal_compare (left, goal) = EQUAL
-             | Simplified _ => false
-             | Unchanged _ => true)
+        val achieved =
+          case outcome of
+              Simplified ([left], _) => goal_compare (left, goal) <> EQUAL
+            | Simplified (goals, _) => size_of goals < size_of [goal]
+            | Unchanged _ => false
         val _ =
-          if in_vain then count ()
-          else if taken () > goal_allowance then
+          if isSome limit then count free
+          else if taken () <= goal_allowance then ()
+          else if achieved then
             rate :=
               Int.max (!rate, taken () div clasetGoal.goal_size goal)
-          else ()
+          else
+            (count (Int.min (free, goal_allowance));
+             in_vain := goal_parts goal :: !in_vain)
       in
         case (limit, outcome) of
             (SOME limit, _) => raise limit
-          | (NONE, Simplified answer) => answer
+          | (NONE, Simplified (answer as (goals, _))) =>
+              (if achieved andalso length goals > 1 then
+                 taken_apart := HOLset.add (!taken_apart, goal)
+               else ();
+               answer)
           | (NONE, Unchanged error) => raise error
       end
     fun leave goal =
@@ -7387,46 +7409,53 @@ fun search_simp
        false)
       handle searchBudget.LimitReached _ => true
            | HOL_ERR _ => false
-    fun repeated goal ctxt =
-      case pieces goal of
-          [] => false
-        | (asl, w) :: others =>
-            List.exists (not o null o pieces) ((asl, w) :: others) orelse
-            let
-              fun in_all assumption =
-                List.all (List.exists (aconv assumption) o #1) others
-              val shared =
-                (List.filter in_all asl,
-                 if List.all (fn (_, w') => aconv w w') others then w
-                 else boolSyntax.F)
-            in too_long_alone shared ctxt end
+    fun repeated [] _ = false
+      | repeated ((asl, w) :: others) ctxt =
+          List.exists (not o null o pieces) ((asl, w) :: others) orelse
+          let
+            fun in_all assumption =
+              List.all (List.exists (aconv assumption) o #1) others
+            val shared =
+              (List.filter in_all asl,
+               if List.all (fn (_, w') => aconv w w') others then w
+               else boolSyntax.F)
+          in too_long_alone shared ctxt end
     (* A large goal may use up a large allowance in vain, so whether the
-       work would be repeated is asked before. *)
+       work would be repeated is asked before.  A goal that was cut off and
+       is not split is followed by one that has all its parts, which is
+       the first in its place. *)
     fun simplify_first goal ctxt =
       let
         val units = allowance goal
-        val small = {units = units, free = units}
+        val small =
+          {units = units,
+           free = if null (!cut_off) then units else goal_allowance}
         val all =
           {units = normalization_limit, free = normalization_limit}
+        fun whole_if_repeated otherwise =
+          let val parts = pieces goal
+          in
+            if null parts then () else first := false;
+            if not (has_all (!in_vain) goal) andalso repeated parts ctxt then
+              within all goal ctxt
+            else otherwise ()
+          end
+        fun ended result = (first := false; result)
       in
-        if units > goal_allowance then
-          within (if repeated goal ctxt then all else small) goal ctxt
+        if has_all (!cut_off) goal then
+          whole_if_repeated (fn () => leave goal)
+        else if units > goal_allowance then
+          whole_if_repeated (fn () => ended (within small goal ctxt))
         else
-          try small goal ctxt
+          ended (try small goal ctxt)
           handle searchBudget.LimitReached _ =>
-            if repeated goal ctxt then within all goal ctxt
-            else leave_cut_off small goal
+            whole_if_repeated (fn () => leave_cut_off small goal)
       end
     fun simplify goal ctxt =
-      let val is_first = !first
-      in
-        first := false;
-        if has_all (!given_up) goal orelse has_all (!cut_off) goal then
-          leave goal
-        else if is_first then simplify_first goal ctxt
-        else
-          within {units = allowance goal, free = goal_allowance} goal ctxt
-      end
+      if has_all (!given_up) goal then (first := false; leave goal)
+      else if !first then simplify_first goal ctxt
+      else if has_all (!cut_off) goal then leave goal
+      else within {units = allowance goal, free = goal_allowance} goal ctxt
     fun long goal =
       !left > 0 andalso HOLset.member (!too_long, goal) andalso
       not (has_all (!given_up) goal)
@@ -7436,7 +7465,8 @@ fun search_simp
       else raise ERR "search_simp" "not a goal left for a whole budget"
   in
     {simplify = remembered_simplification simplify,
-     whole = remembered_simplification whole, long = long}
+     whole = remembered_simplification whole, long = long,
+     apart = fn goal => HOLset.member (!taken_apart, goal)}
   end
 
 (* [commuted] is the alternative a goal's commuting instances give: see
