@@ -5831,6 +5831,123 @@ fun inferences tactic goal =
     #2 (metered run)
   end
 
+(* A call keeps what it made of the claset's rules beside the simpset it
+   made it for.  Each of these rules speaks of the goal only once its
+   conclusion is simplified, with something that one call has and the calls
+   before and after it have not. *)
+val kept_p_def =
+  new_definition ("kept_p_def", ``kept_p (n:num) <=> (n = n)``)
+val kept_r_def =
+  new_definition ("kept_r_def", ``kept_r (n:num) <=> (n = n)``)
+val kept_c_def = new_definition ("kept_c_def", ``kept_c = 3n``)
+val kept_f_def = new_definition ("kept_f_def", ``kept_f (n:num) = n``)
+val kept_below =
+  Tactical.prove
+    (``kept_c < 5``, simpLib.SIMP_TAC bossLib.arith_ss [kept_c_def])
+fun kept_rule term =
+  Tactical.prove
+    (``!x. kept_r x ==> kept_p ^term``,
+     Rewrite.REWRITE_TAC [kept_p_def, kept_r_def])
+val kept_goal = ([``kept_r (a:num)``], ``kept_p (a:num)``)
+
+fun follows_calls name rules without withit =
+  check
+    ("transported rules follow " ^ name,
+     fn () =>
+       ListPair.all
+         (fn (plain, within) =>
+            let
+              fun fails () = tactic_fails plain kept_goal
+              fun proves () = within (fn t => valid_closes t kept_goal)
+            in
+              fails () andalso fails () andalso proves () andalso
+              proves () andalso fails ()
+            end)
+         (without rules, withit rules))
+
+val _ =
+  let
+    fun claset rules =
+      add_sintros
+        (map (fn (i, theorem) => ("kept_" ^ Int.toString i, theorem))
+           (Lib.enumerate 0 rules))
+        clasetLib.empty_cs
+    val plain = clasimpLib.clasimp_ss ()
+    fun tactics ss rules =
+      map (fn tactic => tactic (claset rules) ss)
+        [clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2},
+         clasimpLib.CS_FORCE_TAC, clasimpLib.CS_FASTFORCE_TAC]
+    fun here tactic test = test tactic
+    val conditional = kept_rule ``if kept_c < 5 then x else SUC x``
+  in
+    follows_calls "a rewrite added to the simpset" [conditional]
+      (tactics plain)
+      (map here o
+       tactics (simpLib.++ (plain, simpLib.rewrites [kept_below])));
+    follows_calls "a rule put in the place of another" [conditional]
+      (tactics plain)
+      (fn _ => map here (tactics plain [kept_rule ``x + 0``]));
+    follows_calls "the [arith] facts of the context"
+      [kept_rule ``if x ** 2 <= kept_c ==> x <= kept_c then x else SUC x``]
+      (tactics plain)
+      (map (fn tactic => fn test => with_arith_fact (fn () => test tactic)) o
+       tactics plain)
+  end
+
+val _ =
+  let
+    val saved = Context.snapshot ()
+    val tactics =
+      [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC]
+    fun follows (name, rule, within) =
+      (clasetLib.temp_add_rule {kind = clasetRules.Intro, safe = true,
+                                prio = NONE} (name, rule);
+       follows_calls name [] (fn _ => map (fn tactic => tactic []) tactics)
+         (fn _ => map within tactics);
+       clasetLib.temp_delrule name)
+    fun citing fact tactic test = test (tactic [fact ()])
+    fun declared tactic test =
+      let
+        val outside = Context.snapshot ()
+        val _ = BasicProvers.augment_srw_ss [simpLib.rewrites [kept_below]]
+      in
+        Portable.finally (fn () => Context.restore outside)
+          (fn () => test (tactic [])) ()
+      end
+    fun run () =
+      List.app follows
+        [("a rewrite declared for a while",
+          kept_rule ``if kept_c < 5 then x else SUC x``, declared),
+         ("a cited rewrite",
+          kept_rule ``if kept_c < 5 then x else SUC x``,
+          citing (fn () => kept_below)),
+         ("a cited arithmetic fact",
+          kept_rule ``if kept_c < 6 then x else SUC x``,
+          citing (fn () => kept_below)),
+         ("a cited rewrite with a bound",
+          kept_rule ``kept_f x``,
+          citing (fn () => BoundedRewrites.Once kept_f_def))]
+  in Portable.finally (fn () => Context.restore saved) run () end
+
+val _ =
+  check
+    ("a call converts no claset rule that a call before it converted",
+     fn () =>
+       let
+         fun rule i =
+           ("kept_sum_" ^ Int.toString i,
+            kept_rule ``0 + x + SUC ^(numSyntax.term_of_int i)``)
+         val cs = add_sintros (List.tabulate (60, rule)) clasetLib.empty_cs
+         val ss = clasimpLib.clasimp_ss ()
+         fun cost ss =
+           #2 (metered (fn () =>
+             tactic_fails (clasimpLib.CS_FORCE_TAC cs ss) kept_goal))
+         val first = cost ss
+         val again = cost ss
+       in
+         2 * again < first
+       end)
+
 (* The inferences of a repeated failing CS_AUTO_TAC with these rules. *)
 fun transport_cost ss goal (sintros, sdests) =
   let

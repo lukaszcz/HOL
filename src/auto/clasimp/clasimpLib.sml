@@ -736,6 +736,24 @@ in
 
   fun with_own_log f = within met [] f
 
+  (* [f ()], and whether its answer is the same whatever is on trial, read
+     or asked around it, and with growing chains cut. *)
+  fun answer_anywhere f =
+    let
+      val number = number_met ()
+      val outer = current_growth ()
+      val _ = if outer = Met then ThreadLocal.set (growth, Unmet) else ()
+      fun leave () =
+        if outer = Met then ThreadLocal.set (growth, Met) else ()
+      fun answer () =
+        let val result = f ()
+        in
+          (result, null (met_since number) andalso current_growth () <> Met)
+        end
+    in
+      Portable.finally leave answer ()
+    end
+
   (* A goal that is simplified while a rewrite is on trial, or a
      condition is asked, has no part in that. *)
   fun with_own_trials f =
@@ -913,6 +931,7 @@ in
     end
 
   val cutting_growth = cutting_growth
+  val answer_anywhere = answer_anywhere
 
   (* [run ()], which allocates the work budget it runs under, and if it
      spends that and met a growing term, [run ()] with such terms cut. *)
@@ -3620,24 +3639,40 @@ fun supplied_view_associations entries = List.mapPartial
 
 type source_set = simpLib.rewrite_source HOLset.set
 type source_index = (simpLib.rewrite_source,lhs_view_entry) Binarymap.dict
-(* The footprint terms of the entries, by head constant. *)
-type dependency_index =
-  (KernelSig.kernelid,(term * simpLib.rewrite_source) list) Binarymap.dict
+(* The footprint terms of what is kept, by head constant. *)
+type 'a dependency_index =
+  (KernelSig.kernelid,(term * 'a) list) Binarymap.dict
+
+(* What the linear-arithmetic procedures read besides a simpset. *)
+type arithmetic_data =
+  {facts : thm list,splits : thm list,generation : int}
+
+(* A claset rule's view in a table's simpset, NONE if it has none there,
+   with the work of the conversion.  The footprints of the views are in
+   [heads], under their numbers. *)
+type kept_transport =
+  {number : int,theorem : thm,exemption : clasetRules.spine_exemption,
+   view : thm option,spent : searchBudget.usage}
+type transport_table =
+  {data : arithmetic_data,count : int,
+   views : kept_transport list Termtab.table,
+   heads : int dependency_index}
 type converse_rewriter = simpLib.rewrite_source * conv Susp.susp option
 type rewrite_pattern_index = (converse_rewriter * hol_type) Net.net
 datatype lhs_view_table = LHSViewTable of
   {simpset : simpLib.simpset, base : view_base Susp.susp,
    sources : simpLib.rewrite_source list, entries : lhs_view_entry list,
    index : source_index Susp.susp,
-   heads : dependency_index Susp.susp,
+   heads : simpLib.rewrite_source dependency_index Susp.susp,
    positions : abstraction_position HOLset.set,
-   generation : int}
+   generation : int,transports : transport_table option ref}
 
 fun lhs_view_table_entries (LHSViewTable data) = #entries data
 
 val view_generation = ref 0
 val source_compare = simpLib.rewrite_source_compare
 val no_sources = HOLset.empty source_compare
+val no_numbers = HOLset.empty Int.compare
 val no_converse_rewriters : converse_rewriter HOLset.set =
   HOLset.empty (fn ((left, _), (right, _)) => source_compare (left, right))
 
@@ -3700,23 +3735,59 @@ fun table_source_index entries =
       Binarymap.insert (sources,#origin entry,entry))
     (Binarymap.mkDict source_compare) entries
 
-fun table_dependency_index entries =
+fun no_dependencies () = Binarymap.mkDict KernelSig.id_compare
+
+fun no_transports data : transport_table =
+  {data=data,count=0,views=Termtab.empty,heads=no_dependencies ()}
+
+fun add_dependencies origin footprint heads =
   let
-    fun entry (entry : lhs_view_entry,heads) =
-      let
-        val origin = #origin entry
-        fun add (tm,found) =
-          case Lib.total Term.dest_thy_constid (fst (strip_comb tm)) of
-              NONE => found
-            | SOME {Name,...} =>
-                Binarymap.insert (found,Name,(tm,origin) ::
-                  Option.getOpt (Binarymap.peek (found,Name),[]))
-      in
-        List.foldl add heads (#footprint entry)
-      end
+    fun add (tm,found) =
+      case Lib.total Term.dest_thy_constid (fst (strip_comb tm)) of
+          NONE => found
+        | SOME {Name,...} =>
+            Binarymap.insert (found,Name,(tm,origin) ::
+              Option.getOpt (Binarymap.peek (found,Name),[]))
+  in List.foldl add heads footprint end
+
+fun table_dependency_index entries =
+  List.foldl
+    (fn (entry : lhs_view_entry,heads) =>
+      add_dependencies (#origin entry) (#footprint entry) heads)
+    (no_dependencies ()) entries
+
+fun reading_net keys =
+  List.foldl
+    (fn ((fixed,pattern),net) => Ho_Net.enter (fixed,pattern,()) net)
+    Ho_Net.empty keys
+
+(* The constant a term with this key begins with. *)
+fun key_head (_,pattern) =
+  Option.map #Name
+    (Lib.total Term.dest_thy_constid (fst (strip_comb pattern)))
+
+(* The origins with a footprint term that the simplifier's net would try
+   one of the keys on, added to [none].  NONE when a key has no constant
+   head: it reaches every term. *)
+fun reached_origins none heads keys =
+  let
+    val net = reading_net keys
+    fun reached ((tm,origin),found) =
+      if HOLset.member (found,origin) orelse null (Ho_Net.lookup tm net)
+      then found
+      else HOLset.add (found,origin)
+    fun add (key,SOME (names,found)) =
+          (case key_head key of
+               NONE => NONE
+             | SOME name =>
+                 if Lib.mem name names then SOME (names,found)
+                 else
+                   SOME (name::names,
+                         List.foldl reached found
+                           (Option.getOpt (Binarymap.peek (heads,name),[]))))
+      | add (_,NONE) = NONE
   in
-    List.foldl entry
-      (Binarymap.mkDict KernelSig.id_compare) entries
+    Option.map #2 (List.foldl add (SOME ([],none)) keys)
   end
 
 (* Pairs each source of [added] with a source of [removed] that has the
@@ -3860,10 +3931,83 @@ fun rewrite_key theorem =
   (free_varsl (hyp theorem),
    boolSyntax.lhs (#2 (boolSyntax.strip_imp_only (concl theorem))))
 
-(* The constant a term with this key begins with. *)
-fun key_head (_,pattern) =
-  Option.map #Name
-    (Lib.total Term.dest_thy_constid (fst (strip_comb pattern)))
+fun same_statement (theorem,other) =
+  Portable.pointer_eq (theorem,other) orelse
+  (aconv (concl theorem) (concl other) andalso
+   HOLset.equal (hypset theorem,hypset other))
+
+val same_theorems = Lib.list_eq (Lib.curry Portable.pointer_eq)
+
+fun arithmetic_data ctxt : arithmetic_data =
+  {facts = linarithData.arith_facts_of ctxt,
+   splits = linarithData.arith_split_thms_of ctxt,
+   generation = linarithData.generation ()}
+
+fun same_arithmetic (left : arithmetic_data) (right : arithmetic_data) =
+  #generation left = #generation right andalso
+  same_theorems (#facts left) (#facts right) andalso
+  same_theorems (#splits left) (#splits right)
+
+(* The terms that rewrites added to a simpset may change the simplification
+   of: those the rewrites apply to and those that the procedures with these
+   [reads] answer anew.  NONE when that may be any
+   term: a procedure declares no reads, or a rewrite may be a fact to the
+   linear-arithmetic procedure, which [reads] leave out and which takes no
+   statement over free variables from the context without hypotheses. *)
+fun rewrites_reach NONE _ = NONE
+  | rewrites_reach (SOME (reads : context_reads)) theorems =
+      let
+        fun fact theorem =
+          not (null (hyp theorem)) orelse null (free_vars (concl theorem))
+        val rewrites = map Drule.SPEC_ALL theorems
+      in
+        if List.exists fact rewrites then NONE
+        else
+          SOME (map rewrite_key rewrites @ List.concat (map reads theorems))
+      end
+
+(* The transports kept with a table, for a call that adds rewrites with
+   these [keys] to its simpset; NONE if they reach every term.  [find]
+   gives what is kept for a rule the keys do not reach.  [keep] keeps a
+   conversion of the call where they reach nothing it was offered, so that
+   it is the one the table's own simpset gives. *)
+fun kept_transports _ _ NONE = {find=fn _ => NONE,keep=NONE}
+  | kept_transports (LHSViewTable {transports,...}) data (SOME keys) =
+      let
+        val start =
+          case !transports of
+              SOME table =>
+                if same_arithmetic (#data table) data then table
+                else no_transports data
+            | NONE => no_transports data
+        val reached = reached_origins no_numbers (#heads start) keys
+        val net = reading_net keys
+        fun find (theorem,exemption) =
+          case reached of
+              NONE => NONE
+            | SOME reached =>
+                List.find
+                  (fn (kept : kept_transport) =>
+                    #exemption kept = exemption andalso
+                    same_statement (#theorem kept,theorem) andalso
+                    not (HOLset.member (reached,#number kept)))
+                  (Termtab.lookup_list (#views start) (concl theorem))
+        val table = ref start
+        fun keep footprint (theorem,exemption) (view,spent) =
+          if List.exists (not o null o Lib.C Ho_Net.lookup net) footprint
+          then ()
+          else
+            let
+              val {data,count,views,heads} = !table
+              val kept = {number=count,theorem=theorem,exemption=exemption,
+                          view=view,spent=spent}
+              val next = {data=data,count=count+1,
+                          views=Termtab.cons_list (concl theorem,kept) views,
+                          heads=add_dependencies count footprint heads}
+            in table := next; transports := SOME next end
+      in
+        {find=find,keep=if Option.isSome reached then SOME keep else NONE}
+      end
 
 (* The entry of an index for a source, if the source is the same. *)
 fun retained index source =
@@ -3981,31 +4125,6 @@ fun predecessor base sources table =
 fun update_lhs_view_table_with_positions previous base ss positions =
   let
     val sources = simpLib.rewrite_source_handles ss
-    (* NONE when a key has no constant head: it reaches every term. *)
-    fun affected heads keys =
-      let
-        val net = List.foldl
-          (fn ((fixed,pattern),net) => Ho_Net.enter (fixed,pattern,()) net)
-          Ho_Net.empty keys
-        fun reached ((tm,origin),found) =
-          if HOLset.member (found,origin) orelse
-             null (Ho_Net.lookup tm net)
-          then found
-          else HOLset.add (found,origin)
-        fun add (key,SOME (names,found)) =
-              (case key_head key of
-                   NONE => NONE
-                 | SOME name =>
-                     if Lib.mem name names then SOME (names,found)
-                     else
-                       SOME (name::names,
-                             List.foldl reached found
-                               (Option.getOpt
-                                  (Binarymap.peek (heads,name),[]))))
-          | add (_,NONE) = NONE
-      in
-        Option.map #2 (List.foldl add (SOME ([],no_sources)) keys)
-      end
     val (old_index,dirty,moved) =
       case previous of
           NONE => (Binarymap.mkDict source_compare,NONE,[])
@@ -4021,7 +4140,9 @@ fun update_lhs_view_table_with_positions previous base ss positions =
                   else if null keys andalso null conversions then
                     SOME no_sources
                   else if Option.isSome (either_reads bases)
-                  then affected (Susp.force (#heads old)) (keys @ conversions)
+                  then
+                    reached_origins no_sources (Susp.force (#heads old))
+                      (keys @ conversions)
                   else NONE
                 end
               val selected =
@@ -4062,7 +4183,8 @@ fun update_lhs_view_table_with_positions previous base ss positions =
   in
     LHSViewTable
       {simpset=ss,base=base,sources=sources,entries=entries,index=index,
-       heads=heads,positions=positions,generation= !view_generation}
+       heads=heads,positions=positions,generation= !view_generation,
+       transports=ref NONE}
   end
 
 fun update_lhs_view_table previous base ss =
@@ -4756,11 +4878,6 @@ fun is_bounded theorem =
   case BoundedRewrites.dest_tagged_rewrite theorem of
       (_,BoundedRewrites.BOUNDED _) => true
     | _ => false
-
-fun same_statement (theorem,other) =
-  Portable.pointer_eq (theorem,other) orelse
-  (aconv (concl theorem) (concl other) andalso
-   HOLset.equal (hypset theorem,hypset other))
 
 (* Whether one of these theorems states what the given one does. *)
 fun stated_by theorems =
@@ -5483,6 +5600,12 @@ fun pair_reduction ({reduced, kept} : pair_rewrites) (assumptions, w) =
          andalso null (Ho_Net.lookup tm kept))
   end
 
+(* What a call's simpset with views has besides the table's simpset and
+   its views: rewrites, and rules a procedure of its own applies to these
+   left-hand sides. *)
+type call_additions =
+  {table : lhs_view_table,rewrites : thm list,served : term list}
+
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
    checkpoint : (unit -> unit -> unit) option,
@@ -5490,11 +5613,10 @@ datatype bound_simplification = BoundSimplification of
    written_out : (term -> bool) option,
    pairs : {initial : pair_rewrites Susp.susp,
             viewed : pair_rewrites Susp.susp},
+   additions : call_additions Susp.susp,
    without_facts : thm list -> bound_simplification}
 
 val bound_supplied_views = make_supplied_view_cache_after ()
-
-val same_theorems = Lib.list_eq (Lib.curry Portable.pointer_eq)
 
 fun simpset_rewrites ss =
   List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))
@@ -5514,9 +5636,21 @@ fun bound_simplification_in checkpoint prepared provide_table early =
         (supplied_converse_without facts early)
     val initial = if supplied_rules_empty supplied then prepared
       else install_supplied_rules supplied prepared
+    val binding =
+      Susp.delay (fn () => bound_supplied_views (provide_table ()) early)
+    val statements =
+      map (#2 o simpLib.source_rewrite) (List.concat (map #2 rules))
+    fun additions () =
+      let
+        val SuppliedViewBinding {entries,table,...} = Susp.force binding
+      in
+        {table=table,
+         rewrites=map #2 (supplied_view_associations entries) @ statements,
+         served=map #left witnessed}
+      end
     fun viewed () =
       let
-        val binding = bound_supplied_views (provide_table ()) early
+        val binding = Susp.force binding
         val ambient = supplied_view_associations
           (lhs_view_table_entries (supplied_view_table binding))
         val with_ambient = case ambient of [] => initial
@@ -5533,11 +5667,10 @@ fun bound_simplification_in checkpoint prepared provide_table early =
                 (simpLib.rewrite_views originals))
       in add_supplied_views binding ordered end
     val viewed = Susp.delay viewed
-    val statements =
-      map (#2 o simpLib.source_rewrite) (List.concat (map #2 rules)) @
-      map #theorem witnessed
     fun pairs_of ss =
-      add_pair_rewrites (statements @ simpset_rewrites ss) no_pair_rewrites
+      add_pair_rewrites
+        (statements @ map #theorem witnessed @ simpset_rewrites ss)
+        no_pair_rewrites
   in BoundSimplification
        {rules=supplied,policy=supplied_converse_policy early,
         checkpoint=checkpoint,initial=initial,
@@ -5545,6 +5678,7 @@ fun bound_simplification_in checkpoint prepared provide_table early =
         pairs={initial=Susp.delay (fn () => pairs_of initial),
                viewed=Susp.delay (fn () => pairs_of (Susp.force viewed))},
         written_out=supplied_written_out prepared supplied,
+        additions=Susp.delay additions,
         without_facts=memoUtil.keyed_memo same_theorems without_facts}
   end
 
@@ -5561,6 +5695,21 @@ fun bound_pair_rewrites viewed
 
 fun bound_simplification_policy (BoundSimplification data) = #policy data
 fun bound_written_out (BoundSimplification data) = #written_out data
+
+(* The transports kept for a call with this state (see
+   [kept_transports]).  Those of its simpset without views are not kept. *)
+fun bound_transports viewed (BoundSimplification data) ctxt =
+  let
+    fun of_table () =
+      let
+        val {table as LHSViewTable {base,...},rewrites,served} =
+          Susp.force (#additions data)
+        val keys = Option.map (fn keys => map (pair []) served @ keys)
+          (rewrites_reach (#reads (Susp.force base)) rewrites)
+      in kept_transports table (arithmetic_data ctxt) keys end
+  in
+    if viewed then of_table () else {find=fn _ => NONE,keep=NONE}
+  end
 
 (* [make false] first; its residual goals continue with [make true] under
    the same bound occurrences, normalization callback and invocation
@@ -8438,6 +8587,18 @@ fun rewrite_effects ss least left_out =
           map rewrites (missing_rewrites (compiled ss) (compiled least))))
   end
 
+fun usage_between (earlier : searchBudget.usage)
+      (later : searchBudget.usage) : searchBudget.usage =
+  {candidates = #candidates later - #candidates earlier,
+   applications = #applications later - #applications earlier,
+   normalization = #normalization later - #normalization earlier}
+
+fun charge_usage budget
+      ({candidates, applications, normalization} : searchBudget.usage) =
+  (searchBudget.charge_many budget searchBudget.Candidate candidates;
+   searchBudget.charge_many budget searchBudget.Application applications;
+   searchBudget.charge_many budget searchBudget.Normalization normalization)
+
 type transported_rule =
   {index : int, source : clasetLib.transport_rule, theorem : thm,
    excluded : int HOLset.set, needed : int HOLset.set}
@@ -8475,9 +8636,13 @@ val rebuild_allowance_steps = 50000
    call.  A rule for which either is too little keeps no view.
      A caller's budget bounds all the work and is charged for the
    simpsets too.  Nothing is kept from it, as a call that left out views
-   for want of units would fail where it has to raise LimitReached. *)
-fun transport_claset_rules _ _ _ _ [] _ = NONE
-  | transport_claset_rules own_budget budget viewed state rules cs =
+   for want of units would fail where it has to raise LimitReached.
+
+   The views of the rules that leave nothing out are kept with the LHS
+   views, and a call that finds one is charged for the conversion, so that
+   what it can do does not depend on the calls before it. *)
+fun transport_claset_rules _ _ _ _ [] _ _ = NONE
+  | transport_claset_rules own_budget budget viewed state rules cs ctxt =
   let
     val invocation_policy = bound_simplification_policy state
     val ss = bound_simplification_simpset viewed state
@@ -8554,8 +8719,8 @@ fun transport_claset_rules _ _ _ _ [] _ = NONE
           (rebuild_steps_per_rewrite * Vector.length entries);
         true)
        handle searchBudget.LimitReached _ => false)
-    fun renew_allowance excluded =
-      case if HOLset.isEmpty excluded then NONE else spare () of
+    fun renew_allowance () =
+      case spare () of
           NONE => #renew allowance ()
         | SOME units => #renew_up_to allowance units
     val reduced = memoUtil.keyed_memo (Lib.curry HOLset.equal) (fn excluded =>
@@ -8566,8 +8731,6 @@ fun transport_claset_rules _ _ _ _ [] _ = NONE
         fun keep (_, rewrite) =
           not (List.exists (Lib.curry Portable.pointer_eq rewrite) rewrites)
       in simpLib.filter_rewrites_preserving_controls keep ss end)
-    fun without excluded =
-      if HOLset.isEmpty excluded then ss else reduced excluded
     fun candidate (index, source) =
       (searchBudget.charge budget searchBudget.Candidate;
        let val theorem = clasetLib.transport_rule_theorem source
@@ -8599,6 +8762,51 @@ fun transport_claset_rules _ _ _ _ [] _ = NONE
              HOLset.equal (excluded, left_out)) others
       then others
       else map (stated_needs (stated_effects ss (entries_at left_out))) others
+    fun derived normalize (theorem, exemption) =
+      SOME
+        (Conv.CONV_RULE
+           (finish_rule_normal_form policy (curry_premises_except exemption)
+              normalize)
+           theorem)
+      handle HOL_ERR _ => NONE
+           | Conv.UNCHANGED => NONE
+           | e => if #exhausted allowance e then NONE else raise e
+    val {find, keep} = bound_transports viewed state ctxt
+    val offered = ref empty_tmset
+    val normalize_ordinary = Susp.delay (fn () =>
+      let
+        val prepare =
+          if Option.isSome keep then
+            simpLib.prepare_child_first_observed
+              (fn term => offered := HOLset.add (!offered, term))
+          else simpLib.prepare_child_first
+      in #normalize (prepare policy ss) [] end)
+    fun convert_ordinary rule =
+      let
+        val before_it = searchBudget.usage budget
+        val _ = offered := empty_tmset
+        val _ = #renew allowance ()
+        val (view, anywhere) =
+          answer_anywhere (fn () =>
+            derived (Susp.force normalize_ordinary) rule)
+      in
+        case keep of
+            SOME keep =>
+              if anywhere then
+                keep (HOLset.listItems (!offered)) rule
+                  (view, usage_between before_it (searchBudget.usage budget))
+              else ()
+          | NONE => ();
+        view
+      end
+    fun ordinary_view ({index, source, theorem, ...} : transported_rule) =
+      let
+        val rule = (theorem, clasetLib.transport_rule_exemption source)
+        val view =
+          case find rule of
+              SOME {view, spent, ...} => (charge_usage budget spent; view)
+            | NONE => convert_ordinary rule
+      in (index, (source, theorem, view)) end
     (* The first rule always joins, so a round settles one at least. *)
     fun join (rule as {excluded, needed, ...} : transported_rule,
               (joined, out, kept, others)) =
@@ -8612,13 +8820,13 @@ fun transport_claset_rules _ _ _ _ [] _ = NONE
             val (joined, out, _, others) =
               List.foldl join ([], no_entries, no_entries, []) rules
             val effects = Susp.delay (fn () =>
-              rewrite_effects ss (without out) (entries_at out))
+              rewrite_effects ss (reduced out) (entries_at out))
             val reached = ref no_entries
             fun observe term =
               reached := HOLset.addList (!reached, Susp.force effects term)
             fun normalizer prepare =
               Susp.delay (fn () =>
-                #normalize (prepare policy (without out)) [])
+                #normalize (prepare policy (reduced out)) [])
             val exact = normalizer simpLib.prepare_child_first
             val observed =
               normalizer (simpLib.prepare_child_first_observed observe)
@@ -8627,7 +8835,7 @@ fun transport_claset_rules _ _ _ _ [] _ = NONE
               let
                 val take_back = searchBudget.checkpoint budget
                 val _ = reached := no_entries
-                val _ = renew_allowance excluded
+                val _ = renew_allowance ()
                 fun all_needed () =
                   HOLset.union
                     (needed, HOLset.difference (!reached, excluded))
@@ -8636,20 +8844,11 @@ fun transport_claset_rules _ _ _ _ [] _ = NONE
                   Susp.force
                     (if HOLset.isSubset (out, excluded) then exact
                      else observed)
-                val curry =
-                  curry_premises_except
-                    (clasetLib.transport_rule_exemption source)
                 val view =
-                  SOME
-                    (Conv.CONV_RULE
-                       (finish_rule_normal_form policy curry normalize)
-                       theorem)
-                  handle HOL_ERR _ => NONE
-                       | Conv.UNCHANGED => NONE
-                       | e as searchBudget.LimitReached _ =>
-                           if settled () then raise e else NONE
-                       | e =>
-                           if #exhausted allowance e then NONE else raise e
+                  derived normalize
+                    (theorem, clasetLib.transport_rule_exemption source)
+                  handle e as searchBudget.LimitReached _ =>
+                    if settled () then raise e else NONE
               in
                 if settled () then
                   ((index, (source, theorem, view)) :: views, others)
@@ -8660,7 +8859,7 @@ fun transport_claset_rules _ _ _ _ [] _ = NONE
                      excluded = excluded, needed = all_needed ()} :: others))
               end
             val (views, others) =
-              if HOLset.isEmpty out orelse affords_rebuild () then
+              if affords_rebuild () then
                 List.foldl convert (views, others) joined
               else (views, others)
           in rounds others views end
@@ -8685,7 +8884,7 @@ fun transport_claset_rules _ _ _ _ [] _ = NONE
           handle HOL_ERR _ => state
     val derived =
       Listsort.sort (fn ((i, _), (j, _)) => Int.compare (i, j))
-        (rounds others (rounds ordinary []))
+        (rounds others (map ordinary_view ordinary))
   in
     #1 (List.foldl add (NONE, 0) derived)
   end
@@ -8847,7 +9046,7 @@ fun with_claset_transport own_budget budget viewed state get_candidates cs
             (bound_simplification_simpset viewed state) sites candidates
       in
         case transport_claset_rules own_budget budget viewed state relevant
-               cs of
+               cs ctxt of
           NONE => initial_result ()
         | SOME extended =>
           let
@@ -8943,6 +9142,11 @@ fun add_bound_fact_aliases [] state = state
             viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
             pairs={initial=and_aliases initial,viewed=and_aliases viewed},
             written_out= #written_out data,
+            additions=Susp.delay (fn () =>
+              let
+                val {table,rewrites,served} = Susp.force (#additions data)
+              in {table=table,rewrites=map #2 aliases @ rewrites,
+                  served=served} end),
             without_facts=
               add_bound_fact_aliases aliases o #without_facts data}
       end
