@@ -7779,6 +7779,36 @@ val _ =
        end)
 end
 
+(* A cited hypothesis fixes a variable that the goal does not mention.
+   Another rule, existential introduction, takes it for a witness.  Keep
+   the hypothesis as the theorem has it, also where the search reads it
+   as a membership. *)
+val _ =
+  let
+    val _ = new_constant ("fixed_witness_c", ``:num -> num -> bool``)
+    val k = mk_var ("fixed_witness_k", numSyntax.num)
+    val s = mk_var ("fixed_witness_s", ``:num -> bool``)
+    fun proves relation () =
+      let
+        val goal = ([``5n IN ^s``], ``?y z. ^relation y z``)
+        val rule = ASSUME ``!y. y IN ^s ==> ^relation y ^k``
+        val (residues, validation) =
+          tableauLib.BLAST_TAC [clasetLib.Intro rule] goal
+            (Context.snapshot ())
+        val theorem = validation []
+      in
+        List.null residues andalso
+        Term.aconv (concl theorem) (#2 goal) andalso
+        List.all (fn h => tmem h (#1 goal @ hyp rule)) (hyp theorem)
+      end
+      handle HOL_ERR _ => false
+  in
+    test ("BLAST_TAC takes a variable only a hypothesis has for a witness",
+          proves ``fixed_witness_c``);
+    test ("BLAST_TAC does so where the hypothesis applies a variable to it",
+          proves (mk_var ("fixed_witness_m", ``:num -> num -> bool``)))
+  end
+
 (* Isabelle's blast proves [using_k] from [p 3] and [q 4] using
    [p 3 /\ q 4 ==> using_k]: the inserted implication is taken apart and
    its premise proved from the assumptions.  The destruction rule the

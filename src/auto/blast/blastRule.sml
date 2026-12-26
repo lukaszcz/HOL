@@ -261,8 +261,8 @@ fun same_shape measured checkpoint (shape, formula) =
 fun containsZeroMeasured checkpoint =
   existsMeasured checkpoint (fn i => i = 0)
 
-(* [goal_terms] is how the search's goal translated its free
-   variables, which a rule carrying hypotheses shares: see
+(* [goal_terms] is how the search translated the free variables of the
+   goal and those fixed by a rule's hypotheses: see
    [canonical_dataMeasured].
    The contents are two generations, [entries] and [older]: see
    [cache_capacity].  [absent] keeps the formulas no rule applies to
@@ -569,21 +569,20 @@ fun crossed_goal (assumptions, conclusion) =
 
 fun no_fixed _ = NONE
 
-fun fromGoalTerm tm =
-  translatorMeasured (fn () => ())
+fun goal_translator checkpoint goal_terms =
+  translatorMeasured checkpoint
     {rigid_types = true, goal_frees = true, rule_vars = [],
-     term_map = ref (Redblackmap.mkDict Term.compare),
-     type_map = ref (Redblackmap.mkDict Type.compare), fixed = no_fixed} tm
+     term_map = goal_terms,
+     type_map = ref (Redblackmap.mkDict Type.compare), fixed = no_fixed}
+
+fun fromGoalTerm tm =
+  goal_translator (fn () => ()) (ref (Redblackmap.mkDict Term.compare)) tm
 
 fun initialBranchMeasured checkpoint
       (Cache {goal_terms, ...})
       (assumptions, conclusion) =
   let
-    val from =
-      translatorMeasured checkpoint
-        {rigid_types = true, goal_frees = true, rule_vars = [],
-         term_map = goal_terms,
-         type_map = ref (Redblackmap.mkDict Type.compare), fixed = no_fixed}
+    val from = goal_translator checkpoint goal_terms
     val _ = checkpoint ()
     val conclusion' = from conclusion
     (* Isabelle's blast queues a subgoal's premises in order, the oldest
@@ -805,15 +804,22 @@ fun copy_canonical checkpoint
    assumptions, so a free variable they fix is the goal's Skolem for
    it, as in Isabelle, where a rule and a goal mentioning one Free
    mention one term.  A rule derived from an assumption about a goal
-   relation [r] is about [r], not about a constant named r.  The rule's
+   relation [r] is about [r], not about a constant named r.  A cited
+   hypothesis may fix a variable the goal itself does not mention.  Keep
+   its Skolem too: a step with another rule may need it as a witness, and
+   replay must recover it without seeing the rule that fixed it.  The rule's
    other free variables are its parameters, bound before it reaches
    here (clasetRules.generalise_parameters), and no copy of the rule
    renames a goal Skolem ([rule_copier]). *)
 fun canonical_dataMeasured checkpoint (Cache {goal_terms, ...}) is_elim
       theorem =
   if not (List.null (Thm.hyp theorem)) then
-    compute_canonical_data checkpoint
-      (fn tm => Redblackmap.peek (!goal_terms, tm)) is_elim theorem
+    let
+      fun fixed tm =
+        case Redblackmap.peek (!goal_terms, tm) of
+            SOME value => SOME value
+          | NONE => SOME (goal_translator checkpoint goal_terms tm)
+    in compute_canonical_data checkpoint fixed is_elim theorem end
   else
     let
       val key = (is_elim, Thm.concl theorem)

@@ -94,8 +94,6 @@ val recent_statement =
 
 fun statement_of is_elim theorem = recent_statement (is_elim, theorem)
 
-fun name_of variable = #1 (dest_var variable)
-
 (* The rule instantiated where the search applied it.  An elimination's
    conclusion stands for the branch's goal in the tableau, which is the
    conclusion of the goal the step replays on.  The canonical forms of a
@@ -103,16 +101,13 @@ fun name_of variable = #1 (dest_var variable)
    the same order, and so do statements equal up to bound names, which
    share a memo entry; so the statement's variables meet the search's
    cells by position. *)
-fun instantiate unassigned translation conclusion_target theorem
+fun instantiate unassigned translation conclusion_target
       ({theorem = stated, outer, prefixes} : statement)
       ({outer = cell_outer, cells, conclusion} : blastRule.instance) =
   let
     val {terms, types} = Portable.HOLSusp.force cells
-    fun free name =
-      case List.find (fn variable => name_of variable = name)
-             (thm_frees theorem) of
-          SOME variable => variable
-        | NONE => failure "instantiate" "a rule variable has no HOL term"
+    (* All the fixed variables of a rule have Skolems. *)
+    fun free _ = failure "instantiate" "a rule variable has no HOL term"
     val atoms = {skolem = translation, fvar = free}
     fun is_conclusion variable =
       case conclusion of
@@ -261,7 +256,7 @@ fun perform ctxt goal
                 if duplicated then clasetRules.REV_DUP_ELIM_RULE theorem
                 else theorem
               val (instantiated, prefixes) =
-                instantiate unassigned translation w theorem
+                instantiate unassigned translation w
                   (statement_of is_elim stated_theorem) instance
               val (premises, _) = strip_imp_only (concl instantiated)
               val minors = if is_elim then tl premises else premises
@@ -329,13 +324,21 @@ fun perform ctxt goal
         (assumptions, spellings)
     (* A rule keeps a hypothesis its branch does not pose
        ([clasetReplay.RULE_TAC]); the proof holds where the goal or the
-       invocation's theorems assume it. *)
-    val assumed =
-      assumptions @ Context.Data.get clasetLib.assumed_hypotheses ctxt
-    val _ =
-      if List.all (fn hypothesis => tmem hypothesis assumed) (hyp theorem)
-      then ()
-      else failure "perform" "a rule hypothesis is not an assumption"
+       invocation's theorems assume it.  A cited hypothesis, like a goal
+       assumption, may need its original spelling back. *)
+    val cited = Context.Data.get clasetLib.assumed_hypotheses ctxt
+    val assumed = assumptions @ cited
+    fun accepted th = List.all (fn h => tmem h assumed) (hyp th)
+    val theorem =
+      if accepted theorem then theorem
+      else
+        let
+          val restored = ListPair.foldl restate theorem
+            (cited, map blastRule.crossed_conv cited)
+        in
+          if accepted restored then restored
+          else failure "perform" "a rule hypothesis is not an assumption"
+        end
   in
     ([], fn [] => theorem
           | _ => failure "perform" "a closed goal received theorems")
