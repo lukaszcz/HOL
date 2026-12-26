@@ -303,10 +303,12 @@ struct
       val (largest, _) = List.last names
       val word_width = List.foldl
         (fn ({width, ...}, total) => width + total) 0 words
-      fun occupied i (j, k) =
-        IntInf.max (0, IntInf.min (largest + 1, k) - IntInf.max (i, j))
-      fun room i = largest + 1 - i -
-        List.foldl (fn (block, total) => occupied i block + total) 0 fixed
+      (* A block may skip a gap before a fixed interval. Only the free
+         suffix through the final name is necessarily filled by owners. *)
+      val suffix_start = List.foldl
+        (fn ((_, stop), start) => if stop <= largest then stop else start)
+        0 fixed
+      fun room i = largest + 1 - IntInf.max (i, suffix_start)
       fun first_free i width [] = i
         | first_free i width ((start, stop) :: rest) =
             if i + width <= start then i

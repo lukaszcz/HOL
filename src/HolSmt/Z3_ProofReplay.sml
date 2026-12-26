@@ -5768,7 +5768,7 @@ local
 
   val initial_bit_slice = SmtResource.max_bitblast_step_time
 
-  fun check_claim state budget ({target, checked, ...} : claim)
+  fun check_claim state initial_slice budget ({target, checked, ...} : claim)
       (assignments : Fresh.assignment list) =
     let
       val key = List.map (fn {owner, bit, ...} => (owner, bit)) assignments
@@ -5793,7 +5793,7 @@ local
             | _ => Stopped slice
           val result =
             (case budget of
-               SmtResource.Initial => bounded initial_bit_slice
+               SmtResource.Initial => bounded initial_slice
              | SmtResource.Slice slice => bounded slice
              | SmtResource.Unlimited => Proven (valOf (prove ())))
             handle Feedback.HOL_ERR _ => Failed
@@ -5803,7 +5803,8 @@ local
         NONE => run budget
       | SOME (result as Stopped previous) =>
           (case budget of
-             SmtResource.Initial => result
+             SmtResource.Initial =>
+               if Time.< (previous, initial_slice) then run budget else result
            | SmtResource.Slice next =>
                if Time.< (previous, next) then run budget else result
            | SmtResource.Unlimited => run budget)
@@ -5823,7 +5824,7 @@ local
       fun word_definition ({word, width, ...} : Fresh.owner, value) =
         Thm.ASSUME (boolSyntax.mk_eq
           (word, wordsSyntax.mk_word (value, Arbnum.fromLargeInt width)))
-      fun evaluate valuation =
+      fun evaluate_ground valuation =
         let
           val ground = Library.checked_definition_rewrite_conv
             (List.map word_definition valuation @ bools) source
@@ -5837,6 +5838,21 @@ local
         end
         handle Conv.UNCHANGED => NONE
              | Feedback.HOL_ERR _ => NONE
+      val evaluations = ref
+        (Redblackmap.mkDict (List.collate Arbnum.compare))
+      val sampled_inputs = ref
+        (Redblackset.empty (List.collate Arbnum.compare))
+      fun evaluate valuation =
+        let val key = List.map #2 valuation in
+          case Redblackmap.peek (!evaluations, key) of
+            SOME value => value
+          | NONE =>
+              let val value = evaluate_ground valuation
+              in
+                evaluations := Redblackmap.insert (!evaluations, key, value);
+                value
+              end
+        end
       datatype word_value = Zero | One | AllOnes
       val corners = [Zero, One, AllOnes]
       fun value Zero _ = Arbnum.zero
@@ -5850,7 +5866,7 @@ local
       fun add key =
         (seen := Redblackset.add (!seen, key);
          if Redblackset.numItems (!seen) > maximum then raise Enough else ())
-      fun test valuation =
+      fun test_new valuation =
         case evaluate valuation of
           NONE => ()
         | SOME original =>
@@ -5879,6 +5895,13 @@ local
                            flip (bit + 1) (Arbnum.times2 weight))
                     in flip 0 Arbnum.one; walk ((owner,value) :: prior) rest end
             in walk [] valuation end
+      fun test valuation =
+        let val key = List.map #2 valuation in
+          if Redblackset.member (!sampled_inputs, key) then ()
+          else
+            (sampled_inputs := Redblackset.add (!sampled_inputs, key);
+             test_new valuation)
+        end
       fun sample common override = List.map
         (fn owner : Fresh.owner =>
            (owner, value (case override of
@@ -5992,34 +6015,52 @@ local
         {data=data, targets=List.rev targets,
          defined=HOLset.difference (#var_set state, #flexible_vars state),
          assertions=HOLset.listItems (#allowed_asserted_hyps state)}
+      val owner_widths = Vector.fromList (List.map #width owners)
       fun measure {target, names, owners} =
         (SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes
            target,
-         {target=target, names=names, checked=ref (Redblackmap.mkDict
-            (List.collate (Lib.pair_compare (Int.compare, IntInf.compare))))}
-         : claim)
-      val claims = List.map #2 (Listsort.sort
+         ({target=target, names=names, checked=ref (Redblackmap.mkDict
+             (List.collate (Lib.pair_compare (Int.compare, IntInf.compare))))}
+          : claim, owners))
+      val ranked = List.map #2 (Listsort.sort
         (fn ((a, _), (b, _)) => Int.compare (a, b)) (List.map measure claims))
+      val claims = List.map #1 ranked
       val claims_by_id = Vector.fromList claims
-      val misplaced = ref false
+      val competing = List.length owners > 1
       (* The support test needs at least one witness per indispensable bit.
          When there are fewer block orders, just check the placements. *)
       fun enough_orders owners needed =
         needed <= 1 orelse
         owners > 1 andalso enough_orders (owners - 1)
           ((needed - 1) div owners + 1)
-      fun support method target names =
-        Option.getOpt (SmtResource.try_cpu_slice initial_bit_slice
+      (* A speculative witness must cost much less than a full check. *)
+      val brief_bit_slice = Time.fromMilliseconds 50
+      fun support slice method target names =
+        Option.getOpt (SmtResource.try_cpu_slice slice
           (fn () => profile "fresh-bits(support)"
             (fn () => excessive_bit_support method owners names target) ()) (),
           false)
-      val support_checks = Vector.map (fn {target, names, ...} : claim =>
-        {sample=Susp.delay (fn () => support Sampled target names),
-         exact=Susp.delay (fn () =>
-           enough_orders (List.length owners) (List.length names + 1)
-           andalso support Exact target names),
-         shared=Susp.delay (fn () => SmtFpProve.use_word_graph target)})
-        claims_by_id
+      val support_checks = Vector.fromList (List.map
+        (fn ({target, names, ...} : claim, active) =>
+           let
+             val sampled = ref false
+             val sample = Susp.delay (fn () =>
+               (sampled := true; support brief_bit_slice Sampled target names))
+             val surplus = Susp.delay (fn () =>
+               Redblackset.numItems active > 1 andalso
+               Redblackset.foldl (fn (id, total) =>
+                 Vector.sub (owner_widths, id) + total) 0 active >
+                   IntInf.fromInt (List.length names))
+             val exact = Susp.delay (fn () =>
+               Susp.force surplus andalso
+               enough_orders (List.length owners) (List.length names + 1)
+               andalso support initial_bit_slice Exact target names)
+             val worth_sampling = Susp.delay (fn () =>
+               Susp.force surplus andalso SmtFpProve.use_word_graph target)
+           in
+             {sample=sample, exact=exact, sampled=sampled,
+              declined=ref false, worth_sampling=worth_sampling}
+           end) ranked)
       exception ImpossibleSupport
       val by_name = Vector.foldli
         (fn (id, claim, index) =>
@@ -6032,6 +6073,20 @@ local
         List.foldl (fn (name, affected) =>
           Redblackset.addList (affected, Redblackmap.find (by_name, name)))
           (Redblackset.empty Int.compare) names
+      (* Equal-width placed owners can exchange blocks without changing
+         the remaining layout. Different widths might have only one fit. *)
+      fun swappable assignments =
+        let
+          fun seek _ [] = false
+            | seek by_width (({owner, ...} : Fresh.assignment) :: rest) =
+                let val width = Vector.sub (owner_widths, owner)
+                in
+                  case Redblackmap.peek (by_width, width) of
+                    SOME other => owner <> other orelse seek by_width rest
+                  | NONE => seek (Redblackmap.insert (by_width, width, owner))
+                              rest
+                end
+        in seek (Redblackmap.mkDict IntInf.compare) assignments end
       fun viable (new, proposal) =
         List.all
           (fn id =>
@@ -6039,22 +6094,27 @@ local
                val claim = Vector.sub (claims_by_id, id)
                val used = List.mapPartial
                  (fn name => Redblackmap.peek (proposal, name)) (#names claim)
+               val {sample, exact, sampled, declined, worth_sampling} =
+                 Vector.sub (support_checks, id)
+               fun refute test =
+                 if Susp.force test then raise ImpossibleSupport else ()
+               fun check slice =
+                 check_claim state slice SmtResource.Initial claim used
+               fun finish Failed = (declined := true; false)
+                 | finish _ = true
              in
-               let
-                 val {sample, exact, shared} = Vector.sub (support_checks, id)
-                 val complete = List.length used = List.length (#names claim)
-                 val impossible =
-                   ((!misplaced orelse
-                     (complete andalso Susp.force shared))
-                    andalso Susp.force sample) orelse
-                   (!misplaced andalso Susp.force exact)
-               in
-                 if impossible then raise ImpossibleSupport
-                 else not complete orelse
-                   (case check_claim state SmtResource.Initial claim used of
-                      Failed => (misplaced := true; false)
-                    | _ => true)
-               end
+               if List.length used < List.length (#names claim) then true
+               else if !declined andalso competing then
+                 (refute sample; refute exact; finish (check initial_bit_slice))
+               else if !sampled orelse not (Susp.force worth_sampling)
+                       orelse not (swappable used) then
+                 finish (check initial_bit_slice)
+               else
+                 case check brief_bit_slice of
+                   Proven _ => true
+                 | Failed => (refute sample; finish Failed)
+                 | Stopped _ =>
+                     (refute sample; finish (check initial_bit_slice))
              end)
           (Redblackset.listItems (affected new))
       fun judge budget proposal =
@@ -6081,7 +6141,8 @@ local
                       val used = List.map (fn name =>
                         Redblackmap.find (proposal, name)) (#names claim)
                     in
-                      case check_claim state budget claim used of
+                      case check_claim state initial_bit_slice budget
+                             claim used of
                         Proven thm => each (claims, thm :: answers)
                       | Failed => SmtResource.Declined
                       | Stopped _ => SmtResource.Deferred
