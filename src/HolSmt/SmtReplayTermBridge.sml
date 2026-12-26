@@ -223,7 +223,9 @@ struct
   fun admit_body_result term = admit_native_up_to "canon-binder-result"
     (SmtResource.max_bv_replay_term_nodes - 1) term
 
-  fun new_term_order () =
+  (* Share the same term and type comparison caches with callers that
+     admit native binder comparisons differently. *)
+  fun new_term_order_with_binder_order binder_order () =
     let
       val types = new_type_order ()
       val count = 4093
@@ -264,16 +266,19 @@ struct
                            EQUAL => types
                              (Term.type_of left,Term.type_of right)
                          | result => result)
-                      else
-                        (admit_native "canon-binder-comparison" left;
-                         admit_native "canon-binder-comparison" right;
-                         Term.compare (left,right))
+                      else binder_order (left,right)
                   | result => result
                 val _ = Array.update (memo,bucket,
                   (left,right,result) :: Array.sub (memo,bucket))
               in result end
           end
     in compare end
+
+  fun new_term_order () =
+    new_term_order_with_binder_order (fn (left,right) =>
+      (admit_native "canon-binder-comparison" left;
+       admit_native "canon-binder-comparison" right;
+       Term.compare (left,right))) ()
 
   (* Each anchor compares just one freshly rebuilt application: its
      children already have the exact requested endpoint pointers. Never

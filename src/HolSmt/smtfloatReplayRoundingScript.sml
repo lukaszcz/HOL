@@ -219,16 +219,8 @@ Proof
   blastLib.BBLAST_TAC
 QED
 
-Theorem smtfp_float_value_negate_cases:
-  float_value (float_negate x) =
-  case float_value x of
-    Float r => Float (-r)
-  | Infinity => Infinity
-  | NaN => NaN
-Proof
-  Cases_on `float_value x` >> simp [float_negate] >>
-  fs [float_value_def, float_negate_def, AllCaseEqs()]
-QED
+Theorem smtfp_float_value_negate_cases =
+  smtfloatTheory.smtfp_float_value_negate_cases
 
 Theorem smtfp_word1_complement_eq:
   (s = ~t : word1) <=> s <> t

@@ -2443,7 +2443,16 @@ in
       "(set-logic ALL)(declare-const i Int)\
       \(assert (= i (seq.last_indexof \
       \(seq.++ (seq.unit 1) (seq.unit 2) (seq.unit 1)) (seq.unit 1))))\
-      \(assert (not (= i 2)))(check-sat)", [thm_Z3p])
+      \(assert (not (= i 2)))(check-sat)", [thm_Z3p]),
+
+    (``smtfp_mul m (x : (4,3) smtfp) y = smtfp_mul m y x``,
+      [thm_Z3p, thm_CVCp]),
+    (``smtfp_mul RTP (x : (23,8) smtfp) y = smtfp_mul RTP y x``,
+      [thm_Z3p, thm_CVCp]),
+    (``smtfp_fma RNE (x : (10,5) smtfp) y z = smtfp_fma RNE y x z``,
+      [thm_Z3p, thm_CVCp]),
+    (``(!a. smtfp_is_nan (smtfp_mul RTZ (a : (23,8) smtfp) m)) =
+       (!z. smtfp_is_nan (smtfp_mul RTZ m z))``, [thm_Z3p, thm_CVCp])
   ]  (* tests *)
 end
 
