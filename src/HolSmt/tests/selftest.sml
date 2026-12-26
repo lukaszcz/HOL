@@ -1264,6 +1264,14 @@ in
               5r * y * y * y * y``,
       [(* thm_Z3p_v4: checked replay needs CSDP for this SOS proof. *)]),
 
+    (* steps about products and integer division that the linear
+       procedures do not prove *)
+    (``(m - n) * (p:num) = m * p - n * p``, [thm_Z3p_v4, thm_CVCp]),
+    (``0 < n ==> !k. (k * n) MOD n = 0``, [thm_Z3p_v4, thm_CVCp]),
+    (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
+       0 <= i / a + j / b + k / c /\
+       i / a + j / b + k / c <= i + j + k``, [thm_Z3p_v4, thm_CVCp]),
+
     (* arithmetic inequalities: <, <=, >, >= *)
 
     (* num *)
