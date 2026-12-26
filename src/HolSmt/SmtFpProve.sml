@@ -598,36 +598,85 @@ struct
       (Conv.RAND_CONV (Conv.LAND_CONV
         (Conv.REWR_CONV smtfloatTheory.smtfp_mul_comm))) mul_one
 
-    fun prove_condition _ =
-      simpLib.SIMP_PROVE (bossLib.srw_ss())
-        [binary_ieeeTheory.float_value_def,
-         binary_ieeeTheory.float_to_real_def,
-         smtfloatTheory.canon_def, smtfloatTheory.smtfp_nan_pattern_def,
-         wordsTheory.UINT_MAX_def, wordsTheory.INT_MAX_def]
+    fun prove_condition _ premise =
+      (* The premise depends on the candidate identity factor alone.
+         Do not expand symbolic floating-point representations to test it. *)
+      if ground_eval_closed premise then
+        simpLib.SIMP_PROVE (bossLib.srw_ss())
+          [binary_ieeeTheory.float_value_def,
+           binary_ieeeTheory.float_to_real_def,
+           smtfloatTheory.canon_def, smtfloatTheory.smtfp_nan_pattern_def,
+           wordsTheory.UINT_MAX_def, wordsTheory.INT_MAX_def] premise
+      else raise ERR "fp_value_condition" "identity factor is symbolic"
 
-    fun enter (law, net) =
+    fun value_rule law =
       let
         val concl = Thm.concl law
         val (_, equation) = boolSyntax.strip_imp concl
-        val lhs = boolSyntax.lhs equation
+        val (head, arguments) = boolSyntax.strip_comb (boolSyntax.lhs equation)
         val rewrite =
           if boolSyntax.is_imp concl then
             Cond_rewr.COND_REWR_CONV ("fp-value", law) false prove_condition []
           else Conv.REWR_CONV law
-      in Net.insert (lhs, rewrite) net end
+      in (head, length arguments, rewrite) end
 
-    val unconditional = List.foldl enter Net.empty
+    val unconditional = List.map value_rule
       (smtfloatTheory.smtfp_mul_neg_neg :: idempotence_laws)
-    val identities = List.foldl enter Net.empty [mul_one, mul_one_left]
+    val identities = List.map value_rule [mul_one, mul_one_left]
 
-    fun rewrite_value rules tm =
-      Lib.total (Lib.tryfind (fn rewrite => rewrite tm)) (Net.match tm rules)
+    (* Select producers by their head and arity before applying a rule.
+       Circuit terms are not candidates for recursive pattern matching. *)
+    fun rewrite_value rules (head, arguments) tm =
+      let
+        val applicable = List.filter (fn (operator, arity, _) =>
+          Term.same_const head operator andalso length arguments = arity)
+          rules
+      in Lib.total (Lib.tryfind (fn (_, _, rewrite) => rewrite tm))
+           applicable end
 
     fun follow tm NONE next = next tm
       | follow _ (SOME first) next =
         case next (boolSyntax.rhs (Thm.concl first)) of
           NONE => SOME first
         | SOME second => SOME (Thm.TRANS first second)
+
+    (* Value laws can change floating-point subterms only. Compare the
+       surrounding applications before normalizing their operands, so an
+       equation relating a value operation to a word circuit can decline
+       at the first differing operator. *)
+    fun compatible_value_context pair =
+      let
+        fun fp_value tm =
+          let val ty = Term.type_of tm in
+            not (Type.is_vartype ty) andalso
+            let val {Thy, Tyop, ...} = Type.dest_thy_type ty in
+              Thy = "smtfloat" andalso Tyop = "smtfp"
+            end
+          end
+        val seen = Susp.delay (fn () => SmtPointerTable.new
+          {hint = fn (left, right) => Word.xorb
+             (SmtResource.pointer_code left, SmtResource.pointer_code right),
+           initial = 1, plateau = Array.maxLen})
+        fun same ((left, right), (other_left, other_right)) =
+          Portable.pointer_eq (left, other_left) andalso
+          Portable.pointer_eq (right, other_right)
+        fun compare (pair as (left, right)) =
+          if Portable.pointer_eq (left, right) then true
+          else if fp_value left then fp_value right
+          else if Term.is_comb left andalso Term.is_comb right then
+            SmtPointerTable.memo_with same (Susp.force seen) pair (fn () =>
+              let
+                val (left_head, left_arg) = Term.dest_comb left
+                val (right_head, right_arg) = Term.dest_comb right
+              in
+                compare (left_head, right_head) andalso
+                compare (left_arg, right_arg)
+              end)
+          else if Term.is_abs left then Term.is_abs right
+          else if Term.is_var left then
+            Term.is_var right andalso Term.aconv left right
+          else Term.same_const left right
+      in compare pair end
 
     fun prove_normalized normalized =
       let
@@ -642,9 +691,14 @@ struct
        make the two sides equal. *)
     fun value_prove t =
       let
-        val (variables, equation) = boolSyntax.strip_forall t
+        (* Opening binders traverses their body, even with no quantifier. *)
+        val (variables, equation) =
+          if boolSyntax.is_forall t then boolSyntax.strip_forall t else ([], t)
         val _ = boolSyntax.is_eq equation orelse
           raise ERR "value_prove" "expected an equation"
+        val (left, right) = boolSyntax.dest_eq equation
+        val _ = compatible_value_context (left, right) orelse
+          raise ERR "value_prove" "the sides have different contexts"
         val order = SmtFpNormalize.operand_order ()
         val saw_multiplication = ref false
         val canonical = SmtReplayCanon.new_pointer_table ()
@@ -660,7 +714,7 @@ struct
               val ordered = Option.map (fn rewrite => rewrite tm)
                 (order application)
               val result = follow tm ordered (fn current =>
-                case rewrite_value unconditional current of
+                case rewrite_value unconditional application current of
                   NONE => NONE
                 | SOME reduced => follow current (SOME reduced)
                     unconditional_node)
@@ -671,7 +725,8 @@ struct
         (* A conditional collapse can expose a new unconditional rewrite
            at its parent. Reuse completed nodes and recheck changed ones. *)
         fun conditional_node tm =
-          follow tm (unconditional_node tm) (rewrite_value identities)
+          follow tm (unconditional_node tm) (fn current =>
+            rewrite_value identities (boolSyntax.strip_comb current) current)
         fun normalize node =
           SmtReplayCanon.rewrite_shared {whole = Lib.K NONE, node = node}
         fun prove_with_identities source =
