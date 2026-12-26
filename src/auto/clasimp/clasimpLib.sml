@@ -791,6 +791,52 @@ in
       Term.term_size term < Term.term_size instance
     end
 
+  (* A rewrite [r = l] that states what another one, [l = r], does the
+     other way round is conditional on [Unturned (l, left)], [left] being
+     [l] abstracted over the rewrite's variables: that holds of an
+     instance of [l] the other one does not match.  With
+     [P (f x) <=> !y. R x y ==> P y] the statement [!y. R a y ==> y = c]
+     may thus become [f a = c], but not [!y. R a y ==> Q y] become
+     [Q (f a)]. *)
+  val unturned_definition = clasetMarkerTheory.Unturned_def
+  val unturned_constant =
+    #1 (strip_comb (boolSyntax.lhs
+          (Thm.concl (Drule.SPEC_ALL unturned_definition))))
+  val unturned_statement =
+    prove (``!x p. p <=> (^unturned_constant (x : 'a) ==> p)``,
+           Rewrite.REWRITE_TAC [unturned_definition])
+
+  fun unless_undone theorem =
+    let
+      val statement = Thm.concl theorem
+      val left = boolSyntax.rhs (#2 (boolSyntax.strip_imp_only statement))
+      val fixed = Term.FVL (Thm.hyp theorem) Term.empty_tmset
+      val variables =
+        List.filter (fn v => not (HOLset.member (fixed, v)))
+          (Term.free_vars left)
+      val instance =
+        pairSyntax.mk_pair (left, boolSyntax.list_mk_abs (variables, left))
+    in
+      Thm.EQ_MP (Drule.ISPECL [instance, statement] unturned_statement)
+        theorem
+    end
+
+  fun is_unturned term =
+    is_comb term andalso same_const (rator term) unturned_constant
+
+  fun unturned term =
+    let
+      val (instance, abstracted) = pairSyntax.dest_pair (rand term)
+      fun body abstraction =
+        if type_of abstraction = type_of instance then abstraction
+        else body (#2 (dest_abs abstraction))
+      val fixed = Term.FVL [abstracted] Term.empty_tmset
+    in
+      if Lib.can (ho_match_term [] fixed (body abstracted)) instance then
+        raise ERR "unturned" "the rewrite would be undone"
+      else Drule.ISPEC (rand term) unturned_definition
+    end
+
   (* The terms still waiting for the procedure contain the one being
      simplified, so a refusal drops those that are no larger.  The parts
      of a term the procedure has are simplified already: what refusing one
@@ -1268,6 +1314,7 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
   in
     fn (prover_ctxt : Traverse.simp_prover_ctxt) => fn term =>
       if is_read_at term then read_at prover_ctxt term
+      else if is_unturned term then unturned term
       else with_own_refusals (fn () => discharge prover_ctxt term)
   end
 
@@ -2039,7 +2086,11 @@ end
    HOL4 makes its context rules with the simpset's rule maker, so the
    orientation is a filter on that maker.  A rule with hypotheses comes
    from an assumption; the simpset's own rules are closed.  Schematic
-   variables are the free variables the hypotheses do not fix.  The
+   variables are the free variables the hypotheses do not fix.  A fact
+   of the call can be a rewrite and an assumption too.  As a rewrite it
+   keeps the direction it is cited in, so where that would undo the
+   assumption's rewrite, turned round, this one is not made (see
+   [cited_orientation]).  The
    [ReadAt] guard of a statement read below its top (see read_at) is no
    condition of the assumption's: its left-hand side is the guard's
    argument. *)
@@ -2112,39 +2163,80 @@ local
   fun as_fact proposition =
     Thm.SYM (Thm.CONJUNCT1 (Thm.CONJUNCT2
       (Thm.SPEC proposition boolTheory.EQ_CLAUSES)))
+  datatype orientation = Kept | Stated | Turned
+  fun orientation fixed statement =
+    let val (conditions, equation) = boolSyntax.strip_imp_only statement
+    in
+      case Lib.total boolSyntax.dest_eq equation of
+          NONE => Kept
+        | SOME (left, right) =>
+          if Term.aconv right boolSyntax.T orelse
+             permutative fixed (left, right) orelse
+             not (reorient fixed (conditions, left, right))
+          then Kept
+          else if not (reorient fixed (conditions, right, left)) then Turned
+          else if rewritten_to_truth fixed (left, right) then Kept
+          else Stated
+    end
+  fun on_equation conv theorem =
+    let val (conditions, _) = boolSyntax.strip_imp_only (Thm.concl theorem)
+    in Conv.CONV_RULE (equation_conv (length conditions) conv) theorem end
   fun orient (controlled as (theorem, control)) =
     if null (Thm.hyp theorem) then [controlled]
     else
-      let
-        val (conditions, equation) =
-          boolSyntax.strip_imp_only (Thm.concl theorem)
-      in
-        case Lib.total boolSyntax.dest_eq equation of
-            NONE => [controlled]
-          | SOME (left, right) =>
-            let
-              val fixed = Term.FVL (Thm.hyp theorem) Term.empty_tmset
-              val count = length conditions
-            in
-              if Term.aconv right boolSyntax.T orelse
-                 permutative fixed (left, right) orelse
-                 not (reorient fixed (conditions, left, right))
-              then [controlled]
-              else if reorient fixed (conditions, right, left) then
-                if rewritten_to_truth fixed (left, right) then [controlled]
-                else
-                  [(Conv.CONV_RULE (equation_conv count as_fact) theorem,
-                    control)]
-              else
-                [(Conv.CONV_RULE (equation_conv count Conv.SYM_CONV)
-                    theorem, control)]
-            end
-      end
+      case orientation (Term.FVL (Thm.hyp theorem) Term.empty_tmset)
+             (Thm.concl theorem) of
+          Kept => [controlled]
+        | Stated => [(on_equation as_fact theorem, control)]
+        | Turned => [(on_equation Conv.SYM_CONV theorem, control)]
 in
   val assumption_orientation_ss =
     simpLib.SSFRAG
       {name = SOME "ASSUMPTION_ORIENTATION", ac = [], congs = [],
        dprocs = [], convs = [], rewrs = [], filter = SOME orient}
+
+  (* [ss] where an assumption that states one of these rewrites, cited by
+     the call, and that [orient] turned round rewrites to no term that the
+     citation rewrites back. *)
+  fun cited_orientation rewrites ss =
+    let
+      (* The statement a rewrite makes, turned round, if [orient] does
+         that. *)
+      fun turned theorem =
+        let
+          val statement = #2 (boolSyntax.strip_forall (Thm.concl theorem))
+        in
+          case orientation Term.empty_tmset statement of
+              Turned =>
+                let
+                  val (conditions, equation) =
+                    boolSyntax.strip_imp_only statement
+                  val (left, right) = boolSyntax.dest_eq equation
+                in
+                  SOME (boolSyntax.list_mk_imp
+                          (conditions, boolSyntax.mk_eq (right, left)))
+                end
+            | _ => NONE
+        end
+      fun spare patterns (controlled as (theorem, control)) =
+        if not (null (Thm.hyp theorem)) andalso
+           List.exists
+             (fn pattern =>
+                Lib.can (Term.match_term pattern) (Thm.concl theorem))
+             patterns
+        then [(unless_undone theorem, control)]
+        else [controlled]
+    in
+      case List.mapPartial turned rewrites of
+          [] => ss
+        | patterns =>
+            simpLib.++
+              (ss,
+               simpLib.SSFRAG
+                 {name = SOME "CITED_ORIENTATION", ac = [], congs = [],
+                  dprocs = [], convs = [], rewrs = [],
+                  filter = SOME (spare patterns)})
+    end
 end
 
 (* Isabelle reads an emptiness as an equation: [all_not_in_conv]
@@ -4686,9 +4778,16 @@ fun supplied_rules_without facts
         positions=positions,witnessed=witnessed}
   end
 
-fun install_supplied_rules (SuppliedRuleBinding {bundle,witnessed,...}) ss =
-  with_witnessed_rewrites (simpLib.install_rewrite_bundle bundle [] ss)
-    witnessed
+fun install_supplied_rules
+      (SuppliedRuleBinding {bundle,rules,witnessed,...}) ss =
+  let
+    fun rewrites (_,sources) = map (#2 o simpLib.source_rewrite) sources
+  in
+    with_witnessed_rewrites
+      (cited_orientation (List.concat (map rewrites rules))
+         (simpLib.install_rewrite_bundle bundle [] ss))
+      witnessed
+  end
 
 datatype supplied_view_binding = SuppliedViewBinding of
   {entries : lhs_view_entry list,table : lhs_view_table,

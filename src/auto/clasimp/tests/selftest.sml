@@ -1709,6 +1709,49 @@ val _ =
                  m1 k = m2 k``],
           ``(m2 : num -> num option) a = m3 a``))
 
+(* A fact of the call that such an orientation would turn round, for a
+   variable or a constant on its left, is an assumption too.  It rewrites
+   as it is cited, and the assumption does not undo that, but it still
+   rewrites, turned round, what the citation does not match. *)
+val _ =
+  let
+    val next = Definition.new_definition
+      ("cited_next_def", ``cited_next n = n + 1``)
+    val after = Definition.new_definition
+      ("cited_after_def", ``cited_after n m <=> (m = n + 1)``)
+    val two = Definition.new_definition
+      ("cited_two_def", ``cited_two = cited_next 1``)
+    val next_all = Tactical.prove
+      (``!P n. P (cited_next n) <=> !m. cited_after n m ==> P m``,
+       Tactical.THEN (Rewrite.REWRITE_TAC [next, after],
+         simpLib.SIMP_TAC bossLib.std_ss []))
+    val tactics =
+      [("CLARSIMP_TAC", clasimpLib.CLARSIMP_TAC),
+       ("AUTO_TAC", clasimpLib.AUTO_TAC),
+       ("FORCE_TAC", clasimpLib.FORCE_TAC),
+       ("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC),
+       ("SLOWSIMP_TAC", clasimpLib.SLOWSIMP_TAC),
+       ("BESTSIMP_TAC", clasimpLib.BESTSIMP_TAC)]
+    fun closed (name, tactic) = app
+      (fn (what, theorem, goal) =>
+         check
+           (name ^ " rewrites " ^ what,
+            fn () => valid_closes (tactic [theorem]) goal))
+      [("the conclusion with a cited equation of a predicate",
+        next_all,
+        ([``!m. cited_after a m ==> Q m``], ``Q (cited_next a) : bool``)),
+       ("an assumption with a cited equation of a predicate",
+        next_all,
+        ([``Q (cited_next a) : bool``, ``cited_after a b``],
+         ``Q (b : num) : bool``)),
+       ("an assumption that only the turned equation matches", next_all,
+        ([``!m. cited_after a m ==> (m = c)``], ``cited_next a = c``)),
+       ("the conclusion with a cited definition", two,
+        ([``Q (cited_next 1) : bool``], ``Q cited_two : bool``)),
+       ("an assumption with a cited definition", two,
+        ([``Q cited_two : bool``], ``Q (cited_next 1) : bool``))]
+  in app closed tactics end
+
 (* A permutative assumption, a commutativity, is not turned round:
    Isabelle keeps it as an ordered rewrite. *)
 val _ =

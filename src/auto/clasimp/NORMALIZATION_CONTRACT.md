@@ -88,7 +88,8 @@ described in `../RESOURCE_BUDGETS.md`.
   hypotheses, as assumptions make, are oriented as Isabelle's
   `orient_rrule` orients them: one that is not a usable rewrite as
   stated is reversed, or made a rewrite to `T` when neither direction
-  is; a permutative one is kept.
+  is; a permutative one is kept.  An assumption turned round that states
+  a rewrite the call cites does not undo that rewrite.
 - **Assumed emptiness** (`assumed_emptiness_ss`).  An assumption rule
   `x IN A = F` whose item is schematic also rewrites `A` to `{}`, as
   Isabelle's `all_not_in_conv` turns the assumption into `A = {}` and

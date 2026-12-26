@@ -28,6 +28,13 @@ val ReadAt_def = new_definition("ReadAt_def", ``ReadAt (x:'a) = T``);
    clasimpLib tries: it holds while no rewrite is on trial. *)
 val OffTrial_def = new_definition("OffTrial_def", ``OffTrial = T``);
 
+(* The condition of a rewrite that a rewrite of the call would undo,
+   [Unturned (l, left)] for the term [l] it gives and what that one
+   rewrites, which clasimpLib's subgoaler proves of the other terms.  It
+   is a term because only a rewrite's conditions can stop it at one
+   instance, and all they show the subgoaler of it is what they hold. *)
+val Unturned_def = new_definition("Unturned_def", ``Unturned (x:'a) = T``);
+
 val _ = OpenTheoryMap.OpenTheory_const_name
   {const = {Thy = "clasetMarker", Name = "SIntro"},
    name = (["Unwanted"], "id")}
