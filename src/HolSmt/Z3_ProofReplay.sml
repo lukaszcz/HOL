@@ -9360,7 +9360,7 @@ local
       else
         case (SmtResource.or_else
           (fn () => SOME (profile "th_lemma_seq(word-equations)"
-             SmtSeqEquations.prove target))
+             SmtSeqEquations.cancel_prove target))
           (fn () => SmtResource.or_else
              (fn () =>
                 SOME (SmtStringProve.replay_parametric_seq_prove target))
