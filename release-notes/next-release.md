@@ -86,6 +86,17 @@ New features
     per-operator solver/version matrix records the non-standard dialect
     availability and all checked paths reject oracle-tagged theorems.
 
+-   `HolSmt` translates many more constants by their definitions, among
+    them word minima, maxima and saturating operations, `word_sdiv`,
+    predicates and operators on sets, operations on options, sums, pairs and
+    characters, and the combinators.  Goals that mention them were reported
+    satisfiable.  A numeral larger than the largest word is now read modulo
+    the word size.  `src/HolSmt/README` lists the constants.  String case
+    mapping and search by a regular expression are sent to cvc5, and
+    `reglan_equiv` is SMT-LIB's equality of regular expressions.  A
+    quantifier applied to a predicate that is not an abstraction, as in
+    `$! P`, is now translated as a quantifier.
+
 -   `HolSmt` has an opt-in option, `SmtLib.drop_untranslatable_assumptions`,
     set for the calling thread with `Thread_Data.setmp`, under which the
     solver translations leave out an assumption they cannot translate

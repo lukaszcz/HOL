@@ -709,6 +709,18 @@ in
 
     (* arithmetic operators: SUC, +, -, *, /, DIV, MOD, ABS, MIN, MAX *)
 
+    (* number constants that the translation states by their definitions, in
+       the conclusion and in assumptions *)
+
+    (``ABS_DIFF (m:num) n <= m + n``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``ODD n /\ (PRE n = m) ==> EVEN m``, [thm_Z3, thm_Z3p]),
+    (``num_CASE n T (\m. m < n)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``divides (m:num) 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``0 int_divides (x:int) <=> (x = 0)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``-1 <= SGN (x:int) /\ SGN x <= 1``, [thm_CVC, thm_Z3, thm_CVCp]),
+    (``0 <= real_sgn x * (x:real)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* num *)
 
     (``SUC 0 = 1``, thm_all),
@@ -1686,6 +1698,19 @@ in
     (``(y = 0w) ==> (word_quot (x:word8) y = 0w)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (* constants that the translation states by other word operations *)
+    (``(x:word8) <> UINT_MAXw ==> x <+ x + 1w``, [thm_CVC, thm_Z3]),
+    (``(x:word8) <=+ saturate_add x y``, [thm_CVC, thm_Z3, thm_Z3p]),
+    (``word_abs (word_abs x) = word_abs (x:word8)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``signed_saturate_add (x:word8) 0w = x``, [thm_CVC, thm_Z3, thm_CVCp]),
+    (``(word_join (0w:word4) (x:word4) : (4+4) word) = w2w x``,
+      [thm_CVC, thm_Z3]),
+    (``word_sdiv (x:word8) 1w = x``, [thm_CVC, thm_Z3]),
+    (* a numeral above the largest word, and a shift past the top bit *)
+    (``(n2w 256 : word8) = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:word8) << 260 = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (``x:word32 << 0 = x``, thm_all),
     (``x:word32 << 31 = 0w``, sat_all),
     (``(x:word32 << 31 = 0w) \/ (x << 31 = 1w << 31)``,
@@ -1999,6 +2024,45 @@ in
     (``option_CASE ov (n:bool) s = n ==>
        ov = NONE \/ ?x. ov = SOME x``, [thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (* constants on options, sums, pairs, lists and characters that the
+       translation states by case analysis and by other operations *)
+
+    (``IS_SOME (x:int option) ==> x <> NONE``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``!(a:int,b:int). a + b = b + a``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``ISL (x : int + int) \/ ISR x``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``NULL (l:int list) <=> (l = [])``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``isDigit c ==> 48 <= ORD c /\ ORD c < 58``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``#"a" <> #"b"``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (``!x::(\y:int. y > 0). x > 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* a defined constant stays connected to its partial applications *)
+    (``OPTION_MAP (f:int->int) = g ==> OPTION_MAP f x = g x``,
+      [thm_CVC, thm_Z3]),
+
+    (* a set operator under an equation *)
+    (``s UNION t = u /\ (x:int) IN s ==> x IN u``, [thm_CVC, thm_Z3, thm_Z3p]),
+
+    (* a quantifier applied to a predicate that is no abstraction *)
+    (``$! (P:int->bool) ==> P 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* string case mapping and search by a regular expression are cvc5
+       operators; equivalence of regular expressions is SMT-LIB equality *)
+    (``smtstring$smtstr_to_upper (smtstring$SmtStr [97]) =
+       smtstring$SmtStr [65]``, [thm_CVC, thm_CVCp]),
+    (``smtstring$smtstr_indexof_re (smtstring$SmtStr [97; 98])
+         (smtstring$reglan_to_re (smtstring$SmtStr [98])) 0 = 1``,
+      [thm_CVC]),
+    (``smtstring$reglan_equiv r s /\ smtstring$smt_in_re x r ==>
+       smtstring$smt_in_re x s``, [thm_Z3]),
+
+    (* case branches that do not depend on the constructor's argument *)
+    (``option_CASE (x:int option) T (\a. T)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* ALL_DISTINCT over a non-literal list is an ordinary predicate
        application, not an n-ary distinct *)
 
@@ -2022,6 +2086,15 @@ in
 
     (``(x = y) <=> (x.employed = y.employed) /\ (x.age = y.age)``,
       [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+
+    (* predicates on sets, which the interpreted question states by
+       membership.  cvc5 has no arrays indexed by sets. *)
+
+    (``DISJOINT s t /\ (x:'a) IN s ==> x NOTIN t``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:'a) IN s ==> (f x : 'b) IN IMAGE f s``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:'a) IN BIGINTER P /\ s IN P ==> x IN s``, [thm_Z3, thm_Z3p]),
 
     (* records: field updates *)
 

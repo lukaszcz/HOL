@@ -154,6 +154,8 @@ struct
             []
       | ("num", "SUC") => if preserve_num then [I.INT] else []
       | ("prim_rec", "<") => if preserve_num then [I.INT_LT] else []
+      | ("string", "CHR") => [ stringTheory.ORD_CHR_RWT ]
+      | ("string", "ORD") => [ stringTheory.ORD_BOUND ]
       | ("realax", "/") => [ HolSmtTheory.real_div_smt_rdiv ]
       | ("realax", "NUM_CEILING") => [ IR.INT_NUM_CEILING, R.NUM_CEILING_BASE ]
       | ("realax", "NUM_FLOOR") => [ IR.INT_NUM_FLOOR, R.NUM_FLOOR_BASE ]

@@ -287,7 +287,8 @@ structure Z3 = struct
       (Lib.K is_sat_file)
 
   val z3_smt_oracle =
-    SmtLib.with_native_int_bv z3_smt_oracle_with SmtLib.Z3_SIMP_TAC
+    SmtLib.with_interpreted_question SmtLib.UninterpretedSetAlgebra
+      z3_smt_oracle_with SmtLib.Z3_SIMP_TAC
 
   (* Only Z3 4.x is supported: legacy 2.x/3.x proof support (PROOF_MODE) has
      been removed, and those binaries reject the 4.x command line outright.
@@ -486,7 +487,7 @@ structure Z3 = struct
            checked_simp_tac}
     in
       SolverSpec.with_retries
-        [SmtLib.interpreted_retry
+        [SmtLib.interpreted_retry SmtLib.UninterpretedSetAlgebra
            (z3_smt_prover_with usual_check_command) checked_simp_tac,
          ground_regex_retry z3_smt_prover,
          quantifier_elimination_retry]

@@ -326,6 +326,9 @@ local
     {hol_name = "smtstr_from_code", smt_name = "str.from_code"},
     {hol_name = "smtstr_to_int", smt_name = "str.to_int"},
     {hol_name = "smtstr_from_int", smt_name = "str.from_int"},
+    {hol_name = "smtstr_to_lower", smt_name = "str.to_lower"},
+    {hol_name = "smtstr_to_upper", smt_name = "str.to_upper"},
+    {hol_name = "smtstr_indexof_re", smt_name = "str.indexof_re"},
     {hol_name = "reglan_to_re", smt_name = "str.to_re"},
     {hol_name = "smt_in_re", smt_name = "str.in_re"},
     {hol_name = "reglan_none", smt_name = "re.none"},
@@ -341,7 +344,9 @@ local
     {hol_name = "reglan_opt", smt_name = "re.opt"},
     {hol_name = "reglan_range", smt_name = "re.range"},
     {hol_name = "reglan_power", smt_name = "re.^"},
-    {hol_name = "reglan_loop", smt_name = "re.loop"}
+    {hol_name = "reglan_loop", smt_name = "re.loop"},
+    (* SMT-LIB's equality of regular expressions is equality of languages *)
+    {hol_name = "reglan_equiv", smt_name = "="}
   ]
 
   fun native_string_info tm =
@@ -8294,7 +8299,41 @@ local
           end
     end
 
+  (* The case branches that are the constant predicates reach the lowering as
+     applications of UNIV and EMPTY. *)
+  val constant_predicate_conv =
+    let
+      val empty = Conv.REWR_CONV pred_setTheory.EMPTY_applied
+      val univ = Conv.REWR_CONV
+        (Drule.EQT_INTRO (Drule.SPEC_ALL pred_setTheory.UNIV_applied))
+    in
+      fn tm =>
+        Conv.ORELSEC (empty, univ) tm
+        handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+    end
+
+  (* A quantifier applied to a predicate that is not an abstraction is not a
+     binder of the translation, which would leave [!] and [?]
+     uninterpreted. *)
+  fun quantifier_eta_conv tm =
+    let
+      val (quantifier, predicate) = Term.dest_comb tm
+      val _ =
+        if (Term.same_const quantifier boolSyntax.universal orelse
+            Term.same_const quantifier boolSyntax.existential) andalso
+           not (Term.is_abs predicate)
+        then () else raise Conv.UNCHANGED
+      val bound = Term.genvar
+        (Lib.fst (Type.dom_rng (Term.type_of predicate)))
+      val eta = Term.mk_abs (bound, Term.mk_comb (predicate, bound))
+    in
+      Thm.AP_TERM quantifier (Thm.SYM (Drule.ETA_CONV eta))
+    end
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
   val datatype_normalization_rungs = [
+    quantifier_eta_conv,
+    constant_predicate_conv,
     datatype_destructor_normalize_conv,
     record_accessor_normalize_conv,
     record_update_normalize_conv,
@@ -8788,7 +8827,10 @@ in
      (smt_seq_update_tm, "seq.update"),
      (smt_seq_replace_all_tm, "seq.replace_all"),
      (seq_lupdate_tm, "seq.update"), (seq_reverse_tm, "seq.rev"),
-     (smtstr_update_tm, "str.update"), (smtstr_rev_tm, "str.rev")]
+     (smtstr_update_tm, "str.update"), (smtstr_rev_tm, "str.rev"),
+     (smtstring_const "smtstr_to_lower", "str.to_lower"),
+     (smtstring_const "smtstr_to_upper", "str.to_upper"),
+     (smtstring_const "smtstr_indexof_re", "str.indexof_re")]
 
   (* Z3 accepts these higher-order Seq combinators at every supported anchor;
      cvc5 accepts neither.  The printer deliberately uses only `seq.foldl`:
@@ -9110,55 +9152,200 @@ in
       PREDICATE_SET_SIMP_TAC g
 end
 
-  (* The interpreted question.  [simp_tac] leaves these set operators
-     uninterpreted where a set is applied; here such applications are
-     unfolded, before it and after it, since it exposes further ones below
-     UNION or INTER.  This is only asked after the first question, because
-     an unfolded membership is no longer connected to the same set elsewhere
-     in the goal, as in an equation. *)
-  fun INTERPRET_SIMP_TAC simp_tac =
-    let
-      val thms = [pred_setTheory.SPECIFICATION, pred_setTheory.DIFF_applied,
-        pred_setTheory.DELETE_applied, pred_setTheory.INSERT_applied]
-      val unfold = Tactical.THEN
-        (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE pureSimps.pure_ss thms),
-         simpLib.SIMP_TAC pureSimps.pure_ss thms)
-    in
-      Tactical.THEN (Tactical.THEN (unfold, simp_tac), unfold)
+  (* Constants of the supported theories that the translation has no symbol
+     for, stated by the operations it has.  A constant applied to fewer
+     arguments than its equation takes stays uninterpreted. *)
+  val definition_rewrites =
+    let open arithmeticTheory in
+      [PRE_SUB1, ODD_EVEN, EVEN_MOD2, DIV2_def, ABS_DIFF_def,
+       num_case_compute, CEILING_DIV_def, CEILING_MOD_def, bool_to_bit_def,
+       HolSmtTheory.MODEQ_MOD, HolSmtTheory.divides_MOD,
+       intExtensionTheory.SGN_def, realTheory.real_sgn,
+       realTheory.nonzerop_def, intrealTheory.frac_def,
+       integerTheory.INT_DIVIDES_MOD0]
+    end @
+    let open HolSmtTheory in
+      [IS_SOME_smt, optionTheory.IS_NONE_EQ_NONE, OPTION_ALL_smt,
+       OPTION_APPLY_smt, OPTION_BIND_smt, OPTION_CHOICE_smt,
+       OPTION_GUARD_smt, OPTION_IGNORE_BIND_smt, OPTION_JOIN_smt,
+       OPTION_MAP_smt, OPTION_MAP2_smt, optionTheory.OPTION_MCOMP_def,
+       OPTREL_smt, ISL_smt, ISR_smt, SUM_ALL_smt, SUM_MAP_smt]
+    end @
+    let open pairTheory in
+      [UNCURRY, HolSmtTheory.FORALL_UNCURRY_smt,
+       HolSmtTheory.EXISTS_UNCURRY_smt, PAIR_MAP, PROD_ALL_def,
+       HolSmtTheory.LEX_smt, HolSmtTheory.RPROD_smt]
+    end @
+    let open combinTheory in
+      [I_THM, K_THM, S_THM, C_THM, W_THM, o_THM, APP_DEF, FAIL_THM,
+       RESTRICTION, ASSOC_DEF, COMM_DEF, FCOMM_DEF, LEFT_ID_DEF,
+       RIGHT_ID_DEF, MONOID_DEF, EXTENSIONAL_def]
+    end @
+    [boolTheory.RES_FORALL_THM, boolTheory.RES_EXISTS_THM] @
+    [listTheory.NULL_EQ, listTheory.SNOC_APPEND, listTheory.LIST_GUARD_def,
+     HolSmtTheory.oHD_smt] @
+    let open stringTheory in
+      [isLower_def, isUpper_def, isDigit_def, isAlpha_def, isHexDigit_def,
+       isAlphaNum_def, isPrint_def, isSpace_def, isGraph_def, isPunct_def,
+       isAscii_def, isCntrl_def, toLower_def, toUpper_def, char_lt_def,
+       char_le_def, char_gt_def, char_ge_def, char_size_def, STR_def,
+       IMPLODE_EXPLODE_I, ORD_11, CHR_ORD, ORD_CHR_RWT,
+       HolSmtTheory.char_eq_ORD]
+    end @
+    let open smtstringTheory in
+      [smtstr_lower_code_def, smtstr_upper_code_def, smtstr_size_def, wfstr,
+       re_nullable_correct, smtstr_digits_re]
     end
+
+  (* The condition under which a character literal has its code. *)
+  val character_code_ss = simpLib.conv_ss
+    {name = "HolSmt character code", trace = 2,
+     key = SOME ([], numSyntax.mk_less (Term.mk_var ("n", numSyntax.num),
+       numSyntax.term_of_int 256)),
+     conv = Lib.K (Lib.K reduceLib.LT_CONV)}
+
+  (* Whether the solver has the union, intersection and difference of two
+     sets as operators on sets that are equated or included. *)
+  datatype set_algebra = NativeSetAlgebra | UninterpretedSetAlgebra
+
+  (* The interpreted question.  [simp_tac] leaves these constants
+     uninterpreted; here they are unfolded by their definitions before it,
+     and the sets that this applies to elements again after it.  This is only
+     asked after the first question, because an unfolded constant is no longer
+     connected to the same constant elsewhere in the goal where it is not
+     unfolded, as in a partial application or an equation between sets. *)
+  local
+    open pred_setTheory
+
+    val applied = Rewrite.PURE_REWRITE_RULE [SPECIFICATION]
+
+    val membership = [SPECIFICATION, DIFF_applied, DELETE_applied,
+      INSERT_applied] @ List.map applied [IN_UNION, IN_INTER, IN_COMPL,
+      IN_IMAGE, IN_BIGUNION, IN_BIGINTER, IN_CROSS, IN_PREIMAGE, IN_COUNT,
+      IN_POW, IN_disjUNION, IN_FUNSET, IN_DFUNSET, HolSmtTheory.IN_setFST_smt,
+      HolSmtTheory.IN_setSND_smt, HolSmtTheory.IN_setL_smt,
+      HolSmtTheory.IN_setR_smt]
+
+    val definitions = [DISJOINT_DEF, PSUBSET_DEF, INJ_DEF,
+      SURJ_DEF, BIJ_DEF, SING_DEF, HAS_SIZE, pairwise_def, disjoint,
+      relationTheory.RC_DEF, REL_RESTRICT_DEF, equiv_on_def,
+      is_measure_maximal_def, refines_def, closure_comm_assoc_fun_def,
+      partition_def, from_def]
+
+    (* A set comprehension applied to an element. *)
+    val comprehension_conv = Conv.THENC
+      (Conv.REWR_CONV (Conv.GSYM SPECIFICATION),
+       simpLib.SIMP_CONV
+         (simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss]) [])
+
+    (* The first question has inclusion and equation of sets, but not every
+       set operator under them.  A relation between sets is stated by
+       membership where it mentions such an operator. *)
+    val pred_set_const = List.map (fn name =>
+      Term.prim_mk_const {Thy = "pred_set", Name = name})
+
+    val unfolded_sets =
+      List.map (fn (thy, name) => Term.prim_mk_const {Thy = thy, Name = name})
+        [("pair", "setFST"), ("pair", "setSND"), ("sum", "setL"),
+         ("sum", "setR")] @
+      pred_set_const
+        ["IMAGE", "BIGUNION", "BIGINTER", "CROSS", "PREIMAGE", "count", "POW",
+         "disjUNION", "FUNSET", "DFUNSET", "GSPEC"]
+
+    fun mentions operators tm =
+      Lib.can (HolKernel.find_term (fn t => Term.is_const t andalso
+        List.exists (Term.same_const t) operators)) tm
+
+    fun unfold_relation operators theorem tm =
+      if mentions operators tm then Conv.REWR_CONV theorem tm
+      else raise ERR "unfold_relation" "no operator to unfold"
+
+    val membership_ss = simpLib.++ (pureSimps.pure_ss, simpLib.conv_ss
+      {name = "HolSmt set comprehension", trace = 2,
+       key = SOME ([], Term.list_mk_comb (Term.prim_mk_const
+         {Thy = "pred_set", Name = "GSPEC"}, [Term.mk_var ("f",
+         Type.--> (Type.beta, pairSyntax.mk_prod (Type.alpha, Type.bool))),
+         Term.mk_var ("x", Type.alpha)])),
+       conv = Lib.K (Lib.K comprehension_conv)})
+
+    fun definition_ss operators = List.foldl (simpLib.++ o Lib.swap)
+      membership_ss
+      [character_code_ss, Library.word_definition_ss, simpLib.std_conv_ss
+      {name = "HolSmt set inclusion",
+       pats = [pred_setSyntax.mk_subset
+         (Term.mk_var ("s", Type.--> (Type.alpha, Type.bool)),
+          Term.mk_var ("t", Type.--> (Type.alpha, Type.bool)))],
+       conv = unfold_relation operators SUBSET_DEF},
+       simpLib.conv_ss
+      {name = "HolSmt set equation", trace = 2,
+       key = SOME ([], boolSyntax.mk_eq (Term.mk_var ("s",
+         Type.--> (Type.alpha, Type.bool)), Term.mk_var ("t",
+         Type.--> (Type.alpha, Type.bool)))),
+       conv = Lib.K (Lib.K (unfold_relation operators EXTENSION))}]
+
+    val native_algebra_ss = definition_ss unfolded_sets
+    val uninterpreted_algebra_ss = definition_ss
+      (pred_set_const ["UNION", "INTER", "DIFF"] @ unfolded_sets)
+
+    fun unfold ss thms = Tactical.THEN
+      (Tactic.RULE_ASSUM_TAC (simpLib.SIMP_RULE ss thms),
+       simpLib.SIMP_TAC ss thms)
+  in
+    (* Divisibility by a literal is stated as in the first question, and not
+       by the definition with its [%] by a variable divisor. *)
+    val literal_divides_tac =
+      let val conv = Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV
+      in
+        Tactical.THEN
+          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+      end
+
+    fun INTERPRET_SIMP_TAC set_algebra simp_tac =
+      Tactical.THEN
+        (Tactical.THEN
+           (Tactical.THEN (literal_divides_tac, unfold
+              (case set_algebra of
+                 NativeSetAlgebra => native_algebra_ss
+               | UninterpretedSetAlgebra => uninterpreted_algebra_ss)
+              (definition_rewrites @ definitions @ membership)), simp_tac),
+         unfold membership_ss membership)
+  end
 
   local
     fun same_goal ((assumptions, conclusion), (assumptions', conclusion')) =
       Term.aconv conclusion conclusion' andalso
       ListPair.allEq (fn (a, b) => Term.aconv a b) (assumptions, assumptions')
   in
-    (* The retry of a checked prover with the interpreted question, if that
-       differs from the first one.  [prover] takes the preprocessing tactic,
-       [simp_tac] is its ordinary one. *)
-    fun interpreted_retry prover simp_tac =
+    (* The query of the interpreted question, if it differs from the first
+       one's. *)
+    fun interpreted_query interpreted_tac first_tac goal =
       let
-        fun prepare goal =
-          let
-            val (query, validation) =
-              SolverSpec.simplify (INTERPRET_SIMP_TAC simp_tac) goal
-            val (first_query, _) = SolverSpec.simplify simp_tac goal
-          in
-            if same_goal (query, first_query) then NONE
-            else SOME (query, validation)
-          end
-        fun ask (query, validation) goal =
-          prover (fn _ => fn _ => ([query], validation)) goal
-          handle Feedback.HOL_ERR holerr =>
-            raise Feedback.mk_HOL_ERR (Feedback.top_structure_of holerr)
-              (Feedback.top_function_of holerr)
-              ("in the interpreted question (set operators unfolded): " ^
-               Feedback.message_of holerr)
+        val (query, validation) = SolverSpec.simplify interpreted_tac goal
+        val (first_query, _) = SolverSpec.simplify first_tac goal
       in
-        SolverSpec.prepared_retry
-          {after = [SolverSpec.Unknown, SolverSpec.Sat], prepare = prepare,
-           ask = ask}
+        if same_goal (query, first_query) then NONE
+        else SOME (query, validation)
       end
   end
+
+  (* The retry of a checked prover with the interpreted question.  [prover]
+     takes the preprocessing tactic, [simp_tac] is its ordinary one. *)
+  fun interpreted_retry set_algebra prover simp_tac =
+    let
+      fun ask (query, validation) goal =
+        prover (fn _ => fn _ => ([query], validation)) goal
+        handle Feedback.HOL_ERR holerr =>
+          raise Feedback.mk_HOL_ERR (Feedback.top_structure_of holerr)
+            (Feedback.top_function_of holerr)
+            ("in the interpreted question (definitions unfolded): " ^
+             Feedback.message_of holerr)
+    in
+      SolverSpec.prepared_retry
+        {after = [SolverSpec.Unknown, SolverSpec.Sat],
+         prepare = interpreted_query
+           (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac,
+         ask = ask}
+    end
 
   (* Preserve equality on native collections.  FUN_EQ_THM would turn it into
      a predicate equality before collection discovery can select Set or Bag. *)
@@ -9479,25 +9666,22 @@ end
       Tactical.THEN (Tactical.THEN (INT_BV_TAC, simp_tac false), INT_BV_TAC)
     end
 
-  (* An oracle first asks about the goal with these conversions
-     uninterpreted.  That abstraction is often much easier to solve (wide
-     native conversions are not), and its unsat answer holds for the goal.
-     Otherwise it asks again with the conversions translated natively. *)
-  fun with_native_int_bv oracle simp_tac (goal as (asms, concl)) =
-    let
-      val conversions = [wordsSyntax.w2n_tm, integer_wordSyntax.w2i_tm,
-                         integer_wordSyntax.i2w_tm]
-      fun conversion tm = List.exists (Term.same_const tm) conversions
-      fun mentions tm = Option.isSome (Lib.total (HolKernel.find_term
-        (fn t => Term.is_const t andalso conversion t)) tm)
-    in
-      case oracle (simp_tac false) goal of
-        result as SolverSpec.UNSAT _ => result
-      | result =>
-          if List.exists mentions (concl :: asms) then
-            oracle (NATIVE_INT_BV_SIMP_TAC simp_tac) goal
-          else result
-    end
+  (* An oracle first asks about the goal with these conversions and the
+     constants of the interpreted question uninterpreted.  That abstraction
+     is often much easier to solve (wide native conversions are not), and its
+     unsat answer holds for the goal.  Otherwise it asks the interpreted
+     question, with the conversions translated natively. *)
+  fun with_interpreted_question set_algebra oracle simp_tac goal =
+    case oracle (simp_tac false) goal of
+      result as SolverSpec.UNSAT _ => result
+    | result =>
+        (case interpreted_query
+           (INTERPRET_SIMP_TAC set_algebra
+              (NATIVE_INT_BV_SIMP_TAC simp_tac))
+           (simp_tac false) goal of
+           NONE => result
+         | SOME (query, validation) =>
+             oracle (fn _ => fn _ => ([query], validation)) goal)
 
   datatype z3_roundtrip_expansion =
       Z3Inverse of Term.term
