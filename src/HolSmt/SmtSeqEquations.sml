@@ -1138,15 +1138,6 @@ struct
   fun with_facts facts ({known, stated, ...} : state) : state =
     {known = known, stated = stated, facts = facts}
 
-  fun keep kind th ({known, stated, facts} : state) : state =
-    let
-      val c = Thm.concl th
-      val fact = {kind = kind, theorem = th, variables = variables_of c}
-      val stated = Redblackmap.insert (stated, c, th)
-    in
-      {known = known, stated = stated, facts = fact :: facts}
-    end
-
   fun is_atom t =
     not (listSyntax.is_cons t orelse listSyntax.is_nil t orelse
          listSyntax.is_append t)
@@ -1217,33 +1208,47 @@ struct
       val th = Thm.EQ_MP (tidy (#known st) (Thm.concl theorem)) theorem
       val c = Thm.concl th
       val () = check_complement st th
+
+      (* Earlier checks also cover facts kept with this exact conclusion. *)
+      fun keep kind theorem =
+        let
+          val conclusion = Thm.concl theorem
+          val () =
+            if Portable.pointer_eq (c, conclusion) then ()
+            else check_complement st theorem
+          val fact = {kind = kind, theorem = theorem,
+                      variables = variables_of conclusion}
+          val stated = Redblackmap.insert (#stated st, conclusion, theorem)
+        in
+          {known = #known st, stated = stated, facts = fact :: #facts st}
+        end
     in
       if Term.aconv c boolSyntax.F then raise Closed th
       else if Term.aconv c boolSyntax.T then st
       else if boolSyntax.is_conj c then
         add_conjuncts st th
-      else if boolSyntax.is_neg c then add_negation st th
+      else if boolSyntax.is_neg c then add_negation st keep th
       else if boolSyntax.is_disj c orelse boolSyntax.is_imp_only c orelse
-              boolSyntax.is_cond c then keep Pending th st
+              boolSyntax.is_cond c then keep Pending th
       else if boolSyntax.is_eq c then
         let val (a, b) = boolSyntax.dest_eq c in
-          if is_list a then add_equation st th
+          if is_list a then add_equation st keep th
           else if Option.isSome (reflexivity (a, b)) then st
-          else if Term.type_of a = Type.bool then keep Pending th st
+          else if Term.type_of a = Type.bool then keep Pending th
           else if Term.is_var a andalso not (occurs a b) then
             solve st a th
           else if Term.is_var b andalso not (occurs b a) then
             solve st b (Thm.SYM th)
-          else keep Literal th st
+          else keep Literal th
         end
-      else keep Literal th st
+      else keep Literal th
     end
 
   and add_conjuncts st th =
     List.foldl (fn (fact, st) => add st fact) st (conjunctive_facts th)
 
   (* A disequation between lists is kept in normal form. *)
-  and add_negation st th =
+  and add_negation st keep th =
     let
       val body = boolSyntax.dest_neg (Thm.concl th)
       fun continue rule = add st (Conv.CONV_RULE rule th)
@@ -1253,7 +1258,7 @@ struct
       else if Term.aconv body boolSyntax.F then st
       else if boolSyntax.is_neg body orelse boolSyntax.is_disj body orelse
               boolSyntax.is_imp_only body then add_conjuncts st th
-      else if boolSyntax.is_conj body then keep Pending th st
+      else if boolSyntax.is_conj body then keep Pending th
       else if is_list_equation body then
         let
           val (a, b) = boolSyntax.dest_eq body
@@ -1271,20 +1276,20 @@ struct
               (Thm.EQ_MP (Thm.AP_TERM boolSyntax.negation normal) th)
           else if both_cons () then
             continue (Conv.RAND_CONV (rewr listTheory.CONS_11))
-          else keep Disequation th st
+          else keep Disequation th
         end
       else if boolSyntax.is_eq body then
         let val (a, b) = boolSyntax.dest_eq body in
           case reflexivity (a, b) of
             SOME positive => raise Closed (contradiction th positive)
-          | NONE => if Term.type_of a = Type.bool then keep Pending th st
-                    else keep Literal th st
+          | NONE => if Term.type_of a = Type.bool then keep Pending th
+                    else keep Literal th
         end
-      else if boolSyntax.is_cond body then keep Pending th st
-      else keep Literal th st
+      else if boolSyntax.is_cond body then keep Pending th
+      else keep Literal th
     end
 
-  and add_equation st th =
+  and add_equation st keep th =
     let
       val (l, r) = boolSyntax.dest_eq (Thm.concl th)
       val normal = eq_normal (l, r)
@@ -1305,7 +1310,7 @@ struct
             | (m, n) =>
                 case (List.last m, List.last n) of
                   (Element _, Element _) => add_last st reduced (m, n)
-                | _ => keep Equation reduced st
+                | _ => keep Equation reduced
         end
     end
 
