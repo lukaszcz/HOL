@@ -148,6 +148,10 @@ sig
      completed fixed-depth run correspond to columns (depth, ntried) of
      Table 1 in Paulson's blast report; the other counters and sums over
      iterative-deepening runs have no published counterpart. *)
+  (* A search at one fixed depth, without the measurements.  What the safe
+     steps leave is opened in Isabelle's order and, by turns, in the other
+     one, since a formula opened first leaves less depth for the others.
+     The statistics are those of the search that ended it. *)
   val searchGoalForReplay :
     Context.t -> claset -> int -> goal -> (proof -> 'a) ->
     {result : 'a option, statistics : statistics}
@@ -192,7 +196,8 @@ sig
      outcome reports the live owned-trail length for diagnostics; no
      caller-owned cells are reachable through it.  The caller extends the
      same budget before invoking its one-shot continuation.  The proof
-     trace is empty, as for searchGoalForReplay. *)
+     trace is empty, and formulas are opened in both orders, as for
+     searchGoalForReplay; only Isabelle's order charges the budget. *)
   val searchGoalResumableForReplay :
     Context.t -> searchBudget.budget -> claset -> int -> goal ->
     (proof -> 'a) -> 'a budget_outcome

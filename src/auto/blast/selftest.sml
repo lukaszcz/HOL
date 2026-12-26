@@ -3924,20 +3924,21 @@ val _ =
          val b = mk_var ("b", bool)
          val p = mk_var ("P", bool --> bool)
          val q = mk_var ("Q", bool --> bool)
+         val r = mk_var ("R", bool --> bool)
          val allp = mk_forall (x, mk_comb (p, x))
          val allq = mk_forall (x, mk_comb (q, x))
+         val allr = mk_forall (x, mk_comb (r, x))
          val qb = mk_comb (q, b)
          val cs =
            add_elims
              [("allE", FORALL_ELIM_THM)] clasetLib.empty_cs
+         (* Second in either order. *)
+         val goal = ([allr, allq, allp], qb)
          fun isUnsafe (blastSearch.UnsafeRule _) = true
            | isUnsafe _ = false
        in
-         not (Option.isSome
-           (try_goal
-             (Context.snapshot ()) cs 1 ([allq, allp], qb))) andalso
-         (case try_goal
-                 (Context.snapshot ()) cs 2 ([allq, allp], qb) of
+         not (Option.isSome (try_goal (Context.snapshot ()) cs 1 goal)) andalso
+         (case try_goal (Context.snapshot ()) cs 2 goal of
               SOME proof =>
                 #depth proof = 2 andalso
                 length (List.filter isUnsafe (#script proof)) = 2
@@ -5207,6 +5208,103 @@ val _ =
    here on declare constants and read the current theory back, which is
    the state anything doing either is called in anyway. *)
 val _ = Theory.new_theory "blastSelftest"
+
+(* What a branch opens first leaves less depth for the others, and is
+   searched first.  In the first goal only the [order_need] opened first
+   leaves the depth to use its instance, and the proof wants the second of
+   them.  In the second goal an [order_need] opened first brings 2 ** 9
+   formulas that say nothing of the goal, too many for the budget.  The
+   last goal has no proof: the search fails with the second assumption
+   opened first, and with the first one it never ends. *)
+val _ =
+  let
+    fun holds (name, tm) = Definition.new_definition (name, tm)
+    val definitions =
+      [holds ("order_need_def", ``order_need (x:num) = T``),
+       holds ("order_rel_def", ``order_rel (x:num) (y:num) = T``),
+       holds ("order_tree_def", ``order_tree (n:num) (x:num) = T``),
+       holds ("order_ready_def", ``order_ready (x:num) = T``),
+       holds ("order_end_def", ``order_end (x:num) = T``)]
+    fun dests safe terms =
+      clasetLib.add_rules {kind = clasetRules.Dest, safe = safe, prio = NONE}
+        (map
+           (fn tm =>
+              (Parse.term_to_string tm,
+               prove (tm, REWRITE_TAC definitions)))
+           terms)
+    fun split n =
+      let val [this, next] = map numSyntax.term_of_int [n, n + 1]
+      in
+        ``!x. order_tree ^this x ==>
+              order_tree ^next (2 * x) /\ order_tree ^next (2 * x + 1)``
+      end
+    val depth_goal =
+      ("that the depth allows in one order", 3,
+       dests false [``!x. order_need x ==> ?y. order_rel x y``],
+       [``order_need 0``, ``order_need 1``,
+        ``!y. order_rel 1 y ==> order_end y``])
+    val long_goal =
+      ("that one order proves only after a long search", 4,
+       dests false
+         [``!x. order_need x ==> order_tree 0 x``,
+          ``!x. order_ready x ==> order_end x``] o
+       dests true (List.tabulate (9, split)),
+       [``order_ready 0``, ``order_need 1``])
+    val endless_rule =
+      dests true [``!y. order_rel 1 y ==> ?z. order_rel 1 z``]
+    fun both_orders assumptions =
+      [("as given", assumptions), ("reversed", List.rev assumptions)]
+    fun proves claset depth (goal : Abbrev.goal) () =
+      let
+        val budget =
+          searchBudget.create
+            {candidates = SOME 100000, applications = NONE,
+             normalization = NONE}
+      in
+        case tableauLib.CS_BLAST_DEPTH_RESUMABLE budget claset depth goal
+               (Context.snapshot ()) of
+            blastSearch.BudgetFinished {result = SOME ([], validation), ...} =>
+              Term.aconv (concl (validation [])) (#2 goal)
+          | _ => false
+      end
+  in
+    List.app
+      (fn (name, depth, rules, assumptions) =>
+         List.app
+           (fn (order, assumptions) =>
+              let
+                val claset = rules (clasetLib.the_claset ())
+                val wanted = ``?x. order_end x``
+              in
+                test
+                  ("BLAST proves a goal " ^ name ^ ", " ^ order,
+                   proves claset depth (assumptions, wanted));
+                test
+                  ("BLAST proves a goal " ^ name ^ ", curried, " ^ order,
+                   proves claset depth
+                     ([], boolSyntax.list_mk_imp (assumptions, wanted)))
+              end)
+           (both_orders assumptions))
+      [depth_goal, long_goal];
+    List.app
+      (fn (order, assumptions) =>
+         test
+           ("BLAST ends where the search ends in one order only, " ^ order,
+            fn () =>
+              (autoTestTimeout.apply (Time.fromSeconds 10)
+                 (clasetLib.with_claset
+                    (endless_rule (clasetLib.the_claset ()))
+                    (fn () =>
+                       test_valid (tableauLib.BLAST_DEPTH_TAC 1 [])
+                         (assumptions, ``order_end 0``))) ();
+               false)
+              handle HOL_ERR _ => true
+                   | autoTestTimeout.TIMEOUT _ => false))
+      (both_orders
+         [``!x. order_need x ==> order_rel 1 x``,
+          ``!x. order_ready x ==> order_tree 0 x``,
+          ``order_need 0``, ``order_ready 0``])
+  end
 
 (* A rule is copied for unification only if its pattern could unify with
    the formula.  A membership whose set is an unknown could become

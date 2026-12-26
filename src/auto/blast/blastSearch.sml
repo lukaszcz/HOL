@@ -1362,8 +1362,12 @@ val zero_phase_statistics : phase_statistics =
 
 datatype interruption_cleanup = Restore | AbandonOwned
 
-fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
-    claset depth goal cont =
+(* In the [other_order] the unsafe assumptions that the safe steps have left
+   a branch with are opened the last one first.  [step] is called before each
+   step of the search, with whether that differs from the usual order in a
+   branch so far. *)
+fun runGoal {trace_level, keep_history, resumable, other_order, step}
+    rule_cache cleanup_policy instrumentation claset depth goal cont =
   let
     exception INTERRUPTED
     exception STOP_EXCEPTION of exn
@@ -1371,11 +1375,30 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
     val suspended = ref NONE
     val suspended_limit = ref NONE
     val state = newState ()
-    val rule_cache = blastRule.newCache trace_level
     val closed = ref 0
     val created = ref 1
     val pruned = ref 0
     val cut = ref false
+    val had_order = ref false
+    (* The negated conclusions, by their tokens. *)
+    val negated = ref ([] : assumption_token list)
+    fun isNegated (formula, _) =
+      case trackedToken formula of
+          SOME token => List.exists (fn token' => token = token') (!negated)
+        | NONE => false
+    (* A branch without [states] has opened no unsafe formula yet.  In both
+       orders a negated conclusion comes before the assumptions. *)
+    fun queued append states waiting others =
+      if other_order andalso null states then
+        let
+          val (goals, rest) = List.partition isNegated waiting
+          val (goals', rest') = List.partition isNegated others
+        in goals @ goals' @ rest' @ rest end
+      else append waiting others
+    fun orders_differ queue =
+      case List.filter (not o isNegated) queue of
+          _ :: _ :: _ => true
+        | _ => false
     (* The splits whose leader is being searched, and those whose siblings
        are, innermost first.  A split's follower begins only once every
        branch its leader opened has closed, so its split is the innermost
@@ -2060,7 +2083,8 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                  | _ => stack)
           | leave [] = []
       in
-      (instrumentEntry brs;
+      (step (!had_order);
+       instrumentEntry brs;
        (if null entry_followed then () else followed := leave entry_followed);
        (case (entry_attempted, brs) of
             ((split as {follower, ...}) :: rest, current :: _) =>
@@ -2463,6 +2487,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                         let
                           val token = freshToken ()
                           val term = negOfGoal (trackedTerm formula)
+                          val _ = negated := token :: !negated
                         in
                           (unopened (accountOf formula) (term, SOME token),
                            (token, term) :: assumptions)
@@ -2477,7 +2502,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                           (safe,
                            if openedBefore mark lits deferred then unsafe
                            else
-                             appendUnsafeAt mark unsafe
+                             queued (appendUnsafeAt mark) states unsafe
                                [(deferred, md)]) :: pairs,
                         lits = lits, vars = vars, lim = lim,
                         assumptions = assumptions',
@@ -2492,7 +2517,7 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
         | ({pairs = ([], unsafe) :: (safe, unsafe') :: pairs,
             lits, vars, lim, assumptions, states} : search_branch) :: brs =>
             let
-              val merged = mergeUnsafe unsafe unsafe'
+              val merged = queued mergeUnsafe states unsafe unsafe'
             in
               prv
                 (tacs, trace, choices, open_count,
@@ -2643,6 +2668,10 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
                             end
                         val count = lengthAt mark prems
                       in
+                        if null states andalso
+                           orders_differ ((formula, md) :: unsafe)
+                        then had_order := true
+                        else ();
                         noteRuleInference (lim' - spent');
                         attempted := useLeaders [trackedTerm formula] around;
                         if null prems then closed := !closed + 1
@@ -2781,19 +2810,123 @@ fun runGoal trace_level {keep_history, resumable} cleanup_policy instrumentation
               end)
   end
 
+(* The steps a search makes in the usual order before the other order has
+   its first turn. *)
+val first_turn = 20
+
+(* How many steps the usual order makes for one of the other. *)
+val steps_for_one = 4
+
+(* The steps that a search may still make when the one in the other order
+   has failed, beyond those the usual order has made by then.  Of the goals
+   of the benchmarks that the one proves where the other fails, all but
+   set_L1610_Pow_Compl need no more than 1212, whichever order it is. *)
+val after_failure = 2500
+
+(* A formula that a branch opens leaves less depth for the others, and what
+   comes of it is searched before them; it is not taken back.  So one order
+   may prove a goal at a depth where the other does not, or long before it.
+   Isabelle's order goes first; when it has made [first_turn] steps, and
+   whenever it has made twice as many as at the last turn, a search in the
+   other order goes on until it has made one for [steps_for_one].  It is
+   not charged to the budget of the first, which has all of it as if it
+   were alone, and a proof in Isabelle's order costs little more for it.
+     Where one of them fails, most often the other would too, and it can
+   take far longer to.  So it then goes on for a bounded time only.
+
+   The search in the other order is run from within a step of the first, so
+   only the first has to stop and go on with the budget. *)
+fun searchInTurns ctxt resumable instrumentation claset depth goal cont =
+  let
+    exception GIVEN_UP
+    val trace_level = traceUtil.level_of blastRule.tracer ctxt
+    val rule_cache = blastRule.newCache trace_level
+    fun run instrumentation {resumable, other_order, step} =
+      runGoal
+        {trace_level = trace_level, keep_history = false,
+         resumable = resumable, other_order = other_order, step = step}
+        rule_cache Restore instrumentation claset depth goal cont
+
+    val order_matters = ref false
+    val made = ref 0
+    val next_turn = ref first_turn
+    val most = ref (NONE : int option)
+    val other_made = ref 0
+    val other_most = ref 0
+
+    fun other_step _ =
+      if !other_made >= !other_most then
+        raise searchBudget.LimitReached
+          (searchBudget.Candidate,
+           {candidates = 0, applications = 0, normalization = 0})
+      else other_made := !other_made + 1
+    val other =
+      ref (SOME (fn () =>
+        run Stats {resumable = true, other_order = true, step = other_step}))
+    fun other_until steps =
+      case !other of
+          NONE => NONE
+        | SOME go_on =>
+            (other_most := steps;
+             case go_on () of
+                 RunYielded {resume, ...} => (other := SOME resume; NONE)
+               | RunDone report => (other := NONE; SOME report))
+    val other_report = ref NONE
+
+    fun first_step had_order =
+      (if (case !most of SOME steps => !made >= steps | NONE => false) then
+         raise GIVEN_UP
+       else made := !made + 1;
+       if had_order then order_matters := true else ();
+       if not had_order orelse !made < !next_turn then ()
+       else
+         (next_turn := 2 * !made;
+          case other_until (!made div steps_for_one) of
+              NONE => ()
+            | SOME report =>
+                (other_report := SOME report;
+                 if isSome (#result report) then raise GIVEN_UP
+                 else most := SOME (!made + after_failure))))
+
+    fun first go_on =
+      case go_on () handle GIVEN_UP => RunDone (valOf (!other_report)) of
+          RunYielded {kind, usage, trail_assignments, resume} =>
+            RunYielded
+              {kind = kind, usage = usage,
+               trail_assignments = trail_assignments,
+               resume = fn () => first resume}
+        | failed as
+            RunDone {result = NONE,
+                     statistics = {cut_by_depth = true, ...}, ...} =>
+            if !order_matters then
+              (case other_until (!made + after_failure) of
+                   SOME (proved as {result = SOME _, ...}) => RunDone proved
+                 | _ => failed)
+            else failed
+        | finished => finished
+  in
+    first (fn () =>
+      run instrumentation
+        {resumable = resumable, other_order = false, step = first_step})
+  end
+
 (* Every entry point runs at the blast.trace level of the context
    given. *)
 fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
-  case runGoal (traceUtil.level_of blastRule.tracer ctxt)
-         {keep_history = true, resumable = false} AbandonOwned
-         (On {debug = debug, stop = stop, budget = NONE})
-         claset depth goal cont of
-      RunDone report => report
-    | RunYielded _ => raise Fail "unbudgeted tableau yielded"
+  let val trace_level = traceUtil.level_of blastRule.tracer ctxt
+  in
+    case runGoal
+           {trace_level = trace_level, keep_history = true,
+            resumable = false, other_order = false, step = fn _ => ()}
+           (blastRule.newCache trace_level) AbandonOwned
+           (On {debug = debug, stop = stop, budget = NONE})
+           claset depth goal cont of
+        RunDone report => report
+      | RunYielded _ => raise Fail "unbudgeted tableau yielded"
+  end
 
 fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
   let
-    val trace_level = traceUtil.level_of blastRule.tracer ctxt
     fun once resume =
       let val used = ref false
       in
@@ -2816,8 +2949,7 @@ fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
              resume = once (fn () => convert (resume ()))}
     fun start () =
       convert
-        (runGoal trace_level
-           {keep_history = false, resumable = true} Restore
+        (searchInTurns ctxt true
            (On {debug = false, stop = fn () => false,
                 budget = SOME budget}) claset depth goal cont)
       handle searchBudget.LimitReached (kind, usage) =>
@@ -2830,20 +2962,18 @@ fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
 
 fun searchGoalForReplay ctxt claset depth goal cont =
   let
-    val report =
-      runGoal (traceUtil.level_of blastRule.tracer ctxt)
-        {keep_history = false, resumable = false} Restore
-        (case clasetLib.reading_budget ctxt of
-             NONE => Stats
-           | budget =>
-               On {debug = false, stop = fn () => false, budget = budget})
-        claset depth goal cont
+    val instrumentation =
+      case clasetLib.reading_budget ctxt of
+          NONE => Stats
+        | budget =>
+            On {debug = false, stop = fn () => false, budget = budget}
   in
-    case report of
+    case searchInTurns ctxt false instrumentation claset depth goal cont of
         RunDone finished =>
           {result = #result finished,
            statistics = #statistics finished}
-      | RunYielded _ => raise Fail "statistics tableau yielded"
+      | RunYielded {kind, usage, ...} =>
+          raise searchBudget.LimitReached (kind, usage)
   end
 
 fun debugGoal ctxt claset depth goal =

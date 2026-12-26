@@ -97,6 +97,10 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   budget, so repeated work is charged again.
 - BLAST: `CS_BLAST_DEPTH_RESUMABLE` keeps trail, branches, script,
   rule cache and backtracking handlers across turns.
+  At each depth a second search opens the unsafe formulas in the other
+  order, by turns with the first.  It charges nothing to the budget: it
+  makes one step for four of the first, and when either has failed, the
+  other makes at most 2500 more than the first had made by then.
 - Order and linarith are one-shot: extending the budget permits a retry,
   not a resumption.
 
