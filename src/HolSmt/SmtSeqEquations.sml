@@ -746,9 +746,11 @@ struct
         Thm.MK_COMB (Thm.AP_TERM operator first, second)
       fun operator_of t = Term.rator (Term.rator t)
 
-      (* |- smtstr_rep x = list *)
-      (* the whole of [tidy], for the values of solved terms *)
-      val whole_term : (Term.term -> Thm.thm option) ref = ref (fn _ => NONE)
+      (* Only substitute inside solved values. An operator in a value can
+         refer back to the solved term indirectly: a head expression
+         [seq_nth_i s 0], for example, needs [smtstr_rep s] to evaluate. *)
+      val substitute : (Term.term -> Thm.thm option) ref =
+        ref (fn _ => NONE)
       val values = ref empty_table
 
       (* |- t = value, with every solved term replaced *)
@@ -761,7 +763,7 @@ struct
             | NONE =>
                 let
                   val value =
-                    case (!whole_term) (rhs_of theorem) of
+                    case (!substitute) (rhs_of theorem) of
                       NONE => theorem
                     | SOME further => Thm.TRANS theorem further
                 in
@@ -946,9 +948,10 @@ struct
           case solved_value t of
             SOME theorem => SOME (SOME theorem)
           | NONE => if literal_list t then SOME NONE else NONE
+      val () = substitute := SmtReplayCanon.rewrite_shared
+        {whole = whole, node = fn _ => NONE}
       val rewrite =
         SmtReplayCanon.rewrite_shared {whole = whole, node = node}
-      val () = whole_term := rewrite
     in
       fn t => case rewrite t of SOME theorem => theorem | NONE => Thm.REFL t
     end
