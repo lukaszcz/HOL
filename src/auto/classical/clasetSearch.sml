@@ -345,19 +345,25 @@ fun settle_choices child frames =
    of the corpus take at most 23161 (list_L8999; the next most, 2581), and
    [first_bound] is above that.
 
-   [expand] may leave steps out that the depth-first search reaches in
-   another order.  It asks before it does, and the fair search says no: a
-   line that goes on for ever can come before every other order.  The
-   frames of the depth-first search lack these steps, so the fair search
-   then starts again from the root.  It gets its first turn also where the
+   The steps of a state may leave others out ([clasetGoal.leaving_out]):
+   those that the depth-first search reaches in another order, and those
+   that seldom help and often lead on for ever.  They ask before they do,
+   and at the states of the fair search the answer is no: a line that goes
+   on for ever can come before every other order.  The frames of the
+   depth-first search lack these steps, so the fair search then starts
+   again from the root.  It gets its first turn also where the
    depth-first search is exhausted before: on a small tree that turn sees
-   all of it, so there no proof depends on which steps [expand] leaves out.
+   all of it, so there no proof depends on which steps are left out.
    The search proper is exhausted once that turn is over too.  A detour
    takes turns with this fair search as well, and what the fair search
    does is taken off the detour's allowance, so that a tree searched twice
    leaves no more to the detour than one searched once.  In the
    detour no step is left out: its states are no tree with one root that a
    fair search could start again from.
+     Of the steps that seldom help, the loose ones, the search takes none at
+   first.  Where it left one out and is exhausted, or would have a fair
+   search beside it, it begins again with at most one on the way to each
+   goal, and has the fair search beside that.
      Two numbers steer the turns of such a search.  No proof depends on
    either alone, as each of the two searches still gets any work in time.
    [left_out_bound] takes the place of [first_bound] and is the fair
@@ -389,14 +395,19 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
     val left_out = ref false
     fun may_leave_out () =
       (if !alone then left_out := true else (); !left_out)
+    val loose_left_out = ref false
+    val loose_steps = ref 0
+    fun may_leave_out_loose steps =
+      steps >= !loose_steps andalso may_leave_out () andalso
+      (loose_left_out := true; true)
     fun ancestors_of [] = no_ancestors
       | ancestors_of ((frame : frame) :: _) = #ancestors frame
     (* [stuck] are goals of [source] found to have no step. *)
-    fun expansion_frame leave_out source stuck parent opened ancestors pos =
+    fun expansion_frame source stuck parent opened ancestors pos =
       let
         val active = List.nth (clasetGoal.goal_paths source, pos - 1)
         val steps =
-          Portable.HOLSusp.delay (fn () => expand leave_out pos source)
+          Portable.HOLSusp.delay (fn () => expand pos source)
         val noted = seq.map (note_transition source)
       in
         {source = SOME (source, active),
@@ -444,8 +455,10 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
           (case clasetGoal.position_settling source goals of
                SOME pos =>
                  if waits (hd goals) source then
-                   SOME (expansion_frame (fn () => false) source goals NONE
-                           opened ancestors pos)
+                   SOME (expansion_frame
+                           (clasetGoal.leaving_out clasetGoal.leaving_nothing
+                              source)
+                           goals NONE opened ancestors pos)
                  else NONE
              | NONE => NONE)
       | settling_frame _ _ = NONE
@@ -521,13 +534,23 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
       {fair : bool, left : int, work : int,
        waiting : rounds * frame list}
     datatype turn = Alone | Turn of turns
-    fun is_fair Alone = false
-      | is_fair (Turn {fair, ...}) = fair
-    fun initial_frame () : frame =
-      {source = NONE, states = seq.result initial,
+    (* Without the checks the question is left to the caller's node: a
+       bounded search has the fair search at its bound to answer for. *)
+    fun initial_frame leaving : frame =
+      {source = NONE,
+       states =
+         seq.result
+           (if checked then clasetGoal.leaving_out leaving initial
+            else initial),
        passed_over = nothing_passed_over, opened = 0,
        ancestors = no_ancestors, rebound = fn _ => false, resumed = false,
        stuck = NONE, parent = NONE}
+    fun first_frame () =
+      initial_frame
+        {orders = may_leave_out, loose = may_leave_out_loose,
+         loose_steps = 1}
+    fun is_fair (Turn {fair, ...}) = fair
+      | is_fair Alone = false
     fun worked _ Alone = Alone
       | worked more (Turn {fair, left, work, waiting}) =
           Turn {fair = fair, left = left - more, work = work,
@@ -594,6 +617,8 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
 
     (* Whether the search that runs has left steps out. *)
     fun left_steps_out ({detour, ...} : run) = !left_out andalso not detour
+    fun may_loosen ({detour, ...} : run) =
+      !loose_left_out andalso !loose_steps = 0 andalso not detour
     (* The fair search's turn after the depth-first one's [work]. *)
     fun fair_turn run work =
       if left_steps_out run then work div left_out_share
@@ -607,11 +632,9 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
            NONE)
       | refused _ (Turn (turns as {fair, ...})) =
           if going {fair = fair} then NONE else SOME turns
-    fun frame_for ({detour, ...} : run) turn source parent opened frames =
-      expansion_frame
-        (if detour orelse is_fair turn then fn () => false
-         else may_leave_out)
-        source [] parent opened (ancestors_of frames) (select source)
+    fun frame_for source parent opened frames =
+      expansion_frame source [] parent opened (ancestors_of frames)
+        (select source)
 
     (* A fair search beside the depth-first one, which has left [rounds] and
        [held]. *)
@@ -621,7 +644,8 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
         val (work, fair_rounds) =
           if from_root then
             (left_out_share * left_out_bound,
-             set_aside (task (left_out_bound div 4) [] []) [initial_frame ()])
+             set_aside (task (left_out_bound div 4) [] [])
+               [initial_frame clasetGoal.leaving_nothing])
           else (first_bound, set_aside rounds (List.rev held))
         val turn =
           Turn {fair = true, left = fair_turn run work, work = work,
@@ -639,8 +663,24 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
         if is_idle other then seq.empty
         else depth (turned run current) turn rounds stack
       end
+    (* The tree with a loose step has all the states of the one without, its
+       stuck states too, so the detour's begin again with it, and with them
+       all that is counted for it. *)
+    and with_a_loose_step ({used, ...} : run) =
+          (traceUtil.trace level 2
+             (fn () => "depth-solve began again with a loose step");
+           loose_steps := 1;
+           alone := true; left_out := false; loose_left_out := false;
+           search_from_root used)
+    and search_from_root used =
+          depth
+            {used = used, detour = false, work = 0, detour_work = 0,
+             due = first_due, before_fair = NONE, other = idle}
+            Alone (task first_bound [] []) [first_frame ()]
     and start run turn (rounds as {queue = [], next = [], ...} : rounds) =
-          if !alone andalso left_steps_out run then
+          if may_loosen run andalso not (is_fair turn) then
+            with_a_loose_step run
+          else if !alone andalso left_steps_out run then
             let val (run, turn, rounds) = beside_fair run rounds []
             in
               if is_idle (#other run) then depth run turn rounds []
@@ -804,7 +844,7 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
                            val rest =
                              depth (charged work run) (worked work turn)
                                (expanded work rounds)
-                               (frame_for run turn current
+                               (frame_for current
                                   (if untouched then #stuck frame else NONE)
                                   (#opened frame) rest1 ::
                                 rest1)
@@ -860,11 +900,13 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
                             switch run (turn, rounds, stack ())
                           else case turn of
                               Alone =>
-                                if #spent rounds >=
+                                if #spent rounds <
                                    (if left_steps_out run then left_out_bound
                                     else first_bound)
-                                then begin_fair run rounds (held ())
-                                else expand turn work
+                                then expand turn work
+                                else if may_loosen run then
+                                  with_a_loose_step run
+                                else begin_fair run rounds (held ())
                             | Turn turns =>
                                 if #left turns <= 0 then
                                   take_turn run turns rounds (stack ())
@@ -877,12 +919,7 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
                         end
                     end)
   in
-    seq.delay
-      (fn () =>
-        depth
-          {used = [], detour = false, work = 0, detour_work = 0,
-           due = first_due, before_fair = NONE, other = idle}
-          Alone (task first_bound [] []) [initial_frame ()])
+    seq.delay (fn () => search_from_root [])
   end
 
 fun DEPTH_SOLVE level expand initial =
@@ -890,7 +927,7 @@ fun DEPTH_SOLVE level expand initial =
     (depth_search level
        {checked = false, select = fn _ => 1,
         waits = fn _ => fn _ => false,
-        expand = fn _ => fn _ => fn node =>
+        expand = fn _ => fn node =>
           {states = expand node, passed_over = nothing_passed_over},
         going = fn _ => true, pausing = fn _ => false} initial)
 
@@ -1044,141 +1081,238 @@ fun was_expanded (expanded : expanded) form (price : int) =
 type frontier =
   {heap : node searchHeap.heap, count : int, work : int, seen : expanded}
 
+(* A search that goes on by [step], after [work]. *)
 datatype progress =
     Solved of node list
-  | Searching of frontier
+  | Searching of {work : int, step : unit -> progress}
   | Exhausted
   | Stopped
+
+type search = {work : int, step : unit -> progress}
 
 type frontier_order =
   {driver : string, compare : node * node -> order, price : node -> int,
    remove_minimum : node searchHeap.heap -> node * node searchHeap.heap,
    limit : unit -> int, cost : node -> int}
 
-fun frontier_step
-      ({driver, price, remove_minimum, limit, cost, ...} : frontier_order)
-      level satisfied expand ({heap, count, work, seen} : frontier) =
-  if searchHeap.is_empty heap then
-    (last_node_count := count;
-     traceUtil.trace level 1 (fn () => driver ^ " search exhausted");
-     Exhausted)
-  else
-    let
-      val (current, remaining) = remove_minimum heap
-      val form = clasetGoal.form current
-    in
-      if was_expanded seen form (price current) then
-        (traceUtil.trace level 2
-           (fn () => driver ^ " dropped a state it has already expanded");
-         Searching
-           {heap = remaining, count = count, work = work, seen = seen})
-      else if not (allow_expansion level driver limit count current) then
-        Stopped
-      else
-        let
-          val news =
-            seqUtil.list_of
-              (seq.map (note_transition current) (expand current))
-          val (solutions, pending) = split_satisfied satisfied news
-        in
-          if List.null solutions then
-            Searching
-              {heap = add_nodes pending remaining, count = count + 1,
-               work = work + cost current + length news,
-               seen = Redblackmap.insert (seen, form, price current)}
-          else Solved solutions
-        end
-    end
-
-(* The frontier of [initial], or its solution. *)
-fun frontier_start ({compare, ...} : frontier_order) satisfied initial =
-  let val root = clasetGoal.set_level 0 initial
+fun frontier_from (order as {driver, price, remove_minimum, limit, cost, ...}
+                     : frontier_order)
+      level satisfied expand (frontier as {heap, count, work, seen} : frontier)
+      : search =
+  let
+    fun go_on frontier =
+      Searching (frontier_from order level satisfied expand frontier)
+    fun expand_next () =
+      let
+        val (current, remaining) = remove_minimum heap
+        val form = clasetGoal.form current
+      in
+        if was_expanded seen form (price current) then
+          (traceUtil.trace level 2
+             (fn () => driver ^ " dropped a state it has already expanded");
+           go_on {heap = remaining, count = count, work = work, seen = seen})
+        else if not (allow_expansion level driver limit count current) then
+          Stopped
+        else
+          let
+            val news =
+              seqUtil.list_of
+                (seq.map (note_transition current) (expand current))
+            val (solutions, pending) = split_satisfied satisfied news
+          in
+            if List.null solutions then
+              go_on
+                {heap = add_nodes pending remaining, count = count + 1,
+                 work = work + cost current + length news,
+                 seen = Redblackmap.insert (seen, form, price current)}
+            else Solved solutions
+          end
+      end
+    fun step () =
+      if searchHeap.is_empty heap then
+        (last_node_count := count;
+         traceUtil.trace level 1 (fn () => driver ^ " search exhausted");
+         Exhausted)
+      else expand_next ()
   in
-    last_node_count := 0;
-    if satisfied root then Solved [root]
-    else
-      Searching
-        {heap = searchHeap.add root (searchHeap.empty compare), count = 0,
-         work = 0, seen = none_expanded}
+    {work = work, step = step}
   end
 
-(* The solutions a search by [step] comes to.  Delayed, so that a search
-   stopped by an exception from [step] goes on from that state when it is
-   forced again. *)
-fun frontier_solutions _ (Solved solutions) = seq.fromList solutions
-  | frontier_solutions step (Searching frontier) =
-      seq.delay (fn () => frontier_solutions step (step frontier))
-  | frontier_solutions _ _ = seq.empty
+(* The search of a root that is not satisfied. *)
+fun frontier_start (order as {compare, ...} : frontier_order) level satisfied
+      expand root =
+  frontier_from order level satisfied expand
+    {heap = searchHeap.add root (searchHeap.empty compare), count = 0,
+     work = 0, seen = none_expanded}
 
-fun frontier_search order level satisfied expand initial =
+(* What [progress] comes to, with [work] done before. *)
+fun after work progress =
+  case progress of
+      Searching {work = more, step} =>
+        Searching {work = work + more, step = fn () => after work (step ())}
+    | _ => progress
+
+(* [first], and [second] beside it once [first] has done [from] work and
+   [needed ()] holds: it gets its turn each time that work has doubled, up to
+   a [share]th of it.  Where one comes to an end without a solution, the rest
+   is what [first_ended second] or [second_ended ending first] says. *)
+fun beside {from, share, needed, first_ended, second_ended} =
+  let
+    fun go turn (first : search) (second : search) =
+      Searching
+        {work = #work first + #work second,
+         step = fn () => take_turn turn first second}
+    and take_turn (turn as {due, second_runs = false}) first second =
+          if #work first >= due andalso needed () then
+            take_turn {due = due, second_runs = true} first second
+          else
+            (case #step first () of
+                 Searching first => go turn first second
+               | Exhausted => after (#work first) (first_ended second)
+               | ending => ending)
+      | take_turn (turn as {due, second_runs = true}) first second =
+          if #work second >= due div share then
+            take_turn {due = 2 * due, second_runs = false} first second
+          else
+            (case #step second () of
+                 Searching second => go turn first second
+               | Solved solutions => Solved solutions
+               | ending => second_ended ending first)
+  in
+    go {due = from, second_runs = false}
+  end
+
+(* A second search begins once the first has done this work, which all but a
+   few proofs need less than. *)
+val second_from = 128
+
+(* A search without loose steps ends after this work where it left one out:
+   the search with one of them on each way has all its states too. *)
+val loose_from = 1024
+
+(* The search from [root], where steps may be left out
+   ([clasetGoal.leaving_out]): first with none of the loose steps, up to
+   [loose_from], and then with one of them on the way to each goal, as few
+   proofs need more.  Beside each goes the search of the whole tree, once
+   steps were left out.  Where no loose step is left to try, or one was not
+   enough, the whole tree is searched for [second_from] of work more: with two
+   loose steps a tree often has no end. *)
+fun leading_search start root =
+  let
+    fun with_loose_steps loose_steps =
+      let
+        val left_out = ref false
+        val loose_left_out = ref false
+        fun note noted () = (left_out := true; noted := true; true)
+        val leading =
+          start
+            (clasetGoal.leaving_out
+               {orders = note left_out,
+                loose = fn steps =>
+                  steps >= loose_steps andalso note loose_left_out (),
+                loose_steps = 1} root)
+        val whole = start (clasetGoal.leaving_out clasetGoal.leaving_nothing
+                             root)
+        fun may_loosen () = !loose_left_out andalso loose_steps = 0
+        fun up_to end_at stops ({work, step} : search) =
+          if work >= end_at andalso stops () then Exhausted
+          else
+            Searching
+              {work = work,
+               step = fn () =>
+                 case step () of
+                     Searching search => up_to end_at stops search
+                   | ending => ending}
+        fun first_ended whole =
+          if may_loosen () then with_loose_steps 1
+          else if !left_out then up_to second_from (fn () => true) whole
+          else Exhausted
+      in
+        beside
+          {from = second_from, share = left_out_share,
+           needed = fn () => !left_out, first_ended = first_ended,
+           second_ended = fn ending => fn _ => ending}
+          {work = 0, step = fn () => up_to loose_from may_loosen leading} whole
+      end
+  in
+    with_loose_steps 0
+  end
+
+(* The solutions a search comes to.  Delayed, so that a search stopped by an
+   exception goes on from that state when it is forced again. *)
+fun solutions_of (Solved solutions) = seq.fromList solutions
+  | solutions_of (Searching {step, ...}) =
+      seq.delay (fn () => solutions_of (step ()))
+  | solutions_of _ = seq.empty
+
+(* [search] from the root made of [initial], unless that is a solution. *)
+fun searched satisfied search initial =
   seq.delay
     (fn () =>
-      frontier_solutions (frontier_step order level satisfied expand)
-        (frontier_start order satisfied initial))
+      let val root = clasetGoal.set_level 0 initial
+      in
+        last_node_count := 0;
+        if satisfied root then seq.result root
+        else solutions_of (search root)
+      end)
+
+fun frontier_search order level satisfied expand =
+  searched satisfied
+    (leading_search (frontier_start order level satisfied expand))
 
 (* Equal minima represent the same search state, so expand the first of
    them and discard its duplicates. *)
 val best_minimum = searchHeap.delete_min_class
 
+(* A state met again after fewer loose steps may have others. *)
 fun best_order driver cost =
-  {driver = driver, compare = clasetGoal.compare, price = Lib.K 0,
-   remove_minimum = best_minimum, limit = fn () => !node_limit,
-   cost = cost}
+  {driver = driver, compare = clasetGoal.compare,
+   price = clasetGoal.loose_count, remove_minimum = best_minimum,
+   limit = fn () => !node_limit, cost = cost}
 
-fun BEST_FIRST level =
-  frontier_search (best_order "best-first" (Lib.K 1)) level
+val first_order = best_order "best-first" (Lib.K 1)
+
+fun BEST_FIRST level = frontier_search first_order level
 
 (* A state is solved when all its goals are, so one goal without a proof
    shows that the state has none.  A search that takes the goals in their
    order finds that out only once it has tried every step for those before
    it, and where they have steps without end, as a goal that says little of
    its unknowns does, it never gets there.  The second search looks for
-   such goals.  It begins once the first has done [decide_from] work, which
-   all but a few proofs need less than, and gets its turn each time that
-   work has doubled, up to a [decide_share]th of it.  An expansion of the
-   first reads one goal, one of the second every goal of the state. *)
-val decide_from = 128
+   such goals.  An expansion of the first reads one goal, one of the second
+   every goal of the state. *)
 val decide_share = 4
 
-fun CHECKED_BEST_FIRST level satisfied {expand, decide} initial =
+fun CHECKED_BEST_FIRST level satisfied {expand, decide} =
   let
-    val order = best_order "best-first" (Lib.K 1)
-    val whole_so_far = ref true
-    fun deciding node =
-      let val {states, whole} = decide node
+    fun search root =
+      let
+        val whole_so_far = ref true
+        fun deciding node =
+          let val {states, whole} = decide node
+          in
+            if whole then () else whole_so_far := false;
+            states
+          end
+        val deciding_search =
+          frontier_start
+            (best_order "deciding best-first" clasetGoal.goal_count) level
+            satisfied deciding root
+        fun decided Exhausted first =
+              if !whole_so_far then Exhausted else Searching first
+          | decided _ first = Searching first
       in
-        if whole then () else whole_so_far := false;
-        states
+        case leading_search (frontier_start first_order level satisfied expand)
+               root of
+            Searching first =>
+              beside
+                {from = second_from, share = decide_share,
+                 needed = fn () => true, first_ended = fn _ => Exhausted,
+                 second_ended = decided} first deciding_search
+          | ending => ending
       end
-    val step = frontier_step order level satisfied expand
-    val decide_step =
-      frontier_step (best_order "deciding best-first" clasetGoal.goal_count)
-        level satisfied deciding
-    fun first second due (Searching (frontier as {work, ...})) =
-          if work < due then
-            seq.delay (fn () => first second due (step frontier))
-          else deciding_turn frontier due (Searching second)
-      | first _ _ progress = frontier_solutions step progress
-    and deciding_turn frontier due progress =
-          case progress of
-              Searching (second as {work, ...}) =>
-                if work >= due div decide_share then
-                  first second (2 * due) (Searching frontier)
-                else
-                  seq.delay
-                    (fn () =>
-                      deciding_turn frontier due (decide_step second))
-            | Solved solutions => seq.fromList solutions
-            | Exhausted =>
-                if !whole_so_far then seq.empty
-                else frontier_solutions step (Searching frontier)
-            | Stopped => frontier_solutions step (Searching frontier)
-    fun start () =
-      case frontier_start order satisfied initial of
-          Searching root => first root decide_from (Searching root)
-        | progress => frontier_solutions step progress
   in
-    seq.delay start
+    searched satisfied search
   end
 
 fun astar_cost node =
@@ -1189,7 +1323,8 @@ fun astar_compare (left, right) =
 
 fun ASTAR level =
   frontier_search
-    {driver = "A*", compare = astar_compare, price = clasetGoal.level,
+    {driver = "A*", compare = astar_compare,
+     price = fn node => clasetGoal.level node + clasetGoal.loose_count node,
      remove_minimum = searchHeap.delete_min,
      limit = fn () => !node_limit, cost = Lib.K 1}
     level
@@ -1363,8 +1498,111 @@ fun resume_frontier
         FrontierYielded
           {kind = kind, usage = usage, session = session}
 
+(* The search at a bound is that of [leading_search]: with none of the loose
+   steps, with one of them on the way to each goal, and with everything.  A
+   bounded search has no memory of its states, so what is left out by a
+   search that ends could make it go on for ever.  The one with a loose step
+   ends at a bound after twice [first_bound] of work, or [loose_share] times
+   the work it did before it came to the first of them.  Those of the whole
+   tree together end after [left_out_bound], or [left_out_share] times less
+   than the others have done.
+
+   The search without loose steps takes them too once it has done
+   [left_out_bound]: the next one would do all its work again before it got
+   as far.  If that spends its allowance, the next one follows, unless
+   nothing had been left out until then, and after it the search without
+   loose steps in full. *)
+val loose_share = 3
+
+exception LeftOutSpent
+
 fun DEEPEN level (increment, limit) bounded start initial =
   let
+    val left_out = ref false
+    val loose_left_out = ref false
+    val loose_taken = ref false
+    val before_loose = ref 0
+    val spent = ref 0
+    val leading = ref 0
+    val whole = ref 0
+    fun leave_out () = (left_out := true; true)
+    fun leave_out_loose _ = (loose_left_out := true; leave_out ())
+    fun take_one steps =
+      if steps > 0 then leave_out ()
+      else
+        (if !loose_taken then ()
+         else (loose_taken := true; before_loose := !spent);
+         false)
+    fun add total node =
+      total := !total + step_work + clasetGoal.formula_size node
+    fun lead node =
+      (add spent node; if !left_out then add leading node else ())
+    fun lead_with_loose node =
+      if !spent >
+           Int.max (2 * first_bound,
+                    if !loose_taken then loose_share * !before_loose else 0)
+      then raise LeftOutSpent
+      else lead node
+    fun leading_with loose count bound =
+      seq.delay
+        (fn () =>
+          (spent := 0;
+           loose_taken := false;
+           bounded count bound
+             (clasetGoal.leaving_out
+                {orders = leave_out, loose = loose, loose_steps = 1}
+                initial)))
+    (* What [results] finds before its allowance is spent, then
+       [others ()]. *)
+    fun then_others others results =
+      seq.delay
+        (fn () =>
+          (case seq.cases results of
+               NONE => seq.empty
+             | SOME (result, rest) =>
+                 seq.cons result (then_others others rest))
+          handle LeftOutSpent => others ())
+    fun without_loose_steps bound =
+      leading_with leave_out_loose lead bound
+    fun with_a_loose_step bound =
+      then_others (fn () => without_loose_steps bound)
+        (leading_with take_one lead_with_loose bound)
+    fun at_first bound =
+      let
+        fun loose steps =
+          if !spent < left_out_bound then leave_out_loose steps
+          else take_one steps
+        fun count node =
+          if !loose_taken then lead_with_loose node else lead node
+      in
+        then_others
+          (fn () =>
+            if !loose_left_out then with_a_loose_step bound
+            else without_loose_steps bound)
+          (seq.append (leading_with loose count bound)
+             (seq.delay
+                (fn () =>
+                  if !loose_left_out then with_a_loose_step bound
+                  else seq.empty)))
+      end
+    fun with_everything bound =
+      let
+        fun count node =
+          if !whole > Int.max (left_out_bound, !leading div left_out_share)
+          then raise LeftOutSpent
+          else add whole node
+      in
+        then_others (fn () => seq.empty)
+          (bounded count bound
+             (clasetGoal.leaving_out clasetGoal.leaving_nothing initial))
+      end
+    fun search bound =
+      (left_out := false; loose_left_out := false;
+       seq.append (at_first bound)
+         (seq.delay
+            (fn () =>
+              if !left_out then with_everything bound else seq.empty)))
+
     val _ =
       if increment > 0 then ()
       else
@@ -1386,7 +1624,7 @@ fun DEEPEN level (increment, limit) bounded start initial =
                 traceUtil.trace level 2
                   (fn () => "trying depth bound " ^ Int.toString bound)
             in
-              case seq.cases (bounded bound initial) of
+              case seq.cases (search bound) of
                   NONE => deepen (bound + increment)
                 | SOME (result, rest) => seq.cons result rest
             end)

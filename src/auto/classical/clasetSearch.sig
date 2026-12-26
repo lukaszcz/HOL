@@ -24,9 +24,6 @@ sig
      the search is exhausted.  So are the states [passed_over] offers: the
      search asks for them when an expansion's [states] are exhausted, and
      takes them up by the number of [open_steps] that led to them.
-     [expand] asks its first argument whether it may leave out steps that
-     other orders of the steps it offers come to as well, and only where
-     it has such steps.
      [going] is told at each state, once there are two searches, whether
      the fair one is there, and says whether the one that is there may go
      on.  It must let one of the two do so.
@@ -39,7 +36,7 @@ sig
     {select : node -> int,
      select_beside : (node -> int) option,
      waits : int -> node -> bool,
-     expand : (unit -> bool) -> int -> node ->
+     expand : int -> node ->
               {states : node seq.seq,
                passed_over :
                  unit -> {valued : node seq.seq,
@@ -80,7 +77,9 @@ sig
   (* [DEEPEN level (inc, limit) bounded start] runs [bounded] at bounds
      start, start + inc, ..., up to [limit].  Once one bound has a result,
      all of that bound's results are retained and no later bound is
-     attempted.  [inc] must be positive. *)
+     attempted.  [inc] must be positive.  [bounded] calls its first
+     argument for each step it tries, with the state. *)
   val DEEPEN :
-    traceUtil.level -> int * int -> (int -> expansion) -> int -> expansion
+    traceUtil.level -> int * int -> ((node -> unit) -> int -> expansion) ->
+    int -> expansion
 end

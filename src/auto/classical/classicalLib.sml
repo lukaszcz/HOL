@@ -287,9 +287,9 @@ fun depth_driver (meter as {going, both_orders, ...} : meter) step ctxt cs =
      select_beside = if both_orders then SOME closable_position else NONE,
      going = going,
      waits = fn pos => fn node => clasetStep.may_get_step_in cs (node, pos),
-     expand = fn leave_out => fn pos => metered meter pos (fn node =>
+     expand = fn pos => metered meter pos (fn node =>
        let val {steps, passed_over} =
-             step leave_out (charging meter) ctxt cs (node, pos)
+             step (charging meter) ctxt cs (node, pos)
          val {first, left} = metered_returns meter (node, pos)
        in
          {states = first (project_steps steps),
@@ -302,8 +302,8 @@ fun depth_driver (meter as {going, both_orders, ...} : meter) step ctxt cs =
               end}
        end)}
 
-fun slow_steps leave_out charges ctxt cs input =
-  {steps = clasetStep.slow_depth_step_in leave_out charges ctxt cs input,
+fun slow_steps charges ctxt cs input =
+  {steps = clasetStep.slow_step_in_with charges ctxt cs input,
    passed_over = fn () => {valued = seq.empty, open_steps = seq.empty}}
 
 fun best_driver meter step ctxt cs =
@@ -745,10 +745,20 @@ fun RESUME_DEPTH_SESSION
 (* The searches at all depths start from one node, which counts the rules
    tried, so they share a meter too. *)
 fun CS_DEEPEN_TAC cs {start} goal ctxt =
-  solve
-    (clasetSearch.DEEPEN (classical_level ctxt) (2, 10)
-      (bounded_depth_in (meter_in ctxt) ctxt {dup = true} cs) start)
-    goal ctxt
+  let
+    val {expanding, stepping, reaching, going, both_orders} : meter =
+      meter_in ctxt
+    fun bounded tried =
+      bounded_depth_in
+        {expanding = expanding, reaching = reaching, going = going,
+         both_orders = both_orders,
+         stepping = fn input => (tried (#1 input); stepping input)}
+        ctxt {dup = true} cs
+  in
+    solve
+      (clasetSearch.DEEPEN (classical_level ctxt) (2, 10) bounded start)
+      goal ctxt
+  end
 
 (* A tactic that closes the goal or fails reads every set former; one
    that can return goals reads only memberships in formers, so the goals

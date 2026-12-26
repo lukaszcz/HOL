@@ -34,6 +34,25 @@ sig
      tactic every pair is reduced. *)
   val for_search : node -> node
   val is_search : node -> bool
+  (* For the node of a search, and all that its steps make of it: what is
+     asked before steps are left out that the search has to come to in
+     another way.  [orders] is about those that only another order of the
+     same steps needs, and [loose] about a step that says little of the goal
+     (see clasetStep), with how many such steps led to the goal.  Of those
+     [loose_steps] at most are counted.  Nothing is left out for any other
+     node. *)
+  type leaving =
+    {orders : unit -> bool, loose : int -> bool, loose_steps : int}
+  val leaving_out : leaving -> node -> node
+  val leaving_nothing : leaving
+  val may_leave_out : node -> bool
+  (* The unknowns that the loose steps on the way to the goal were about. *)
+  val loosened : node -> int -> term list
+  val may_leave_out_loose : node -> int -> bool
+  (* The node for a loose step about these unknowns at the goal, and how many
+     of those that [loose_steps] counts led to the node's goals. *)
+  val loose_taken : term list -> node -> int -> node
+  val loose_count : node -> int
   (* A node of the given goals, its parameters fresh with respect to the
      variables the context's invocation fixes, as [from_goal_in]. *)
   val create :
@@ -98,10 +117,11 @@ sig
   (* The position in the range to solve first; of equal ones the first.
      An unknown is a metavariable the store has not bound.  A goal that
      applies one to arguments, as [?P x] in its conclusion or among its
-     assumptions, or has a membership [x IN ?A], comes after the goals that
-     do not: a step can guess such an unknown, [\x. F], where another
-     goal's proof settles it.  Among either, a goal whose conclusion
-     mentions an unknown comes after one whose conclusion does not. *)
+     assumptions, comes after the others if one of them has that unknown by
+     itself: a step can guess it, [\x. F], where that goal's proof settles
+     it.  One with a membership [x IN ?A] comes after them whatever they
+     have.  Otherwise a goal whose conclusion mentions an unknown comes after
+     one whose conclusion does not. *)
   val first_settled_position : node -> {start : int, count : int} -> int
   (* The same but for a membership [x IN ?A] that the goal is to show and
      holds one to close with: that is no guess.  So the assumption [y IN B]

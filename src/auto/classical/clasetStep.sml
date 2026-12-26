@@ -123,25 +123,24 @@ datatype direct =
      (* The children's atoms as they stood, from the goal's
         ([clasetGoal.update_written]). *)
      written : term list -> term list,
-     (* Whether the search is offered the opened rules of the goal beside
-        this step ([clasetGoal.opened_offered]). *)
-     beside_opened : bool,
+     (* What the search notes at the goal for this step
+        ([clasetGoal.opened_offered], [clasetGoal.loose_taken]). *)
+     noted : clasetGoal.node -> int -> clasetGoal.node,
      store : clasetMeta.store}
 
 fun upd_direct z =
   let
     fun from kind created result children action closed written
-             beside_opened store =
+             noted store =
       {kind = kind, created = created, result = result,
        children = children, action = action, closed = closed,
-       written = written, beside_opened = beside_opened, store = store}
-    fun from' store beside_opened written closed action children result
+       written = written, noted = noted, store = store}
+    fun from' store noted written closed action children result
               created kind =
-      from kind created result children action closed written beside_opened
-        store
+      from kind created result children action closed written noted store
     fun to f {kind, created, result, children, action, closed, written,
-              beside_opened, store} =
-      f kind created result children action closed written beside_opened store
+              noted, store} =
+      f kind created result children action closed written noted store
   in
     FunctionalRecordUpdate.makeUpdate9 (from, from', to)
   end z
@@ -157,10 +156,14 @@ fun direct_children (Direct {children, ...}) = children
 fun direct_action (Direct {action, ...}) = action
 fun direct_closed (Direct {closed, ...}) = closed
 fun direct_written (Direct {written, ...}) = written
-fun direct_beside_opened (Direct {beside_opened, ...}) = beside_opened
+fun direct_noted (Direct {noted, ...}) = noted
 
-fun beside_opened (Direct fields) =
-  Direct (upd_direct fields (Fld #beside_opened true) $$)
+fun nothing_noted node (_ : int) = node
+
+fun also_noted note (Direct (fields as {noted, ...})) =
+  Direct
+    (upd_direct fields
+       (Fld #noted (fn node => fn pos => note (noted node pos) pos)) $$)
 
 fun tactic_direct_in ctxt kind node pos tactic =
   let
@@ -173,7 +176,7 @@ fun tactic_direct_in ctxt kind node pos tactic =
         {kind = kind, created = no_created, result = result, children = NONE,
          action = clasetReplay.fixed_action_on rendered result,
          closed = map (fn _ => NONE) goals,
-         written = I, beside_opened = false, store = clasetGoal.store node})
+         written = I, noted = nothing_noted, store = clasetGoal.store node})
   end
   handle HOL_ERR _ => NONE
 
@@ -210,7 +213,7 @@ fun assumption_results store normalized_w asl fallback =
            result = ([], validation),
            children = SOME [],
            action = clasetReplay.assumption_action asm_pos,
-           closed = [], written = I, beside_opened = false, store = store}
+           closed = [], written = I, noted = nothing_noted, store = store}
       end
     fun alternatives _ [] = seq.empty
       | alternatives pos (asm :: rest) =
@@ -278,7 +281,7 @@ fun contradiction_results
                    action =
                      clasetReplay.contradiction_action
                        (neg_pos, pos_pos),
-                   closed = [], written = I, beside_opened = false,
+                   closed = [], written = I, noted = nothing_noted,
                    store = store}
               end
           in
@@ -346,7 +349,7 @@ fun mp_results
                              clasetReplay.mp_action
                                {implication = imp_pos,
                                 antecedent = ante_pos},
-                           closed = [NONE], written = I, beside_opened = false,
+                           closed = [NONE], written = I, noted = nothing_noted,
                            store = store}
                       end
                   in
@@ -707,6 +710,69 @@ fun skip_note ctxt () =
 
 fun no_note () = ()
 
+(* The head of a formula or of what it negates, with its arguments. *)
+fun head_and_args tm = strip_comb (if is_neg tm then dest_neg tm else tm)
+
+(* A formula that is an unknown applied to arguments, [?P ?x], or the
+   negation of one. *)
+fun applied_unknown tm =
+  let val (head, args) = head_and_args tm
+  in not (null args) andalso clasetMeta.is_meta head end
+
+(* The same where the unknown may be the whole formula. *)
+fun is_unknown tm = clasetMeta.is_meta (#1 (head_and_args tm))
+
+(* The unknowns [?P] of the applied ones inside the formula [met] that the
+   unknowns [terms] of a rule stand for. *)
+fun taken_out store terms met =
+  let
+    (* Most values have a constant at their head, which tells before they
+       are normalized. *)
+    fun applied meta =
+      if type_of meta = Type.bool andalso
+         is_unknown (clasetMeta.walk store meta)
+      then
+        let val value = normalize_term store meta
+        in if applied_unknown value then SOME value else NONE end
+      else NONE
+    val values = List.mapPartial applied terms
+  in
+    if null values then []
+    else
+      let
+        val whole = normalize_term store met
+        fun inside value =
+          not (aconv value whole) andalso
+          can (find_term (aconv value)) whole
+      in
+        map (#1 o head_and_args) (List.filter inside values)
+      end
+  end
+
+(* A rule that leaves premises may have an unknown formula stand for an
+   applied unknown inside the formula it meets, as the rules for [<=>] do at
+   [?P (?p DIV n) <=> c].  The goals it leaves are then about [?P], for which
+   anything will do: almost every formula there answers it, in as many ways
+   as there are values of [?p], and none of that need say anything about the
+   goal.  Behind it any rule fits [?P ?k], giving [?P] the form of what it
+   concludes, and what it leaves is again about unknowns.  Such steps are
+   loose, and a search leaves them out first
+   ([clasetGoal.may_leave_out_loose]).  Another step that takes [?P] out of
+   what the first has left is not a loose step again. *)
+fun loosened_by node pos {store, created, met} =
+  let
+    val known = clasetGoal.loosened node pos
+    fun again unknown = op_mem aconv unknown known
+  in
+    case taken_out store created met of
+        [] =>
+          if not (null known) andalso is_unknown met andalso
+             not (is_unknown (normalize_term store met))
+          then [#1 (head_and_args met)]
+          else []
+      | unknowns => if List.all again unknowns then [] else unknowns
+  end
+
 fun try_rule_admitting admit note_skip mode imitate origin node pos
     (tag, (is_elim, theorem)) prepared assumption =
   let
@@ -747,11 +813,18 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
         end
       else (NONE, [], #premises fresh, (store1, conclusion_stood))
     val residual_terms = remaining @ #hyps fresh
+    val met = case supplied of [major] => major | _ => w
+    val loosened =
+      if clasetGoal.is_search node andalso not (null residual_terms) then
+        loosened_by node pos
+          {store = store2, created = #terms (#metas fresh), met = met}
+      else []
     val _ =
-      if admit {store = store2, created = #metas fresh,
-                residual = residual_terms}
-      then ()
-      else raise Match
+      if not (admit {store = store2, created = #metas fresh,
+                     residual = residual_terms}) orelse
+         not (null loosened) andalso clasetGoal.may_leave_out_loose node pos
+      then raise Match
+      else ()
     val (final_store, normalized_rule) =
       settle_rule mode (#core fresh) (#metas fresh)
         (asl, clasetGoal.context node) note_skip
@@ -825,7 +898,10 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
             (case assumption of
                  SOME (_, major) => major
                | NONE => w),
-        beside_opened = false, store = child_store},
+        noted =
+          if null loosened then nothing_noted
+          else clasetGoal.loose_taken loosened,
+        store = child_store},
      (* The major premise is consumed, and so is not a child. *)
      if is_elim then map (fn position => position - 1) postponed
      else postponed)
@@ -873,7 +949,7 @@ fun unifying_assumption_candidate
                    result = ([], validation),
                    children = SOME [],
                    action = clasetReplay.assumption_action asm_pos,
-                   closed = [], written = I, beside_opened = false,
+                   closed = [], written = I, noted = nothing_noted,
                    store = store})
             end
 
@@ -1008,7 +1084,7 @@ fun try_forward charge mode {source, prepared} immediate positioned node pos
             result = ([child_goal], validation),
             children = SOME [child],
             action = clasetReplay.forward_rule_action replay_instance,
-            closed = [NONE], written = I, beside_opened = false,
+            closed = [NONE], written = I, noted = nothing_noted,
             store = final_store})
       end
     (* The stack is the multi-premise cursor.  Charge before removing a
@@ -1578,16 +1654,6 @@ fun opened_results_admitting admitted mode cs parts (input as (node, pos)) =
 
 val opened_results = opened_results_admitting (fn _ => true)
 
-(* A formula that is an unknown applied to arguments, [?P ?x], or the
-   negation of one. *)
-fun applied_unknown tm =
-  let
-    val body = if is_neg tm then dest_neg tm else tm
-    val (head, args) = strip_comb body
-  in
-    not (null args) andalso clasetMeta.is_meta head
-  end
-
 (* Isabelle's [?P ?x] meets every rule, and the truth, swapped, closes
    [~(?P ?x)] with [?P] the constant function [\x. T].  Here the index
    reads an applied unknown as an application, and the unifier is first
@@ -1803,7 +1869,7 @@ fun builtin_steps_in split ctxt (node, pos) =
                    children = SOME children,
                    action = action,
                    closed = map (fn _ => NONE) children,
-                   written = written, beside_opened = false, store = store})
+                   written = written, noted = nothing_noted, store = store})
             end
     val make = make_written I
 
@@ -1932,7 +1998,7 @@ fun internal_hyp_subst_results_in ctxt (node, pos) =
                             clasetReplay.claset_hyp_subst_action_at
                               eliminations,
                         closed = [NONE], written = I,
-                        beside_opened = false, store = clasetGoal.store node})
+                        noted = nothing_noted, store = clasetGoal.store node})
                  end
              | _ => seq.empty)
   end
@@ -1998,7 +2064,7 @@ fun blast_hyp_subst_in ctxt
                      {position = position, changed = changed,
                       side = side},
                  closed = map (fn _ => NONE) goals, written = I,
-                 beside_opened = false, store = store})
+                 noted = nothing_noted, store = store})
           end
 
 fun blast_hyp_subst_results_in ctxt (node, pos) =
@@ -2053,7 +2119,7 @@ fun gen_results_in ctxt (input as (node, pos)) =
                        children = SOME children,
                        action = action,
                        closed = map (fn _ => NONE) children,
-                       written = I, beside_opened = false, store = store})
+                       written = I, noted = nothing_noted, store = store})
                 end
         end
     | NONE => seq.empty
@@ -2248,7 +2314,7 @@ fun contradiction_direct {w, major, positive, candidate, created}
        children = SOME [],
        action =
          clasetReplay.contradiction_action (negative_pos, positive_pos),
-       closed = [], written = I, beside_opened = false, store = store}
+       closed = [], written = I, noted = nothing_noted, store = store}
   end
 
 (* Allocate the shared formula/result metavariables and settle the negative
@@ -2541,15 +2607,15 @@ fun meets_any_conclusion direct =
         end
     | _ => true
 
-(* The steps of a goal, and after them its opened rules.  Where
-   [leave_out] allows it, the steps that leave the conclusion to any other
-   step are marked, so that the goals below them are offered only the
-   opened rules the steps cannot follow ([opened_results_admitting]).  The
-   first of them is not: a proof that needs such a rule often needs none of
-   the other steps, and a depth-first search would come back here only
-   after all of these.  [leave_out] is asked only where there is a rule to
-   leave out. *)
-fun offered_beside leave_out cs (input as (node, pos))
+(* The steps of a goal, and after them its opened rules.  Where the search
+   allows it ([clasetGoal.may_leave_out]), the steps that leave the
+   conclusion to any other step are marked, so that the goals below them are
+   offered only the opened rules the steps cannot follow
+   ([opened_results_admitting]).  The first of them is not: a proof that
+   needs such a rule often needs none of the other steps, and a depth-first
+   search would come back here only after all of these.  It is asked only
+   where there is a rule to leave out. *)
+fun offered_beside cs (input as (node, pos))
       (steps : direct seq.seq) opened =
   let
     val {handed_over, params} = clasetGoal.untouched_names node pos
@@ -2560,7 +2626,8 @@ fun offered_beside leave_out cs (input as (node, pos))
     fun keeps direct =
       List.exists (fn (_, w') => aconv w w') (#1 (direct_result direct))
       andalso meets_any_conclusion direct
-    fun mark step = if keeps step then beside_opened step else step
+    fun mark step =
+      if keeps step then also_noted clasetGoal.opened_offered step else step
     fun after_first steps =
       seq.delay
         (fn () =>
@@ -2572,7 +2639,8 @@ fun offered_beside leave_out cs (input as (node, pos))
                    else after_first rest))
   in
     seq.append
-      (if offered andalso leave_out () then after_first steps else steps)
+      (if offered andalso clasetGoal.may_leave_out node
+       then after_first steps else steps)
       opened
   end
 
@@ -2696,7 +2764,7 @@ fun wrapper_direct rendered (result as (goals, _)) store =
   Direct
     {kind = Wrapper, created = no_created, result = result, children = NONE,
      action = clasetReplay.fixed_action_on rendered result,
-     closed = map (fn _ => NONE) goals, written = I, beside_opened = false,
+     closed = map (fn _ => NONE) goals, written = I, noted = nothing_noted,
      store = store}
 
 (* [written_too]: a wrapper that rewrites by an equation about
@@ -2770,10 +2838,7 @@ fun wrapped_step_in {written_too} ctxt apply_wrappers cascade cs
             else results
           end
 
-        fun stepped direct =
-          if direct_beside_opened direct then
-            clasetGoal.opened_offered node pos
-          else node
+        fun stepped direct = direct_noted direct node pos
 
         fun replaced direct children =
           let val store = direct_store direct
@@ -3123,23 +3188,18 @@ fun lazy_append left right =
    every alternative of the node it expands would pay for the unsafe
    steps at every binding, and keeps the cut. *)
 datatype unsafe_order =
-    Appended of {leave_out : unit -> bool}
+    Appended
   | Cut
   | CutUnlessBound of
-      {leave_out : unit -> bool,
-       pass_over :
-         node -> {valued : direct seq.seq, open_steps : direct seq.seq} ->
-         unit}
+      node -> {valued : direct seq.seq, open_steps : direct seq.seq} -> unit
 
 fun unsafe_rung derive order cs (input as (node, _)) =
   let
     val metas = clasetGoal.undetermined_metas node
     val beside =
       case order of
-          Appended {leave_out} => offered_beside leave_out cs input
-        | Cut => seq.append
-        | CutUnlessBound {leave_out, ...} =>
-            offered_beside leave_out cs input
+          Cut => seq.append
+        | _ => offered_beside cs input
     val unsafe_applications = unsafe_applications beside cs
     fun unsafe_cascade input =
       unsafe_applications (fn () => unsafe_candidates cs input) input
@@ -3229,11 +3289,11 @@ fun unsafe_rung derive order cs (input as (node, _)) =
             end)
   in
     case order of
-        Appended _ =>
+        Appended =>
           guesses_last metas
             (append_results (inst_cascade derive cs) unsafe_cascade input)
       | Cut => cut_unless_bound NONE
-      | CutUnlessBound {pass_over, ...} => cut_unless_bound (SOME pass_over)
+      | CutUnlessBound pass_over => cut_unless_bound (SOME pass_over)
   end
 
 (* The step at one goal of a node no safe step applies to. *)
@@ -3421,7 +3481,7 @@ fun may_step_in ctxt cs (input as (node, pos)) =
    then [?y = f ?z], without end.  So does a step that gives none.  So the
    step is taken only where every other goal has a step or may still get
    one: otherwise no value the guesses come to solves them all. *)
-fun fast_step_in leave_out charges ctxt cs (input as (node, pos)) =
+fun fast_step_in charges ctxt cs (input as (node, pos)) =
   let
     val nothing = {valued = seq.empty, open_steps = seq.empty}
     val passed_over =
@@ -3447,9 +3507,7 @@ fun fast_step_in leave_out charges ctxt cs (input as (node, pos)) =
       if Portable.pointer_eq (at, node) then passed_over := steps else ()
   in
     {steps =
-       general_step_in charges ctxt
-         (CutUnlessBound {leave_out = leave_out, pass_over = pass_over})
-         cs input,
+       general_step_in charges ctxt (CutUnlessBound pass_over) cs input,
      passed_over = fn () =>
        let
          val {valued, open_steps} = !passed_over
@@ -3469,13 +3527,8 @@ fun fast_step_in leave_out charges ctxt cs (input as (node, pos)) =
        end}
   end
 
-val all_appended = Appended {leave_out = fn () => false}
-
 fun slow_step_in_with charges ctxt cs =
-  general_step_in charges ctxt all_appended cs
-
-fun slow_depth_step_in leave_out charges ctxt cs =
-  general_step_in charges ctxt (Appended {leave_out = leave_out}) cs
+  general_step_in charges ctxt Appended cs
 
 fun slow_step_in ctxt cs = slow_step_in_with uncharged ctxt cs
 
@@ -3507,7 +3560,7 @@ fun deciding_step_in ({derive, taken} : charges) ctxt cs node =
                fn index =>
                  let val input = (node, index + 1)
                  in
-                   (input, saturated_step_in derive ctxt all_appended cs input)
+                   (input, saturated_step_in derive ctxt Appended cs input)
                  end)
           fun dead (input, steps) =
             seq.null steps andalso not (may_get_step_in cs input)

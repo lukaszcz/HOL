@@ -33,9 +33,10 @@ sig
      unfolds. *)
   val has_unknown_membership : term -> bool
   val is_membership : term -> bool
-  (* Whether an unknown is applied to arguments somewhere in the term.  A
-     membership in an unknown set is no application. *)
-  val applies_unknown : term -> bool
+  (* The unknowns that the terms apply to arguments somewhere, and those that
+     stand by themselves.  A membership in an unknown set is neither. *)
+  val unknowns_used :
+    term list -> {applied : term HOLset.set, bare : term HOLset.set}
   (* [meeting_conv pattern] spells a term as the unifiers meet [pattern]
      in it: a membership facing an application unfolded, on either side. *)
   val meeting_conv : term -> conv

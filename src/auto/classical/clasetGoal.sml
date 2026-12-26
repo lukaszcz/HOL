@@ -36,6 +36,9 @@ type posed =
    goals :
      (term list * shape Portable.HOLSusp.susp) list Portable.HOLSusp.susp}
 
+type leaving =
+  {orders : unit -> bool, loose : int -> bool, loose_steps : int}
+
 datatype node =
   Node of {goals : cgoal list,
            goal_count : int,
@@ -55,9 +58,11 @@ datatype node =
               mentions, those it was handed over with, and, once a search
               was offered the rules opened at them ([opened_offered]), its
               conclusion and assumptions then and whether it was split or
-              introduced a name since. *)
+              introduced a name since; and how many loose steps led to it,
+              and the unknowns they were about ([loose_taken]). *)
            untouched :
              {handed_over : term list, params : term list,
+              loose : {steps : int, unknowns : term list},
               offered :
                 {conclusion : term, assumptions : term list,
                  divided : bool} option} list,
@@ -88,8 +93,9 @@ datatype node =
               they stood ([split_redexes]); empty where no goal has
               any. *)
            written : term list list,
-           (* Whether the steps are those of a search ([for_search]). *)
-           search : bool,
+           (* Whether the steps are those of a search ([for_search]), and
+              then what says if steps may be left out ([leaving_out]). *)
+           search : leaving option,
            context : term list}
 
 fun norm_term store tm =
@@ -290,14 +296,16 @@ fun reduced term = rhs (concl (clasetNorm.goal_reduce_conv term))
 fun create_avoiding fixed handed_over context {goals, store, level} =
   let val count = length goals
   in
-    make_node (ref Termtab.empty, ref Termtab.empty, ref 0, false, context)
+    make_node (ref Termtab.empty, ref Termtab.empty, ref 0, NONE, context)
       goals count (register_params goals store) (clasetReplay.empty count)
       level
       (root_paths goals) (not_safe_done goals)
       (map
          (fn {params, asl, ...} : cgoal =>
             {handed_over = unmentioned asl handed_over,
-             params = unmentioned asl params, offered = NONE}) goals) []
+             params = unmentioned asl params,
+             loose = {steps = 0, unknowns = []},
+             offered = NONE}) goals) []
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
 
@@ -481,15 +489,34 @@ fun record_step record
      undetermined = undetermined, forms = forms, redexes = redexes,
      tried = tried, written = written, search = search, context = context}
 
+val leaving_nothing : leaving =
+  {orders = fn () => false, loose = fn _ => false, loose_steps = 0}
+
 (* Only a node without bookkeeping of its own yet is made one for a
    search. *)
 fun for_search
   (Node {goals, goal_count, store, replay, level, paths, safe_done,
          untouched, avoids, forms, redexes, tried, written, context, ...}) =
-  make_node (forms, redexes, tried, true, context) goals goal_count store
-    replay level paths safe_done untouched written avoids
+  make_node (forms, redexes, tried, SOME leaving_nothing, context) goals
+    goal_count store replay level paths safe_done untouched written avoids
 
-fun is_search (Node {search, ...}) = search
+fun is_search (Node {search, ...}) = Option.isSome search
+
+(* What the claset's safe rules have no step at may be so for the steps
+   left out, so the node has goals of its own for [is_safe_done]. *)
+fun leaving_out leaving
+  (node as Node {goals, goal_count, store, replay, level, paths, untouched,
+                 avoids, forms, redexes, tried, written, search, context,
+                 ...}) =
+  case search of
+      NONE => node
+    | SOME _ =>
+        make_node (forms, redexes, tried, SOME leaving, context) goals
+          goal_count store replay level paths (not_safe_done goals) untouched
+          written avoids
+
+fun may_leave_out (Node {search = SOME {orders, ...}, ...}) = orders ()
+  | may_leave_out _ = false
 
 fun nth1 function_name =
   clasetNorm.nth1 ("clasetGoal", function_name)
@@ -533,7 +560,7 @@ fun replace_goal
       (not_safe_done children)
     val added =
       map (fn {asl, ...} : cgoal => new_assumptions old_asl asl) children
-    val {handed_over, params = old_untouched, offered} =
+    val {handed_over, params = old_untouched, loose, offered} =
       nth1 "replace_goal" untouched pos
     val split =
       isSome offered andalso
@@ -544,6 +571,7 @@ fun replace_goal
        params =
          unmentioned added
            (old_untouched @ List.drop (params, length old_params)),
+       loose = loose,
        offered =
          case offered of
              NONE => NONE
@@ -765,7 +793,7 @@ fun render node pos = #1 (render_entry node pos)
 
 fun untouched_names (Node {untouched, ...}) pos =
   let
-    val {handed_over, params, offered = _} =
+    val {handed_over, params, loose = _, offered = _} =
       nth1 "untouched_names" untouched pos
   in
     {handed_over = handed_over, params = params}
@@ -787,35 +815,62 @@ fun opened_offer (node as Node {untouched, ...}) pos =
                not (null (op_set_diff aconv (#asl (goal_at node pos))
                             assumptions))}
 
-fun opened_offered (node as Node fields) pos =
-  let
-    val {goals, goal_count, store, replay, size, level, paths, safe_done,
+(* What is noted of the names and steps on the way to a goal is no part of
+   the goal, so the node keeps what was computed of its goals. *)
+fun noting note
+  (Node {goals, goal_count, store, replay, size, level, paths, safe_done,
          untouched, avoids, rendering, renders, spellings, written_forms,
-         undetermined, forms, redexes, tried, search, written,
-         context} = fields
-    val {handed_over, params, ...} = nth1 "opened_offered" untouched pos
+         undetermined, forms, redexes, tried, search, written, context}) pos =
+  Node
+    {goals = goals, goal_count = goal_count, store = store, replay = replay,
+     size = size, level = level, paths = paths, safe_done = safe_done,
+     untouched =
+       splice1 "noting" untouched pos [note (nth1 "noting" untouched pos)],
+     avoids = avoids, rendering = rendering, renders = renders,
+     spellings = spellings, written_forms = written_forms,
+     undetermined = undetermined, forms = forms, redexes = redexes,
+     tried = tried, search = search, written = written, context = context}
+
+fun opened_offered node pos =
+  let val {handed_over, params} = untouched_names node pos
   in
     if null handed_over andalso null params then node
     else
-      let
-        val offered =
-          {handed_over = handed_over, params = params,
-           offered =
-             SOME {conclusion = #2 (render node pos),
-                   assumptions = #asl (goal_at node pos), divided = false}}
-      in
-        Node
-          {goals = goals, goal_count = goal_count, store = store,
-           replay = replay, size = size, level = level, paths = paths,
-           safe_done = safe_done,
-           untouched = splice1 "opened_offered" untouched pos [offered],
-           avoids = avoids, rendering = rendering, renders = renders,
-           spellings = spellings, written_forms = written_forms,
-           undetermined = undetermined, forms = forms, redexes = redexes,
-           tried = tried, search = search, written = written,
-           context = context}
-      end
+      noting
+        (fn {loose, ...} =>
+           {handed_over = handed_over, params = params, loose = loose,
+            offered =
+              SOME {conclusion = #2 (render node pos),
+                    assumptions = #asl (goal_at node pos), divided = false}})
+        node pos
   end
+
+fun loose_count (Node {untouched, ...}) =
+  List.foldl (fn ({loose = {steps, ...}, ...}, total) => steps + total) 0
+    untouched
+
+fun loosened (Node {untouched, ...}) pos =
+  #unknowns (#loose (nth1 "loosened" untouched pos))
+
+fun may_leave_out_loose (Node {search = SOME fields, untouched, ...}) pos =
+      #loose (fields : leaving)
+        (#steps (#loose (nth1 "may_leave_out_loose" untouched pos)))
+  | may_leave_out_loose _ _ = false
+
+(* Beyond [loose_steps] all are alike, so they are not counted. *)
+fun loose_taken about (node as Node {search = SOME fields, untouched, ...})
+          pos =
+      if #steps (#loose (nth1 "loose_taken" untouched pos)) >=
+         #loose_steps (fields : leaving)
+      then node
+      else
+        noting
+          (fn {handed_over, params, loose = {steps, unknowns}, offered} =>
+             {handed_over = handed_over, params = params,
+              loose = {steps = steps + 1, unknowns = about @ unknowns},
+              offered = offered})
+          node pos
+  | loose_taken _ node _ = node
 
 fun from_changed_goal ctxt node pos =
   let val {handed_over, params} = untouched_names node pos
@@ -1265,32 +1320,55 @@ fun guesses_set store (asl, conclusion) =
 fun has_unknown_set _ (asl, conclusion) =
   List.exists clasetNorm.has_unknown_membership (conclusion :: asl)
 
-(* What the choice reads of a goal, least first: whether a formula applies
-   an unknown or a membership is one to guess, as [guesses] says, then
-   whether the conclusion mentions an unknown. *)
-fun openness guesses node pos w =
+(* What the choice reads of a goal, least first: whether it applies an
+   unknown that stands by itself in another goal, whose proof may settle it,
+   or has a membership that is one to guess, as [guesses] says, then whether
+   the conclusion mentions an unknown. *)
+fun openness guesses node =
   let
-    val mentions = List.exists clasetMeta.is_meta o free_vars
-    fun applies tm = mentions tm andalso clasetNorm.applies_unknown tm
-    val (asl, conclusion) = render node pos
+    (* Read once for all the goals that are compared. *)
+    val used =
+      Vector.tabulate
+        (goal_count node, fn index =>
+           Portable.HOLSusp.delay (fn () =>
+             let val (asl, conclusion) = render node (index + 1)
+             in
+               clasetNorm.unknowns_used
+                 (List.filter (List.exists clasetMeta.is_meta o free_vars)
+                    (conclusion :: asl))
+             end))
+    fun waits pos =
+      let
+        val {applied, ...} =
+          Portable.HOLSusp.force (Vector.sub (used, pos - 1))
+        fun has_bare (index, other) =
+          index + 1 <> pos andalso
+          not (HOLset.isEmpty
+                 (HOLset.intersection
+                    (applied, #bare (Portable.HOLSusp.force other))))
+      in
+        not (HOLset.isEmpty applied) andalso
+        isSome (Vector.findi has_bare used) orelse
+        guesses (store node) (render node pos)
+      end
   in
-    (if List.exists applies (conclusion :: asl) orelse
-        guesses (store node) (asl, conclusion)
-     then 2 else 0) +
-    (if clasetMeta.occurs_unbound (store node) w then 1 else 0)
+    fn pos => fn w =>
+      (if waits pos then 2 else 0) +
+      (if clasetMeta.occurs_unbound (store node) w then 1 else 0)
   end
 
 fun first_position guesses node {start, count} =
   let
     val open_conclusion = clasetMeta.occurs_unbound (store node)
-    (* A goal can go before one that applies no unknown only by its
+    val openness = openness guesses node
+    (* A goal can go before one that waits for no other only by its
        conclusion, so the assumptions are read only where they decide. *)
     fun scan pos (best as (settled, least)) (({w, ...} : cgoal) :: rest) =
           if least = 0 orelse pos = start + count then settled
           else if least = 1 andalso open_conclusion w then
             scan (pos + 1) best rest
           else
-            let val here = openness guesses node pos w
+            let val here = openness pos w
             in
               scan (pos + 1) (if here < least then (pos, here) else best) rest
             end
@@ -1325,12 +1403,13 @@ fun position_settling node stuck =
       val wanted =
         List.foldl (fn (pos, all) => HOLset.union (List.nth (metas, pos - 1),
                                                    all)) empty_tmset stuck
+      val openness = openness has_unknown_set node
       fun settles (pos, here) =
         not (Lib.mem pos stuck) andalso
         not (HOLset.isEmpty (HOLset.intersection (wanted, here)))
       fun sooner (pos, best) =
         let
-          val here = openness has_unknown_set node pos (#w (goal_at node pos))
+          val here = openness pos (#w (goal_at node pos))
         in
           case best of
               SOME (_, least) =>

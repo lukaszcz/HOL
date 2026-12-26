@@ -174,11 +174,26 @@ fun unknown_membership tm =
 
 fun has_unknown_membership tm = Lib.can (find_term unknown_membership) tm
 
-fun applies_unknown tm =
-  if is_comb tm then
-    clasetMeta.is_meta (rator tm) orelse
-    applies_unknown (rator tm) orelse applies_unknown (rand tm)
-  else is_abs tm andalso applies_unknown (body tm)
+fun unknowns_used terms =
+  let
+    fun use_of tm (used as {applied, bare}) =
+      if clasetMeta.is_meta tm then
+        {applied = applied, bare = HOLset.add (bare, tm)}
+      else if is_comb tm then
+        let val (operator, operand) = dest_comb tm
+        in
+          if clasetMeta.is_meta operator then
+            use_of operand
+              {applied = HOLset.add (applied, operator), bare = bare}
+          else if unknown_membership tm then use_of (rand operator) used
+          else use_of operand (use_of operator used)
+        end
+      else if is_abs tm then use_of (body tm) used
+      else used
+  in
+    List.foldl (fn (tm, used) => use_of tm used)
+      {applied = empty_tmset, bare = empty_tmset} terms
+  end
 
 val lookup_applied_conv =
   Conv.QCONV

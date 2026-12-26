@@ -5414,7 +5414,7 @@ val _ =
          val attempted = ref ([] : int list)
          val later_forced = ref false
          val solved_invoked = ref false
-         fun bounded bound node =
+         fun bounded _ bound node =
            (attempted := !attempted @ [bound];
             if bound < 3 then seq.empty
             else if bound = 3 then
@@ -5428,7 +5428,7 @@ val _ =
          val solved_results =
            search_results
              (clasetSearch.DEEPEN traceUtil.silent (2, 7)
-               (fn _ => fn node =>
+               (fn _ => fn _ => fn node =>
                  (solved_invoked := true; seq.result node))
                1 (search_solved clasetMeta.empty))
        in
@@ -8593,6 +8593,108 @@ val _ =
               ([``!P (x:num). P x ==> ar_kA``], ``ar_kA``))
          [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
           classicalLib.BEST_TAC])
+
+(* The inferences of a call that fails in time. *)
+fun fails_within inferences tactic goal =
+  let
+    val _ = Count.counting_thms true
+    val _ = Count.reset_thm_count ()
+    val failed =
+      autoTestTimeout.apply
+        (Time.fromSeconds (Int.toLarge closing_budget_seconds))
+        (tactic_fails tactic) goal
+      handle autoTestTimeout.TIMEOUT _ => false
+    val total = #total (Count.thm_count ())
+    val _ = Count.counting_thms false
+  in
+    failed andalso total < inferences
+  end
+
+(* [DIV_P] equates [P (p DIV q)] with another formula for any [P], and
+   splitting that equation leaves [?P (?p DIV ?q)] by itself, which every
+   formula of the goal answers.  DEEPEN_TAC reads the fact as an assumption
+   too, and tries that at each depth. *)
+val _ =
+  test
+    ("a fact about any predicate ends a search it does not help",
+     fn () =>
+       let
+         fun fails_soon inferences tactic =
+           fails_within inferences (tactic [arithmeticTheory.DIV_P])
+             ([], ``0 < x ==> ((x * y + r) DIV x = y + r DIV x)``)
+       in
+         List.all (fails_soon 30000)
+           [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+            classicalLib.BEST_TAC] andalso
+         fails_soon 600000 classicalLib.DEEPEN_TAC
+       end)
+
+val _ =
+  test
+    ("a search splits an equation of an applied unknown that a proof needs",
+     fn () =>
+       List.all
+         (fn tactic =>
+            closes_in_time (tactic [])
+              ([``!P. P (0:num) <=> ar_kA``], ``ar_kA``))
+         [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+          classicalLib.BEST_TAC])
+
+val lo_next_def = new_definition ("lo_next_def", ``lo_next (n:num) = SUC n``)
+val lo_same_def = new_definition ("lo_same_def", ``lo_same (n:num) = n``)
+val lo_is_def = new_definition ("lo_is_def", ``lo_is (m:num) n = (n = m)``)
+val lo_goal_def = new_definition ("lo_goal_def", ``lo_goal (n:num) = T``)
+val lo_mid_def = new_definition ("lo_mid_def", ``lo_mid (n:num) = T``)
+val lo_start_def = new_definition ("lo_start_def", ``lo_start (n:num) = T``)
+
+val _ =
+  test
+    ("a search splits an equation of an applied unknown after other steps",
+     fn () =>
+       let
+         val equation =
+           Tactical.prove
+             (``!P a. P (lo_same a) <=> ?k. lo_is a k /\ P k``,
+              Rewrite.REWRITE_TAC
+                [lo_is_def, lo_same_def, boolTheory.UNWIND_THM2])
+         fun rule tm =
+           clasetLib.Intro
+             (Tactical.prove
+                (tm, Rewrite.REWRITE_TAC [lo_goal_def, lo_mid_def]))
+         val rules =
+           map rule
+             [``!x. lo_start (lo_same x) ==> lo_mid x``,
+              ``!x. lo_mid (lo_same x) ==> lo_goal x``,
+              ``!x. lo_mid (lo_next x) ==> lo_goal x``]
+       in
+         List.all
+           (fn tactic =>
+              closes_in_time (tactic (equation :: rules))
+                ([``lo_is (lo_next a) b``, ``lo_start b``], ``lo_goal a``))
+           [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+            classicalLib.BEST_TAC, classicalLib.DEEPEN_TAC]
+       end)
+
+(* The fact applies an unknown to unknowns, and no goal has it bare: to
+   leave that goal for last lets the others go round for long. *)
+val _ =
+  test
+    ("a goal that applies an unknown waits only for one that settles it",
+     fn () =>
+       let
+         val statement =
+           concl
+             (INST_TYPE [alpha |-> ``:num``] pred_setTheory.FINITE_ISO_NUM)
+         val conclusion =
+           #2 (boolSyntax.strip_imp (#2 (boolSyntax.strip_forall statement)))
+       in
+         List.all
+           (fn tactic =>
+              fails_within 10000 (tactic [pred_setTheory.FINITE_ISO_NUM])
+                ([], conclusion))
+           [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+            classicalLib.BEST_TAC]
+       end)
 
 (* A proof the depth-first search finds on its first alternative, past the
    first work bound, while every frame on its path holds an alternative
