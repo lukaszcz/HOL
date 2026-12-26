@@ -18,8 +18,8 @@ succeeds: classical first-best search (as by
 non-duplicating classical depth search at bounds 1, 2 and 4. The
 classical searches use simplification as an unsafe wrapper. Each search
 runs in turns of bounded work. The whole call has a fixed work budget,
-except that the tableau search has one of its own for each goal and only
-drops out when that is spent. The bounds and turn sizes are set by
+except that the tableau search has one of its own and only drops out
+when that is spent. The bounds and turn sizes are set by
 [`clasimpLib.force_schedule`](#clasimpLib.force_schedule).
 
 Rule markers in `thms` change the claset for this call; `Simp th` and

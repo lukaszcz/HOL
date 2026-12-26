@@ -6719,9 +6719,10 @@ fun normalization_budget () =
    of a second.  FORCE_TAC's goals share one allowance, and a failing call
    is to end soon: most of those of the parity corpus spend the
    normalizations, and with 40% more of them they take ten times as
-   long.  Its tableau search has an allowance of its own for each goal, so
-   that neither it nor the classical searches keep the others from their
-   proofs by what they spend. *)
+   long.  Its tableau search has an allowance of its own, so that neither
+   it nor the classical searches keep the others from their proofs by what
+   they spend.  The goals share that one too, in every reading of the
+   call's facts. *)
 val force_limits : searchBudget.limits =
   {candidates = SOME 100000, applications = SOME 10000,
    normalization = SOME 100000}
@@ -10564,8 +10565,9 @@ val last_depth_turn : force_slice =
    bound all the work of the call, so the tableau then shares it, and there
    is no last turn.
      [vain] holds the goals on which the tableau has failed in this call,
-   with the claset [cs]. *)
-fun force_search schedule {own_budget} vain budget cs search_cs goal ctxt =
+   with the claset [cs], and [tableau_budget] is what the tableau has. *)
+fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
+      search_cs goal ctxt =
   let
     val {best, tableau, depth, blast_depth, classical_depth} =
       schedule
@@ -10578,8 +10580,6 @@ fun force_search schedule {own_budget} vain budget cs search_cs goal ctxt =
         search_cs goal ctxt
     val best_slice = ref best
     val (tableau_goals, tableau_validation) = PAIRS_REDUCED_TAC goal ctxt
-    val tableau_budget =
-      if own_budget then searchBudget.create tableau_limits else budget
     (* the limit of the call that the classical engines ran into *)
     val spent = ref (NONE : exn option)
     val tableau_goal = hd tableau_goals
@@ -10769,7 +10769,7 @@ fun force_search schedule {own_budget} vain budget cs search_cs goal ctxt =
                                   "all FORCE search engines exhausted")
   end
 
-fun force_driver name own_budget {vain, failures} budget
+fun force_driver name own_budget {vain, failures, tableau_budget} budget
       ({policy,ss,simplify,search_simp,written_out,...} :
         simplification_driver) cs =
   let
@@ -10794,7 +10794,8 @@ fun force_driver name own_budget {vain, failures} budget
         (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH (SOME budget) search_cs)
     val search =
       unless_repeated failures search_simp
-        (force_search schedule own_budget vain budget cs search_cs)
+        (force_search schedule own_budget
+           {vain = vain, tableau_budget = tableau_budget} budget cs search_cs)
     val inventory = extensional_inventory ss
     val script =
       Tactical.EVERY
@@ -10811,13 +10812,23 @@ fun force_driver name own_budget {vain, failures} budget
   end
 
 (* The simplifier without its views, then with them.  The tableau does not
-   simplify, so it is not tried again on a goal it has failed on. *)
-fun force_readings name own_budget budget _ state cs =
-  let val earlier = {vain = ref [], failures = ref []}
+   simplify, so it is not tried again on a goal it has failed on.  Each
+   reading of the call's facts brings its own [state] and [cs], and so
+   its own goals that failed, but the tableau's budget is the call's. *)
+fun force_readings name (own as {own_budget}) budget =
+  let
+    val tableau_budget =
+      if own_budget then searchBudget.create tableau_limits else budget
   in
-    deferred_view_tactic state (fn viewed =>
-      force_driver name own_budget earlier budget
-        (bound_simplification_driver viewed state) cs)
+    fn _ => fn state => fn cs =>
+      let
+        val earlier =
+          {vain = ref [], failures = ref [], tableau_budget = tableau_budget}
+      in
+        deferred_view_tactic state (fn viewed =>
+          force_driver name own earlier budget
+            (bound_simplification_driver viewed state) cs)
+      end
   end
 
 fun CS_FORCE_TAC cs ss =

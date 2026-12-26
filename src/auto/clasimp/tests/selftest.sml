@@ -6264,6 +6264,40 @@ val _ =
          2 * call < 3 * tableau
        end)
 
+(* A cited theorem is read as a rule and then as a premise.  The tableau
+   comes to no end on this goal, with the theorem or without. *)
+val _ =
+  check
+    ("FORCE's tableau has one allowance for all readings of a fact",
+     fn () =>
+       let
+         val theorem = pred_setTheory.FINITE_ISO_NUM
+         val goal =
+           ([], #2 (boolSyntax.strip_imp
+                      (#2 (boolSyntax.strip_forall (concl theorem)))))
+         fun turns theorems =
+           let
+             val seen = ref 0
+             fun count message =
+               if String.isSubstring "FORCE tableau" message then
+                 seen := !seen + 1
+               else ()
+             val saved = HOLFlags.current_trace "clasimp.trace"
+             val _ = HOLFlags.set_trace "clasimp.trace" 1
+             val _ =
+               Portable.finally
+                 (fn () => HOLFlags.set_trace "clasimp.trace" saved)
+                 (Lib.with_flag (Feedback.MESG_outstream, count)
+                    (tactic_fails (clasimpLib.FORCE_TAC theorems)))
+                 goal
+           in
+             !seen
+           end
+         val alone = turns []
+       in
+         0 < alone andalso turns [theorem] <= alone
+       end)
+
 (* A new rewrite that decision procedures may read anywhere leaves no
    view of the last simpset of use.  A call with it derives them again,
    which costs about as much as five copies of the simpset, but makes no

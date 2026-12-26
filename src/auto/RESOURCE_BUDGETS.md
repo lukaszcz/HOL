@@ -116,17 +116,18 @@ the slice is added to the child's limits and doubled for the next turn.
 The default slices are 100000 candidates, 500 applications and 5000
 normalization for BLAST, whose steps are the cheapest, and 5000, 500 and
 500 for the other two.  BLAST's budget is a child of an allowance of its
-own for each goal (`tableau_limits`: 1000000 candidates, 10000
-applications, 100000 normalization), and BLAST drops out when that is
-spent.  It is left out on a goal on which it has failed with the same
-claset, since the simpset's views, with which the goal is tried again,
-do not concern it.  The budgets of the other two are children of the
-invocation's.  When its limit is reached, it is extended for one last
-turn of the depth search (`last_depth_turn`: 5000 candidates, 50
-applications, 10000 normalization, simplification included).  Then both
-drop out, BLAST goes on alone, and if it finds no proof the limit
-propagates as `LimitReached`.  Under `FORCE_TAC_BUDGETED` BLAST's budget
-is a child of the caller's as well, and there is no last turn.
+own (`tableau_limits`: 1000000 candidates, 10000 applications, 100000
+normalization), one for all the goals and readings of the call, and
+BLAST drops out when that is spent.  It is left out on a goal on which
+it has failed with the same claset, since the simpset's views, with
+which the goal is tried again, do not concern it.  The budgets of the
+other two are children of the invocation's.  When its limit is reached,
+it is extended for one last turn of the depth search (`last_depth_turn`:
+5000 candidates, 50 applications, 10000 normalization, simplification
+included).  Then both drop out, BLAST goes on alone, and if it finds no
+proof the limit propagates as `LimitReached`.  Under
+`FORCE_TAC_BUDGETED` BLAST's budget is a child of the caller's as well,
+and there is no last turn.
 Simplification inside the search wrappers is atomic: it charges the
 invocation budget, not the slice, so a small slice cannot restart it.
 

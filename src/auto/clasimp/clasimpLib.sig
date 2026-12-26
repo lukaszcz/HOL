@@ -293,10 +293,9 @@ sig
      blast_depth : int, classical_depth : int}
   (* FORCE's engines (first-best, tableau, classical depth) take turns,
      each on its own slice of a budget: that of the call or, for the
-     tableau when the call allocates its budget, one of its own for each
-     goal.  Slices must be positive and double after each yield.  Engines
-     keep their search state across turns.  A depth of 0 disables that
-     engine. *)
+     tableau when the call allocates its budget, one of its own.  Slices
+     must be positive and double after each yield.  Engines keep their
+     search state across turns.  A depth of 0 disables that engine. *)
   val force_schedule : force_schedule ref
   val CS_FORCE_TAC :
     clasetLib.claset -> simpLib.simpset -> tactic
