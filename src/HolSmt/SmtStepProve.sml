@@ -372,7 +372,8 @@ struct
      evaluation reads a canonical form and evaluates closed subterms itself,
      so it is not repeated if evaluation is all that the two forms differ
      in.  The ladder raises the error of its last rung. *)
-  fun after_normalisation string_search theories deferred target =
+  fun after_normalisation (string_search, string_retry) theories deferred
+                          target =
     let
       val evaluate =
         Conv.THENC
@@ -400,11 +401,10 @@ struct
                (SmtStringProve.canonical_form normalised))
       fun final () =
         let
-          fun once prove (_ : SmtResource.step_budget) =
-            SOME (back (prove normalised))
           val search =
             if strings then
-              [once (profile "strings:search" string_search)]
+              [fn _ => SOME (profile "strings:search" string_search
+                                     (normalised, back))]
             else []
           val forms =
             (target, Lib.I) :: (if changed then [(normalised, back)] else [])
@@ -431,8 +431,11 @@ struct
                   (profile "word-equations:split" rung budget)]
               end
             else []
+          val retry = if strings then
+                        [profile "strings:lemmas:retry" string_retry]
+                      else []
           val last =
-            split :: equations @
+            split :: equations @ retry @
             [fn budget => Option.map back
               (profile "metis" (first_order normalised) budget)]
         in
@@ -453,7 +456,7 @@ struct
      so they are tried before every other method. *)
   fun occurrence_lemmas lemmas target =
     if SmtStringProve.states_occurrence target then
-      SOME (profile "strings:lemmas" lemmas target)
+      SOME (profile "strings:lemmas" lemmas (target, Lib.I))
       handle Feedback.HOL_ERR _ => NONE
     else NONE
 
@@ -466,6 +469,7 @@ struct
       val string_steps = Susp.delay SmtStringProve.step_searches
       fun lemmas t = #lemmas (Susp.force string_steps) t
       fun search t = #search (Susp.force string_steps) t
+      fun retry budget = #retry (Susp.force string_steps) budget
       val (deferred, first) =
         List.partition
           (fn theory => string_atoms andalso theory = Arithmetic) theories
@@ -475,7 +479,7 @@ struct
        | NONE =>
            ladder SmtArithProve.prove true first target
            handle Feedback.HOL_ERR _ =>
-             after_normalisation search first deferred target)
+             after_normalisation (search, retry) first deferred target)
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^

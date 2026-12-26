@@ -619,14 +619,15 @@ struct
        seq_alias_normalizations target
      handle Conv.UNCHANGED => Thm.REFL target)
 
+  fun alias_metis_target target =
+    let val normalization = seq_alias_normalization target in
+      (boolSyntax.rhs (Thm.concl normalization),
+       fn proof => Thm.EQ_MP (Thm.SYM normalization) proof)
+    end
+
   fun prove_alias_metis lemmas target =
-    let
-      val normalization = seq_alias_normalization target
-      val normalized_target = boolSyntax.rhs (Thm.concl normalization)
-      val proof = with_metis_limit (fn () =>
-        metisLib.METIS_PROVE lemmas normalized_target) ()
-    in
-      Thm.EQ_MP (Thm.SYM normalization) proof
+    let val (query, back) = alias_metis_target target in
+      back (with_metis_limit (metisLib.METIS_PROVE lemmas) query)
     end
 
   fun replay_parametric_seq_prove target =
@@ -1757,16 +1758,19 @@ struct
 
   val canonical_form = boolSyntax.rhs o Thm.concl o canonical_conv
 
-  (* After replaying the canonical proposition, EQ_MP transports the theorem
-     back to the exact proposition declared by the caller. *)
-  fun on_canonical_target prove target =
+  (* EQ_MP transports proofs of the canonical proposition to the exact
+     target declared by the caller. *)
+  fun with_canonical_target run target =
     with_string_budget "replay" (fn target =>
       let
         val normalization = canonical_conv target
         val canonical = boolSyntax.rhs (Thm.concl normalization)
       in
-        Thm.EQ_MP (Thm.SYM normalization) (prove canonical)
+        run (canonical, fn proof => Thm.EQ_MP (Thm.SYM normalization) proof)
       end) target
+
+  fun on_canonical_target prove =
+    with_canonical_target (fn (canonical, back) => back (prove canonical))
 
   fun string_prove arith_prove =
     on_canonical_target (string_prove_canonical arith_prove)
@@ -1803,33 +1807,85 @@ struct
           | NONE => occurs conclusion
     end
 
-  (* Share the result of the lemmas across searches of the same canonical
-     step.  The occurrence shortcut can choose this method first. *)
+  (* The occurrence shortcut and the symbolic search share each canonical
+     lemma query.  Breached searches are revisited by the caller's ladder
+     after the other first attempts. *)
   fun step_searches () =
     let
+      datatype outcome = Finished of Thm.thm Exn.result | Waiting
       val order = SmtSkeletonProve.new_semantic_order ()
+      val normalized = ref (Redblackmap.mkDict order)
       val tried = ref (Redblackmap.mkDict order)
-      fun lemmas u =
-        case Redblackmap.peek (!tried, u) of
-          SOME result => Exn.release result
+      val pending = ref []
+      val deferred = ERR "step_searches" "symbolic lemma search deferred"
+      fun remember u result =
+        tried := Redblackmap.insert (!tried, u, result)
+      fun attempt run = Exn.Res (run ())
+        handle error as Feedback.HOL_ERR detail =>
+          if SmtResource.is_limit detail then raise error
+          else Exn.Exn error
+      fun run_cached u run =
+        case attempt run of
+          Exn.Res NONE => NONE
+        | Exn.Res (SOME proof) =>
+            (remember u (Finished (Exn.Res proof)); SOME proof)
+        | Exn.Exn error => (remember u (Finished (Exn.Exn error)); raise error)
+      fun normalize u =
+        case Redblackmap.peek (!normalized, u) of
+          SOME query => query
         | NONE =>
-            let
-              val result = Exn.Res (prove_symbolic_lemmas u)
-                handle error as Feedback.HOL_ERR detail =>
-                  if SmtResource.is_limit detail then raise error
-                  else Exn.Exn error
-            in
-              tried := Redblackmap.insert (!tried, u, result);
-              Exn.release result
+            let val query = alias_metis_target u in
+              normalized := Redblackmap.insert (!normalized, u, query);
+              query
             end
-      val search = search_string
-        (symbolic_string_prove_with (with_string_budget "symbolic") lemmas)
-      fun on_target prove = on_canonical_target
-        (fn u => (check_seq_type u; prove u))
+      fun lemmas finish u =
+        let val (query, back) = normalize u in
+          case Redblackmap.peek (!tried, query) of
+            SOME (Finished result) => back (Exn.release result)
+          | SOME Waiting => raise deferred
+          | NONE =>
+              let
+                val prove = HOLFlags.with_flags [(metisTools.metis_trace, 0)]
+                  (metisLib.METIS_PROVE symbolic_lemmas)
+                fun run budget = SmtResource.metis_rung prove query budget
+                (* The deferred rung owns this breach.  The enclosing string
+                   search can continue with its other methods. *)
+                fun bounded () = SmtResource.scoped_rung (fn _ => NONE)
+                  (fn () => run SmtResource.Budgeted) SmtResource.Budgeted
+              in
+                case run_cached query bounded of
+                  SOME proof => back proof
+                | NONE =>
+                    (remember query Waiting;
+                     pending := (fn () => Option.map (finish o back)
+                       (run_cached query (fn () => run SmtResource.Unbudgeted)))
+                       :: !pending;
+                     raise deferred)
+              end
+        end
+      fun on_step method (target, back : Thm.thm -> Thm.thm) =
+        with_canonical_target (fn (canonical, restore) =>
+          let
+            val () = check_seq_type canonical
+            val finish = back o restore
+          in finish (method (lemmas finish) canonical) end) target
+      fun retry_all [] error = raise error
+        | retry_all (next :: rest) _ =
+            case attempt next of
+              Exn.Res result => result
+            | Exn.Exn error => retry_all rest error
+      fun retry budget =
+        case (!pending, budget) of
+          ([], _) => raise ERR "step_searches" "no deferred lemma search"
+        | (_, SmtResource.Budgeted) =>
+            (SmtResource.budget_breached (); NONE)
+        | (rungs, SmtResource.Unbudgeted) =>
+            retry_all (List.rev rungs) deferred
+      fun search target = SmtResource.steering_rung_keep_error (fn () =>
+        on_step (fn lemmas => search_string (symbolic_string_prove_with
+          (with_string_budget "symbolic") lemmas)) target)
     in
-      {lemmas = on_target lemmas,
-       search = fn t => SmtResource.steering_rung_keep_error
-         (fn () => on_target search t)}
+      {lemmas = on_step Lib.I, search = search, retry = retry}
     end
 
   (* Z3 shares each tail of its bitwise comparison through proof lets.

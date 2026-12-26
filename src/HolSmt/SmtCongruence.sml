@@ -301,11 +301,7 @@ struct
      prioritizes instances and their dependencies.  If it does not suffice,
      consider the rest and check for a refutation using the consequences
      proved so far.  [split] then considers both cases of an equation that
-     does not follow.
-
-     No disjunction of equations between numbers, or between values of an
-     uninterpreted type, follows from facts that do not mention them, so
-     such an equation is not split on. *)
+     does not follow. *)
   fun congruence {takes_part, abstract, values, equation, goal,
                   counterexample} t =
     let
@@ -317,18 +313,6 @@ struct
           decline "no two applications to relate"
         else ()
       val facts = negation_facts target
-      val mentioned = SmtReplayImport.FVL_dag
-        (List.map Thm.concl facts) Term.empty_tmset
-      fun may_follow e =
-        let
-          val ty = Term.type_of (boolSyntax.lhs e)
-        in
-          not (Type.is_vartype ty orelse
-               List.exists (fn other => other = ty) literal_value_types)
-          orelse
-          not (HOLset.isEmpty (HOLset.intersection
-            (mentioned, SmtReplayImport.free_variables_dag e)))
-        end
       (* [|- conclusion] from [given] by [prover] *)
       fun from given prover conclusion =
         List.foldl (fn (fact, theorem) => Thm.MP theorem fact)
@@ -380,31 +364,70 @@ struct
         in
           halve used theorem
         end
-      (* [core] and the instances of [available] about the applications in
-         their equations, in the order of [available]. *)
-      fun needed (core : instance list) (available : instance list) =
+      (* Prioritize the core and the conclusions it can use.  The index
+         records each occurrence once across the argument DAG.  Binder
+         islands contribute their free variables and keep all compound
+         operands eligible, without opening the bound body. *)
+      val dependencies = Susp.delay (fn () =>
         let
-          fun member set (i : instance) =
-            HOLset.member (set, #implication i)
-          fun add (i : instance, set) = HOLset.add (set, #implication i)
-          fun occurs equations (i : instance) =
-            let val (a, b) = boolSyntax.dest_eq (#conclusion i) in
-              List.exists (fn e => Term.free_in a e orelse Term.free_in b e)
-                equations
+          val order = SmtSkeletonProve.new_semantic_order ()
+          val empty = HOLset.empty order
+          val compounds = ref empty
+          fun add i (operand, index) =
+            let val uses = Option.getOpt (Redblackmap.peek (index, operand), [])
+            in
+              if Term.is_var operand then ()
+              else compounds := HOLset.add (!compounds, operand);
+              Redblackmap.insert (index, operand, i :: uses)
             end
-          fun close set [] = set
-            | close set (first :: rest) =
-                let
-                  val found = List.filter (fn i =>
-                    not (member set i) andalso
-                    occurs (#equations (first : instance)) i) available
-                in
-                  close (List.foldl add set found) (found @ rest)
-                end
-          val set =
-            close (List.foldl add (HOLset.empty Term.compare) core) core
+          val index = List.foldl (fn (i : instance, index) =>
+              let val (a, b) = boolSyntax.dest_eq (#conclusion i) in
+                add i (a, add i (b, index))
+              end) (Redblackmap.mkDict order) instances
+          fun record (t, operands) =
+            if Redblackmap.inDomain (index, t) then HOLset.add (operands, t)
+            else operands
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun occurrences t =
+            SmtPointerTable.memo seen t (fn () =>
+              record (t,
+                if Term.is_comb t then
+                  let val (f, x) = Term.dest_comb t
+                  in HOLset.union (occurrences f, occurrences x) end
+                else if Term.is_abs t then
+                  HOLset.foldl record (!compounds)
+                    (SmtReplayImport.free_variables_dag t)
+                else empty))
+        in (order, empty, index, occurrences) end)
+      fun needed [] _ = []
+        | needed core [_] = core
+        | needed core available =
+        let
+          val (order, empty, index, occurrences) = Susp.force dependencies
+          val candidates = HOLset.fromList order
+            (List.map (fn i : instance => #implication i) available)
+          fun visit (i : instance, (chosen, used, pending)) =
+            if HOLset.member (chosen, #implication i) orelse
+               not (HOLset.member (candidates, #implication i)) then
+              (chosen, used, pending)
+            else
+              let
+                val operands = List.foldl (fn (e, acc) =>
+                  HOLset.union (occurrences e, acc)) empty (#equations i)
+                val fresh = HOLset.difference (operands, used)
+                val pending = HOLset.foldl (fn (operand, pending) =>
+                  List.revAppend (Redblackmap.find (index, operand), pending))
+                  pending fresh
+              in
+                (HOLset.add (chosen, #implication i),
+                 HOLset.union (used, fresh), pending)
+              end
+          fun close (chosen, _, []) = chosen
+            | close (chosen, used, i :: pending) =
+                close (visit (i, (chosen, used, pending)))
+          val chosen = close (empty, empty, core)
         in
-          List.filter (member set) available
+          List.filter (fn i => HOLset.member (chosen, #implication i)) available
         end
       (* Refute [given] with the instances [available], which [given] does
          not contradict. *)
@@ -493,8 +516,8 @@ struct
                       else attempt (fn () => refute (given @ !units) [])) of
                   SOME theorem => Proved theorem
                 | NONE =>
-                  case List.find (fn e => not (Redblackmap.inDomain (!known, e))
-                                         andalso may_follow e)
+                  case List.find (fn e =>
+                           not (Redblackmap.inDomain (!known, e)))
                          (List.concat (List.map #equations pending)) of
                     SOME e => Undecided e
                   | NONE => decline "no argument equations follow"
@@ -549,8 +572,7 @@ struct
             let
               (* Some branch of the splits excludes every argument equation:
                  one query tells if that one can be refuted. *)
-              val equations = List.filter may_follow
-                (argument_equations instances)
+              val equations = argument_equations instances
               val excluded =
                 SmtResource.limited_rung SmtResource.max_split_query_time
                   (from (facts @
