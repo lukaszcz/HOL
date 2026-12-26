@@ -120,6 +120,8 @@ sig
     monitor -> cache -> clasetLib.claset -> var list -> pterm -> offer
   val unsafeRulesMeasured :
     monitor -> cache -> clasetLib.claset -> var list -> pterm -> offer
+  val hasUnsafeRulesMeasured :
+    monitor -> cache -> clasetLib.claset -> var list -> pterm -> bool
 
   (* Premises that share an unbound variable are not independent for a
      search that attempts their branches in order: the branch attempted

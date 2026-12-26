@@ -1668,9 +1668,8 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
                    rule_monitor rule_cache claset,
                  unsafeRulesFor=blastRule.unsafeRulesMeasured
                    rule_monitor rule_cache claset,
-                 hasUnsafeRulesFor=fn vars => fn formula =>
-                   not (seq.null (#rules (blastRule.unsafeRulesMeasured
-                     rule_monitor rule_cache claset vars formula))),
+                 hasUnsafeRulesFor=blastRule.hasUnsafeRulesMeasured
+                   rule_monitor rule_cache claset,
                  noteUnsafeRuleAttempt=ruleAttempt unsafe_attempts,
                  mapPairAt=fn mark =>
                    mapMeasured (at mark) (fn item => (item, false)),
@@ -1975,29 +1974,15 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
                     else []
                   val _ = checkpointAt mark
                   val _ = noteAttempt ()
-                  (* A resumable search copies a formula's rules once and
-                     can start this phase again, so an attempt that ends
-                     here leaves the rule as it found it. *)
-                  fun forget () =
-                    List.app (fn variable => variable := NONE) rule_vars
-                  fun attempting work =
-                    if resumable then
-                      work ()
-                      handle limit as searchBudget.LimitReached _ =>
-                        (forget (); raise limit)
-                    else work ()
                 in
                   if not compatible then
                     deeper other
                   else if not
-                       (attempting (fn () =>
-                          unifyAt mark
-                            (rule_vars, pattern, trackedTerm formula))) then
+                       (unifyAt mark
+                          (rule_vars, pattern, trackedTerm formula)) then
                     (noteRefused (!attempted) [trackedTerm formula];
-                     if resumable then forget () else ();
                      deeper other)
                   else
-                    attempting (fn () =>
                     let
                       val _ = noteUnificationSuccess ()
                       val _ = checkpointAt mark
@@ -2018,7 +2003,7 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
                       fire {rule = rule, other = other, updated = updated,
                             limAfter = limAfter,
                             next = fn () => (rollbackAt mark; deeper other)}
-                    end)
+                    end
                 end
       in
         deeper

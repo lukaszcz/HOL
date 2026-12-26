@@ -88,8 +88,12 @@ val cache_key_compare = Int.compare
    first [shape_hash_nodes] nodes of the formula; [same_shape] tells
    such formulas apart.  It also tells whether those nodes hold an
    unknown, and a formula it does not read to the end may hold one.
-   Measured, the walks below poll at each node they visit. *)
+   Measured, the walks below poll at each node they visit, and a poll is
+   charged as a candidate.  The hash polls at its first
+   [shape_hash_polls] nodes only: reading more of a formula to tell it
+   from others must not take from what a search can try. *)
 val shape_hash_nodes = 64
+val shape_hash_polls = 8
 
 fun shape_hash measured checkpoint safe formula =
   let
@@ -109,7 +113,9 @@ fun shape_hash measured checkpoint safe formula =
     fun walk (term, hash) =
       if !budget = 0 then (unknown := true; hash)
       else
-        ((if measured then checkpoint () else ());
+        ((if measured andalso shape_hash_nodes - !budget < shape_hash_polls
+          then checkpoint ()
+          else ());
          budget := !budget - 1;
          case term of
              Var (variable, _) =>
@@ -1685,13 +1691,12 @@ fun rule_copier checkpoint measured cache vars =
     fun copy_premises premises =
       mapMeasured checkpoint copy_premise premises
 
-    (* A template's own cells are copied; the branch's are kept.  A
-       measured copy keeps one lookup history across all rules. *)
+    (* A template's own cells are copied; the branch's are kept. *)
   in
     fn ({origin, pattern, premises, hidden_assumptions, provenance}
           : tableau_rule) =>
       (checkpoint ();
-       if measured then () else variable_copies := [];
+       variable_copies := [];
        type_copies := [];
        instantiation_copies := [];
        {origin = origin,
@@ -1717,21 +1722,6 @@ fun shareable_rule ({pattern, premises, ...} : tableau_rule) =
   in
     shareable pattern andalso List.all (List.all shareable) premises
   end
-
-fun seq_list items =
-  case seq.cases items of
-      NONE => []
-    | SOME (item, rest) => item :: seq_list rest
-
-(* A measured acquisition copies its rules as it acquires them, polling;
-   the search then uses the copies as they are. *)
-fun copied rules : offer =
-  {rules =
-     seq.fromList
-       (map (fn rule => (rule, Portable.HOLSusp.delay (fn () => false)))
-          rules),
-   copy = #1}
-
 
 fun template rule : template =
   (rule, Portable.HOLSusp.delay (fn () => shareable_rule rule))
@@ -2080,8 +2070,9 @@ fun ruleTemplate checkpoint cache claset
 (* An ordinary acquisition looks a candidate's template up only when the
    search reaches it: a formula's first rule usually closes or splits it,
    and the rest are never tried.  A measured acquisition looks them all
-   up at once, polling as it goes.  Either way the search gets copies
-   ([acquireRulesWith]), so a template holds nothing of a branch alive. *)
+   up at once, polling as it goes.  Either way the search copies a rule
+   when it tries it ([acquireRulesWith]), so a template holds nothing of a
+   branch alive. *)
 fun convertCandidate ({checkpoint, conversion, ...} : monitor) cache claset
       item =
   (checkpoint (); conversion (); ruleTemplate checkpoint cache claset item)
@@ -2296,9 +2287,7 @@ fun acquireRulesWith (monitor as {checkpoint, ...} : monitor) measured
             template
           else copy template
       in
-        if measured then
-          copied (mapMeasured checkpoint acquired (seq_list rules))
-        else {rules = rules, copy = acquired}
+        {rules = rules, copy = acquired}
       end)
 
 (* Candidate lookup recognizes the shared no-op as the unmetered query. *)
@@ -2317,9 +2306,15 @@ fun unsafeRules cache claset vars formula =
 
 (* Deferring a formula needs only the presence of rules.  A cache miss
    populates the same templates as an ordinary acquisition. *)
-fun hasUnsafeRules cache claset vars formula =
-  acquireWith plain_monitor false cache claset false vars formula
+fun hasUnsafeRulesWith monitor measured cache claset vars formula =
+  acquireWith monitor measured cache claset false vars formula
     (fn ({rules, ...} : templates) => not (seq.null rules))
+
+fun hasUnsafeRules cache claset vars formula =
+  hasUnsafeRulesWith plain_monitor false cache claset vars formula
+
+fun hasUnsafeRulesMeasured monitor cache claset vars formula =
+  hasUnsafeRulesWith monitor true cache claset vars formula
 
 fun safeRulesMeasured monitor cache claset vars formula =
   acquireRulesWith monitor true cache claset true vars formula

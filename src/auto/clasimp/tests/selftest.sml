@@ -12189,6 +12189,32 @@ val _ =
          handle autoTestTimeout.TIMEOUT _ => false
        end)
 
+(* The last of four links is found by the deeper search of the tableau,
+   which tries the wrong first link too.  Its budget lasts for that where
+   a rule is charged for only when it is tried. *)
+val _ =
+  check
+    ("AUTO_TAC follows four links beside a wrong one",
+     in_new_theory "linksFixture" (fn () =>
+       let
+         val related = new_definition
+           ("tr_r_def", ``tr_r (x:num) (y:num) = T``)
+         val transitive =
+           Tactical.prove
+             (``!x y z. tr_r x y ==> tr_r y z ==> tr_r x z``,
+              Rewrite.REWRITE_TAC [related])
+         val assumptions =
+           [``tr_r a b``, ``tr_r a w``, ``tr_r b c``, ``tr_r c d``,
+            ``tr_r d e``, ``(tr_u:num -> num -> bool) e z``,
+            ``(tr_q:num -> bool) z``]
+         val goal =
+           ``?x y. tr_r a x /\ (tr_u:num -> num -> bool) x y /\ tr_q y``
+       in
+         valid_closes
+           (clasimpLib.AUTO_TAC [clasetLib.Intro transitive])
+           (assumptions, goal)
+       end))
+
 (* With the implication as an assumption, the tableau refutes its premise
    and assumes [sr] of an unknown, and then a safe rule applies to its own
    conclusions for ever, at any depth. *)
