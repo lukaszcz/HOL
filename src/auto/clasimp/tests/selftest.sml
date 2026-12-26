@@ -3087,6 +3087,28 @@ val _ =
                            unwound_p x``)))
          ``?y:'a. unwound_q y /\ unwound_p (unwound_f y : 'b)``)
 
+(* The conjuncts keep their places meanwhile.  [m < n] also meets the
+   assumption [SUC a < n], so the search, which takes them in their order,
+   finds the witness only if [p (SUC m)] comes first, as it is stated. *)
+val _ =
+  let
+    val sets =
+      [``{x + 1 | x < n}``, ``{x + 2 | x < n}``, ``IMAGE SUC (count n)``]
+    fun goals set =
+      map (fn conclusion =>
+            ([``?x. x IN ^set /\ (stated_p x /\ x < n)``], conclusion))
+        [``?x. (stated_p x /\ x < n) /\ x IN ^set``,
+         ``?x. stated_p x /\ x IN ^set /\ x < n``]
+    val stated = List.concat (map goals sets)
+  in
+    List.app
+      (fn (name, tactic) =>
+        check
+          (name ^ " meets the conjuncts of a set's elements as stated",
+           fn () => List.all (closes (tactic [])) stated))
+      [("AUTO", clasimpLib.AUTO_TAC), ("FORCE", clasimpLib.FORCE_TAC)]
+  end
+
 (* A variable the goal applies is a predicate, whose set is Isabelle's
    [Collect P]: a membership in it is its application, as
    [mem_Collect_eq] reads it, so a set written [\y. P y] or [{y | P y}]

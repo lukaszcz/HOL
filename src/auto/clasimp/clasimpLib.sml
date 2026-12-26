@@ -2006,7 +2006,11 @@ val cond_depth = 40
    without this the defining equation stays out of the unwinding's reach.
    It fires only where the inner prefix defines the outer variable,
    which the unwinding then removes, so it cannot cycle with the
-   miniscoping rules that push an existential back in. *)
+   miniscoping rules that push an existential back in.
+     Every conjunct keeps its place.  A search takes them as they stand,
+   and the first one that meets an assumption names the witness: of
+   [P x /\ x < n /\ (?m. x = SUC m /\ m < n)] it has to be [P (SUC m)],
+   as [m < n] also meets an assumption [SUC a < n]. *)
 local
   fun defines variable equation =
     boolSyntax.is_eq equation andalso
@@ -2025,36 +2029,27 @@ local
   fun nested_one_point_conv term =
     let
       val (variable, body) = boolSyntax.dest_exists term
-      val conjuncts = boolSyntax.strip_conj body
-      val defining =
-        case List.find (nested_definition variable) conjuncts of
-            SOME conjunct => conjunct
-          | NONE => raise ERR "nested_one_point_conv" "no nested definition"
-      val rest = List.filter (not o Term.aconv defining) conjuncts
-      val reordered =
-        if null rest then defining
-        else boolSyntax.mk_conj (defining, boolSyntax.list_mk_conj rest)
-      fun reorder body =
-        if Term.aconv body reordered then Conv.ALL_CONV body
-        else
-          Drule.EQT_ELIM
-            (Conv.AC_CONV (boolTheory.CONJ_ASSOC, boolTheory.CONJ_COMM)
-               (boolSyntax.mk_eq (body, reordered)))
+      fun defined_in term =
+        List.exists (nested_definition variable) (boolSyntax.strip_conj term)
+      val _ =
+        if defined_in body then ()
+        else raise ERR "nested_one_point_conv" "no nested definition"
+      fun lift conv term =
+        Conv.TRY_CONV (Conv.THENC (conv, Conv.QUANT_CONV (lift conv))) term
       fun pull term =
-        if boolSyntax.is_conj term andalso
-           boolSyntax.is_exists (fst (boolSyntax.dest_conj term))
-        then
-          Conv.THENC (Conv.LEFT_AND_EXISTS_CONV, Conv.QUANT_CONV pull) term
-        else if boolSyntax.is_exists term then Conv.QUANT_CONV pull term
-        else Conv.ALL_CONV term
+        if not (boolSyntax.is_conj term) then Conv.ALL_CONV term
+        else if defined_in (fst (boolSyntax.dest_conj term)) then
+          Conv.THENC
+            (Conv.LAND_CONV pull, lift Conv.LEFT_AND_EXISTS_CONV) term
+        else
+          Conv.THENC
+            (Conv.RAND_CONV pull, lift Conv.RIGHT_AND_EXISTS_CONV) term
       fun sink term =
         if boolSyntax.is_exists (snd (boolSyntax.dest_exists term)) then
           Conv.THENC (Conv.SWAP_EXISTS_CONV, Conv.QUANT_CONV sink) term
         else Conv.ALL_CONV term
     in
-      Conv.THENC
-        (Conv.QUANT_CONV reorder,
-         Conv.THENC (Conv.QUANT_CONV pull, sink)) term
+      Conv.THENC (Conv.QUANT_CONV pull, sink) term
     end
 in
   val nested_one_point_ss =
