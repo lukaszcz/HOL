@@ -98,6 +98,33 @@ fun numbered term =
    spares [register_eigen] normalizing every binding in the store at
    every eigenvariable introduction, which is quadratic in the bindings a
    branch has made. *)
+
+(* What a term holds free once the bindings are read: its unbound
+   metavariables by name, the other variables, which of those metavariables
+   are applied, and whether a binding has made a redex, so that a
+   normalization might lose a variable. *)
+type reach =
+  {metas : (string, meta) Redblackmap.dict,
+   others : term HOLset.set,
+   applied : string Redblackset.set,
+   reduces : bool}
+
+(* What a store has found out about a binding.  [written] is the residue with
+   every binding substituted, and the type metavariables it holds; it is
+   made only where the term is asked for, since bindings that mention one
+   another twice make a term exponential in their number.  All of it is true
+   under further bindings too, but for the metavariables they bind, so a
+   store starts with what the one it extends has found.  The next term is
+   written from [source]: from the last one where that is [linear], holding
+   each of its metavariables once, so that a binding goes in at one place,
+   and otherwise from the residue. *)
+type written = {term : term, types : tymeta list, linear : bool}
+type expansion =
+  {reach : reach,
+   source : term,
+   linear : bool,
+   written : written option}
+
 type store =
   {allows : (string, term list) Redblackmap.dict,
    eigens : (string, term list) Redblackmap.dict,
@@ -106,7 +133,8 @@ type store =
    tymetas : (string, tymeta) Redblackmap.dict,
    ty_bindings :
      (string, tymeta * hol_type) Redblackmap.dict,
-   occurring : string Redblackset.set}
+   occurring : string Redblackset.set,
+   known : (string, expansion) Redblackmap.dict ref}
 
 val empty =
   {allows = Redblackmap.mkDict string_compare,
@@ -115,7 +143,8 @@ val empty =
    tm_bindings = Redblackmap.mkDict string_compare,
    tymetas = Redblackmap.mkDict string_compare,
    ty_bindings = Redblackmap.mkDict string_compare,
-   occurring = Redblackset.empty string_compare}
+   occurring = Redblackset.empty string_compare,
+   known = ref (Redblackmap.mkDict string_compare)}
 
 (* Siblings share the tables they inherit from their common store. *)
 fun merge_table table equal (left, right) =
@@ -159,7 +188,8 @@ fun absorb {base, extensions} =
          occurring =
            if Portable.pointer_eq (#occurring store, #occurring extension)
            then #occurring store
-           else Redblackset.union (#occurring store, #occurring extension)}
+           else Redblackset.union (#occurring store, #occurring extension),
+         known = ref (!(#known store))}
   in
     List.foldl merge base extensions
   end
@@ -236,7 +266,8 @@ fun new_meta {allow, ty} (store : store) =
       tm_bindings = #tm_bindings store,
       tymetas = #tymetas store,
       ty_bindings = #ty_bindings store,
-      occurring = #occurring store})
+      occurring = #occurring store,
+      known = #known store})
   end
 
 fun new_tymeta (store : store) =
@@ -252,7 +283,8 @@ fun new_tymeta (store : store) =
       tm_bindings = #tm_bindings store,
       tymetas = tymetas,
       ty_bindings = #ty_bindings store,
-      occurring = #occurring store})
+      occurring = #occurring store,
+      known = #known store})
   end
 
 (* A normalisation that changes nothing returns what it was given.
@@ -304,11 +336,6 @@ fun registered_meta (store : store) name tm =
 
 fun owns_named_meta store name tm =
   Option.isSome (registered_meta store name tm)
-
-fun owned_meta store tm =
-  case meta_name tm of
-    NONE => false
-  | SOME name => owns_named_meta store name tm
 
 fun owned_tymeta (store : store) ty =
   case tymeta_name ty of
@@ -404,77 +431,6 @@ val ordinary_normalization : normalization_operations =
    eta = fn abs => Term.eta_conv abs handle HOL_ERR _ => abs,
    abstraction_operator = is_abs}
 
-type expansion_operations =
-  {instantiate : term -> term,
-   binding : term -> (string * term * term) option,
-   variables : term -> term list,
-   new_memo :
-     unit -> (string, (term * term) option) Redblackmap.dict ref,
-   memo_lookup :
-     (string, (term * term) option) Redblackmap.dict ref * string ->
-     (term * term) option option,
-   traverse_dependencies :
-     (term -> (term * term) option) -> term list -> (term * term) list,
-   make_substitution : (term * term) list -> (term, term) subst,
-   memo_update :
-     (string, (term * term) option) Redblackmap.dict ref * string *
-     (term * term) option -> unit,
-   substitute : (term, term) subst -> term -> term,
-   normalize : term -> term}
-
-(* Expand a binding only through bound metavariables that occur free in its
-   residue.  Substituting a dependency into the whole residue is essential:
-   [Term.subst] alpha-variants enclosing binders when necessary, whereas a
-   recursive walk that replaces a node below a binder can capture the
-   dependency's free variables.  The memo holds NONE for a binding being
-   expanded. *)
-fun dependency_expander function_name
-      ({instantiate, binding, variables, new_memo, memo_lookup,
-        traverse_dependencies, make_substitution,
-        memo_update, substitute, normalize} :
-        expansion_operations) =
-  let
-    val memo = new_memo ()
-
-    fun cycle name =
-      raise mk_HOL_ERR "clasetMeta" function_name
-        ("cyclic persistent term binding for " ^ name)
-
-    fun expand variable =
-      case binding variable of
-          NONE => NONE
-        | SOME (name, redex, raw_residue) =>
-            (case memo_lookup (memo, name) of
-                 SOME NONE => cycle name
-               | SOME result => result
-               | NONE =>
-                   let
-                     val _ = memo_update (memo, name, NONE)
-                     val residue = instantiate raw_residue
-                     val dependencies =
-                       traverse_dependencies expand (variables residue)
-                     val expanded =
-                       normalize (substitute
-                         (make_substitution dependencies)
-                         residue)
-                     val result = SOME (instantiate redex, expanded)
-                     val _ = memo_update (memo, name, result)
-                   in
-                     result
-                   end)
-
-    fun substitution tm =
-      let
-        val instantiated = instantiate tm
-        val expanded =
-          traverse_dependencies expand (variables instantiated)
-      in
-        (instantiated, make_substitution expanded)
-      end
-  in
-    {expand = expand, substitution = substitution}
-  end
-
 (* Most metavariables a term holds are unbound, and the binding table
    answers that alone: the registration, which compares normalized
    types, is asked only of a bound one. *)
@@ -489,25 +445,175 @@ fun ordinary_binding (store : store) variable =
                    NONE => NONE
                  | SOME redex => SOME (name, redex, residue))
 
-fun ordinary_expansion normalize store =
-  {instantiate = inst_types store,
-   binding = ordinary_binding store,
-   variables = free_vars,
-   new_memo = fn () => ref (Redblackmap.mkDict string_compare),
-   memo_lookup = fn (memo, name) => Redblackmap.peek (!memo, name),
-   traverse_dependencies = List.mapPartial,
-   make_substitution =
-     map
-       (fn (redex, residue) =>
-         {redex = redex, residue = residue}),
-   memo_update =
-     fn (memo, name, result) =>
-       memo := Redblackmap.insert (!memo, name, result),
-   substitute = Term.subst,
-   normalize = normalize}
+fun set_known (store : store) name expansion =
+  let val known = #known store
+  in known := Redblackmap.insert (!known, name, expansion) end
 
-fun ordinary_expander function_name normalize store =
-  dependency_expander function_name (ordinary_expansion normalize store)
+val no_metas : (string, meta) Redblackmap.dict =
+  Redblackmap.mkDict string_compare
+val no_names = Redblackset.empty string_compare
+
+(* What [tm] holds as it stands, and whether it holds each of its
+   metavariables once. *)
+fun own_reach tm =
+  let
+    fun add (variable, (metas, others)) =
+      case meta_name variable of
+          SOME name => (Redblackmap.insert (metas, name, variable), others)
+        | NONE => (metas, HOLset.add (others, variable))
+    fun visit (tm, found) =
+      if is_comb tm then
+        let
+          val (operator, operand) = dest_comb tm
+          val (places, applied, redex) =
+            visit (operator, visit (operand, found))
+        in
+          (places,
+           case meta_name operator of
+               SOME name => Redblackset.add (applied, name)
+             | NONE => applied,
+           redex orelse is_abs operator)
+        end
+      else if is_abs tm then visit (#2 (dest_abs tm), found)
+      else if is_meta tm then (#1 found + 1, #2 found, #3 found)
+      else found
+    val (metas, others) =
+      List.foldl add (no_metas, empty_tmset) (free_vars tm)
+    val (places, applied, reduces) = visit (tm, (0, no_names, false))
+  in
+    ({metas = metas, others = others, applied = applied, reduces = reduces},
+     places = Redblackmap.numItems metas)
+  end
+
+fun still_unbound ({tm_bindings, ...} : store) metas =
+  not (Redblackmap.existsi
+         (fn (name, _ : meta) => Redblackmap.inDomain (tm_bindings, name))
+         metas)
+
+(* [reach] with the bindings of its metavariables read. *)
+fun read_reach store (reach as {metas, others, applied, reduces} : reach) =
+  if still_unbound store metas then reach
+  else
+    let
+      fun read (name, meta, found : reach) =
+        case ordinary_binding store meta of
+            NONE =>
+              {metas = Redblackmap.insert (#metas found, name, meta),
+               others = #others found,
+               applied =
+                 if Redblackset.member (applied, name)
+                 then Redblackset.add (#applied found, name)
+                 else #applied found,
+               reduces = #reduces found}
+          | SOME (_, _, residue) =>
+              let
+                val reached = #reach (expansion_of store name residue)
+              in
+                {metas =
+                   Redblackmap.foldl
+                     (fn (name, meta, metas) =>
+                        Redblackmap.insert (metas, name, meta))
+                     (#metas found) (#metas reached),
+                 others = HOLset.union (#others found, #others reached),
+                 applied =
+                   Redblackset.union (#applied found, #applied reached),
+                 reduces =
+                   #reduces found orelse #reduces reached orelse
+                   Redblackset.member (applied, name)}
+              end
+    in
+      Redblackmap.foldl read
+        {metas = no_metas, others = others, applied = no_names,
+         reduces = reduces}
+        metas
+    end
+
+and expansion_of (store : store) name residue : expansion =
+  let
+    fun renewed ({reach, source, linear, written} : expansion) =
+      let
+        val (source, linear) =
+          case written of
+              SOME {term, linear = true, ...} => (term, true)
+            | _ => (source, linear)
+        val expansion =
+          {reach = read_reach store reach, source = source, linear = linear,
+           written = NONE}
+        val _ = set_known store name expansion
+      in
+        expansion
+      end
+  in
+    case Redblackmap.peek (!(#known store), name) of
+        SOME expansion =>
+          if still_unbound store (#metas (#reach expansion)) then expansion
+          else renewed expansion
+      | NONE =>
+          let val (reach, linear) = own_reach residue
+          in
+            renewed
+              {reach = reach, source = residue, linear = linear,
+               written = NONE}
+          end
+  end
+
+fun open_types ({ty_bindings, ...} : store) types =
+  not (List.exists
+         (fn ty =>
+            Redblackmap.inDomain (ty_bindings, valOf (tymeta_name ty)))
+         types)
+
+(* A binding's residue with every binding substituted, and the type
+   metavariables it holds.  Substituting a dependency into the whole residue
+   is essential: [Term.subst] alpha-variants enclosing binders when
+   necessary, whereas a recursive walk that replaces a node below a binder
+   can capture the dependency's free variables. *)
+fun written_out store name residue =
+  let
+    val {reach, source, linear, written} = expansion_of store name residue
+    fun write () =
+      let
+        val source' = inst_types store source
+        val own_types =
+          if Redblackmap.isEmpty (#tymetas store) then []
+          else List.filter is_tymeta (type_vars_in_term source')
+        (* [linear] still holds where no two bindings read bring in the same
+           metavariable: [places] counts them with their repetitions. *)
+        fun read (variable, found as (substitution, types, linear, places)) =
+          case ordinary_binding store variable of
+              NONE =>
+                if is_meta variable
+                then (substitution, types, linear, places + 1)
+                else found
+            | SOME (name, _, residue) =>
+                let
+                  val dependency = written_out store name residue
+                  val {metas, ...} = #reach (expansion_of store name residue)
+                in
+                  ((variable |-> #term dependency) :: substitution,
+                   Lib.op_union same_tymeta (#types dependency) types,
+                   linear andalso #linear dependency,
+                   places + Redblackmap.numItems metas)
+                end
+        val (substitution, types, linear', places) =
+          List.foldl read ([], own_types, linear, 0) (free_vars source')
+        val result =
+          {term = Term.subst substitution source', types = types,
+           linear =
+             linear' andalso places = Redblackmap.numItems (#metas reach)}
+        val _ =
+          set_known store name
+            {reach = reach, source = source, linear = linear,
+             written = SOME result}
+      in
+        result
+      end
+  in
+    case written of
+        SOME result =>
+          if open_types store (#types result) then result else write ()
+      | NONE => write ()
+  end
 
 (* Whether a variable named as a metavariable the store binds occurs in
    [tm], free or bound.  Without one the expansion below finds no
@@ -546,92 +652,24 @@ fun unbound (store : store) tm =
   Redblackmap.numItems (#tm_bindings store) = 0 orelse
   not (mentions_bound_meta store tm)
 
-fun substitute_expanded substitution tm =
-  let val (instantiated, expanded) = substitution tm
-  in Term.subst expanded instantiated end
+(* The binding of a variable of a term whose types are instantiated. *)
+fun expanded store variable =
+  case ordinary_binding store variable of
+      NONE => NONE
+    | SOME (name, _, residue) =>
+        SOME (variable |-> #term (written_out store name residue))
 
-fun instantiate_with function_name store tm =
-  if unbound store tm then inst_types store tm
-  else
-    substitute_expanded
-      (#substitution (ordinary_expander function_name Lib.I store)) tm
-
-val instantiate = instantiate_with "instantiate"
+fun instantiate store tm =
+  let val instantiated = inst_types store tm
+  in
+    if unbound store tm then instantiated
+    else
+      Term.subst (List.mapPartial (expanded store) (free_vars instantiated))
+        instantiated
+  end
 
 fun norm store tm =
-  beta_eta_normalize ordinary_normalization (instantiate_with "norm" store tm)
-
-(* [norm store] for many terms: a binding is expanded once for all of them.
-   A line that goes on for long binds its unknowns in chains, and to walk
-   the chain anew from each of its bindings is quadratic in its length. *)
-fun shared_norm store =
-  let
-    val {substitution, ...} = ordinary_expander "norm" Lib.I store
-  in
-    fn tm =>
-      beta_eta_normalize ordinary_normalization
-        (if unbound store tm then inst_types store tm
-         else substitute_expanded substitution tm)
-  end
-
-(* The variables that [norm store tm] may have free, their types not yet
-   instantiated, and whether it may lack some of them.  Each binding is
-   followed once: where bindings mention one another twice, the term they
-   make is exponential in their number.  Only a reduction loses a variable,
-   and a residue is normal when it is bound, so that takes a bound
-   metavariable that is applied, or a redex in [tm]. *)
-fun reachable store =
-  let
-    val binding = ordinary_binding store
-    val memo = ref (Redblackmap.mkDict string_compare)
-    fun reducible tm =
-      if is_comb tm then
-        let val (operator, operand) = dest_comb tm
-        in
-          is_abs operator orelse
-          is_var operator andalso Option.isSome (binding operator) orelse
-          reducible operator orelse reducible operand
-        end
-      else is_abs tm andalso reducible (#2 (dest_abs tm))
-    fun reach tm =
-      let
-        fun add (variable, (found, reduces)) =
-          case binding variable of
-              NONE => (HOLset.add (found, variable), reduces)
-            | SOME (name, _, residue) =>
-                let val (found', reduces') = follow name residue
-                in (HOLset.union (found, found'), reduces orelse reduces') end
-      in
-        List.foldl add (empty_tmset, reducible tm) (free_vars tm)
-      end
-    and follow name residue =
-      case Redblackmap.peek (!memo, name) of
-          SOME known => known
-        | NONE =>
-            let
-              val known = reach residue
-              val _ = memo := Redblackmap.insert (!memo, name, known)
-            in
-              known
-            end
-  in
-    reach
-  end
-
-(* Whether [test], which must not depend on whether a variable's type is
-   instantiated, holds of every free variable of [norm store tm]. *)
-fun every_variable store =
-  let
-    val reach = reachable store
-    val normalize = shared_norm store
-  in
-    fn test => fn tm =>
-      let val (variables, reduces) = reach tm
-      in
-        not (Option.isSome (HOLset.find (not o test) variables)) orelse
-        reduces andalso List.all test (free_vars (normalize tm))
-      end
-  end
+  beta_eta_normalize ordinary_normalization (instantiate store tm)
 
 fun insert_meta store (m, metas) =
   case meta_name m of
@@ -654,17 +692,15 @@ fun metas_of store tm =
   if not (has_term_metas store) then []
   else if unbound store tm then metas_of_normalized store (norm store tm)
   else
-    let val (variables, reduces) = reachable store tm
+    let val {metas, reduces, ...} = read_reach store (#1 (own_reach tm))
     in
       if reduces then metas_of_normalized store (norm store tm)
       else
         collect_metas store
-          (map (inst_types store) (HOLset.listItems variables))
+          (map (inst_types store o #2) (Redblackmap.listItems metas))
     end
 
-fun occurs_unbound store tm =
-  has_term_metas store andalso
-  List.exists (owned_meta store) (free_vars (norm store tm))
+fun occurs_unbound store tm = not (null (metas_of store tm))
 
 fun same_var left right = aconv left right
 
@@ -702,24 +738,36 @@ fun allowed store meta = allowance store (valOf (meta_name meta))
 
 fun respect_allows store bindings =
   let
-    val every_variable = every_variable store
+    fun respected (name, residue) =
+      let
+        val {others, reduces, ...} =
+          #reach (expansion_of store name residue)
+        val allowed = eigen_allowed store (allowance store name)
+      in
+        not (Option.isSome (HOLset.find (not o allowed) others)) orelse
+        reduces andalso term_allowed store name residue
+      end
   in
-    List.all
-      (fn (name, residue) =>
-        every_variable (eigen_allowed store (allowance store name)) residue)
-      bindings
+    List.all respected bindings
   end
 
 fun may_be (store : store) meta eigen =
   let
-    val lacks_meta = every_variable store (not o same_meta meta)
+    val sought = valOf (meta_name meta)
+    fun lacks_meta name residue =
+      let
+        val {metas, reduces, ...} = #reach (expansion_of store name residue)
+      in
+        not (Redblackmap.inDomain (metas, sought)) orelse
+        reduces andalso
+        not (List.exists (same_meta meta) (free_vars (norm store residue)))
+      end
     fun permits (name, residue) =
-      lacks_meta residue orelse
+      lacks_meta name residue orelse
       term_allowed store name eigen
   in
     admits store meta eigen andalso
-    (not (Redblackset.member (#occurring store, valOf (meta_name meta)))
-     orelse
+    (not (Redblackset.member (#occurring store, sought)) orelse
      List.all permits (Redblackmap.listItems (#tm_bindings store)))
   end
 
@@ -745,7 +793,8 @@ fun register_eigen eigen (store : store) =
              tm_bindings = #tm_bindings store,
              tymetas = #tymetas store,
              ty_bindings = #ty_bindings store,
-             occurring = #occurring store}
+             occurring = #occurring store,
+             known = #known store}
           (* No residue can normalize to a term mentioning a variable no
              residue holds, so a name outside [occurring] leaves every
              binding's allow-set exactly as it was. *)
@@ -798,7 +847,8 @@ fun bind (m, tm) (store : store) =
                    List.foldl
                      (fn (variable, known) =>
                        Redblackset.add (known, #1 (dest_var variable)))
-                     (#occurring store) variables}
+                     (#occurring store) variables,
+                 known = ref (!(#known store))}
               (* A binding's allow-set admits all its normalized residue held
                  so far, so only the eigenvariables this residue brings in
                  can break it, and only for a binding whose residue depends
@@ -853,7 +903,8 @@ fun bind_ty (tymeta, ty) (store : store) =
                ty_bindings =
                  Redblackmap.insert
                    (#ty_bindings store, name, (tymeta, residue)),
-               occurring = #occurring store}
+               occurring = #occurring store,
+               known = ref (!(#known store))}
         end
 
 fun ground_types (store : store) =
@@ -979,12 +1030,11 @@ fun instantiate_thm (store : store) theorem =
     val type_subst =
       List.mapPartial type_binding
         (Lib.mk_set (List.concat (map type_vars_in_term terms)))
-    val {expand, ...} =
-      ordinary_expander "instantiate_thm"
-        (beta_eta_normalize ordinary_normalization) store
     fun term_binding variable =
-      Option.map (fn (redex, residue) => {redex = redex, residue = residue})
-        (expand variable)
+      Option.map
+        (fn {redex, residue} =>
+          redex |-> beta_eta_normalize ordinary_normalization residue)
+        (expanded store (inst_types store variable))
     val term_subst = List.mapPartial term_binding (free_varsl terms)
   in
     Drule.INST_TY_TERM (term_subst, type_subst) theorem

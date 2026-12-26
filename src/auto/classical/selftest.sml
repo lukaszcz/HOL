@@ -266,6 +266,86 @@ val _ =
          not (Option.isSome (clasetMeta.bind (permitted, eigen) store3))
        end)
 
+(* A store keeps the terms it has written out and hands them on.  Each is
+   asked for in one store, and then in stores that bind its unknowns in
+   other ways, of which none may see what another has made of it. *)
+val _ =
+  test
+    ("a store does not see what one made from it has written out",
+     fn () =>
+       let
+         val num_ty = numSyntax.num
+         fun meta store =
+           clasetMeta.new_meta {allow = [], ty = num_ty} store
+         fun bound (binding, store) =
+           the_store (clasetMeta.bind binding store)
+         fun pair (left, right) = numSyntax.mk_plus (left, right)
+         val num = numSyntax.term_of_int
+         val (m1, store) = meta clasetMeta.empty
+         val (m2, store) = meta store
+         val (m3, store) = meta store
+         val (m4, store) = meta store
+         fun gives store term expected =
+           aconv (clasetMeta.instantiate store term) expected andalso
+           clasetMeta.occurs_unbound store term =
+             List.exists clasetMeta.is_meta (free_vars expected)
+         (* [m2] stands once in the value of [m1], and [m4] twice in that of
+            [m3], so the one is written on and the other written anew. *)
+         val base =
+           bound ((m3, pair (m4, m4)), bound ((m1, pair (m2, num 1)), store))
+         fun at_base () =
+           gives base m1 (pair (m2, num 1)) andalso
+           gives base m3 (pair (m4, m4))
+         fun extended value =
+           let
+             val deeper = bound ((m2, m3), base)
+             val held = pair (m4, m4)
+             val open_still =
+               gives deeper m1 (pair (held, num 1)) andalso
+               gives deeper m3 held
+             val closed = bound ((m4, value), deeper)
+             val written = pair (value, value)
+           in
+             open_still andalso gives closed m1 (pair (written, num 1))
+             andalso gives closed m3 written andalso
+             gives deeper m1 (pair (held, num 1))
+           end
+       in
+         at_base () andalso extended (num 5) andalso extended (num 6)
+         andalso at_base ()
+       end)
+
+(* The type of an unknown written out before is still refined. *)
+val _ =
+  test
+    ("a term written out follows a type bound later, and then its unknown",
+     fn () =>
+       let
+         val (ty, store) = clasetMeta.new_tymeta clasetMeta.empty
+         val (m1, store) = clasetMeta.new_meta {allow = [], ty = ty} store
+         val (m2, store) = clasetMeta.new_meta {allow = [], ty = ty} store
+         val store = the_store (clasetMeta.bind (m1, m2) store)
+         fun type_in store = Term.type_of (clasetMeta.instantiate store m1)
+         val before = type_in store
+         val typed =
+           the_store (clasetMeta.bind_ty (ty, numSyntax.num) store)
+         (* The unknown read under its first type is the one bound now. *)
+         fun gives_five typed =
+           let
+             val five = numSyntax.term_of_int 5
+             val closed =
+               the_store
+                 (clasetMeta.bind (clasetMeta.norm typed m2, five) typed)
+           in
+             aconv (clasetMeta.instantiate closed m1) five andalso
+             aconv (clasetMeta.norm closed m1) five andalso
+             not (clasetMeta.occurs_unbound closed m1)
+           end
+       in
+         before = ty andalso type_in typed = numSyntax.num andalso
+         gives_five typed andalso type_in store = ty
+       end)
+
 (* [bind] checks only some of the bindings again.  In each case but the
    last two, a value brings in a parameter that an unknown bound earlier
    may not hold, through the bindings between them. *)
