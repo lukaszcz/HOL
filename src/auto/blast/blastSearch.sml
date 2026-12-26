@@ -1365,7 +1365,8 @@ datatype interruption_cleanup = Restore | AbandonOwned
 (* In the [other_order] the unsafe assumptions that the safe steps have left
    a branch with are opened the last one first.  [step] is called before each
    step of the search, with whether that differs from the usual order in a
-   branch so far. *)
+   branch so far, how many branches are open, and whether safe steps alone
+   have led to the one in front. *)
 fun runGoal {trace_level, keep_history, resumable, other_order, step}
     rule_cache cleanup_policy instrumentation claset depth goal cont =
   let
@@ -1381,10 +1382,10 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
     val cut = ref false
     val had_order = ref false
     (* The negated conclusions, by their tokens. *)
-    val negated = ref ([] : assumption_token list)
+    val negated = ref (Redblackset.empty Int.compare)
     fun isNegated (formula, _) =
       case trackedToken formula of
-          SOME token => List.exists (fn token' => token = token') (!negated)
+          SOME token => Redblackset.member (!negated, token)
         | NONE => false
     (* A branch without [states] has opened no unsafe formula yet.  In both
        orders a negated conclusion comes before the assumptions. *)
@@ -2083,7 +2084,12 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
                  | _ => stack)
           | leave [] = []
       in
-      (step (!had_order);
+      (step
+         {orders_differ = !had_order, open_branches = open_count,
+          only_safe =
+            case brs of
+                ({states, ...} : search_branch) :: _ => null states
+              | [] => false};
        instrumentEntry brs;
        (if null entry_followed then () else followed := leave entry_followed);
        (case (entry_attempted, brs) of
@@ -2487,7 +2493,7 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
                         let
                           val token = freshToken ()
                           val term = negOfGoal (trackedTerm formula)
-                          val _ = negated := token :: !negated
+                          val _ = negated := Redblackset.add (!negated, token)
                         in
                           (unopened (accountOf formula) (term, SOME token),
                            (token, term) :: assumptions)
@@ -2817,11 +2823,34 @@ val first_turn = 20
 (* How many steps the usual order makes for one of the other. *)
 val steps_for_one = 4
 
-(* The steps that a search may still make when the one in the other order
-   has failed, beyond those the usual order has made by then.  Of the goals
-   of the benchmarks that the one proves where the other fails, all but
-   set_L1610_Pow_Compl need no more than 1212, whichever order it is. *)
+(* The steps on the way to any branch that the other order may still make
+   when the usual one has failed. *)
 val after_failure = 2500
+
+type front = {orders_differ : bool, open_branches : int, only_safe : bool}
+
+(* The way to the branch in front.  Safe steps split a goal into parts, and
+   what it takes to prove one of them does not count for the next: [safe]
+   has the number of the safe steps that led to each part still open, the
+   part in front first, each with the number of the branches open then, and
+   [opened] is the number of steps made since in that part.  A search that
+   splits off one part after the other for ever has an ever longer way. *)
+type way = {safe : (int * int) list, opened : int}
+
+fun wayLength ({safe, opened} : way) =
+  (case safe of (_, steps) :: _ => steps | [] => 0) + opened
+
+fun stepOn ({safe, opened} : way) ({open_branches, only_safe, ...} : front) =
+  if not only_safe then {safe = safe, opened = opened + 1}
+  else
+    let
+      fun leave (parts as (branches, steps) :: outer) =
+            if branches > open_branches then leave outer
+            else if branches = open_branches then
+              (open_branches, steps + 1) :: outer
+            else (open_branches, steps + 1) :: parts
+        | leave [] = [(open_branches, 1)]
+    in {safe = leave safe, opened = 0} end
 
 (* A formula that a branch opens leaves less depth for the others, and what
    comes of it is searched before them; it is not taken back.  So one order
@@ -2831,14 +2860,16 @@ val after_failure = 2500
    other order goes on until it has made one for [steps_for_one].  It is
    not charged to the budget of the first, which has all of it as if it
    were alone, and a proof in Isabelle's order costs little more for it.
-     Where one of them fails, most often the other would too, and it can
-   take far longer to.  So it then goes on for a bounded time only.
+     Where Isabelle's order fails, most often the other would too, and it
+   can take far longer to.  So it then goes on for a bounded time only:
+   each part of the goal has the same, however many there are.  Where the
+   other fails, Isabelle's order goes on as if it were alone.
 
    The search in the other order is run from within a step of the first, so
    only the first has to stop and go on with the budget. *)
 fun searchInTurns ctxt resumable instrumentation claset depth goal cont =
   let
-    exception GIVEN_UP
+    exception OTHER_PROVED
     val trace_level = traceUtil.level_of blastRule.tracer ctxt
     val rule_cache = blastRule.newCache trace_level
     fun run instrumentation {resumable, other_order, step} =
@@ -2850,46 +2881,53 @@ fun searchInTurns ctxt resumable instrumentation claset depth goal cont =
     val order_matters = ref false
     val made = ref 0
     val next_turn = ref first_turn
-    val most = ref (NONE : int option)
     val other_made = ref 0
-    val other_most = ref 0
+    (* The way of the other search from where the first has failed. *)
+    val way = ref (NONE : way option)
 
-    fun other_step _ =
-      if !other_made >= !other_most then
-        raise searchBudget.LimitReached
-          (searchBudget.Candidate,
-           {candidates = 0, applications = 0, normalization = 0})
-      else other_made := !other_made + 1
+    fun other_step front =
+      let
+        val goes_on =
+          case !way of
+              NONE => !other_made < !made div steps_for_one
+            | SOME so_far =>
+                let val so_far = stepOn so_far front
+                in
+                  way := SOME so_far;
+                  wayLength so_far <= after_failure
+                end
+      in
+        if goes_on then other_made := !other_made + 1
+        else
+          raise searchBudget.LimitReached
+            (searchBudget.Candidate,
+             {candidates = 0, applications = 0, normalization = 0})
+      end
     val other =
       ref (SOME (fn () =>
         run Stats {resumable = true, other_order = true, step = other_step}))
-    fun other_until steps =
+    fun turn_of_other () =
       case !other of
           NONE => NONE
         | SOME go_on =>
-            (other_most := steps;
-             case go_on () of
+            (case go_on () of
                  RunYielded {resume, ...} => (other := SOME resume; NONE)
                | RunDone report => (other := NONE; SOME report))
-    val other_report = ref NONE
+    val other_proof = ref NONE
 
-    fun first_step had_order =
-      (if (case !most of SOME steps => !made >= steps | NONE => false) then
-         raise GIVEN_UP
-       else made := !made + 1;
-       if had_order then order_matters := true else ();
-       if not had_order orelse !made < !next_turn then ()
+    fun first_step ({orders_differ, ...} : front) =
+      (made := !made + 1;
+       if orders_differ then order_matters := true else ();
+       if not orders_differ orelse !made < !next_turn then ()
        else
          (next_turn := 2 * !made;
-          case other_until (!made div steps_for_one) of
-              NONE => ()
-            | SOME report =>
-                (other_report := SOME report;
-                 if isSome (#result report) then raise GIVEN_UP
-                 else most := SOME (!made + after_failure))))
+          case turn_of_other () of
+              SOME (report as {result = SOME _, ...}) =>
+                (other_proof := SOME report; raise OTHER_PROVED)
+            | _ => ()))
 
     fun first go_on =
-      case go_on () handle GIVEN_UP => RunDone (valOf (!other_report)) of
+      case go_on () handle OTHER_PROVED => RunDone (valOf (!other_proof)) of
           RunYielded {kind, usage, trail_assignments, resume} =>
             RunYielded
               {kind = kind, usage = usage,
@@ -2899,7 +2937,8 @@ fun searchInTurns ctxt resumable instrumentation claset depth goal cont =
             RunDone {result = NONE,
                      statistics = {cut_by_depth = true, ...}, ...} =>
             if !order_matters then
-              (case other_until (!made + after_failure) of
+              (way := SOME {safe = [], opened = 0};
+               case turn_of_other () of
                    SOME (proved as {result = SOME _, ...}) => RunDone proved
                  | _ => failed)
             else failed

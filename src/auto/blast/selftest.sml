@@ -5213,9 +5213,13 @@ val _ = Theory.new_theory "blastSelftest"
    searched first.  In the first goal only the [order_need] opened first
    leaves the depth to use its instance, and the proof wants the second of
    them.  In the second goal an [order_need] opened first brings 2 ** 9
-   formulas that say nothing of the goal, too many for the budget.  The
-   last goal has no proof: the search fails with the second assumption
-   opened first, and with the first one it never ends. *)
+   formulas that say nothing of the goal, too many for the budget.  With
+   many conclusions the one order fails in the first of them, and the other
+   has all of them to prove.
+     The last goals have no proof.  The search fails in the usual order,
+   and in the other one it never ends: in the second goal it proves the
+   first conclusion, and then the rule for [order_rel 2] splits off one
+   branch with a proof after the other. *)
 val _ =
   let
     fun holds (name, tm) = Definition.new_definition (name, tm)
@@ -5254,6 +5258,21 @@ val _ =
       dests true [``!y. order_rel 1 y ==> ?z. order_rel 1 z``]
     fun both_orders assumptions =
       [("as given", assumptions), ("reversed", List.rev assumptions)]
+    val (_, depth, depth_rules, needs) = depth_goal
+    val wanted = ``?x. order_end x``
+    val endless_goal =
+      ("the search never ends", 1, endless_rule,
+       [``!x. order_need x ==> order_rel 1 x``,
+        ``!x. order_ready x ==> order_tree 0 x``,
+        ``order_need 0``, ``order_ready 0``],
+       ``order_end 0``)
+    val endless_part =
+      ("it closes branches for ever", depth,
+       depth_rules o
+       dests true
+         [``!y. order_rel 2 y ==>
+                (?z. order_rel 2 z) \/ (^wanted ==> order_ready 0)``],
+       needs, ``^wanted /\ (order_rel 2 0 ==> order_ready 0)``)
     fun proves claset depth (goal : Abbrev.goal) () =
       let
         val budget =
@@ -5267,6 +5286,10 @@ val _ =
               Term.aconv (concl (validation [])) (#2 goal)
           | _ => false
       end
+    fun solves rules depth goal =
+      autoTestTimeout.apply (Time.fromSeconds 10)
+        (clasetLib.with_claset (rules (clasetLib.the_claset ()))
+           (blast_solves (tableauLib.BLAST_DEPTH_TAC depth []))) goal
   in
     List.app
       (fn (name, depth, rules, assumptions) =>
@@ -5274,7 +5297,6 @@ val _ =
            (fn (order, assumptions) =>
               let
                 val claset = rules (clasetLib.the_claset ())
-                val wanted = ``?x. order_end x``
               in
                 test
                   ("BLAST proves a goal " ^ name ^ ", " ^ order,
@@ -5289,21 +5311,20 @@ val _ =
     List.app
       (fn (order, assumptions) =>
          test
-           ("BLAST ends where the search ends in one order only, " ^ order,
+           ("BLAST proves 400 conclusions in one order, " ^ order,
             fn () =>
-              (autoTestTimeout.apply (Time.fromSeconds 10)
-                 (clasetLib.with_claset
-                    (endless_rule (clasetLib.the_claset ()))
-                    (fn () =>
-                       test_valid (tableauLib.BLAST_DEPTH_TAC 1 [])
-                         (assumptions, ``order_end 0``))) ();
-               false)
-              handle HOL_ERR _ => true
-                   | autoTestTimeout.TIMEOUT _ => false))
-      (both_orders
-         [``!x. order_need x ==> order_rel 1 x``,
-          ``!x. order_ready x ==> order_tree 0 x``,
-          ``order_need 0``, ``order_ready 0``])
+              solves depth_rules depth
+                (assumptions,
+                 boolSyntax.list_mk_conj (List.tabulate (400, K wanted)))))
+      (both_orders needs);
+    List.app
+      (fn (name, depth, rules, assumptions, conclusion) =>
+         test
+           ("BLAST ends where " ^ name ^ " in the other order",
+            fn () =>
+              not (solves rules depth (assumptions, conclusion))
+              handle autoTestTimeout.TIMEOUT _ => false))
+      [endless_goal, endless_part]
   end
 
 (* A rule is copied for unification only if its pattern could unify with
