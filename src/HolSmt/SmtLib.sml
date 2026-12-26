@@ -3345,49 +3345,14 @@ local
       val arrays =
         function_arrays orelse
         List.exists combinSyntax.is_update_comb all_subterms
-      (* A marked set that reaches an ordinary argument position can need
-         the predicate encoding. Independent predicates have no set mark. *)
-      fun only_native_sets marked_sets =
-        let
-          fun marked tm = Redblackset.member (marked_sets, tm)
-          fun opaque_set_operator tm =
-            Term.is_const tm andalso
-            (#Thy (Term.dest_thy_const tm) = "pred_set" orelse
-             same_const tm pred_setSyntax.in_tm)
-          val seen = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_code 4, initial = 31,
-             plateau = Array.maxLen}
-          fun scan tm = SmtPointerTable.memo seen tm (fn () =>
-            if known_finite tm then false
-            else if boolSyntax.is_forall tm orelse boolSyntax.is_exists tm
-            then scan (Term.body (Term.rand tm))
-            else if Term.is_abs tm then value false (Term.body tm)
-            else if Term.is_comb tm then
-              case collection_let_children tm of
-                SOME (body :: bindings) =>
-                  scan body orelse List.exists (value true) bindings
-              | _ =>
-                  let
-                    val (head, args) = boolSyntax.strip_comb tm
-                    val native = is_native_set_head head orelse
-                      same_const head boolSyntax.equality orelse
-                      (boolSyntax.is_cond tm andalso marked tm)
-                  in scan head orelse List.exists (value native) args end
-            else false)
-          and value native tm = (not native andalso marked tm) orelse scan tm
-        in
-          not (Redblackmap.existsi
-            (fn ((tm,_),_) => opaque_set_operator tm) tmdict) andalso
-          not (List.exists scan terms)
-        end
     in
-      (LogicFeatures {quantifiers = quantifiers,
+      LogicFeatures {quantifiers = quantifiers,
         uninterpreted = uninterpreted,
         arrays = arrays, bitvectors = bitvectors, integers = integers,
         reals = reals, floating_point = floating_point, strings = strings,
         sequences = sequences, sets = sets, bags = bags,
         datatypes = datatypes, nonlinear = nonlinear,
-        higher_order = higher_order}, only_native_sets)
+        higher_order = higher_order}
     end
 
   (* This presence flag retains the legacy string type/operator scan,
@@ -7266,7 +7231,7 @@ local
     val smtlibs = smtlibs @ [negated]
     val (tydict, typed_terms) = acc
     val tmdict = Redblackmap.map (fn (_, (name,_)) => name) typed_terms
-    val (features, only_native_sets) =
+    val features =
       infer_features known_finite regime terms tydict tmdict
     (* QF_AX allows constants and free sorts, but no non-nullary UF. *)
     val has_nonnullary_uf = Redblackmap.existsi
@@ -7306,6 +7271,14 @@ local
       in
         Portable.finally restore work ()
       end
+    (* An emitted set operator in the declaration dictionary is opaque.
+       Native Set arguments already have their set semantics at use sites. *)
+    fun only_native_sets () =
+      record_set_backend = CVC5NativeSet andalso null dropped andalso
+      not (Redblackmap.existsi
+        (fn ((tm,_),_) => Term.is_const tm andalso
+          (#Thy (Term.dest_thy_const tm) = "pred_set" orelse
+           same_const tm pred_setSyntax.in_tm)) tmdict)
     val translation = {logic = selected_logic, regime = regime,
       tydict = tydict, tmdict = tmdict,
       bag_array_sorts =
@@ -7314,10 +7287,7 @@ local
           SOME recorded_sorts
         else NONE,
       generated_array_definitions = List.rev (!(generated_array_definitions ())),
-      only_native_sets =
-        if record_set_backend = CVC5NativeSet andalso null dropped then
-          fn () => only_native_sets marked_sets
-        else Lib.K false,
+      only_native_sets = only_native_sets,
       records = records, dropped = dropped}
   in
     (translation,outbound_query_script
