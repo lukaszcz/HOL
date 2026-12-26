@@ -6090,6 +6090,39 @@ val _ =
          closes_goal (aesopLib.AESOP_TAC [induction]) ([], concl induction)
        end)
 
+(* The first search simplifies eight disjunctions into 256 goals, again and
+   again.  A later one takes the conjunction apart first, and has eight
+   goals that need a long simplification each. *)
+val either_left_def =
+  new_definition ("either_left_def", ``either_left (n:num) = (n < 100)``)
+val either_right_def =
+  new_definition ("either_right_def", ``either_right (n:num) = (n < 100)``)
+val either_def = new_definition ("either_def", ``either (n:num) = (n < 100)``)
+
+val _ =
+  check
+    ("AESOP has simplifications left for a search after one that spent them",
+     fn () =>
+       let
+         fun holds statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC
+                [either_left_def, either_right_def, either_def])
+         fun at predicate index =
+           Term.mk_comb (predicate, numSyntax.term_of_int index)
+         fun each f = List.tabulate (8, f)
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+             [holds ``!n. either_left n ==> either n``,
+              holds ``!n. either_right n ==> either n``])
+           (each (fn index =>
+              boolSyntax.mk_disj
+                (at ``either_left`` index, at ``either_right`` index)),
+            boolSyntax.list_mk_conj (each (at ``either``)))
+       end)
+
 val _ =
   check
     ("AESOP applies a safe rule to a formula that it opens a goal for",

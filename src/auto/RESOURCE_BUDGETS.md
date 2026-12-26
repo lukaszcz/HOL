@@ -169,13 +169,19 @@ numbers:
   it that are not smaller in all.  In the normalisation only what a
   goal takes beyond the 10000 counts, and the first goal of a search is
   free.
+- 125000 (`search_reserve`) of that total at least for each search of a
+  call, even when those before have spent it.  Two readings of the facts
+  have up to two searches each.  Eight goals `Ci`, each from `Ai \/ Bi`,
+  are proved in the last one, with 66000 to 94000 for each of them, after
+  simplifications into 256 goals have spent the total.
 - 3000 (`spent_allowance`) in place of the 10000 once that total is spent.
 
 So a call spends at most 1000000 units on long simplifications that
-achieve nothing, in both readings of its facts together, and 1000000 more
-on the first goal, which is not tried again.  The rest is bounded by the
-goals it comes to: 10000 for each before the total is spent and 3000
-after, and 1000000 for each goal that its simplification changes.
+achieve nothing, in both readings of its facts together, 125000 more in
+each search after the first, and 1000000 more on the first goal, which is
+not tried again.  The rest is bounded by the goals it comes to: 10000 for
+each before the total is spent and 3000 after, and 1000000 for each goal
+that its simplification changes.
 
 A simplification that spends its units and met a growing term is made
 again with such terms cut, for as many units again.  Both count towards

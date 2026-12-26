@@ -167,6 +167,9 @@ sig
      the conclusion nor assumes an antecedent. *)
   type whole_budgets
   val whole_budgets : unit -> whole_budgets
+  (* To be called before each search of a call that shares its budgets with
+     others: it has a part of them even where the others have spent all. *)
+  val begin_search : whole_budgets -> unit
   val search_simp :
     {cascade : bool, anew : bool, budgets : whole_budgets,
      pieces : goal -> goal list, spent : unit -> unit} ->

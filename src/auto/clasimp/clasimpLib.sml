@@ -8330,6 +8330,15 @@ type whole_budgets =
 fun whole_budgets () : whole_budgets =
   {left = ref 1000000, given_up = ref [], in_vain = ref []}
 
+(* A search that comes after others of its call may find the total spent.  It
+   has this much of it all the same: with eight disjunctions among the
+   assumptions, simplifications into 256 goals spend the total, and the
+   search that follows proves the goal with eight that close theirs. *)
+val search_reserve = 125000
+
+fun begin_search ({left, ...} : whole_budgets) =
+  left := Int.max (!left, search_reserve)
+
 fun search_simp
       {cascade, anew, budgets = {left, given_up, in_vain} : whole_budgets,
        pieces, spent}

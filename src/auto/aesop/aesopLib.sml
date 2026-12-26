@@ -110,14 +110,16 @@ fun close_raw function_name config {negations, missed, budgets} claset
    needs none of them.  Each reading of the supplied facts has its own two
    searches, so that the second is made only for a reading that missed
    something.  All the searches of a call take their long simplifications
-   from its [budgets].  A simpset counts the uses of its Once and Ntimes
-   rewrites, so the second search simplifies with [renewed ()] where the
-   first may have used some up. *)
+   from its [budgets], and each may use some of them.  A simpset counts the
+   uses of its Once and Ntimes rewrites, so the second search simplifies
+   with [renewed ()] where the first may have used some up. *)
 fun in_two_searches budgets close (simpset, renewed) goal ctxt =
   let
     val missed = ref false
-    fun search negations =
-      close {negations = negations, missed = missed, budgets = budgets}
+    fun search negations simpset goal ctxt =
+      (clasimpLib.begin_search budgets;
+       close {negations = negations, missed = missed, budgets = budgets}
+         simpset goal ctxt)
   in
     search false simpset goal ctxt
     handle error as HOL_ERR _ =>
