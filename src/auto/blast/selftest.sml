@@ -8292,6 +8292,13 @@ val _ =
 val _ = Theory.new_constant ("again_s", ``:num -> num -> bool``)
 val _ = Theory.new_constant ("again_r", ``:num -> num -> bool``)
 val again_t_def = new_definition ("again_t_def", ``again_t (x:num) <=> T``)
+val again_back =
+  Tactical.prove
+    (``!x y. again_s x y ==> again_s x y \/ again_r y y``,
+     Tactical.REPEAT Tactic.STRIP_TAC THEN Rewrite.ASM_REWRITE_TAC [])
+val again_on =
+  Tactical.prove
+    (``!x y. again_s x y ==> again_t x``, Rewrite.REWRITE_TAC [again_t_def])
 
 val _ =
   List.app
@@ -8300,16 +8307,8 @@ val _ =
          ("BLAST_TAC ends a safe rule that gives its fact back, " ^ name,
           fn () =>
             let
-              val back =
-                Tactical.prove
-                  (``!x y. again_s x y ==> again_s x y \/ again_r y y``,
-                   Tactical.REPEAT Tactic.STRIP_TAC THEN
-                   Rewrite.ASM_REWRITE_TAC [])
-              val unsafe =
-                Tactical.prove
-                  (``!x y. again_s x y ==> again_t x``,
-                   Rewrite.REWRITE_TAC [again_t_def])
-              val rules = [clasetLib.SDest back, clasetLib.Dest unsafe]
+              val rules =
+                [clasetLib.SDest again_back, clasetLib.Dest again_on]
             in
               autoTestTimeout.apply (Time.fromSeconds 10)
                 (blast_solves (tableauLib.BLAST_TAC rules)) (asms, conclusion)
@@ -8320,3 +8319,25 @@ val _ =
       [``~again_r c c``, ``again_s c c``], ``again_t c``),
      ("and closes with it",
       [``~again_r c c``, ``!x. ~again_s x x``, ``again_s c c``], ``F``)]
+
+val _ =
+  test
+    ("BLAST_TAC tries the next safe rule on a fact that others give back",
+     fn () =>
+       let
+         val back_too =
+           Tactical.prove
+             (``!x y. again_s x y ==> again_s x y \/ again_r x x``,
+              Tactical.REPEAT Tactic.STRIP_TAC THEN
+              Rewrite.ASM_REWRITE_TAC [])
+       in
+         List.all
+           (fn rules =>
+              autoTestTimeout.apply (Time.fromSeconds 10)
+                (blast_solves
+                   (tableauLib.BLAST_TAC (List.map clasetLib.SDest rules)))
+                ([``~again_r c c``, ``again_s c c``], ``again_t c``)
+              handle autoTestTimeout.TIMEOUT _ => false)
+           [[again_back, again_on], [again_on, again_back],
+            [again_on, back_too, again_back]]
+       end)

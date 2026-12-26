@@ -132,8 +132,9 @@ type assumption_model = (assumption_token * pterm) list
    opened so.  They are not taken back when the search is, as they decide
    nothing but which formula is opened first.
      A formula also has the terms that [safe] rules opened on the way to it
-   without a new unknown. *)
-type account = {spent : int, turns : int ref, safe : pterm list}
+   without a new unknown, each with the rules that come after. *)
+type opening = {opened : pterm, others : blastRule.template seq.seq}
+type account = {spent : int, turns : int ref, safe : opening list}
 
 datatype tracked_formula =
   Tracked of
@@ -172,14 +173,6 @@ fun chargeTo ({spent, turns, safe} : account) : account =
     val turns =
       if spent = 0 then ref 1 else (turns := !turns + 1; turns)
   in {spent = spent + 1, turns = turns, safe = safe} end
-
-(* The account of what a safe rule makes of [formula]. *)
-fun safelyOpened brings_unknown formula : account =
-  let val {spent, turns, safe} = accountOf formula
-  in
-    {spent = spent, turns = turns,
-     safe = if brings_unknown then [] else trackedTerm formula :: safe}
-  end
 
 fun withTrackedTerm term (Tracked {token, opened, account, ...}) =
   Tracked {term = term, token = token, opened = opened, account = account}
@@ -255,6 +248,29 @@ fun negate formula = Const (not_name, []) $ formula
 
 fun isNot (Const (name, _) $ _) = name = not_name
   | isNot _ = false
+
+(* Whether all that a rule gives are parts of the formula it opens, as
+   with the rules for the connectives. *)
+fun givesParts ({pattern = Var _, ...} : tableau_rule) = false
+  | givesParts {premises, ...} =
+      let
+        fun part (Var (ref (SOME _), _)) = true
+          | part term =
+              (isGoal term orelse isNot term) andalso part (rand term)
+      in List.all (List.all part) premises end
+
+(* The account of what a safe [rule] makes of [formula], where [others] come
+   after it.  A formula that comes back does so by way of one that some rule
+   made more than parts of, so only those are kept. *)
+fun safelyOpened {rule, others, brings_unknown} formula : account =
+  let val {spent, turns, safe} = accountOf formula
+  in
+    {spent = spent, turns = turns,
+     safe =
+       if brings_unknown then []
+       else if givesParts rule then safe
+       else {opened = trackedTerm formula, others = others} :: safe}
+  end
 
 fun negOfGoal formula =
   if isGoal formula then negate (rand formula) else formula
@@ -1739,14 +1755,21 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
         lengthMeasured (fn () => checkpointAt mark) values
       else List.length values
 
-    (* Whether safe rules have opened the same formula on the way to this
-       one.  What it gave is on the branch, so they would go on for ever. *)
-    fun cameBack mark formula =
-      let val checkpoint = fn () => checkpointAt mark
+    (* The safe [rules] for a formula that they have not been tried on yet
+       on the way to it.  What a rule before gave is on the branch: it gave
+       the formula back, and would go on for ever. *)
+    fun rulesLeft mark formula rules =
+      let
+        val checkpoint = fn () => checkpointAt mark
+        fun left [] = rules
+          | left ({opened, others} :: rest) =
+              (checkpoint ();
+               if aconvMeasured checkpoint (opened, trackedTerm formula)
+               then others
+               else left rest)
       in
-        existsMeasured checkpoint (fn earlier =>
-            aconvMeasured checkpoint (earlier, trackedTerm formula))
-          (#safe (accountOf formula))
+        if seq.null rules then rules
+        else left (#safe (accountOf formula))
       end
 
     (* The same literals and the same queue, read through what the unknowns
@@ -2136,10 +2159,7 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
               val formula =
                 withTrackedTerm (normAt mark (trackedTerm formula)) formula
               val {rules, copy} = safeRulesFor vars (trackedTerm formula)
-              val rules =
-                if not (seq.null rules) andalso cameBack mark formula then
-                  seq.empty
-                else rules
+              val rules = rulesLeft mark formula rules
               val rule_count = ruleCountAt mark rules
 
               val spent = spentOn formula
@@ -2168,8 +2188,7 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
                      states = states}
                 end
 
-              fun fire {rule : tableau_rule, other = _, updated, limAfter,
-                        next} =
+              fun fire {rule : tableau_rule, other, updated, limAfter, next} =
                 let
                   val prems = #premises rule
                   val unified = trailSize state
@@ -2238,7 +2257,10 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
                           val children =
                             premiseBranches variant
                               (child assumptionsFor negated
-                                 (safelyOpened brings_unknown formula)
+                                 (safelyOpened
+                                    {rule = variant, others = other,
+                                     brings_unknown = brings_unknown}
+                                    formula)
                                  (vars', limit))
                               brs prems'
                           val count = lengthAt mark prems'
