@@ -20,11 +20,12 @@ sig
      provably equal, and arithmetic on lengths.  It ends by itself. *)
   val cancel_prove : Term.term -> Thm.thm
 
-  (* Also splits components whose lengths are unknown.  It may run until
-     the caller's time limit, so it belongs after every cheaper method; a
-     goal that needs the same system of equations twice on a branch is not
-     proved.  In a budgeted rung (SmtResource.budget_rung) it goes to its
-     first bound only and reports a breach there. *)
-  val split_prove : Term.term -> Thm.thm
+  (* Splitting belongs after cancellation and the other cheap methods.
+     The first pass directs the search by the size of the equation system. *)
+  val split_rung : Term.term -> SmtResource.step_budget -> Thm.thm option
+  val with_split : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
+  val prove : Term.term -> Thm.thm
+
+  val contextual_prove : Term.term list -> Term.term -> Thm.thm
 
 end

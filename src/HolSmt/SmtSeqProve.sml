@@ -1610,10 +1610,7 @@ struct
         (fn () => prefix_suffix_contains_prove t) (fn () =>
       SmtResource.or_else (fn () => indexof_replace_prove t) (fn () =>
       SmtResource.or_else (fn () => update_reverse_prove t)
-        (fn () =>
-      SmtResource.or_else (fn () => Profile.profile_with_exn_name
-          "seq(last)(word-equations-split)" SmtSeqEquations.split_prove t)
-        (fn () => unsupported t)))))))))))))
+        (fn () => unsupported t))))))))))))
     end
 
   fun typed_seq_prove t =
@@ -1641,7 +1638,8 @@ struct
              seq_rules [] (fn _ => typed_today) t)))
 
   fun seq_prove t =
-    if not (has_seq_type t) then unsupported t else typed_seq_prove t
+    if has_seq_type t then SmtSeqEquations.with_split typed_seq_prove t
+    else unsupported t
   in
     {prove=protect seq_prove,typed=protect typed_seq_prove,
      contextual=fn context =>

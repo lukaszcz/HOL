@@ -746,7 +746,6 @@ struct
            lengths. *)
         SmtResource.or_else (fn () =>
         SmtResource.or_else (fn () =>
-        SmtResource.or_else (fn () =>
         profile "string-symbolic(1)(word-equations)"
           SmtSeqEquations.cancel_prove t)
           (fn () =>
@@ -773,14 +772,13 @@ struct
                        (Tactic.CONV_TAC
                           (Conv.TRY_CONV
                              (evaluate_closed_conv ground_eval_conv)),
-                        bossLib.METIS_TAC symbolic_lemmas)))) ())) t))
-          (fn () =>
-         (* and by splitting, after everything cheaper *)
-         profile "string-symbolic(4)(word-equations-split)"
-           SmtSeqEquations.split_prove t)) t
+                        bossLib.METIS_TAC symbolic_lemmas)))) ())) t)) t
 
-  fun symbolic_string_prove t =
-    symbolic_string_prove_with (with_string_budget "symbolic") t
+  val symbolic_string_core =
+    symbolic_string_prove_with (with_string_budget "symbolic")
+
+  val symbolic_string_prove =
+    SmtSeqEquations.with_split symbolic_string_core
 
   (* General automaton rules only.  Literal states and loop bounds are
      specialized from these at replay time below. *)
@@ -1386,20 +1384,9 @@ struct
      assertion context, and the lengths they imply. *)
   fun with_context_equations context target prove =
     prove () handle failure as Feedback.HOL_ERR _ =>
-      let
-        val goal = boolSyntax.list_mk_imp (context, target)
-        val proved =
-          SmtResource.or_else (fn () =>
-            profile "string-contextual(word-equations)"
-              SmtSeqEquations.cancel_prove goal)
-            (fn () =>
-              profile "string-contextual(word-equations-split)"
-                SmtSeqEquations.split_prove goal)
-          handle Feedback.HOL_ERR _ => raise failure
-      in
-        List.foldl (fn (hypothesis, theorem) =>
-          Thm.MP theorem (Thm.ASSUME hypothesis)) proved context
-      end
+      (profile "string-contextual(word-equations)"
+        (SmtSeqEquations.contextual_prove context) target
+       handle Feedback.HOL_ERR _ => raise failure)
 
   (* Contextual rung: the recorded conclusion follows from the assertion
      context by simplification with the shared string-theory rule sets.
@@ -1669,7 +1656,7 @@ struct
 
   val string_rewrite_rung =
     rewrite_rung_with
-      (rewrite_symbolic symbolic_string_prove,
+      (rewrite_symbolic symbolic_string_core,
        rewrite_symbolic (symbolic_string_prove_with (fn prove => prove)))
 
   (* A literal piece of a concatenation can settle a containment. *)
@@ -1701,7 +1688,7 @@ struct
   fun search_string t =
     let
       fun symbolic () =
-        profile "string(3)(symbolic)" symbolic_string_prove t
+        profile "string(3)(symbolic)" symbolic_string_core t
     in
       if not (is_regex_goal t) then symbolic ()
       else SmtResource.or_else symbolic (fn () =>
@@ -1711,8 +1698,10 @@ struct
   fun string_prove_canonical arith_prove t =
     let val () = check_seq_type t in
       SmtResource.or_else (fn () =>
-      SmtResource.or_else (fn () => evaluate_string arith_prove t)
-        (fn () => search_string t))
+      SmtSeqEquations.with_split
+        (fn target =>
+          SmtResource.or_else (fn () => evaluate_string arith_prove target)
+            (fn () => search_string target)) t)
         (fn () =>
          (* terminal loud String/regex family boundary *)
          profile "string(5)(unsupported)" (unsupported "seq") t)
