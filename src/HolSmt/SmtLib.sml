@@ -3241,9 +3241,23 @@ local
           not (is_injected_string tm) andalso
           not (is_injected_float tm) andalso
           type_contains_datatype (Term.type_of tm))
-      val nonlinear =
-        List.exists (fn tm => is_nonlinear_arith_const
-          (head_of tm)) all_subterms
+      fun real_numeral tm =
+        case Portable.total realSyntax.dest_negated tm of
+          SOME arg => real_numeral arg
+        | NONE =>
+            realSyntax.is_real_literal tm orelse
+            (case Portable.total intrealSyntax.dest_real_of_int tm of
+               SOME i => intSyntax.is_int_literal i
+             | NONE => false)
+      fun nonlinear_arithmetic tm =
+        let val head = head_of tm in
+          is_nonlinear_arith_const head orelse
+          (same_const smt_rdiv_tm head andalso
+           (case boolSyntax.strip_comb tm of
+              (_, [_, divisor]) => not (real_numeral divisor)
+            | _ => false))
+        end
+      val nonlinear = List.exists nonlinear_arithmetic all_subterms
       val has_uninterpreted_type =
         type_exists (fn ty => not (type_contains_datatype ty))
       fun range_after 0 ty = ty
@@ -4370,7 +4384,8 @@ local
       else prefix
     end
 
-  fun translate_term_step normalize_image translate regime apply_operator
+  fun translate_term_step normalize_image translate z3_numbers
+      regime apply_operator
       (acc as (tydict, tmdict), (bounds, tm)) =
   let
     val output_text = SmtLib_OutputFragments.text
@@ -4653,6 +4668,105 @@ local
         rendered
           (if same_const (Lib.fst (boolSyntax.strip_comb tm)) intSyntax.Num_tm
            then int_sort else static_result acc tm) name args
+    (* A num term is emitted either as its Int value or in the opaque sort of
+       num. Where one ill-sorted operator would join both, wrap the Int value
+       n as (Num n); a well-sorted query is never touched. *)
+    fun opaque_number (tydict,tmdict) =
+      let val key = (intSyntax.Num_tm,1) in
+        case Redblackmap.peek (tmdict,key) of
+          SOME name => ((tydict,tmdict),([],name))
+        | NONE =>
+          let
+            val (tydict,(typedecls,sort)) =
+              metadata_translate_type regime (tydict,numSyntax.num)
+            val sorts = (["Int"],sort)
+            val name = tm_prefix ^ Int.toString (Redblackmap.numItems tmdict)
+            val _ = record_emitted_term_sorts key sorts
+          in ((tydict,Redblackmap.insert (tmdict,key,(name,sorts))),
+              (typedecls @ [output_term_declaration regime name ["Int"] sort],
+               (name,sorts))) end
+      end
+    fun opaque_num_sort (tydict,_) =
+      if z3_numbers andalso not (cvc5_collections ())
+      then Option.map checked_sort (Redblackmap.peek (tydict,numSyntax.num))
+      else NONE
+    fun is_number term =
+      Type.compare (Term.type_of term,numSyntax.num) = EQUAL
+    fun reconcile_argument (acc,(wanted,(term,name))) =
+      let fun unchanged () = (acc,([],name)) in
+      case opaque_num_sort acc of
+        NONE => unchanged ()
+      | SOME opaque =>
+          if wanted = opaque andalso sort_of name = int_sort andalso
+             is_number term then
+            let val (acc,(decls,function)) = opaque_number acc
+            in (acc,(decls,ranked (symbol function) (#1 function) [name])) end
+          else
+            case (wanted,sort_of name) of
+              (Sort ("Array",[domain,range]), Sort ("Array",[actual,old])) =>
+                if domain = actual andalso range = int_sort andalso
+                   old = opaque andalso Term.is_abs term andalso
+                   is_marked_bag_term term then
+                  let val (v,body) = dest_abs term in
+                    if is_marked_raw_number body andalso
+                       Term.is_comb body andalso
+                       same_const (Term.rator body) intSyntax.Num_tm then
+                      translate (acc,(bounds,
+                        Term.mk_abs (v,intSyntax.mk_absval (Term.rand body))))
+                    else unchanged ()
+                  end
+                else unchanged ()
+            | _ => unchanged ()
+      end
+    fun reconcile_arguments acc wanted terms names =
+      let
+        val (acc,parts) = Lib.foldl_map reconcile_argument
+          (acc,ListPair.zip (wanted,ListPair.zip (terms,names)))
+        val (declss,names) = Lib.split parts
+      in (acc,(List.concat declss,names)) end
+    fun join_numbers acc terms names =
+      case opaque_num_sort acc of
+        NONE => (acc,([],names))
+      | SOME opaque =>
+          let
+            val mixed = ListPair.exists (fn (t,n) =>
+              is_number t andalso sort_of n = opaque) (terms,names)
+            fun target (term,name) = case sort_of name of
+                Sort ("Array",[domain,range]) =>
+                  if range = opaque andalso List.exists (fn peer =>
+                    sort_of peer = Sort ("Array",[domain,int_sort])) names
+                  then Sort ("Array",[domain,int_sort]) else sort_of name
+              | sort => if mixed andalso is_number term then opaque else sort
+          in reconcile_arguments acc
+            (ListPair.map target (terms,names)) terms names end
+    fun argument_numbers acc domains terms names =
+      if z3_numbers andalso not (cvc5_collections ())
+      then reconcile_arguments acc (List.map checked_sort domains) terms names
+      else (acc,([],names))
+    (* Only a collection's actual array domain determines its index sort. *)
+    fun index_numbers acc element_first terms names =
+      case (terms,names) of
+        ([a,b],[left,right]) =>
+          let
+            val (element,name,collection) =
+              if element_first then (a,left,right) else (b,right,left)
+          in
+            case sort_of collection of
+              Sort ("Array",[domain,_]) =>
+                if is_number element then
+                  let
+                    val (acc,(decls,index)) =
+                      reconcile_argument (acc,(domain,(element,name)))
+                  in (acc,(decls,if element_first then [index,right]
+                                 else [left,index])) end
+                else (acc,([],names))
+            | _ => (acc,([],names))
+          end
+      | _ => (acc,([],names))
+    fun bag_operand_sort name =
+      case sort_of name of
+        Sort ("Array",[domain,_]) => Sort ("Array",[domain,int_sort])
+      | sort => sort
     fun builtin_symbol (rator, original_rands) =
       let
         val _ = expected (fn () => guard_builtin tm rator)
@@ -4665,9 +4779,12 @@ local
         val _ = if List.exists (fn opn => opn = name) ["=","ite","distinct"]
                 then ()
                 else check_static_arguments acc rands names
+        val (acc,(numdecls,names)) =
+          if List.exists (fn opn => opn = name) ["=","ite","distinct"]
+          then join_numbers acc rands names else (acc,([],names))
         val expression = builtin_expression acc name names
       in
-        (acc, (List.concat declss, expression))
+        (acc, (List.concat declss @ numdecls, expression))
       end
     fun empty_sequence sort =
       typed sort (output_text ("(as seq.empty " ^ emitted_sort_text sort ^ ")"))
@@ -4717,8 +4834,9 @@ local
               val (acc, declnames) =
                 translate_sequence_pair translate_argument (left, right)
               val (declss, names) = Lib.split declnames
+              val (acc,(numdecls,names)) = join_numbers acc [left,right] names
             in
-              (acc, (List.concat declss, sexpr "=" names))
+              (acc, (List.concat declss @ numdecls, sexpr "=" names))
             end
     fun set_sort tydict set =
       let
@@ -5039,6 +5157,11 @@ local
                      val (_, result_type) = metadata_dom_rng function_type
                      val (acc, (arg_decls, arg)) =
                        translate (acc, (bounds, argument))
+                     val (acc,(numdecls,arg)) =
+                       case sort_of function of
+                         Sort ("Array",[domain,_]) =>
+                           reconcile_argument (acc,(domain,(argument,arg)))
+                       | _ => (acc,([],arg))
                      val applied =
                        case sort_of function of
                          Sort ("Array", [domain, range]) =>
@@ -5055,7 +5178,7 @@ local
                              explicit_apply function arg
                            else sort_error "application of non-function sort"
                        | _ => sort_error "application of non-function sort"
-                   in (acc, arg_decls :: decls, applied, result_type) end
+                   in (acc, (arg_decls @ numdecls) :: decls, applied, result_type) end
                  val (acc, decls, result, _) =
                    List.foldl apply (acc, [decls], prefix, element_type) rest
                in (acc, (List.concat (List.rev decls), result)) end
@@ -5251,7 +5374,14 @@ local
           (fn (a, t) => translate (a, (bounds, t)))
           (acc, rands)
         val (declss, names) = Lib.split declnames
-        val decls = List.concat declss
+        val (acc,(numdecls,names)) =
+          if same_const rator pred_setSyntax.in_tm orelse
+             same_const rator pred_setSyntax.insert_tm then
+            index_numbers acc true rands names
+          else if same_const rator pred_setSyntax.delete_tm then
+            index_numbers acc false rands names
+          else (acc,([],names))
+        val decls = List.concat declss @ numdecls
         fun binary z3 cvc5 fallback =
           case names of [left, right] =>
             (case !(current_set_backend ()) of
@@ -5388,6 +5518,12 @@ local
           translate (acc, (bounds, count))
         val (tydict, (type_decls, element_sort)) =
           metadata_translate_type regime (Lib.fst acc, Term.type_of element)
+        val acc = (tydict,Lib.snd acc)
+        val (acc,(numdecls,element_name)) =
+          if is_number element then
+            reconcile_argument (acc,(checked_sort element_sort,
+              (element,element_name)))
+          else (acc,([],element_name))
         val _ = require "incompatible bag literal element sort"
           (checked_sort element_sort) (sort_of element_name)
         val text =
@@ -5406,8 +5542,7 @@ local
                    element_name, array_count]
               end
       in
-        ((tydict, Lib.snd acc),
-         (element_decls @ count_decls @ type_decls, text))
+        (acc, (element_decls @ count_decls @ type_decls @ numdecls, text))
       end
     fun fallback_bag_definition acc bag args body =
       fallback_array_definition "bag" "Int" (bag_element_type bag)
@@ -5436,8 +5571,17 @@ local
           translate (acc, (bounds, bag))
         val (acc, (element_decls, element_name)) =
           translate (acc, (bounds, element))
+        val (acc,(bag_representation_decls,bag_name)) =
+          reconcile_argument (acc,(bag_operand_sort bag_name,(bag,bag_name)))
+        val (acc,(numdecls,element_name)) =
+          case sort_of bag_name of
+            Sort ("Array",[domain,_]) =>
+              if is_number element then
+                reconcile_argument (acc,(domain,(element,element_name)))
+              else (acc,([],element_name))
+          | _ => (acc,([],element_name))
       in
-        (acc, (bag_decls @ element_decls,
+        (acc, (bag_decls @ element_decls @ bag_representation_decls @ numdecls,
           bag_count_expression bag_name element_name))
       end
     fun native_bag_builtin (rator, rands) =
@@ -5490,7 +5634,22 @@ local
           translate (a, (bounds, t))
         val (acc, declnames) = Lib.foldl_map translate_bag_arg (acc, rands)
         val (declss, names) = Lib.split declnames
-        val decls = List.concat declss
+        val wanted =
+          case names of
+            [element,bag] =>
+              if same_const rator bag_in_tm orelse
+                 same_const rator bagSyntax.BAG_INSERT_tm then
+                [sort_of element,bag_operand_sort bag]
+              else List.map bag_operand_sort names
+          | _ => List.map sort_of names
+        val (acc,(bagdecls,names)) =
+          reconcile_arguments acc wanted rands names
+        val (acc,(numdecls,names)) =
+          if same_const rator bag_in_tm orelse
+             same_const rator bagSyntax.BAG_INSERT_tm then
+            index_numbers acc true rands names
+          else (acc,([],names))
+        val decls = List.concat declss @ bagdecls @ numdecls
         fun fallback body =
           let
             val (acc, (defs, name)) =
@@ -5503,7 +5662,9 @@ local
              | Z3ArrayBag =>
                  let val (map_decls,map_name) = z3 () in
                    (acc, (decls @ map_decls,
-                     typed (sort_of left) (output_concat
+                     typed (if z3_numbers then bag_operand_sort left
+                            else sort_of left)
+                       (output_concat
                        [output_text ("((_ map " ^ map_name ^ ") "), document left,
                         output_text " ", document right, output_text ")"])))
                  end
@@ -5760,8 +5921,11 @@ local
             translate (a, (bounds, t)))
           (acc, rands)
         val (declss, names) = Lib.split declnames
+        val (acc,(numdecls,names)) =
+          argument_numbers acc (#1 sorts) rands names
       in
-        (acc, (typedecls @ List.concat declss, ranked (symbol (cname,sorts)) cname names))
+        (acc, (typedecls @ List.concat declss @ numdecls,
+          ranked (symbol (cname,sorts)) cname names))
       end
     fun translate_selector_case acc =
       let
@@ -5875,6 +6039,8 @@ local
             translate (a, (bounds, t)))
           (acc, branch_terms)
         val (branchdeclss, branchnames) = Lib.split declbranches
+        val (acc,(numdecls,branchnames)) =
+          join_numbers acc branch_terms branchnames
         fun tester (_, cname, _) =
           ranked (symbol (cname,([type_name],"Bool")))
             ("(_ is " ^ cname ^ ")") [elemname]
@@ -5884,7 +6050,7 @@ local
               sexpr "ite" [tester info, branch, cascaded infos branches]
           | cascaded _ _ = raise ERR "translate_term" "case branch mismatch"
       in
-        (acc, (typedecls @ elemdecls @ List.concat branchdeclss,
+        (acc, (typedecls @ elemdecls @ List.concat branchdeclss @ numdecls,
           cascaded infos branchnames))
       end
     fun emit_native_candidate candidate =
@@ -6140,9 +6306,14 @@ local
                 translate (acc, (bounds, index))
               val (acc, (valuedecls, valuename)) =
                 translate (acc, (bounds, value))
+              val (acc,(numdecls,operands)) =
+                case sort_of arrayname of
+                  Sort ("Array",[domain,range]) => reconcile_arguments acc
+                    [domain,range] [index,value] [indexname,valuename]
+                | _ => (acc,([],[indexname,valuename]))
             in
-              (acc, (arraydecls @ indexdecls @ valuedecls,
-                sexpr "store" [arrayname, indexname, valuename]))
+              (acc, (arraydecls @ indexdecls @ valuedecls @ numdecls,
+                sexpr "store" (arrayname :: operands)))
             end
       end
     handle DispatchFailure _ =>
@@ -6248,8 +6419,13 @@ local
         val (acc, (argumentdecls, argumentname)) =
           translate (acc, (bounds, argument))
           handle DispatchFailure e => raise NestedTranslation e
+        val (acc,(numdecls,argumentname)) =
+          case sort_of functionname of
+            Sort ("Array",[domain,_]) =>
+              reconcile_argument (acc,(domain,(argument,argumentname)))
+          | _ => (acc,([],argumentname))
       in
-        (acc, (functiondecls @ argumentdecls,
+        (acc, (functiondecls @ argumentdecls @ numdecls,
           if native_collection_argument then
             expression_application functionname [argumentname]
           else if effective_set function andalso
@@ -6432,8 +6608,12 @@ local
                 translate (a, (bounds, t)))
               (acc, rands)
             val (declss, names) = Lib.split declnames
+            val (acc,(numdecls,names)) =
+              if length (#1 (#2 name)) = length rands
+              then argument_numbers acc (#1 (#2 name)) rands names
+              else (acc,([],names))
           in
-            (acc, (decls @ List.concat declss,
+            (acc, (decls @ List.concat declss @ numdecls,
               if Option.isSome signature_limits then
                 List.foldl (fn (argument, function) =>
                   explicit_apply function argument) (symbol name) names
@@ -6484,7 +6664,8 @@ local
      application again, and expanding it again would repeat the body with
      fresh variables forever.  Report the failing operand instead, or else
      the repetition. *)
-  fun translate_term known_finite normalize_image regime apply_operator
+  fun translate_term known_finite normalize_image z3_numbers
+      regime apply_operator
       (input as (acc, (bounds, tm))) =
   if known_finite tm then
     (acc, ([], (SmtLib_OutputFragments.text "true", Sort ("Bool",[]))))
@@ -6510,7 +6691,7 @@ local
         if List.exists (fn t => Term.identical t tm) enclosing then
           (List.app (fn operand =>
              ignore (translate_term known_finite normalize_image
-               regime apply_operator (acc, (bounds, operand))))
+               z3_numbers regime apply_operator (acc, (bounds, operand))))
              (Lib.snd (boolSyntax.strip_comb tm));
            raise ERR "translate_term"
              "eta expansion of a partial application repeats")
@@ -6518,13 +6699,15 @@ local
           (current_eta_expansions () := tm :: enclosing;
            Portable.finally (fn () => current_eta_expansions () := enclosing)
              (fn () => translate_term known_finite normalize_image
-               regime apply_operator child) ())
+               z3_numbers regime apply_operator child) ())
       end
     fun translate (child as (_, (_, child_tm))) =
       if is_eta_expansion_of tm child_tm then expand child
-      else translate_term known_finite normalize_image regime apply_operator child
+      else translate_term known_finite normalize_image z3_numbers
+        regime apply_operator child
   in
-    translate_term_step normalize_image translate regime apply_operator input
+    translate_term_step normalize_image translate z3_numbers
+      regime apply_operator input
     handle e as Feedback.HOL_ERR _ => remember e
          | e as NestedTranslation _ => remember e
   end
@@ -6939,7 +7122,9 @@ local
     fun translate (acc, tm) =
       let
         val (acc, (declarations, expression)) =
-          translate_term known_finite normalize_image regime apply_operator
+          translate_term known_finite normalize_image
+            (case target of SOME {solver="Z3",...} => true | _ => false)
+            regime apply_operator
             (acc, (bounds, tm))
       in
         (* Keep each declaration and assertion in its original query chunk. *)
