@@ -14,7 +14,7 @@ sig
      literals of one type are distinct if their values are. *)
   val literal_value : Term.term -> string option
 
-  (* [congruence {takes_part, abstract, equation, goal} t] gives two methods
+  (* [congruence ... t] gives two methods
      that prove [t] by congruence.  They take the applications [f a1 .. an] in
      [t] for which [takes_part] holds, and read those for which [abstract]
      also holds as variables.  For every two with the same head, unless two of
@@ -28,14 +28,17 @@ sig
 
      [rounds] proves the argument equations from those premises.  [split] does
      so too and, where an equation does not follow, proves the goal once with
-     it and once with its negation.  It starts with a query that may take very
-     long, and is a rung as [SmtResource.limited_rung] makes them.  A HOL_ERR
+     it and once with its negation.  If [counterexample] finds a point that
+     satisfies the premises and excludes every equation, neither method can
+     close the goal.  [split] also attempts to prove the exclusion query in a
+     rung as [SmtResource.limited_rung] makes them.  A HOL_ERR
      means that the method declined. *)
   val congruence : {takes_part : Term.term -> bool,
                     abstract : Term.term -> bool,
                     values : Term.term -> bool,
                     equation : Type.hol_type -> Term.term -> Thm.thm,
-                    goal : Term.term -> Thm.thm} ->
+                    goal : Term.term -> Thm.thm,
+                    counterexample : Term.term -> bool} ->
                    Term.term ->
                    {rounds : unit -> Thm.thm,
                     split : SmtResource.step_budget -> Thm.thm option}
