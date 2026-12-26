@@ -366,7 +366,9 @@ the total, so the second can overdraw it.
   spent, they are given back, the try goes on from the simplification
   without the rewrites, and counts as one that cut a chain.
   The same limits apply when FASTFORCE, SLOWSIMP or BESTSIMP tries to
-  close an existential directly with the witnesses its assumptions give.
+  close an existential with the witnesses its assumptions give. As for
+  CLARSIMP, a remaining conjunct can be proved by safe simplification at
+  the witness. That simplification comes out of the same share.
   AUTO also uses them when a sum meets a successor and the first tableau
   has failed. It tries the successor as an offset at the original depth,
   charging normalization for the conversion and the call's budget for

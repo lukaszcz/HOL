@@ -12990,12 +12990,8 @@ end
 
 fun close_by_assumption_witness budget simp_conclusions
       (goal as (assumptions, _)) ctxt =
-  if may_name_a_witness goal then
-    witnessed_by_assumptions budget
-      {provable = K true, prove = simp_conclusions assumptions ctxt} goal
-  else
-    raise ERR "close_by_assumption_witness"
-      "the assumptions name no witness"
+  witnessed_by_assumptions budget
+    {provable = K true, prove = simp_conclusions assumptions ctxt} goal
 
 fun clarsimp_driver budget
       ({own_budget,safe_simplify,simp_conclusions,add_safe_simp,...}
@@ -13004,7 +13000,10 @@ fun clarsimp_driver budget
     val clarify =
       NTactical.DETERM
         (classicalLib.CS_CLARIFY_TAC (add_safe_simp cs))
-    val close = close_by_assumption_witness budget simp_conclusions
+    fun close goal ctxt =
+      if may_name_a_witness goal then
+        close_by_assumption_witness budget simp_conclusions goal ctxt
+      else raise ERR "clarsimp_driver" "the assumptions name no witness"
     (* Isabelle's clarify succeeds unchanged. Try it even though HOL4's
        deliberately fails on a no-op; CHANGED_TAC guards the whole call. *)
     val script = keeping_progress own_budget budget (fn attempt =>
@@ -13019,24 +13018,26 @@ val CS_CLARSIMP_TAC =
 
 (* Before searching, try the witnesses the assumptions already give.
    No simplification is needed to prove [?x. P x /\ Q x] from [P c]
-   and [Q c]. Opening the existential first would simplify the same
+   and [Q c]. Where only [Q c] is given, try simplifying [P c] just as
+   CLARSIMP does. Opening the existential first would simplify the same
    assumptions again for each conjunct, with an unknown in place of [c]. *)
 fun search_bound budget name engine viewed
       (state as BoundSimplification
          {checkpoint,rules=SuppliedRuleBinding data,...}) =
   let
+    val driver = bound_simplification_driver viewed state
+    val close = close_by_assumption_witness budget (#simp_conclusions driver)
     fun named finish goal ctxt =
       case checkpoint of
           NONE => finish goal ctxt
         | SOME saved =>
             if null (#controls data) andalso null (#counters data) andalso
                may_name_a_witness goal then
-              try_proof saved
-                (fn () => close_by_parts_of_assumption budget goal ctxt)
+              try_proof saved (fn () => close goal ctxt)
                 (fn () => finish goal ctxt)
             else finish goal ctxt
   in
-    search_driver name engine named (bound_simplification_driver viewed state)
+    search_driver name engine named driver
   end
 
 fun clarsimp_bound budget viewed state =

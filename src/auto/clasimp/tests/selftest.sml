@@ -6756,6 +6756,34 @@ val _ =
            ([``P (a:num):bool``, ``Q (b:num):bool``], ``?x:num. P x /\ Q x``)
        end)
 
+(* Only one index is selected. Prove the two quantified conditions at
+   that index rather than opening them for every possible witness. *)
+val _ =
+  check
+    ("BESTSIMP simplifies the other conjunct at the selected index",
+     fn () =>
+       let
+         val _ = new_constant ("holds_at", ``:num -> num -> bool``)
+         val _ = new_constant ("meets_at", ``:num -> num -> bool``)
+         val _ = new_constant ("chosen_at", ``:num -> bool``)
+         val definition = new_definition
+           ("all_some_def",
+            ``all_some (p:num -> num -> bool) (q:num -> num -> bool) i =
+              ((!x. p i x) /\ (?y. q i y))``)
+         val indices = rev (List.tabulate (5, numSyntax.term_of_int))
+         fun rule i =
+           Tactical.prove
+             (``(!x. holds_at ^i x) /\ (?y. meets_at ^i y) ==>
+                all_some holds_at meets_at ^i``,
+              Rewrite.REWRITE_TAC [definition])
+         fun given i = [``?y. meets_at ^i y``, ``!x. holds_at ^i x``]
+         val goal =
+           (``chosen_at 4`` :: List.concat (map given indices),
+            ``?i. all_some holds_at meets_at i /\ chosen_at i``)
+       in
+         valid_closes (clasimpLib.BESTSIMP_TAC (map rule indices)) goal
+       end)
+
 (* A call keeps what it made of the claset's rules beside the simpset it
    made it for.  Each of these rules speaks of the goal only once its
    conclusion is simplified, with something that one call has and the calls
