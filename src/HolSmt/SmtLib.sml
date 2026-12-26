@@ -2005,6 +2005,14 @@ local
     in close_query_collection roots closure_inventory operations
          (collect_bag_markers operations) end
 
+  fun query_bag_terms dialect scoped (assumptions, conclusion) =
+    let
+      val roots = conclusion :: assumptions
+      val inventory = Susp.delay (fn () => query_subterms roots)
+      val closure = collection_closure_inventory dialect roots inventory
+      val (terms, _) = query_bag_closure dialect scoped roots inventory closure
+    in HOLset.addList (Term.empty_tmset, terms) end
+
   fun query_collection_closure dialect scoped roots inventory =
     let
       val closure_inventory =
@@ -9185,7 +9193,11 @@ in
 
   fun atom_needs_num_transfer atom =
     (Term.is_var atom andalso type_mentions_num (Term.type_of atom)) orelse
-    is_num_transfer_const atom
+    is_num_transfer_const atom orelse
+    (* A natural equality is arithmetic even when its operands contain no
+       variables or arithmetic heads, as with conditional numerals. *)
+    (same_const atom boolSyntax.equality andalso
+     same_type (Lib.fst (Type.dom_rng (Term.type_of atom)), numSyntax.num))
 
   fun goal_entangles_num_and_word (asms, concl) =
     List.exists Library.term_entangles_num_and_word (concl :: asms)
@@ -9363,20 +9375,31 @@ in
      Give such a value its integer image at the consumer, so that a
      conditional in an opaque function argument can still use the ordinary
      residual arithmetic path. *)
-  fun DATA_NUM_TAC goal =
+  fun DATA_NUM_TAC dialect goal =
     let
       val entangled = goal_entangles_num_and_word goal
+      val bags = Susp.delay (fn () => query_bag_terms dialect false goal)
       val ground = ref Term.empty_tmset
       val has_bound_image = ref false
       fun arithmetic tm =
         same_type (Term.type_of tm, numSyntax.num) andalso
         (numSyntax.is_numeral tm orelse
          not entangled andalso
-         (boolSyntax.is_cond tm orelse
-          (not (intSyntax.is_Num tm) andalso
-           is_num_transfer_const (Lib.fst (boolSyntax.strip_comb tm)))))
+         is_num_transfer_const (Lib.fst (boolSyntax.strip_comb tm)))
+      fun remember_image bound tm =
+        let val argument = intSyntax.dest_Num tm in
+          if List.exists (fn v => HOLset.member (bound, v))
+               (Term.free_vars argument)
+          then has_bound_image := true
+          else ground := HOLset.add (!ground, argument)
+        end
       fun image bound tm =
-        if arithmetic tm then
+        if same_type (Term.type_of tm, numSyntax.num) andalso
+           boolSyntax.is_cond tm
+        then Conv.BINOP_CONV (image bound) tm
+        else if intSyntax.is_Num tm then
+          (remember_image bound tm; Thm.REFL tm)
+        else if arithmetic tm then
           let
             val theorem = Thm.SYM (Thm.SPEC tm integerTheory.NUM_OF_INT)
             val theorem =
@@ -9384,15 +9407,16 @@ in
               else Conv.RIGHT_CONV_RULE (Conv.RAND_CONV
                 (simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites))
                 theorem
-            val argument = intSyntax.dest_Num
-              (boolSyntax.rhs (Thm.concl theorem))
-            val _ =
-              if List.exists (fn v => HOLset.member (bound, v))
-                   (Term.free_vars argument)
-              then has_bound_image := true
-              else ground := HOLset.add (!ground, argument)
+            val _ = remember_image bound (boolSyntax.rhs (Thm.concl theorem))
           in theorem end
         else Thm.REFL tm
+      (* Native array counts already use their Int representation. *)
+      fun body_image bound abstraction v tm =
+        if intSyntax.is_Num tm andalso Term.is_comb (Term.rand tm) andalso
+           Term.aconv (Term.rand (Term.rand tm)) v andalso
+           HOLset.member (Susp.force bags, abstraction)
+        then Thm.REFL tm
+        else image bound tm
       fun consumer tm =
         let val (head, arguments) = boolSyntax.strip_comb tm in
           if boolSyntax.is_eq tm orelse pred_setSyntax.is_insert tm orelse
@@ -9415,7 +9439,7 @@ in
               let
                 val (v, body) = Term.dest_abs tm
                 val inner = HOLset.add (bound, v)
-              in Thm.ABS v (Conv.RIGHT_CONV_RULE (image inner)
+              in Thm.ABS v (Conv.RIGHT_CONV_RULE (body_image inner tm v)
                 (under_binders inner body)) end
             else if Term.is_comb tm then
               Conv.THENC (Conv.COMB_CONV visit, fn rebuilt =>
@@ -10123,16 +10147,28 @@ end
 
   fun scoped_bag_terms dialect input =
     let
-      val (goal as (asms, concl), scoped) = scope_bag_variables dialect input
-      val roots = concl :: asms
-      val bags = Susp.delay (fn () =>
-        let
-          val inventory = Susp.delay (fn () => query_subterms roots)
-          val closure = collection_closure_inventory dialect roots inventory
-          val (terms, _) = query_bag_closure dialect scoped roots inventory
-            closure
-        in HOLset.addList (Term.empty_tmset, terms) end)
-    in (goal, bags) end
+      val (goal, scoped) = scope_bag_variables dialect input
+    in (goal, Susp.delay (fn () => query_bag_terms dialect scoped goal)) end
+
+  (* An array used only by bag operators can retain its native Int counts.
+     A count appearing as ordinary HOL data needs the explicit numeric
+     transfer shared by its datatype and arithmetic consumers. Inspect the
+     original goal before function equality is expanded into pointwise use. *)
+  fun z3_bags_without_numeric_reads input =
+    if not (has_theory_constant "bag" input) then Term.empty_tmset
+    else
+      let
+        val ((asms, concl), bag_terms) = scoped_bag_terms Z3LambdaArray input
+        val bags = Susp.force bag_terms
+        val reads = ref Term.empty_tmset
+        fun visit tm =
+          if Term.is_comb tm andalso
+             same_type (Term.type_of tm, numSyntax.num) andalso
+             HOLset.member (bags, Term.rator tm)
+          then reads := Term.FVL [Term.rator tm] (!reads)
+          else ()
+        val _ = List.app (SmtResource.app_dag visit) (concl :: asms)
+      in HOLset.difference (bags, !reads) end
 
   local
     val indexed_or_coercion_heads =
@@ -10293,22 +10329,17 @@ end
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
-  fun SIMP_TAC_WITH {preserve_native_bags, preserve_bound_arith} simp_let =
+  fun SIMP_TAC_WITH {preserve_native_bags, preserve_bound_arith} simp_let g =
   let
     open Tactical simpLib
-    fun num_to_int g =
+    val z3_array_bags = Susp.delay (fn () => z3_bags_without_numeric_reads g)
+    fun preserve_z3_bag var = is_bag_type var andalso
+      HOLset.member (Susp.force z3_array_bags, var)
+    fun num_to_int query =
       if preserve_native_bags then
-        if cvc_native_bag_goal g then NUM_TO_INT_TAC_EXCEPT is_bag_type g
-        else NUM_TO_INT_TAC g
-      else if has_theory_constant "bag" g then
-        (* A marked bag already has Int counts in the array encoding.
-           Transferring its variables would introduce redundant lambdas
-           around native bag operands. *)
-        let val (_, bags) = scoped_bag_terms Z3LambdaArray g in
-          NUM_TO_INT_TAC_EXCEPT
-            (fn bag => HOLset.member (Susp.force bags, bag)) g
-        end
-      else NUM_TO_INT_TAC g
+        if cvc_native_bag_goal query then NUM_TO_INT_TAC_EXCEPT is_bag_type query
+        else NUM_TO_INT_TAC query
+      else NUM_TO_INT_TAC_EXCEPT preserve_z3_bag query
     fun residual_ranges g =
       let
         val arithmetic = residual_num_thms preserve_bound_arith
@@ -10318,7 +10349,7 @@ end
         MAP_EVERY Tactic.ASSUME_TAC (kept @ facts) g
       end
   in
-    HOL_STRING_TO_SMT_TAC THEN
+    (HOL_STRING_TO_SMT_TAC THEN
     NATIVE_FLOAT_TO_SMT_TAC THEN
     (* This must precede num transfer: the native real numeral form lets the
        closed positivity proof erase the whole pow term, including its nat
@@ -10394,9 +10425,10 @@ end
     CLEANUP_ASSUMPTIONS_TAC THEN
     HOL_STRING_TO_SMT_TAC THEN
     DATATYPE_TO_SMT_TAC THEN
-    DATA_NUM_TAC THEN
+    DATA_NUM_TAC (if preserve_native_bags then Standard27
+                  else Z3LambdaArray) THEN
     DISTINCT_STRINGS_TAC THEN
-    residual_ranges
+    residual_ranges) g
   end
 
   fun SIMP_TAC simp_let =
