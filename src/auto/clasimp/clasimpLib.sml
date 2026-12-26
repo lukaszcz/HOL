@@ -10829,12 +10829,13 @@ fun search_driver name engine
     val clarify =
       NTactical.DETERM (classicalLib.CS_CLARIFY_TAC_BEFORE_SEARCH NONE cs)
     val inventory = extensional_inventory ss
+    val search = engine (#add search_simp cs)
   in
     Tactical.EVERY
       [Tactical.TRY clarify,
        Tactical.TRY
          (extensional_normalize_with (#charge policy) inventory written_out),
-       engine (#add search_simp cs)]
+       classicalLib.CS_SEARCH_APART (#charge policy) cs search]
   end
 
 (* The readings of a call -- without and with the simplifier's views, then

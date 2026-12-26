@@ -444,61 +444,125 @@ fun closing_work (node, pos) =
     clasetGoal.goal_count node div 64
   end
 
-(* A safe step leaves no unknown: a rule that would is refused.  So no
-   step on a later goal can change one that is finished. *)
+(* A step of a closing run: the node it was made in and its goal's position
+   there, the node with the goal's [count] children in its place, and the
+   proofs of the first of them, the last one first. *)
+type closing_split =
+  {parent : clasetGoal.node, pos : int, children : clasetGoal.node,
+   count : int, validation : validation, proofs : thm list}
+
+fun proves theorem (asl, w) =
+  aconv (concl theorem) w andalso
+  List.all (fn hypothesis => Lib.op_mem aconv hypothesis asl) (hyp theorem)
+
+(* A safe step leaves no unknown: a rule that would is refused.  So the
+   goals are proved apart, and each proof is made when its goal is closed.
+   If the proof of a child proves the goal of the step, it uses nothing that
+   the step made, and the other children need none.  Implications with one
+   premise make goals with one conclusion at each split, so the proofs of
+   children are also kept, by conclusion, for the children to come. *)
 fun CS_SAFE_CLOSE_TAC charge cs finish goal ctxt =
   let
     val charge_reading =
       reading_charge (simplifying_weight * closing_step) ctxt closing_work
-    fun step pos (state as {node, ...} : run_state) =
+    fun step node pos : closing_split option =
       case seq.cases (clasetStep.safe_step_in ctxt cs (node, pos)) of
           NONE => NONE
         | SOME ((record, next), _) =>
             (charge ();
              charge_reading (node, pos);
-             SOME (accept_safe_transition ((pos, record, next), state)))
-    (* [closed] has the validations of the goals before the position, the
-       last first. *)
-    fun leave ({validation, ...} : run_state) closed (opened, prove) rest =
-      let
-        fun validate theorems =
-          let val (here, after) = Lib.split_after (length opened) theorems
-          in
-            validation
-              (List.foldl (fn (proof, proved) => proof [] :: proved)
-                 (prove here :: after) closed)
-          end
-      in
-        caller_result goal (opened @ rest, validate)
+             SOME {parent = node, pos = pos, children = next,
+                   count = clasetGoal.child_count node next,
+                   validation = clasetStep.validation_of record,
+                   proofs = []})
+    val kept = ref (Redblackmap.mkDict Term.compare)
+    fun kept_for w = Option.getOpt (Redblackmap.peek (!kept, w), [])
+    fun keep theorem =
+      let val w = concl theorem
+      in kept := Redblackmap.insert (!kept, w, theorem :: kept_for w)
       end
-    fun work pos closed (state as {node, ...} : run_state) =
-      if pos > clasetGoal.goal_count node then
-        caller_result goal
-          ([], fn _ =>
-             #validation state
-               (List.foldl (fn (proof, proved) => proof [] :: proved) []
-                  closed))
-      else
-        case step pos state of
-            SOME next => work pos closed next
-          | NONE =>
-              let
-                val current = left_goal Search node pos
-                fun proves proof = of_left_goal Search node pos o proof
-              in
-                case finish current ctxt
-                     handle HOL_ERR _ => Tactical.ALL_TAC current ctxt of
-                    ([], proof) =>
-                      work (pos + 1) (proves proof :: closed) state
-                  | (opened, proof) =>
-                      leave state closed (opened, proves proof)
-                        (List.drop (clasetGoal.render_goals node, pos))
-              end
+    fun with_proof (theorem,
+          {parent, pos, children, count, validation, proofs}
+             : closing_split) : closing_split =
+      {parent = parent, pos = pos, children = children, count = count,
+       validation = validation, proofs = theorem :: proofs}
+    fun whole ({validation, proofs, ...} : closing_split) =
+      validation (List.rev proofs)
+    fun missing ({count, proofs, ...} : closing_split) =
+      count - length proofs
+    (* The proof of the caller's goal from that of the goal the steps led
+       to and those of the goals after it. *)
+    fun assemble [] theorem _ = theorem
+      | assemble (last :: steps) theorem others =
+          let
+            val last = with_proof (theorem, last)
+            val (siblings, others) =
+              Lib.split_after (missing last) others
+          in
+            assemble steps (whole (List.foldl with_proof last siblings))
+              others
+          end
+    fun closed [] theorem = caller_result goal ([], fn _ => theorem)
+      | closed (last :: steps) theorem =
+          let
+            val extended = with_proof (theorem, last)
+            val {parent, pos, count, ...} = last
+          in
+            if count = 1 then closed steps (whole extended)
+            else if proves theorem (clasetGoal.render parent pos) then
+              closed steps theorem
+            else
+              (keep theorem;
+               if missing extended = 0 then closed steps (whole extended)
+               else child (extended :: steps))
+          end
+    (* The next child of the last step. *)
+    and child [] = raise mk_HOL_ERR "classicalLib" "child" "no step"
+      | child (steps as {children, pos, proofs, ...} :: _) =
+          let
+            val here = pos + length proofs
+            val rendered as (_, w) = clasetGoal.render children here
+          in
+            case List.find (fn theorem => proves theorem rendered)
+                   (kept_for w) of
+                SOME theorem => closed steps theorem
+              | NONE => work steps children here
+          end
+    and work steps node pos =
+      case step node pos of
+          SOME next =>
+            if #count next = 0 then closed steps (whole next)
+            else if #count next = 1 then
+              work (next :: steps) (#children next) pos
+            else child (next :: steps)
+        | NONE =>
+            let
+              val current = left_goal Search node pos
+              val (opened, prove) =
+                finish current ctxt
+                handle HOL_ERR _ => Tactical.ALL_TAC current ctxt
+              val proof = of_left_goal Search node pos o prove
+            in
+              if null opened then closed steps (proof [])
+              else
+                caller_result goal
+                  (opened @ List.drop (clasetGoal.render_goals node, pos),
+                   fn theorems =>
+                     let
+                       val (here, others) =
+                         Lib.split_after (length opened) theorems
+                     in
+                       assemble steps (proof here) others
+                     end)
+            end
   in
-    work 1 []
-      {node = clasetGoal.from_goal_in ctxt goal,
-       validation = initial_validation}
+    work [] (clasetGoal.from_goal_in ctxt goal) 1
   end
+
+fun CS_SEARCH_APART charge cs search goal ctxt =
+  if Option.isSome (clasetLib.reading_budget ctxt) then
+    CS_SAFE_CLOSE_TAC charge cs search goal ctxt
+  else search goal ctxt
 
 fun CS_FAST_TAC cs goal ctxt = fast_with (meter_in ctxt) cs goal ctxt
 fun CS_SLOW_TAC cs goal ctxt = slow_with (meter_in ctxt) cs goal ctxt
@@ -774,7 +838,9 @@ val stepping_invocation =
   clasetFormer.with_context_claset clasetFormer.AtMemberships
     clasetLib.SearchFacts
 
-fun closing tactic = closing_invocation (NTactical.DETERM o tactic)
+fun closing tactic =
+  closing_invocation (fn cs =>
+    CS_SEARCH_APART ignore cs (NTactical.DETERM (tactic cs)))
 fun stepping tactic = stepping_invocation (NTactical.DETERM o tactic)
 fun public_safe tactic = safe_invocation (NTactical.DETERM o tactic)
 

@@ -43,8 +43,16 @@ sig
      leave, for a caller that needs a proof or nothing.  Each goal is
      finished before the next one is split, and the first that [finish]
      does not close ends the work: what is open there is returned, with
-     the goals after it as they are.  [charge] is called for each step. *)
+     the goals after it as they are.  Where the proof of one part of a
+     goal that a step split proves the goal itself, the other parts are
+     dropped, or [k] implications among the assumptions could make [3^k]
+     goals to finish.  [charge] is called for each step. *)
   val CS_SAFE_CLOSE_TAC :
+    (unit -> unit) -> clasetLib.claset -> tactic -> tactic
+  (* [search], which closes the goal or fails.  A second reading has the
+     cited implications among its assumptions, and the safe steps split the
+     goal at each of them, so there [CS_SAFE_CLOSE_TAC] runs it. *)
+  val CS_SEARCH_APART :
     (unit -> unit) -> clasetLib.claset -> tactic -> tactic
   val CS_SAFE_STEP_TAC : clasetLib.claset -> NTactical.ntactic
   val CS_CLARIFY_STEP_TAC : clasetLib.claset -> NTactical.ntactic
