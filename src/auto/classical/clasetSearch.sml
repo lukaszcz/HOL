@@ -300,13 +300,16 @@ fun settle_choices child frames =
    the search proper takes the steps it would take without it.  The two
    take turns, the search proper up to [first_due] first and then the
    detour up to as much, doubling with each pair, so that a detour's proof
-   does not wait for a search that goes on for ever.  Once the search
-   proper is exhausted the detour may spend [detour_allowance] more than
-   that search has: a search that ends still ends, and one that was long
+   does not wait for a search that goes on for ever, nor for the end of
+   one that is long.  A state that is put by keeps what is known of its
+   steps.  Once the search proper is exhausted the detour may spend
+   [detour_share] times what that search has, but no more than
+   [detour_allowance] beyond it: a search that ends still ends, one that
+   was short is not made long by a hopeless detour, and one that was long
    is made at most about twice as long.  Of the proofs known to need a
-   detour none takes more than 12075 beyond the search proper: forty
-   values tried in turn, each with a simplification among as many
-   assumptions.
+   detour after the search proper, some forty values tried in turn, each
+   with a simplification among as many assumptions, take nearly that much,
+   and all others at most four times what the search proper has.
 
    A checked search is also fair.  A depth-first search follows its first
    alternative wherever it leads, and one that goes on for ever without
@@ -349,7 +352,10 @@ fun settle_choices child frames =
    then starts again from the root.  It gets its first turn also where the
    depth-first search is exhausted before: on a small tree that turn sees
    all of it, so there no proof depends on which steps [expand] leaves out.
-   The search proper is exhausted once that turn is over too.  In the
+   The search proper is exhausted once that turn is over too.  A detour
+   takes turns with this fair search as well, and what the fair search
+   does is taken off the detour's allowance, so that a tree searched twice
+   leaves no more to the detour than one searched once.  In the
    detour no step is left out: its states are no tree with one root that a
    fair search could start again from.
      Two numbers steer the turns of such a search.  No proof depends on
@@ -366,7 +372,8 @@ val left_out_bound = 4096
 val left_out_share = 3
 val first_allowance = 16
 val step_work = 50
-val first_due = 4096
+val first_due = 512
+val detour_share = 12
 val detour_allowance = 16384
 
 fun depth_search level {checked, select, expand, waits, going} initial =
@@ -528,33 +535,51 @@ fun depth_search level {checked, select, expand, waits, going} initial =
     type search = turn * rounds * frame list
     type run =
       {used : node list, detour : bool, work : int, detour_work : int,
-       due : int, other : search}
+       due : int, before_fair : int option, other : search}
     val idle : search = (Alone, task first_bound [] [], [])
     fun is_idle ((Alone, {queue = [], next = [], grown = [], last = [], ...},
                   []) : search) = true
       | is_idle _ = false
-    fun with_used ({detour, work, detour_work, due, other, ...} : run) used =
+    fun with_used ({detour, work, detour_work, due, before_fair, other,
+                    ...} : run) used =
       {used = used, detour = detour, work = work, detour_work = detour_work,
-       due = due, other = other} : run
-    fun with_other ({used, detour, work, detour_work, due, ...} : run)
-          other =
+       due = due, before_fair = before_fair, other = other} : run
+    fun with_other ({used, detour, work, detour_work, due, before_fair,
+                     ...} : run) other =
       {used = used, detour = detour, work = work, detour_work = detour_work,
-       due = due, other = other} : run
-    fun charged n ({used, detour, work, detour_work, due, other} : run) =
+       due = due, before_fair = before_fair, other = other} : run
+    fun charged n ({used, detour, work, detour_work, due, before_fair,
+                    other} : run) =
       {used = used, detour = detour,
        work = if detour then work else work + step_work + n,
        detour_work =
          if detour then detour_work + step_work + n else detour_work,
-       due = due, other = other} : run
-    fun turned ({used, detour, work, detour_work, due, ...} : run) other =
+       due = due, before_fair = before_fair, other = other} : run
+    fun turned ({used, detour, work, detour_work, due, before_fair,
+                 ...} : run) other =
       {used = used, detour = not detour, work = work,
        detour_work = detour_work, due = if detour then 2 * due else due,
-       other = other} : run
+       before_fair = before_fair, other = other} : run
+    fun with_due ({used, detour, work, detour_work, before_fair, other,
+                   ...} : run) due =
+      {used = used, detour = detour, work = work, detour_work = detour_work,
+       due = due, before_fair = before_fair, other = other} : run
+    (* The search proper goes on beside a fair one from the root. *)
+    fun with_fair ({used, detour, work, detour_work, due, other,
+                    ...} : run) =
+      {used = used, detour = detour, work = work, detour_work = detour_work,
+       due = due, before_fair = SOME work, other = other} : run
+    (* What the detour may do in all once the search proper is through. *)
+    fun allowed ({work, before_fair, ...} : run) =
+      let val proper = Option.getOpt (before_fair, work)
+      in
+        Int.min (detour_share * proper, proper + detour_allowance) -
+        (work - proper)
+      end
     fun is_due ({detour = false, work, due, other, ...} : run) =
           work >= due andalso not (is_idle other)
-      | is_due {work, detour_work, due, other, ...} =
-          detour_work >=
-            (if is_idle other then detour_allowance + work else due)
+      | is_due (run as {detour_work, due, other, ...}) =
+          detour_work >= (if is_idle other then allowed run else due)
     fun add_detour (run as {detour = true, ...} : run) rounds frame =
           (run, put_back_grown rounds frame)
       | add_detour (run as {other = (turn, waiting, stack), ...}) rounds
@@ -582,6 +607,26 @@ fun depth_search level {checked, select, expand, waits, going} initial =
          else may_leave_out)
         source [] parent opened (ancestors_of frames) (select source)
 
+    (* A fair search beside the depth-first one, which has left [rounds] and
+       [held]. *)
+    fun beside_fair run rounds held =
+      let
+        val from_root = left_steps_out run
+        val (work, fair_rounds) =
+          if from_root then
+            (left_out_share * left_out_bound,
+             set_aside (task (left_out_bound div 4) [] []) [initial_frame ()])
+          else (first_bound, set_aside rounds (List.rev held))
+        val turn =
+          Turn {fair = true, left = fair_turn run work, work = work,
+                waiting = (rounds, held)}
+      in
+        traceUtil.trace level 2
+          (fn () => "depth-solve began a fair search beside itself");
+        if #detour run then () else alone := false;
+        (if from_root then with_fair run else run, turn, fair_rounds)
+      end
+
     fun switch run current =
       let val {other = other as (turn, rounds, stack), ...} : run = run
       in
@@ -589,7 +634,14 @@ fun depth_search level {checked, select, expand, waits, going} initial =
         else depth (turned run current) turn rounds stack
       end
     and start run turn (rounds as {queue = [], next = [], ...} : rounds) =
-          if !alone andalso left_steps_out run then begin_fair run rounds []
+          if !alone andalso left_steps_out run then
+            let val (run, turn, rounds) = beside_fair run rounds []
+            in
+              if is_idle (#other run) then depth run turn rounds []
+              else
+                switch (with_due run (Int.max (#work run, step_work)))
+                  (turn, rounds, [])
+            end
           else switch run idle
       | start run turn {bound, queue = [], next, ...} =
           start run turn (task (2 * bound) (List.rev next) [])
@@ -609,24 +661,9 @@ fun depth_search level {checked, select, expand, waits, going} initial =
               (oldest :: stack)
           else step run turn rounds stack
       | depth run turn rounds stack = step run turn rounds stack
-    (* [rounds] and [held] are what the depth-first search has left. *)
     and begin_fair run rounds held =
-          let
-            val (work, fair_rounds) =
-              if left_steps_out run then
-                (left_out_share * left_out_bound,
-                 set_aside (task (left_out_bound div 4) [] [])
-                   [initial_frame ()])
-              else (first_bound, set_aside rounds (List.rev held))
-          in
-            traceUtil.trace level 2
-              (fn () => "depth-solve began a fair search beside itself");
-            if #detour run then () else alone := false;
-            depth run
-              (Turn {fair = true, left = fair_turn run work, work = work,
-                     waiting = (rounds, held)})
-              fair_rounds []
-          end
+          let val (run, turn, rounds) = beside_fair run rounds held
+          in depth run turn rounds [] end
     and take_turn run ({fair, work, waiting = (other, stack), ...} : turns)
           rounds held =
           let
@@ -740,6 +777,19 @@ fun depth_search level {checked, select, expand, waits, going} initial =
                          rebound = #rebound frame,
                          resumed = #resumed frame, stuck = NONE,
                          parent = NONE} :: rest1
+                      (* The same as the search goes back to it: the frame
+                         with what is known of its steps. *)
+                      fun stack () =
+                        if untouched then
+                          {source = #source frame,
+                           states = seq.cons current siblings,
+                           passed_over = #passed_over frame,
+                           opened = #opened frame,
+                           ancestors = #ancestors frame,
+                           rebound = #rebound frame,
+                           resumed = #resumed frame, stuck = #stuck frame,
+                           parent = #parent frame} :: rest
+                        else held ()
                       fun expand turn work =
                         (expansion_trace level "depth-solve"
                            (length (#used run) + 1) current;
@@ -795,7 +845,7 @@ fun depth_search level {checked, select, expand, waits, going} initial =
                           val bound_spent = #spent rounds >= #bound rounds
                         in
                           if is_due run then
-                            switch run (turn, rounds, held ())
+                            switch run (turn, rounds, stack ())
                           else case turn of
                               Alone =>
                                 if #spent rounds >=
@@ -805,7 +855,7 @@ fun depth_search level {checked, select, expand, waits, going} initial =
                                 else expand turn work
                             | Turn turns =>
                                 if #left turns <= 0 then
-                                  take_turn run turns rounds (held ())
+                                  take_turn run turns rounds (stack ())
                                 else if #fair turns andalso bound_spent then
                                   (traceUtil.trace level 2
                                      (fn () => "depth-solve set a task aside");
@@ -819,8 +869,8 @@ fun depth_search level {checked, select, expand, waits, going} initial =
       (fn () =>
         depth
           {used = [], detour = false, work = 0, detour_work = 0,
-           due = first_due, other = idle} Alone (task first_bound [] [])
-          [initial_frame ()])
+           due = first_due, before_fair = NONE, other = idle}
+          Alone (task first_bound [] []) [initial_frame ()])
   end
 
 fun DEPTH_SOLVE level expand =
