@@ -67,7 +67,9 @@ described in `../RESOURCE_BUDGETS.md`.
   of readings only while chains are being cut.  A condition of such a
   rule counts for the simplifier's limit on nested conditions and is
   refused while the same one is being asked; an answer behind such a
-  refusal serves only below the same conditions.
+  refusal serves only below the same conditions.  One that is to name a
+  witness is also refused where it repeats one above it for a variable
+  that is new since.
   In a reading that inserts the rule as an assumption, whose other
   rewrites are left out, the reducer still serves it.
 - **Assumption orientation** (`assumption_orientation_ss`).  Rules with

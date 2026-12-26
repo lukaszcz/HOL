@@ -2100,8 +2100,9 @@ end
 (* The condition of a rule that names a variable may hold an instance of
    the rule's own left-hand side, at an earlier number or at a new
    variable.  At 0 the first rule's condition is about 0 again and is not
-   asked once more; FUNPOW_CONG's goes on with new variables and ends at
-   the limit on nested conditions. *)
+   asked once more; the second rule's goes on with new variables and ends
+   at the limit on nested conditions.  FUNPOW_CONG's is to name its [g],
+   and is not asked again for a new variable. *)
 local
   val counted_f_def =
     new_definition ("counted_f_def", ``counted_f (n : num) = 0n``)
@@ -2114,9 +2115,18 @@ local
       (``!n x. x IN B /\ (n <> 0 ==> counted_p (counted_f (n - 1))) ==>
                (counted_f n = counted_g x)``,
        Rewrite.REWRITE_TAC [counted_f_def, counted_g_def])
+  val below_rule =
+    Tactical.prove
+      (``!n x. x IN B /\ (!m. m < n ==> counted_p (counted_f m)) ==>
+               (counted_f n = counted_g x)``,
+       Rewrite.REWRITE_TAC [counted_f_def, counted_g_def])
   val goal =
     ([``y IN (B : num set)``, ``counted_p (counted_g y)``],
      ``counted_p (counted_f 5)``)
+  fun ends_within units goal arguments tactic =
+    case charged (fn budget => tactic budget arguments) (SOME units) goal of
+        (Cutoff _, _) => false
+      | _ => true
 in
 val _ =
   check
@@ -2133,13 +2143,16 @@ val _ =
   check
     ("the conditions of a witnessed rule end at the limit on nesting",
      fn () =>
+       ends_within 150000
+         ([``y IN (B : num set)``], ``counted_p (counted_f n)``)
+         [below_rule] clasimpLib.CLARSIMP_TAC_BUDGETED)
+val _ =
+  check
+    ("a condition that names a witness is not asked for a new variable",
+     fn () =>
        List.all
-         (fn tactic =>
-            case charged
-                   (fn budget => tactic budget [arithmeticTheory.FUNPOW_CONG])
-                   (SOME 150000) ([], ``p ==> q : bool``) of
-                (Cutoff _, _) => false
-              | _ => true)
+         (ends_within 20000 ([], ``p ==> q : bool``)
+            [arithmeticTheory.FUNPOW_CONG])
          [clasimpLib.CLARSIMP_TAC_BUDGETED, clasimpLib.FORCE_TAC_BUDGETED])
 end
 

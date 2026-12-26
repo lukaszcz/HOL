@@ -528,7 +528,10 @@ datatype circumstance =
 local
   val trials : term list ThreadLocal.t = ThreadLocal.new ()
   val rewriting : term list ThreadLocal.t = ThreadLocal.new ()
-  val asked : term list ThreadLocal.t = ThreadLocal.new ()
+  (* A witnessed rule's condition that is being asked, and the number of
+     theorems in its context. *)
+  type question = {condition : term, context : int}
+  val asked : question list ThreadLocal.t = ThreadLocal.new ()
   val met : (int * circumstance) list ThreadLocal.t = ThreadLocal.new ()
   fun number_met () =
     case current met of
@@ -604,6 +607,9 @@ local
     Term.aconv (#term reading) (#term reading') andalso
     #context reading = #context reading' andalso
     #admitted reading = #admitted reading'
+  fun same_question (question : question) (question' : question) =
+    Term.aconv (#condition question) (#condition question') andalso
+    #context question = #context question'
   (* The state now of what an answer met. *)
   fun state_of circumstances =
     let val sides = sides_among circumstances
@@ -622,12 +628,12 @@ local
        cut = meets_cut circumstances andalso current_growth () = Cut}
     end
   type state =
-    {tried : term list, around : reading list, asking : term list,
+    {tried : term list, around : reading list, asking : question list,
      cut : bool}
   fun same_state (state : state) (state' : state) =
     Lib.list_eq Term.aconv (#tried state) (#tried state') andalso
     Lib.list_eq same_reading (#around state) (#around state') andalso
-    Lib.list_eq Term.aconv (#asking state) (#asking state') andalso
+    Lib.list_eq same_question (#asking state) (#asking state') andalso
     #cut state = #cut state'
 in
   type 'a kept = {answer : 'a, circumstances : circumstance list,
@@ -655,18 +661,40 @@ in
   (* [f ()], which simplifies a witnessed rule's [condition] below the
      conditions in [stack].  The simplifier refuses a rule's condition
      that it is asked already, or that has [limit] others above it, but it
-     only knows those in [stack]. *)
-  fun asking {limit, stack} condition f =
+     only knows those in [stack].
+     A condition that is to name a witness, [is_open], is also refused
+     where it is one above it about variables that are new since.  With
+     [(!m. m < n ==> f m = g m) ==> f n = h g n] the condition at [f m]
+     asks for the witness at every [m' < m], that one for every
+     [m'' < m'], and so on to the limit: the context tells no more of the
+     later variables than that they are below the earlier. *)
+  fun asking {limit, stack, context, is_open} condition f =
     let
       val above = current asked
       fun refuse () = raise ERR "asking" "the condition is not asked again"
+      fun is_new known variable =
+        not (List.exists (Term.free_in variable o Thm.concl) known)
+      fun renames ({condition = other, context = count} : question) =
+        case Lib.total (Term.match_term other) condition of
+            SOME (renaming, []) =>
+              List.all
+                (fn {residue, ...} =>
+                   is_var residue andalso
+                   not (Term.free_in residue other) andalso
+                   is_new (List.take (context, count)) residue)
+                renaming
+          | _ => false
+      fun is_asked (question as {condition = other, ...} : question) =
+        Term.aconv condition other orelse is_open andalso renames question
       fun ask [] =
             if boolSyntax.tmem condition stack then refuse ()
             else if length stack + length above >= limit then
               (meet (Asked_at 0); refuse ())
-            else within asked (condition :: above) f
+            else
+              within asked
+                ({condition = condition, context = length context} :: above) f
         | ask (other :: others) =
-            if Term.aconv condition other then
+            if is_asked other then
               (meet (Asked_at (length others)); refuse ())
             else ask others
     in
@@ -3950,7 +3978,10 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
       else
         let
           val reduction =
-            asking {limit = limit, stack = stack} conjunct
+            asking
+              {limit = limit, stack = stack, context = context,
+               is_open = free_in_any variables conjunct}
+              conjunct
               (fn () => simplify stack conjunct)
             handle HOL_ERR _ => raise Impossible
                  | Conv.UNCHANGED => raise Impossible
