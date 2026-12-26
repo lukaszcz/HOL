@@ -24,6 +24,10 @@ val Del_def = new_definition("Del_def", ``Del (x:'a) = T``);
    rewrite meets. *)
 val ReadAt_def = new_definition("ReadAt_def", ``ReadAt (x:'a) = T``);
 
+(* The condition of a rewrite with a bound on its uses, beside a rule that
+   clasimpLib tries: it holds while no rewrite is on trial. *)
+val OffTrial_def = new_definition("OffTrial_def", ``OffTrial = T``);
+
 val _ = OpenTheoryMap.OpenTheory_const_name
   {const = {Thy = "clasetMarker", Name = "SIntro"},
    name = (["Unwanted"], "id")}

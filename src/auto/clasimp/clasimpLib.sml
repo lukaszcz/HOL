@@ -514,6 +514,9 @@ fun within state value f =
    already, or where too many are (see [asking]), with the same proviso:
    [Asked_at n] is such a refusal by the condition that has [n] others
    above it.
+     [Bound_kept] is the use of a rewrite with a bound: it is refused while
+   any left-hand side is on trial (see [off_trial]), and may be granted
+   where none is.
      So an answer is kept with what it met of these, and holds wherever
    the same ones of the sides it met are on trial, the same terms are
    being read if one was refused, the same conditions are being asked if
@@ -525,6 +528,7 @@ datatype circumstance =
   | Refused_at of int
   | Asked_at of int
   | Chain_cut
+  | Bound_kept
 local
   val trials : term list ThreadLocal.t = ThreadLocal.new ()
   val rewriting : term list ThreadLocal.t = ThreadLocal.new ()
@@ -552,6 +556,8 @@ local
       circumstances
   fun meets_cut circumstances =
     List.exists (fn Chain_cut => true | _ => false) circumstances
+  fun meets_bound circumstances =
+    List.exists (fn Bound_kept => true | _ => false) circumstances
   (* A term the procedure is simplifying: the number of theorems in its
      context, the level it is at, and whether its guard is proved. *)
   type reading =
@@ -574,6 +580,7 @@ local
       outermost Refused_at (current readings) (refusals_among since) @
       outermost Asked_at (current asked) (questions_among since) @
       (if meets_cut since then [Chain_cut] else []) @
+      (if meets_bound since then [Bound_kept] else []) @
       map Side (Lib.op_mk_set Term.aconv (sides_among since))
     end
   val read_at_definition = clasetMarkerTheory.ReadAt_def
@@ -625,16 +632,18 @@ local
        asking =
          if null (questions_among circumstances) then []
          else current asked,
-       cut = meets_cut circumstances andalso current_growth () = Cut}
+       cut = meets_cut circumstances andalso current_growth () = Cut,
+       bound =
+         meets_bound circumstances andalso not (null (current trials))}
     end
   type state =
     {tried : term list, around : reading list, asking : question list,
-     cut : bool}
+     cut : bool, bound : bool}
   fun same_state (state : state) (state' : state) =
     Lib.list_eq Term.aconv (#tried state) (#tried state') andalso
     Lib.list_eq same_reading (#around state) (#around state') andalso
     Lib.list_eq same_question (#asking state) (#asking state') andalso
-    #cut state = #cut state'
+    #cut state = #cut state' andalso #bound state = #bound state'
 in
   type 'a kept = {answer : 'a, circumstances : circumstance list,
                   state : state}
@@ -705,6 +714,8 @@ in
     (meet (Side side); boolSyntax.tmem side (current trials))
 
   fun trying side f = within trials (side :: current trials) f
+
+  fun is_off_trial () = (meet Bound_kept; null (current trials))
 
   fun with_own_log f = within met [] f
 
@@ -4141,6 +4152,32 @@ fun settled simplify theorem =
     else result
   end
 
+(* A trial that fails would spend the uses of a cited rewrite with a bound
+   (Once, Ntimes).  The simplifier counts a use once the conditions are
+   proved, so beside a witnessed rule such a rewrite is conditional on
+   [OffTrial], which holds while nothing is on trial.  What a trial leaves
+   is simplified again after it, and may then use the rewrite. *)
+local
+  val definition = clasetMarkerTheory.OffTrial_def
+  val off_trial = boolSyntax.lhs (Thm.concl definition)
+  val guarded_statement =
+    prove (``!p. p <=> (^off_trial ==> p)``, Rewrite.REWRITE_TAC [definition])
+  fun guard term =
+    if boolSyntax.is_forall term then Conv.BINDER_CONV guard term
+    else if boolSyntax.is_conj term then Conv.BINOP_CONV guard term
+    else if boolSyntax.is_imp_only term then Conv.RAND_CONV guard term
+    else Thm.SPEC term guarded_statement
+in
+  val refuse_on_trial = Conv.CONV_RULE guard
+
+  val off_trial_ss =
+    simpLib.std_conv_ss
+      {name = "off trial", pats = [off_trial],
+       conv = fn _ =>
+         if is_off_trial () then definition
+         else raise ERR "off_trial" "a rewrite is on trial"}
+end
+
 (* What the rules make of a term, if anything, is kept for the contexts
    most recently asked about, by term and by the side conditions it is met
    under.  A left-hand side inside another is met again in the conditions
@@ -4240,8 +4277,9 @@ fun witnessed_reducer (rules : witnessed_rule list) =
 
 fun with_witnessed_rewrites ss [] = ss
   | with_witnessed_rewrites ss rules =
-      simpLib.++ (ss, simpLib.name_ss "WITNESSED"
-                        (simpLib.dproc_ss (witnessed_reducer rules)))
+      simpLib.++
+        (ss, simpLib.named_merge_ss "WITNESSED"
+               [simpLib.dproc_ss (witnessed_reducer rules), off_trial_ss])
 
 fun is_bounded theorem =
   case BoundedRewrites.dest_tagged_rewrite theorem of
@@ -5547,16 +5585,20 @@ fun prepare_invocation_rules ss facts arguments =
        rewrites to T (see [witnessed_rules]). *)
     val served =
       map (fn theorem => (theorem, witnessed_rules theorem)) stripped
+    val witnessed = List.concat (map #2 served)
+    fun rewrite theorem =
+      if null witnessed orelse not (is_bounded theorem) then theorem
+      else refuse_on_trial theorem
     val (ambient,originals) = prepare_rewrite_arguments
-      ss (List.mapPartial (fn (theorem, []) => SOME theorem | _ => NONE)
-            served)
+      ss (List.mapPartial
+            (fn (theorem, []) => SOME (rewrite theorem) | _ => NONE) served)
     val SuppliedRuleBinding data =
       prepare_supplied_rules ambient facts originals
     val rules = SuppliedRuleBinding
       {bundle= #bundle data,pieces= #pieces data,rules= #rules data,
        controls=controls @ #controls data,
        originals= #originals data,positions= #positions data,
-       witnessed= List.concat (map #2 served)}
+       witnessed=witnessed}
   in (ambient,rules) end
 
 fun prepare_bound_rules level runtime charge ambient rules =

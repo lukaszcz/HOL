@@ -61,7 +61,8 @@ described in `../RESOURCE_BUDGETS.md`.
   equation chooses.  The right-hand side is simplified at once, and the
   rewrite is not made where the left-hand side comes back in the result,
   as it would be made again without end.  Meanwhile the left-hand side is
-  on trial and is not rewritten.  What the rules make of a term is kept
+  on trial and is not rewritten, and a cited rewrite with a bound on its
+  uses waits until nothing is on trial.  What the rules make of a term is kept
   for the same context and side conditions, and serves again wherever the
   left-hand sides that it came to are on trial as they were.  An answer
   that a reading outside it cut short, by refusing a term that was being

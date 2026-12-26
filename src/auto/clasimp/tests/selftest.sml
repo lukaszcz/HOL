@@ -1853,6 +1853,58 @@ val _ =
            ([``(P : num -> bool) (witnessed_g y)``,
              ``y IN witnessed_s``], ``r : bool``));
     check
+      ("a rewrite with a bound is not used up by a step that is undone",
+       fn () =>
+         List.all
+           (fn rules =>
+              valid_closes
+                (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) rules)
+                ([``y IN witnessed_s``,
+                  ``(P : num -> bool) (witnessed_f witnessed_s)``],
+                 ``(P : num -> bool) (witnessed_g y)``))
+           [[witnessed_rule, BoundedRewrites.Once back],
+            [BoundedRewrites.Once back, witnessed_rule]]);
+    check
+      ("a rewrite with a bound serves after a step that is undone",
+       fn () =>
+         let
+           val bounded_k_def =
+             new_definition ("bounded_k_def", ``bounded_k (n : num) = n``)
+           val inner =
+             Tactical.prove
+               (``!A x. x IN A ==>
+                        witnessed_f A = witnessed_g (bounded_k x)``,
+                Rewrite.REWRITE_TAC [witnessed_f_def, witnessed_g_def])
+           val unfold = BoundedRewrites.Once bounded_k_def
+         in
+           List.all
+             (fn tactic =>
+                valid_closes (tactic [inner, back, unfold])
+                  ([``y IN witnessed_s``,
+                    ``(P : num -> bool) (witnessed_f witnessed_s)``,
+                    ``(Q : num -> bool) y``],
+                   ``(Q : num -> bool) (bounded_k y)``))
+             [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()),
+              clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC]
+         end);
+    check
+      ("a rewrite with a bound keeps its own conditions beside such a rule",
+       fn () =>
+         let
+           val witnessed_q_def =
+             new_definition
+               ("witnessed_q_def", ``witnessed_q (A : num set) = T``)
+           val member =
+             Tactical.prove
+               (``!A x. x IN A ==> witnessed_q A``,
+                Rewrite.REWRITE_TAC [witnessed_q_def])
+         in
+           valid_closes
+             (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+                [witnessed_rule, BoundedRewrites.Once member])
+             ([``y IN (B : num set)``], ``witnessed_q B``)
+         end);
+    check
       ("a rule applies to a set written out beside one that leads back",
        fn () =>
          List.all
