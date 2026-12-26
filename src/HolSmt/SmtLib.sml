@@ -10171,14 +10171,6 @@ end
       end
 
     val defined_arities = definition_arities (definition_rewrites @ definitions)
-    val word_arities =
-      List.filter (fn (head, _) =>
-        Lib.mem (#Thy (Term.dest_thy_const head)) ["words", "integer_word"])
-        (definition_arities Library.word_definitions) @
-      List.map (fn (head, _) =>
-        (head, List.length (Lib.fst (boolSyntax.strip_fun (Term.type_of head)))))
-        Library.word_definition_conversions
-
     (* The word registrations are expanded at instantiated numeral widths. *)
     fun missing_arguments head arguments =
       let
@@ -10188,7 +10180,7 @@ end
         case find defined_arities of
           SOME arity => remaining arity
         | NONE =>
-            case find word_arities of
+            case find Library.word_definition_arities of
               SOME arity =>
                 if Library.fixed_word_widths head then remaining arity else 0
             | NONE => 0

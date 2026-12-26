@@ -1619,13 +1619,10 @@ struct
        HolSmtTheory.word_signed_bits_word,
        LSL_LIMIT, LSR_LIMIT, ASR_LIMIT, WORD_SLICE_THM, WORD_BITS_ZERO,
        HolSmtTheory.word_extract_high, HolSmtTheory.word_bits_high,
-       HolSmtTheory.word_extract_empty,
-       pairTheory.FST, pairTheory.SND, pairTheory.PAIR_EQ]
+       HolSmtTheory.word_extract_empty]
     end
 
-  (* The definitions above that are not equations to rewrite with: they hold
-     for a literal width, argument or bound only.  A constant at a type whose
-     width is not a numeral stays as it is. *)
+  (* Check the widths in the instantiated signature of a word operator. *)
   fun fixed_word_widths tm =
     let
       fun fixed ty =
@@ -1635,6 +1632,7 @@ struct
         else List.all fixed (Lib.snd (Type.dest_type ty))
     in fixed (Term.type_of tm) end
 
+  (* Conversions can require a literal argument or a specific bound. *)
   val word_definition_conversions = let
     open Conv
 
@@ -1794,15 +1792,49 @@ struct
        (integer_wordSyntax.word_sdiv_tm, sdiv)]
   end
 
+  fun at_fixed_width conv tm =
+    if fixed_word_widths (Lib.fst (boolSyntax.strip_comb tm)) then conv tm
+    else raise Conv.UNCHANGED
+
+  val word_definition_rules =
+    let
+      fun register (clause, bound) =
+        let
+          val theorem = Drule.SPEC_ALL clause
+          val lhs = boolSyntax.lhs (Lib.snd
+            (boolSyntax.strip_imp_only (Thm.concl theorem)))
+          val (head, arguments) = boolSyntax.strip_comb lhs
+          val name = "HolSmt " ^ Lib.fst (Term.dest_const head)
+          val {legacy, ...} =
+            Cond_rewr.runners (Cond_rewr.prepare (name, theorem) bound)
+          val variables = HOLset.listItems
+            (Term.FVL (Thm.hyp theorem) Term.empty_varset)
+          val fragment = simpLib.conv_ss
+            {name = name, key = SOME (variables, lhs), trace = 100,
+             conv = fn solver => fn stack =>
+               at_fixed_width (legacy solver stack)}
+        in ((head, List.length arguments), fragment) end
+    in
+      List.concat (List.map (fn theorem =>
+        List.map register
+          (Cond_rewr.mk_cond_rewrs (theorem, BoundedRewrites.UNBOUNDED)))
+        word_definitions)
+    end
+
+  val word_definition_arities =
+    List.map Lib.fst word_definition_rules @
+    List.map (fn (head, _) =>
+      (head, List.length (Lib.fst (boolSyntax.strip_fun (Term.type_of head)))))
+      word_definition_conversions
+
   val word_definition_convs = List.map (fn (head, conv) =>
-    word_convertor (head, fn tm =>
-      if fixed_word_widths (Lib.fst (boolSyntax.strip_comb tm)) then conv tm
-      else raise Conv.UNCHANGED)) word_definition_conversions
+    word_convertor (head, at_fixed_width conv)) word_definition_conversions
 
   (* The interpreted question unfolds these (SmtLib.INTERPRET_SIMP_TAC). *)
   val word_definition_ss = simpLib.merge_ss
-    (simpLib.rewrites word_definitions :: numSimps.REDUCE_ss ::
-     wordsLib.SIZES_ss :: word_definition_convs)
+    ([simpLib.rewrites [pairTheory.FST, pairTheory.SND, pairTheory.PAIR_EQ],
+      numSimps.REDUCE_ss, wordsLib.SIZES_ss] @
+     List.map Lib.snd word_definition_rules @ word_definition_convs)
 
   (* Lowers constant-index bit operations and shifts to the bit-vector forms
      the translation encodes natively.  Each assumption is rewritten on its

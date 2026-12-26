@@ -617,21 +617,25 @@ solver and keeps their partial applications connected:
   PRE, bool_to_bit, num_case, measure, wellfounded, int_divides, SGN,
   real_sgn, nonzerop and frac;
 - restricted quantifiers: RES_FORALL and RES_EXISTS;
-- words: word_min, word_max, word_smin, word_smax, word_abs, word_len,
-  word_join, word_rrx, word_sign_extend, word_signed_bits, word_sdiv,
-  add_with_carry, nzcv, reduce_nand, reduce_nor, reduce_xor, reduce_xnor,
-  word_L2 and the saturating operations; and, at a numeral width or
-  argument, UINT_MAX, INT_MAX, INT_MIN, bit_count, bit_count_upto,
-  word_reverse, saturate_mul, word_modify and word_reduce; and, with a bound
-  that is not a literal, word_bits, word_slice and word_extract;
+- words at numeral widths: word_min, word_max, word_smin, word_smax,
+  word_abs, word_len, word_join, word_rrx, word_sign_extend,
+  word_signed_bits, word_sdiv, add_with_carry, nzcv, reduce_nand,
+  reduce_nor, reduce_xor, reduce_xnor, word_L2 and the saturating
+  operations. Conversions also cover UINT_MAX, INT_MAX, INT_MIN,
+  bit_count, bit_count_upto, word_reverse, saturate_mul, word_modify and
+  word_reduce under their argument restrictions, and word_bits, word_slice
+  and word_extract with nonliteral bounds;
 - options, sums and pairs: IS_SOME, IS_NONE, the OPTION_* operations,
   OPTREL, ISL, ISR, SUM_ALL, SUM_MAP, SUM_REL, sum_case, UNCURRY, ##,
-  PROD_ALL, LEX and RPROD;
+  SWAP, PROD_ALL, LEX and RPROD;
 - combinators: I, K, S, C, W, o, FAIL, RESTRICTION, EXTENSIONAL and the
   predicates ASSOC, COMM, FCOMM, LEFT_ID, RIGHT_ID and MONOID;
-- lists, strings and characters: NULL, SNOC, HD, EL, oHD, MEM, LIST_GUARD,
-  UNIQUE, SET_REL, common_prefixes, STR, TOCHAR, DEST_STRING, char_compare, the
-  character predicates, comparisons and case conversions, ORD and CHR;
+- lists, strings and characters: NULL, SNOC, HD, EL, oHD, oEL, MEM,
+  LIST_GUARD, UNIQUE, SET_REL, common_prefixes, STR, SUB, TOCHAR,
+  DEST_STRING, char_compare, the character predicates, comparisons and
+  case conversions, ORD and CHR. oEL uses a length guard with EL and
+  returns NONE outside the list. SUB uses total EL on the character list
+  with the backend's ordinary list element-access restrictions;
 - SMT-LIB strings: smtstr_lower_code, smtstr_upper_code, smtstr_digits,
   smtstr_size, wfstr and re_nullable.
 
