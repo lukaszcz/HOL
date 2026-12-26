@@ -6223,6 +6223,40 @@ val _ =
                   Term.mk_comb (``value_small``, nested))))
        end)
 
+(* The rule holds for the member y of the set, so its instance sends the
+   assumption, whose set has the member hh y, round for ever, and the
+   assumption takes the one use first.  The conclusion alone needs it. *)
+val _ =
+  check
+    ("AESOP_TAC simplifies the conclusion first where uses are counted",
+     fn () =>
+       let
+         val _ = new_constant ("leading_P", ``:num -> bool``)
+         val f_def =
+           new_definition ("leading_f_def",
+             ``leading_f (s:num -> bool) = 0:num``)
+         val g_def =
+           new_definition ("leading_g_def", ``leading_g (x:num) = 0:num``)
+         val h_def =
+           new_definition ("leading_h_def", ``leading_h (x:num) = 0:num``)
+         val k_def =
+           new_definition ("leading_k_def", ``leading_k (x:num) = 0:num``)
+         fun holds statement =
+           Tactical.prove
+             (statement, Rewrite.REWRITE_TAC [f_def, g_def, h_def, k_def])
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+              [holds
+                 ``!s x. x IN s ==> (leading_f s = leading_g (leading_k x))``,
+               BoundedRewrites.Once
+                 (Thm.CONJ (holds ``!x. leading_k x = leading_h x``)
+                    (holds ``!x. leading_g x = leading_f {x}``))])
+           ([``y IN (s:num -> bool)``,
+             ``leading_P (leading_g (leading_h y))``],
+            ``leading_P (leading_f s)``)
+       end)
+
 val _ =
   check
     ("AESOP applies a safe rule to a formula that it opens a goal for",

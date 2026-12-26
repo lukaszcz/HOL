@@ -149,9 +149,13 @@ sig
      uses. *)
   val counts_uses : simpLib.simpset -> thm list -> bool
 
-  (* The safe form for the goals of one search, prepared once, or with
-     [anew] once for each simplification if it [counts_uses]: the uses are
-     for the whole search or for each simplification.  [simplify]
+  (* The safe form for the goals of one search, prepared once.  A goal has
+     all the uses of a counted rewrite among the theorems, unless an earlier
+     use made a term of it that such a rewrite may rewrite again: then it
+     has the uses left.  The uses of a rewrite in the simpset are for the
+     whole search.  With [anew] each simplification has all the uses of both.
+     Where the theorems have a counted rewrite, the conclusion is tried alone
+     first, as the assumptions might take its uses.  [simplify]
      gives each goal a small work allowance.  [whole] gives the budget of an
      application of the other forms to a goal for which that was too little,
      and fails at every other.  The first goal has that budget at once if

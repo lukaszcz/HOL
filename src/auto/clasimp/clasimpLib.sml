@@ -8136,6 +8136,13 @@ fun instance_simp_bound use viewed
 
 val asm_full_simp_bound = instance_simp_bound ClosingInstances
 
+(* The conclusion alone, by the assumptions as they stand. *)
+fun conclusion_simp_bound viewed
+      (state as BoundSimplification {policy,...}) =
+  Tactical.ASSUM_LIST
+    (simpLib.GEN_SIMP_TAC_CHILD_FIRST policy {safe=true}
+      (bound_simplification_simpset viewed state))
+
 fun safe_asm_full_simp_bound viewed state =
   bound_global_simp asm_full_simp_config true viewed state []
 
@@ -8165,6 +8172,34 @@ fun simp_state own_budget ctxt budget ss resolved =
   prepare_bound_simplification own_budget (traceUtil.level_of tracer ctxt)
     (budgeted_decisions ctxt budget) budget ss []
     resolved
+
+fun counters_of (BoundSimplification {rules,...}) =
+  let val SuppliedRuleBinding {counters,...} = rules in counters end
+
+(* The subterms that a bounded rewrite of the call may rewrite. *)
+fun redexes_of theorems =
+  let
+    fun left_sides statement =
+      if boolSyntax.is_forall statement then
+        left_sides (#2 (boolSyntax.strip_forall statement))
+      else if boolSyntax.is_imp_only statement then
+        left_sides (rand statement)
+      else if boolSyntax.is_conj statement then
+        List.concat (map left_sides (boolSyntax.strip_conj statement))
+      else if boolSyntax.is_eq statement then [boolSyntax.lhs statement]
+      else if boolSyntax.is_neg statement then [rand statement]
+      else [statement]
+    val patterns =
+      List.concat
+        (map (left_sides o concl o #1 o BoundedRewrites.dest_tagged_rewrite)
+           theorems)
+    fun is_redex tm =
+      List.exists (fn pattern => can (Term.match_term pattern) tm) patterns
+  in
+    List.foldl
+      (fn (tm, found) => HOLset.addList (found, find_terms is_redex tm))
+      empty_tmset
+  end
 
 fun simp_with_state bound state resolved =
   clasetLib.assuming resolved
@@ -8382,9 +8417,78 @@ fun search_simp
     val cut_off = ref []
     val rate = ref reading_units
     val first = ref true
-    val once_for_all =
-      if anew andalso counts_uses ss arguments then Lib.I
-      else memoUtil.bounded_memo 4 same
+    val bounded = List.filter is_bounded arguments
+    val redexes = redexes_of bounded
+    (* A state counts the uses of the bounded rewrites given.  A goal has
+       them all, unless it has a term that an earlier use made and that such
+       a rewrite may rewrite again: that goal goes on with the uses left
+       then, so that a commutative law or an unfolding comes to an end.
+       With [anew] every goal has them all. *)
+    fun states make =
+      let
+        fun new_state () =
+          let
+            val made = ref []
+            fun compute key =
+              let
+                val state = make key
+                val counters =
+                  map (fn counter => (counter, !counter)) (counters_of state)
+              in made := counters @ !made; state end
+          in
+            {state = memoUtil.bounded_memo 4 same compute,
+             touched = fn () => List.exists (fn (r, n) => !r <> n) (!made),
+             used_up = fn () => List.exists (fn (r, _) => !r = 0) (!made)}
+          end
+        val unused = ref (new_state ())
+        val made_terms = ref (Redblackmap.mkDict Term.compare)
+        fun fresh () =
+          (if #touched (!unused) () then unused := new_state () else ();
+           !unused)
+        fun parts_of (asl, w) = w :: asl
+        fun state_for terms =
+          if anew then fresh ()
+          else
+            case List.mapPartial
+                   (fn tm => Redblackmap.peek (!made_terms, tm))
+                   (HOLset.listItems terms) of
+                [] => fresh ()
+              | (left as {state = _, touched = _, used_up}) :: _ =>
+                  (if used_up () then spent () else (); left)
+        (* The terms made are those that the parts of the goal have which
+           were rewritten and did not have before.  If there is the same
+           there as before, the terms were only exchanged. *)
+        fun made_in before_it after_it =
+          let
+            fun others parts parts' =
+              List.filter (fn tm => not (boolSyntax.tmem tm parts')) parts
+            val there = redexes (others after_it before_it)
+            val gone = redexes (others before_it after_it)
+          in
+            if HOLset.equal (there, gone) then there
+            else HOLset.difference (there, gone)
+          end
+        fun note (state as {state = _, touched, used_up = _}) goal goals =
+          if anew orelse not (touched ()) then ()
+          else
+            List.app
+              (HOLset.app
+                 (fn tm =>
+                   made_terms := Redblackmap.insert (!made_terms, tm, state)) o
+               made_in (parts_of goal) o parts_of)
+              goals
+      in
+        if anew andalso counts_uses ss [] then
+          {fresh = fn () => make, for = fn _ => (make, fn _ => ())}
+        else if null bounded then
+          let val {state, ...} = new_state ()
+          in {fresh = fn () => state, for = fn _ => (state, fn _ => ())} end
+        else
+          {fresh = #state o fresh,
+           for = fn goal =>
+             let val state = state_for (redexes (parts_of goal))
+             in (#state state, note state goal) end}
+      end
     fun prepare () =
       let
         val budget =
@@ -8400,7 +8504,7 @@ fun search_simp
            limit := !limit + units)
       in
         {budget = budget, used = used, allow = allow,
-         state = once_for_all
+         states = states
                    (fn (ctxt, resolved) =>
                       simp_state false ctxt budget ss resolved)}
       end
@@ -8410,22 +8514,51 @@ fun search_simp
     val cut = prepare ()
     fun attempt {units, free} goal ctxt =
       let
-        val {budget, used, allow, state} =
+        val {budget, used, allow, states = {fresh, for = state_for}} =
           if cutting_growth () then cut else growing
         val _ = allow units
         val before_goal = used ()
-        val refused = searchBudget.refused_since budget
-        fun simplify resolved current ctxt =
+        fun simplify bound state resolved current ctxt =
           simp_with_state bound (state (ctxt, resolved)) resolved current ctxt
+        (* The assumptions come first in a simplification, and would take the
+           uses of a bounded rewrite that the conclusion needs. *)
+        fun conclusion_alone () =
+          let
+            val refused = searchBudget.refused_since budget
+            val closed =
+              (case giving_back budget (fn () =>
+                      resolved_simp (simplify conclusion_simp_bound (fresh ()))
+                        arguments goal ctxt) of
+                   answer as ([], _) => SOME answer
+                 | _ => NONE)
+              handle HOL_ERR _ => NONE | searchBudget.LimitReached _ => NONE
+          in
+            if not (isSome closed) andalso isSome (refused ()) then
+              allow units
+            else ();
+            closed
+          end
+        val closed = if null bounded then NONE else conclusion_alone ()
+        val (state, note_made) = state_for goal
+        val refused = searchBudget.refused_since budget
         fun taken () = used () - before_goal
         fun count free = left := !left - Int.max (0, taken () - free)
         val outcome =
           keeping_answers_unless (isSome o refused)
             (fn () =>
                giving_back budget (fn () =>
-                 Simplified (resolved_simp simplify arguments goal ctxt)
+                 Simplified
+                   (case closed of
+                        SOME answer => answer
+                      | NONE =>
+                          resolved_simp (simplify bound state) arguments goal
+                            ctxt)
                  handle error as HOL_ERR _ => Unchanged error))
           handle error => searchBudget.raise_after (fn () => count free) error
+        val _ =
+          case outcome of
+              Simplified (goals, _) => note_made goals
+            | Unchanged _ => ()
         (* A simplification can end, having taken for unprovable a condition
            that the budget cut off. *)
         val limit =
