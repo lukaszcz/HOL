@@ -31,7 +31,7 @@ datatype norm_state =
 type rapp_data =
   {rule : string, phase : aesopRule.rphase,
    records : step_record list, node : clasetGoal.node,
-   forwarded : term option}
+   forwarded : term list}
 
 type goal =
   {id : gid, cgoal : cgoal, store : store, level : int,
@@ -1065,10 +1065,7 @@ fun install_rapp parent_id
     val child_cgoals = clasetGoal.goals node
     val assigned =
       assigned_between (active_store parent) child_store
-    val child_forwarded =
-      case forwarded of
-          NONE => #forwarded parent
-        | SOME hypothesis => hypothesis :: #forwarded parent
+    val child_forwarded = forwarded @ #forwarded parent
     val child_specs =
       map
         (fn cgoal =>

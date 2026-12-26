@@ -25,7 +25,7 @@ sig
   type rapp_data =
     {rule : string, phase : aesopRule.rphase,
      records : step_record list, node : clasetGoal.node,
-     forwarded : term option}
+     forwarded : term list}
 
   type goal =
     {id : gid, cgoal : cgoal, store : store, level : int,

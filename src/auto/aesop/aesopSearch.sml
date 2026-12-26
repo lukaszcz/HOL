@@ -105,32 +105,23 @@ fun charge_external_pull budget ({apply, ...} : aesopRule.rule) =
     | aesopRule.ContextualStep _ => ()
     | _ => charge budget searchBudget.Candidate
 
-fun same_length (left, right) =
-  Portable.pointer_eq (left, right) orelse
-  (case (left, right) of
-       (_ :: left, _ :: right) => same_length (left, right)
-     | ([], []) => true
-     | _ => false)
-
-fun forward_candidate (parent : clasetGoal.cgoal) node =
+(* What a rule that only adds assumptions has added: they come before the
+   parent's assumptions. *)
+fun added_assumptions (parent : clasetGoal.cgoal) node =
   case clasetGoal.goals node of
-      [{asl = added :: rest, ...}] =>
-        (* Engine forwards prepend to the parent's assumption list. *)
-        if same_length (rest, #asl parent) then SOME added
-        else NONE
-    | _ => NONE
+      [{asl, ...}] =>
+        List.take (asl, length asl - length (#asl parent))
+    | _ => []
 
 fun admissible_forward (goal : aesopTree.goal) (rule : aesopRule.rule) node =
-  if not (#once rule) then SOME NONE
+  if not (#once rule) then SOME []
   else
-    case forward_candidate (aesopTree.active_cgoal goal) node of
-        NONE => NONE
-      | SOME added =>
-          if
-            aesopRule.forward_duplicate
-              (clasetGoal.store node) (#forwarded goal) added
-          then NONE
-          else SOME (SOME added)
+    case List.filter
+           (not o aesopRule.forward_duplicate
+                    (clasetGoal.store node) (#forwarded goal))
+           (added_assumptions (aesopTree.active_cgoal goal) node) of
+        [] => NONE
+      | added => SOME added
 
 fun copies_in tree ids =
   List.foldl

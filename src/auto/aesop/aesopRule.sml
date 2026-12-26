@@ -431,15 +431,88 @@ fun safe_rules
   closers @ safe0_claset @ safe_forward @ safep_claset @
   conclusion_splits @ assumption_splits
 
+(* A rule [P ==> Q] applied to the negated assumption [~Q] makes [P] the
+   conclusion and [~W] an assumption, for the conclusion [W].  To add [~P]
+   to the assumptions leaves the same to be proved.  Of several such steps
+   each leaves the others as they were, so the search makes them all at
+   once: one by one it would go through their orders.  This is the
+   implication [~Q ==> ~P] for a rule of this kind, which has one premise,
+   whose variables are all in [Q] and whose negation neither splits the
+   goal nor needs an instance: an existential premise is better proved as
+   the conclusion.  The mark that counts the uses of a rewrite (Once,
+   Ntimes) says nothing about it. *)
+local
+  val double_negation = Thm.CONJUNCT1 boolTheory.NOT_CLAUSES
+  (* |- !t. t ==> F <=> ~t *)
+  val implied_falsity =
+    Thm.GEN ``t:bool``
+      (List.last
+        (Drule.CONJUNCTS (Thm.SPEC ``t:bool`` boolTheory.IMP_CLAUSES)))
+  fun assumed term =
+    if boolSyntax.is_conj term then
+      let val (left, right) = boolSyntax.dest_conj term
+      in assumed left andalso assumed right end
+    else if boolSyntax.is_exists term then
+      assumed (#2 (boolSyntax.dest_exists term))
+    else if boolSyntax.is_neg term then denied (boolSyntax.dest_neg term)
+    else not (boolSyntax.is_disj term orelse boolSyntax.is_imp_only term)
+  and denied term =
+    if boolSyntax.is_disj term then
+      let val (left, right) = boolSyntax.dest_disj term
+      in denied left andalso denied right end
+    else if boolSyntax.is_imp_only term then
+      let val (left, right) = boolSyntax.dest_imp_only term
+      in assumed left andalso denied right end
+    else if boolSyntax.is_forall term then
+      denied (#2 (boolSyntax.dest_forall term))
+    else if boolSyntax.is_neg term then assumed (boolSyntax.dest_neg term)
+    else not (boolSyntax.is_conj term orelse boolSyntax.is_exists term)
+  fun within (inner, outer) = HOLset.isSubset (inner, outer)
+  fun variables term = Term.FVL [term] Term.empty_tmset
+  fun type_variables term =
+    HOLset.fromList Type.compare (Term.type_vars_in_term term)
+in
+  fun opening rule =
+    let
+      val theorem =
+        Drule.SPEC_ALL (#1 (BoundedRewrites.dest_tagged_rewrite rule))
+    in
+      case Lib.total boolSyntax.dest_imp_only (Thm.concl theorem) of
+          NONE => NONE
+        | SOME (premise, conclusion) =>
+            if boolSyntax.is_imp_only conclusion orelse
+               not (denied premise) orelse
+               not (within (variables premise, variables conclusion)) orelse
+               not (within (type_variables premise,
+                            type_variables conclusion))
+            then NONE
+            else
+              SOME
+                (Conv.CONV_RULE
+                   (Conv.RAND_CONV
+                      (Conv.TRY_CONV
+                         (Conv.THENC
+                            (Conv.TRY_CONV
+                               (Conv.RAND_CONV
+                                  (Conv.REWR_CONV implied_falsity)),
+                             Conv.REWR_CONV double_negation))))
+                   (Drule.CONTRAPOS theorem))
+    end
+end
+
 type declaration = clasetLib.aesop_rule
 
 (* A declaration as one of its canonical forms applies it.  [name] tells
-   the swapped form of an introduction rule from the rule itself. *)
+   the swapped form of an introduction rule from the rule itself, and
+   [opening] is what that form amounts to where it only adds an
+   assumption. *)
 type candidate =
-  {name : string, declaration : declaration, theorem : thm, elim : bool}
+  {name : string, declaration : declaration, theorem : thm, elim : bool,
+   opening : thm option}
 
 fun main_candidate (declaration as {name, spec, info, ...} : declaration) =
   {name = name, declaration = declaration, theorem = #1 (#rl info),
+   opening = NONE,
    elim =
      #kind spec = clasetRules.Elim orelse #kind spec = clasetRules.Dest}
   : candidate
@@ -448,8 +521,64 @@ fun swapped_candidate (declaration as {name, info, ...} : declaration) =
   Option.map
     (fn theorem =>
       {name = name ^ " (swapped)", declaration = declaration,
-       theorem = theorem, elim = true} : candidate)
+       theorem = theorem, elim = true, opening = opening (#1 (#rl info))}
+      : candidate)
     (#2 (#rl info))
+
+(* Adds what these implications give for the goal's negated assumptions. *)
+fun opening_tactic implications (assumptions, conclusion)
+      (_ : Context.t) =
+  let
+    fun opened assumption =
+      if boolSyntax.is_neg assumption then
+        List.mapPartial
+          (fn implication =>
+             Lib.total (Drule.MATCH_MP implication)
+               (Thm.ASSUME assumption))
+          implications
+      else []
+    fun add (fact, facts) =
+      if List.exists (Term.aconv (Thm.concl fact))
+           (map Thm.concl facts @ assumptions)
+      then facts
+      else fact :: facts
+    val facts =
+      List.rev (List.foldl add [] (List.concat (map opened assumptions)))
+  in
+    if null facts then raise ERR "opening_tactic" "no new assumption"
+    else
+      ([(map Thm.concl facts @ assumptions, conclusion)],
+       fn theorems =>
+         List.foldl (fn (fact, theorem) => Drule.PROVE_HYP fact theorem)
+           (hd theorems) facts)
+  end
+
+(* One rule for all the candidates of one percentage. *)
+fun opening_rules candidates : rule list =
+  let
+    fun implication ({declaration, opening, ...} : candidate) =
+      Option.map (fn theorem => (declaration, theorem)) opening
+    fun add ((declaration : declaration, implication), groups) =
+      let val phase = phase_of_spec (#spec declaration)
+      in
+        case groups of
+            (phase', implications) :: rest =>
+              if phase = phase' then
+                (phase, implication :: implications) :: rest
+              else (phase', implications) ::
+                   add ((declaration, implication), rest)
+          | [] => [(phase, [implication])]
+      end
+  in
+    map
+      (fn (phase, implications) =>
+         {name = "negated assumptions", phase = phase,
+          apply =
+            RenderedTactic
+              (NTactical.LIFT (opening_tactic (List.rev implications))),
+          once = true})
+      (List.foldl add [] (List.mapPartial implication candidates))
+  end
 
 (* Retrieval may offer one candidate through several index entries.  Keep
    the first occurrence of each name, in retrieval order. *)
@@ -515,7 +644,7 @@ fun declaration_candidates budget claset negations conclusions assumptions
   end
 
 fun candidate_rule mode
-      ({name, declaration = {spec, thm, ...}, theorem, elim}
+      ({name, declaration = {spec, thm, ...}, theorem, elim, ...}
        : candidate) : rule =
   if #kind spec = clasetRules.Forward then
     forward_rule_with NONE
@@ -704,7 +833,14 @@ fun claset_rules_core
     val safe0 = map (candidate_rule mode) safe0_candidates
     val (declared, connective) = divide_connective_rules safep_candidates
     val forwards = map (candidate_rule mode) forward_candidates
-    val unsafe_claset = map (candidate_rule mode) unsafe_candidates
+    (* A step that settles an unknown of the goal is a choice, which the
+       combined rule does not make. *)
+    fun stands_alone ({opening, ...} : candidate) =
+      not (Option.isSome opening) orelse not (HOLset.isEmpty qvars)
+    val unsafe_claset =
+      map (candidate_rule mode)
+        (List.filter stands_alone unsafe_candidates) @
+      opening_rules unsafe_candidates
     val norm_declarations =
       map (candidate_rule clasetUnify.Match o main_candidate)
         (clasetLib.norm_rules claset)

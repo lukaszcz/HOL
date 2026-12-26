@@ -1015,7 +1015,7 @@ fun pop_expected tree =
 fun install_tree_rapp tree parent phase name store children records =
   aesopTree.install_rapp parent
     {rule = name, phase = phase, records = records,
-     forwarded = NONE,
+     forwarded = [],
      node =
        tree_node store
          (#level (aesopTree.goal tree parent) + 1) children}
@@ -6255,6 +6255,42 @@ val _ =
            ([``y IN (s:num -> bool)``,
              ``leading_P (leading_g (leading_h y))``],
             ``leading_P (leading_f s)``)
+       end)
+
+(* Six negated assumptions, each of which the rule turns round.  The proof
+   needs all six facts, whatever order they come in. *)
+val shut_def = new_definition ("shut_def", ``shut (n:num) = T``)
+val barred_def = new_definition ("barred_def", ``barred (n:num) = T``)
+val sealed_def = new_definition ("sealed_def", ``sealed = T``)
+
+val _ =
+  check
+    ("AESOP opens all negated assumptions in one step",
+     fn () =>
+       let
+         fun holds statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC [shut_def, barred_def, sealed_def])
+         fun at predicate index =
+           Term.mk_comb (predicate, numSyntax.term_of_int index)
+         fun each f = List.tabulate (6, f)
+         fun add (name, theorem) =
+           clasetLib.add_rule
+             {kind = clasetRules.Intro, safe = false, prio = NONE}
+             (name, theorem)
+         val claset =
+           add ("barred", holds ``!n. (shut n ==> F) ==> barred n``)
+             (add
+               ("sealed",
+                holds
+                  (boolSyntax.list_mk_imp (each (at ``shut``), ``sealed``)))
+               clasetLib.empty_cs)
+       in
+         closes_goal
+           (aesopLib.CS_AESOP_TAC {max_rapps = 40, max_depth = 30} claset
+             simpLib.empty_ss)
+           (each (boolSyntax.mk_neg o at ``barred``), ``sealed``)
        end)
 
 val _ =
