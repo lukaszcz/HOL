@@ -5859,6 +5859,9 @@ val transport_t_def =
 val transport_u_def =
   new_definition
     ("transport_u_def", ``transport_u (n:num) <=> n = 0``)
+val transport_v_def =
+  new_definition
+    ("transport_v_def", ``transport_v (n:num) <=> n = n``)
 val transport_bridge =
   Tactical.prove
     (``!n. transport_p n <=> transport_q n``,
@@ -6010,6 +6013,30 @@ val _ =
            (clasimpLib.CS_CLARSIMP_TAC cs ss) goal
        end)
 
+(* The steps of the normalization grow with the square of the list. *)
+fun transports_length count =
+  let
+    val numbers =
+      List.tabulate
+        (count, fn index => numSyntax.term_of_int (1000 + index))
+    val length =
+      listSyntax.mk_length (listSyntax.mk_list (numbers, numSyntax.num))
+    val rule =
+      Tactical.prove
+        (``transport_v ^length``, Rewrite.REWRITE_TAC [transport_v_def])
+  in
+    valid_closes (clasimpLib.AUTO_TAC [clasetLib.Intro rule])
+      ([], ``transport_v ^(numSyntax.term_of_int count)``)
+  end
+val _ =
+  check
+    ("a rule about a list of twenty numbers is transported",
+     fn () => transports_length 20)
+val _ =
+  check
+    ("a rule about a list of forty numbers is transported",
+     fn () => transports_length 40)
+
 (* A safe destruction rule consumes its major premise, so it is safe only
    while it consumes all of it.  Here the major premise is a conjunction,
    as in the destruction an [iff] derives from [l1 ++ l2 = m1 ++ m2 /\
@@ -6045,37 +6072,50 @@ val _ =
        end)
 
 (* Supplied rewrites that cycle between transport_t and transport_u make
-   the transport of a rule mentioning them loop.  That rule keeps no view
+   the transport of a rule mentioning them loop.  Such rules keep no view
    and the call goes on, closing the goal with the other rule's view,
-   instead of spending the invocation's budget on the loop. *)
+   instead of spending the invocation's budget on the loops, however many
+   there are. *)
+fun proves_beside_looping_rules count =
+  let
+    val cycle =
+      Tactical.prove
+        (``!n. transport_t n <=> transport_u n``,
+         Rewrite.REWRITE_TAC [transport_t_def, transport_u_def])
+    val looping =
+      Tactical.prove
+        (``!n. transport_t n ==> transport_r n``,
+         Rewrite.REWRITE_TAC [transport_t_def, transport_r_def])
+    val n = ``n:num``
+    fun looping_at index =
+      ("looping_transport_" ^ Int.toString index,
+       Thm.GEN n
+         (Thm.SPEC
+            (numSyntax.mk_plus (n, numSyntax.term_of_int index))
+            looping))
+    val goal = ([``transport_q (n:num)``], ``transport_r n``)
+    val cs =
+      add_sdests
+        (("persistent_transport", transport_fact) ::
+         List.tabulate (count, looping_at))
+        clasetLib.empty_cs
+    val ss =
+      simpLib.++
+        (clasimpLib.clasimp_ss (),
+         simpLib.rewrites [transport_bridge, cycle, Conv.GSYM cycle])
+  in
+    valid_closes
+      (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss) goal
+    handle searchBudget.LimitReached _ => false
+  end
 val _ =
   check
     ("a rule whose transport loops keeps no view and the call goes on",
-     fn () =>
-       let
-         val cycle =
-           Tactical.prove
-             (``!n. transport_t n <=> transport_u n``,
-              Rewrite.REWRITE_TAC [transport_t_def, transport_u_def])
-         val looping =
-           Tactical.prove
-             (``!n. transport_t n ==> transport_r n``,
-              Rewrite.REWRITE_TAC [transport_t_def, transport_r_def])
-         val goal = ([``transport_q (n:num)``], ``transport_r n``)
-         val cs =
-           add_sdests
-             [("persistent_transport", transport_fact),
-              ("looping_transport", looping)]
-             clasetLib.empty_cs
-         val ss =
-           simpLib.++
-             (clasimpLib.clasimp_ss (),
-              simpLib.rewrites [transport_bridge, cycle, Conv.GSYM cycle])
-       in
-         valid_closes
-           (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss) goal
-         handle searchBudget.LimitReached _ => false
-       end)
+     fn () => proves_beside_looping_rules 1)
+val _ =
+  check
+    ("sixty rules whose transports loop do not spend the call's budget",
+     fn () => proves_beside_looping_rules 60)
 
 val _ =
   check

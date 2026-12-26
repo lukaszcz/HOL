@@ -3890,36 +3890,60 @@ fun view_base_changes (old : view_base, new : view_base) =
         in {keys = keys, rebuild = rebuild} end
 
 (* The private allowance of a view (RESOURCE_BUDGETS.md): each source
-   may spend [view_allowance_steps] normalization steps, each also charged
-   to [caller_charge], whose exceptions propagate.  [charge] spends a step
-   and raises an exception [exhausted] recognises once the source's steps
-   are spent; [renew] restarts the allowance for the next source,
-   [renew_up_to] with no more than the steps given, and [used] counts the
-   steps the current one spent. *)
+   may spend the normalization steps [view_steps] gives its statement, each
+   also charged to [caller_charge], whose exceptions propagate.  [charge]
+   spends a step and raises an exception [exhausted] recognises once the
+   source's steps are spent; [renew] restarts the allowance with the steps
+   for the next source, and [used] counts the steps the current one
+   spent.
+     [renew_shared] is for the sources of one call, which pays for each
+   that is rewritten for ever.  Once one has spent its steps to no end, the
+   later ones have no more than half as many, nor more than
+   [view_allowance_steps], but [least_view_steps] in any case.  It returns
+   the steps it grants, and [count] counts the steps of a conversion that
+   is kept and not made again. *)
 val view_allowance_steps = 20000
+val least_view_steps = 1000
+
+(* A normalisation that ends rewrites the subterms of a statement and goes
+   over what each rewrite leaves, so its steps grow with the square of the
+   statement's size.  Moscow ML's integers have 31 bits. *)
+fun view_steps statement =
+  let val size = clasetGoal.goal_size ([], statement)
+  in Int.max (view_allowance_steps, size * size) end
+  handle Overflow => valOf Int.maxInt
 
 fun view_allowance caller_charge =
   let
     exception Exhausted
     val granted = ref view_allowance_steps
     val remaining = ref view_allowance_steps
-    fun renew_up_to steps =
-      (granted := Int.min (steps, view_allowance_steps);
-       remaining := !granted)
+    val most = ref (valOf Int.maxInt)
+    fun renew steps = (granted := steps; remaining := steps)
+    fun renew_shared steps =
+      (if !remaining = 0 then
+         most :=
+           Int.max
+             (least_view_steps,
+              Int.min (view_allowance_steps, !granted div 2))
+       else ();
+       renew (Int.min (steps, !most));
+       !granted)
   in
     {charge = fn () =>
        if !remaining <= 0 then raise Exhausted
        else (remaining := !remaining - 1; caller_charge ()),
-     renew = fn () => renew_up_to view_allowance_steps,
-     renew_up_to = renew_up_to,
+     renew = renew,
+     renew_shared = renew_shared,
+     count = fn steps => remaining := !remaining - steps,
      used = fn () => !granted - !remaining,
      exhausted = fn Exhausted => true | _ => false}
   end
 
 (* A view restates a source with its left-hand side's arguments in the
    normal form of [base].  Every source of the inventory is a candidate,
-   whatever the goal.  Each source has an allowance of 20000
-   normalization steps, each also charged to [caller_charge], whose
+   whatever the goal.  Each source has the allowance of its statement
+   ([view_steps]), and each step is also charged to [caller_charge], whose
    exceptions propagate.  The footprint is every term the derivation
    inspected, and [consulted] every abstraction position it looked up,
    for dependency invalidation. *)
@@ -4004,7 +4028,7 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
     fun one origin : lhs_view_entry =
       let
         val (_, theorem) = simpLib.source_rewrite origin
-        val _ = #renew allowance ()
+        val _ = #renew allowance (view_steps (concl theorem))
         val _ = callback_failure := NONE
         val _ = footprint := HOLset.empty Term.compare
         val _ = consulted := no_positions
@@ -4098,11 +4122,13 @@ type rule_exemptions =
 
 (* A claset rule's view in a table's simpset, NONE if it has none there,
    with the work of the conversion and the number of simpsets without some
-   rewrites that were built for it.  The footprints of the views are in
+   rewrites that were built for it.  [cut] says that the conversion had
+   fewer steps than the rule's size calls for and spent them all, so that
+   with more it may have a view.  The footprints of the views are in
    [dependencies], under their numbers. *)
 type kept_transport =
   {number : int,theorem : thm,exemptions : rule_exemptions,
-   view : thm option,spent : searchBudget.usage,round : int}
+   view : thm option,spent : searchBudget.usage,cut : bool,round : int}
 type transport_table =
   {data : arithmetic_data,count : int,
    views : kept_transport list Termtab.table,
@@ -4499,13 +4525,13 @@ fun kept_transports _ _ NONE = {find=fn _ => NONE,keep=NONE}
                     not (HOLset.member (reached,#number kept)))
                   (Termtab.lookup_list (#views start) (concl theorem))
         val table = ref start
-        fun keep footprint (theorem,exemptions) (view,spent,round) =
+        fun keep footprint (theorem,exemptions) {view,spent,cut,round} =
           if touched footprint then ()
           else
             let
               val {data,count,views,dependencies} = !table
               val kept = {number=count,theorem=theorem,exemptions=exemptions,
-                          view=view,spent=spent,round=round}
+                          view=view,spent=spent,cut=cut,round=round}
               val next = {data=data,count=count+1,
                           views=Termtab.cons_list (concl theorem,kept) views,
                           dependencies=
@@ -6795,7 +6821,7 @@ local
              {charge = #charge allowance, keep_abstraction = K false} ss) []
     in
       fn right =>
-        (#renew allowance ();
+        (#renew allowance (view_steps right);
          SOME (boolSyntax.rhs (concl (normalize right))
                handle Conv.UNCHANGED => right))
         handle e => if #exhausted allowance e then NONE else raise e
@@ -9735,12 +9761,13 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
       !charged_rounds >= n orelse
       affords_rebuild () andalso
       (charged_rounds := !charged_rounds + 1; affords_rounds n)
-    fun spares steps =
-      Option.getOpt (Option.map (fn units => steps <= units) (spare ()), true)
-    fun renew_allowance () =
-      case spare () of
-          NONE => #renew allowance ()
-        | SOME units => #renew_up_to allowance units
+    fun steps_for theorem =
+      let val steps = view_steps (concl theorem)
+      in
+        case spare () of
+            NONE => steps
+          | SOME units => Int.min (steps, Int.max (0, units))
+      end
     val reduced = memoUtil.keyed_memo (Lib.curry HOLset.equal) (fn excluded =>
       let
         val rewrites =
@@ -9776,8 +9803,21 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
     fun with_exclusions ({index, source, theorem, ...} : transported_rule) =
       {index = index, source = source, theorem = theorem,
        excluded = excluded_by theorem, needed = no_entries}
-    fun use_kept (rule, {view, spent, ...} : kept_transport) =
-      (charge_usage budget spent; viewed_rule rule view)
+    (* Whether a kept conversion shows what one with [steps] gives: it ends
+       as that did, or is cut after [steps]. *)
+    fun answers steps ({spent, cut, ...} : kept_transport) =
+      not (cut andalso #normalization spent < steps)
+    fun use_kept steps (rule, {view, spent, ...} : kept_transport) =
+      let
+        val {candidates, applications, normalization} = spent
+        val made = Int.min (normalization, steps)
+      in
+        #count allowance made;
+        charge_usage budget
+          {candidates = candidates, applications = applications,
+           normalization = made};
+        viewed_rule rule (if normalization <= steps then view else NONE)
+      end
     fun derived normalize (theorem, exemptions : rule_exemptions) =
       let
         val derived =
@@ -9796,21 +9836,26 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
            | e => if #exhausted allowance e then NONE else raise e
     val offered = ref empty_tmset
     fun offer term = offered := HOLset.add (!offered, term)
-    (* The view of a rule, and how to keep it for later calls. *)
-    fun converted normalize rule =
+    (* The view of a rule in an allowance of [steps], and how to keep it for
+       later calls. *)
+    fun converted steps normalize (rule as (theorem, _)) =
       let
         val before_it = searchBudget.usage budget
         val _ = offered := empty_tmset
         val (view, anywhere) =
           answer_anywhere (fn () => derived normalize rule)
+        val cut =
+          #used allowance () = steps andalso
+          steps < view_steps (concl theorem)
         fun store round =
           case keep of
               SOME keep =>
                 if anywhere then
                   keep (HOLset.listItems (!offered)) rule
-                    (view,
-                     usage_between before_it (searchBudget.usage budget),
-                     round)
+                    {view = view,
+                     spent =
+                       usage_between before_it (searchBudget.usage budget),
+                     cut = cut, round = round}
                 else ()
             | NONE => ()
       in (view, store) end
@@ -9821,22 +9866,34 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
             simpLib.prepare_child_first_observed offer
           else simpLib.prepare_child_first
       in #normalize (prepare policy ss) [] end)
-    fun ordinary_view (rule, SOME kept) = use_kept (rule, kept)
-      | ordinary_view (rule as {source, theorem, ...}, NONE) =
+    fun ordinary_view (rule as {source, theorem, ...} : transported_rule,
+                       kept) =
+      let
+        val steps =
+          #renew_shared allowance
+            (Int.max (view_allowance_steps, steps_for theorem))
+        fun convert () =
           let
-            val _ = #renew allowance ()
             val (view, store) =
-              converted (Susp.force normalize_ordinary)
+              converted steps (Susp.force normalize_ordinary)
                 (theorem, rule_exemptions source)
           in store 0; viewed_rule rule view end
-    (* A kept view that took more than the call can spare is left to the
-       rounds, whose allowance ends its conversion. *)
-    fun use_spared ((rule, SOME (kept : kept_transport)), (views, others)) =
-          if spares (#normalization (#spent kept)) andalso
-             affords_rounds (#round kept)
-          then (use_kept (rule, kept) :: views, others)
-          else (views, with_exclusions rule :: others)
-      | use_spared ((rule, NONE), (views, others)) = (views, rule :: others)
+      in
+        case kept of
+            SOME kept =>
+              if answers steps kept then use_kept steps (rule, kept)
+              else convert ()
+          | NONE => convert ()
+      end
+    fun use_spared ((rule, NONE), (views, others)) = (views, rule :: others)
+      | use_spared ((rule : transported_rule, SOME kept), (views, others)) =
+          let
+            val steps = #renew_shared allowance (steps_for (#theorem rule))
+          in
+            if answers steps kept andalso affords_rounds (#round kept) then
+              (use_kept steps (rule, kept) :: views, others)
+            else (views, with_exclusions rule :: others)
+          end
     val (views, others) =
       List.foldr use_spared (map ordinary_view ordinary, []) others
     val left_out =
@@ -9889,8 +9946,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
               let
                 val take_back = searchBudget.checkpoint budget
                 val _ = reached := no_entries
-                val whole = spares view_allowance_steps
-                val _ = renew_allowance ()
+                val steps = #renew_shared allowance (steps_for theorem)
                 fun all_needed () =
                   HOLset.union
                     (needed, HOLset.difference (!reached, excluded))
@@ -9900,12 +9956,13 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                     (if HOLset.isSubset (out, excluded) then exact
                      else observed)
                 val (view, store) =
-                  converted normalize (theorem, rule_exemptions source)
+                  converted steps normalize
+                    (theorem, rule_exemptions source)
                   handle e as searchBudget.LimitReached _ =>
                     if settled () then raise e else (NONE, fn _ => ())
               in
                 if settled () then
-                  (if whole then store round else ();
+                  (store round;
                    (viewed_rule rule view :: views, others))
                 else
                   (take_back ();
@@ -10376,7 +10433,7 @@ fun transport_bound_facts viewed
     fun alias source =
       let
         val theorem = #2 (simpLib.source_rewrite source)
-        val _ = #renew allowance ()
+        val _ = #renew_shared allowance (view_steps (concl theorem))
       in
         case candidate theorem of
             NONE => NONE
@@ -10392,7 +10449,8 @@ fun transport_bound_facts viewed
            | e => if #exhausted allowance e then NONE else raise e
     fun transport (view : clasetFacts.view) =
       let
-        val _ = #renew allowance ()
+        val _ =
+          #renew_shared allowance (view_steps (concl (#theorem view)))
         val conversion = finish_rule_normal_form local_policy curry_premises
           (#normalize prepared [])
         val derived = clasetFacts.transport_view conversion view
