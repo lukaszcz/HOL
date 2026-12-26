@@ -50,6 +50,10 @@ struct
      search, so bound it: an undischargeable hypothesis must fail with a
      diagnostic rather than hang the replay. *)
   val max_hypothesis_entailment_time = Time.fromSeconds 10
+  (* The time that a case split over argument equations gives, at first, to
+     its query that excludes them all: arithmetic can take exponential time
+     on many disequalities. *)
+  val max_split_query_time = Time.fromSeconds 1
 
   (* Run [first]; if it raises a HOL_ERR run [second].  Any other exception
      escapes unchanged. *)
@@ -932,6 +936,14 @@ struct
      inferences either. *)
   val max_metis_time = Time.fromSeconds 1
 
+  (* Clausification is exponential in the nesting of conditionals and case
+     expressions, so a replay rung gives METIS only targets up to this many
+     nodes rather than spend its second of CPU time clausifying; the bound
+     is above every target METIS proves in HolSmt's tests and examples. *)
+  val metis_max_target_nodes = 1000
+  fun metis_admits t =
+    term_nodes_up_to metis_max_target_nodes t <= metis_max_target_nodes
+
   (* metisTools.limit is global: while any thread is in a timed rung,
      METIS calls on other threads run without a limit their caller set.
      A per-thread limit needs a change in src/metis. *)
@@ -943,5 +955,31 @@ struct
       (SmtSharedFlag.with_setting metis_unlimited f) x
     handle Timeout.TIMEOUT _ =>
       raise ERR "with_metis_limit" "METIS exceeded 1 s of CPU time"
+
+  (* A rung that may take very long: [Budgeted] it runs under [limit] and
+     returns NONE if that is reached, so that the ladder runs it again without
+     a limit, after every other rung.  It then ends by success, by failure or
+     by the caller's time limit.  A caller that has another method after the
+     ladder runs it under [scoped_rung] [Budgeted]: the run without a limit
+     is then left out. *)
+  fun limited_rung limit f x budget =
+    let
+      fun caller_budgeted () =
+        case current_scope () of
+          SOME (Budgeted, _) => true
+        | _ => false
+    in
+      case budget of
+        Unbudgeted =>
+          if caller_budgeted () then NONE else SOME (f x)
+      | Budgeted =>
+          (SOME (within_cpu_time limit f x)
+           handle Timeout.TIMEOUT _ => (budget_breached (); NONE))
+    end
+
+  (* METIS as the last rung of a ladder. *)
+  fun metis_rung f =
+    limited_rung max_metis_time
+      (SmtSharedFlag.with_setting metis_unlimited f)
 
 end

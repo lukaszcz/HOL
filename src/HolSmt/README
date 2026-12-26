@@ -30,8 +30,13 @@ SmtLib.sml              Translation of HOL terms into SMT-LIB 2 format.
 SmtArithProve.{sig,sml} Checked proofs of integer, real and num arithmetic.
 SmtArrayProve.sml       Checked proofs for SMT-LIB Array and Set operations.
 SmtBagProve.{sig,sml}   Checked proofs for SMT-LIB Bag operations.
+SmtCongruence.{sig,sml} Equality reasoning written into a goal for provers:
+                        congruence, symmetry and transitivity.
 SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
+SmtNonlinearProve.{sig,sml} Checked proofs about products and integer
+                        division: case splits, linear arithmetic over
+                        monomials and products of pairs of facts.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqEquations.{sig,sml}
                         Equations between concatenations of lists and strings.
@@ -39,8 +44,9 @@ SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of
                         the theories that occur; if all decline, the same once
-                        more on the normalised goal and then the String
-                        searches there.
+                        more on the normalised goal, and there the String
+                        searches, the combination of the theories by
+                        congruence and first-order search.
 SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
 SmtWordProve.{sig,sml}  Checked proofs of bit-vector goals.
 SmtRegLanDecide.{sig,sml} Equivalence and inclusion of closed RegLan
@@ -57,7 +63,8 @@ Z3.sml                  Functions to invoke the Z3 SMT solver.
 Z3_FreshDefinitions.{sig,sml}
                         Proof reconstruction for Z3: what the fresh variables
                         of a proof stand for, read from the terms that the
-                        proof states.
+                        proof states, or else proposed from the numbers in
+                        their names; replay proves or rejects each proposal.
 Z3_ProformaThms.sml     Proforma theorems, used for Z3 proof reconstruction.
 Z3_Proof.sml            Proof reconstruction for Z3: SML type of Z3 proofs.
 Z3_ProofParser.sml      Proof reconstruction for Z3: parsing of Z3's proofs.
@@ -414,9 +421,10 @@ concat-split refutation by literal length.  Sequence replay normalizes numeral
 spellings and searches append-boundary witnesses.
 Set and bag replay harvests facts from operator-keyed tables whose keys are
 checked against every operator the translation can emit.
-The totalized integer div/mod replay rung accepts arbitrary dividend and
-denominator expressions, with at most two distinct divisors in one replay
-goal; larger goals fail closed before sign-case expansion.
+An arithmetic step is evaluated at a few values of its variables before any
+search, and declined if it is false at one of them.  The method of
+SmtNonlinearProve comes before the linear procedures for products of
+variables, and after them for other steps with a division.
 Definitions for translator-emitted operators are selected from the exact
 `EncodedSymbol` records of the current translation, never from constant
 names.  In particular, `bvcomp` replay unfolds its recorded definition and
@@ -590,6 +598,55 @@ silently identified with the parser selector's chosen `ARB` interpretation.
 Residual destructors and unknown constants over native datatype sorts are
 abstracted as uninterpreted functions.  This abstraction preserves `unsat`
 proofs, but a `sat` verdict need not be a countermodel to the HOL goal.
+
+Constants of the supported theories:
+
+The translation has SMT-LIB symbols for the basic operations on each
+supported type.  Many constants that their theories define by those
+operations, without recursion over data, are unfolded by their definitions
+in a second, so-called interpreted question: an oracle tactic asks it when
+the first answer is not `unsat`, a checked tactic after an `unknown` or `sat`
+answer.  The first question leaves them uninterpreted, which is often easier
+for the solver and keeps their partial applications connected:
+
+- arithmetic: ABS_DIFF, CEILING_DIV, CEILING_MOD, DIV2, EVEN, MODEQ, ODD,
+  PRE, bool_to_bit, num_case, int_divides, SGN, real_sgn, nonzerop and
+  frac, and RES_FORALL and RES_EXISTS;
+- words: word_min, word_max, word_smin, word_smax, word_abs, word_len,
+  word_join, word_rrx, word_sign_extend, word_signed_bits, word_sdiv,
+  add_with_carry, nzcv, reduce_nand, reduce_nor, reduce_xor, reduce_xnor,
+  word_L2 and the saturating operations; and, at a numeral width or
+  argument, UINT_MAX, INT_MAX, INT_MIN, bit_count, bit_count_upto,
+  word_reverse and saturate_mul;
+- options, sums and pairs: IS_SOME, IS_NONE, the OPTION_* operations,
+  OPTREL, ISL, ISR, SUM_ALL, SUM_MAP, UNCURRY, ##, PROD_ALL, LEX and RPROD;
+- combinators: I, K, S, C, W, o, FAIL, RESTRICTION, EXTENSIONAL and the
+  predicates ASSOC, COMM, FCOMM, LEFT_ID, RIGHT_ID and MONOID;
+- lists and characters: NULL, SNOC, oHD, LIST_GUARD, the character
+  predicates, comparisons and case conversions, ORD and CHR;
+- SMT-LIB strings: smtstr_lower_code, smtstr_upper_code, smtstr_digits,
+  smtstr_size, wfstr and re_nullable.
+
+reglan_equiv is translated to SMT-LIB's equality of regular expressions.
+smtstr_to_lower, smtstr_to_upper and smtstr_indexof_re are operators of cvc5
+only, and a Z3 tactic reports them as unavailable.  cvc5 has no variables for
+regular expressions, and a function with a regular-expression argument must be
+one of its operators.  Derivatives (re_deriv) and the other functions on
+languages given as predicates on lists have no translation.
+
+Also unfolded there are the predicates on sets (SUBSET, DISJOINT, PSUBSET,
+INJ, SURJ, BIJ, SING, HAS_SIZE, pairwise, disjoint and others) and
+membership in IMAGE, BIGUNION, BIGINTER, CROSS, PREIMAGE, count, POW,
+disjUNION, FUNSET, DFUNSET, setFST, setSND, setL and setR.  Sets of sets work
+with Z3 only, as cvc5 has no arrays indexed by sets.
+Z3's sets have no union, intersection or difference under an equation or an
+inclusion, so a Z3 tactic states these relations by membership too.
+
+A constant defined by recursion over a list, string or non-literal number, by
+choice, or with an arbitrary function that is iterated or searched stays
+uninterpreted, so that `sat` for a goal that mentions one need not be a
+countermodel.  The same holds for w2n, w2i and i2w in the checked tactics,
+whose replay has no rules for the native conversions.
 
 Checked replay architecture and kernel boundary:
 

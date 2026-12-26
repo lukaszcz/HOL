@@ -1561,6 +1561,169 @@ struct
       end
   end
 
+  fun word_width tm = fcpSyntax.dest_numeric_type (wordsSyntax.dim_of tm)
+
+  (* the constant applied to as many variables as its type takes *)
+  fun pattern constant =
+    let
+      val (domain, _) = boolSyntax.strip_fun (Term.type_of constant)
+    in
+      Term.list_mk_comb (constant,
+        Lib.mapi (fn i => fn ty =>
+          Term.mk_var ("x" ^ Int.toString i, ty)) domain)
+    end
+
+  fun word_convertor (constant, conv) = simpLib.std_conv_ss
+    {name = "HolSmt " ^ Lib.fst (Term.dest_const constant),
+     pats = [pattern constant], conv = conv}
+
+  (* n2w n with n >= dimword (:'a) *)
+  fun reduce_literal_conv tm =
+    let
+      val n = Term.rand tm
+      val () =
+        if Arbnum.< (numSyntax.dest_numeral n,
+                     Arbnum.pow (Arbnum.two, word_width tm)) then
+          raise Feedback.mk_HOL_ERR "Library" "reduce_literal_conv"
+            "literal in range"
+        else ()
+      val inst = [{redex = Type.alpha, residue = wordsSyntax.dim_of tm}]
+      val th = Thm.SYM (Thm.SPEC n (Thm.INST_TYPE inst wordsTheory.n2w_mod))
+    in
+      Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
+        (Conv.THENC (Conv.RAND_CONV wordsLib.SIZES_CONV,
+                     reduceLib.REDUCE_CONV)))) th
+    end
+
+  (* The word constants that wordsTheory and integer_wordTheory define by
+     operations the translation has symbols for, and the shifts, slices and
+     extracts that go past the top of the word. *)
+  val word_definitions =
+    let
+      open wordsTheory integer_wordTheory
+      val unfold_let =
+        Conv.CONV_RULE (Conv.DEPTH_CONV Thm.BETA_CONV) o
+        Rewrite.PURE_REWRITE_RULE [boolTheory.LET_THM]
+    in
+      [word_min_def, word_max_def, word_smin_def, word_smax_def, word_abs_def,
+       word_len_def, saturate_add, saturate_sub, saturate_w2w,
+       saturate_n2w_def, word_L2_def, wordsTheory.UINT_MAX_def,
+       wordsTheory.INT_MAX_def, wordsTheory.INT_MIN_def,
+       integer_wordTheory.UINT_MAX_def, integer_wordTheory.INT_MAX_def,
+       integer_wordTheory.INT_MIN_def, saturate_i2w_def, saturate_i2sw_def,
+       saturate_sw2sw, saturate_w2sw, saturate_sw2w,
+       unfold_let signed_saturate_add, HolSmtTheory.word_join_concat,
+       signed_saturate_sub,
+       HolSmtTheory.add_with_carry_word, HolSmtTheory.nzcv_word,
+       HolSmtTheory.word_rrx_word, HolSmtTheory.word_sign_extend_word,
+       HolSmtTheory.word_signed_bits_word,
+       LSL_LIMIT, LSR_LIMIT, ASR_LIMIT, WORD_SLICE_THM, WORD_BITS_ZERO,
+       HolSmtTheory.word_extract_high, HolSmtTheory.word_bits_high,
+       HolSmtTheory.word_extract_empty,
+       pairTheory.FST, pairTheory.SND, pairTheory.PAIR_EQ]
+    end
+
+  (* The definitions above that are not equations to rewrite with: they hold
+     for a literal width, argument or bound only.  A constant at a type whose
+     width is not a numeral stays as it is. *)
+  val word_definition_convs = let
+    open Conv
+
+    fun failed function message =
+      raise Feedback.mk_HOL_ERR "Library" function message
+
+    (* UINT_MAXw, INT_MAXw and INT_MINw *)
+    fun width_constant tm =
+      (ignore (word_width tm); wordsLib.WORD_EVAL_CONV tm)
+
+    (* SUM n f for a literal n *)
+    fun unroll_sum tm =
+      let
+        val n = Term.rand (Term.rator tm)
+      in
+        if numSyntax.dest_numeral n = Arbnum.zero then
+          REWR_CONV (Thm.CONJUNCT1 sum_numTheory.SUM_def) tm
+        else
+          (RATOR_CONV (RAND_CONV numLib.num_CONV) THENC
+           REWR_CONV (Thm.CONJUNCT2 sum_numTheory.SUM_def) THENC
+           FORK_CONV (unroll_sum, Thm.BETA_CONV)) tm
+      end
+
+    (* bit_count_upto n w for a literal n within the word *)
+    fun bit_count_upto tm =
+      let
+        val (operator, w) = Term.dest_comb tm
+        val () =
+          if Arbnum.> (numSyntax.dest_numeral (Term.rand operator),
+                       word_width w)
+          then failed "bit_count_upto" "bound beyond the word"
+          else ()
+      in
+        (REWR_CONV wordsTheory.bit_count_upto_def THENC unroll_sum) tm
+      end
+
+    val bit_count =
+      REWR_CONV wordsTheory.bit_count_def THENC
+      RATOR_CONV (RAND_CONV wordsLib.SIZES_CONV) THENC bit_count_upto
+
+    (* smt_reverse_bits w n for a literal n *)
+    fun unroll_reverse tm =
+      if numSyntax.dest_numeral (Term.rand tm) = Arbnum.zero then
+        REWR_CONV (Thm.CONJUNCT1 HolSmtTheory.smt_reverse_bits_def) tm
+      else
+        (RAND_CONV numLib.num_CONV THENC
+         REWR_CONV (Thm.CONJUNCT2 HolSmtTheory.smt_reverse_bits_def) THENC
+         LAND_CONV unroll_reverse) tm
+
+    fun word_reverse tm =
+      (ignore (word_width tm);
+       (REWR_CONV HolSmtTheory.word_reverse_bits THENC
+        RAND_CONV wordsLib.SIZES_CONV THENC unroll_reverse) tm)
+
+    (* saturate_mul a b, through a product of twice the width *)
+    fun saturate_mul tm =
+      let
+        val double = fcpSyntax.mk_numeric_type
+          (Arbnum.times2 (word_width tm))
+        val (operator, b) = Term.dest_comb tm
+        val inst = [{redex = Type.beta, residue = double}]
+        val th = Drule.ISPECL [Term.rand operator, b]
+          (Thm.INST_TYPE inst HolSmtTheory.saturate_mul_word)
+        val hypothesis = Lib.fst (boolSyntax.dest_imp (Thm.concl th))
+      in
+        Thm.MP th (Drule.EQT_ELIM
+          ((DEPTH_CONV wordsLib.SIZES_CONV THENC reduceLib.REDUCE_CONV)
+             hypothesis))
+      end
+
+    (* word_sdiv, through SMT-LIB's signed division; by a literal 0w it is
+       unspecified *)
+    fun sdiv tm =
+      let
+        val divisor = Term.rand tm
+      in
+        if wordsSyntax.is_word_literal divisor andalso
+           wordsSyntax.dest_word_literal divisor = Arbnum.zero
+        then failed "sdiv" "zero divisor"
+        else REWR_CONV HolSmtTheory.word_sdiv_smt_bvsdiv tm
+      end
+  in
+    map word_convertor
+      [(wordsSyntax.word_T_tm, width_constant),
+       (wordsSyntax.word_H_tm, width_constant),
+       (wordsSyntax.word_L_tm, width_constant),
+       (wordsSyntax.bit_count_upto_tm, bit_count_upto),
+       (wordsSyntax.bit_count_tm, bit_count),
+       (wordsSyntax.word_reverse_tm, word_reverse),
+       (wordsSyntax.saturate_mul_tm, saturate_mul),
+       (integer_wordSyntax.word_sdiv_tm, sdiv)]
+  end
+
+  (* The interpreted question unfolds these (SmtLib.INTERPRET_SIMP_TAC). *)
+  val word_definition_ss = simpLib.merge_ss
+    (simpLib.rewrites word_definitions :: numSimps.REDUCE_ss ::
+     wordsLib.SIZES_ss :: word_definition_convs)
+
   (* Lowers constant-index bit operations and shifts to the bit-vector forms
      the translation encodes natively.  Each assumption is rewritten on its
      own, like the conclusion: a word operation left in an assumption is
@@ -1568,7 +1731,8 @@ struct
      negation satisfiable. *)
   val WORD_SIMP_TAC = let
     open Tactical Conv Tactic wordsTheory simpLib
-    val ss = pureSimps.pure_ss ++ numSimps.REDUCE_ss ++ wordsLib.SIZES_ss
+    val ss = pureSimps.pure_ss ++ numSimps.REDUCE_ss ++ wordsLib.SIZES_ss ++
+      word_convertor (wordsSyntax.n2w_tm, reduce_literal_conv)
     val thms =
       [word_rol_bv_def, word_ror_bv_def,
        w2n_n2w, word_bit_def, bit_field_insert_rwt,

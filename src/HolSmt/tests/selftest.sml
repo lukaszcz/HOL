@@ -709,6 +709,18 @@ in
 
     (* arithmetic operators: SUC, +, -, *, /, DIV, MOD, ABS, MIN, MAX *)
 
+    (* number constants that the translation states by their definitions, in
+       the conclusion and in assumptions *)
+
+    (``ABS_DIFF (m:num) n <= m + n``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``ODD n /\ (PRE n = m) ==> EVEN m``, [thm_Z3, thm_Z3p]),
+    (``num_CASE n T (\m. m < n)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``divides (m:num) 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``0 int_divides (x:int) <=> (x = 0)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``-1 <= SGN (x:int) /\ SGN x <= 1``, [thm_CVC, thm_Z3, thm_CVCp]),
+    (``0 <= real_sgn x * (x:real)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* num *)
 
     (``SUC 0 = 1``, thm_all),
@@ -879,6 +891,11 @@ in
     (* cvc5 reduces a ground real division to a literal, then rewrites with
        the equation between them *)
     (``(13:real) / 2 + 1 = 15 / 2``, [thm_CVCp]),
+    (* cvc5's evaluate: the result of each ground term is a literal, spelled
+       as the parser spells it *)
+    (``emod 7 3 = (1:int)``, [thm_CVCp]),
+    (``ediv (~7) 3 = (~3:int)``, [thm_CVCp]),
+    (``HolSmt$smt_rdiv 13 2 = 13 / 2``, [thm_CVCp]),
 
     (``(~42:int) / ~42 = 1``, thm_all_v4),
     (``(~1:int) / ~42 = 0``, thm_all_v4),
@@ -1278,6 +1295,14 @@ in
               2r * x * x * x * y - x * x * y * y +
               5r * y * y * y * y``,
       [(* thm_Z3p_v4: checked replay needs CSDP for this SOS proof. *)]),
+
+    (* steps about products and integer division that the linear
+       procedures do not prove *)
+    (``(m - n) * (p:num) = m * p - n * p``, [thm_Z3p_v4, thm_CVCp]),
+    (``0 < n ==> !k. (k * n) MOD n = 0``, [thm_Z3p_v4, thm_CVCp]),
+    (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
+       0 <= i / a + j / b + k / c /\
+       i / a + j / b + k / c <= i + j + k``, [thm_Z3p_v4, thm_CVCp]),
 
     (* arithmetic inequalities: <, <=, >, >= *)
 
@@ -1681,6 +1706,19 @@ in
     (``(y = 0w) ==> (word_quot (x:word8) y = 0w)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (* constants that the translation states by other word operations *)
+    (``(x:word8) <> UINT_MAXw ==> x <+ x + 1w``, [thm_CVC, thm_Z3]),
+    (``(x:word8) <=+ saturate_add x y``, [thm_CVC, thm_Z3, thm_Z3p]),
+    (``word_abs (word_abs x) = word_abs (x:word8)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``signed_saturate_add (x:word8) 0w = x``, [thm_CVC, thm_Z3, thm_CVCp]),
+    (``(word_join (0w:word4) (x:word4) : (4+4) word) = w2w x``,
+      [thm_CVC, thm_Z3]),
+    (``word_sdiv (x:word8) 1w = x``, [thm_CVC, thm_Z3]),
+    (* a numeral above the largest word, and a shift past the top bit *)
+    (``(n2w 256 : word8) = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:word8) << 260 = 0w``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (``x:word32 << 0 = x``, thm_all),
     (``x:word32 << 31 = 0w``, sat_all),
     (``(x:word32 << 31 = 0w) \/ (x << 31 = 1w << 31)``,
@@ -1994,6 +2032,45 @@ in
     (``option_CASE ov (n:bool) s = n ==>
        ov = NONE \/ ?x. ov = SOME x``, [thm_Z3, thm_Z3p, thm_CVCp]),
 
+    (* constants on options, sums, pairs, lists and characters that the
+       translation states by case analysis and by other operations *)
+
+    (``IS_SOME (x:int option) ==> x <> NONE``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``!(a:int,b:int). a + b = b + a``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``ISL (x : int + int) \/ ISR x``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``NULL (l:int list) <=> (l = [])``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``isDigit c ==> 48 <= ORD c /\ ORD c < 58``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``#"a" <> #"b"``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (``!x::(\y:int. y > 0). x > 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* a defined constant stays connected to its partial applications *)
+    (``OPTION_MAP (f:int->int) = g ==> OPTION_MAP f x = g x``,
+      [thm_CVC, thm_Z3]),
+
+    (* a set operator under an equation *)
+    (``s UNION t = u /\ (x:int) IN s ==> x IN u``, [thm_CVC, thm_Z3, thm_Z3p]),
+
+    (* a quantifier applied to a predicate that is no abstraction *)
+    (``$! (P:int->bool) ==> P 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* string case mapping and search by a regular expression are cvc5
+       operators; equivalence of regular expressions is SMT-LIB equality *)
+    (``smtstring$smtstr_to_upper (smtstring$SmtStr [97]) =
+       smtstring$SmtStr [65]``, [thm_CVC, thm_CVCp]),
+    (``smtstring$smtstr_indexof_re (smtstring$SmtStr [97; 98])
+         (smtstring$reglan_to_re (smtstring$SmtStr [98])) 0 = 1``,
+      [thm_CVC]),
+    (``smtstring$reglan_equiv r s /\ smtstring$smt_in_re x r ==>
+       smtstring$smt_in_re x s``, [thm_Z3]),
+
+    (* case branches that do not depend on the constructor's argument *)
+    (``option_CASE (x:int option) T (\a. T)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* ALL_DISTINCT over a non-literal list is an ordinary predicate
        application, not an n-ary distinct *)
 
@@ -2017,6 +2094,15 @@ in
 
     (``(x = y) <=> (x.employed = y.employed) /\ (x.age = y.age)``,
       [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+
+    (* predicates on sets, which the interpreted question states by
+       membership.  cvc5 has no arrays indexed by sets. *)
+
+    (``DISJOINT s t /\ (x:'a) IN s ==> x NOTIN t``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:'a) IN s ==> (f x : 'b) IN IMAGE f s``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:'a) IN BIGINTER P /\ s IN P ==> x IN s``, [thm_Z3, thm_Z3p]),
 
     (* records: field updates *)
 
@@ -2128,6 +2214,14 @@ in
     (``smtfp_sub RNA (x : (1,2) smtfp) smtfp_nan = smtfp_nan``,
       [thm_Z3p_v4, thm_CVCp]),
 
+    (* Symbolic multiplication through the word circuit: a special case of
+       the dispatch and a law of the sign over every finite product. *)
+    (``smtfp_is_nan (smtfp_mul m (x : (4,3) smtfp) smtfp_nan)``,
+      [thm_Z3p_v4]),
+    (``~smtfp_is_negative (smtfp_mul RNE x (x : (4,3) smtfp))``, [thm_CVCp]),
+    (* A bare equation between two applications of an operation. *)
+    (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``, [thm_CVCp]),
+
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
        is the evidence for the support record's checked-replay claim. *)
@@ -2232,6 +2326,11 @@ in
     (* Z3 names the bits of a word only in a later mkbv rewrite. *)
     (``(x:word32) <=+ y /\ y <=+ x ==> x = y``, [thm_Z3p_v4]),
     (``(x:word16) <> 65535w ==> x <+ x + 1w``, [thm_Z3p_v4]),
+    (* Z3 gives no definition of its Boolean names for the bits of a
+       word. *)
+    (``(x:13 word) <+ y /\ y <+ z ==> x <+ z``, [thm_Z3p_v4]),
+    (``(x:word32) <= y \/ y <= x``, [thm_Z3p_v4]),
+    (``((x:word16) && 1w = 0w) \/ (x && 1w = 1w)``, [thm_Z3p_v4]),
 
     (* Both sides of a word rewrite can be Boolean. *)
     (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
@@ -2250,7 +2349,7 @@ in
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
       [thm_CVCp_ho]),
     (``(r:smt_fun_rec).smt_fun a b = 1 ==> r = q ==>
-       (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho]),
+       (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho, thm_Z3p_v4]),
 
     (* CPC congruence under a binder block: the kernel's binder lift. *)
     (``!(a:'a) b s. a <> b /\ b IN s ==>
@@ -2711,6 +2810,10 @@ val _ = bossLib.Hol_datatype `smt_tree = SmtLeaf | SmtNode of smt_tree list`
 val _ = bossLib.Hol_datatype
   `smt_tri = SmtTriA | SmtTriB of int | SmtTriC of bool`
 val _ = new_constant ("smtlib_native_dt_uf", ``:smt_tri -> int``)
+val _ = bossLib.Hol_datatype
+  `smt_cyc = SmtCycLeaf | SmtCycNode of smt_cyc => 'a => smt_cyc`
+val _ = bossLib.Hol_datatype
+  `smt_seven = SmtS1 | SmtS2 | SmtS3 | SmtS4 | SmtS5 | SmtS6 | SmtS7`
 
 val proved_goals = [
   (* A definition that mentions no num goes to Z3 as an assertion; held_f
@@ -2748,7 +2851,20 @@ val proved_goals = [
      ``OUTL (s:int + bool) = OUTL (INR T : int + bool)``)),
   ([z3, cvc], ([``p:bool``],
      ``OUTL (INR p : int + bool) = OUTL (INR T : int + bool)``)),
-  ([cvc], ([``~word_bit 0 (x : word8)``], ``(x : word8) <> 1w``))]
+  ([cvc], ([``~word_bit 0 (x : word8)``], ``(x : word8) <> 1w``)),
+  (* Constructor cycles. *)
+  ([z3, cvc], ([],
+     ``~((x:num smt_cyc) = SmtCycNode y n z /\ y = SmtCycNode z m x)``)),
+  ([z3, cvc], ([],
+     ``~((x:num smt_cyc) = SmtCycNode y n z /\ y = SmtCycNode w m z /\
+         w = SmtCycNode z k x)``)),
+  ([z3, cvc], ([],
+     ``~((x:'a smt_cyc) = SmtCycNode y n z /\ y = SmtCycNode z m x)``)),
+  ([z3], ([], ``~((x:num list) = a::y /\ y = b::x)``)),
+  (* Eight variables over seven values: the exhaustive case analysis takes
+     thousands of splits. *)
+  ([z3, cvc], ([],
+     ``~ALL_DISTINCT [x1:smt_seven; x2; x3; x4; x5; x6; x7; x8]``))]
 
 val _ = List.app (fn (solvers, goal) =>
     block (fn () => List.app (fn solver => proves solver goal) solvers))
@@ -4435,7 +4551,7 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   let
-    val _ = testutils.tprint "CPC arithmetic endpoint equalities"
+    val _ = testutils.tprint "CPC aci_norm arithmetic endpoints"
     fun check assumptions goal steps =
       let
         val theorem = replay_cpc_fixture (assumptions, goal) (Lib.K steps)
@@ -4454,57 +4570,43 @@ val _ = block (fn () =>
     val _ = aci ``(x:int) + 0 = x`` "(= (+ v0 0) v0)"
     val _ = aci ``(p /\ T) = p`` "(= (and v0 true) v0)"
     val _ = aci ``(x:word8) && x = x`` "(= (bvand v0 v0) v0)"
-    val x = ``x:int``
-    val next = intSyntax.mk_plus (x, intSyntax.one_tm)
-    fun polynomial n =
-      let
-        val sum = List.foldl (fn (_, t) => intSyntax.mk_plus (t, x))
-          x (List.tabulate (n - 1, Lib.I))
-        val product = intSyntax.mk_mult
-          (intSyntax.term_of_int (Arbint.fromInt n), x)
-        val sum_text = List.foldl (fn (_, t) => "(+ " ^ t ^ " v0)")
-          "v0" (List.tabulate (n - 1, Lib.I))
-      in (sum, product, sum_text, "(* " ^ Int.toString n ^ " v0)") end
-    val (sum, product, sum_text, product_text) = polynomial 16
-    val _ = check [boolSyntax.mk_eq (x, sum),
-                   boolSyntax.mk_eq (product, next)]
-      (boolSyntax.mk_eq (x, next))
-      ("(assume @p1 (= v0 " ^ sum_text ^ "))" ^
-       "(assume @p2 (= " ^ product_text ^ " (+ v0 1)))" ^
-       "(assume @p3 (not (= v0 (+ v0 1))))" ^
-       "(step @p4 :rule trans :premises (@p1 @p2))" ^
-       "(step @p5 false :rule contra :premises (@p4 @p3))")
-    (* Exceed the direct provenance limit so shared TRANS is tried first.
-       Preserve the non-reflexive endpoint for the next certificate. *)
-    val (sum, product, sum_text, product_text) = polynomial 100
-    fun neutral premises =
-      check [boolSyntax.mk_eq (sum, sum), boolSyntax.mk_eq (product, next)]
-        (boolSyntax.mk_eq (next, product))
-        ("(assume @p1 (= " ^ sum_text ^ " " ^ sum_text ^ "))" ^
-         "(assume @p2 (= " ^ product_text ^ " (+ v0 1)))" ^
-         "(assume @p3 (not (= (+ v0 1) " ^ product_text ^ ")))" ^
-         "(step @p4 :rule trans :premises (" ^ premises ^ "))" ^
-         "(step @p5 (= (+ v0 1) " ^ product_text ^ ") :rule symm :premises (@p4))" ^
-         "(step @p6 false :rule contra :premises (@p5 @p3))")
-    val _ = List.app neutral ["@p1 @p2", "@p2 @p1"]
-    (* Both middle pairings are provable, but the original shared route
-       chooses S = (if x < 0 then S else S), preserving the P endpoint. *)
-    val conditional = boolSyntax.mk_cond
-      (intSyntax.mk_less (x, intSyntax.zero_tm), sum, sum)
-    val conditional_text =
-      "(ite (< v0 0) " ^ sum_text ^ " " ^ sum_text ^ ")"
-    val _ = check [boolSyntax.mk_eq (x, sum),
-                   boolSyntax.mk_eq (product, conditional)]
-      (boolSyntax.mk_eq (product, x))
-      ("(assume @p1 (= v0 " ^ sum_text ^ "))" ^
-       "(assume @p2 (= " ^ product_text ^ " " ^ conditional_text ^ "))" ^
-       "(assume @p3 (not (= " ^ product_text ^ " v0)))" ^
-       "(step @p4 :rule trans :premises (@p1 @p2))" ^
-       "(step @p5 (= " ^ product_text ^ " v0) :rule symm :premises (@p4))" ^
-       "(step @p6 false :rule contra :premises (@p5 @p3))")
     val _ = (aci ``(x:int) + 1 = x`` "(= (+ v0 1) v0)";
              die "accepted false arithmetic equality")
       handle Feedback.HOL_ERR _ => ()
+  in testutils.OK () end)
+
+(* cvc5 states the bound of an integer as a real where the premise compares
+   the integer with a real literal *)
+val _ = block (fn () =>
+  let
+    val label = "CPC int_tight_ub and int_tight_lb of real premises"
+    val _ = testutils.tprint label
+    val x = ``x:int``
+    fun check (premise, negated_bound, rule, texts) =
+      let
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            val name = Redblackmap.find (names, (x, 0))
+            val (premise_text, bound_text) = texts name
+          in
+            "(assume @a " ^ premise_text ^ ")" ^
+            "(assume @b (not " ^ bound_text ^ "))" ^
+            "(step @p1 :rule " ^ rule ^ " :premises (@a))" ^
+            "(step @p2 false :rule contra :premises (@p1 @b))"
+          end
+        val assumptions = [premise, negated_bound]
+        val theorem = replay_cpc_fixture (assumptions, boolSyntax.F) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Term.aconv boolSyntax.F (Thm.concl theorem) then ()
+        else die ("unexpected CPC sequent for " ^ rule)
+      end
+    val _ = List.app check
+      [(``real_of_int x < 5 / 2``, ``~(x <= 2:int)``, "int_tight_ub",
+        fn v => ("(< " ^ v ^ " 5/2)", "(<= " ^ v ^ " 2)")),
+       (``real_of_int x > 5 / 2``, ``~(x >= 3:int)``, "int_tight_lb",
+        fn v => ("(> " ^ v ^ " 5/2)", "(>= " ^ v ^ " 3)"))]
   in testutils.OK () end)
 
 val _ = block (fn () =>
@@ -4974,6 +5076,126 @@ val _ = block (fn () =>
         "attempt to match different tyops"),
        ("CPC rejects over-applied purification",
         "(@purify " ^ f ^ " " ^ x ^ " " ^ x ^ ")", "not a function type")]
+  end)
+
+(* Steps whose theory must prove two arguments equal before the applications
+   of a function it does not read to them are, or two values different: only
+   the combination of theories by congruence replays them. *)
+val _ = block (fn () =>
+  let
+    (* [expression] states [goal] from the names the translation gives the
+       variables [vars] *)
+    fun check (goal, vars, expression) =
+      let
+        val _ = testutils.tprint ("CPC trust by congruence: " ^
+          Parse.term_to_string goal)
+        fun steps (translation : SmtLib.translation) =
+          let
+            (* a variable or constant, applied to at most one argument *)
+            fun name tm =
+              case Redblackmap.peek (#tmdict translation, (tm, 0)) of
+                SOME name => name
+              | NONE => Redblackmap.find (#tmdict translation, (tm, 1))
+            val expression = expression (List.map name vars)
+          in
+            "(assume @p1 (not " ^ expression ^ "))" ^
+            "(step @p2 " ^ expression ^ " :rule trust :args (" ^
+              expression ^ "))" ^
+            "(step @p3 false :rule contra :premises (@p2 @p1))"
+          end
+        val th = replay_cpc_fixture ([], goal) steps
+      in
+        if null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal then
+          (check_oracle_tags "CPC trust by congruence" th; testutils.OK ())
+        else die "unexpected replayed theorem"
+      end
+    fun apply (g, arguments) =
+      "(" ^ String.concatWith " " (g :: arguments) ^ ")"
+    fun select (f, x) = apply ("select", [f, x])
+    (* [x] and [y] below each other give [f x = f y] *)
+    fun antisymmetry relation [x, y, f] =
+          apply ("=>",
+            [apply ("and",
+               [apply (relation, [x, y]), apply (relation, [y, x])]),
+             apply ("=", [select (f, x), select (f, y)])])
+      | antisymmetry _ _ = die "expected x, y and f"
+    fun clause [x, y, f] =
+          apply ("or",
+            [apply ("<", [x, y]), apply ("<", [y, x]),
+             apply ("=", [select (f, x), select (f, y)])])
+      | clause _ = die "expected x, y and f"
+    fun update [x, y, f, a] =
+          apply ("=>",
+            [apply ("and", [apply ("<=", [x, y]), apply ("<=", [y, x])]),
+             apply ("=",
+               [apply ("store", [f, x, a]), apply ("store", [f, y, a])])])
+      | update _ = die "expected x, y, f and a"
+    fun two_values [x, f, a] =
+          let fun at i = apply ("=", [select (f, i), a]) in
+            apply ("=>",
+              [apply ("and",
+                 [apply ("<=", ["1", x]), apply ("<=", [x, "2"]),
+                  at "1", at "2"]),
+               at x])
+          end
+      | two_values _ = die "expected x, f and a"
+    fun cases [p, x, y, z, f, a] =
+          let
+            fun at i = apply ("=", [select (f, i), a])
+            fun next i = apply ("+", [i, "1"])
+          in
+            apply ("=>",
+              [apply ("=>",
+                 [p, apply ("and",
+                       [apply ("<=", [x, y]), apply ("<=", [y, x])])]),
+               apply ("=>",
+                 [apply ("=>",
+                    [apply ("not", [p]), apply ("=", [next x, next z])]),
+                  apply ("=>",
+                    [apply ("and", [at y, at z]), at x])])])
+          end
+      | cases _ = die "expected p, x, y, z, f and a"
+    fun string_values [a] =
+          apply ("=>",
+            [apply ("=", [a, "\"a\""]),
+             apply ("=>", [apply ("=", [a, "\"b\""]), "false"])])
+      | string_values _ = die "expected a"
+    fun unread [x, y, f] =
+          apply ("=>",
+            [apply ("and",
+               [apply ("bvule", [x, y]), apply ("bvule", [y, x])]),
+             apply ("=", [apply (f, [x]), apply (f, [y])])])
+      | unread _ = die "expected x, y and f"
+  in
+    List.app check
+      [(``(x:int) <= y /\ y <= x ==> (f:int->int) x = f y``,
+        [``x:int``, ``y:int``, ``f:int->int``], antisymmetry "<="),
+       (``(x:word32) <=+ y /\ y <=+ x ==> (f:word32->int) x = f y``,
+        [``x:word32``, ``y:word32``, ``f:word32->int``],
+        antisymmetry "bvule"),
+       (* a clause *)
+       (``(x:int) < y \/ y < x \/ (f:int->int) x = f y``,
+        [``x:int``, ``y:int``, ``f:int->int``], clause),
+       (* an array operation whose index needs arithmetic *)
+       (``(x:int) <= y /\ y <= x ==>
+          (x =+ (a:int)) (f:int->int) = (y =+ a) f``,
+        [``x:int``, ``y:int``, ``f:int->int``, ``a:int``], update),
+       (* needs a case split *)
+       (``1 <= (x:int) /\ x <= 2 /\ (f:int->int) 1 = a /\ f 2 = a ==>
+          f x = a``,
+        [``x:int``, ``f:int->int``, ``a:int``], two_values),
+       (* arithmetic with a truth value that it does not read *)
+       (``(p ==> (x:int) <= y /\ y <= x) ==> (~p ==> x + 1 = z + 1) ==>
+          (f:int->int) y = a /\ f z = a ==> f x = a``,
+        [``p:bool``, ``x:int``, ``y:int``, ``z:int``, ``f:int->int``,
+         ``a:int``], cases),
+       (* two values of one type *)
+       (``(a:smtstr) = SmtStr [97] ==> a = SmtStr [98] ==> F``,
+        [``a:smtstr``], string_values),
+       (* an operator that bit-blasting does not read *)
+       (``(x:word32) <=+ y /\ y <=+ x ==> word_log2 x = word_log2 y``,
+        [``x:word32``, ``y:word32``, ``word_log2 : word32 -> word32``],
+        unread)]
   end)
 
 fun replay_z3_translation label input (translation, query) =

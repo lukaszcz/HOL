@@ -48,8 +48,22 @@ struct
            extension_heads))
     end
 
+  (* A word written as the list of its bits.  The list is not a sequence of
+     the goal. *)
+  fun is_word_of_bits tm =
+    bitstringSyntax.is_v2w tm andalso
+    case Lib.total (listSyntax.dest_list o Lib.fst o bitstringSyntax.dest_v2w)
+           tm of
+      SOME (bits, _) =>
+        List.all (fn bit =>
+          Term.is_var bit orelse Term.aconv bit boolSyntax.T orelse
+          Term.aconv bit boolSyntax.F) bits
+    | NONE => false
+
   fun has_seq_type t =
-    SmtResource.contains_with_pruning is_smtstr_value is_sequence_head t
+    SmtResource.contains_with_pruning
+      (fn tm => is_smtstr_value tm orelse is_word_of_bits tm)
+      is_sequence_head t
 
   val with_metis_limit = SmtResource.with_metis_limit
 

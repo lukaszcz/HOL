@@ -159,6 +159,20 @@ struct
        pred_setTheory.FINITE_UNION, pred_setTheory.FINITE_DELETE])
   ]
 
+  (* Whether the array prover decides the equality of two applications of
+     the operator from that of their arguments: an update, or a set given by
+     its members. *)
+  fun decides t =
+    let val head = #1 (boolSyntax.strip_comb t) in
+      List.exists (Term.same_const head)
+        [Term.prim_mk_const {Thy = "combin", Name = "UPDATE"},
+         pred_setSyntax.in_tm, pred_setSyntax.insert_tm,
+         pred_setSyntax.delete_tm, pred_setSyntax.union_tm,
+         pred_setSyntax.inter_tm, pred_setSyntax.diff_tm,
+         pred_setSyntax.compl_tm, pred_setSyntax.subset_tm,
+         pred_setSyntax.empty_tm, pred_setSyntax.univ_tm]
+    end
+
   fun set_rewrites_for t =
     [pred_setTheory.EXTENSION,
      pred_setTheory.SPECIFICATION,

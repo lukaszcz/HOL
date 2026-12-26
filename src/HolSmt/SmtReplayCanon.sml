@@ -292,56 +292,140 @@ struct
     is_total_application tm andalso
     (admit_native "canon-ground-total" tm; null (Term.free_vars tm))
 
-  fun ground_total_conv tm =
-    if is_ground_total tm then bossLib.EVAL tm else raise Conv.UNCHANGED
-
   val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
   val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
+  val smtstr_tm = Term.prim_mk_const {Thy = "smtstring", Name = "SmtStr"}
 
-  fun is_division_head head =
-    Term.same_const head ediv_tm orelse
-    Term.same_const head emod_tm orelse
-    Term.same_const head smt_rdiv_tm
+  fun reduction_error message =
+    Feedback.mk_HOL_ERR "SmtReplayCanon" "ground_reduce_conv" message
 
-  (* [ediv], [emod] and [smt_rdiv] applied to ground operands with a nonzero
+  (* [ediv], [emod] and [smt_rdiv] applied to literal operands with a nonzero
      divisor, none of which EVAL reduces. *)
-  fun ground_division_conv tm =
+  fun ground_division_conv head divisor tm =
+    if Term.same_const head smt_rdiv_tm then
+      Conv.THENC (Conv.CHANGED_CONV smt_rdiv_nonzero_conv,
+        Conv.QCONV RealField.REAL_RAT_REDUCE_CONV) tm
+    else
+      let
+        val _ = not (Term.aconv divisor intSyntax.zero_tm)
+          orelse raise reduction_error "division by zero"
+      in
+        Conv.THENC (Conv.REWR_CONV
+          (if Term.same_const head ediv_tm then integerTheory.EDIV_DEF
+           else integerTheory.EMOD_DEF), bossLib.EVAL) tm
+      end
+
+  (* x / 0 = 0 *)
+  val real_div_zero_law =
     let
-      val (head, arguments) = boolSyntax.strip_comb tm
-      val _ = is_division_head head andalso List.length arguments = 2
-        andalso null (Term.free_vars tm)
-        orelse raise Feedback.mk_HOL_ERR "SmtReplayCanon"
-          "ground_division_conv" "not a ground division"
+      val x = Term.mk_var ("x", realSyntax.real_ty)
+      val zero = realSyntax.zero_tm
     in
-      if Term.same_const head smt_rdiv_tm then
-        Conv.THENC (Conv.CHANGED_CONV smt_rdiv_nonzero_conv,
-          Conv.QCONV RealField.REAL_RAT_REDUCE_CONV) tm
-      else
-        let
-          val divisor = boolSyntax.rhs (Thm.concl
-            (Conv.QCONV bossLib.EVAL (List.last arguments)))
-          val _ = not (Term.aconv divisor intSyntax.zero_tm)
-            orelse raise Feedback.mk_HOL_ERR "SmtReplayCanon"
-              "ground_division_conv" "division by zero"
-        in
-          Conv.THENC (Conv.REWR_CONV
-            (if Term.same_const head ediv_tm then integerTheory.EDIV_DEF
-             else integerTheory.EMOD_DEF), bossLib.EVAL) tm
-        end
+      Thm.EQ_MP
+        (Thm.SYM (Drule.SPECL [x, zero] realTheory.REAL_DIV_ZERO))
+        (Thm.DISJ2 (boolSyntax.mk_eq (x, zero)) (Thm.REFL zero))
     end
 
-  (* Reduce a ground term to a literal. *)
+  fun is_below_modulus value ty =
+    Arbnum.< (numSyntax.dest_numeral value,
+      Arbnum.pow (Arbnum.two, fcpLib.index_to_num ty))
+
+  (* A word literal that is not below the word's modulus. *)
+  fun word_literal_conv tm =
+    let
+      val (value, ty) = wordsSyntax.dest_n2w tm
+      val _ = not (is_below_modulus value ty)
+        orelse raise reduction_error "word literal is reduced"
+      val modulus = Thm.SYM (Thm.SPEC value
+        (Thm.INST_TYPE [{redex = Type.alpha, residue = ty}]
+          wordsTheory.n2w_mod))
+    in
+      Conv.CONV_RULE (Conv.RHS_CONV (Conv.RAND_CONV bossLib.EVAL)) modulus
+    end
+
+  (* One subterm that EVAL leaves although its value is determined: the
+     divisions above, [x / 0] over the reals, [n MOD 0] (the remainder of a
+     word by zero) and an oversized word literal. *)
+  fun ground_residue_conv tm =
+    if wordsSyntax.is_n2w tm then word_literal_conv tm
+    else
+      case boolSyntax.strip_comb tm of
+        (head, [left, right]) =>
+          if (Term.same_const head ediv_tm orelse
+              Term.same_const head emod_tm orelse
+              Term.same_const head smt_rdiv_tm) andalso
+             null (Term.free_vars tm) then
+            ground_division_conv head right tm
+          else if Term.same_const head realSyntax.div_tm andalso
+                  Term.aconv right realSyntax.zero_tm then
+            Conv.REWR_CONV real_div_zero_law tm
+          else if Term.same_const head numSyntax.mod_tm andalso
+                  Term.aconv right numSyntax.zero_tm then
+            Conv.REWR_CONV
+              (Thm.CONJUNCT1 (Drule.SPEC_ALL arithmeticTheory.MOD_0)) tm
+          else raise reduction_error "nothing to reduce"
+      | _ => raise reduction_error "nothing to reduce"
+
+  (* A literal in the spelling of the parsers. *)
+  fun is_literal tm =
+    let
+      fun fraction () =
+        let val (numerator, denominator) = realSyntax.dest_div tm
+        in realSyntax.is_real_literal numerator andalso
+           realSyntax.is_real_literal denominator andalso
+           not (Term.aconv denominator realSyntax.zero_tm)
+        end
+      fun word () =
+        let val (value, ty) = wordsSyntax.dest_n2w tm
+        in is_below_modulus value ty end
+      fun string () =
+        Term.same_const (Term.rator tm) smtstr_tm andalso
+        List.all numSyntax.is_numeral
+          (#1 (listSyntax.dest_list (Term.rand tm)))
+    in
+      Term.aconv tm boolSyntax.T orelse Term.aconv tm boolSyntax.F orelse
+      intSyntax.is_int_literal tm orelse realSyntax.is_real_literal tm orelse
+      Lib.total word () = SOME true orelse
+      Lib.total fraction () = SOME true orelse
+      Lib.total string () = SOME true
+    end
+
+  (* EVAL, then the reductions that it leaves, until nothing changes. *)
+  fun ground_reduce_conv tm =
+    let
+      val round = Conv.EVERY_CONV
+        [Conv.DEPTH_CONV ground_residue_conv,
+         Conv.QCONV bossLib.EVAL,
+         Conv.QCONV RealField.REAL_RAT_REDUCE_CONV]
+      fun finish theorem =
+        let val result = boolSyntax.rhs (Thm.concl theorem)
+        in
+          if is_literal result then theorem
+          else
+            let val next = Conv.QCONV round result
+            in
+              if Term.aconv (boolSyntax.rhs (Thm.concl next)) result then
+                theorem
+              else finish (Thm.TRANS theorem next)
+            end
+        end
+    in
+      finish (Conv.QCONV bossLib.EVAL tm)
+    end
+
+  fun ground_total_conv tm =
+    if is_ground_total tm then ground_reduce_conv tm
+    else raise Conv.UNCHANGED
+
+  (* The value of a ground term, which must reduce to a literal. *)
   fun ground_evaluate_conv tm =
     let
-      val evaluated = Conv.QCONV bossLib.EVAL tm
-      val result = boolSyntax.rhs (Thm.concl evaluated)
+      val theorem = ground_reduce_conv tm
     in
-      if Lib.can (HolKernel.find_term is_division_head) result then
-        Conv.CONV_RULE (Conv.RHS_CONV (Conv.QCONV (Conv.EVERY_CONV
-          [Conv.QCONV (Conv.DEPTH_CONV ground_division_conv),
-           Conv.QCONV bossLib.EVAL,
-           Conv.QCONV RealField.REAL_RAT_REDUCE_CONV]))) evaluated
-      else evaluated
+      if is_literal (boolSyntax.rhs (Thm.concl theorem)) then theorem
+      else raise Feedback.mk_HOL_ERR "SmtReplayCanon" "ground_evaluate_conv"
+        ("term does not reduce to a literal: " ^
+         Library.term_to_string (boolSyntax.rhs (Thm.concl theorem)))
     end
 
   (* Compose checked conversions without losing the caller's occurrence
