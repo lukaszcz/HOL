@@ -3772,6 +3772,13 @@ Proof
   rw [] >> metis_tac [pred_setTheory.SPECIFICATION, pred_setTheory.IN_DELETE]
 QED
 
+Theorem z3_num_abs:
+  Num (ABS i) = Num i
+Proof
+  REWRITE_TAC [integerTheory.INT_ABS] >> COND_CASES_TAC >>
+  REWRITE_TAC [integerTheory.Num_neg]
+QED
+
 (* Z3 intro-def of a conditional: the definition's four clauses
    (Z3_ProofReplay) *)
 Theorem z3_intro_def_cond:

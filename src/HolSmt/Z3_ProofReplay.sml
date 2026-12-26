@@ -2331,6 +2331,10 @@ local
   val assertion_sequence_rewrites =
     [HolSmtTheory.smt_seq_at_def, HolSmtTheory.smt_seq_extract_def]
 
+  (* The emitter may wrap an Int-valued num at an opaque num use. *)
+  val assertion_number_rewrites =
+    [integerTheory.NUM_OF_INT, HolSmtTheory.z3_num_abs]
+
   (* Some Z3 releases echo nested implications with a conjunction in
      the antecedent, including under quantifiers. Curry both forms with
      a proved equivalence before matching against the original inputs. *)
@@ -2344,7 +2348,8 @@ local
        assertion_char_literal_conv :: assertion_curry_conv ::
        List.map Conv.REWR_CONV
          (wordsTheory.w2w_id :: assertion_unit_rewrites @
-          assertion_set_rewrites @ assertion_sequence_rewrites))))
+          assertion_set_rewrites @ assertion_sequence_rewrites @
+          assertion_number_rewrites))))
 
   val assertion_encoding_conv = Conv.THENC
     (Library.lexical_let_conv, assertion_surface_conv)
