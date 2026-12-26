@@ -2821,17 +2821,20 @@ local
   (* Bring a successor out of either summand so that AC sees the rest
      of the sum.  Use conversions, not rewrites: SUC_FILTER would also
      take a numeral for a successor and expand it one unit at a time.
-     Keep offsets one and two as above, but gather the third successor
-     and every further one into a numeral. *)
+     Keep even a long chain of successors standing: rules about [SUC n]
+     must still match, in particular the equations of recursive functions.
+     Gather the offsets only in a separate comparison (see [close_sums]). *)
   fun literal_rewrite (name, law) =
     conversion name (boolSyntax.lhs (concl (Drule.SPEC_ALL law)))
       (Conv.REWR_CONV law)
   val add_successors =
     map literal_rewrite
       [("SUC_add", Thm.CONJUNCT2 arithmeticTheory.ADD),
-       ("add_SUC", Conv.GSYM arithmeticTheory.ADD_SUC),
-       ("SUC_three", Drule.EQT_ELIM
-          (Arith.ARITH_CONV ``SUC (SUC (SUC n)) = n + 3``))]
+       ("add_SUC", Conv.GSYM arithmeticTheory.ADD_SUC)]
+  val three =
+    literal_rewrite
+      ("SUC_three", Drule.EQT_ELIM
+         (Arith.ARITH_CONV ``SUC (SUC (SUC n)) = n + 3``))
   (* AC associates to the right.  Only push SUC down that spine if it
      reaches an offset to increment; otherwise add_SUC would undo it. *)
   fun gather term =
@@ -2883,13 +2886,36 @@ in
     in numSyntax.is_plus term andalso
        (small (first term) orelse small (second term))
     end
+  val combined_sums =
+    simpLib.++ (simpLib.empty_ss,
+      simpLib.SSFRAG
+        {name = NONE, ac = [(arithmeticTheory.ADD_ASSOC,
+                             arithmeticTheory.ADD_COMM)],
+         congs = [], dprocs = [], filter = NONE, rewrs = [],
+         convs = [three, conversion "SUC_offset" ``SUC (m + n)`` gather]})
+
+  (* A citation of the converse of one of the conversions, or of the
+     reassociation done by ARITH_AC_ss, would rewrite its answer back
+     to its input. Orient such equations as the conversion does. *)
+  val backwards =
+    map (concl o Drule.SPEC_ALL)
+      (arithmeticTheory.ADD_ASSOC :: arithmeticTheory.ADD_SUC ::
+       Conv.GSYM (Thm.CONJUNCT2 arithmeticTheory.ADD) ::
+       map (fn (_, _, th, _) => Conv.GSYM th) offsets)
+  fun agree (pair as (theorem, control)) =
+    let val tm = concl theorem
+    in
+      if boolSyntax.is_eq tm andalso numSyntax.is_plus (boolSyntax.rhs tm)
+         andalso
+         List.exists (fn rule => Lib.can (Term.match_term rule) tm) backwards
+      then [(Thm.SYM theorem, control)] else [pair]
+    end
   val successor_ss =
     simpLib.SSFRAG
       {name = SOME "SUCCESSOR", ac = [], congs = [], dprocs = [],
-       filter = NONE, rewrs = [],
+       filter = SOME agree, rewrs = [],
        convs =
          map entry offsets @ add_successors @
-         [conversion "SUC_offset" ``SUC (m + n)`` gather] @
          map cancellation
            [("nateq_cancel_sums", ``!n. (SUC n = n) <=> F``),
             ("nateq_cancel_sums'", ``!n. (n = SUC n) <=> F``),
@@ -8227,6 +8253,51 @@ fun apart_from_hypotheses (tactic : tactic) (goal as (asl, w)) ctxt =
           else result
   end
 
+(* [SUC (SUC (SUC t))] and [t + 3] can still be the same argument
+   after simplification. Compare in the simpset of just the sum laws:
+   no supplied rewrite gets another use, nor can one undo the gathering.
+   Keep the answer only if it closes the goal. *)
+fun close_sums policy ss controls (goal as (asl, w)) ctxt =
+  let
+    fun shifted tm =
+      if numSyntax.is_suc tm then
+        let val t = rand tm
+        in numSyntax.is_plus t orelse
+           (numSyntax.is_suc t andalso numSyntax.is_suc (rand t))
+        end
+      else false
+    fun has test = List.exists (Lib.can (find_term test)) (w :: asl)
+  in
+    if has shifted andalso has numSyntax.is_plus andalso
+       frag_present ss "SUCCESSOR" then
+      let
+        val normalize = Conv.QCONV
+          (simpLib.SIMP_CONV_CHILD_FIRST policy combined_sums [])
+        val equality = normalize w
+        val target = boolSyntax.rhs (concl equality)
+        fun close th =
+          Tactic.ACCEPT_TAC (Thm.EQ_MP (Thm.SYM equality) th) goal ctxt
+        fun matching [] = Tactical.ALL_TAC goal ctxt
+          | matching (a :: rest) =
+              let val th = normalize a
+              in
+                if aconv (boolSyntax.rhs (concl th)) target then
+                  close (Thm.EQ_MP th (Thm.ASSUME a))
+                else matching rest
+              end
+      in
+        if boolSyntax.is_eq target andalso
+           aconv (boolSyntax.lhs target) (boolSyntax.rhs target) then
+          close (Thm.REFL (boolSyntax.lhs target))
+        else if null controls then matching asl
+        else
+          markerLib.process_taclist_then_bind {arg = controls}
+            (fn _ => fn _ => fn selected => fn _ => fn _ =>
+               matching (map concl selected)) goal ctxt
+      end
+    else Tactical.ALL_TAC goal ctxt
+  end
+
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,
                                     policy,...}) extras =
@@ -8237,10 +8308,12 @@ fun bound_global_simp config safe viewed
       (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
          policy {safe=safe} config (remembering_simpset ss)
          (#bundle data) (controls @ extras))
+    val selection = List.filter is_assumption_control controls
+    val step = Tactical.THEN (step, close_sums policy ss selection)
     (* IgnAsm must match the original formulas, not their names. *)
     val step =
       if null (#witnessed data) orelse not (null (#counters data)) orelse
-         List.exists is_assumption_control controls then step
+         not (null selection) then step
       else try_short step
     (* Their payloads already belong to the bundle. Only the requirement
        checks recur here; recompiling the payload would grant fresh quotas. *)

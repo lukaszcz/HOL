@@ -1725,6 +1725,51 @@ val _ =
      ("FASTFORCE", clasimpLib.FASTFORCE_TAC),
      ("CLARSIMP", clasimpLib.CLARSIMP_TAC)]
 
+(* Combining three successors too early hides the constructor from
+   recursion, injectivity, and facts about all successors. Conversely a
+   cited sum law must not take us round a rewrite loop. *)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+       check
+         (name ^ " keeps a successor visible in a long chain",
+          fn () =>
+            valid_closes (tactic [])
+              ([``!n. P (SUC n) : bool``], ``P (SUC (SUC (SUC t))) : bool``)
+            andalso valid_closes (tactic [arithmeticTheory.FUNPOW])
+              ([], ``FUNPOW (f:'a -> 'a) (SUC (SUC (SUC t))) x =
+                     FUNPOW f t (f (f (f x)))``)
+            andalso valid_closes (tactic [])
+              ([``SUC (SUC (SUC t)) = SUC n``, ``P (SUC (SUC t)) : bool``],
+               ``P (n:num) : bool``)
+            andalso List.all
+              (fn law =>
+                 valid_closes (tactic [law])
+                   ([``P (SUC (SUC (SUC t))) : bool``], ``P (t + 3n) : bool``))
+              [arithmeticTheory.ADD1, arithmeticTheory.ADD_SUC,
+               arithmeticTheory.ADD_ASSOC]))
+    [("AUTO", clasimpLib.AUTO_TAC), ("CLARSIMP", clasimpLib.CLARSIMP_TAC),
+     ("asm_full_simp", clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()))]
+
+val _ =
+  check
+    ("gathering offsets uses only the selected assumptions",
+     fn () =>
+       let
+         val _ = new_constant ("offset_opaque", ``:num -> bool``)
+         val v = ``offset_opaque (SUC (SUC (SUC n)))``
+         val w = ``offset_opaque (n + 3)``
+         val goal = ([v, ``beside : bool``], w)
+         fun simp control =
+           clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [control]
+       in
+         leaves [goal] (simp markerLib.NoAsms) goal andalso
+         leaves [goal] (simp (markerLib.IgnAsm [QUOTE "offset_opaque _"]))
+           goal andalso
+         closes (simp (markerLib.IgnAsm [QUOTE "beside"])) goal andalso
+         closes (simp markerLib.NoAsms) ([], boolSyntax.mk_eq (v, w))
+       end)
+
 (* An arithmetic side condition reaches the arithmetic solver as it
    stands where simplification would leave it outside arithmetic:
    SUB_RIGHT_LESS turns EL_MAP's [LENGTH l - (i + 1) < LENGTH l] into
