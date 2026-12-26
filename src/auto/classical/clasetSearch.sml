@@ -889,7 +889,7 @@ fun was_expanded (expanded : expanded) form (price : int) =
       SOME least => least <= price
     | NONE => false
 
-(* [work] counts the states expanded and the states they led to. *)
+(* [work] counts what the expansions cost and the states they led to. *)
 type frontier =
   {heap : node searchHeap.heap, count : int, work : int, seen : expanded}
 
@@ -902,11 +902,11 @@ datatype progress =
 type frontier_order =
   {driver : string, compare : node * node -> order, price : node -> int,
    remove_minimum : node searchHeap.heap -> node * node searchHeap.heap,
-   limit : unit -> int}
+   limit : unit -> int, cost : node -> int}
 
 fun frontier_step
-      ({driver, price, remove_minimum, limit, ...} : frontier_order) level
-      satisfied expand ({heap, count, work, seen} : frontier) =
+      ({driver, price, remove_minimum, limit, cost, ...} : frontier_order)
+      level satisfied expand ({heap, count, work, seen} : frontier) =
   if searchHeap.is_empty heap then
     (last_node_count := count;
      traceUtil.trace level 1 (fn () => driver ^ " search exhausted");
@@ -933,7 +933,7 @@ fun frontier_step
           if List.null solutions then
             Searching
               {heap = add_nodes pending remaining, count = count + 1,
-               work = work + 1 + length news,
+               work = work + cost current + length news,
                seen = Redblackmap.insert (seen, form, price current)}
           else Solved solutions
         end
@@ -969,11 +969,13 @@ fun frontier_search order level satisfied expand initial =
    them and discard its duplicates. *)
 val best_minimum = searchHeap.delete_min_class
 
-fun best_order driver =
+fun best_order driver cost =
   {driver = driver, compare = clasetGoal.compare, price = Lib.K 0,
-   remove_minimum = best_minimum, limit = fn () => !node_limit}
+   remove_minimum = best_minimum, limit = fn () => !node_limit,
+   cost = cost}
 
-fun BEST_FIRST level = frontier_search (best_order "best-first") level
+fun BEST_FIRST level =
+  frontier_search (best_order "best-first" (Lib.K 1)) level
 
 (* A state is solved when all its goals are, so one goal without a proof
    shows that the state has none.  A search that takes the goals in their
@@ -982,13 +984,14 @@ fun BEST_FIRST level = frontier_search (best_order "best-first") level
    its unknowns does, it never gets there.  The second search looks for
    such goals.  It begins once the first has done [decide_from] work, which
    all but a few proofs need less than, and gets its turn each time that
-   work has doubled, up to a [decide_share]th of it. *)
+   work has doubled, up to a [decide_share]th of it.  An expansion of the
+   first reads one goal, one of the second every goal of the state. *)
 val decide_from = 128
 val decide_share = 4
 
 fun CHECKED_BEST_FIRST level satisfied {expand, decide} initial =
   let
-    val order = best_order "best-first"
+    val order = best_order "best-first" (Lib.K 1)
     val whole_so_far = ref true
     fun deciding node =
       let val {states, whole} = decide node
@@ -998,8 +1001,8 @@ fun CHECKED_BEST_FIRST level satisfied {expand, decide} initial =
       end
     val step = frontier_step order level satisfied expand
     val decide_step =
-      frontier_step (best_order "deciding best-first") level satisfied
-        deciding
+      frontier_step (best_order "deciding best-first" clasetGoal.goal_count)
+        level satisfied deciding
     fun first second due (Searching (frontier as {work, ...})) =
           if work < due then
             seq.delay (fn () => first second due (step frontier))
@@ -1037,7 +1040,7 @@ fun ASTAR level =
   frontier_search
     {driver = "A*", compare = astar_compare, price = clasetGoal.level,
      remove_minimum = searchHeap.delete_min,
-     limit = fn () => !node_limit}
+     limit = fn () => !node_limit, cost = Lib.K 1}
     level
 
 datatype frontier_state =

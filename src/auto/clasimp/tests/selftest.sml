@@ -10607,6 +10607,45 @@ val _ =
                List.all ends [[step], [step, intro `later_q 1`]]
              end)))
 
+(* The second of BESTSIMP_TAC's two searches reads every goal of a state,
+   and its share of the work counts them.  When it counted states, it did
+   thirty times its share here, and the proof took 435000 inferences.  It
+   takes 293000. *)
+val _ =
+  check
+    ("BESTSIMP_TAC proves thirty goals without reading them all each time",
+     in_new_theory "bestsimpManyGoalsFixture"
+       (fn () =>
+         let
+           val definitions =
+             map new_definition
+               [("many_le_def", ``many_le (x:num) (y:num) = T``),
+                ("many_p_def", ``many_p (x:num) = T``),
+                ("many_q_def", ``many_q (x:num) = T``)]
+           val rule =
+             opaque_rule definitions
+               `!x y. many_le x y ==> many_p y ==> many_q x`
+           val variables =
+             List.tabulate
+               (30,
+                fn n =>
+                  (mk_var ("x" ^ Int.toString n, ``:num``),
+                   mk_var ("y" ^ Int.toString n, ``:num``)))
+           val goal =
+             (List.concat
+                (map (fn (x, y) => [``many_p ^y``, ``many_le ^x ^y``])
+                   variables),
+              boolSyntax.list_mk_conj
+                (map (fn (x, _) => ``many_q ^x``) variables))
+           val (proved, cost) =
+             metered
+               (fn () =>
+                  valid_closes
+                    (clasimpLib.BESTSIMP_TAC [clasetLib.Intro rule]) goal)
+         in
+           proved andalso cost < 360000
+         end))
+
 (* The second reading of the cited implication gives a safe rule the
    premise that it replaces at every step.  In the third, the simplifier
    and the safe rule undo each other's steps.  The last two do not end in
