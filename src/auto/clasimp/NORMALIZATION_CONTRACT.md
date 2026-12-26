@@ -72,6 +72,20 @@ described in `../RESOURCE_BUDGETS.md`.
   time, so a rule can discharge it, and not after that, which cuts a
   rule firing inside its own growing condition; it is still matched
   against the context.
+- **Conjuncts in turn** (`conjuncts_in_turn`). The premises of a rewrite
+  reach the simplifier as one conjunction. Try the smallest first: a
+  failed base case can make simplifying a whole induction step needless.
+  A part of the resulting term stays a conjunct until a rewrite of a
+  conjunction takes it away. If a part cannot be taken the condition
+  fails; if every part could be taken the whole condition is tried as
+  usual. One arithmetic literal can be left to the solver.
+
+  Look for matching operands in the simpset (including its aliases), the
+  context, conversions and the bottom-up and witnessed rules. Count an
+  operand kept on the right as still there. A flexible head that could
+  match a conjunction can take any operand. Leave conditions intact for
+  witnesses, counted rewrites, directives, unknown filters or procedures,
+  unkeyed conversions, other solvers and congruences for conjunctions.
 - **Conclusion stated by an assumption** (`close_by_parts_of_assumption`).
   `asm_full_simp` takes an assumption `?x. P x` apart, so it closes a
   conclusion whose witnesses its assumptions name, as above; of the other

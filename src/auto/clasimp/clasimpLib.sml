@@ -5171,7 +5171,13 @@ fun witnessed_rules theorem : witnessed_rule list =
   end
   handle HOL_ERR _ => []
 
-exception witnessed_context of thm list
+(* The contexts of the procedures that rewrite with rules of their own, which
+   are not among the simpset's rewrites, hold these rules, for
+   [conjuncts_in_turn] to find: those of [ho_rewrite_reducer], and those of
+   [witnessed_reducer] with the theorems [given] by the traversal. *)
+exception bottom_up_context of thm list
+exception witnessed_context of
+  {rules : witnessed_rule list, given : thm list}
 
 fun context_conjuncts theorems =
   List.concat (map
@@ -5662,6 +5668,353 @@ fun add_context_theorem (theorem, terms) =
           | NONE => []))
   end
 
+(* The simplifier makes one condition of all the premises of a rule, their
+   conjunction, and simplifies the whole of it before it finds that one of
+   them does not hold.  Isabelle's solver answers the premises in turn, and
+   the first that fails ends the attempt.  It matters where the left-hand
+   side of a rule is a variable's application, as that of an induction
+   theorem is:
+     P {} /\ (!s. FINITE s /\ P s ==> !e. e NOTIN s ==> P (e INSERT s)) /\
+     FINITE s ==> P s
+   rewrites every statement about a set, those in its own induction step
+   among them.  Each of these has the condition simplified again, with
+   another step in it, although [P {}] is false for most [P], so the work
+   is multiplied at every level down to the simplifier's conditional depth.
+
+   So the conjuncts of a condition are simplified in turn, the smallest
+   first, and the first that cannot hold ends it.  The simplifier reads the
+   conjuncts before their conjunction, so there too it meets the conjunction
+   of what they simplify to.  Each part of that stays a conjunct until a
+   step at a conjunction takes it away, and the condition holds only if a
+   step takes every part but those that hold.  So a conjunct ends the attempt
+   if one of its parts can be taken by nothing, and has the condition
+   simplified whole otherwise.  What may take a part is
+
+   - a rewrite whose left-hand side is a conjunction with an operand that
+     matches the part and that the right-hand side does not keep, or whose
+     left-hand side matches a conjunction without being one.  It may be the
+     simpset's, the context's, which holds the call's facts too, or a
+     procedure's own;
+   - a conversion for such terms;
+   - a congruence for conjunctions, which gives a conjunct the others for
+     its context, a solver that is not the arithmetic one, and a procedure
+     or a conversion that does not tell what terms it is for.  Where the
+     simpset has one, no condition is taken apart.
+
+   The arithmetic solver refuses a conjunction, or proves it from a context
+   that is contradictory whatever it states.  So it can still prove one
+   arithmetic conjunct if all the others hold, and that one is left to it.
+   A condition with a witness to name is left to [subgoaler], as conjuncts
+   may name it for each other. *)
+local
+  (* [operands] matches the parts of a conjunction that a step may take. *)
+  type conjunctions =
+    {taken_whole : bool, operands : unit Ho_Net.net Susp.susp}
+
+  (* The types of a conjunction and of the operator applied to less. *)
+  val conjunction_types =
+    [Type.bool, Type.bool --> Type.bool, type_of boolSyntax.conjunction]
+
+  (* Whether [left], which is not a conjunction, may match one or a part of
+     its application, the variables of [given] being fixed.  A variable
+     applied to fixed terms matches any term; otherwise its last arguments
+     match the operands. *)
+  fun may_be_conjunction given left =
+    let
+      val (operator, arguments) = boolSyntax.strip_comb left
+      fun is_given v = List.exists (free_in_any [v]) given
+      fun may_have term ty = Lib.can (Type.match_type (type_of term)) ty
+      fun applied count arguments =
+        List.all is_given (Term.free_varsl arguments) orelse
+        count > 0 andalso
+        let val (others, last) = Lib.front_last arguments
+        in
+          may_have last Type.bool andalso applied (count - 1) others
+        end
+    in
+      if is_var operator then
+        not (is_given operator) andalso
+        List.exists (may_have left) conjunction_types andalso
+        applied 2 arguments
+      else
+        Term.same_const operator boolSyntax.conjunction andalso
+        length arguments < 2
+    end
+
+  (* The simplifier's filters make rules of a rule with a membership or a
+     builder in it read, and with a numeral for a successor (see
+     [predicate_membership_ss] and [numeral_successor_ss]).  So a variable
+     stands for each of these inside an operand; an operand that is a
+     membership itself is looked for in both readings, see [readings]. *)
+  fun any_reading operand =
+    let
+      fun within term =
+        if pred_setSyntax.is_in term orelse numSyntax.is_suc term orelse
+           Option.isSome (dest_builder term)
+        then Term.genvar (type_of term)
+        else if is_comb term then
+          mk_comb (within (rator term), within (rand term))
+        else if is_abs term then
+          let val (v, body) = dest_abs term in mk_abs (v, within body) end
+        else term
+      val (operator, arguments) = boolSyntax.strip_comb operand
+    in
+      Term.list_mk_comb (operator, map within arguments)
+    end
+
+  fun readings part =
+    if is_comb part andalso is_var (rator part) then
+      [part, pred_setSyntax.mk_in (rand part, rator part)]
+    else [part]
+
+  (* The parts that the rewrite of [left] to [right] may take.  A conjunction
+     that it makes F does not hold. *)
+  fun add_rewrite given ((left, right), operands) =
+    let
+      fun add (operand, operands) =
+        Ho_Net.enter (Term.free_varsl given, any_reading operand, ()) operands
+      fun is_kept operand =
+        List.exists (Term.aconv operand) (boolSyntax.strip_conj right)
+    in
+      if Term.aconv right boolSyntax.F then operands
+      else if boolSyntax.is_conj left then
+        List.foldl add operands
+          (List.filter (not o is_kept) (boolSyntax.strip_conj left))
+      else if may_be_conjunction given left then
+        add (Term.genvar Type.bool, operands)
+      else operands
+    end
+
+  (* The equations that a theorem states, one with T for a statement that is
+     none.  Their variables are not those of the theorem's hypotheses. *)
+  fun equations (statement, found) =
+    if boolSyntax.is_forall statement then
+      let
+        val (variables, body) = boolSyntax.strip_forall statement
+        fun fresh v = v |-> Term.genvar (type_of v)
+      in
+        equations (Term.subst (map fresh variables) body, found)
+      end
+    else if boolSyntax.is_imp_only statement then
+      equations (rand statement, found)
+    else if boolSyntax.is_conj statement then
+      List.foldl equations found (boolSyntax.strip_conj statement)
+    else if markerSyntax.is_abbrev statement then
+      equations (rand statement, found)
+    else
+      case Lib.total boolSyntax.dest_eq statement of
+          SOME sides => sides :: found
+        | NONE => (statement, boolSyntax.T) :: found
+
+  (* The equation of an assumption may be used from right to left, see
+     [assumption_orientation_ss], but not to rewrite every term. *)
+  fun add_theorem (theorem, operands) =
+    let
+      val stated = equations (Thm.concl theorem, [])
+      val sides =
+        if null (Thm.hyp theorem) then stated
+        else
+          stated @
+          List.filter (not o is_var o #1)
+            (map (fn (left, right) => (right, left)) stated)
+    in
+      List.foldl (add_rewrite (Thm.hyp theorem)) operands sides
+    end
+
+  val operands_of_sources = memoized_source_fold add_theorem Ho_Net.empty
+
+  type conversion = {thypart : string option, cd : simpLib.convdata}
+  fun has_pattern ({cd = {key, ...}, ...} : conversion) = Option.isSome key
+  fun add_conversion ({cd = {key, ...}, ...} : conversion, operands) =
+    case key of
+        SOME (fixed, pattern) =>
+          add_rewrite fixed ((pattern, boolSyntax.T), operands)
+      | NONE => operands
+
+  (* A procedure's own rules are in its context.  Those named here decide
+     literals, or rewrite a term that is no conjunction. *)
+  fun is_known fragment reducer =
+    let val {name, initial, ...} = Traverse.dest_reducer reducer
+    in
+      case initial of
+          bottom_up_context _ => true
+        | witnessed_context _ => true
+        | bounded_membership_context => true
+        | _ =>
+            Lib.mem (fragment,name)
+              [(SOME linarithLib.linarith_fragment_name,SOME "LINARITH_DP"),
+               (SOME "ORDER",SOME "ORDER_DP"),
+               (SOME read_statements_name,SOME "read statements"),
+               (SOME "patternMatchesSimp",SOME "PMATCH_SIMP_REDUCER")]
+    end
+  fun add_reducer (reducer, operands) =
+    case #initial (Traverse.dest_reducer reducer) of
+        bottom_up_context rewrites =>
+          List.foldl add_theorem operands rewrites
+      | witnessed_context {rules, ...} =>
+          List.foldl (add_rewrite []) operands
+            (map (fn rule => (#left rule, boolSyntax.T)) rules)
+      | _ => operands
+
+  fun is_conjunction_cong congruence =
+    let
+      val (_, relation) =
+        boolSyntax.strip_imp_only
+          (#2 (boolSyntax.strip_forall (Thm.concl congruence)))
+      val left = rand (rator relation)
+    in
+      boolSyntax.is_conj left orelse
+      may_be_conjunction (Thm.hyp congruence) left
+    end
+    handle HOL_ERR _ => true
+
+  (* [rewrite_sources] includes the compiled views too. A filter may
+     make further rewrites of a context theorem when it becomes an
+     assumption. Leave unknown filters the whole condition. *)
+  val familiar = [assumption_orientation_ss, assumed_emptiness_ss,
+                  pureSimps.PURE_ss, predicate_membership_ss,
+                  numeral_successor_ss, successor_ss]
+  fun inspect fragment =
+    let val data = simpLib.dest_ssfrag fragment
+    in
+      if Option.isSome (#filter data) andalso
+         not (List.exists (fn f => Portable.pointer_eq (fragment,f)) familiar)
+      then NONE else SOME data
+    end
+
+  val simpset_conjunctions : simpLib.simpset -> conjunctions =
+    memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+      (fn ss =>
+         let
+           val parts = simpLib.ssfrags_of ss
+           val fragments = List.mapPartial inspect parts
+           val {solvers, ...} = simpLib.traverseconfig_for_ss ss
+           val congruences =
+             List.concat
+               (map (fn {congs, threaded_congs, ...} =>
+                       congs @ threaded_congs) fragments)
+           fun is_linarith ({name, ...} : Traverse.ssolver) =
+             name = linarithLib.linarith_solver_name
+         in
+           {taken_whole =
+              length fragments <> length parts orelse
+              Option.isSome (#limit (simpLib.dest_simpset ss)) orelse
+              not (List.all is_linarith solvers) orelse
+              List.exists is_conjunction_cong congruences orelse
+              List.exists
+                (fn {name, convs, dprocs, ...} =>
+                   not (List.all has_pattern convs andalso
+                        List.all (is_known name) dprocs)) fragments,
+            operands =
+              Susp.delay (fn () =>
+                List.foldl
+                  (fn ({convs, dprocs, ...}, operands) =>
+                     List.foldl add_reducer
+                       (List.foldl add_conversion operands convs) dprocs)
+                  (operands_of_sources
+                     (#1 (simpLib.rewrite_sources ss []))) fragments)}
+         end)
+
+  (* What the arithmetic solver may prove. *)
+  fun is_arithmetic term =
+    linarithDecomp.is_relevant term orelse
+    (case Lib.total boolSyntax.dest_neg term of
+         SOME body => linarithDecomp.is_relevant body
+       | NONE => false)
+
+  fun smallest_first conjuncts =
+    let
+      fun sized (place, conjunct) =
+        ((Term.term_size conjunct, place), conjunct)
+      val compare = Lib.pair_compare (Int.compare, Int.compare)
+    in
+      map #2
+        (Listsort.sort (fn ((this, _), (that, _)) => compare (this, that))
+           (map sized (Lib.enumerate 0 conjuncts)))
+    end
+
+  val true_first = prove (``!t. T /\ t <=> t``, Rewrite.REWRITE_TAC [])
+  val true_second = prove (``!t. t /\ T <=> t``, Rewrite.REWRITE_TAC [])
+  val twice = prove (``!t. t /\ t <=> t``, Rewrite.REWRITE_TAC [])
+
+  val simplified_to = boolSyntax.rhs o Thm.concl
+  fun holds reduction = Term.aconv (simplified_to reduction) boolSyntax.T
+
+  (* The equation for a conjunction, from those for its conjuncts, of which
+     at most one is not simplified to T. *)
+  fun conjoined reductions term =
+    case Lib.total boolSyntax.dest_conj term of
+        NONE =>
+          #2 (valOf
+                (List.find (fn (conjunct, _) => Term.aconv conjunct term)
+                   reductions))
+      | SOME (left, right) =>
+          let
+            val first = conjoined reductions left
+            val second = conjoined reductions right
+            val law =
+              if holds first then Thm.SPEC (simplified_to second) true_first
+              else
+                Thm.SPEC (simplified_to first)
+                  (if holds second then true_second else twice)
+          in
+            Thm.TRANS
+              (Thm.MK_COMB
+                 (Thm.AP_TERM boolSyntax.conjunction first, second)) law
+          end
+in
+fun conjuncts_in_turn (subgoaler : Traverse.subgoaler) : Traverse.subgoaler =
+  let
+    val context_operands =
+      memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+        (List.foldl add_theorem Ho_Net.empty)
+    fun in_turn operands (prover : Traverse.simp_prover_ctxt) term =
+      let
+        fun may_be_taken part =
+          let
+            fun matches operands =
+              List.exists
+                (fn reading => not (null (Ho_Net.lookup reading operands)))
+                (readings part)
+          in
+            matches (Susp.force operands) orelse
+            matches (context_operands (#context_thms prover))
+          end
+        (* [left] is whether a conjunct is left to the arithmetic solver. *)
+        fun simplify _ reductions [] = conjoined reductions term
+          | simplify left reductions (conjunct :: others) =
+              let
+                val reduction = subgoaler prover conjunct
+                val reduced = simplified_to reduction
+                fun go_on left =
+                  simplify left ((conjunct, reduction) :: reductions) others
+              in
+                if holds reduction then go_on left
+                else if has_witness_quantifier reduced orelse
+                        List.all may_be_taken (boolSyntax.strip_conj reduced)
+                then subgoaler prover term
+                else if is_arithmetic reduced then
+                  if left then subgoaler prover term else go_on true
+                else Thm.REFL term
+              end
+      in
+        simplify false []
+          (smallest_first
+             (Lib.op_mk_set Term.aconv (boolSyntax.strip_conj term)))
+      end
+  in
+    fn prover => fn term =>
+      if not (boolSyntax.is_conj term) orelse has_witness_quantifier term then
+        subgoaler prover term
+      else
+        (* The simpset is known while a goal is simplified. *)
+        case Option.map simpset_conjunctions (goal_simpset ()) of
+            SOME {taken_whole = false, operands} =>
+              in_turn operands prover term
+          | _ => subgoaler prover term
+  end
+end
+
 (* The steps by which a [rule] may have led from [side] to [term], a
    larger instance of its left-hand side, each as the two terms it goes
    between and the variables that stand for anything in them: what [term]
@@ -5794,9 +6147,10 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
   in
     Traverse.CONTEXT_REDUCER
       {name = SOME "witnessed rewrites",
-       initial = witnessed_context [],
-       addcontext = fn (witnessed_context theorems, added) =>
-                         witnessed_context (theorems @ added)
+       initial = witnessed_context {rules = rules, given = []},
+       addcontext = fn (witnessed_context {rules, given}, added) =>
+                         witnessed_context
+                           {rules = rules, given = given @ added}
                      | (context, _) => context,
        apply = fn {conv, context, stack, cond_depth, ...} => fn term =>
          case Ho_Net.lookup term net of
@@ -5806,7 +6160,7 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
              let
                val given =
                  case context of
-                     witnessed_context theorems => theorems
+                     witnessed_context {given, ...} => given
                    | _ => []
                (* What the rules need read is read at once, and is their
                   own: the terms that wait around [term] still wait. *)
@@ -7472,7 +7826,7 @@ fun prepare_invocation_rules ss facts arguments =
 
 (* Whether the simpset itself has a rewrite whose uses are counted: a pass
    that is made again would find them used up. *)
-val counts_uses =
+val simpset_counts_uses =
   memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
     (List.exists is_bounded o simpset_rewrites)
 
@@ -7494,7 +7848,7 @@ fun prepare_bound_rules own_budget level runtime budget ambient
         (searchBudget.with_at_most budget searchBudget.Normalization
            witnessed_share run) ()
     val checkpoint =
-      if counts_uses ambient then NONE
+      if simpset_counts_uses ambient then NONE
       else SOME {mark = mark, within_share = within_share}
     val _ =
       trace_suspended_converses level (supplied_converse_suspended early)
@@ -8386,9 +8740,6 @@ fun conclusion_simp_bound viewed
 fun safe_asm_full_simp_bound viewed state =
   bound_global_simp asm_full_simp_config true viewed state []
 
-(* The bottom-up reducer carries the rules it consults. *)
-exception bottom_up_context of thm list
-
 (* Even after the conclusion is simplified, the full fixpoint may rewrite
    an implication built from it and some of the assumptions. Which
    conclusions can such a rewrite inspect? For instance [p ==> p] needs
@@ -8523,7 +8874,7 @@ fun safe_simp_conclusions viewed
       applied_predicates (assumptions,boolSyntax.T))
     val shared = Susp.delay (fn () =>
       null controls andalso null counters andalso null witnessed andalso
-      not (counts_uses ss) andalso
+      not (simpset_counts_uses ss) andalso
       not (Option.isSome (#limit (simpLib.dest_simpset ss))) andalso
       not (List.exists (markerLib.is_directive o Thm.ASSUME) assumptions))
     val rebuild = Susp.delay (fn () => rebuilds ss viewed state assumptions)
@@ -8827,7 +9178,8 @@ fun sum_reading own_budget budget ss arguments make =
       if (List.exists changes (w :: asl) orelse
           (List.exists (changes o concl) arguments andalso
            (List.exists has_sum (w :: asl) orelse List.exists asks arguments)))
-         andalso frag_present ss "SUCCESSOR" andalso not (counts_uses ss)
+         andalso frag_present ss "SUCCESSOR" andalso
+         not (simpset_counts_uses ss)
       then
         let
           val {simp_rules, iff_rules, simp_controls, rest} =
@@ -8987,8 +9339,7 @@ fun size_of goals =
   List.foldl (fn (goal, n) => clasetGoal.goal_size goal + n) 0 goals
 
 fun counts_uses ss arguments =
-  List.exists is_bounded arguments orelse
-  List.exists is_bounded (simpset_rewrites ss)
+  List.exists is_bounded arguments orelse simpset_counts_uses ss
 
 val goal_allowance = 10000
 val reading_units = 22
@@ -12737,8 +13088,15 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       (goal as (_,target)) ctxt =
   let
     val (cs,ss) = start ctxt
-    fun runtime decisions = simpLib.set_subgoaler
-      (witness_subgoaler_budgeted ctxt budget)
+    val witness_subgoaler = witness_subgoaler_budgeted ctxt budget
+    (* The order in which conjuncts are simplified decides where a rewrite
+       with a bound on its uses is used. A directive may add such a rule. *)
+    fun controlled th = is_requirement th orelse markerLib.is_directive th
+    val subgoaler =
+      if List.exists controlled theorems orelse counts_uses ss theorems
+      then witness_subgoaler
+      else conjuncts_in_turn witness_subgoaler
+    fun runtime decisions = simpLib.set_subgoaler subgoaler
       (budgeted_decisions ctxt budget decisions)
     fun make base =
       process_clasimp_bound_fact_views true consumer own_budget budget

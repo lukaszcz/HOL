@@ -8332,6 +8332,107 @@ val _ =
          (clasimpLib.AUTO_TAC [FINITE_INDUCT])
          ([], ``p ==> p /\ spent_p 3``))
 
+(* Simplifying the step before the base case can invoke the same
+   induction again on the statements about sets in its own step. *)
+val _ =
+  check
+    ("a failing premise need not start the induction step again",
+     fn () =>
+       List.all
+         (fn rule =>
+            let val goal = ([], boolSyntax.mk_imp (``p:bool``, concl rule))
+            in
+              valid_closes (clasimpLib.AUTO_TAC [rule]) goal andalso
+              valid_closes (clasimpLib.CLARSIMP_TAC [rule]) goal
+            end)
+         [FINITE_INDUCT, FINITE_INDUCT_STRONG])
+
+val _ =
+  check
+    ("AUTO derives reflexivity from the two implication axioms and detachment",
+     fn () =>
+       valid_closes (clasimpLib.AUTO_TAC [])
+         ([], ``(!x y. (pred : 'a -> bool) (impf x (impf y x))) ==>
+                (!x y z. pred (impf (impf x (impf y z))
+                                   (impf (impf x y) (impf x z)))) ==>
+                (!x y. pred (impf x y) /\ pred x ==> pred y) ==>
+                !x. pred (impf x x)``))
+
+(* The whole condition may still have a proof when neither conjunct
+   can be proved by itself. *)
+val premise_p_def =
+  new_definition ("premise_p_def", ``premise_p (n:num) = T``)
+val premise_q_def =
+  new_definition ("premise_q_def", ``premise_q (n:num) = T``)
+val premise_r_def =
+  new_definition ("premise_r_def", ``premise_r (n:num) = T``)
+val premise_c_def =
+  new_definition ("premise_c_def", ``premise_c (n:num) = T``)
+val premise_link_def =
+  new_definition ("premise_link_def", ``premise_link (n:num) (m:num) = T``)
+val premise_also_def =
+  new_definition ("premise_also_def", ``premise_also (n:num) (b:bool) = b``)
+fun premise_rule statement =
+  clasetLib.Simp
+    (Tactical.prove
+       (statement,
+        Rewrite.REWRITE_TAC
+          [premise_p_def, premise_q_def, premise_r_def, premise_c_def,
+           premise_link_def, premise_also_def]))
+val premises_rule =
+  premise_rule ``!n. premise_p n /\ premise_q n ==> premise_c n``
+fun premises_prove facts assumptions =
+  List.all
+    (fn tactic =>
+       valid_closes (tactic facts) (assumptions, ``premise_c (a:num)``))
+    [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC, clasimpLib.FASTFORCE_TAC]
+
+val _ =
+  check
+    ("a cited or assumed rewrite can take the whole condition",
+     fn () =>
+       List.all
+         (fn (statement, assumption) =>
+            premises_prove [premises_rule, premise_rule statement]
+              [assumption] andalso
+            premises_prove [premises_rule] [statement, assumption])
+         [(``!n. premise_p n /\ premise_q n <=> premise_r n``,
+           ``premise_r (a:num)``),
+          (``!b n. b /\ premise_q n <=> premise_also n b``,
+           ``premise_also a (premise_p a)``)])
+
+val _ =
+  check
+    ("a witness can let a rewrite prove a conjunction as a whole",
+     fn () =>
+       premises_prove
+         [premises_rule,
+          premise_rule
+            ``!n m. premise_link n m ==>
+                    (premise_p n /\ premise_q n <=> premise_r m)``]
+         [``premise_link a b``, ``premise_r (b:num)``])
+
+val _ =
+  check
+    ("arithmetic proves a conjunct of a rule's condition",
+     fn () =>
+       List.all
+         (fn statement =>
+            premises_prove [premise_rule statement]
+              [``premise_p (a:num)``, ``a < 3n``])
+         [``!n. n < 5 /\ premise_p n ==> premise_c n``,
+          ``!n. premise_p n /\ n < 5 /\ n < 5 ==> premise_c n``])
+
+val _ =
+  check
+    ("a single true conjunct does not establish a rule's condition",
+     fn () =>
+       List.all
+         (fn assumption =>
+            tactic_fails (clasimpLib.CLARSIMP_TAC [premises_rule])
+              ([assumption], ``premise_c (a:num)``))
+         [``premise_p (a:num)``, ``premise_q (a:num)``])
+
 val _ =
   check
     ("FORCE_TAC solves translated force regressions and HOL4 goals",
