@@ -1629,7 +1629,11 @@ struct
         if wordsSyntax.is_word_type ty then
           Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty)
         else if Type.is_vartype ty then false
-        else List.all fixed (Lib.snd (Type.dest_type ty))
+        else
+          case Type.dest_thy_type ty of
+            {Thy = "bool", Tyop = "itself", Args = [width]} =>
+              fcpSyntax.is_numeric_type width
+          | {Args, ...} => List.all fixed Args
     in fixed (Term.type_of tm) end
 
   (* Conversions can require a literal argument or a specific bound. *)
