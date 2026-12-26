@@ -20600,7 +20600,7 @@ local
              Tactical.THEN
                (bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) [],
                 intLib.ARITH_TAC)))
-      fun prove_hyp hyp =
+      fun prove_hyp remember hyp =
         SmtResource.or_else
           (fn () =>
             profile "CPC(remove_extra_hyps:canonical_assumption)"
@@ -20646,7 +20646,7 @@ local
         SmtResource.or_else
           (fn () =>
             profile "CPC(remove_extra_hyps:datatype)"
-            SmtDatatypeProve.datatype_consequence_prove
+            (SmtDatatypeProve.datatype_consequence_with_retry remember)
             (boolSyntax.mk_neg g :: asl, hyp))
           (fn () =>
             if Library.contains_conditional hyp then
@@ -20657,29 +20657,25 @@ local
                "arithmetic consequence")))))))
       fun remove_hyp (hyp, result) =
         let
-          val primary = ref NONE
-          fun discharge () = Drule.PROVE_HYP (prove_hyp hyp) result
-            handle Feedback.HOL_ERR error =>
-              (primary := SOME error; raise Feedback.HOL_ERR error)
+          fun discharge remember =
+            let fun defer retry = remember (fn () => Option.map
+                  (fn th => Drule.PROVE_HYP th result) (retry ()))
+            in Drule.PROVE_HYP (prove_hyp defer hyp) result end
           fun fallback _ =
             case retry hyp result of
               SOME theorem => SOME theorem
             | NONE => raise ERR "remove_extra_hyps" "no additional bridge"
         in
-          SmtResource.budget_ladder (SmtResource.budget_rung discharge)
-            [fallback]
-          handle Feedback.HOL_ERR error =>
-            let val holerr = Option.getOpt (!primary,error)
-            in raise ERR "remove_extra_hyps"
+          SmtDatatypeProve.with_metis_retry discharge fallback
+          handle Feedback.HOL_ERR holerr =>
+            raise ERR "remove_extra_hyps"
               ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
                "bridges; hypothesis=" ^ Library.term_to_string hyp ^
                "; attempted=[canonical assumption, opaque image finiteness, " ^
                "array echo, " ^
                "FP special values, " ^
                "floor/ceiling negation, datatype normalization, conditional " ^
-               "arithmetic]; " ^
-               "; underlying=" ^ Feedback.message_of holerr)
-            end
+               "arithmetic]; underlying=" ^ Feedback.message_of holerr)
         end
     in
       HOLset.foldl remove_hyp thm bad_hyps

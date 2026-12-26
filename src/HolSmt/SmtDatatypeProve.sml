@@ -9,6 +9,29 @@ struct
 
   fun profile name f x = Profile.profile_with_exn_name name f x
 
+  type metis_retry = (unit -> Thm.thm option) -> unit
+
+  (* A caller with another method saves only the blocked operation. Each
+     proof attempt owns the continuation and the rule's original error. *)
+  fun with_metis_retry prove fallback =
+    let
+      val deferred = ref NONE
+      val primary = ref NONE
+      fun first SmtResource.Budgeted =
+            (SmtResource.scoped_rung (fn error => raise error)
+              (fn () => SOME (prove (fn retry => deferred := SOME retry)))
+              SmtResource.Budgeted
+            handle error as Feedback.HOL_ERR _ =>
+              (primary := SOME error;
+               if Option.isSome (!deferred) then NONE else raise error))
+        | first SmtResource.Unbudgeted =
+            (case !deferred of NONE => NONE | SOME retry => retry ())
+    in
+      SmtResource.budget_ladder first [fallback]
+      handle error as Feedback.HOL_ERR _ =>
+        raise (Option.getOpt (!primary,error))
+    end
+
   fun unsupported t =
     raise ERR "datatype_prove"
       ("unsupported th-lemma shape: theory=datatype; checked replay is only " ^
@@ -1170,22 +1193,30 @@ struct
             in merge (import left) (import right) th end
           val truth = import boolSyntax.T
           val falsity = import boolSyntax.F
-          fun seed fact =
+          val fact_terms = ref Term.empty_tmset
+          val disequalities = ref []
+          fun record_fact fact =
             let val tm = Thm.concl fact in
-              if boolSyntax.is_eq tm then equation fact
-              else if boolSyntax.is_neg tm then
-                merge (import (boolSyntax.dest_neg tm)) falsity
-                  (Drule.EQF_INTRO fact)
-              else merge (import tm) truth (Drule.EQT_INTRO fact)
+              if HOLset.member (!fact_terms,tm) then ()
+              else
+                (fact_terms := HOLset.add (!fact_terms,tm);
+                 if boolSyntax.is_eq tm then equation fact
+                 else if boolSyntax.is_neg tm then
+                   let
+                     val atom = boolSyntax.dest_neg tm
+                     val () = if boolSyntax.is_eq atom then
+                       let val (left,right) = boolSyntax.dest_eq atom in
+                         disequalities :=
+                           (import left,import right,fact) :: !disequalities
+                       end
+                       else ()
+                   in merge (import atom) falsity (Drule.EQF_INTRO fact) end
+                 else merge (import tm) truth (Drule.EQT_INTRO fact))
             end
-          val _ = List.app seed facts
+          val _ = List.app record_fact facts
           val source_inspections = ref (List.mapPartial (fn value =>
             Option.map (fn argument => (value,import argument))
               (inspected (value_term value))) (!nodes))
-          val source_diseqs = List.mapPartial (fn fact =>
-            Option.map (fn (left,right) => (import left,import right,fact))
-              (Lib.total (boolSyntax.dest_eq o boolSyntax.dest_neg o
-                          Thm.concl) fact)) facts
           fun close () =
             let
               val before_edges = !edges
@@ -1211,7 +1242,7 @@ struct
                   case Redblackmap.peek (!constructors,key) of
                     NONE => constructors := Redblackmap.insert
                       (!constructors,key,value)
-                  | SOME other => List.app equation
+                  | SOME other => List.app record_fact
                       (simplify_facts conv [equality (value,other)])
                 end
               fun contradict (left,right,fact) =
@@ -1233,7 +1264,7 @@ struct
               val _ = List.app constructor (!constructor_values)
               val _ = source_inspections :=
                 List.filter expose (!source_inspections)
-              val _ = List.app contradict source_diseqs
+              val _ = List.app contradict (!disequalities)
               val _ = if root truth <> root falsity then () else
                 raise Refuted
                   (Thm.EQ_MP (equality (truth,falsity)) boolTheory.TRUTH)
@@ -1718,18 +1749,25 @@ struct
       val thms = rewrites ()
       fun run target = SmtResource.metis_rung
         (profile "datatype(metis)" (metisLib.METIS_PROVE thms)) target budget
-    in
-      if null thms then unsupported t
-      else if SmtResource.metis_admits t then run t
-      else
+      fun compact () =
         case named_datatype_operands t of
           SOME (goal,restore) =>
-            if budget = SmtResource.Budgeted andalso
-               not (SmtResource.metis_admits goal) then
-              (SmtResource.budget_breached (); NONE)
-            else Option.map (Thm.INST restore) (run goal)
-        | NONE => if budget = SmtResource.Unbudgeted then run t
-                  else (SmtResource.budget_breached (); NONE)
+            if SmtResource.metis_admits goal then
+              Option.map (Thm.INST restore) (run goal)
+            else NONE
+        | NONE => NONE
+    in
+      if null thms then unsupported t
+      else if budget = SmtResource.Unbudgeted orelse SmtResource.metis_admits t
+      then run t
+      else
+        (* Naming hides the defining equations of the operands. A proof of
+           the abstracted goal restores to [t], but a decline leaves [t]
+           to the unrestricted pass. *)
+        case compact () handle Feedback.HOL_ERR _ => NONE
+                             | Conv.UNCHANGED => NONE of
+          SOME theorem => SOME theorem
+        | NONE => (SmtResource.budget_breached (); NONE)
     end
 
   fun datatype_fragment_admits t =
@@ -1825,9 +1863,17 @@ struct
          else false)
     in visit false t end
 
+  datatype metis_mode = NoMetis | RetryMetis | DeferMetis of metis_retry
+
+  fun defer_datatype_metis remember run SmtResource.Budgeted =
+        (case run SmtResource.Budgeted of
+           SOME theorem => SOME theorem
+         | NONE => (remember (fn () => run SmtResource.Unbudgeted); NONE))
+    | defer_datatype_metis _ _ SmtResource.Unbudgeted = NONE
+
   (* METIS comes last: a rewrite or a size argument that proves the target
      is far cheaper than a failed search.  [further] rungs run before it. *)
-  fun direct_datatype_prove further use_metis t =
+  fun direct_datatype_prove further metis_mode t =
     let val _ = admit t
         val _ = profile "datatype(fragment-precondition)"
           require_datatype_fragment t
@@ -1854,7 +1900,11 @@ struct
           else if immediate then exhaust ()
           else simplify true handle Feedback.HOL_ERR _ => exhaust ()
         fun rung prove = SmtResource.budget_rung prove
-        val metis = if use_metis then [metis_datatype_rung rewrites t] else []
+        fun metis budget = metis_datatype_rung rewrites t budget
+        val search = case metis_mode of
+            NoMetis => []
+          | RetryMetis => [metis]
+          | DeferMetis remember => [defer_datatype_metis remember metis]
         val simplify = rung first
         val size = rung (fn () => profile "datatype(acyclicity)"
           (acyclicity_with_rewrites rewrites) t)
@@ -1863,44 +1913,51 @@ struct
     in
       SmtResource.budget_ladder head
         (next :: rung later ::
-         List.map (fn prove => rung (fn () => prove t)) further @ metis)
+         List.map (fn prove => rung (fn () => prove t)) further @ search)
       handle Feedback.HOL_ERR _ => unsupported t
     end
-  fun datatype_prove t = direct_datatype_prove [] true t
+  fun datatype_prove t = direct_datatype_prove [] RetryMetis t
   (* Z3's datatype th-lemmas only: also generalize the lemma's outermost
      compound case scrutinees. *)
-  fun datatype_prove_generalizing t =
+  fun datatype_prove_generalizing mode t =
     direct_datatype_prove
-      [profile "datatype(generalized)" (generalized_exhaustiveness true)]
-      true t
+      [profile "datatype(generalized)" (generalized_exhaustiveness true)] mode t
   (* Rewrite replay meets many targets no datatype procedure proves; a
      METIS search on each of them spends its whole limit, and a later rewrite
      rung proves the target instead. *)
   fun datatype_prove_without_metis t =
-    direct_datatype_prove [] false t
+    direct_datatype_prove [] NoMetis t
 
   (* Establish a datatype consequence under its actual HOL assumptions.  The
      closed implication is proved from TypeBase facts and then instantiated
      with ASSUME, so callers never discard or manufacture hypotheses. *)
-  fun datatype_consequence_prove (assumptions, conclusion) =
+  fun datatype_consequence_prove mode (assumptions, conclusion) =
     let
       val _ = List.app admit (conclusion :: assumptions)
       val implication = List.foldr boolSyntax.mk_imp conclusion assumptions
       val _ = admit implication
-      val theorem = direct_datatype_prove [] true implication
-    in
-      List.foldl
+      fun discharge theorem = List.foldl
         (fn (assumption, thm) => Thm.MP thm (Thm.ASSUME assumption))
         theorem assumptions
+      val mode = case mode of
+          DeferMetis remember => DeferMetis (fn retry =>
+            remember (fn () => Option.map discharge (retry ())))
+        | mode => mode
+    in
+      discharge (direct_datatype_prove [] mode implication)
     end
 
   in
     {prove=protect datatype_prove,
      prove_without_metis=protect datatype_prove_without_metis,
-     prove_generalizing=protect datatype_prove_generalizing,
+     prove_generalizing=protect (datatype_prove_generalizing RetryMetis),
+     generalizing_with_retry=fn remember =>
+       protect (datatype_prove_generalizing (DeferMetis remember)),
      exhaustiveness=protect exhaustiveness_prove,
      acyclicity=protect acyclicity_prove,
-     consequence=protect datatype_consequence_prove,
+     consequence=protect (datatype_consequence_prove RetryMetis),
+     consequence_with_retry=fn remember =>
+       protect (datatype_consequence_prove (DeferMetis remember)),
      rewrites=protect datatype_rewrite_thms,
      with_simpset=fn prove => protect (fn () =>
        with_exported_rewrites prove) ()}
@@ -1954,7 +2011,7 @@ struct
   fun native_datatype_services () =
     let
       val admit = default_admission ()
-      fun prove t =
+      fun prove remember t =
         let
           fun retry () =
             (case named_datatype_operands t of
@@ -1965,7 +2022,8 @@ struct
             handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
         in
           SmtReplayArithmetic.with_native_source_limit admit [t]
-            (fn check => datatype_prove_generalizing_with_admission check t)
+            (fn check =>
+              #generalizing_with_retry (checked_procedures check) remember t)
             retry
         end
     in {admit=admit,prove=prove} end
@@ -1973,6 +2031,9 @@ struct
   fun datatype_consequence_prove (assumptions,conclusion) =
     #consequence (checked_procedures (default_admission ()))
       (assumptions,conclusion)
+  fun datatype_consequence_with_retry remember (assumptions,conclusion) =
+    #consequence_with_retry (checked_procedures (default_admission ()))
+      remember (assumptions,conclusion)
   fun datatype_rewrite_thms_with_admission admit t =
     #rewrites (checked_procedures admit) t
 
