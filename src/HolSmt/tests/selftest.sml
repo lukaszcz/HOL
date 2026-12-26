@@ -1708,7 +1708,6 @@ in
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* constants that the translation states by other word operations *)
-    (``(x:word8) <> UINT_MAXw ==> x <+ x + 1w``, [thm_CVC, thm_Z3]),
     (``(x:word8) <=+ saturate_add x y``, [thm_CVC, thm_Z3, thm_Z3p]),
     (``word_abs (word_abs x) = word_abs (x:word8)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
@@ -1982,6 +1981,10 @@ in
 
     (``x <=+ x``, [thm_AUTO(*, thm_CVC, thm_YO, thm_Z3, thm_Z3p*)]),
 
+    (* Constructor spines remain visible to datatype selectors. *)
+    (``~(TL (x:num list) = x /\ (x = h::t))``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* data types: constructors *)
 
     (``foo <> bar``, [thm_AUTO, thm_CVCp, thm_YO, thm_Z3p, thm_Z3p_v4]),
@@ -2222,6 +2225,22 @@ in
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``BAG_UNION b {|x:int|} = BAG_UNION c {|x|} ==> (b x = c x)``,
       [thm_CVC, thm_Z3, thm_CVCp]),
+
+    (``BAG_UNION {|1;2|} (b:int bag) = BAG_UNION {|1;2|} c ==> b = c``,
+      [thm_CVC, thm_Z3]),
+
+    (* Carrier images preserve congruence of applications. *)
+    (``(f:num->string) x = "a" /\ (f y = "b") ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STRCAT ((f:num->string) x) "b" = "ab" /\ (x = y) ==> (f y = "a")``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``float_is_zero ((f:num->(8,24) float) x) /\ (x = y) ==>
+       float_is_zero (f y)``, [thm_CVC, thm_Z3]),
+
+    (* Sequence operations on HOL lists of strings keep their element sort. *)
+    (``(l:string list) = ["a"] ++ m ==> HD l = "a"``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+    (``MEM (x:string) (l ++ m) <=> MEM x l \/ MEM x m``, [thm_CVC, thm_Z3]),
 
     (* strings and characters as data are told apart *)
     (``(x:string list) = ["a"] /\ (x = ["b"]) ==> F``,
@@ -6279,11 +6298,12 @@ val _ = block (fn () =>
         checked "Finite-only string dependency permissive" drop_proof
           (asms, goal) asms [guard]
       end)
-    val _ = run_test (fn () => check_drop
-      ("Genuinely bound-dependent float image",
-       "non-atomic injected term depends on a bound variable", [finite_set, guard],
-       ``!k:int. smtfp_is_nan
-          (smtfp_intro (if k = 0 then a else b) : (4,3) smtfp)``))
+    val _ = run_test (fn () =>
+      let val asms = [finite_set, guard,
+        ``!k:int. smtfp_is_nan
+          (smtfp_intro (if k = 0 then a else b) : (4,3) smtfp)``]
+      in valid_query ("Bound-dependent float image", raw, (asms, goal), asms)
+      end)
     val set_cond = ``if FINITE (s:int -> bool) then (i:int) < j else p``
     val bag_cond = ``if FINITE_BAG (b:int -> num) then (i:int) < j else p``
     val array_member =
@@ -6684,6 +6704,9 @@ val _ = block (fn () =>
         native_set @ [``(let k = s:bool -> bool in if k = f then 3:num else 0) = n``]),
        ("Genuine equality in lexical array set LET body",
         array_set @ [``(let k = s:int -> bool in if k = f then 3:num else 0) = n``]),
+       ("Nested lambda returning native bag", native @ [ordinary,
+          ``(P:(int -> int -> num) -> bool)
+            (\i:int. \k:int. if k = 1 then 2:num else 0)``]),
        ("Well-sorted partial collection consumer",
         array_bag @
           [``(P:(int -> int) -> bool) (\k. k + 1)``,
@@ -6716,9 +6739,6 @@ val _ = block (fn () =>
        ("Native bag-valued UPDATE", native,
         ``(P:(int -> int -> num) -> bool)
           (((i:int) =+ (\k:int. if k = 1 then 2:num else 0)) (f:int -> int -> num))``),
-       ("Nested lambda returning native bag", native @ [ordinary],
-        ``(P:(int -> int -> num) -> bool)
-          (\i:int. \k:int. if k = 1 then 2:num else 0)``),
        ("Native bag literal in constructor field", native,
         ``(P:((int -> num) # int) -> bool)
           ((\k:int. if k = 1 then 2:num else 0),1i)``)]

@@ -186,6 +186,39 @@ val smt_seq_nth_spec =
 
 Theorem smt_seq_nth_def = smt_seq_nth_spec
 
+Theorem smt_list_mem:
+  MEM x l <=> IS_SUBLIST l [x]
+Proof
+  simp [rich_listTheory.IS_SUBLIST_APPEND, listTheory.MEM_SPLIT]
+QED
+
+Definition smt_seq_empty_head_def:
+  smt_seq_empty_head = HD ([] : 'a list)
+End
+
+Theorem smt_list_el_outside[local]:
+  !n (l : 'a list). LENGTH l <= n ==> (EL n l = HD [])
+Proof
+  Induct >> Cases_on `l` >> simp [listTheory.EL_def] >>
+  strip_tac >> first_x_assum irule >> decide_tac
+QED
+
+Theorem smt_list_el:
+  EL n l =
+    if n < LENGTH l then smt_seq_nth l (&n) else smt_seq_empty_head
+Proof
+  rw [smt_seq_empty_head_def]
+  >- (mp_tac (Q.SPECL [`l`, `&n`] smt_seq_nth_def) >> simp []) >>
+  irule smt_list_el_outside >> decide_tac
+QED
+
+Theorem smt_list_hd:
+  HD l =
+    if 0 < LENGTH l then smt_seq_nth l 0 else smt_seq_empty_head
+Proof
+  mp_tac (Q.INST [`n` |-> `0`] smt_list_el) >> simp [listTheory.EL_def]
+QED
+
 (* Generic list counterparts of the shared SMT sequence operations whose
    semantics are not a single stock list constant. *)
 Definition smt_seq_extract_def:

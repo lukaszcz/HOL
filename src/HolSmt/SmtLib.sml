@@ -2814,7 +2814,7 @@ local
         "smtfp_mul_encoded_exponent", "smtfp_mul_shift_right",
         "smtfp_mul_divisor", "smtfp_mul_quotient",
         "smtfp_mul_remainder", "smtfp_mul_encode",
-        "smtfp_mul_circuit"])
+        "smtfp_mul_circuit", "smtfp_intro"])
 
   fun reject_unsupported_smtfloat_constant rator =
     if not (Term.is_const rator) then ()
@@ -3346,10 +3346,9 @@ local
           translate = true,
           notes =
             "HOL strings are rewritten through the proved str_inj transfer " ^
-            "kit; literals retain their content, other closed injected " ^
-            "occurrences are generalized to SMT-LIB String, and " ^
-            "bound-dependent ones apply str_inj as an uninterpreted " ^
-            "function into String.  " ^
+            "kit; literals retain their content and independent closed " ^
+            "images may be generalized to SMT-LIB String.  Other images " ^
+            "apply str_inj as an uninterpreted function into String.  " ^
             "The HOL :string type itself is not the SMT String sort: a " ^
             "residual occurrence is emitted as an uninterpreted sort.  " ^
             "Checked replay covers literals and selected symbolic goals.",
@@ -4405,7 +4404,7 @@ local
       else prefix
     end
 
-  fun translate_term_step normalize_image translate z3_numbers
+  fun translate_term_step abstract_image translate z3_numbers
       regime apply_operator
       (acc as (tydict, tmdict), (bounds, tm)) =
   let
@@ -4452,8 +4451,6 @@ local
     val dest_abs = probe Term.dest_abs
     val dest_bag_card = probe bagSyntax.dest_card
     val dest_comb = probe Term.dest_comb
-    val dest_injected_float = probe dest_injected_float
-    val dest_injected_string = probe dest_injected_string
     val dest_injected_string_operation = probe dest_injected_string_operation
     val dest_let = probe dest_carrier_let
     val dest_parsed_bag_literal = probe dest_parsed_bag_literal
@@ -5773,55 +5770,15 @@ local
       let val (tydict, (decls, name)) = metadata_translate_type regime
         (tydict, ty)
       in (((tydict, tmdict), decls), name) end
-    fun mentions_bound_variable t =
-      List.exists (fn v => Option.isSome (Redblackmap.peek (bounds, v)))
-        (Term.free_vars t)
-    fun translate_injected_string acc image =
+    fun translate_image image sort =
       case Redblackmap.peek (tmdict, (image, 0)) of
         SOME declaration => (acc, ([], symbol declaration))
       | NONE =>
         let
           val name = tm_prefix ^ Int.toString (Redblackmap.numItems tmdict)
-          val tmdict = Redblackmap.insert (tmdict, (image, 0),
-            (name,([],"String")))
-          val declaration = output_term_declaration regime name [] "String"
-        in
-          ((tydict, tmdict), ([declaration], atom "String" name))
-        end
-    fun translate_injected_float acc =
-      let
-        val image = normalize_image tm
-        val float = dest_injected_float image
-        val sort = metadata_smtfp_sort (Term.type_of tm)
-      in
-        case Redblackmap.peek (bounds, float) of
-          SOME _ =>
-            raise ERR "translate_injected_float"
-              "injected float binder was not transferred"
-        | NONE =>
-          let
-            val _ =
-              if mentions_bound_variable float then
-                raise ERR "translate_injected_float"
-                  "non-atomic injected term depends on a bound variable"
-              else
-                ()
-          in
-            case Redblackmap.peek (tmdict, (image, 0)) of
-              SOME declaration => (acc, ([], symbol declaration))
-            | NONE =>
-              let
-                val name =
-                  tm_prefix ^ Int.toString (Redblackmap.numItems tmdict)
-                val tmdict = Redblackmap.insert (tmdict, (image, 0),
-                  (name,([],sort)))
-                val declaration =
-                  output_term_declaration regime name [] sort
-              in
-                ((tydict, tmdict), ([declaration], atom sort name))
-              end
-          end
-      end
+          val tmdict = Redblackmap.insert (tmdict, (image, 0), (name,([],sort)))
+          val declaration = output_term_declaration regime name [] sort
+        in ((tydict, tmdict), ([declaration], atom sort name)) end
     fun translate_injected_string_operation acc =
       let
         val (name, rands) = dest_injected_string_operation tm
@@ -6180,31 +6137,19 @@ local
                in atom sort name end))
     handle Redblackmap.NotFound =>
 
-    (* Each closed str_inj image is generalized to an SMT String value.
-       Proving the strengthened SMT formula over every Unicode string and
-       then using the tactic validation at this image is the sound
-       direction.  An image whose argument mentions a bound variable is
-       left to the application case below, which emits str_inj as an
-       uninterpreted function from the argument's sort to String. *)
-    (if is_injected_string tm then
-       let val image = normalize_image tm in
-         if not (mentions_bound_variable (dest_injected_string image))
-         then translate_injected_string acc image
-              handle DispatchFailure e => raise NestedTranslation e
-         else raise ERR "translate_term" "not a closed injected string"
-       end
-     else raise ERR "translate_term" "not an injected string")
-    handle DispatchFailure _ =>
-
-    (* Each smtfp_intro image is generalized to an SMT FloatingPoint value.
-       The carrier theorem proves surjectivity, while the preprocessing
-       homomorphisms ensure that only intro-invariant native operations reach
-       this branch. *)
-    (if is_injected_float tm then
-       translate_injected_float acc
+    (* An independent, closed carrier image may be generalized to a value.
+       Other images use the ordinary application path, which preserves
+       congruence by emitting the injection as an uninterpreted function. *)
+    (let
+       val sort =
+         if is_injected_string tm then "String"
+         else if is_injected_float tm then metadata_smtfp_sort (Term.type_of tm)
+         else raise ERR "translate_term" "not a carrier image"
+       val image = expected (fn () => abstract_image bounds tm)
+     in
+       translate_image image sort
        handle DispatchFailure e => raise NestedTranslation e
-     else
-       raise ERR "translate_term" "not an injected float")
+     end)
     handle DispatchFailure _ =>
 
     (* Terms produced by HOL_STRING_TO_SMT_CONV use this transfer-specific
@@ -6697,7 +6642,7 @@ local
      application again, and expanding it again would repeat the body with
      fresh variables forever.  Report the failing operand instead, or else
      the repetition. *)
-  fun translate_term known_finite normalize_image z3_numbers
+  fun translate_term known_finite abstract_image z3_numbers
       regime apply_operator
       (input as (acc, (bounds, tm))) =
   if known_finite tm then
@@ -6723,7 +6668,7 @@ local
       let val enclosing = !(current_eta_expansions ()) in
         if List.exists (fn t => Term.identical t tm) enclosing then
           (List.app (fn operand =>
-             ignore (translate_term known_finite normalize_image
+             ignore (translate_term known_finite abstract_image
                z3_numbers regime apply_operator (acc, (bounds, operand))))
              (Lib.snd (boolSyntax.strip_comb tm));
            raise ERR "translate_term"
@@ -6731,15 +6676,15 @@ local
         else
           (current_eta_expansions () := tm :: enclosing;
            Portable.finally (fn () => current_eta_expansions () := enclosing)
-             (fn () => translate_term known_finite normalize_image
+             (fn () => translate_term known_finite abstract_image
                z3_numbers regime apply_operator child) ())
       end
     fun translate (child as (_, (_, child_tm))) =
       if is_eta_expansion_of tm child_tm then expand child
-      else translate_term known_finite normalize_image z3_numbers
+      else translate_term known_finite abstract_image z3_numbers
         regime apply_operator child
   in
-    translate_term_step normalize_image translate z3_numbers
+    translate_term_step abstract_image translate z3_numbers
       regime apply_operator input
     handle e as Feedback.HOL_ERR _ => remember e
          | e as NestedTranslation _ => remember e
@@ -7109,6 +7054,45 @@ local
               end
             else tm
         in fold_image end
+    (* Closed images of atoms can stand for independent values. If an image
+       has a structured source and there are two distinct sources, keep the
+       arguments of that injection so equal sources have equal images. *)
+    fun preserve_applications is_image = Susp.delay (fn () =>
+      let
+        val first = ref NONE
+        val structured = ref false
+        val distinct = ref false
+        fun visit tm =
+          if not (is_image tm) then false
+          else
+            let val source = Term.rand (normalize_image tm) in
+              if stringSyntax.is_string_literal source then false
+              else
+                (structured := (!structured orelse
+                   Term.is_comb source orelse Term.is_abs source);
+                 (case !first of
+                    NONE => first := SOME source
+                  | SOME other => distinct := (!distinct orelse
+                      not (Term.aconv source other)));
+                 !structured andalso !distinct)
+            end
+      in List.exists visit subterms end)
+    val string_applications = preserve_applications is_injected_string
+    val float_applications = preserve_applications is_injected_float
+    fun abstract_image bounds tm =
+      let
+        val image = normalize_image tm
+        val argument = Term.rand image
+        val applications =
+          if is_injected_string tm then string_applications
+          else float_applications
+      in
+        if Susp.force applications orelse
+           List.exists (fn v => Option.isSome (Redblackmap.peek (bounds, v)))
+             (Term.free_vars argument)
+        then raise ERR "translate_term" "dependent carrier image"
+        else image
+      end
     val pairs = List.filter (fn (_, tm) =>
       not (backend = CVC5NativeSet andalso
            Option.isSome (finite_set_hypothesis tm)) andalso
@@ -7155,7 +7139,7 @@ local
     fun translate (acc, tm) =
       let
         val (acc, (declarations, expression)) =
-          translate_term known_finite normalize_image
+          translate_term known_finite abstract_image
             (case target of SOME {solver="Z3",...} => true | _ => false)
             regime apply_operator
             (acc, (bounds, tm))
@@ -7943,8 +7927,7 @@ local
       Thm.TRANS guarded (Thm.TRANS lowered_guards lowered)
     end
 
-  val hol_string_transfer_rewrites = [
-    Conv.GSYM smtstringTheory.str_inj_11,
+  val hol_string_content_rewrites = [
     Conv.GSYM smtstringTheory.str_inj_STRLEN,
     smtstringTheory.str_inj_STRCAT,
     smtstringTheory.str_inj_isPREFIX,
@@ -7957,6 +7940,27 @@ local
     smtstringTheory.str_inj_string_lt,
     smtstringTheory.str_inj_string_le
   ]
+
+  val hol_string_transfer_rewrites =
+    Conv.GSYM smtstringTheory.str_inj_11 :: hol_string_content_rewrites
+
+  val hol_string_observers =
+    let
+      fun observer theorem =
+        let
+          val left = boolSyntax.lhs (Lib.snd (boolSyntax.strip_forall
+            (Thm.concl theorem)))
+          val (head, arguments) = boolSyntax.strip_comb left
+        in
+          case arguments of
+            [source] =>
+              if same_const head str_inj_tm orelse
+                 same_const head int_of_num_tm
+              then Lib.fst (boolSyntax.strip_comb source)
+              else head
+          | _ => head
+        end
+    in str_inj_tm :: List.map observer hol_string_content_rewrites end
 
   (* Replay sees SmtStr literals in solver proofs. Normalize the HOL side
      to the same form, leaving symbolic injection images intact. *)
@@ -9272,10 +9276,28 @@ in
 
   val NUM_TO_INT_TAC = NUM_TO_INT_TAC_EXCEPT (fn _ => false)
 
-  val HOL_STRING_TO_SMT_TAC =
-    Tactical.THEN
-      (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE HOL_STRING_TO_SMT_CONV),
-       Tactic.CONV_TAC HOL_STRING_TO_SMT_CONV)
+  (* For equality alone, use the same HOL string symbols as the
+     surrounding data. Transfer to the code-point carrier when the query
+     observes string contents. *)
+  fun HOL_STRING_TO_SMT_TAC (goal as (asms, concl)) =
+    let
+      val roots = concl :: asms
+      fun occurs predicate = List.exists
+        (Library.exists_shared_subterm predicate) roots
+      fun string_equality tm = boolSyntax.is_eq tm andalso
+        same_type (Term.type_of (boolSyntax.lhs tm), stringSyntax.string_ty)
+      fun observes tm = Term.is_const tm andalso
+        List.exists (fn head => same_const tm head andalso
+          Lib.can (Type.match_type (Term.type_of head)) (Term.type_of tm))
+          hol_string_observers
+    in
+      if occurs string_equality andalso not (occurs observes) then
+        Tactical.ALL_TAC goal
+      else
+        Tactical.THEN
+          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE HOL_STRING_TO_SMT_CONV),
+           Tactic.CONV_TAC HOL_STRING_TO_SMT_CONV) goal
+    end
 
   val NATIVE_FLOAT_TO_SMT_TAC =
     Tactical.THEN
@@ -9337,118 +9359,86 @@ in
       | [] => 0
     end
 
-  (* Arithmetic of type num that no transfer reaches, as a term that is
-     equated, that is a branch or the body of an abstraction, or that a
-     constructor or a set holds, is stated as the image of its integer value:
-     the solver knows neither the numerals nor the operations of num. *)
-  fun data_num_conv entangled tm =
-    let
-      fun arithmetic t =
-        Type.compare (Term.type_of t, numSyntax.num) = EQUAL andalso
-        (numSyntax.is_numeral t orelse
-         not entangled andalso
-         is_num_transfer_const (Lib.fst (boolSyntax.strip_comb t)) andalso
-         not (intSyntax.is_Num t))
-      fun image t =
-        if arithmetic t then
-          let
-            val theorem = Thm.SYM (Thm.SPEC t integerTheory.NUM_OF_INT)
-          in
-            if numSyntax.is_numeral t then theorem
-            else
-              Conv.RIGHT_CONV_RULE (Conv.RAND_CONV
-                (simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites))
-                theorem
-          end
-        else Thm.REFL t
-    in
-      if Term.is_abs tm then
-        if arithmetic (Lib.snd (Term.dest_abs tm)) then Conv.ABS_CONV image tm
-        else raise Conv.UNCHANGED
-      else
-        let
-          val (head, arguments) = boolSyntax.strip_comb tm
-          val holds_data =
-            boolSyntax.is_eq tm orelse boolSyntax.is_cond tm orelse
-            pred_setSyntax.is_insert tm orelse
-            (* a character is data: CHR has no SMT-LIB operator *)
-            same_const head stringSyntax.chr_tm orelse
-            (Term.is_const head andalso TypeBase.is_constructor head andalso
-             (* the translation reads the numerals of num and of the
-                constructors of SMT strings and regular expressions *)
-             not (Lib.mem (#Thy (Term.dest_thy_const head))
-                    ["num", "smtstring"]))
-          val _ =
-            if holds_data andalso List.exists arithmetic arguments then ()
-            else raise Conv.UNCHANGED
-        in
-          List.foldl (fn (argument, theorem) =>
-            Thm.MK_COMB (theorem, image argument)) (Thm.REFL head) arguments
-        end
-    end
-
-  (* [data_num_conv] throughout a term.  The codes of a string literal are
-     no arithmetic. *)
-  fun data_num_depth_conv entangled tm =
-    if Lib.can native_string_literal tm orelse
-       stringSyntax.is_string_literal tm then raise Conv.UNCHANGED
-    else
-      Conv.THENC
-        (Conv.SUB_CONV (data_num_depth_conv entangled),
-         Conv.TRY_CONV (data_num_conv entangled)) tm
-
-  (* The arguments of the [Num]s in [tm] that are values held by data, each
-     with whether a variable of it is bound.  [\x. Num (f x)] is the image of
-     a bag [f], whose counts are not such values. *)
-  fun data_num_arguments bound (tm, found) =
-    if Term.is_abs tm then
-      let
-        val (v, body) = Term.dest_abs tm
-        fun applies_to_v t =
-          Term.is_comb t andalso Term.aconv (Term.rand t) v
-        val body =
-          if intSyntax.is_Num body andalso applies_to_v (Term.rand body)
-          then Term.rand body
-          else body
-      in
-        data_num_arguments (HOLset.add (bound, v)) (body, found)
-      end
-    else if intSyntax.is_Num tm then
-      let val argument = Term.rand tm in
-        data_num_arguments bound (argument,
-          (argument, List.exists (fn v => HOLset.member (bound, v))
-                       (Term.free_vars argument)) :: found)
-      end
-    else if Term.is_comb tm then
-      data_num_arguments bound (Term.rator tm,
-        data_num_arguments bound (Term.rand tm, found))
-    else found
-
-  (* What relates int to num is assumed for each argument of a [Num] that is
-     left: a value of type num that data holds. *)
+  (* Data positions can retain HOL num values after arithmetic transfer.
+     Give such a value its integer image at the consumer, so that a
+     conditional in an opaque function argument can still use the ordinary
+     residual arithmetic path. *)
   fun DATA_NUM_TAC goal =
     let
       val entangled = goal_entangles_num_and_word goal
-      val data = data_num_depth_conv entangled
+      val ground = ref Term.empty_tmset
+      val has_bound_image = ref false
+      fun arithmetic tm =
+        same_type (Term.type_of tm, numSyntax.num) andalso
+        (numSyntax.is_numeral tm orelse
+         not entangled andalso
+         (boolSyntax.is_cond tm orelse
+          (not (intSyntax.is_Num tm) andalso
+           is_num_transfer_const (Lib.fst (boolSyntax.strip_comb tm)))))
+      fun image bound tm =
+        if arithmetic tm then
+          let
+            val theorem = Thm.SYM (Thm.SPEC tm integerTheory.NUM_OF_INT)
+            val theorem =
+              if numSyntax.is_numeral tm then theorem
+              else Conv.RIGHT_CONV_RULE (Conv.RAND_CONV
+                (simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites))
+                theorem
+            val argument = intSyntax.dest_Num
+              (boolSyntax.rhs (Thm.concl theorem))
+            val _ =
+              if List.exists (fn v => HOLset.member (bound, v))
+                   (Term.free_vars argument)
+              then has_bound_image := true
+              else ground := HOLset.add (!ground, argument)
+          in theorem end
+        else Thm.REFL tm
+      fun consumer tm =
+        let val (head, arguments) = boolSyntax.strip_comb tm in
+          if boolSyntax.is_eq tm orelse pred_setSyntax.is_insert tm orelse
+             same_const head stringSyntax.chr_tm orelse
+             (Term.is_const head andalso TypeBase.is_constructor head andalso
+              not (Lib.mem (#Thy (Term.dest_thy_const head))
+                     ["num", "smtstring"]))
+          then SOME (head, arguments)
+          else NONE
+        end
+      fun under_binders bound =
+        let
+          val seen = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = Array.maxLen}
+          fun visit tm = SmtPointerTable.memo seen tm (fn () =>
+            if stringSyntax.is_string_literal tm orelse
+               Lib.can native_string_literal tm then Thm.REFL tm
+            else if Term.is_abs tm then
+              let
+                val (v, body) = Term.dest_abs tm
+                val inner = HOLset.add (bound, v)
+              in Thm.ABS v (Conv.RIGHT_CONV_RULE (image inner)
+                (under_binders inner body)) end
+            else if Term.is_comb tm then
+              Conv.THENC (Conv.COMB_CONV visit, fn rebuilt =>
+                case consumer rebuilt of
+                  SOME (head, arguments) => List.foldl (fn (argument, theorem) =>
+                    Thm.MK_COMB (theorem, image bound argument))
+                    (Thm.REFL head) arguments
+                | NONE => Thm.REFL rebuilt) tm
+            else Thm.REFL tm)
+        in visit end
+      val data = under_binders Term.empty_varset
       val conv =
         if entangled then data
-        else Conv.THENC
-          (Conv.TRY_CONV (Conv.CHANGED_CONV
-             (expand_partial_conv missing_num_arguments)), data)
-      fun num_facts (goal as (assumptions, conclusion)) =
+        else Conv.THENC (expand_partial_conv missing_num_arguments, data)
+      fun num_facts goal =
         let
-          val found = List.foldl (data_num_arguments Term.empty_varset) []
-            (conclusion :: assumptions)
-          val (bound, ground) = List.partition Lib.snd found
-          (* Under a binder there is no instance to assume. *)
-          val facts =
-            List.map (fn argument =>
-              Thm.SPEC argument integerTheory.INT_OF_NUM)
-              (Lib.op_mk_set Term.aconv (List.map Lib.fst ground)) @
-            (if List.null bound then [] else [integerTheory.INT_OF_NUM])
-        in
-          Tactical.MAP_EVERY Tactic.ASSUME_TAC facts goal
-        end
+          val facts = List.map (fn argument =>
+            Thm.SPEC argument integerTheory.INT_OF_NUM)
+            (HOLset.listItems (!ground))
+        in Tactical.MAP_EVERY Tactic.ASSUME_TAC
+          (if !has_bound_image then integerTheory.INT_OF_NUM :: facts
+           else facts)
+          goal end
     in
       Tactical.THEN
         (Tactical.THEN
@@ -9460,23 +9450,29 @@ in
      literals are told apart. *)
   fun DISTINCT_STRINGS_TAC (goal as (assumptions, conclusion)) =
     let
-      fun literals (tm, found) =
-        if stringSyntax.is_string_literal tm then HOLset.add (found, tm)
-        else if Lib.can native_string_literal tm then found
+      val found = ref Term.empty_tmset
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = Array.maxLen}
+      fun visit tm =
+        if not (SmtPointerTable.mark seen tm) then ()
+        else if stringSyntax.is_string_literal tm then
+          found := HOLset.add (!found, tm)
+        else if Lib.can native_string_literal tm then ()
         else if Term.is_comb tm then
-          literals (Term.rator tm, literals (Term.rand tm, found))
-        else if Term.is_abs tm then literals (Term.body tm, found)
-        else found
-      fun pairs [] = []
-        | pairs (first :: rest) =
-            List.map (fn other =>
-              Drule.EQF_ELIM (stringLib.string_EQ_CONV
-                (boolSyntax.mk_eq (first, other)))) rest @ pairs rest
-      val found = List.foldl literals Term.empty_tmset
-        (conclusion :: assumptions)
+          let val (operator, argument) = Term.dest_comb tm
+          in visit operator; visit argument end
+        else if Term.is_abs tm then visit (Term.body tm)
+        else ()
+      val _ = List.app visit (conclusion :: assumptions)
     in
-      Tactical.MAP_EVERY Tactic.ASSUME_TAC (pairs (HOLset.listItems found))
-        goal
+      case HOLset.listItems (!found) of
+        literals as _ :: _ :: _ =>
+          let val distinct = listSyntax.mk_all_distinct
+            (listSyntax.mk_list (literals, stringSyntax.string_ty))
+          in Tactic.ASSUME_TAC
+            (Drule.EQT_ELIM (computeLib.EVAL_CONV distinct)) goal end
+      | _ => Tactical.ALL_TAC goal
     end
 
   (* This tactic calls ASSUME_TAC on theorems that are deemed necessary for SMT
@@ -9692,6 +9688,8 @@ end
     [boolTheory.RES_FORALL_THM, boolTheory.RES_EXISTS_THM] @
     [listTheory.NULL_EQ, listTheory.SNOC_APPEND, listTheory.LIST_GUARD_def,
      listTheory.UNIQUE_DEF, listTheory.SET_REL_def,
+     HolSmtTheory.smt_list_mem, HolSmtTheory.smt_list_el,
+     HolSmtTheory.smt_list_hd,
      rich_listTheory.common_prefixes_def, HolSmtTheory.oHD_smt] @
     [ternaryComparisonsTheory.num_compare_def] @
     let open stringTheory in
@@ -10072,14 +10070,13 @@ end
          ask = ask}
     end
 
-  (* Whether a goal has a set operation, whose translation may need a set
-     sort where the same type is a function elsewhere in the goal. *)
-  fun has_set_constant (assumptions, conclusion) =
+  fun has_theory_constant theory (assumptions, conclusion) =
     List.exists
       (Library.exists_shared_subterm (fn tm =>
-         Term.is_const tm andalso
-         #Thy (Term.dest_thy_const tm) = "pred_set"))
+         Term.is_const tm andalso #Thy (Term.dest_thy_const tm) = theory))
       (conclusion :: assumptions)
+
+  val has_set_constant = has_theory_constant "pred_set"
 
   (* The retry of a checked prover that failed on a goal with sets, in
      particular because the goal has no translation with a set sort. *)
@@ -10124,6 +10121,19 @@ end
     cvc5_native_bags goal bag_terms
   end
 
+  fun scoped_bag_terms dialect input =
+    let
+      val (goal as (asms, concl), scoped) = scope_bag_variables dialect input
+      val roots = concl :: asms
+      val bags = Susp.delay (fn () =>
+        let
+          val inventory = Susp.delay (fn () => query_subterms roots)
+          val closure = collection_closure_inventory dialect roots inventory
+          val (terms, _) = query_bag_closure dialect scoped roots inventory
+            closure
+        in HOLset.addList (Term.empty_tmset, terms) end)
+    in (goal, bags) end
+
   local
     val indexed_or_coercion_heads =
       [Term.prim_mk_const {Thy="realax", Name="real_of_num"},
@@ -10143,17 +10153,7 @@ end
       if goal_entangles_num_and_word g then []
       else
         let
-          val (scoped_goal as (asms, concl), scoped) =
-            scope_bag_variables dialect g
-          val roots = concl :: asms
-          val bags = Susp.delay (fn () =>
-            let
-              val inventory = Susp.delay (fn () => query_subterms roots)
-              val closure_inventory =
-                collection_closure_inventory dialect roots inventory
-              val (terms, _) = query_bag_closure dialect scoped roots inventory
-                closure_inventory
-            in HOLset.addList (Term.empty_tmset, terms) end)
+          val (scoped_goal, bags) = scoped_bag_terms dialect g
           fun bag_count tm =
             if Term.is_comb tm then
               let
@@ -10297,8 +10297,17 @@ end
   let
     open Tactical simpLib
     fun num_to_int g =
-      if preserve_native_bags andalso cvc_native_bag_goal g then
-        NUM_TO_INT_TAC_EXCEPT is_bag_type g
+      if preserve_native_bags then
+        if cvc_native_bag_goal g then NUM_TO_INT_TAC_EXCEPT is_bag_type g
+        else NUM_TO_INT_TAC g
+      else if has_theory_constant "bag" g then
+        (* A marked bag already has Int counts in the array encoding.
+           Transferring its variables would introduce redundant lambdas
+           around native bag operands. *)
+        let val (_, bags) = scoped_bag_terms Z3LambdaArray g in
+          NUM_TO_INT_TAC_EXCEPT
+            (fn bag => HOLset.member (Susp.force bags, bag)) g
+        end
       else NUM_TO_INT_TAC g
     fun residual_ranges g =
       let
@@ -10488,20 +10497,18 @@ end
 
   (* Recognition is proof-free.  In particular, a malformed proof below is
      never permitted to turn an admitted expansion back into UNCHANGED. *)
-  fun recognize_z3_roundtrip_expansion literals pending tm =
+  fun recognize_z3_roundtrip_expansion sequences pending tm =
     if paired_let_pattern pending tm then NONE
     else if realSyntax.is_inv tm then
       SOME (Z3Inverse (realSyntax.dest_inv tm))
     else if intrealSyntax.is_INT_CEILING tm then
       SOME (Z3Ceiling (intrealSyntax.dest_INT_CEILING tm))
-    else if listSyntax.is_cons tm andalso
+    else if sequences andalso listSyntax.is_cons tm andalso
             is_native_sequence_type (Term.type_of tm) then
-      (* Z3 proofs write a sequence of several elements, a literal too, as a
-         concatenation.  Where the query has no sequences, a literal is left
-         to the datatype encoding. *)
+      (* Z3 proofs write a sequence constructor spine as a concatenation.
+         Datatype constructors need their original spine for selectors. *)
       let val (element, tail) = listSyntax.dest_cons tm in
-        if listSyntax.is_nil tail orelse
-           not literals andalso listSyntax.is_cons tail then NONE
+        if listSyntax.is_nil tail then NONE
         else SOME (Z3SymbolicCons (element, tail))
       end
     else
@@ -10528,22 +10535,22 @@ end
   (* The measure follows the emitter's maximal-application view.  Counting a
      rator prefix of a saturated application would incorrectly classify that
      prefix as an independently emitted partial symbol. *)
-  fun z3_roundtrip_measure literals pending tm =
+  fun z3_roundtrip_measure sequences pending tm =
     let
       val contribution =
         if Option.isSome
-             (recognize_z3_roundtrip_expansion literals pending tm)
+             (recognize_z3_roundtrip_expansion sequences pending tm)
         then 1 else 0
     in
       if Term.is_abs tm then
         let val (_, body) = Term.dest_abs tm
         in contribution +
-           z3_roundtrip_measure literals (Int.max (0,pending-1)) body end
+           z3_roundtrip_measure sequences (Int.max (0,pending-1)) body end
       else
         let val (head, arguments) = boolSyntax.strip_comb tm
         in contribution + List.foldl
           (fn ((patterns,argument), total) =>
-            z3_roundtrip_measure literals patterns argument + total)
+            z3_roundtrip_measure sequences patterns argument + total)
           0 (roundtrip_argument_patterns pending tm head arguments)
         end
     end
@@ -10597,7 +10604,7 @@ end
   (* Explicit terminating postorder/revisit traversal.  Every admitted
      expansion is checked at the same boundary, and its RHS is recursively
      normalized before the parent is retried. *)
-  fun z3_assertion_conv literals normalize_leaf prove tm =
+  fun z3_assertion_conv sequences normalize_leaf prove tm =
   let
     fun changed theorem =
       let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
@@ -10663,17 +10670,17 @@ end
             NONE => input
           | SOME theorem => Lib.snd (boolSyntax.dest_eq (Thm.concl theorem))
         val root =
-          case recognize_z3_roundtrip_expansion literals pending current of
+          case recognize_z3_roundtrip_expansion sequences pending current of
             NONE => normalize_leaf current
           | SOME admitted =>
               let
-                val old_measure = z3_roundtrip_measure literals pending current
+                val old_measure = z3_roundtrip_measure sequences pending current
                 val step = prove (current, admitted)
                 val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl step)
                 val _ = Term.aconv lhs current orelse
                   raise ERR "z3_assertion_roundtrip_conv"
                     "admitted expansion theorem has the wrong left-hand side"
-                val new_measure = z3_roundtrip_measure literals pending rhs
+                val new_measure = z3_roundtrip_measure sequences pending rhs
                 val _ = not (Term.aconv lhs rhs) orelse
                   raise ERR "z3_assertion_roundtrip_conv"
                     "admitted expansion theorem is alpha-unchanged"
@@ -10749,9 +10756,9 @@ end
 
     fun assertion_to_smt normalize_leaf (goal as (asms, concl)) =
       let
-        val literals =
+        val sequences =
           native_sequence_subterms (query_subterms (concl :: asms))
-        val convert = z3_assertion_conv literals normalize_leaf
+        val convert = z3_assertion_conv sequences normalize_leaf
           prove_z3_roundtrip_expansion
       in
         Tactical.THEN
