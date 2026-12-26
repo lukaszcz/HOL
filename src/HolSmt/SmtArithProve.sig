@@ -5,6 +5,21 @@
 signature SmtArithProve =
 sig
 
+  (* How the prover reads an application of an operator: it [Decides] the
+     equality of two of them from the equality of their arguments, or reads it
+     but perhaps not that far ([Partly]), or does not read the operator. *)
+  datatype reading = Decides | Partly | Unread
+  val reading : Term.term -> reading
+
+  (* If the methods decline a goal with arithmetic atoms, they are tried on
+     each case of the truth values in it that are neither a connective nor
+     such an atom. *)
   val prove : Term.term -> Thm.thm
+
+  (* [affine_difference n l r] is [l - r] as a constant and the coefficients
+     of its variables, if it is an integer sum of variables and constants of
+     at most [n] parts. *)
+  val affine_difference : int -> Term.term -> Term.term ->
+    (Arbint.int * (Term.term, Arbint.int) Redblackmap.dict) option
 
 end

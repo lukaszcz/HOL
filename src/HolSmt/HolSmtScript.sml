@@ -2380,26 +2380,29 @@ QED
 (* cvc5's [string_length_pos], as [smtstr_length_positive_split] states it
    for strings. *)
 Theorem smt_seq_length_positive_split:
-  ((&(LENGTH (s : 'a list)) = 0i) /\ (s = [])) \/ 0i < &(LENGTH s)
+  ((&(LENGTH (s : 'a list)) = 0i) /\ (s = [])) \/ &(LENGTH s) > 0i
 Proof
+  rewrite_tac [integerTheory.int_gt] >>
   Cases_on `s` >> simp []
 QED
 
 (* cvc5's reduction of [seq.extract], in the form of
    [smtstr_substr_reduction]. *)
 Theorem smt_seq_extract_reduction:
-  (if 0 <= i /\ &(LENGTH (s : 'a list)) > i /\ 0 < n then
+  (if i >= 0 /\ &(LENGTH (s : 'a list)) > i /\ n > 0 then
      (s =
         smt_seq_extract s 0 i ++ smt_seq_extract s i n ++
         smt_seq_extract s (i + n) (&(LENGTH s) - (i + n))) /\
      (&(LENGTH (smt_seq_extract s 0 i)) = i) /\
      ((&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) =
          &(LENGTH s) - (i + n)) \/
-      (&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) = 0)) /\
+      (&(LENGTH (smt_seq_extract s (i + n) (&(LENGTH s) - (i + n)))) = 0i)) /\
      &(LENGTH (smt_seq_extract s i n)) <= n
    else (smt_seq_extract s i n = [])) /\
   (smt_seq_extract s i n = smt_seq_extract s i n)
 Proof
+  rewrite_tac [Q.SPECL [`i`, `0`] integerTheory.int_ge,
+               Q.SPECL [`n`, `0`] integerTheory.int_gt] >>
   reverse (rw [])
   >- (simp [smt_seq_extract_def] >> rw [] >> intLib.ARITH_TAC) >>
   `?k m. (i = &k) /\ (n = &m)` by
@@ -2561,6 +2564,60 @@ Theorem word_smod_smt_bvsmod:
           if t = 0w then integer_word$word_smod s 0w else smt_bvsmod s t
 Proof
   rw [smt_bvsmod_def]
+QED
+
+(* The facts that tie a quotient to its remainder and its dividend, for the
+   abstraction of products and quotients (SmtNonlinearAbstract). *)
+Theorem word_div_mod_division:
+  !a b : 'a word.
+    b <> 0w ==> word_mod a b <+ b /\ (a = word_div a b * b + word_mod a b)
+Proof
+  rpt gen_tac >> strip_tac >>
+  `0 < w2n b` by (Cases_on `b` >> fs []) >>
+  mp_tac (Q.SPEC `w2n (b : 'a word)` arithmeticTheory.DIVISION) >>
+  impl_tac >- first_assum ACCEPT_TAC >>
+  disch_then (qspec_then `w2n (a : 'a word)` strip_assume_tac) >>
+  conj_tac
+  >- (`w2n b < dimword (:'a)` by simp [wordsTheory.w2n_lt] >>
+      `w2n a MOD w2n b < dimword (:'a)` by decide_tac >>
+      simp [wordsTheory.word_mod_def, wordsTheory.word_lo_n2w,
+            wordsTheory.WORD_LO]) >>
+  `word_div a b * b + word_mod a b =
+   n2w (w2n a DIV w2n b * w2n b + w2n a MOD w2n b)` by
+    rewrite_tac [wordsTheory.word_div_def, wordsTheory.word_mod_def,
+      GSYM wordsTheory.word_add_n2w, GSYM wordsTheory.word_mul_n2w,
+      wordsTheory.n2w_w2n] >>
+  pop_assum SUBST1_TAC >>
+  qpat_x_assum `w2n a = _` (fn th => rewrite_tac [SYM th]) >>
+  rewrite_tac [wordsTheory.n2w_w2n]
+QED
+
+Theorem word_div_ls_dividend:
+  !a b : 'a word. b <> 0w ==> word_div a b <=+ a
+Proof
+  rpt gen_tac >> strip_tac >>
+  `0 < w2n b` by (Cases_on `b` >> fs []) >>
+  `w2n a DIV w2n b <= w2n a` by simp [arithmeticTheory.DIV_LESS_EQ] >>
+  `w2n a < dimword (:'a)` by simp [wordsTheory.w2n_lt] >>
+  `w2n a DIV w2n b < dimword (:'a)` by decide_tac >>
+  simp [wordsTheory.word_div_def, wordsTheory.WORD_LS]
+QED
+
+Theorem smt_bvudiv_mod_division:
+  !a b : 'a word.
+    (b <> 0w ==> word_mod a b <+ b) /\
+    (a = smt_bvudiv a b * b + word_mod a b)
+Proof
+  rpt gen_tac >> Cases_on `b = 0w`
+  >- simp [wordsTheory.word_mod_def] >>
+  mp_tac (SPEC_ALL word_div_mod_division) >>
+  asm_simp_tac bool_ss [smt_bvudiv_def]
+QED
+
+Theorem smt_bvudiv_ls_dividend:
+  !a b : 'a word. b <> 0w ==> smt_bvudiv a b <=+ a
+Proof
+  rpt strip_tac >> asm_simp_tac bool_ss [smt_bvudiv_def, word_div_ls_dividend]
 QED
 
 (* The definitions above agree with the SMT-LIB standard: bvudiv and bvurem
@@ -2994,12 +3051,15 @@ QED
 
 Theorem smt_ediv_total_bounds:
   !u v.
-    (0 < v ==> v * smt_ediv_total u v <= u /\
+    (v > 0 ==> v * smt_ediv_total u v <= u /\
                u < v * (smt_ediv_total u v + 1)) /\
     (v < 0 ==> v * smt_ediv_total u v <= u /\
-               u < v * (smt_ediv_total u v - 1))
+               u < v * (smt_ediv_total u v + -1))
 Proof
-  rpt gen_tac >> CONJ_TAC
+  rpt gen_tac >>
+  rewrite_tac [Q.SPECL [`v`, `0`] integerTheory.int_gt,
+               GSYM integerTheory.int_sub] >>
+  CONJ_TAC
   >- (strip_tac >>
       `v <> 0` by intLib.ARITH_TAC >>
       MP_TAC (Q.SPEC `u:int`
@@ -3051,6 +3111,73 @@ Proof
                   >- ACCEPT_TAC (ASSUME ``(u % -v:int) < -v``)
                   >- ACCEPT_TAC
                     (ASSUME ``(u:int) = u / -v * -v + u % -v``)))))
+QED
+
+(* The bounds for a literal divisor, whose sign is known. *)
+Theorem smt_ediv_total_bounds_pos:
+  !u v.
+    v > 0 ==>
+    v * smt_ediv_total u v <= u /\ u < v * (smt_ediv_total u v + 1)
+Proof
+  metis_tac [smt_ediv_total_bounds]
+QED
+
+Theorem smt_ediv_total_bounds_neg:
+  !u v.
+    v < 0 ==>
+    v * smt_ediv_total u v <= u /\ u < v * (smt_ediv_total u v + -1)
+Proof
+  metis_tac [smt_ediv_total_bounds]
+QED
+
+(* cvc5's [arith-elim-lt]. *)
+Theorem smt_int_elim_lt:
+  !x y:int. x < y <=> ~(x >= y)
+Proof
+  rewrite_tac [integerTheory.int_ge, integerTheory.INT_NOT_LE]
+QED
+
+Theorem smt_real_elim_lt:
+  !x y:real. x < y <=> ~(x >= y)
+Proof
+  rewrite_tac [realTheory.real_ge, realTheory.REAL_NOT_LE]
+QED
+
+(* cvc5's [int_tight_ub] and [int_tight_lb]: [b] is the greatest integer
+   below, or the least one above, the integer or real bound [t]. *)
+Theorem smt_int_tight_ub:
+  !s t b:int. s < t /\ t <= b + 1 ==> s <= b
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_int_tight_lb:
+  !s t b:int. s > t /\ b <= t + 1 ==> s >= b
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_real_int_tight_ub:
+  !s t b. real_of_int s < t /\ t <= real_of_int b + 1 ==> s <= b
+Proof
+  rpt strip_tac >>
+  rewrite_tac [integerTheory.INT_LE_LT1, GSYM intrealTheory.real_of_int_lt,
+               intrealTheory.real_of_int_add,
+               intrealTheory.real_of_int_num] >>
+  match_mp_tac realTheory.REAL_LTE_TRANS >> qexists_tac `t` >>
+  asm_rewrite_tac []
+QED
+
+Theorem smt_real_int_tight_lb:
+  !s t b. real_of_int s > t /\ real_of_int b <= t + 1 ==> s >= b
+Proof
+  rpt strip_tac >>
+  rewrite_tac [integerTheory.int_ge, integerTheory.INT_LE_LT1,
+               GSYM intrealTheory.real_of_int_lt,
+               intrealTheory.real_of_int_add,
+               intrealTheory.real_of_int_num] >>
+  match_mp_tac realTheory.REAL_LET_TRANS >> qexists_tac `t + 1` >>
+  asm_rewrite_tac [realTheory.REAL_LT_RADD, GSYM realTheory.real_gt]
 QED
 
 Theorem smt_emod_total_ediv:
@@ -4546,6 +4673,152 @@ Theorem smt_seq_in_to_re:
   smt_seq_in_re s (smt_seq_to_re t) <=> (s = t)
 Proof
   simp [smt_seq_in_re_def, smt_seq_to_re_def]
+QED
+
+(* ---------------------------------------------------------------------- *)
+(* Nonlinear arithmetic replay                                             *)
+(* ---------------------------------------------------------------------- *)
+
+Theorem smt_int_le_real:
+  !a b:int. a <= b ==> 0 <= real_of_int b - real_of_int a
+Proof
+  simp [realTheory.REAL_SUB_LE]
+QED
+
+Theorem smt_int_lt_real:
+  !a b:int. a < b ==> 0 <= real_of_int b - real_of_int a - 1
+Proof
+  rpt strip_tac >>
+  `a + 1 <= b` by intLib.ARITH_TAC >>
+  `real_of_int (a + 1) <= real_of_int b`
+    by ASM_REWRITE_TAC [intrealTheory.real_of_int_le] >>
+  full_simp_tac bool_ss
+    [intrealTheory.real_of_int_add, intrealTheory.real_of_int_num] >>
+  ntac 2 (pop_assum mp_tac) >> RealArith.REAL_ARITH_TAC
+QED
+
+Theorem smt_int_eq_le:
+  !a b:int. (a = b) ==> a <= b /\ b <= a
+Proof
+  simp [integerTheory.INT_LE_REFL]
+QED
+
+Theorem smt_real_eq_by_bounds:
+  !c x y:real. c <> 0 ==> 0 <= c * (x - y) ==> 0 <= -(c * (x - y)) ==> (x = y)
+Proof
+  rpt strip_tac >>
+  `c * (x - y) = 0`
+    by (rpt (pop_assum mp_tac) >> RealArith.REAL_ARITH_TAC) >>
+  `(c = 0) \/ (x - y = 0)`
+    by ASM_REWRITE_TAC [GSYM realTheory.REAL_ENTIRE] >>
+  pop_assum mp_tac >> ASM_REWRITE_TAC [realTheory.REAL_SUB_0]
+QED
+
+Theorem real_of_int_pow:
+  !x n. real_of_int (x ** n) = real_of_int x pow n
+Proof
+  gen_tac >> Induct >>
+  simp [integerTheory.INT_POW, realTheory.pow, intrealTheory.real_of_int_mul]
+QED
+
+Theorem smt_int_neq:
+  !a b:int. a <> b <=> a < b \/ b < a
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_real_neq:
+  !a b:real. a <> b <=> a < b \/ b < a
+Proof
+  RealArith.REAL_ARITH_TAC
+QED
+
+(* the spellings of the absolute value in solver output *)
+Theorem smt_int_abs_spellings:
+  !i:int.
+    ((if i < 0 then -i else i) = ABS i) /\
+    ((if i < 0 then -1 * i else i) = ABS i) /\
+    ((if i <= 0 then -i else i) = ABS i) /\
+    ((if i <= 0 then -1 * i else i) = ABS i) /\
+    ((if 0 <= i then i else -i) = ABS i) /\
+    ((if 0 <= i then i else -1 * i) = ABS i) /\
+    ((if 0 < i then i else -i) = ABS i) /\
+    ((if 0 < i then i else -1 * i) = ABS i) /\
+    (ABS (-1 * i) = ABS i)
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_int_sign:
+  !d:int. 0 <= d \/ d < 0
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_int_abs_sign:
+  (!d:int. 0 <= d ==> (ABS d = d)) /\ (!d:int. d < 0 ==> (ABS d = -d))
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_emod_neg:
+  !a b. emod a b = emod a (-b)
+Proof
+  simp [integerTheory.EMOD_DEF, integerTheory.INT_ABS_NEG]
+QED
+
+Theorem smt_ediv_neg:
+  !a b. b <> 0 ==> (ediv a b = -ediv a (-b))
+Proof
+  rpt strip_tac >>
+  Cases_on `0 < b` >>
+  `if 0 < b then ~(0 < -b) else 0 < -b` by intLib.ARITH_TAC >>
+  pop_assum mp_tac >>
+  ASM_REWRITE_TAC [integerTheory.EDIV_DEF] >>
+  simp [integerTheory.INT_NEGNEG]
+QED
+
+(* a negative divisor, or argument of the absolute value *)
+Theorem smt_int_negative_divisor:
+  !d:int. d < 0 ==>
+    (ABS d = -d) /\ (!a. emod a d = emod a (-d)) /\
+    (!a. ediv a d = -ediv a (-d))
+Proof
+  rpt strip_tac
+  >- (pop_assum mp_tac >> intLib.ARITH_TAC)
+  >- MATCH_ACCEPT_TAC smt_emod_neg >>
+  MATCH_MP_TAC smt_ediv_neg >> pop_assum mp_tac >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_cofactor_split:
+  !q:int. q <= -1 \/ (q = 0) \/ 1 <= q
+Proof
+  intLib.ARITH_TAC
+QED
+
+(* Equations between concatenations (SmtSeqEquations). *)
+
+Theorem list_eq_self_middle:
+  !x a b. (x = a ++ (x ++ b)) <=> (a = []) /\ (b = [])
+Proof
+  rpt gen_tac >>
+  reverse eq_tac >- simp [] >>
+  disch_then (mp_tac o AP_TERM ``LENGTH : 'a list -> num``) >>
+  REWRITE_TAC [listTheory.LENGTH_APPEND, GSYM listTheory.LENGTH_NIL] >>
+  decide_tac
+QED
+
+Theorem list_snoc_11:
+  !x y a b. (x ++ [a] = y ++ [b]) <=> (x = y) /\ (a = b)
+Proof
+  simp [GSYM listTheory.SNOC_APPEND, listTheory.SNOC_11] >>
+  metis_tac []
+QED
+
+Theorem not_iff_cases:
+  !p q. ~(p <=> q) <=> (p /\ ~q) \/ (~p /\ q)
+Proof
+  rpt Cases >> simp []
 QED
 
 (* Word operations that the translation has no symbol for, stated by the
