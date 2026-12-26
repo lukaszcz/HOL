@@ -1412,10 +1412,8 @@ struct
         else visit ([i], holders, []) :: groups) [] items)
     end
 
-  (* Whether lengths that solve the equations of flat sides exist for a
-     plain reason: an equation whose side has a segment of its own, and no
-     other side segment that occurs elsewhere, can be met whatever the rest
-     is, if that side has no more elements than the other. *)
+  (* Equal element counts give an all-zero solution. A side whose segments
+     occur only there can meet any other side with at least as many elements. *)
   fun balanced equations =
     let
       fun segments side =
@@ -1425,23 +1423,24 @@ struct
         List.foldl (fn (s, map) =>
           Redblackmap.update (map, s, fn n => Option.getOpt (n, 0) + 1))
           map (segments l @ segments r)
-      fun round [] = true
-        | round equations =
-            let
-              val occurrences =
-                List.foldl count (Redblackmap.mkDict Term.compare) equations
-              fun own s = Redblackmap.peek (occurrences, s) = SOME 1
-              fun meets (side, other) =
-                not (null (segments side)) andalso
-                List.all own (segments side) andalso
-                elements side <= elements other
-              val rest =
-                List.filter
-                  (fn (l, r) => not (meets (l, r) orelse meets (r, l)))
-                  equations
-            in
-              List.length rest < List.length equations andalso round rest
-            end
+      fun round equations =
+        (* Equal offsets leave zero as a common length for every segment. *)
+        if List.all (fn (l, r) => elements l = elements r) equations then true
+        else
+          let
+            val occurrences =
+              List.foldl count (Redblackmap.mkDict Term.compare) equations
+            fun own s = Redblackmap.peek (occurrences, s) = SOME 1
+            fun meets (side, other) =
+              not (null (segments side)) andalso
+              List.all own (segments side) andalso
+              elements side <= elements other
+            val rest =
+              List.filter (fn (l, r) => not (meets (l, r) orelse meets (r, l)))
+                equations
+          in
+            List.length rest < List.length equations andalso round rest
+          end
     in
       round equations
     end
@@ -2122,36 +2121,39 @@ struct
         raise ERR "cancel_prove" "no contradiction without splitting"
     end
 
-  fun search_prove goal =
+  fun timed_search goal =
     let
-      val original = variables_of goal
+      val admit = Susp.delay (fn () => require_concatenation "split_prove" goal)
+      val original = Susp.delay (fn () => variables_of goal)
+      (* A retry keeps the declined arithmetic questions and starts deeper. *)
       val refused = ref (HOLset.empty Term.compare)
+      val next_factor = ref 1
       fun pass factor =
         by_refutation goal
           (refute_state (refused, SOME
-             {original = original, refused = refused, split_before = [],
-              depth = 0, factor = factor, limit = NONE}))
+             {original = Susp.force original, refused = refused,
+              split_before = [], depth = 0, factor = factor, limit = NONE}))
       fun deepen factor = pass factor handle Cut => deepen (2 * factor)
+      fun run () =
+        (if SmtResource.current_budget () = SmtResource.Budgeted then
+           pass 1
+           handle Cut =>
+             (next_factor := 2;
+              SmtResource.budget_breached ();
+              raise ERR "split_prove" "the search reached its first bound")
+         else deepen (!next_factor))
+        handle Open =>
+          raise ERR "split_prove" "the search ended without a contradiction"
     in
-      (if SmtResource.current_budget () = SmtResource.Budgeted then
-         pass 1
-         handle Cut =>
-           (SmtResource.budget_breached ();
-            raise ERR "split_prove" "the search reached its first bound")
-       else deepen 1)
-      handle Open =>
-        raise ERR "split_prove" "the search ended without a contradiction"
+      fn () =>
+        (Susp.force admit;
+         SmtResource.with_resource_step_time "Sequence" "word-equation split"
+           run ())
     end
 
-  fun timed_search goal =
-    (require_concatenation "split_prove" goal;
-     SmtResource.with_resource_step_time "Sequence" "word-equation split"
-       search_prove goal)
+  fun split_rung goal = SmtResource.budget_rung (timed_search goal)
 
-  fun split_rung goal = SmtResource.budget_rung (fn () => timed_search goal)
-
-  fun split_prove goal =
-    SmtResource.steering_rung_keep_error (fn () => timed_search goal)
+  fun split_prove goal = SmtResource.steering_rung_keep_error (timed_search goal)
 
   fun with_split cheap goal =
     cheap goal handle failure as Feedback.HOL_ERR _ =>

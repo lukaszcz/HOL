@@ -428,9 +428,10 @@ struct
           val equations =
             if strings orelse List.exists (fn theory => theory = Sequences)
                                 theories then
-              [fn budget => Option.map back
-                (profile "word-equations:split"
-                  (SmtSeqEquations.split_rung normalised) budget)]
+              let val rung = SmtSeqEquations.split_rung normalised in
+                [fn budget => Option.map back
+                  (profile "word-equations:split" rung budget)]
+              end
             else []
           val last =
             [split,
