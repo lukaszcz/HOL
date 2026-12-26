@@ -6803,7 +6803,7 @@ fun remembered_simplification simplify =
    allowance counts in the [whole_budgets]: cut off before it has read the
    goal, the simplification would be made anew for all that the search
    splits off. *)
-val goal_allowance = 30000
+val goal_allowance = 10000
 val reading_units = 22
 val spent_allowance = 3000
 type whole_budgets = int ref

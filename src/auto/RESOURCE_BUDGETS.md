@@ -130,11 +130,13 @@ invocation budget, not the slice, so a small slice cannot restart it.
 `clasimpLib.search_simp` meters them in `Normalization` units, with these
 numbers:
 
-- 30000 (`goal_allowance`) for a goal in the normalisation, or 44 for each
+- 10000 (`goal_allowance`) for a goal in the normalisation, or 44 for each
   atom and abstraction of the goal where that is more: a simplification
   that rewrites nothing takes 22 (`reading_units`) for each, measured on
   goals of 350 to 3700 of them.  A goal that needs more is left as it is
-  there.
+  there.  Of 422 simplifications on our goals that take 3000 units or
+  more and end, 75 take more than 10000, and no proof is lost when those
+  are left for the late rule.
 - 1000000 (`normalization_limit`) for such a goal when it is simplified
   again, once, by a rule that comes after the others, when the search
   would come to a goal of half its success (`aesopRule.RLate`).
@@ -144,12 +146,12 @@ numbers:
   `AESOP_SAFE_TAC` and `aesopRule.simp_rule` have no such rule and do it
   at once.
 - 1000000 (`whole_budgets`) for all simplifications of a call that take
-  more than 30000, but for those that prove their goal.  In the
-  normalisation only what a goal takes beyond the 30000 counts.
-- 3000 (`spent_allowance`) in place of the 30000 once that total is spent.
+  more than 10000, but for those that prove their goal.  In the
+  normalisation only what a goal takes beyond the 10000 counts.
+- 3000 (`spent_allowance`) in place of the 10000 once that total is spent.
 
 So a call spends at most 1000000 units on long simplifications that prove
-nothing.  The rest is bounded by the goals it comes to: 30000 for each
+nothing.  The rest is bounded by the goals it comes to: 10000 for each
 before the total is spent and 3000 after, and 1000000 for each goal that
 a long simplification proves.
 
