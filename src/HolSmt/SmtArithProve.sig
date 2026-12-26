@@ -16,6 +16,11 @@ sig
      such an atom. *)
   val prove : Term.term -> Thm.thm
 
+  (* A point suggested by variable comparisons in the premises refutes the
+     goal. Unknown operations prevent a result unless their values cannot
+     affect it. *)
+  val ordered_counterexample : Term.term -> bool
+
   (* [affine_difference n l r] is [l - r] as a constant and the coefficients
      of its variables, if it is an integer sum of variables and constants of
      at most [n] parts. *)

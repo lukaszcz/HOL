@@ -211,8 +211,9 @@ struct
       fun instances ([], _, found) = List.rev found
         | instances (first :: rest, heads, found) =
             let
-              val head = #1 (boolSyntax.strip_comb first)
-              val others = Option.getOpt (Redblackmap.peek (heads, head), [])
+              val (head, arguments) = boolSyntax.strip_comb first
+              val key = (head, List.length arguments)
+              val others = Option.getOpt (Redblackmap.peek (heads, key), [])
               val found =
                 List.foldl (fn (other, found) =>
                     case congruence_instance (other, first) of
@@ -221,11 +222,12 @@ struct
                   found others
             in
               instances
-                (rest, Redblackmap.insert (heads, head, first :: others),
+                (rest, Redblackmap.insert (heads, key, first :: others),
                  found)
             end
       val facts =
-        instances (applications, Redblackmap.mkDict Term.compare, [])
+        instances (applications,
+          Redblackmap.mkDict (Lib.pair_compare (Term.compare, Int.compare)), [])
       val (names, replace) =
         name_terms (List.filter abstract applications)
       val rename = #whole (rebuild replace)
@@ -243,35 +245,49 @@ struct
        back = #2 (assuming names facts target)}
     end
 
-  (* The facts that [|- ~t] states: the negated disjunctions and implications
-     and the conjunctions in it are taken apart. *)
-  fun negation_facts theorem =
-    let val t = boolSyntax.dest_neg (Thm.concl theorem) in
-      if boolSyntax.is_neg t then
-        facts_of (Conv.CONV_RULE
-          (Conv.REWR_CONV (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES)) theorem)
-      else if boolSyntax.is_disj t then
-        let
-          val (left, right) = Drule.CONJ_PAIR (Conv.CONV_RULE
-            (Conv.REWR_CONV
-               (Thm.CONJUNCT2 (Drule.SPEC_ALL boolTheory.DE_MORGAN_THM)))
-            theorem)
-        in negation_facts left @ negation_facts right end
-      else if boolSyntax.is_imp_only t then
-        let
-          val (premise, conclusion) = Drule.CONJ_PAIR
-            (Conv.CONV_RULE (Conv.REWR_CONV boolTheory.NOT_IMP) theorem)
-        in facts_of premise @ negation_facts conclusion end
-      else [theorem]
+  (* Decompose the facts stated by the negated goal.  Each visited node
+     and polarity needs only one derivation from that assumption. *)
+  fun negation_facts target =
+    let
+      val positive_nodes = SmtReplayCanon.new_pointer_table ()
+      val negative_nodes = SmtReplayCanon.new_pointer_table ()
+      val undo_double_negation =
+        Conv.CONV_RULE
+          (Conv.REWR_CONV (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES))
+      val split_negative_disjunction =
+        Conv.CONV_RULE (Conv.REWR_CONV
+          (Thm.CONJUNCT2 (Drule.SPEC_ALL boolTheory.DE_MORGAN_THM)))
+      val split_negative_implication =
+        Conv.CONV_RULE (Conv.REWR_CONV boolTheory.NOT_IMP)
+      fun visit positive t theorem facts =
+        if not (SmtPointerTable.mark
+             (if positive then positive_nodes else negative_nodes) t) then
+          facts
+        else if boolSyntax.is_neg t then
+          visit (not positive) (boolSyntax.dest_neg t)
+            (if positive then theorem else undo_double_negation theorem)
+            facts
+        else if positive andalso boolSyntax.is_conj t then
+          let
+            val (a, b) = boolSyntax.dest_conj t
+            val (left, right) = Drule.CONJ_PAIR theorem
+          in visit true b right (visit true a left facts) end
+        else if not positive andalso boolSyntax.is_disj t then
+          let
+            val (a, b) = boolSyntax.dest_disj t
+            val (left, right) = Drule.CONJ_PAIR
+              (split_negative_disjunction theorem)
+          in visit false b right (visit false a left facts) end
+        else if not positive andalso boolSyntax.is_imp_only t then
+          let
+            val (a, b) = boolSyntax.dest_imp_only t
+            val (left, right) = Drule.CONJ_PAIR
+              (split_negative_implication theorem)
+          in visit false b right (visit true a left facts) end
+        else theorem :: facts
+    in
+      List.rev (visit false target (Thm.ASSUME (boolSyntax.mk_neg target)) [])
     end
-
-  and facts_of theorem =
-    if boolSyntax.is_conj (Thm.concl theorem) then
-      let val (left, right) = Drule.CONJ_PAIR theorem in
-        facts_of left @ facts_of right
-      end
-    else if boolSyntax.is_neg (Thm.concl theorem) then negation_facts theorem
-    else [theorem]
 
   datatype outcome =
       Proved of Thm.thm
@@ -281,17 +297,17 @@ struct
   (* The goal is refuted from the facts that its negation states.  Instances
      of congruence are not given to a prover: deciding under all of them at
      once splits on each.  First one query asks whether the conclusions of all
-     of them refute the facts; if not, no subset helps.  Then only the
-     instances of a smallest such subset, and those about the applications in
-     their equations, are considered: their argument equations are proved one
-     at a time, and the equations of applications that follow are added to
-     what the next ones are proved from.  [split] then decides an equation
-     that does not follow both ways.
+     of them refute the facts; if not, no subset helps.  A smaller subset
+     prioritizes instances and their dependencies.  If it does not suffice,
+     consider the rest and check for a refutation using the consequences
+     proved so far.  [split] then considers both cases of an equation that
+     does not follow.
 
      No disjunction of equations between numbers, or between values of an
      uninterpreted type, follows from facts that do not mention them, so
      such an equation is not split on. *)
-  fun congruence {takes_part, abstract, values, equation, goal} t =
+  fun congruence {takes_part, abstract, values, equation, goal,
+                  counterexample} t =
     let
       fun decline message =
         raise Feedback.mk_HOL_ERR "SmtCongruence" "congruence" message
@@ -300,9 +316,9 @@ struct
         if List.null instances andalso not (values t) then
           decline "no two applications to relate"
         else ()
-      val facts =
-        negation_facts (Thm.ASSUME (boolSyntax.mk_neg target))
-      val mentioned = Term.FVL (List.map Thm.concl facts) Term.empty_tmset
+      val facts = negation_facts target
+      val mentioned = SmtReplayImport.FVL_dag
+        (List.map Thm.concl facts) Term.empty_tmset
       fun may_follow e =
         let
           val ty = Term.type_of (boolSyntax.lhs e)
@@ -310,7 +326,8 @@ struct
           not (Type.is_vartype ty orelse
                List.exists (fn other => other = ty) literal_value_types)
           orelse
-          List.exists (fn v => HOLset.member (mentioned, v)) (Term.free_vars e)
+          not (HOLset.isEmpty (HOLset.intersection
+            (mentioned, SmtReplayImport.free_variables_dag e)))
         end
       (* [|- conclusion] from [given] by [prover] *)
       fun from given prover conclusion =
@@ -321,6 +338,18 @@ struct
       fun refute given (used : instance list) =
         from (given @ List.map (Thm.ASSUME o #conclusion) used)
           goal boolSyntax.F
+      fun argument_equations (available : instance list) =
+        HOLset.listItems (List.foldl (fn (i, equations) =>
+            HOLset.addList (equations, #equations i))
+          Term.empty_tmset available)
+      fun excludes_every_equation given available =
+        let
+          val exclusions = List.map boolSyntax.mk_neg
+            (argument_equations available)
+        in
+          counterexample (boolSyntax.list_mk_imp
+            (List.map Thm.concl given @ exclusions, boolSyntax.F))
+        end
       fun attempt f = SOME (f ()) handle Feedback.HOL_ERR _ => NONE
       (* A subset of [used] that still refutes [given], with the theorem:
          halves are dropped while one suffices, then single instances. *)
@@ -392,7 +421,8 @@ struct
                   (Redblackmap.mkDict Term.compare) given)
           val concluded = ref (HOLset.empty Term.compare)
           val units = ref []
-          fun argument failed e =
+          val failed = ref (HOLset.empty Term.compare)
+          fun argument e =
             case Redblackmap.peek (!known, e) of
               SOME theorem => SOME theorem
             | NONE =>
@@ -408,12 +438,12 @@ struct
                   end
                   handle Feedback.HOL_ERR _ =>
                     (failed := HOLset.add (!failed, e); NONE)
-          fun conclude failed (i : instance) =
+          fun conclude (i : instance) =
             let
               fun all [] found =
                     SOME (Drule.LIST_CONJ (List.rev found))
                 | all (e :: rest) found =
-                    case argument failed e of
+                    case argument e of
                       NONE => NONE
                     | SOME proof => all rest (proof :: found)
             in
@@ -423,33 +453,52 @@ struct
                   (units := Thm.MP (Thm.ASSUME (#implication i)) equations
                      :: !units;
                    concluded := HOLset.add (!concluded, #implication i);
+                   failed := HOLset.empty Term.compare;
                    true)
             end
           fun done () =
             List.all (fn i : instance =>
               HOLset.member (!concluded, #implication i)) core
-          (* Rounds over the instances left, deepest last; another one if it
-             concluded some of them. *)
+          (* A round can make earlier equations available on the next pass.
+             The failed queries are shared until a new consequence is added. *)
           fun rounds pending =
-            let
-              val failed = ref (HOLset.empty Term.compare)
-              val left = List.filter (not o conclude failed) pending
-            in
-              if done () orelse List.length left = List.length pending then ()
-              else rounds left
-            end
-          val considered = needed core available
-          val () = if done () then () else rounds considered
+            if done () then pending
+            else
+              let val left = List.filter (not o conclude) pending in
+                if List.length left = List.length pending then left
+                else rounds left
+              end
+          fun core_refutation () =
+            List.foldl (fn (unit, theorem) => Drule.PROVE_HYP unit theorem)
+              theorem (!units)
+          val priority = needed core available
+          val left = rounds priority
         in
-          if done () then
-            Proved (List.foldl (fn (unit, theorem) =>
-              Drule.PROVE_HYP unit theorem) theorem (!units))
+          if done () then Proved (core_refutation ())
+          (* A point excluding all the argument equations also satisfies
+             every congruence instance. *)
+          else if excludes_every_equation given available then
+            decline "the exclusion query has a counterexample"
           else
-            case List.find (fn e => not (Redblackmap.inDomain (!known, e))
-                                   andalso may_follow e)
-                   (List.concat (List.map #equations considered)) of
-              SOME e => Undecided e
-            | NONE => decline "no argument equations follow"
+            let
+              val ordered = HOLset.fromList Term.compare
+                (List.map #implication priority)
+              val others = List.filter (fn i : instance =>
+                not (HOLset.member (ordered, #implication i))) available
+              val pending = rounds (left @ others)
+            in
+              if done () then Proved (core_refutation ())
+              else
+                case (if List.null (!units) then NONE
+                      else attempt (fn () => refute (given @ !units) [])) of
+                  SOME theorem => Proved theorem
+                | NONE =>
+                  case List.find (fn e => not (Redblackmap.inDomain (!known, e))
+                                         andalso may_follow e)
+                         (List.concat (List.map #equations pending)) of
+                    SOME e => Undecided e
+                  | NONE => decline "no argument equations follow"
+            end
         end
       (* [e] both ways; the way that excludes it goes first, as it is the one
          that fails if the goal does not follow. *)
@@ -498,11 +547,8 @@ struct
             let
               (* Some branch of the splits excludes every argument equation:
                  one query tells if that one can be refuted. *)
-              val equations =
-                List.filter may_follow
-                  (HOLset.listItems (HOLset.addList
-                     (HOLset.empty Term.compare,
-                      List.concat (List.map #equations instances))))
+              val equations = List.filter may_follow
+                (argument_equations instances)
               val excluded =
                 SmtResource.limited_rung SmtResource.max_split_query_time
                   (from (facts @
@@ -566,7 +612,7 @@ struct
   (* The transitivity instances that the graph of the equations [edges]
      needs: its vertices are eliminated, one of least degree first, joining
      the neighbours of each (Bryant and Velev). *)
-  fun transitivity_instances edges =
+  fun transitivity_instances literal edges =
     let
       val empty = HOLset.empty Term.compare
       fun neighbours graph v =
@@ -576,10 +622,14 @@ struct
           fun add (x, y, graph) =
             Redblackmap.insert (graph, x, HOLset.add (neighbours graph x, y))
         in add (a, b, add (b, a, graph)) end
+      (* Literal pairs already have a fixed value.  Eliminate only vertices
+         whose equality to a neighbour can vary. *)
       fun least graph =
         #1 (Redblackmap.foldl (fn (v, set, (found, degree)) =>
               let val n = HOLset.numItems set in
-                if n < degree then (SOME (v, set), n) else (found, degree)
+                if n < degree andalso not (Option.isSome (literal v)) then
+                  (SOME (v, set), n)
+                else (found, degree)
               end)
             (NONE, Redblackmap.numItems graph) graph)
       fun eliminate graph facts =
@@ -587,14 +637,21 @@ struct
           NONE => facts
         | SOME (v, set) =>
             let
-              fun triangle ((u, w), facts) =
-                transitivity (u, v, w) :: transitivity (v, u, w) ::
-                transitivity (u, w, v) :: facts
+              fun triangle ((u, w), (graph, facts)) =
+                let val facts = transitivity (u, v, w) :: facts in
+                  case (literal u, literal w) of
+                    (SOME a, SOME b) =>
+                      if a <> b then (graph, facts)
+                      else (graph, transitivity (v, u, w) ::
+                                   transitivity (u, w, v) :: facts)
+                  | _ => (join ((u, w), graph),
+                          transitivity (v, u, w) ::
+                          transitivity (u, w, v) :: facts)
+                end
               fun pairs [] (graph, facts) = (graph, facts)
                 | pairs (u :: rest) state =
-                    pairs rest (List.foldl (fn (w, (graph, facts)) =>
-                        (join ((u, w), graph), triangle ((u, w), facts)))
-                      state rest)
+                    pairs rest (List.foldl (fn (w, state) =>
+                      triangle ((u, w), state)) state rest)
               val around = HOLset.listItems set
               val without =
                 List.foldl (fn (u, graph) =>
@@ -606,8 +663,10 @@ struct
               eliminate graph facts
             end
     in
-      eliminate
-        (List.foldl join (Redblackmap.mkDict Term.compare) edges) []
+      eliminate (List.foldl (fn ((a, b), graph) =>
+          if Option.isSome (literal a) andalso Option.isSome (literal b)
+          then graph else join ((a, b), graph))
+        (Redblackmap.mkDict Term.compare) edges) []
     end
 
   (* The equations of [t] between operands of a type for which [closed]
@@ -629,49 +688,46 @@ struct
       (equation, !edges)
     end
 
-  (* The pairs of distinct literals that the equations [edges] connect.  Only
-     the string values of SMT-LIB are literals of a closed type. *)
-  fun separated_literals edges =
-    if not (List.exists (fn (a, b) => is_literal a orelse is_literal b) edges)
-    then []
-    else
-      let
-        fun neighbours graph v =
-          Option.getOpt (Redblackmap.peek (graph, v), [])
-        fun add ((a, b), graph) =
-          Redblackmap.insert (graph, a, b :: neighbours graph a)
-        val graph =
-          List.foldl (fn ((a, b), graph) => add ((b, a), add ((a, b), graph)))
-            (Redblackmap.mkDict Term.compare) edges
-        fun component ([], seen) = seen
-          | component (v :: rest, seen) =
-              if HOLset.member (seen, v) then component (rest, seen)
-              else component (neighbours graph v @ rest, HOLset.add (seen, v))
-        fun pairs (literals, found) =
-          case literals of
-            [] => found
-          | first :: rest =>
-              pairs (rest, List.foldl (fn (other, found) =>
-                  if literal_value first = literal_value other then found
-                  else (first, other) :: found)
-                found rest)
-        fun components ((v, _), (seen, found)) =
-          if HOLset.member (seen, v) then (seen, found)
-          else
-            let
-              val members = component ([v], HOLset.empty Term.compare)
-            in
-              (HOLset.union (seen, members),
-               pairs (List.filter is_literal (HOLset.listItems members),
-                      found))
-            end
-      in
-        #2 (List.foldl components (HOLset.empty Term.compare, [])
-              (Redblackmap.listItems graph))
-      end
+  (* Visit the literal values in each component of the equality graph. *)
+  fun app_literals literal_node component edges =
+    let
+      fun neighbours graph v =
+        Option.getOpt (Redblackmap.peek (graph, v), [])
+      fun add ((a, b), graph) =
+        Redblackmap.insert (graph, a, b :: neighbours graph a)
+      val graph =
+        List.foldl (fn ((a, b), graph) => add ((b, a), add ((a, b), graph)))
+          (Redblackmap.mkDict Term.compare) edges
+      fun visit ([], seen) = seen
+        | visit (v :: rest, seen) =
+            if HOLset.member (seen, v) then visit (rest, seen)
+            else
+              (literal_node v;
+               visit (neighbours graph v @ rest, HOLset.add (seen, v)))
+      fun next (v, _, seen) =
+        if HOLset.member (seen, v) then seen
+        else let val seen = visit ([v], seen) in component (); seen end
+    in
+      ignore (Redblackmap.foldl next (HOLset.empty Term.compare) graph)
+    end
 
   fun distinct_literals closed t =
-    not (List.null (separated_literals (#2 (closed_equations closed t))))
+    let
+      exception Distinct
+      val first = ref NONE
+      fun note v =
+        case (literal_value v, !first) of
+          (SOME value, SOME previous) =>
+            if value = previous then () else raise Distinct
+        | (SOME value, NONE) => first := SOME value
+        | (NONE, _) => ()
+      val edges = #2 (closed_equations closed t)
+    in
+      if List.exists (fn (a, b) => is_literal a orelse is_literal b) edges
+      then (app_literals note (fn () => first := NONE) edges; false)
+           handle Distinct => true
+      else false
+    end
 
   fun close_equalities closed t =
     let
@@ -695,15 +751,34 @@ struct
         | SOME theorem =>
             (boolSyntax.rhs (Thm.concl theorem),
              Thm.EQ_MP (Thm.SYM theorem))
-      val separated = separated_literals edges
-      (* as [orient] writes the equations of [t] *)
-      fun disequality (a, b) =
-        Drule.EQF_ELIM (bossLib.EVAL
-          (if Term.compare (a, b) = GREATER then boolSyntax.mk_eq (b, a)
-           else boolSyntax.mk_eq (a, b)))
-      val facts =
-        List.map disequality separated @
-        transitivity_instances (separated @ edges)
+      val values = ref (Redblackmap.mkDict Term.compare)
+      fun literal t =
+        case Redblackmap.peek (!values, t) of
+          SOME value => value
+        | NONE =>
+            let val value = literal_value t in
+              values := Redblackmap.insert (!values, t, value);
+              value
+            end
+      val literals = ref []
+      val fixed = ref []
+      fun note t = if Option.isSome (literal t)
+                   then literals := t :: !literals else ()
+      fun pairs [] = ()
+        | pairs (t :: rest) =
+            (List.app (fn u =>
+               let val eq = bossLib.EVAL (oriented (t, u)) in
+                 fixed := (if literal t = literal u then Drule.EQT_ELIM eq
+                           else Drule.EQF_ELIM eq) :: !fixed
+               end) rest;
+             pairs rest)
+      fun component () = (pairs (!literals); literals := [])
+      val () =
+        if List.exists (fn (a, b) => Option.isSome (literal a) orelse
+                                   Option.isSome (literal b)) edges
+        then app_literals note component edges
+        else ()
+      val facts = List.revAppend (!fixed, transitivity_instances literal edges)
     in
       if List.null facts then (oriented_t, back_oriented)
       else

@@ -701,7 +701,7 @@ struct
 
     (* The values of [goal] at [count] points, where [variable v] holds
        those of [v].  One walk of the shared term serves all points. *)
-    fun evaluate count variable goal =
+    fun evaluate evaluate_power count variable goal =
       let
         val seen = SmtReplayCanon.new_pointer_table ()
         val indices = Vector.tabulate (count, Lib.I)
@@ -749,7 +749,8 @@ struct
                                Arbrat.compare (x, y) = EQUAL
                            | (Truth x, Truth y) => x = y
                            | _ => raise No_value))) (value a, value b)
-                else if List.exists (Term.same_const head) exponentials then
+                else if evaluate_power andalso
+                        List.exists (Term.same_const head) exponentials then
                   (case Lib.total numSyntax.dest_numeral b of
                      SOME n =>
                        map1 (unary (fn v =>
@@ -861,8 +862,69 @@ struct
                   (List.find (fn (w, _) => Term.term_eq v w) point)) chosen
           in
             Vector.exists (fn SOME (Truth false) => true | _ => false)
-              (evaluate (Vector.length chosen) variable goal)
+              (evaluate true (Vector.length chosen) variable goal)
           end
+
+    (* Try one point with distinct values in the order suggested by premises
+       comparing variables.  The evaluator still checks the entire goal.
+       A type variable can be instantiated to [int]; unsupported ground
+       types and operations remain unknown. *)
+    fun ordered_counterexample goal =
+      let
+        val comes_before = [intSyntax.leq_tm, intSyntax.less_tm,
+                            realSyntax.leq_tm, realSyntax.less_tm]
+        val comes_after = [intSyntax.geq_tm, intSyntax.greater_tm,
+                           realSyntax.geq_tm, realSyntax.greater_tm]
+        fun edge premise =
+          case boolSyntax.strip_comb premise of
+            (head, [a, b]) =>
+              if not (Term.is_var a andalso Term.is_var b) then NONE
+              else if List.exists (Term.same_const head) comes_before
+              then SOME (a, b)
+              else if List.exists (Term.same_const head) comes_after
+              then SOME (b, a)
+              else NONE
+          | _ => NONE
+        val edges = List.mapPartial edge (#1 (boolSyntax.strip_imp_only goal))
+      in
+        if List.null edges then false
+        else
+          let
+            fun neighbours graph v =
+              Option.getOpt (Redblackmap.peek (graph, v), [])
+            val graph = List.foldl (fn ((a, b), graph) =>
+                Redblackmap.insert (graph, a, b :: neighbours graph a))
+              (Redblackmap.mkDict Term.compare) edges
+            val seen = ref Term.empty_tmset
+            fun visit (v, ordered) =
+              if HOLset.member (!seen, v) then ordered
+              else (seen := HOLset.add (!seen, v);
+                    v :: List.foldl visit ordered (neighbours graph v))
+            val variables = SmtReplayImport.free_variables_dag goal
+            val ordered = HOLset.foldl (fn (v, ordered) => visit (v, ordered))
+              [] variables
+            fun assign (v, (n, table)) =
+              let
+                val ty = Term.type_of v
+                val value =
+                  if ty = Type.bool then SOME (Truth true)
+                  else if SmtReplayCanon.is_arith_type ty orelse
+                          Type.is_vartype ty then
+                    SOME (Number (Arbrat.fromInt n))
+                  else NONE
+              in
+                (n + 1, Redblackmap.insert (table, v, value))
+              end
+            val (_, table) = List.foldl assign
+              (0, Redblackmap.mkDict Term.compare) ordered
+            fun variable v =
+              Vector.fromList [Option.join (Redblackmap.peek (table, v))]
+          in
+            case Vector.sub (evaluate false 1 variable goal, 0) of
+              SOME (Truth false) => true
+            | _ => false
+          end
+      end
   end
 
   val division_operators =
@@ -890,9 +952,11 @@ struct
       end
     else prover t
 
+  exception Counterexample
+
   fun check_at_points t =
     if profile "arith(points)" false_at_a_point t then
-      raise ERR "prove" "the goal is false for some values of its variables"
+      raise Counterexample
     else ()
 
   fun nonlinear_method t =
@@ -1013,42 +1077,51 @@ struct
       Library.is_number_type (Term.type_of (boolSyntax.lhs t))
     else reading t <> Unread
 
-  (* The largest truth values of [t] that are neither a connective nor an
-     arithmetic atom, those that are a premise of [t] or the negation of one
-     first.  [] if [t] has no arithmetic atom.  A value with a variable that
-     [t] binds is none of them. *)
-  fun other_atoms t =
+  (* Maximal opaque truth values, with the unit premises first.  An atom
+     that mentions a variable bound at its occurrence cannot be split. *)
+  fun other_atoms order t =
     let
-      val bound = ref Term.empty_tmset
       val arithmetic = ref false
       val found = ref []
-      val seen = ref (HOLset.empty Term.compare)
-      fun binds s =
-        not (HOLset.isEmpty (!bound)) andalso
-        List.exists (fn v => HOLset.member (!bound, v)) (Term.free_vars s)
-      fun add s =
-        if HOLset.member (!seen, s) orelse binds s then ()
-        else (seen := HOLset.add (!seen, s); found := s :: !found)
-      fun whole s =
-        if Term.is_abs s then
-          (bound := HOLset.add (!bound, #1 (Term.dest_abs s)); NONE)
-        else if Term.type_of s <> Type.bool orelse is_connective s then NONE
-        else if is_atom s then (arithmetic := true; NONE)
-        else (add s; NONE)
-      val _ =
-        SmtReplayCanon.rewrite_shared {whole = whole, node = fn _ => NONE} t
-      fun premises s =
-        case Lib.total boolSyntax.dest_imp_only s of
-          SOME (premise, rest) =>
-            Option.getOpt (Lib.total boolSyntax.dest_neg premise, premise)
-            :: premises rest
-        | NONE => []
-      val assumed = HOLset.fromList Term.compare (premises t)
-      val (units, others) =
-        List.partition (fn a => HOLset.member (assumed, a))
-          (List.rev (!found))
+      val atoms = ref (HOLset.empty order)
+      fun add bound s =
+        if HOLset.member (!atoms, s) orelse
+           (not (HOLset.isEmpty bound) andalso
+            not (HOLset.isEmpty (HOLset.intersection
+              (bound, SmtReplayImport.free_variables_dag s)))) then ()
+        else (atoms := HOLset.add (!atoms, s); found := s :: !found)
+      fun visit bound seen s =
+        if not (SmtPointerTable.mark seen s) then ()
+        else if Term.is_abs s then
+          let
+            val _ = SmtResource.term_children_under
+              (not (HOLset.isEmpty bound)) s
+            val (v, body) = Term.dest_abs s
+          in
+            visit (HOLset.add (bound, v)) (SmtReplayCanon.new_pointer_table ())
+              body
+          end
+        else if Term.type_of s = Type.bool andalso not (is_connective s) then
+          if is_atom s then (arithmetic := true; descend bound seen s)
+          else add bound s
+        else descend bound seen s
+      and descend bound seen s =
+        let val (head, arguments) = boolSyntax.strip_comb s in
+          if Term.is_abs head then visit bound seen head else ();
+          List.app (visit bound seen) arguments
+        end
+      val () = visit Term.empty_tmset (SmtReplayCanon.new_pointer_table ()) t
     in
-      if !arithmetic then units @ others else []
+      if not (!arithmetic) then []
+      else
+        let
+          val (premises, _) = boolSyntax.strip_imp_only t
+          fun strip_neg p = Option.getOpt (Lib.total boolSyntax.dest_neg p, p)
+          val assumed = HOLset.fromList order (List.map strip_neg premises)
+          val (units, others) =
+            List.partition (fn a => HOLset.member (assumed, a))
+              (List.rev (!found))
+        in units @ others end
     end
 
   (* Returns a proof of `t` using arithmetic decision procedures. *)
@@ -1074,35 +1147,96 @@ struct
        handle failure as Feedback.HOL_ERR _ =>
          if has_division t then nonlinear_method t else raise failure)
 
-  (* [decide] on each case of [atoms]; it stops at the first case that it
-     declines. *)
-  fun by_cases atoms t =
-    if Term.aconv t boolSyntax.T then boolTheory.TRUTH
-    else
-      case atoms of
-        [] => decide t
-      | atom :: rest =>
-          let
-            fun branch value =
-              let
-                val assumed =
-                  Thm.ASSUME (boolSyntax.mk_eq (atom, value))
-                val equation =
-                  Conv.QCONV (Rewrite.REWRITE_CONV [assumed]) t
-              in
-                Thm.EQ_MP (Thm.SYM equation)
-                  (by_cases rest (boolSyntax.rhs (Thm.concl equation)))
-              end
-          in
-            Thm.DISJ_CASES (Thm.SPEC atom boolTheory.BOOL_CASES_AX)
-              (branch boolSyntax.T) (branch boolSyntax.F)
+  (* A case is simplified once per shared node.  The equation is later
+     used to transport the proof of the residual goal and its hypotheses. *)
+  val bool_simplify = Conv.REPEATC (Rewrite.REWRITES_CONV Rewrite.bool_rewrites)
+
+  fun simplify_case atom value t =
+    let
+      val assumed = Thm.ASSUME (boolSyntax.mk_eq (atom, value))
+      val free = Susp.delay (fn () => SmtReplayImport.free_variables_dag atom)
+      fun whole s =
+        if Term.aconv s atom then SOME (SOME (Thm.TRANS
+          (Thm.ALPHA s atom) assumed))
+        else if Term.is_abs s then
+          let val _ = SmtResource.term_children s in
+            if HOLset.member (Susp.force free, #1 (Term.dest_abs s))
+            then SOME NONE else NONE
           end
+        else NONE
+      fun node s = SOME (bool_simplify s) handle Conv.UNCHANGED => NONE
+    in
+      SmtReplayCanon.rewrite_shared {whole = whole, node = node} t
+    end
+
+  fun case_prover () =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val proved = ref (Redblackmap.mkDict order)
+      fun solve t =
+        if Term.aconv t boolSyntax.T then boolTheory.TRUTH
+        else case Redblackmap.peek (!proved, t) of
+          SOME theorem => theorem
+        | NONE =>
+            let
+              val theorem =
+                case other_atoms order t of
+                  [] => decide t
+                | atom :: _ => (check_at_points t; split t atom)
+            in proved := Redblackmap.insert (!proved, t, theorem); theorem end
+      and split t atom =
+        let
+          fun branch value =
+            case simplify_case atom value t of
+              SOME equation => Thm.EQ_MP (Thm.SYM equation)
+                (solve (boolSyntax.rhs (Thm.concl equation)))
+            | NONE => decide t
+        in
+          Thm.DISJ_CASES (Thm.SPEC atom boolTheory.BOOL_CASES_AX)
+            (branch boolSyntax.T) (branch boolSyntax.F)
+        end
+    in
+      fn failure => fn t =>
+        case other_atoms order t of
+          [] => raise failure
+        | atom :: _ => split t atom
+    end
+
+  (* Dropping premises that contain no arithmetic can suffice.  When it
+     does, restore them by weakening; a failed proof of the stronger goal
+     leaves the original obligation to the full proof procedure. *)
+  fun without_boolean_premises prove t =
+    let
+      val (premises, target) = boolSyntax.strip_imp_only t
+      fun arithmetic_atom s = Term.type_of s = Type.bool andalso
+        not (is_connective s) andalso is_atom s
+      fun has_arithmetic p =
+        arithmetic_atom p orelse SmtResource.exists_dag arithmetic_atom p
+      val (keep, omit) = List.partition has_arithmetic premises
+    in
+      if List.null omit orelse
+         (List.null keep andalso not (has_arithmetic target)) then NONE
+      else
+        let
+          val stronger = prove (boolSyntax.list_mk_imp (keep, target))
+          val conclusion = Drule.LIST_MP (List.map Thm.ASSUME keep) stronger
+        in
+          SOME (List.foldr (fn (p, theorem) => Thm.DISCH p theorem)
+                  conclusion premises)
+        end
+        handle Feedback.HOL_ERR _ => NONE | Counterexample => NONE
+    end
 
   fun prove t =
-    decide t
-    handle failure as Feedback.HOL_ERR _ =>
-      case other_atoms t of
-        [] => raise failure
-      | atoms => by_cases atoms t
+    let
+      fun prove_cases s =
+        decide s handle error as Feedback.HOL_ERR _ => case_prover () error s
+    in
+      case without_boolean_premises prove_cases t of
+        SOME theorem => theorem
+      | NONE => prove_cases t
+    end
+    handle Counterexample =>
+      raise ERR "prove" "the goal is false for some values of its variables"
 
 end

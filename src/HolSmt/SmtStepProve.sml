@@ -240,8 +240,8 @@ struct
     end
 
   (* How the provers of [theories] read the head of an application.  The
-     operators that the arithmetic, word and array provers read are theirs to
-     say; a head of another theory counts as decided. *)
+     arithmetic, word and array provers classify their own heads.  Other
+     provers can still read their operators when congruence is supplied. *)
   fun reading theories t =
     case theory_of_application t of
       NONE => SmtArithProve.Unread
@@ -257,7 +257,9 @@ struct
             case theory of
               Words => by SmtWordProve.decides
             | ArraysSets => by SmtArrayProve.decides
-            | _ => SmtArithProve.Decides
+            | _ =>
+                if TypeBase.is_constructor (#1 (boolSyntax.strip_comb t))
+                then SmtArithProve.Decides else SmtArithProve.Partly
           end
 
   (* An application that the provers of [theories] may not relate to another
@@ -342,7 +344,8 @@ struct
        abstract = abstracted theories,
        values = SmtCongruence.distinct_literals closed_type,
        equation = fn ty => closed_prove (fn theory => carries theory ty),
-       goal = closed_prove (fn _ => true)}
+       goal = closed_prove (fn _ => true),
+       counterexample = SmtArithProve.ordered_counterexample}
 
   (* First-order search, which also instantiates quantified premises.  It
      reads a term as a tree, so shared subterms are named. *)
@@ -369,7 +372,7 @@ struct
      evaluation reads a canonical form and evaluates closed subterms itself,
      so it is not repeated if evaluation is all that the two forms differ
      in.  The ladder raises the error of its last rung. *)
-  fun after_normalisation theories deferred target =
+  fun after_normalisation string_search theories deferred target =
     let
       val evaluate =
         Conv.THENC
@@ -401,22 +404,17 @@ struct
             SOME (back (prove normalised))
           val search =
             if strings then
-              [once (profile "strings:search"
-                 SmtStringProve.string_step_search)]
+              [once (profile "strings:search" string_search)]
             else []
           val forms =
             (target, Lib.I) :: (if changed then [(normalised, back)] else [])
           (* Built by the first of the two that runs. *)
-          val methods = ref NONE
-          fun congruence () =
-            case !methods of
-              SOME methods => methods
-            | NONE =>
-                let
-                  val new = combination (theories @ deferred) normalised
-                in
-                  methods := SOME new; new
-                end
+          val methods = Susp.delay (fn () =>
+            Exn.Res (combination (theories @ deferred) normalised)
+            handle error as Feedback.HOL_ERR detail =>
+              if SmtResource.is_limit detail then raise error
+              else Exn.Exn error)
+          fun congruence () = Exn.release (Susp.force methods)
           fun by name select (_ : SmtResource.step_budget) =
             SOME (back (profile name
               (fn () => select (congruence ()) ()) ()))
@@ -434,9 +432,9 @@ struct
               end
             else []
           val last =
-            [split,
-             fn budget => Option.map back
-               (profile "metis" (first_order normalised) budget)] @ equations
+            split :: equations @
+            [fn budget => Option.map back
+              (profile "metis" (first_order normalised) budget)]
         in
           case search @ deferred_rungs deferred forms of
             [] => SmtResource.budget_ladder combined last
@@ -453,9 +451,9 @@ struct
   (* A step whose conclusion states that one string occurs in another is
      most often a lemma about strings that the search's lemmas prove at once,
      so they are tried before every other method. *)
-  fun occurrence_lemmas target =
+  fun occurrence_lemmas lemmas target =
     if SmtStringProve.states_occurrence target then
-      SOME (profile "strings:lemmas" SmtStringProve.string_step_lemmas target)
+      SOME (profile "strings:lemmas" lemmas target)
       handle Feedback.HOL_ERR _ => NONE
     else NONE
 
@@ -465,16 +463,17 @@ struct
   fun prove_closed target =
     let
       val (theories, string_atoms) = theories_of target
+      val {lemmas, search} = SmtStringProve.step_searches ()
       val (deferred, first) =
         List.partition
           (fn theory => string_atoms andalso theory = Arithmetic) theories
     in
-      (case occurrence_lemmas target of
+      (case occurrence_lemmas lemmas target of
          SOME theorem => theorem
        | NONE =>
            ladder SmtArithProve.prove true first target
            handle Feedback.HOL_ERR _ =>
-             after_normalisation first deferred target)
+             after_normalisation search first deferred target)
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^

@@ -733,7 +733,9 @@ struct
      ladder and Z3's rewrite ladder.  Keep the resource classification at
      this shared boundary so neither consumer can relabel a refusal as an
      ordinary unsupported shape. *)
-  fun symbolic_string_prove_with guard t =
+  val prove_symbolic_lemmas = prove_alias_metis symbolic_lemmas
+
+  fun symbolic_string_prove_with guard lemmas t =
     guard (fn t =>
       if not (is_symbolic_string_goal t) orelse
          mentions_any
@@ -758,8 +760,7 @@ struct
          profile "string-symbolic(3)(general)"
            (fn target =>
              SmtResource.or_else (fn () =>
-             profile "string-symbolic(general:lemma-set)"
-               (prove_alias_metis symbolic_lemmas) target)
+             profile "string-symbolic(general:lemma-set)" lemmas target)
                (fn () =>
               with_metis_limit (fn () =>
                 Tactical.default_prover (target,
@@ -776,6 +777,7 @@ struct
 
   val symbolic_string_core =
     symbolic_string_prove_with (with_string_budget "symbolic")
+      prove_symbolic_lemmas
 
   val symbolic_string_prove =
     SmtSeqEquations.with_split symbolic_string_core
@@ -1679,7 +1681,8 @@ struct
   val string_rewrite_rung =
     rewrite_rung_with
       (rewrite_symbolic symbolic_string_core,
-       rewrite_symbolic (symbolic_string_prove_with (fn prove => prove)))
+       rewrite_symbolic (symbolic_string_prove_with Lib.I
+                           prove_symbolic_lemmas))
 
   (* A literal piece of a concatenation can settle a containment. *)
   fun contains_piece_prove t =
@@ -1707,10 +1710,9 @@ struct
   (* The symbolic sub-ladder is general for selected concat, prefix, suffix
      and contains clauses, the regex one for selected membership and
      aut.accept clauses, each with loud refusal. *)
-  fun search_string t =
+  fun search_string core t =
     let
-      fun symbolic () =
-        profile "string(3)(symbolic)" symbolic_string_core t
+      fun symbolic () = profile "string(3)(symbolic)" core t
     in
       if not (is_regex_goal t) then symbolic ()
       else SmtResource.or_else symbolic (fn () =>
@@ -1723,7 +1725,7 @@ struct
       SmtSeqEquations.with_split
         (fn target =>
           SmtResource.or_else (fn () => evaluate_string arith_prove target)
-            (fn () => search_string target)) t)
+            (fn () => search_string symbolic_string_core target)) t)
         (fn () =>
          (* terminal loud String/regex family boundary *)
          profile "string(5)(unsupported)" (unsupported "seq") t)
@@ -1801,14 +1803,34 @@ struct
           | NONE => occurs conclusion
     end
 
-  (* The search's lemmas alone, without its other methods. *)
-  fun string_step_lemmas t =
-    on_canonical_target (fn u =>
-      (check_seq_type u; prove_alias_metis symbolic_lemmas u)) t
-
-  fun string_step_search t =
-    SmtResource.steering_rung_keep_error (fn () =>
-      on_canonical_target (fn u => (check_seq_type u; search_string u)) t)
+  (* Share the result of the lemmas across searches of the same canonical
+     step.  The occurrence shortcut can choose this method first. *)
+  fun step_searches () =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val tried = ref (Redblackmap.mkDict order)
+      fun lemmas u =
+        case Redblackmap.peek (!tried, u) of
+          SOME result => Exn.release result
+        | NONE =>
+            let
+              val result = Exn.Res (prove_symbolic_lemmas u)
+                handle error as Feedback.HOL_ERR detail =>
+                  if SmtResource.is_limit detail then raise error
+                  else Exn.Exn error
+            in
+              tried := Redblackmap.insert (!tried, u, result);
+              Exn.release result
+            end
+      val search = search_string
+        (symbolic_string_prove_with (with_string_budget "symbolic") lemmas)
+      fun on_target prove = on_canonical_target
+        (fn u => (check_seq_type u; prove u))
+    in
+      {lemmas = on_target lemmas,
+       search = fn t => SmtResource.steering_rung_keep_error
+         (fn () => on_target search t)}
+    end
 
   (* Z3 shares each tail of its bitwise comparison through proof lets.
      Parsing expands those lets, so compact the Boolean recurrence
