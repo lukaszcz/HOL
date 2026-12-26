@@ -1946,6 +1946,73 @@ val _ =
            [[witnessed_rule], [witnessed_rule, back]])
   end
 
+(* Nor does the size of the work on such terms grow much faster than they
+   do where a goal needs the rules, or its search does. *)
+val _ =
+  let
+    val back =
+      Tactical.prove
+        (``!x. witnessed_g x = witnessed_f {x}``,
+         Rewrite.REWRITE_TAC [witnessed_f_def, witnessed_g_def])
+    val nested =
+      funpow 100 (fn set => ``{witnessed_f ^set}``) ``B : num set``
+    val goal =
+      ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``,
+        ``(P : num -> bool) (witnessed_f ^nested) ==> Q (7 : num)``],
+       ``(P : num -> bool) (witnessed_f B)``)
+  in
+    check
+      ("witnessed rules rewrite a goal beside deeply nested terms",
+       fn () =>
+         List.all
+           (fn rules =>
+              List.all (fn tactic => valid_closes (tactic rules) goal)
+                [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+                 clasimpLib.FASTFORCE_TAC])
+           [[witnessed_rule], [witnessed_rule, back]])
+  end
+
+(* A term is in normal form only under the rewrites there are.  One with a
+   bound waits while the rule's left-hand side is on trial, and rewrites
+   what the rule made of it afterwards.  One that a call excludes rewrites
+   the same terms in the calls before and after. *)
+val _ =
+  let
+    val witnessed_l_def =
+      new_definition ("witnessed_l_def", ``witnessed_l (x : num) = 0n``)
+    val onwards =
+      Tactical.prove
+        (``!x. witnessed_g x = witnessed_l x``,
+         Rewrite.REWRITE_TAC [witnessed_g_def, witnessed_l_def])
+    val given =
+      [``y IN (B : num set)``, ``(P : num -> bool) (witnessed_l y)``]
+    val goal = (given, ``(P : num -> bool) (witnessed_f B)``)
+    val simp = clasimpLib.asm_full_simp
+    val plain = clasimpLib.clasimp_ss ()
+    val ss =
+      simpLib.++
+        (plain, simpLib.rewrites_with_names
+                  [({Thy = Theory.current_theory (), Name = "onwards"},
+                    onwards)])
+  in
+    check
+      ("a rewrite with a bound applies to what a witnessed rule makes",
+       fn () =>
+         List.all
+           (fn tactic =>
+              valid_closes
+                (tactic [witnessed_rule, BoundedRewrites.Once onwards]) goal)
+           [simp plain, clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
+            clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC]);
+    check
+      ("an excluded rewrite rewrites nothing that a witnessed rule makes",
+       fn () =>
+         valid_closes (simp ss [witnessed_rule]) goal andalso
+         leaves [(given, ``(P : num -> bool) (witnessed_g y)``)]
+           (simp ss [witnessed_rule, markerLib.Excl "onwards"]) goal andalso
+         valid_closes (simp ss [witnessed_rule]) goal)
+  end
+
 (* The context names a variable only at the types of the term rewritten:
    a fact about another type is no second witness. *)
 val _ =

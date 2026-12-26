@@ -6316,3 +6316,30 @@ val _ =
             ([rule [conjunction] needed], redex),
             ([rule [conjunction] idle, rule [] needed], redex)]
        end)
+
+(* The condition of a cited rewrite may have a variable that only its
+   right-hand side shares, and a second one lead back.  The simplifier
+   rewrites the two sides of the conclusion to one term by the first. *)
+val _ =
+  check
+    ("AESOP_TAC rewrites by a rule whose condition gives the result",
+     fn () =>
+       let
+         val image_def =
+           new_definition ("witness_f_def",
+             ``witness_f (A : num set) = 0n``)
+         val value_def =
+           new_definition ("witness_g_def", ``witness_g (x : num) = 0n``)
+         fun prove statement =
+           Tactical.prove
+             (statement, Rewrite.REWRITE_TAC [image_def, value_def])
+         val rule =
+           prove ``!A x. x IN A ==> (witness_f A = witness_g x)``
+         val back = prove ``!x. witness_g x = witness_f witness_S``
+       in
+         List.all
+           (closes_goal (aesopLib.AESOP_TAC [rule, back]))
+           [([``y IN (B : num set)``, ``z IN (B : num set)``],
+             ``witness_g y = witness_g z``),
+            ([``y IN (B : num set)``], ``witness_f B = witness_g y``)]
+       end)

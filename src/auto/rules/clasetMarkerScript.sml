@@ -24,6 +24,11 @@ val Del_def = new_definition("Del_def", ``Del (x:'a) = T``);
    rewrite meets. *)
 val ReadAt_def = new_definition("ReadAt_def", ``ReadAt (x:'a) = T``);
 
+(* The condition of the congruence that keeps a traversal out of a term
+   that it has found in normal form, which clasimpLib's subgoaler
+   knows. *)
+val Walked_def = new_definition("Walked_def", ``Walked (x:'a) = T``);
+
 (* The condition of a rewrite with a bound on its uses, beside a rule that
    clasimpLib tries: it holds while no rewrite is on trial. *)
 val OffTrial_def = new_definition("OffTrial_def", ``OffTrial = T``);

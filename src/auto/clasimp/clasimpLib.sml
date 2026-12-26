@@ -699,7 +699,7 @@ fun within state value f =
      [met] is a log, numbered and latest first: a question met what the
    log has gained since it was asked. *)
 datatype circumstance =
-    Side of term
+    Side of {term : term, size : int}
   | Reading_at of int
   | Asked_at of int
   | Chain_cut
@@ -709,6 +709,13 @@ datatype circumstance =
    not, only under a conditional, a case or a connective, which may do
    away with it, or outright. *)
 datatype regrowth = Never | Guarded | Outright
+(* [mark ()] marks what a call's budget and its counted rewrites have left,
+   and the function it returns gives back what was used since.
+   [within_share run] is [run ()] with a share of what is left. *)
+type checkpoint =
+  {mark : unit -> unit -> unit,
+   within_share :
+     (unit -> goal list * validation) -> goal list * validation}
 local
   val trials : term list ThreadLocal.t = ThreadLocal.new ()
   val rewriting : term list ThreadLocal.t = ThreadLocal.new ()
@@ -738,7 +745,7 @@ local
     Option.getOpt (ThreadLocal.get witnesses, Taken)
   (* What gives back the work of the first simplification of a pass that
      is tried, until that is made. *)
-  val first : (unit -> unit -> unit) option ThreadLocal.t =
+  val first : checkpoint option ThreadLocal.t =
     ThreadLocal.new ()
   fun current_first () = Option.join (ThreadLocal.get first)
   fun meet circumstance =
@@ -750,6 +757,30 @@ local
        | _ => ();
      ThreadLocal.set
        (met, (number_met () + 1, circumstance) :: current met))
+  type side = {term : term, size : int}
+  (* The nested left-hand sides of a term differ only deep inside, so
+     their sizes are compared first. *)
+  fun compare_sides (side : side, side' : side) =
+    case Int.compare (#size side, #size side') of
+        EQUAL => Term.compare (#term side, #term side')
+      | order => order
+  (* The same ones are met over and over: each is kept once. *)
+  val sides : (side, side) Redblackmap.dict ref list ThreadLocal.t =
+    ThreadLocal.new ()
+  fun side_of term : side =
+    let val new = {term = term, size = Term.term_size term}
+    in
+      case current sides of
+          [] => new
+        | table :: _ =>
+            (case Redblackmap.peek (!table, new) of
+                 SOME side => side
+               | NONE =>
+                   (table := Redblackmap.insert (!table, new, new); new))
+    end
+  val no_sides = HOLset.empty compare_sides
+  fun different_sides sides =
+    HOLset.listItems (HOLset.addList (no_sides, sides))
   fun sides_among circumstances =
     List.mapPartial (fn Side side => SOME side | _ => NONE) circumstances
   fun readings_among circumstances =
@@ -790,8 +821,29 @@ local
       (if meets_cut since then [Chain_cut] else []) @
       (if meets_bound since then [Bound_kept] else []) @
       (if meets_out since then [Rules_out] else []) @
-      map Side (Lib.op_mk_set Term.aconv (sides_among since))
+      map Side (different_sides (sides_among since))
     end
+  type state =
+    {tried : term list, around : reading list, asking : question list,
+     cut : bool, trial : bool, bound : bool, out : bool}
+  type 'a kept = {answer : 'a, circumstances : circumstance list,
+                  state : state}
+  (* A left-hand side whose arguments the traversal walks: the table for
+     its context, the conditions above it, and what was met before. *)
+  type walked_table = (side, (term list * unit kept) list) Redblackmap.dict
+  type walk =
+    {side : side, stack : term list, number : int, table : walked_table ref}
+  val walks : walk list ThreadLocal.t = ThreadLocal.new ()
+  val walked_tables : (thm list -> walked_table ref) list ThreadLocal.t =
+    ThreadLocal.new ()
+  fun walked_as side table =
+    Option.getOpt (Redblackmap.peek (table, side), [])
+  val same_conditions = Lib.list_eq Term.aconv
+  fun all_among stack =
+    List.all (fn condition => boolSyntax.tmem condition stack)
+  val walked_definition = clasetMarkerTheory.Walked_def
+  val walked_constant =
+    rator (boolSyntax.lhs (Thm.concl (Drule.SPEC_ALL walked_definition)))
   val read_at_definition = clasetMarkerTheory.ReadAt_def
   val read_at_constant =
     #1 (strip_comb (boolSyntax.lhs
@@ -818,7 +870,7 @@ local
       {tried =
          if null sides then []
          else
-           List.filter (fn side => boolSyntax.tmem side sides)
+           List.filter (fn side => boolSyntax.tmem side (map #term sides))
              (current trials),
        around =
          if null (readings_among circumstances) then []
@@ -833,9 +885,6 @@ local
        out =
          meets_out circumstances andalso current_witnesses () <> Taken}
     end
-  type state =
-    {tried : term list, around : reading list, asking : question list,
-     cut : bool, trial : bool, bound : bool, out : bool}
   fun same_state (state : state) (state' : state) =
     Lib.list_eq Term.aconv (#tried state) (#tried state') andalso
     Lib.list_eq same_reading (#around state) (#around state') andalso
@@ -843,9 +892,6 @@ local
     #cut state = #cut state' andalso #trial state = #trial state' andalso
     #bound state = #bound state' andalso #out state = #out state'
 in
-  type 'a kept = {answer : 'a, circumstances : circumstance list,
-                  state : state}
-
   fun as_met answer circumstances : 'a kept =
     {answer = answer, circumstances = circumstances,
      state = state_of circumstances}
@@ -909,7 +955,7 @@ in
     end
 
   fun is_on_trial side =
-    (meet (Side side); boolSyntax.tmem side (current trials))
+    (meet (Side (side_of side)); boolSyntax.tmem side (current trials))
 
   (* Whether not to follow a rule from [side] to [term], a larger instance
      of its left-hand side that it has made.  Where a conditional or the
@@ -928,7 +974,7 @@ in
         NONE => false
       | SOME side =>
           grows_for_ever may_be_ended regrowth (side, term) andalso
-          (meet (Side side); true)
+          (meet (Side (side_of side)); true)
 
   fun trying side f = within trials (side :: current trials) f
 
@@ -998,6 +1044,75 @@ in
 
   fun is_read_at term =
     is_comb term andalso same_const (rator term) read_at_constant
+
+  fun is_walked term =
+    is_comb term andalso same_const (rator term) walked_constant
+
+  (* A term that is in normal form is not walked. *)
+  val walked_congruence =
+    prove (``!x : 'a. ^walked_constant x ==> (x = x)``,
+           Rewrite.REWRITE_TAC [])
+
+  (* The walks not yet at their end, the latest first, of terms larger than
+     [size]: a term comes after its arguments. *)
+  fun walks_around size =
+    let
+      fun around ((walk : walk) :: rest) =
+            if #size (#side walk) > size then walk :: rest else around rest
+        | around [] = []
+    in
+      around (current walks)
+    end
+
+  (* [Walked t] holds where the arguments of [t] are in normal form, as
+     its walk has shown under the same conditions: the congruence that
+     asks for it then keeps the traversal from walking them again.  That
+     is for the terms that the witnessed rules rewrite again and again,
+     so nothing is looked up while those are left out. *)
+  fun walked ({context_thms, stack, ...} : Traverse.simp_prover_ctxt) term =
+    let
+      val left = rand term
+      val _ =
+        if is_comb left andalso current_witnesses () = Taken then ()
+        else raise refused
+      val side = {term = left, size = Term.term_size left}
+      val table =
+        case current walked_tables of
+            tables :: _ => tables context_thms
+          | [] => raise refused
+    in
+      case List.find
+             (fn (conditions, known) =>
+                all_among stack conditions andalso still_holds known)
+             (walked_as side (!table)) of
+          SOME (_, {circumstances, ...}) =>
+            (app meet circumstances; Drule.ISPEC left walked_definition)
+        | NONE =>
+            (ThreadLocal.set
+               (walks,
+                {side = side, stack = stack, number = number_met (),
+                 table = table} :: walks_around (#size side));
+             raise refused)
+    end
+
+  (* The rules refuse [term], whose arguments come first. *)
+  fun note_walked stack term =
+    case current walks of
+        [] => ()
+      | _ =>
+          case walks_around (Term.term_size term - 1) of
+              [] => ()
+            | {side, stack = conditions, number, table} :: around =>
+                if Term.aconv term (#term side) andalso
+                   same_conditions stack conditions andalso keeps_answers ()
+                then
+                  (ThreadLocal.set (walks, around);
+                   table :=
+                     Redblackmap.insert
+                       (!table, side,
+                        (stack, as_met () (met_since number)) ::
+                        walked_as side (!table)))
+                else ()
 
   fun admitted_readings () =
     List.mapPartial
@@ -1194,8 +1309,10 @@ in
     let
       val outer = current_growth ()
       val outer_first = current_first ()
+      val outer_witnesses = current_witnesses ()
       fun leave () =
         (ThreadLocal.set (growth, outer);
+         ThreadLocal.set (witnesses, outer_witnesses);
          ThreadLocal.set (first, outer_first))
       fun attempt () =
         let
@@ -1215,14 +1332,18 @@ in
      tried leaves the witnessed rules out: other rewrites may prove the
      goal, and those rules are tried at every term before them.  If it
      leaves a goal and one was there to be tried, it is made again with
-     them. *)
+     them.  That has a share of the budget: they may make a term grow at
+     every level of its nesting where the goal needs them elsewhere or not
+     at all.  If the share is spent, the first answer stands, the pass goes
+     on without them, and counts as one with a chain cut: if it leaves
+     goals, it is made again in full. *)
   fun with_witnesses_last run =
     case current_first () of
         NONE => run ()
-      | SOME checkpoint =>
+      | SOME ({mark, within_share} : checkpoint) =>
           let
             val before_it = current_growth ()
-            val take_back = checkpoint ()
+            val take_back = mark ()
             fun attempt () =
               let val (answer, proved) = outcome run
               in (answer, not proved andalso current_witnesses () = Missed) end
@@ -1233,21 +1354,41 @@ in
                 (fn () => ThreadLocal.set (witnesses, Taken)) attempt ()
           in
             if in_vain then
-              (take_back (); ThreadLocal.set (growth, before_it); run ())
+              (take_back ();
+               ThreadLocal.set (growth, before_it);
+               within_share run
+               handle searchBudget.LimitReached _ =>
+                 (take_back ();
+                  ThreadLocal.set (growth, Tried);
+                  ThreadLocal.set (witnesses, Left);
+                  answer ()))
             else answer ()
           end
 
   (* The conditions of the rules at a term come between its refusal and
      the procedure, so each keeps its own refusals. *)
-  fun with_own_refusals f = within refusals [] f
+  fun with_own_refusals f =
+    within refusals [] (fn () => within walks [] f)
 
   (* A goal's simplification starts with none of these: an exception that
      ends one leaves no refusal for the next, and a decision procedure may
-     simplify a goal of its own while a term is read in the outer one. *)
-  fun with_own_reading f =
+     simplify a goal of its own while a term is read in the outer one.
+     A traversal makes the list of its context anew, so what it has walked
+     is kept for the list itself: the same statements may be rewrites in
+     one traversal and only prove conditions in another.  With a limit on
+     rewrites, a term may only seem to be in normal form. *)
+  fun with_own_reading {keeps_walks} f =
     within readings []
       (fn () =>
-         within failures [ref Termtab.empty] (fn () => with_own_refusals f))
+         within failures [ref Termtab.empty] (fn () =>
+           within walked_tables
+             (if keeps_walks then
+                [memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+                   (fn _ => ref (Redblackmap.mkDict compare_sides))]
+              else [])
+             (fn () =>
+               within sides [ref (Redblackmap.mkDict compare_sides)]
+                 (fn () => with_own_refusals f))))
 
   (* A term met while another is simplified is left to the traversal,
      which returns to the result, unless a condition or a witnessed rule
@@ -1304,6 +1445,12 @@ in
         read_waiting {last = last, declined = fn () => ()} conv stack term
     else read_waiting position conv stack term
 
+  (* The last procedure's turn at a term that the others have left as it is,
+     and before them the traversal. *)
+  fun read_last position conv stack term =
+    read_or_rewrite position conv stack term
+    handle error as HOL_ERR _ => (note_walked stack term; raise error)
+
   fun read_statements_ss position =
     simpLib.dproc_ss
       (Traverse.REDUCER
@@ -1311,7 +1458,8 @@ in
           initial = read_statement_context,
           addcontext = fn (context, _) => context,
           apply = fn {conv, stack, ...} =>
-            read_or_rewrite position conv stack})
+            (if #last position then read_last else read_or_rewrite)
+              position conv stack})
     |> simpLib.name_ss read_statements_name
 
   (* The simplifier charges each procedure for each term it is asked
@@ -1332,7 +1480,7 @@ in
              fn term =>
                decide term
                handle HOL_ERR _ =>
-                 read_or_rewrite {last = true, declined = fn () => ()}
+                 read_last {last = true, declined = fn () => ()}
                    conv stack term
            end}
     end
@@ -1589,6 +1737,7 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
   in
     fn (prover_ctxt : Traverse.simp_prover_ctxt) => fn term =>
       if is_read_at term then read_at prover_ctxt term
+      else if is_walked term then walked prover_ctxt term
       else if is_unturned term then unturned term
       else with_own_refusals (fn () => discharge prover_ctxt term)
   end
@@ -1678,7 +1827,10 @@ in
            with_witnesses_last
              (fn () =>
                 with_own_trials
-                  (fn () => with_own_reading (fn () => tactic goal ctxt)))) ()
+                  (fn () =>
+                     with_own_reading
+                       {keeps_walks = Option.isSome simpset}
+                       (fn () => tactic goal ctxt)))) ()
     end
 end
 
@@ -1770,6 +1922,7 @@ fun remembering_subgoaler {same, least} (subgoaler : Traverse.subgoaler)
   in
     fn (prover as {stack, context_thms, ...} : Traverse.simp_prover_ctxt) =>
       fn term =>
+        if is_walked term then subgoaler prover term else
         let
           val table = tables context_thms
           val asked = question term
@@ -5485,12 +5638,23 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
              end}
   end
 
+(* A simpset without a subgoaler has its conditions simplified as terms, and
+   [Walked t] would be walked itself: it does without the congruence. *)
 fun with_witnessed_rewrites ss [] = ss
   | with_witnessed_rewrites ss rules =
-      simpLib.++
-        (ss, simpLib.named_merge_ss "WITNESSED"
-               [simpLib.dproc_ss (witnessed_reducer ss rules),
-                off_trial_ss])
+      let
+        val congruences =
+          case #subgoaler (simpLib.traverseconfig_for_ss ss) of
+              SOME _ => [walked_congruence]
+            | NONE => []
+      in
+        simpLib.++
+          (ss, simpLib.named_merge_ss "WITNESSED"
+                 [simpLib.dproc_ss (witnessed_reducer ss rules), off_trial_ss,
+                  simpLib.SSFRAG
+                    {name = NONE, ac = [], convs = [], dprocs = [],
+                     filter = NONE, rewrs = [], congs = congruences}])
+      end
 
 fun is_bounded theorem =
   case BoundedRewrites.dest_tagged_rewrite theorem of
@@ -6270,7 +6434,7 @@ type call_additions =
 
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
-   own_budget : bool,checkpoint : (unit -> unit -> unit) option,
+   own_budget : bool,checkpoint : checkpoint option,
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
    written_out : (term -> bool) option,
    pairs : {initial : pair_rewrites Susp.susp,
@@ -6389,7 +6553,7 @@ fun raw_then_viewed own_budget checkpoint make goal ctxt =
     fun raw () = make false goal ctxt
     fun first NONE = raw ()
       | first (SOME checkpoint) =
-          let val take_back = checkpoint ()
+          let val take_back = #mark checkpoint ()
           in
             case without_growth checkpoint raw of
                 SOME answer => answer
@@ -6920,6 +7084,13 @@ fun normalization_budget () =
 val force_limits : searchBudget.limits =
   {candidates = SOME 100000, applications = SOME 10000,
    normalization = SOME 100000}
+(* What the first simplification with the witnessed rewrites may spend, in
+   candidates and in normalizations (see [with_witnesses_last]): a tenth of
+   what a FORCE call has, and some twenty milliseconds.  A proof that needs
+   the rules mostly takes less, and is not kept waiting for a search
+   without them. *)
+val witnessed_share = 10000
+
 val tableau_limits : searchBudget.limits =
   {candidates = SOME 1000000, applications = SOME 10000,
    normalization = SOME 100000}
@@ -7095,7 +7266,7 @@ fun prepare_bound_rules own_budget level runtime budget ambient
   let
     val early =
       bound_converses (charge_normalization budget) ambient rules
-    fun checkpoint () =
+    fun mark () =
       let
         val take_back = searchBudget.checkpoint budget
         val uses = map (fn counter => (counter,!counter)) counters
@@ -7103,7 +7274,13 @@ fun prepare_bound_rules own_budget level runtime budget ambient
         fn () =>
           (take_back (); List.app (fn (counter,left) => counter := left) uses)
       end
-    val checkpoint = if counts_uses ambient then NONE else SOME checkpoint
+    fun within_share run =
+      searchBudget.with_at_most budget searchBudget.Candidate witnessed_share
+        (searchBudget.with_at_most budget searchBudget.Normalization
+           witnessed_share run) ()
+    val checkpoint =
+      if counts_uses ambient then NONE
+      else SOME {mark = mark, within_share = within_share}
     val _ =
       trace_suspended_converses level (supplied_converse_suspended early)
     val working = working_simpset_of ambient
