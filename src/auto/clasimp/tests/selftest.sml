@@ -1790,6 +1790,29 @@ val _ =
                 (emptied_p : 'a set -> bool) {} ==>
                 emptied_p emptied_d``))
 
+(* An assumption [?x. P x] is taken apart, and Isabelle's is not: it
+   closes a goal whose conclusion comes to the same. *)
+val _ =
+  List.app
+    (fn (what, assumption, conclusion) =>
+      check
+        ("asm_full_simp closes what an assumption states: " ^ what,
+         fn () =>
+           valid_closes
+             (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [])
+             ([assumption], conclusion)))
+    [("an element of an image, its equation last",
+      ``?x : num. x IN IMAGE (parts_f : num -> num) s /\ x = a + 0``,
+      ``?x : num. x = a + 0 /\ x IN IMAGE (parts_f : num -> num) s``),
+     ("an element of an image, its equation first",
+      ``?x : num. x = a /\ x IN IMAGE (parts_f : num -> num) s``,
+      ``?x : num. x IN IMAGE (parts_f : num -> num) s /\ x = a``),
+     ("a member of a union", ``(a : num) IN BIGUNION sets``,
+      ``?x. x = a /\ x IN BIGUNION (sets : num set set)``),
+     ("the conjuncts in another order",
+      ``?x : num. parts_p x /\ parts_q x``,
+      ``?x : num. parts_q x /\ parts_p x``)]
+
 (* A rule whose right-hand side names a variable only its condition
    binds rewrites, the condition naming the variable from the context:
    Isabelle's [x : A ==> F A = G x]. *)

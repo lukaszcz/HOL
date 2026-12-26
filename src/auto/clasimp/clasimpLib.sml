@@ -7966,19 +7966,64 @@ fun simp_with_state bound state resolved =
   clasetLib.assuming resolved
     (deferred_view_tactic state (fn viewed => bound viewed state))
 
+(* The conclusion of the goal, proved from assumptions that name witnesses
+   for its existential quantifiers, see [contextual_witness].  The
+   search has the private allowance a view has (RESOURCE_BUDGETS.md):
+   every unit is charged to the invocation, but a search whose units pass
+   the allowance, those of [prover] included, finds no witness, and the
+   invocation's budget is the caller's again. *)
+fun witnessed_by_assumptions budget prover (assumptions, conclusion) =
+  let
+    fun used () = #normalization (searchBudget.usage budget)
+    val start = used ()
+    exception Spent
+    fun charge kind =
+      if used () - start > view_allowance_steps then raise Spent
+      else searchBudget.charge budget kind
+  in
+    case contextual_witness charge (SOME prover)
+           (map Thm.ASSUME assumptions) conclusion of
+        SOME theorem => ([], fn _ => theorem)
+      | NONE =>
+          raise ERR "witnessed_by_assumptions"
+            "the assumptions name no witness"
+  end
+
+(* [asm_full_simp] takes an assumption [?x. P x] apart, and the conclusion
+   may state the same.  Isabelle's keeps the assumption whole, and it
+   closes that goal.  Here the parts name the witness.  An equation
+   [x = t] among them has rewritten [x] in the conclusion already, so what
+   the conclusion makes of it at the witness has the same term on both
+   sides. *)
+fun close_by_parts_of_assumption budget goal (_ : Context.t) =
+  let
+    fun reflexive equation =
+      let val (left, right) = boolSyntax.dest_eq equation
+      in if Term.aconv left right then SOME (Thm.REFL left) else NONE end
+  in
+    witnessed_by_assumptions budget
+      {provable = boolSyntax.is_eq, prove = reflexive} goal
+  end
+
 fun standalone_simp name bound ss arguments =
   failing_when_spent name (fn goal =>
     let val budget = normalization_budget ()
     in
       resolved_simp
         (fn resolved => fn current => fn ctxt =>
-          simp_with_state bound (simp_state true ctxt budget ss resolved)
+          simp_with_state (bound budget)
+            (simp_state true ctxt budget ss resolved)
             resolved current ctxt) arguments goal
     end)
 
-val asm_full_simp = standalone_simp "asm_full_simp" asm_full_simp_bound
+val asm_full_simp =
+  standalone_simp "asm_full_simp"
+    (fn budget => fn viewed => fn state =>
+      Tactical.THEN
+        (asm_full_simp_bound viewed state,
+         Tactical.TRY (close_by_parts_of_assumption budget)))
 val safe_asm_full_simp =
-  standalone_simp "safe_asm_full_simp" safe_asm_full_simp_bound
+  standalone_simp "safe_asm_full_simp" (K safe_asm_full_simp_bound)
 
 fun cascade_safe_simp policy ss arguments =
   simplifying_goal ss
@@ -8392,7 +8437,7 @@ fun add_simp_wrapper ss simp_args =
   simp_wrapper
     (asm_full_simp ss simp_args,
      standalone_simp "add_simp_wrapper"
-       (instance_simp_bound CommutedInstances) ss simp_args)
+       (K (instance_simp_bound CommutedInstances)) ss simp_args)
 
 fun add_safe_simp_wrapper ss simp_args =
   let
@@ -11142,11 +11187,7 @@ val CS_BESTSIMP_TAC = CS_search "CS_BESTSIMP_TAC" best_search
    assumption can name a witness: a conclusion with no existential, or
    one none of whose atoms has the head of an assumption's atom (a
    condition [x IN P] has the head of [P a], see [contextual_witness]),
-   is not searched.  And the search has the private allowance a view
-   has (RESOURCE_BUDGETS.md): every unit is charged to the invocation,
-   but a search whose units, the simplification of its conditions
-   included, pass the allowance finds no witness, and the invocation's
-   budget is the caller's again. *)
+   is not searched. *)
 local
   fun atom_heads (term, heads) =
     case Lib.total boolSyntax.dest_conj term of
@@ -11184,29 +11225,19 @@ in
 end
 
 fun close_by_assumption_witness budget (simplify : tactic)
-      (goal as (assumptions, conclusion)) ctxt =
+      (goal as (assumptions, _)) ctxt =
   let
-    fun no_witness () =
-      raise ERR "close_by_assumption_witness"
-        "the assumptions name no witness"
-    val _ = if may_name_a_witness goal then () else no_witness ()
-    val start = #normalization (searchBudget.usage budget)
-    exception Spent
-    fun charge kind =
-      if #normalization (searchBudget.usage budget) - start >
-         view_allowance_steps
-      then raise Spent
-      else searchBudget.charge budget kind
     fun prove condition =
       case simplify (assumptions, condition) ctxt of
           ([], validation) => SOME (validation [])
         | _ => NONE
       handle HOL_ERR _ => NONE
   in
-    case contextual_witness charge (SOME {provable = K true, prove = prove})
-           (map Thm.ASSUME assumptions) conclusion of
-        SOME theorem => ([], fn _ => theorem)
-      | NONE => no_witness ()
+    if may_name_a_witness goal then
+      witnessed_by_assumptions budget {provable = K true, prove = prove} goal
+    else
+      raise ERR "close_by_assumption_witness"
+        "the assumptions name no witness"
   end
 
 fun clarsimp_driver budget

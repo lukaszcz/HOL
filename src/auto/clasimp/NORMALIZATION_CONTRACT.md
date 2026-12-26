@@ -48,6 +48,10 @@ described in `../RESOURCE_BUDGETS.md`.
   time, so a rule can discharge it, and not after that, which cuts a
   rule firing inside its own growing condition; it is still matched
   against the context.
+- **Conclusion stated by an assumption** (`close_by_parts_of_assumption`).
+  `asm_full_simp` takes an assumption `?x. P x` apart, so it closes a
+  conclusion whose witnesses its assumptions name, as above; of the other
+  conjuncts it proves only equations between equal terms.
 - **Witnessed rewrites** (`witnessed_rules`).  A supplied rule whose
   right-hand side has a variable only its conditions bind is served by
   a reducer, in place of HOL4's rewrite to `T`, as Isabelle keeps it,
