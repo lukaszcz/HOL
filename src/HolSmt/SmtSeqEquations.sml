@@ -1984,6 +1984,37 @@ struct
       split ([], List.rev (#facts st))
     end
 
+  (* An equivalence can follow just by normalizing the sequence equations
+     on its sides, without considering any of the Boolean cases. *)
+  fun boolean_contradiction negative =
+    let
+      fun boolean_equation t =
+        boolSyntax.is_eq t andalso Term.type_of (boolSyntax.lhs t) = Type.bool
+      fun whole t =
+        if is_list_equation t then
+          SOME (SOME (eq_normal (boolSyntax.dest_eq t)))
+        else if boolean_equation t orelse boolSyntax.is_imp_only t orelse
+                boolSyntax.is_neg t orelse boolSyntax.is_conj t orelse
+                boolSyntax.is_disj t orelse boolSyntax.is_cond t then NONE
+        else SOME NONE
+      fun node t =
+        if boolSyntax.is_imp_only t then SOME (rewr boolTheory.IMP_DISJ_THM t)
+        else NONE
+    in
+      case Lib.total boolSyntax.dest_neg (Thm.concl negative) of
+        NONE => NONE
+      | SOME t =>
+          if boolean_equation t then
+            case SmtReplayCanon.rewrite_shared {whole = whole, node = node} t of
+              SOME normal =>
+                Option.map
+                  (fn same => contradiction negative
+                    (Thm.EQ_MP (Thm.SYM normal) same))
+                  (reflexivity (boolSyntax.dest_eq (rhs_of normal)))
+            | NONE => NONE
+          else NONE
+    end
+
   (* The refutation of the facts of [st].  Without [history] the branch ends
      where only case splits or matching elements are left, so it ends by
      itself. *)
@@ -2002,7 +2033,10 @@ struct
         SOME found => split_length again st found
       | NONE =>
       case history of
-        NONE => raise Open
+        NONE =>
+          (case Lib.get_first boolean_contradiction (of_kind Pending st) of
+             SOME theorem => theorem
+           | NONE => raise Open)
       | SOME history =>
           case take_pending st of
             SOME (pending, without) => branch again without pending
