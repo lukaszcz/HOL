@@ -9998,10 +9998,17 @@ end
      normalized before the parent is retried. *)
   fun z3_assertion_conv normalize_leaf prove tm =
   let
-    fun changed theorem =
-      let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
-      in not (Term.aconv lhs rhs) end
+    (* The same shared input may occur in distinct LET pattern contexts. *)
+    val memo = SmtPointerTable.new
+      {hint = fn (pending, term) =>
+         Word.xorb (Word.fromInt pending, SmtResource.pointer_code term),
+       initial = 1, plateau = Array.maxLen}
+    fun same ((pending, term), (other, occurrence)) =
+      pending = other andalso Portable.pointer_eq (term, occurrence)
     fun normalize pending input =
+      SmtPointerTable.memo_with same memo (pending, input)
+        (fn () => visit pending input)
+    and visit pending input =
       let
         val children =
           if Term.is_abs input then
@@ -10063,61 +10070,27 @@ end
         case children of
           NONE => root
         | SOME theorem =>
-            if changed theorem then
-              SOME (case root of
-                      NONE => theorem
-                    | SOME expansion => Thm.TRANS theorem expansion)
-            else
-              SOME (case root of NONE => Thm.REFL current
-                               | SOME expansion => expansion)
+            SOME (case root of
+              NONE => theorem
+            | SOME expansion => Thm.TRANS theorem expansion)
       end
   in
     case normalize 0 tm of NONE => Thm.REFL tm | SOME theorem => theorem
   end
 
   local
-    val commutativity = smtfloatTheory.smtfp_add_RNE_comm
-    val (_, equation) = boolSyntax.dest_imp (Thm.concl commutativity)
-    val (source, _) = boolSyntax.dest_eq equation
-    val add = smtfloat_const "smtfp_add"
-    val rne = smtfloat_const "RNE"
     val last_indexof = holsmt_const "smt_seq_last_indexof"
-    val width_limit =
-      Arbnum.fromInt SmtResource.max_fp_arithmetic_circuit_width
 
-    fun wide tm =
-      case Lib.total (smtfp_format o Term.type_of) tm of
-        SOME (exponent, significand) =>
-          Arbnum.compare (Arbnum.+ (exponent, significand), width_limit)
-            <> LESS
-      | NONE => false
-
-    (* For formats whose symbolic arithmetic is outside the replay circuit
-       bound, canonicalize RNE addition before Z3 bit-blasts it. The law
-       concerns SMT values, including NaN and signed zero. *)
-    fun normalize_checked_leaf compute_last_index tm =
+    fun normalize_checked_leaf compute_last_index order tm =
       case boolSyntax.strip_comb tm of
-        (head, [rounding, left, right]) =>
-          if Term.same_const head add andalso
-             Term.aconv rounding rne andalso
-             wide tm andalso Term.compare (left, right) = GREATER
-          then
-            let
-              val law = Drule.INST_TY_TERM
-                (Term.match_term source tm) commutativity
-              val (condition, _) = boolSyntax.dest_imp (Thm.concl law)
-            in
-              SOME (Thm.MP law
-                (Drule.EQT_ELIM (computeLib.EVAL_CONV condition)))
-            end
-          else NONE
-      | (head, [_, _]) =>
+        (head, [_, _]) =>
           (* Some Z3 rewriters compute the last index incorrectly. *)
           if Term.same_const head last_indexof then
             (SOME (compute_last_index tm)
              handle Conv.UNCHANGED => NONE)
           else NONE
-      | _ => NONE
+      | application => Option.map (fn rewrite => rewrite tm)
+          (order application)
 
     fun assertion_to_smt convert =
       Tactical.THEN
@@ -10134,9 +10107,11 @@ end
       Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
 
     fun Z3_CHECKED_SIMP_TAC compute_last_index =
-      Tactical.THEN (SIMP_TAC true, assertion_to_smt
-        (z3_assertion_conv (normalize_checked_leaf compute_last_index)
-          prove_z3_roundtrip_expansion))
+      Tactical.THEN (SIMP_TAC true, assertion_to_smt (fn tm =>
+        z3_assertion_conv
+          (normalize_checked_leaf compute_last_index
+            (SmtFpNormalize.operand_order ()))
+          prove_z3_roundtrip_expansion tm))
 
   end
 

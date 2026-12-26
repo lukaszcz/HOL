@@ -629,16 +629,26 @@ struct
         val order = SmtFpNormalize.operand_order ()
         fun node tm =
           let
-            val ordered = order tm
+            val ordered = Option.map (fn rewrite => rewrite tm)
+              (order (boolSyntax.strip_comb tm))
             val current = case ordered of NONE => tm
               | SOME th => boolSyntax.rhs (Thm.concl th)
             val value = Lib.total (Lib.tryfind (fn rewrite =>
               rewrite current)) (Net.match current rewrites)
           in
-            case (ordered, value) of
-              (SOME ordered, SOME value) => SOME (Thm.TRANS ordered value)
-            | (SOME _, NONE) => ordered
-            | (NONE, _) => value
+            case value of
+              NONE => ordered
+            | SOME value =>
+                let
+                  val prefix = case ordered of NONE => value
+                    | SOME ordered => Thm.TRANS ordered value
+                in
+                  (* A value law removes operators. Revisit its result at
+                     the root, with the operands already normalized. *)
+                  SOME (case node (boolSyntax.rhs (Thm.concl value)) of
+                    NONE => prefix
+                  | SOME further => Thm.TRANS prefix further)
+                end
           end
         val normalized = case SmtReplayCanon.rewrite_shared
             {whole = Lib.K NONE, node = node} equation of

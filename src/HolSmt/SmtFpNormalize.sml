@@ -20,15 +20,19 @@ struct
     fun operand_order () =
       let
         val compare = Susp.delay SmtReplayTermBridge.new_term_order
-      in fn tm =>
-        case boolSyntax.strip_comb tm of
+        fun out_of_order operands =
+          Susp.force compare operands = GREATER
+          handle error as Feedback.HOL_ERR detail =>
+            if SmtResource.is_limit detail then false else raise error
+      in fn application =>
+        case application of
           (head, arguments as _ :: left :: right :: _) =>
             (case List.find (fn (operator, arity, _) =>
                 Term.same_const head operator andalso
                 length arguments = arity) commutativity of
                SOME (_, _, rewrite) =>
-                 if Susp.force compare (left, right) = GREATER
-                 then SOME (rewrite tm) else NONE
+                 if out_of_order (left, right)
+                 then SOME rewrite else NONE
              | NONE => NONE)
         | _ => NONE
       end

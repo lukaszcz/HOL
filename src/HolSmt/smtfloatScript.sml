@@ -11471,20 +11471,13 @@ Proof
   rw [] >> gvs [binary_ieeeTheory.float_values]
 QED
 
-Theorem smtfp_add_RNE_comm:
-  2 <= dimindex (:'w) ==>
-  smtfp_add RNE (x : ('t,'w) smtfp) y = smtfp_add RNE y x
-Proof
-  simp [smtfp_add_comm]
-QED
-
 Theorem smtfp_add_circuit_RNE_comm:
   2 <= dimindex (:'w) ==>
   SND (smtfp_addsub_circuit F RNE (x : ('t,'w) smtfp) y) =
   SND (smtfp_addsub_circuit F RNE y x)
 Proof
   simp [GSYM smtfp_add_circuit_correspondence,
-        smtfp_add_RNE_comm]
+        smtfp_add_comm]
 QED
 
 Theorem smtfp_sub_circuit_correspondence:
