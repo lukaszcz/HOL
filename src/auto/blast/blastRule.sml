@@ -84,9 +84,12 @@ fun bool_compare (false, true) = LESS
 val cache_key_compare = Int.compare
 
 (* The shape hash of a formula looked up [safe] or not reads every
-   unassigned unknown alike, a name by its length and ends, and only the
-   first [shape_hash_nodes] nodes of the formula; [same_shape] tells
-   such formulas apart.  It also tells whether those nodes hold an
+   unassigned unknown alike and a name by its length and ends. It reads
+   the first [shape_hash_nodes] nodes and, for a longer formula, the
+   length of its right spine. The tails of a conjunction may all have
+   the same prefix; comparing each with every previous tail would be
+   cubic. [same_shape] decides equality, not the hash.
+   The walk also tells whether the nodes it visited hold an
    unknown, and a formula it does not read to the end may hold one.
    Measured, the walks below poll at each node they visit, and a poll is
    charged as a candidate.  The hash polls at its first
@@ -134,7 +137,15 @@ fun shape_hash measured checkpoint safe formula =
            | left $ right => walk (right, walk (left, hash * 0w31 + 0w9)))
     and walks ([], hash) = hash
       | walks (term :: terms, hash) = walks (terms, walk (term, hash))
-    val hash = Word.toIntX (walk (formula, if safe then 0w1 else 0w0))
+    fun spine (_ $ right, hash) = spine (right, hash + 0w1)
+      | spine (Var (variable, _), hash) =
+          (case !variable of
+               SOME assigned => spine (assigned, hash)
+             | NONE => hash)
+      | spine (_, hash) = hash
+    val prefix = walk (formula, if safe then 0w1 else 0w0)
+    val hash = Word.toIntX (if !budget = 0 then spine (formula, prefix)
+                            else prefix)
   in
     (hash, !unknown)
   end
@@ -2488,12 +2499,19 @@ fun cell_pretype (unassigned as {cells, ...} : unassigned) cell =
 fun cell_type unassigned cell =
   resolved unassigned (cell_pretype unassigned cell)
 
-fun has_unassigned term =
-  case norm term of
+(* [norm] stops at a binder, and what it returns is normal in every part
+   outside one: no assigned unknown and no redex is left there.  So the
+   walks below normalize a value once and an abstraction's body as they
+   enter it.  Normalizing each part they reach would read a subterm again
+   for every application around it. *)
+fun has_unassigned term = unassigned_in (norm term)
+
+and unassigned_in normal =
+  case normal of
       Var _ => true
-    | Const (_, arguments) => List.exists has_unassigned arguments
+    | Const (_, arguments) => List.exists unassigned_in arguments
     | Abs (_, body) => has_unassigned body
-    | left $ right => has_unassigned left orelse has_unassigned right
+    | left $ right => unassigned_in left orelse unassigned_in right
     | _ => false
 
 (* The HOL type a type prototerm encodes. *)
@@ -2563,8 +2581,9 @@ fun inferUnassigned unassigned {skolem, fvar}
           in Pretype.Tyop {Thy = Thy, Tyop = Tyop, Args = map expected Args}
           end
       fun unify (left, right) = in_env unassigned (Pretype.unify left right)
-      fun infer bounds term =
-        case norm term of
+      fun infer bounds term = infer_normal bounds (norm term)
+      and infer_normal bounds normal =
+        case normal of
             Var (cell, _) => cell_pretype unassigned cell
           | Const (name, arguments) =>
               constant_pretype type_pretype name arguments
@@ -2582,8 +2601,8 @@ fun inferUnassigned unassigned {skolem, fvar}
               end
           | function $ argument =>
               let
-                val function_type = infer bounds function
-                val argument_type = infer bounds argument
+                val function_type = infer_normal bounds function
+                val argument_type = infer_normal bounds argument
                 val range = in_env unassigned Pretype.new_uvar
               in
                 unify
@@ -2599,8 +2618,8 @@ fun inferUnassigned unassigned {skolem, fvar}
     end
 
 (* Only a constant carries its type; every other type follows from the
-   expected one, read off the function an argument is applied to.  Each
-   subterm is normalized as it is reached ([norm] stops at a binder), so
+   expected one, read off the function an argument is applied to.  The
+   term and each binder's body are normalized as they are reached, so
    no assigned cell and no redex is left: an application's head is then
    a constant, a Skolem, a free or bound variable, or an unassigned cell,
    whose type [inferUnassigned] has found.  A binder is made a fresh
@@ -2620,17 +2639,18 @@ fun holTerm unassigned {skolem, fvar} expected term =
            Ty = Type.type_subst instantiation generic}
       end
 
-    fun build environment expected term =
-      case norm term of
+    fun build environment expected normal =
+      case normal of
           Abs (name, body) =>
             let
               val (domain, range) = Type.dom_rng expected
               val bound = genvar domain
             in
               Term.rename_bvar name
-                (mk_abs (bound, build (bound :: environment) range body))
+                (mk_abs
+                   (bound, build (bound :: environment) range (norm body)))
             end
-        | normal =>
+        | _ =>
             let val (head, arguments) = strip_comb normal
             in
               List.foldl
@@ -2654,7 +2674,7 @@ fun holTerm unassigned {skolem, fvar} expected term =
             raise mk_HOL_ERR "blastRule" "holTerm"
               "the prototerm has no HOL head"
   in
-    build [] expected term
+    build [] expected (norm term)
   end
 
 fun goalFrees (Cache {goal_terms, ...}) =
