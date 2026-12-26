@@ -6761,7 +6761,9 @@ fun normalization_budget () =
    long.  Its tableau search has an allowance of its own, so that neither
    it nor the classical searches keep the others from their proofs by what
    they spend.  The goals share that one too, in every reading of the
-   call's facts. *)
+   call's facts, but only what is spent in vain counts: the first goal
+   without a proof ends a reading, and a call may split into many goals
+   that each need a part of the allowance. *)
 val force_limits : searchBudget.limits =
   {candidates = SOME 100000, applications = SOME 10000,
    normalization = SOME 100000}
@@ -10656,6 +10658,8 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
         search_cs goal ctxt
     val best_slice = ref best
     val (tableau_goals, tableau_validation) = PAIRS_REDUCED_TAC goal ctxt
+    val give_back =
+      if own_budget then searchBudget.checkpoint tableau_budget else ignore
     (* the limit of the call that the classical engines ran into *)
     val spent = ref (NONE : exn option)
     val tableau_goal = hd tableau_goals
@@ -10839,7 +10843,7 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
     case forceScheduler.run
            [within_budget best_turn, tableau_turn,
             within_budget depth_turn] of
-        SOME result => result
+        SOME result => (give_back (); result)
       | NONE =>
           raise getOpt (!spent, ERR "force_search"
                                   "all FORCE search engines exhausted")

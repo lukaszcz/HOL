@@ -7769,6 +7769,37 @@ val _ =
                       (~force_p a \/ ~(?y. force_p y /\ force_r x y) \/
                        (?z w. force_p z /\ force_r x w /\ force_r w z)))``)])
 
+(* The tableau proves each copy with a part of its allowance, but not all
+   of them with one. *)
+val _ =
+  check
+    ("FORCE's tableau has its allowance for each goal it proves",
+     fn () =>
+       let
+         val problem =
+           ``(!x:num. force_p a /\ (force_p x ==>
+                      (?y. force_p y /\ force_r x y)) ==>
+                (?z w. force_p z /\ force_r x w /\ force_r w z)) <=>
+             (!x. (~force_p a \/ force_p x \/
+                   (?z w. force_p z /\ force_r x w /\ force_r w z)) /\
+                  (~force_p a \/ ~(?y. force_p y /\ force_r x y) \/
+                   (?z w. force_p z /\ force_r x w /\ force_r w z)))``
+         fun copy n =
+           Term.subst
+             (map (fn v =>
+                 let val (name, ty) = Term.dest_var v
+                 in v |-> Term.mk_var (name ^ Int.toString n, ty) end)
+                (Term.free_vars problem))
+             problem
+       in
+         Lib.total
+           (autoTestTimeout.apply
+              (Time.fromSeconds
+                 (if Systeml.ML_SYSNAME = "mosml" then 600 else 60))
+              (valid_closes (clasimpLib.FORCE_TAC [])))
+           ([], boolSyntax.list_mk_conj (List.tabulate (5, copy))) = SOME true
+       end)
+
 val _ =
   check
     ("FORCE preserves first-best expansions across small turns",

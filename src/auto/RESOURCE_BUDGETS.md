@@ -118,7 +118,8 @@ normalization for BLAST, whose steps are the cheapest, and 5000, 500 and
 500 for the other two.  BLAST's budget is a child of an allowance of its
 own (`tableau_limits`: 1000000 candidates, 10000 applications, 100000
 normalization), one for all the goals and readings of the call, and
-BLAST drops out when that is spent.  It is left out on a goal on which
+BLAST drops out when that is spent.  What it spends on a goal that one
+of the engines proves is given back.  It is left out on a goal on which
 it has failed with the same claset, since the simpset's views, with
 which the goal is tried again, do not concern it.  The budgets of the
 other two are children of the invocation's.  When its limit is reached,
