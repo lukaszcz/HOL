@@ -872,17 +872,168 @@ fun closing tactic =
 fun stepping tactic = stepping_invocation (NTactical.DETERM o tactic)
 fun public_safe tactic = safe_invocation (NTactical.DETERM o tactic)
 
+(* An elimination [P ==> (!x. A x ==> B x ==> r) ==> r] exposes a
+   witness. Search may need an ordinary introduction for P to choose x.
+   When that rule proves the converse, a tactic returning goals can
+   instead leave the choice to the caller: [P <=> ?x. A x /\ B x].
+   Derive both implications with the kernel. Neither rule alone licences
+   the replacement. *)
+local
+  open boolSyntax
+
+  fun converse major v combined
+        ({spec = {kind = clasetRules.Intro, safe = false, ...}, thm, ...} :
+          clasetLib.aesop_rule) =
+        (let
+          val intro = Drule.SPEC_ALL thm
+          val (prems, target) = strip_imp_only (concl intro)
+          fun apply extra =
+            let
+              val inst = match_term (pairSyntax.mk_pair (target, extra))
+                                    (pairSyntax.mk_pair (major, v))
+              val rule = Drule.INST_TY_TERM inst intro
+              val facts = Drule.CONJUNCTS (Thm.ASSUME combined)
+              fun supply (premise, SOME proof) =
+                    Option.map (Thm.MP proof)
+                      (List.find (aconv premise o concl) facts)
+                | supply (_, NONE) = NONE
+            in
+              List.foldl supply (SOME rule) (#1 (strip_imp_only (concl rule)))
+            end
+        in
+          case Lib.op_set_diff aconv (free_varsl prems) (free_vars target) of
+              [extra] => if null (hyp intro) then apply extra else NONE
+            | _ => NONE
+        end handle HOL_ERR _ => NONE)
+    | converse _ _ _ _ = NONE
+
+  (* A destruction gives the existential directly. For an elimination,
+     choose the existential itself as the result of the minor premise. *)
+  fun expose clasetRules.Dest th = SOME th
+    | expose clasetRules.Elim th =
+        let
+          val (major, rest) = dest_imp_only (concl th)
+          val (minor, result) = dest_imp_only rest
+          val (w, body) = dest_forall minor
+          val v = variant (free_vars (concl th)) w
+          val (conditions, final) = strip_imp_only (subst [w |-> v] body)
+        in
+          if not (is_var result andalso aconv result final) then NONE
+          else
+            let
+              val witness = mk_exists (v, list_mk_conj conditions)
+              val exists = Thm.EXISTS (witness, v)
+                (Drule.LIST_CONJ (map Thm.ASSUME conditions))
+              val branch = Thm.GEN v (Lib.itlist Thm.DISCH conditions exists)
+              val opened = Thm.INST [result |-> witness] th
+              val forward = Thm.MP (Thm.MP opened (Thm.ASSUME major)) branch
+            in SOME (Thm.DISCH major forward) end
+        end
+    | expose _ _ = NONE
+
+  (* When a defining equation removes the binder, repeated introductions
+     must still get smaller, including after instantiation. Otherwise
+     [P n <=> ?m. m = SUC n /\ Q m] and its converse with P and Q
+     exchanged would send a safe tactic from P n to P (SUC (SUC n)). *)
+  fun decreases left right =
+    let
+      fun copies v tm =
+        if is_comb tm then copies v (rator tm) + copies v (rand tm)
+        else if is_abs tm then
+          let val (w, body) = dest_abs tm
+          in if aconv v w then 0 else copies v body end
+        else if aconv v tm then 1 else 0
+    in
+      Term.term_size right < Term.term_size left andalso
+      List.all (fn v => copies v right <= copies v left) (free_vars right)
+    end
+
+  fun inversion cs forward =
+    let
+      val (major, witness) = dest_imp_only (concl forward)
+      val (w, body) = dest_exists witness
+      val v = variant (free_vars (concl forward)) w
+      val combined = subst [w |-> v] body
+      fun equivalent proof =
+        let
+          val back = Thm.CHOOSE (v, Thm.ASSUME witness) proof
+          val eq = Drule.IMP_ANTISYM_RULE forward (Thm.DISCH witness back)
+          val read = Conv.CONV_RULE
+            (Conv.RAND_CONV (Conv.TRY_CONV Unwind.UNWIND_EXISTS_CONV)) eq
+          val right = rhs (concl read)
+        in
+          if (is_exists right orelse decreases major right) andalso
+             not (can (find_term (can (match_term major))) right)
+          then SOME read else NONE
+        end
+    in
+      if free_in v combined andalso not (aconv major witness) then
+        Option.mapPartial equivalent
+          (Lib.get_first (converse major v combined)
+            (clasetLib.aesop_target_rules cs
+              {q = major, qvars = Term.empty_tmset}))
+      else NONE
+    end
+
+  (* Derive the views from the effective claset, after local deletions.
+     They are not declarations in the claset used for search. *)
+  val with_inversions =
+    memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
+      (fn cs =>
+         let
+           fun add kind th current =
+             let
+               val name = clasetLib.fresh_rule_name
+                 {prefix = "__inverse_", from = 0} current
+               val spec = {kind = kind, safe = true, prio = NONE}
+             in clasetLib.add_derived_rule spec (name, Drule.GEN_ALL th)
+                  current end
+           fun install eq current =
+             let val (out, back) = Thm.EQ_IMP_RULE eq
+             in
+               (* Use the contrapositive on a negative fact before the
+                  swapped introduction can exchange it with the goal. *)
+               current |> add clasetRules.Intro back
+                       |> add clasetRules.Dest out
+                       |> add clasetRules.Dest (Drule.CONTRAPOS back)
+             end
+           fun derive (({kind, safe, ...} : clasetLib.rulespec, (_, th)),
+                       current) =
+             if not safe orelse kind = clasetRules.Intro orelse
+                not (null (hyp th)) then current
+             else
+               case Option.mapPartial (inversion cs)
+                      (expose kind (Drule.SPEC_ALL th))
+                      handle HOL_ERR _ => NONE of
+                   NONE => current
+                 | SOME eq => install eq current
+         in List.foldr derive cs (clasetLib.rules_of cs) end)
+in
 (* The saturating tactics report a no-op as failure, and inserting a fact is
    not a no-op, so their progress test spans the whole invocation: an engine
    that finds no step leaves the supplied facts in the residue instead of
-   discarding them.  With nothing to insert this is exactly the engine's own
-   test.  The step tactics keep theirs, since one that could "succeed" by
-   inserting alone would make NREPEAT insert for ever. *)
-fun progress_with invoke tactic theorems =
-  Tactical.CHANGED_TAC
-    (invoke (NTactical.DETERM o NTactical.NTRY o tactic) theorems)
-
-fun progress tactic = progress_with safe_invocation tactic
+   discarding them. The step tactics keep theirs, since one that could
+   "succeed" by inserting alone would make NREPEAT insert for ever.
+   Keep the first reduction unless the second closes more branches. *)
+fun progress tactic =
+  let
+    fun attempt cs = NTactical.DETERM (NTactical.NTRY (tactic cs))
+    fun finish cs goal ctxt =
+      case attempt cs goal ctxt of
+          proof as ([], _) => proof
+        | first as (goals, _) =>
+            let val extra = with_inversions cs
+            in
+              if Portable.pointer_eq (cs, extra) then first
+              else
+                let val other as (rest, _) = attempt extra goal ctxt
+                in
+                  if goals_eq goals [goal] orelse length rest < length goals
+                  then other else first
+                end
+            end
+  in fn facts => Tactical.CHANGED_TAC (safe_invocation finish facts) end
+end
 
 fun SAFE_TAC theorems = progress CS_SAFE_TAC theorems
 fun CLARIFY_TAC theorems = progress CS_CLARIFY_TAC theorems

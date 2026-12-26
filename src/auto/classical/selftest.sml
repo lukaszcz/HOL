@@ -8418,6 +8418,31 @@ val naming_theorems =
       Rewrite.REWRITE_TAC [gd_K_def])]
 val naming_rules = map clasetLib.Intro naming_theorems
 
+(* Opening a witness fixed by an equation would turn the ordinary
+   introduction into [gd_K (SUC n) ==> gd_K n]. No ancestor repeats. *)
+val _ =
+  test
+    ("a recursive elimination does not make a goal grow in safe steps",
+     fn () =>
+       let
+         val elim = Tactical.prove
+           (``!n r. gd_K n ==> (!m. m = SUC n ==> gd_K m ==> r) ==> r``,
+            simpLib.SIMP_TAC boolSimps.bool_ss [gd_K_def])
+         val intro = Tactical.prove
+           (``!n m. m = SUC n ==> gd_K m ==> gd_K n``,
+            Rewrite.REWRITE_TAC [gd_K_def])
+         fun refuses tac =
+           let val rules = [clasetLib.SElim elim, clasetLib.Intro intro]
+           in
+             case autoTestTimeout.apply (Time.fromSeconds 10)
+                    (total (test_valid (tac rules))) ([], ``gd_K 0``) of
+                 NONE => true
+               | SOME _ => false
+           end handle autoTestTimeout.TIMEOUT _ => false
+       in
+         List.all refuses [classicalLib.SAFE_TAC, classicalLib.CLARIFY_TAC]
+       end)
+
 (* The bytecode interpreter is some thirty times slower: BEST_TAC's split
    of a goal with many parameters below takes 21 s there. *)
 val closing_budget_seconds =

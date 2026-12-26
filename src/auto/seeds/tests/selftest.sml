@@ -430,6 +430,91 @@ fun terminates_within seconds = within seconds (fn _ => true)
 
 val _ =
   check
+    ("SAFE can keep an image's witness bound in both directions",
+     fn () =>
+       closes_within 20 (classicalLib.SAFE_TAC [])
+         ([], ``y IN IMAGE f s <=> ?x. x IN s /\ y = f x``))
+
+val _ =
+  check
+    ("a safe preimage step uses the matching pair of rules",
+     fn () =>
+       let
+         val goal = ([``(f:'a -> 'b) x IN s``],
+                     ``x IN PREIMAGE (f:'a -> 'b) s``)
+         fun check_tactic tactic =
+           let
+             fun without rule =
+               within 20 (not o Option.isSome)
+                 (tactic [clasetLib.Del ("pred_setAutoSeed$" ^ rule)]) goal
+           in
+             closes_within 20 (tactic []) goal andalso
+             without "PREIMAGE_I_AUTO" andalso without "PREIMAGE_E_AUTO"
+             andalso clasetLib.with_claset clasetLib.empty_cs
+               (fn () => within 20 (not o Option.isSome) (tactic []) goal) ()
+             andalso closes_within 20 (tactic []) goal
+           end
+       in
+         List.all check_tactic
+           [classicalLib.SAFE_TAC, classicalLib.CLARIFY_TAC]
+       end)
+
+val _ =
+  check
+    ("SAFE keeps the proof of an image beside an open goal",
+     fn () =>
+       within 20
+         (fn SOME ([([], w)], _) => aconv w ``q:bool`` | _ => false)
+         (classicalLib.SAFE_TAC [])
+         ([], ``(y IN IMAGE f s <=> ?x. x IN s /\ y = f x) /\ q``))
+
+val _ =
+  check
+    ("SAFE can keep the element of a mapped list bound",
+     fn () =>
+       closes_within 20 (classicalLib.SAFE_TAC [])
+         ([], ``MEM y (MAP f l) <=> ?x. y = f x /\ MEM x l``))
+
+val _ =
+  check
+    ("safe tactics keep the goal when reading a negated preimage",
+     fn () =>
+       let
+         fun keeps tac =
+           within 20
+             (fn SOME ([([a], w)], _) =>
+                   aconv a ``(f:'a -> 'b) x NOTIN s`` andalso
+                   aconv w ``q:bool``
+               | _ => false)
+             (tac []) ([``x NOTIN PREIMAGE (f:'a -> 'b) s``], ``q:bool``)
+       in
+         List.all keeps [classicalLib.SAFE_TAC, classicalLib.CLARIFY_TAC]
+       end)
+
+val _ =
+  check
+    ("the more specific safe elimination gives the witness to expose",
+     fn () =>
+       closes_within 20 (classicalLib.SAFE_TAC [])
+         ([], ``x IN BIGUNION (IMAGE f s) <=> ?i. i IN s /\ x IN f i``))
+
+val _ =
+  check
+    ("safe tactics leave the existential for an image with no witness",
+     fn () =>
+       let
+         fun leaves tactic =
+           case #1 (Tactical.VALID (tactic [])
+                      ([], ``y IN IMAGE (f:'a -> 'b) s``)
+                      (Context.snapshot ())) of
+               [([], w)] => aconv w ``?x. x IN s /\ y = (f:'a -> 'b) x``
+             | _ => false
+       in
+         List.all leaves [classicalLib.SAFE_TAC, classicalLib.CLARIFY_TAC]
+       end)
+
+val _ =
+  check
     ("FASTFORCE closes a subset between two abstractions",
      fn () =>
        closes_within 20 (clasimpLib.FASTFORCE_TAC []) abstraction_subset_goal)
@@ -1185,25 +1270,33 @@ val _ =
 
 (* src/HOL/Set.thy:886,896 @ f7e02b7e.  Neither goal is a corpus entry.
    Isabelle introduces an image membership with [image_eqI], an unsafe
-   [intro], and eliminates one with [imageE] [elim!].  The safe layer
-   leaves a membership to prove alone, since proving it means choosing
-   the element, and takes a membership among the assumptions apart into
-   the element and its domain. *)
+   [intro], and eliminates one with [imageE] [elim!].  The safe step
+   before a search must leave the membership alone, so search can choose
+   an element. Standalone SAFE and CLARIFY may return the existential
+   instead (checked above), but do not choose its witness either. *)
 val seed_image_goal : Abbrev.goal =
   ([], ``(seed_image_y : 'b) IN
          IMAGE (seed_image_f : 'a -> 'b) seed_image_s``)
 
 val _ =
   check
-    ("an image membership is a search step and not a safe one",
+    ("safe steps leave an image membership intact for search",
      fn () =>
-       (case Tactical.VALID (classicalLib.SAFE_TAC []) seed_image_goal
-               (Context.snapshot ()) of
-            ([(assumptions, conclusion)], _) =>
-              null assumptions andalso
-              aconv conclusion (snd seed_image_goal)
-          | _ => false)
-         handle HOL_ERR _ => true)
+       let
+         val cs = clasetLib.the_claset ()
+         fun unchanged tactic =
+           within 20
+             (fn NONE => true
+               | SOME (goals, _) =>
+                   boolSyntax.goals_eq goals [seed_image_goal])
+             tactic seed_image_goal
+       in
+         List.all unchanged
+           [classicalLib.SAFE_STEP_TAC [], classicalLib.CLARIFY_STEP_TAC [],
+            NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH NONE cs),
+            NTactical.DETERM
+              (classicalLib.CS_CLARIFY_TAC_BEFORE_SEARCH NONE cs)]
+       end)
 
 val _ =
   check
