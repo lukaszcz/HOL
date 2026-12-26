@@ -38,6 +38,8 @@ SmtNonlinearProve.{sig,sml} Checked proofs about products and integer
                         division: case splits, linear arithmetic over
                         monomials and products of pairs of facts.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
+SmtSeqEquations.{sig,sml}
+                        Equations between concatenations of lists and strings.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of

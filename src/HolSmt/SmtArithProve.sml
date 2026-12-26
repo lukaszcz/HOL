@@ -260,6 +260,53 @@ struct
     profile "arith-linear(5)(ground-subterm-eval)"
       ground_subterm_eval_conv target
 
+  (* Inspect small affine comparisons as well as native variable
+     comparisons. Rewrites often put both variables on the left. *)
+  fun affine_difference limit left right =
+    let
+      val remaining = ref limit
+      exception NonAffine
+      fun add variable weight (offset, coefficients) =
+        let
+          val previous = Option.getOpt (Redblackmap.peek
+            (coefficients, variable), Arbint.zero)
+        in (offset, Redblackmap.insert (coefficients, variable,
+              Arbint.+ (weight, previous))) end
+      fun atom sign term (state as (offset, coefficients)) =
+        let
+          val _ = remaining := !remaining - 1
+          val _ = if !remaining < 0 then raise NonAffine else ()
+          fun add_children (left,right) =
+            atom sign right (atom sign left state)
+          fun scale (left,right) =
+            if intSyntax.is_int_literal left then
+              atom (Arbint.* (sign,intSyntax.int_of_term left)) right state
+            else if intSyntax.is_int_literal right then
+              atom (Arbint.* (sign,intSyntax.int_of_term right)) left state
+            else raise NonAffine
+        in
+          if Term.is_var term then add term sign state
+          else if intSyntax.is_int_literal term then
+            (Arbint.+ (offset, Arbint.* (sign,intSyntax.int_of_term term)),
+             coefficients)
+          else if intSyntax.is_plus term then
+            add_children (intSyntax.dest_plus term)
+          else if intSyntax.is_minus term then
+            let val (left,right) = intSyntax.dest_minus term in
+              atom (Arbint.~ sign) right (atom sign left state)
+            end
+          else if intSyntax.is_negated term then
+            atom (Arbint.~ sign) (intSyntax.dest_negated term) state
+          else if intSyntax.is_mult term then
+            scale (intSyntax.dest_mult term)
+          else raise NonAffine
+        end
+      val start = (Arbint.zero, Redblackmap.mkDict Term.compare)
+    in
+      SOME (atom (Arbint.~ Arbint.one) right (atom Arbint.one left start))
+      handle NonAffine => NONE
+    end
+
   fun arith_prove_linear t =
     let
       fun profile_tactic name tac goal ctxt =
@@ -358,7 +405,7 @@ struct
         if intSyntax.is_less t then SOME (intSyntax.dest_less t, true)
         else if intSyntax.is_leq t then SOME (intSyntax.dest_leq t, false)
         else NONE
-      val difference = SmtSkeletonDispatch.affine_difference 10
+      val difference = affine_difference 10
       fun evaluate valuation (offset,coefficients) =
         List.foldl (fn ((variable,coefficient),sum) =>
           Arbint.+ (sum, Arbint.* (coefficient, valuation variable))) offset
