@@ -3761,13 +3761,15 @@ val _ =
          fun nest 0 = ``ovr_t:num -> bool``
            | nest n = mk_comb (``ovr_k``, nest (n - 1))
          val fact = mk_comb (``ovr_d``, nest 9)
+         val shorter = mk_comb (``ovr_d``, nest 8)
          val goal = ``ovr_k ovr_t = ovr_l ovr_t``
        in
          List.all
            (fn tactic =>
               closes (tactic rules) ([fact], goal) andalso
               closes (tactic (settled fact :: rules)) ([], goal))
-           [simp, clasimpLib.AUTO_TAC, clasimpLib.FASTFORCE_TAC]
+           [simp, clasimpLib.AUTO_TAC, clasimpLib.FASTFORCE_TAC] andalso
+         closes (clasimpLib.FORCE_TAC rules) ([shorter], goal)
        end)
 
 (* The simplifier charges each decision procedure for every term it is

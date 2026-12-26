@@ -520,15 +520,16 @@ fun within state value f =
      A rewrite on trial (see [settled]) is not made again, so an answer
    that is found meanwhile need not be the one outside the trial.  It is,
    where the question never came to that left-hand side.
-     A term that is being read is not read again within its reading (see
-   [read_at]).  An answer with such a refusal behind it need not be the
-   one after the reading, unless the question itself began the reading.
+     A term that is being read is not read again within its reading, and
+   a rule read at it may rewrite it only there, once the guard is proved
+   (see [read_at]).  An answer with either behind it need not be the one
+   after the reading, unless the question itself began the reading.
      A call that spent its budget is run again with growing chains of
    readings cut, and more are cut in a pass that is made again in full
    where goals are left (see [without_growth]).  An answer with such a cut
    behind it is one of runs that cut the same alone.
-     [Refused_at n] is such a refusal by the reading that has [n] others
-   around it.
+     [Reading_at n] is such a refusal or grant by the reading that has [n]
+   others around it.
      A witnessed rule's condition is refused where it is being asked
    already, or where too many are (see [asking]), with the same proviso:
    [Asked_at n] is such a refusal by the condition that has [n] others
@@ -538,13 +539,13 @@ fun within state value f =
    where none is.
      So an answer is kept with what it met of these, and holds wherever
    the same ones of the sides it met are on trial, the same terms are
-   being read if one was refused, the same conditions are being asked if
-   one was refused, and chains are cut if one was.
+   being read if one of the readings decided, the same conditions are
+   being asked if one was refused, and chains are cut if one was.
      [met] is a log, numbered and latest first: a question met what the
    log has gained since it was asked. *)
 datatype circumstance =
     Side of term
-  | Refused_at of int
+  | Reading_at of int
   | Asked_at of int
   | Chain_cut
   | Bound_kept
@@ -581,9 +582,9 @@ local
        (met, (number_met () + 1, circumstance) :: current met))
   fun sides_among circumstances =
     List.mapPartial (fn Side side => SOME side | _ => NONE) circumstances
-  fun refusals_among circumstances =
+  fun readings_among circumstances =
     List.mapPartial
-      (fn Refused_at position => SOME position | _ => NONE)
+      (fn Reading_at position => SOME position | _ => NONE)
       circumstances
   fun questions_among circumstances =
     List.mapPartial
@@ -612,7 +613,7 @@ local
         let val first = List.foldl Int.min (length around) positions
         in if first < length around then [kind first] else [] end
     in
-      outermost Refused_at (current readings) (refusals_among since) @
+      outermost Reading_at (current readings) (readings_among since) @
       outermost Asked_at (current asked) (questions_among since) @
       (if meets_cut since then [Chain_cut] else []) @
       (if meets_bound since then [Bound_kept] else []) @
@@ -647,7 +648,7 @@ local
            List.filter (fn side => boolSyntax.tmem side sides)
              (current trials),
        around =
-         if null (refusals_among circumstances) then []
+         if null (readings_among circumstances) then []
          else current readings,
        asking =
          if null (questions_among circumstances) then []
@@ -929,7 +930,7 @@ in
                   (fn table => Termtab.lookup (!table) instance)
                   (current failures)) of
             SOME {circumstances, ...} => app meet circumstances
-          | NONE => meet (Refused_at position)
+          | NONE => meet (Reading_at position)
       fun grows term =
         let val pending = admitted_readings ()
         in
@@ -941,9 +942,10 @@ in
       if repeats_rule then raise refused
       else
       case find_reading (Term.aconv instance) of
-          SOME ({admitted = true, ...}, _) =>
-            Drule.ISPEC (rand term) read_at_definition
-        | SOME (_, position) => (meet (Refused_at position); raise refused)
+          SOME ({admitted, ...}, position) =>
+            (meet (Reading_at position);
+             if admitted then Drule.ISPEC (rand term) read_at_definition
+             else raise refused)
         | NONE =>
             (case find_reading (Term.free_in instance) of
                  SOME (_, position) => refuse_part position
