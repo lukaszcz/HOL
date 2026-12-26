@@ -10958,10 +10958,18 @@ end
 
   local
     val last_indexof = holsmt_const "smt_seq_last_indexof"
+    val fp_neg = smtfloat_const "smtfp_neg"
+    val fp_neg_neg = Conv.REWR_CONV smtfloatTheory.smtfp_neg_neg
 
     fun normalize_checked_leaf compute_last_index order tm =
       case boolSyntax.strip_comb tm of
-        (head, [_, _]) =>
+        (head, [operand]) =>
+          (* Contract involutions before comparing their parent's operands. *)
+          if Term.same_const head fp_neg andalso Term.is_comb operand andalso
+             Term.same_const (Term.rator operand) fp_neg
+          then SOME (fp_neg_neg tm)
+          else NONE
+      | (head, [_, _]) =>
           (* Some Z3 rewriters compute the last index incorrectly. *)
           if Term.same_const head last_indexof then
             (SOME (compute_last_index tm)
