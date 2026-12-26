@@ -7215,19 +7215,47 @@ fun remembered_simplification simplify =
    normalization budget at each goal that has it.  So [simplify] gives a
    goal a small allowance, more than nearly every simplification that ends
    takes, and [whole] gives a whole budget to one that this was too little
-   for, where the search comes to that.  The [whole_budgets] of a call are
-   what its long simplifications may use in all, but for those that prove
-   their goal.  Once they are spent no goal can have its long
-   simplification, and the allowance is smaller.  So a call ends without
-   charging the budget of a second reading, which would count twice what a
-   long simplification takes.
+   for, where the search comes to that.  If the plain allowance is too
+   little for the first goal, it has a whole budget at once where the goals
+   that the search splits it into, its [pieces], would repeat the work.
+   They do if what they share is long, and if one of them is split again:
+   it is simplified before each split.
+
+   The [left] of a call's [whole_budgets] is what the simplifications that
+   are cut off, or end and leave their goal as it was, may still use in
+   all.  Once it is spent no goal can have its long simplification, and the
+   allowance is smaller.  So a call ends without charging the budget of a
+   second reading, which would count twice what a long simplification takes.
 
    Where it rewrites nothing, a simplification still takes [reading_units]
-   for each atom and abstraction of the goal.  A goal for which twice that
-   is more than the allowance may use so much, and what it uses beyond the
-   allowance counts in the [whole_budgets]: cut off before it has read the
-   goal, the simplification would be made anew for all that the search
-   splits off. *)
+   for each atom and abstraction of the goal.  A goal may use twice that
+   where that is more than the allowance, or twice what a simplification of
+   this search took for each that needed more than the allowance and
+   changed its goal.  One that needed less says nothing about larger goals:
+   what it took need not come from the size of its goal.  With
+   [~(?x. x IN s UNION t /\ x < n) ==> (g n = 0)] cited, goals of 11 to 29
+   atoms would raise the allowance of each other, and the budget would be
+   spent before the search reaches the proof.
+
+   A goal that is cut off stays as it was, and so its parts come back in
+   the goals of the search.  One made of nothing else has the small
+   allowance alone, or each remainder of a long conjunction would use as
+   much in vain as the conjunction did.  One that still has them all waits
+   for its long simplification.  Where a whole budget was too little, it
+   gets none: [given_up] holds the parts of those goals. *)
+fun goal_parts (asl, w) =
+  let
+    fun add (tm, parts) =
+      if boolSyntax.is_conj tm orelse boolSyntax.is_disj tm orelse
+         boolSyntax.is_imp_only tm
+      then add (rand tm, add (boolSyntax.lhand tm, parts))
+      else if boolSyntax.is_neg tm then add (rand tm, parts)
+      else if boolSyntax.is_forall tm orelse boolSyntax.is_exists tm then
+        let val (_, body) = dest_abs (rand tm) in add (body, parts) end
+        handle HOL_ERR _ => HOLset.add (parts, tm)
+      else HOLset.add (parts, tm)
+  in List.foldl add empty_tmset (w :: asl) end
+
 fun counts_uses ss arguments =
   List.exists is_bounded arguments orelse
   List.exists is_bounded (simpset_rewrites ss)
@@ -7235,10 +7263,14 @@ fun counts_uses ss arguments =
 val goal_allowance = 10000
 val reading_units = 22
 val spent_allowance = 3000
-type whole_budgets = int ref
-fun whole_budgets () = ref 1000000
+type whole_budgets = {left : int ref, given_up : term HOLset.set list ref}
+fun whole_budgets () : whole_budgets =
+  {left = ref 1000000, given_up = ref []}
 
-fun search_simp {cascade, anew, budgets, spent} ss arguments =
+fun search_simp
+      {cascade, anew, budgets = {left, given_up} : whole_budgets, pieces,
+       spent}
+      ss arguments =
   let
     val bound =
       if cascade then cascade_safe_simp_bound else safe_asm_full_simp_bound
@@ -7246,6 +7278,9 @@ fun search_simp {cascade, anew, budgets, spent} ss arguments =
       Portable.pointer_eq (ctxt, ctxt') andalso
       same_theorems theorems theorems'
     val too_long = ref (HOLset.empty goal_compare)
+    val cut_off = ref []
+    val rate = ref reading_units
+    val first = ref true
     val once_for_all =
       if anew andalso counts_uses ss arguments then Lib.I
       else memoUtil.bounded_memo 4 same
@@ -7280,13 +7315,8 @@ fun search_simp {cascade, anew, budgets, spent} ss arguments =
         val refused = searchBudget.refused_since budget
         fun simplify resolved current ctxt =
           simp_with_state bound (state (ctxt, resolved)) resolved current ctxt
-        fun count () =
-          let val units = used () - before_goal
-          in
-            if units > goal_allowance then
-              budgets := !budgets - (units - free)
-            else ()
-          end
+        fun taken () = used () - before_goal
+        fun count () = left := !left - Int.max (0, taken () - free)
         val outcome =
           keeping_answers_unless (isSome o refused)
             (fn () =>
@@ -7296,34 +7326,113 @@ fun search_simp {cascade, anew, budgets, spent} ss arguments =
           handle error => searchBudget.raise_after count error
         (* A simplification can end, having taken for unprovable a condition
            that the budget cut off. *)
-        val cut_off =
+        val limit =
           case outcome of
               Simplified ([], _) => NONE
-            | _ => (count (); refused ())
+            | _ => refused ()
+        val in_vain =
+          isSome limit orelse
+          (case outcome of
+               Simplified ([left], _) => goal_compare (left, goal) = EQUAL
+             | Simplified _ => false
+             | Unchanged _ => true)
+        val _ =
+          if in_vain then count ()
+          else if taken () > goal_allowance then
+            rate :=
+              Int.max (!rate, taken () div clasetGoal.goal_size goal)
+          else ()
       in
-        case (cut_off, outcome) of
+        case (limit, outcome) of
             (SOME limit, _) => raise limit
           | (NONE, Simplified answer) => answer
           | (NONE, Unchanged error) => raise error
       end
-    fun within units goal ctxt =
-      cutting_growth_when_spent (fn () => attempt units goal ctxt)
-      handle searchBudget.LimitReached _ =>
-        (spent ();
-         too_long := HOLset.add (!too_long, goal);
-         raise ERR "search_simp" "work budget spent without a proof")
+    fun leave goal =
+      (spent ();
+       too_long := HOLset.add (!too_long, goal);
+       raise ERR "search_simp" "work budget spent without a proof")
+    fun try allowed goal ctxt =
+      cutting_growth_when_spent (fn () => attempt allowed goal ctxt)
+    fun leave_cut_off {units, free = _} goal =
+      let val parts = goal_parts goal
+      in
+        cut_off := parts :: !cut_off;
+        if units >= normalization_limit then
+          given_up := parts :: !given_up
+        else ();
+        leave goal
+      end
+    fun within allowed goal ctxt =
+      try allowed goal ctxt
+      handle searchBudget.LimitReached _ => leave_cut_off allowed goal
+    fun has_all goals goal =
+      not (null goals) andalso
+      let val parts = goal_parts goal
+      in List.exists (fn cut => HOLset.isSubset (cut, parts)) goals end
+    fun piece goal =
+      not (null (!cut_off)) andalso
+      let val parts = goal_parts goal
+      in List.exists (fn cut => HOLset.isSubset (parts, cut)) (!cut_off) end
     fun allowance goal =
-      if !budgets <= 0 then spent_allowance
+      if !left <= 0 then spent_allowance
+      else if piece goal then goal_allowance
       else
         Int.max (goal_allowance,
-          Int.min (2 * reading_units * clasetGoal.goal_size goal,
-                   Int.min (normalization_limit, goal_allowance + !budgets)))
-    fun simplify goal =
-      within {units = allowance goal, free = goal_allowance} goal
-    fun long goal = !budgets > 0 andalso HOLset.member (!too_long, goal)
+          Int.min (2 * !rate * clasetGoal.goal_size goal,
+                   Int.min (normalization_limit, goal_allowance + !left)))
+    fun too_long_alone goal ctxt =
+      (ignore
+         (try {units = goal_allowance, free = goal_allowance} goal ctxt);
+       false)
+      handle searchBudget.LimitReached _ => true
+           | HOL_ERR _ => false
+    fun repeated goal ctxt =
+      case pieces goal of
+          [] => false
+        | (asl, w) :: others =>
+            List.exists (not o null o pieces) ((asl, w) :: others) orelse
+            let
+              fun in_all assumption =
+                List.all (List.exists (aconv assumption) o #1) others
+              val shared =
+                (List.filter in_all asl,
+                 if List.all (fn (_, w') => aconv w w') others then w
+                 else boolSyntax.F)
+            in too_long_alone shared ctxt end
+    (* A large goal may use up a large allowance in vain, so whether the
+       work would be repeated is asked before. *)
+    fun simplify_first goal ctxt =
+      let
+        val units = allowance goal
+        val small = {units = units, free = units}
+        val all =
+          {units = normalization_limit, free = normalization_limit}
+      in
+        if units > goal_allowance then
+          within (if repeated goal ctxt then all else small) goal ctxt
+        else
+          try small goal ctxt
+          handle searchBudget.LimitReached _ =>
+            if repeated goal ctxt then within all goal ctxt
+            else leave_cut_off small goal
+      end
+    fun simplify goal ctxt =
+      let val is_first = !first
+      in
+        first := false;
+        if has_all (!given_up) goal orelse has_all (!cut_off) goal then
+          leave goal
+        else if is_first then simplify_first goal ctxt
+        else
+          within {units = allowance goal, free = goal_allowance} goal ctxt
+      end
+    fun long goal =
+      !left > 0 andalso HOLset.member (!too_long, goal) andalso
+      not (has_all (!given_up) goal)
     fun whole goal =
       if long goal then
-        within {units = Int.min (normalization_limit, !budgets), free = 0} goal
+        within {units = Int.min (normalization_limit, !left), free = 0} goal
       else raise ERR "search_simp" "not a goal left for a whole budget"
   in
     {simplify = remembered_simplification simplify,

@@ -154,17 +154,21 @@ sig
      for the whole search or for each simplification.  [simplify]
      gives each goal a small work allowance.  [whole] gives the budget of an
      application of the other forms to a goal for which that was too little,
-     and fails at every other.  It takes from [budgets] what the goal used,
-     unless it is proved, and fails once they are spent.  [long] holds of
-     the goals [whole] would try.  [spent] is called where a goal fails by
-     using up its work.  The [cascade] form is for a
+     and fails at every other.  The first goal has that budget at once if
+     the allowance was too little and the search would repeat the work: its
+     next safe step makes the [pieces] of a goal, none if it does not split
+     it, and each piece has what is long in the goal, or is split again.
+     Work that is cut off or leaves the goal as it was is taken from
+     [budgets], and [whole] fails once they are spent.  [long] holds of the
+     goals [whole] would try.  [spent] is called where a goal fails by using
+     up its work.  The [cascade] form is for a
      search that introduces negations and implications itself: it neither
      moves an assumption into the conclusion nor assumes an antecedent. *)
   type whole_budgets
   val whole_budgets : unit -> whole_budgets
   val search_simp :
     {cascade : bool, anew : bool, budgets : whole_budgets,
-     spent : unit -> unit} ->
+     pieces : goal -> goal list, spent : unit -> unit} ->
     simpLib.simpset -> thm list ->
     {simplify : tactic, whole : tactic, long : goal -> bool}
 

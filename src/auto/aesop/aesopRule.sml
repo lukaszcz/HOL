@@ -348,7 +348,8 @@ datatype whole = AtOnce | ByRule
    at once, so that simplification comes late.  It cannot simply come last:
    the goals of the other rules may have no end. *)
 fun simp_rule_with
-      {simpset, controls, negations, anew, budgets, whole = when, spent}
+      {simpset, controls, negations, anew, budgets, whole = when, pieces,
+       spent}
       : rule list =
   let
     (* The assumptions are rewritten too, unless a NoAsms control selects
@@ -367,7 +368,7 @@ fun simp_rule_with
         val {simplify, whole, long} =
           clasimpLib.search_simp
             {cascade = negations, anew = anew, budgets = budgets,
-             spent = spent}
+             pieces = pieces, spent = spent}
             simpset controls
       in
         case when of
@@ -391,7 +392,7 @@ fun simp_rule arguments =
           {simpset = invocation_ss, controls = simp_controls,
            negations = true, anew = true,
            budgets = clasimpLib.whole_budgets (),
-           whole = AtOnce, spent = fn () => ()})
+           whole = AtOnce, pieces = Lib.K [], spent = fn () => ()})
   end
 
 fun is_norm ({phase = RNorm _, ...} : rule) = true

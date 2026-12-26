@@ -7002,7 +7002,7 @@ val _ =
                clasimpLib.search_simp
                  {cascade = false, anew = true,
                   budgets = clasimpLib.whole_budgets (),
-                  spent = fn () => ()} ss theorems
+                  pieces = Lib.K [], spent = fn () => ()} ss theorems
            in
              Tactical.ORELSE (simplify, whole)
            end

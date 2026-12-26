@@ -135,30 +135,42 @@ invocation budget, not the slice, so a small slice cannot restart it.
 `clasimpLib.search_simp` meters them in `Normalization` units, with these
 numbers:
 
-- 10000 (`goal_allowance`) for a goal in the normalisation, or 44 for each
-  atom and abstraction of the goal where that is more: a simplification
-  that rewrites nothing takes 22 (`reading_units`) for each, measured on
-  goals of 350 to 3700 of them.  A goal that needs more is left as it is
-  there.  Of 422 simplifications on our goals that take 3000 units or
-  more and end, 75 take more than 10000, and no proof is lost when those
-  are left for the late rule.
-- 1000000 (`normalization_limit`) for such a goal when it is simplified
+- 10000 (`goal_allowance`) for a goal in the normalisation.  Where that is
+  more, a goal has 44 for each of its atoms and abstractions, or twice
+  what a simplification of this search that needed more than 10000 and
+  changed its goal took for each.  A simplification that rewrites
+  nothing takes 22 (`reading_units`) for each, measured on goals of 350
+  to 3700 of them.  A goal that needs more is left as it is there.  Of
+  422 simplifications on our goals that take 3000 units or more and end,
+  75 take more than 10000, and no proof is lost when those are left for
+  the late rule.
+- 10000 alone for a goal made only of parts of one that was cut off.
+- 1000000 (`normalization_limit`) at once for the first goal of a search,
+  if its allowance was too little and the goals that the next safe step
+  splits it into would repeat the work: what they share needs more than
+  10000 alone, or one of them is split again.
+- 1000000 for any other goal that was cut off when it is simplified
   again, once, by a rule that comes after the others, when the search
   would come to a goal of half its success (`aesopRule.RLate`).
   Where another rule made the goal from one that has this rule too, it
   comes only when the search would come to a goal of a hundredth of its
-  success.
+  success.  A goal that still has all parts of one that was cut off waits
+  for this rule.
   `AESOP_SAFE_TAC` and `aesopRule.simp_rule` have no such rule and do it
   at once.
-- 1000000 (`whole_budgets`) for all simplifications of a call that take
-  more than 10000, but for those that prove their goal.  In the
-  normalisation only what a goal takes beyond the 10000 counts.
+- Nothing for a goal that has all parts of one for which 1000000 was too
+  little in the same call.
+- 1000000 (`whole_budgets`) for all simplifications of a call that are cut
+  off or leave their goal as it was.  In the normalisation only what a
+  goal takes beyond the 10000 counts, and the first goal of a search is
+  free.
 - 3000 (`spent_allowance`) in place of the 10000 once that total is spent.
 
-So a call spends at most 1000000 units on long simplifications that prove
-nothing, in both readings of its facts together.  The rest is bounded by
-the goals it comes to: 10000 for each before the total is spent and 3000
-after, and 1000000 for each goal that a long simplification proves.
+So a call spends at most 1000000 units on long simplifications that
+achieve nothing, in both readings of its facts together, and 1000000 more
+on the first goal, which is not tried again.  The rest is bounded by the
+goals it comes to: 10000 for each before the total is spent and 3000
+after, and 1000000 for each goal that its simplification changes.
 
 A simplification that spends its units and met a growing term is made
 again with such terms cut, for as many units again.  Both count towards

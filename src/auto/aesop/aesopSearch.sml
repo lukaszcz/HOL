@@ -294,6 +294,26 @@ fun forget_safe_scan (cache : safe_scan_cache) id =
   (#scans cache := Inttab.delete_safe id (!(#scans cache));
    #active cache := false)
 
+fun safe_pieces ctxt rules goal =
+  let
+    val node = clasetGoal.from_goal_in ctxt goal
+    fun scan [] = []
+      | scan (rule :: rest) =
+          if #phase (rule : aesopRule.rule) <> aesopRule.RSafe then
+            scan rest
+          else
+            case next_application
+                   (safe_alternatives ctxt NONE searchBudget.free_charger
+                      rule node) of
+                SOME ((_, next), _) =>
+                  if aesopTree.changed node next then
+                    if clasetGoal.goal_count next > 1 then
+                      clasetGoal.render_goals next
+                    else []
+                  else scan rest
+              | NONE => scan rest
+  in scan rules end
+
 fun safe_phase ctxt level budget (cache : safe_scan_cache)
       max_rapps id rules tree =
   let

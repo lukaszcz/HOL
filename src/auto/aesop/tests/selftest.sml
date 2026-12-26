@@ -1119,7 +1119,7 @@ val custom_norm_simp =
        simpLib.++ (simpLib.empty_ss, simpLib.rewrites [norm_3_to_2]),
      controls = [], negations = true, anew = true,
      budgets = clasimpLib.whole_budgets (), whole = aesopRule.AtOnce,
-     spent = fn () => ()})
+     pieces = Lib.K [], spent = fn () => ()})
 val negative_norm =
   norm_transition "negative" ~1 norm_4_to_3
 val norm_simp_tree0 =
@@ -5814,7 +5814,7 @@ val _ =
                   (List.tabulate (size, fn index =>
                      boolSyntax.mk_imp (endless index, flag "p" index))))
        in
-         2 * cost search (implications 3) < 3 * cost search (implications 1)
+         2 * cost search (implications 9) < 3 * cost search (implications 2)
        end)
 val _ =
   check
@@ -5906,7 +5906,145 @@ val _ =
          closes_goal search one andalso closes_goal search two andalso
          10 * cost search two < 23 * cost search one
        end)
+
+(* What is long in a goal is long in each goal it is split into, however the
+   next safe step splits it. *)
+val long_simp_two_def =
+  new_definition ("long_simp_two_def", ``long_simp_two p q = (p /\ q)``)
+val _ =
+  check
+    ("AESOP makes a long simplification once for a goal that it splits",
+     fn () =>
+       let
+         val two =
+           Tactical.prove
+             (``!p q. p ==> q ==> long_simp_two p q``,
+              Tactical.THEN
+                (Rewrite.REWRITE_TAC [long_simp_two_def], tautLib.TAUT_TAC))
+         val search = aesopLib.AESOP_TAC (clasetLib.SIntro two :: simps)
+         val assumptions =
+           [``long_simp_Q (a:num)``,
+            boolSyntax.mk_imp
+              (boolSyntax.mk_disj
+                 (``long_simp_S (a:num)``, long_simp_assumption 13),
+               flag "r" 0)]
+         fun part index =
+           boolSyntax.mk_imp
+             (flag "p" index,
+              boolSyntax.mk_disj (flag "q" index, flag "p" index))
+         val parts = boolSyntax.list_mk_conj (List.tabulate (10, part))
+         val one = (assumptions, flag "r" 0)
+         fun once goal =
+           closes_goal search goal andalso
+           2 * cost search goal < 5 * cost search one
+       in
+         closes_goal search one andalso
+         List.all (fn conclusion => once (assumptions, conclusion))
+           [boolSyntax.mk_conj (flag "r" 0, parts),
+            boolSyntax.mk_eq (flag "r" 0, parts),
+            list_mk_comb (``long_simp_two``, [flag "r" 0, parts])]
+       end)
+
+(* [counted i n] holds, by a rule that names n, once the length of a list
+   is worked out.  Each list has elements of its own. *)
+val counted_def =
+  new_definition ("counted_def", ``counted (i:num) (n:num) = T``)
+local
+  fun numeral n = numSyntax.term_of_int n
+  fun element index =
+    mk_comb (``long_simp_f``, numeral index)
+in
+fun counted_part size index =
+  list_mk_comb
+    (``counted``,
+     [numeral index,
+      listSyntax.mk_length
+        (listSyntax.mk_list
+           (List.tabulate (size, fn n => element (1000 * index + n)),
+            numSyntax.num))])
+fun holds_counted statement =
+  clasetLib.Intro
+    (Tactical.prove (statement, Rewrite.REWRITE_TAC [counted_def]))
+fun counted size index =
+  list_mk_comb (``counted``, [numeral index, numeral size])
+fun counted_rule size =
+  holds_counted
+    (boolSyntax.mk_forall
+       (``i:num``, list_mk_comb (``counted``, [``i:num``, numeral size])))
 end
+val _ =
+  check
+    ("AESOP proves many parts that are long only together",
+     fn () =>
+       closes_goal (aesopLib.AESOP_TAC [counted_rule 10])
+         ([], boolSyntax.list_mk_conj (List.tabulate (20, counted_part 10))))
+val _ =
+  check
+    ("AESOP proves a long goal through many that are as long",
+     fn () =>
+       let
+         fun link index =
+           holds_counted
+             (boolSyntax.mk_imp
+                (counted_part 10 (index + 1), counted 10 index))
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+              (holds_counted (counted 10 20) :: List.tabulate (20, link)))
+           ([], counted_part 10 0)
+       end)
+val _ =
+  check
+    ("AESOP proves short, astray and long parts in any order",
+     fn () =>
+       let
+         fun astray index =
+           boolSyntax.mk_imp
+             (boolSyntax.mk_conj (endless index, flag "p" index),
+              boolSyntax.mk_disj (flag "p" index, flag "q" index))
+         val mixed =
+           List.concat
+             (List.tabulate (5, fn index =>
+                [counted_part 5 index, astray index,
+                 counted_part 20 (20 + index)]))
+         val long = counted_part 20 50
+         val search =
+           aesopLib.AESOP_TAC (counted_rule 5 :: counted_rule 20 :: simps)
+       in
+         List.all
+           (fn parts =>
+              closes_goal search ([], boolSyntax.list_mk_conj parts))
+           [long :: mixed,
+            List.take (mixed, 7) @ [long] @ List.drop (mixed, 7),
+            mixed @ [long]]
+       end)
+end
+
+(* The first reading of the cited fact finds nothing.  The second comes to
+   the proof after the budget for long simplifications is spent. *)
+val _ = new_constant ("cited_A", ``:num -> bool``)
+val _ = new_constant ("cited_B", ``:num -> bool``)
+val _ = new_constant ("cited_D", ``:num -> bool``)
+val cited_C_def =
+  new_definition ("cited_C_def", ``cited_C (w:num) = cited_B w``)
+val _ =
+  check
+    ("AESOP reads a cited fact again after many long simplifications",
+     fn () =>
+       let
+         val fact =
+           Tactical.prove
+             (``!p. cited_A k /\ (!w. cited_B w ==> p w) ==>
+                    !w. cited_C w ==> p w``,
+              Tactical.THEN
+                (Rewrite.REWRITE_TAC [cited_C_def],
+                 Tactical.THEN
+                   (Tactical.REPEAT Tactic.STRIP_TAC, Tactic.RES_TAC)))
+       in
+         closes_goal (aesopLib.AESOP_TAC [fact])
+           ([``cited_A (k:num)``, ``!w. cited_B w ==> cited_D w``],
+            ``!w. cited_C w ==> cited_D w``)
+       end)
 
 (* The goals of a search share what its simplifications found out, but one
    goal's result is not another's under other assumptions. *)

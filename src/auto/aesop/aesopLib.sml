@@ -38,6 +38,18 @@ fun rule_source ctxt budget claset negations simp
      assumptions = asl, qvars = qvars_of store cgoal, negations = negations,
      simp = simp}
 
+(* The goals that the next safe step of the search splits the goal into. *)
+fun pieces ctxt claset negations goal =
+  let
+    val node = clasetGoal.from_goal_in ctxt goal
+    val {safe, ...} =
+      rule_source ctxt NONE claset negations []
+        {mode = clasetUnify.Match, cgoal = hd (clasetGoal.goals node),
+         store = clasetGoal.store node}
+  in
+    aesopSearch.safe_pieces ctxt (aesopRule.safe_rules safe) goal
+  end
+
 fun initial_tree ctxt goal =
   aesopTree.create
     {node = clasetGoal.from_goal_in ctxt goal, unsafe_cursor = []}
@@ -49,7 +61,7 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
     val simp = aesopRule.simp_rule_with
       {simpset = simpset, controls = [], negations = false, anew = true,
        budgets = clasimpLib.whole_budgets (), whole = aesopRule.ByRule,
-       spent = fn () => ()}
+       pieces = pieces ctxt claset false, spent = fn () => ()}
   in
     aesopSearch.new_budget_session_in ctxt budget config
       (fn owned => rule_source ctxt (SOME owned) claset false simp)
@@ -71,6 +83,7 @@ fun close_raw function_name config {negations, missed, budgets} claset
     val simp = aesopRule.simp_rule_with
       {simpset = simpset, controls = simp_controls, negations = negations,
        anew = negations, budgets = budgets, whole = aesopRule.ByRule,
+       pieces = pieces ctxt claset negations,
        spent = fn () => missed := true}
     fun source input =
       let
@@ -173,7 +186,7 @@ fun safe_raw function_name config claset simpset simp_controls goal ctxt =
       (aesopRule.simp_rule_with
          {simpset = simpset, controls = simp_controls, negations = true,
           anew = true, budgets = clasimpLib.whole_budgets (),
-          whole = aesopRule.AtOnce,
+          whole = aesopRule.AtOnce, pieces = Lib.K [],
           spent = fn () => ()})
     val tree = initial_tree ctxt goal
   in
