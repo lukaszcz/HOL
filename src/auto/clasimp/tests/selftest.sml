@@ -12596,6 +12596,28 @@ val _ =
          2 * contracted < 3 * written_out
        end)
 
+(* An implication about a pair the search has yet to find is taken apart as
+   one about a known pair is. *)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      check
+        (name ^ " takes an implication about an unknown pair apart",
+         fn () =>
+           let
+             val implication =
+               ``\(x : 'a, y : 'b). unk_p x ==> (unk_q y : bool)``
+           in
+             List.all (fn goal => closes_within 10 (tactic []) goal)
+               [([``~unk_p (a : 'a)``], ``?z. ^implication z``),
+                ([``unk_q (b : 'b) : bool``], ``?z. ^implication z``),
+                ([``~unk_p (a : 'a)``, ``!z. ~(^implication z)``],
+                 ``unk_g : bool``)]
+           end))
+    [("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC),
+     ("FORCE_TAC", clasimpLib.FORCE_TAC),
+     ("AUTO_TAC", clasimpLib.AUTO_TAC)]
+
 (* A rule that concludes [UNCURRY f z] says nothing of [f] and [z], so
    every formula would meet it written out, [f a b], and the subgoal it
    leaves would be the same formula of other variables, without end. *)

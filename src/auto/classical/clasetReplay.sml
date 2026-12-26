@@ -27,6 +27,7 @@ datatype step_kind =
   | Gen
   | SplitPaired
   | SplitConv
+  | SplitUnknown
   | HypSubst
   | SwappedBuiltin of int
   | Wrapper
@@ -1051,6 +1052,7 @@ val disch_action = fn _ => Tactic.DISCH_TAC
 fun gen_action name _ = GEN_NAMED_TAC name
 val split_paired_action = fn _ => SPLIT_PAIRED_TAC
 fun split_conv_action left _ = SPLIT_CONV_EXCEPT_TAC left
+val split_unknown_action = fn _ => Tactical.ALL_TAC
 fun split_paired_var_action names _ = SPLIT_PAIRED_VAR_TAC names
 fun swapped_builtin_action pos store =
   NORMALIZED_SWAPPED_BUILTIN_TAC store pos
@@ -1215,6 +1217,7 @@ fun kind_name (Assumption pos) = "assumption " ^ Int.toString pos
   | kind_name Gen = "GEN"
   | kind_name SplitPaired = "split-paired"
   | kind_name SplitConv = "split-conv"
+  | kind_name SplitUnknown = "split-unknown"
   | kind_name HypSubst = "hyp-subst"
   | kind_name (SwappedBuiltin pos) =
       "swapped-builtin " ^ Int.toString pos

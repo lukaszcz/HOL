@@ -21,6 +21,9 @@ sig
      under the heads of the application crossing unfolds it to. *)
   val head_readings : term -> term list
   val rigid_apart : term * term -> bool
+  (* An unknown pair bound to a pair of two new unknowns, which may hold
+     what it may. *)
+  val write_pair_out : meta -> store -> (meta list * store) option
   val unify : store -> config -> term * term -> store option
 
 end

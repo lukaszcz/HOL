@@ -9150,6 +9150,49 @@ val _ =
      ("ASTAR_TAC", classicalLib.ASTAR_TAC),
      ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
 
+(* An implication is taken apart by a step of the engine and not by a rule,
+   also where it is a tupled abstraction's body applied to a pair the
+   search has yet to find. *)
+val pair_sub_def =
+  new_definition
+    ("pair_sub_def",
+     ``pair_sub (r : 'a # 'b -> bool) s = !z. r z ==> s z``)
+val _ =
+  List.app
+    (fn (name, tactic) =>
+      test
+        (name ^ " takes an implication about an unknown pair apart",
+         fn () =>
+           let
+             val dest =
+               Tactical.prove
+                 (``!r s z. pair_sub r s ==> r z ==> (s z : bool)``,
+                  Tactical.EVERY
+                    [Rewrite.REWRITE_TAC [pair_sub_def],
+                     Tactical.REPEAT Tactic.STRIP_TAC, Tactic.RES_TAC])
+             val implication =
+               ``\(x : 'a, y : 'b). par_p x ==> (par_q y : bool)``
+           in
+             List.all (fn goal => closes_in_time (tactic [dest]) goal)
+               [([``~par_p (a : 'a)``], ``?z. ^implication z``),
+                ([``par_q (b : 'b) : bool``], ``?z. ^implication z``),
+                ([``~par_p (a : 'a)``, ``!z. ~(^implication z)``],
+                 ``par_g : bool``),
+                ([``par_q (c : 'c) : bool``],
+                 ``?z. (\(x : 'a, y : 'b, w : 'c). par_r x y ==> par_q w) z``),
+                ([``par_p (a : 'a) : bool``],
+                 ``?z. (\(x : 'a, y : 'b).
+                         !w : 'c. par_r x y w ==> par_p x) z``),
+                ([``pair_sub ^implication par_s``, ``^implication (a, b)``],
+                 ``par_s (a : 'a, b : 'b) : bool``)]
+           end
+           handle HOL_ERR _ => false))
+    [("FAST_TAC", classicalLib.FAST_TAC),
+     ("SLOW_TAC", classicalLib.SLOW_TAC),
+     ("BEST_TAC", classicalLib.BEST_TAC),
+     ("ASTAR_TAC", classicalLib.ASTAR_TAC),
+     ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
+
 (* Isabelle's fast and best prove [using_k] from [p 3] using
    [(?n. p n) ==> using_k]: the inserted implication is taken apart and
    its premise proved by [exI].  The destruction rule the call makes of

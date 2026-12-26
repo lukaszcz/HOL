@@ -31,6 +31,8 @@ sig
       (* A tupled abstraction applied to a pair reduced, in the assumptions
          and the conclusion. *)
     | SplitConv
+      (* An unknown pair written out as two new unknowns. *)
+    | SplitUnknown
     | HypSubst
     | SwappedBuiltin of int
     | Wrapper
@@ -154,6 +156,7 @@ sig
   val gen_action : string -> replay_action
   val split_paired_action : replay_action
   val split_conv_action : int list -> replay_action
+  val split_unknown_action : replay_action
   val split_paired_var_action :
     {variable : string, left : string, right : string} -> replay_action
   val swapped_builtin_action : int -> replay_action

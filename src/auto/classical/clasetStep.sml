@@ -1937,6 +1937,63 @@ fun left_split_results_in ctxt (input as (node, pos)) =
   then builtin_steps_in (SOME (K false)) ctxt input
   else seq.empty
 
+(* A rule writes an unknown pair out where it meets a formula that reads
+   it.  An implication or a universal is taken apart by a built-in step and
+   not by a rule, so where a tupled abstraction applied to an unknown pair
+   is one, in the conclusion or negated in an assumption, a step writes the
+   pair out for it.  Every pair is one, but another goal may ask for it in
+   another spelling, so this comes after the other steps. *)
+fun split_unknown_results_in derive (node, pos) =
+  let
+    fun taken_apart tm =
+      case total dest_abs tm of
+          SOME (_, body) => taken_apart body
+        | NONE =>
+            is_imp_only tm orelse isSome (forall_bound tm) orelse
+            (case strip_comb tm of
+                 (head, function :: _) =>
+                   same_const head pairSyntax.uncurry_tm andalso
+                   taken_apart function
+               | _ => false)
+    fun unknown tm =
+      if taken_apart tm then
+        let val pair = clasetNet.pair_unknown tm
+        in if clasetMeta.is_meta pair then SOME pair else NONE end
+      else NONE
+    fun split unknown =
+      let
+        val _ = derive ()
+        fun result (pair, store) =
+          let
+            val norm = clasetMeta.norm store
+            val (asl, w) = clasetGoal.render node pos
+          in
+            Direct
+              {kind = SplitUnknown,
+               created = {terms = pair, types = []},
+               result = ([(map norm asl, norm w)], Lib.singleton_of_list),
+               children = SOME [clasetGoal.goal_at node pos],
+               action = clasetReplay.split_unknown_action,
+               closed = [NONE], written = I, noted = nothing_noted,
+               store = store}
+          end
+      in
+        Option.map result
+          (clasetUnify.write_pair_out unknown (clasetGoal.store node))
+      end
+  in
+    seq.delay
+      (fn () =>
+        let val (asl, w) = clasetGoal.render node pos
+        in
+          seq.mapPartial split
+            (seq.fromList
+               (Lib.op_mk_set clasetMeta.same_meta
+                  (List.mapPartial unknown
+                     (w :: List.mapPartial (total dest_neg) asl))))
+        end)
+  end
+
 fun swapped_builtin_results_in ctxt (node, pos) =
   list_seq
     (fn () =>
@@ -3303,7 +3360,9 @@ fun saturated_step_in derive ctxt order =
        lazy_append (unsafe_rung derive order cs input)
          (fn () =>
             lazy_append (left_split_results_in ctxt input)
-              (fn () => closing_results cs input)))
+              (fn () =>
+                 lazy_append (closing_results cs input)
+                   (fn () => split_unknown_results_in derive input))))
 
 type charges = {derive : unit -> unit, taken : node * int -> unit}
 
@@ -3662,11 +3721,16 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
           seq.bind
             (direct_step (left_split_results_in ctxt) (current, target))
             (solve_children m)
+        fun split_unknown () =
+          seq.bind
+            (direct_step (split_unknown_results_in derive) (current, target))
+            (solve_children m)
       in
         seq.append closers
           (seq.append (opened #closed)
              (seq.append branching
-                (seq.append (seq.delay split) (opened #others))))
+                (seq.append (seq.delay split)
+                   (seq.append (opened #others) (seq.delay split_unknown)))))
       end
   in
     if bound < 0 then seq.empty else solve_one bound (node, pos)

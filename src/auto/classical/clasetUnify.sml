@@ -162,6 +162,19 @@ fun read_out term =
           else at pair'
         end
 
+fun write_pair_out unknown store =
+  let
+    val allow = clasetMeta.allowed store unknown
+    val (first_type, second_type) = pairSyntax.dest_prod (type_of unknown)
+    val (first, store) =
+      clasetMeta.new_meta {allow = allow, ty = first_type} store
+    val (second, store) =
+      clasetMeta.new_meta {allow = allow, ty = second_type} store
+  in
+    Option.map (fn written => ([first, second], written))
+      (clasetMeta.bind (unknown, pairSyntax.mk_pair (first, second)) store)
+  end
+
 fun unify store (config : config) pair =
   let
     fun bind_term current (left, right) =
@@ -247,24 +260,9 @@ fun unify store (config : config) pair =
                   if #mode config = Unify andalso
                      flexible_term config unknown
                   then
-                    let
-                      val allow = clasetMeta.allowed current unknown
-                      val (first_type, second_type) =
-                        pairSyntax.dest_prod (type_of unknown)
-                      val (first, store) =
-                        clasetMeta.new_meta
-                          {allow = allow, ty = first_type} current
-                      val (second, store) =
-                        clasetMeta.new_meta
-                          {allow = allow, ty = second_type} store
-                    in
-                      case clasetMeta.bind
-                             (unknown, pairSyntax.mk_pair (first, second))
-                             store
-                      of
-                          NONE => NONE
-                        | SOME written => recurse false written (term, other)
-                    end
+                    Option.mapPartial
+                      (fn (_, written) => recurse false written (term, other))
+                      (write_pair_out unknown current)
                   else NONE
                 end
             end
