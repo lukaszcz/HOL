@@ -294,9 +294,22 @@ fun slow_steps leave_out charges ctxt cs input =
    passed_over = fn () => {valued = seq.empty, open_steps = seq.empty}}
 
 fun best_driver meter step ctxt cs =
-  clasetSearch.BEST_FIRST (classical_level ctxt) solved
-    (metered_frontier meter
-       (expand_at (step (charging meter) ctxt) cs 1))
+  let
+    fun decide node =
+      let
+        val {steps, whole} =
+          clasetStep.deciding_step_in (charging meter) ctxt cs node
+      in
+        {states = metered_frontier meter (fn _ => project_steps steps) node,
+         whole = whole}
+      end
+  in
+    clasetSearch.CHECKED_BEST_FIRST (classical_level ctxt) solved
+      {expand =
+         metered_frontier meter
+           (expand_at (step (charging meter) ctxt) cs 1),
+       decide = decide}
+  end
 
 fun astar_driver meter step ctxt cs =
   clasetSearch.ASTAR (classical_level ctxt) solved

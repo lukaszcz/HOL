@@ -868,67 +868,143 @@ fun was_expanded (expanded : expanded) form (price : int) =
       SOME least => least <= price
     | NONE => false
 
-fun frontier_search {driver, compare, price, remove_minimum, limit}
-      level satisfied expand initial =
-  let
-    fun classify (news, heap, count, seen) =
-      let val (solutions, pending) = split_satisfied satisfied news
-      in
-        if List.null solutions then
-          next (add_nodes pending heap, count, seen)
-        else seq.fromList solutions
-      end
+(* [work] counts the states expanded and the states they led to. *)
+type frontier =
+  {heap : node searchHeap.heap, count : int, work : int, seen : expanded}
 
-    (* Delayed, so that a search stopped by an exception from [expand] goes
-       on from that state when it is forced again. *)
-    and next (heap, count, seen) =
-      seq.delay (fn () => expand_next (heap, count, seen))
+datatype progress =
+    Solved of node list
+  | Searching of frontier
+  | Exhausted
+  | Stopped
 
-    and expand_next (heap, count, seen) =
-      if searchHeap.is_empty heap then
-        (last_node_count := count;
-         traceUtil.trace level 1 (fn () => driver ^ " search exhausted");
-         seq.empty)
+type frontier_order =
+  {driver : string, compare : node * node -> order, price : node -> int,
+   remove_minimum : node searchHeap.heap -> node * node searchHeap.heap,
+   limit : unit -> int}
+
+fun frontier_step
+      ({driver, price, remove_minimum, limit, ...} : frontier_order) level
+      satisfied expand ({heap, count, work, seen} : frontier) =
+  if searchHeap.is_empty heap then
+    (last_node_count := count;
+     traceUtil.trace level 1 (fn () => driver ^ " search exhausted");
+     Exhausted)
+  else
+    let
+      val (current, remaining) = remove_minimum heap
+      val form = clasetGoal.form current
+    in
+      if was_expanded seen form (price current) then
+        (traceUtil.trace level 2
+           (fn () => driver ^ " dropped a state it has already expanded");
+         Searching
+           {heap = remaining, count = count, work = work, seen = seen})
+      else if not (allow_expansion level driver limit count current) then
+        Stopped
       else
         let
-          val (current, remaining) = remove_minimum heap
-          val form = clasetGoal.form current
+          val news =
+            seqUtil.list_of
+              (seq.map (note_transition current) (expand current))
+          val (solutions, pending) = split_satisfied satisfied news
         in
-          if was_expanded seen form (price current) then
-            (traceUtil.trace level 2
-               (fn () =>
-                 driver ^ " dropped a state it has already expanded");
-             next (remaining, count, seen))
-          else if not (allow_expansion level driver limit count current)
-          then
-            seq.empty
-          else
-            classify
-              (seqUtil.list_of
-                 (seq.map (note_transition current) (expand current)),
-               remaining, count + 1,
-               Redblackmap.insert (seen, form, price current))
+          if List.null solutions then
+            Searching
+              {heap = add_nodes pending remaining, count = count + 1,
+               work = work + 1 + length news,
+               seen = Redblackmap.insert (seen, form, price current)}
+          else Solved solutions
         end
+    end
 
-    fun start () =
-      (last_node_count := 0;
-       classify
-         ([clasetGoal.set_level 0 initial],
-          searchHeap.empty compare, 0, none_expanded))
+(* The frontier of [initial], or its solution. *)
+fun frontier_start ({compare, ...} : frontier_order) satisfied initial =
+  let val root = clasetGoal.set_level 0 initial
   in
-    seq.delay start
+    last_node_count := 0;
+    if satisfied root then Solved [root]
+    else
+      Searching
+        {heap = searchHeap.add root (searchHeap.empty compare), count = 0,
+         work = 0, seen = none_expanded}
   end
+
+(* The solutions a search by [step] comes to.  Delayed, so that a search
+   stopped by an exception from [step] goes on from that state when it is
+   forced again. *)
+fun frontier_solutions _ (Solved solutions) = seq.fromList solutions
+  | frontier_solutions step (Searching frontier) =
+      seq.delay (fn () => frontier_solutions step (step frontier))
+  | frontier_solutions _ _ = seq.empty
+
+fun frontier_search order level satisfied expand initial =
+  seq.delay
+    (fn () =>
+      frontier_solutions (frontier_step order level satisfied expand)
+        (frontier_start order satisfied initial))
 
 (* Equal minima represent the same search state, so expand the first of
    them and discard its duplicates. *)
 val best_minimum = searchHeap.delete_min_class
 
-fun best_first limit =
-  frontier_search
-    {driver = "best-first", compare = clasetGoal.compare, price = Lib.K 0,
-     remove_minimum = best_minimum, limit = limit}
+fun best_order driver =
+  {driver = driver, compare = clasetGoal.compare, price = Lib.K 0,
+   remove_minimum = best_minimum, limit = fn () => !node_limit}
 
-fun BEST_FIRST level = best_first (fn () => !node_limit) level
+fun BEST_FIRST level = frontier_search (best_order "best-first") level
+
+(* A state is solved when all its goals are, so one goal without a proof
+   shows that the state has none.  A search that takes the goals in their
+   order finds that out only once it has tried every step for those before
+   it, and where they have steps without end, as a goal that says little of
+   its unknowns does, it never gets there.  The second search looks for
+   such goals.  It begins once the first has done [decide_from] work, which
+   all but a few proofs need less than, and gets its turn each time that
+   work has doubled, up to a [decide_share]th of it. *)
+val decide_from = 128
+val decide_share = 4
+
+fun CHECKED_BEST_FIRST level satisfied {expand, decide} initial =
+  let
+    val order = best_order "best-first"
+    val whole_so_far = ref true
+    fun deciding node =
+      let val {states, whole} = decide node
+      in
+        if whole then () else whole_so_far := false;
+        states
+      end
+    val step = frontier_step order level satisfied expand
+    val decide_step =
+      frontier_step (best_order "deciding best-first") level satisfied
+        deciding
+    fun first second due (Searching (frontier as {work, ...})) =
+          if work < due then
+            seq.delay (fn () => first second due (step frontier))
+          else deciding_turn frontier due (Searching second)
+      | first _ _ progress = frontier_solutions step progress
+    and deciding_turn frontier due progress =
+          case progress of
+              Searching (second as {work, ...}) =>
+                if work >= due div decide_share then
+                  first second (2 * due) (Searching frontier)
+                else
+                  seq.delay
+                    (fn () =>
+                      deciding_turn frontier due (decide_step second))
+            | Solved solutions => seq.fromList solutions
+            | Exhausted =>
+                if !whole_so_far then seq.empty
+                else frontier_solutions step (Searching frontier)
+            | Stopped => frontier_solutions step (Searching frontier)
+    fun start () =
+      case frontier_start order satisfied initial of
+          Searching root => first root decide_from (Searching root)
+        | progress => frontier_solutions step progress
+  in
+    seq.delay start
+  end
 
 fun astar_cost node =
   clasetGoal.size node + 5 * clasetGoal.level node

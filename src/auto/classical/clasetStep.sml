@@ -3327,12 +3327,13 @@ fun loosened_goal (node, pos) =
 
 (* Whether a rule's conclusion, and an elimination's major premise, meet a
    [loosened_goal] when they are loosened too.  [?h ?y] in a rule meets
-   [b] only once [?y] is a parameter. *)
-fun has_loose_rule cs (input as (node, pos)) =
+   [b] only once [?y] is a parameter.  With [beyond], whether one does
+   that does not meet it as it stands. *)
+fun has_loose_rule {beyond} cs (input as (node, pos)) =
   let
     val (asl, w) = clasetGoal.render node pos
     val {params, ...} = clasetGoal.goal_at node pos
-    fun meets (candidate as ((_, (is_elim, _)), _)) =
+    fun meets_reading read (candidate as ((_, (is_elim, _)), _)) =
       let
         val {conclusion, premises, metas, store, ...} =
           freshen_prepared node pos
@@ -3341,8 +3342,8 @@ fun has_loose_rule cs (input as (node, pos)) =
           {mode = clasetUnify.Unify, rule_metas = metas,
            imitate = clasetUnify.NoImitation}
         fun unified store tm target =
-          let val (store', loose) = loosened params (store, tm)
-          in clasetUnify.unify store' config (loose, target) end
+          let val (store', tm') = read (store, tm)
+          in clasetUnify.unify store' config (tm', target) end
       in
         case unified store conclusion w of
             NONE => false
@@ -3350,6 +3351,9 @@ fun has_loose_rule cs (input as (node, pos)) =
               not is_elim orelse
               List.exists (Option.isSome o unified store' (hd premises)) asl
       end
+    fun meets candidate =
+      meets_reading (loosened params) candidate andalso
+      not (beyond andalso meets_reading Lib.I candidate)
     fun offers part =
       List.exists meets
         (rule_candidates listUtil.no_checkpoint clasetUnify.Unify part input)
@@ -3359,16 +3363,10 @@ fun has_loose_rule cs (input as (node, pos)) =
     List.exists offers (rule_parts cs)
   end
 
-(* Whether a value of its unknowns may give a goal without a step one.  It
-   must not say no where a value gives a step, so what the unifier cannot
-   read is taken to become anything ([loosened]).  The rules are tried by
-   unification, those that a safe step only matches too: what an instance
-   of the goal matches, the goal unifies with.  The steps that read a
-   formula need its unknown's value first: where the formula is an unknown,
-   or a side of the equation or the membership it states is one, and where
-   an assumption to substitute with holds one.  What a wrapper does at a
-   value is not known. *)
-fun may_get_step_in cs (input as (node, pos)) =
+(* The steps that read a formula need its unknown's value first: where the
+   formula is an unknown, or a side of the equation or the membership it
+   states is one, and where an assumption to substitute with holds one. *)
+fun awaits_value (asl, w) =
   let
     fun is_unknown tm =
       clasetMeta.is_meta (fst (boolSyntax.strip_comb tm))
@@ -3382,16 +3380,25 @@ fun may_get_step_in cs (input as (node, pos)) =
                | NONE => clasetNorm.has_unknown_membership tm)
     fun substitutes tm =
       is_eq tm andalso List.exists clasetMeta.is_meta (free_vars tm)
+  in
+    List.exists waits (w :: asl) orelse List.exists substitutes asl
+  end
+
+(* Whether a value of its unknowns may give a goal without a step one.  It
+   must not say no where a value gives a step, so what the unifier cannot
+   read is taken to become anything ([loosened]).  The rules are tried by
+   unification, those that a safe step only matches too: what an instance
+   of the goal matches, the goal unifies with.  What a wrapper does at a
+   value is not known. *)
+fun may_get_step_in cs (input as (node, pos)) =
+  let
     fun may_get_one () =
-      let
-        val loose as (node', _) = loosened_goal input
-        val (asl, w) = clasetGoal.render node' pos
+      let val loose as (node', _) = loosened_goal input
       in
-        List.exists waits (w :: asl) orelse
-        List.exists substitutes asl orelse
+        awaits_value (clasetGoal.render node' pos) orelse
         not (seq.null (unifying_assumption_results loose)) orelse
         not (seq.null (unifying_contradiction_results loose)) orelse
-        has_loose_rule cs loose
+        has_loose_rule {beyond = false} cs loose
       end
   in
     clasetGoal.has_unknowns node pos andalso
@@ -3462,13 +3469,57 @@ fun fast_step_in leave_out charges ctxt cs (input as (node, pos)) =
        end}
   end
 
+val all_appended = Appended {leave_out = fn () => false}
+
 fun slow_step_in_with charges ctxt cs =
-  general_step_in charges ctxt (Appended {leave_out = fn () => false}) cs
+  general_step_in charges ctxt all_appended cs
 
 fun slow_depth_step_in leave_out charges ctxt cs =
   general_step_in charges ctxt (Appended {leave_out = leave_out}) cs
 
 fun slow_step_in ctxt cs = slow_step_in_with uncharged ctxt cs
+
+(* Whether a value of its unknowns may give the goal a step that it does
+   not have now: the unifier finds those of the rest. *)
+fun may_get_another_in cs (input as (node, pos)) =
+  clasetGoal.has_unknowns node pos andalso
+  (clasetLib.has_wrappers cs orelse
+   let
+     val goal = clasetGoal.render node pos
+     val (loose, _) = loosened_goal input
+   in
+     awaits_value goal orelse
+     not (boolSyntax.goal_eq goal (clasetGoal.render loose pos)) orelse
+     has_loose_rule {beyond = true} cs input
+   end)
+
+(* A goal without a step ends the state.  Of the others the last comes
+   first, against the order of the other searches, and a goal that may get
+   another step after those whose steps are all there. *)
+fun deciding_step_in ({derive, taken} : charges) ctxt cs node =
+  case safe_saturate_all_in NONE taken ctxt cs node of
+      SOME result => {steps = seq.result result, whole = true}
+    | NONE =>
+        let
+          val goals =
+            List.tabulate
+              (clasetGoal.goal_count node,
+               fn index =>
+                 let val input = (node, index + 1)
+                 in
+                   (input, saturated_step_in derive ctxt all_appended cs input)
+                 end)
+          fun dead (input, steps) =
+            seq.null steps andalso not (may_get_step_in cs input)
+          fun sees_all (input, _) = not (may_get_another_in cs input)
+        in
+          if List.exists dead goals then {steps = seq.empty, whole = true}
+          else
+            case List.find sees_all (List.rev goals) of
+                SOME (_, steps) =>
+                  {steps = steps, whole = not (seq.null steps)}
+              | NONE => {steps = #2 (List.last goals), whole = false}
+        end
 
 (* The children an inference leaves are solved one at a time, and the
    one taken first is one no unknown leaves to a guess

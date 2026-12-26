@@ -9741,3 +9741,53 @@ val _ =
          gives_up classicalLib.FAST_TAC andalso
          gives_up classicalLib.SLOW_TAC
        end)
+
+(* The first goal has solutions without end, and no value of the unknown
+   gives [stuck_n x] a step, whichever solution comes next. *)
+val _ =
+  test
+    ("BEST_TAC gives up a goal beside one with solutions without end",
+     fn () =>
+       let
+         val rules = map clasetLib.Intro [stuck_all_zero, stuck_all_suc]
+         fun gives_up tactic =
+           autoTestTimeout.apply (Time.fromSeconds 5)
+             (fn () =>
+                (ignore
+                   (tactic rules ([], ``?x. stuck_all x /\ stuck_n x``)
+                      (Context.snapshot ()));
+                 false)
+                handle HOL_ERR _ => true) ()
+           handle autoTestTimeout.TIMEOUT _ => false
+       in
+         gives_up classicalLib.BEST_TAC andalso
+         gives_up classicalLib.SLOW_BEST_TAC
+       end)
+
+(* The rules make two terms of each, so 2 to the 14th are as many steps from
+   0 as the one that the last goal needs. *)
+val _ =
+  test
+    ("BEST_TAC finds the value that only the last goal determines",
+     fn () =>
+       let
+         val double =
+           Tactical.prove
+             (``!n. stuck_all n ==> stuck_all (n + n)``,
+              Rewrite.REWRITE_TAC [stuck_all_def])
+         fun value 0 = ``0``
+           | value n =
+               let val smaller = value (n - 1)
+               in
+                 if n mod 3 = 0 then ``^smaller + ^smaller``
+                 else ``SUC ^smaller``
+               end
+         val goal =
+           ([``(stuck_n : num -> bool) ^(value 14)``],
+            ``?x. stuck_all x /\ stuck_n x``)
+         val rules =
+           map clasetLib.Intro [stuck_all_zero, stuck_all_suc, double]
+       in
+         closes_in_time (classicalLib.BEST_TAC rules) goal andalso
+         closes_in_time (classicalLib.SLOW_BEST_TAC rules) goal
+       end)

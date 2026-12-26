@@ -57,6 +57,13 @@ sig
   (* Whether a value of its unknowns may give a goal that has no step one. *)
   val may_get_step_in :
     clasetLib.claset -> clasetGoal.node * int -> bool
+  (* The steps of [slow_step_in] at the goal that decides soonest whether
+     the node has a proof.  There are none where a goal has no step at any
+     value of its unknowns.  [whole] says that no value gives the goal
+     taken a step that [steps] lacks. *)
+  val deciding_step_in :
+    charges -> Context.t -> clasetLib.claset -> clasetGoal.node ->
+    {steps : (step_record * clasetGoal.node) seq.seq, whole : bool}
 
   (* [fast_step_in] is [step_in] for a depth-first search: past a safe
      rule's unifying step that binds an unknown of the goal, the unsafe
