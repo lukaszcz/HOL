@@ -12831,6 +12831,33 @@ val _ =
            ([mk_comb (atom 0, x)], ``sc:bool``) < 170000
        end)
 
+(* Which set the rules are about shows only in the last fact.  Any other,
+   as [q (h y)], says as well that [h y] is in [q], and a rule used at that
+   set leads nowhere.  Trying those facts first took 34000 inferences. *)
+val _ =
+  check
+    ("FASTFORCE_TAC tries a stated membership for a set still to be found",
+     fn () =>
+       let
+         fun fact index =
+           mk_comb
+             (Term.mk_var ("r" ^ Int.toString index, ``:num -> bool``),
+              mk_comb
+                (Term.mk_var ("k" ^ Int.toString index, ``:num -> num``),
+                 ``y:num``))
+         val facts =
+           List.tabulate (6, fact) @
+           [``q ((h:num -> num) y):bool``, ``p ((g:num -> num) y):bool``,
+            ``y IN (b:num -> bool)``,
+            ``!a x. x IN a ==> (e:(num -> bool) -> num) a = h x``,
+            ``!a x. x IN a ==> (f:(num -> bool) -> num) a = g x``]
+       in
+         inferences (clasimpLib.FASTFORCE_TAC [])
+           (List.rev facts,
+            ``p ((f:(num -> bool) -> num) b) /\
+              q ((e:(num -> bool) -> num) b)``) < 15000
+       end)
+
 (* As assumptions the implications split the goal into about a thousand
    goals, and each has a short proof.  Together their searches take more
    than what one of them may spend.  Moscow ML needs two minutes for them,

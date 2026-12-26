@@ -33,6 +33,7 @@ sig
      unfolds. *)
   val has_unknown_membership : term -> bool
   val is_membership : term -> bool
+  val unknown_membership : term -> bool
   (* The unknowns that the terms apply to arguments somewhere, and those that
      stand by themselves.  A membership in an unknown set is neither. *)
   val unknowns_used :

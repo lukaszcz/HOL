@@ -100,7 +100,7 @@ fun map_numbered_results try values =
    (Thm.biresolution's [tryasms]): where several assumptions close a
    subgoal by instantiating an unknown, the instance taken is the one the
    oldest of them gives, so the positions are offered from the last. *)
-fun map_numbered_results_oldest_first try values =
+fun map_oldest_first in_order try values =
   let
     fun next [] = seq.empty
       | next ((pos, value) :: rest) =
@@ -109,8 +109,21 @@ fun map_numbered_results_oldest_first try values =
             | SOME result =>
                 seq.cons result (seq.delay (fn () => next rest))
   in
-    seq.delay (fn () => next (List.rev (Lib.enumerate 1 values)))
+    seq.delay
+      (fn () => next (in_order (List.rev (Lib.enumerate 1 values))))
   end
+
+fun map_numbered_results_oldest_first try = map_oldest_first Lib.I try
+
+(* The assumptions that may close [wanted], in that order, but for a
+   membership in an unknown set those that are memberships first.  Any
+   other meets it only read through the definition of [IN], as [Q (f y)]
+   states that [f y] is in [Q]; Isabelle's unifier doesn't read it so. *)
+fun map_closing_assumptions wanted =
+  map_oldest_first
+    (if clasetNorm.unknown_membership wanted then
+       op @ o List.partition (clasetNorm.is_membership o #2)
+     else Lib.I)
 
 datatype direct =
   Direct of
@@ -2324,7 +2337,7 @@ fun unifying_assumption_results (node, pos) =
       let
         val prepared = prepare_unifying_assumption node pos
       in
-        map_numbered_results_oldest_first
+        map_closing_assumptions (#w prepared)
           (unifying_assumption_candidate prepared)
           (#asl prepared)
       end)
@@ -2425,7 +2438,7 @@ fun unifying_contradiction_results (node, pos) =
                           SOME (positive_pos, candidate) =>
                             seq.result (positive_pos, candidate, major_store)
                         | NONE =>
-                            map_numbered_results_oldest_first
+                            map_closing_assumptions normalized_positive
                               (fn (positive_pos, candidate) =>
                                 if positive_pos = major_pos then NONE
                                 else
