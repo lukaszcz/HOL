@@ -12654,6 +12654,28 @@ val _ =
          handle autoTestTimeout.TIMEOUT _ => false
        end)
 
+(* The implications lead nowhere, and as assumptions they do so in more
+   and more ways: a goal of the second reading may take only a share of its
+   work.  With all of it the call made 331000 inferences. *)
+val _ =
+  check
+    ("FASTFORCE_TAC soon gives up a goal that a second reading leaves open",
+     fn () =>
+       let
+         fun atom index =
+           Term.mk_var ("p" ^ Int.toString index, ``:num -> bool``)
+         val x = ``x:num``
+         fun link index =
+           ASSUME
+             (boolSyntax.mk_forall
+                (x, boolSyntax.mk_imp
+                      (mk_comb (atom index, x),
+                       mk_comb (atom (index + 1), x))))
+       in
+         inferences (clasimpLib.FASTFORCE_TAC (List.tabulate (8, link)))
+           ([mk_comb (atom 0, x)], ``sc:bool``) < 170000
+       end)
+
 (* As assumptions the implications split the goal into about a thousand
    goals, and each has a short proof.  Together their searches take more
    than what one of them may spend.  Moscow ML needs two minutes for them,

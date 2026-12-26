@@ -2624,9 +2624,10 @@ fun INSERT_FACTS_TAC_BUDGETED budget facts =
    simplifier some four microseconds, and the tableau makes ten candidates
    or more to one of its own.  RESOURCE_BUDGETS.md tells what proofs
    need. *)
+val reading_applications = 12000000
 val reading_normalizations = 9600000
 val reading_limits : searchBudget.limits =
-  {candidates = SOME 70000000, applications = SOME 12000000,
+  {candidates = SOME 70000000, applications = SOME reading_applications,
    normalization = SOME reading_normalizations}
 
 (* What a normalization charges, where the call may make [limit]: a
@@ -2637,11 +2638,21 @@ fun simplifier_weight limit =
     | SOME limit =>
         Int.max (16, reading_normalizations div Int.max (1, limit div 2))
 
+(* Where the call simplifies, the reading may do only so much for a goal:
+   it has these applications and normalizations at first, and as many more
+   each time it has closed one (see [goal_closed]), up to its limits.  So a
+   reading that closes many goals has all of them, and one that finds no
+   proof of its goal ends early. *)
+val goal_applications = 1500000
+val goal_normalizations = 150000
+
 (* The budget of the reading under way, whether it has refused a charge,
-   and whether [simplifying_in_reading] is at work for it. *)
+   whether [simplifying_in_reading] is at work for it, and what that does
+   when a goal is closed. *)
 val current_budget :
     {budget : searchBudget.budget, refused : unit -> exn option,
-     simplifying : bool ref} option Context.Data.slot =
+     simplifying : bool ref, closed : (unit -> unit) ref}
+      option Context.Data.slot =
   Context.Data.new
     {name = "clasetLib.current_budget", empty = NONE,
      pp = fn _ => "<the work budget of a second reading>"}
@@ -2656,6 +2667,11 @@ fun reading_ended ctxt =
       SOME {refused, ...} => Option.isSome (refused ())
     | NONE => false
 
+fun goal_closed ctxt =
+  case Context.Data.get current_budget ctxt of
+      SOME {closed, ...} => !closed ()
+    | NONE => ()
+
 fun charge_simplification weight ctxt units =
   Option.app
     (fn budget =>
@@ -2663,13 +2679,34 @@ fun charge_simplification weight ctxt units =
          (weight * units))
     (reading_budget ctxt)
 
-fun within_reading_budget ctxt =
-  let val budget = searchBudget.create reading_limits
+fun call_weight budget =
+  simplifier_weight (#normalization (searchBudget.limits budget))
+
+(* The limits of a reading that has made these applications and
+   normalizations, each of this [weight], when its goal begins. *)
+fun limits_for_goal weight {applications, normalization}
+      : searchBudget.limits =
+  {candidates = #candidates reading_limits,
+   applications =
+     SOME (Int.min (reading_applications, applications + goal_applications)),
+   normalization =
+     SOME (Int.min (reading_normalizations,
+                    normalization + weight * goal_normalizations))}
+
+fun within_reading_budget own_budget ctxt =
+  let
+    val budget =
+      searchBudget.create
+        (case own_budget of
+             NONE => reading_limits
+           | SOME call =>
+               limits_for_goal (call_weight call)
+                 {applications = 0, normalization = 0})
   in
     Context.Data.update current_budget
       (K (SOME {budget = budget,
                 refused = searchBudget.refused_since budget,
-                simplifying = ref false})) ctxt
+                simplifying = ref false, closed = ref ignore})) ctxt
   end
 
 (* The normalizations are charged to the reading at the end.  So [f] may
@@ -2677,27 +2714,62 @@ fun within_reading_budget ctxt =
 fun simplifying_in_reading budget f ctxt =
   let
     fun made budget = #normalization (searchBudget.usage budget)
-    fun within reading simplifying =
+    fun within reading simplifying closed =
       let
         val already = made budget
-        val weight =
-          simplifier_weight (#normalization (searchBudget.limits budget))
-        val left = (reading_normalizations - made reading) div weight
+        val weight = call_weight budget
+        fun more kind (limit : searchBudget.limits -> int option) limits =
+          let
+            fun units limits = Option.getOpt (limit limits, 0)
+            val extra = units limits - units (searchBudget.limits reading)
+          in
+            if extra > 0 then searchBudget.extend reading kind extra else ()
+          end
+        val most =
+          Option.getOpt
+            (searchBudget.remaining budget searchBudget.Normalization,
+             reading_normalizations)
+        fun admissible () =
+          case searchBudget.remaining reading searchBudget.Normalization of
+              NONE => most
+            | SOME units => Int.min (most, units div weight + 1)
+        val admitted = ref (admissible ())
+        fun next_goal () =
+          let
+            val {applications, normalization, ...} =
+              searchBudget.usage reading
+            val limits =
+              limits_for_goal weight
+                {applications = applications,
+                 normalization =
+                   normalization + weight * (made budget - already)}
+            val _ = more searchBudget.Application #applications limits
+            val _ = more searchBudget.Normalization #normalization limits
+            val now = admissible ()
+          in
+            if now > !admitted then
+              (searchBudget.extend budget searchBudget.Normalization
+                 (now - !admitted);
+               admitted := now)
+            else ()
+          end
         (* A search in turns may get back what it was charged for before
            this turn (see [searchTurns]), and then more than it makes. *)
         fun settle () =
           let val units = made budget - already
           in
             simplifying := false;
+            closed := ignore;
             if units < 0 then
               searchBudget.refund_many reading searchBudget.Normalization
                 (weight * ~units)
             else charge_simplification weight ctxt units
           end
         val _ = simplifying := true
+        val _ = closed := next_goal
         val result =
           searchBudget.with_at_most budget searchBudget.Normalization
-            (left + 1) f ctxt
+            (!admitted) f ctxt
           handle error => searchBudget.raise_after settle error
       in
         settle () handle searchBudget.LimitReached _ => ();
@@ -2705,8 +2777,8 @@ fun simplifying_in_reading budget f ctxt =
       end
   in
     case Context.Data.get current_budget ctxt of
-        SOME {budget = reading, simplifying as ref false, ...} =>
-          within reading simplifying
+        SOME {budget = reading, simplifying as ref false, closed, ...} =>
+          within reading simplifying closed
       | _ => f ctxt
   end
 
@@ -2738,7 +2810,7 @@ fun closing_retry {own_budget : searchBudget.budget option} first retry
           case retry goal of
               NONE => standing ()
             | SOME tactic =>
-                let val ctxt = within_reading_budget ctxt
+                let val ctxt = within_reading_budget own_budget ctxt
                 in
                   (case retried own_budget tactic goal ctxt of
                        answer as ([],_) => answer

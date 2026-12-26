@@ -10492,7 +10492,7 @@ fun PAIRS_REDUCED_TAC (goal as (asl, w)) =
    bounded, and tableau witnesses are not hidden behind a complete
    classical traversal.  Where both have failed and the bound has cut the
    tableau, it goes on at greater depths, on the budget [deeper] gives
-   it.
+   it, if there is one.
      [searched] holds the goals that have come to the deeper search with
    the same [tableau_cs], each with the way to go on with that search: the
    tableau would do the same again on them.  [new_steps] makes the
@@ -10534,13 +10534,13 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched, new_steps}
                 report "classical" bound
                   (depth_tac {dup = false} bound classical_cs))
               (search_stages depth)))
-    fun deepening goal ctxt =
+    fun deepening search goal ctxt =
       let
         val reached =
           case earlier of
               SOME (_, go_on) => go_on ()
             | NONE =>
-                deeper goal (!failed)
+                search goal (!failed)
                   (fn budget =>
                      tableauLib.CS_BLAST_DEEPER_RESUMABLE budget
                        tableau_cs blast goal ctxt)
@@ -10553,7 +10553,10 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched, new_steps}
               (searched_with go_on; Tactical.NO_TAC goal ctxt)
       end
   in
-    Tactical.FIRST (tableau @ [classical, deepening]) goal
+    Tactical.FIRST
+      (tableau @ [classical] @
+       (case deeper of NONE => [] | SOME search => [deepening search]))
+      goal
   end
 
 val auto_engines =
@@ -10612,7 +10615,8 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
    only a proof is, it holds the tactic that has to close them and what
    makes the allowance of one goal's search in a context; the steps that
    split goals are charged then too, as the goals can be more than any
-   budget admits. *)
+   budget admits.  Such a reading has no deeper search: no proof is known
+   that needs it there. *)
 fun auto_driver own_budget {deeper, searched, failures} {blast, depth}
       (closing :
          {rest : tactic,
@@ -10624,17 +10628,17 @@ fun auto_driver own_budget {deeper, searched, failures} {blast, depth}
     val final_cs = add_safe_simp cs
     val initial_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH NONE cs)
-    fun search_with engines =
+    fun search_with engines deeper =
       staged_auto_search engines
         {deeper = deeper, searched = searched,
          new_steps = unless_repeated failures search_simp}
         {blast = blast, depth = depth} cs search_cs
     val search =
       case closing of
-          NONE => search_with auto_engines
+          NONE => search_with auto_engines (SOME deeper)
         | SOME {allowance, ...} =>
             fn goal => fn ctxt =>
-              search_with (allowed_engines (allowance ctxt)) goal ctxt
+              search_with (allowed_engines (allowance ctxt)) NONE goal ctxt
     val final_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_READING final_cs)
     val inventory = extensional_inventory ss

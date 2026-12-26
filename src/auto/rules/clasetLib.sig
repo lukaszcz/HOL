@@ -299,6 +299,10 @@ sig
      within [f] adds no second charge. *)
   val simplifying_in_reading :
     searchBudget.budget -> (Context.t -> 'a) -> Context.t -> 'a
+  (* Says that a goal of the second reading, if one is under way, is
+     closed: the simplifications of the next may take as much as those of
+     the first could. *)
+  val goal_closed : Context.t -> unit
   (* Whether that budget has refused a charge. *)
   val reading_ended : Context.t -> bool
 

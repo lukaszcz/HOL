@@ -230,6 +230,17 @@ the total, so the second can overdraw it.
     those the call may make: for 192 in FORCE_TAC.  They are charged
     beside the budget of the call.  AESOP_TAC charges none: its limits
     above are for both readings together.
+  - In the tactics that simplify, a goal of the reading has only 1500000
+    applications and 150000 normalizations (`goal_applications`,
+    `goal_normalizations`), and each goal closed gives the next as many,
+    up to the limits above.  A reading that finds no proof mostly spends
+    all it has on its first goal, while AUTO splits ten cited implications
+    into a thousand easy goals and needs half of the applications for them
+    together.  For one goal the dearest proofs we know take 609280
+    applications, FASTFORCE_TAC's where the assumptions are six
+    disjunctions, and 146000 normalizations: a rewrite whose condition
+    names a variable of its own, tried at twelve goals each larger than
+    the one before.
   A call that spends one of these limits, or its own budget, in the second
   reading loses only the proof that reading might have found: it answers
   as the first reading did, with the goals it left or with failure.  So a

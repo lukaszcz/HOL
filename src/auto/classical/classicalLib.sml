@@ -527,6 +527,7 @@ fun safe_close splitting charge cs finish goal ctxt =
               closed steps theorem
             else
               (keep theorem;
+               clasetLib.goal_closed ctxt;
                if missing extended = 0 then closed steps (whole extended)
                else child (extended :: steps))
           end
