@@ -11906,6 +11906,7 @@ fun allowed_engines allowance =
 
 type simplification_driver =
   {policy : Traverse.child_first_policy,ss : simpLib.simpset,
+   own_budget : bool,
    simplify : tactic,
    commuted_simplify : tactic option,
    safe_simplify : tactic,
@@ -11914,8 +11915,10 @@ type simplification_driver =
    add_safe_simp : clasetLib.claset -> clasetLib.claset,
    written_out : term -> bool}
 
-fun bound_simplification_driver viewed state : simplification_driver =
-  {written_out=Option.getOpt (bound_written_out state,K false),
+fun bound_simplification_driver viewed
+      (state as BoundSimplification {own_budget,...}) : simplification_driver =
+  {own_budget=own_budget,
+   written_out=Option.getOpt (bound_written_out state,K false),
    policy=bound_simplification_policy state,
    ss=bound_simplification_simpset viewed state,
    simplify=asm_full_simp_bound viewed state,
@@ -11938,6 +11941,28 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
      handle HOL_ERR _ => raise e
           | spent as searchBudget.LimitReached _ =>
               raise (if own_budget then e else spent))
+
+(* If a later step spends the call's own budget, keep the simplification
+   and the safe steps already taken. Start no more work on this or the
+   remaining siblings. A different limit still escapes, as does one that
+   calls for a retry without growing chains. *)
+fun keeping_progress own_budget budget script goal ctxt =
+  let
+    val refused = searchBudget.refused_since budget
+    val spent = ref false
+    fun attempt tactic current context =
+      if !spent then Tactical.ALL_TAC current context
+      else
+        Tactical.TRY tactic current context
+        handle exn as searchBudget.LimitReached limit =>
+          case refused () of
+              SOME (searchBudget.LimitReached own) =>
+                if own_budget andalso limit = own then
+                  (spent := true;
+                   left_with true (Tactical.ALL_TAC current context) exn)
+                else raise exn
+            | _ => raise exn
+  in script attempt goal ctxt end
 
 (* [closing] is NONE where the goals auto leaves are an answer.  Where
    only a proof is, it holds the tactic that has to close them and what
@@ -11979,31 +12004,11 @@ fun auto_driver budget {deeper, searched, failures} {blast, depth}
        revisits a residue when solving another goal instantiates shared
        schematic variables.  HOL4 kernel subgoals cannot share
        metavariables, so one TRY per subgoal (from THEN) is equivalent. *)
-    (* If a search spends the call's own budget, keep the simplification
-       and the safe steps already taken. Start no more work on this or
-       the remaining siblings. A different limit still escapes, as does
-       one that calls for a retry without growing chains. *)
-    fun complete simplification goal ctxt =
-      let
-        val refused = searchBudget.refused_since budget
-        val spent = ref false
-        fun attempt tactic current context =
-          if !spent then Tactical.ALL_TAC current context
-          else
-            Tactical.TRY tactic current context
-            handle exn as searchBudget.LimitReached limit =>
-              case refused () of
-                  SOME (searchBudget.LimitReached own) =>
-                    if limit = own then
-                      (spent := true;
-                       left_with true (Tactical.ALL_TAC current context) exn)
-                    else raise exn
-                | _ => raise exn
-      in
+    fun complete simplification =
+      keeping_progress true budget (fn attempt =>
         Tactical.EVERY
           [normalize, simplification, attempt initial_safe, attempt search,
-           attempt final_safe] goal ctxt
-      end
+           attempt final_safe])
     fun close_with rest simplification goal =
       let
         (* A goal the script does not change is the caller's to go on
@@ -12621,23 +12626,18 @@ fun close_by_assumption_witness budget simp_conclusions
       "the assumptions name no witness"
 
 fun clarsimp_driver budget
-      ({safe_simplify,simp_conclusions,add_safe_simp,...}
+      ({own_budget,safe_simplify,simp_conclusions,add_safe_simp,...}
          : simplification_driver) cs =
   let
     val clarify =
       NTactical.DETERM
         (classicalLib.CS_CLARIFY_TAC (add_safe_simp cs))
     val close = close_by_assumption_witness budget simp_conclusions
-    val script =
-      Tactical.THEN
-        (Tactical.THEN
-           (safe_simplify,
-            (* Isabelle's clarify tactic succeeds unchanged.  The HOL4
-               CS_CLARIFY_TAC deliberately fails on a no-op, so TRY
-               restores the sequencing behavior; CHANGED_TAC below guards
-               the complete script. *)
-            Tactical.TRY clarify),
-         Tactical.TRY close)
+    (* Isabelle's clarify succeeds unchanged. Try it even though HOL4's
+       deliberately fails on a no-op; CHANGED_TAC guards the whole call. *)
+    val script = keeping_progress own_budget budget (fn attempt =>
+      Tactical.THEN (Tactical.THEN (safe_simplify, attempt clarify),
+                     attempt close))
   in
     Tactical.CHANGED_TAC script
   end

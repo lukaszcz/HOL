@@ -200,8 +200,13 @@ the total, so the second can overdraw it.
   100000 candidates, 10000 applications, 100000 normalization; AUTO,
   FASTFORCE, SLOWSIMP, BESTSIMP, CLARSIMP, `asm_full_simp` and
   its safe and cascade forms 1000000 normalization, the rest unbounded.
-  Spending it fails the tactic with `HOL_ERR`.  The steps installed by
-  `add_simp_wrapper` and `add_safe_simp_wrapper` allocate one per
+  Spending it fails the tactic with `HOL_ERR`, except where a tactic
+  can return progress already made. In particular, if AUTO's search or
+  CLARSIMP's clarification or witness step spends the call's own budget
+  after simplification, it leaves the simplified goals. The retry with
+  growing chains cut still takes precedence; an unchanged goal still
+  fails. The steps installed by `add_simp_wrapper` and
+  `add_safe_simp_wrapper` allocate one per
   application, and spending it fails that step only.
   `FORCE_TAC_BUDGETED` and `CLARSIMP_TAC_BUDGETED` take a caller-owned
   budget and propagate `LimitReached` rather than failing.  A charge

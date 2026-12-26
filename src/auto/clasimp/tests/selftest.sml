@@ -4331,6 +4331,38 @@ val _ =
          leaves clasimpLib.CLARSIMP_TAC [settled (fact 12)] []
        end)
 
+(* The first simplification reduces the nested images. Clarification
+   invokes the simplifier again, and the growing chain of premises may
+   spend what is left. That must not undo the reduction. *)
+val _ =
+  check
+    ("CLARSIMP keeps its simplification when clarification runs out of work",
+     fn () =>
+       let
+         val _ = new_constant ("image_test", ``:(num -> bool) -> bool``)
+         val def = new_definition
+           ("image_holds_def", ``image_holds (s:num -> bool) <=> T``)
+         fun settled term = Tactical.prove (term, Rewrite.REWRITE_TAC [def])
+         val image = settled
+           ``!P. image_holds (IMAGE SUC {x | P x}) ==> image_holds {x | P x}``
+         val set = nested_images (fn s => pred_setSyntax.mk_in (``x:num``,s))
+           14 ``x IN (ovr_t:num -> bool)``
+         val rules = [image, settled ``image_holds ^set``]
+         val target = ``image_test ^set \/ G``
+         val goal = ([``H:bool``],target)
+         val budget = searchBudget.create
+           {candidates=NONE, applications=NONE, normalization=SOME 3000}
+         val external = clasimpLib.CLARSIMP_TAC_BUDGETED budget rules
+       in
+         (case residual (Tactical.TRY (clasimpLib.CLARSIMP_TAC rules)) goal of
+              [(_,w)] => Term.term_size w < Term.term_size target andalso
+                         boolSyntax.is_disj w
+            | _ => false) andalso
+         (case outcome external goal of
+              Cutoff (searchBudget.Normalization,_) => true
+            | _ => false)
+       end)
+
 (* DIV_P has an arbitrary predicate. Search can spend the whole
    normalization budget on its instances after stripping the goal. The
    next tactic must still get the stripped goal, not the original one. *)
