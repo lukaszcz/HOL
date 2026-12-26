@@ -38,8 +38,9 @@ described in `../RESOURCE_BUDGETS.md`.
   traversal's own recursion, a side condition left existentially
   closed is matched, condition by condition, against the context
   theorems and their conjuncts, with the other variables and types
-  fixed.  The proof is built from those theorems; no witness is
-  guessed.  Isabelle's solvers see whole
+  fixed.  Each condition is matched once, and then the matches are
+  sought that agree on the witnesses.  The proof is built from those
+  theorems; no witness is guessed.  Isabelle's solvers see whole
   premises only, so the conjunct split is stronger than Isabelle: it
   stands in for Isabelle's separate meta-premises.  A condition that is
   a strictly larger instance of an existential condition pending on the

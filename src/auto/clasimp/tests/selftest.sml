@@ -3468,6 +3468,23 @@ val _ =
                ``?x. (f:'a -> 'b) a = f x /\ MEM x m``))
      end)
 
+(* Conditions that name the same witnesses have to agree on them.  Here 20
+   assumptions meet each of the first four conditions, and one value meets
+   the others too: to try the combinations in turn takes the whole
+   allowance. *)
+val _ =
+  check
+    ("clarsimp finds the witnesses that many assumptions leave open",
+     fn () =>
+       valid_closes (clasimpLib.CLARSIMP_TAC [])
+         (List.tabulate
+            (20, fn i =>
+                   ``meets_r (k : num) ^(numSyntax.term_of_int i) : bool``) @
+          [``meets_r 19 19 : bool``],
+          ``?a b c d. meets_r k a /\ meets_r k b /\ meets_r k c /\
+                      meets_r k d /\ meets_r a b /\ meets_r b c /\
+                      meets_r c d /\ meets_r d (a : num)``))
+
 (* The witness search matches the existential's witnesses only: once a
    context theorem names one by a variable of the context, a later
    condition does not instantiate that variable.  Here the first

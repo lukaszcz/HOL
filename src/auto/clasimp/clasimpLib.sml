@@ -106,62 +106,226 @@ fun has_witness_quantifier root =
   end
 
 (* The witness of an existential [term] that the context names: see
-   [witness_subgoaler_with] below.  [prove], given, proves a conjunct no
-   context theorem names once the others have named its witnesses. *)
+   [witness_subgoaler_with] below.  [{provable, prove}], given, proves a
+   conjunct that no context theorem states, if it is [provable], once the
+   others have named its witnesses. *)
 fun contextual_witness charge =
   let
-    (* The conditions are matched one at a time against the context, each
-       under what the earlier matches have already named: the rewrite's
-       premises share the variables the traversal left open, which is how
-       they determine one another in Isabelle's unifier too. *)
-    fun witnesses assumptions fixed fixed_types conditions deferring finish =
+    (* The witnesses are named by matching the conditions against the
+       context.  Conditions that share one have to agree on it, which is
+       how the rewrite's premises determine one another in Isabelle's
+       unifier too.  Each condition is matched once, on its own, and the
+       search then only compares what the matches name. *)
+    fun value (instance : (term, term) subst) variable =
+      case List.find (fn {redex, ...} => Term.aconv redex variable)
+             instance of
+          SOME {residue, ...} => residue
+        | NONE => variable
+    fun named (instance : (term, term) subst) variable =
+      List.exists (fn {redex, ...} => Term.aconv redex variable) instance
+    fun condition_matches vars fixed fixed_types assumptions condition =
       let
-        (* Whether a search from here can succeed depends on the instance
-           only through the conditions still to match and the deferred
-           ones: [finish] reads no other.  A state that failed once
-           fails again, so the search does not revisit it.  This keeps
-           a chain of conditions, each meeting many context theorems,
-           from searching every combination of them. *)
+        fun match assumption =
+          (charge searchBudget.Candidate;
+           Option.map #1
+             (Lib.total (Term.match_terml fixed_types fixed condition)
+                assumption))
+      in
+        {condition = condition,
+         names = List.filter (fn v => Term.free_in v condition) vars,
+         matches =
+           Susp.delay (fn () => List.mapPartial match assumptions)}
+      end
+    type prover = {provable : term -> bool, prove : term -> thm option}
+    type matched_condition =
+      {condition : term, names : term list,
+       matches : (term, term) subst list Susp.susp}
+    (* Whether a search from here can succeed depends on the instance
+       only through the witnesses that the conditions still to match, or
+       still to prove, name.  A state that failed once fails again, so
+       the search does not revisit it.  This keeps a chain of conditions,
+       each meeting many context theorems, from searching every
+       combination of them. *)
+    fun remembering_failures () =
+      let
         val failed = ref (HOLset.empty
           (Lib.pair_compare
-             (Lib.list_compare Term.compare,
-              Lib.list_compare Term.compare)))
-        fun search remaining instance deferred =
-          let
-            val state =
-              (map (Term.subst instance) remaining,
-               deferred @ map (Term.subst instance) deferred)
+             (Lib.list_compare Int.compare, Lib.list_compare Term.compare)))
+      in
+        fn (state, search) =>
+          if HOLset.member (!failed, state) then NONE
+          else
+            case search () of
+                NONE => (failed := HOLset.add (!failed, state); NONE)
+              | found => found
+      end
+    fun values instance (conditions : matched_condition list) =
+      map (value instance) (List.concat (map #names conditions))
+    fun extend instance matching =
+      let
+        fun agrees {redex, residue} =
+          let val current = value instance redex
           in
-            if HOLset.member (!failed, state) then NONE
-            else
-              case search_from remaining instance deferred of
-                  NONE => (failed := HOLset.add (!failed, state); NONE)
-                | found => found
+            Term.aconv current redex orelse Term.aconv current residue
           end
-        and search_from [] instance deferred =
-              finish instance (rev deferred)
-          | search_from (condition :: rest) instance deferred =
+        val _ = charge searchBudget.Candidate
+      in
+        if List.all agrees matching then
+          SOME (List.filter (not o named instance o #redex) matching @
+                instance)
+        else NONE
+      end
+    (* The conditions, each with those of its matches that name only what
+       the others allow, cut once from the first condition to the last and
+       once back; NONE if one has no match left.  Those whose witnesses are
+       named already come first, so that a match that does not fit is met
+       early. *)
+    fun cut_to_agree (conditions : matched_condition list) =
+      let
+        exception Unmatched
+        fun allowed domains matching =
+          (charge searchBudget.Candidate;
+           List.all
+             (fn {redex, residue} =>
+                case Binarymap.peek (domains, redex) of
+                    NONE => true
+                  | SOME domain => HOLset.member (domain, residue))
+             matching)
+        fun cut ({condition, names, matches} : matched_condition,
+                 (domains, done)) =
+          case List.filter (allowed domains) (Susp.force matches) of
+              [] => raise Unmatched
+            | kept =>
+                (List.foldl
+                   (fn (name, domains) =>
+                      Binarymap.insert (domains, name,
+                        HOLset.fromList Term.compare
+                          (map (fn matching => value matching name) kept)))
+                   domains names,
+                 {condition = condition, names = names,
+                  matches = Susp.delay (fn () => kept)} :: done)
+        fun unnamed known ({names, ...} : matched_condition) =
+          List.filter (fn name => not (Lib.op_mem Term.aconv name known))
+            names
+        fun ordered _ [] = []
+          | ordered known (first :: rest) =
               let
-                val _ = charge searchBudget.Normalization
-                val pattern = Term.subst instance condition
-                fun attempt [] matched =
-                      if matched orelse not deferring then NONE
-                      else search rest instance (condition :: deferred)
-                  | attempt (assumption :: others) matched =
-                      (charge searchBudget.Candidate;
-                       case Lib.total
-                             (Term.match_terml fixed_types fixed pattern)
-                             assumption of
-                          NONE => attempt others matched
-                        | SOME (extra, _) =>
-                            (case search rest (extra @ instance) deferred of
-                                 NONE => attempt others true
-                               | found => found))
+                fun fewer (condition, (best, others)) =
+                  if length (unnamed known condition) <
+                     length (unnamed known best)
+                  then (condition, best :: others)
+                  else (best, condition :: others)
+                val (next, others) = List.foldl fewer (first, []) rest
               in
-                attempt assumptions false
+                next :: ordered (unnamed known next @ known) (List.rev others)
+              end
+        val (domains, backward) =
+          List.foldl cut (Binarymap.mkDict Term.compare, []) conditions
+        val (_, forward) = List.foldl cut (domains, []) backward
+      in
+        SOME (ordered [] forward)
+      end
+      handle Unmatched => NONE
+    (* Every condition is a context theorem. *)
+    fun name_all conditions =
+      let
+        val once = remembering_failures ()
+        fun search [] instance = SOME instance
+          | search (({matches, ...} : matched_condition) :: rest) instance =
+              let
+                fun attempt [] = NONE
+                  | attempt (matching :: others) =
+                      case extend instance matching of
+                          NONE => attempt others
+                        | SOME next =>
+                            (case once
+                                    (([length rest], values next rest),
+                                     fn () => search rest next) of
+                                 NONE => attempt others
+                               | found => found)
+              in
+                attempt (Susp.force matches)
               end
       in
-        search conditions [] []
+        Option.mapPartial (fn conditions => search conditions [])
+          (cut_to_agree conditions)
+      end
+    (* A condition that is [provable] and that no context theorem states is
+       left to [prove], as soon as the others have named its witnesses. *)
+    fun search_and_prove ({provable, prove} : prover)
+          (conditions : matched_condition list) =
+      let
+        fun unmatched ({matches, ...} : matched_condition) =
+          null (Susp.force matches)
+        val hopeless =
+          (* A conjunct about no witness was simplified with the rest of
+             the condition already, and is not true there. *)
+          List.exists
+            (fn condition => null (#names condition) andalso
+                             unmatched condition)
+            conditions orelse
+          let val matched = List.filter (not o unmatched) conditions
+          in
+            List.exists
+              (List.exists (fn name =>
+                 not (List.exists (Lib.op_mem Term.aconv name o #names)
+                        matched)) o #names)
+              conditions
+          end
+        val once = remembering_failures ()
+        (* The ones now named, proved, and the ones that wait. *)
+        fun prove_named instance waiting done =
+          let
+            val (ready, waiting) =
+              List.partition
+                (List.all (named instance) o #names o #2) waiting
+            fun establish [] done = SOME (waiting, done)
+              | establish ((_, {condition, ...} : matched_condition) :: rest)
+                    done =
+                  case prove (Term.subst instance condition) of
+                      SOME theorem => establish rest (theorem :: done)
+                    | NONE => NONE
+          in
+            establish ready done
+          end
+        fun search conditions instance waiting done =
+          case prove_named instance waiting done of
+              NONE => NONE
+            | SOME (waiting, done) =>
+                once
+                  ((length conditions :: map #1 waiting,
+                    values instance (map #2 waiting @ conditions)),
+                   fn () => search_from conditions instance waiting done)
+        and search_from [] instance waiting done =
+              if null waiting then SOME (instance, done) else NONE
+          | search_from (condition :: rest) instance waiting done =
+              let
+                fun attempt [] matched =
+                      if matched orelse not (provable (#condition condition))
+                      then NONE
+                      else
+                        search rest instance
+                          (waiting @ [(length rest, condition)]) done
+                  | attempt (matching :: others) matched =
+                      case extend instance matching of
+                          NONE => attempt others matched
+                        | SOME next =>
+                            (case search rest next waiting done of
+                                 NONE => attempt others true
+                               | found => found)
+              in
+                attempt (Susp.force (#matches condition)) false
+              end
+      in
+        if hopeless then NONE else search conditions [] [] []
+      end
+    fun name_and_prove (prover : prover) (conditions : matched_condition list) =
+      let
+        val (provable, stated) =
+          List.partition (#provable prover o #condition) conditions
+      in
+        Option.mapPartial (search_and_prove prover)
+          (Option.map (fn stated => stated @ provable) (cut_to_agree stated))
       end
     (* [prove] is the traversal, given only when a condition no context
        theorem names may be proved by simplification once the others have
@@ -172,7 +336,7 @@ fun contextual_witness charge =
        from the other end, instantiating [?f] by unification while it
        proves the first condition; either way each condition is proved
        at the instance the others agree on. *)
-    fun prove_witness prove context_thms term =
+    fun prove_witness prover context_thms term =
       let
         val pulled_thm = pull_existentials term
         val pulled = boolSyntax.rhs (Thm.concl pulled_thm)
@@ -236,59 +400,46 @@ fun contextual_witness charge =
              let val proposition = Thm.concl theorem
              in proposition :: membership_spelling proposition end)
           context_thms)
-        fun closed condition =
-          not (List.exists (fn v => Term.free_in v condition) vars)
-        fun matched_only instance _ = SOME (instance, [])
-        fun proved simplify instance deferred =
-          let
-            val conditions = map (Term.subst instance) deferred
-            fun establish [] done = SOME (instance, rev done)
-              | establish (condition :: rest) done =
-                  case simplify condition of
-                      SOME theorem => establish rest (theorem :: done)
-                    | NONE => NONE
-          in
-            (* A conjunct about no witness was simplified with the rest of
-               the condition already, and is not true there *)
-            if List.exists closed deferred orelse
-               not (List.all closed conditions)
-            then NONE
-            else establish conditions []
-          end
-        fun attempt deferring finish conditions =
-          witnesses assumptions fixed fixed_types conditions deferring finish
         (* Different matches can leave the same condition to prove. *)
-        fun simplified_once simplify =
+        fun proved_once ({provable, prove} : prover) : prover =
           let
             val results = ref Termtab.empty
           in
-            fn condition =>
-              case Termtab.lookup (!results) condition of
-                  SOME result => result
-                | NONE =>
-                    let val result = simplify condition
-                    in
-                      results := Termtab.update (condition, result) (!results);
-                      result
-                    end
+            {provable = provable,
+             prove = fn condition =>
+               case Termtab.lookup (!results) condition of
+                   SOME result => result
+                 | NONE =>
+                     let val result = prove condition
+                     in
+                       results :=
+                         Termtab.update (condition, result) (!results);
+                       result
+                     end}
           end
+        val conditions_of =
+          map (condition_matches vars fixed fixed_types assumptions)
+        fun from_context conditions =
+          Option.map (fn instance => (instance, [])) (name_all conditions)
         (* Prefer one context theorem for the whole condition.
            Otherwise reconstruct its conjuncts from their own
            supporting theorems, and then from what simplification
            proves of those the context does not name. *)
-        val conjuncts_of_body = boolSyntax.strip_conj body
-        val matched =
-          case attempt false matched_only [body] of
+        fun by_conjuncts conditions =
+          case from_context conditions of
               NONE =>
-                (case attempt false matched_only conjuncts_of_body of
-                     NONE =>
-                       (case prove of
-                            SOME simplify =>
-                              attempt true (proved (simplified_once simplify))
-                                conjuncts_of_body
-                          | NONE => NONE)
-                   | found => found)
+                Option.mapPartial
+                  (fn prover =>
+                     name_and_prove (proved_once prover) conditions)
+                  prover
             | found => found
+        val matched =
+          case boolSyntax.strip_conj body of
+              [_] => by_conjuncts (conditions_of [body])
+            | conjuncts_of_body =>
+                (case from_context (conditions_of [body]) of
+                     NONE => by_conjuncts (conditions_of conjuncts_of_body)
+                   | found => found)
         val (instance, established) =
           case matched of
               SOME found => found
@@ -356,10 +507,10 @@ fun contextual_witness charge =
       in
         Thm.EQ_MP (Thm.SYM pulled_thm) introduced
       end
-    fun witness_proof prove context_thms term =
+    fun witness_proof prover context_thms term =
       (charge searchBudget.Normalization;
        if has_witness_quantifier term then
-         SOME (prove_witness prove context_thms term)
+         SOME (prove_witness prover context_thms term)
        else NONE)
       handle Portable.Interrupt => raise Portable.Interrupt
            | e as searchBudget.LimitReached _ => raise e
@@ -1417,7 +1568,8 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
       in
         if Term.aconv reduced boolSyntax.T then reduction
         else
-          case contextual_witness charge (SOME simplify) context_thms
+          case contextual_witness charge
+                 (SOME {provable = K true, prove = simplify}) context_thms
                  reduced of
               SOME theorem =>
                 Thm.TRANS reduction (Drule.EQT_INTRO theorem)
@@ -4955,7 +5107,8 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
         val proof =
           if Term.aconv reduced boolSyntax.T then boolTheory.TRUTH
           else
-            case contextual_witness (fn _ => ()) (SOME prove_closed) context
+            case contextual_witness (fn _ => ())
+                   (SOME {provable = K true, prove = prove_closed}) context
                    reduced of
                 SOME theorem => theorem
               | NONE => raise ERR "witnessed_rewrite" "no witness"
@@ -11050,7 +11203,7 @@ fun close_by_assumption_witness budget (simplify : tactic)
         | _ => NONE
       handle HOL_ERR _ => NONE
   in
-    case contextual_witness charge (SOME prove)
+    case contextual_witness charge (SOME {provable = K true, prove = prove})
            (map Thm.ASSUME assumptions) conclusion of
         SOME theorem => ([], fn _ => theorem)
       | NONE => no_witness ()
